@@ -8,6 +8,10 @@ const ELECTRON_STUB_URL = 'data:text/javascript,' + encodeURIComponent([
 ].join('\n'))
 
 export async function resolve (specifier, context, nextResolve) {
+  // Mirror Vite's dedupe so package composables and the host renderer share reactivity.
+  if (specifier === 'vue' && context.parentURL?.includes('/packages/creative-canvas/')) {
+    return nextResolve(specifier, { ...context, parentURL: import.meta.url })
+  }
   if (specifier === 'electron') {
     return { url: ELECTRON_STUB_URL, shortCircuit: true }
   }

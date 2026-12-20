@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { before } from 'node:test'
+import { readFile } from 'node:fs/promises'
 import { Box3, MeshStandardMaterial, Vector3 } from 'three'
 import { directorCameraMove, frameDirectorSubject } from './director-camera.ts'
 import type { DirectorFraming, DirectorMotion } from './director-camera.ts'
@@ -16,8 +17,13 @@ import {
   sampleDirectorAnimation,
 } from './director-scene.ts'
 import type { DirectorPose, DirectorState } from './director-scene.ts'
-import { DIRECTOR_ASSETS, directorAssetFloorOffset } from './director-assets.ts'
-import { applyDirectorLighting, createDirectorScene, disposeDirectorScene, makeDirectorMesh, renderDirectorAnimation } from './director-render.ts'
+import { DIRECTOR_ASSETS, directorAssetFloorOffset, directorSnapHeight } from './director-assets.ts'
+import { applyDirectorLighting, createDirectorScene, disposeDirectorScene, loadDirectorModels, makeDirectorMesh, placeDirectorAsset, renderDirectorAnimation } from './director-render.ts'
+
+before(async () => {
+  const glb = await readFile(new URL('./director-models.glb', import.meta.url))
+  await loadDirectorModels(Uint8Array.from(glb).buffer)
+})
 
 function scene (overrides: Partial<DirectorState> = {}): DirectorState {
   return {
@@ -37,19 +43,67 @@ test('built-in asset registry leaves a typed extension point for each set catego
   assert.ok(DIRECTOR_ASSETS.every(asset => DIRECTOR_PRIMITIVES.includes(asset.kind)))
 })
 
-test('every preset supplies movable clay geometry, with legacy primitive centers retained', () => {
+test('every preset has grounded geometry and the Blender models retain their material colors', () => {
   const stage = createDirectorScene()
   try {
-    for (const { kind, category } of DIRECTOR_ASSETS) {
+    for (const { kind } of DIRECTOR_ASSETS) {
       const group = makeDirectorMesh({ id: kind, kind, position: [1, directorAssetFloorOffset(kind), 2] })
       stage.add(group)
       assert.equal(group.userData.directorObjectId, kind)
       assert.equal(group.userData.kind, kind)
       assert.ok(group.children.length > 0)
       assert.ok(group.children.every(child => 'material' in child && child.material instanceof MeshStandardMaterial))
+      if (kind === 'person' || kind === 'car' || kind === 'store') {
+        const colors = new Set(group.children.map(child => {
+          assert.ok('material' in child && child.material instanceof MeshStandardMaterial)
+          return child.material.color.getHex()
+        }))
+        assert.ok(colors.size >= 4, kind + ' has distinct surface colors')
+      }
       const bounds = new Box3().setFromObject(group)
       assert.ok(bounds.getSize(new Vector3()).y > .5)
-      if (category === 'primitives') assert.ok(Math.abs(bounds.min.y) < .0001)
+      assert.ok(Math.abs(bounds.min.y) < .0001, kind + ' sits on the floor')
+    }
+  } finally {
+    disposeDirectorScene(stage)
+  }
+})
+
+test('moving an elevated or sunken asset grounds the whole scaled model while Y permits lifting it', () => {
+  for (const { kind } of DIRECTOR_ASSETS) {
+    for (const scale of [.1, 1, 2.5, 5]) {
+      const asset = { kind, scale }
+      const floor = directorAssetFloorOffset(kind) * scale
+      assert.equal(directorSnapHeight(asset, -3, 'horizontal'), floor)
+      assert.equal(directorSnapHeight(asset, 8, 'horizontal'), floor)
+      assert.equal(directorSnapHeight(asset, -3, 'vertical'), floor)
+      assert.equal(directorSnapHeight(asset, floor + .03, 'vertical'), floor)
+      assert.equal(directorSnapHeight(asset, floor + .25, 'vertical'), floor + .25)
+    }
+  }
+  assert.equal(directorSnapHeight({ kind: 'box' }, 5, 'horizontal'), .7)
+  assert.equal(directorSnapHeight({ kind: 'sphere', scale: 2 }, 0, 'horizontal'), 1.5)
+  assert.equal(directorSnapHeight({ kind: 'cylinder', scale: 2 }, 0, 'horizontal'), 1.65)
+  assert.equal(directorSnapHeight({ kind: 'person', scale: 2 }, 5, 'horizontal'), 0)
+})
+
+test('director sets use metres and place new objects clear of scaled, rotated objects', () => {
+  const stage = createDirectorScene()
+  const groups = []
+  try {
+    for (const kind of ['person', 'car', 'person-child', 'bus', 'house', 'bench'] as const) {
+      const model = makeDirectorMesh({ id: kind, kind, position: [0, 0, 0] })
+      stage.add(model)
+      const size = new Box3().setFromObject(model).getSize(new Vector3())
+      if (kind === 'person') assert.ok(Math.abs(size.y - 1.75) < .03)
+      if (kind === 'car') assert.ok(Math.abs(size.x - 4.45) < .1 && Math.abs(size.y - 1.46) < .08)
+      if (kind === 'person-child') assert.ok(Math.abs(size.y - 1.23) < .03)
+      model.position.fromArray(placeDirectorAsset(model, groups))
+      const bounds = new Box3().setFromObject(model)
+      assert.ok(groups.every(other => !bounds.intersectsBox(new Box3().setFromObject(other))))
+      model.rotation.y = .27
+      model.scale.setScalar(1.24)
+      groups.push(model)
     }
   } finally {
     disposeDirectorScene(stage)

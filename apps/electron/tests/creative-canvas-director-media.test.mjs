@@ -67,7 +67,74 @@ function connectCdp (page) {
   return { open, websocket, call, evaluate }
 }
 
-test('Electron previews and restores AI staging, then exports and decodes a director WebM', { timeout: 120_000 }, async () => {
+async function checkFloorSnapping (cdp, clickButton) {
+  const snapButton = '.director-floor-snap'
+  assert.equal(await cdp.evaluate("document.querySelector('.director-floor-snap').getAttribute('aria-pressed')"), 'true')
+  const coords = () => cdp.evaluate("Array.from(document.querySelectorAll('.director-axis-field input'), input => input.valueAsNumber)")
+  const dragBox = async (heightRatio, modifiers = 0) => {
+    const { x, y } = await cdp.evaluate(`(() => {
+      const rect = document.querySelector('.director-viewport canvas').getBoundingClientRect()
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height * ${heightRatio} }
+    })()`)
+    const mouse = (type, dx, buttons) => cdp.call('Input.dispatchMouseEvent', {
+      type, x: x + dx, y, modifiers, button: 'left', buttons, clickCount: 1,
+    })
+    await mouse('mousePressed', 0, 1)
+    await mouse('mouseMoved', 14, 1)
+    await mouse('mouseReleased', 14, 0)
+  }
+  // The fixture box starts half submerged. A real canvas drag hits its
+  // child mesh and must place the root at half the box height.
+  await dragBox(.57)
+  const moved = await coords()
+  assert.equal(moved[1], .7)
+  assert.ok(Math.abs(moved[0]) > .01)
+  const setAxis = (index, value) => cdp.evaluate(`(() => {
+    const input = document.querySelectorAll('.director-axis-field input')[${index}]
+    input.value = ${value}
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  await setAxis(1, 1.5)
+  assert.equal((await coords())[1], 1.5)
+  await setAxis(1, .73)
+  assert.equal((await coords())[1], .7)
+  await setAxis(1, -.4)
+  assert.equal((await coords())[1], .7)
+  await clickButton(snapButton)
+  await setAxis(1, -.4)
+  assert.equal((await coords())[1], -.4)
+  await clickButton(snapButton)
+  await setAxis(0, 0)
+  await setAxis(2, 0)
+  await setAxis(1, 1.5)
+  const deselect = () => cdp.evaluate(`(() => {
+    const assets = document.querySelector('.director-object-tools select')
+    assets.value = ''
+    assets.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  await deselect()
+  await dragBox(.38, 1)
+  assert.equal((await coords())[1], 1.5, 'holding Alt keeps the raised box at its current height')
+  assert.ok(Math.abs((await coords())[0]) > .01)
+  await deselect()
+  await dragBox(.38)
+  assert.equal((await coords())[1], .7, 'releasing Alt restores floor snapping for elevated objects')
+
+  await clickButton('.director-keyframe-marker')
+  await setAxis(1, 2)
+  await cdp.evaluate("[...document.querySelectorAll('.director-timeline-controls button')].find(button => button.textContent.trim() === 'Replace keyframe').click()")
+  await setAxis(0, -.5)
+  assert.equal((await coords())[1], .7)
+  await cdp.evaluate(`(() => {
+    const scale = document.querySelector('.director-object-panel input[type=range][max="5"]')
+    scale.value = 2
+    scale.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  assert.equal((await coords())[1], 1.4, 'resizing a grounded object keeps the base on the floor')
+}
+
+test('Electron previews and restores AI staging, snaps assets to the floor, then exports and decodes a director WebM', { timeout: 120_000 }, async () => {
   const vite = await createServer({
     root,
     logLevel: 'error',
@@ -108,9 +175,15 @@ test('Electron previews and restores AI staging, then exports and decodes a dire
     await waitFor('Boolean(window.__directorMediaTestReady && document.querySelector(".director-viewport canvas"))', 'mounting the director renderer')
     const clickButton = selector => cdp.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
     const keyCount = "document.querySelectorAll('.director-keyframe-marker').length"
-    assert.equal(await cdp.evaluate("document.querySelector('.director-ai textarea').value"), 'Follow the lead across the street.')
-    assert.match(await cdp.evaluate("document.querySelector('.director-ai-model').textContent"), /Test model/)
-    await clickButton('.director-ai-generate')
+    await waitFor("Boolean(document.querySelector('.director-dialog .test-composer .director-ai'))", 'moving the shared composer inside the director')
+    assert.equal(await cdp.evaluate("document.querySelectorAll('textarea').length"), 1)
+    assert.equal(await cdp.evaluate("(window.__composer = document.querySelector('.test-composer textarea')).value"), 'Follow the lead across the street.')
+    assert.equal(await cdp.evaluate("document.querySelector('.test-composer > button').textContent"), 'Preview staging')
+    await clickButton('.director-ai-ideas button')
+    await clickButton('.director-tabs button:nth-child(2)')
+    assert.match(await cdp.evaluate("window.__composer.value"), /Track the lead/)
+    await clickButton('.director-ai-ideas button')
+    await clickButton('.test-composer > button')
     await waitFor("document.querySelector('.director-ai [role=alert]')?.textContent.includes('Invalid scene')", 'rejecting an unusable AI proposal')
     const direction = await cdp.evaluate('JSON.parse(window.__directorMediaTest.directions[0])')
     assert.equal(direction.request, 'Follow the lead across the street.')
@@ -122,10 +195,20 @@ test('Electron previews and restores AI staging, then exports and decodes a dire
       keyframes: [0, 2, 4].map(time => ({ time, pose: direction.scene.pose, objects: { lead: [time, 0, 0] } })),
     }
     await cdp.evaluate(`window.__directorMediaTest.suggestion = ${JSON.stringify(JSON.stringify(proposal))}`)
-    await clickButton('.director-ai-generate')
+    await clickButton('.test-composer > button')
     await waitFor("document.querySelector('.director-ai img')?.naturalWidth === 1280", 'rendering a local AI staging preview')
     const preview = await cdp.evaluate("document.querySelector('.director-ai img').src")
     assert.equal(await cdp.evaluate(keyCount), 2, 'preview leaves the original scene intact')
+    await cdp.evaluate(`(() => {
+      window.__composer.value = 'Soften the key light'
+      window.__composer.dispatchEvent(new Event('input', { bubbles: true }))
+      window.__directorMediaTest.suggestion = 'invalid'
+    })()`)
+    await clickButton('.test-composer > button')
+    await waitFor("document.querySelector('.director-ai [role=alert]')?.textContent.includes('Invalid scene')", 'rejecting a failed refinement')
+    assert.equal(await cdp.evaluate('JSON.parse(window.__directorMediaTest.directions[2]).scene.objects[0].id'), 'lead')
+    assert.equal(await cdp.evaluate("document.querySelector('.director-ai img').src"), preview, 'keep prior staging available')
+    assert.equal(await cdp.evaluate("document.querySelector('.test-composer textarea') === window.__composer"), true)
     await clickButton('.director-ai-apply')
     await waitFor(`${keyCount} === 3`, 'applying AI motion keys')
     assert.equal(await cdp.evaluate("document.querySelector('.director-object-tools select').options[1].value"), 'lead')
@@ -137,11 +220,25 @@ test('Electron previews and restores AI staging, then exports and decodes a dire
     assert.equal(await cdp.evaluate("document.querySelector('.director-object-tools select').options[1].value"), 'preview_asset')
     assert.equal(await cdp.evaluate("document.querySelector('.director-lighting input').value"), '1')
     assert.equal(await cdp.evaluate("document.querySelector('.director-duration input').value"), '0.5')
+    const turns = await cdp.evaluate('window.__directorMediaTest.turns')
+    assert.equal(turns.length, 5)
+    assert.equal(turns[0].scope, 'AI director · Opening shot')
+    assert.match(turns[0].error, /Invalid scene/)
+    assert.equal(turns[1].prompt, 'Follow the lead across the street.')
+    assert.match(turns[1].reply, /3 keyframes/)
+    assert.equal(turns[2].prompt, 'Soften the key light')
+    assert.match(turns[3].reply, /applied/i)
+    assert.match(turns[4].reply, /restored/i)
     assert.equal(await cdp.evaluate("window.__directorMediaTest.captureCount"), 0, 'AI staging never submits video exports')
-    await clickButton('.director-tabs button:nth-child(2)')
+    await checkFloorSnapping(cdp, clickButton)
+    await clickButton('.director-tabs button:first-child')
     assert.equal(await cdp.evaluate("MediaRecorder.isTypeSupported('video/webm')"), true, 'Electron must support WebM recording for this regression test')
     await cdp.evaluate("[...document.querySelectorAll('.director-dialog button')].find(button => button.textContent.trim() === 'Export animation video to canvas').click()")
     await waitFor('window.__directorMediaTest.captureCount === 1 && Boolean(document.querySelector(".director-video-preview"))', 'exporting and previewing the director WebM')
+    const exported = await cdp.evaluate('JSON.parse(window.__directorMediaTest.capturedState)')
+    assert.equal(exported.objects[0].position[1], 1.4)
+    assert.deepEqual(exported.keyframes.map(key => key.objects.preview_asset[1]), [2, 1.4], 'unrecorded movement leaves the raised keyframe intact')
+    assert.equal(await cdp.evaluate("document.querySelector('.test-composer').getAttribute('aria-expanded')"), 'false')
     await waitFor('(() => { const video = document.querySelector(".director-video-preview"); return video?.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth === 1280 && video.videoHeight === 720 })()', 'decoding director video frames in Electron')
 
     const playback = await cdp.evaluate(`(async () => {
@@ -190,6 +287,8 @@ test('Electron previews and restores AI staging, then exports and decodes a dire
     assert.equal(await cdp.evaluate('window.__directorMediaTest.captureCount'), 1, 'the existing capture-video event is emitted once')
     await cdp.evaluate("document.querySelector('.director-video-preview').dispatchEvent(new Event('error'))")
     assert.match(await cdp.evaluate("document.querySelector('[role=status]').textContent"), /could not play/i, 'decoder failures receive director preview feedback')
+    await clickButton('.director-preview-overlay button')
+    assert.equal(await cdp.evaluate("document.querySelector('.test-composer').getAttribute('aria-expanded')"), 'true')
 
     await cdp.evaluate(`(() => {
       const select = document.querySelector('.director-view-tools select')
@@ -220,6 +319,8 @@ test('Electron previews and restores AI staging, then exports and decodes a dire
     }
     await cdp.evaluate("document.querySelector('.director-dialog header button').click()")
     await waitFor('!document.querySelector(".director-dialog") && window.__directorMediaTest.revokedUrls.includes(' + JSON.stringify(playback.previewUrl) + ')', 'disposing the director preview URL')
+    assert.equal(await cdp.evaluate("document.querySelector('.test-composer textarea') === window.__composer && window.__composer.value"), 'Canvas draft')
+    assert.equal(await cdp.evaluate("Boolean(document.querySelector('.director-ai'))"), false)
 
     console.log(`Director WebM decoded in Electron: ${playback.mime}, ${playback.width}x${playback.height}, ${playback.duration.toFixed(2)}s`)
   } finally {

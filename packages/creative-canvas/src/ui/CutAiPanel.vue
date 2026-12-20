@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, Film, Image as ImageIcon, LoaderCircle, Music2, Pause, Play, RefreshCw, Sparkles, X } from '@lucide/vue'
+import { Check, Film, Image as ImageIcon, Music2, Pause, Play, RefreshCw } from '@lucide/vue'
 import CutMonitor from './CutMonitor.vue'
+import { useCanvasAssistant, useCanvasAssistantTask } from './use-canvas-assistant'
 import { formatTime, useCutPlayback } from './use-cut-playback'
 import { useCanvasHost } from '../host-ui'
 import type { CanvasNode, SequenceMix } from '../document'
@@ -14,6 +15,8 @@ import { cutContext, planCut } from '../cut-ai'
 import type { CutPlan, PlannedClip } from '../cut-ai'
 
 const props = defineProps<{
+  modelValue: string
+  mainPlaying: boolean
   aspect: SequenceMix['aspect']
   music?: { src: string; volume: number }
   nodes: CanvasNode[]
@@ -21,31 +24,74 @@ const props = defineProps<{
   durations: ReadonlyMap<string, number>
   askAI: AskCanvasAI
   languageModel?: string
-  initialBrief?: string
   busy: boolean
 }>()
-const emit = defineEmits<{ close: []; apply: [placements: Placement[]] }>()
-const { ui: { UiButton, UiInput, UiTextarea } } = useCanvasHost()
+const emit = defineEmits<{
+  'update:modelValue': [text: string]
+  'preview-play': []
+  close: []
+  apply: [placements: Placement[]]
+}>()
+const { ui: { UiButton, UiInput } } = useCanvasHost()
 const { locale } = useI18n()
 const zh = computed(() => locale.value.startsWith('zh'))
 const say = (cn: string, en: string) => zh.value ? cn : en
-const panel = ref<HTMLElement>()
-const brief = ref(props.initialBrief ?? '')
+const brief = computed({ get: () => props.modelValue, set: text => emit('update:modelValue', text) })
 const pending = ref(false)
 const error = ref('')
 const preview = shallowRef<CutPlan>()
+const feedback = ref('')
+const editing = ref(false)
+const revising = computed(() => !!preview.value && !editing.value)
+const prompt = computed({
+  get: () => revising.value ? feedback.value : brief.value,
+  set: text => {
+    if (revising.value) feedback.value = text
+    else brief.value = text
+  },
+})
+type CutRequest = { prompt: string; originalRequest?: string; previous?: CutPlan }
+const lastRequest = shallowRef<CutRequest>()
+let previewBrief = ''
 // Preview the same resolved placements used by the real monitor, without
 // touching the project, history or original selection.
-const proposed = computed(() => buildTimeline((preview.value?.clips ?? []).map(({ node, cut }, index) => ({
-  node, edge: { id: String(index), from: node.id, to: 'preview', role: 'sequence', cut },
-  references: [], motionReferences: [], videoReferences: [],
-})), props.durations))
+function previewItems (plan?: CutPlan): StoryboardItem[] {
+  return (plan?.clips ?? []).map(({ node, cut }, index) => ({
+    node, edge: { id: String(index), from: node.id, to: 'preview', role: 'sequence', cut },
+    references: [], motionReferences: [], videoReferences: [],
+  }))
+}
+const proposed = computed(() => buildTimeline(previewItems(preview.value), props.durations))
 const { position, playing, pause, toggle, seek } = useCutPlayback(() => proposed.value.total)
 const context = computed(() => cutContext(props.nodes, props.items, props.durations))
 const loading = computed(() => props.nodes.filter(node => playableMedia(node) && node.kind !== 'image' && !props.durations.has(node.src!)).length)
 const pictures = computed(() => context.value.assets.filter(asset => asset.kind !== 'audio').length)
 const locked = computed(() => props.busy || pending.value)
-const canPlan = computed(() => !locked.value && !loading.value && !!brief.value.trim() && !!pictures.value)
+const ready = computed(() => !locked.value && !loading.value && !!pictures.value)
+const canPlan = computed(() => ready.value && !!prompt.value.trim())
+const canRetry = computed(() => ready.value && !!lastRequest.value &&
+  (!prompt.value.trim() || prompt.value.trim() === lastRequest.value.prompt))
+const scope = () => say('AI 剪辑', 'AI edit')
+const { target, focus, record } = useCanvasAssistantTask({
+  mode: 'cut',
+  title: scope,
+  prompt,
+  placeholder: () => revising.value ? say('继续调整这版剪辑，例如把开头缩短一秒…', 'Revise the edit, e.g. shorten the opening by a second…')
+    : say('描述剪辑要求，例如保留开头，加快中段节奏…', 'Describe your edit, e.g. keep the opening and tighten the middle…'),
+  sendLabel: () => pending.value ? say('正在编排…', 'Planning…') : revising.value ? say('调整剪辑', 'Revise edit') : say('生成剪辑方案', 'Preview edit'),
+  maxLength: 4000,
+  disabled: () => locked.value,
+  canSend: () => canPlan.value,
+  pending: () => pending.value,
+  submit: plan,
+  close,
+})
+// The original timeline stays editable beside the proposed cut. Only one
+// player can run at a time, and a hidden preview must not keep playing audio.
+watch(playing, active => { if (active) emit('preview-play') })
+watch([() => props.mainPlaying, useCanvasAssistant().collapsed], ([main, hidden]) => {
+  if (main || hidden) pause()
+})
 const suggestions = computed(() => {
   const list = [
     [say('15 秒预告', '15s trailer'), say('剪成一支约 15 秒的预告片。开头用最有吸引力的画面，中段加快节奏，结尾多停留一秒。', 'Make a 15-second trailer. Open with the strongest shot, speed up in the middle and hold the last shot an extra second.')],
@@ -72,40 +118,70 @@ function settings ({ node, cut }: PlannedClip) {
 }
 
 let serial = 0
-function reset () {
-  seek(0)
+function cancel () {
   serial++
   pending.value = false
+  pause()
+}
+function reset () {
+  cancel()
+  seek(0)
   preview.value = undefined
+  lastRequest.value = undefined
+  editing.value = false
+  feedback.value = ''
   error.value = ''
 }
-function edit (value = brief.value) {
-  reset()
-  brief.value = value
-  void nextTick(() => panel.value?.querySelector('textarea')?.focus())
+function edit (value?: string) {
+  if (locked.value) return
+  pause()
+  if (value !== undefined) brief.value = value
+  else editing.value = !editing.value
+  error.value = ''
+  focus()
 }
 function close () {
   reset()
   emit('close')
 }
-async function plan () {
+function plan () {
   if (!canPlan.value) return
-  reset()
-  const request = serial
+  return generate({ prompt: prompt.value.trim(), ...(revising.value && { previous: preview.value, originalRequest: previewBrief }) })
+}
+function retry () {
+  if (canRetry.value && lastRequest.value) return generate(lastRequest.value)
+}
+async function generate (attempt: CutRequest) {
+  const request = ++serial
+  pause()
+  lastRequest.value = attempt
   pending.value = true
-  panel.value?.focus()
+  error.value = ''
+  const { prompt: text, previous, originalRequest } = attempt
   try {
-    const result = await planCut(props.askAI, brief.value, context.value, zh.value)
-    if (request === serial) preview.value = result
+    // Resolve clip aliases again. The preview itself contains local media URLs.
+    const source = previous ? cutContext(props.nodes, previewItems(previous), props.durations) : context.value
+    const result = await planCut(props.askAI, text, source, zh.value, originalRequest)
+    if (request !== serial) return
+    seek(0)
+    preview.value = result
+    previewBrief = originalRequest ?? text
+    feedback.value = ''
+    editing.value = false
+    const length = time(result.total)
+    record(text, say(`已编排 ${result.clips.length} 个片段，共 ${length}。`, `Preview ready with ${result.clips.length} clips over ${length}.`), scope())
   } catch (reason) {
-    if (request === serial) error.value = reason instanceof Error ? reason.message : String(reason)
+    if (request !== serial) return
+    error.value = reason instanceof Error ? reason.message : String(reason)
+    record(text, '', scope(), error.value)
   } finally {
     if (request === serial) pending.value = false
   }
 }
 function apply () {
-  if (!preview.value || locked.value) return
-  const { clips } = preview.value
+  if (!preview.value || props.busy) return
+  const { clips, total } = preview.value
+  record(say('应用剪辑方案', 'Apply edit'), say(`时间线已更新，共 ${clips.length} 段，时长 ${time(total)}。`, `Updated the timeline with ${clips.length} clips over ${time(total)}.`), scope())
   reset()
   emit('apply', clips)
 }
@@ -116,75 +192,36 @@ function apply () {
 const signature = computed(() => {
   const { assets, current, sources } = context.value
   return JSON.stringify([assets, current, [...sources.values()].map(({ node }) => [node.id, node.src]),
-    props.items.map(({ edge }) => [edge.id, edge.cut]), props.languageModel, props.aspect, props.music])
+    props.items.map(({ edge }) => [edge.id, edge.cut]), props.aspect, props.music])
 })
-watch([signature, () => props.busy], () => {
-  if (!pending.value && !preview.value) return
+watch(signature, () => {
+  if (!pending.value && !preview.value && !lastRequest.value) return
   reset()
   error.value = say('素材或剪辑已改变，请重新生成方案。', 'The edit context changed. Generate a new preview.')
 })
-function keydown (event: KeyboardEvent) {
-  if (event.isComposing) return
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    close()
-  } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && event.target instanceof HTMLTextAreaElement) {
-    event.preventDefault()
-    void plan()
-  } else if (event.key === 'Tab' && panel.value) {
-    const tabs = panel.value.querySelectorAll<HTMLElement>('button:enabled,textarea:enabled,input:enabled,[tabindex="0"]')
-    const first = tabs[0]
-    const last = tabs[tabs.length - 1]
-    if (event.target === panel.value || event.target === (event.shiftKey ? first : last)) {
-      event.preventDefault()
-      ;(event.shiftKey ? last : first)?.focus()
-    }
-  }
-}
-let previous: HTMLElement | undefined
-onMounted(() => {
-  if (document.activeElement instanceof HTMLElement) previous = document.activeElement
-  panel.value?.querySelector('textarea')?.focus()
+watch([() => props.languageModel, () => props.busy, zh], () => {
+  if (!pending.value) return
+  cancel()
+  error.value = say('创作设置已变化，请重试。', 'The setup changed. Try again.')
 })
-onDeactivated(reset)
-onBeforeUnmount(() => {
-  reset()
-  previous?.focus({ preventScroll: true })
-})
+onDeactivated(cancel)
+onBeforeUnmount(reset)
 </script>
 
 <template>
-  <div class="cut-ai-shade" @click.self="close" @keydown.stop="keydown">
-    <section ref="panel" class="cut-ai-panel" :class="{ reviewing: preview }" role="dialog" aria-modal="true" :aria-label="say('AI 剪辑', 'AI edit')" tabindex="-1">
-      <header>
-        <Sparkles :size="18" />
-        <h2>{{ preview ? say('剪辑方案预览', 'Edit preview') : say('AI 剪辑', 'AI edit') }}</h2>
-        <small v-if="preview" role="status">{{ say(preview.clips.length + ' 段', preview.clips.length + ' clips') }} · {{ time(preview.total) }}</small>
-        <small v-else>{{ say(context.assets.length + ' 份可用素材', context.assets.length + ' assets') }} · {{ say('当前 ' + items.length + ' 段', items.length + ' clips') }}</small>
-        <UiButton class="cut-ai-close" variant="ghost" size="icon-xs" :aria-label="say('关闭', 'Close')" @click="close"><X /></UiButton>
-      </header>
-      <template v-if="!preview">
-        <div class="request" :aria-busy="pending">
-          <UiTextarea as-child><textarea v-model="brief" class="cut-ai-brief" rows="4" maxlength="4000" :readonly="locked" :aria-label="say('剪辑要求', 'Editing instructions')"
-            :placeholder="say('例如，保留开头，把中间剪得更紧凑，最后 3 秒在右下角加一个画中画。', 'Keep the opening, tighten the middle and add a picture-in-picture in the lower right for the final 3 seconds.')" /></UiTextarea>
+  <Teleport v-if="target" :to="target">
+    <section class="cut-ai-panel" :aria-busy="pending">
+      <template v-if="!revising">
+        <div class="request">
           <div class="suggestions">
-            <UiButton v-if="initialBrief && brief !== initialBrief" variant="secondary" size="xs" :disabled="locked" @click="edit(initialBrief)">{{ say('恢复剪辑建议', 'Restore edit notes') }}</UiButton>
             <UiButton v-for="[label, text] in suggestions" :key="label" variant="secondary" size="xs" :disabled="locked" @click="edit(text)">{{ label }}</UiButton>
           </div>
           <p v-if="loading" role="status">{{ say('正在读取 ' + loading + ' 份素材的时长…', 'Reading durations for ' + loading + ' sources…') }}</p>
           <p v-else-if="!pictures">{{ say('请先添加图片或等待视频加载完成。', 'Add an image or wait for a video to load.') }}</p>
-          <p v-else>{{ say('模型只接收剪辑要求、素材标题与描述、时长和剪辑参数。调用语言模型可能收费。', 'The model receives your request, media titles and descriptions, durations and edit settings. Model fees may apply.') }}</p>
-          <p v-if="error" role="alert">{{ error }}</p>
+          <p v-else>{{ say(context.assets.length + ' 份可用素材', context.assets.length + ' assets') }} · {{ say('当前 ' + items.length + ' 段', items.length + ' clips') }} · {{ say('只发送文字与剪辑参数，模型可能收费。', 'Text and edit settings only. Model fees may apply.') }}</p>
         </div>
-        <footer>
-          <small :title="languageModel">{{ languageModel || say('请在供应商设置中启用语言模型', 'Enable a language model in provider settings') }}</small>
-          <UiButton variant="default" size="sm" class="cut-ai-plan" :disabled="!canPlan" @click="plan">
-            <LoaderCircle v-if="pending" class="spin" /><RefreshCw v-else-if="error" /><Sparkles v-else />
-            {{ pending ? say('正在编排…', 'Planning…') : error ? say('重试', 'Retry') : say('生成剪辑方案', 'Preview edit') }}
-          </UiButton>
-        </footer>
       </template>
-      <template v-else>
+      <template v-if="preview">
         <div class="review-body">
           <div class="review-player">
             <CutMonitor :clips="proposed.clips" :total="proposed.total" :position="position" :playing="playing"
@@ -194,9 +231,8 @@ onBeforeUnmount(() => {
                 <Pause v-if="playing" /><Play v-else />
               </UiButton>
               <UiInput as-child><input type="range" min="0" :max="proposed.total" step="0.001" :value="position" :aria-label="say('试看位置', 'Preview position')" @input="seek(($event.target as HTMLInputElement).valueAsNumber)"></UiInput>
-              <output>{{ formatTime(position) }}</output>
+              <output>{{ formatTime(position) }} / {{ formatTime(preview.total) }}</output>
             </div>
-            <p v-if="error" role="alert">{{ error }}</p>
           </div>
           <ol class="cut-ai-preview" tabindex="0" :aria-label="say('拟采用的片段', 'Proposed clips')">
             <li v-for="(clip, index) in preview.clips" :key="index">
@@ -214,58 +250,36 @@ onBeforeUnmount(() => {
             </li>
           </ol>
         </div>
-        <p class="notice">{{ say('应用后将替换当前时间线的全部片段，保留原素材、画幅和循环配乐。', 'Applying replaces all clips on this timeline. Original media, aspect ratio and looping music are preserved.') }}</p>
-        <footer>
-          <UiButton variant="ghost" size="sm" :disabled="locked" @click="edit()">{{ say('修改要求', 'Edit request') }}</UiButton>
-          <UiButton variant="secondary" size="sm" class="cut-ai-retry" :disabled="!canPlan" @click="plan"><RefreshCw />{{ say('重新生成', 'Retry') }}</UiButton>
-          <UiButton variant="default" size="sm" class="cut-ai-apply" :disabled="locked" @click="apply"><Check />{{ items.length ? say('替换时间线', 'Replace timeline') : say('应用方案', 'Apply edit') }}</UiButton>
-        </footer>
+        <p v-if="items.length" class="notice">{{ say('应用后会替换全部片段，保留原素材、画幅和配乐。', 'Replaces all clips. Keeps source media, aspect ratio and music.') }}</p>
       </template>
+      <p v-if="error" role="alert">{{ error }}</p>
+      <footer v-if="preview || (error && lastRequest)">
+        <UiButton v-if="preview" variant="ghost" size="xs" :disabled="locked" @click="edit()">{{ editing ? say('继续调整', 'Revise edit') : say('修改原要求', 'Edit request') }}</UiButton>
+        <UiButton v-if="lastRequest && (!editing || error)" variant="ghost" size="xs" class="cut-ai-retry" :disabled="!canRetry" @click="retry"><RefreshCw />{{ say('重试', 'Retry') }}</UiButton>
+        <UiButton v-if="preview" variant="default" size="xs" class="cut-ai-apply" :disabled="busy" @click="apply"><Check />{{ items.length ? say('替换时间线', 'Replace timeline') : say('应用方案', 'Apply edit') }}</UiButton>
+      </footer>
     </section>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
-.cut-ai-shade { position: absolute; inset: 0; z-index: 20; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; padding: 12px; background: #0b0e1759; }
-.cut-ai-panel { display: flex; flex-direction: column; width: min(590px, 100%); max-height: 100%; min-height: 0; min-width: 0; overflow: auto; border-radius: 14px; background: var(--ui-surface); border: 1px solid var(--ui-stroke); box-shadow: var(--ui-shadow-floating); color: var(--ui-ink); font-size: 13px; outline: none; }
-header, footer, .suggestions, b { display: flex; gap: 8px; align-items: center; }
-header, footer { padding: 14px 18px; }
-header > svg { color: var(--ui-accent-ink); }
-h2, p, ol { margin: 0; }
-h2 { font-size: 16px; font-weight: 600; }
-.cut-ai-close, footer > :last-child { margin-left: auto; }
-small, p { font-size: 12px; line-height: 1.6; color: var(--ui-muted); }
-small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
-.request { display: grid; gap: 10px; padding: 0 18px 14px; }
-.request textarea { width: 100%; resize: vertical; min-height: 82px; max-height: 210px; line-height: 1.6; font-size: 14px; }
+.cut-ai-panel { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; padding: 6px 12px; font-size: 13px; }
+footer, .suggestions, b { display: flex; gap: 8px; align-items: center; }
+p, ol { margin: 0; }
+footer > :last-child { margin-left: auto; }
+p { font-size: 12px; line-height: 1.5; color: var(--ui-muted); }
+.request { display: grid; gap: 8px; }
 .suggestions, footer { flex-wrap: wrap; gap: 6px; }
-footer { border-top: 1px solid var(--ui-stroke); }
-footer small { max-width: 54%; }
 p[role=alert] { color: var(--app-danger); overflow-wrap: anywhere; }
-.cut-ai-preview { list-style: none; overflow: auto; min-height: 100px; padding: 0 18px; font-variant-numeric: tabular-nums; background: var(--ui-canvas); }
-.cut-ai-preview li { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: start; gap: 10px; padding-block: 10px; }
+.cut-ai-preview { list-style: none; overflow-y: auto; max-height: 104px; padding: 0; font-variant-numeric: tabular-nums; }
+.cut-ai-preview li { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: start; gap: 8px; padding-block: 6px; }
 li + li { border-top: 1px solid var(--ui-stroke); }
 b { padding: 4px 7px; gap: 5px; border-radius: 5px; font: 12px var(--studio-mono); background: var(--app-accent-soft); color: var(--ui-accent-ink); }
 b.audio { background: var(--ui-field); color: var(--ui-ink); }
 strong { font-weight: 550; overflow-wrap: anywhere; }
-.notice { padding: 12px 18px; }
-.cut-ai-panel.reviewing { width: min(888px, 100%); }
-.review-body { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); min-height: 200px; height: clamp(260px, 42vh, 440px); }
-.review-player { display: flex; flex-direction: column; padding: 0 12px 0 18px; min-height: 0; }
+.review-body { display: grid; gap: 6px; grid-template-columns: minmax(0,1fr); }
+.review-player { display: flex; flex-direction: column; height: clamp(138px, 21vh, 174px); }
 .review-transport { display: flex; gap: 8px; align-items: center; padding: 6px 0; }
 .review-transport input[type=range] { flex: 1; min-width: 0; height: 18px; background: transparent; border: 0; padding: 0; cursor: pointer; accent-color: var(--ui-accent-ink); }
 .review-transport output { font: 12px ui-monospace, monospace; }
-@container cut (max-width: 745px) {
-  .review-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(136px, 1.75fr) minmax(100px, 1fr); min-height: 236px; height: 52vh; }
-  .review-player { padding-inline: 10px; }
-}
-.spin { animation: spin 1s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@container cut (max-width: 465px) {
-  .cut-ai-shade { padding: 6px; }
-  header, footer, .request, .cut-ai-preview, .notice { padding-inline: 10px; }
-  header { flex-wrap: wrap; }
-  header small { order: 1; width: 100%; }
-  footer small { max-width: 100%; width: 100%; }
-}
 </style>

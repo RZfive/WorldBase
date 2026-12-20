@@ -116,7 +116,8 @@ test('video playback stays anchored to the node on the canvas as camera zoom and
     height: 90
   })
   assert.match(source, /class="cc-video-playback" :style="videoPlaybackStyle"/)
-  assert.match(source, /class="cc-video-playback"[\s\S]*?<video[^>]+controls autoplay playsinline/)
+  assert.match(source, /class="cc-video-playback"[\s\S]*?<video[^>]+controls :autoplay="autoplay" playsinline/)
+  assert.match(source, /function playVideo \(id: string, start = true\)/)
   assert.doesNotMatch(workbenchSource, /<video v-if="preview\.kind === 'video'"/)
 })
 

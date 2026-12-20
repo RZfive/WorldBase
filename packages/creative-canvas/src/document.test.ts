@@ -190,6 +190,36 @@ test('round trip preserves validated project, node, and edge data', () => {
   assert.deepEqual(readProjects(), [first, second])
 })
 
+test('older projects retain their media, storyboard, edits and conversation after retiring guide metadata', () => {
+  const project = projectWith('harbor', [
+    validNode('note', 'Harbor', { text: 'A boat arrives. Cut on motion.' }),
+    validNode('frame', 'Opening', { kind: 'image', assetId: 'still', src: 'studio-img://i/still/full' }),
+    validNode('clip', 'Arrival', { kind: 'video', sourceId: 'frame', prompt: 'Track the boat',
+      status: 'success', jobId: 'video-1', src: 'creative-video://video/video-1/source' }),
+    validNode('board', 'Shots', { kind: 'sequence' }),
+    validNode('edit', 'Rough cut', { kind: 'sequence', timeline: true, mix: { aspect: '9:16', volume: .4, musicId: undefined } }),
+    validNode('film', 'Export', { kind: 'video', assetId: 'rendered' }),
+  ], [
+    { id: 'style', from: 'note', to: 'frame', role: 'style' },
+    { id: 'input', from: 'frame', to: 'clip', role: 'first-frame' },
+    { id: 'shot', from: 'clip', to: 'board', role: 'sequence' },
+    { id: 'cut', from: 'clip', to: 'edit', role: 'sequence', cut: { start: 1, end: 4 } },
+    { id: 'export', from: 'edit', to: 'film', role: 'render' },
+  ])
+  storeRaw([{ ...project, conversation: [{ id: 'turn', prompt: 'Create a shot', reply: 'Ready' }], guide: {
+    brief: 'A short film', concept: 'A boat arrives.', edit: 'Cut on motion.', aspect: '9:16',
+    noteId: 'note', boardId: 'board', timelineId: 'edit',
+    steps: [{ kind: 'video', nodeId: 'clip', shot: 1, duration: 4, why: 'Show the boat', check: 'Check framing' }],
+  } }])
+  const [saved] = readProjects()
+  assert.equal('guide' in saved, false)
+  assert.deepEqual(saved.nodes, project.nodes)
+  assert.deepEqual(saved.edges, project.edges)
+  assert.equal(saved.conversation?.[0].reply, 'Ready')
+  assert.ok(writeProjects([saved]))
+  assert.deepEqual(readProjects(), [saved])
+})
+
 test('read drops invalid items and normalizes surviving entities', () => {
   const first = validNode('first', ' First ')
   const zeroSize = validNode('zero', 'Zero', { width: 0, height: 0 })

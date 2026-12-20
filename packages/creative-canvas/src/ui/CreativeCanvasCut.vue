@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronDown, Copy, Download, Film, Image as ImageIcon, Music2, Pause, PencilLine, Play, Plus, Redo2, RotateCcw, SkipBack, SkipForward, Sparkles, Undo2, Upload, Volume2, VolumeX } from '@lucide/vue'
+import { Copy, Download, Film, Image as ImageIcon, Music2, Pause, PencilLine, Play, Plus, Redo2, RotateCcw, SkipBack, SkipForward, Sparkles, Undo2, Upload, Volume2, VolumeX } from '@lucide/vue'
 import { MAX_CLIP_SCALE, type CanvasNode, type SequenceMix, type ShotCut } from '../document'
 import { DEFAULT_MIX, MIN_CUT } from '../storyboard'
 import type { StoryboardItem } from '../storyboard'
@@ -14,6 +14,7 @@ import type { AskCanvasAI } from '../storyboard-ai'
 import CutMonitor from './CutMonitor.vue'
 import CutTimeline from './CutTimeline.vue'
 import CutAiPanel from './CutAiPanel.vue'
+import { useCanvasAssistant } from './use-canvas-assistant'
 import { formatTime as fmt, useCutPlayback } from './use-cut-playback'
 import { useClipDurations } from './use-clip-durations'
 
@@ -28,12 +29,13 @@ const props = defineProps<{
   busy: boolean
   askAI: AskCanvasAI
   languageModel?: string
-  guide?: { brief: string; exported: boolean }
+  scriptDraft?: string
   canUndo: boolean
   canRedo: boolean
 }>()
 const emit = defineEmits<{
   sequence: [id: string]
+  script: [text: string]
   'new-sequence': []
   'copy-sequence': []
   rename: [title: string]
@@ -65,7 +67,15 @@ const nameInput = ref<HTMLInputElement>()
 const renaming = ref(false)
 const tracks = ref<InstanceType<typeof CutTimeline>>()
 const asset = ref<CanvasNode>()
+const assistant = useCanvasAssistant()
 const aiOpen = ref(false)
+const brief = ref(props.scriptDraft ?? '')
+watch(brief, text => emit('script', text))
+function openEdit () {
+  pause()
+  if (aiOpen.value) return assistant.focus()
+  aiOpen.value = true
+}
 const durations = useClipDurations(() => {
   const sources = aiOpen.value ? assets.value : props.items.map(item => item.node)
   return sources.flatMap(node => node.kind !== 'image' && node.src ? [node.src] : [])
@@ -73,7 +83,7 @@ const durations = useClipDurations(() => {
 const error = ref('')
 const progress = ref(0)
 const exporting = ref(false)
-const locked = computed(() => exporting.value || props.suspended || props.busy || aiOpen.value)
+const locked = computed(() => exporting.value || props.suspended || props.busy)
 const download = ref('')
 let controller: AbortController | undefined
 const still = computed(() => props.selected?.node.kind === 'image')
@@ -91,58 +101,6 @@ const canSplit = computed(() => !!current.value && sourceTime.value - current.va
 const hasPicture = computed(() => timeline.value.clips.some(c => !c.audioOnly && !c.disabled && c.opacity))
 const enabled = computed(() => !locked.value && hasPicture.value && !timeline.value.missing && (!mix.value.musicId || music.value))
 const track = computed(() => JSON.stringify([timeline.value.clips, mix.value, music.value?.src]))
-const expandedBrief = ref(false)
-// The renderer keeps recording through gaps, including narration that outlasts
-// the final shot. Check all visible layers before suggesting a trim.
-const guideCheck = computed(() => {
-  const { clips, total, missing } = timeline.value
-  if (!props.guide || missing || !hasPicture.value || error.value || (mix.value.musicId && !music.value)) return
-  const visuals = clips.filter(c => !c.audioOnly && !c.disabled && c.opacity).sort((a, b) => a.offset - b.offset)
-  const threshold = .1 - 1e-9 // One tick on the playback clock, allowing fractional cut times.
-  function gap (start: number, length: number, tail: boolean) {
-    const fix = tail ? say('延长结尾画面或裁短音轨。', 'Extend the last shot or trim the audio.')
-      : say('把后一段向前拖，或补入画面。', 'Drag the next shot earlier or insert a shot.')
-    const hint = say(`从 ${fmt(start)} 起有 ${length.toFixed(1)} 秒黑场。`, `No picture for ${length.toFixed(1)}s at ${fmt(start)}. `) + fix
-    return { hint, action: say('定位黑场', 'Locate gap'), time: start + length / 2, listen: false }
-  }
-  let end = 0
-  for (const clip of visuals) {
-    if (clip.offset - end >= threshold) return gap(end, clip.offset - end, false)
-    end = Math.max(end, clip.offset + clip.length)
-  }
-  if (total - end >= threshold) return gap(end, total - end, true)
-  // A narration clip is trimmed to the planned film length before its true
-  // duration is known. Let the creator listen for an unfinished sentence.
-  for (const clip of clips) {
-    if (!clip.audioOnly || clip.muted || !clip.volume || clip.offset || clip.start || total - clip.end > .1) continue
-    const omitted = (durations.get(clip.src) ?? 0) - clip.end
-    if (omitted < threshold) continue
-    const lane = trackKey(true, clip.track)
-    const hint = say(`${lane} 末尾有 ${omitted.toFixed(1)} 秒未剪入。听听最后一句是否完整。`,
-      `The last ${omitted.toFixed(1)}s of ${lane} are trimmed. Listen for a cut-off line.`)
-    return { hint, action: say('试听片尾', 'Play ending'), time: Math.max(0, clip.end - 3), listen: true }
-  }
-})
-const guideHint = computed(() => {
-  if (exporting.value) return say('合成耗时约等于片长，请保持剪辑页打开。', 'Keep this edit open. Rendering takes about as long as playback.')
-  if (download.value) return say('点击「下载成片」将 WebM 保存到本机。', 'Choose Download to save the WebM file to your device.')
-  if (error.value) return say('请查看时间线上的错误提示，修正后重试。', 'Check the error on the timeline, then fix the issue and retry.')
-  if (timeline.value.missing) return say('等素材加载完成后试看。无法加载的片段可以替换或跳过。', 'Wait for clips to load, then replace or skip any unavailable media.')
-  if (!hasPicture.value) return say('先在画面轨添加素材，确认轨道可见。', 'Add an image or video to a visible video track.')
-  if (mix.value.musicId && !music.value) return say('在「成片设置」里换一首配乐，或选择「无配乐」。', 'Choose another track or None under Output.')
-  if (guideCheck.value) return guideCheck.value.hint
-  if (props.guide?.exported) return say('画布里已有成片。修改后请重新导出。', 'A previous export is on the canvas. Export again after changes.')
-  if (position.value >= timeline.value.total) return say('检查画幅和声音，满意后点「导出视频」。', 'Check framing and sound, then choose Export video.')
-  return say('播放核对节奏，可用「AI 剪辑」微调后导出。', 'Check the pacing, fine-tune with AI edit, then export.')
-})
-function inspectCut () {
-  const check = guideCheck.value
-  if (!check || locked.value) return
-  seek(check.time)
-  if (check.listen) toggle()
-  void nextTick(() => tracks.value?.follow())
-  focusRoom()
-}
 const starts = computed(() => [...new Set([0, ...timeline.value.clips.map(c => c.offset)])].sort((a, b) => a - b))
 const transformFields = computed(() => ({
   scale: say('画面缩放', 'Scale'), opacity: say('不透明度', 'Opacity'), x: say('水平位置', 'Horizontal'), y: say('垂直位置', 'Vertical'),
@@ -355,11 +313,12 @@ watch(track, () => {
 })
 watch(() => props.suspended, value => { if (value) pause() })
 onBeforeUnmount(() => { controller?.abort(); clearDownload() })
+defineExpose({ openEdit })
 </script>
 
 <template>
   <div ref="room" class="cut-room" tabindex="0" @keydown="onKey" :aria-label="say('剪辑，空格播放，方向键微调，I 和 O 设置入出点', 'Edit. Space to play, arrows to nudge, I and O to trim.')">
-    <header class="cut-header" :inert="aiOpen">
+    <header class="cut-header">
       <div class="toolset" :inert="locked">
         <UiInput v-if="renaming" as-child><input ref="nameInput" class="cut-name" :value="sequence.title" maxlength="160"
           :aria-label="say('剪辑名称', 'Edit name')" @blur="commitRename" @keydown.enter="commitRename" @keydown.esc.stop="renaming = false"></UiInput>
@@ -373,7 +332,7 @@ onBeforeUnmount(() => { controller?.abort(); clearDownload() })
         <UiButton variant="ghost" size="icon-xs" :aria-label="say('撤销', 'Undo')" :disabled="!canUndo" @click="emit('history', 'undo')"><Undo2 /></UiButton>
         <UiButton variant="ghost" size="icon-xs" :aria-label="say('重做', 'Redo')" :disabled="!canRedo" @click="emit('history', 'redo')"><Redo2 /></UiButton>
         <i />
-        <UiButton class="ai-edit" variant="secondary" size="sm" @click="pause(); aiOpen = true"><Sparkles />{{ say('AI 剪辑', 'AI edit') }}</UiButton>
+        <UiButton class="ai-edit" variant="secondary" size="sm" :aria-pressed="aiOpen" @click="openEdit"><Sparkles />{{ say('AI 剪辑', 'AI edit') }}</UiButton>
       </div>
       <div v-if="exporting" class="exporting" role="status">
         <progress :value="progress" max="1" /> {{ say('正在合成', 'Rendering') }} {{ Math.floor(progress * 100) }}%
@@ -386,19 +345,6 @@ onBeforeUnmount(() => { controller?.abort(); clearDownload() })
         <UiButton v-else variant="default" size="sm" :disabled="!enabled" :title="say('合成视频并保存到画布和素材库', 'Render and save to canvas and library')" @click="render"><Download />{{ say('导出视频', 'Export video') }}</UiButton>
       </div>
     </header>
-    <section v-if="guide" class="cut-guide" :inert="aiOpen" :aria-label="say('AI 剪辑建议', 'AI edit notes')">
-      <Sparkles :size="15" />
-      <div>
-        <p role="status">{{ guideHint }}</p>
-        <p v-if="!exporting && !download" class="guide-brief" :class="{ expanded: expandedBrief }"><strong>{{ say('剪辑建议', 'Edit notes') }}</strong>{{ guide.brief }}</p>
-      </div>
-      <template v-if="!exporting && !download">
-        <UiButton v-if="guideCheck" variant="secondary" size="xs" :disabled="locked || (guideCheck.listen && playing)" @click="inspectCut">{{ guideCheck.action }}</UiButton>
-        <UiButton variant="ghost" size="icon-xs" :aria-expanded="expandedBrief"
-          :aria-label="expandedBrief ? say('收起剪辑建议', 'Collapse edit notes') : say('展开剪辑建议', 'Expand edit notes')"
-          @click="expandedBrief = !expandedBrief"><ChevronDown /></UiButton>
-      </template>
-    </section>
     <section class="cut-body" :inert="locked">
       <aside class="cut-shelf">
         <div class="line">
@@ -543,8 +489,8 @@ onBeforeUnmount(() => { controller?.abort(); clearDownload() })
         </UiButton>
       </div>
     </CutTimeline>
-    <CutAiPanel v-if="aiOpen" :aspect="mix.aspect" :music="soundtrack" :nodes="nodes" :items="items" :durations="durations" :ask-a-i="askAI"
-      :language-model="languageModel" :initial-brief="guide?.brief" :busy="busy || exporting" @apply="applyPlan" @close="aiOpen = false; focusRoom()" />
+    <CutAiPanel v-if="aiOpen" v-model="brief" :main-playing="playing" @preview-play="pause" :aspect="mix.aspect" :music="soundtrack" :nodes="nodes" :items="items" :durations="durations" :ask-a-i="askAI"
+      :language-model="languageModel" :busy="busy || exporting || suspended" @apply="applyPlan" @close="aiOpen = false" />
   </div>
 </template>
 
@@ -553,13 +499,6 @@ onBeforeUnmount(() => { controller?.abort(); clearDownload() })
 .cut-header { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; padding: 7px 14px; border-bottom: 1px solid var(--ui-stroke); }
 .cut-header :deep(.cut-name) { width: clamp(100px, 16cqi, 205px); height: 30px; padding-left: 6px; font-weight: 550; background: transparent; }
 .cut-header :deep(.cut-name:hover) { background: var(--ui-field); }
-.cut-guide { display: flex; align-items: flex-start; gap: 9px; flex: none; max-height: 22%; padding: 7px 14px; font-size: 12px; background: var(--studio-selection); border-bottom: 1px solid var(--ui-stroke); }
-.cut-guide > svg { flex: none; margin-top: 2px; color: var(--ui-accent-ink); }
-.cut-guide > div { flex: 1; align-self: stretch; overflow: auto; overflow-wrap: anywhere; scrollbar-width: thin; }
-.guide-brief { color: var(--ui-muted); white-space: pre-wrap; }
-.guide-brief strong { margin-right: 6px; color: var(--ui-accent-ink); font-weight: 550; }
-.guide-brief:not(.expanded) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cut-guide [aria-expanded=true] svg { transform: rotate(180deg); }
 .cut-body { display: grid; grid-template-columns: clamp(220px, 22cqi, 315px) minmax(0, 1fr) clamp(236px, 22cqi, 300px); min-height: 0; flex: 1; }
 .cut-shelf { display: flex; flex-direction: column; padding: 12px 14px; gap: 10px; min-height: 0; border-right: 1px solid var(--ui-stroke); overflow: auto; }
 .cut-shelf :deep([data-native-select-trigger]) { width: 100%; font-size: 12px; height: 30px; }
@@ -633,22 +572,17 @@ input[type=range] { display: block; height: 16px; flex: none; padding: 0; cursor
 @container cut (max-width: 685px) {
   .cut-body { grid-template-columns: minmax(0, 1fr) 195px; grid-template-rows: auto minmax(0, 1fr); }
   .cut-shelf { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 168px) minmax(0, 1fr); align-items: center; padding-block: 6px; border-bottom: 1px solid var(--ui-stroke); }
-  .cut-guide + .cut-body { grid-template-rows: minmax(135px, 1fr) minmax(88px, max-content); overflow-y: auto; }
-  .cut-guide + .cut-body .cut-shelf { grid-row: 2; border-top: 1px solid var(--ui-stroke); }
   .cut-shelf .asset-grid { grid-row: 1 / 3; grid-column: 2; display: flex; overflow-x: auto; min-height: 0; }
   .cut-shelf:has(.asset-grid) p { display: none; }
   .cut-asset { flex: 0 0 82px; }
   .format { display: none; }
-  .cut-header, .cut-guide { padding-inline: 8px; gap: 6px; }
+  .cut-header { padding-inline: 8px; gap: 6px; }
   .cut-header > .line { margin-left: auto; }
 }
 @container cut (max-width: 480px) {
   .toolset { gap: 2px; }
   .toolset i { display: none; }
   .cut-body { display: block; overflow: auto; }
-  .cut-guide + .cut-body { display: flex; flex-direction: column; }
-  .cut-guide + .cut-body > * { flex: none; }
-  .cut-guide + .cut-body .screen { order: -1; height: clamp(175px, 64cqi, 255px); }
   .screen { height: 260px; }
   .trim-panel { overflow: visible; }
 }

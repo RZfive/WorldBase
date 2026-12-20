@@ -81,30 +81,6 @@ export interface CanvasProject {
   revision: number
   conversation?: CanvasConversationTurn[]
   agentPermission?: 'review' | 'auto'
-  guide?: CanvasGuide
-}
-
-// Keep the teaching notes alongside references to real, editable canvas nodes.
-// Job status, prompts and the exported video remain owned by the graph.
-export interface CanvasGuide {
-  brief: string
-  concept: string
-  edit: string
-  aspect: '16:9' | '9:16'
-  noteId: string
-  boardId?: string
-  timelineId?: string
-  steps: GuideStep[]
-}
-
-export interface GuideStep {
-  nodeId: string
-  kind: 'image' | 'video' | 'audio'
-  shot: number
-  duration: number
-  why: string
-  check: string
-  reviewedJob?: string
 }
 
 export interface CanvasConversationTurn {
@@ -419,39 +395,6 @@ function applyMediaSettings (node: CanvasNode, value: UnknownRecord | Partial<Ca
   }
 }
 
-function normalizedGuide (value: unknown, nodes: CanvasNode[]): CanvasGuide | undefined {
-  if (!isRecord(value) || !Array.isArray(value.steps) || value.steps.length > 17) return
-  const brief = shortString(value.brief, MAX_TEXT_LENGTH)
-  const concept = shortString(value.concept, 800)
-  const edit = shortString(value.edit, 2000)
-  const noteId = requiredId(value.noteId)
-  if (!brief || !concept || !edit || !noteId) return
-  const byId = new Map(nodes.map(node => [node.id, node]))
-  const seen = new Set<string>()
-  const steps: GuideStep[] = []
-  for (const item of value.steps) {
-    if (!isRecord(item)) return
-    const { shot, duration, kind } = item
-    const nodeId = requiredId(item.nodeId)
-    const why = shortString(item.why, 400)
-    const check = shortString(item.check, 400)
-    if (!nodeId || seen.has(nodeId) || !why || !check ||
-      (kind !== 'image' && kind !== 'video' && kind !== 'audio') ||
-      (byId.has(nodeId) && byId.get(nodeId)?.kind !== kind) ||
-      typeof shot !== 'number' || !Number.isInteger(shot) || shot < 0 || shot > 8 ||
-      typeof duration !== 'number' || !Number.isInteger(duration) || duration < 0 || duration > 60) return
-    seen.add(nodeId)
-    steps.push({ nodeId, kind, shot, duration, why, check, reviewedJob: requiredId(item.reviewedJob) })
-  }
-  // A removed step must stay visible as missing, never silently become a new job.
-  if (!steps.some(step => byId.has(step.nodeId))) return
-  const board = byId.get(requiredId(value.boardId) ?? '')
-  const timeline = byId.get(requiredId(value.timelineId) ?? '')
-  return { brief, concept, edit, noteId, steps, aspect: value.aspect === '9:16' ? '9:16' : '16:9',
-    boardId: board?.kind === 'sequence' && !board.timeline ? board.id : undefined,
-    timelineId: timeline?.timeline ? timeline.id : undefined }
-}
-
 function normalizedProject(value: unknown): CanvasProject | null {
   if (!isRecord(value)) return null
 
@@ -502,8 +445,6 @@ function normalizedProject(value: unknown): CanvasProject | null {
     revision: normalizedRevision(value.revision),
   }
   if (value.agentPermission === 'auto' || value.agentPermission === 'review') project.agentPermission = value.agentPermission
-  const guide = normalizedGuide(value.guide, nodes)
-  if (guide) project.guide = guide
   if (Array.isArray(value.conversation)) {
     const seen = new Set<string>()
     project.conversation = value.conversation.flatMap(turn => {

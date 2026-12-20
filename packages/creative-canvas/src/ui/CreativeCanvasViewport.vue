@@ -50,11 +50,11 @@ interface NodeEntryAppearance extends Point {
 
 export interface NodeAnchor {
   id: string
+  left: number
+  right: number
   x: number
   top: number
   bottom: number
-  width: number
-  height: number
 }
 
 export interface WorldRect {
@@ -569,7 +569,7 @@ export function imageSourceForNode (node: CanvasNode, fullResolution = false): s
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Application, Container, Graphics, Sprite, Text, Texture } from 'pixi.js'
 import { GripVertical, Hand, Keyboard, Minus, MousePointer2, Plus, Scan, X } from '@lucide/vue'
@@ -596,7 +596,6 @@ const emit = defineEmits<{
   (event: 'node-click', id: string): void
   (event: 'video-playback-error', id: string): void
   (event: 'remove-edge', id: string): void
-  (event: 'dismiss-node-chat'): void
   (event: 'focus-agent'): void
   (event: 'remove-selection'): void
   (event: 'undo'): void
@@ -616,7 +615,7 @@ const shortcutRows = computed(() => [
   { label: isZh.value ? '打开选中节点' : 'Open selected node', keys: 'Enter' },
   { label: isZh.value ? '选择 / 平移' : 'Select / Pan', keys: 'V / H' },
   { label: isZh.value ? '临时平移' : 'Temporary pan', keys: isZh.value ? '空格' : 'Space' },
-  { label: isZh.value ? '聚焦项目 Agent' : 'Focus project Agent', keys: 'A' },
+  { label: isZh.value ? '聚焦创作助手' : 'Focus creative assistant', keys: 'A' },
   { label: isZh.value ? '缩放 / 适应画布' : 'Zoom / Fit', keys: '+ / - / 0' },
   { label: isZh.value ? '恢复 100%' : 'Actual size', keys: '1' },
   { label: isZh.value ? '定位选中节点' : 'Focus selection', keys: 'F' },
@@ -658,7 +657,7 @@ interface Palette {
 
 interface ThumbEntry {
   image: HTMLImageElement
-  measure: boolean
+  bytes: number
   state: 'loading' | 'ready' | 'error'
   lastUsed: number
   timer: number
@@ -689,6 +688,10 @@ const DRAG_THRESHOLD = 3
 const MAX_THUMB_LOADS = 4
 const THUMB_CACHE_LIMIT = 96
 const THUMB_CACHE_TARGET = 80
+// A few full-resolution originals can dwarf dozens of gallery thumbnails.
+// Estimate decoded RGBA + URL storage, keeping visible images pinned.
+const THUMB_BYTES_LIMIT = 64 * 1024 * 1024
+const THUMB_BYTES_TARGET = 48 * 1024 * 1024
 const THUMB_TIMEOUT = 20_000
 const MAX_RENDER_DPR = 3
 
@@ -718,6 +721,8 @@ function statusText (status: CanvasNodeStatus) {
 const hostRef = ref<HTMLElement | null>(null)
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const pixiHostRef = ref<HTMLElement | null>(null)
+const playback = ref<HTMLVideoElement>()
+const autoplay = ref(true)
 const playingVideoId = ref<string | null>(null)
 const videoPlaybackStyle = ref({ left: '0px', top: '0px', width: '0px', height: '0px' })
 const zoomLabel = ref('100%')
@@ -801,9 +806,8 @@ const pixiEdgeViews = new Map<string, PixiEdgeView>()
 const pixiTextures = new Map<string, Texture>()
 
 const thumbs = new Map<string, ThumbEntry>()
-const thumbQueue: string[] = []
-let activeThumbLoads = 0
-const mediaSizes = new Map<string, MediaSize>()
+const loadingThumbs = new Set<string>()
+let thumbBytes = 0
 const mediaSources = computed(() => {
   const sources = new Map<string, { url: string; video: boolean }>()
   for (const node of props.nodes) {
@@ -816,6 +820,19 @@ const mediaSources = computed(() => {
   }
   return sources
 })
+// Size hints must outlive thumbnail eviction to keep offscreen nodes in place,
+// but never retain an old data URL after its last node changes or disappears.
+const mediaSizes = computed<Map<string, MediaSize | undefined>>(previous => {
+  const sizes = new Map<string, MediaSize | undefined>()
+  for (const { url } of mediaSources.value.values()) sizes.set(url, previous?.get(url))
+  return sizes
+})
+
+function measureSource (url: string, width: number, height: number) {
+  const sizes = mediaSizes.value
+  if (sizes.has(url) && !sizes.get(url)) sizes.set(url, { width, height })
+}
+
 const playingVideoNode = computed(() => props.nodes.find(node => (
   node.id === playingVideoId.value && node.kind === 'video' && Boolean(safeImageUrl(node.src))
 )) ?? null)
@@ -983,21 +1000,6 @@ function focusNode (id: string, panels?: { left?: number; right?: number }): voi
   schedule()
 }
 
-function makeRoomBelowNode (id: string, dialogHeight: number, bottomInset: number, topInset: number): void {
-  const node = props.nodes.find(item => item.id === id)
-  if (!node || viewport.width < 2 || viewport.height < 2) return
-  const rect = mediaNodeRect(node)
-  const bottom = worldToScreen(camera, rect.x + rect.width / 2, rect.y + rect.height)
-  const availableBottom = viewport.height - bottomInset
-  const spaceAbove = Math.min(availableBottom, bottom.y) - rect.height * camera.zoom - topInset
-  const maxBottom = availableBottom - (spaceAbove >= dialogHeight + 10 ? 0 : dialogHeight + 10)
-  const minBottom = Math.min(maxBottom, topInset + rect.height * camera.zoom)
-  const targetY = clampNumber(bottom.y, Math.max(12, minBottom), Math.max(12, maxBottom))
-  const margin = Math.min(viewport.width / 2, 24 + rect.width * camera.zoom / 2)
-  const targetX = clampNumber(bottom.x, margin, viewport.width - margin)
-  setCamera({ x: camera.x + targetX - bottom.x, y: camera.y + targetY - bottom.y, zoom: camera.zoom })
-}
-
 function positionForNewNode (point: Point, size: MediaSize) {
   // A deliberate placement on an empty canvas should not trigger first-load auto-fit.
   hasFitProject = true
@@ -1088,7 +1090,7 @@ function canvasTextWidth (context: CanvasRenderingContext2D, text: string): numb
 
 function mediaNodeRect (node: CanvasNode): NodeRect {
   const source = mediaSources.value.get(node.id)
-  return nodeRect(node, source ? mediaSizes.get(source.url) : undefined)
+  return nodeRect(node, source ? mediaSizes.value.get(source.url) : undefined)
 }
 
 function effectiveRect (node: CanvasNode): NodeRect {
@@ -1121,12 +1123,37 @@ function updateVideoPlaybackPosition (): void {
   }
 }
 
-function playVideo (id: string): void {
+function playVideo (id: string, start = true): void {
   const node = props.nodes.find(item => item.id === id)
   if (node?.kind !== 'video' || !safeImageUrl(node.src)) return
+  autoplay.value = start
   playingVideoId.value = id
   updateVideoPlaybackPosition()
   schedule()
+}
+
+// Reviewing an unplayed clip opens the very same canvas player, paused at frame zero.
+async function pausedFrame (id: string) {
+  if (playingVideoId.value !== id) {
+    playVideo(id, false)
+    await nextTick()
+  }
+  const player = playback.value
+  if (playingVideoId.value !== id || !player) return
+  player.pause()
+  if (player.seeking || player.readyState < 2) {
+    await new Promise<void>(resolve => {
+      const events = ['loadeddata', 'seeked', 'error', 'emptied']
+      const finish = () => {
+        clearTimeout(timer)
+        for (const event of events) player.removeEventListener(event, finish)
+        resolve()
+      }
+      const timer = window.setTimeout(finish, 5000)
+      for (const event of events) player.addEventListener(event, finish)
+    })
+  }
+  if (playback.value === player && player.paused && !player.seeking && player.readyState >= 2) return player
 }
 
 function stopVideoPlayback (): void {
@@ -1974,117 +2001,93 @@ function drawNode (
   context.restore()
 }
 
-function releaseThumb (entry: ThumbEntry): void {
-  if (entry.timer) {
-    window.clearTimeout(entry.timer)
-    entry.timer = 0
+function stopThumb (url: string, entry: ThumbEntry): void {
+  loadingThumbs.delete(url)
+  window.clearTimeout(entry.timer)
+  entry.timer = 0
+  entry.image.onload = entry.image.onerror = null
+}
+
+function releaseThumb (url: string, entry: ThumbEntry): void {
+  if (entry.state === 'loading') stopThumb(url, entry)
+  thumbBytes -= entry.bytes
+  thumbs.delete(url)
+  const texture = pixiTextures.get(url)
+  if (texture) {
+    pixiTextures.delete(url)
+    texture.destroy(true)
   }
-  entry.image.onload = null
-  entry.image.onerror = null
   entry.image.removeAttribute('src')
-  entry.image.src = ''
 }
 
-function pumpThumbQueue (): void {
-  while (activeThumbLoads < MAX_THUMB_LOADS && thumbQueue.length) {
-    const url = thumbQueue.shift()
-    if (!url) break
-    const entry = thumbs.get(url)
-    if (!entry || entry.state !== 'loading') continue
-    activeThumbLoads += 1
-    entry.image.onload = () => {
-      if (entry.timer) {
-        window.clearTimeout(entry.timer)
-        entry.timer = 0
-      }
-      activeThumbLoads = Math.max(0, activeThumbLoads - 1)
-      if (!mounted) {
-        releaseThumb(entry)
-        return
-      }
-      entry.state = entry.image.naturalWidth > 0 ? 'ready' : 'error'
-      if (entry.state === 'ready' && entry.measure) {
-        mediaSizes.set(url, { width: entry.image.naturalWidth, height: entry.image.naturalHeight })
-      }
-      schedule()
-      pumpThumbQueue()
-    }
-    entry.image.onerror = () => {
-      if (entry.timer) {
-        window.clearTimeout(entry.timer)
-        entry.timer = 0
-      }
-      activeThumbLoads = Math.max(0, activeThumbLoads - 1)
-      if (!mounted) {
-        releaseThumb(entry)
-        return
-      }
-      entry.state = 'error'
-      schedule()
-      pumpThumbQueue()
-    }
-    entry.timer = window.setTimeout(() => {
-      if (entry.state !== 'loading') return
-      entry.state = 'error'
-      entry.image.onload = null
-      entry.image.onerror = null
-      entry.image.removeAttribute('src')
-      entry.image.src = ''
-      activeThumbLoads = Math.max(0, activeThumbLoads - 1)
-      schedule()
-      pumpThumbQueue()
-    }, THUMB_TIMEOUT)
-    entry.image.src = url
-  }
-}
-
-function requestThumb (url: string, measure = false): ThumbEntry {
+function requestThumb (url: string, measureUrl: string | null): void {
   const existing = thumbs.get(url)
   if (existing) {
-    if (measure && !existing.measure && existing.state === 'ready') {
-      mediaSizes.set(url, { width: existing.image.naturalWidth, height: existing.image.naturalHeight })
+    if (measureUrl && existing.state === 'ready') {
+      measureSource(measureUrl, existing.image.naturalWidth, existing.image.naturalHeight)
     }
-    existing.measure ||= measure
     existing.lastUsed = frameSequence
-    return existing
+    return
   }
+  // Completion schedules a frame, which requests the next *currently* visible
+  // image. Never allocate or queue an Image for every node crossed during a pan.
+  if (loadingThumbs.size >= MAX_THUMB_LOADS) return
   const image = new Image()
   image.decoding = 'async'
   const entry: ThumbEntry = {
     image,
-    measure,
+    bytes: url.length * 2,
     state: 'loading',
     lastUsed: frameSequence,
     timer: 0,
   }
   thumbs.set(url, entry)
-  thumbQueue.push(url)
-  pumpThumbQueue()
-  return entry
+  thumbBytes += entry.bytes
+  loadingThumbs.add(url)
+  const finish = (ready: boolean) => {
+    if (thumbs.get(url) !== entry || entry.state !== 'loading') return
+    stopThumb(url, entry)
+    if (ready && image.naturalWidth && image.naturalHeight) {
+      entry.state = 'ready'
+      const bytes = image.naturalWidth * image.naturalHeight * 4
+      thumbBytes += bytes
+      entry.bytes += bytes
+      if (measureUrl) measureSource(measureUrl, image.naturalWidth, image.naturalHeight)
+    } else {
+      entry.state = 'error'
+      image.removeAttribute('src')
+    }
+    schedule()
+  }
+  image.onload = () => finish(true)
+  image.onerror = () => finish(false)
+  entry.timer = window.setTimeout(() => finish(false), THUMB_TIMEOUT)
+  image.src = url
 }
 
-function evictThumbs (visible: Set<string>): void {
-  if (thumbs.size <= THUMB_CACHE_LIMIT) return
-  const candidates = [...thumbs.entries()]
-    .filter(([url, entry]) => entry.state !== 'loading' && !visible.has(url))
-    .sort((a, b) => a[1].lastUsed - b[1].lastUsed)
+function evictThumbs (visible: ReadonlyMap<string, string | null>): void {
+  if (!mediaSources.value.size) {
+    clearMedia()
+    return
+  }
+  if (thumbs.size <= THUMB_CACHE_LIMIT && thumbBytes <= THUMB_BYTES_LIMIT) return
+  const candidates: [string, ThumbEntry][] = []
+  for (const [url, entry] of thumbs) {
+    if (!visible.has(url)) candidates.push([url, entry])
+  }
+  candidates.sort((a, b) => a[1].lastUsed - b[1].lastUsed)
   for (const [url, entry] of candidates) {
-    if (thumbs.size <= THUMB_CACHE_TARGET) break
-    const texture = pixiTextures.get(url)
-    if (texture) {
-      texture.destroy(true)
-      pixiTextures.delete(url)
-    }
-    releaseThumb(entry)
-    thumbs.delete(url)
+    if (thumbs.size <= THUMB_CACHE_TARGET && thumbBytes <= THUMB_BYTES_TARGET) break
+    releaseThumb(url, entry)
   }
 }
 
-function clearThumbs (): void {
-  for (const entry of thumbs.values()) releaseThumb(entry)
-  thumbs.clear()
-  thumbQueue.length = 0
-  activeThumbLoads = 0
+function clearMedia (): void {
+  stopPoster?.()
+  for (const poster of videoPosters.values()) if (poster.src) URL.revokeObjectURL(poster.src)
+  videoPosters.clear()
+  for (const [url, entry] of thumbs) releaseThumb(url, entry)
+  mediaSizes.value.clear()
 }
 
 function visualSource (node: CanvasNode): string | null {
@@ -2098,7 +2101,7 @@ function visualSource (node: CanvasNode): string | null {
 }
 
 function prepareVisualThumbs (visibleNodes: VisibleNode[]) {
-  const visible = new Set<string>()
+  const visible = new Map<string, string | null>()
   const posters = new Set<string>()
   const request = (node: CanvasNode) => {
     const source = mediaSources.value.get(node.id)
@@ -2106,10 +2109,7 @@ function prepareVisualThumbs (visibleNodes: VisibleNode[]) {
     if (source.video) posters.add(source.url)
     else {
       const url = visualSource(node)
-      if (url) {
-        visible.add(url)
-        requestThumb(url, true)
-      }
+      if (url) visible.set(url, source.url)
     }
   }
   for (const { node, rect } of visibleNodes) {
@@ -2123,11 +2123,12 @@ function prepareVisualThumbs (visibleNodes: VisibleNode[]) {
   // clips in a loop when more than the cache limit are on screen at once.
   for (const source of posters) {
     const url = loadVideoPoster(source, posters)
-    if (url) {
-      visible.add(url)
-      requestThumb(url)
-    }
+    if (url) visible.set(url, null)
   }
+  for (const url of loadingThumbs) {
+    if (!visible.has(url)) releaseThumb(url, thumbs.get(url)!)
+  }
+  for (const [url, measureUrl] of visible) requestThumb(url, measureUrl)
   return visible
 }
 
@@ -2140,11 +2141,17 @@ function loadVideoPoster (source: string, visible: Set<string>): string | null {
       .sort(([, first], [, second]) => first.seen - second.seen)[0]
     if (!oldest) return null
     videoPosters.delete(oldest[0])
-    if (oldest[1].src) URL.revokeObjectURL(oldest[1].src)
+    const url = oldest[1].src
+    if (url) {
+      const thumb = thumbs.get(url)
+      if (thumb) releaseThumb(url, thumb)
+      URL.revokeObjectURL(url)
+    }
   }
   const entry = { src: null as string | null, seen: frameSequence }
   videoPosters.set(source, entry)
   const video = document.createElement('video')
+  video.crossOrigin = 'anonymous'
   video.preload = 'auto'
   video.muted = true
   const finish = () => {
@@ -2162,7 +2169,7 @@ function loadVideoPoster (source: string, visible: Set<string>): string | null {
   video.onerror = finish
   video.onloadedmetadata = () => {
     if (video.videoWidth > 0 && video.videoHeight > 0) {
-      mediaSizes.set(source, { width: video.videoWidth, height: video.videoHeight })
+      measureSource(source, video.videoWidth, video.videoHeight)
       schedule()
     }
   }
@@ -2196,7 +2203,7 @@ function pixiTextureFor (src: string | null): Texture | null {
     return null
   }
   try {
-    const texture = Texture.from(entry.image)
+    const texture = Texture.from(entry.image, true)
     pixiTextures.set(src, texture)
     return texture
   } catch {
@@ -2659,6 +2666,7 @@ function destroyPixi (): void {
   pixiTextures.clear()
   if (app) {
     try {
+      app.canvas.removeEventListener('webglcontextlost', onPixiContextLost)
       app.destroy(true, { children: true })
     } catch {
       // Renderer may already be gone after context loss.
@@ -2787,6 +2795,7 @@ function renderFrame (time: number): void {
   context.textAlign = 'left'
   context.textBaseline = 'middle'
   if (!props.nodes.length) {
+    clearMedia()
     updateZoomLabel()
     return
   }
@@ -2997,9 +3006,11 @@ function updateNodeOverlays () {
   const box = selected ? effectiveRect(selected) : null
   const top = box && worldToScreen(camera, box.x + box.width / 2, box.y)
   const bottom = box && worldToScreen(camera, box.x + box.width / 2, box.y + box.height)
-  const anchor = selected && top && bottom && bottom.x > 0 && bottom.x < viewport.width && top.y < viewport.height && bottom.y > 0
+  const anchor = selected && box && top && bottom && bottom.x > 0 && bottom.x < viewport.width && top.y < viewport.height && bottom.y > 0
     ? {
-      id: selected.id, x: Math.round(bottom.x), top: Math.round(top.y), bottom: Math.round(bottom.y), width: viewport.width, height: viewport.height,
+      id: selected.id, x: Math.round(bottom.x),
+      left: Math.round(bottom.x - box.width * camera.zoom / 2), right: Math.round(bottom.x + box.width * camera.zoom / 2),
+      top: Math.round(top.y), bottom: Math.round(bottom.y),
     } : null
   const key = JSON.stringify(anchor)
   if (key !== anchorKey) { anchorKey = key; emit('anchor', anchor) }
@@ -3097,7 +3108,6 @@ function onPointerDown (event: PointerEvent, playback?: CanvasNode): void {
   if (edge) {
     selectedEdgeId = edge.id
     if (props.selectedIds.length) emit('select', null)
-    emit('dismiss-node-chat')
     pointer = {
       pointerId: event.pointerId, button: event.button, mode: 'edge', nodeId: null,
       movingIds: [], initialSelection: [...props.selectedIds], shift: event.shiftKey,
@@ -3203,7 +3213,6 @@ function onPointerUp (event: PointerEvent): void {
     !session.moved &&
     session.button === 0
   ) {
-    emit('dismiss-node-chat')
     if (!session.spacePan && !session.shift && props.selectedId !== null) emit('select', null)
     if (session.quickCreate) {
       const { startX: x, startY: y } = session
@@ -3435,11 +3444,8 @@ onBeforeUnmount(() => {
   hoverId = null
   nodeEntries.clear()
   detach()
-  stopPoster?.()
-  for (const poster of videoPosters.values()) if (poster.src) URL.revokeObjectURL(poster.src)
-  videoPosters.clear()
-  clearThumbs()
   destroyPixi()
+  clearMedia()
   context2d = null
 })
 
@@ -3479,8 +3485,8 @@ defineExpose({
   frameNodes,
   focus: focusNode,
   positionForNewNode,
-  makeRoomBelowNode,
   playVideo,
+  pausedFrame,
   stopVideoPlayback,
   focusCanvas: () => hostRef.value?.focus({ preventScroll: true }),
   center,
@@ -3516,7 +3522,7 @@ defineExpose({
       :aria-label="isZh ? `正在画布中播放：${playingVideoNode.title}` : `Playing on canvas: ${playingVideoNode.title}`"
       @pointerdown.stop @pointermove.stop @pointerup.stop @pointercancel.stop @wheel.stop="onWheel"
       @keydown.esc.stop.prevent="stopVideoPlayback">
-      <video :key="playingVideoNode.id" :src="safeImageUrl(playingVideoNode.src) || undefined" controls autoplay playsinline preload="auto"
+      <video ref="playback" :key="playingVideoNode.id" crossorigin="anonymous" :src="safeImageUrl(playingVideoNode.src) || undefined" controls :autoplay="autoplay" playsinline preload="auto"
         :aria-label="playingVideoNode.title" @error="emit('video-playback-error', playingVideoNode.id)" />
       <span class="cc-video-drag" :title="isZh ? '拖动视频或拖到剪辑' : 'Move video or drag to Edit'"
         @pointerdown.stop.prevent="onPointerDown($event, playingVideoNode)">
@@ -3588,7 +3594,6 @@ defineExpose({
           </dl>
         </section>
       </div>
-      <slot name="composer" />
     </div>
     <p class="cc-sr-only">
       Creative canvas. V selects nodes by default; H enables the optional continuous pan fallback.
@@ -3725,18 +3730,11 @@ defineExpose({
   cursor: pointer;
 }
 
-/* The two controls share a wrapping row. On a wide stage the trailing
-   space balances the toolbar so the prompt stays centered. */
 .cc-dock {
   position: absolute;
   inset: auto 16px 16px;
   z-index: 2;
   display: flex;
-  flex-wrap: wrap-reverse;
-  /* wrap-reverse makes cross-start the bottom, even with history open. */
-  align-items: flex-start;
-  gap: 10px 14px;
-  padding-inline-end: clamp(0px, 100% - 844px, 252px);
   pointer-events: none;
 }
 .cc-hud {

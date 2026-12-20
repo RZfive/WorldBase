@@ -64,7 +64,7 @@ test('canvas host exposes the shared controls used by canvas views', async () =>
     readFile(hostUiUrl, 'utf8'),
     readFile(hostRegistrationUrl, 'utf8'),
   ])
-  for (const name of ['UiButton', 'UiCollapsible', 'UiCollapsibleContent', 'UiCollapsibleTrigger', 'UiDialogFrame', 'UiDialogSurface', 'UiInput', 'UiNativeSelect', 'UiRadio', 'UiTextarea']) {
+  for (const name of ['ChatInput', 'UiButton', 'UiCollapsible', 'UiCollapsibleContent', 'UiCollapsibleTrigger', 'UiDialogFrame', 'UiDialogSurface', 'UiInput', 'UiNativeSelect', 'UiRadio', 'UiTextarea']) {
     assert.match(contract, new RegExp(`\\b${name}\\b`), `${name} is absent from CanvasHost`)
     assert.match(registration, new RegExp(`\\b${name}\\b`), `${name} is absent from the Electron host`)
   }

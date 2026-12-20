@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   Aperture, ArrowDown, ArrowDownRight, ArrowUpRight, Box, Camera, Check, ChevronRight, Clapperboard,
-  Diamond, DiamondPlus, Film, Grid2X2, LoaderCircle, Mouse, Move3D, Pause, Play, Ratio, RotateCcw, Scan, SkipBack, SkipForward,
-  Sparkles, Store, Sun, Trash2, Undo2, UserRound, UsersRound, Video, X,
+  Diamond, DiamondPlus, Film, Grid2X2, Magnet, Mouse, Move3D, Pause, Play, Ratio, RotateCcw, Scan, SkipBack, SkipForward,
+  Store, Sun, Trash2, Undo2, UserRound, UsersRound, Video, X,
 } from '@lucide/vue'
 import {
   Box3, Group, Mesh, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer,
@@ -18,13 +18,14 @@ import {
   parseDirectorScene, readDirectorScene, sampleDirectorAnimation,
 } from '../director-scene'
 import type { DirectorFrame, DirectorKeyframe, DirectorLighting, DirectorObject, DirectorPose, DirectorState, Primitive, XYZ } from '../director-scene'
-import { DIRECTOR_ASSETS, directorAssetFloorOffset } from '../director-assets'
+import { DIRECTOR_ASSETS, directorAssetFloorOffset, directorSnapHeight } from '../director-assets'
 import { DIRECTOR_AI_INSTRUCTION, parseDirectorProposal } from '../director-ai'
-import { applyDirectorLighting, applyDirectorTransform, createDirectorScene, disposeDirectorScene, makeDirectorMesh, renderDirectorAnimation, renderDirectorFrame } from '../director-render'
+import { applyDirectorLighting, applyDirectorTransform, createDirectorScene, disposeDirectorScene, loadDirectorModels, makeDirectorMesh, placeDirectorAsset, renderDirectorAnimation, renderDirectorFrame } from '../director-render'
 import { directorCameraMove, frameDirectorSubject } from '../director-camera'
 import type { DirectorFraming, DirectorMotion } from '../director-camera'
 import { useCanvasHost } from '../host-ui'
 import StudioPortal from './StudioPortal.vue'
+import { useCanvasAssistant, useCanvasAssistantTask } from './use-canvas-assistant'
 
 const props = defineProps<{
   initialState?: string
@@ -32,7 +33,6 @@ const props = defineProps<{
   shotTitle?: string
   shotAspect?: string
   shotPrompt?: string
-  languageModel?: string
   askAI?: (instruction: string, input: string) => Promise<string>
 }>()
 const emit = defineEmits<{
@@ -44,7 +44,7 @@ const emit = defineEmits<{
 }>()
 
 const { locale } = useI18n()
-const { ui: { UiButton, UiDialogFrame, UiDialogSurface, UiInput, UiNativeSelect, UiTextarea } } = useCanvasHost()
+const { ui: { UiButton, UiDialogFrame, UiDialogSurface, UiInput, UiNativeSelect } } = useCanvasHost()
 const say = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 const heading = computed(() => props.title?.trim() || say('导演构图', 'Director shot'))
 const panels = [
@@ -52,7 +52,7 @@ const panels = [
   { key: 'scene', icon: Box, zh: '布景', en: 'Set' },
   { key: 'light', icon: Sun, zh: '灯光', en: 'Light' },
 ] as const
-const panel = ref<typeof panels[number]['key'] | 'ai'>(props.askAI ? 'ai' : 'camera')
+const panel = ref<typeof panels[number]['key']>('camera')
 const direction = ref(props.shotPrompt?.trim() ?? '')
 const directing = ref(false)
 const directionError = ref('')
@@ -78,7 +78,7 @@ function hidePreview () {
   previewOpen.value = false
 }
 function resumeEditing (event: Event) {
-  if (previewOpen.value && event.target instanceof Element && !event.target.closest('.director-preview-overlay')) hidePreview()
+  if (previewOpen.value && event.target instanceof Element && !event.target.closest('.director-preview-overlay, .director-assistant')) hidePreview()
 }
 const categoryLabels = computed<Record<string, string>>(() => ({
   people: say('人物', 'People'), vehicles: say('车辆', 'Vehicles'), buildings: say('建筑', 'Buildings'),
@@ -107,6 +107,7 @@ const aspect = ref(initial.aspect ?? directorAspect(props.shotAspect))
 const dimensions = computed(() => DIRECTOR_FRAME_SIZES[aspect.value])
 const ratio = computed(() => dimensions.value[0] / dimensions.value[1])
 const grid = ref(initial.grid !== false)
+const snapToFloor = ref(true)
 const guides = ref<'none' | 'thirds' | 'safe'>('none')
 const framingLabels = computed<Record<DirectorFraming, string>>(() => ({
   wide: say('远景', 'Wide'), full: say('全景', 'Full'), medium: say('中景', 'Medium'), close: say('特写', 'Close-up'),
@@ -123,7 +124,7 @@ const starterSets = [
   { zh: '单人中景', en: 'Portrait', framing: 'medium', actors: [['person', 0, 0, 18]] },
   { zh: '双人对话', en: 'Dialogue', framing: 'full', actors: [['person', -.55, 0, 68], ['person-tall', .55, 0, -68]] },
   { zh: '街角相遇', en: 'Street corner', framing: 'full', actors: [
-    ['person', .2, .5, -28], ['car', -1.4, 0, 14], ['lamp', 1.6, -.9, 0], ['store', -.6, -2.5, 0], ['tree', 2.4, -2.2, 0],
+    ['person', 1.25, .55, -28], ['car', -1.55, .3, 14], ['lamp', 2.23, -.65, 0], ['store', -.65, -4.55, 0], ['tree', 4.02, -2.24, 0],
   ] },
 ] as const
 const objects = ref<DirectorObject[]>(initial.objects)
@@ -154,20 +155,55 @@ const pointerNdc = new Vector2()
 const dragPlane = new Plane(new Vector3(0, 1, 0))
 const planeHit = new Vector3()
 const meshes = new Map<string, Group>()
-type ViewportDrag = { pointerId: number } & ({ kind: 'axis' } | { kind: 'ground'; id: string; offset: Vector3 })
+type ViewportDrag = { pointerId: number } & (
+  { kind: 'axis'; altKey: boolean } | { kind: 'ground'; id: string; offset: Vector3; height: number }
+)
 let renderer: WebGLRenderer | undefined
 let controls: OrbitControls | undefined
 let transform: TransformControls | undefined
 let observer: ResizeObserver | undefined
 let animation = 0
-const objectAnimations = new Set<number>()
+const modelsReady = ref(false)
 let viewportDrag: ViewportDrag | undefined
 let closing = false
 let exportController: AbortController | undefined
 let lastExportedState: string | undefined
 let sceneRevision = 0
+let directionRevision = 0
 
 const cameraBusy = computed(() => playing.value || capturing.value !== null)
+const { portal, dock, collapsed } = useCanvasAssistant()
+// Keep the controls within reach without covering the film during playback.
+watch(() => previewOpen.value || playing.value, (watching, _, onCleanup) => {
+  if (!watching || !portal.value || collapsed.value) return
+  collapsed.value = true
+  onCleanup(() => { collapsed.value = false })
+})
+const directMode = ref(true)
+function openAssistant () {
+  directMode.value = true
+  focus()
+}
+defineExpose({ openAssistant })
+const directionTitle = () => say('AI 导演', 'AI director')
+const directionScope = computed(() => [directionTitle(), props.shotTitle || heading.value].join(' · '))
+const { target, focus, record } = useCanvasAssistantTask({
+  mode: 'director', title: directionTitle,
+  prompt: direction,
+  placeholder: () => proposal.value ? say('继续调整这版布景或运镜…', 'Refine this preview…') : say('描述场景、机位和运镜…', 'Describe the scene, framing and camera move…'),
+  sendLabel: () => proposal.value ? say('调整布景', 'Refine staging') : say('生成布景预览', 'Preview staging'),
+  maxLength: 4000,
+  disabled: () => directing.value,
+  canSend: () => modelsReady.value && !!direction.value.trim() && !directing.value && !cameraBusy.value,
+  pending: () => directing.value,
+  submit: requestDirection,
+  close: () => {
+    directMode.value = false
+    directionRevision++
+    directing.value = false
+    directionError.value = ''
+  },
+}, () => directMode.value && !!props.askAI && !viewportError.value)
 const selectedObject = computed(() => objects.value.find(object => object.id === activeObject.value))
 const canPlay = computed(() => keyframes.value.length > 0 || Boolean(start.value && end.value))
 const previewVideoFeedback = computed(() => previewVideoState.value === 'error'
@@ -194,6 +230,8 @@ watch(() => props.initialState, value => {
   if (value === lastExportedState && value !== undefined) return
   lastExportedState = undefined
   sceneRevision += 1
+  directionRevision++
+  directing.value = false
   exportController?.abort()
   stopPlayback()
   clearProposal()
@@ -226,38 +264,45 @@ function clearProposal () {
   proposal.value = undefined
 }
 
-watch(direction, () => {
-  directionError.value = ''
-  clearProposal()
-})
+function describeProposal (scene: DirectorState) {
+  const assets = scene.objects.length
+  const keys = scene.keyframes?.length ?? 0
+  const seconds = scene.duration ?? DEFAULT_DIRECTOR_DURATION_SECONDS
+  return say(`${assets} 个物件 · ${keys} 个关键帧 · ${seconds} 秒`, `${assets} assets · ${keys} keyframes · ${seconds} s`)
+}
+
+watch(direction, () => { directionError.value = '' })
 
 async function requestDirection () {
-  if (!props.askAI || !direction.value.trim() || directing.value || cameraBusy.value) return
-  const current = snapshot()
+  const request = direction.value.trim()
+  if (!props.askAI || !request || !renderer || directing.value || cameraBusy.value) return
+  const current = proposal.value?.scene ?? snapshot()
   if (!serializeState(current)) return showInvalidScene()
-  const revision = sceneRevision
-  const live = () => !closing && !!renderer && revision === sceneRevision
-  clearProposal()
+  const revision = directionRevision
+  const live = () => !closing && !!renderer && revision === directionRevision
   directionError.value = ''
   directing.value = true
   try {
-    const response = await props.askAI(DIRECTOR_AI_INSTRUCTION, JSON.stringify({
-      request: direction.value.trim(), scene: current,
-    }))
+    const response = await props.askAI(DIRECTOR_AI_INSTRUCTION, JSON.stringify({ request, scene: current }))
     if (!live()) return
     const result = parseDirectorProposal(response, current)
     const serialized = result && serializeState(result)
     if (!result || !serialized) {
-      directionError.value = say('AI 返回的场景无法使用。请简化描述后重试。', 'Invalid scene from AI. Simplify your request and try again.')
-      return
+      throw new Error(say('AI 返回的场景无法使用。请简化描述后重试。', 'Invalid scene from AI. Simplify your request and try again.'))
     }
     const frame = await renderDirectorFrame(serialized, 'current')
-    if (live()) proposal.value = { scene: result, url: URL.createObjectURL(frame) }
+    if (!live()) return
+    clearProposal()
+    direction.value = ''
+    proposal.value = { scene: result, url: URL.createObjectURL(frame) }
+    record(request, say('已生成布景预览', 'Staging preview ready') + ' · ' + describeProposal(result), directionScope.value)
   } catch (error) {
-    if (live()) directionError.value = error instanceof Error && error.message
+    if (!live()) return
+    directionError.value = error instanceof Error && error.message
       ? error.message : say('无法生成布景预览，请重试。', 'Could not preview this scene. Try again.')
+    record(request, '', directionScope.value, directionError.value)
   } finally {
-    directing.value = false
+    if (live()) directing.value = false
   }
 }
 
@@ -268,6 +313,7 @@ function applyDirection () {
   beforeAI.value = previous
   activeObject.value = ''
   loadScene({ ...proposal.value.scene, aspect: aspect.value, grid: grid.value })
+  record(say('应用到场景', 'Apply to scene'), say('已应用布景，保存后生效。', 'Staging applied. Save to keep the scene.'), directionScope.value)
   clearProposal()
 }
 
@@ -275,6 +321,7 @@ function undoDirection () {
   if (!beforeAI.value || cameraBusy.value || directing.value) return
   clearProposal()
   loadScene(beforeAI.value)
+  record(say('撤销布景', 'Undo staging'), say('已恢复原场景。', 'Previous scene restored.'), directionScope.value)
   beforeAI.value = undefined
 }
 
@@ -354,6 +401,7 @@ function addMesh (object: DirectorObject) {
   group.userData.directorObjectKind = object.kind
   scene.add(group)
   meshes.set(object.id, group)
+  return group
 }
 
 function syncSceneObjects () {
@@ -395,17 +443,41 @@ function refreshPosition () {
 
 function add (kind: Primitive) {
   if (!renderer || objects.value.length >= MAX_DIRECTOR_OBJECTS || cameraBusy.value) return
-  const place = objects.value.length
-  const object: DirectorObject = {
-    id: crypto.randomUUID(), kind,
-    position: [[0, -1.8, 1.8, -3.6, 3.6][place % 5]!, directorAssetFloorOffset(kind), -Math.floor(place / 5) * 2.4],
-  }
+  const object: DirectorObject = { id: crypto.randomUUID(), kind, position: [0, 0, 0] }
+  const neighbors = [...meshes.values()]
+  const group = addMesh(object)
+  object.position = placeDirectorAsset(group, neighbors)
+  group.position.fromArray(object.position)
   objects.value.push(object)
-  addMesh(object)
-  const group = meshes.get(object.id)
-  if (group) animateObjectAddition(group, object.id)
   choose(object.id)
+  // Keep existing shots intact. Fit the set only when a new asset would be clipped.
+  if (!editingTimeline.value && !canPlay.value) {
+    const bounds = new Box3().setFromObject(group)
+    camera.updateMatrixWorld()
+    const projected = bounds.clone().applyMatrix4(camera.matrixWorldInverse).applyMatrix4(camera.projectionMatrix)
+    if (!neighbors.length || projected.min.x < -.96 || projected.max.x > .96 ||
+        projected.min.y < -.96 || projected.max.y > .96 || projected.max.z > 1) {
+      for (const neighbor of neighbors) bounds.expandByObject(neighbor)
+      const view = frameDirectorSubject(currentPose(), bounds, ratio.value, 'full')
+      if (isVector(view.position) && isVector(view.target)) { setPose(view); onOrbitChange() }
+    }
+  }
 }
+
+const selectedSize = computed(() => {
+  const object = selectedObject.value
+  const group = object && meshes.get(object.id)
+  if (!group || !object) return ''
+  const scale = object.scale ?? 1
+  const bounds = new Box3()
+  for (const mesh of group.children) {
+    if (!(mesh instanceof Mesh)) continue
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox()
+    bounds.union(mesh.geometry.boundingBox!)
+  }
+  const size = bounds.getSize(new Vector3()).multiplyScalar(scale)
+  return [size.x, size.z, size.y].map(value => value.toFixed(2)).join(' × ') + ' m'
+})
 
 function stageSet (preset: typeof starterSets[number]) {
   if (!renderer || objects.value.length || cameraBusy.value) return
@@ -417,47 +489,28 @@ function stageSet (preset: typeof starterSets[number]) {
   frameSubject(preset.framing)
 }
 
-function animateObjectAddition (group: Group, objectId: string) {
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  const began = performance.now()
-  group.scale.setScalar(.02)
-  const tick = (now: number, id: number) => {
-    objectAnimations.delete(id)
-    if (!renderer || closing || !group.parent) return
-    const progress = Math.min(1, (now - began) / 240)
-    const scale = objects.value.find(object => object.id === objectId)?.scale ?? 1
-    group.scale.setScalar(scale * Math.max(.02, 1 + 2.7 * (progress - 1) ** 3 + 1.7 * (progress - 1) ** 2))
-    render()
-    if (progress < 1) {
-      const next = requestAnimationFrame(time => tick(time, next))
-      objectAnimations.add(next)
-    }
-  }
-  const initial = requestAnimationFrame(time => tick(time, initial))
-  objectAnimations.add(initial)
-}
-
 function choose (id: string) {
   activeObject.value = objects.value.some(object => object.id === id) ? id : ''
   if (activeObject.value) panel.value = 'scene'
   attachSelected()
 }
 
-function updateObjectPosition (id: string, value: XYZ) {
+function updateObjectPosition (id: string, value: XYZ, movement: 'horizontal' | 'vertical', altKey = false) {
   if (!isVector(value)) return
   const object = objects.value.find(item => item.id === id)
   const group = meshes.get(id)
   if (!object || !group) return
+  if (snapToFloor.value && !altKey) value[1] = directorSnapHeight(object, value[1], movement)
   if (!editingTimeline.value) object.position = [...value]
   group.position.fromArray(value)
   if (id === activeObject.value) refreshPosition()
   render()
 }
 
-function move () {
+function move (axis: number) {
   if (cameraBusy.value || !activeObject.value) return
   if (!isVector(position.value)) { refreshPosition(); return }
-  updateObjectPosition(activeObject.value, [...position.value])
+  updateObjectPosition(activeObject.value, [...position.value], axis === 1 ? 'vertical' : 'horizontal')
 }
 
 function changeObjectShape (key: 'yaw' | 'scale', event: Event) {
@@ -466,10 +519,10 @@ function changeObjectShape (key: 'yaw' | 'scale', event: Event) {
   if (!object || !group || cameraBusy.value) return
   const value = (event.target as HTMLInputElement).valueAsNumber
   const floor = directorAssetFloorOffset(object.kind)
-  if (key === 'scale' && floor) {
+  if (key === 'scale' && floor && snapToFloor.value) {
     const oldFloor = floor * (object.scale ?? 1)
     const keepGrounded = (point?: XYZ) => {
-      if (point && Math.abs(point[1] - oldFloor) < .001) point[1] = floor * value
+      if (point && (point[1] <= oldFloor + .001 || point[1] < floor * value)) point[1] = floor * value
     }
     keepGrounded(object.position)
     for (const frame of keyframes.value) keepGrounded(frame.objects[object.id])
@@ -773,10 +826,12 @@ function ndcPointer (event: PointerEvent, canvas: HTMLCanvasElement): PointerEve
 
 function objectAt () {
   raycaster.setFromCamera(pointerNdc, camera)
-  let object: Object3D | undefined = raycaster.intersectObjects([...meshes.values()], true)[0]?.object
+  const hit = raycaster.intersectObjects([...meshes.values()], true)[0]
+  if (!hit) return
+  let object: Object3D | null = hit.object
   while (object) {
-    if (typeof object.userData.directorObjectId === 'string') return object.userData.directorObjectId as string
-    object = object.parent ?? undefined
+    if (typeof object.userData.directorObjectId === 'string') return { id: object.userData.directorObjectId as string, point: hit.point }
+    object = object.parent
   }
 }
 
@@ -798,21 +853,25 @@ function handleViewportPointerDown (event: PointerEvent) {
   if (transform?.axis) {
     transform.pointerDown(pointer)
     if (transform.dragging) {
-      beginDrag(event, canvas, { kind: 'axis', pointerId: event.pointerId })
+      beginDrag(event, canvas, { kind: 'axis', pointerId: event.pointerId, altKey: event.altKey })
       return
     }
   }
-  const id = objectAt()
-  if (!id) { choose(''); return }
+  const hit = objectAt()
+  if (!hit) { choose(''); return }
+  const { id, point } = hit
   choose(id)
   const group = meshes.get(id)
   if (!group) return
-  dragPlane.constant = -group.position.y
-  if (raycaster.ray.intersectPlane(dragPlane, planeHit)) {
-    beginDrag(event, canvas, { kind: 'ground', id, pointerId: event.pointerId, offset: group.position.clone().sub(planeHit) })
-  } else {
-    event.stopImmediatePropagation()
-  }
+  // Near the horizon, projecting onto the ground can send the object far
+  // behind the camera. Use a camera-facing plane at the grabbed point there.
+  const normal = dragPlane.normal.set(0, 1, 0)
+  if (Math.abs(raycaster.ray.direction.y) < .08) camera.getWorldDirection(normal)
+  dragPlane.setFromNormalAndCoplanarPoint(normal, point)
+  beginDrag(event, canvas, {
+    kind: 'ground', id, pointerId: event.pointerId,
+    offset: group.position.clone().sub(point), height: group.position.y,
+  })
 }
 
 function handleViewportPointerMove (event: PointerEvent) {
@@ -824,11 +883,14 @@ function handleViewportPointerMove (event: PointerEvent) {
     return
   }
   if (viewportDrag.pointerId !== event.pointerId) return
-  if (viewportDrag.kind === 'axis') transform?.pointerMove(pointer)
-  else {
+  if (viewportDrag.kind === 'axis') {
+    viewportDrag.altKey = event.altKey
+    transform?.pointerMove(pointer)
+  } else {
     raycaster.setFromCamera(pointerNdc, camera)
     if (!raycaster.ray.intersectPlane(dragPlane, planeHit)) return
-    updateObjectPosition(viewportDrag.id, clampedPosition(planeHit.add(viewportDrag.offset)))
+    planeHit.add(viewportDrag.offset).setY(viewportDrag.height)
+    updateObjectPosition(viewportDrag.id, clampedPosition(planeHit), 'horizontal', event.altKey)
   }
 }
 
@@ -847,8 +909,10 @@ function finishDrag (event?: PointerEvent) {
 }
 
 function syncTransform () {
+  if (viewportDrag?.kind !== 'axis' || !transform?.axis) return
   const group = meshes.get(activeObject.value)
-  if (group) updateObjectPosition(activeObject.value, clampedPosition(group.position))
+  const movement = transform.axis.includes('Y') ? 'vertical' : 'horizontal'
+  if (group) updateObjectPosition(activeObject.value, clampedPosition(group.position), movement, viewportDrag.altKey)
 }
 
 function onContextLost (event: Event) {
@@ -862,8 +926,6 @@ function disposeViewport () {
   observer?.disconnect()
   observer = undefined
   stopPlayback()
-  for (const id of objectAnimations) cancelAnimationFrame(id)
-  objectAnimations.clear()
   finishDrag()
   exportController?.abort()
   if (transform) {
@@ -934,11 +996,19 @@ function createViewport (viewport: HTMLDivElement) {
 
 // The dialog is removed from the document while the cached studio is inactive.
 // Reattach the existing viewport so returning keeps the current scene and camera.
-watch(host, (viewport) => {
+watch(host, async (viewport) => {
   observer?.disconnect()
   if (!viewport) return
   if (!renderer) {
-    if (!viewportError.value) createViewport(viewport)
+    if (viewportError.value) return
+    try {
+      await loadDirectorModels()
+      if (closing || host.value !== viewport || renderer) return
+      modelsReady.value = true
+      createViewport(viewport)
+    } catch {
+      if (!closing) viewportError.value = say('无法读取导演台模型，请重新打开导演台。', 'Could not open the set models. Reopen the director.')
+    }
     return
   }
   viewport.append(renderer.domElement)
@@ -965,7 +1035,7 @@ onBeforeUnmount(() => {
         <div class="director-title">
           <Clapperboard class="director-symbol" /><strong>{{ say('导演工作台', 'Director studio') }}</strong>
           <ChevronRight /><span class="director-shot-title" :title="shotTitle || heading">{{ shotTitle || heading }}</span>
-          <span class="director-clay-badge">{{ say('白模预览', 'Clay preview') }}</span>
+          <span class="director-clay-badge">{{ say('布景预览', 'Set preview') }}</span>
         </div>
         <UiButton size="sm" variant="ghost" autofocus :aria-label="say('关闭', 'Close')" @click="close"><X /></UiButton>
       </header>
@@ -989,18 +1059,25 @@ onBeforeUnmount(() => {
             </label>
             <UiButton size="xs" :variant="grid ? 'secondary' : 'ghost'" :aria-pressed="grid" :disabled="cameraBusy"
               :title="say('地面网格也会出现在截图和视频中', 'Floor grid is included in images and videos')" @click="grid = !grid"><Grid2X2 />{{ say('地面网格', 'Floor grid') }}</UiButton>
+            <UiButton class="director-floor-snap" size="xs" :variant="snapToFloor ? 'secondary' : 'ghost'" :aria-pressed="snapToFloor" :disabled="cameraBusy"
+              :title="say('平移时吸附到地面，拖动 Y 轴抬高。按住 Alt / ⌥ 可临时关闭。', 'Snap to the floor when moving. Lift with Y. Hold Alt / ⌥ to bypass.')"
+              @click="snapToFloor = !snapToFloor"><Magnet />{{ say('地面吸附', 'Snap to floor') }}</UiButton>
           </div>
-          <div class="director-viewport-wrap">
+          <div ref="dock" class="director-viewport-wrap">
             <div ref="host" class="director-viewport" :style="{ '--director-ratio': ratio }">
               <p v-if="viewportError" role="alert">{{ viewportError }}</p>
+              <span v-else-if="!modelsReady" class="director-loading" role="status">{{ say('正在载入场景…', 'Loading set…') }}</span>
               <div class="director-frame-lines" aria-hidden="true"></div>
               <div v-if="guides !== 'none'" class="director-guides" :data-guides="guides" aria-hidden="true"></div>
             </div>
-            <div v-if="!objects.length && !viewportError && !cameraBusy && !editingTimeline && !canPlay" class="director-starters">
+            <div v-if="modelsReady && !objects.length && !viewportError && !cameraBusy && !editingTimeline && !canPlay" class="director-starters">
               <span>{{ say('快速布景', 'Start with a set') }}</span>
               <UiButton v-for="(preset, index) in starterSets" :key="preset.en" size="xs" variant="secondary" @click="stageSet(preset)"><component :is="[UserRound, UsersRound, Store][index]" />{{ say(preset.zh, preset.en) }}</UiButton>
             </div>
-            <div v-if="!viewportError && !cameraBusy" class="director-mode-badge"><Mouse />{{ activeObject ? say('拖动物件平移，拖动坐标轴精确放置', 'Drag an asset or its axis handles to move it') : say('拖动空白处旋转，右键平移，滚轮推拉', 'Drag to orbit, right-drag to pan, scroll to dolly') }}</div>
+            <div v-if="!viewportError && !cameraBusy" class="director-mode-badge"><Mouse />{{ !activeObject
+              ? say('拖动空白处旋转，右键平移，滚轮推拉', 'Drag to orbit, right-drag to pan, scroll to dolly')
+              : snapToFloor ? say('拖动贴地，Y 轴升降，按住 Alt / ⌥ 自由移动', 'Drag to ground · Y to lift · Alt / ⌥ to move freely')
+                : say('拖动物件平移，拖动坐标轴精确放置', 'Drag an asset or its axis handles to move it') }}</div>
             <div v-if="previewVideoUrl" v-show="previewOpen" class="director-preview-overlay">
               <UiButton variant="secondary" size="icon-sm" :aria-label="say('返回场景', 'Back to scene')" @click="hidePreview"><X /></UiButton>
             <video ref="previewPlayer" class="director-video-preview" :src="previewVideoUrl" controls playsinline preload="metadata"
@@ -1053,51 +1130,11 @@ onBeforeUnmount(() => {
         </section>
         <aside v-if="!viewportError" class="director-sidebar" :aria-label="say('场景与镜头设置', 'Scene and camera settings')">
           <nav class="director-tabs">
-            <UiButton v-if="askAI" variant="custom" :aria-pressed="panel === 'ai'" @click="panel = 'ai'">
-              <Sparkles />AI
-            </UiButton>
             <UiButton v-for="tab in panels" :key="tab.key" variant="custom" :aria-pressed="panel === tab.key" @click="panel = tab.key">
               <component :is="tab.icon" />{{ say(tab.zh, tab.en) }}
             </UiButton>
           </nav>
           <div :key="panel" class="director-inspector">
-          <section v-if="panel === 'ai'" class="director-panel director-ai" :aria-label="say('AI 导演', 'AI director')">
-            <div class="director-panel-heading">
-              <strong>{{ say('描述想要的镜头', 'Describe your shot') }}</strong>
-              <UiButton v-if="shotPrompt && direction !== shotPrompt.trim()" variant="ghost" size="xs" :disabled="directing"
-                @click="direction = shotPrompt.trim()">{{ say('用分镜描述', 'Use shot brief') }}</UiButton>
-            </div>
-            <UiTextarea as-child><textarea v-model="direction" rows="5" maxlength="4000" :disabled="directing"
-              :aria-label="say('导演指令', 'Direction')"
-              :placeholder="say('两人在街角的店铺前相遇。镜头缓缓靠近，树影里透出柔光。', 'Two people meet outside a corner store. Slowly push in under soft light.')"
-              @keydown.enter.meta.exact.prevent="!$event.isComposing && requestDirection()" @keydown.enter.ctrl.exact.prevent="!$event.isComposing && requestDirection()" /></UiTextarea>
-            <div class="director-ai-ideas">
-              <UiButton v-for="idea in directionIdeas" :key="idea.label" variant="secondary" size="xs"
-                :disabled="directing || direction.length + idea.text.length + 1 > 4000" :title="idea.text"
-                @click="direction = [direction.trim(), idea.text].filter(Boolean).join('\n')">{{ idea.label }}</UiButton>
-            </div>
-            <p class="director-ai-hint">{{ say('AI 会参考当前场景，设计白模、机位、灯光和关键帧。先预览，再应用。', 'AI uses your current scene to plan clay models, camera, lighting and keyframes. Preview before applying.') }}</p>
-            <span class="director-ai-model" :title="languageModel">{{ languageModel || say('需配置语言模型', 'Language model required') }}</span>
-            <UiButton class="director-ai-generate" :variant="proposal ? 'secondary' : 'default'" size="sm"
-              :disabled="!direction.trim() || directing || cameraBusy" :aria-busy="directing" @click="requestDirection">
-              <LoaderCircle v-if="directing" class="director-loading" /><Sparkles v-else />{{ directing ? say('正在设计镜头…', 'Designing shot…') : proposal ? say('重新设计', 'Try again') : say('AI 生成布景预览', 'Preview AI staging') }}
-            </UiButton>
-            <p v-if="directionError" role="alert" class="director-error">{{ directionError }}</p>
-            <template v-if="proposal">
-              <img :src="proposal.url" :alt="say('AI 布景预览', 'AI staging preview')">
-              <p class="director-ai-details" role="status">{{ proposal.scene.objects.length }} {{ say('个物件', 'assets') }} · {{ proposal.scene.duration }} s · {{ proposal.scene.keyframes?.length }} {{ say('个关键帧', 'keyframes') }}</p>
-              <div class="director-ai-actions">
-                <UiButton variant="ghost" size="sm" @click="clearProposal">{{ say('放弃', 'Discard') }}</UiButton>
-                <UiButton class="director-ai-apply" variant="default" size="sm" :disabled="cameraBusy" @click="applyDirection">
-                  <Check />{{ say('应用到场景', 'Apply to scene') }}
-                </UiButton>
-              </div>
-            </template>
-            <template v-else-if="beforeAI && !directing">
-              <p class="director-ai-hint" role="status">{{ say('已应用。可继续调整或保存场景。', 'Applied. Refine the scene or save your changes.') }}</p>
-              <UiButton class="director-ai-undo" variant="ghost" size="sm" :disabled="cameraBusy" @click="undoDirection"><Undo2 />{{ say('恢复应用前的场景', 'Restore previous scene') }}</UiButton>
-            </template>
-          </section>
           <section v-show="panel === 'camera'" class="director-panel director-camera" :aria-label="say('相机控制', 'Camera controls')">
             <div class="director-panel-heading">
               <strong><Aperture />{{ say('景别与机位', 'Framing') }}</strong>
@@ -1156,10 +1193,11 @@ onBeforeUnmount(() => {
             <div v-if="selectedObject" class="director-object-tools">
               <label v-for="(axis, index) in ['X', 'Y', 'Z']" :key="axis" class="director-axis-field">
                 <span>{{ axis }}</span>
-                <UiInput as-child><input v-model.number="position[index]" type="number" min="-100" max="100" step="0.25" :disabled="cameraBusy" @change="move"></UiInput>
+                <UiInput as-child><input v-model.number="position[index]" type="number" min="-100" max="100" step="0.25" :disabled="cameraBusy" @change="move(index)"></UiInput>
               </label>
             </div>
             <template v-if="selectedObject">
+              <div class="director-panel-heading"><span>{{ say('宽 × 深 × 高', 'W × D × H') }}</span><span>{{ selectedSize }}</span></div>
               <label class="director-light-field">
                 <span>{{ say('朝向', 'Heading') }}</span>
                 <UiInput as-child><input :value="selectedObject.yaw ?? 0" type="range" min="-180" max="180" :disabled="cameraBusy" @input="changeObjectShape('yaw', $event)"></UiInput>
@@ -1173,12 +1211,12 @@ onBeforeUnmount(() => {
             </template>
           </section>
           <section v-show="panel === 'scene'" class="director-panel director-scene-panel">
-            <div class="director-panel-heading"><strong>{{ say('添加白模物件', 'Add clay assets') }}</strong><span>{{ objects.length }} / {{ MAX_DIRECTOR_OBJECTS }}</span></div>
+            <div class="director-panel-heading"><strong>{{ say('添加物件', 'Add assets') }}</strong><span>{{ objects.length }} / {{ MAX_DIRECTOR_OBJECTS }}</span></div>
             <div v-for="group in assetsByCategory" :key="group.category" class="director-asset-group">
               <span class="director-category-label">{{ group.label }}</span>
               <div class="director-asset-list">
                 <UiButton v-for="asset in group.items" :key="asset.kind" :data-asset-kind="asset.kind" variant="secondary" size="xs"
-                  :disabled="cameraBusy || objects.length >= MAX_DIRECTOR_OBJECTS" @click="add(asset.kind)">{{ say(asset.zh, asset.en) }}</UiButton>
+                  :disabled="!modelsReady || cameraBusy || objects.length >= MAX_DIRECTOR_OBJECTS" @click="add(asset.kind)">{{ say(asset.zh, asset.en) }}</UiButton>
               </div>
             </div>
           </section>
@@ -1201,6 +1239,7 @@ onBeforeUnmount(() => {
           </div>
         </aside>
       </div>
+      <div v-if="askAI && !viewportError" ref="portal" class="director-assistant" />
       <p v-if="actionError" class="director-error" role="alert">{{ actionError }}</p>
       <footer v-if="!viewportError" class="director-footer">
         <label class="director-frame-select">
@@ -1221,6 +1260,35 @@ onBeforeUnmount(() => {
       </div>
     </UiDialogFrame>
   </StudioPortal>
+  <Teleport v-if="target" :to="target">
+    <section class="director-ai" :aria-label="directionTitle()">
+      <template v-if="proposal">
+        <img :src="proposal.url" :alt="say('AI 布景预览', 'AI staging preview')">
+        <div class="director-ai-actions">
+          <p class="director-ai-details" role="status">{{ describeProposal(proposal.scene) }}</p>
+          <UiButton variant="ghost" size="xs" :disabled="directing" @click="clearProposal">{{ say('放弃', 'Discard') }}</UiButton>
+          <UiButton class="director-ai-apply" variant="default" size="xs" :disabled="cameraBusy || directing" @click="applyDirection">
+            <Check />{{ say('应用到场景', 'Apply to scene') }}
+          </UiButton>
+        </div>
+      </template>
+      <template v-else>
+        <div class="director-ai-ideas">
+          <UiButton v-if="shotPrompt && direction !== shotPrompt.trim()" variant="ghost" size="xs" :disabled="directing"
+            @click="direction = shotPrompt.trim(); focus()">{{ say('用分镜描述', 'Use shot brief') }}</UiButton>
+          <UiButton v-for="idea in directionIdeas" :key="idea.label" variant="secondary" size="xs"
+            :disabled="directing || direction.length + idea.text.length + 1 > 4000" :title="idea.text"
+            @click="direction = [direction.trim(), idea.text].filter(Boolean).join('\n'); focus()">{{ idea.label }}</UiButton>
+        </div>
+        <div v-if="beforeAI && !directing" class="director-ai-actions">
+          <p class="director-ai-details" role="status">{{ say('已应用，可继续调整或保存。', 'Applied. Refine or save your scene.') }}</p>
+          <UiButton class="director-ai-undo" variant="ghost" size="xs" :disabled="cameraBusy" @click="undoDirection"><Undo2 />{{ say('撤销布景', 'Undo staging') }}</UiButton>
+        </div>
+        <p v-else-if="!directionError && !directing" class="director-ai-details">{{ say('结合当前场景设计布景与运镜，预览后再应用。', 'Preview staging and camera moves for this scene before applying them.') }}</p>
+      </template>
+      <p v-if="directionError" role="alert" class="director-error">{{ directionError }}</p>
+    </section>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -1230,7 +1298,7 @@ onBeforeUnmount(() => {
   background:var(--ui-surface); color:var(--ui-ink); font-size:13px; box-shadow:var(--ui-shadow-floating);
   --muted:var(--ui-muted,#a0a4ae); --line:var(--ui-stroke,#313339); --field:var(--ui-field,#24262b);
 }
-.director-content { height:100%; display:grid; grid-template-rows:auto minmax(0,1fr) auto auto }
+.director-content { position:relative; height:100%; display:grid; grid-template-rows:auto minmax(0,1fr) auto auto }
 .director-header, .director-title, .director-footer, .director-panel-heading, .director-panel-heading strong, .director-object-tools, .director-view-tools, .director-frame-select, .director-duration, .director-timeline-controls, .director-timeline-bottom, .director-export-progress, .director-mode-badge, .director-motion-controls { display:flex; align-items:center; gap:8px; min-width:0 }
 .director-header, .director-footer { padding:10px 18px }
 .director-header { border-bottom:1px solid var(--line) }
@@ -1252,13 +1320,14 @@ onBeforeUnmount(() => {
 .director-stage { grid-template-rows:auto minmax(135px,1fr) auto; overflow:auto; background:var(--ui-canvas) }
 .director-workspace[data-unavailable=true] .director-stage { grid-template-rows:1fr }
 .director-sidebar { grid-template-rows:auto minmax(0,1fr); border-left:1px solid var(--line) }
-.director-view-tools { padding:9px 16px; border-bottom:1px solid var(--line); gap:14px; background:var(--ui-surface) }
+.director-view-tools { padding:9px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; gap:6px 10px; background:var(--ui-surface) }
 .director-view-tools [aria-pressed=true] { color:var(--ui-accent-ink); background:var(--app-accent-soft) }
 .director-frame-select, .director-duration, .director-size, .director-timeline-bottom, .director-panel-heading span, .director-category-label, .director-empty-assets, .director-timeline-hint { color:var(--muted); font-size:12px }
 .director-size { margin-right:auto; font:11px ui-monospace,monospace }
 .director-viewport-wrap { container-type:size; position:relative; display:grid; place-items:center; overflow:hidden; margin:12px 16px; background:var(--studio-matte); border-radius:7px }
 .director-viewport { position:relative; width:min(100cqw,100cqh * var(--director-ratio)); aspect-ratio:var(--director-ratio); overflow:hidden; touch-action:none }
 .director-viewport :deep(canvas) { display:block; outline:none }
+.director-loading { position:absolute; inset:46% 0 auto; text-align:center; color:white }
 .director-viewport p { padding:15px; color:var(--app-danger) }
 .director-mode-badge { position:absolute; left:14px; bottom:12px; pointer-events:none; padding:4px 8px; border-radius:6px; background:#111214a8; color:#c2c6ce; font-size:11px }
 .director-frame-lines, .director-guides { position:absolute; inset:0; pointer-events:none }
@@ -1303,18 +1372,16 @@ onBeforeUnmount(() => {
 .director-tabs button[aria-pressed=true] { border-color:var(--ui-accent-ink); color:var(--ui-accent-ink) }
 .director-inspector { overflow:auto; scrollbar-width:thin }
 .director-panel { display:grid; gap:14px; padding:20px 16px }
-.director-ai { grid-template-columns:minmax(0,1fr); gap:10px }
-.director-ai textarea { box-sizing:border-box; width:100%; min-height:112px; max-height:32vh; padding:10px; resize:vertical; font-size:13px; line-height:1.65; border-radius:9px; background:var(--field) }
+.director-assistant { position:absolute; grid-area:2 / 1 / 3 / 2; inset:0; pointer-events:none; z-index:1 }
+.director-content:has(.director-assistant) .director-starters { top:12px }
+.director-content:has(.director-assistant) .director-mode-badge { top:12px; bottom:auto }
+.director-starters + .director-mode-badge { display:none }
+.director-ai { display:grid; grid-template-columns:minmax(0,1fr); gap:7px; padding:8px 12px 10px }
 .director-ai-ideas, .director-ai-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px }
 .director-ai-ideas button { padding-inline:9px }
-.director-ai-actions .director-ai-apply { flex:1 }
-.director-ai p { margin:0; padding:0; font-size:12px; line-height:1.65; overflow-wrap:anywhere }
-.director-ai-hint, .director-ai-details { color:var(--muted) }
-.director-ai-model { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; color:var(--muted); font-size:11px }
-@media (prefers-reduced-motion:no-preference) { .director-loading { animation:director-spin .9s linear infinite } }
-@keyframes director-spin { to { transform:rotate(360deg) } }
-.director-ai-details { text-align:center; font-variant-numeric:tabular-nums }
-.director-ai img { width:100%; max-height:220px; object-fit:contain; background:var(--studio-matte); border-radius:8px }
+.director-ai p { margin:0; padding:0; font-size:12px; line-height:1.5; overflow-wrap:anywhere }
+.director-ai .director-ai-details { margin-right:auto; color:var(--ui-muted); font-variant-numeric:tabular-nums }
+.director-ai img { width:100%; max-height:160px; object-fit:contain; background:var(--studio-matte); border-radius:8px }
 .director-panel + .director-panel { border-top:1px solid var(--line) }
 .director-panel.director-object-panel, .director-panel.director-lighting { border-top:0 }
 .director-panel-heading { justify-content:space-between }

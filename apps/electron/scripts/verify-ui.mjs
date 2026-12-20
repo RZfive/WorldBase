@@ -6,8 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
-import { verifyChatMarkdown, verifyLongHistory, verifyFileOutput } from "./verify-chat-markdown.mjs";
-import { verifyCanvasGuide } from "./verify-canvas-guide.mjs";
+import { verifyChatMarkdown, verifyLongHistory, verifyChatMemory, verifyFileOutput } from "./verify-chat-markdown.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const require = createRequire(import.meta.url);
@@ -55,7 +54,7 @@ const deadline = setTimeout(() => {
   console.error("UI browser tests timed out\n" + diagnostics);
   electron.kill();
   process.exitCode = 1;
-}, process.argv.includes("--screenshots") ? 210000 : 120000);
+}, process.argv.includes("--screenshots") ? 300000 : 240000);
 browserTests: try {
   let page;
   for (let attempt = 0; attempt < 200 && !page; attempt++) {
@@ -97,6 +96,7 @@ browserTests: try {
   };
   const call = (method, params = {}) =>
     new Promise((resolve, reject) => {
+      if (ws.readyState !== WebSocket.OPEN) return reject(new Error("Electron debugger disconnected"));
       pending.set(++id, { resolve, reject });
       ws.send(JSON.stringify({ id, method, params }));
     });
@@ -204,6 +204,12 @@ browserTests: try {
       `Timed out: ${expression}\n${await evaluate("document.body.innerText.slice(0,1800)")}`,
     );
   };
+  if (process.argv.includes('--chat-memory')) {
+    await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
+    await waitFor('Boolean(window.__businessTest)');
+    await verifyChatMemory({ call, evaluate, waitFor });
+    break browserTests;
+  }
   const clickElement = async (expression, scroll = true, button = "left") => {
     const point = await evaluate(
       `(() => { const element = (${expression}); ${scroll ? "element.scrollIntoView({ block: 'center' });" : ''} const rect = element.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } })()`,
@@ -802,19 +808,19 @@ browserTests: try {
   await clickAgent('.agent-thread .task-step[data-kind=tool] .execution-summary');
   await waitFor("!document.querySelector('.agent-thread .task-step .execution-body')");
   await clickAgent('.task-steer');
-  await waitFor("document.activeElement.matches('.task-input')");
+  await waitFor("document.activeElement.matches('.task-instruction .chat-input textarea')");
   await call('Input.insertText', { text: '先保留键盘导航' });
   await clickAgent('.thread-next');
   await waitFor("document.querySelector('.agent-thread[data-status=reviewing] .task-status')?.textContent.includes('主智能体审核中')");
   await captureAgents('review');
   await clickAgent('.thread-prev');
-  await waitFor("document.querySelector('.task-input')?.value === '先保留键盘导航'");
+  await waitFor("document.querySelector('.task-instruction .chat-input textarea')?.value === '先保留键盘导航'");
   await clickAgent('.workspace-panel-close');
   await waitFor("document.querySelector('.subagent-delegation') && !document.querySelector('.workspace-panel')");
   await clickAgent('.delegation-task[data-status=running]');
-  await waitFor("document.querySelector('.task-input')?.value === '先保留键盘导航' && !document.querySelector('.workspace-drawer-enter-active')");
-  await clickAgent('.task-input');
-  await waitFor("document.activeElement.matches('.task-input')");
+  await waitFor("document.querySelector('.task-instruction .chat-input textarea')?.value === '先保留键盘导航' && !document.querySelector('.workspace-drawer-enter-active')");
+  await clickAgent('.task-instruction .chat-input textarea');
+  await waitFor("document.activeElement.matches('.task-instruction .chat-input textarea')");
   await pressKey('Enter', 13, '\r');
   await waitFor("document.querySelector('.task-note[role=status]')");
   await waitFor("!document.querySelector('.task-note[role=status]')");
@@ -875,7 +881,7 @@ browserTests: try {
   await clickAgent('.subagent-item[data-status=running]');
   await waitFor("document.querySelector('.agent-thread[data-status=running]')");
   await clickAgent('.task-steer');
-  await waitFor("document.activeElement.matches('.task-input')");
+  await waitFor("document.activeElement.matches('.task-instruction .chat-input textarea')");
   assert.ok(await evaluate("[...document.querySelectorAll('.agent-thread,.thread-content,.thread-nav,.task-instruction')].every(el => el.scrollWidth <= el.clientWidth + 1)"));
   await pressKey('Escape', 27);
   await waitFor("document.activeElement.matches('.task-steer')");
@@ -1994,7 +2000,6 @@ browserTests: try {
       media.counts.image++;
       media.requests.image = request;
       const entry = { ...image, ...request, id: 'ui-quick-image', fileName: 'generated.png' };
-      if (media.guide) Object.assign(entry, { id: crypto.randomUUID(), fullUrl: png });
       media.images.push(entry);
       return { ok: true, entries: [entry] };
     };
@@ -2005,7 +2010,6 @@ browserTests: try {
       const job = { id, projectId, nodeId, title, providerId, model, status: 'queued', generation: {
         prompt, settings: { mode: request.sourceDataUrl ? 'frames' : 'text', duration, ratio, resolution },
       } };
-      if (media.guide) Object.assign(job, { status: 'success', src: media.guide.src });
       media.videos.push(job);
       return job;
     };
@@ -2023,15 +2027,17 @@ browserTests: try {
       return asset;
     };
     window.electronAPI.listCreativeCanvasAudio = async () => ({ assets: media.audio, runningIds: [], jobs: media.audio.filter(asset => asset.generation).map(({ id, title }) => ({ id, title, status: 'success' })) });
+    window.electronAPI.optimizeImagePrompt = async ({ prompt, isNegative }) => {
+      media.requests.optimize = { prompt, isNegative };
+      return { ok: true, optimizedPrompt: '晨光下的蓝色纸船' };
+    };
     window.electronAPI.requestCanvasText = async ({ instruction, input, frame }) => {
       media.requests.text = input;
-      if (instruction.startsWith('Help a media creator troubleshoot')) return { ok: true, text: '建议先核对视频模型允许的分辨率。' };
-      if (media.guide) {
-        const { current } = JSON.parse(input);
-        if (frame) media.guide.frames.push(frame);
-        const feedback = { ...media.guide.revision, observation: '留意构图留白。', motion: '横移跟随' };
-        return { ok: true, text: JSON.stringify(frame ? feedback : current ? media.guide.revision : media.guide.plan) };
+      if (instruction.startsWith('Review only the attached still')) {
+        media.requests.review = { jpeg: frame?.startsWith('data:image/jpeg;base64,'), ...JSON.parse(input) };
+        return { ok: true, text: '建议给列车前方保留空间。' };
       }
+      if (instruction.startsWith('Help a media creator troubleshoot')) return { ok: true, text: '建议先核对视频模型允许的分辨率。' };
       if (instruction.startsWith('You are a video editor.')) {
         const { assets } = JSON.parse(input);
         const id = assets.find(a => a.kind === 'image').id;
@@ -2381,11 +2387,20 @@ browserTests: try {
   console.log('Quick Generate: edge-to-edge fit and compact zoom; media selection reloads recorded settings without submitting');
   await clickElement("document.querySelector('.quick-back')");
   await clickElement("document.querySelector('[data-start=script]')");
-  await waitFor("Boolean(document.querySelector('.composer textarea'))");
+  await waitFor("Boolean(document.querySelector('.agent-main[data-scope=task] .agent-composer textarea'))");
+  const settleAssistant = () => evaluate(`(async () => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    await frame();
+    const root = document.querySelector('.agent-main');
+    await Promise.allSettled(root.getAnimations({ subtree: true }).filter(a => a instanceof CSSTransition).map(a => a.finished));
+    await frame();
+    await frame();
+  })()`);
+  await settleAssistant();
   await clickElement("document.querySelector('.composer .modes button:nth-child(2)')");
-  await clickElement("document.querySelector('.composer textarea')");
+  await waitFor("document.activeElement.matches('.agent-main[data-scope=task] .agent-composer textarea')");
   await call('Input.insertText', { text: '开场远景\n\n近景' });
-  await waitFor("document.querySelector('.composer .plan').textContent.includes('2')");
+  await waitFor("document.querySelector('.assistant-action').textContent.includes('2')");
   await clickElement("document.querySelector('.canvas-back')");
   await waitFor("!document.querySelector('.story')");
   await clickElement("document.querySelector('.canvas-back')");
@@ -2409,6 +2424,46 @@ browserTests: try {
     assert.equal(await evaluate("getComputedStyle(document.querySelector('.new-shot')).backgroundColor"), 'rgb(82, 98, 179)');
   }
   await evaluate("window.__studioTestStage = document.querySelector('.canvas-stage')");
+  const agentBox = "document.querySelector('.creative-canvas-agent')";
+  const assistantInput = agentBox + ".querySelector('textarea')";
+  await waitFor(`${agentBox}.offsetHeight > 60`);
+  await evaluate(`window.__canvasField = ${assistantInput}; void 0`);
+  await settleAssistant();
+  const handlePoint = await evaluate(`(() => {
+    const grip = ${agentBox}.querySelector('.assistant-handle').getBoundingClientRect();
+    return { x: grip.left + 10, y: grip.top + 10 };
+  })()`);
+  await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...handlePoint, button: 'left', buttons: 1, clickCount: 1 });
+  const moved = { x: handlePoint.x + 90, y: handlePoint.y - 125 };
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...moved, button: 'left', buttons: 1 });
+  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...moved, button: 'left', clickCount: 1 });
+  await waitFor(`${agentBox}.dataset.pinned === 'true' && Math.abs(${agentBox}.querySelector('.assistant-handle').getBoundingClientRect().top + 10 - ${moved.y}) < 2`);
+  await clickElement(`${agentBox}.querySelector('.assistant-toggle')`);
+  await waitFor(`${agentBox}.dataset.collapsed === 'true' && !${assistantInput}.offsetHeight`);
+  const requestQuestion = `(async (show) => {
+    const { sharedChatPanelState: panel } = await import('/src/renderer/components/chat/panel/shared-state.ts');
+    const project = JSON.parse(localStorage.getItem('worldbase.creative-canvas.projects.v1')).projects[0];
+    const key = 'creative-canvas:' + project.id;
+    if (show) panel.pendingAskUserRequestsByConversation.set(key, [{
+      requestId: 'canvas-direction', questions: [{ id: 'tone', question: '画面采用什么色调？', options: ['冷色', '暖色'] }],
+    }]);
+    else panel.pendingAskUserRequestsByConversation.delete(key);
+  })`;
+  await evaluate(requestQuestion + '(true)');
+  await waitFor(`${agentBox}.dataset.collapsed === 'false' && ${agentBox}.innerText.includes('画面采用什么色调？')`);
+  await evaluate(requestQuestion + '(false)');
+  await waitFor(`!${agentBox}.querySelector('.canvas-agent-attention')`);
+  await settleAssistant();
+  await clickElement(`${agentBox}.querySelector('.assistant-toggle')`);
+  await waitFor(`${agentBox}.dataset.collapsed === 'true'`);
+  await clickElement(`${agentBox}.querySelector('.assistant-handle')`);
+  await waitFor(`document.activeElement === window.__canvasField`);
+  await settleAssistant();
+  await clickElement(`${agentBox}.querySelector('.assistant-pin')`);
+  await waitFor(`${agentBox}.dataset.pinned === 'false'`);
+  assert.deepEqual(await evaluate(`Array.from(${agentBox}.querySelectorAll('[data-assist]'), el => el.dataset.assist)`), ['chat', 'board', 'director', 'cut']);
+  await capturePolish('canvas-assistant');
+  await evaluate("document.querySelector('.cc-viewport').focus()");
   const stageBounds = "document.querySelector('.canvas-stage').getBoundingClientRect().toJSON()";
   const fullStage = await evaluate(stageBounds);
   const readCamera = `(() => {
@@ -2549,28 +2604,57 @@ browserTests: try {
   assert.equal(await evaluate("document.querySelector('.canvas-redo').disabled"), true);
   await clickElement("document.querySelector('.lib-picker-close')");
   assert.equal(await evaluate("document.querySelector('.agent-main .permission-select').value"), 'auto');
-  const canvasComposerState = "document.querySelector('.agent-main').dataset.composerState";
-  const canvasComposerHeight = "document.querySelector('.agent-main .agent-composer').getBoundingClientRect().height";
+  const canvasComposerState = "document.querySelector('.agent-main .chat-input').dataset.composerState";
+  const canvasComposerHeight = "document.querySelector('.agent-main .chat-input').getBoundingClientRect().height";
   assert.equal(await evaluate(canvasComposerState), 'compact');
   assert.equal(await evaluate("Boolean(document.querySelector('.composer-collapse, .composer-expand'))"), false);
+  const compactCanvasHeight = await evaluate(canvasComposerHeight);
+  await capturePolish('canvas-composer-compact');
+  const canvasInput = "document.querySelector('.agent-main .chat-input textarea')";
+  assert.ok(await evaluate("document.querySelector('.agent-main .upload-btn')?.offsetWidth > 0"));
+  await evaluate(`(() => {
+    const input = document.querySelector('.agent-main .chat-input input[type=file]');
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['sound'], 'draft.wav', { type: 'audio/wav' }));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor("document.querySelector('.agent-main .file-preview-name')?.textContent === 'draft.wav' && !document.querySelector('.agent-main .send-btn').disabled");
+  await settleAssistant();
+  await clickElement("document.querySelector('.agent-main .file-remove')");
+  await waitFor(`!document.querySelector('.agent-main .file-preview-item') && ${canvasComposerHeight} === ${compactCanvasHeight}`);
+  assert.equal(await evaluate(savedNodeCount), 2, 'removed attachments are not added to the project');
+  await clickElement(canvasInput);
+  await waitFor(`${canvasComposerState} === 'focused' && ${canvasComposerHeight} > ${compactCanvasHeight} + 42`);
   assert.ok(await evaluate(`(() => {
     const model = document.querySelector('.agent-main .provider-model-trigger').getBoundingClientRect();
     const permission = document.querySelector('.agent-main [data-native-select-trigger].permission-select').getBoundingClientRect();
     return model.right < permission.left;
   })()`));
-  const compactCanvasHeight = await evaluate(canvasComposerHeight);
-  await capturePolish('canvas-composer-compact');
-  const canvasInput = "document.querySelector('.agent-main .agent-input')";
+  await settleAssistant();
+  assert.ok(await evaluate(`window.__canvasField === ${canvasInput} && document.querySelectorAll('.creative-canvas-agent').length === 1 && ${agentBox}.dataset.scope === 'node'`));
+  await clickElement("document.querySelector('.agent-main .clear-selection')");
+  await waitFor("document.querySelector('.agent-main[data-scope=project]')");
+  assert.ok(await evaluate(`window.__canvasField === ${canvasInput}`), 'clearing the selection retains the same editor');
+  // The tool row slides up after the focused editor starts expanding.
+  await waitFor(`(() => {
+    const tool = document.querySelector('.agent-main .mention-trigger');
+    const box = tool.getBoundingClientRect();
+    return !tool.closest('.composer-tools').getAnimations().length &&
+      tool.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  })()`);
+  await clickElement("document.querySelector('.agent-main .mention-trigger')", false);
+  await waitFor("document.querySelector('.agent-main .mention-option[data-active=true]')");
+  await pressKey('Enter', 13, '\r');
+  await waitFor("document.querySelector('.agent-main .context-chip.referenced') && !document.querySelector('.mention-popover')");
+  await clickElement("document.querySelector('.agent-main .chip-remove')");
   await clickElement(canvasInput);
-  await waitFor(`${canvasComposerState} === 'focused'`);
-  assert.ok(await evaluate(canvasComposerHeight) > compactCanvasHeight);
   await call('Input.insertText', { text: '**安排一个镜头**' });
   await evaluate("document.querySelector('.cc-viewport').focus()");
-  await waitFor(`${canvasComposerState} === 'compact'`);
-  assert.equal(await evaluate(canvasComposerHeight), compactCanvasHeight);
+  await waitFor(`${canvasComposerState} === 'compact' && ${canvasComposerHeight} === ${compactCanvasHeight}`);
   assert.equal(await evaluate(`${canvasInput}.value`), '**安排一个镜头**');
   await clickElement(canvasInput);
-  await clickElement("document.querySelector('.agent-main .send-button')");
+  await clickElement("document.querySelector('.agent-main .chat-input .send-btn')");
   await waitFor("typeof window.__finishCanvasDraft === 'function' && Boolean(document.querySelector('.conversation-turn .tool-group.running'))");
   assert.equal(await evaluate(savedNodeCount), 3, 'a node appears before the Harness turn completes');
   await evaluate("window.__finishCanvasDraft(); delete window.__finishCanvasDraft");
@@ -2581,9 +2665,10 @@ browserTests: try {
   await waitFor("document.querySelector('.project-conversation').dataset.history === 'all'");
   assert.ok(await evaluate(`(() => {
     const hud = document.querySelector('.cc-hud').getBoundingClientRect();
-    const composer = document.querySelector('.agent-main .agent-composer').getBoundingClientRect();
-    return Math.abs(hud.bottom - composer.bottom) < 2 && hud.right < composer.left;
-  })()`), 'opening chat history keeps zoom anchored beside the prompt');
+    const composer = document.querySelector('.agent-main .chat-input').getBoundingClientRect();
+    const stage = document.querySelector('.canvas-stage').getBoundingClientRect();
+    return composer.bottom <= stage.bottom && (hud.top >= composer.bottom || hud.right < composer.left);
+  })()`), 'opening assistant history keeps the zoom controls accessible');
   assert.ok(await evaluate(`(() => {
     const history = document.querySelector('.project-conversation').getBoundingClientRect();
     const stage = document.querySelector('.canvas-stage').getBoundingClientRect();
@@ -2593,7 +2678,9 @@ browserTests: try {
   await clickElement("document.querySelector('.agent-main .history-trigger')");
   assert.equal(await evaluate("Boolean(document.querySelector('.conversation-history'))"), false);
   const focusCanvasTool = async (index) => {
+    await settleAssistant();
     await clickElement("document.querySelector('.agent-main .history-trigger')");
+    await settleAssistant();
     await clickElement("document.querySelector('.conversation-turn .tool-group > .execution-summary')");
     await waitFor("document.querySelectorAll('.conversation-turn .tool-run.completed').length === 4");
     await clickElement(`document.querySelectorAll('.conversation-turn .canvas-tool-focus')[${index}]`);
@@ -2741,6 +2828,22 @@ browserTests: try {
   await studioClick('.queue-add');
   await waitFor(`!document.querySelector('.task-panel') && ${projectList}[0].nodes.length === 4`);
   assert.equal(await evaluate(`${projectList}[0].nodes.at(-1).kind`), 'video');
+  await settleAssistant();
+  await studioClick('.agent-composer textarea');
+  await waitFor("!!document.querySelector('[data-assist=check]')");
+  await settleAssistant();
+  await studioClick('[data-assist=check]');
+  const checkVideo = "document.querySelector('.cc-video-playback video')";
+  await waitFor(`${checkVideo}?.paused && document.querySelector('.frame-review img')?.naturalHeight === 480`);
+  assert.equal(await evaluate(`${checkVideo}.currentTime`), 0, 'unplayed clip opens paused at frame zero');
+  assert.equal(await evaluate("document.querySelector('.agent-composer .send-btn').disabled"), true, 'review requires vision support');
+  await evaluate(`${checkVideo}.currentTime = .3`);
+  await waitFor(`!${checkVideo}.seeking`);
+  await settleAssistant();
+  await studioClick('.frame-review button');
+  await waitFor(`${checkVideo}.paused && ${checkVideo}.currentTime >= .29 && document.querySelector('.frame-review img')?.naturalHeight === 480`);
+  await studioClick('[data-assist=chat]');
+  await waitFor("!document.querySelector('.frame-review')");
   await studioClick('.canvas-undo');
   assert.equal(await evaluate(`${projectList}[0].nodes.length`), 3);
   await studioClick('.canvas-back');
@@ -2781,12 +2884,27 @@ browserTests: try {
   assert.deepEqual(await evaluate('window.__quickMedia.counts'), countsBeforeStarts, 'preview, references and project starts never submit jobs');
   await studioClick('[data-start=script]');
   await waitFor("document.querySelector('.composer .example img')?.naturalWidth > 0");
+  await evaluate(`window.__canvasField = ${assistantInput}; void 0`);
   await capturePolish('studio-ai-brief');
-  await studioClick('.composer textarea');
+  await waitFor("document.activeElement.matches('.agent-main[data-scope=task] .agent-composer textarea')");
+  await studioClick('[data-assist=chat]');
+  await waitFor(`${agentBox}.dataset.collapsed === 'false' && !${agentBox}.querySelector('.composer')`);
+  await waitFor(`document.activeElement === window.__canvasField`);
   await call('Input.insertText', { text: '拍一趟夏天的海边列车' });
-  await studioClick('.composer .plan');
+  await studioClick('[data-assist=board]');
+  await waitFor(`${agentBox}.querySelector('.composer') && ${assistantInput}.value === ''`);
+  await studioClick('.reuse-draft');
+  await waitFor(`${assistantInput}.value === '拍一趟夏天的海边列车'`);
+  await studioClick('[data-assist=chat]');
+  await waitFor(`${agentBox}.dataset.collapsed === 'false' && ${assistantInput}.value === '拍一趟夏天的海边列车'`);
+  await waitFor(`document.activeElement === window.__canvasField`);
+  await studioClick('[data-assist=board]');
+  await waitFor(`${agentBox}.querySelector('.composer') && ${assistantInput}.value === '拍一趟夏天的海边列车'`);
+  await settleAssistant();
+  await studioClick('.agent-composer .send-btn');
   await waitFor("document.querySelectorAll('.composer li').length === 2");
   assert.equal(await evaluate("window.__quickMedia.requests.text"), '拍一趟夏天的海边列车');
+  await waitFor(`${agentBox}.querySelector('.conversation-history .composer') && window.__canvasField === ${assistantInput} && ${assistantInput}.offsetHeight > 0`);
   await capturePolish('studio-ai-plan');
   await studioClick('.apply-shots');
   await waitFor("document.querySelectorAll('.shot-card').length === 2");
@@ -2795,6 +2913,7 @@ browserTests: try {
   await studioClick('.suggestion button');
   await waitFor("document.querySelector('.shot-form textarea')?.value.includes('窗帘')");
   await capturePolish('studio-ai-shot');
+  await settleAssistant();
   await studioClick('.draw-frame');
   await waitFor("!document.querySelector('.confirm-frames')?.disabled && !!document.querySelector('.confirm-frames')");
   assert.deepEqual(await evaluate('window.__quickMedia.counts'), countsBeforeStarts, 'a text plan and image preview never submit media');
@@ -2803,13 +2922,33 @@ browserTests: try {
   assert.equal(await evaluate('window.__quickMedia.counts.image'), countsBeforeStarts.image + 1);
   assert.equal(await evaluate('window.__quickMedia.requests.image.prompt'), '逆光下窗帘轻摆，列车越过石桥。');
   await studioClick('.shot-commands button:first-child');
-  await waitFor("document.querySelector('.director-ai textarea')?.value.includes('缓慢推近')");
+  await waitFor("document.querySelector('.director-dialog .agent-composer textarea')?.value.includes('缓慢推近')");
+  assert.ok(await evaluate(`document.querySelectorAll('.creative-canvas-agent').length === 1 && ${assistantInput} === window.__canvasField`), 'director moves the same composer into its focus trap');
+  await waitFor(`${agentBox}.querySelector('.conversation-history .director-ai') && ${agentBox}.querySelector('[data-assist=director]').getAttribute('aria-pressed') === 'true'`);
+  await studioClick('[data-assist=chat]');
+  await waitFor(`window.__canvasField === ${assistantInput} && ${assistantInput}.value === '拍一趟夏天的海边列车' && ${assistantInput}.offsetHeight > 0`);
+  await studioClick('[data-assist=director]');
+  await waitFor(`${assistantInput}.value.includes('缓慢推近') && ${assistantInput}.offsetHeight > 0`);
+  await settleAssistant();
   await capturePolish('studio-ai-director');
+  assert.ok(await evaluate(`(() => {
+    const shot = document.querySelector('.director-viewport canvas').getBoundingClientRect();
+    const box = ${agentBox}.getBoundingClientRect();
+    return box.left > shot.x + shot.width / 2 && box.right > shot.right;
+  })()`), 'assistant clears the center of the shot and can extend beyond the viewport');
+  await studioClick('.assistant-toggle');
+  await waitFor("!!document.querySelector('.director-starters button:last-child')");
+  await studioClick('.director-starters button:last-child');
+  await waitFor("document.querySelectorAll('.director-object-tools select option').length === 6");
+  await capturePolish('studio-director-street');
+  await studioClick('.assistant-handle');
+  await waitFor(`${assistantInput} === window.__canvasField && ${assistantInput}.offsetHeight > 0`);
   await studioClick('.director-dialog header button');
   await studioClick('[data-view=cut]');
   await waitFor("document.querySelector('.cut-asset[data-kind=image]') && !document.querySelector('.segment')");
   await studioClick('.cut-asset[data-kind=image]');
   await waitFor("document.querySelectorAll('.segment').length === 1 && document.querySelector('.screen img')?.naturalWidth > 0");
+  assert.ok(await evaluate(`${assistantInput} === window.__canvasField && ${projectList}[0].conversation.length >= 4`), 'timeline and storyboard share one field and project history');
   await capturePolish('studio-ai-cut');
   await studioClick('.canvas-back');
   await waitFor("!document.querySelector('.story, .cut-room') && document.querySelectorAll('.canvas-reel .still').length === 2");
@@ -2824,7 +2963,7 @@ browserTests: try {
       const rect = selector => document.querySelector(selector).getBoundingClientRect();
       const stage = rect('.canvas-stage');
       const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-      const controls = ['.cc-hud', '.agent-main .agent-composer', '.canvas-actions', ${JSON.stringify(panel)}].filter(Boolean);
+      const controls = ['.cc-hud', '.agent-main .chat-input', '.canvas-actions', ${JSON.stringify(panel)}].filter(Boolean);
       const issues = [];
       controls.forEach((selector, index) => {
         const a = rect(selector);
@@ -2833,7 +2972,7 @@ browserTests: try {
           if (overlaps(a, rect(other))) issues.push([selector, other, a.toJSON(), rect(other).toJSON()]);
         }
       });
-      for (const s of ['.cc-zoom-value', '.agent-main .agent-input', '.agent-main .send-button', '.canvas-materials-button']) {
+      for (const s of ['.cc-zoom-value', '.agent-main .chat-input textarea', '.agent-main .chat-input .send-btn', '.canvas-materials-button']) {
         const a = rect(s);
         if (!document.elementFromPoint(a.x + a.width / 2, a.y + a.height / 2)?.closest(s)) issues.push([s, 'covered']);
       }
@@ -2848,7 +2987,7 @@ browserTests: try {
   await evaluate("document.querySelector('.workspace-resize-handle').focus()");
   await pressKey('End', 35);
   await checkCanvasDock(360, '.canvas-empty');
-  await studioClick('.agent-main .agent-input');
+  await studioClick('.agent-main .chat-input textarea');
   await checkCanvasDock(360, '.canvas-empty');
   await capturePolish('canvas-workspace-narrow');
   await call('Emulation.setDeviceMetricsOverride', { width: 920, height: 480, deviceScaleFactor: 1, mobile: false });
@@ -2881,6 +3020,48 @@ browserTests: try {
   assert.ok(Math.abs(sourcePoint.x - smallCenter.x - 420) < 2, 'workspace close preserves the world center');
   assert.equal((await evaluate(readCamera)).zoom, smallZoom);
   const originalPosition = await evaluate(`${projectList}[0].nodes.map(n => [n.id, n.x, n.y])`);
+  await studioClick('.canvas-actions [aria-label=节点参数]');
+  await waitFor("!!document.querySelector('.studio-image-settings .generate-btn')");
+  await evaluate(`(() => {
+    window.__canvasField = ${assistantInput};
+    const prompt = document.querySelector('#studio-prompt');
+    prompt.value = '蓝色纸船';
+    prompt.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await studioClick('.studio-image-settings .optimize-btn');
+  await waitFor(`document.querySelector('.agent-main .optimize-task') && ${assistantInput}.value === '晨光下的蓝色纸船'`);
+  assert.equal(await evaluate("document.querySelector('#studio-prompt').value"), '蓝色纸船', 'optimization waits for confirmation');
+  assert.ok(await evaluate(`window.__canvasField === ${assistantInput} && ${agentBox}.querySelectorAll('textarea').length === 1`));
+  await settleAssistant();
+  await studioClick('.agent-composer .send-btn');
+  await waitFor("document.querySelector('#studio-prompt').value === '晨光下的蓝色纸船' && !document.querySelector('.optimize-task')");
+  assert.ok(await evaluate(`window.__canvasField === ${assistantInput} && ${agentBox}.dataset.scope === 'node'`));
+  await studioClick('.studio-image-settings-close');
+  await settleAssistant();
+  await evaluate(`(async () => {
+    const config = await window.electronAPI.getProviders();
+    config.providers.find(p => p.id === 'main').modelCapabilities['gpt-test'] = { visionUnderstanding: true };
+    window.__quickMedia.updateProviders(config);
+  })()`);
+  await studioClick('.agent-composer textarea');
+  await waitFor("!!document.querySelector('[data-assist=check]')");
+  await settleAssistant();
+  await studioClick('[data-assist=check]');
+  await waitFor("document.querySelector('.frame-review img')?.naturalWidth > 0 && !document.querySelector('.agent-composer .send-btn').disabled");
+  assert.ok(await evaluate('!window.__quickMedia.requests.review'), 'review waits for explicit submission');
+  await settleAssistant();
+  await studioClick('.agent-composer .send-btn');
+  await waitFor("document.querySelector('.conversation-history')?.innerText.includes('建议给列车前方保留空间')");
+  assert.equal(await evaluate('window.__quickMedia.requests.review.jpeg'), true);
+  assert.ok(await evaluate(`window.__canvasField === ${assistantInput} && ${assistantInput}.offsetHeight > 0`));
+  await settleAssistant();
+  await capturePolish('canvas-frame-review');
+  await studioClick('.agent-composer textarea');
+  await call('Input.insertText', { text: '左边还要多留一点吗？' });
+  await studioClick('.agent-composer .send-btn');
+  await waitFor("window.__quickMedia.requests.review.previous === '建议给列车前方保留空间。'");
+  await studioClick('[data-assist=chat]');
+  await settleAssistant();
   await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...sourcePoint, button: 'left', buttons: 1, clickCount: 1 });
   await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sourcePoint.x + 12, y: sourcePoint.y, button: 'left', buttons: 1 });
   await waitFor("!!document.querySelector('.editor-drop.dragging')");
@@ -2943,16 +3124,19 @@ browserTests: try {
   await waitFor("document.querySelectorAll('.screen img').length === 2");
   await capturePolish('canvas-multitrack');
   const beforePlan = await evaluate(`${projectList}[0].edges.filter(e => e.role === 'sequence')`);
+  await evaluate(`window.__canvasField = ${assistantInput}; void 0`);
   await studioClick('.ai-edit');
-  await waitFor("!!document.querySelector('.cut-ai-brief')");
-  await studioClick('.cut-ai-brief');
+  await waitFor("!!document.querySelector('.agent-main[data-scope=task] .agent-composer textarea')");
+  await waitFor("document.activeElement.matches('.agent-main[data-scope=task] .agent-composer textarea')");
   await call('Input.insertText', { text: '剪成一秒半，开头右下角放画中画' });
-  await waitFor("!!document.querySelector('.cut-ai-plan:enabled')");
-  await studioClick('.cut-ai-plan');
+  await waitFor("!!document.querySelector('.agent-composer .send-btn:enabled')");
+  await studioClick('.agent-composer .send-btn');
   await waitFor("document.querySelectorAll('.cut-ai-preview li').length === 3");
   assert.deepEqual(await evaluate(`${projectList}[0].edges.filter(e => e.role === 'sequence')`), beforePlan);
   assert.equal(await evaluate("JSON.parse(window.__quickMedia.requests.text).current.length"), 2);
   await waitFor("document.querySelectorAll('.review-player .frame img').length === 2");
+  await waitFor(`window.__canvasField === ${assistantInput} && ${assistantInput}.offsetHeight > 0 && ${agentBox}.querySelector('.conversation-history .cut-ai-preview')`);
+  await settleAssistant();
   await capturePolish('canvas-ai-edit');
   await studioClick('.review-play');
   await waitFor("document.querySelectorAll('.review-player .frame img').length === 1 && document.querySelectorAll('.cut-room .timeline .segment').length === 2");
@@ -3015,7 +3199,6 @@ browserTests: try {
   console.log('Creative Canvas: single-line composer, Markdown transcript, persisted tool cards, director, storyboard, materials, and canvas editing passed');
   await studioClick('.canvas-back');
   await studioClick('.canvas-back');
-  await verifyCanvasGuide({ call, evaluate, waitFor, studioClick, projectList, capturePolish });
   await evaluate("window.__businessTest.polish('scheduled')");
   await waitFor("document.querySelectorAll('.st-report-item').length === 4");
   for(const theme of ['light','dark']) {
@@ -3312,7 +3495,18 @@ browserTests: try {
   await waitFor(`${firstGroup}.querySelectorAll('.file-preview-row').length === 2 && !${firstGroup}.querySelector('.tool-run')`);
   assert.equal(await evaluate(`${firstGroup}.querySelector('.file-preview-row:last-child .fp-meta').textContent`), '+3 -1');
   await capturePolish('mixed-activity-files');
-  await clickElement(`${firstGroup}.querySelector('.file-preview-row:last-child')`);
+  // Expansion and virtual list anchoring can move this row between the
+  // pointer down and up. Wait for the actual click target to settle.
+  const lastPreview = `${firstGroup}.querySelector('.file-preview-row:last-child')`;
+  await evaluate(`${lastPreview}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
+  await waitFor(`(async () => {
+    const row = ${lastPreview};
+    const before = row.getBoundingClientRect();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const after = row.getBoundingClientRect();
+    return before.top === after.top && row.contains(document.elementFromPoint(after.x + after.width/2, after.y + after.height/2));
+  })()`);
+  await clickElement(lastPreview, false);
   assert.equal(await evaluate('window.__businessTest.openedReportFile()'), '/src/app/print/page.tsx');
   await clickElement(errorFilter);
   await waitFor(`${firstGroup}.querySelectorAll('.tool-run.failed').length === 3 && !${firstGroup}.querySelector('.file-preview-row')`);

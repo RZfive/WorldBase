@@ -4,9 +4,10 @@ import { useI18n } from 'vue-i18n'
 import { ChevronRight, LoaderCircle, RotateCw, Settings2, Sparkles, WandSparkles } from '@lucide/vue'
 import { useCanvasHost } from '../host-ui'
 import { diagnosisAdvice, diagnosisRequest, failureCause, failureHelp, repairDescription, safeFailureDetail, type RecoveryKind } from '../generation-recovery'
+import { useCanvasAssistantTask } from './use-canvas-assistant'
 import { recoveryKey } from './studio-recovery'
 
-const props = defineProps<{ kind: RecoveryKind; jobId?: string; providerId?: string; error?: string; guided?: boolean; disabled?: boolean }>()
+const props = defineProps<{ kind: RecoveryKind; jobId?: string; providerId?: string; error?: string; inAssistant?: boolean; disabled?: boolean }>()
 const recovery = inject(recoveryKey)!
 const { services, ui: { UiButton, UiCollapsible, UiCollapsibleTrigger, UiCollapsibleContent } } = useCanvasHost()
 const { locale } = useI18n()
@@ -22,7 +23,7 @@ const settings = computed(() => ['credentials', 'permission', 'model'].includes(
 const fix = computed(() => task.value && repairDescription(task.value, zh.value))
 const canRetry = computed(() => {
   const item = task.value
-  if (!item || cause.value === 'policy' || (props.guided && !fix.value)) return false
+  if (!item || cause.value === 'policy') return false
   if (item.kind === 'audio') return item.canRetry && !!services.retryCreativeCanvasAudio
   return item.kind === 'image' ? !!services.generateStudioImage : !!services.retryCreativeCanvasVideo
 })
@@ -32,16 +33,32 @@ const thinking = ref(false)
 const advice = ref('')
 const canAnalyze = computed(() => !!(model.value && services.requestCanvasText && diagnosis.value && !advice.value))
 const problem = ref('')
+const reviewing = ref(false)
+const analysisTitle = () => say('生成失败分析', 'Generation diagnosis')
+const { target, record, focus } = useCanvasAssistantTask({
+  title: analysisTitle, prompt: ref(''), placeholder: () => '', sendLabel: () => say('分析中…', 'Analyzing…'),
+  maxLength: 0, pending: () => thinking.value, controlsOnly: () => true, disabled: () => true,
+  canSend: () => false, submit: () => {}, close: closeReview,
+}, () => reviewing.value)
 let revision = 0
-watch([() => props.jobId, () => props.kind, providerId, detail, () => model.value?.value, zh], () => {
+function closeReview () {
+  reviewing.value = false
   revision++
   thinking.value = false
-  problem.value = advice.value = ''
+  advice.value = ''
+}
+watch([() => props.jobId, () => props.kind, providerId, detail, () => model.value?.value, zh], () => {
+  closeReview()
+  problem.value = ''
 })
 onBeforeUnmount(() => { revision++ })
 
 async function analyze () {
   if (!diagnosis.value || !model.value || thinking.value || !services.requestCanvasText) return
+  if (props.inAssistant) {
+    reviewing.value = true
+    focus()
+  }
   const token = ++revision
   thinking.value = true
   advice.value = problem.value = ''
@@ -51,6 +68,7 @@ async function analyze () {
     const next = response.ok && diagnosisAdvice(response.text)
     if (!next) throw new Error()
     advice.value = next
+    if (reviewing.value) record(failureHelp(cause.value, zh.value), next, analysisTitle())
   } catch {
     if (token === revision) problem.value = say('AI 暂时无法提供建议，仍可使用上面的本地诊断。', 'AI advice unavailable. The local diagnosis still applies.')
   } finally {
@@ -60,8 +78,8 @@ async function analyze () {
 
 async function retry () {
   if (!task.value || !canRetry.value || busy.value) return
+  closeReview()
   const token = ++revision
-  thinking.value = false
   problem.value = ''
   try { await recovery.retry(task.value, !!fix.value) } catch (error) {
     if (token === revision) problem.value = safeFailureDetail(error instanceof Error ? error.message : String(error))
@@ -75,8 +93,15 @@ async function retry () {
       <template v-if="fix">{{ say('参数不兼容，建议', 'Unsupported setting. ') }}<strong>{{ fix }}</strong>{{ say('。', '.') }}</template>
       <template v-else>{{ failureHelp(cause, zh) }}</template>
     </div>
-    <div v-if="advice" class="recovery-advice" role="status"><strong>AI</strong> {{ advice }}</div>
-    <div v-if="problem" class="recovery-problem" role="alert">{{ problem }}</div>
+    <Teleport v-if="target" :to="target">
+      <div class="recovery-advice" role="status">
+        <strong>{{ failureHelp(cause, zh) }}</strong>
+        <p>{{ thinking ? say('正在分析生成错误…', 'Analyzing the error…') : advice || problem }}</p>
+        <UiButton v-if="!thinking" type="button" variant="secondary" size="xs" @click="closeReview">{{ say('返回对话', 'Return to chat') }}</UiButton>
+      </div>
+    </Teleport>
+    <div v-if="advice && !reviewing" class="recovery-advice" role="status"><strong>AI</strong> {{ advice }}</div>
+    <div v-if="problem && !reviewing" class="recovery-problem" role="alert">{{ problem }}</div>
     <div v-if="canRetry || canAnalyze" class="recovery-cost">
       {{ canRetry && canAnalyze ? say('重试或 AI 分析可能产生额外费用。', 'Retrying or asking AI may cost extra.')
         : canRetry ? say('重试可能产生额外费用。', 'Retrying may cost extra.') : say('AI 分析可能产生额外费用。', 'Asking AI may cost extra.') }}
@@ -89,6 +114,7 @@ async function retry () {
         :disabled="busy" :title="say('重新提交此任务，可能产生费用', 'Resubmitting this job may incur charges')" @click="retry">
         <WandSparkles v-if="fix" /><RotateCw v-else />{{ fix ? say('修正并重试', 'Fix and retry') : say('重试', 'Retry') }}
       </UiButton>
+      <UiButton v-if="reviewing && advice" variant="ghost" size="xs" type="button" @click="focus">{{ say('查看建议', 'View advice') }}</UiButton>
       <UiButton v-if="canAnalyze && model" variant="ghost" size="xs" type="button"
         class="recovery-ai" :disabled="busy || thinking" @click="analyze"
         :title="model.label + say(' · 只发送错误类别和参数标签，可能产生费用', ' · Shares only diagnostic labels. May incur charges.')">
@@ -105,7 +131,7 @@ async function retry () {
 <style scoped>
 .task-recovery { display: grid; gap: 7px; min-width: 0; text-align: left; color: var(--ui-muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .recovery-help strong { color: var(--ui-ink); font-weight: 600; }
-.recovery-advice { padding: 7px 9px; background: var(--ui-field); border-radius: 8px; }
+.recovery-advice { font-size: 12px; line-height: 1.6; padding: 10px 12px; overflow-wrap: anywhere; background: var(--ui-field); border-radius: 8px; }
 .recovery-advice strong, .recovery-ai[data-slot] { color: var(--ui-accent-ink); }
 .recovery-problem { color: var(--app-danger); }
 .recovery-cost { font-size: 11px; }

@@ -34,3 +34,14 @@ export const DIRECTOR_ASSETS_BY_KIND = new Map(DIRECTOR_ASSETS.map(asset => [ass
 export function directorAssetFloorOffset (kind: DirectorAssetKind): number {
   return kind === 'box' ? .7 : kind === 'sphere' ? .75 : kind === 'cylinder' ? .825 : 0
 }
+
+// The floor offset belongs to the asset root, including when a nested mesh
+// was picked. Use its saved scale, independent of the insertion animation.
+export function directorSnapHeight (
+  asset: { kind: DirectorAssetKind; scale?: number },
+  height: number,
+  movement: 'horizontal' | 'vertical',
+) {
+  const floor = directorAssetFloorOffset(asset.kind) * (asset.scale ?? 1)
+  return movement === 'horizontal' || height <= floor + .05 ? floor : height
+}

@@ -445,7 +445,7 @@ function emitForm (event: 'save' | 'submit') {
     </fieldset>
 
     <StudioTaskRecovery v-if="error && ['credentials', 'permission', 'model'].includes(failureCause(error))"
-      kind="video" :provider-id="selectedModel?.providerId" :error="error" :disabled="busy" />
+      kind="video" in-assistant :provider-id="selectedModel?.providerId" :error="error" :disabled="busy" />
     <p v-else-if="error" class="settings-error" role="alert">{{ error }}</p>
     <p v-if="settingsIssue || submitIssue" class="field-hint" role="status">{{ settingsIssue || submitIssue }}
       <UiButton v-if="repair" class="fix-video-draft" type="button" size="xs" variant="secondary" :disabled="busy" @click="repairDraft">{{ say('修正草稿参数', 'Fix draft settings') }}</UiButton>

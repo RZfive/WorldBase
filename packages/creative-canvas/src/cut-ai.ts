@@ -58,14 +58,17 @@ function within (value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
 }
 
-export async function planCut (ask: AskCanvasAI, request: string, context: Context, zh: boolean): Promise<CutPlan> {
+export async function planCut (ask: AskCanvasAI, request: string, context: Context, zh: boolean, originalRequest?: string): Promise<CutPlan> {
   const { assets, current, sources } = context
   if (!assets.some(asset => asset.kind !== 'audio')) {
     throw new Error(zh ? '请先添加可用的图片或视频。' : 'Add an available image or video first.')
   }
-  const input = JSON.stringify({ request: clean(request, 4000), assets, current })
+  const input = JSON.stringify({ request: clean(request, 4000), assets, current,
+    ...(originalRequest && { originalRequest: clean(originalRequest, 4000) }) })
   if (input.length > 120_000) throw new Error(zh ? '素材信息过多，请精简后重试。' : 'Too much media metadata. Try again with fewer assets or clips.')
-  const response = await ask(instruction, input)
+  const response = await ask(originalRequest
+    ? instruction + '\nThe current edit is a preview based on originalRequest. Apply the new request to this preview.'
+    : instruction, input)
   const invalid = new Error(zh ? 'AI 返回的剪辑方案无效，请调整要求或重试。' : 'Invalid edit. Try again or revise your request.')
   if (!response || response.length > 120_000) throw invalid
   let data

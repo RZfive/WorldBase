@@ -271,6 +271,37 @@ function memoryResources (t, failOnTitle) {
   return resources
 }
 
+test('composer imports create reusable media, attach image references to the active node and undo in one step', async t => {
+  const resources = memoryResources(t, 'broken.wav')
+  const state = workbench(t)
+  const target = state.addNode('image', { title: 'Hero' })
+  state.openNodeAgent(target.id)
+  const project = state.activeProject
+  const files = [
+    new File(['frame'], 'Frame.png', { type: 'image/png' }),
+    new File(['footage'], 'Footage.webm', { type: 'video/webm' }),
+    new File(['score'], 'Score.wav', { type: 'audio/wav' }),
+  ]
+  assert.ok((await state.importAgentMedia(project.id, [new File(['bad'], 'bad.svg', { type: 'image/svg+xml' })])).error)
+  assert.ok((await state.importAgentMedia(project.id, Array(5).fill(files[0]), target.id)).error)
+  await assert.rejects(state.importAgentMedia(project.id, [...files, new File(['bad'], 'broken.wav', { type: 'audio/wav' })]))
+  assert.equal(resources.size, 0)
+  assert.equal(project.nodes.length, 1)
+  const { ids } = await state.importAgentMedia(project.id, files, target.id)
+  assert.equal(resources.size, 3)
+  assert.deepEqual(ids.map(id => project.nodes.find(node => node.id === id).kind), ['image', 'video', 'audio'])
+  assert.deepEqual(project.edges.map(edge => [edge.from, edge.to, edge.role]), [[ids[0], target.id, 'image-reference']])
+  assert.equal(state.nodeAgentReferences[0].id, ids[0])
+  assert.equal(state.selectedId, target.id)
+  assert.doesNotMatch(JSON.stringify(readProjects()), /blob:/)
+  state.restoreHistory('undo')
+  assert.deepEqual(state.activeProject.nodes.map(node => node.id), [target.id])
+  assert.equal(state.activeProject.edges.length, 0)
+  const main = await state.importAgentMedia(project.id, [files[0]])
+  assert.equal(main.ids.length, 1)
+  assert.equal(state.activeProject.edges.length, 0)
+})
+
 test('storyboard import treats images as opening frames, videos as shots and audio as score in a single edit', async t => {
   memoryResources(t)
   const state = workbench(t)

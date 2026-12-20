@@ -58,7 +58,7 @@ export interface CanvasServices {
 
 export interface CanvasHost {
   ui: Record<
-    'CanvasTranscriptTurn' | 'ProviderModelDropdown' | 'UiButton' | 'UiButtonGroup' | 'UiCollapsible' | 'UiCollapsibleContent' |
+    'CanvasTranscriptTurn' | 'ChatInput' | 'ProviderModelDropdown' | 'UiButton' | 'UiButtonGroup' | 'UiCollapsible' | 'UiCollapsibleContent' |
     'UiCollapsibleTrigger' | 'UiDialogFrame' | 'UiDialogSurface' |
     'UiFloatingSurface' | 'UiIcon' | 'UiIconText' | 'UiInput' | 'UiNativeSelect' | 'UiNumberStepper' |
     'UiPopover' | 'UiPopoverContent' | 'UiPopoverTrigger' | 'UiRadio' | 'UiScrollArea' | 'UiTextarea',

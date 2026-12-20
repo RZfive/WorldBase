@@ -18,8 +18,14 @@ import { DEFAULT_CANVAS_AGENT_PERMISSION } from '../contracts/creative-canvas-ag
 import type { CanvasAgentPermission, CanvasAgentRequest } from '../contracts/creative-canvas-agent'
 import { useCanvasHost } from '../host-ui'
 import type { StudioLanguageModelOption, StudioModelOption } from './image-studio-utils'
-import { ChevronDown, MessageSquare } from '@lucide/vue'
+import { ChevronDown, Crosshair, GripVertical, MessageSquare, Minus, Pin, Sparkles, X } from '@lucide/vue'
+import type { NodeAnchor } from './CreativeCanvasViewport.vue'
+import type { AssistantSpace } from './assistant-position'
+import { useCanvasAssistant } from './use-canvas-assistant'
+import { useAssistantPosition } from './use-assistant-position'
 import type { CanvasWorkflowRun } from '../workflow'
+
+type AttachedDocument = { name: string; promptContent: string; mode?: string }
 
 const props = withDefaults(defineProps<{
   project: CanvasProject | null
@@ -29,27 +35,29 @@ const props = withDefaults(defineProps<{
   imageModels?: StudioModelOption[]
   videoModels?: StudioModelOption[]
   audioModels?: StudioModelOption[]
-  dialogMode?: 'main' | 'node'
+  space?: AssistantSpace
+  anchor?: NodeAnchor | null
   languageModel?: string
   workflow?: CanvasWorkflowRun
-  guided?: boolean
   imageReferences?: Array<{ id: string; title: string; src: string }>
   imageEditModels?: StudioModelOption[]
+  importMedia?: (projectId: string, files: File[], targetId?: string) => Promise<{ ids: string[] } | { error: string }>
   loadVisionImages?: (projectId: string, nodeIds: string[]) => Promise<Array<{ nodeId: string; dataUrl: string }>>
 }>(), {
   languageModels: () => [],
   imageModels: () => [],
   videoModels: () => [],
   audioModels: () => [],
-  dialogMode: 'main',
   languageModel: '',
 })
 
 const emit = defineEmits<{
   (e: 'select', id: string): void
+  (e: 'inset', height: number): void
+  (e: 'clear-selection'): void
   (e: 'add-image-reference', id: string): void
   (e: 'language-model', value: string): void
-  (e: 'run-agent', request: CanvasAgentRequest): void
+  (e: 'run-agent', request: CanvasAgentRequest, attachmentSummary?: string): void
   (e: 'agent-permission', mode: CanvasAgentPermission): void
   (e: 'stop-workflow'): void
   (e: 'approve-workflow'): void
@@ -81,7 +89,7 @@ const KIND_COPY = {
 
 const COPY = {
   zh: {
-    agent: '创作 Agent',
+    agent: 'AI 创作助手',
     placeholder: '输入创作或调研指令…',
     selected: '当前选区',
     linked: '关联',
@@ -92,29 +100,37 @@ const COPY = {
     mentionEmpty: '没有匹配的节点',
     removeReference: '移除关联',
     focusReference: '定位此关联节点',
-    send: '发送给 Agent',
+    send: '发送给助手',
     noSelection: '未选择节点',
     noProject: '请先打开或创建一个画布项目。',
     promptRequired: '请先描述你的创作需求。',
+    attachmentPrompt: '请结合这些附件，给出创作建议。',
+    attachmentError: '附件导入失败，草稿已保留。请检查文件或本地存储空间。',
+    documentError: '无法读取部分文稿。请减少附件或粘贴需要的段落。',
+    documentExcerpt: '长文稿仅附节选',
     agentModel: '语言模型',
     generationModel: '生成模型',
-    agentChooses: '由 Agent 选择',
+    agentChooses: '由助手选择',
     noLanguageModels: '未配置语言模型',
     referenceLimit: `最多同时引用 ${MAX_MENTION_REFERENCES} 个节点。`,
     pickerOpen: '展开节点搜索',
     pickerClose: '关闭节点搜索',
-    promptLabel: '给创作 Agent 的指令',
+    promptLabel: '给创作助手的指令',
     contextBadge: '安全上下文',
     permission: '生成权限',
     permissionDescription: '审核：生成前确认一次。自动：无需确认，直接生成。',
     review: '审核',
     auto: '自动',
     preparing: '正在准备请求…',
-    planning: 'Agent 正在处理…',
-    reviewInProject: '请在项目创作 Agent 中确认是否生成。',
+    planning: '正在处理…',
+    move: '拖动或用方向键移动',
+    follow: '恢复跟随选区',
+    pin: '固定当前位置',
+    collapse: '收起助手',
+    expand: '展开助手',
+    closeTask: '返回对话',
     confirm: '确认生成',
     keepDrafts: '仅保留草稿',
-    stop: '停止',
     focusNode: '定位节点',
     history: '对话历史',
     currentConversation: '当前对话',
@@ -126,8 +142,8 @@ const COPY = {
     nodeScope: '节点',
   },
   en: {
-    agent: 'Creative Agent',
-    placeholder: 'Ask for creative work or research…',
+    agent: 'AI assistant',
+    placeholder: 'Create or research…',
     selected: 'Current selection',
     linked: 'Linked',
     linkedNode: 'Linked node',
@@ -137,29 +153,37 @@ const COPY = {
     mentionEmpty: 'No matching nodes',
     removeReference: 'Remove reference',
     focusReference: 'Focus this linked node',
-    send: 'Send to Agent',
+    send: 'Send to assistant',
     noSelection: 'No node selected',
     noProject: 'Open or create a canvas project first.',
     promptRequired: 'Describe what you want to create first.',
+    attachmentPrompt: 'Suggest creative directions using these attachments.',
+    attachmentError: 'Could not import attachments. Your draft is saved here. Check the files or local storage.',
+    documentError: 'Some documents could not be read. Attach fewer files or paste the relevant passages.',
+    documentExcerpt: 'Long documents included as excerpts',
     agentModel: 'Language model',
     generationModel: 'Generation model',
-    agentChooses: 'Agent chooses',
+    agentChooses: 'Assistant chooses',
     noLanguageModels: 'No language models configured',
     referenceLimit: `You can reference up to ${MAX_MENTION_REFERENCES} nodes at once.`,
     pickerOpen: 'Open node search',
     pickerClose: 'Close node search',
-    promptLabel: 'Instruction for the Creative Agent',
+    promptLabel: 'Instruction for the creative assistant',
     contextBadge: 'Safe context',
     permission: 'Generation permission',
     permissionDescription: 'Review: confirm once before generation. Auto: generate without asking.',
     review: 'Review',
     auto: 'Auto',
     preparing: 'Preparing request…',
-    planning: 'Agent is working…',
-    reviewInProject: 'Review generation in the project composer.',
+    planning: 'Working…',
+    move: 'Drag or use arrow keys to move',
+    follow: 'Follow selection',
+    pin: 'Pin here',
+    collapse: 'Minimize assistant',
+    expand: 'Expand assistant',
+    closeTask: 'Return to chat',
     confirm: 'Confirm generation',
     keepDrafts: 'Keep drafts',
-    stop: 'Stop',
     focusNode: 'Focus node',
     history: 'Conversation history',
     currentConversation: 'Current conversation',
@@ -173,29 +197,42 @@ const COPY = {
 } as const
 
 const { locale } = useI18n()
-const { ui: { CanvasAgentAttention, CanvasTranscriptTurn, UiButton, UiIcon, UiInput, UiNativeSelect, UiTextarea, ProviderModelDropdown } } = useCanvasHost()
+const { ui: { CanvasAgentAttention, CanvasTranscriptTurn, ChatInput, UiButton, UiIcon, UiNativeSelect, ProviderModelDropdown } } = useCanvasHost()
 const isZh = computed(() => locale.value.toLowerCase().startsWith('zh'))
 const copy = computed(() => COPY[isZh.value ? 'zh' : 'en'])
 const kinds = computed(() => KIND_COPY[isZh.value ? 'zh' : 'en'])
 
 const root = ref<HTMLElement | null>(null)
-const composer = ref<HTMLFormElement | null>(null)
-const textarea = ref<HTMLTextAreaElement | null>(null)
-const composerFocused = ref(false)
+const input = ref<{
+  focus: () => void
+  textarea: HTMLTextAreaElement | null
+  getAttachments: () => { originals: File[]; files: AttachedDocument[] }
+  clearAttachments: () => void
+} | null>(null)
 const modelPickerOpen = ref(false)
-const textareaHeight = ref(34)
 const prompt = ref('')
 const languageModelValue = ref(props.languageModel)
 const generationModelValue = ref('')
 const historyMode = ref<'hidden' | 'latest' | 'all'>('hidden')
 const unreadTurn = ref(false)
 const conversation = ref<HTMLElement | null>(null)
-const availableHeight = ref<number>()
-let resizeObserver: ResizeObserver | undefined
+const assistant = useCanvasAssistant()
+const { task, target: taskTarget, collapsed, portal } = assistant
+const { pinned, style, startDrag, move, endDrag, nudge, pinHere, isHandleClick } = useAssistantPosition(
+  root, collapsed, portal, assistant.dock, props, height => emit('inset', height),
+)
+const inputTask = computed(() => task.value?.controlsOnly?.() ? null : task.value)
+const draft = computed({
+  get: () => inputTask.value?.prompt.value ?? prompt.value,
+  set: value => {
+    if (inputTask.value) inputTask.value.prompt.value = value
+    else prompt.value = value
+  },
+})
 let disposed = false
 const explicitIds = ref<string[]>([])
 const mentionOpen = ref(false)
-const instanceId = `creative-canvas-${props.dialogMode}-${useId()}`
+const instanceId = `creative-canvas-${useId()}`
 const mentionListId = `${instanceId}-mentions`
 const historyId = `${instanceId}-history`
 const mentionQuery = ref('')
@@ -204,15 +241,18 @@ const activeMatch = ref(0)
 const preparing = ref(false)
 const notice = ref('')
 
-const composerExpanded = computed(() => props.dialogMode === 'node' || composerFocused.value || modelPickerOpen.value || mentionOpen.value)
-const composerState = computed(() => !composerExpanded.value ? 'compact' : textareaHeight.value > 34 ? 'multiline' : 'focused')
 const conversationTurns = computed(() => props.project?.conversation ?? [])
+const showHistoryButton = computed(() => conversationTurns.value.length > 0)
 const latestTurn = computed(() => conversationTurns.value.at(-1))
 const currentTurn = computed(() => conversationTurns.value.find(turn => turn.id === props.workflow?.id))
-const visibleTurns = computed(() => historyMode.value === 'all' ? conversationTurns.value : historyMode.value === 'latest' && currentTurn.value ? [currentTurn.value] : [])
+const visibleTurns = computed(() => {
+  if (historyMode.value === 'all') return conversationTurns.value
+  const latest = workflowPending.value ? currentTurn.value : latestTurn.value
+  return historyMode.value === 'latest' && latest ? [latest] : []
+})
 const historyExpanded = computed(() => historyMode.value === 'all')
 const historyAction = computed(() => {
-  if (historyExpanded.value) return copy.value.hideHistory
+  if (historyExpanded.value && !collapsed.value) return copy.value.hideHistory
   const detail = props.workflow?.state === 'review' ? copy.value.reviewReady
     : workflowPending.value ? workflowStatus.value : unreadTurn.value ? copy.value.newReply : ''
   return detail ? `${copy.value.showHistory} · ${detail}` : copy.value.showHistory
@@ -221,7 +261,20 @@ const isFollowingHistory = ref(true)
 
 const projectNodes = computed(() => new Map(props.project?.nodes.map(node => [node.id, node])))
 const selectedNode = computed(() => props.selectedId ? projectNodes.value.get(props.selectedId) ?? null : null)
-const explicitNodes = computed(() => explicitIds.value.map(id => projectNodes.value.get(id)).filter((node): node is CanvasNode => Boolean(node)))
+const nodeScope = computed(() => !!selectedNode.value && (props.selectedIds?.length ?? 1) <= 1)
+const contextLabel = computed(() => {
+  if (task.value) return task.value.title()
+  if (nodeScope.value) {
+    const status = selectedNode.value?.status
+    const detail = status === 'queued' ? (isZh.value ? '排队中' : 'Queued')
+      : status === 'running' ? (isZh.value ? '生成中' : 'Generating')
+        : status === 'error' ? (isZh.value ? '生成失败' : 'Failed') : ''
+    return [nodeTitle(selectedNode.value), detail].filter(Boolean).join(' · ')
+  }
+  const count = props.selectedIds?.length ?? 0
+  return count > 1 ? (isZh.value ? `已选 ${count} 个节点` : `${count} nodes selected`) : copy.value.projectScope
+})
+const explicitNodes = computed(() => explicitIds.value.filter(id => id !== props.selectedId).map(id => projectNodes.value.get(id)).filter((node): node is CanvasNode => Boolean(node)))
 
 const mentionMatches = computed<AgentNodeMatch[]>(() => {
   const project = props.project
@@ -247,14 +300,12 @@ const availableMatchIndex = computed(() => {
 const canStop = computed(() => props.workflow?.state === 'planning' || props.workflow?.state === 'running')
 const workflowPending = computed(() => canStop.value || props.workflow?.state === 'review')
 const canSubmit = computed(() => Boolean(
-  props.project && (props.dialogMode === 'main' || selectedNode.value) &&
-  prompt.value.trim() && !preparing.value && !workflowPending.value,
+  props.project && !preparing.value && !workflowPending.value && (!inputTask.value || inputTask.value.canSend()),
 ))
 const permission = computed(() => props.project?.agentPermission ?? DEFAULT_CANVAS_AGENT_PERMISSION)
 const languageModelSelection = computed({
-  get: () => props.dialogMode === 'main' ? languageModelValue.value : props.languageModel,
+  get: () => languageModelValue.value,
   set: (value: string) => {
-    if (props.dialogMode !== 'main') return
     languageModelValue.value = value
     emit('language-model', value)
   },
@@ -277,7 +328,7 @@ const workflowStatus = computed(() => {
 })
 
 watch(() => props.workflow?.id, () => {
-  if (!props.guided && props.dialogMode === 'main' && currentTurn.value && workflowPending.value && historyMode.value !== 'all') historyMode.value = 'latest'
+  if (currentTurn.value && workflowPending.value && historyMode.value !== 'all') historyMode.value = 'latest'
 }, { immediate: true })
 
 watch(conversation, element => {
@@ -287,7 +338,7 @@ watch(conversation, element => {
 }, { flush: 'post' })
 
 watch([() => latestTurn.value?.reply, () => latestTurn.value?.error, () => props.workflow?.state], ([reply, error, state]) => {
-  if (props.dialogMode === 'main' && historyMode.value === 'hidden' && (reply || error || state === 'review')) unreadTurn.value = true
+  if ((collapsed.value || historyMode.value === 'hidden') && (reply || error || state === 'review')) unreadTurn.value = true
 }, { flush: 'post' })
 
 watch([visibleTurns, workflowStatus], () => {
@@ -297,19 +348,15 @@ watch([visibleTurns, workflowStatus], () => {
 watch(
   () => props.languageModels.map(model => model.value).join('\u0000'),
   () => {
-    if (props.dialogMode === 'main') {
-      if (props.languageModels.some(model => model.value === languageModelValue.value)) return
-      const next = props.languageModels[0]?.value ?? ''
-      if (!next) return
-      languageModelValue.value = next
-      emit('language-model', next)
-    }
+    if (props.languageModels.some(model => model.value === languageModelValue.value)) return
+    const next = props.languageModels[0]?.value ?? ''
+    if (next) languageModelSelection.value = next
   },
   { immediate: true },
 )
 
 watch(() => props.languageModel, value => {
-  if (props.dialogMode === 'main' && props.languageModels.some(model => model.value === value)) languageModelValue.value = value
+  if (props.languageModels.some(model => model.value === value)) languageModelValue.value = value
 })
 
 function kindLabel(kind: CanvasKind): string {
@@ -326,13 +373,13 @@ function nodeTitle(node: CanvasNode | null): string {
 
 function pruneReferences() {
   explicitIds.value = explicitIds.value.filter(id =>
-    hasNode(id) && id !== props.selectedId,
+    hasNode(id),
   )
 }
 
 watch(
   () => props.selectedId,
-  () => pruneReferences(),
+  () => { generationModelValue.value = '' },
 )
 
 watch(
@@ -345,12 +392,12 @@ watch(
   () => {
     explicitIds.value = []
     prompt.value = ''
+    input.value?.clearAttachments()
     generationModelValue.value = ''
     historyMode.value = 'hidden'
     unreadTurn.value = false
     closeMention()
     notice.value = ''
-    void nextTick(resizeInput)
   },
 )
 
@@ -362,11 +409,55 @@ watch(
 )
 
 function focusInput() {
-  void nextTick(() => textarea.value?.focus({ preventScroll: true }))
+  collapsed.value = false
+  void nextTick(() => {
+    input.value?.focus()
+  })
+}
+
+watch(task, next => {
+  closeMention()
+  notice.value = ''
+  if (next) void nextTick(() => scrollToEnd(conversation.value))
+})
+
+// A tool result is a turn in the same thread. Preserve a user's expanded
+// history and keep the next prompt directly below the live result.
+watch(assistant.recorded, () => {
+  if (!historyExpanded.value) historyMode.value = 'latest'
+  if (!collapsed.value) {
+    unreadTurn.value = false
+    void nextTick(() => scrollToEnd(conversation.value))
+  }
+})
+
+watch(() => props.workflow?.state, state => {
+  if (state !== 'review') return
+  collapsed.value = false
+  if (!historyExpanded.value) historyMode.value = 'latest'
+})
+
+function toggleCollapsed () {
+  if (collapsed.value) {
+    unreadTurn.value = false
+    focusInput()
+  } else {
+    closeMention()
+    collapsed.value = true
+  }
+}
+
+function escapeTask (event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || modelPickerOpen.value) return
+  if (task.value) task.value.close()
+  else if (visibleTurns.value.length) historyMode.value = 'hidden'
+  else collapsed.value = true
+  event.preventDefault()
 }
 
 function toggleHistory() {
-  historyMode.value = historyExpanded.value ? 'hidden' : 'all'
+  historyMode.value = historyExpanded.value && !collapsed.value ? 'hidden' : 'all'
+  collapsed.value = false
   if (historyMode.value === 'all') {
     unreadTurn.value = false
     void nextTick(() => scrollToEnd(conversation.value))
@@ -392,24 +483,13 @@ function changePermission(event: Event) {
   if ((mode === 'review' || mode === 'auto') && mode !== permission.value) emit('agent-permission', mode)
 }
 
-function onComposerFocusIn (event: FocusEvent) {
-  if (event.target === textarea.value) composerFocused.value = true
-}
-
-function onComposerFocusOut (event: FocusEvent) {
-  if (composer.value?.contains(event.relatedTarget as Node | null)) return
-  composerFocused.value = false
+function onComposerFocusOut(event: FocusEvent) {
   if (modelPickerOpen.value || root.value?.contains(event.relatedTarget as Node | null)) return
   closeMention()
-  if (historyMode.value === 'latest' && !workflowPending.value) historyMode.value = 'hidden'
 }
 
-watch([composerExpanded, prompt], resizeInput, { flush: 'post' })
-
-defineExpose({ focusInput })
-
 const nodePlaceholder = computed(() => {
-  if (props.dialogMode === 'main') return copy.value.placeholder
+  if (!nodeScope.value) return copy.value.placeholder
   const zh = isZh.value
   switch (selectedNode.value?.kind) {
     case 'image': return zh ? '描述画面…' : 'Describe the image…'
@@ -420,6 +500,7 @@ const nodePlaceholder = computed(() => {
 })
 
 const nodeGenerationModels = computed(() => {
+  if (!nodeScope.value) return []
   if (selectedNode.value?.kind === 'video') return props.videoModels
   if (selectedNode.value?.kind === 'audio') return props.audioModels
   if (selectedNode.value?.kind === 'image') return props.imageReferences?.length ? props.imageEditModels ?? props.imageModels : props.imageModels
@@ -462,7 +543,8 @@ function closeMention(focus = false) {
 }
 
 function syncMentionFromCaret() {
-  const field = textarea.value
+  if (inputTask.value) return
+  const field = input.value?.textarea
   if (!field) return
   const caret = field.selectionStart ?? prompt.value.length
   const before = prompt.value.slice(0, caret)
@@ -480,15 +562,16 @@ function syncMentionFromCaret() {
 }
 
 function insertMention() {
-  const field = textarea.value
+  const field = input.value?.textarea
   const start = field?.selectionStart ?? prompt.value.length
   const end = field?.selectionEnd ?? start
+  if (start === end && prompt.value.length >= MAX_AGENT_USER_PROMPT_CHARS) return
   prompt.value =
     prompt.value.slice(0, start) +
     '@' +
     prompt.value.slice(end)
   void nextTick(() => {
-    const nextField = textarea.value
+    const nextField = input.value?.textarea
     if (!nextField) return
     nextField.focus()
     nextField.setSelectionRange(start + 1, start + 1)
@@ -496,7 +579,6 @@ function insertMention() {
     mentionQuery.value = ''
     mentionOpen.value = true
     activeMatch.value = 0
-    resizeInput()
   })
 }
 
@@ -525,7 +607,7 @@ function removeReference(id: string) {
 }
 
 function chooseMatch(match: AgentNodeMatch) {
-  const field = textarea.value
+  const field = input.value?.textarea
   const caret = field?.selectionStart ?? prompt.value.length
   const start = mentionStart.value
   if (start !== null && start >= 0 && start < caret) {
@@ -533,7 +615,7 @@ function chooseMatch(match: AgentNodeMatch) {
       prompt.value.slice(0, start) +
       prompt.value.slice(caret)
   }
-  if (props.dialogMode === 'node' && selectedNode.value?.kind === 'image' &&
+  if (nodeScope.value && selectedNode.value?.kind === 'image' &&
     match.node.kind === 'image' && (match.node.src || match.node.assetId)) {
     emit('add-image-reference', match.node.id)
   } else {
@@ -541,12 +623,11 @@ function chooseMatch(match: AgentNodeMatch) {
   }
   closeMention()
   void nextTick(() => {
-    const nextField = textarea.value
+    const nextField = input.value?.textarea
     if (!nextField) return
     nextField.focus()
     const nextCaret = Math.min(start ?? nextField.value.length, nextField.value.length)
     nextField.setSelectionRange(nextCaret, nextCaret)
-    resizeInput()
   })
 }
 
@@ -562,53 +643,20 @@ function moveActive(delta: number) {
   })
 }
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.isComposing) return
-
-  if (mentionOpen.value && event.target === textarea.value) {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      closeMention(true)
-      return
-    }
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault()
-      event.stopPropagation()
-      moveActive(event.key === 'ArrowDown' ? 1 : -1)
-      return
-    }
-    if (event.key === 'Enter' || event.key === 'Tab') {
-      const match = mentionMatches.value[availableMatchIndex.value]
-      if (match) {
-        event.preventDefault()
-        event.stopPropagation()
-        chooseMatch(match)
-      }
-      return
-    }
-  }
-
-  if (event.key === 'Escape') {
-    if (mentionOpen.value) {
-      closeMention(true)
-      event.preventDefault()
-    }
+// The shared editor handles sending, IME and newlines. Only consume picker shortcuts here.
+function onEditorKeydown(event: KeyboardEvent) {
+  if (!mentionOpen.value || event.isComposing || event.keyCode === 229) return
+  if (!['Escape', 'ArrowDown', 'ArrowUp', 'Enter', 'Tab'].includes(event.key)) return
+  const match = mentionMatches.value[availableMatchIndex.value]
+  if (!match && event.key === 'Tab') {
+    closeMention()
     return
   }
-
-  if (event.target === textarea.value && event.key === 'Enter' && !event.shiftKey) {
-    event.preventDefault()
-    void submit()
-  }
-}
-
-function onGlobalKeydown(event: KeyboardEvent) {
-  if (!root.value?.isConnected || event.defaultPrevented || event.isComposing || event.key !== 'Escape') return
-  if (mentionOpen.value) {
-    event.preventDefault()
-    closeMention(true)
-  }
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.key === 'Escape') closeMention(true)
+  else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') moveActive(event.key === 'ArrowDown' ? 1 : -1)
+  else if (match) chooseMatch(match)
 }
 
 function onDocumentPointerDown(event: PointerEvent) {
@@ -616,26 +664,6 @@ function onDocumentPointerDown(event: PointerEvent) {
   const target = event.target as Node
   if (root.value?.contains(target) || modelPickerOpen.value) return
   if (mentionOpen.value) closeMention()
-  if (historyMode.value === 'latest') historyMode.value = 'hidden'
-}
-
-function resizeInput() {
-  const field = textarea.value
-  if (!field) return
-  if (!composerExpanded.value) {
-    textareaHeight.value = 34
-    field.style.height = ''
-    field.scrollTop = 0
-    field.scrollLeft = 0
-    return
-  }
-  field.style.height = 'auto'
-  textareaHeight.value = Math.min(132, Math.max(34, field.scrollHeight))
-  field.style.height = `${textareaHeight.value}px`
-}
-
-function onInput() {
-  syncMentionFromCaret()
 }
 
 function fitContextItems<Item>(items: Item[], budget: number): Item[] {
@@ -654,7 +682,7 @@ function modelIdentifiers(models: StudioModelOption[], pinned?: string) {
     .filter(value => value.length <= 512 && /^[\w.-]+::[\w][\w./@+-]*(?::[\w][\w./@+-]*)*$/.test(value)), 1800)
 }
 
-function prepareContext(project: CanvasProject, graph: ReturnType<typeof buildAgentContext>, scope: CanvasAgentRequest['scope']) {
+function prepareContext(project: CanvasProject, graph: ReturnType<typeof buildAgentContext>, scope: CanvasAgentRequest['scope'], documents: AttachedDocument[]) {
   const privateValues = [...new Set(project.nodes.flatMap(node =>
     [node.src, node.assetId].filter((value): value is string => Boolean(value)),
   ))].sort((first, second) => second.length - first.length)
@@ -664,7 +692,7 @@ function prepareContext(project: CanvasProject, graph: ReturnType<typeof buildAg
       .replace(/(["'`])(?:[a-z]:[\\/]|~?[\\/]|\.{1,2}[\\/])(?:(?!\1)[^\r\n])+\1/gi, '…')
       .replace(/\b(?:[a-z][\w+.-]*:\/\/|(?:file|blob|data|studio-img|creative-video|creative-audio):|www\.)[^\s"'<>‹›]+/gi, '…')
       .replace(/(^|[\s("'`=‹])(?:[a-z]:[\\/]|~?[\\/]|\.{1,2}[\\/])[^\s"'`<>‹›]+/gi, '$1…')
-      .replace(/(?:[\w.-]+[\\/])+[\w.-]+\.(?:png|jpe?g|webp|gif|avif|svg|mp4|mov|webm|mp3|wav|flac|ogg)\b/gi, '…'), limit, multiline)
+      .replace(/(?<![\w.-])(?:[\w.-]+[\\/])+[\w.-]+\.(?:png|jpe?g|webp|gif|avif|svg|mp4|mov|webm|mp3|wav|flac|ogg)\b/gi, '…'), limit, multiline)
   }
   function cleanNode(node: AgentContextNode): AgentContextNode {
     return {
@@ -709,31 +737,64 @@ function prepareContext(project: CanvasProject, graph: ReturnType<typeof buildAg
     generationModels,
     pinnedNodeModel,
     attachedImageNodeIds: [] as string[],
+    attachedDocuments: [] as Array<{ name: string; text: string; excerpt: boolean }>,
   }
   return (imageNodeIds: string[]) => {
     context.attachedImageNodeIds = imageNodeIds
     const serialize = () => JSON.stringify(context)
     const room = () => MAX_CONTEXT_CHARS - serialize().length
     context.explicitReferences = fitContextItems(explicitReferences.map(cleanNode), Math.floor(room() / 2))
+    // Treat extracted text like other untrusted canvas data. Budget each document
+    // after JSON escaping and leave room for the references' graph relationships.
+    for (const file of documents) {
+      const budget = Math.floor(room() * .85 / (documents.length - context.attachedDocuments.length)) - 1
+      const entry = {
+        name: clean(file.name.split(/[\\/]/).pop() ?? '', 120),
+        text: clean(file.promptContent, MAX_CONTEXT_CHARS, true),
+        excerpt: file.mode === 'excerpt' || file.promptContent.length > MAX_CONTEXT_CHARS,
+      }
+      while (entry.text && JSON.stringify(entry).length > budget) {
+        entry.text = entry.text.slice(0, Math.floor(entry.text.length * .9)).replace(/[\uD800-\uDBFF]$/, '')
+        entry.excerpt = true
+      }
+      if (!entry.text.trim()) return null
+      context.attachedDocuments.push(entry)
+    }
+    const excerpt = context.attachedDocuments.some(item => item.excerpt)
     context.neighbors = fitContextItems(neighbors.map(neighbor => ({
       ...neighbor, node: cleanNode(neighbor.node), relation: clean(neighbor.relation, 120),
     })), Math.floor(room() * .8))
     context.relations = fitContextItems(relations.map(relation => ({ ...relation, role: clean(relation.role, 120) })), room())
-    context.truncated ||= context.explicitReferences.length < explicitReferences.length ||
+    context.truncated ||= excerpt || context.explicitReferences.length < explicitReferences.length ||
       context.neighbors.length < neighbors.length || context.relations.length < relations.length
-    return serialize()
+    return { json: serialize(), excerpt }
   }
 }
 
 async function submit() {
   if (preparing.value || workflowPending.value) return
+  if (inputTask.value) {
+    if (inputTask.value.canSend() && !inputTask.value.disabled()) inputTask.value.submit()
+    return
+  }
   const project = props.project
-  const scope = props.dialogMode === 'main' ? 'project' : 'node'
+  const scope = nodeScope.value ? 'node' : 'project'
   if (!project || (scope === 'node' && !selectedNode.value)) {
     notice.value = project ? copy.value.noSelection : copy.value.noProject
     return
   }
-  const instruction = prompt.value.slice(0, MAX_AGENT_USER_PROMPT_CHARS).trim()
+  const { originals, files } = input.value?.getAttachments() ?? { originals: [], files: [] }
+  const media = originals.filter(file => /^(?:image|audio|video)\//.test(file.type))
+  if (files.some(file => file.mode === 'reference' || !file.promptContent.trim())) {
+    notice.value = copy.value.documentError
+    return
+  }
+  if (media.length > MAX_AGENT_EXPLICIT_REFERENCES) {
+    notice.value = isZh.value ? `一次最多添加 ${MAX_AGENT_EXPLICIT_REFERENCES} 个媒体文件。` : `Attach up to ${MAX_AGENT_EXPLICIT_REFERENCES} media files at a time.`
+    return
+  }
+  const instruction = prompt.value.slice(0, MAX_AGENT_USER_PROMPT_CHARS).trim() ||
+    (media.length || files.length ? copy.value.attachmentPrompt : '')
   if (!instruction) {
     notice.value = copy.value.promptRequired
     focusInput()
@@ -741,21 +802,37 @@ async function submit() {
   }
 
   const selectedId = selectedNode.value?.id
-  const imageReferenceIds = props.imageReferences?.map(reference => reference.id) ?? []
-  const referencedIds = [...new Set([...imageReferenceIds, ...(props.selectedIds ?? []), ...explicitIds.value])]
-    .filter(id => id !== selectedId && hasNode(id)).slice(0, MAX_AGENT_EXPLICIT_REFERENCES)
-  const graph = buildAgentContext(project, selectedId ?? null, referencedIds)
-  const requestContext = prepareContext(project, graph, scope)
+  const selection = props.selectedIds?.slice() ?? []
+  const isCurrent = () => !disposed && !inputTask.value && props.project === project && !workflowPending.value &&
+    selectedId === selectedNode.value?.id && selection.length === (props.selectedIds?.length ?? 0) &&
+    selection.every((id, index) => id === props.selectedIds?.[index])
   const languageModel = selectedLanguageModel.value
   closeMention()
   notice.value = ''
   preparing.value = true
   try {
+    let importedIds: string[] = []
+    if (media.length) {
+      const imported = await props.importMedia?.(project.id, media, scope === 'node' ? selectedId : undefined)
+      await nextTick()
+      if (!isCurrent()) return
+      if (!imported || 'error' in imported || imported.ids.length !== media.length || !imported.ids.every(hasNode)) {
+        notice.value = imported && 'error' in imported ? imported.error : copy.value.attachmentError
+        return
+      }
+      importedIds = imported.ids
+    }
+    const imageReferenceIds = props.imageReferences?.map(reference => reference.id) ?? []
+    const referencedIds = [...new Set([...importedIds, ...imageReferenceIds, ...(props.selectedIds ?? []), ...explicitIds.value])]
+      .filter(id => id !== selectedId && hasNode(id)).slice(0, MAX_AGENT_EXPLICIT_REFERENCES)
+    const graph = buildAgentContext(project, selectedId ?? null, referencedIds)
+    const requestContext = prepareContext(project, graph, scope, files)
     let visionImages: Array<{ nodeId: string; dataUrl: string }> = []
     const loadImages = props.loadVisionImages
     if (languageModel?.supportsVision && loadImages) {
       const imageIds = new Set(project.nodes.filter(node => node.kind === 'image').map(node => node.id))
       const candidates = [...new Set([
+        ...importedIds,
         ...imageReferenceIds,
         ...(selectedId ? [selectedId] : []),
         ...referencedIds,
@@ -770,11 +847,19 @@ async function submit() {
         })
       }
     }
-    const activeProject = props.project
-    if (disposed || project.id !== activeProject?.id || workflowPending.value ||
-        (scope === 'node' && selectedId !== selectedNode.value?.id)) return
+    if (!isCurrent()) return
+    const context = requestContext(visionImages.map(image => image.nodeId))
+    if (!context) {
+      notice.value = copy.value.documentError
+      return
+    }
+    const count = media.length + files.length
+    const summary = count ? [
+      isZh.value ? `${count} 个附件` : `${count} attachment${count === 1 ? '' : 's'}`,
+      context.excerpt ? copy.value.documentExcerpt : '',
+    ].filter(Boolean).join(' · ') : undefined
 
-    if (activeProject.agentPermission === undefined) emit('agent-permission', permission.value)
+    if (project.agentPermission === undefined) emit('agent-permission', permission.value)
     emit('run-agent', {
       id: crypto.randomUUID(),
       projectId: project.id,
@@ -783,14 +868,13 @@ async function submit() {
       ...(selectedId ? { selectedId } : {}),
       ...(referencedIds.length ? { referencedIds } : {}),
       ...(languageModel ? { providerId: languageModel.providerId, model: languageModel.model } : {}),
-      context: requestContext(visionImages.map(image => image.nodeId)),
+      context: context.json,
       ...(visionImages.length ? { images: visionImages.map(image => image.dataUrl) } : {}),
-    })
+    }, summary)
     prompt.value = ''
-    if (props.dialogMode === 'main') {
-      textarea.value?.blur()
-      composerFocused.value = false
-    }
+    input.value?.clearAttachments()
+  } catch {
+    if (isCurrent()) notice.value = copy.value.attachmentError
   } finally {
     preparing.value = false
   }
@@ -805,62 +889,74 @@ function relationLabel(match: AgentNodeMatch): string {
 
 onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointerDown)
-  document.addEventListener('keydown', onGlobalKeydown)
-  if (props.dialogMode !== 'main' || typeof ResizeObserver === 'undefined') return
-  const dock = root.value?.parentElement
-  const stage = dock?.closest('.canvas-stage')
-  if (!dock || !stage) return
-  const measure = () => {
-    availableHeight.value = Math.max(0, Math.floor(dock.getBoundingClientRect().bottom - stage.getBoundingClientRect().top - 8))
-    resizeInput()
-  }
-  measure()
-  resizeObserver = new ResizeObserver(measure)
-  resizeObserver.observe(stage)
+  assistant.editor.value = focusInput
 })
 
 onBeforeUnmount(() => {
   disposed = true
-  resizeObserver?.disconnect()
+  if (assistant.editor.value === focusInput) assistant.editor.value = null
   document.removeEventListener('pointerdown', onDocumentPointerDown)
-  document.removeEventListener('keydown', onGlobalKeydown)
 })
 </script>
 
 <template>
   <div
     ref="root"
-    class="creative-canvas-agent"
-    :class="`agent-${dialogMode}`"
-    :data-composer-state="composerState"
-    :style="availableHeight === undefined ? undefined : { '--agent-available-height': `${availableHeight}px` }"
-    @keydown="onKeydown"
+    class="creative-canvas-agent agent-main"
+    :data-scope="task ? 'task' : nodeScope ? 'node' : 'project'"
+    :data-pinned="!!pinned" :data-collapsed="collapsed" :style="style"
+    role="region" :aria-label="copy.agent" @keydown.esc.stop="escapeTask"
   >
-    <div class="agent-body">
-      <section v-if="dialogMode === 'main' && visibleTurns.length" :id="historyId" class="project-conversation"
+    <div class="assistant-bar" @mousedown.prevent>
+      <UiButton as-child variant="custom"><button type="button" class="assistant-handle"
+        :title="copy.move" :aria-label="collapsed ? copy.expand + ' · ' + copy.move : copy.move"
+        @click="collapsed && isHandleClick($event) && focusInput()" @pointerdown="startDrag" @pointermove="move"
+        @lostpointercapture="endDrag" @keydown="nudge" @dblclick="pinned = null">
+        <GripVertical class="grip" /><Sparkles class="assistant-icon" />
+        <strong>{{ collapsed ? (isZh ? 'AI 助手' : 'AI') : copy.agent }}</strong>
+        <span class="assistant-context" :title="contextLabel">{{ contextLabel }}</span>
+      </button></UiButton>
+      <span v-if="workflowPending || task?.pending() || preparing" class="assistant-progress" role="status"
+        :title="workflowStatus || task?.sendLabel() || copy.preparing">
+        <span class="status-dot" aria-hidden="true" />
+        {{ workflow?.state === 'review' ? copy.reviewReady : workflowStatus || task?.sendLabel() || copy.preparing }}
+      </span>
+      <UiButton v-if="task" class="assistant-close-task" type="button" variant="ghost" size="icon-xs"
+        :aria-label="copy.closeTask" :title="copy.closeTask" @click="task.close()"><X /></UiButton>
+      <UiButton v-if="showHistoryButton" type="button" variant="ghost" size="icon-sm" class="history-trigger"
+        :aria-expanded="!collapsed && Boolean(visibleTurns.length)" :aria-controls="visibleTurns.length ? historyId : undefined"
+        :aria-label="historyAction" :title="historyAction" @click="toggleHistory">
+        <ChevronDown v-if="historyExpanded" aria-hidden="true" />
+        <MessageSquare v-else aria-hidden="true" />
+        <span v-if="(collapsed || !visibleTurns.length) && (unreadTurn || workflowPending)" class="history-unread"
+          :class="{ 'history-review': workflow?.state === 'review' }" aria-hidden="true" />
+      </UiButton>
+      <UiButton type="button" class="assistant-pin" variant="ghost" size="icon-xs" :aria-pressed="!!pinned"
+        :title="pinned ? copy.follow : copy.pin" :aria-label="pinned ? copy.follow : copy.pin" @click="pinned ? pinned = null : pinHere()">
+        <Crosshair v-if="pinned" /><Pin v-else />
+      </UiButton>
+      <UiButton type="button" class="assistant-toggle" variant="ghost" size="icon-xs" :aria-expanded="!collapsed"
+        :title="collapsed ? copy.expand : copy.collapse" :aria-label="collapsed ? copy.expand : copy.collapse" @click="toggleCollapsed">
+        <ChevronDown v-if="collapsed" /><Minus v-else />
+      </UiButton>
+    </div>
+    <div v-show="!collapsed" class="agent-body">
+      <section v-if="visibleTurns.length || task" :id="historyId" class="project-conversation" :class="{ 'with-task': task }"
         :data-history="historyMode" :aria-label="historyExpanded ? copy.history : copy.currentConversation">
-        <h3 class="log-heading">{{ historyExpanded ? copy.history : copy.currentConversation }}</h3>
+        <h3 v-if="historyExpanded" class="log-heading">{{ copy.history }}</h3>
         <div ref="conversation" class="conversation-history" role="log" :aria-label="historyExpanded ? copy.history : copy.currentConversation" tabindex="0"
           @scroll.passive="isFollowingHistory = isNearEnd(conversation)">
           <article v-for="turn in visibleTurns" :key="turn.id" class="conversation-turn">
             <span v-if="turn.scope" class="conversation-scope">{{ scopeLabel(turn.scope) }}</span>
             <CanvasTranscriptTurn class="conversation-entry" :turn="turn" :streaming="turn.id === currentTurn?.id && canStop"
               :focus-label="copy.focusNode" :can-focus-node="hasNode" @focus-node="focusReference" />
-            <div v-if="turn.id === currentTurn?.id && workflowPending" class="workflow-footer">
-              <span class="workflow-status" role="status">{{ workflowStatus }}</span>
-              <div v-if="workflow?.state === 'review'" class="workflow-actions">
-                <UiButton type="button" variant="ghost" size="xs" class="workflow-skip" @click="emit('skip-workflow')">{{ copy.keepDrafts }}</UiButton>
-                <UiButton type="button" variant="default" size="xs" class="workflow-approve" @click="emit('approve-workflow')">
-                  <UiIcon name="play" /> {{ copy.confirm }}
-                </UiButton>
-              </div>
-            </div>
           </article>
+          <div v-show="task" ref="taskTarget" class="assistant-task" />
         </div>
       </section>
 
-    <CanvasAgentAttention v-if="CanvasAgentAttention && dialogMode === 'main' && project" :project-id="project.id"
-      :todos="workflow?.todos ?? []" :running="workflow?.state === 'planning'" />
+    <CanvasAgentAttention v-if="CanvasAgentAttention && project" :project-id="project.id"
+      :todos="workflow?.todos ?? []" :running="workflow?.state === 'planning'" @attention="collapsed = false" />
 
     <section
       v-if="mentionOpen"
@@ -928,135 +1024,103 @@ onBeforeUnmount(() => {
 
     </section>
 
-    <p v-if="preparing || (dialogMode === 'node' && workflowPending)" class="composer-status" role="status">
-      <span class="status-dot" aria-hidden="true"></span>
-      {{ preparing ? copy.preparing : workflow?.state === 'review' ? copy.reviewInProject : workflowStatus }}
-    </p>
-
-    <form
-      ref="composer"
-      class="agent-composer"
-      :aria-label="copy.agent"
-      @focusin="onComposerFocusIn"
-      @focusout="onComposerFocusOut"
-      @submit.prevent="submit"
+    <div v-if="workflow?.state === 'review'" class="workflow-footer">
+      <span class="workflow-status">{{ workflowStatus }}</span>
+      <div class="workflow-actions">
+        <UiButton type="button" variant="ghost" size="xs" class="workflow-skip" @click="emit('skip-workflow')">{{ copy.keepDrafts }}</UiButton>
+        <UiButton type="button" variant="default" size="xs" class="workflow-approve" @click="emit('approve-workflow')">{{ copy.confirm }}</UiButton>
+      </div>
+    </div>
+    <ChatInput
+      ref="input" v-model="draft" embedded attachments attachment-policy="canvas" :suspend-attachments="!!inputTask"
+      class="agent-composer" role="group" :aria-label="copy.agent"
+      :placeholder="inputTask?.placeholder() ?? nodePlaceholder" :input-label="inputTask?.title() ?? copy.promptLabel"
+      :send-label="inputTask?.sendLabel() ?? copy.send" :maxlength="inputTask?.maxLength ?? MAX_AGENT_USER_PROMPT_CHARS"
+      :is-loading="canStop" :disabled="preparing || inputTask?.disabled()" :send-disabled="!canSubmit"
+      :force-expanded="!!task || modelPickerOpen || mentionOpen"
+      :mention-controls="mentionListId" :mention-expanded="mentionOpen"
+      :mention-active-id="mentionOpen && availableMatchIndex >= 0 ? `${mentionListId}-${availableMatchIndex}` : undefined"
+      @update:model-value="syncMentionFromCaret" @editor-click="syncMentionFromCaret"
+      @editor-keydown="onEditorKeydown" @focusout="onComposerFocusOut"
+      @send="submit" @stop="emit('stop-workflow')"
     >
-      <div v-if="imageReferences?.length" class="node-image-references" role="group" :aria-label="isZh ? '参考图' : 'Reference images'">
-        <img v-for="reference in imageReferences" :key="reference.id" :src="reference.src" :alt="reference.title" :title="reference.title" />
-      </div>
-      <div
-        v-if="composerExpanded && ((dialogMode === 'main' && selectedNode) || explicitNodes.length)"
-        class="context-strip"
-        :aria-label="copy.contextBadge"
-      >
-        <span v-if="dialogMode === 'main' && selectedNode" class="context-chip current">
-          <span class="chip-role">{{ copy.selected }}</span>
-          <UiIcon name="target" />
-          <span class="chip-title">{{ selectedNode.title }}</span>
-        </span>
-        <span v-if="dialogMode === 'main' && (selectedIds?.length ?? 0) > 1" class="neighbor-count">{{ selectedIds?.length }} {{ isZh ? '个节点已选中' : 'nodes selected' }}</span>
-        <span
-          v-for="node in explicitNodes"
-          :key="node.id"
-          class="context-chip referenced"
-        >
-          <span class="chip-role">{{ copy.linked }}</span>
-          <UiButton as-child variant="custom"><button
-            type="button"
-            class="chip-focus"
-            :title="copy.focusReference"
-            @click="focusReference(node.id)"
-          >
-            {{ node.title }}
-          </button></UiButton>
-          <UiButton as-child variant="custom"><button
-            type="button"
-            class="chip-remove"
-            :aria-label="copy.removeReference"
-            :title="copy.removeReference"
-            @click="removeReference(node.id)"
-          >
-            <UiIcon name="x" />
-          </button></UiButton>
-        </span>
-      </div>
-
-      <UiTextarea as-child><textarea
-        ref="textarea"
-        v-model="prompt"
-        class="agent-input"
-        rows="1"
-        :maxlength="MAX_AGENT_USER_PROMPT_CHARS"
-        :wrap="composerExpanded ? 'soft' : 'off'"
-        :placeholder="nodePlaceholder"
-        :aria-label="copy.promptLabel"
-        aria-autocomplete="list"
-        :aria-expanded="mentionOpen"
-        :aria-controls="mentionListId"
-        :aria-activedescendant="mentionOpen && availableMatchIndex >= 0
-          ? `${mentionListId}-${availableMatchIndex}`
-          : undefined"
-        :disabled="preparing"
-        @input="onInput"
-        @click="syncMentionFromCaret"
-      ></textarea></UiTextarea>
-
-      <div class="composer-toolbar">
-        <div class="composer-tools">
-          <UiButton as-child variant="custom"><button
-            type="button"
-            class="mention-trigger"
-            :aria-label="mentionOpen ? copy.pickerClose : copy.pickerOpen"
-            :aria-expanded="mentionOpen"
-            :aria-controls="mentionListId"
-            :disabled="!project || preparing"
-            @click="mentionOpen ? closeMention(true) : insertMention()"
-          >
-            @
-          </button></UiButton>
+      <template #context="{ expanded }">
+        <slot v-if="expanded && !mentionOpen" name="actions" :mode="task?.mode" :hasTask="!!task" />
+        <UiButton v-if="inputTask && !draft && prompt.trim() && latestTurn?.prompt !== prompt.trim() && !inputTask.disabled() && inputTask.maxLength >= prompt.length"
+          class="reuse-draft" type="button" variant="ghost" size="xs" @click="draft = prompt; focusInput()">
+          {{ isZh ? '带入对话草稿' : 'Use chat draft' }}
+        </UiButton>
+        <div v-if="expanded && !inputTask && imageReferences?.length" class="node-image-references" role="group" :aria-label="isZh ? '参考图' : 'Reference images'">
+          <img v-for="reference in imageReferences" :key="reference.id" :src="reference.src" :alt="reference.title" :title="reference.title" />
         </div>
+        <div
+          v-if="expanded && !inputTask && (selectedNode || explicitNodes.length)"
+          class="context-strip"
+          :aria-label="copy.contextBadge"
+        >
+          <span v-if="selectedNode" class="context-chip current">
+            <span class="chip-role">{{ copy.selected }}</span>
+            <UiIcon name="target" />
+            <span class="chip-title">{{ selectedNode.title }}</span>
+            <UiButton v-if="space && !portal" type="button" variant="ghost" size="icon-xs" class="clear-selection"
+              :aria-label="isZh ? '取消选择，回到项目对话' : 'Clear selection and return to project chat'"
+              :title="isZh ? '回到项目对话' : 'Return to project chat'" @mousedown.prevent @click="emit('clear-selection')"><X /></UiButton>
+          </span>
+          <span v-if="(selectedIds?.length ?? 0) > 1" class="neighbor-count">{{ selectedIds?.length }} {{ isZh ? '个节点已选中' : 'nodes selected' }}</span>
+          <span
+            v-for="node in explicitNodes"
+            :key="node.id"
+            class="context-chip referenced"
+          >
+            <span class="chip-role">{{ copy.linked }}</span>
+            <UiButton as-child variant="custom"><button
+              type="button"
+              class="chip-focus"
+              :title="copy.focusReference"
+              @click="focusReference(node.id)"
+            >
+              {{ node.title }}
+            </button></UiButton>
+            <UiButton as-child variant="custom"><button
+              type="button"
+              class="chip-remove"
+              :aria-label="copy.removeReference"
+              :title="copy.removeReference"
+              @click="removeReference(node.id)"
+            >
+              <UiIcon name="x" />
+            </button></UiButton>
+          </span>
+        </div>
+      </template>
+      <template #execution-controls>
+        <UiButton v-if="!inputTask" type="button" variant="ghost" size="icon-sm" class="mention-trigger"
+          :aria-label="mentionOpen ? copy.pickerClose : copy.pickerOpen" :title="copy.mentionTitle"
+          :aria-expanded="mentionOpen" :aria-controls="mentionListId" :disabled="!project || preparing"
+          @mousedown.prevent @click="mentionOpen ? closeMention(true) : insertMention()">
+          @
+        </UiButton>
         <div class="model-pickers">
-          <ProviderModelDropdown v-if="dialogMode === 'main'"
+          <ProviderModelDropdown
             :providers="languageProviders" :active-provider-id="selectedLanguageModel?.providerId"
-            :selected-model="selectedLanguageModel?.model" :disabled="preparing"
+            :selected-model="selectedLanguageModel?.model" :disabled="preparing || inputTask?.pending()"
             :title="languageProviders.length ? copy.agentModel : copy.noLanguageModels"
             @update:open="modelPickerOpen = $event" @select="selectLanguageModel" />
-          <ProviderModelDropdown v-else-if="dialogMode === 'node' && generationProviders.length"
+          <ProviderModelDropdown v-if="!inputTask && generationProviders.length"
             :providers="generationProviders" :active-provider-id="selectedGenerationModel?.providerId"
             :selected-model="selectedGenerationModel?.model" :disabled="preparing"
-            :title="copy.generationModel" :automatic-label="copy.agentChooses" @select="selectGenerationModel" />
+            :title="copy.generationModel" :automatic-label="copy.agentChooses" @update:open="modelPickerOpen = $event" @select="selectGenerationModel" />
         </div>
-        <UiNativeSelect as-child><select class="permission-select" :value="permission" :aria-label="copy.permission" :title="copy.permissionDescription"
+        <span v-if="inputTask" class="assistant-action">{{ inputTask.sendLabel() }}</span>
+        <UiNativeSelect v-else as-child><select class="permission-select" :value="permission" :aria-label="copy.permission" :title="copy.permissionDescription"
           :disabled="!project || preparing || workflowPending" @change="changePermission">
           <option value="review">{{ copy.review }}</option>
           <option value="auto">{{ copy.auto }}</option>
         </select></UiNativeSelect>
-        <UiButton v-if="dialogMode === 'main' && conversationTurns.length" as-child variant="custom"><button type="button" class="icon-button history-trigger"
-          :aria-expanded="Boolean(visibleTurns.length)" :aria-controls="visibleTurns.length ? historyId : undefined" :aria-label="historyAction"
-          :title="historyAction" @click="toggleHistory">
-          <ChevronDown v-if="historyExpanded" aria-hidden="true" />
-          <MessageSquare v-else aria-hidden="true" />
-          <span v-if="!visibleTurns.length && (unreadTurn || workflowPending)" class="history-unread"
-            :class="{ 'history-review': workflow?.state === 'review' }" aria-hidden="true" />
-        </button></UiButton>
-        <UiButton v-if="dialogMode === 'main' && canStop" as-child variant="custom"><button type="button" class="send-button workflow-stop"
-          :aria-label="copy.stop" :title="copy.stop" @click="emit('stop-workflow')">
-          <UiIcon name="stop" />
-        </button></UiButton>
-        <UiButton v-else as-child variant="custom"><button
-          type="submit"
-          class="send-button"
-          :aria-label="copy.send"
-          :title="copy.send"
-          :disabled="!canSubmit"
-        >
-          <span v-if="preparing" class="spinner" aria-hidden="true"></span>
-          <UiIcon v-else name="arrow-up-from-line" />
-        </button></UiButton>
-      </div>
-    </form>
+      </template>
+    </ChatInput>
 
-    <p v-if="notice" class="composer-notice" role="status">
+    <p v-if="notice && !inputTask" class="composer-notice" role="status">
       {{ notice }}
     </p>
     </div>
@@ -1065,11 +1129,20 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .creative-canvas-agent {
-  position: relative;
+  position: absolute;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  width: 100%;
+  max-height: var(--agent-available-height);
+  container: assistant / inline-size;
+  box-sizing: border-box;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  border-radius: 16px;
+  border: 1px solid var(--ui-stroke);
+  background: var(--ui-floating);
+  box-shadow: var(--ui-shadow-floating);
   color: var(--ui-ink);
   font-family: var(--font-ui);
 }
@@ -1079,27 +1152,53 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
-  gap: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 0 0 15px 15px;
 }
 
-.agent-main .agent-body > * {
-  pointer-events: auto;
+.reuse-draft { margin: 6px 8px 0; color: var(--ui-accent-ink); }
+.assistant-bar, .assistant-handle, .assistant-progress { display: flex; align-items: center; min-width: 0; }
+.assistant-bar { flex: none; gap: 2px; padding: 3px 6px; user-select: none; -webkit-user-select: none; }
+.assistant-bar svg { width: 14px; height: 14px; flex: none; }
+.assistant-bar .assistant-handle {
+  flex: 1; justify-content: start; gap: 6px; min-height: 28px; padding: 0 3px 0 0;
+  border: none; background: transparent; color: var(--ui-ink); font-size: 12px;
+  cursor: grab; touch-action: none; white-space: nowrap;
 }
-
-.agent-main {
-  max-height: var(--agent-available-height, 100vh);
+.assistant-bar .assistant-handle:active { cursor: grabbing; }
+.assistant-handle .grip { color: var(--ui-muted); }
+.assistant-handle .assistant-icon, .assistant-pin[aria-pressed="true"] { color: var(--ui-accent-ink); }
+.assistant-handle strong { font-weight: 600; }
+.assistant-context, .assistant-progress, .assistant-action {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-muted); font-size: 11px;
 }
-
+.assistant-progress { max-width: 38%; gap: 6px; padding-inline: 4px; }
+.assistant-action { flex: none; max-width: 50%; }
+.assistant-task { flex: none; min-width: 0; background: var(--ui-field); border-radius: 10px; }
+.assistant-task:empty { display: none; }
+.assistant-task :deep(button) { font-size: 12px; }
+.assistant-task :deep(footer), .assistant-task :deep(.bar.apply) { background: var(--ui-field); }
+.agent-body .project-conversation.with-task { max-height: min(470px, calc(var(--agent-available-height, 100vh) * .62)); }
+.with-task .conversation-history { gap: 8px; }
+.agent-body .agent-composer:not(.is-expanded) :deep(.input-container) { overflow: clip; }
+.agent-body .agent-composer :deep(.input-container) { border-radius: 0 0 15px 15px; box-shadow: none; }
+.agent-body .agent-composer { border-top: 1px solid var(--ui-stroke); }
+.agent-body .composer-notice { padding-bottom: 8px; }
+@container assistant (max-width: 380px) {
+  .model-pickers { gap: 2px; }
+}
+@container assistant (max-width: 300px) {
+  .assistant-handle .grip { display: none; }
+  .assistant-bar:has(.assistant-progress) .assistant-context { display: none; }
+}
 .project-conversation {
   display: flex;
   flex-direction: column;
   min-height: 0;
   gap: 5px;
   padding: 8px;
-  border: 1px solid var(--ui-stroke);
-  border-radius: var(--ui-radius-control);
-  background: var(--ui-floating);
-  box-shadow: var(--ui-shadow-floating);
+  border-top: 1px solid var(--ui-stroke);
   flex: 0 1 auto;
   max-height: min(280px, calc(var(--agent-available-height, 100vh) * .4));
   box-sizing: border-box;
@@ -1140,7 +1239,7 @@ onBeforeUnmount(() => {
 .workflow-footer { display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: 5px 10px; padding: 3px 5px; }
 .workflow-status { color: var(--ui-muted); font-size: 11px; overflow-wrap: anywhere; }
 .workflow-actions { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; }
-.history-trigger { position: relative; }
+.history-trigger { position: relative; align-self: center; }
 .history-trigger svg { width: 15px; height: 15px; }
 .history-trigger[aria-expanded='true'] { background: var(--ui-field); color: var(--ui-ink); }
 .history-unread { position: absolute; inset: 3px 3px auto auto; width: 6px; height: 6px; border-radius: 50%; background: var(--ui-accent-ink); }
@@ -1155,23 +1254,18 @@ button {
 }
 
 button:focus-visible,
-textarea:focus-visible,
 select:focus-visible,
 [tabindex='0']:focus-visible {
   outline: 2px solid var(--ui-accent-ink);
   outline-offset: 2px;
 }
 
-.mention-popover,
-.agent-composer {
+.mention-popover {
   border: 1px solid var(--ui-stroke);
   background: color-mix(in srgb, var(--ui-floating) 96%, transparent);
   box-shadow: var(--ui-shadow-floating);
   corner-shape: var(--ui-corner-shape, superellipse(1.5));
 }
-
-.agent-main .agent-composer { box-shadow: none; }
-.agent-node .agent-composer { box-shadow: none; }
 
 .mention-header {
   display: flex;
@@ -1331,49 +1425,7 @@ select:focus-visible,
   font-size: 11px;
 }
 
-.agent-composer {
-  flex: none;
-  width: 100%;
-  padding: 9px 10px 8px;
-  border-radius: var(--ui-radius-card);
-  background: var(--ui-composer);
-  box-shadow: var(--ui-shadow-floating);
-  transition: border-color 160ms ease, box-shadow 160ms ease;
-}
-
-.agent-composer:focus-within {
-  border-color: color-mix(in srgb, var(--ui-accent-ink) 34%, var(--ui-stroke));
-  box-shadow: var(--ui-shadow-floating);
-}
-
-.agent-main[data-composer-state='compact'] .agent-composer {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 7px;
-}
-
-.agent-main[data-composer-state='compact'] .agent-input {
-  flex: 1 1 0;
-  min-width: 58px;
-  height: 34px;
-  max-height: 34px;
-  padding-inline: 4px 0;
-  white-space: pre;
-  overflow: hidden;
-}
-
-.agent-main[data-composer-state='compact'] .composer-toolbar { flex: 0 1 auto; min-width: 0; gap: 5px; }
-.agent-main[data-composer-state='compact'] .model-pickers { flex: 0 1 auto; }
-.agent-main[data-composer-state='compact'] .model-pickers :deep(.provider-model-trigger) { height: 28px; max-width: min(100%, 150px); }
-
-@container (max-width: 480px) {
-  .agent-main[data-composer-state='compact'] .model-pickers :deep(.provider-model-trigger) { max-width: min(100%, 92px); padding-inline: 5px; }
-}
-
-.agent-composer .agent-input:focus-visible { outline: none; }
-
-.node-image-references { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; }
+.node-image-references { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 0; }
 .node-image-references img { display: block; width: 44px; height: 44px; object-fit: contain; border-radius: 5px; background: var(--ui-field); }
 
 .context-strip {
@@ -1381,7 +1433,7 @@ select:focus-visible,
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  padding: 0 1px 7px;
+  padding: 10px 12px 0;
 }
 
 .context-chip {
@@ -1419,6 +1471,8 @@ select:focus-visible,
   white-space: nowrap;
 }
 
+.context-chip .clear-selection { width: 16px; height: 16px; padding: 0; }
+.context-chip .clear-selection svg { width: 12px; height: 12px; }
 .chip-focus,
 .chip-remove {
   min-width: 0;
@@ -1458,45 +1512,6 @@ select:focus-visible,
   white-space: nowrap;
 }
 
-.agent-input {
-  display: block;
-  width: 100%;
-  min-height: 34px;
-  max-height: 132px;
-  resize: none;
-  box-sizing: border-box;
-  padding: 4px 2px 6px;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--ui-ink);
-  font: 13px/20px var(--font-ui);
-}
-
-.agent-input::placeholder {
-  color: var(--ui-muted);
-  opacity: .82;
-}
-
-.agent-input:disabled {
-  opacity: .66;
-}
-
-.composer-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  min-height: 28px;
-}
-
-.composer-tools {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 6px;
-}
-
 .model-pickers {
   display: flex;
   align-items: center;
@@ -1505,101 +1520,27 @@ select:focus-visible,
   gap: 7px;
 }
 
-.model-pickers :deep(.provider-model-trigger) {
-  max-width: min(100%, 220px);
-}
 
 .agent-composer :deep(.permission-select) {
   flex: none;
   width: auto;
   min-width: 0;
-  height: 26px;
-  padding: 0 5px;
-  border: 1px solid var(--ui-stroke);
-  border-radius: 8px;
-  background: var(--ui-field);
-  color: var(--ui-ink);
-  font: 11px var(--font-ui);
-  cursor: pointer;
+  height: 32px;
+  padding-inline: 8px;
+  font-size: 12px;
 }
 
-.agent-composer :deep(.permission-select:disabled) {
-  opacity: .66;
-  cursor: default;
+.mention-trigger { font-size: 16px; font-weight: 600; }
+.mention-trigger[aria-expanded='true'] { color: var(--ui-accent-ink); }
+
+@container composer-tools (max-width: 220px) {
+  .agent-composer :deep(.permission-select) { padding-inline: 4px; }
+  .model-pickers :deep(.provider-model-trigger) { padding-inline: 4px; gap: 2px; }
 }
 
-.mention-trigger {
-  display: grid;
-  place-items: center;
-  width: 25px;
-  height: 25px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: var(--ui-field);
-  color: var(--ui-muted);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.mention-trigger:hover:not(:disabled),
-.mention-trigger[aria-expanded='true'] {
-  color: var(--ui-accent-ink);
-  background: color-mix(in srgb, var(--ui-accent-ink) 10%, var(--ui-field));
-}
-
-.mention-trigger:disabled {
-  opacity: .45;
-  cursor: default;
-}
-
-.send-button {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  flex: 0 0 30px;
-  margin-left: auto;
-  padding: 0;
-  border: 0;
-  border-radius: 10px;
-  background: var(--ui-primary);
-  color: var(--ui-primary-ink, #fff);
-  box-shadow: 0 5px 14px color-mix(in srgb, var(--ui-primary) 25%, transparent);
-  cursor: pointer;
-  transition: transform 140ms ease, filter 140ms ease;
-}
-
-.send-button:hover:not(:disabled) {
-  filter: brightness(1.06);
-  transform: translateY(-1px);
-}
-
-.send-button:disabled {
-  background: var(--ui-field);
-  color: var(--ui-muted);
-  box-shadow: none;
-  cursor: default;
-}
-
-.workflow-stop { box-shadow: none; }
-
-.spinner,
 .status-dot {
   display: inline-block;
   border-radius: 50%;
-}
-
-.spinner {
-  width: 13px;
-  height: 13px;
-  border: 1.6px solid currentColor;
-  border-right-color: transparent;
-  animation: agent-spin .8s linear infinite;
-}
-
-.status-dot {
   width: 5px;
   height: 5px;
   background: var(--ui-accent-ink);
@@ -1607,7 +1548,6 @@ select:focus-visible,
   animation: agent-pulse 1.4s ease-in-out infinite;
 }
 
-.composer-status,
 .composer-notice {
   display: flex;
   flex: none;
@@ -1622,21 +1562,13 @@ select:focus-visible,
   color: var(--ui-danger);
 }
 
-@keyframes agent-spin {
-  to { transform: rotate(360deg); }
-}
-
 @keyframes agent-pulse {
   50% { opacity: .46; transform: scale(.86); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .spinner,
   .status-dot {
     animation: none;
-  }
-  .send-button {
-    transition: none;
   }
 }
 

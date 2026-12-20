@@ -1,4 +1,5 @@
 import type { CanvasHost, CanvasProvidersConfig, CanvasServices } from '@worldbase/creative-canvas/host-ui'
+import ChatInput from '../components/chat/layout/ChatInput.vue'
 import ProviderModelDropdown from '../components/chat/layout/ProviderModelDropdown.vue'
 import UiButton from '../components/ui/button/Button.vue'
 import UiButtonGroup from '../components/ui/button-group/ButtonGroup.vue'
@@ -69,7 +70,7 @@ export function createCreativeCanvasHost (api: Partial<Window['electronAPI']> | 
   if (onProvidersChanged) services.onProvidersChanged = callback => onProvidersChanged(config => callback(canvasProviders(config)))
   return {
     ui: {
-      CanvasAgentAttention, CanvasTranscriptTurn, ProviderModelDropdown, UiButton, UiButtonGroup, UiCollapsible, UiCollapsibleContent,
+      CanvasAgentAttention, CanvasTranscriptTurn, ChatInput, ProviderModelDropdown, UiButton, UiButtonGroup, UiCollapsible, UiCollapsibleContent,
       UiCollapsibleTrigger, UiDialogFrame, UiDialogSurface,
       UiFloatingSurface, UiIcon, UiIconText, UiInput, UiNativeSelect, UiNumberStepper,
       UiPopover, UiPopoverContent, UiPopoverTrigger, UiRadio, UiScrollArea, UiTextarea,

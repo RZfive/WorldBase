@@ -224,7 +224,7 @@
 | [ImageLibraryPanel](../../packages/creative-canvas/src/ui/ImageLibraryPanel.vue) | 图片素材库管理 | 1,617 |
 | [ImagePreview](../../packages/creative-canvas/src/ui/ImagePreview.vue) | 图片预览 | 370 |
 | [ImageStudio](../../packages/creative-canvas/src/ui/ImageStudio.vue) | 图像工作室主界面 | 1,322 |
-| [PromptOptimizeDialog](../../packages/creative-canvas/src/ui/PromptOptimizeDialog.vue) | 图像提示词优化弹窗 | 291 |
+| [PromptOptimizeTask](../../packages/creative-canvas/src/ui/PromptOptimizeTask.vue) | 在画布助手中预览、编辑并应用图像提示词 | 97 |
 | [StudioTaskDetail](../../packages/creative-canvas/src/ui/StudioTaskDetail.vue) | 图像任务详情 | 301 |
 | [StudioTaskQueue](../../packages/creative-canvas/src/ui/StudioTaskQueue.vue) | 图像任务队列 | 229 |
 

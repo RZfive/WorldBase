@@ -135,20 +135,15 @@ test('video repair dismisses the failed job only after acceptance and ignores la
   assert.deepEqual([node.status, node.src, node.error], ['success', 'new.mp4', undefined])
 })
 
-test('editing a failed guide step detaches it from an in-flight retry and any later polling updates', async t => {
+test('saving a revised video draft detaches the failed job from an in-flight retry and later polling updates', async t => {
   const pending = Promise.withResolvers()
   const { studio, canvas } = recoveryFixture(t, { retryCreativeCanvasVideo: () => pending.promise })
-  const draft = { prompt: 'Departure', why: 'Introduce the boat', check: 'Check the horizon' }
-  canvas.startGuide()
-  canvas.applyGuide({
-    title: 'Harbour', concept: 'Journey', edit: 'Cut on motion',
-    shots: [{ title: 'Pier', duration: 7, image: draft, video: { ...draft, motion: 'Track' } }],
-  }, 'Sailing', { mode: 'text', count: 1, aspect: '16:9', narration: false })
-  const step = canvas.activeProject.guide.steps[0]
-  const { node, accepted } = failedVideo(canvas, canvas.activeProject.nodes.find(n => n.id === step.nodeId))
-  assert.equal(node.id, step.nodeId)
+  const { node, accepted } = failedVideo(canvas)
   const retry = studio.retryFailure(studio.lookupFailure('video', 'old'), true)
-  canvas.updateGuideStep(step, { prompt: 'Return to shore', motion: 'Pan' })
+  canvas.openVideo(node.id)
+  canvas.saveVideoForm({
+    ...canvas.videoForm, prompt: 'Return to shore', settings: { ...canvas.videoForm.settings, motion: 'Pan' },
+  })
   pending.resolve(accepted)
   await retry
   canvas.applyVideoJobs([{ ...accepted, status: 'success', src: 'old-draft.mp4' }])

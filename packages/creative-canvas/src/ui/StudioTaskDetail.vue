@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { Download, ImagePlus, Plus, X } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import type { ImageLibraryEntry, ImageStudioTask } from '../contracts/image-studio-types'
-import { useCanvasHost } from '../host-ui'
+import { studioPageActiveKey, useCanvasHost } from '../host-ui'
 import StudioPortal from './StudioPortal.vue'
 import StudioTaskRecovery from './StudioTaskRecovery.vue'
 import ImagePreview from './ImagePreview.vue'
@@ -23,7 +23,8 @@ const emit = defineEmits<{
 
 const activeResultIndex = ref(0)
 const { t } = useI18n()
-const { ui: { UiIcon, UiDialogFrame, UiDialogSurface, UiButton } } = useCanvasHost()
+const { ui: { UiIcon, UiDialogFrame, UiDialogSurface, UiButton }, services } = useCanvasHost()
+const pageActive = inject(studioPageActiveKey, () => ref(true), true)
 
 function statusLabel (status: ImageStudioTask['status']): string {
   switch (status) {
@@ -38,6 +39,25 @@ const activeEntry = computed<ImageLibraryEntry | null>(() => {
   const entries = props.task?.entries ?? []
   return entries[activeResultIndex.value] ?? entries[0] ?? null
 })
+
+// Successful edit tasks store source files alongside each result. Keep their
+// bytes only while this detail is visible and ignore late reads after switching.
+const inputImages = ref<string[]>([])
+watch(() => {
+  const task = props.task
+  if (!pageActive.value || !task) return
+  if (task.request.inputImages) return task.request.inputImages
+  if (task.status === 'success' && task.request.mode === 'edit') return task.entries[0]?.id
+}, async (source, _, cleanup) => {
+  inputImages.value = Array.isArray(source) ? source : []
+  if (typeof source !== 'string' || !services.getImageLibraryData) return
+  let current = true
+  cleanup(() => { current = false })
+  try {
+    const data = await services.getImageLibraryData(source)
+    if (current && data?.sourceDataUrls) inputImages.value = data.sourceDataUrls
+  } catch { /* The library entry may have been deleted in another window. */ }
+}, { immediate: true })
 
 function entryFullSrc (entry: ImageLibraryEntry): string {
   return entry.fullUrl || entry.dataUrl || `studio-img://i/${encodeURIComponent(entry.id)}/full`
@@ -118,10 +138,10 @@ watch(() => props.task?.id, () => {
               <span class="detail-key">{{ $t('studioUi.negativePrompt') }}</span>
               <p class="detail-text">{{ task.request.negativePrompt }}</p>
             </div>
-            <div v-if="task.request.inputImages?.length" class="detail-block">
+            <div v-if="inputImages.length" class="detail-block">
               <span class="detail-key">{{ $t('studioUi.inputImages') }}</span>
               <div class="detail-source-row">
-                <img v-for="(src, i) in task.request.inputImages" :key="i" :src="src" class="detail-source-thumb" alt="" />
+                <img v-for="(src, i) in inputImages" :key="i" :src="src" class="detail-source-thumb" alt="" />
               </div>
             </div>
           </div>

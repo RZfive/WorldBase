@@ -1,7 +1,8 @@
-import { createApp, defineComponent, h, ref } from 'vue'
+import { createApp, defineComponent, h, ref, Teleport } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { canvasHostKey } from '../../../../packages/creative-canvas/src/host-ui.ts'
 import CreativeCanvasDirector from '../../../../packages/creative-canvas/src/ui/CreativeCanvasDirector.vue'
+import { provideCanvasAssistant } from '../../../../packages/creative-canvas/src/ui/use-canvas-assistant.ts'
 
 const initialPose = { position: [5, 4, 7], target: [0, 0.6, 0], fov: 42 }
 const endPose = { position: [3, 3, 5], target: [0, 0.6, 0], fov: 36 }
@@ -22,6 +23,7 @@ const testState = window.__directorMediaTest = {
   captureTracks: [] as MediaStreamTrack[],
   revokedUrls: [] as string[],
   directions: [] as string[],
+  turns: [] as Array<{ prompt: string; reply: string; scope: string; error?: string }>,
   suggestion: 'invalid',
   assignments: [] as Array<{ frame: 'start' | 'end'; state: string; image: Blob }>,
 }
@@ -50,16 +52,36 @@ const UiDialogFrame = defineComponent({ setup (_props, { slots }) { return () =>
 const UiDialogSurface = defineComponent({ setup (_props, { slots }) { return () => slots.default?.() } })
 const UiInput = defineComponent({ setup (_props, { slots }) { return () => slots.default?.() } })
 const UiNativeSelect = defineComponent({ setup (_props, { slots }) { return () => slots.default?.() } })
-const host = { ui: { UiButton, UiDialogFrame, UiDialogSurface, UiInput, UiTextarea: UiInput, UiNativeSelect }, services: {} }
+const host = { ui: { UiButton, UiDialogFrame, UiDialogSurface, UiInput, UiNativeSelect }, services: {} }
 const visible = ref(true)
 const app = createApp({
   setup () {
-    return () => visible.value
+    const { portal, target, task, collapsed } = provideCanvasAssistant((prompt, reply, scope, error) => {
+      testState.turns.push({ prompt, reply, scope, error })
+    })
+    // Supply the shared task host without bringing the rest of the studio into
+    // the WebGL and media regression.
+    function composer () {
+      const active = task.value
+      return h(Teleport, { to: portal.value || 'body', disabled: !portal.value }, [
+        h('section', { class: 'test-composer', 'aria-expanded': !collapsed.value, style: { pointerEvents: 'auto' } }, [
+          h('div', { ref: target }),
+          h('textarea', {
+            value: active?.prompt.value ?? 'Canvas draft',
+            disabled: active?.disabled(),
+            onInput: (event: Event) => {
+              if (active) active.prompt.value = (event.target as HTMLTextAreaElement).value
+            },
+          }),
+          active && h('button', { disabled: !active.canSend(), onClick: active.submit }, active.sendLabel()),
+        ]),
+      ])
+    }
+    return () => [composer(), visible.value
       ? h(CreativeCanvasDirector, {
         initialState,
         shotTitle: 'Opening shot',
         shotPrompt: 'Follow the lead across the street.',
-        languageModel: 'Test model',
         askAI: async (_instruction: string, input: string) => {
           testState.directions.push(input)
           return testState.suggestion
@@ -74,7 +96,7 @@ const app = createApp({
           testState.capturedState = state
         },
       })
-      : h('p', { role: 'status' }, 'Director closed')
+      : h('p', { role: 'status' }, 'Director closed')]
   },
 })
 

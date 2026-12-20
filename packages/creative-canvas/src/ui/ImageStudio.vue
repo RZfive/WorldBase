@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, provide, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, provide, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MAX_STUDIO_INPUT_IMAGES as MAX_INPUT_IMAGES } from '../contracts/image-studio-types'
 import type {
@@ -18,7 +18,7 @@ import { studioPageActiveKey, useCanvasHost } from '../host-ui'
 import type { CanvasProvidersConfig as ProvidersConfig } from '../host-ui'
 import type { AssetBrowserPosition } from '../media-library'
 import ImageLibraryPanel from './ImageLibraryPanel.vue'
-import PromptOptimizeDialog from './PromptOptimizeDialog.vue'
+import PromptOptimizeTask from './PromptOptimizeTask.vue'
 import { batchRetryable, imageRepair, type FailedGeneration, type RecoveryKind } from '../generation-recovery'
 import { recoveryKey } from './studio-recovery'
 import { applyImageCorrections, imageFormOptions } from './studio-auto-repair'
@@ -123,16 +123,17 @@ let libraryMutationVersion = 0
 
 const fileInput = ref<HTMLInputElement | null>(null)
 
-// Prompt optimization dialog state
-const showOptimizeDialog = ref(false)
-const optimizeIsNegative = ref(false)
-const optimizeDialogRef = ref<InstanceType<typeof PromptOptimizeDialog> | null>(null)
+const optimizeField = ref<'positive' | 'negative'>()
+watch([imageTarget, showImageSettings, mode], () => { optimizeField.value = undefined })
+function startOptimization (field: 'positive' | 'negative') {
+  if (optimizeField.value === field) canvasWorkbench.value?.focusAssistant()
+  else optimizeField.value = field
+}
 
 const modelOptions = computed(() => buildModelOptions(providersConfig.value, mode.value))
 const currentRatio = computed(() => RATIO_PRESETS.find(r => r.label === aspectRatio.value) ?? RATIO_PRESETS[0])
 
 const textModelOptions = computed(() => buildTextModelOptions(providersConfig.value))
-const defaultTextModelValue = computed(() => textModelOptions.value[0]?.value ?? '')
 
 const dismissedTasksKey = 'worldbase.creative-canvas.dismissed-tasks.v1'
 const dismissedTasks = ref(readDismissedTasks())
@@ -282,17 +283,32 @@ function runScheduler () {
   }
 }
 
+// Only the two arrays can be nested Vue proxies. Preserve immutable strings
+// directly instead of round-tripping several full-size images through JSON.
+function imageRequestPayload (request: ImageStudioGenerateRequest) {
+  const copy = { ...request }
+  if (copy.tags) copy.tags = [...copy.tags]
+  if (copy.inputImages) copy.inputImages = [...copy.inputImages]
+  return copy
+}
+
 async function executeTask (task: ImageStudioTask) {
   task.status = 'running'
   try {
-    // task.request is a Vue reactive proxy (it lives inside the reactive tasks array);
-    // proxies can't be structured-cloned across IPC, so send a plain deep copy.
-    const payload = JSON.parse(JSON.stringify(task.request)) as ImageStudioGenerateRequest
+    const payload = imageRequestPayload(task.request)
     const response = await api.generateStudioImage!(payload)
     if (response.ok) {
       applyImageCorrections(task.request, payload, response.entries[0])
       task.status = 'success'
       task.entries = response.entries
+      // A completed task survives for the lifetime of the cached studio. Only
+      // release its inputs once every result has a complete copy on disk.
+      const inputs = task.request.inputImages?.length
+      if (inputs && api.getImageLibraryData && response.entries.length &&
+          response.entries.every(entry => entry.sourceImageFileNames?.length === inputs)) {
+        delete task.request.inputImages
+        delete task.inputPreview
+      }
       prependLibraryEntries(response.entries)
       await Promise.all([loadLibrary(), loadFolders()])
       prependLibraryEntries(response.entries)
@@ -508,14 +524,7 @@ async function persistTasks (): Promise<void> {
       persistPending = false
       const snapshot = tasks.value
         .filter(t => (t.status === 'queued' || t.status === 'error') && !isTaskDismissed('image', t.id))
-        .map(task => {
-          // Electron cannot clone nested Vue proxies. Copy arrays without
-          // serializing large base64 images through a temporary JSON string.
-          const request = { ...task.request }
-          if (request.tags) request.tags = [...request.tags]
-          if (request.inputImages) request.inputImages = [...request.inputImages]
-          return { ...task, request, entries: [] }
-        })
+        .map(task => ({ ...task, request: imageRequestPayload(task.request), entries: [] }))
       try {
         await api.saveStudioImageTasks(snapshot)
       } catch { /* still flush any changes made while this save was pending */ }
@@ -803,24 +812,6 @@ function closeTaskDetail () {
   activeTaskId.value = null
 }
 
-/* ---- Prompt optimization ---- */
-
-function openOptimizeDialog (isNegative: boolean) {
-  optimizeIsNegative.value = isNegative
-  showOptimizeDialog.value = true
-  nextTick(() => {
-    optimizeDialogRef.value?.onOpen()
-  })
-}
-
-function applyOptimizedPrompt (optimized: string) {
-  if (optimizeIsNegative.value) {
-    negativePrompt.value = optimized
-  } else {
-    prompt.value = optimized
-  }
-}
-
 // This component is cached by <KeepAlive> in App.vue, so its in-memory state — the
 // task queue, in-flight generations, and the form — survives switching to a chat or
 // another view and is only discarded when the app closes. onActivated fires on the
@@ -943,6 +934,9 @@ onUnmounted(() => {
         />
       </template>
       <template #image-settings>
+        <PromptOptimizeTask v-if="optimizeField" :key="optimizeField" :model="canvasWorkbench?.languageModel"
+          :is-negative="optimizeField === 'negative'" :original-prompt="optimizeField === 'negative' ? negativePrompt : prompt"
+          @close="optimizeField = undefined" @apply="optimizeField === 'negative' ? negativePrompt = $event : prompt = $event" />
         <section class="studio-image-settings" :aria-label="$t('studioUi.workbenchTitle')">
           <header class="studio-image-settings-head">
             <label v-if="modelOptions.length" class="param-label" for="studio-image-model">{{ $t('studioUi.model') }}</label>
@@ -970,7 +964,7 @@ onUnmounted(() => {
                 class="optimize-btn"
                 type="button"
                 :disabled="!prompt.trim()"
-                @click="openOptimizeDialog(false)"
+                @click="startOptimization('positive')"
               ><UiIcon name="sparkles" /> {{ $t('studioUi.aiOptimize') }}</UiButton>
             </div>
             <UiTextarea as-child><textarea id="studio-prompt" v-model="prompt" class="param-textarea" rows="3" :placeholder="$t('studioUi.promptPlaceholder')"></textarea></UiTextarea>
@@ -984,7 +978,7 @@ onUnmounted(() => {
                 class="optimize-btn"
                 type="button"
                 :disabled="!negativePrompt.trim()"
-                @click="openOptimizeDialog(true)"
+                @click="startOptimization('negative')"
               ><UiIcon name="sparkles" /> {{ $t('studioUi.aiOptimize') }}</UiButton>
             </div>
             <UiTextarea as-child><textarea id="studio-negative-prompt" v-model="negativePrompt" class="param-textarea" rows="2" :placeholder="$t('studioUi.negativePromptPlaceholder')"></textarea></UiTextarea>
@@ -1086,18 +1080,6 @@ onUnmounted(() => {
       @close="closeTaskDetail"
       @save-to-file="handleSaveToFile"
       @use-as-input="(entry) => { handleUseAsInput(entry); closeTaskDetail() }"
-    />
-
-    <!-- Prompt Optimization Dialog -->
-    <PromptOptimizeDialog
-      ref="optimizeDialogRef"
-      :visible="showOptimizeDialog"
-      :original-prompt="optimizeIsNegative ? negativePrompt : prompt"
-      :is-negative="optimizeIsNegative"
-      :model-options="textModelOptions"
-      :default-model-value="defaultTextModelValue"
-      @close="showOptimizeDialog = false"
-      @apply="applyOptimizedPrompt"
     />
   </div>
 </template>

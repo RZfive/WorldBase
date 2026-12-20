@@ -1,12 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onActivated, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from 'vue'
-import { Aperture, ArrowLeft, ChevronRight, Clapperboard, FolderOpen, Images, Pencil, GalleryHorizontalEnd, ImagePlus, Import, PanelsTopLeft, Scissors, ScrollText, Sparkles, Workflow } from '@lucide/vue'
+import { Aperture, ArrowLeft, ChevronRight, Clapperboard, FolderOpen, Images, Pencil, GalleryHorizontalEnd, ImagePlus, Import, MessageSquare, PanelsTopLeft, ScanEye, Scissors, ScrollText, Workflow } from '@lucide/vue'
+import FrameReviewTask from './FrameReviewTask.vue'
 import StudioTaskRecovery from './StudioTaskRecovery.vue'
-import GuideComposer from './GuideComposer.vue'
-import CanvasGuidePanel from './CanvasGuidePanel.vue'
-import { addGuide, assembleGuide, retakeGuideNode, setGuideModel } from '../guide'
-import type { GuideOptions, GuidePlan, GuideNodeDraft } from '../guide-ai'
-import type { GuideStep } from '../document'
 import CreativeCanvasReel from './CreativeCanvasReel.vue'
 import { useI18n } from 'vue-i18n'
 import { createNode, createProject, NODE_KINDS, readProjects, writeProjects } from '../document'
@@ -41,6 +37,8 @@ import type { CanvasProvidersConfig as ProvidersConfig } from '../host-ui'
 import CreativeCanvasActions from './CreativeCanvasActions.vue'
 import CanvasNodeIcon from './CanvasNodeIcon.vue'
 import CreativeCanvasAgent from './CreativeCanvasAgent.vue'
+import { provideCanvasAssistant } from './use-canvas-assistant'
+import type { AssistantSpace } from './assistant-position'
 import CreativeCanvasLibraries from './CreativeCanvasLibraries.vue'
 import StudioProjectDialog from './StudioProjectDialog.vue'
 import { addProjectAssets, nextProjectTitle, summarizeProjects } from '../project-library'
@@ -146,41 +144,41 @@ const canUngroup = computed(() => activeProject.value?.nodes.some(node => node.g
 const canGroup = computed(() => selectedIds.value.length > 1 && (!selected.value?.groupId || activeProject.value?.nodes.some(node => selectedIds.value.includes(node.id) && node.groupId !== selected.value?.groupId)))
 const resources = ref<VisibleResource[]>([])
 const viewport = ref<InstanceType<typeof CreativeCanvasViewport> | null>(null)
-const mainAgent = ref<InstanceType<typeof CreativeCanvasAgent> | null>(null)
+const assistant = provideCanvasAssistant((prompt, reply, scope, error) => {
+  const project = activeProject.value
+  if (!project || workbenchDisposed) return
+  project.conversation ??= []
+  project.conversation.push({ id: crypto.randomUUID(), prompt: prompt.trim() || scope, reply, scope, error })
+  save()
+})
+const { portal: assistantPortal } = assistant
 const workflows = ref(new Map<string, CanvasWorkflowRun>())
 const workflowControllers = new Map<string, AbortController>()
 const activeWorkflow = computed(() => activeId.value ? workflows.value.get(activeId.value) : undefined)
-const nodeAgent = ref<InstanceType<typeof CreativeCanvasAgent> | null>(null)
-const nodeAgentId = ref<string | null>(null)
-let focusNodeAgentOnReveal = false
 const agentLanguageModelValue = ref(readAgentLanguageModel())
-const guideOpen = ref(false)
-const guideComposer = ref(false)
-const guide = computed(() => activeProject.value?.guide)
-const guideVisible = computed(() => !!guide.value && guideOpen.value && !storyboardNode.value)
 const workflowBusy = computed(() => ['planning', 'running', 'review'].includes(activeWorkflow.value?.state ?? ''))
-const cutGuide = computed(() => {
-  const timelineId = guide.value?.timelineId
-  if (!timelineId || timelineId !== storyboardNode.value?.id) return
-  return { brief: guide.value!.edit, exported: !!activeProject.value?.edges.some(edge => edge.role === 'render' && edge.from === timelineId) }
-})
 const stage = ref<HTMLElement | null>(null)
 const toolbar = ref<HTMLElement | null>(null)
-const projectAgent = ref<HTMLElement | null>(null)
-const stageInsets = reactive({ top: 70, bottom: 72 })
+const stageInsets = reactive({ top: 70, bottom: 110 })
+const stageSize = reactive({ width: 0, height: 0, hudRight: 260, hudBottom: 64 })
 
-// Keep floating panels clear of both rows as the toolbar wraps or the prompt grows.
-watch([stage, toolbar, projectAgent], ([host, tools, agent], _, onCleanup) => {
-  const dock = agent?.parentElement
-  if (!host || !tools || !dock || typeof ResizeObserver === 'undefined') return
+watch([stage, toolbar, viewport], ([host, tools, view], _, onCleanup) => {
+  if (!host || !tools || typeof ResizeObserver === 'undefined') return
+  const hud = view && host.querySelector('.cc-hud')
   const measure = () => {
     const bounds = host.getBoundingClientRect()
     if (!bounds.height) return
+    stageSize.width = host.clientWidth
+    stageSize.height = host.clientHeight
     stageInsets.top = Math.ceil(tools.getBoundingClientRect().bottom - bounds.top) + 10
-    stageInsets.bottom = Math.ceil(bounds.bottom - dock.getBoundingClientRect().top) + 10
+    if (hud) {
+      const rect = hud.getBoundingClientRect()
+      stageSize.hudRight = Math.ceil(rect.right - bounds.left)
+      stageSize.hudBottom = Math.ceil(bounds.bottom - rect.top) + 10
+    }
   }
   const observer = new ResizeObserver(measure)
-  for (const element of [host, tools, dock]) observer.observe(element)
+  for (const element of [host, tools, hud]) if (element) observer.observe(element)
   onCleanup(() => observer.disconnect())
   measure()
 }, { flush: 'post' })
@@ -249,6 +247,9 @@ const selectedMedia = computed(() => {
   return (activeProject.value?.nodes ?? []).filter(node => ids.has(node.id) && (node.kind === 'video' || node.kind === 'image'))
     .sort((a, b) => a.x - b.x || a.y - b.y)
 })
+const directorRoom = ref<InstanceType<typeof CreativeCanvasDirector>>()
+const boardRoom = ref<InstanceType<typeof CreativeCanvasStoryboard>>()
+const cutRoom = ref<InstanceType<typeof CreativeCanvasCut>>()
 const storyboardMode = ref<'board' | 'cut'>('board')
 const shotId = ref('')
 const scriptDrafts = reactive(new Map<string, string>())
@@ -296,6 +297,11 @@ function resourceKind (mime: string): 'image' | 'video' | 'audio' {
 }
 
 const canvasNodes = computed(() => (activeProject.value?.nodes ?? []).map(node => {
+  // A job can expose a session-only video URL that the project can't persist.
+  if (node.kind === 'video' && node.jobId && !node.src && !node.assetId) {
+    const result = videoJobs.value.find(job => job.id === node.jobId && job.status === 'success')
+    if (result?.src) return { ...node, src: result.src }
+  }
   if (node.src || !node.assetId) return node
   const resource = resources.value.find(resource => resource.id === node.assetId)
   if (resource) return { ...node, src: resource.src, mime: resource.mime }
@@ -404,23 +410,11 @@ async function loadAgentVisionImages (projectId: string, nodeIds: string[]): Pro
 }
 
 const languageModel = computed(() => agentLanguageModels.value.find(option => option.value === agentLanguageModelValue.value) ?? agentLanguageModels.value[0])
-async function guideFrame (node: CanvasNode, player?: HTMLVideoElement) {
-  if (!languageModel.value?.supportsVision) return null
-  if (node.kind === 'video' && player && !player.seeking && player.readyState >= 2 && player.getAttribute('src') === node.src) {
-    player.pause()
-    return compactFrame(player, player.videoWidth, player.videoHeight)
-  }
-  if (node.kind !== 'image') return null
-  const data = await imageData(node)
-  return data ? downscaleAgentImage(data) : null
-}
-
 async function askAI (instruction: string, input: string, frame?: string) {
   const option = languageModel.value
   if (!option) throw new Error(say('请先在设置的「供应商」中启用语言模型。', 'Enable a language model in provider settings.'))
   if (!services.requestCanvasText) throw new Error(say('当前环境无法调用语言模型。', 'Text generation is unavailable.'))
-  if (frame && !option.supportsVision) throw new Error(say('请切换到视觉模型。', 'Choose a vision model.'))
-  const result = await services.requestCanvasText({ providerId: option.providerId, model: option.model, instruction, input, ...(frame ? { frame } : {}) })
+  const result = await services.requestCanvasText({ providerId: option.providerId, model: option.model, instruction, input, ...(frame && { frame }) })
   if (!result.ok) throw new Error(result.error)
   return result.text
 }
@@ -433,7 +427,45 @@ watch(agentLanguageModelValue, value => {
   try { window.localStorage.setItem('creative-canvas:agent-language-model', value) } catch { /* keep session preference */ }
 })
 
-const nodeAgentNode = computed(() => activeProject.value?.nodes.find(node => node.id === nodeAgentId.value) ?? null)
+const assistantSpace = computed<AssistantSpace | undefined>(() => storyboardNode.value ? undefined : {
+  width: stageSize.width - (inspector.value && !videoForm.value && stageSize.width >= 1040 ? 380 : 0),
+  height: stageSize.height, toolbar: stageInsets.top,
+  hud: { right: stageSize.hudRight, bottom: stageSize.hudBottom },
+  panel: !!inspector.value || assetPickerOpen.value,
+})
+const assistantSelection = computed(() => {
+  if (director.value) return [director.value.nodeId]
+  if (!storyboardNode.value) return selectedIds.value
+  const id = storyboardNode.value.timeline ? clip.value?.node.id : shotId.value
+  return [id || storyboardNode.value.id]
+})
+const assistantPrimary = computed(() => director.value || storyboardNode.value ? assistantSelection.value[0] : selectedId.value)
+const nodeAgentNode = computed(() => assistantSelection.value.length === 1
+  ? activeProject.value?.nodes.find(node => node.id === assistantPrimary.value) ?? null : null)
+
+const checking = ref(false)
+const checkSubject = computed(() => {
+  if (director.value || storyboardNode.value || !nodeAgentNode.value) return null
+  const node = canvasNodes.value.find(item => item.id === nodeAgentNode.value?.id)
+  return node && (node.src || node.assetId) && (node.kind === 'image' || node.kind === 'video') ? node : null
+})
+watch([() => checkSubject.value?.id, () => checkSubject.value?.src, () => checkSubject.value?.assetId], () => { checking.value = false })
+async function captureCheckFrame () {
+  const node = checkSubject.value
+  if (!node) return null
+  if (node.kind === 'image') {
+    const data = await imageData(node)
+    return data ? downscaleAgentImage(data) : null
+  }
+  const player = await viewport.value?.pausedFrame(node.id)
+  return player ? compactFrame(player, player.videoWidth, player.videoHeight) : null
+}
+
+function focusConversationNode (id: string) {
+  if (storyboardNode.value) backToCanvas(id)
+  else selectNode(id, true)
+}
+
 const nodeVideoModels = computed(() => {
   const project = activeProject.value
   const node = nodeAgentNode.value
@@ -462,22 +494,6 @@ const nodeAgentReferences = computed(() => {
     return url ? [{ id: source.id, title: source.title, src: url.replace(/^(studio-img:.*)\/full$/, '$1/thumb') }] : []
   }).slice(0, MAX_STUDIO_INPUT_IMAGES)
 })
-const nodeAgentPosition = computed(() => {
-  const anchor = nodeAnchor.value
-  if (!anchor || anchor.id !== nodeAgentId.value) return null
-  const cardWidth = Math.min(370, anchor.width - 24)
-  const left = `${Math.max(12, Math.min(anchor.width - cardWidth - 12, anchor.x - cardWidth / 2))}px`
-  const top = stageInsets.top
-  const bottom = anchor.height - stageInsets.bottom
-  const below = bottom - anchor.bottom - 10
-  const above = anchor.top - top - 10
-  if (above >= 150 && below < 150) {
-    return { left, bottom: `${anchor.height - anchor.top + 10}px`, '--node-agent-available-height': `${above}px` }
-  }
-  const y = Math.max(top, Math.min(bottom - 158, anchor.bottom + 10))
-  return { left, top: `${y}px`, '--node-agent-available-height': `${Math.max(0, bottom - y)}px` }
-})
-
 function save () {
   const temporary = temporaryId.value && projects.value.find(project => project.id === temporaryId.value)
   if (temporary && (temporary.revision > 1 || temporary.conversation?.length)) temporaryId.value = null
@@ -768,117 +784,6 @@ async function confirmStudio (request: StudioProjectRequest) {
   }
 }
 
-function startGuide () {
-  if (!activeProject.value) newProject()
-  guideComposer.value = true
-}
-
-function toggleGuide () {
-  if (!guide.value) return startGuide()
-  guideOpen.value = !guideOpen.value
-  if (guideOpen.value) focusGuide()
-}
-
-function focusGuide (id?: string) {
-  const current = guide.value
-  if (!current) return
-  closeInspector()
-  nodeAgentId.value = null
-  assetPickerOpen.value = false
-  selectNode(id ?? (activeProject.value?.nodes.some(node => node.id === current.noteId) ? current.noteId : null))
-  void nextTick(() => {
-    if (guide.value !== current || !guideVisible.value) return
-    const step = current.steps.find(step => step.nodeId === id)
-    const shot = step?.shot && current.steps.find(other => other.shot === step.shot && other.kind === 'video')
-    if (shot) shotId.value = shot.nodeId
-    const ids = step?.shot && (stage.value?.clientWidth ?? 0) > 540 ? current.steps.filter(other => other.shot === step.shot).map(other => other.nodeId)
-      : id ? [id] : [current.noteId, ...current.steps.map(step => step.nodeId), current.boardId ?? '']
-    viewport.value?.frameNodes(ids, stageInsets.bottom)
-  })
-}
-
-function applyGuide (plan: GuidePlan, brief: string, options: GuideOptions) {
-  const project = activeProject.value
-  if (!project || !guideComposer.value || workflowBusy.value || busy.value) return
-  mutate(project, () => {
-    if (project.id === temporaryId.value) project.title = nextProjectTitle(plan.title, projects.value)
-    addGuide(project, plan, brief, options, locale.value.startsWith('zh'), videoOptions.value)
-  })
-  lastSequenceId.value = project.guide?.boardId ?? ''
-  guideComposer.value = false
-  guideOpen.value = true
-  focusGuide()
-}
-
-function updateGuideStep (step: GuideStep, patch: Partial<GuideNodeDraft> & { motion?: string; model?: StudioModelOption }) {
-  const project = activeProject.value
-  const node = project?.nodes.find(node => node.id === step.nodeId)
-  if (!project?.guide?.steps.includes(step) || !node || workflowBusy.value || node.src || node.assetId ||
-    node.status === 'running' || node.status === 'queued') return
-  mutate(project, () => {
-    // An edited draft is independent of the failed request. A later retry
-    // from the queue must never overwrite the creator’s new version.
-    if (node.status === 'error') Object.assign(node, { jobId: undefined, status: undefined, error: undefined })
-    if (patch.model) setGuideModel(node, patch.model, project.guide!.aspect)
-    if (patch.prompt !== undefined) node.prompt = patch.prompt.trim()
-    if (patch.motion !== undefined && node.video) node.video.motion = patch.motion.trim()
-    if (patch.why && patch.check) Object.assign(step, { why: patch.why, check: patch.check })
-  })
-}
-
-function reviewGuideStep (step: GuideStep, nextId?: string) {
-  const project = activeProject.value
-  const node = project?.nodes.find(node => node.id === step.nodeId)
-  if (!project?.guide?.steps.includes(step) || !node) return
-  mutate(project, () => { step.reviewedJob = node.jobId || node.assetId }, false)
-  focusGuide(nextId)
-}
-
-function retake (step: GuideStep, revision?: GuideNodeDraft & { motion?: string }) {
-  const project = activeProject.value
-  if (!project || workflowBusy.value) return
-  mutate(project, () => {
-    const copy = retakeGuideNode(project, step)
-    if (!copy || !revision) return
-    copy.prompt = revision.prompt
-    if (copy.video && revision.motion) copy.video.motion = revision.motion
-    Object.assign(step, { why: revision.why, check: revision.check })
-  })
-  focusGuide(step.nodeId)
-}
-
-function generateGuide (steps: CanvasRuntimeStep[]) {
-  const project = activeProject.value
-  if (!project?.guide || !steps.length || busy.value || workflowBusy.value || workflowControllers.has(project.id)) return
-  const targets = steps.map(step => project.nodes.find(node => node.id === step.nodeId))
-  for (const [index, step] of steps.entries()) {
-    const node = targets[index]
-    if (!node || node.src || node.assetId || (node.jobId && node.status !== 'error') ||
-      !project.guide.steps.some(item => item.nodeId === step.nodeId) || step.issue ||
-      JSON.stringify(canvasDraftStep(project, node, workflowModels)) !== JSON.stringify(step)) {
-      alert.value = say('生成条件已变化，请检查后重试。', 'The draft or available models changed. Review the steps and try again.')
-      return
-    }
-  }
-  for (const node of targets) {
-    if (node?.status === 'error') Object.assign(node, { jobId: undefined, status: undefined, error: undefined })
-  }
-  const label = steps.length === 1 ? targets[0]!.title : say(steps.length + ' 个节点', steps.length + ' nodes')
-  startMediaRun(project, steps, say('AI 带做 · 生成', 'Guided creation · Generate ') + label, true)
-}
-
-function openGuideCut (fresh = false) {
-  const project = activeProject.value
-  if (!project?.guide || busy.value || exporting.value) return
-  let timelineId = project.guide.timelineId
-  if (fresh || !project.nodes.some(node => node.id === timelineId && node.timeline)) {
-    const name = project.nodes.find(node => node.id === project.guide?.noteId)?.title ?? project.title
-    const title = name + say(' · 粗剪 ', ' · Rough cut ') + (timelines.value.length + 1)
-    mutate(project, () => { timelineId = assembleGuide(project, canvasNodes.value, title)?.id })
-  }
-  if (timelineId) showStoryboard('cut', timelineId)
-}
-
 function createConnectedExample () {
   const project = activeProject.value
   if (!project || project.nodes.length) return
@@ -962,7 +867,6 @@ function selectMany (ids: string[], primary?: string) {
     if (sequences.value.some(node => node.id === nextId)) lastSequenceId.value = nextId
     else if (reelItems.value.some(item => item.node.id === nextId)) shotId.value = nextId
   }
-  if (ids.length !== 1 || nodeAgentId.value !== nextId) nodeAgentId.value = null
 }
 
 function changeGroup (ungroup: boolean) {
@@ -984,32 +888,14 @@ function closeInspector () {
   emit('close-image-settings')
 }
 
-function focusMainAgent () {
-  mainAgent.value?.focusInput()
-}
-
 function openNodeAgent (id: string | null = selectedId.value, focus = false) {
   if (!id || !activeProject.value?.nodes.some(node => node.id === id)) return
   if (stage.value && stage.value.clientWidth <= 720) assetPickerOpen.value = false
   if (id !== selectedId.value || selectedIds.value.length !== 1) selectNode(id)
-  nodeAgentId.value = id
-  focusNodeAgentOnReveal = focus
   if (!focus) return
-  void nextTick(() => {
-    if (id !== nodeAgentId.value) return
-    viewport.value?.makeRoomBelowNode(id, 158, stageInsets.bottom, stageInsets.top)
-    focusRevealedNodeAgent()
-  })
+  assistant.task.value?.close()
+  assistant.focus()
 }
-
-function focusRevealedNodeAgent () {
-  if (nodeAgentPosition.value && focusNodeAgentOnReveal) {
-    focusNodeAgentOnReveal = false
-    nodeAgent.value?.focusInput()
-  }
-}
-
-watch(nodeAgentPosition, focusRevealedNodeAgent, { flush: 'post' })
 
 function edgeRole (from: CanvasNode, to: CanvasKind, target?: CanvasNode) {
   if (from.kind === 'audio' && (to === 'video' || to === 'sequence')) return 'narration'
@@ -1258,7 +1144,7 @@ function setAgentPermission (mode: CanvasAgentPermission) {
   save()
 }
 
-async function runAgent (request: CanvasAgentRequest) {
+async function runAgent (request: CanvasAgentRequest, attachmentSummary?: string) {
   const project = activeProject.value
   const existing = activeWorkflow.value
   if (!project || project.id !== request.projectId || (existing && ['planning', 'review', 'running'].includes(existing.state))) return
@@ -1269,7 +1155,8 @@ async function runAgent (request: CanvasAgentRequest) {
     state: 'planning', totalNodes: 0, completed: 0, failed: 0, unavailable: 0, steps: [] })
   const selectedNode = request.scope === 'node' ? project.nodes.find(node => node.id === request.selectedId) : undefined
   project.conversation ??= []
-  project.conversation.push({ id: request.id, prompt: request.prompt, scope: selectedNode?.title })
+  const prompt = attachmentSummary ? `${request.prompt}\n${attachmentSummary}` : request.prompt
+  project.conversation.push({ id: request.id, prompt, scope: selectedNode?.title })
   workflows.value.set(project.id, workflow)
   save()
   const turn = project.conversation.at(-1)!
@@ -1409,12 +1296,9 @@ async function runWorkflowStep (projectId: string, step: CanvasRuntimeStep, sign
       return data
     }))
     if (!stillApproved()) throw new Error(say('图片节点已更改或停止。', 'The image draft changed or was stopped.'))
-    const guide = details.project.guide
-    const preset = guide?.steps.some(item => item.nodeId === step.nodeId) && RATIO_PRESETS.find(item => item.label === guide.aspect)
     emit('queue-image', target, {
       providerId: option.providerId, model: option.model, prompt: step.prompt,
-      mode: inputs.length ? 'edit' : 'generate', size: preset ? preset.defaultSize : '1024x1024', n: 1,
-      ...(preset ? { aspectRatio: preset.label } : {}),
+      mode: inputs.length ? 'edit' : 'generate', size: '1024x1024', n: 1,
       ...(inputs.length ? { inputImages: inputs } : {}),
     })
   } else if (step.kind === 'video' && step.video) {
@@ -1448,15 +1332,7 @@ async function generateWorkflow (projectId: string, turn: CanvasConversationTurn
       else workflow.failed += 1
     }
     workflow.current = [...running.values()].map(item => item.label.split(' · ').at(-1)).join(' / ')
-    // Follow a batch only while the creator stays on the overview. Selecting
-    // another node leaves the camera under their control.
-    if (workflow.guided && workflow.steps.length > 1 && state === 'running' && guideVisible.value &&
-      activeId.value === projectId && selectedId.value === guide.value?.noteId) {
-      viewport.value?.frameNodes([...running.keys()], stageInsets.bottom)
-    }
   }, controller.signal)
-  if (workflow.guided && workflow.steps.length > 1 && !workbenchDisposed && guideVisible.value && activeId.value === projectId &&
-    selectedId.value === guide.value?.noteId && !controller.signal.aborted) focusGuide()
   workflow.current = undefined
   workflow.state = controller.signal.aborted ? 'skipped' : 'done'
   if (!workbenchDisposed && projects.value.some(item => item.id === projectId)) {
@@ -1548,7 +1424,6 @@ function editNode (id: string) {
   const project = activeProject.value
   const node = project?.nodes.find(item => item.id === id)
   if (!project || !node) return
-  nodeAgentId.value = null
   if (node.kind === 'image') return openImage(id)
   if (node.kind === 'video') { openVideo(id); return }
   if (node.kind === 'audio') { openAudio(id); return }
@@ -1579,10 +1454,6 @@ function activateCanvasNode (id: string) {
     return
   }
   viewport.value?.stopVideoPlayback()
-  if (guideVisible.value && guide.value?.steps.some(step => step.nodeId === id)) {
-    selectNode(id)
-    return
-  }
   openNodeAgent(id)
 }
 
@@ -1599,7 +1470,6 @@ function previewNode (id: string) {
   const node = canvasNodes.value.find(item => item.id === id)
   if (node?.kind === 'director' && activeProject.value) {
     closeInspector()
-    nodeAgentId.value = null
     const shotId = activeProject.value.edges.find(edge => edge.from === id && edge.role === 'staging')?.to
     director.value = { projectId: activeProject.value.id, nodeId: id, shotId }
   }
@@ -1615,7 +1485,6 @@ function playVideoNode (id: string): void {
   const node = canvasNodes.value.find(item => item.id === id)
   if (node?.kind !== 'video' || !node.src) return
   closeInspector()
-  nodeAgentId.value = null
   viewport.value?.playVideo(id)
 }
 
@@ -1711,6 +1580,24 @@ function keyboardNavigation (event: KeyboardEvent) {
   }
 }
 
+function returnToChat () {
+  assistant.task.value?.close()
+  assistant.focus()
+}
+
+function directFromChat () {
+  if (director.value) directorRoom.value?.openAssistant()
+  else openDirector(nodeAgentNode.value?.kind === 'video' ? nodeAgentNode.value.id : undefined)
+}
+
+async function openProductionTask (mode: 'board' | 'cut') {
+  if (busy.value || exporting.value || workflowBusy.value) return
+  showStoryboard(mode)
+  await nextTick()
+  if (mode === 'board') boardRoom.value?.openScript()
+  else cutRoom.value?.openEdit()
+}
+
 function showStoryboard (mode: 'board' | 'cut', sequenceId?: string) {
   const project = activeProject.value
   if (!project || busy.value || exporting.value) return
@@ -1725,7 +1612,6 @@ function showStoryboard (mode: 'board' | 'cut', sequenceId?: string) {
   if (!sequence) return newSequence(mode, !editing && selectedMedia.value.some(node => node.kind === 'video'))
   if (!current) fitOnReturn = project.nodes.length === 1 && project.nodes[0].id === sequence.id
   closeInspector()
-  nodeAgentId.value = null
   nextNodeMenu.value = null
   assetPickerOpen.value = false
   storyboard.value = { projectId: project.id, nodeId: sequence.id }
@@ -1939,11 +1825,19 @@ function copyStoryboardClip (id: string, splitAt?: number) {
   })
 }
 
+function detachFailedJob (node: CanvasNode) {
+  // A queue retry for a failed generation must not replace a revised draft.
+  if (node.status === 'error') Object.assign(node, { jobId: undefined, status: undefined, error: undefined })
+}
+
 function updateStoryboardNode (id: string, fields: Partial<Pick<CanvasNode, 'title' | 'text' | 'prompt' | 'video' | 'mix'>>) {
   const project = activeProject.value
   const node = project?.nodes.find(node => node.id === id)
   if (!project || !node || (node.kind !== 'sequence' && node.kind !== 'video')) return
-  mutate(project, () => Object.assign(node, fields))
+  mutate(project, () => {
+    if ('prompt' in fields || 'video' in fields) detachFailedJob(node)
+    Object.assign(node, fields)
+  })
 }
 
 function trimStoryboardClip (id: string, cut: ShotCut) {
@@ -1971,7 +1865,6 @@ function openDirector (shotId?: string) {
     scene = node
   }
   closeInspector()
-  nodeAgentId.value = null
   director.value = { projectId: project.id, nodeId: scene.id, shotId: shot?.id }
   if (!storyboard.value && !shot) selectNode(scene.id, true)
 }
@@ -2054,6 +1947,8 @@ function generateFrames (ids: string[], model: string) {
     }
   })
   for (const { target, request } of queue) emit('queue-image', target, request)
+  assistant.record(say('生成分镜首帧', 'Generate opening images'),
+    say(`已将 ${queue.length} 张首帧图加入生成队列。`, `Queued ${queue.length} opening images.`), storyboardNode.value?.title ?? labels.value.sequence)
 }
 
 function generateStoryboard () {
@@ -2064,11 +1959,11 @@ function generateStoryboard () {
   startMediaRun(project, steps, say(`批量生成「${sequence.title}」的 ${steps.length} 个镜头`, `Generate ${steps.length} shots for “${sequence.title}”`))
 }
 
-function startMediaRun (project: CanvasProject, steps: CanvasRuntimeStep[], prompt: string, guided = false) {
+function startMediaRun (project: CanvasProject, steps: CanvasRuntimeStep[], prompt: string) {
   const id = crypto.randomUUID()
   const controller = new AbortController()
   workflowControllers.set(project.id, controller)
-  const workflow = reactive<CanvasWorkflowRun>({ id, scope: 'project', steps, guided, state: 'running', totalNodes: steps.length, completed: 0, failed: 0, unavailable: 0 })
+  const workflow = reactive<CanvasWorkflowRun>({ id, scope: 'project', steps, state: 'running', totalNodes: steps.length, completed: 0, failed: 0, unavailable: 0 })
   workflows.value.set(project.id, workflow)
   project.conversation ??= []
   project.conversation.push({ id, prompt })
@@ -2190,6 +2085,47 @@ const allowedMediaTypes = new Set([
   'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/aac', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/opus', 'audio/flac', 'audio/webm', 'audio/x-m4a'
 ])
 
+function validLocalMedia (file: File) {
+  return allowedMediaTypes.has(file.type) && file.size > 0 && file.size <= 100 * 1024 * 1024
+}
+
+async function importAgentMedia (projectId: string, files: File[], targetId?: string): Promise<{ ids: string[] } | { error: string }> {
+  const project = activeProject.value
+  const target = targetId ? nodeAgentNode.value : null
+  const current = () => !workbenchDisposed && !workflowBusy.value && activeProject.value === project &&
+    (!targetId || (target?.id === targetId && target === nodeAgentNode.value))
+  if (!project || project.id !== projectId || !current()) return { ids: [] }
+  if (!files.every(validLocalMedia)) {
+    return { error: say('请选择受支持的图片、视频或音频，大小不超过 100 MB。', 'Choose a supported image, video or audio file up to 100 MB.') }
+  }
+  if (target?.kind === 'image') {
+    const existing = canvasImageReferences(project, target).length + (target.src || target.assetId ? 1 : 0)
+    if (existing + files.filter(file => file.type.startsWith('image/')).length > MAX_STUDIO_INPUT_IMAGES) {
+      return { error: say(`此节点最多使用 ${MAX_STUDIO_INPUT_IMAGES} 张参考图，请减少图片。`, `This node accepts up to ${MAX_STUDIO_INPUT_IMAGES} reference images. Remove some images.`) }
+    }
+  }
+
+  const imported = await importLocalMedia(files)
+  if (!current() || !imported.length) return { ids: [] }
+  const center = viewport.value?.center() ?? { x: 0, y: 0 }
+  const position = target ? { x: target.x - 460, y: target.y } : { x: center.x - 150, y: center.y - 100 }
+  const ids: string[] = []
+  // One undo step for the whole upload. Preserve the selection and any existing frames.
+  mutate(project, () => {
+    for (const resource of imported) {
+      const kind = resourceKind(resource.mime)
+      const title = resource.title.split(/[\\/]/).pop() || labels.value[kind]
+      const node = insertNode(project, createNode(kind, title, position, { assetId: resource.id, mime: resource.mime }))
+      ids.push(node.id)
+      if (target?.kind === 'image' && node.kind === 'image') {
+        project.edges.push(link(node.id, target.id, 'image-reference'))
+        target.sourceId ??= node.id
+      }
+    }
+  })
+  return { ids }
+}
+
 async function importResources (event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
@@ -2197,8 +2133,7 @@ async function importResources (event: Event) {
   const target = input === storyboardImport.value ? storyboard.value : null
   const quick = !activeProject.value && libraryView.value === 'quick'
   if (!activeProject.value && !quick && libraryView.value !== 'materials') return
-  const accepted = files.filter(file => allowedMediaTypes.has(file.type) && (!quick || file.type.startsWith('image/')) &&
-    file.size > 0 && file.size <= 100 * 1024 * 1024)
+  const accepted = files.filter(file => validLocalMedia(file) && (!quick || file.type.startsWith('image/')))
   alert.value = accepted.length === files.length ? '' : say('请选择受支持的图片、视频或音频，大小不超过 100 MB。', 'Choose a supported image, video or audio file up to 100 MB.')
   let imported: VisibleResource[]
   try {
@@ -2551,7 +2486,10 @@ function applyVideoForm (draft: NonNullable<ReturnType<typeof boundVideoForm>>, 
 function saveVideoForm (form: VideoForm) {
   const draft = boundVideoForm(form)
   if (!draft || submittingVideos.has(form.nodeId)) return
-  mutate(draft.project, () => applyVideoForm(draft, form.prompt))
+  mutate(draft.project, () => {
+    detachFailedJob(draft.node)
+    applyVideoForm(draft, form.prompt)
+  })
   videoForm.value = null
 }
 
@@ -2884,8 +2822,8 @@ async function retryNode (id: string) {
 
 watch(() => [props.tasksLoaded, props.tasks.map(task => [task.id, task.status, task.error])], syncImageJobs, { immediate: true })
 watch(activeId, () => {
-  guideComposer.value = false
-  guideOpen.value = !!guide.value
+  assistant.task.value?.close()
+  assistant.collapsed.value = false
   renaming.value = false
   quickPickerOpen.value = false
   selectMany([])
@@ -2932,7 +2870,7 @@ onUnmounted(() => {
   for (const resource of resources.value) URL.revokeObjectURL(resource.src)
 })
 
-defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResult, addMaterial, openImage, trackImage, canSubmitImage, getProjectFolder })
+defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, focusAssistant: assistant.focus, hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResult, addMaterial, openImage, trackImage, canSubmitImage, getProjectFolder })
 </script>
 
 <template>
@@ -2980,10 +2918,6 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
           <span class="header-split" />
         </template>
         <template v-if="activeProject">
-          <UiButton v-if="!storyboardNode" class="guide-toggle" variant="ghost" size="sm" :aria-pressed="guideVisible"
-            :disabled="busy || (!guide && workflowBusy)" @click="toggleGuide">
-            <Sparkles />{{ guide && !guideVisible ? say('继续带做', 'Resume guide') : say('AI 带做', 'AI guide') }}
-          </UiButton>
           <UiButton v-if="!storyboardNode && reelSequence" variant="ghost" size="sm" :aria-pressed="reelOpen"
             :title="say('展开或收起画布分镜带', 'Toggle shot strip')" @click="reelOpen = !reelOpen">
             <GalleryHorizontalEnd />{{ say('分镜带', 'Shot strip') }}
@@ -3009,13 +2943,12 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
       <span>{{ alert }}</span><UiButton as-child variant="custom"><button type="button" :aria-label="say('关闭', 'Dismiss')" @click="alert = ''">×</button></UiButton>
     </div>
     <div class="canvas-body">
-    <div class="canvas-session">
     <div class="production-stack">
-    <div class="canvas-layout">
+    <div class="canvas-layout" :style="{ '--assistant-inset': stageInsets.bottom + 'px' }">
     <section v-if="activeProject" v-show="!storyboardNode" ref="stage" class="canvas-stage" @dblclick="nextNodeMenu = null" @wheel.capture="nextNodeMenu = null" @keydown.esc="nextNodeMenu = null">
       <CreativeCanvasViewport :key="activeProject.id" ref="viewport" :node-menu-open="!!nextNodeMenu" :drag-to-editor="dragToEditor" :nodes="canvasNodes" :edges="activeProject.edges" :selected-id="selectedId" :selected-ids="selectedIds"
         @select="selectNode" @select-many="selectMany" @move="moveNode" @move-many="moveNodes" @group="changeGroup"
-      @node-click="activateCanvasNode" @dismiss-node-chat="nodeAgentId = null" @focus-agent="focusMainAgent" @open="focusAndEditNode"
+        @node-click="activateCanvasNode" @focus-agent="assistant.focus" @open="focusAndEditNode"
         @video-playback-error="alert = say('视频无法播放，请确认素材格式并检查本机解码支持。', 'Video playback failed. Check its format and local decoder support.')"
         @remove-selection="removeSelectedNodes" @undo="restoreHistory('undo')" @redo="restoreHistory('redo')"
         @remove-edge="removeEdge" @connect="connectPorts" @next-node="openNextNode" @anchor="nodeAnchor = $event">
@@ -3024,9 +2957,6 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
             :style="{ '--tools-height': `${stageInsets.top}px`, '--dock-height': `${stageInsets.bottom}px` }">
             <h2>{{ say('开始创作', 'Start creating') }}</h2>
             <small>{{ say('单击画布空白处，即可在原地新建节点', 'Click an empty spot on the canvas to add a node there') }}</small>
-            <UiButton variant="default" size="sm" class="start-guide" :disabled="workflowBusy" @click="startGuide">
-              <Sparkles />{{ say('让 AI 带我从想法做到成片', 'Make a film with AI, step by step') }}<ChevronRight />
-            </UiButton>
             <div class="canvas-start">
               <UiButton variant="custom" data-view="board" @click="showStoryboard('board')"><ScrollText />{{ say('AI 分镜', 'AI storyboard') }}</UiButton>
               <UiButton variant="custom" @click="newNode('image')"><ImagePlus />{{ say('生成图片', 'Generate image') }}</UiButton>
@@ -3036,35 +2966,53 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
             <UiButton variant="ghost" size="sm" class="canvas-example-button" @click="createConnectedExample"><Workflow />{{ say('试用产品短片示例', 'Try a product film example') }}</UiButton>
           </div>
         </template>
-        <template #composer>
-          <section ref="projectAgent" class="canvas-project-agent" :aria-label="say('项目级创作 Agent', 'Project creative Agent')">
-            <CreativeCanvasAgent :key="activeProject.id" ref="mainAgent" dialog-mode="main" :project="activeProject" :selected-id="selectedId" :selected-ids="selectedIds"
-              :workflow="activeWorkflow" :guided="guideVisible && activeWorkflow?.guided"
-              :language-model="agentLanguageModelValue" :language-models="agentLanguageModels" :image-models="agentImageModels" :video-models="videoOptions" :audio-models="audioOptions"
-              :load-vision-images="loadAgentVisionImages"
-              @select="selectNode($event, true)"
-              @language-model="agentLanguageModelValue = $event"
-              @run-agent="runAgent" @agent-permission="setAgentPermission" @stop-workflow="stopWorkflow()"
-              @approve-workflow="approveWorkflow" @skip-workflow="skipWorkflow" />
-          </section>
-        </template>
       </CreativeCanvasViewport>
-      <section v-if="nodeAgentNode" v-show="nodeAgentPosition" class="canvas-node-agent" :style="nodeAgentPosition ?? undefined" :aria-label="say('节点创作子对话', 'Node creative subdialog')">
-        <CreativeCanvasAgent ref="nodeAgent" :key="`${activeProject.id}:${nodeAgentNode.id}`" dialog-mode="node" :project="activeProject"
-          :selected-id="nodeAgentNode.id" :selected-ids="[nodeAgentNode.id]" :language-model="agentLanguageModelValue"
-          :workflow="activeWorkflow"
-          :image-references="nodeAgentReferences"
-          :image-edit-models="imageEditModels"
-          :language-models="agentLanguageModels" :image-models="imageGenerationModels" :video-models="nodeVideoModels" :audio-models="audioOptions"
-          :load-vision-images="loadAgentVisionImages"
-          @select="selectNode($event, true)"
-          @add-image-reference="addNodeImageReference"
-          @run-agent="runAgent" @agent-permission="setAgentPermission" @stop-workflow="stopWorkflow()"
-          @approve-workflow="approveWorkflow" @skip-workflow="skipWorkflow" />
-      </section>
     </section>
+    <FrameReviewTask v-if="checking && checkSubject" :key="checkSubject.id" :title="checkSubject.title"
+      :video="checkSubject.kind === 'video'" :model="languageModel" :ask-a-i="askAI" :capture="captureCheckFrame" @close="checking = false" />
+    <Teleport v-if="activeProject" :to="assistantPortal || 'body'" :disabled="!assistantPortal">
+      <div class="assistant-layer">
+        <CreativeCanvasAgent :key="activeProject.id" :project="activeProject" :selected-id="assistantPrimary" :selected-ids="assistantSelection"
+          :space="assistantSpace" :anchor="!storyboardNode && nodeAgentNode?.id === nodeAnchor?.id ? nodeAnchor : null"
+          :workflow="activeWorkflow"
+          :language-model="agentLanguageModelValue" :language-models="agentLanguageModels"
+          :image-references="nodeAgentReferences" :image-edit-models="imageEditModels"
+          :image-models="nodeAgentNode ? imageGenerationModels : agentImageModels" :video-models="nodeVideoModels" :audio-models="audioOptions"
+          :load-vision-images="loadAgentVisionImages" :import-media="importAgentMedia"
+          @inset="stageInsets.bottom = $event" @select="focusConversationNode" @clear-selection="selectMany([])"
+          @add-image-reference="addNodeImageReference" @language-model="agentLanguageModelValue = $event"
+          @run-agent="runAgent" @agent-permission="setAgentPermission" @stop-workflow="stopWorkflow()"
+          @approve-workflow="approveWorkflow" @skip-workflow="skipWorkflow">
+          <template #actions="{ mode, hasTask }">
+            <div class="assistant-actions" role="group" :aria-label="say('助手任务', 'Assistant tools')" @mousedown.prevent>
+              <UiButton type="button" variant="ghost" size="xs" data-assist="chat" :aria-pressed="!hasTask" @click="returnToChat">
+                <MessageSquare />{{ say('对话', 'Chat') }}
+              </UiButton>
+              <UiButton type="button" variant="ghost" size="xs" data-assist="board" :aria-pressed="mode === 'board'"
+                :disabled="busy || exporting || workflowBusy || !!director" :title="director ? say('保存或退出导演台后拆镜', 'Leave the director to plan shots') : undefined"
+                @click="openProductionTask('board')">
+                <ScrollText />{{ say('拆镜', 'Storyboard') }}
+              </UiButton>
+              <UiButton type="button" variant="ghost" size="xs" data-assist="director" :aria-pressed="mode === 'director'"
+                :disabled="busy || exporting || workflowBusy" @click="directFromChat">
+                <Clapperboard />{{ say('导演', 'Director') }}
+              </UiButton>
+              <UiButton type="button" variant="ghost" size="xs" data-assist="cut" :aria-pressed="mode === 'cut'"
+                :disabled="busy || exporting || workflowBusy || !!director" :title="director ? say('保存或退出导演台后剪辑', 'Leave the director to edit') : undefined"
+                @click="openProductionTask('cut')">
+                <Scissors />{{ say('剪辑', 'Edit') }}
+              </UiButton>
+              <UiButton v-if="checkSubject" type="button" variant="ghost" size="xs" data-assist="check" :aria-pressed="mode === 'check'"
+                :disabled="busy || exporting || workflowBusy" @click="checking ? assistant.focus() : checking = true">
+                <ScanEye />{{ say('检查', 'Review') }}
+              </UiButton>
+            </div>
+          </template>
+        </CreativeCanvasAgent>
+      </div>
+    </Teleport>
     <CreativeCanvasLibraries :key="homeVersion" v-show="!activeProject && libraryView === 'projects'" :active="!activeProject && libraryView === 'projects'"
-      :projects="projectSummaries" @guide="startGuide" @action="launchStudio" @open="openProject" @quick="showQuick" />
+      :projects="projectSummaries" @action="launchStudio" @open="openProject" @quick="showQuick" />
     <div v-if="!activeProject && libraryView === 'materials'" class="canvas-assets">
       <slot name="materials" :assets="assetEntries" :picker="false" :import-assets="pickLocalAssets" :use-asset="sendMediaToProject"
         :send-images="sendImagesToProject" :quick="showQuick" :quick-reference="quickWithReference"
@@ -3120,8 +3068,9 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
       </div>
     </div>
     <UiInput as-child><input ref="storyboardImport" hidden type="file" multiple accept="video/mp4,video/webm,video/quicktime,audio/*,image/png,image/jpeg,image/webp,image/avif,image/gif" @change="importResources"></UiInput>
-    <CreativeCanvasCut v-if="storyboardNode?.timeline" :key="storyboardNode.id" :sequence="storyboardNode" :sequences="timelines"
-      :guide="cutGuide" :ask-a-i="askAI" :language-model="languageModel?.label" @apply-plan="applyTimelinePlan" @place="moveTimelineClip"
+    <CreativeCanvasCut v-if="storyboardNode?.timeline" ref="cutRoom" :key="storyboardNode.id" :sequence="storyboardNode" :sequences="timelines"
+      :script-draft="scriptDrafts.get(activeId + '/' + storyboardNode.id)" @script="scriptDrafts.set(activeId + '/' + storyboardNode.id, $event)"
+      :ask-a-i="askAI" :language-model="languageModel?.label" @apply-plan="applyTimelinePlan" @place="moveTimelineClip"
       :boards="availableBoards" :items="storyboardItems" :selected="clip" :nodes="canvasNodes" :suspended="!!director" :busy="busy"
       :can-undo="!!activeHistory?.undo.length" :can-redo="!!activeHistory?.redo.length"
       @sequence="showStoryboard('cut', $event)" @new-sequence="newSequence('cut')" @copy-sequence="duplicateNode(storyboardNode.id)"
@@ -3129,7 +3078,7 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
       @select="clipId = $event" @import="storyboardImport?.click()" @add="addTimelineMedia" @add-board="appendBoard"
       @move="editStoryboardClip" @remove="editStoryboardClip" @split="copyStoryboardClip" @trim="trimStoryboardClip"
       @mix="updateStoryboardNode(storyboardNode.id, { mix: $event })" @exporting="exporting = $event" @render="saveRoughCut" />
-    <CreativeCanvasStoryboard v-else-if="storyboardNode" :key="storyboardNode.id" :sequence="storyboardNode" :items="storyboardItems" :connected-images="connectedImages"
+    <CreativeCanvasStoryboard v-else-if="storyboardNode" ref="boardRoom" :key="storyboardNode.id" :sequence="storyboardNode" :items="storyboardItems" :connected-images="connectedImages"
       :script-draft="scriptDrafts.get(activeId + '/' + storyboardNode.id)" @script="scriptDrafts.set(activeId + '/' + storyboardNode.id, $event)"
       :nodes="canvasNodes" :ask-a-i="askAI" :language-model="languageModel?.label" :image-models="imageGenerationModels" :shot-id="shotId" :can-undo="!!activeHistory?.undo.length" :can-redo="!!activeHistory?.redo.length"
       :workflow="activeWorkflow" :steps="batchSteps" :settings-open="!!videoForm" :busy="busy" :suspended="!!director"
@@ -3203,7 +3152,7 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
       <p v-if="!audioOptions.length">{{ say('请在「设置 → 模型服务」中启用语音模型。', 'Enable a speech model in Settings → Model Providers.') }}</p>
       <label>{{ say('音色名称 / ID（可选）', 'Voice name / ID (optional)') }}<UiInput as-child><input v-model="audioForm.voice" maxlength="128" :placeholder="say('留空使用模型默认音色', 'Leave blank to use the model default')"></UiInput></label>
       <p>{{ say('不同模型的音色不通用；请按当前模型填写对应音色。', 'Voice IDs are model-specific. Enter a voice supported by the selected model.') }}</p>
-      <StudioTaskRecovery v-if="selected?.kind === 'audio' && selected.error" kind="audio" guided
+      <StudioTaskRecovery v-if="selected?.kind === 'audio' && selected.error" kind="audio" in-assistant
         :job-id="selected.jobId" :provider-id="selected.providerId" :error="selected.error" />
       <UiButton type="submit" variant="default" size="sm" :disabled="!audioOptions.length || !audioForm.text.trim() || selected?.status === 'running'">{{ say('生成配音', 'Generate narration') }}</UiButton>
     </form>
@@ -3224,24 +3173,11 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
       :can-add="!!reelSelection.length" :active="shotId" @select="chooseReelShot" @sequence="lastSequenceId = $event; shotId = ''"
       @close="reelOpen = false" @open="openFromReel" @stage="openDirector" @move="moveReelShot" @add="addToReel" />
     </div>
-    <CanvasGuidePanel v-if="guideVisible && activeProject && guide" :key="guide.noteId" :guide="guide" :project="activeProject"
-      :nodes="canvasNodes" :selected-id="selectedId" :models-for="workflowModels" :language-model="languageModel"
-      :load-frame="guideFrame"
-      :ask-a-i="askAI" :workflow="activeWorkflow" :busy="busy || workflowBusy"
-      @focus="focusGuide" @close="guideOpen = false" @plan="startGuide" @settings="focusAndEditNode"
-      @update="updateGuideStep" @review="reviewGuideStep" @retake="retake" @generate="generateGuide" @stop="stopWorkflow()"
-      @cut="openGuideCut" @preview="selectNode($event, true); previewNode($event)" />
-    </div>
     <slot v-if="activeProject" name="workspace" />
     </div>
-    <GuideComposer v-if="activeProject && guideComposer" :key="activeProject.id" :ask-a-i="askAI"
-      :language-model="languageModel?.value" :language-models="agentLanguageModels" :video-models="videoOptions"
-      :has-image="!!imageGenerationModels.length" :has-audio="!!audioOptions.length" :busy="busy || workflowBusy"
-      :replacing="!!guide" :initial-brief="guide?.brief || selected?.text || selected?.prompt"
-      @language-model="agentLanguageModelValue = $event" @close="guideComposer = false" @plan="applyGuide" />
     <StudioProjectDialog v-if="homeDialog" :action="homeDialog" :projects="projectSummaries" :busy="homeBusy" :error="homeError" @close="homeDialog = null" @confirm="confirmStudio" />
-    <CreativeCanvasDirector v-if="director" :key="director.nodeId" :title="findTarget(director)?.node.title" :initial-state="directorState"
-      :ask-a-i="askAI" :language-model="languageModel?.label" :shot-prompt="directorPrompt" :shot-title="directorShot?.title" :shot-aspect="directorShot?.video?.ratio && directorShot.video.ratio !== 'adaptive' ? directorShot.video.ratio : storyboardNode?.mix?.aspect" @assign-frame="assignDirectorFrame"
+    <CreativeCanvasDirector v-if="director" ref="directorRoom" :key="director.nodeId" :title="findTarget(director)?.node.title" :initial-state="directorState"
+      :ask-a-i="askAI" :shot-prompt="directorPrompt" :shot-title="directorShot?.title" :shot-aspect="directorShot?.video?.ratio && directorShot.video.ratio !== 'adaptive' ? directorShot.video.ratio : storyboardNode?.mix?.aspect" @assign-frame="assignDirectorFrame"
       @close="closeDirector" @save="saveDirector" @capture="captureDirector" @capture-video="(blob, state) => captureDirector(blob, state, 'current', 'video')" />
   </div>
 </template>
@@ -3268,13 +3204,7 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
 .editor-drop.dragging { outline: 2px dashed var(--ui-accent-ink); border-radius: 6px; }
 .editor-drop.over button { background: var(--ui-primary); color: var(--app-on-accent); }
 .project-header [aria-pressed=true] { color: var(--ui-accent-ink); background: var(--app-accent-soft); }
-.canvas-session { display: flex; position: relative; flex: 1; min-width: 0; min-height: 0; container: session / inline-size; }
-@container session (max-width: 635px) {
-  .production-stack:has(.canvas-inspector) + .guide-panel { display: none; }
-}
-.guide-toggle { color: var(--ui-accent-ink); }
-.start-guide { max-width: 100%; min-height: 36px; }
-.production-stack { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
+.production-stack { display: flex; position: relative; flex: 1; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
 @container (max-width: 850px) {
   .canvas-header.project-header { padding-inline: 7px; gap: 3px; }
   .project-header .canvas-header-tools { gap: 4px; }
@@ -3311,7 +3241,6 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
 .canvas-inspector { grid-column: 2; justify-self: end; align-self: start; width: min(100%, clamp(230px, 30vw, 350px)); max-height: calc(100% - var(--panel-gap)); }
 .canvas-rich-inspector { width: min(100%, clamp(280px, 40vw, 520px)); }
 @container (min-width: 1040px) {
-  .canvas-layout:has(.canvas-inspector:not(.canvas-rich-inspector)) :deep(.cc-dock) { right: 380px; padding-inline-end: 0; }
   .canvas-inspector:not(.canvas-rich-inspector) { max-height: 100%; }
 }
 .canvas-inspector .canvas-dialog { width: auto; max-height: none; overflow: visible; border-radius: 0; padding: 16px; box-shadow: none; }
@@ -3320,7 +3249,7 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
   --next-node-height: 204px;
   --menu-offset: 12px;
   position: absolute;
-  z-index: 6;
+  z-index: 10;
   left: clamp(8px, var(--next-node-x) + var(--menu-offset), 100% - var(--next-node-width) - 8px);
   top: clamp(8px, var(--next-node-y) - 38px, 100% - var(--next-node-height) - 8px);
   display: flex;
@@ -3356,7 +3285,15 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
 .canvas-history { display: flex; align-items: center; gap: 2px; }
 .canvas-history > span { display: flex; }
 .canvas-materials-button[aria-expanded='true'] { color: var(--ui-accent-ink); background: var(--app-accent-soft); }
-.canvas-project-agent { flex: 1 1 380px; max-width: min(560px, 100%); min-width: 0; margin-inline: auto; container-type: inline-size; user-select: text; -webkit-user-select: text; }
+.assistant-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 8px 0; }
+.assistant-actions button { background: var(--ui-field); color: var(--ui-muted); font-size: 11px; }
+.assistant-actions button[aria-pressed=true], .assistant-actions button:hover:not(:disabled) { color: var(--ui-accent-ink); background: var(--app-accent-soft); }
+@container assistant (max-width: 365px) {
+  .assistant-actions button { padding-inline: 6px; }
+  .assistant-actions button svg { display: none; }
+}
+.assistant-actions svg { width: 13px; height: 13px; }
+.assistant-layer { position: absolute; inset: 0; z-index: 9; pointer-events: none; -webkit-app-region: no-drag; }
 @container (max-width: 720px) {
   .canvas-overlay { inset: 10px; }
   .canvas-panels { gap: 8px; }
@@ -3366,8 +3303,6 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
   .canvas-inspector { width: min(100%, 350px); }
   .canvas-rich-inspector { width: min(100%, 440px); }
 }
-.canvas-node-agent { position: absolute; z-index: 4; width: min(370px, calc(100% - 24px)); display: flex; }
-.canvas-node-agent :deep(.creative-canvas-agent) { overflow: auto; max-height: min(var(--node-agent-available-height), 54vh, 540px); padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .canvas-empty { position: absolute; left: 50%; top: calc((100% + var(--tools-height) - var(--dock-height)) / 2); translate: -50% -50%; display: grid; justify-items: center; gap: 18px; width: min(480px, 95%); max-height: calc(100% - var(--tools-height) - var(--dock-height)); overflow-y: auto; }
 .canvas-empty { pointer-events: none; }
 .canvas-empty button { pointer-events: auto; }

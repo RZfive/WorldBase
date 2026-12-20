@@ -41,7 +41,6 @@ export interface CanvasGenerationStep {
 export interface CanvasWorkflowRun {
   state: 'planning' | 'review' | 'running' | 'done' | 'skipped' | 'blocked'
   steps: CanvasRuntimeStep[]
-  guided?: boolean
   totalNodes: number
   unavailable: number
   completed: number
