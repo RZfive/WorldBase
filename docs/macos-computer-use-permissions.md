@@ -40,7 +40,7 @@ pnpm electron:build:mac:arm64:signed
 
 ### GitHub Actions 发布
 
-在仓库的 **Settings → Secrets and variables → Actions → Repository secrets** 中配置以下五项。请勿将证书、私钥或密码写进仓库、命令行历史或工作流日志。
+如需签名和公证，在仓库的 **Settings → Secrets and variables → Actions → Repository secrets** 中配置以下五项。请勿将证书、私钥或密码写进仓库、命令行历史或工作流日志。
 
 | Secret | 用途 |
 | --- | --- |
@@ -50,9 +50,14 @@ pnpm electron:build:mac:arm64:signed
 | `APPLE_APP_SPECIFIC_PASSWORD` | 该账户生成的 [App 专用密码](https://support.apple.com/zh-cn/102654)，请勿填写 Apple 账户登录密码 |
 | `APPLE_TEAM_ID` | 证书所属开发者团队的 Team ID，可从已签名应用的 `codesign -dv --verbose=2` 输出中核对 `TeamIdentifier` |
 
-推送包含新工作流、版本号匹配的 `v*` 标签后，Release 会校验凭据，签名应用和 DMG，再按 [Apple 的分发指引](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution) 将最终 DMG 提交公证。Apple 同时检查镜像内的应用。只有返回 `Accepted`、附加并验证公证票据、通过镜像和内部应用的 Gatekeeper 检查，才生成最终 blockmap、SHA-256 并上传。缺少凭据会阻断本次发布。旧标签重跑仍使用旧的工作流。
+推送版本号匹配的 `v*` 标签后，Release 会自动选择打包方式，并在 Actions 摘要中记录模式。旧标签重跑仍使用旧的工作流。
 
-若公证被拒，请查看 `Notarize and staple macOS disk image` 步骤中 Apple 返回的日志，定位具体二进制文件。发布前可在另一台 Mac 上检出对应版本，从仓库根目录执行以下只读检查。先导出 `APPLE_TEAM_ID` 环境变量，再对照构建摘要里的 SHA-256。
+- **缺少任意一项（`unsigned`）** 时，工作流提示缺少的名称，继续生成普通包。即使已上传证书，也不使用 Developer ID，不提交公证。Apple Silicon 应用保留本地临时签名，下载后仍可能被 Gatekeeper 拦截。
+- **五项齐全（`signed`）** 时，工作流签名应用和 DMG，再按 [Apple 的分发指引](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution) 将最终 DMG 提交公证，附加并验证票据，检查镜像和应用能否通过 Gatekeeper。签名、公证或验票失败仍会终止发布。
+
+两种模式都会验证 DMG 完整性、应用和 ARM64 内置服务，生成最终 blockmap 和 SHA-256，并照常上传安装包与热更新包。热更新包仍需 `HOT_PAYLOAD_PRIVATE_KEY` 签名。
+
+若公证被拒，请查看 `Notarize and staple macOS disk image` 步骤中 Apple 返回的日志，定位具体二进制文件。发布前可在另一台 Mac 上检出对应版本，从仓库根目录执行以下只读检查。签名包先导出 `APPLE_TEAM_ID` 环境变量，再对照构建摘要里的 SHA-256。普通包跳过 `stapler`，使用 `bash scripts/verify-macos-dmg.sh "$dmg" unsigned` 验证。
 
 ```sh
 version=$(node -p "require('./apps/electron/package.json').version")
@@ -78,7 +83,7 @@ spctl --assess --type execute --verbose=2 /Applications/WorldBase.app
 ## 回归验证
 
 ```sh
-node --test scripts/notarize-macos-dmg.test.mjs
+node --test scripts/notarize-macos-dmg.test.mjs apps/electron/tests/macos-packaging.test.mjs
 pnpm --dir apps/electron test:computer-use-permissions
 pnpm --dir apps/electron test:ui
 pnpm electron:typecheck

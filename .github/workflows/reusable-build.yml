@@ -10,19 +10,19 @@ on:
         required: true
       MAC_CSC_LINK:
         description: Base64-encoded Developer ID Application .p12 with its private key
-        required: true
+        required: false
       MAC_CSC_KEY_PASSWORD:
         description: Password for the exported .p12
-        required: true
+        required: false
       APPLE_ID:
         description: Apple account for notarization
-        required: true
+        required: false
       APPLE_APP_SPECIFIC_PASSWORD:
         description: App-specific password for notarytool
-        required: true
+        required: false
       APPLE_TEAM_ID:
         description: Developer team that signed the app and disk image
-        required: true
+        required: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
@@ -146,7 +146,8 @@ jobs:
     needs: [cleanup, version-check]
     runs-on: macos-15
     steps:
-      - name: Require macOS release credentials
+      - name: Select macOS packaging mode
+        id: mac
         env:
           MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
@@ -154,14 +155,16 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          missing=0
+          mode=signed
           for name in MAC_CSC_LINK MAC_CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
-            if [[ -z "${!name}" ]]; then
-              echo "::error::Missing macOS release secret $name"
-              missing=1
+            if [[ -z "${!name//[[:space:]]/}" ]]; then
+              echo "::warning::Missing $name. Building macOS without Developer ID signing or notarization."
+              mode=unsigned
             fi
           done
-          exit "$missing"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "dmg=WorldBase-${GITHUB_REF_NAME#v}-arm64.dmg" >> "$GITHUB_OUTPUT"
+          echo "macOS packaging mode: $mode" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -196,7 +199,14 @@ jobs:
       - name: Install dependencies
         run: pnpm --dir apps/electron install --frozen-lockfile
 
+      - name: Build Electron and DMG without Developer ID (macOS ARM)
+        if: steps.mac.outputs.mode == 'unsigned'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: pnpm --dir apps/electron electron:build:mac:arm64 -c.mac.notarize=false -c.dmg.sign=false -c.dmg.writeUpdateInfo=false
+
       - name: Build and sign Electron and DMG (macOS ARM)
+        if: steps.mac.outputs.mode == 'signed'
         env:
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
@@ -204,23 +214,22 @@ jobs:
         run: pnpm --dir apps/electron electron:build:mac:arm64:signed -c.dmg.sign=true -c.dmg.writeUpdateInfo=false
 
       - name: Notarize and staple macOS disk image
-        id: mac-notary
+        if: steps.mac.outputs.mode == 'signed'
         env:
+          DMG: apps/electron/release/${{ steps.mac.outputs.dmg }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          dmg="WorldBase-${GITHUB_REF_NAME#v}-arm64.dmg"
-          bash scripts/notarize-macos-dmg.sh "apps/electron/release/$dmg"
-          echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
+        run: bash scripts/notarize-macos-dmg.sh "$DMG"
 
-      - name: Verify Gatekeeper acceptance and generate final macOS checksums
+      - name: Verify macOS disk image and generate final checksums
         working-directory: apps/electron
         env:
-          DMG: release/${{ steps.mac-notary.outputs.dmg }}
+          DMG: release/${{ steps.mac.outputs.dmg }}
+          MODE: ${{ steps.mac.outputs.mode }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          bash ../../scripts/verify-macos-dmg.sh "$DMG"
+          bash ../../scripts/verify-macos-dmg.sh "$DMG" "$MODE"
           app_builder=$(node -p "require('app-builder-bin').appBuilderPath")
           "$app_builder" blockmap --input "$DMG" --output "$DMG.blockmap"
           shasum -a 256 "$DMG" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -245,8 +254,8 @@ jobs:
         with:
           name: mac-arm-build
           path: |
-            apps/electron/release/${{ steps.mac-notary.outputs.dmg }}
-            apps/electron/release/${{ steps.mac-notary.outputs.dmg }}.blockmap
+            apps/electron/release/${{ steps.mac.outputs.dmg }}
+            apps/electron/release/${{ steps.mac.outputs.dmg }}.blockmap
             apps/electron/release/WorldBase-hot-*.zip
             apps/electron/release/WorldBase-hot-*.zip.sha256
           compression-level: 0
