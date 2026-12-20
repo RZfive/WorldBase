@@ -36,21 +36,49 @@ security find-identity -v -p codesigning
 pnpm electron:build:mac:arm64:signed
 ```
 
-该入口设置 `mac.forceCodeSigning=true`、`mac.type=distribution`，找不到有效证书会失败；签名后检查也会拒绝 ad-hoc / 无团队身份的产物。它不自动创建证书，也不替代发行所需的公证配置。不要固定一个没有证书支撑的 designated requirement 来“沿用”授权。
+该入口设置 `mac.forceCodeSigning=true`、`mac.type=distribution`，找不到有效证书会失败。签名后检查也会拒绝 ad-hoc 或无团队身份的产物。对外分发还需要完成下面的公证流程。
+
+### GitHub Actions 发布
+
+在仓库的 **Settings → Secrets and variables → Actions → Repository secrets** 中配置以下五项。请勿将证书、私钥或密码写进仓库、命令行历史或工作流日志。
+
+| Secret | 用途 |
+| --- | --- |
+| `MAC_CSC_LINK` | 包含私钥的 Developer ID Application 证书（.p12 文件的 Base64） |
+| `MAC_CSC_KEY_PASSWORD` | 导出 .p12 时设置的密码 |
+| `APPLE_ID` | 有权为该开发者团队公证的 Apple 账户邮箱 |
+| `APPLE_APP_SPECIFIC_PASSWORD` | 该账户生成的 [App 专用密码](https://support.apple.com/zh-cn/102654)，请勿填写 Apple 账户登录密码 |
+| `APPLE_TEAM_ID` | 证书所属开发者团队的 Team ID，可从已签名应用的 `codesign -dv --verbose=2` 输出中核对 `TeamIdentifier` |
+
+推送包含新工作流、版本号匹配的 `v*` 标签后，Release 会校验凭据，签名应用和 DMG，再按 [Apple 的分发指引](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution) 将最终 DMG 提交公证。Apple 同时检查镜像内的应用。只有返回 `Accepted`、附加并验证公证票据、通过镜像和内部应用的 Gatekeeper 检查，才生成最终 blockmap、SHA-256 并上传。缺少凭据会阻断本次发布。旧标签重跑仍使用旧的工作流。
+
+若公证被拒，请查看 `Notarize and staple macOS disk image` 步骤中 Apple 返回的日志，定位具体二进制文件。发布前可在另一台 Mac 上检出对应版本，从仓库根目录执行以下只读检查。先导出 `APPLE_TEAM_ID` 环境变量，再对照构建摘要里的 SHA-256。
+
+```sh
+version=$(node -p "require('./apps/electron/package.json').version")
+dmg="$HOME/Downloads/WorldBase-$version-arm64.dmg"
+shasum -a 256 "$dmg"
+xcrun stapler validate "$dmg"
+bash scripts/verify-macos-dmg.sh "$dmg"
+```
+
+### 诊断已安装的应用
 
 只读检查当前安装：
 
 ```sh
 codesign -d --verbose=4 -r- /Applications/WorldBase.app
 codesign --verify --deep --strict /Applications/WorldBase.app
+spctl --assess --type execute --verbose=2 /Applications/WorldBase.app
 /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' /Applications/WorldBase.app/Contents/Info.plist
 ```
 
-关注 `Signature=adhoc`、`TeamIdentifier=not set`、`designated => cdhash ...`，以及路径是否确实指向用户授权的那份应用。有效的文件签名验证与 TCC 授权是两件事，验证通过不代表已得到用户许可。
+关注 `Signature=adhoc`、`TeamIdentifier=not set`、`designated => cdhash ...`，以及路径是否确实指向用户授权的那份应用。`spctl` 返回 `source=Unnotarized Developer ID` 说明系统没有认可该包的公证状态。请检查发布流程，保留系统隔离保护。有效的文件签名验证与 TCC 授权是两件事，验证通过不代表已得到用户许可。
 
 ## 回归验证
 
 ```sh
+node --test scripts/notarize-macos-dmg.test.mjs
 pnpm --dir apps/electron test:computer-use-permissions
 pnpm --dir apps/electron test:ui
 pnpm electron:typecheck

@@ -9,6 +9,5 @@
   <line x1="266" y1="200" x2="386" y2="200" stroke="#3b82f6" stroke-width="3" stroke-linecap="round"/>
   <polygon points="386,191 402,200 386,209" fill="#3b82f6"/>
 
-  <text x="32" y="322" font-family="PingFang SC,'Helvetica Neue',Arial,sans-serif" font-size="14" fill="#374151">安装后若首次打开受阻，可双击右侧「修复并打开」脚本。</text>
-  <text x="32" y="346" font-family="PingFang SC,'Helvetica Neue',Arial,sans-serif" font-size="12" fill="#6b7280">脚本仅移除 WorldBase.app 的隔离标记并启动应用；请确认应用来源可信。</text>
+  <text x="330" y="336" text-anchor="middle" font-family="PingFang SC,'Helvetica Neue',Arial,sans-serif" font-size="15" fill="#4b5563">复制完成后，从「应用程序」中打开 WorldBase</text>
 </svg>
