@@ -100,6 +100,55 @@ impl Provider for Assignments {
                     _ => ("MANUAL", vec![]),
                 }
             }
+            "sync outputs" if first => (
+                "",
+                vec![(
+                    "batch".into(),
+                    "spawn_subagents".into(),
+                    json!({
+                        "tasks": [
+                            {"description":"update todos","prompt":"sync todo"},
+                            {"description":"edit code","prompt":"sync write"},
+                            {"description":"nested todo","prompt":"sync nested"}
+                        ]
+                    }),
+                )],
+            ),
+            "sync todo" if first => (
+                "",
+                vec![(
+                    "todo-call".into(),
+                    "manage_todo_list".into(),
+                    json!({"items": [
+                        {"id": 1, "title": "读取项目", "status": "in_progress"},
+                        {"id": 2, "title": "修改代码", "status": "pending"}
+                    ]}),
+                )],
+            ),
+            "sync write" if first => (
+                "",
+                vec![(
+                    "write-call".into(),
+                    "write_workspace_file".into(),
+                    json!({"file_path": "src/sync.ts", "content": "export const value = 2;\n"}),
+                )],
+            ),
+            "sync nested" if first => (
+                "",
+                vec![(
+                    "nested-call".into(),
+                    "spawn_subagents".into(),
+                    json!({"tasks": [{"description":"leaf todo","prompt":"sync nested leaf"}]}),
+                )],
+            ),
+            "sync nested leaf" if first => (
+                "",
+                vec![(
+                    "leaf-todo".into(),
+                    "manage_todo_list".into(),
+                    json!({"items": [{"id": 3, "title": "叶子完成", "status": "completed"}]}),
+                )],
+            ),
             "ask" if first => (
                 "",
                 vec![(
@@ -352,6 +401,125 @@ async fn child_controls_are_scoped_and_nested_progress_is_replayable() {
     assert!(requests
         .iter()
         .any(|(p, _, tools)| p == "leaf" && !tools.iter().any(|t| t == "spawn_subagents")));
+}
+
+#[tokio::test]
+async fn child_todo_and_code_changes_are_forwarded_to_the_parent_stream() {
+    let (_dir, hub, ctx, _provider, id) = setup();
+    let mut events = hub.event_tx.subscribe();
+    let result = dispatch(
+        &hub,
+        &ctx,
+        "chat.send",
+        json!({
+            "conversationId": id,
+            "text": "sync outputs",
+            "workspaceRoot": hub.workspace,
+            "subagents": {"mode": "parallel", "maxParallel": 3}
+        }),
+    )
+    .await
+    .unwrap();
+    let root = result["streamId"].as_str().unwrap().to_owned();
+    let mut todo_updates = Vec::new();
+    let mut coding_results = Vec::new();
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("stream stalled")
+            .unwrap();
+        if frame.stream_id != root {
+            continue;
+        }
+        match frame.kind {
+            EventKind::SubagentTodoUpdate {
+                call_id,
+                task_id,
+                items,
+            } => todo_updates.push((call_id, task_id, items)),
+            EventKind::SubagentCodingResult {
+                call_id,
+                task_id,
+                name,
+                content,
+            } => coding_results.push((call_id, task_id, name, content)),
+            EventKind::Done { .. } => break,
+            EventKind::Error { message } => panic!("{message}"),
+            _ => {}
+        }
+    }
+    assert_eq!(todo_updates.len(), 2, "direct and nested todo updates");
+    assert!(todo_updates.iter().all(|(call_id, task_id, _)| {
+        call_id == "batch" && task_id.starts_with(&format!("{root}:subagent:1:"))
+    }));
+    let direct = todo_updates
+        .iter()
+        .find(|(_, task_id, _)| !task_id.contains(":subagent:2:"))
+        .expect("direct child todo update");
+    assert_eq!(direct.2.len(), 2);
+    assert_eq!(direct.2[0].id, 1);
+    assert_eq!(direct.2[0].title, "读取项目");
+    assert_eq!(
+        direct.2[0].status,
+        worldbase_protocol::event::TodoStatus::InProgress
+    );
+    assert_eq!(
+        direct.2[1].status,
+        worldbase_protocol::event::TodoStatus::NotStarted
+    );
+    let nested = todo_updates
+        .iter()
+        .find(|(_, task_id, _)| task_id.contains(":subagent:2:"))
+        .expect("nested child todo update");
+    assert_eq!(nested.2.len(), 1);
+    assert_eq!(
+        nested.2[0].status,
+        worldbase_protocol::event::TodoStatus::Completed
+    );
+
+    assert_eq!(coding_results.len(), 1);
+    let (call_id, task_id, name, content) = &coding_results[0];
+    assert_eq!(call_id, "batch");
+    assert!(task_id.starts_with(&format!("{root}:subagent:1:")));
+    assert_eq!(name, "write_workspace_file");
+    let payload: Value = serde_json::from_str(content).unwrap();
+    assert_eq!(payload["file_path"], "src/sync.ts");
+    assert_eq!(payload["content_truncated"], false);
+    assert!(payload.get("before_content").is_some());
+    assert_eq!(payload["after_content"], "export const value = 2;\n");
+    let on_disk = std::fs::read_to_string(hub.workspace.join("src/sync.ts")).unwrap();
+    assert_eq!(on_disk, "export const value = 2;\n");
+
+    let replay = dispatch(
+        &hub,
+        &ctx,
+        "chat.resume",
+        json!({"streamId": root, "afterSeq": -1}),
+    )
+    .await
+    .unwrap();
+    let frames = replay["events"].as_array().unwrap();
+    let todo_frames: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame["kind"] == "subagent_todo_update")
+        .collect();
+    assert_eq!(todo_frames.len(), 2);
+    for frame in &todo_frames {
+        assert_eq!(frame["callId"], "batch");
+        assert!(frame["taskId"].is_string());
+        assert!(frame["items"].is_array());
+    }
+    assert!(todo_frames
+        .iter()
+        .any(|frame| frame["items"][0]["status"] == "in-progress"));
+    let coding_frames: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame["kind"] == "subagent_coding_result")
+        .collect();
+    assert_eq!(coding_frames.len(), 1);
+    assert_eq!(coding_frames[0]["callId"], "batch");
+    assert_eq!(coding_frames[0]["name"], "write_workspace_file");
+    assert!(coding_frames[0]["content"].is_string());
 }
 
 #[tokio::test]

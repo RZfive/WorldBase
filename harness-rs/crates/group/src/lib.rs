@@ -27,6 +27,43 @@ pub enum RoomDelivery {
 
 pub struct GroupEngine;
 
+// Prompts use six replies of up to 3,000 characters each. Even for large
+// multibyte output, retain at least those six prefixes within the byte cap.
+const MAX_ROUND_RECORDS: usize = 64;
+const MAX_ROUND_CONTENT_BYTES: usize = 128 * 1024;
+const MAX_RECENT_CONTENT_BYTES: usize = 1024 * 1024;
+
+fn remember_reply(session: &mut GroupSessionMeta, member: &str, content: &str, round: u32) {
+    let mut end = content.len().min(MAX_ROUND_CONTENT_BYTES);
+    while !content.is_char_boundary(end) {
+        end -= 1;
+    }
+    // Copy only the prefix. Truncating a cloned String retains its capacity.
+    let mut remaining = MAX_RECENT_CONTENT_BYTES - end;
+    let keep = session
+        .rounds
+        .iter()
+        .rev()
+        .take(MAX_ROUND_RECORDS - 1)
+        .take_while(|record| {
+            if record.content.len() > remaining {
+                return false;
+            }
+            remaining -= record.content.len();
+            true
+        })
+        .count();
+    let remove = session.rounds.len() - keep;
+    session.earlier_round_records = session.earlier_round_records.saturating_add(remove as u64);
+    session.rounds.drain(..remove);
+    session.rounds.push(GroupRoundRecord {
+        member: member.to_owned(),
+        content: content[..end].to_owned(),
+        round,
+        created_at: worldbase_protocol::event::now_rfc3339(),
+    });
+}
+
 impl GroupEngine {
     pub const DEFAULT_MAX_PARALLEL_WORKERS: usize = 2;
     pub const MAX_PARALLEL_WORKERS: usize = 5;
@@ -73,6 +110,7 @@ impl GroupEngine {
             board: GroupBoard::default(),
             board_updates: vec![],
             rounds: vec![],
+            earlier_round_records: 0,
             coordinator: coord,
             max_parallel_workers: max_parallel_workers.clamp(1, Self::MAX_PARALLEL_WORKERS),
             pending_injections: vec![],
@@ -322,12 +360,7 @@ impl GroupEngine {
                 if visible_content.is_empty() {
                     continue;
                 }
-                session.rounds.push(GroupRoundRecord {
-                    member: member.name.clone(),
-                    content: visible_content.clone(),
-                    round,
-                    created_at: worldbase_protocol::event::now_rfc3339(),
-                });
+                remember_reply(session, &member.name, &visible_content, round);
                 on_message(&member, visible_content, round);
             }
         }
@@ -1104,6 +1137,42 @@ mod tests {
         assert!(prompt.contains("请简短回答"));
         assert!(!prompt.contains("Internal board entry"));
         assert!(!prompt.contains("update_board"));
+    }
+
+    #[tokio::test]
+    async fn long_discussion_bounds_recent_replies_but_delivers_full_text() {
+        let mut session =
+            GroupEngine::create("t", GroupMode::CoordinatorOnly, members(), None).unwrap();
+        for round in 1..=1_000 {
+            remember_reply(&mut session, "协调者", "ok", round);
+        }
+        assert_eq!(session.rounds.len(), MAX_ROUND_RECORDS);
+        assert_eq!(session.earlier_round_records, 1_000 - MAX_ROUND_RECORDS as u64);
+        assert_eq!(session.rounds[0].round, 1_001 - MAX_ROUND_RECORDS as u32);
+
+        let reply = "文".repeat(50_000);
+        for round in 1_001..=1_020 {
+            GroupEngine::run_round_with_executor(
+                &mut session,
+                "继续",
+                round,
+                None,
+                |_, _| std::future::ready(Ok(reply.clone())),
+                &mut |_, content, _| assert_eq!(content, reply),
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(session.earlier_round_records + session.rounds.len() as u64, 1_020);
+        assert!(session.rounds.len() >= 6);
+        assert_eq!(session.rounds.last().unwrap().round, 1_020);
+        let retained: usize = session.rounds.iter().map(|r| r.content.capacity()).sum();
+        assert!(retained <= MAX_RECENT_CONTENT_BYTES);
+        for record in &session.rounds {
+            assert!(record.content.chars().count() >= 3_000);
+            assert!(reply.starts_with(&record.content));
+        }
     }
 
     #[tokio::test]

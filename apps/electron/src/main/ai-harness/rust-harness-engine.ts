@@ -193,6 +193,7 @@ export class RustHarnessEngine implements AIHarness {
     let codingModeEnabled = options?.codingMode ??
       Boolean(options?.targetProjectId || this.defaultTargetProjectId || options?.workspaceRoot)
     const queue: StreamEvent[] = []
+    let started = false
     let terminal = false
     let wake: (() => void) | null = null
     let assistantText = ''
@@ -205,10 +206,10 @@ export class RustHarnessEngine implements AIHarness {
     let streamError: Error | null = null
     let streamWasAborted = false
     let nativeSideEffects = Promise.resolve()
-    // Write-style tool results carry only a relative path; the matching
-    // tool_call frame supplies the args (e.g. project_id) needed to resolve
-    // it to an absolute path for the clickable written-file card.
-    const pendingToolArgs = new Map<string, Record<string, unknown>>()
+    // Only a project-relative write preview needs data from the call. Holding
+    // every call's full arguments retained file contents for an entire run
+    // when a host or dynamically discovered tool returned the result.
+    const pendingProjectIds = new Map<string, string>()
     let codingStatus: CodingStatus | null = null
     let codingDiff: CodingDiffState | null = null
     const providerCallId = options?.aiLogger?.logProviderCallStart({
@@ -227,6 +228,7 @@ export class RustHarnessEngine implements AIHarness {
       wake = null
     }
     const onFrame = (frame: RustEventFrame): void => {
+      if (terminal) return
       if (frame.kind === 'context_limit') {
         const tokens = frame.tokens
         if (this.onContextLimit && typeof tokens === 'number' && Number.isSafeInteger(tokens)) {
@@ -255,14 +257,12 @@ export class RustHarnessEngine implements AIHarness {
         assistantText = checkpointAssistantText
         assistantContent = checkpointAssistantContent
       }
-      if (frame.kind === 'tool_call' && typeof frame.call_id === 'string') {
-        const args = frame.args
-        if (args && typeof args === 'object' && !Array.isArray(args)) {
-          pendingToolArgs.set(frame.call_id, args as Record<string, unknown>)
-        }
-      }
       if (frame.kind === 'tool_call') {
         const toolName = stringValue(frame.name)
+        if (typeof frame.call_id === 'string' && toolName.endsWith('_project_file') && FILE_WRITE_PREVIEW_TOOL_NAMES.has(toolName)) {
+          const projectId = stringValue(asRecord(frame.args)?.project_id)
+          if (projectId) pendingProjectIds.set(frame.call_id, projectId)
+        }
         if (!codingModeEnabled && shouldActivateCodingMode(toolName, frame.args)) {
           codingModeEnabled = true
           // A coding tool already emits its own phase below; only explicit
@@ -284,6 +284,9 @@ export class RustHarnessEngine implements AIHarness {
           emit({ type: 'coding_status', status: codingStatus })
         }
       }
+      const resultId = frame.kind === 'tool_result' && typeof frame.call_id === 'string' ? frame.call_id : undefined
+      const projectId = resultId !== undefined ? pendingProjectIds.get(resultId) : undefined
+      if (resultId !== undefined) pendingProjectIds.delete(resultId)
       if (frame.kind === 'tool_result' && this.isNativeToolResult(frame, customTools)) {
         nativeSideEffects = nativeSideEffects
           .then(async () => await this.handleNativeToolResult(frame, runOptions))
@@ -335,19 +338,52 @@ export class RustHarnessEngine implements AIHarness {
           }
         }
         // Publish the written file in the same activity before tool_end.
-        const callId = typeof frame.call_id === 'string' ? frame.call_id : ''
         if (frame.isError !== true) {
           for (const event of fileWritePreviewEvents(
             stringValue(frame.name),
             frame.content,
             runOptions,
             this.client.workspaceDir,
-            callId ? pendingToolArgs.get(callId) : undefined
+            projectId ? { project_id: projectId } : undefined
           )) {
             emit(event)
           }
         }
-        if (callId) pendingToolArgs.delete(callId)
+      }
+      if (frame.kind === 'subagent_coding_result' && typeof frame.content === 'string') {
+        // A delegated agent's file edit stays on its private stream; only these
+        // change-bearing results are relayed so the main diff view includes it.
+        const toolName = stringValue(frame.name)
+        codingModeEnabled = true
+        const codingEvents = codingEventsForToolResult(
+          toolName,
+          frame.content,
+          codingStatus,
+          codingDiff
+        )
+        if (codingEvents.status) {
+          codingStatus = codingEvents.status
+          emit({ type: 'coding_status', status: codingStatus })
+        }
+        if (codingEvents.diff) {
+          codingDiff = codingEvents.diff
+          emit({ type: 'coding_diff', diff: codingDiff })
+        }
+        const genericEvents = codingEventsForGenericFileResult(
+          toolName,
+          frame.content,
+          codingStatus,
+          codingDiff
+        )
+        if (genericEvents.status) {
+          codingStatus = genericEvents.status
+          emit({ type: 'coding_status', status: codingStatus })
+        }
+        if (genericEvents.diff) {
+          codingDiff = genericEvents.diff
+          emit({ type: 'coding_diff', diff: codingDiff })
+        }
+        return
       }
       if (frame.kind === 'error') {
         streamError = new Error(String(frame.message || 'Rust harness error'))
@@ -431,6 +467,7 @@ export class RustHarnessEngine implements AIHarness {
         throw abortError(options.abortSignal)
       }
       await this.client.chatStream(sessionId, conversationId, textFromContent(pending.content), chatOptions, onFrame)
+      started = true
 
       while (!terminal || queue.length > 0) {
         while (queue.length > 0) {
@@ -461,6 +498,14 @@ export class RustHarnessEngine implements AIHarness {
       throw error
     } finally {
       options?.abortSignal?.removeEventListener('abort', onAbort)
+      // A consumer may break out of for-await while the harness still emits
+      // frames. Do not enqueue for an abandoned iterator or cancel a different
+      // run when startup rejected a duplicate session ID.
+      const abandoned = started && !terminal && !options?.abortSignal?.aborted
+      terminal = true
+      queue.length = 0
+      pendingProjectIds.clear()
+      if (abandoned) onAbort()
     }
   }
 
@@ -1143,6 +1188,10 @@ function frameToStreamEvent (frame: RustEventFrame, assistantContent: MessageCon
       if (typeof frame.callId !== 'string' || !isSubagentProgress(frame.task) ||
           subagentRoot(frame.task.taskId) !== frame.streamId) return null
       return { type: 'subagent_update', task: frame.task, callId: frame.callId, seq: frame.seq }
+    case 'subagent_todo_update': {
+      const items = todoItemsFromFrame(frame.items)
+      return items ? { type: 'todo_update', items } : null
+    }
     case 'steered':
       return typeof frame.content === 'string' ? { type: 'steered', content: frame.content } : null
     case 'delta':
@@ -1193,6 +1242,23 @@ function frameToStreamEvent (frame: RustEventFrame, assistantContent: MessageCon
     default:
       return null
   }
+}
+
+function todoItemsFromFrame (value: unknown): Array<{ id: number; title: string; status: 'not-started' | 'in-progress' | 'completed' }> | null {
+  if (!Array.isArray(value)) return null
+  const items: Array<{ id: number; title: string; status: 'not-started' | 'in-progress' | 'completed' }> = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
+    const record = entry as Record<string, unknown>
+    const status = record.status
+    if (typeof record.id !== 'number' || !Number.isFinite(record.id) ||
+        typeof record.title !== 'string' || record.title.trim().length === 0 ||
+        (status !== 'not-started' && status !== 'in-progress' && status !== 'completed')) {
+      return null
+    }
+    items.push({ id: record.id, title: record.title, status })
+  }
+  return items
 }
 
 function nonNegativeNumber (value: unknown): number {

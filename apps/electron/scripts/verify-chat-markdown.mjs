@@ -159,3 +159,37 @@ export async function verifyLongHistory ({ evaluate, waitFor }) {
   await evaluate("window.__businessTest.setChatHistory([]);window.__businessTest.updateStreamAnswer('已结束',false)")
   console.log('Long chat: bounded message and question counts, seeking, reading during streaming and bottom lock passed')
 }
+
+// pnpm test:ui --chat-memory. Keep the same real MessageList mounted, swapping
+// out all history IDs on each pass. GC is requested only by this test.
+export async function verifyChatMemory ({ call, evaluate, waitFor }) {
+  await evaluate("window.__businessTest.polish('streaming')")
+  await waitFor("Boolean(document.querySelector('.streaming-fixture .chat-messages'))")
+  await verifyLongHistory({ evaluate, waitFor })
+  const twoFrames = 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))'
+  const samples = []
+  for (let cycle = 1; cycle <= 150; cycle++) {
+    await evaluate(`window.__businessTest.setChatHistory(Array.from({ length: 1200 }, (_,i) => ({
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      id: 'soak:${cycle}:' + i,
+      content: '消息 ${cycle} ' + i + ' ' + 'x'.repeat(i === 1 ? 262144 : 1024)
+    })))`)
+    await evaluate(twoFrames)
+    await evaluate('window.__businessTest.setChatHistory([])')
+    await evaluate(twoFrames)
+    if (cycle % 10) continue
+    await new Promise(resolve => setTimeout(resolve, 750))
+    await call('HeapProfiler.collectGarbage')
+    const { usedSize } = await call('Runtime.getHeapUsage')
+    const { nodes, jsEventListeners } = await call('Memory.getDOMCounters')
+    const sample = { cycle, heapMiB: usedSize / 1048576, nodes, jsEventListeners }
+    samples.push(sample)
+    console.log(JSON.stringify(sample))
+  }
+  // Ignore initial module loading and transient animation/GC noise.
+  const median = (start, key) => samples.slice(start, start + 3).map(s => s[key]).sort((a, b) => a - b)[1]
+  for (const [key, tolerance] of [['heapMiB', 2], ['nodes', 100], ['jsEventListeners', 20]]) {
+    const growth = median(12, key) - median(3, key)
+    assert.ok(growth <= tolerance, `Retained ${key} grew by ${growth} across 90 history replacements`)
+  }
+}

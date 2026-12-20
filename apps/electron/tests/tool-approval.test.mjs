@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import { ipcMain } from 'electron'
-import { waitForToolAuthorization } from '../src/main/ai-host/agent/tools/user-auth.ts'
+import { requestSudoPassword, waitForToolAuthorization } from '../src/main/ai-host/agent/tools/user-auth.ts'
 
 function harness (t, legacyMode) {
   const events = new EventEmitter()
@@ -29,7 +29,7 @@ function harness (t, legacyMode) {
   t.after(() => {
     controller.abort()
     assert.equal(events.listenerCount('auth:response'), 0)
-    assert.equal(sender.listenerCount('destroyed'), 0)
+    assert.deepEqual(sender.eventNames(), [])
     assert.equal(win.listenerCount('closed'), 0)
     assert.equal(calls.filter(call => call.event === 'auth:resolved').length, 1)
     delete ipcMain.on
@@ -75,7 +75,9 @@ for (const [name, stop] of [
   ['user denial', h => h.answer(false)],
   ['session cancellation', h => h.controller.abort()],
   ['window close', h => h.win.emit('closed')],
-  ['renderer destruction', h => h.win.webContents.emit('destroyed')]
+  ['renderer destruction', h => h.win.webContents.emit('destroyed')],
+  ['renderer crash', h => h.win.webContents.emit('render-process-gone')],
+  ['page reload', h => h.win.webContents.emit('did-navigate')]
 ]) {
   test(name + ' closes the card once, including late status events', async t => {
     const h = harness(t)
@@ -85,6 +87,19 @@ for (const [name, stop] of [
     assert.equal(h.calls.at(-1).approved, false)
   })
 }
+
+test('reload removes pending prompts and legacy authorization polls without a reply', async t => {
+  const h = harness(t, () => 'strict')
+  const pending = requestSudoPassword(() => h.win, () => ({}), undefined, 'example')
+  const sender = h.win.webContents
+  assert.equal(sender.listenerCount('did-navigate'), 1)
+  sender.emit('did-navigate-in-page')
+  assert.equal(h.notifications[0](), true)
+  sender.emit('did-navigate')
+  assert.equal(h.notifications[0](), false)
+  assert.equal(await h.result, false)
+  assert.equal(await pending, null)
+})
 
 test('a host-only request stays manual in review mode', async t => {
   const { calls, result, answer } = harness(t, () => 'review')

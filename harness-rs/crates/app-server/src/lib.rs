@@ -81,10 +81,21 @@ where
     // request into an uncorrelated -32700 parse error — so transient read
     // errors must resume into a persistent line buffer instead.
     let mut reader = BufReader::new(input);
-    let mut line_buf: Vec<u8> = Vec::new();
+    let mut line_buf = Vec::new();
     loop {
-        match reader.fill_buf().await {
-            // Ok(empty) reports EOF on the control pipe.
+        // A request task is detached from `dispatch` and only becomes visible
+        // through `join_next`. Reap completed tasks while waiting for the next
+        // control line as well as after a burst of lines; otherwise completed
+        // requests remain in the JoinSet until EOF and grow the harness RSS
+        // indefinitely (for example the project status polling cadence).
+        let available = tokio::select! {
+            joined = request_tasks.join_next(), if !request_tasks.is_empty() => {
+                let _ = joined;
+                continue;
+            }
+            result = reader.fill_buf() => result,
+        };
+        match available {
             Ok(available) if available.is_empty() => {}
             Ok(available) => {
                 let mut consumed = 0;
@@ -93,9 +104,7 @@ where
                 {
                     line_buf.extend_from_slice(&available[consumed..consumed + newline]);
                     consumed += newline + 1;
-                    let line = String::from_utf8_lossy(&line_buf).into_owned();
-                    line_buf.clear();
-                    dispatch_line(&hub, &ctx, &out_tx, &mut request_tasks, &line);
+                    dispatch_line(&hub, &ctx, &out_tx, &mut request_tasks, &mut line_buf);
                 }
                 line_buf.extend_from_slice(&available[consumed..]);
                 let chunk_len = available.len();
@@ -124,9 +133,7 @@ where
         if !line_buf.is_empty() {
             // The host closed its write end after a final line without a
             // trailing newline; treat the remainder as one last frame.
-            let line = String::from_utf8_lossy(&line_buf).into_owned();
-            line_buf.clear();
-            dispatch_line(&hub, &ctx, &out_tx, &mut request_tasks, &line);
+            dispatch_line(&hub, &ctx, &out_tx, &mut request_tasks, &mut line_buf);
         }
         tracing::info!("input eof, app-server exiting");
         // Complete all requests that were accepted before EOF, then stop
@@ -140,6 +147,24 @@ where
     Ok(())
 }
 
+// Reuse normal control frames. A single large attachment or sync should not
+// reserve its maximum capacity for the remainder of the server's lifetime.
+const MAX_REUSABLE_LINE_BYTES: usize = 256 * 1024;
+
+fn take_frame(buffer: &mut Vec<u8>) -> Option<serde_json::Result<Incoming>> {
+    let parsed = {
+        let line = String::from_utf8_lossy(buffer);
+        let trimmed = line.trim();
+        (!trimmed.is_empty()).then(|| serde_json::from_str(trimmed))
+    };
+    if buffer.capacity() > MAX_REUSABLE_LINE_BYTES {
+        *buffer = Vec::new();
+    } else {
+        buffer.clear();
+    }
+    parsed
+}
+
 /// Parse one NDJSON frame and dispatch it. A malformed line answers with an
 /// uncorrelated -32700 response and must never take the control loop down.
 fn dispatch_line(
@@ -147,13 +172,12 @@ fn dispatch_line(
     ctx: &Arc<ConnectionContext>,
     out_tx: &tokio::sync::mpsc::UnboundedSender<String>,
     request_tasks: &mut JoinSet<()>,
-    line: &str,
+    buffer: &mut Vec<u8>,
 ) {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
+    let Some(parsed) = take_frame(buffer) else {
         return;
-    }
-    let Ok(incoming) = serde_json::from_str::<Incoming>(trimmed) else {
+    };
+    let Ok(incoming) = parsed else {
         let resp = Response::error(
             RequestId::Null,
             worldbase_protocol::rpc::ErrorObject::new(
@@ -170,9 +194,8 @@ fn dispatch_line(
             let ctx = ctx.clone();
             let out_tx = out_tx.clone();
             request_tasks.spawn(async move {
-                let id = req.id.clone();
-                let result =
-                    dispatcher::dispatch(&hub, &ctx, &req.method, req.params.clone()).await;
+                let id = req.id;
+                let result = dispatcher::dispatch(&hub, &ctx, &req.method, req.params).await;
                 let resp = match result {
                     Ok(value) => Response::success(id, value),
                     Err(err) => Response::error(id, err),
@@ -184,7 +207,7 @@ fn dispatch_line(
             let hub = hub.clone();
             let ctx = ctx.clone();
             request_tasks.spawn(async move {
-                let _ = dispatcher::dispatch(&hub, &ctx, &n.method, n.params.clone()).await;
+                let _ = dispatcher::dispatch(&hub, &ctx, &n.method, n.params).await;
             });
         }
     }
@@ -206,6 +229,24 @@ mod tests {
     use std::pin::Pin;
     use std::task::{Context, Poll};
     use tokio::io::{duplex, AsyncWriteExt, ReadBuf};
+
+    #[test]
+    fn frame_storage_is_reused_for_small_lines_and_released_after_oversized_lines() {
+        let mut input = Vec::with_capacity(8192);
+        let initial = input.capacity();
+        input.extend_from_slice(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#);
+        assert!(matches!(take_frame(&mut input), Some(Ok(_))));
+        assert!(input.is_empty());
+        assert_eq!(input.capacity(), initial);
+        for suffix in ["", "invalid", r#"{"jsonrpc":"2.0","id":2,"method":"initialize"}"#] {
+            input.resize(MAX_REUSABLE_LINE_BYTES + 1, b' ');
+            input.extend_from_slice(suffix.as_bytes());
+            let parsed = take_frame(&mut input);
+            assert_eq!(parsed.is_none(), suffix.is_empty());
+            assert_eq!(matches!(parsed, Some(Err(_))), suffix == "invalid");
+            assert_eq!(input.capacity(), 0);
+        }
+    }
 
     async fn run_requests(hub: Arc<Hub>, requests: Vec<Value>) -> BTreeMap<i64, Value> {
         let (mut client_input, server_input) = duplex(32 * 1024);

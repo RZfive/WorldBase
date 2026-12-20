@@ -1,4 +1,5 @@
 import { type BrowserWindow, ipcMain } from 'electron'
+import { onRendererGone } from '../../../renderer-lifetime.js'
 import type { AuthRequestPayload } from '../../../../shared/agent-workspace-types.js'
 import type { SessionState } from '../agent-core.js'
 
@@ -14,7 +15,7 @@ export async function requestSudoPassword (
   command: string
 ): Promise<string | null> {
   const win = getMainWindow?.() ?? null
-  if (!win || win.isDestroyed()) return null
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return null
 
   return new Promise((resolve) => {
     const requestId = `sudo_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
@@ -28,8 +29,10 @@ export async function requestSudoPassword (
     let handler: SudoResponseHandler | null = null
     let abortSignal: AbortSignal | undefined
     let abortListener: (() => void) | null = null
+    let detach: (() => void) | undefined
 
     function cleanup () {
+      detach?.()
       if (handler) {
         ipcMain.removeListener('auth:sudo-response', handler)
         handler = null
@@ -52,6 +55,8 @@ export async function requestSudoPassword (
       finish(data.password)
     }
     ipcMain.on('auth:sudo-response', handler)
+    detach = onRendererGone(win.webContents, () => finish(null))
+    if (settled) return
 
     abortSignal = getAbortSignal?.()
     if (abortSignal?.aborted) {
@@ -103,6 +108,7 @@ export function waitForToolAuthorization ({
     let poll: ReturnType<typeof setInterval> | undefined
     let displayed: AuthRequestPayload['reviewStatus'] | null = null
     let waitingNotified = false
+    let detach: (() => void) | undefined
 
     const finish = (approved: boolean) => {
       if (settled) return
@@ -110,7 +116,7 @@ export function waitForToolAuthorization ({
       if (poll) clearInterval(poll)
       ipcMain.removeListener('auth:response', onResponse)
       win.removeListener('closed', cancel)
-      sender.removeListener('destroyed', cancel)
+      detach?.()
       signal?.removeEventListener('abort', cancel)
       const allow = approved && !signal?.aborted && !win.isDestroyed() && !sender.isDestroyed()
       try {
@@ -140,7 +146,8 @@ export function waitForToolAuthorization ({
     }
     ipcMain.on('auth:response', onResponse)
     win.once('closed', cancel)
-    sender.once('destroyed', cancel)
+    detach = onRendererGone(sender, cancel)
+    if (settled) return
     signal?.addEventListener('abort', cancel, { once: true })
     if (mode) {
       // Legacy clients and host-only prompts have no Rust lifecycle events.

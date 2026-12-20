@@ -2,6 +2,7 @@ import type { ComputedRef, Ref } from 'vue'
 import { normalizeAuthMode, type ConversationMetadataPatch } from '../../../../shared/conversation-metadata.js'
 import type { ComposerTranslation } from 'vue-i18n'
 import { getConversationTitleText } from './message-runtime'
+import { chatSnapshot } from './chat-snapshot'
 import {
   buildCurrentDocumentWorkspaceState,
   buildCurrentFolderWorkspaceState,
@@ -40,6 +41,7 @@ interface ChatConversationStorageOptions {
   selectedChannelBindingId: Ref<string>
   shouldUseConversationProviderOverride: ComputedRef<boolean>
   conversationTargets: Map<string, string | null>
+  streamingConversationIds: Set<string>
   getPinnedContextTitle: () => string | null
 }
 
@@ -94,6 +96,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
   // accepted and once after the assistant turn finishes. Keep those writes in
   // order so a slow first save cannot overwrite the completed conversation.
   const saveQueues = new Map<string, Promise<void>>()
+  const queuedCheckpoints = new Map<string, { messages: ChatMessage[]; options: SaveConversationOptions }>()
   const deletingConversations = new Set<string>()
   // A startup list read can race the first optimistic save. Preserve rows that
   // have not yet been confirmed by the catalog.
@@ -102,6 +105,12 @@ export function createChatConversationStorage (options: ChatConversationStorageO
   let listRequestId = 0
   function rememberConversationContext (id: string): void {
     backgroundContexts.set(id, captureContext())
+  }
+
+  function releaseConversationContext (id: string): void {
+    // The final write may be queued behind an earlier checkpoint. Keep the
+    // provider and workspace until the last queued write has taken its copy.
+    if (!saveQueues.has(id) && !options.streamingConversationIds.has(id)) backgroundContexts.delete(id)
   }
 
   /**
@@ -334,7 +343,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
       pendingSummaries.set(conversationId, optimisticSummary)
     }
 
-    const result = await window.electronAPI.saveConversation(JSON.parse(JSON.stringify({
+    const result = await window.electronAPI.saveConversation(chatSnapshot({
       id: conversationId,
       title: resolvedTitle,
       messages,
@@ -355,7 +364,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
       documentWorkspace: context?.documentWorkspace,
       folderWorkspace: context?.folderWorkspace,
       workspace: context?.workspace
-    })))
+    }))
 
     if (result.summary) {
       if (refreshSidebar) {
@@ -373,17 +382,36 @@ export function createChatConversationStorage (options: ChatConversationStorageO
   ): Promise<void> {
     if (deletingConversations.has(conversationId)) return Promise.resolve()
     const previous = saveQueues.get(conversationId)
+    // Slow IPC/disk must not build an ever longer promise chain of full
+    // histories. Coalesce consecutive waiting checkpoints only. Submissions,
+    // final saves and explicit writes are ordering boundaries.
+    const checkpoint = previous && saveOptions?.refreshSidebar === false
+      ? { messages, options: saveOptions }
+      : null
+    const waiting = queuedCheckpoints.get(conversationId)
+    if (previous && waiting && checkpoint) {
+      waiting.messages = messages
+      waiting.options = checkpoint.options
+      return previous
+    }
+    if (checkpoint) queuedCheckpoints.set(conversationId, checkpoint)
+    else queuedCheckpoints.delete(conversationId)
     // Start the first save synchronously. `saveConversationNow` applies the
     // optimistic catalog row before its first IPC await, so the caller sees a
     // new conversation in the same turn as the submitted message.
     const next = previous
-      ? previous.catch(() => {}).then(() => saveConversationNow(conversationId, messages, saveOptions))
+      ? previous.catch(() => {}).then(() => {
+          if (checkpoint && queuedCheckpoints.get(conversationId) === checkpoint) queuedCheckpoints.delete(conversationId)
+          return saveConversationNow(conversationId, checkpoint?.messages ?? messages, checkpoint?.options ?? saveOptions)
+        })
       : saveConversationNow(conversationId, messages, saveOptions)
     saveQueues.set(conversationId, next)
-    void next.then(
-      () => { if (saveQueues.get(conversationId) === next) saveQueues.delete(conversationId) },
-      () => { if (saveQueues.get(conversationId) === next) saveQueues.delete(conversationId) }
-    )
+    const settled = () => {
+      if (saveQueues.get(conversationId) !== next) return
+      saveQueues.delete(conversationId)
+      releaseConversationContext(conversationId)
+    }
+    void next.then(settled, settled)
     return next
   }
 
@@ -399,6 +427,8 @@ export function createChatConversationStorage (options: ChatConversationStorageO
       const deleted = await window.electronAPI.deleteConversation(conversationId, source)
       if (deleted) {
         pendingSummaries.delete(conversationId)
+        backgroundContexts.delete(conversationId)
+        conversationProjects.delete(conversationId)
         catalogRevision++
       }
       return deleted
@@ -427,6 +457,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     loadConversations,
     renameConversation,
     rememberConversationContext,
+    releaseConversationContext,
     updateBackgroundConversationWorkspace,
     saveConversationMetadata,
     saveConversation,

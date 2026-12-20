@@ -71,6 +71,8 @@ import { INLINE_CHAT_FILE_BYTES, type StageChatAttachmentRequest } from '../../s
 import { readUploadedAttachmentFromBuffer, readUploadedAttachmentFromPath, type UploadedAttachmentBufferPayload } from './media/attachments.js'
 import { ensureDocumentRenderPreview } from './media/document-preview.js'
 import { DocumentFileWatcher } from './document-file-watcher.js'
+import { onRendererGone } from '../../src/main/renderer-lifetime.js'
+import type { AILogSessionLogger } from '../../src/main/settings/ai-log-store.js'
 import { MODEL_CALIBRATION_PROMPT, MODEL_SETTINGS_STORAGE_PROMPT, canCalibrateModels, clearModelFailure, modelCalibrationTool, recordModelFailure } from './ai/model-calibration.js'
 import { PROVIDER_CONFIG_PROMPT, canManageProviderConfig, providerConfigTool } from './ai/provider-config-tool.js'
 import { PLUGIN_AUTHORING_PROMPT, resolvePluginAuthoringAccess } from './ai/plugin-authoring.js'
@@ -403,9 +405,11 @@ function readResponseHeaderValue (headers: Record<string, string[]> | undefined,
 }
 
 function webRequestGuestId (details: { webContentsId?: number; webContents?: WebContents | null }): number | null {
-  if (typeof details.webContentsId === 'number' && details.webContentsId > 0) return details.webContentsId
-  const id = details.webContents?.id
-  return typeof id === 'number' && id > 0 ? id : null
+  const target = details.webContents ?? (details.webContentsId ? webContents.fromId(details.webContentsId) : undefined)
+  // Completion callbacks can arrive after the guest was destroyed. Never
+  // recreate a network log for a guest that can no longer request it.
+  if (!target || target.isDestroyed()) return null
+  return trackBrowserGuest(target)
 }
 
 function registerBrowserNetworkRecorder (): void {
@@ -415,11 +419,14 @@ function registerBrowserNetworkRecorder (): void {
   const filter = { urls: ['http://*/*', 'https://*/*'] }
 
   browserSession.webRequest.onBeforeRequest(filter, (details, callback) => {
-    const webContentsId = webRequestGuestId(details)
-    if (webContentsId) {
-      recordBrowserNetworkRequestStart(webContentsId, details.id, details.timestamp)
+    try {
+      const webContentsId = webRequestGuestId(details)
+      if (webContentsId) {
+        recordBrowserNetworkRequestStart(webContentsId, details.id, details.timestamp)
+      }
+    } finally {
+      callback({})
     }
-    callback({})
   })
 
   browserSession.webRequest.onCompleted(filter, (details) => {
@@ -485,7 +492,10 @@ function withTimeout<T> (promise: Promise<T>, timeoutMs: number, message: string
 
 function assertPageSurfaceOwnedBySender (target: WebContents, sender: WebContents): void {
   try {
-    if (target !== sender && target.hostWebContents === sender) return
+    if (target !== sender && target.hostWebContents === sender) {
+      trackBrowserGuest(target)
+      return
+    }
   } catch {
     // Fall through to the ownership error below.
   }
@@ -578,6 +588,29 @@ interface PageEmulationTargetOperations {
 // A generation token lets a reset invalidate an older emulate that is still
 // waiting on a CDP timeout, so its late state commit or rollback cannot win.
 const pageEmulationTargetOperations = new Map<number, PageEmulationTargetOperations>()
+const trackedBrowserGuests = new WeakSet<WebContents>()
+
+// Guest state outlives a debugger attachment. In particular, theme sync can
+// fail before attaching, or DevTools can detach us before the tab closes.
+function trackBrowserGuest (target: WebContents): number {
+  const id = target.id
+  if (trackedBrowserGuests.has(target)) return id
+  trackedBrowserGuests.add(target)
+  target.once('destroyed', () => {
+    pageHostThemes.delete(id)
+    browserNetworkLogs.delete(id)
+    const prefix = `${id}:`
+    for (const key of browserNetworkRequestStarts.keys()) {
+      if (key.startsWith(prefix)) browserNetworkRequestStarts.delete(key)
+    }
+    const operations = pageEmulationTargetOperations.get(id)
+    if (operations) {
+      operations.generation++
+      pageEmulationTargetOperations.delete(id)
+    }
+  })
+  return id
+}
 
 class PageEmulationSupersededError extends Error {
   constructor () {
@@ -605,10 +638,17 @@ function enqueuePageEmulationOperation<T> (
 ): Promise<T> {
   const operations = getPageEmulationTargetOperations(webContentsId)
   const run = operations.queue.then(() => {
+    if (pageEmulationTargetOperations.get(webContentsId) !== operations) throw new PageEmulationSupersededError()
     const generation = ++operations.generation
     return task(() => operations.generation === generation)
   })
-  operations.queue = run.then(() => undefined, () => undefined)
+  const release = () => {
+    if (operations.queue === tail && pageEmulationTargetOperations.get(webContentsId) === operations) {
+      pageEmulationTargetOperations.delete(webContentsId)
+    }
+  }
+  operations.queue = run.then(release, release)
+  const tail = operations.queue
   return run
 }
 
@@ -671,7 +711,6 @@ function acquirePageEmulationSession (target: WebContents): { session: PageEmula
   }
   const onDestroyed = () => {
     forget()
-    pageHostThemes.delete(webContentsId)
     debuggerSession.removeListener('detach', onDetached)
     try {
       if (debuggerSession.isAttached()) debuggerSession.detach()
@@ -1873,51 +1912,10 @@ export function setupIPC (): void {
       authMode: authModeRef,
       isGroup: !!groupId
     }
-    activeChatSessions.set(sessionId, activeSession)
     const executionPreferences = settingsStore!.getAIExecutionPreferences()
-    const binding = typeof folderWorkspaceRoot === 'object' ? folderWorkspaceRoot : undefined
-    const folderWorkspaceResolution = await resolveFolderWorkspaceRootForRequest(
-      typeof folderWorkspaceRoot === 'string' ? folderWorkspaceRoot : binding?.rootPath
-    )
-    const codingWorkspaceResolution = await resolveFolderWorkspaceRootForRequest(codingWorkspaceRoot)
-    const resolvedFolderWorkspaceRoot = folderWorkspaceResolution.root
-    const resolvedCodingWorkspaceRoot = codingWorkspaceResolution.root
-    const effectiveWorkspaceRoot = resolvedCodingWorkspaceRoot ?? resolvedFolderWorkspaceRoot
-    const additionalWorkspaceRoots = !groupId && !resolvedCodingWorkspaceRoot && binding
-      ? await resolveAdditionalWorkspaceRoots(resolvedFolderWorkspaceRoot, binding.additionalRoots)
-      : []
-    const workspacePromptSection = sideChat
-      ? SIDE_CHAT_PROMPT
-      : !effectiveWorkspaceRoot && buildInvalidWorkspaceRootPromptSection(
-          codingWorkspaceResolution.invalidRequestedRoot ? codingWorkspaceResolution : folderWorkspaceResolution
-        )
-    // Work mode (coding/document/chat) is selected by the model through
-    // select_work_mode. The renderer's regex may suggest a coding root, but it
-    // never pre-arms the coding gate for the run.
-    const activeCode = activeCodeContext && additionalWorkspaceRoots.includes(activeCodeContext.rootPath)
-      ? { ...activeCodeContext, filePath: path.join(activeCodeContext.rootPath, activeCodeContext.filePath) }
-      : activeCodeContext?.rootPath === effectiveWorkspaceRoot ? activeCodeContext : undefined
-    const activeSurface = sideChat ? undefined : activeSurfaceContext(activePageContext, activeTerminalContext, activeCode)
-    const rustHarness = await startSelectedRustHarness()
-    const conversationTitle = getConversationTitleFromMessages(messages)
-    const executedToolNames: string[] = []
-    // Only the original draft is user-authored. A replay or attachment-only
-    // request has no independent text. Never learn preferences from files,
-    // page selections or references that the renderer added to the prompt.
-    const draftText = typeof approvalIntent === 'string' ? approvalIntent : ''
-    const userMessages = draftText ? [draftText] : []
-    const aiLogger = !sideChat && executionPreferences.enableAiLogging && aiLogStore && conversationId
-      ? aiLogStore.createSessionLogger({
-          conversationId,
-          title: conversationTitle,
-          sessionId,
-          uploadedMessages: messages,
-          providerId: providerId || runtimeContext.agent?.providerId,
-          modelId: modelId || runtimeContext.agent?.modelId,
-          authMode: authModeRef.current,
-          targetProjectId: runtimeContext.effectiveTargetProjectId
-        })
-      : undefined
+    let aiLogger: AILogSessionLogger | undefined
+    let prepared = false
+    let rendererGone = false
     const TEXT_STREAM_FLUSH_INTERVAL_MS = 33
     let pendingTokenContent = ''
     let pendingThinkingContent = ''
@@ -1925,7 +1923,7 @@ export function setupIPC (): void {
 
     const sendEventToRenderer = (event: Record<string, unknown>) => {
       event = toRendererStreamEvent(event)
-      if (sender.isDestroyed()) return
+      if (rendererGone || sender.isDestroyed()) return
 
       try {
         sender.send(channel, event)
@@ -2061,7 +2059,7 @@ export function setupIPC (): void {
       scheduleBufferedTextFlush()
     }
     const forwardStreamEvent = (event: StreamEvent | RoomProgressEvent) => {
-      if (sender.isDestroyed()) return
+      if (rendererGone || sender.isDestroyed()) return
       if ((event.type === 'token' || event.type === 'thinking') && event.content) {
         enqueueBufferedTextEvent(event)
         return
@@ -2069,12 +2067,56 @@ export function setupIPC (): void {
       flushBufferedTextEvents()
       sendEventToRenderer(event)
     }
-    const cancelSideChat = () => abortController.abort(new Error(USER_ABORT_MESSAGE))
-    if (sideChat) {
-      if (sender.isDestroyed()) cancelSideChat()
-      else sender.once('destroyed', cancelSideChat)
-    }
+    const detach = onRendererGone(sender, () => {
+      rendererGone = true
+      abortController.abort(new Error(USER_ABORT_MESSAGE))
+    })
+    activeChatSessions.set(sessionId, activeSession)
     try {
+      const binding = typeof folderWorkspaceRoot === 'object' ? folderWorkspaceRoot : undefined
+      const folderWorkspaceResolution = await resolveFolderWorkspaceRootForRequest(
+        typeof folderWorkspaceRoot === 'string' ? folderWorkspaceRoot : binding?.rootPath
+      )
+      const codingWorkspaceResolution = await resolveFolderWorkspaceRootForRequest(codingWorkspaceRoot)
+      const resolvedFolderWorkspaceRoot = folderWorkspaceResolution.root
+      const resolvedCodingWorkspaceRoot = codingWorkspaceResolution.root
+      const effectiveWorkspaceRoot = resolvedCodingWorkspaceRoot ?? resolvedFolderWorkspaceRoot
+      const additionalWorkspaceRoots = !groupId && !resolvedCodingWorkspaceRoot && binding
+        ? await resolveAdditionalWorkspaceRoots(resolvedFolderWorkspaceRoot, binding.additionalRoots)
+        : []
+      const workspacePromptSection = sideChat
+        ? SIDE_CHAT_PROMPT
+        : !effectiveWorkspaceRoot && buildInvalidWorkspaceRootPromptSection(
+            codingWorkspaceResolution.invalidRequestedRoot ? codingWorkspaceResolution : folderWorkspaceResolution
+          )
+      // Work mode (coding/document/chat) is selected by the model through
+      // select_work_mode. The renderer's regex may suggest a coding root, but it
+      // never pre-arms the coding gate for the run.
+      const activeCode = activeCodeContext && additionalWorkspaceRoots.includes(activeCodeContext.rootPath)
+        ? { ...activeCodeContext, filePath: path.join(activeCodeContext.rootPath, activeCodeContext.filePath) }
+        : activeCodeContext?.rootPath === effectiveWorkspaceRoot ? activeCodeContext : undefined
+      const activeSurface = sideChat ? undefined : activeSurfaceContext(activePageContext, activeTerminalContext, activeCode)
+      const rustHarness = await startSelectedRustHarness()
+      const conversationTitle = getConversationTitleFromMessages(messages)
+      const executedToolNames: string[] = []
+      // Only the original draft is user-authored. A replay or attachment-only
+      // request has no independent text. Never learn preferences from files,
+      // page selections or references that the renderer added to the prompt.
+      const draftText = typeof approvalIntent === 'string' ? approvalIntent : ''
+      const userMessages = draftText ? [draftText] : []
+      aiLogger = !sideChat && executionPreferences.enableAiLogging && aiLogStore && conversationId
+        ? aiLogStore.createSessionLogger({
+            conversationId,
+            title: conversationTitle,
+            sessionId,
+            uploadedMessages: messages,
+            providerId: providerId || runtimeContext.agent?.providerId,
+            modelId: modelId || runtimeContext.agent?.modelId,
+            authMode: authModeRef.current,
+            targetProjectId: runtimeContext.effectiveTargetProjectId
+          })
+        : undefined
+      prepared = true
       if (abortController.signal.aborted) {
         throw abortController.signal.reason instanceof Error
           ? abortController.signal.reason
@@ -2218,11 +2260,14 @@ export function setupIPC (): void {
               }
             }
           }
-          if (sender.isDestroyed()) break
+          if (rendererGone || sender.isDestroyed()) break
           forwardStreamEvent(streamEvent)
         }
       })
     } catch (err) {
+      // Keep setup failures as rejected invocations. They still need to release
+      // the session, and must not count as failed model requests.
+      if (!prepared) throw err
       flushBufferedTextEvents()
       const errorMessage = (err as Error).message
       if (!groupId && !channelBindingId && !abortController.signal.aborted && errorMessage !== USER_ABORT_MESSAGE) {
@@ -2245,11 +2290,11 @@ export function setupIPC (): void {
           : { type: 'error', error: errorMessage })
       }
     } finally {
-      if (sideChat) sender.removeListener('destroyed', cancelSideChat)
-      flushBufferedTextEvents()
       if (activeChatSessions.get(sessionId)?.abortController === abortController) {
         activeChatSessions.delete(sessionId)
       }
+      detach()
+      flushBufferedTextEvents()
     }
     return { ok: true }
   })
@@ -3644,14 +3689,14 @@ export function setupIPC (): void {
 
   // ─── 文件监听：覆盖草稿流之外的磁盘变化（外部编辑器/其他程序写盘） ───
 
-  ipcMain.handle('document:watchFile', (_event: IpcMainInvokeEvent, filePath: string) => {
+  ipcMain.handle('document:watchFile', (event: IpcMainInvokeEvent, filePath: string) => {
     if (typeof filePath !== 'string' || !filePath.trim()) return { watched: false }
-    return { watched: documentFileWatcher.watch(filePath) }
+    return { watched: documentFileWatcher.watchFor(event.sender, filePath) }
   })
 
-  ipcMain.handle('document:unwatchFile', (_event: IpcMainInvokeEvent, filePath: string) => {
+  ipcMain.handle('document:unwatchFile', (event: IpcMainInvokeEvent, filePath: string) => {
     if (typeof filePath === 'string' && filePath.trim()) {
-      documentFileWatcher.unwatch(filePath)
+      documentFileWatcher.unwatchFor(event.sender, filePath)
     }
     return { watched: false }
   })

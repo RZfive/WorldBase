@@ -10,6 +10,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -1906,8 +1907,7 @@ class HostRequest {
   });
   final String streamId;
   final String requestId;
-  final String
-  kind; // ask_user / page_automation / document.openOriginal / scheduler.progress / scheduler.report
+  final String kind; // ask_user / page_automation / document.openOriginal / scheduler.progress / scheduler.report
   final Map<String, dynamic> payload;
 }
 
@@ -1921,6 +1921,45 @@ class WebApp {
       WebApp(name: j['name'] as String, url: j['url'] as String);
 }
 
+/// Only the interval between starting a run and attaching its listener needs
+/// buffering. Bound the wire size as well as the number of deltas.
+class _StreamSlot {
+  _StreamSlot(this.lastSeq);
+
+  int lastSeq;
+  bool allowGroupRestart = false;
+  StreamController<EventFrame>? controller;
+  Timer? expiry;
+  final early = Queue<({EventFrame frame, int units})>();
+  int units = 0;
+
+  bool get ended =>
+      early.isNotEmpty &&
+      const {'done', 'error'}.contains(early.last.frame.kind);
+
+  void buffer(EventFrame frame, int size) {
+    const limit = 128 * 1024; // UTF-16 code units per unclaimed stream.
+    if (ended) return;
+    if (size > limit) {
+      // Keep an explicit failure instead of dropping an oversized terminal
+      // or letting a missing image/tool result look like a successful turn.
+      frame = EventFrame(
+        streamId: frame.streamId,
+        seq: frame.seq,
+        ts: '',
+        kind: 'error',
+        data: const {'message': '事件内容过大，请重新打开会话查看结果。'},
+      );
+      size = 128;
+    }
+    while (early.length >= 256 || units + size > limit) {
+      units -= early.removeFirst().units;
+    }
+    early.add((frame: frame, units: size));
+    units += size;
+  }
+}
+
 /// Harness WS 客户端（单例）。
 class HarnessClient {
   HarnessClient._();
@@ -1930,13 +1969,14 @@ class HarnessClient {
   WebSocketChannel? _channel;
   int _nextId = 1;
   final Map<String, Completer<dynamic>> _pending = {};
-  final Map<String, StreamController<EventFrame>> _streams = {};
-  // A stream can start emitting before the chat/studio RPC future resolves and
-  // the caller has a chance to attach a listener. Keep a small per-stream
-  // backlog until subscribeStream installs one; otherwise fast mock/image
-  // runs lose their terminal event (and the UI stays busy forever).
-  final Map<String, List<EventFrame>> _streamBacklog = {};
-  final Map<String, int> _lastSeq = {};
+  final Map<String, _StreamSlot> _streams = {};
+  final Map<String, _StreamSlot> _streamBacklog = {};
+  final Map<int, String> _startingStreams = {};
+  // A delayed subscriber must not wait forever if its handoff was evicted.
+  final Set<String> _missedStreams = {};
+  // Track recent sequence numbers for global listeners without making
+  // background jobs or completed runs candidates for chat.resume.
+  final Map<String, int> _recentSeq = {};
   final Set<String> _activeStudioStreams = {};
   final _stateCtrl = StreamController<HarnessState>.broadcast();
   final _permissionsCtrl = StreamController<PendingPermission>.broadcast();
@@ -2002,9 +2042,11 @@ class HarnessClient {
       await channel.ready.timeout(const Duration(seconds: 5));
       _channel = channel;
       channel.stream.listen(
-        _onMessage,
-        onDone: _onDisconnected,
-        onError: (_) => _onDisconnected(),
+        (raw) {
+          if (identical(_channel, channel)) _onMessage(raw);
+        },
+        onDone: () => _onDisconnected(channel),
+        onError: (_) => _onDisconnected(channel),
       );
       await _handshake();
       _stateCtrl.add(HarnessState.connected);
@@ -2034,7 +2076,8 @@ class HarnessClient {
     _handshaked = true;
   }
 
-  void _onDisconnected() {
+  void _onDisconnected(WebSocketChannel channel) {
+    if (!identical(_channel, channel)) return;
     _channel = null;
     _handshaked = false;
     _failAllPending(Exception('harness connection closed'));
@@ -2050,21 +2093,36 @@ class HarnessClient {
   }
 
   Future<void> _resumeAll() async {
-    for (final entry in _lastSeq.entries) {
+    final channel = _channel;
+    for (final entry in _streams.entries.toList()) {
+      final slot = entry.value;
+      bool current() =>
+          identical(channel, _channel) && identical(_streams[entry.key], slot);
+      if (!current()) continue;
       try {
         final result = await call('chat.resume', {
           'streamId': entry.key,
-          'afterSeq': entry.value,
+          'afterSeq': slot.lastSeq,
         });
         final events = result?['events'] as List?;
         if (events != null) {
           for (final e in events) {
-            _dispatchFrame(
-              EventFrame.fromJson((e as Map).cast<String, dynamic>()),
+            if (!current()) break;
+            final frame = EventFrame.fromJson(
+              (e as Map).cast<String, dynamic>(),
             );
+            if (frame.streamId == entry.key) _dispatchFrame(frame);
           }
         }
-      } catch (_) {}
+      } catch (error) {
+        if (current() &&
+            error.toString().contains('stream not found or expired')) {
+          _streams.remove(entry.key);
+          _activeStudioStreams.remove(entry.key);
+          slot.controller!.addError(error);
+          unawaited(slot.controller!.close());
+        }
+      }
     }
   }
 
@@ -2093,7 +2151,7 @@ class HarnessClient {
       final frame = EventFrame.fromJson(
         (msg['params'] as Map).cast<String, dynamic>(),
       );
-      _dispatchFrame(frame);
+      _dispatchFrame(frame, wireUnits: raw.length);
     }
   }
 
@@ -2117,7 +2175,7 @@ class HarnessClient {
     }
   }
 
-  void _dispatchFrame(EventFrame frame) {
+  void _dispatchFrame(EventFrame frame, {int wireUnits = 0}) {
     // Rust host broadcasts (including onlineGroups.changed) all use seq=0.
     // They are not replayable chat streams and must never enter that cache.
     if (frame.kind == 'host_event') {
@@ -2140,24 +2198,34 @@ class HarnessClient {
       }
       return;
     }
-    final last = _lastSeq[frame.streamId] ?? -1;
-    // Resume/reconnect may replay a frame already delivered live. Ignore
-    // duplicates before forwarding to UI/global listeners.
-    if (frame.seq <= last) return;
-    _lastSeq[frame.streamId] = frame.seq;
-
-    final stream = _streams[frame.streamId];
-    if (stream != null && stream.hasListener && !stream.isClosed) {
+    final id = frame.streamId;
+    final slot = _streams[id] ?? _streamBacklog[id];
+    final last = slot?.lastSeq ?? _recentSeq[id] ?? -1;
+    // A group keeps its ID, but an expired Rust channel restarts at seq 0.
+    if (frame.seq <= last &&
+        !(frame.seq == 0 && slot?.allowGroupRestart == true)) {
+      return;
+    }
+    final stream = slot?.controller;
+    final terminal = frame.kind == 'done' || frame.kind == 'error';
+    if (stream == null || terminal) _rememberSequence(id, frame.seq);
+    if (stream != null) {
+      slot!.lastSeq = frame.seq;
+      slot.allowGroupRestart = false;
       stream.add(frame);
-    } else {
-      final backlog = _streamBacklog.putIfAbsent(
-        frame.streamId,
-        () => <EventFrame>[],
-      );
-      // A bounded guard protects the client if a caller never subscribes to a
-      // long-running stream. Terminal frames are retained until subscription.
-      if (backlog.length >= 256) backlog.removeAt(0);
-      backlog.add(frame);
+      if (terminal) {
+        _streams.remove(id);
+        _activeStudioStreams.remove(id);
+        unawaited(stream.close());
+      }
+    } else if (slot != null ||
+        (_startingStreams.isNotEmpty &&
+            (!id.startsWith('schedule-') ||
+                _startingStreams.containsValue('schedule.run')))) {
+      final pending = slot ?? _earlyStream(id);
+      pending.lastSeq = frame.seq;
+      pending.allowGroupRestart = false;
+      pending.buffer(frame, wireUnits);
     }
     _allFramesCtrl.add(frame);
 
@@ -2205,18 +2273,33 @@ class HarnessClient {
     final id = _nextId++;
     final completer = Completer<dynamic>();
     _pending['$id'] = completer;
-    channel.sink.add(
-      jsonEncode(
-        sanitizeJsonForTransport({
-          'jsonrpc': '2.0',
-          'id': id,
-          'method': method,
-          'params': params,
-        }),
-      ),
-    );
+    final startsStream = const {
+      'chat.send',
+      'studio.generate',
+      'group.message',
+      'schedule.run',
+    }.contains(method);
+    final groupId = params['id'];
+    if (method == 'group.message' &&
+        groupId is String &&
+        !_streams.containsKey(groupId)) {
+      _discardEarly(groupId);
+      _missedStreams.remove(groupId);
+      _earlyStream(groupId).allowGroupRestart = true;
+    }
+    if (startsStream) _startingStreams[id] = method;
     try {
-      return await completer.future.timeout(
+      channel.sink.add(
+        jsonEncode(
+          sanitizeJsonForTransport({
+            'jsonrpc': '2.0',
+            'id': id,
+            'method': method,
+            'params': params,
+          }),
+        ),
+      );
+      final result = await completer.future.timeout(
         Duration(
           seconds: method == 'mobile.desktop'
               ? 130
@@ -2225,7 +2308,29 @@ class HarnessClient {
               : 60,
         ),
       );
+      if (startsStream && identical(channel, _channel)) {
+        final key = result is Map
+            ? result['streamId'] ?? result['stream_id']
+            : null;
+        final streamId = method == 'group.message' && (key == null || key == '')
+            ? groupId
+            : key;
+        if (streamId is String &&
+            streamId.isNotEmpty &&
+            !_streams.containsKey(streamId)) {
+          final slot = _earlyStream(streamId);
+          slot.expiry?.cancel();
+          slot.expiry = Timer(
+            const Duration(minutes: 1),
+            () => _discardEarly(streamId),
+          );
+        }
+      }
+      return result;
     } finally {
+      if (_startingStreams.remove(id) != null && _startingStreams.isEmpty) {
+        _streamBacklog.removeWhere((_, slot) => slot.expiry == null);
+      }
       if (identical(_pending['$id'], completer)) {
         _pending.remove('$id');
       }
@@ -2240,22 +2345,75 @@ class HarnessClient {
     }
   }
 
+  void _rememberSequence(String id, int seq) {
+    _recentSeq.remove(id);
+    _recentSeq[id] = seq;
+    if (_recentSeq.length > 512) _recentSeq.remove(_recentSeq.keys.first);
+  }
+
+  _StreamSlot _earlyStream(String id) {
+    final existing = _streamBacklog[id];
+    if (existing != null) return existing;
+    if (_streamBacklog.length >= 32) {
+      final unused = _streamBacklog.entries
+          .where((e) => e.value.expiry == null)
+          .firstOrNull;
+      _discardEarly(unused?.key ?? _streamBacklog.keys.first);
+    }
+    return _streamBacklog[id] = _StreamSlot(_recentSeq[id] ?? -1);
+  }
+
+  void _discardEarly(String id) {
+    final slot = _streamBacklog.remove(id);
+    slot?.expiry?.cancel();
+    if (slot != null) {
+      _missedStreams.add(id);
+      if (_missedStreams.length > 128) {
+        _missedStreams.remove(_missedStreams.first);
+      }
+    }
+    _activeStudioStreams.remove(id);
+  }
+
   Stream<EventFrame> subscribeStream(String streamId) {
-    _streams[streamId]?.close();
     late final StreamController<EventFrame> ctrl;
     ctrl = StreamController<EventFrame>.broadcast(
       onListen: () {
-        // `onListen` runs after listen() is attached, so replaying here is
-        // safe for a broadcast controller (adding before a listener would be
-        // silently dropped).
-        final pending = _streamBacklog.remove(streamId);
-        if (pending == null) return;
-        for (final frame in pending) {
-          if (!ctrl.isClosed) ctrl.add(frame);
+        final previous = _streams.remove(streamId);
+        unawaited(previous?.controller?.close());
+        final slot =
+            _streamBacklog.remove(streamId) ??
+            _StreamSlot(previous?.lastSeq ?? _recentSeq[streamId] ?? -1);
+        slot.expiry?.cancel();
+        slot.expiry = null;
+        if (_missedStreams.remove(streamId)) {
+          _activeStudioStreams.remove(streamId);
+          ctrl.addError(StateError('事件流缓存已过期，请重新打开会话查看结果。'));
+          unawaited(ctrl.close());
+          return;
+        }
+        final ended = slot.ended;
+        for (final item in slot.early) {
+          ctrl.add(item.frame);
+        }
+        slot.early.clear();
+        if (ended) {
+          _activeStudioStreams.remove(streamId);
+          unawaited(ctrl.close());
+        } else {
+          slot.controller = ctrl;
+          _streams[streamId] = slot;
+        }
+      },
+      onCancel: () {
+        final slot = _streams[streamId];
+        if (slot != null && identical(slot.controller, ctrl)) {
+          _rememberSequence(streamId, slot.lastSeq);
+          _streams.remove(streamId);
+          _activeStudioStreams.remove(streamId);
         }
       },
     );
-    _streams[streamId] = ctrl;
     return ctrl.stream;
   }
 
@@ -2354,10 +2512,7 @@ class HarnessClient {
       allowedToolNames: allowedToolNames,
     );
     final result = await call('chat.send', params);
-    final streamId = _readStreamId(result, method: 'chat.send');
-    // Do not overwrite a sequence received in the tiny RPC/notification race.
-    _lastSeq.putIfAbsent(streamId, () => -1);
-    return streamId;
+    return _readStreamId(result, method: 'chat.send');
   }
 
   Future<Map<String, dynamic>> parseDocumentFile(String path) async {
@@ -3002,9 +3157,7 @@ class HarnessClient {
     final streamId = result is Map
         ? (result['streamId'] ?? result['stream_id']) as String?
         : null;
-    final resolved = streamId == null || streamId.isEmpty ? id : streamId;
-    _lastSeq.putIfAbsent(resolved, () => -1);
-    return resolved;
+    return streamId == null || streamId.isEmpty ? id : streamId;
   }
 
   Future<void> groupInject(String id, String content) => call('group.inject', {
@@ -3153,7 +3306,6 @@ class HarnessClient {
     if (streamId == null || streamId.isEmpty) {
       throw FormatException('schedule.run missing streamId');
     }
-    _lastSeq.putIfAbsent(streamId, () => -1);
     return streamId;
   }
 
@@ -3312,5 +3464,18 @@ class HarnessClient {
     _failAllPending(Exception('harness client disposed'));
     _channel?.sink.close();
     _channel = null;
+    _handshaked = false;
+    for (final slot in _streams.values) {
+      unawaited(slot.controller?.close());
+    }
+    _streams.clear();
+    for (final slot in _streamBacklog.values) {
+      slot.expiry?.cancel();
+    }
+    _streamBacklog.clear();
+    _startingStreams.clear();
+    _missedStreams.clear();
+    _recentSeq.clear();
+    _activeStudioStreams.clear();
   }
 }

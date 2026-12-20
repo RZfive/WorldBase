@@ -140,6 +140,7 @@ export function ensureSharedChatPanelLifecycleBindings (options: ChatLifecycleBi
               ),
               memories: snapshot.memories.filter(memory => memory.goalId === selectedLongTermGoalId.value),
               conversations: snapshot.conversations.filter(turn => turn.goalId === selectedLongTermGoalId.value),
+              capabilityRequests: snapshot.capabilityRequests?.filter(request => request.goalId === selectedLongTermGoalId.value),
               changeSets: snapshot.changeSets.filter(change => change.goalId === selectedLongTermGoalId.value)
             }
           : null

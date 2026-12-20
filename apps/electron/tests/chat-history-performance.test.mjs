@@ -645,3 +645,88 @@ test('a stale initial history read cannot remove a newly saved conversation from
   await loading
   assert.deepEqual(fixture.conversations.value.map(row => row.id), ['new', 'older'])
 })
+
+test('slow writes coalesce pending stream saves but preserve submission and final save ordering', async t => {
+  const first = Promise.withResolvers()
+  const writes = []
+  const fixture = chatFixture(t, {
+    saveConversation (value) {
+      const { messages, ...summary } = value
+      writes.push(messages[0].content)
+      return writes.length === 1 ? first.promise : { success: true, summary }
+    }
+  })
+  const save = (content, options) => fixture.storage.saveConversation('alpha', [{ role: 'user', content }], options)
+  const submitted = save('submitted')
+  const queued = save('0', { refreshSidebar: false })
+  for (let i = 1; i <= 1000; i++) assert.equal(save(String(i), { refreshSidebar: false }), queued)
+  const final = save('complete')
+  const next = save('new run', { refreshSidebar: false })
+  assert.notEqual(next, queued)
+  assert.deepEqual(writes, ['submitted'])
+  first.resolve({ success: true, summary: { id: 'alpha', updatedAt: date } })
+  await Promise.all([submitted, queued, final, next])
+  assert.deepEqual(writes, ['submitted', '1000', 'complete', 'new run'])
+})
+
+test('background workspace survives a failed checkpoint until the final save and is then released', async t => {
+  const first = Promise.withResolvers()
+  const writes = []
+  const fixture = chatFixture(t, {
+    getConversation: async id => record(id),
+    saveConversation (value) {
+      writes.push(value)
+      return writes.length === 1 ? first.promise : { success: true, summary: { id: 'alpha', updatedAt: date } }
+    }
+  })
+  const messages = fixture.messages.value
+  fixture.streamingConversationIds.add('alpha')
+  await fixture.navigation.loadConversation('beta')
+  const checkpoint = fixture.storage.saveConversation('alpha', messages, { refreshSidebar: false })
+  const workspace = { tabs: [{ id: 'job', kind: 'project', state: { projectId: 'one' } }] }
+  fixture.storage.updateBackgroundConversationWorkspace('alpha', workspace)
+  fixture.streamingConversationIds.delete('alpha')
+  fixture.backgroundStreamMessages.delete('alpha')
+  const final = fixture.storage.saveConversation('alpha', messages)
+  fixture.storage.releaseConversationContext('alpha')
+  first.reject(new Error('write failed'))
+  await assert.rejects(checkpoint, /write failed/)
+  await final
+  assert.deepEqual(writes[1].workspace, workspace)
+  fixture.storage.updateBackgroundConversationWorkspace('alpha', workspace)
+  await fixture.storage.saveConversation('alpha', messages)
+  assert.equal(writes[2].workspace, undefined, 'a completed stream must no longer own a workspace snapshot')
+})
+
+test('chat IPC snapshots detach nested Vue proxies and share repeated image parts within a save', async t => {
+  let saved
+  const fixture = chatFixture(t, {
+    saveConversation (value) {
+      saved = structuredClone(value)
+      return { success: true, summary: { id: 'alpha', updatedAt: date } }
+    }
+  })
+  const image = ref({ type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'A'.repeat(1024 * 1024) } }).value
+  const input = ref([{ role: 'user', content: [image], blocks: [{ id: 'image', kind: 'content', content: [image] }] }])
+  await fixture.storage.saveConversation('alpha', input.value.slice())
+  image.image_url.url = 'changed'
+  assert.equal(saved.messages[0].content[0], saved.messages[0].blocks[0].content[0])
+  assert.ok(saved.messages[0].content[0].image_url.url.length > 1024 * 1024)
+  assert.ok(!Object.hasOwn(saved, 'workspace'))
+})
+
+test('coding checkpoints keep the same UTF-8 suffix budget without serializing discarded file bodies', async () => {
+  const { capCodingDiffState } = await import('../src/renderer/components/chat/panel/coding-status-storage.ts')
+  const changes = Array.from({ length: 4000 }, (_, i) => ({
+    operation: 'edit', before: 'a'.repeat(400), after: '中文🎨"\n' + i
+  }))
+  const file = { filePath: '目录/文档.md', operationCount: changes.length, changes }
+  const diff = { updatedAt: 42, files: [file] }
+  const last = { ...diff, files: [{ ...file, changes: changes.slice(-3) }] }
+  const bytes = Buffer.byteLength(JSON.stringify(last))
+  assert.deepEqual(capCodingDiffState(diff, bytes), last)
+  assert.deepEqual(capCodingDiffState(diff, bytes - 1).files[0].changes, changes.slice(-2))
+  const other = { ...file, filePath: 'other.md', changes: changes.slice(-1) }
+  assert.deepEqual(capCodingDiffState({ ...diff, files: [file, other] }, bytes), { ...diff, files: [other] })
+  assert.equal(changes.length, 4000)
+})

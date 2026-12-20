@@ -1070,14 +1070,6 @@ fn command_history_insert(id: &str, value: Value) {
     }
 }
 
-/// Per-stream spill bookkeeping: chars already written to the spill file for
-/// `(command_id, field)`. An absent entry means the stream has not overflowed
-/// its inline cap yet.
-fn command_spill_states() -> &'static Mutex<HashMap<(String, &'static str), u64>> {
-    static STATES: OnceLock<Mutex<HashMap<(String, &'static str), u64>>> = OnceLock::new();
-    STATES.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 /// Append `text` to the stream's spill file, creating it on first use. Returns
 /// the file path plus whether the spill byte cap was hit on this write.
 fn spill_command_output(
@@ -1085,14 +1077,11 @@ fn spill_command_output(
     id: &str,
     field: &'static str,
     text: &str,
+    written: &mut u64,
 ) -> Option<(PathBuf, bool)> {
     use std::io::Write;
 
-    let states = command_spill_states();
-    let mut states = states.lock().unwrap();
-    let key = (id.to_string(), field);
-    let written = states.get(&key).copied().unwrap_or(0);
-    if written as u64 >= MAX_COMMAND_SPILL_BYTES {
+    if *written >= MAX_COMMAND_SPILL_BYTES {
         return None;
     }
     std::fs::create_dir_all(dir).ok()?;
@@ -1103,11 +1092,11 @@ fn spill_command_output(
         .open(&path)
         .ok()?;
     let bytes = text.as_bytes();
-    let remaining = (MAX_COMMAND_SPILL_BYTES - written) as usize;
+    let remaining = (MAX_COMMAND_SPILL_BYTES - *written) as usize;
     let capped = bytes.len() > remaining;
     let written_now = if capped { remaining } else { bytes.len() };
     file.write_all(&bytes[..written_now]).ok()?;
-    states.insert(key, written + written_now as u64);
+    *written += written_now as u64;
     Some((path, capped))
 }
 
@@ -1121,6 +1110,7 @@ fn update_command_output(
     chunk: &[u8],
     limit: usize,
     spill_dir: Option<&Path>,
+    spilled_bytes: &mut u64,
 ) {
     let mut history = command_history().lock().unwrap();
     let Some(record) = history.get_mut(id) else {
@@ -1142,16 +1132,12 @@ fn update_command_output(
             // First overflow of this stream writes everything captured so
             // far; later chunks append. Per-stream spill state keeps stdout
             // and stderr independent even though `outputTruncated` is shared.
-            let stream_spilled = command_spill_states()
-                .lock()
-                .unwrap()
-                .contains_key(&(id.to_string(), field));
-            let spill_text: &str = if stream_spilled {
+            let spill_text: &str = if *spilled_bytes > 0 {
                 chunk_text.as_ref()
             } else {
                 next.as_str()
             };
-            match spill_command_output(dir, id, field, spill_text) {
+            match spill_command_output(dir, id, field, spill_text, spilled_bytes) {
                 Some((path, capped)) => {
                     record[format!("{field}File")] = json!(path.display().to_string());
                     if capped {
@@ -1218,11 +1204,21 @@ async fn capture_command_output<R>(
 {
     let mut reader = reader;
     let mut buffer = [0u8; 4096];
+    // Exactly one reader owns each command stream. Its spill counter goes
+    // away on EOF, error or cancellation, even for background commands.
+    let mut spilled_bytes = 0;
     loop {
         match reader.read(&mut buffer).await {
             Ok(0) | Err(_) => break,
             Ok(size) => {
-                update_command_output(&id, field, &buffer[..size], limit, spill_dir.as_deref());
+                update_command_output(
+                    &id,
+                    field,
+                    &buffer[..size],
+                    limit,
+                    spill_dir.as_deref(),
+                    &mut spilled_bytes,
+                );
             }
         }
     }
@@ -3043,6 +3039,30 @@ mod command_status_tests {
 
         let parsed = validate_project_command(r#"C:/tools/npm.cmd test"#).unwrap();
         assert_eq!(parsed.base_command, "npm");
+    }
+
+    #[tokio::test]
+    async fn spill_counters_are_scoped_to_each_reader() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let expected = "abcde".repeat(5_000);
+        for index in 0..2 {
+            let dir = temp.path().join(index.to_string());
+            super::command_history_insert(&id, json!({ "status": "running", "stdout": "" }));
+            super::capture_command_output(
+                expected.as_bytes(),
+                id.clone(),
+                "stdout",
+                5_000,
+                Some(dir.clone()),
+            )
+            .await;
+            let saved = std::fs::read_to_string(dir.join(format!("{id}.stdout.log"))).unwrap();
+            assert_eq!(saved, expected);
+            let record = super::command_history().lock().unwrap().remove(&id).unwrap();
+            assert_eq!(record["stdout"], expected[..5_000]);
+            assert_eq!(record["stdoutTail"], expected[expected.len() - 4_000..]);
+        }
     }
 
     #[tokio::test]

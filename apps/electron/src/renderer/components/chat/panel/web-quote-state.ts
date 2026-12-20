@@ -18,7 +18,21 @@ export interface WebQuoteEntry {
   tag?: string
 }
 
+const MAX_WEB_QUOTES = 128
+const MAX_WEB_QUOTE_BYTES = 4 * 1024 * 1024
 const webQuoteEntries = new Map<string, WebQuoteEntry>()
+let webQuoteBytes = 0
+
+function webQuoteSize (entry: WebQuoteEntry): number {
+  return (entry.url.length + entry.title.length + entry.text.length + (entry.selector?.length || 0)) * 2 + 128
+}
+
+function dropWebQuote (id: string): void {
+  const entry = webQuoteEntries.get(id)
+  if (!entry) return
+  webQuoteEntries.delete(id)
+  webQuoteBytes = Math.max(0, webQuoteBytes - webQuoteSize(entry))
+}
 
 export const WEB_QUOTE_TAG_PATTERN = /\[\[web:([A-Za-z0-9_-]+)(?:\|([^\]]*))?\]\]/g
 
@@ -31,7 +45,14 @@ function excerptLabel (text: string, limit = 18): string {
 /** Parks the captured page content and returns the tag to append to the composer draft. */
 export function addWebQuote (entry: WebQuoteEntry): string {
   const id = `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  dropWebQuote(id)
   webQuoteEntries.set(id, entry)
+  webQuoteBytes += webQuoteSize(entry)
+  while (webQuoteEntries.size > MAX_WEB_QUOTES || webQuoteBytes > MAX_WEB_QUOTE_BYTES) {
+    const oldest = webQuoteEntries.keys().next().value
+    if (oldest === undefined) break
+    dropWebQuote(oldest)
+  }
   const label = excerptLabel(entry.text || entry.title || entry.url)
   return `[[web:${id}|${label}]]`
 }
@@ -41,14 +62,14 @@ export function getWebQuote (id: string): WebQuoteEntry | undefined {
 }
 
 export function removeWebQuote (id: string): void {
-  webQuoteEntries.delete(id)
+  dropWebQuote(id)
 }
 
 /** Drops quote entries whose tag is no longer present in the draft. */
 export function pruneWebQuotes (presentIds: Iterable<string>): void {
   const alive = new Set(presentIds)
   for (const id of webQuoteEntries.keys()) {
-    if (!alive.has(id)) webQuoteEntries.delete(id)
+    if (!alive.has(id)) dropWebQuote(id)
   }
 }
 

@@ -57,6 +57,7 @@ import type { WorkspaceTabControlRequest } from '../../src/shared/workspace-cont
 import type { MCPServerConfig } from '../../src/main/settings/settings-store.js'
 import type { AgentDefinition, AgentGroupDefinition } from '../../src/shared/agent-workspace-types.js'
 import { activeChatSessions, mainState } from './state.js'
+import { onRendererGone } from '../../src/main/renderer-lifetime.js'
 import { waitForToolAuthorization } from '../../src/main/ai-host/agent/tools/user-auth.js'
 import { controlDesktopBot, desktopTaskRows } from './task-link.js'
 import { TerminalManager } from './terminal/terminal-manager.js'
@@ -1055,11 +1056,13 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
     if (!win || win.isDestroyed() || win.webContents.isDestroyed()) throw new Error('No active Electron window for ask_user')
     return await new Promise<JsonRpcResult>((resolve) => {
       let settled = false
+      let detach: (() => void) | undefined
       const finish = (value: JsonRpcResult) => {
         if (settled) return
         settled = true
         ipcMain.removeListener('askUser:response', onResponse)
         win.removeListener('closed', onAbort)
+        detach?.()
         request.signal?.removeEventListener('abort', onAbort)
         clearTimeout(timeout)
         // The native Rust ask_user has its own timeout upstream; when this
@@ -1080,6 +1083,8 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
       const timeout = setTimeout(() => finish(null), 300_000)
       ipcMain.on('askUser:response', onResponse)
       win.once('closed', onAbort)
+      detach = onRendererGone(win.webContents, onAbort)
+      if (settled) return
       request.signal?.addEventListener('abort', onAbort, { once: true })
       if (request.signal?.aborted) return onAbort()
       try {

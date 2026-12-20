@@ -4,8 +4,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
 import os from 'node:os'
 import path from 'node:path'
+import './register-ts-hooks.mjs'
 
 const { DocumentFileWatcher } = await import('../electron/main-process/document-file-watcher.ts')
 
@@ -20,6 +22,41 @@ function waitForChange (watcher, filePath) {
     })
   })
 }
+
+test('renderer exits release only their own document watches, even across repeated reloads', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'doc-watch-'))
+  const watcher = new DocumentFileWatcher()
+  t.after(async () => {
+    watcher.dispose()
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+  const shared = path.join(dir, 'shared.md')
+  const local = path.join(dir, 'local.md')
+  await Promise.all([fs.writeFile(shared, 'shared'), fs.writeFile(local, 'local')])
+  const first = Object.assign(new EventEmitter(), { isDestroyed: () => false })
+  const other = Object.assign(new EventEmitter(), { isDestroyed: () => false })
+
+  assert.equal(watcher.watchFor(other, shared), true)
+  for (let n = 0; n < 120; n++) {
+    watcher.unwatchFor(first, shared)
+    assert.deepEqual(watcher.watchedPaths(), [shared])
+    assert.equal(watcher.watchFor(first, shared), true)
+    assert.equal(watcher.watchFor(first, local), true)
+    assert.equal(watcher.watchFor(first, local), true)
+    watcher.unwatchFor(first, local)
+    assert.equal(first.listenerCount('destroyed'), 1)
+    assert.deepEqual(watcher.watchedPaths(), [shared, local])
+    first.emit(['render-process-gone', 'did-navigate', 'destroyed'][n % 3])
+    assert.deepEqual(watcher.watchedPaths(), [shared])
+    assert.deepEqual(first.eventNames(), [])
+  }
+  watcher.unwatchFor(other, shared)
+  assert.deepEqual(watcher.watchedPaths(), [])
+  assert.deepEqual(other.eventNames(), [])
+  assert.equal(watcher.watchFor(other, local), true)
+  watcher.dispose()
+  assert.deepEqual(other.eventNames(), [])
+})
 
 test('watch emits a debounced change with stat info', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'doc-watch-'))

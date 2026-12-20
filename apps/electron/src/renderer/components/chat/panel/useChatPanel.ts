@@ -7,6 +7,7 @@ import { createChatConversationNavigation } from './conversation-navigation'
 import { createChatConversationStorage } from './conversation-storage'
 import { ensureSharedChatPanelLifecycleBindings } from './lifecycle-bindings'
 import { botWorkspaceId, isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
+import { isSideChatId } from '../../../../shared/conversation-metadata.js'
 import { createLongTermGoalState } from './long-term-goal-state'
 import { createChatMessageSender, type ChatMessageSenderOptions } from './message-sender'
 import { sideChatHostKey } from './side-chat-sessions'
@@ -223,6 +224,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     loadConversations,
     renameConversation,
     rememberConversationContext,
+    releaseConversationContext,
     updateBackgroundConversationWorkspace,
     saveConversationMetadata,
     saveConversation: doSaveConversation,
@@ -249,7 +251,26 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     selectedChannelBindingId,
     shouldUseConversationProviderOverride,
     conversationTargets,
+    streamingConversationIds: streamingConvIds,
     getPinnedContextTitle
+  })
+
+  // A background run can finish without a final write (for example a
+  // replacement whose first save failed). Clean up that path as well.
+  watch([currentConversationId, () => [...streamingConvIds]], ([current], [, previous]) => {
+    for (const id of previous) {
+      if (!streamingConvIds.has(id)) releaseConversationContext(id)
+    }
+    // Full diffs contain both versions of each changed file. Keep recent
+    // results and live runs, and rehydrate older chats from their checkpoints.
+    // Side-chat data is private to the tab and is released on tab close.
+    const ids = new Set([...codingStatusByConversation.keys(), ...codingDiffByConversation.keys()])
+    const idle = [...ids].filter(id => id !== current && !streamingConvIds.has(id) && !isSideChatId(id))
+    const updated = (id: string) => Math.max(codingStatusByConversation.get(id)?.updatedAt ?? 0, codingDiffByConversation.get(id)?.updatedAt ?? 0)
+    for (const id of idle.sort((a, b) => updated(b) - updated(a)).slice(4)) {
+      codingStatusByConversation.delete(id)
+      codingDiffByConversation.delete(id)
+    }
   })
 
   const {
@@ -611,11 +632,16 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   // stop/retry path through shared state instead of duplicating stream logic.
   watch(
     currentConversationId,
-    (conversationId) => {
+    (conversationId, _, onCleanup) => {
       if (!conversationId) return
-      sharedChatPanelState.codingRunActionsByConversation.set(conversationId, {
+      const actions = {
         cancel: () => stopCurrentStream(conversationId),
         retry: () => retryLastUserMessage(conversationId)
+      }
+      const registry = sharedChatPanelState.codingRunActionsByConversation
+      registry.set(conversationId, actions)
+      onCleanup(() => {
+        if (registry.get(conversationId)?.cancel === actions.cancel) registry.delete(conversationId)
       })
     },
     { immediate: true }

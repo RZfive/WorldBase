@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::VecDeque;
 
 /// 事件通知 method 名。
 pub const EVENT_METHOD: &str = "event";
@@ -16,6 +17,24 @@ pub enum SubagentStatus {
     Completed,
     Failed,
     Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TodoStatus {
+    #[serde(rename = "not-started")]
+    NotStarted,
+    #[serde(rename = "in-progress")]
+    InProgress,
+    #[serde(rename = "completed")]
+    Completed,
+}
+
+/// One row of a run's `manage_todo_list` working list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoItem {
+    pub id: i64,
+    pub title: String,
+    pub status: TodoStatus,
 }
 
 /// A replayable snapshot for the parent. Private reasoning, raw arguments and
@@ -86,6 +105,22 @@ pub enum EventKind {
     SubagentUpdate {
         call_id: String,
         task: Box<SubagentProgress>,
+    },
+    /// A delegated agent replaced its working todo list. Published on the
+    /// parent stream so hosts can keep their external todo view in sync.
+    SubagentTodoUpdate {
+        call_id: String,
+        task_id: String,
+        items: Vec<TodoItem>,
+    },
+    /// A delegated agent completed a coding or file-write tool call whose
+    /// result carries the before/after change. Forwarded from the child's
+    /// private stream so the parent hosts can include it in the code diff.
+    SubagentCodingResult {
+        call_id: String,
+        task_id: String,
+        name: String,
+        content: String,
     },
     /// 文本增量。
     Delta {
@@ -226,6 +261,8 @@ impl EventKind {
             EventKind::UserMessage { .. } => "user_message",
             EventKind::Steered { .. } => "steered",
             EventKind::SubagentUpdate { .. } => "subagent_update",
+            EventKind::SubagentTodoUpdate { .. } => "subagent_todo_update",
+            EventKind::SubagentCodingResult { .. } => "subagent_coding_result",
             EventKind::Delta { .. } => "delta",
             EventKind::ThinkingDelta { .. } => "thinking_delta",
             EventKind::ReasoningFallback => "reasoning_fallback",
@@ -252,11 +289,58 @@ impl EventKind {
     }
 }
 
-/// 有序事件总线：每个 stream 一个 Vec 缓冲 + 每条连接/订阅者的分发通道。
+/// Memory bound for one stream. Ordinary chat keeps a bounded replay window;
+/// group, Studio and other ephemeral streams are live-only and use a smaller window.
+pub const MAX_REPLAY_EVENTS: usize = 2_048;
+pub const MAX_REPLAY_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_LIVE_EVENTS: usize = 256;
+pub const MAX_LIVE_BYTES: usize = 2 * 1024 * 1024;
+/// Each live stream allocates this many slots in its broadcast ring up front.
+/// Long desktop sessions create a stream per chat turn, so this is paid for
+/// every retained stream and must stay small; lagging subscribers recover
+/// through `EventBuffer::after` replay.
+pub const BROADCAST_CAPACITY: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EventRetention {
+    #[default]
+    Live,
+    Replay,
+}
+
+struct BufferedFrame {
+    frame: EventFrame,
+    bytes: usize,
+}
+
+fn event_frame_bytes(frame: &EventFrame) -> usize {
+    // Count serialized bytes without allocating another copy of a potentially
+    // multi-megabyte tool result or image just to decide whether to retain it.
+    #[derive(Default)]
+    struct ByteCount(usize);
+    impl std::io::Write for ByteCount {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = ByteCount::default();
+    serde_json::to_writer(&mut count, frame)
+        .map(|_| count.0)
+        .unwrap_or(MAX_REPLAY_BYTES + 1)
+}
+
+/// Ordered event log with a bounded replay window for chats and a smaller
+/// bounded window for live-only streams.
 #[derive(Default)]
 pub struct EventBuffer {
-    frames: Vec<EventFrame>,
+    frames: VecDeque<BufferedFrame>,
     next_seq: u64,
+    total_bytes: usize,
+    retention: EventRetention,
 }
 
 impl EventBuffer {
@@ -264,12 +348,24 @@ impl EventBuffer {
         Self::default()
     }
 
-    /// 追加事件，返回分配的 seq。
+    pub fn for_chat() -> Self {
+        Self {
+            retention: EventRetention::Replay,
+            ..Self::default()
+        }
+    }
+
+    /// Monotonically increasing sequence number, even after bounded eviction.
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    /// Append an event using the capacity policy for this stream.
     pub fn push(&mut self, stream_id: &str, kind: EventKind) -> u64 {
         let seq = self.next_seq;
         self.next_seq += 1;
-        self.frames.push(EventFrame {
-            stream_id: stream_id.to_string(),
+        self.push_frame(EventFrame {
+            stream_id: stream_id.to_owned(),
             seq,
             ts: now_rfc3339(),
             kind,
@@ -277,17 +373,57 @@ impl EventBuffer {
         seq
     }
 
-    /// afterSeq 之后的所有事件（不含 afterSeq 本身；传 -1 表示全量）。
+    /// Append an already-built event, then evict the oldest frames until both
+    /// this stream's frame and byte budgets are respected.
+    pub fn push_frame(&mut self, frame: EventFrame) {
+        let bytes = event_frame_bytes(&frame);
+        self.frames.push_back(BufferedFrame { frame, bytes });
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        let (max_events, max_bytes) = match self.retention {
+            EventRetention::Replay => (MAX_REPLAY_EVENTS, MAX_REPLAY_BYTES),
+            EventRetention::Live => (MAX_LIVE_EVENTS, MAX_LIVE_BYTES),
+        };
+        while self.frames.len() > max_events || self.total_bytes > max_bytes {
+            if !self.evict_oldest() {
+                break;
+            }
+        }
+    }
+
+    fn evict_oldest(&mut self) -> bool {
+        let Some(oldest) = self.frames.pop_front() else {
+            return false;
+        };
+        self.total_bytes = self.total_bytes.saturating_sub(oldest.bytes);
+        true
+    }
+
+    /// afterSeq 之后的保留事件；evicted history cannot be replayed.
     pub fn after(&self, after_seq: i64) -> Vec<EventFrame> {
         self.frames
             .iter()
-            .filter(|f| (f.seq as i64) > after_seq)
-            .cloned()
+            .filter(|entry| (entry.frame.seq as i64) > after_seq)
+            .map(|entry| entry.frame.clone())
             .collect()
     }
 
-    pub fn all(&self) -> &[EventFrame] {
-        &self.frames
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    /// Account for reserved slots as well as payloads. Small token deltas can
+    /// otherwise cost much more in the deque than their serialized size.
+    pub fn retained_bytes(&self) -> usize {
+        self.total_bytes
+            .saturating_add(self.frames.capacity() * std::mem::size_of::<BufferedFrame>())
     }
 }
 
@@ -295,22 +431,49 @@ impl EventBuffer {
 pub struct StreamChannel {
     pub buffer: tokio::sync::Mutex<EventBuffer>,
     pub tx: tokio::sync::broadcast::Sender<EventFrame>,
+    last_activity: std::sync::atomic::AtomicU64,
 }
 
 impl StreamChannel {
     pub fn new() -> Self {
-        let (tx, _rx) = tokio::sync::broadcast::channel(1024);
+        Self::with_retention(EventRetention::Live)
+    }
+
+    pub fn for_chat() -> Self {
+        Self::with_retention(EventRetention::Replay)
+    }
+
+    fn with_retention(retention: EventRetention) -> Self {
+        let (tx, _rx) = tokio::sync::broadcast::channel(BROADCAST_CAPACITY);
         Self {
-            buffer: tokio::sync::Mutex::new(EventBuffer::new()),
+            buffer: tokio::sync::Mutex::new(match retention {
+                EventRetention::Replay => EventBuffer::for_chat(),
+                EventRetention::Live => EventBuffer::new(),
+            }),
             tx,
+            last_activity: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
+    pub fn touch(&self) {
+        self.last_activity
+            .store(now_millis(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn last_activity(&self) -> u64 {
+        self.last_activity
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub async fn publish(&self, stream_id: &str, kind: EventKind) -> u64 {
-        let seq = {
-            let mut buf = self.buffer.lock().await;
-            buf.push(stream_id, kind.clone())
-        };
+        self.touch();
+        let mut buf = self.buffer.lock().await;
+        // Most desktop streams only have the global Hub subscriber. Avoid a
+        // second payload clone and timestamp for an unused local broadcast.
+        if self.tx.receiver_count() == 0 {
+            return buf.push(stream_id, kind);
+        }
+        let seq = buf.push(stream_id, kind.clone());
         let _ = self.tx.send(EventFrame {
             stream_id: stream_id.into(),
             seq,
@@ -321,6 +484,7 @@ impl StreamChannel {
     }
 
     pub async fn replay(&self, after_seq: i64) -> Vec<EventFrame> {
+        self.touch();
         self.buffer.lock().await.after(after_seq)
     }
 
@@ -329,9 +493,17 @@ impl StreamChannel {
     /// produced by that run, even when several runs intentionally share one
     /// parent stream (native group deliberation).
     pub async fn latest_seq(&self) -> i64 {
+        self.touch();
         let buffer = self.buffer.lock().await;
         buffer.next_seq as i64 - 1
     }
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+        .unwrap_or(0)
 }
 
 impl Default for StreamChannel {
@@ -339,6 +511,7 @@ impl Default for StreamChannel {
         Self::new()
     }
 }
+
 
 pub fn now_rfc3339() -> String {
     // 避免在 protocol 引入 chrono：用 std 时间手工格式化 RFC3339 (UTC)。
@@ -466,5 +639,38 @@ mod tests {
         );
         let decoded: EventKind = serde_json::from_value(value).unwrap();
         assert_eq!(decoded.type_name(), "host_event");
+    }
+
+    #[test]
+    fn live_event_buffer_evicts_old_frames_and_keeps_latest_seq() {
+        let mut buf = EventBuffer::new();
+        for index in 0..(MAX_LIVE_EVENTS + 32) {
+            buf.push("live", EventKind::Delta { text: format!("t{index}") });
+        }
+        assert_eq!(buf.len(), MAX_LIVE_EVENTS);
+        assert!(buf.bytes() <= MAX_LIVE_BYTES);
+        assert_eq!(buf.next_seq(), (MAX_LIVE_EVENTS + 32) as u64);
+        let replay = buf.after(-1);
+        assert_eq!(replay.len(), MAX_LIVE_EVENTS);
+        assert_eq!(replay.first().unwrap().seq, 32);
+    }
+
+    #[test]
+    fn chat_event_buffer_is_capped_by_frames_and_bytes() {
+        let mut buf = EventBuffer::for_chat();
+        for index in 0..(MAX_REPLAY_EVENTS + 64) {
+            buf.push("chat", EventKind::Delta { text: format!("frame-{index}") });
+        }
+        assert_eq!(buf.len(), MAX_REPLAY_EVENTS);
+        assert!(buf.bytes() <= MAX_REPLAY_BYTES);
+        let replay = buf.after(-1);
+        assert_eq!(replay.first().unwrap().seq, 64);
+
+        let mut large = EventBuffer::for_chat();
+        for _ in 0..32 {
+            large.push("chat", EventKind::Delta { text: "x".repeat(256 * 1024) });
+        }
+        assert!(large.bytes() <= MAX_REPLAY_BYTES);
+        assert!(large.len() < 32);
     }
 }

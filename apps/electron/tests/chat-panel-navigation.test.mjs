@@ -912,3 +912,74 @@ test('a slow save puts a new chat at the top of its folder without moving the fo
   await flush()
   assert.deepEqual(placement(), ['outside', ['folder', [record.id, 'chat']]])
 })
+
+test('navigation releases old diagnostic callbacks and keeps only live, current and recent diffs', async t => {
+  const { state } = await mountChat(t, { getConversation: async id => ({ id, messages: [] }) })
+  const { codingRunActionsByConversation: actions, codingDiffByConversation: diffs,
+    codingStatusByConversation: statuses, streamingConversationIds: running } = sharedChatPanelState
+  t.after(() => { diffs.clear(); statuses.clear() })
+  running.add('busy')
+  diffs.set('busy', { files: [], updatedAt: 1 })
+  for (let index = 1; index <= 40; index++) {
+    const id = 'history-' + index
+    await state.loadConversation(id)
+    statuses.set(id, { phase: 'complete', updatedAt: 10 + index })
+    diffs.set(id, { files: [], updatedAt: 10 + index })
+    assert.deepEqual([...actions.keys()], [id])
+  }
+  assert.equal(statuses.size, 5)
+  assert.equal(diffs.size, 6)
+  assert.ok(diffs.has('busy'))
+  running.delete('busy')
+  await flush()
+  assert.ok(!diffs.has('busy'))
+  state.newConversation()
+  await flush()
+  assert.equal(actions.size, 0)
+  assert.equal(diffs.size, 4)
+})
+
+test('opening the oldest parked view does not evict its own draft when the cache is full', async t => {
+  const { state } = await mountChat(t, { getConversation: async id => ({ id, messages: [] }) })
+  for (let index = 0; index <= 12; index++) {
+    await state.loadConversation('draft-' + index)
+    state.inputText = 'pending ' + index
+  }
+  await state.loadConversation('draft-0')
+  assert.equal(state.inputText, 'pending 0')
+  await state.loadConversation('draft-12')
+  assert.equal(state.inputText, 'pending 12')
+})
+
+test('a parked unsaved editor survives view eviction and is only released on confirmed successful deletion', async t => {
+  const { isWorkspaceTabDirty, setWorkspaceTabDirty } = await import('../src/renderer/components/workspace/workspace-store.ts')
+  let deleted = false
+  const removed = []
+  const { state } = await mountChat(t, {
+    getConversation: async id => ({ id, messages: [] }),
+    deleteConversation: async id => { removed.push(id); return deleted }
+  })
+  await state.loadConversation('chat')
+  const editor = { id: 'edited', kind: 'document', title: 'Notes', state: { filePath: '/notes.md' } }
+  workspaceStore.tabs.value = [editor]
+  setWorkspaceTabDirty(editor.id, true)
+  t.after(() => setWorkspaceTabDirty(editor.id, false))
+  for (let index = 0; index < 20; index++) {
+    state.inputText = 'remember me'
+    await state.loadConversation('other-' + index)
+  }
+  await state.loadConversation('chat')
+  assert.equal(workspaceStore.tabs.value[0]?.id, editor.id)
+  await state.loadConversation('other')
+  window.confirm = () => false
+  await state.deleteConversation('chat')
+  assert.deepEqual(removed, [])
+  assert.ok(isWorkspaceTabDirty(editor.id))
+  window.confirm = () => true
+  await state.deleteConversation('chat')
+  assert.ok(isWorkspaceTabDirty(editor.id))
+  deleted = true
+  await state.deleteConversation('chat')
+  assert.deepEqual(removed, ['chat', 'chat'])
+  assert.equal(isWorkspaceTabDirty(editor.id), false)
+})

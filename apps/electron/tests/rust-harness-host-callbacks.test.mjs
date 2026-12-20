@@ -1499,6 +1499,209 @@ function permissionClient (onPermissionRequest) {
   return client
 }
 
+test('scheduler runs never fill the chat backlog, including during chat.send, but still reach the host', async () => {
+  const requests = []
+  const replies = []
+  const events = []
+  const usage = []
+  const client = new RustHarnessClient({
+    workspace: process.cwd(), dataDir: os.tmpdir(),
+    onEvent: (_session, frame) => events.push(frame.kind),
+    onHostRequest: request => { requests.push(request.requestKind); return { success: true } },
+    onUsage: record => usage.push(record)
+  })
+  client.start = async () => {}
+  client.syncSettings = async () => {
+    client.handleEvent({ streamId: 'before-send', kind: 'delta' })
+    assert.equal(client.backlog.size, 0)
+  }
+  client.ensureConversation = async () => {}
+  client.respondHost = async (id, result) => { replies.push([id, result]) }
+  client.request = async method => {
+    assert.equal(method, 'chat.send')
+    for (let i = 0; i < 1_000; i++) {
+      const streamId = `schedule-task-${i}`
+      for (const kind of ['delta', 'tool_result', 'assistant_message', 'done']) client.handleEvent({ streamId, kind })
+    }
+    client.handleLine(JSON.stringify({ method: 'event', params: { streamId: 'schedule-task-1', kind: 'usage', inputTokens: 5 } }))
+    for (const [streamId, requestKind] of [['schedule-task-1', 'scheduler.progress'], ['worldbase-scheduler-task', 'scheduler.report']]) {
+      client.handleEvent({ streamId, kind: 'host_request', requestId: requestKind, requestKind, payload: {} })
+    }
+    assert.deepEqual(requests, ['scheduler.progress', 'scheduler.report'])
+    assert.equal(client.backlog.size, 0)
+    client.handleEvent({ streamId: 'chat', kind: 'done' })
+    return { streamId: 'chat' }
+  }
+  await client.chatStream('s', 'conversation', 'hello')
+  assert.deepEqual(replies, requests.map(id => [id, { success: true }]))
+  assert.equal(usage.length, 1)
+  assert.deepEqual(events, ['done'])
+  assert.equal(client.hasSession('s'), false)
+})
+
+function earlyTool (streamId, requestId) {
+  return { streamId, kind: 'host_request', requestId, requestKind: 'tool.execute', payload: { name: 'echo', args: {} } }
+}
+
+test('a saturated queue of protected frames cannot leave a tool or a chat awaiting a lost terminal', async () => {
+  const client = permissionClient()
+  const events = []
+  const replies = []
+  client.respondHost = async (id, result) => { replies.push([id, result]) }
+  client.request = async () => {
+    for (let i = 0; i < 512; i++) client.handleEvent({ streamId: `other-${i}`, kind: 'done' })
+    client.handleEvent(earlyTool('chat', 'full'))
+    client.handleEvent({ streamId: 'chat', kind: 'done' })
+    assert.equal(client.backlog.size, 512)
+    return { streamId: 'chat' }
+  }
+  await client.chatStream('s', 'chat', 'hello', {}, frame => events.push(frame))
+  assert.equal(replies.length, 1)
+  assert.ok(replies[0][1].error)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].kind, 'error')
+  assert.match(events[0].message, /overflow/)
+  assert.equal(client.hasSession('s'), false)
+  assert.equal(client.backlog.size, 0)
+  assert.equal(client.backlog.bytes, 0)
+})
+
+test('overlapping starts claim only their own early events and reject abandoned tools exactly once', async () => {
+  const client = permissionClient()
+  const replies = []
+  const seen = []
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const sent = Promise.withResolvers()
+  client.respondHost = async (id, result) => { replies.push([id, result]) }
+  client.request = async (_method, { conversationId }) => {
+    if (conversationId === 'a') {
+      client.handleEvent(earlyTool('b', 'before-b'))
+      client.handleEvent(earlyTool('a:subagent:1:' + 'c'.repeat(32), 'child'))
+      sent.resolve()
+      return first.promise
+    }
+    client.handleEvent({ streamId: 'b', kind: 'delta', text: 'hello' })
+    client.handleEvent({ streamId: 'b', kind: 'error', message: 'early failure' })
+    client.handleEvent(earlyTool('b', 'after-terminal'))
+    client.handleEvent(earlyTool('unclaimed', 'orphan'))
+    return second.promise
+  }
+  const failed = client.chatStream('one', 'a', 'first')
+  await sent.promise
+  const started = client.chatStream('two', 'b', 'second', {}, frame => seen.push(frame.kind))
+  await new Promise(resolve => setImmediate(resolve))
+  first.reject(new Error('send failed'))
+  await assert.rejects(failed, /send failed/)
+  assert.deepEqual(replies.map(([id]) => id), ['before-b', 'child'])
+  second.resolve({ stream_id: 'b' })
+  await started
+  client.handleEvent({ streamId: 'b', kind: 'done' })
+  client.handleEvent({ streamId: 'unknown', kind: 'delta' })
+  client.handleEvent(earlyTool('b', 'late'))
+  assert.deepEqual(seen, ['delta', 'error'])
+  assert.deepEqual(replies.map(([id]) => id).sort(), ['after-terminal', 'before-b', 'child', 'late', 'orphan'])
+  assert.ok(replies.every(([, result]) => result.error))
+  assert.equal(client.hasSession('one'), false)
+  assert.equal(client.hasSession('two'), false)
+  assert.equal(client.backlog.size, 0)
+})
+
+test('Studio releases the startup window at binding, on invalid results and on early errors', async () => {
+  const client = permissionClient()
+  client.request = async () => {
+    client.handleEvent({ streamId: 'old', kind: 'delta' })
+    return {}
+  }
+  await assert.rejects(client.studioGenerate({}), /stream id/)
+  assert.equal(client.backlog.size, 0)
+  client.request = async () => {
+    client.handleEvent({ streamId: 'studio', kind: 'error', message: 'generation failed' })
+    return { streamId: 'studio' }
+  }
+  await assert.rejects(client.studioGenerate({}), /generation failed/)
+  client.request = async () => ({ streamId: 'studio' })
+  const result = client.studioGenerate({})
+  await new Promise(resolve => setImmediate(resolve))
+  client.handleEvent({ streamId: 'unknown', kind: 'assistant_message' })
+  client.handleEvent({ streamId: 'studio', kind: 'done' })
+  assert.equal(client.backlog.size, 0)
+  assert.deepEqual(await result, { streamId: 'studio', entries: [] })
+  assert.equal(client.handlers.size, 0)
+})
+
+test('global startup frame and UTF-8 byte limits protect early tools and terminal events', async () => {
+  const client = permissionClient()
+  const replies = []
+  const events = []
+  const text = '中'.repeat(400_000)
+  client.respondHost = async (id, result) => { replies.push([id, result]) }
+  client.request = async () => {
+    for (const streamId of ['one', 'two']) {
+      client.handleLine(JSON.stringify({ method: 'event', params: { streamId, kind: 'delta', text } }))
+    }
+    assert.equal(client.backlog.size, 1, 'two 1.2 MB frames must not both fit')
+    for (let i = 0; i < 2_000; i++) client.handleEvent({ streamId: `noise-${i}`, kind: 'delta' })
+    assert.equal(client.backlog.size, 512)
+    client.handleEvent({ ...earlyTool('chat', 'oversized'), payload: { text: text + text } })
+    client.handleEvent(earlyTool('chat', 'early'))
+    client.handleEvent({ streamId: 'chat', kind: 'assistant_message', content: 'answer' })
+    client.handleEvent({ streamId: 'chat', kind: 'done' })
+    assert.ok(client.backlog.size <= 512)
+    assert.ok(client.backlog.bytes <= 2 * 1024 * 1024)
+    return { streamId: 'chat' }
+  }
+  await client.chatStream('s', 'chat', 'hello', {
+    customTools: [{ definition: { name: 'echo', description: 'Echo', parameters: {} }, handler: async () => 'ok' }]
+  }, frame => events.push(frame.kind))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(events, ['host_request', 'assistant_message', 'done'])
+  assert.deepEqual(replies.map(([id]) => id), ['oversized', 'early'])
+  assert.ok(replies[0][1].error)
+  assert.equal(replies[1][1], 'ok')
+  assert.equal(client.hasSession('s'), false)
+  assert.equal(client.backlog.size, 0)
+  assert.equal(client.backlog.bytes, 0)
+})
+
+test('expired tools are refused and a lost terminal fails only its owner, not a concurrent chat', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const client = permissionClient()
+  const replies = []
+  const ended = []
+  const live = []
+  const gate = Promise.withResolvers()
+  const permissions = []
+  client.callRunning = async (method, params) => { permissions.push([method, params]) }
+  client.respondHost = async (id, result) => { replies.push([id, result]) }
+  client.request = async (_method, { conversationId }) => {
+    await gate.promise
+    return { streamId: conversationId }
+  }
+  const one = client.chatStream('one', 'expired', 'hello', {}, frame => ended.push(frame))
+  const two = client.chatStream('two', 'live', 'hello', {}, frame => live.push(frame.kind))
+  await new Promise(resolve => setImmediate(resolve))
+  client.handleEvent(earlyTool('expired', 'tool'))
+  client.handleEvent({ streamId: 'expired', kind: 'permission_request', managed: true, requestId: 'approval' })
+  client.handleEvent({ streamId: 'expired', kind: 'done' })
+  assert.equal(client.backlog.size, 3)
+  t.mock.timers.tick(5_001)
+  assert.equal(client.backlog.size, 0)
+  assert.equal(replies.length, 1)
+  const [[id, result]] = replies
+  assert.equal(id, 'tool')
+  assert.ok(result.error)
+  assert.deepEqual(permissions, [['chat.respond', { requestId: 'approval', allow: false }]])
+  gate.resolve()
+  await Promise.all([one, two])
+  assert.equal(ended.length, 1)
+  assert.equal(ended[0].kind, 'error')
+  assert.match(ended[0].message, /expired/)
+  assert.equal(client.hasSession('one'), false)
+  client.handleEvent({ streamId: 'live', kind: 'done' })
+  assert.deepEqual(live, ['done'])
+})
+
 test('duplicate session and stream IDs cannot replace another live chat handler', async () => {
   const client = permissionClient()
   const seen = []
@@ -2781,6 +2984,70 @@ test('select_work_mode activates coding events for a following generic write', a
   assert.equal(diffs.at(-1).files[0].changes[0].after, 'const a = 2;\n')
 })
 
+test('subagent todo updates and file edits reach the parent todo and code diff', async () => {
+  const root = 'sync-stream'
+  const taskId = root + ':subagent:1:' + 'a'.repeat(32)
+  const client = {
+    ...createNativeToolClient(['manage_todo_list', 'write_workspace_file', 'coding_edit']),
+    async chatStream (_sessionId, _conversationId, _text, _options, onFrame) {
+      onFrame({
+        streamId: root, kind: 'subagent_todo_update', callId: 'batch', taskId,
+        items: [{ id: 1, title: 'Plan', status: 'in-progress' }, { id: 2, title: 'Ship', status: 'completed' }]
+      })
+      onFrame({
+        streamId: root, kind: 'subagent_todo_update', callId: 'batch', taskId,
+        items: [{ id: 1, title: 'Bad status', status: 'pending' }]
+      })
+      onFrame({
+        streamId: root, kind: 'subagent_coding_result', callId: 'batch', taskId,
+        name: 'write_workspace_file',
+        content: JSON.stringify({
+          success: true,
+          file_path: 'src/main.ts',
+          before_content: '',
+          after_content: 'const a = 1;\n',
+          content_truncated: false
+        })
+      })
+      onFrame({
+        streamId: root, kind: 'subagent_coding_result', callId: 'batch', taskId,
+        name: 'coding_edit',
+        content: JSON.stringify({
+          changed: true,
+          operation: 'replace',
+          filePath: 'src/extra.ts',
+          before: 'old',
+          after: 'new'
+        })
+      })
+      onFrame({ streamId: root, kind: 'subagent_todo_update', callId: 'batch', taskId, items: [] })
+      onFrame({ streamId: root, kind: 'done', stopReason: 'completed' })
+      return { streamId: root }
+    }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const events = []
+  for await (const event of engine.chatStream([{ role: 'user', content: 'Sync delegated work' }])) {
+    events.push(event)
+  }
+  assert.deepEqual(events.filter(event => event.type === 'todo_update').map(event => event.items), [
+    [{ id: 1, title: 'Plan', status: 'in-progress' }, { id: 2, title: 'Ship', status: 'completed' }],
+    []
+  ])
+  const diffs = events.filter(event => event.type === 'coding_diff').map(event => event.diff)
+  assert.equal(diffs.length, 2)
+  assert.deepEqual(diffs.at(-1).files.map(file => file.filePath), ['src/main.ts', 'src/extra.ts'])
+  assert.deepEqual(diffs.at(-1).files[0].changes[0], {
+    operation: 'write', before: '', after: 'const a = 1;\n'
+  })
+  assert.deepEqual(diffs.at(-1).files[1].changes[0], {
+    operation: 'replace', before: 'old', after: 'new'
+  })
+  const statuses = events.filter(event => event.type === 'coding_status').map(event => event.status)
+  assert.equal(statuses.at(-1).phase, 'edit')
+  assert.deepEqual(statuses.at(-1).changedFiles, ['src/main.ts', 'src/extra.ts'])
+})
+
 test('cancelled coding runs map to a blocked cancelled status stream event', async () => {
   const client = {
     ...createNativeToolClient([{
@@ -2827,6 +3094,60 @@ test('cancelled coding runs map to a blocked cancelled status stream event', asy
   assert.equal(statuses.at(-1).stopReason, 'cancelled')
   assert.equal(statuses.at(-1).verificationAttempts, 1)
   assert.equal(statuses.at(-1).diagnostics[0].code, 'TS2304')
+})
+
+test('abandoning a chat iterator stops only its own running stream and ignores late frames', async () => {
+  const stopped = []
+  const progress = []
+  let send
+  const client = {
+    ...createNativeToolClient(),
+    async stopSession (id) { stopped.push(id) },
+    async chatStream (id, _conversation, _text, _options, onFrame) {
+      if (id === 'duplicate') throw new Error('duplicate session')
+      send = onFrame
+      onFrame({ kind: 'delta', text: 'first' })
+      if (id === 'complete') onFrame({ kind: 'done' })
+      return { streamId: id }
+    }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const stream = sessionId => engine.chatStream(
+    [{ role: 'user', content: 'hello' }],
+    stage => progress.push(stage),
+    { sessionId }
+  )
+  const abandoned = stream('unfinished')
+  assert.equal((await abandoned.next()).value.content, 'first')
+  await abandoned.return()
+  send({ kind: 'progress', stage: 'late' })
+  assert.deepEqual(progress, [])
+  const complete = stream('complete')
+  await complete.next()
+  await complete.return()
+  await assert.rejects(stream('duplicate').next(), /duplicate/)
+  assert.deepEqual(stopped, ['unfinished'])
+})
+
+test('a pending project write keeps only its original project ID for the preview', async () => {
+  const client = {
+    ...createNativeToolClient([{ name: 'write_project_file', electronNative: true }]),
+    workspaceDir: process.cwd(),
+    async chatStream (_id, _conversation, _text, _options, onFrame) {
+      const args = { project_id: 'original', content: 'data' }
+      onFrame({ kind: 'tool_call', call_id: 'call', name: 'write_project_file', args })
+      args.project_id = 'changed'
+      onFrame({ kind: 'tool_result', call_id: 'call', name: 'write_project_file', content: '{"file_path":"hello.md"}' })
+      onFrame({ kind: 'done' })
+      return { streamId: 'project-write' }
+    }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const previews = []
+  for await (const event of engine.chatStream([{ role: 'user', content: 'write' }])) {
+    if (event.type === 'file_preview_start') previews.push(event.filePath)
+  }
+  assert.deepEqual(previews, [path.join(process.cwd(), 'original', 'hello.md')])
 })
 
 test('an aborted run reports the signal reason even when the stream ends aborted', async () => {
@@ -3170,6 +3491,24 @@ test('host capability invoke keeps one response per callId', async () => {
   assert.equal(second.errorCode, 'duplicate_call_id')
   assert.equal(second.output.code, 'duplicate_call_id')
   assert.equal(calls.notifications.length, 1)
+})
+
+test('host capability duplicate detection retains only the most recent IDs', async () => {
+  const registry = createHostCapabilityRegistry({
+    handlers: {
+      'host.notification.show': async () => ({ body: 'a'.repeat(32_000) })
+    }
+  })
+  const invoke = index => registry.invoke(hostCapabilityEnvelope({
+    registeredHostCapabilityId: 'host.notification.show',
+    callId: 'request-' + index,
+    input: { body: 'test' }
+  }))
+  for (let i = 0; i < 520; i++) assert.equal((await invoke(i)).status, 'ok')
+  assert.equal(registry.completed.size, 512)
+  assert.ok([...registry.completed].every(id => typeof id === 'string'))
+  assert.equal((await invoke(8)).errorCode, 'duplicate_call_id')
+  assert.equal((await invoke(7)).status, 'ok')
 })
 
 test('host capability invoke caps output and never leaks handler errors', async () => {

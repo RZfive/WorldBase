@@ -1,4 +1,5 @@
 import { type BrowserWindow, ipcMain } from 'electron'
+import { onRendererGone } from '../../../renderer-lifetime.js'
 import type { SessionState } from '../agent-core.js'
 
 /**
@@ -35,7 +36,7 @@ export async function requestUserQuestions (
   questions: AskUserQuestion[]
 ): Promise<AskUserAnswer[] | null> {
   const win = getMainWindow?.() ?? null
-  if (!win || win.isDestroyed()) return null
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return null
 
   return new Promise((resolve) => {
     const requestId = `ask_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
@@ -50,8 +51,10 @@ export async function requestUserQuestions (
     let abortSignal: AbortSignal | undefined
     let abortListener: (() => void) | null = null
     let timeout: NodeJS.Timeout | null = null
+    let detach: (() => void) | undefined
 
     function cleanup () {
+      detach?.()
       if (handler) {
         ipcMain.removeListener('askUser:response', handler)
         handler = null
@@ -74,8 +77,10 @@ export async function requestUserQuestions (
       // requests after its own timeout and the model keeps running, so a
       // panel left on screen would collect answers no one reads. Tell the
       // renderer to drop it whenever we settle without a user reply.
-      if (answers === null && win && !win.isDestroyed()) {
-        win.webContents.send('askUser:cancelled', { requestId })
+      if (answers === null && win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        try {
+          win.webContents.send('askUser:cancelled', { requestId })
+        } catch { /* renderer already disconnected */ }
       }
       resolve(answers)
     }
@@ -85,6 +90,8 @@ export async function requestUserQuestions (
       finish(data.answers)
     }
     ipcMain.on('askUser:response', handler)
+    detach = onRendererGone(win.webContents, () => finish(null))
+    if (settled) return
 
     abortSignal = getAbortSignal?.()
     if (abortSignal?.aborted) {

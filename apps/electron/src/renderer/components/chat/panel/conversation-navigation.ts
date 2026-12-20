@@ -7,6 +7,7 @@ import { rawOnlineGroupId } from './online-group-catalog'
 import { getPinnedAgentConversation, getPinnedGroupConversation } from './provider-utils'
 import { DEFAULT_REASONING_STRENGTH } from './shared-state'
 import { clearConversationSteering } from './steering-queue'
+import { releaseDraftQuotes } from './message-sender'
 import { addPluginTask, NEW_PLUGIN_ID } from './plugin-task-state'
 import {
   activateWorkspaceTab,
@@ -18,10 +19,16 @@ import {
   discardSideChatTabs,
   ensureWorkspaceTab,
   isConversationOnlyTab,
+  isWorkspaceTabDirty,
+  parkedWorkspaceEditors,
   parkSideChatTabs,
+  parkWorkspaceEditors,
+  releaseDocumentTab,
   removeWorkspaceTab,
   resetWorkspaceState,
   restoreSideChatTabs,
+  restoreWorkspaceEditor,
+  unlinkWorkspaceEditors,
   workspaceStore
 } from '../../workspace/workspace-store'
 import type {
@@ -38,6 +45,14 @@ import type {
 import type { SaveConversationOptions } from './conversation-storage'
 
 const RECENT_LOCAL_ROOM_LIMIT = 3
+const PARKED_VIEW_LIMIT = 12
+
+interface ParkedConversationView {
+  visible: boolean
+  input: string
+  workspace?: ConversationWorkspaceState
+  sideChats?: ReturnType<typeof parkSideChatTabs>
+}
 
 interface ChatConversationNavigationOptions {
   t: ComposerTranslation
@@ -124,12 +139,25 @@ export function createChatConversationNavigation (options: ChatConversationNavig
   const navigationVersion = ref(0)
   // UI state stays in this window. Tab changes may not have been saved yet,
   // and switching views must not trigger a full conversation write.
-  const parkedViews = new Map<string, {
-    visible: boolean
-    input: string
-    workspace?: ConversationWorkspaceState
-    sideChats?: ReturnType<typeof parkSideChatTabs>
-  }>()
+  const parkedViews = new Map<string, ParkedConversationView>()
+  function discardParkedView (id: string): void {
+    const view = parkedViews.get(id)
+    if (!view) return
+    parkedViews.delete(id)
+    discardSideChatTabs(view.sideChats)
+    releaseDraftQuotes(view.input)
+  }
+  function rememberParkedView (conversationId: string, view: ParkedConversationView, destination: string | null): void {
+    parkedViews.delete(conversationId)
+    parkedViews.set(conversationId, view)
+    while (parkedViews.size > PARKED_VIEW_LIMIT) {
+      // Evicting a live side chat would abort the user's running task.
+      const oldestId = [...parkedViews.keys()].find(id => id !== destination &&
+        !parkedViews.get(id)?.sideChats?.tabs.some(({ tab }) => streamingConversationIds.has(tab.id)))
+      if (oldestId === undefined) break
+      discardParkedView(oldestId)
+    }
+  }
   // Keep references to a few settled rooms, never copies of their attachments.
   // Running rooms have their own live backgroundStreamMessages.
   const recentRooms = new Map<string, { groupId: string; updatedAt: string; messages: ChatMessage[] }>()
@@ -147,7 +175,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
   }
 
   function beginNavigation (conversationId: string | null, goal = false): number {
-    stashCurrentConversationForNavigation()
+    stashCurrentConversationForNavigation(conversationId)
     loadedWithWorkspace = false
     navigationVersion.value++
     if (!goal) selectedLongTermGoalId.value = null
@@ -177,11 +205,13 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     return value.agentId || getDefaultAgentId()
   }
 
-  function stashCurrentConversationForNavigation (): void {
+  function stashCurrentConversationForNavigation (destination: string | null): void {
     const conversationId = currentConversationId.value
+    parkWorkspaceEditors(conversationId)
     if (!conversationId) {
       // A draft without a main conversation id has no view we can return to.
       discardSideChatTabs(parkSideChatTabs())
+      releaseDraftQuotes(inputText.value)
       return
     }
     if (conversationDetailState.value === 'loading' || conversationDetailState.value === 'error') return
@@ -201,14 +231,14 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     const workspace = buildCurrentWorkspaceState()
     const sideChats = parkSideChatTabs()
     if (sideChats || workspaceStore.visible.value || inputText.value || (!streaming && (workspace || loadedWithWorkspace))) {
-      parkedViews.set(conversationId, {
+      rememberParkedView(conversationId, {
         visible: workspaceStore.visible.value,
         input: inputText.value,
         sideChats,
         // A running stream can still change its own tabs in the background.
         // Keep an explicitly emptied strip distinct from a first visit.
         workspace: streaming ? undefined : workspace ?? { tabs: [], width: workspaceStore.width.value }
-      })
+      }, destination)
     }
     if (!streaming) return
 
@@ -311,9 +341,9 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     const prompt = isUpdate
       ? t('chatUi.pluginAuthoringUpdatePrompt')
       : t('chatUi.pluginAuthoringCreatePrompt')
-    const tag = addPluginTask({ id: pluginId, name })
     const conversationId = generateId()
     const version = beginNavigation(conversationId)
+    const tag = addPluginTask({ id: pluginId, name })
     targetProjectId.value = null
     selectedAgentId.value = getDefaultAgentId()
     syncProviderSelectionForAgent(selectedAgentId.value)
@@ -444,6 +474,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
         ('documentWorkspace' in conversation && conversation.documentWorkspace))
       if (parked?.workspace) applyWorkspaceState(parked.workspace)
       else applyWorkspaceState(conversation.workspace, conversation)
+      for (const tab of parkedWorkspaceEditors(conversationId)) restoreWorkspaceEditor(tab)
       restoreSideChatTabs(parked?.sideChats)
       workspaceStore.visible.value = Boolean(parked?.visible)
       setConversationTarget(conversationId, targetProjectId.value)
@@ -487,11 +518,14 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     for (const id of ids) {
       clearConversationSteering(id)
       recentRooms.delete(id)
-      discardSideChatTabs(parkedViews.get(id)?.sideChats)
-      parkedViews.delete(id)
+      discardParkedView(id)
       backgroundStreamMessages.delete(id)
       clearConversationUnread(id)
-      if (deleted) conversationTargets.delete(id)
+      if (deleted) {
+        conversationTargets.delete(id)
+        setConversationProject(id, null)
+        unlinkWorkspaceEditors(id)
+      }
     }
     await loadConversations()
   }
@@ -500,7 +534,15 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     if (streamingConversationIds.has(conversationId)) throw new Error(t('chatUi.stopBeforeDeletingConversation'))
     const isRoom = Boolean(conversations.value.find(conversation => conversation.id === conversationId)?.groupId ||
       (currentConversationId.value === conversationId && selectedGroupId.value))
+    // Deleting a room's history leaves its document workspace intact.
+    const editors = isRoom ? [] : currentConversationId.value === conversationId
+      ? workspaceStore.tabs.value.filter(tab => tab.kind === 'document' && isWorkspaceTabDirty(tab.id))
+      : parkedWorkspaceEditors(conversationId)
+    if (editors.length && !window.confirm(t('chatUi.sidebarWorkDiscard', {
+      names: editors.map(tab => tab.title || tab.state?.fileName || tab.state?.filePath || tab.id).join('\n')
+    }))) return false
     if (!await deleteSavedConversation(conversationId, source)) return false
+    for (const tab of editors) releaseDocumentTab(tab.id)
     clearConversationSteering(conversationId)
     recentRooms.delete(conversationId)
     if (!isRoom) conversationTargets.delete(conversationId)
@@ -510,8 +552,8 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       if (isRoom) resetCurrentRoomMessages()
       else newConversation()
     }
-    discardSideChatTabs(parkedViews.get(conversationId)?.sideChats)
-    parkedViews.delete(conversationId)
+    if (!isRoom) unlinkWorkspaceEditors(conversationId)
+    discardParkedView(conversationId)
     await loadConversations()
     return true
   }

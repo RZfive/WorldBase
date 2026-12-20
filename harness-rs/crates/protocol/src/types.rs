@@ -171,7 +171,7 @@ pub struct ChatMessage {
 /// 文本和图片是跨客户端公开的内容块。Thinking/redacted-thinking 是 provider
 /// 私有的、不可展示的 Anthropic continuation 块；它们仍需落库，才能在 Rust
 /// app-server 重启后把签名/密文原样发回 Messages API。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChatContentPart {
     Text {
@@ -192,13 +192,13 @@ pub enum ChatContentPart {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageUrl {
     pub url: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallRecord {
     pub id: String,
@@ -206,7 +206,7 @@ pub struct ToolCallRecord {
     pub args: Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolResultRecord {
     pub tool_call_id: String,
@@ -1527,8 +1527,13 @@ pub struct GroupSessionMeta {
     /// state inspectable through `group.get` as well.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub board_updates: Vec<GroupBoardUpdate>,
+    /// Bounded recent member replies. Native rooms store full messages in
+    /// their conversation, independently of this in-memory prompt window.
     #[serde(default)]
     pub rounds: Vec<GroupRoundRecord>,
+    /// Preserve automatic numbering after older member replies are evicted.
+    #[serde(default)]
+    pub earlier_round_records: u64,
     /// 协调者成员名（默认第一个成员）。
     #[serde(default)]
     pub coordinator: Option<String>,

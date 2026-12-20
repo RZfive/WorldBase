@@ -6,7 +6,22 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_util::sync::CancellationToken;
+
+const MAX_OUTPUT_BYTES: usize = 200_000;
+
+/// Keep just enough to detect truncation, then drain the rest without retaining
+/// it. Closing the pipe at the cap would break otherwise successful commands.
+async fn capture_output(mut pipe: impl AsyncRead + Unpin, output: &mut Vec<u8>) {
+    let _ = (&mut pipe)
+        .take(MAX_OUTPUT_BYTES as u64 + 1)
+        .read_to_end(output)
+        .await;
+    if output.len() > MAX_OUTPUT_BYTES {
+        let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +111,7 @@ pub async fn run_with_options(
     };
 
     let mut child = cmd
+        .kill_on_drop(true)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .stdin(if stdin_input.is_some() {
@@ -106,33 +122,22 @@ pub async fn run_with_options(
         .spawn()
         .with_context(|| format!("spawn {}", req.program))?;
 
-    // Feed stdin before waiting for the child. The payload is small by
-    // contract (currently only sudo credentials), so this avoids a detached
-    // writer outliving a cancelled execution. Ignore a broken-pipe error: the
-    // command may have exited before consuming all input and its exit status
-    // is still the useful result.
-    if let Some(input) = stdin_input {
-        if let Some(mut stdin) = child.stdin.take() {
+    // A child may block writing its output before it starts reading input.
+    // Keep both directions under the same cancellation and timeout.
+    let stdin_pipe = child.stdin.take();
+    let feed_stdin = async move {
+        if let (Some(input), Some(mut stdin)) = (stdin_input, stdin_pipe) {
             use tokio::io::AsyncWriteExt;
+            // A command can finish successfully without consuming all input.
             let _ = stdin.write_all(&input).await;
             let _ = stdin.shutdown().await;
         }
-    }
+    };
 
-    let mut stdout_pipe = child.stdout.take().unwrap();
-    let mut stderr_pipe = child.stderr.take().unwrap();
-    let read_stdout = tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf).await;
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-    let read_stderr = tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf).await;
-        String::from_utf8_lossy(&buf).into_owned()
-    });
+    let stdout_pipe = child.stdout.take().unwrap();
+    let stderr_pipe = child.stderr.take().unwrap();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
 
     enum WaitOutcome {
         Exited(std::process::ExitStatus),
@@ -140,21 +145,27 @@ pub async fn run_with_options(
         Cancelled,
     }
 
-    let outcome = if let Some(cancellation) = cancellation.as_ref() {
+    let outcome = {
+        // Descendants can inherit the pipes beyond the direct child's exit.
+        // Scope both readers to the same timeout and cancellation as wait().
+        let wait_and_drain = async {
+            let (status, _, _, _) = tokio::join!(
+                child.wait(),
+                feed_stdin,
+                capture_output(stdout_pipe, &mut stdout),
+                capture_output(stderr_pipe, &mut stderr),
+            );
+            status
+        };
+        let cancellation = cancellation.unwrap_or_default();
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => WaitOutcome::Cancelled,
-            result = tokio::time::timeout(timeout, child.wait()) => match result {
+            result = tokio::time::timeout(timeout, wait_and_drain) => match result {
                 Ok(Ok(status)) => WaitOutcome::Exited(status),
                 Ok(Err(error)) => return Err(error).context("wait child"),
                 Err(_) => WaitOutcome::TimedOut,
             },
-        }
-    } else {
-        match tokio::time::timeout(timeout, child.wait()).await {
-            Ok(Ok(status)) => WaitOutcome::Exited(status),
-            Ok(Err(error)) => return Err(error).context("wait child"),
-            Err(_) => WaitOutcome::TimedOut,
         }
     };
 
@@ -170,10 +181,11 @@ pub async fn run_with_options(
         }
     };
 
-    let stdout = read_stdout.await.unwrap_or_default();
-    let stderr = read_stderr.await.unwrap_or_default();
-    // 输出截断保护
-    let clamp = |s: String| truncate_utf8(s, 200_000);
+    let clamp = |buf| {
+        let text = String::from_utf8(buf)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+        truncate_utf8(text, MAX_OUTPUT_BYTES)
+    };
 
     Ok(ExecResult {
         exit_code: status.map(|s| s.code().unwrap_or(-1) as i64).unwrap_or(-1),
@@ -218,6 +230,82 @@ fn seatbelt_profile(workspace: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn drains_large_output_without_growing_retained_prefix() {
+        let mut pipe = tokio::io::repeat(b'x').take(64 * 1024 * 1024);
+        let mut output = Vec::new();
+        capture_output(&mut pipe, &mut output).await;
+        assert_eq!(pipe.limit(), 0);
+        assert_eq!(output.len(), MAX_OUTPUT_BYTES + 1);
+        assert!(output.capacity() <= (MAX_OUTPUT_BYTES + 1) * 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_before_reading_stdin_does_not_deadlock() {
+        let req = ExecRequest {
+            program: "sh".into(),
+            args: vec!["-c".into(), "head -c 1048576 /dev/zero && wc -c >&2".into()],
+            cwd: None,
+            env: Default::default(),
+            timeout_secs: Some(5),
+            sandbox: false,
+        };
+        let options = ExecOptions {
+            stdin: Some(vec![b'x'; 1_048_576]),
+            cancellation: None,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(8),
+            run_with_options(&req, Path::new("."), options),
+        )
+        .await
+        .expect("blocked stdin prevented timeout")
+        .unwrap();
+        assert_eq!(result.exit_code, 0);
+        assert_eq!(result.stderr.trim(), "1048576");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_does_not_wait_for_inherited_descriptors() {
+        let req = ExecRequest {
+            program: "sh".into(),
+            args: vec!["-c".into(), "echo ready; sleep 4 & wait".into()],
+            cwd: None,
+            env: Default::default(),
+            timeout_secs: Some(1),
+            sandbox: false,
+        };
+        let result = tokio::time::timeout(Duration::from_secs(3), run(&req, Path::new(".")))
+            .await
+            .expect("a grandchild kept the reader alive after timeout")
+            .unwrap();
+        assert!(result.timed_out);
+        assert_eq!(result.stdout.trim(), "ready");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oversized_streams_are_truncated_without_breaking_the_command() {
+        let req = ExecRequest {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                "head -c 1048576 /dev/zero && head -c 1048576 /dev/zero >&2".into(),
+            ],
+            cwd: None,
+            env: Default::default(),
+            timeout_secs: Some(10),
+            sandbox: false,
+        };
+        let result = run(&req, Path::new(".")).await.unwrap();
+        assert_eq!(result.exit_code, 0);
+        let expected = format!("{}…(truncated)", "\0".repeat(MAX_OUTPUT_BYTES));
+        assert_eq!(result.stdout, expected);
+        assert_eq!(result.stderr, expected);
+    }
 
     #[tokio::test]
     async fn runs_simple_command() {

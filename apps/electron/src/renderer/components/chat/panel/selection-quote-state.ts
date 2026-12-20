@@ -8,7 +8,21 @@
  * prompt at send time. Entries are transient draft state: consumed on send,
  * removed with their chip, and never persisted.
  */
+const MAX_SELECTION_QUOTES = 128
+const MAX_SELECTION_QUOTE_BYTES = 4 * 1024 * 1024
 const selectionQuoteTexts = new Map<string, string>()
+let selectionQuoteBytes = 0
+
+function selectionQuoteSize (text: string): number {
+  return text.length * 2 + 96
+}
+
+function dropSelectionQuote (id: string): void {
+  const text = selectionQuoteTexts.get(id)
+  if (text === undefined) return
+  selectionQuoteTexts.delete(id)
+  selectionQuoteBytes = Math.max(0, selectionQuoteBytes - selectionQuoteSize(text))
+}
 
 export const SELECTION_QUOTE_TAG_PATTERN = /\[\[sel:([A-Za-z0-9_-]+)(?:\|([^\]]*))?\]\]/g
 
@@ -81,6 +95,12 @@ export function splitSentSelectionQuotes (display: string, messageText: string):
 export function addSelectionQuote (text: string): string {
   const id = `q${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
   selectionQuoteTexts.set(id, text)
+  selectionQuoteBytes += selectionQuoteSize(text)
+  while (selectionQuoteTexts.size > MAX_SELECTION_QUOTES || selectionQuoteBytes > MAX_SELECTION_QUOTE_BYTES) {
+    const oldest = selectionQuoteTexts.keys().next().value
+    if (oldest === undefined) break
+    dropSelectionQuote(oldest)
+  }
   return `[[sel:${id}|${tagLabel(excerptLabel(text))}]]`
 }
 
@@ -89,13 +109,13 @@ export function getSelectionQuoteText (id: string): string | undefined {
 }
 
 export function removeSelectionQuote (id: string): void {
-  selectionQuoteTexts.delete(id)
+  dropSelectionQuote(id)
 }
 
 /** Drops quote entries whose tag is no longer present in the draft. */
 export function pruneSelectionQuotes (presentIds: Iterable<string>): void {
   const alive = new Set(presentIds)
   for (const id of selectionQuoteTexts.keys()) {
-    if (!alive.has(id)) selectionQuoteTexts.delete(id)
+    if (!alive.has(id)) dropSelectionQuote(id)
   }
 }

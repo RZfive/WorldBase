@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{watch, Semaphore};
 use tokio_util::sync::CancellationToken;
-use worldbase_protocol::event::{EventKind, SubagentProgress, SubagentStatus};
+use worldbase_protocol::event::{EventKind, SubagentProgress, SubagentStatus, TodoItem};
 use worldbase_protocol::types::{Capabilities, ChatRunContext, SubagentMode};
 use worldbase_tools::{
     GroupCollaborationRuntime, SubagentRunRequest, SubagentRunResponse, SubagentRuntime,
@@ -437,11 +437,43 @@ impl CoreSubagentRuntime {
                     progress.tool_summary =
                         tools.last().and_then(|(_, _, summary)| summary.clone());
                 }
-                EventKind::ToolResult { call_id, .. } => {
-                    tools.retain(|(id, _, _)| id != &call_id);
+                EventKind::ToolResult {
+                    call_id: tool_call_id,
+                    name,
+                    content,
+                    is_error,
+                } => {
+                    tools.retain(|(id, _, _)| id != &tool_call_id);
                     progress.tool = tools.last().map(|(_, name, _)| name.clone());
                     progress.tool_summary =
                         tools.last().and_then(|(_, _, summary)| summary.clone());
+                    if !is_error && name == "manage_todo_list" {
+                        if let Some(items) = todo_items_from_result(&content) {
+                            self.hub
+                                .emit(
+                                    &self.parent_stream_id,
+                                    EventKind::SubagentTodoUpdate {
+                                        call_id: call_id.to_owned(),
+                                        task_id: progress.task_id.clone(),
+                                        items,
+                                    },
+                                )
+                                .await;
+                        }
+                    }
+                    if !is_error && is_coding_result_tool(&name) {
+                        self.hub
+                            .emit(
+                                &self.parent_stream_id,
+                                EventKind::SubagentCodingResult {
+                                    call_id: call_id.to_owned(),
+                                    task_id: progress.task_id.clone(),
+                                    name,
+                                    content,
+                                },
+                            )
+                            .await;
+                    }
                 }
                 EventKind::Usage {
                     total_input_tokens,
@@ -456,6 +488,40 @@ impl CoreSubagentRuntime {
                 EventKind::SubagentUpdate { task, .. } => {
                     // A nested run belongs in the same card as its direct parent.
                     self.update(call_id, &task).await;
+                    continue;
+                }
+                EventKind::SubagentTodoUpdate { task_id, items, .. } => {
+                    // Relay a nested agent's list up to the root stream, keeping
+                    // it attributed to the task that actually updated it.
+                    self.hub
+                        .emit(
+                            &self.parent_stream_id,
+                            EventKind::SubagentTodoUpdate {
+                                call_id: call_id.to_owned(),
+                                task_id,
+                                items,
+                            },
+                        )
+                        .await;
+                    continue;
+                }
+                EventKind::SubagentCodingResult {
+                    task_id,
+                    name,
+                    content,
+                    ..
+                } => {
+                    self.hub
+                        .emit(
+                            &self.parent_stream_id,
+                            EventKind::SubagentCodingResult {
+                                call_id: call_id.to_owned(),
+                                task_id,
+                                name,
+                                content,
+                            },
+                        )
+                        .await;
                     continue;
                 }
                 EventKind::Done { stop_reason } => {
@@ -807,6 +873,30 @@ fn tool_summary(name: &str, args: &serde_json::Value) -> Option<String> {
     (!summary.is_empty()).then_some(summary)
 }
 
+/// Extract the normalized rows of a native `manage_todo_list` result. Only a
+/// complete, valid list is forwarded; malformed payloads are ignored instead
+/// of clearing the host's current list.
+fn todo_items_from_result(content: &str) -> Option<Vec<TodoItem>> {
+    let value: serde_json::Value = serde_json::from_str(content).ok()?;
+    serde_json::from_value(value.get("items")?.clone()).ok()
+}
+
+/// Only these tools produce the before/after data the host translates into
+/// code diff and changed-file status. Other child tool output stays private.
+fn is_coding_result_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "coding_edit"
+            | "coding_apply"
+            | "write_workspace_file"
+            | "edit_workspace_file"
+            | "patch_workspace_file"
+            | "write_project_file"
+            | "edit_project_file"
+            | "patch_project_file"
+    )
+}
+
 fn nested_subagent_prompt(depth: u8) -> String {
     let mut lines = vec![
         "## Nested subagent execution".to_string(),
@@ -1045,6 +1135,62 @@ mod tests {
         let prompt = nested_subagent_prompt(MAX_SUBAGENT_NESTING_DEPTH);
         assert!(prompt.contains("nesting limit is reached"));
         assert!(!prompt.contains("spawn one more layer"));
+    }
+
+    #[test]
+    fn todo_items_from_result_parses_normalized_items() {
+        let items = todo_items_from_result(
+            r#"{"success":true,"items":[{"id":1,"title":"阅读代码","status":"in-progress"},{"id":2,"title":"修复","status":"completed"}],"summary":"ok"}"#,
+        )
+        .expect("valid manage_todo_list result");
+        assert_eq!(
+            items,
+            vec![
+                TodoItem {
+                    id: 1,
+                    title: "阅读代码".into(),
+                    status: worldbase_protocol::event::TodoStatus::InProgress,
+                },
+                TodoItem {
+                    id: 2,
+                    title: "修复".into(),
+                    status: worldbase_protocol::event::TodoStatus::Completed,
+                },
+            ]
+        );
+        assert_eq!(
+            todo_items_from_result(r#"{"success":true,"items":[]}"#),
+            Some(Vec::new())
+        );
+        assert_eq!(todo_items_from_result("not json"), None);
+        assert_eq!(
+            todo_items_from_result(r#"{"items":[{"id":"x","title":"bad","status":"pending"}]}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn coding_result_allowlist_stays_narrow() {
+        for name in [
+            "coding_edit",
+            "coding_apply",
+            "write_workspace_file",
+            "edit_workspace_file",
+            "patch_workspace_file",
+            "write_project_file",
+            "edit_project_file",
+            "patch_project_file",
+        ] {
+            assert!(is_coding_result_tool(name), "{name}");
+        }
+        for name in [
+            "read_workspace_file",
+            "run_shell_command",
+            "coding_verify",
+            "write_file",
+        ] {
+            assert!(!is_coding_result_tool(name), "{name}");
+        }
     }
 
     #[test]

@@ -15,11 +15,35 @@ export function textForCopy (source: string, body: string): string {
 
 // Like the Office editor, keep unsaved typing only in this renderer window and
 // restore it only when the exact same source revision is opened again.
-const drafts = new Map<string, { source: string; body: string }>()
+const MAX_TEXT_DRAFTS = 16
+const MAX_TEXT_DRAFT_BYTES = 4 * 1024 * 1024
+interface TextDraft {
+  source: string
+  body: string
+  bytes: number
+}
+const drafts = new Map<string, TextDraft>()
+let draftBytes = 0
+
+function dropTextDraft (id: string): void {
+  const entry = drafts.get(id)
+  if (!entry) return
+  drafts.delete(id)
+  draftBytes = Math.max(0, draftBytes - entry.bytes)
+}
 
 export function rememberTextDraft (id: string, source: string, body?: string): void {
-  if (body === undefined) drafts.delete(id)
-  else drafts.set(id, { source, body })
+  dropTextDraft(id)
+  if (body === undefined) return
+  const bytes = (source.length + body.length) * 2 + 64
+  if (bytes > MAX_TEXT_DRAFT_BYTES) return
+  drafts.set(id, { source, body, bytes })
+  draftBytes += bytes
+  while (drafts.size > MAX_TEXT_DRAFTS || draftBytes > MAX_TEXT_DRAFT_BYTES) {
+    const oldest = drafts.keys().next().value
+    if (oldest === undefined) break
+    dropTextDraft(oldest)
+  }
 }
 
 export function readTextDraft (id: string, source: string): string | undefined {

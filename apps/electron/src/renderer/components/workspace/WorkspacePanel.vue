@@ -14,6 +14,7 @@ import { copyTextToClipboard } from '../chat/export-utils'
 import { DEFAULT_WORKSPACE_WIDTH, workspaceWidths } from './workspace-width'
 import {
   getDocumentTabFilePath, hasDirtyWorkspaceTabs, isWorkspaceTabDirty, normalizeDocumentFileKey,
+  parkedWorkspaceEditors, restoreWorkspaceEditor,
   workspaceBrowserSurfaces, workspaceBrowserSurfacesKey, type WorkspaceBrowserSurface
 } from './workspace-store'
 import {
@@ -67,8 +68,6 @@ const switcherListId = useId()
 const switcherQuery = ref('')
 const switcherIndex = ref(0)
 const recentDocuments = ref<ConversationDocumentReference[]>([])
-/** Live instance of the active tab body; action ids map to its exposed methods. */
-const tabBodyRef = ref<{ [key: string]: () => unknown } | null>(null)
 const tabContextMenu = ref<{ tab: WorkspaceTabInstance; x: number; y: number } | null>(null)
 
 // The actions menu sits 6px below its button; without a grace timer the menu
@@ -105,6 +104,18 @@ let tabsScrollObserver: ResizeObserver | null = null
 
 const activeTab = computed<WorkspaceTabInstance | null>(() => {
   return props.tabs.find(tab => tab.id === props.activeTabId) || null
+})
+
+// Each visited tab owns its KeepAlive. Switching hides just its child; removing
+// the id unmounts the cache too. Navigation resets the strip but retains dirty
+// editors, whereas an explicit close clears their dirty flag before removal.
+const tabBodyIds = computed<string[]>((previous = []) => {
+  const activeId = activeTab.value?.id
+  if (props.isolated) return activeId ? [activeId] : []
+  const open = new Set(props.tabs.map(tab => tab.id))
+  const ids = previous.filter(id => open.has(id) || isWorkspaceTabDirty(id))
+  if (activeId && !ids.includes(activeId)) ids.push(activeId)
+  return ids
 })
 
 const activeDefinition = computed(() => {
@@ -251,10 +262,11 @@ watch(() => props.conversationId, () => {
   recentDocuments.value = []
 })
 
+const recoverableEditors = computed(() => props.isolated ? [] : parkedWorkspaceEditors(null))
 const switcherItems = computed(() => {
   const query = switcherQuery.value.trim().toLowerCase()
   const openPaths = new Set(props.tabs.filter(tab => tab.kind === 'document').map(tab => normalizeDocumentFileKey(getDocumentTabFilePath(tab))))
-  const open = props.tabs.map(tab => ({
+  const open = [...props.tabs, ...recoverableEditors.value].map(tab => ({
     id: tab.id, kind: tab.kind, title: getTabLabel(tab), detail: getTabDetail(tab), recent: false
   }))
   const closed = recentDocuments.value
@@ -286,7 +298,11 @@ function selectSwitcherItem (index: number): void {
   if (!item) return
   dismissMenus()
   if (item.recent) openDocument({ fileName: item.title, filePath: item.detail })
-  else emit('activateTab', item.id)
+  else {
+    const editor = recoverableEditors.value.find(tab => tab.id === item.id)
+    if (editor) restoreWorkspaceEditor(editor)
+    emit('activateTab', item.id)
+  }
   void nextTick(focusActiveTab)
 }
 
@@ -438,11 +454,19 @@ function handleAddTab (kind: string): void {
   emit('addTab', kind)
 }
 
+// Function refs avoid v-for's ref array; the old body may clear its ref last.
+type TabActions = Record<string, () => unknown>
+let tabBody: { id: string; actions: TabActions } | null = null
+function bindTabBody (id: string, body: unknown): void {
+  if (body) tabBody = { id, actions: body as TabActions }
+  else if (tabBody?.id === id) tabBody = null
+}
+
 /** Dispatches a page action to the active tab body's exposed method. */
 function runTabAction (actionId: string): void {
   hideTabActionsNow()
   if (actionId === 'editWorkspace') return emit('editWorkspace')
-  void tabBodyRef.value?.[actionId]?.()
+  if (tabBody && tabBody.id === props.activeTabId) void tabBody.actions[actionId]?.()
 }
 
 // --- Tab quick close: middle click + right-click context menu ---
@@ -680,7 +704,7 @@ watch(
         </div>
 
         <div class="workspace-tab-strip-actions">
-          <UiButton v-if="tabs.length > 1 || recentDocuments.length" variant="ghost" size="icon-sm"
+          <UiButton v-if="tabs.length > 1 || recentDocuments.length || recoverableEditors.length" variant="ghost" size="icon-sm"
             class="workspace-switch-btn"
             type="button"
             :aria-label="t('chatUi.sidebarWorkTabs')"
@@ -786,11 +810,11 @@ watch(
       </header>
 
       <div class="workspace-panel-content" role="tabpanel" :aria-label="activeTab && getTabLabel(activeTab) || undefined">
-        <KeepAlive :max="isolated ? 1 : undefined" exclude="SideChatTab,SubagentsTab">
+        <KeepAlive v-for="id in tabBodyIds" :key="id" exclude="SideChatTab,SubagentsTab">
           <component
             :is="activeTabComponent"
-            v-if="visible && activeTab && activeTabComponent"
-            ref="tabBodyRef"
+            v-if="visible && activeTab && activeTab.id === id && activeTabComponent"
+            :ref="(body: unknown) => bindTabBody(id, body)"
             :key="activeTab.id"
             :tab="activeTab"
             :workspace-width="workspaceWidth"

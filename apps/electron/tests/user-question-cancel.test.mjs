@@ -8,7 +8,7 @@ import { build } from 'esbuild'
 // tells the renderer to drop the pending panel, otherwise the questions stay
 // above the chat input collecting answers nobody will read.
 
-let ipcMain
+const ipcMain = globalThis.__testIpcMain = new EventEmitter()
 
 async function loadUserQuestionModule () {
   const result = await build({
@@ -45,14 +45,25 @@ function createFakeWindow () {
   return {
     sent,
     isDestroyed: () => false,
-    webContents: {
+    webContents: Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
       send: (channel, payload) => sent.push({ channel, payload })
-    }
+    })
   }
 }
 
+test('a crashed renderer drops its unanswered question without waiting for the host timeout', async () => {
+  const { requestUserQuestions } = await loadUserQuestionModule()
+  const win = createFakeWindow()
+  const pending = requestUserQuestions(() => win, () => ({}), () => undefined, [])
+  win.webContents.send = () => { throw new Error('renderer connection closed') }
+  win.webContents.emit('render-process-gone')
+  assert.equal(ipcMain.listenerCount('askUser:response'), 0)
+  assert.deepEqual(win.webContents.eventNames(), [])
+  assert.equal(await pending, null)
+})
+
 test('an aborted ask_user request resolves null and cancels the renderer panel', async () => {
-  ipcMain = globalThis.__testIpcMain = new EventEmitter()
   const { requestUserQuestions } = await loadUserQuestionModule()
   const win = createFakeWindow()
   const controller = new AbortController()
@@ -76,7 +87,6 @@ test('an aborted ask_user request resolves null and cancels the renderer panel',
 })
 
 test('a user reply resolves the answers and emits no cancellation', async () => {
-  ipcMain = globalThis.__testIpcMain = new EventEmitter()
   const { requestUserQuestions } = await loadUserQuestionModule()
   const win = createFakeWindow()
 
@@ -100,7 +110,6 @@ test('a user reply resolves the answers and emits no cancellation', async () => 
 })
 
 test('stale responses for a settled request are ignored without side effects', async () => {
-  ipcMain = globalThis.__testIpcMain = new EventEmitter()
   const { requestUserQuestions } = await loadUserQuestionModule()
   const win = createFakeWindow()
   const controller = new AbortController()

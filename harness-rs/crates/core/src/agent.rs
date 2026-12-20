@@ -2190,80 +2190,20 @@ mod tests {
         assert!(serialized.contains("https://example.test/a.png"));
     }
 
-    #[tokio::test]
-    async fn collect_scheduled_output_joins_assistant_messages_after_seq() {
-        let channel = StreamChannel::new();
-        channel
-            .publish(
-                "s",
-                EventKind::AssistantMessage {
-                    content: "earlier run output".into(),
-                    parts: vec![],
-                },
-            )
-            .await;
-        let baseline = channel.latest_seq().await;
-
-        channel
-            .publish(
-                "s",
-                EventKind::Notice {
-                    text: "定时任务触发".into(),
-                },
-            )
-            .await;
-        channel
-            .publish(
-                "s",
-                EventKind::AssistantMessage {
-                    content: "  日报正文  ".into(),
-                    parts: vec![],
-                },
-            )
-            .await;
-        channel
-            .publish(
-                "s",
-                EventKind::ToolResult {
-                    call_id: "c1".into(),
-                    name: "local_run_command".into(),
-                    content: "ok".into(),
-                    is_error: false,
-                },
-            )
-            .await;
-        channel
-            .publish(
-                "s",
-                EventKind::AssistantMessage {
-                    content: "   ".into(),
-                    parts: vec![],
-                },
-            )
-            .await;
-        channel
-            .publish(
-                "s",
-                EventKind::AssistantMessage {
-                    content: "## 任务小结\n\n已完成。".into(),
-                    parts: vec![],
-                },
-            )
-            .await;
-
-        let output = collect_scheduled_output(&channel, baseline).await;
+    #[test]
+    fn scheduled_output_preserves_the_report_tail_across_assistant_messages() {
+        let mut output = String::new();
+        append_scheduled_output(&mut output, "  日报正文  ");
+        append_scheduled_output(&mut output, "    ");
+        append_scheduled_output(&mut output, "## 任务小结\n\n已完成。");
         assert_eq!(output, "日报正文\n\n## 任务小结\n\n已完成。");
 
-        let quiet = StreamChannel::new();
-        quiet
-            .publish(
-                "s",
-                EventKind::Notice {
-                    text: "no assistant".into(),
-                },
-            )
-            .await;
-        assert_eq!(collect_scheduled_output(&quiet, -1).await, "");
+        let huge = "文".repeat(10 * SCHEDULED_OUTPUT_MAX_CHARS);
+        append_scheduled_output(&mut output, &huge);
+        append_scheduled_output(&mut output, "完");
+        assert_eq!(output.chars().count(), SCHEDULED_OUTPUT_MAX_CHARS);
+        assert!(output.ends_with("文\n\n完"));
+        assert!(output.capacity() < huge.len());
     }
 
     #[derive(Clone)]
@@ -7888,8 +7828,24 @@ pub async fn run_scheduled_task_with_context(
 pub struct ScheduledRunSetup {
     pub stream_id: String,
     pub conversation_id: String,
+    hub: Arc<Hub>,
     channel: Arc<StreamChannel>,
     abort: CancellationToken,
+    keep_replay: bool,
+}
+
+impl Drop for ScheduledRunSetup {
+    fn drop(&mut self) {
+        // The scheduler future can be cancelled during setup or execution.
+        // In those cases run_chat_inner never reaches its normal cleanup.
+        if self.hub.runs.lock().unwrap().contains_key(&self.stream_id) {
+            self.abort.cancel();
+            cleanup(&self.hub, &self.stream_id);
+        }
+        if !self.keep_replay {
+            self.hub.remove_stream(&self.stream_id);
+        }
+    }
 }
 
 async fn prepare_scheduled_run(
@@ -7926,15 +7882,17 @@ async fn prepare_scheduled_run(
         .store
         .create_conversation(&format!("[定时] {name}"), None)?;
     let stream_id = format!("schedule-{schedule_id}-{}", uuid::Uuid::new_v4());
-    let channel = hub.register_stream(&stream_id);
-    {
-        let mut tokens = hub.run_tokens.lock().unwrap();
-        tokens.retain(|_, mapped_stream| mapped_stream != &stream_id);
-        tokens.insert(uuid::Uuid::new_v4().simple().to_string(), stream_id.clone());
-    }
+    let setup = ScheduledRunSetup {
+        hub: hub.clone(),
+        channel: hub.register_stream(&stream_id),
+        stream_id: stream_id.clone(),
+        conversation_id: conv.id.clone(),
+        abort: CancellationToken::new(),
+        keep_replay: false,
+    };
     publish(
         &hub,
-        &channel,
+        &setup.channel,
         &stream_id,
         EventKind::Notice {
             text: format!("定时任务触发：{name}"),
@@ -7953,7 +7911,7 @@ async fn prepare_scheduled_run(
     hub.store.append_message(&conv.id, &user_msg)?;
     publish(
         &hub,
-        &channel,
+        &setup.channel,
         &stream_id,
         EventKind::UserMessage {
             content: task.to_string(),
@@ -7963,11 +7921,15 @@ async fn prepare_scheduled_run(
     // Scheduled runs are created outside chat.send, so register a run handle
     // before entering the common loop.  This also keeps provider selection and
     // cancellation behavior consistent with interactive chats.
-    hub.runs.lock().unwrap().insert(
+    hub.run_tokens.lock().unwrap().insert(
+        uuid::Uuid::new_v4().simple().to_string(),
         stream_id.clone(),
+    );
+    hub.runs.lock().unwrap().insert(
+        stream_id,
         RunHandle {
-            conversation_id: conv.id.clone(),
-            abort: CancellationToken::new(),
+            conversation_id: conv.id,
+            abort: setup.abort.clone(),
             steering: Default::default(),
             capabilities: Capabilities::desktop(),
             interactive: false,
@@ -7981,46 +7943,40 @@ async fn prepare_scheduled_run(
             approval: None,
         },
     );
-    let abort = hub
-        .runs
-        .lock()
-        .unwrap()
-        .get(&stream_id)
-        .map(|run| run.abort.clone())
-        .unwrap_or_else(CancellationToken::new);
-    let conversation_id = conv.id.clone();
-    Ok(ScheduledRunSetup {
-        stream_id,
-        conversation_id,
-        channel,
-        abort,
-    })
+    Ok(setup)
 }
 
 /// 上限保护：定时任务报告附带的完整 assistant 输出（截尾保留，尾部是
 /// finish_task 小结与最终交付，比开头更重要）。
 const SCHEDULED_OUTPUT_MAX_CHARS: usize = 20_000;
 
-/// Replayed assistant output of a finished scheduled run: every
-/// `AssistantMessage` the run published after `after_seq`, joined and
-/// tail-truncated. The deliverable (e.g. a generated daily report) usually
-/// lives in a regular assistant message before the closing `finish_task`
-/// summary, so the report needs both to show the real output.
-async fn collect_scheduled_output(channel: &StreamChannel, after_seq: i64) -> String {
-    let frames = channel.replay(after_seq).await;
-    let mut texts: Vec<String> = Vec::new();
-    for frame in frames {
-        if let EventKind::AssistantMessage { content, .. } = frame.kind {
-            let content = content.trim();
-            if !content.is_empty() {
-                texts.push(content.to_string());
-            }
+/// Capture assistant text independently of chat.resume: tool output and token
+/// deltas can evict the actual deliverable before the finish_task summary.
+fn append_scheduled_output(output: &mut String, content: &str) {
+    let content = content.trim();
+    if content.is_empty() {
+        return;
+    }
+    let tail_start = |text: &str| {
+        text.char_indices()
+            .rev()
+            .nth(SCHEDULED_OUTPUT_MAX_CHARS - 1)
+            .map(|(index, _)| index)
+    };
+    if let Some(start) = tail_start(content) {
+        output.clear();
+        output.push_str(&content[start..]);
+        return;
+    }
+    if !output.is_empty() {
+        output.push_str("\n\n");
+    }
+    output.push_str(content);
+    if output.len() > SCHEDULED_OUTPUT_MAX_CHARS {
+        if let Some(start) = tail_start(output) {
+            output.drain(..start);
         }
     }
-    if texts.is_empty() {
-        return String::new();
-    }
-    take_last_chars(&texts.join("\n\n"), SCHEDULED_OUTPUT_MAX_CHARS)
 }
 
 /// Run the prepared scheduled task and stream tool-level progress plus the
@@ -8033,32 +7989,24 @@ async fn execute_scheduled_run(
     hub: Arc<Hub>,
     schedule_id: &str,
     name: &str,
-    setup: ScheduledRunSetup,
+    mut setup: ScheduledRunSetup,
     trigger: &str,
 ) -> Result<String> {
-    let ScheduledRunSetup {
-        stream_id,
-        conversation_id,
-        channel,
-        abort,
-    } = setup;
+    let channel = &setup.channel;
 
     // Stream tool-level progress to the desktop host while the run executes.
     let progress_hub = hub.clone();
     let progress_host_stream = format!("worldbase-scheduler-{schedule_id}");
-    let progress_channel = channel.clone();
+    let mut receiver = channel.tx.subscribe();
+    let mut after_seq = channel.latest_seq().await;
     let schedule_id_owned = schedule_id.to_string();
-    let progress_task = tokio::spawn(async move {
-        let mut receiver = progress_channel.tx.subscribe();
-        let mut after_seq = progress_channel.latest_seq().await;
+    // JoinSet aborts the bridge even if the enclosing scheduler task is dropped.
+    let mut progress = tokio::task::JoinSet::new();
+    progress.spawn(async move {
         let services = progress_hub.services_for_run(None, None, None);
         let host = services.host.clone();
         loop {
-            let received = tokio::select! {
-                biased;
-                received = receiver.recv() => received,
-            };
-            let frame = match received {
+            let frame = match receiver.recv().await {
                 Ok(frame) => frame,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return,
@@ -8098,20 +8046,20 @@ async fn execute_scheduled_run(
         }
     });
 
-    // Snapshot the seq before the run so the report can replay exactly the
-    // frames this run published (buffer replay, no broadcast race).
-    let output_after_seq = channel.latest_seq().await;
+    let mut assistant_output = String::new();
     let run_result = run_chat_inner(
         hub.clone(),
         &hub.store,
-        stream_id.clone(),
-        conversation_id.clone(),
+        setup.stream_id.clone(),
+        setup.conversation_id.clone(),
         channel.clone(),
-        abort,
+        setup.abort.clone(),
+        Some(&mut assistant_output),
     )
     .await;
-    progress_task.abort();
-    let assistant_output = collect_scheduled_output(&channel, output_after_seq).await;
+    drop(progress);
+    // Only manual schedule.run exposes a stream ID to clients for chat.resume.
+    setup.keep_replay = trigger == "manual";
 
     // Report the outcome to the desktop host over the host bridge. The
     // scheduler loop runs outside any chat stream, so it publishes on a
@@ -8123,7 +8071,7 @@ async fn execute_scheduled_run(
     let report = json!({
         "scheduleId": schedule_id,
         "taskName": name,
-        "conversationId": conversation_id,
+        "conversationId": setup.conversation_id,
         "resultText": result_text,
         "outputText": assistant_output,
         "error": error_text,
@@ -8199,6 +8147,7 @@ async fn run_chat(
         conversation_id,
         channel.clone(),
         abort,
+        None,
     )
     .await
     .is_err()
@@ -9087,6 +9036,7 @@ async fn run_chat_inner(
     conversation_id: String,
     channel: Arc<StreamChannel>,
     abort: CancellationToken,
+    mut scheduled_output: Option<&mut String>,
 ) -> Result<String> {
     let (
         caps,
@@ -10616,6 +10566,9 @@ async fn run_chat_inner(
             };
             let _ = transcript.append_message(&conversation_id, &record);
             if !finish_content.is_empty() {
+                if let Some(output) = scheduled_output.as_deref_mut() {
+                    append_scheduled_output(output, &finish_content);
+                }
                 publish(
                     &hub,
                     &channel,
@@ -10676,6 +10629,9 @@ async fn run_chat_inner(
         };
         let _ = transcript.append_message(&conversation_id, &record);
         if !assistant_content.is_empty() || !assistant_parts.is_empty() {
+            if let Some(output) = scheduled_output.as_deref_mut() {
+                append_scheduled_output(output, &assistant_content);
+            }
             publish(
                 &hub,
                 &channel,
@@ -11156,10 +11112,15 @@ async fn publish(hub: &Hub, channel: &StreamChannel, stream_id: &str, kind: Even
 fn cleanup(hub: &Hub, stream_id: &str) {
     let run = hub.runs.lock().unwrap().remove(stream_id);
     if run.is_some_and(|run| {
-        run.context.side_chat_history.is_some() || run.subagent_nesting_depth > 0
+        run.context.side_chat_history.is_some()
+            || run.subagent_nesting_depth > 0
+            || run.group_collaboration.is_some()
     }) {
         hub.remove_stream(stream_id);
     }
     hub.remove_run_catalog(stream_id);
     worldbase_tools::computer_use::release(stream_id);
+    // Keep the replay map bounded as runs finish instead of waiting for the
+    // periodic sweep; a burst of short chats must not accumulate streams.
+    hub.prune_idle_streams(crate::hub::IDLE_STREAM_TTL_MS);
 }

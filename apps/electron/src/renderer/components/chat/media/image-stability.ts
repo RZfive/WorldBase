@@ -14,10 +14,40 @@ import type { Directive } from 'vue'
 interface ImageSize {
   width: number
   height: number
+  bytes: number
 }
 
 const IMAGE_SIZE_CACHE_LIMIT = 600
+/** Inline base64 images can be several MiB each; cap the total retained key text. */
+const IMAGE_SIZE_CACHE_MAX_KEY_BYTES = 64 * 1024
 const imageSizeCache = new Map<string, ImageSize>()
+let imageSizeCacheBytes = 0
+
+function fnv1a (value: string): string {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(36)
+}
+
+/** Never use a multi-megabyte data: URL as the map key. */
+function cacheKey (url: string): string {
+  if (url.length <= 256) return url
+  if (url.startsWith('data:')) return `data:${url.length}:${fnv1a(url)}`
+  // A retained substring can keep the entire backing string alive in V8.
+  return `u:${url.length}:${fnv1a(url)}:${fnv1a(url.slice(-64))}`
+}
+
+function evictOldestImageSize (): boolean {
+  const oldest = imageSizeCache.keys().next().value
+  if (oldest === undefined) return false
+  const entry = imageSizeCache.get(oldest)
+  imageSizeCache.delete(oldest)
+  imageSizeCacheBytes = Math.max(0, imageSizeCacheBytes - (entry?.bytes || 0))
+  return true
+}
 
 function sourceKey (img: HTMLImageElement): string {
   return img.currentSrc || img.getAttribute('src') || ''
@@ -25,12 +55,19 @@ function sourceKey (img: HTMLImageElement): string {
 
 function rememberImageSize (url: string, width: number, height: number): void {
   if (!url || !width || !height) return
-  if (imageSizeCache.has(url)) imageSizeCache.delete(url)
-  imageSizeCache.set(url, { width, height })
-  while (imageSizeCache.size > IMAGE_SIZE_CACHE_LIMIT) {
-    const oldest = imageSizeCache.keys().next().value
-    if (oldest === undefined) break
-    imageSizeCache.delete(oldest)
+  const key = cacheKey(url)
+  const bytes = key.length * 2 + 32
+  if (key.length <= 256 && bytes <= IMAGE_SIZE_CACHE_MAX_KEY_BYTES) {
+    const previous = imageSizeCache.get(key)
+    if (previous) {
+      imageSizeCache.delete(key)
+      imageSizeCacheBytes -= previous.bytes
+    }
+    imageSizeCache.set(key, { width, height, bytes })
+    imageSizeCacheBytes += bytes
+  }
+  while (imageSizeCache.size > IMAGE_SIZE_CACHE_LIMIT || imageSizeCacheBytes > IMAGE_SIZE_CACHE_MAX_KEY_BYTES) {
+    if (!evictOldestImageSize()) break
   }
 }
 
@@ -60,8 +97,7 @@ function stabilizeImage (img: HTMLImageElement, reserveWidth: boolean): void {
     applySize(img.naturalWidth, img.naturalHeight)
     return
   }
-
-  const cached = imageSizeCache.get(url)
+  const cached = imageSizeCache.get(cacheKey(url))
   if (cached) applySize(cached.width, cached.height)
 
   if (img.dataset.stableBound === '1') return
@@ -69,6 +105,7 @@ function stabilizeImage (img: HTMLImageElement, reserveWidth: boolean): void {
   img.addEventListener(
     'load',
     () => {
+      delete img.dataset.stableBound
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
         rememberImageSize(sourceKey(img), img.naturalWidth, img.naturalHeight)
         applySize(img.naturalWidth, img.naturalHeight)
@@ -95,7 +132,9 @@ export const vStableImage: Directive<HTMLImageElement> = {
   mounted (el) {
     stabilizeImage(el, false)
   },
-  updated (el) {
+  updated (el, _binding, vnode, previous) {
+    // Streaming tokens update the row even if its multi-MiB image is unchanged.
+    if (previous && vnode.props?.src === previous.props?.src) return
     stabilizeImage(el, false)
   }
 }

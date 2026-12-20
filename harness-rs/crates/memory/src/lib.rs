@@ -119,50 +119,50 @@ fn role_to_str(r: Role) -> &'static str {
 
 /// Host snapshots may omit database IDs and timestamps, and represent the
 /// same plain text in either `content` or a single matching text block.
-fn same_transcript_message(stored: &ChatMessage, incoming: &ChatMessage) -> Result<bool> {
-    fn payload(message: &ChatMessage) -> serde_json::Result<Vec<u8>> {
-        let parts = match message.parts.as_slice() {
-            [ChatContentPart::Text { text }] if text == &message.content => &[][..],
+fn same_transcript_message(stored: &ChatMessage, incoming: &ChatMessage) -> bool {
+    fn parts(message: &ChatMessage) -> &[ChatContentPart] {
+        match message.parts.as_slice() {
+            [ChatContentPart::Text { text }] if text == &message.content => &[],
             parts => parts,
-        };
-        serde_json::to_vec(&(parts, &message.tool_calls, &message.tool_results))
+        }
     }
 
-    Ok(stored.role == incoming.role
+    stored.role == incoming.role
         && stored.content == incoming.content
-        && payload(stored)? == payload(incoming)?)
+        && parts(stored) == parts(incoming)
+        && stored.tool_calls == incoming.tool_calls
+        && stored.tool_results == incoming.tool_results
 }
 
-/// Older gateways emitted tool calls without ids. OpenAI-compatible APIs
-/// reject those ids on the continuation request, so pair and repair them at
-/// read time without rewriting durable history.
-fn repair_empty_tool_message_ids(mut messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
-    let mut pending = std::collections::VecDeque::new();
-    for message in &mut messages {
+/// Older gateways emitted tool calls without ids. Pair calls with results as
+/// rows are read, without materializing the full transcript for synchronization.
+#[derive(Default)]
+struct ToolIdRepair(std::collections::VecDeque<String>);
+
+impl ToolIdRepair {
+    fn repair(&mut self, mut message: ChatMessage) -> ChatMessage {
         if message.role == Role::Assistant {
             for call in &mut message.tool_calls {
                 if call.id.trim().is_empty() {
-                    let id = format!(
+                    call.id = format!(
                         "repaired_call_{}_{}",
                         message.id,
                         uuid::Uuid::new_v4().simple()
                     );
-                    call.id = id.clone();
-                    pending.push_back((id, call.name.clone()));
+                    self.0.push_back(call.id.clone());
                 }
             }
         } else if message.role == Role::User {
             for result in &mut message.tool_results {
-                if !result.tool_call_id.trim().is_empty() {
-                    continue;
+                if result.tool_call_id.trim().is_empty() {
+                    result.tool_call_id = self.0.pop_front().unwrap_or_else(|| {
+                        format!("repaired_result_{}", uuid::Uuid::new_v4().simple())
+                    });
                 }
-                result.tool_call_id = pending.pop_front().map(|(id, _)| id).unwrap_or_else(|| {
-                    format!("repaired_result_{}", uuid::Uuid::new_v4().simple())
-                });
             }
         }
+        message
     }
-    messages
 }
 
 fn str_to_role(s: &str) -> Role {
@@ -1812,7 +1812,7 @@ impl Store {
             let rows = stmt.query_map(params![conversation_id], Self::row_to_message)?;
             for (stored, incoming) in rows.zip(messages) {
                 let stored = stored?;
-                if !same_transcript_message(&stored, incoming)? {
+                if !same_transcript_message(&stored, incoming) {
                     break;
                 }
                 preserved += 1;
@@ -1867,6 +1867,22 @@ impl Store {
         })
     }
 
+    /// Read in index order without sorting or collecting large attachments.
+    /// The reader runs under the connection lock and must not re-enter Store.
+    pub fn with_message_history<T>(
+        &self,
+        conversation_id: &str,
+        read: impl FnOnce(&mut dyn Iterator<Item = Result<ChatMessage>>) -> Result<T>,
+    ) -> Result<T> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT * FROM messages WHERE conversation_id = ?1 ORDER BY id")?;
+        let rows = stmt.query_map(params![conversation_id], Self::row_to_message)?;
+        let mut repair = ToolIdRepair::default();
+        let mut history = rows.map(|row| Ok(repair.repair(row?)));
+        read(&mut history)
+    }
+
     /// Return up to `limit` most recent messages in chronological order.
     pub fn list_messages(&self, conversation_id: &str, limit: u32) -> Result<Vec<ChatMessage>> {
         self.list_messages_before(conversation_id, limit, i64::MAX)
@@ -1884,8 +1900,8 @@ impl Store {
              ORDER BY id ASC",
         )?;
         let rows = stmt.query_map(params![conversation_id, limit, before_id], Self::row_to_message)?;
-        let messages: Vec<_> = rows.filter_map(|r| r.ok()).collect();
-        Ok(repair_empty_tool_message_ids(messages))
+        let mut repair = ToolIdRepair::default();
+        Ok(rows.filter_map(|r| r.ok()).map(|row| repair.repair(row)).collect())
     }
 
     // ---------- long-term memory (FTS5) ----------

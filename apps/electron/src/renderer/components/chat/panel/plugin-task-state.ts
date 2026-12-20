@@ -18,11 +18,19 @@ export const NEW_PLUGIN_ID = 'new-plugin'
 
 export const PLUGIN_TASK_TAG_PATTERN = /\[\[plugin:([a-z][a-z0-9-]{1,40})(?:\|([^\]]*))?\]\]/g
 
+const MAX_PLUGIN_TASKS = 256
 const pluginTaskEntries = new Map<string, PluginTaskEntry>()
 
 /** Registers a pending plugin task (id → name) and returns the tag for the composer draft. */
 export function addPluginTask (entry: PluginTaskEntry): string {
   const name = entry.name || entry.id
+  if (!pluginTaskEntries.has(entry.id)) {
+    while (pluginTaskEntries.size >= MAX_PLUGIN_TASKS) {
+      const oldest = pluginTaskEntries.keys().next().value
+      if (oldest === undefined) break
+      pluginTaskEntries.delete(oldest)
+    }
+  }
   pluginTaskEntries.set(entry.id, { id: entry.id, name })
   // A manifest name is free text; keep tag syntax intact so a `]` or newline
   // in the name cannot break chip parsing or split the draft.

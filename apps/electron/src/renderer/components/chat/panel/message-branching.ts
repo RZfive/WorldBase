@@ -2,6 +2,7 @@ import { ref, type Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
 import { createContentBlock, generateId } from './message-blocks'
 import { getMessageTextContent } from './message-runtime'
+import { chatSnapshot } from './chat-snapshot'
 import type { PreparedUserMessage, SendMessageOptions } from './message-sender'
 import type { ChatMessage, ChatMessageBlock, ConversationSummary } from './types'
 
@@ -117,7 +118,7 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
 
     const newId = generateId()
     const now = new Date().toISOString()
-    await window.electronAPI.saveConversation(JSON.parse(JSON.stringify({
+    await window.electronAPI.saveConversation(chatSnapshot({
       id: newId,
       title: `${source.title} · ${t('chatUi.forkTitleSuffix')}`,
       messages: sanitizeCopiedMessages(source.messages.slice(0, anchorIndex + 1) as ChatMessage[]),
@@ -140,7 +141,7 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
       rootConversationId: source.rootConversationId ?? sourceId,
       forkDepth: (source.forkDepth ?? 0) + 1,
       forkedAt: now
-    })))
+    }))
 
     await loadConversations()
     await loadConversation(newId)

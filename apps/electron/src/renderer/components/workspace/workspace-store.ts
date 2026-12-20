@@ -89,11 +89,40 @@ export const workspaceTerminalSurfaces = reactive(new Map<string, WorkspaceTermi
 // IDs belong to individual mounted editors, including deactivated KeepAlive
 // entries. A conversation switch must not clear another editor's dirty flag.
 const dirtyWorkspaceTabs = reactive(new Set<string>())
+// Keep the handle only while the matching editor is dirty. If the owner is
+// gone, the user can recover it via the switcher without implicitly sharing
+// its document context with the next conversation.
+const parkedEditors = reactive(new Map<string, { owner: string | null; tab: WorkspaceTabInstance }>())
 
 export function setWorkspaceTabDirty (tabId: string, dirty: boolean): void {
   if (!tabId) return
   if (dirty) dirtyWorkspaceTabs.add(tabId)
-  else dirtyWorkspaceTabs.delete(tabId)
+  else {
+    dirtyWorkspaceTabs.delete(tabId)
+    parkedEditors.delete(tabId)
+  }
+}
+
+export function parkWorkspaceEditors (owner: string | null): void {
+  for (const tab of workspaceStore.tabs.value) {
+    if (tab.kind === 'document' && isWorkspaceTabDirty(tab.id)) parkedEditors.set(tab.id, { owner, tab })
+  }
+}
+
+export function parkedWorkspaceEditors (owner: string | null): WorkspaceTabInstance[] {
+  return [...parkedEditors.values()].filter(entry => entry.owner === owner).map(entry => entry.tab)
+}
+
+export function unlinkWorkspaceEditors (owner: string): void {
+  for (const entry of parkedEditors.values()) {
+    if (entry.owner === owner) entry.owner = null
+  }
+}
+
+export function restoreWorkspaceEditor (tab: WorkspaceTabInstance): void {
+  if (!parkedEditors.delete(tab.id)) return
+  if (!workspaceStore.tabs.value.some(item => item.id === tab.id)) workspaceStore.tabs.value.push(tab)
+  workspaceStore.activeTabId.value ??= tab.id
 }
 
 export function isWorkspaceTabDirty (tabId: string): boolean {
@@ -365,7 +394,9 @@ export function ensureWorkspaceTab (
   return { tab, created: true }
 }
 
-function releaseDocumentTab (id: string): void {
+/** Release a confirmed discard even when its editor is parked in KeepAlive. */
+export function releaseDocumentTab (id: string): void {
+  setWorkspaceTabDirty(id, false)
   forgetOfficeTab(id)
   rememberTextDraft(id, '')
 }
@@ -374,9 +405,9 @@ export function removeWorkspaceTab (tabId: string): WorkspaceTabInstance | null 
   const tab = workspaceStore.tabs.value.find(item => item.id === tabId) || null
   if (!tab) return null
 
-  setWorkspaceTabDirty(tab.id, false)
-  getWorkspaceTabDefinition(tab.kind)?.onClose?.(tab.id)
   if (tab.kind === 'document') releaseDocumentTab(tab.id)
+  else setWorkspaceTabDirty(tab.id, false)
+  getWorkspaceTabDefinition(tab.kind)?.onClose?.(tab.id)
   workspaceStore.tabs.value = workspaceStore.tabs.value.filter(item => item.id !== tabId)
   // Closing the tab releases its conversation binding; hiding the panel does
   // not. Document/browser bindings live on the tab itself, so only folder

@@ -339,3 +339,47 @@ test('short histories follow new messages without placeholder space', async t =>
   assert.ok(mounted.state.mountedHistory.rows.every(row => row.space === 0))
   assert.equal(mounted.state.mountedHistory.after, 0)
 })
+
+test('replacing history releases removed bubble and thinking state and preserves reordered rows', async t => {
+  const fixture = rendererFixture(t)
+  const messages = history('room:change', 3)
+  const { state, props: input } = fixture.mount(MessageList, props(messages))
+  const extra = { id: 'new:reply', role: 'user', content: 'Hello' }
+  input.messages = [...messages, extra]
+  await flush()
+  assert.ok(state.enteringMessageIds.has(extra.id))
+  state.played.add('new:reply:0')
+  state.played.add('room:change-1:0')
+  state.toggleThinking('old-thought')
+  input.messages = [extra, messages[0]]
+  await flush()
+  assert.deepEqual([...state.played], ['new:reply:0'])
+  assert.deepEqual([...state.enteringMessageIds], ['new:reply'])
+  assert.deepEqual(Object.keys(state.collapsedThinking), [])
+  input.messages = []
+  await flush()
+  assert.equal(state.played.size, 0)
+  assert.equal(state.enteringMessageIds.size, 0)
+})
+
+test('an unchanged inline image does not reread base64 on each token and can decode a second URL', async () => {
+  const { vStableImage } = await import('../src/renderer/components/chat/media/image-stability.ts')
+  let reads = 0
+  let url = 'data:image/png;base64,' + 'A'.repeat(1024 * 1024)
+  const image = Object.assign(new EventTarget(), {
+    style: {}, dataset: {}, complete: false, naturalWidth: 0, naturalHeight: 0,
+    getAttribute: () => { reads++; return url }
+  })
+  vStableImage.mounted(image)
+  const vnode = { props: { src: url } }
+  for (let i = 0; i < 1000; i++) vStableImage.updated(image, {}, vnode, vnode)
+  assert.equal(reads, 1)
+  Object.assign(image, { naturalWidth: 400, naturalHeight: 200 })
+  image.dispatchEvent(new Event('load'))
+  assert.equal(image.style.aspectRatio, '400 / 200')
+  url = 'second-image.png'
+  vStableImage.updated(image, {}, { props: { src: url } }, vnode)
+  Object.assign(image, { naturalWidth: 120, naturalHeight: 300 })
+  image.dispatchEvent(new Event('load'))
+  assert.equal(image.style.aspectRatio, '120 / 300')
+})

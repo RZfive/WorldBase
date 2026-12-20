@@ -3,6 +3,7 @@ import type { IpcMain, WebContents } from 'electron'
 import { CANVAS_AGENT_CHANNELS, CANVAS_AGENT_TOOL_LIMIT, CANVAS_AGENT_TOOLS, CANVAS_HARNESS_PROMPT, canvasWorkspaceId } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAgentToolResult } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import type { AIConfigInput, AIExecutionEngine, CustomToolRegistration, MessageContent } from '../../src/main/ai-harness/types.js'
+import { onRendererGone } from '../../src/main/renderer-lifetime.js'
 import { getMessageText } from './chat-message-utils.js'
 
 type CanvasHarness = (request: CanvasAgentRequest, context: {
@@ -119,7 +120,7 @@ export function registerCreativeCanvasAgentIpc (ipc: Pick<IpcMain, 'handle'>, ru
       const publish = (event: CanvasAgentEvent) => {
         if (!sender.isDestroyed() && !controller.signal.aborted) sender.send(CANVAS_AGENT_CHANNELS.event, request.id, event)
       }
-      sender.once('destroyed', cancel)
+      const detach = onRendererGone(sender, cancel)
       controller.signal.addEventListener('abort', cancelPending, { once: true })
       runs.set(key, { sender, projectId: request.projectId, controller, pending })
       let dispatched = 0
@@ -155,7 +156,7 @@ export function registerCreativeCanvasAgentIpc (ipc: Pick<IpcMain, 'handle'>, ru
         clearTimeout(deadline)
         runs.delete(key)
         controller.abort()
-        sender.removeListener('destroyed', cancel)
+        detach()
       }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }

@@ -53,7 +53,7 @@ export interface HostCapabilityStateSnapshot {
   capabilities: Array<{ id: HostCapabilityId, availability: 'available' }>
 }
 
-const MAX_REMEMBERED_RESPONSES = 512
+const MAX_REMEMBERED_CALL_IDS = 512
 const MAX_TEXT_LENGTH = 2000
 const MAX_TITLE_LENGTH = 200
 const MAX_FILTERS = 20
@@ -184,7 +184,9 @@ function duplicateResponse (callId: string): HostCapabilityInvokeResponse {
 export class HostCapabilityRegistry {
   private readonly adapters: HostCapabilityAdapters
   private readonly handlers = new Map<HostCapabilityId, HostCapabilityHandler>()
-  private readonly responses = new Map<string, HostCapabilityInvokeResponse>()
+  // Duplicate calls are rejected, never replayed. Keep only their IDs so
+  // response bodies (including potentially large host objects) can be collected.
+  private readonly completed = new Set<string>()
   private readonly inFlight = new Set<string>()
   private stateVersion = 0
 
@@ -221,7 +223,7 @@ export class HostCapabilityRegistry {
     const parsed = parseHostCapabilityInvokeRequest(payload)
     if (!parsed.ok) return hostCapabilityErrorResponse(parsed.code, parsed.message)
     const request = parsed.request
-    if (this.responses.has(request.callId) || this.inFlight.has(request.callId)) {
+    if (this.completed.has(request.callId) || this.inFlight.has(request.callId)) {
       return duplicateResponse(request.callId)
     }
     const handler = this.handlers.get(request.registeredHostCapabilityId)
@@ -269,16 +271,16 @@ export class HostCapabilityRegistry {
       if (timer) clearTimeout(timer)
       this.inFlight.delete(request.callId)
     }
-    this.remember(request.callId, response)
+    this.remember(request.callId)
     return response
   }
 
-  private remember (callId: string, response: HostCapabilityInvokeResponse): void {
-    this.responses.set(callId, response)
-    while (this.responses.size > MAX_REMEMBERED_RESPONSES) {
-      const oldest = this.responses.keys().next().value
+  private remember (callId: string): void {
+    this.completed.add(callId)
+    while (this.completed.size > MAX_REMEMBERED_CALL_IDS) {
+      const oldest = this.completed.values().next().value
       if (typeof oldest !== 'string') break
-      this.responses.delete(oldest)
+      this.completed.delete(oldest)
     }
   }
 }

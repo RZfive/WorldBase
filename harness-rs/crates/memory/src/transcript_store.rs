@@ -27,10 +27,22 @@ const SNIPPET_FALLBACK_CHARS: usize = 240;
 
 /// Build the transcript FTS index and keep it synchronized with `messages`.
 ///
-/// The index is rebuilt on every open. That makes the migration deterministic
-/// for old databases whose message JSON predates validation, while messages
-/// themselves remain the source of truth.
+/// The table, backfill and triggers are installed in one transaction. Reuse
+/// that installation on normal opens, including databases from before this
+/// check. A missing trigger means writes may have been missed, so rebuild.
+/// Change this check when changing the indexed projection or tokenizer.
 pub(crate) fn migrate_transcript_store(conn: &Connection) -> Result<()> {
+    let installed: bool = conn.query_row(
+        "SELECT count(*) = 4 FROM sqlite_schema
+         WHERE (type = 'table' AND name = 'messages_fts')
+            OR (type = 'trigger' AND tbl_name = 'messages'
+                AND name IN ('messages_fts_ai', 'messages_fts_ad', 'messages_fts_au'))",
+        [],
+        |row| row.get(0),
+    )?;
+    if installed {
+        return Ok(());
+    }
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(
         r#"
@@ -1410,6 +1422,20 @@ mod tests {
     }
 
     #[test]
+    fn healthy_transcript_index_is_reused_without_rewriting_rows() {
+        let db = TestDb::new();
+        let store = db.open();
+        let conversation = store.create_conversation("reuse", None).unwrap();
+        store
+            .append_message(&conversation.id, &message(Role::User, "indexed"))
+            .unwrap();
+        let conn = store.conn.lock().unwrap();
+        let before = conn.total_changes();
+        super::migrate_transcript_store(&conn).unwrap();
+        assert_eq!(conn.total_changes(), before);
+    }
+
+    #[test]
     fn migration_reopen_rebuilds_malformed_legacy_rows_and_adds_triggers() {
         let db = TestDb::new();
         let conversation_id = {
@@ -1426,6 +1452,7 @@ mod tests {
 
         {
             let conn = Connection::open(db.path()).unwrap();
+            conn.execute_batch("DROP TRIGGER messages_fts_ai").unwrap();
             conn.execute(
                 "INSERT INTO messages
                  (conversation_id, role, content, parts_json, tool_calls_json, tool_results_json, created_at)
@@ -1436,6 +1463,12 @@ mod tests {
         }
 
         let store = Store::open(&db.path()).unwrap();
+        let indexed: i64 = store.conn.lock().unwrap().query_row(
+            "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'searchable'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(indexed, 2);
         let reopened_hits = store
             .search_messages(&conversation_id, "searchable", None, None, 10)
             .unwrap();

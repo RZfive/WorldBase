@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiButton from '../../ui/button/Button.vue'
-import { computed, inject, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { usePageInteraction } from '../../ui/page-interaction'
 import BrowserWebView, { type BrowserContextAddPayload } from '../../app/BrowserWebView.vue'
 import { workspaceBrowserSurfaces, workspaceBrowserSurfacesKey } from '../workspace-store'
 import { addWebQuote } from '../../chat/panel/web-quote-state'
@@ -37,9 +38,12 @@ const browserSurfaces = inject(workspaceBrowserSurfacesKey, workspaceBrowserSurf
 const phase = ref<'starting' | 'running' | 'error' | 'missing'>('starting')
 const resolvedPort = ref<number | null>(null)
 const errorMessage = ref('')
-let pollTimer: ReturnType<typeof setInterval> | null = null
-let watchTimer: ReturnType<typeof setInterval> | null = null
-let disposed = false
+const tabActive = ref(false)
+const interactive = usePageInteraction()
+let timer: ReturnType<typeof setTimeout> | undefined
+let polling: { deadline?: number } | null = null
+let checking = false
+let allowStart = true
 
 const appId = computed(() => `wsb-${props.tab.id}`)
 const appUrl = computed(() => (resolvedPort.value ? `http://127.0.0.1:${resolvedPort.value}` : ''))
@@ -54,110 +58,87 @@ async function fetchStatus (): Promise<ProjectRuntimeStatus | null> {
   return await window.electronAPI.getProjectStatus(projectId) as unknown as ProjectRuntimeStatus
 }
 
-/** Mirrors the launchpad's openEmbeddedProject flow: start, then wait for a port. */
-async function resolveRuntime (allowStart: boolean): Promise<void> {
+function stopPolling (): void {
+  clearTimeout(timer)
+  timer = undefined
+  polling = null
+}
+
+function startPolling (): void {
   if (!projectId) {
     phase.value = 'missing'
-    stopPolling()
-    browserSurfaces.delete(props.tab.id)
     return
   }
-
-  phase.value = 'starting'
-  errorMessage.value = ''
+  stopPolling()
+  polling = {}
   registerSurface()
+  void checkRuntime()
+}
 
+function reportError (message: string): void {
+  phase.value = 'error'
+  errorMessage.value = message
+  browserSurfaces.delete(props.tab.id)
+}
+
+// IPC cannot be cancelled. Only the current activation may apply results, and
+// a quick reactivation waits for the outstanding check instead of overlapping it.
+async function checkRuntime (): Promise<void> {
+  const run = polling
+  if (!run || checking) return
+  checking = true
   try {
     let status = await fetchStatus()
-    if (disposed) return
-    if (allowStart && status?.status !== 'running' && window.electronAPI?.startProject) {
-      await window.electronAPI.startProject(projectId)
-      if (disposed) return
-      status = await fetchStatus()
-      if (disposed) return
+    if (polling !== run) return
+    if (allowStart) {
+      allowStart = false
+      if (status?.status !== 'running' && status?.status !== 'starting' && window.electronAPI?.startProject) {
+        await window.electronAPI.startProject(projectId)
+        if (polling !== run) return
+        status = await fetchStatus()
+        if (polling !== run) return
+      }
     }
+
     if (status?.status === 'running' && status.port) {
+      if (phase.value === 'running' && resolvedPort.value === status.port) return
       resolvedPort.value = status.port
       phase.value = 'running'
       await nextTick()
-      if (disposed) return
-      registerSurface()
-      return
+      if (polling === run) registerSurface()
+    } else if (phase.value === 'starting') {
+      run.deadline ??= Date.now() + 15_000
+      if (Date.now() >= run.deadline) reportError(status?.status || 'timeout')
+    } else if (status?.status && status.status !== 'running' && status.status !== 'starting') {
+      reportError(status.status)
     }
-
-    // Poll up to 15s for the dev server to report a ready port.
-    const deadline = Date.now() + 15_000
-    pollTimer = setInterval(() => {
-      void (async () => {
-        const latest = await fetchStatus()
-        if (disposed) return
-        if (latest?.status === 'running' && latest.port) {
-          stopPolling()
-          resolvedPort.value = latest.port
-          phase.value = 'running'
-          await nextTick()
-          if (disposed) return
-          registerSurface()
-          return
-        }
-        if (Date.now() > deadline) {
-          stopPolling()
-          phase.value = 'error'
-          errorMessage.value = latest?.status || 'timeout'
-          browserSurfaces.delete(props.tab.id)
-        }
-      })()
-    }, 1_000)
   } catch (error) {
-    if (disposed) return
-    stopPolling()
-    phase.value = 'error'
-    errorMessage.value = error instanceof Error ? error.message : String(error)
-    browserSurfaces.delete(props.tab.id)
+    // A transient status failure should not tear down a running webview.
+    if (polling === run && phase.value !== 'running') {
+      reportError(error instanceof Error ? error.message : String(error))
+    }
+  } finally {
+    checking = false
+    if (polling && polling !== run) {
+      void checkRuntime()
+    } else if (polling && (phase.value === 'starting' || phase.value === 'running')) {
+      timer = setTimeout(checkRuntime, phase.value === 'starting' ? 1_000 : 5_000)
+    }
   }
-}
-
-function stopPolling (): void {
-  if (pollTimer != null) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-}
-
-/** Keeps the URL honest across project restarts (ports are re-allocated). */
-function startRuntimeWatch (): void {
-  if (watchTimer != null || !projectId) return
-  watchTimer = setInterval(() => {
-    if (phase.value !== 'running') return
-    void (async () => {
-      const latest = await fetchStatus()
-      if (disposed) return
-      if (latest?.status === 'running' && latest.port && latest.port !== resolvedPort.value) {
-        resolvedPort.value = latest.port
-        await nextTick()
-        if (disposed) return
-        registerSurface()
-      } else if (latest?.status && latest.status !== 'running' && latest.status !== 'starting') {
-        phase.value = 'error'
-        errorMessage.value = latest.status
-        browserSurfaces.delete(props.tab.id)
-      }
-    })()
-  }, 5_000)
 }
 
 function registerSurface (): void {
-  if (disposed || phase.value === 'error' || phase.value === 'missing') return
+  if (!polling || phase.value === 'error' || phase.value === 'missing') return
   browserSurfaces.set(props.tab.id, {
     kind: 'project',
     url: appUrl.value || '',
     title: projectName.value,
-    handle: browserRef.value
+    handle: phase.value === 'running' ? browserRef.value : null
   })
 }
 
 function handleStateChange (payload: BrowserAppStatePayload): void {
-  if (disposed || phase.value !== 'running') return
+  if (!polling || phase.value !== 'running') return
   if (!props.tab.state) props.tab.state = {}
   props.tab.state.port = resolvedPort.value
   if (props.trackChatContext === false) props.tab.state.url = payload.url || appUrl.value
@@ -169,13 +150,14 @@ function handleStateChange (payload: BrowserAppStatePayload): void {
   })
 }
 
-onMounted(async () => {
-  await nextTick()
-  if (disposed) return
-  registerSurface()
-  void resolveRuntime(true)
-  startRuntimeWatch()
-})
+onMounted(() => { tabActive.value = true })
+onActivated(() => { tabActive.value = true })
+onDeactivated(() => { tabActive.value = false })
+
+watch(() => tabActive.value && interactive.value, (active) => {
+  if (active) startPolling()
+  else stopPolling()
+}, { flush: 'sync' })
 
 watch(browserRef, (handle) => {
   if (handle) registerSurface()
@@ -185,18 +167,8 @@ watch(appUrl, () => {
   registerSurface()
 })
 
-onActivated(() => {
-  // Returning to the tab re-validates the runtime before the surface is used.
-  if (phase.value === 'running') registerSurface()
-})
-
 onBeforeUnmount(() => {
-  disposed = true
   stopPolling()
-  if (watchTimer != null) {
-    clearInterval(watchTimer)
-    watchTimer = null
-  }
   browserSurfaces.delete(props.tab.id)
 })
 
@@ -218,9 +190,13 @@ async function aiOperate (): Promise<void> {
   window.dispatchEvent(new CustomEvent('world:focus-composer'))
 }
 
-async function reload (): Promise<void> {
-  await resolveRuntime(true)
-  browserRef.value?.reload?.()
+function reload (): void {
+  if (!polling || phase.value === 'starting') return
+  // Leaving the running phase remounts the webview once the port is ready.
+  phase.value = 'starting'
+  errorMessage.value = ''
+  allowStart = true
+  startPolling()
 }
 
 async function copyUrl (): Promise<void> {
@@ -266,7 +242,7 @@ defineExpose({
           : $t('chatUi.projectAppStartFailed', { name: projectName }) }}
       </p>
       <p v-if="errorMessage" class="project-app-error">{{ errorMessage }}</p>
-      <UiButton variant="secondary" size="sm" class="project-app-retry-btn" type="button" @click="resolveRuntime(true)"> <UiIcon name="refresh" /> {{ $t('common.retry') }}
+      <UiButton variant="secondary" size="sm" class="project-app-retry-btn" type="button" @click="reload"> <UiIcon name="refresh" /> {{ $t('common.retry') }}
       </UiButton>
     </div>
   </div>

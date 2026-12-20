@@ -13,6 +13,7 @@ import { DOCFILE_TAG_PATTERN, extractDocfileTagRefs } from '../../../../shared/d
 import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
 import type { ActiveCodeViewContext } from '../../../../shared/folder-workspace-types.js'
 import { confirmSteering, finishSteering } from './steering-queue'
+import { chatSnapshot } from './chat-snapshot'
 import {
   getSelectionQuoteText,
   removeSelectionQuote,
@@ -928,7 +929,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           if (!ownsStream()) return
         }
         const outgoing = outgoingMessages()
-        const chatMessages = JSON.parse(JSON.stringify(Array.isArray(outgoing) ? outgoing : await outgoing))
+        const chatMessages = chatSnapshot(Array.isArray(outgoing) ? outgoing : await outgoing)
         if (!ownsStream() || (useComputer && activeComputerUseConversationId.value !== convId)) return
         // Authorization can change during preparation, but only for this chat.
         const authMode = currentConversationId.value === convId
@@ -962,7 +963,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
         for (const reply of result?.roomReplies?.slice(roomReplyCount) || []) appendRoomReply(reply)
         finishStream()
       } else {
-        const chatMessages = JSON.parse(JSON.stringify(await outgoingMessages()))
+        const chatMessages = await outgoingMessages()
         const res = await fetch('/api/ai/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

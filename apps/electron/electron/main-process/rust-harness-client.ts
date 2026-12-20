@@ -21,6 +21,7 @@ import type { ImageStudioGenerateRequest, ImageStudioTask } from '../../src/shar
 import type { PrivacyRedaction, RecentRedaction } from '../../src/shared/privacy-redaction.js'
 import type { ActiveSurfaceContext } from '../../src/main/ai-harness/types.js'
 import type { ToolDefinition } from '../../src/main/ai-harness/contracts.js'
+import { RustStreamBacklog } from './rust-harness-backlog.js'
 
 const moduleRequire = createRequire(import.meta.url)
 const REDACTION_KEY = 'privacy.redactionEnabled'
@@ -471,7 +472,7 @@ export class RustHarnessClient {
     authSync?: Promise<void>
     runInContext: ReturnType<typeof AsyncLocalStorage.snapshot>
   }>()
-  private readonly backlog = new Map<string, RustEventFrame[]>()
+  private readonly backlog = new RustStreamBacklog(frame => this.discardUnmatched(frame))
   private readonly terminalWaiters = new Map<string, Set<() => void>>()
   private readonly sessionCustomTools = new Map<string, Map<string, RustCustomToolRegistration>>()
   private readonly subagentFactories = new Map<string, NonNullable<RustChatOptions['subagentTools']>>()
@@ -677,6 +678,32 @@ export class RustHarnessClient {
     })
   }
 
+  /** Only these RPCs can publish before we know the stream ID. Groups bind before sending. */
+  private async openStream (sessionId: string, method: 'chat.send' | 'studio.generate', params: RustRpcParams): Promise<string> {
+    const start = this.backlog.begin()
+    let streamId: string
+    try {
+      const result = await this.request<{ streamId?: string; stream_id?: string }>(method, params)
+      const id = result?.streamId || result?.stream_id
+      if (typeof id !== 'string' || !id.trim()) throw new Error('Rust harness did not return a stream id')
+      if (this.streamToSession.has(id)) throw new Error('Rust harness returned a duplicate stream ID')
+      if (!this.startingSessions.has(sessionId)) throw new Error('Rust harness stopped')
+      streamId = id
+    } catch (error) {
+      this.backlog.finish(start)
+      throw error
+    }
+    this.streamToSession.set(streamId, sessionId)
+    this.sessionToStream.set(sessionId, streamId)
+    // Close the window before dispatch. Replay through normal routing for tools,
+    // permissions and terminal cleanup; never requeue frames after an early done.
+    for (const frame of this.backlog.finish(start, streamId)) {
+      if (this.sessionToStream.get(sessionId) === streamId) this.handleEvent(frame)
+      else this.discardUnmatched(frame)
+    }
+    return streamId
+  }
+
   async ensureConversation (conversationId: string, title?: string, agentId?: string): Promise<void> {
     await this.call('conversation.ensure', {
       id: conversationId,
@@ -695,19 +722,11 @@ export class RustHarnessClient {
   async studioGenerate (params: Record<string, unknown>, onEvent?: (frame: RustEventFrame) => void): Promise<RustStudioGenerateResult> {
     const sessionId = `studio_${this.nextRequestId}_${Date.now()}_${Math.random().toString(36).slice(2)}`
     const entries: RustStudioImageEntry[] = []
-    let settled = false
-    let resolveTerminal: ((value: RustStudioGenerateResult) => void) | null = null
-    let rejectTerminal: ((error: Error) => void) | null = null
-    let streamId = ''
-    let timer: ReturnType<typeof setTimeout> | null = null
-
-    const finish = (error?: Error): void => {
-      if (settled) return
-      settled = true
-      if (timer) clearTimeout(timer)
-      if (error) rejectTerminal?.(error)
-      else resolveTerminal?.({ streamId, entries })
-    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // A cached result can finish inside openStream, before we have its return
+    // value. An exit can also fail both the RPC and this wait: reject only once.
+    let finish: (error?: Error) => void
+    const terminal = new Promise<Error | undefined>(resolve => { finish = resolve })
     const handler = (frame: RustEventFrame): void => {
       if (frame.kind === 'image_ready' && frame.entry && typeof frame.entry === 'object' && !Array.isArray(frame.entry)) {
         entries.push(frame.entry as RustStudioImageEntry)
@@ -722,34 +741,17 @@ export class RustHarnessClient {
     try {
       await this.start()
       await this.syncSettings()
-      // Install terminal callbacks before `studio.generate` is written. The
-      // app-server can emit a cached/instant event before its RPC response is
-      // observed, in which case it is replayed from `backlog` below.
-      const terminal = new Promise<RustStudioGenerateResult>((resolve, reject) => {
-        resolveTerminal = resolve
-        rejectTerminal = reject
-      })
-      const result = await this.request<{ streamId?: string; stream_id?: string }>('studio.generate', params)
-      streamId = result.streamId || result.stream_id || ''
-      if (!streamId) throw new Error('Rust Studio did not return a stream id')
+      const streamId = await this.openStream(sessionId, 'studio.generate', params)
       timer = setTimeout(() => finish(new Error('Rust Studio request timed out')), 300_000)
-      this.streamToSession.set(streamId, sessionId)
-      this.sessionToStream.set(sessionId, streamId)
-      const queued = this.backlog.get(streamId)
-      if (queued) {
-        this.backlog.delete(streamId)
-        for (const frame of queued) this.handleEvent(frame)
-      }
-      return await terminal
+      const error = await terminal
+      if (error) throw error
+      return { streamId, entries }
     } catch (error) {
       throw error instanceof Error ? error : new Error(String(error))
     } finally {
       this.startingSessions.delete(sessionId)
-      if (timer) clearTimeout(timer)
-      // Studio streams have no caller that waits for `done` separately, so
-      // always release their temporary handler/mapping when this promise
-      // settles (including the terminal event path).
-      this.completeSession(sessionId, streamId || undefined)
+      clearTimeout(timer)
+      this.completeSession(sessionId)
     }
   }
 
@@ -1041,11 +1043,6 @@ export class RustHarnessClient {
       })
       const streamId = result.streamId || result.stream_id || groupId
       if (streamId !== groupId) throw new Error('Rust group round returned an unexpected stream id.')
-      const queued = this.backlog.get(groupId)
-      if (queued) {
-        this.backlog.delete(groupId)
-        for (const frame of queued) this.handleEvent(frame)
-      }
       if (this.stopRequested.delete(sessionId) && this.sessionToStream.has(sessionId)) {
         await this.call('chat.abort', { streamId: groupId })
       }
@@ -1150,7 +1147,7 @@ export class RustHarnessClient {
       const enableThinking = options?.enableThinking
       const reasoningEffort = enableThinking === false ? undefined : options?.reasoningEffort
       const authMode = this.sessionAuthModes.get(sessionId) ?? 'strict'
-      const result = await this.request<{ streamId?: string; stream_id?: string }>('chat.send', {
+      const streamId = await this.openStream(sessionId, 'chat.send', {
         conversationId,
         text,
         subagents: options?.subagents,
@@ -1190,19 +1187,6 @@ export class RustHarnessClient {
         ...(options?.allowedProjectIds !== undefined ? { allowedProjectIds: options.allowedProjectIds } : {}),
         autoApprovePermissions: options?.autoApprovePermissions === true
       })
-      const streamId = result.streamId || result.stream_id
-      if (!streamId) throw new Error('Rust harness did not return a stream id')
-      if (this.streamToSession.has(streamId)) throw new Error('Rust harness returned a duplicate stream ID')
-      this.streamToSession.set(streamId, sessionId)
-      this.sessionToStream.set(sessionId, streamId)
-      const queued = this.backlog.get(streamId)
-      if (queued) {
-        this.backlog.delete(streamId)
-        // Events can arrive between chat.send being dispatched and its
-        // response.  Replay through handleEvent so queued host/permission
-        // requests are answered too, instead of only reaching the renderer.
-        for (const frame of queued) this.handleEvent(frame)
-      }
       try {
         // An edit while chat.send was in flight had no stream id to target.
         const liveMode = this.sessionAuthModes.get(sessionId)
@@ -1995,7 +1979,7 @@ export class RustHarnessClient {
     if (message.method === 'event' && message.params) {
       const frame = message.params
       if (frame.kind === 'usage') this.recordLiveUsage(frame)
-      this.handleEvent(frame)
+      this.handleEvent(frame, line)
       return
     }
     if (message.id === undefined || message.id === null) {
@@ -2070,10 +2054,20 @@ export class RustHarnessClient {
     else if (!taskId) this.subagentFactories.delete(sessionId)
   }
 
-  private handleEvent (frame: RustEventFrame): void {
-    // An event for the host itself is under no session's stream. Looked up
-    // below like any other frame, it would be parked in the backlog for a
-    // reader that does not exist.
+  /** An orphan must not run tools against another session or leave Rust waiting. */
+  private discardUnmatched (frame: RustEventFrame): void {
+    if (!frame.requestId) return
+    const requestId = String(frame.requestId)
+    if (frame.kind === 'host_request') {
+      void this.respondHost(requestId, { error: 'No active Electron session for Rust host request' })
+        .catch(error => console.warn('[rust-harness] Could not reject unclaimed host request:', error))
+    } else if (frame.kind === 'permission_request') {
+      void this.callRunning('chat.respond', { requestId, allow: false })
+        .catch(error => console.warn('[rust-harness] Could not close unclaimed permission request:', error))
+    }
+  }
+
+  private handleEvent (frame: RustEventFrame, line?: string): void {
     if (frame.kind === 'host_event') {
       this.handleHostEvent(frame)
       return
@@ -2084,21 +2078,10 @@ export class RustHarnessClient {
       // child's private deltas or let its terminal frame end the root chat.
       // Older engines may still send a child approval. Decline it locally,
       // even while the root stream is starting, without opening a user card.
-      if (frame.kind === 'permission_request' && frame.requestId) {
-        void this.callRunning('chat.respond', { requestId: frame.requestId, allow: false })
-          .catch(error => console.warn('[rust-harness] Could not close child permission request:', error))
-        return
-      }
+      if (frame.kind === 'permission_request') return this.discardUnmatched(frame)
       if (frame.kind !== 'host_request') return
       const owner = this.streamToSession.get(root)
-      if (!owner) {
-        if (this.startingSessions.size) {
-          const queue = this.backlog.get(root) || []
-          queue.push(frame)
-          this.backlog.set(root, queue)
-        }
-        return
-      }
+      if (!owner) return this.backlog.push(root, frame, line)
       this.ensureSubagent(owner, frame.streamId)
       void this.handleHostRequest(frame, owner)
       return
@@ -2107,22 +2090,14 @@ export class RustHarnessClient {
     const nativeGroupSession = directSessionId ? null : this.nativeGroupSessionForMemberStream(frame.streamId)
     const sessionId = directSessionId || nativeGroupSession
     if (!sessionId) {
-      // Managed permission frames have no consumer after their stream ends.
-      if (!this.startingSessions.size && (frame.kind === 'permission_resolved' ||
-        (frame.kind === 'permission_request' && frame.managed === true))) return
-      // Direct document/workbench RPCs can ask the host to perform a shell
-      // operation without first creating a chat session. They still arrive as
-      // regular `host_request` events, so dispatch them before the session
-      // backlog gate; otherwise the request would never be answered.
+      // Direct document, LAN and scheduler requests have no chat consumer.
+      // Only tools and UI requests that raced chat.send need its session context.
       if (frame.kind === 'host_request' && frame.requestKind !== 'tool.execute' &&
-        !(this.startingSessions.size && typeof frame.requestKind === 'string' && SESSION_HOST_REQUESTS.has(frame.requestKind))) {
+        !(this.backlog.active && typeof frame.requestKind === 'string' && SESSION_HOST_REQUESTS.has(frame.requestKind))) {
         void this.handleHostRequest(frame, frame.streamId)
         return
       }
-      const queue = this.backlog.get(frame.streamId) || []
-      queue.push(frame)
-      this.backlog.set(frame.streamId, queue)
-      return
+      return this.backlog.push(frame.streamId, frame, line)
     }
     const groupId = this.nativeGroups.get(sessionId)
     const isNativeGroupMemberFrame = Boolean(nativeGroupSession && groupId)

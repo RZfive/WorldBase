@@ -91,15 +91,40 @@ const emit = defineEmits<{
 
 const messagesContainer = ref<HTMLElement | null>(null)
 const enteringMessageIds = ref(new Set<string>())
-const seenMessageIds = new Set(props.messages.flatMap(message => message.id ? [message.id] : []))
-provide(messageBubbleContext, {played: new Set<string>(), lastStartedAt: -Infinity})
+const played = new Set<string>()
+provide(messageBubbleContext, {played, lastStartedAt: -Infinity})
+const collapsedThinking = reactive<Record<string, boolean>>({})
 watch(() => props.messages.map(message => message.id), (ids, previous) => {
+  // The common append path only needs to mark new arrivals.
+  if (previous.length && ids.length >= previous.length && previous.every((id, i) => ids[i] === id)) {
+    for (let i = previous.length; i < ids.length; i++) {
+      const id = ids[i]
+      if (id) enteringMessageIds.value.add(id)
+    }
+    return
+  }
   const entering = new Set<string>()
-  // Compare identities, not the previous tail: LAN reconciliation can reorder rows.
+  // LAN reconciliation can reorder or replace rows. Remember only the current
+  // history, including rows outside the virtual viewport.
+  const known = new Set(previous)
   const historyLoad = previous.length === 0 && ids.length > 2 && !props.isLoading
   for (const id of ids) {
-    if (id && (enteringMessageIds.value.has(id) || (!seenMessageIds.has(id) && !historyLoad))) entering.add(id)
-    if (id) seenMessageIds.add(id)
+    if (id && (enteringMessageIds.value.has(id) || (!known.has(id) && !historyLoad))) entering.add(id)
+    known.delete(id)
+  }
+  if (known.size) {
+    // MessageRow keys bubbles as <message id>:<block index>. IDs can contain colons.
+    for (const key of played) {
+      if (known.has(key.slice(0, key.lastIndexOf(':')))) played.delete(key)
+    }
+    const stale = new Set(Object.keys(collapsedThinking))
+    if (stale.size) {
+      for (const [index, message] of props.messages.entries()) {
+        if (message.thinking) stale.delete(`legacy-thinking-${index}`)
+        for (const block of message.blocks || []) stale.delete(block.id)
+      }
+      for (const id of stale) delete collapsedThinking[id]
+    }
   }
   enteringMessageIds.value = entering
 }, {flush: 'sync'})
@@ -108,7 +133,6 @@ const lightboxRef = ref<InstanceType<typeof ImageLightbox> | null>(null)
 const attachmentPreviewUrl = ref<string | null>(null)
 const gallerySnapshot = ref<GalleryImage[] | null>(null)
 const selectionToolbarRef = ref<HTMLElement | null>(null)
-const collapsedThinking = reactive<Record<string, boolean>>({})
 
 /**
  * Completed writes disambiguate short mentions and help recover stale links.
@@ -264,7 +288,8 @@ function getMessageKey (message: ChatMessage, index: number): string {
 }
 
 function toggleThinking (id: string): void {
-  collapsedThinking[id] = !isThinkingCollapsed(id)
+  if (isThinkingCollapsed(id)) collapsedThinking[id] = false
+  else delete collapsedThinking[id]
 }
 
 function isThinkingCollapsed (id: string): boolean {
@@ -787,7 +812,7 @@ watch(
       if (last?.role === 'assistant') {
         buildMessageBlocks(last, lastIndex, props.filePreview, latestAssistantMessageIndex.value, false)
           .forEach(block => {
-            if (block.kind === 'thinking') collapsedThinking[block.id] = true
+            if (block.kind === 'thinking') delete collapsedThinking[block.id]
           })
       }
     }
@@ -904,7 +929,7 @@ onUnmounted(() => {
       @contextmenu="handleSelectionContextMenu"
       @mouseup="showSelectionToolbar"
     >
-      <div v-if="props.messages.length === 0" class="empty-state">
+      <div v-if="props.messages.length === 0 && !$slots.followup" class="empty-state">
         <slot name="empty">
           <div class="empty-state-card">
             <div class="empty-state-icon">AI</div>
@@ -974,6 +999,7 @@ onUnmounted(() => {
         </div>
         </template>
         <div v-if="mountedHistory.after" class="message-spacer" :style="{ height: mountedHistory.after + 'px' }" aria-hidden="true"></div>
+        <slot name="followup" />
       </div>
 
       <UiPageTeleport>

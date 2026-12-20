@@ -691,7 +691,8 @@ fn conv_sync(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    hub.store
+    let conversation = hub
+        .store
         .ensure_conversation(
             &sync.id,
             title.unwrap_or("新对话"),
@@ -703,14 +704,10 @@ fn conv_sync(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
         .map_err(internal)?;
     let active_run = conversation_has_active_run(hub, &sync.id);
     if sync.authoritative && sync.catalog_mirror {
-        let existing = hub
-            .store
-            .list_messages(&sync.id, 10_000)
-            .map_err(internal)?;
         if active_run {
             return Ok(json!({
                 "id": sync.id,
-                "messageCount": existing.len(),
+                "messageCount": conversation.message_count,
                 "synced": false,
                 "reason": "conversation_has_active_run"
             }));
@@ -719,7 +716,7 @@ fn conv_sync(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
             .store
             .is_catalog_mirror_only(&sync.id)
             .map_err(internal)?;
-        if existing.is_empty() || mirror_only {
+        if conversation.message_count == 0 || mirror_only {
             hub.store
                 .replace_messages(&sync.id, &sync.messages)
                 .map_err(internal)?;
@@ -738,7 +735,7 @@ fn conv_sync(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
         // richer Rust provider history already stored for this conversation.
         return Ok(json!({
             "id": sync.id,
-            "messageCount": existing.len(),
+            "messageCount": conversation.message_count,
             "synced": false,
             "reason": "provider_history_preserved"
         }));
@@ -754,11 +751,10 @@ fn conv_sync(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
         // those blocks when a restart re-syncs an otherwise identical host
         // snapshot, or the next tool continuation will fail signature
         // validation with a 400.
-        let existing = hub
+        let messages = hub
             .store
-            .list_messages(&sync.id, 10_000)
+            .with_message_history(&sync.id, |rows| merge_provider_parts(rows, sync.messages))
             .map_err(internal)?;
-        let messages = merge_provider_parts(&existing, &sync.messages);
         hub.store
             .replace_messages(&sync.id, &messages)
             .map_err(internal)?;
@@ -772,41 +768,36 @@ fn conv_sync(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
             "authoritative": true
         }));
     }
-    let existing = hub
-        .store
-        .list_messages(&sync.id, 10_000)
-        .map_err(internal)?;
     // Rust is the source of truth after a stream has started.  A renderer can
     // retry this bridge call or switch settings repeatedly, so only append a
     // missing host suffix; never duplicate or erase Rust tool history. Rust
     // may have extra empty tool-result rows not represented in Electron JSON.
-    let mut host_index = 0usize;
-    let mut diverged = false;
-    for rust_message in &existing {
-        if host_index < sync.messages.len() {
-            let host_message = &sync.messages[host_index];
-            if rust_message.role == host_message.role
-                && rust_message.content == host_message.content
-            {
-                host_index += 1;
-                continue;
+    let prefix = hub
+        .store
+        .with_message_history(&sync.id, |rows| {
+            let mut host_index = 0;
+            for row in rows {
+                let stored = row?;
+                if sync.messages.get(host_index).is_some_and(|host| {
+                    stored.role == host.role && stored.content == host.content
+                }) {
+                    host_index += 1;
+                } else if !stored.content.is_empty() || stored.tool_results.is_empty() {
+                    return Ok(None);
+                }
             }
-        }
-        if rust_message.content.is_empty() && !rust_message.tool_results.is_empty() {
-            continue;
-        }
-        diverged = true;
-        break;
-    }
-    if diverged {
+            Ok(Some(host_index))
+        })
+        .map_err(internal)?;
+    let Some(host_index) = prefix else {
         return Ok(json!({
             "id": sync.id,
-            "messageCount": existing.len(),
+            "messageCount": conversation.message_count,
             "synced": false,
             "reason": "rust_history_is_newer_or_diverged"
         }));
-    }
-    if existing.is_empty() {
+    };
+    if conversation.message_count == 0 {
         hub.store
             .replace_messages(&sync.id, &sync.messages)
             .map_err(internal)?;
@@ -835,126 +826,49 @@ fn conv_sync(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
 /// while Anthropic requires a prior thinking signature (or redacted payload)
 /// to be sent unchanged with a subsequent tool result. Matching the complete
 /// visible message shape avoids carrying a signature across edits or forks.
-fn merge_provider_parts(existing: &[ChatMessage], incoming: &[ChatMessage]) -> Vec<ChatMessage> {
-    let mut last_existing_index = 0usize;
-    let mut can_reuse_existing = true;
-    let mut merged_messages = Vec::with_capacity(incoming.len());
-    for message in incoming {
-        // Host snapshots can omit system/developer rows or legacy tool result
-        // rows, so positional matching is not stable across a restart. Find
-        // the corresponding prior visible message instead.
-        let previous_index = if can_reuse_existing {
-            existing
-                .iter()
-                .enumerate()
-                .skip(last_existing_index)
-                .find_map(|(index, previous)| {
-                    same_message_shape(previous, message).then_some(index)
-                })
-        } else {
-            None
-        };
-        let Some(previous_index) = previous_index else {
-            can_reuse_existing = false;
-            merged_messages.push(message.clone());
-            continue;
-        };
-        // The host omits Rust's hidden tool-call/result rows. Reinsert only
-        // those rows between two matching visible messages; ordinary omitted
-        // rows must remain omitted from an authoritative snapshot.
-        merged_messages.extend(
-            existing[last_existing_index..previous_index]
-                .iter()
-                .filter(|hidden| !hidden.tool_calls.is_empty() || !hidden.tool_results.is_empty())
-                .cloned(),
-        );
-        last_existing_index = previous_index + 1;
-        let previous = &existing[previous_index];
-
-        let provider_parts: Vec<_> = previous
-            .parts
-            .iter()
-            .filter(|part| {
-                matches!(
-                    part,
-                    ChatContentPart::Thinking { .. } | ChatContentPart::RedactedThinking { .. }
-                )
-            })
-            .cloned()
-            .collect();
-        if provider_parts.is_empty() {
-            merged_messages.push(message.clone());
-            continue;
-        }
-
-        let mut merged = message.clone();
-        if merged.tool_calls.is_empty()
-            && merged.tool_results.is_empty()
-            && (!previous.tool_calls.is_empty() || !previous.tool_results.is_empty())
-        {
-            // Electron's renderer history intentionally carries only visible
-            // content. Restore the old tool metadata when the visible message
-            // is unchanged, otherwise the reinserted result row would have no
-            // corresponding assistant tool call.
-            merged.tool_calls = previous.tool_calls.clone();
-            merged.tool_results = previous.tool_results.clone();
-        }
-        let has_provider_parts = merged.parts.iter().any(|part| {
-            matches!(
-                part,
-                ChatContentPart::Thinking { .. } | ChatContentPart::RedactedThinking { .. }
-            )
-        });
-        if !has_provider_parts {
-            let old_visible_parts: Vec<_> = previous
-                .parts
-                .iter()
-                .filter(|part| !is_provider_part(part))
-                .collect();
-            let mut incoming_visible_parts: Vec<ChatContentPart> = merged
-                .parts
-                .iter()
-                .filter(|part| !is_provider_part(part))
-                .cloned()
-                .collect();
-            // Legacy Electron snapshots carry the visible projection in
-            // `content` and leave `parts` empty. Recreate that text slot
-            // before comparing/rebuilding, otherwise provider blocks
-            // would be retained while the assistant answer disappears.
-            if incoming_visible_parts.is_empty() && !merged.content.is_empty() {
-                incoming_visible_parts.push(ChatContentPart::Text {
-                    text: merged.content.clone(),
-                });
+fn merge_provider_parts(
+    mut existing: impl Iterator<Item = Result<ChatMessage>>,
+    incoming: Vec<ChatMessage>,
+) -> Result<Vec<ChatMessage>> {
+    let mut merged = Vec::with_capacity(incoming.len());
+    let mut incoming = incoming.into_iter();
+    while let Some(mut message) = incoming.next() {
+        // Only commit skipped tool carriers when the next visible message
+        // matches. A branch edit must not inherit a trailing hidden run.
+        let checkpoint = merged.len();
+        let previous = loop {
+            let Some(row) = existing.next() else {
+                merged.truncate(checkpoint);
+                merged.push(message);
+                merged.extend(incoming);
+                return Ok(merged);
+            };
+            let previous = row?;
+            if same_message_shape(&previous, &message) {
+                break previous;
             }
-            if serde_json::to_value(&old_visible_parts).ok()
-                == serde_json::to_value(&incoming_visible_parts).ok()
-            {
-                // The host snapshot is an exact visible replay. Keep the
-                // complete old order (thinking, text, images, ...) so
-                // Anthropic receives the canonical block sequence.
-                merged.parts = previous.parts.clone();
-            } else {
-                // Keep opaque blocks in their prior positions while
-                // replacing only the host-visible slots. This handles
-                // legacy text-only snapshots as well as newly attached
-                // images without leaking stale visible attachments.
-                let mut visible_index = 0usize;
-                let mut parts = Vec::new();
-                for previous_part in &previous.parts {
-                    if is_provider_part(previous_part) {
-                        parts.push(previous_part.clone());
-                    } else if let Some(visible) = incoming_visible_parts.get(visible_index) {
-                        parts.push(visible.clone());
-                        visible_index += 1;
-                    }
+            if !previous.tool_calls.is_empty() || !previous.tool_results.is_empty() {
+                merged.push(previous);
+            }
+        };
+
+        if previous.parts.iter().any(is_provider_part) {
+            if message.tool_calls.is_empty() && message.tool_results.is_empty() {
+                message.tool_calls = previous.tool_calls;
+                message.tool_results = previous.tool_results;
+            }
+            if !message.parts.iter().any(is_provider_part) {
+                // Visible projections matched, including images. Move the
+                // canonical provider order, restoring a legacy text-only slot.
+                message.parts = previous.parts;
+                if message.parts.iter().all(is_provider_part) && !previous.content.is_empty() {
+                    message.parts.push(ChatContentPart::Text { text: previous.content });
                 }
-                parts.extend(incoming_visible_parts.iter().skip(visible_index).cloned());
-                merged.parts = parts;
             }
         }
-        merged_messages.push(merged);
+        merged.push(message);
     }
-    merged_messages
+    Ok(merged)
 }
 
 fn is_provider_part(part: &ChatContentPart) -> bool {
@@ -964,39 +878,31 @@ fn is_provider_part(part: &ChatContentPart) -> bool {
     )
 }
 
-/// Return the host-visible content projection used for authoritative history
-/// matching. Older Electron snapshots sometimes carry text only in `content`
-/// and leave `parts` empty; normalize that representation to the same text
-/// block Rust stores so it can still reattach provider-private blocks.
-fn visible_parts(message: &ChatMessage) -> Vec<ChatContentPart> {
-    let mut parts = message
-        .parts
-        .iter()
-        .filter(|part| !is_provider_part(part))
-        .cloned()
-        .collect::<Vec<_>>();
-    if parts.is_empty() && !message.content.is_empty() {
-        parts.push(ChatContentPart::Text {
-            text: message.content.clone(),
-        });
-    }
-    parts
+/// Compare borrowed text and image URLs. Serializing the parts just to
+/// compare them duplicated every base64 attachment several times per sync.
+#[derive(PartialEq)]
+enum VisiblePart<'a> {
+    Text(&'a str),
+    Image(&'a str),
+}
+
+fn visible_parts(message: &ChatMessage) -> impl Iterator<Item = VisiblePart<'_>> {
+    let mut parts = message.parts.iter().filter_map(|part| match part {
+        ChatContentPart::Text { text } => Some(VisiblePart::Text(text)),
+        ChatContentPart::ImageUrl { image_url } => Some(VisiblePart::Image(&image_url.url)),
+        _ => None,
+    }).peekable();
+    // Legacy snapshots can store visible text solely in content.
+    let fallback = (parts.peek().is_none() && !message.content.is_empty())
+        .then_some(VisiblePart::Text(message.content.as_str()));
+    parts.chain(fallback)
 }
 
 fn same_message_shape(left: &ChatMessage, right: &ChatMessage) -> bool {
-    if left.role != right.role {
-        return false;
-    }
-    let visible_matches = serde_json::to_value(visible_parts(left)).ok()
-        == serde_json::to_value(visible_parts(right)).ok();
-    if !visible_matches {
-        return false;
-    }
-    let metadata_matches = serde_json::to_value(&left.tool_calls).ok()
-        == serde_json::to_value(&right.tool_calls).ok()
-        && serde_json::to_value(&left.tool_results).ok()
-            == serde_json::to_value(&right.tool_results).ok();
-    metadata_matches || (right.tool_calls.is_empty() && right.tool_results.is_empty())
+    left.role == right.role
+        && visible_parts(left).eq(visible_parts(right))
+        && ((right.tool_calls.is_empty() && right.tool_results.is_empty())
+            || (left.tool_calls == right.tool_calls && left.tool_results == right.tool_results))
 }
 
 fn conv_list(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
@@ -3090,15 +2996,8 @@ fn group_create(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
             return Err(params_err("room context has changed"));
         }
     }
-    if let Some(existing) = sessions.get(&session.id).cloned() {
-        if existing.status == "running" {
-            return Err(params_err("group session is already running"));
-        }
-        session.created_at = existing.created_at;
-        session.board = existing.board;
-        session.board_updates = existing.board_updates;
-        session.rounds = existing.rounds;
-        session.pending_injections = existing.pending_injections;
+    if sessions.get(&session.id).is_some_and(|s| s.status == "running") {
+        return Err(params_err("group session is already running"));
     }
     let conversation_id = group_conversation_id(&session.id);
     hub.store
@@ -3107,8 +3006,18 @@ fn group_create(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     hub.store
         .rename_conversation(&conversation_id, topic)
         .map_err(internal)?;
-    sessions.insert(session.id.clone(), session.clone());
-    Ok(serde_json::to_value(&session).unwrap())
+    // Only transfer the old state after the fallible store operations.
+    if let Some(existing) = sessions.remove(&session.id) {
+        session.created_at = existing.created_at;
+        session.board = existing.board;
+        session.board_updates = existing.board_updates;
+        session.rounds = existing.rounds;
+        session.earlier_round_records = existing.earlier_round_records;
+        session.pending_injections = existing.pending_injections;
+    }
+    let response = serde_json::to_value(&session).unwrap();
+    sessions.insert(session.id.clone(), session);
+    Ok(response)
 }
 
 fn group_inject(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
@@ -3234,14 +3143,11 @@ fn legacy_group_board_payload(field: &str, op: &str, value: &str) -> Value {
 
 fn group_get(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let id = required_string_param(&params, &["id"], "id")?;
-    let session = hub
-        .group_sessions
-        .lock()
-        .unwrap()
+    let sessions = hub.group_sessions.lock().unwrap();
+    let session = sessions
         .get(id)
-        .cloned()
         .ok_or_else(|| ErrorObject::invalid_params("group session not found"))?;
-    Ok(serde_json::to_value(&session).unwrap())
+    Ok(serde_json::to_value(session).unwrap())
 }
 
 fn group_add_member(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
@@ -3632,7 +3538,7 @@ fn mark_native_group_member_finished(hub: &Arc<Hub>, group_id: &str, member: &Gr
 fn finalize_native_group_session(
     hub: &Arc<Hub>,
     group_id: &str,
-    local: &mut GroupSessionMeta,
+    mut local: GroupSessionMeta,
 ) -> GroupBoard {
     let mut sessions = hub.group_sessions.lock().unwrap();
     if let Some(live) = sessions.get_mut(group_id) {
@@ -3642,15 +3548,15 @@ fn finalize_native_group_session(
         local
             .pending_injections
             .append(&mut live.pending_injections);
-        local.board = live.board.clone();
-        local.board_updates = live.board_updates.clone();
-        local.members = live.members.clone();
+        live.pending_injections = local.pending_injections;
+        live.rounds = local.rounds;
+        live.earlier_round_records = local.earlier_round_records;
+        live.status = "open".into();
+        live.active_member_ids.clear();
+        return live.board.clone();
     }
-    local.status = "open".into();
-    local.active_member_ids.clear();
-    let board = local.board.clone();
-    sessions.insert(group_id.to_string(), local.clone());
-    board
+    // A room removed during execution must not be resurrected by a late task.
+    local.board
 }
 
 #[derive(Clone)]
@@ -3957,6 +3863,10 @@ impl Drop for CancelRunOnDrop {
     fn drop(&mut self) {
         if let Some(run) = self.hub.runs.lock().unwrap().get(&self.stream_id) {
             run.abort.cancel();
+        } else {
+            // Local CLI members and failed starts have no agent loop to
+            // remove their private stream.
+            self.hub.remove_stream(&self.stream_id);
         }
     }
 }
@@ -3981,6 +3891,11 @@ async fn run_native_group_member(
         "{group_id}:member:{member_key}:{}",
         uuid::Uuid::new_v4().simple()
     );
+    // Also cover timeouts that drop a local CLI request or a spawned agent.
+    let _cancel_on_drop = CancelRunOnDrop {
+        hub: hub.clone(),
+        stream_id: child_stream_id.clone(),
+    };
     if member.local_runtime {
         return run_local_cli_group_member(&hub, &child_stream_id, prompt, &group_abort).await;
     }
@@ -4044,55 +3959,38 @@ async fn run_native_group_member(
         run.stream_id == child_stream_id,
         "native group member was assigned an unexpected stream"
     );
-    // The caller may wrap this waiter in a timeout. The agent loop itself is a
-    // spawned task, so dropping only the waiter would otherwise leave a live
-    // child capable of executing tools and mutating the shared group board.
-    let _cancel_on_drop = CancelRunOnDrop {
-        hub: hub.clone(),
-        stream_id: child_stream_id.clone(),
-    };
     let mut last_assistant_message = String::new();
-
+    // The subscription predates the run. Rescan history only if the live
+    // receiver lags, rather than filtering the replay buffer on every token.
+    let mut replay = Vec::new().into_iter();
     loop {
-        let replay = channel.replay(after_seq).await;
-        for frame in replay {
-            after_seq = after_seq.max(frame.seq as i64);
-            match frame.kind {
-                EventKind::AssistantMessage { content, .. } => {
-                    last_assistant_message = content;
+        let frame = if let Some(frame) = replay.next() {
+            frame
+        } else {
+            let received = tokio::select! {
+                _ = group_abort.cancelled() => anyhow::bail!("native group aborted"),
+                received = receiver.recv() => received,
+            };
+            match received {
+                Ok(frame) => frame,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    replay = channel.replay(after_seq).await.into_iter();
+                    continue;
                 }
-                EventKind::Done { .. } => return Ok(last_assistant_message),
-                EventKind::Error { message } => anyhow::bail!(message),
-                _ => {}
-            }
-        }
-
-        let received = tokio::select! {
-            _ = group_abort.cancelled() => {
-                if let Some(run) = hub.runs.lock().unwrap().get(&child_stream_id) {
-                    run.abort.cancel();
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    anyhow::bail!("native group member stream closed unexpectedly")
                 }
-                anyhow::bail!("native group aborted")
             }
-            received = receiver.recv() => received,
         };
-        match received {
-            Ok(frame) if frame.seq as i64 > after_seq => {
-                after_seq = frame.seq as i64;
-                match frame.kind {
-                    EventKind::AssistantMessage { content, .. } => {
-                        last_assistant_message = content;
-                    }
-                    EventKind::Done { .. } => return Ok(last_assistant_message),
-                    EventKind::Error { message } => anyhow::bail!(message),
-                    _ => {}
-                }
-            }
-            Ok(_) => {}
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                anyhow::bail!("native group member stream closed unexpectedly")
-            }
+        if frame.seq as i64 <= after_seq {
+            continue;
+        }
+        after_seq = frame.seq as i64;
+        match frame.kind {
+            EventKind::AssistantMessage { content, .. } => last_assistant_message = content,
+            EventKind::Done { .. } => return Ok(last_assistant_message),
+            EventKind::Error { message } => anyhow::bail!(message),
+            _ => {}
         }
     }
 }
@@ -4157,7 +4055,8 @@ fn group_message(
     let live = sessions
         .get_mut(&id)
         .ok_or_else(|| ErrorObject::invalid_params("group session not found"))?;
-    let default_round = (live.rounds.len() / live.members.len().max(1)) as u64 + 1;
+    let reply_count = live.earlier_round_records.saturating_add(live.rounds.len() as u64);
+    let default_round = (reply_count / live.members.len().max(1) as u64).saturating_add(1);
     let round = optional_u64_param(&params, &["round"], default_round, "round")?;
     let round =
         u32::try_from(round).map_err(|_| params_err("round must be no greater than 4294967295"))?;
@@ -4248,8 +4147,11 @@ fn group_message(
         .filter_map(group_member_id)
         .map(ToOwned::to_owned)
         .collect();
+    let pending = std::mem::take(&mut live.pending_injections);
+    let updates = std::mem::take(&mut live.board_updates);
     let mut session = live.clone();
-    session.pending_injections = std::mem::take(&mut live.pending_injections);
+    live.board_updates = updates;
+    session.pending_injections = pending;
     drop(sessions);
 
     // 事件流：stream_id = group 会话 id
@@ -4362,7 +4264,6 @@ fn group_message(
             |local, _member| {
                 if let Some(live) = hub2.group_sessions.lock().unwrap().get_mut(&id) {
                     local.board = live.board.clone();
-                    local.board_updates = live.board_updates.clone();
                     local
                         .pending_injections
                         .append(&mut live.pending_injections);
@@ -4375,7 +4276,7 @@ fn group_message(
         .await;
         match result {
             Ok(_count) => {
-                let final_board = finalize_native_group_session(&hub2, &id, &mut session);
+                let final_board = finalize_native_group_session(&hub2, &id, session);
                 let drained: Vec<_> = collected.lock().unwrap().drain(..).collect();
                 for (member, agent_id, content, round) in drained {
                     if let Err(error) = persist_group_member_message(&hub2, &id, &member, &content)
@@ -4417,7 +4318,7 @@ fn group_message(
                 .await;
             }
             Err(e) => {
-                finalize_native_group_session(&hub2, &id, &mut session);
+                finalize_native_group_session(&hub2, &id, session);
                 hub2.emit(
                     &id,
                     EventKind::Notice {
@@ -7683,7 +7584,7 @@ mod tests {
             created_at: None,
         }];
 
-        let merged = super::merge_provider_parts(&existing, &incoming);
+        let merged = super::merge_provider_parts(existing.into_iter().map(Ok), incoming).unwrap();
 
         assert!(matches!(
             &merged[0].parts[..],
@@ -7708,6 +7609,44 @@ mod tests {
         )
         .expect("create conversation sync test hub");
         (temp, hub)
+    }
+
+    #[test]
+    fn sync_keeps_early_provider_parts_and_row_ids_past_ten_thousand_messages() {
+        let (_temp, hub) = sync_test_hub();
+        let id = "long-transcript";
+        let mut messages = vec![serde_json::json!({
+            "role": "assistant", "content": "early",
+            "parts": [
+                {"type": "thinking", "thinking": "private", "signature": "early-signature"},
+                {"type": "text", "text": "early"}
+            ]
+        })];
+        messages.extend((0..10_000).map(|n| serde_json::json!({
+            "role": "user", "content": n.to_string()
+        })));
+        super::conv_sync(&hub, serde_json::json!({
+            "id": id, "authoritative": true, "messages": messages
+        })).unwrap();
+        let tail_id = hub.store.list_messages(id, 1).unwrap()[0].id;
+
+        messages[0] = serde_json::json!({"role": "assistant", "content": "early"});
+        let replay = super::conv_sync(&hub, serde_json::json!({
+            "id": id, "authoritative": true, "messages": messages
+        })).unwrap();
+        assert_eq!(replay["messageCount"], 10_001);
+        assert_eq!(hub.store.list_messages(id, 1).unwrap()[0].id, tail_id);
+        let first = hub.store.with_message_history(id, |rows| rows.next().unwrap()).unwrap();
+        assert!(matches!(
+            &first.parts[0],
+            ChatContentPart::Thinking { signature, .. } if signature == "early-signature"
+        ));
+        messages.push(serde_json::json!({"role": "user", "content": "last"}));
+        let suffix = super::conv_sync(&hub, serde_json::json!({
+            "id": id, "messages": messages
+        })).unwrap();
+        assert_eq!(suffix["messageCount"], 10_002);
+        assert_eq!(hub.store.list_messages(id, 1).unwrap()[0].content, "last");
     }
 
     #[test]
@@ -7998,7 +7937,7 @@ mod tests {
             created_at: None,
         }];
 
-        let merged = super::merge_provider_parts(&existing, &incoming);
+        let merged = super::merge_provider_parts(existing.into_iter().map(Ok), incoming).unwrap();
 
         assert!(matches!(
             &merged[0].parts[..],
@@ -8088,7 +8027,7 @@ mod tests {
             },
         ];
 
-        let merged = super::merge_provider_parts(&existing, &incoming);
+        let merged = super::merge_provider_parts(existing.into_iter().map(Ok), incoming).unwrap();
 
         assert_eq!(merged.len(), 4);
         assert_eq!(merged[1].tool_calls[0].id, "call-1");
@@ -8119,7 +8058,7 @@ mod tests {
             created_at: None,
         }];
 
-        let merged = super::merge_provider_parts(&existing, &incoming);
+        let merged = super::merge_provider_parts(existing.into_iter().map(Ok), incoming).unwrap();
 
         assert!(merged[0].parts.is_empty());
     }
@@ -8190,14 +8129,14 @@ mod tests {
                 id: 0,
                 role: message.role,
                 content: message.content.clone(),
-                parts: super::visible_parts(message),
+                parts: vec![ChatContentPart::Text { text: message.content.clone() }],
                 tool_calls: vec![],
                 tool_results: vec![],
                 created_at: None,
             })
             .collect::<Vec<_>>();
 
-        let merged = super::merge_provider_parts(&existing, &incoming);
+        let merged = super::merge_provider_parts(existing.into_iter().map(Ok), incoming).unwrap();
 
         assert!(matches!(
             &merged[1].parts[0],
@@ -8252,7 +8191,7 @@ mod tests {
             created_at: None,
         }];
 
-        let merged = super::merge_provider_parts(&existing, &incoming);
+        let merged = super::merge_provider_parts(existing.into_iter().map(Ok), incoming).unwrap();
 
         assert!(merged[0]
             .parts
@@ -8314,7 +8253,7 @@ mod tests {
             created_at: None,
         }];
 
-        let merged = super::merge_provider_parts(&existing, &incoming);
+        let merged = super::merge_provider_parts(existing.into_iter().map(Ok), incoming).unwrap();
 
         assert_eq!(merged.len(), 1);
         assert!(merged[0].tool_calls.is_empty());

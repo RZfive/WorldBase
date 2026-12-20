@@ -662,6 +662,88 @@ async fn application_agent_scheduled_run_builds_and_cleans_its_run_catalog() {
         .expect("scheduled task failed");
     assert!(hub.run_tool_catalogs.lock().unwrap().is_empty());
     assert!(hub.run_tokens.lock().unwrap().is_empty());
+    assert!(hub
+        .streams
+        .lock()
+        .unwrap()
+        .keys()
+        .all(|key| !key.starts_with("schedule-")));
+}
+
+#[tokio::test]
+async fn manual_schedule_keeps_replay_and_delivers_the_report() {
+    use worldbase_protocol::event::EventKind;
+    let ctx = setup(vec![assistant_text("final report")]);
+    let hub = &ctx.hub;
+    let mut events = hub.event_tx.subscribe();
+    let entry = hub.scheduler.create("demo", "0 10 * * *", "report").unwrap();
+    let (stream, _) = worldbase_core::agent::start_scheduled_task(hub.clone(), &entry)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let EventKind::HostRequest {
+                request_id,
+                request_kind,
+                payload,
+            } = events.recv().await.unwrap().kind
+            {
+                hub.host_respond(&request_id, json!({}));
+                if request_kind == "scheduler.report" {
+                    assert_eq!(payload["outputText"], "final report");
+                    assert_eq!(payload["trigger"], "manual");
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let channel = hub.streams.lock().unwrap()[&stream].clone();
+    let frames = channel.replay(-1).await;
+    assert!(matches!(frames.last().unwrap().kind, EventKind::Done { .. }));
+}
+
+#[tokio::test]
+async fn cancelled_scheduler_future_releases_run_and_progress_subscription() {
+    let ctx = setup(vec![]);
+    let hub = &ctx.hub;
+    let started = Arc::new(tokio::sync::Notify::new());
+    hub.set_custom_provider(Arc::new(GatedProvider {
+        started: started.clone(),
+        release: Arc::new(tokio::sync::Notify::new()),
+    }));
+    let task_hub = hub.clone();
+    let task = tokio::spawn(async move {
+        run_scheduled_task_with_context(
+            task_hub,
+            "cancelled",
+            "cancelled",
+            "wait",
+            None,
+            None,
+            ChatRunContext::default(),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), started.notified())
+        .await
+        .unwrap();
+    let channel = hub.streams.lock().unwrap().values().next().unwrap().clone();
+    assert_eq!(channel.tx.receiver_count(), 1);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while channel.tx.receiver_count() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(hub.runs.lock().unwrap().is_empty());
+    assert!(hub.streams.lock().unwrap().is_empty());
+    assert!(hub.run_tool_catalogs.lock().unwrap().is_empty());
+    assert!(hub.run_tokens.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -22,6 +22,14 @@ static TOOL_RESULT_CLEANUP_ONCE: std::sync::Once = std::sync::Once::new();
 /// an arbitrary managed project.
 const SCAFFOLD_APPLICATION_TAG: &str = "worldbase.scaffold";
 
+/// Upper bound on completed chat/scheduler streams kept for `chat.resume`
+/// replay. Active runs are never pruned, so this only caps idle history.
+pub const MAX_RETAINED_IDLE_STREAMS: usize = 128;
+// A count limit alone permits 128 × 8 MiB in tool results. Share a smaller
+// replay budget across completed runs, retaining the newest channels first.
+const MAX_IDLE_REPLAY_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const IDLE_STREAM_TTL_MS: u64 = 30 * 60 * 1_000;
+
 /// Direct chat streams and their active children accept corrections. Enqueue and normal
 /// completion share a lock so a last-moment correction cannot be acknowledged
 /// just as the agent decides to finish.
@@ -822,10 +830,82 @@ impl Hub {
     /// member). Replacing that channel loses subscribers and buffered events.
     pub fn register_stream(&self, stream_id: &str) -> Arc<StreamChannel> {
         let mut streams = self.streams.lock().unwrap();
-        streams
+        let channel = streams
             .entry(stream_id.to_string())
-            .or_insert_with(|| Arc::new(StreamChannel::new()))
-            .clone()
+            .or_insert_with(|| {
+                let live_only = stream_id.starts_with("studio-")
+                    || stream_id.starts_with("worldbase-scheduler-");
+                Arc::new(if live_only {
+                    StreamChannel::new()
+                } else {
+                    StreamChannel::for_chat()
+                })
+            })
+            .clone();
+        channel.touch();
+        channel
+    }
+
+    /// Remove streams that have been idle beyond `max_idle_ms` and have no
+    /// active run, and cap the number of idle streams kept for replay. This
+    /// bounds stream-map growth over a long desktop session while keeping a
+    /// short replay window for recent chat disconnects.
+    pub fn prune_idle_streams(&self, max_idle_ms: u64) -> usize {
+        self.prune_idle_streams_with_limit(
+            max_idle_ms,
+            MAX_RETAINED_IDLE_STREAMS,
+            MAX_IDLE_REPLAY_BYTES,
+        )
+    }
+
+    fn prune_idle_streams_with_limit(
+        &self,
+        max_idle_ms: u64,
+        max_idle_streams: usize,
+        max_idle_bytes: usize,
+    ) -> usize {
+        let cutoff = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+            .unwrap_or(0)
+            .saturating_sub(max_idle_ms);
+        let active = self.runs.lock().unwrap();
+        let mut streams = self.streams.lock().unwrap();
+        let mut idle = Vec::new();
+        let mut bytes = 0usize;
+        for (id, channel) in streams.iter() {
+            if active.contains_key(id) || channel.tx.receiver_count() > 0 {
+                continue;
+            }
+            // Never block a publish or resume while holding the registry locks.
+            let Ok(buffer) = channel.buffer.try_lock() else {
+                continue;
+            };
+            if buffer.is_empty() && Arc::strong_count(channel) > 1 {
+                // Registered before its RunHandle was installed.
+                continue;
+            }
+            let size = buffer.retained_bytes();
+            bytes = bytes.saturating_add(size);
+            idle.push((id.clone(), channel.last_activity(), size));
+        }
+        idle.sort_unstable_by_key(|(_, last, _)| *last);
+        let mut remaining = idle.len();
+        let mut removed = Vec::new();
+        for (id, last, size) in idle {
+            if last >= cutoff && remaining <= max_idle_streams && bytes <= max_idle_bytes {
+                break;
+            }
+            if let Some(channel) = streams.remove(&id) {
+                removed.push(channel);
+            }
+            remaining -= 1;
+            bytes -= size;
+        }
+        drop(streams);
+        drop(active);
+        // Release large replay buffers outside both registry locks.
+        removed.len()
     }
 
     /// Remove a stream that was created for a one-shot request (for example a
@@ -945,6 +1025,20 @@ impl Hub {
                 }
             }
         });
+
+        // Completed chat streams keep a bounded replay window for a while.
+        // Reclaim idle entries so repeated conversations do not accumulate
+        // stream maps for the lifetime of the desktop process.
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                hub.prune_idle_streams(IDLE_STREAM_TTL_MS);
+            }
+        });
     }
 }
 
@@ -1038,5 +1132,77 @@ mod tests {
 
         drop(hub);
         let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn prune_idle_streams_keeps_active_runs_and_caps_idle_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&temp.path().join("app.sqlite")).unwrap());
+        let hub =
+            Hub::new_with_plugins_root(temp.path().to_owned(), store, temp.path().join("plugins"))
+                .unwrap();
+        let limit = MAX_RETAINED_IDLE_STREAMS / 64;
+        for index in 0..(limit * 3) {
+            hub.register_stream(&format!("idle-{index}"));
+            std::thread::sleep(std::time::Duration::from_millis(limit as u64));
+        }
+        let active_id = format!("active-{}", MAX_RETAINED_IDLE_STREAMS);
+        hub.register_stream(&active_id);
+        hub.runs.lock().unwrap().insert(
+            active_id.clone(),
+            RunHandle {
+                conversation_id: "conversation-test".into(),
+                abort: CancellationToken::new(),
+                steering: Default::default(),
+                capabilities: Capabilities::desktop(),
+                interactive: true,
+                agent_id: None,
+                provider_id: None,
+                model: None,
+                context: ChatRunContext::default(),
+                group_collaboration: None,
+                subagent_nesting_depth: 0,
+                approval: None,
+            },
+        );
+
+        let removed = hub.prune_idle_streams_with_limit(u64::MAX, limit, usize::MAX);
+
+        let streams = hub.streams.lock().unwrap();
+        assert!(streams.contains_key(&active_id));
+        assert_eq!(streams.len(), limit + 1);
+        assert_eq!(removed, limit * 2);
+        // The oldest idle streams are dropped first so recent replay survives.
+        assert!(!streams.contains_key("idle-0"));
+        assert!(streams.contains_key(&format!("idle-{}", limit * 3 - 1)));
+    }
+
+    #[tokio::test]
+    async fn replay_budget_reclaims_large_idle_channels_without_disrupting_subscriptions() {
+        use worldbase_protocol::event::EventKind;
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&temp.path().join("app.sqlite")).unwrap());
+        let hub =
+            Hub::new_with_plugins_root(temp.path().to_owned(), store, temp.path().join("plugins"))
+                .unwrap();
+        let subscribed = hub.register_stream("subscribed");
+        let mut rx = subscribed.tx.subscribe();
+        let delta = || EventKind::Delta { text: "x".repeat(65_536) };
+        hub.emit("subscribed", delta()).await;
+        for i in 0..20 {
+            hub.emit(&format!("idle-{i}"), delta()).await;
+        }
+        let recent = hub.register_stream("idle-0");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        assert_eq!(recent.replay(-1).await.len(), 1);
+        let budget = recent.buffer.lock().await.retained_bytes();
+        assert_eq!(hub.prune_idle_streams_with_limit(u64::MAX, 128, budget), 19);
+        assert_eq!(hub.streams.lock().unwrap().len(), 2);
+        assert!(hub.streams.lock().unwrap().contains_key("idle-0"));
+        hub.emit("subscribed", delta()).await;
+        assert_eq!(rx.recv().await.unwrap().seq, 0);
+        assert_eq!(rx.recv().await.unwrap().seq, 1);
+        drop(rx);
+        assert_eq!(hub.prune_idle_streams_with_limit(u64::MAX, 128, 0), 2);
     }
 }

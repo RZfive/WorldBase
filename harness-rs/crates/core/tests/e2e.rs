@@ -1465,6 +1465,67 @@ async fn electron_media_tools_ask_then_return_host_queue_and_asset_receipts() {
 }
 
 #[tokio::test]
+async fn native_group_reopens_with_bounded_rounds_and_full_persisted_replies() {
+    let hub = test_hub(vec![]).await;
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    let create = serde_json::json!({
+        "sessionId": "many-rounds", "topic": "Long session", "mode": "coordinator_only",
+        "members": [{ "name": "Lead", "persona": "Coordinate", "localRuntime": true }]
+    });
+    let mut events = hub.event_tx.subscribe();
+    let large = "文".repeat(50_000);
+    for round in 1..=70 {
+        if round == 1 || round == 70 {
+            dispatch(&hub, &ctx, method::GROUP_CREATE, create.clone()).await.unwrap();
+        }
+        let started = dispatch(
+            &hub,
+            &ctx,
+            method::GROUP_MESSAGE,
+            serde_json::json!({ "id": "many-rounds", "text": "continue" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started["round"], round);
+        let reply = if round == 70 { large.as_str() } else { "ok" };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let frame = events.recv().await.unwrap();
+                match frame.kind {
+                    EventKind::HostRequest { request_id, .. } => {
+                        assert!(hub.host_respond(&request_id, serde_json::json!({ "text": reply })));
+                    }
+                    EventKind::GroupMessage { content, .. } => assert_eq!(content, reply),
+                    EventKind::Done { stop_reason } => {
+                        assert_eq!(stop_reason, "group_complete");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(hub.streams.lock().unwrap().len(), 1);
+    }
+    let session = dispatch(
+        &hub,
+        &ctx,
+        method::GROUP_GET,
+        serde_json::json!({ "id": "many-rounds" }),
+    )
+    .await
+    .unwrap();
+    let recent = session["rounds"].as_array().unwrap();
+    assert!(recent.len() < 70);
+    assert_eq!(recent.last().unwrap()["round"], 70);
+    assert!(recent.last().unwrap()["content"].as_str().unwrap().len() < large.len());
+    let stored = hub.store.list_messages("group-many-rounds", 200).unwrap();
+    assert_eq!(stored.len(), 140);
+    assert!(stored.last().unwrap().content.ends_with(&large));
+}
+
+#[tokio::test]
 async fn native_group_injection_preserves_directed_recipients() {
     let hub = test_hub(vec![]).await;
     let ctx = ConnectionContext::new(Capabilities::desktop());
@@ -1743,6 +1804,12 @@ async fn native_room_member_reads_shared_history_and_calls_host_catalog() {
     .expect("room catalog run did not complete");
     assert!(read_history);
     assert!(called_host);
+    assert!(hub
+        .streams
+        .lock()
+        .unwrap()
+        .keys()
+        .all(|key| !key.contains(":member:")));
 }
 
 #[tokio::test]

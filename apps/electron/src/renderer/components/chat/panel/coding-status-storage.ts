@@ -185,24 +185,34 @@ export function capCodingDiffState (
 ): CodingDiffState | null {
   const sanitized = sanitizeCodingDiffState(value)
   if (!sanitized) return null
-  const candidate: CodingDiffState = {
-    updatedAt: sanitized.updatedAt,
-    files: sanitized.files.map(file => ({ ...file, changes: [...file.changes] }))
-  }
-
-  while (true) {
-    if (byteLength(JSON.stringify(candidate)) <= maxBytes) return candidate
-    if (candidate.files.length > 1) {
-      candidate.files.shift()
-      continue
+  // Count each retained change once, newest first. Repeatedly stringifying
+  // the entire remaining diff after every shift was quadratic for big runs.
+  const candidate: CodingDiffState = { updatedAt: sanitized.updatedAt, files: [] }
+  const comma = byteLength(',')
+  let remaining = maxBytes - byteLength(JSON.stringify(candidate))
+  if (remaining < 0) return null
+  for (let index = sanitized.files.length - 1; index >= 0; index--) {
+    const file = sanitized.files[index]
+    remaining -= byteLength(JSON.stringify({ ...file, changes: [] })) + (candidate.files.length ? comma : 0)
+    if (remaining < 0) {
+      if (!candidate.files.length) return null
+      break
     }
-    const onlyFile = candidate.files[0]
-    if (onlyFile && onlyFile.changes.length > 0) {
-      onlyFile.changes.shift()
-      continue
+    let start = file.changes.length
+    while (start > 0) {
+      const change = file.changes[start - 1]
+      if (change.before.length + change.after.length > remaining) break
+      const size = byteLength(JSON.stringify(change)) + (start < file.changes.length ? comma : 0)
+      if (size > remaining) break
+      remaining -= size
+      start--
     }
-    return null
+    if (start && candidate.files.length) break
+    candidate.files.push(start ? { ...file, changes: file.changes.slice(start) } : file)
+    if (start) break
   }
+  candidate.files.reverse()
+  return candidate
 }
 
 export function encodeCodingState (

@@ -7,6 +7,8 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import type { WebContents } from 'electron'
+import { onRendererGone } from '../../src/main/renderer-lifetime.js'
 
 const DEBOUNCE_MS = 400
 
@@ -29,6 +31,42 @@ export interface DocumentFileChange {
 export class DocumentFileWatcher {
   private readonly entries = new Map<string, WatchEntry>()
   private readonly listeners = new Set<(change: DocumentFileChange) => void>()
+  private readonly owners = new Map<WebContents, { counts: Map<string, number>; detach: () => void }>()
+
+  // Share a single filesystem watch across windows, while retaining each
+  // renderer's own reference counts for crash/reload and unbalanced releases.
+  watchFor (sender: WebContents, rawPath: string): boolean {
+    if (sender.isDestroyed()) return false
+    const filePath = path.resolve(rawPath)
+    if (!this.watch(filePath)) return false
+    let owner = this.owners.get(sender)
+    if (!owner) {
+      const counts = new Map<string, number>()
+      const detach = onRendererGone(sender, () => {
+        this.owners.delete(sender)
+        for (const [file, count] of counts) this.release(file, count)
+      })
+      owner = { counts, detach }
+      this.owners.set(sender, owner)
+    }
+    owner.counts.set(filePath, (owner.counts.get(filePath) ?? 0) + 1)
+    return true
+  }
+
+  unwatchFor (sender: WebContents, rawPath: string): void {
+    const owner = this.owners.get(sender)
+    if (!owner) return
+    const filePath = path.resolve(rawPath)
+    const count = owner.counts.get(filePath)
+    if (!count) return
+    if (count > 1) owner.counts.set(filePath, count - 1)
+    else owner.counts.delete(filePath)
+    if (!owner.counts.size) {
+      owner.detach()
+      this.owners.delete(sender)
+    }
+    this.release(filePath, 1)
+  }
 
   /**
    * Register (or ref-count) a watch for an absolute file path. Returns false
@@ -68,15 +106,20 @@ export class DocumentFileWatcher {
   }
 
   unwatch (rawPath: string): void {
-    const filePath = path.resolve(rawPath)
+    this.release(path.resolve(rawPath), 1)
+  }
+
+  private release (filePath: string, count: number): void {
     const entry = this.entries.get(filePath)
     if (!entry) return
-    entry.refCount -= 1
+    entry.refCount -= count
     if (entry.refCount > 0) return
     this.disposeEntry(filePath, entry)
   }
 
   dispose (): void {
+    for (const owner of this.owners.values()) owner.detach()
+    this.owners.clear()
     for (const [filePath, entry] of this.entries) {
       this.disposeEntry(filePath, entry)
     }
