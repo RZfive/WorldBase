@@ -414,8 +414,8 @@ test('Bot panel shows pending capability requests for the active goal and resolv
     saveSettings: async () => {}
   })
   assert.deepEqual(state.pendingCapabilityRequests.map(item => item.id), ['r1', 'r4'])
-  assert.equal(state.capabilityKindLabel('bind_project'), '绑定项目')
-  assert.equal(state.capabilityPayloadSummary(requests[0].payload), 'projectId: proj-1 · title: Orders')
+  assert.equal(state.describeBotRequest(requests[0], state.t), '绑定项目 · Orders · proj-1')
+  assert.equal(state.describeBotRequest(requests[3], state.t), '额外文件夹 · 只读 · /extra')
 
   gate = Promise.withResolvers()
   const first = state.resolveCapabilityRequest(requests[0], 'approve')

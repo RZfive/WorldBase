@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import { useElementSize } from '@vueuse/core'
+import BotHistoryDialog from './BotHistoryDialog.vue'
+import { describeBotRequest } from '../panel/bot-request'
 import BotRunReport from './BotRunReport.vue'
 import BotMemoryDialog, { type LongTermGoalMemoryCompactionProgress } from './BotMemoryDialog.vue'
 import BotMissionRail from './BotMissionRail.vue'
@@ -21,8 +23,8 @@ import { useI18n } from 'vue-i18n'
 import GoalConversationDialog from './GoalConversationDialog.vue'
 import GoalCreationConfirmCard from './GoalCreationConfirmCard.vue'
 import ProviderModelDropdown from './ProviderModelDropdown.vue'
-import type { ChatMessage, ChatMessageBlock, ToolRun } from '../types'
-import type { BotCreationOptions, LongTermGoalConversationTurn, LongTermGoalMessageResult } from '../../../../shared/long-term-goal-types'
+import type { ChatMessage, ChatMessageBlock } from '../types'
+import type { BotCreationOptions, LongTermGoalConversationTurn, LongTermGoalDailyReview, LongTermGoalMessageResult } from '../../../../shared/long-term-goal-types'
 
 interface ProviderItem {
   id: string
@@ -47,7 +49,7 @@ const props = defineProps<{
   streamingRun?: { goalId: string; run: LongTermGoalRun } | null
   memoryCompaction?: LongTermGoalMemoryCompactionProgress | null
   createConversationHistory?: ChatMessage[]
-  pendingCreationConfirm?: { changeSet: LongTermGoalChangeSet; proposal: NonNullable<LongTermGoalMessageResult['proposal']> } | null
+  pendingCreationConfirm?: { changeSet: LongTermGoalChangeSet; proposal: NonNullable<LongTermGoalMessageResult['proposal']>; requests?: CapabilityRequest[] } | null
   goalAutoOpenRunId?: string | null
   streamingReplan?: { goalId: string; message: ChatMessage } | null
 }>()
@@ -63,9 +65,9 @@ const emit = defineEmits<{
   (e: 'sendMessage', goalId: string, content: string, images?: string[]): void
   (e: 'compactMemory', goalId: string): void
   (e: 'deleteMemory', goalId: string, memoryId: string): void
-  (e: 'applyChangeSet', changeSetId: string): void
+  (e: 'applyChangeSet', changeSetId: string, approvedRequestIds: string[]): void
   (e: 'cancelChangeSet', changeSetId: string): void
-  (e: 'confirmCreation', changeSetId: string): void
+  (e: 'confirmCreation', changeSetId: string, approvedRequestIds: string[]): void
   (e: 'cancelCreation', changeSetId: string): void
   (e: 'resetCreation'): void
   (e: 'answerIntervention', goalId: string, interventionId: string, answers: Array<{ questionId: string; selectedOption: string | null; customAnswer: string | null }>): void
@@ -76,9 +78,9 @@ const emit = defineEmits<{
   (e: 'open-file-path', path: string): void
 }>()
 
-const { t, te, locale } = useI18n()
+const { t, locale } = useI18n()
 
-type DialogKind = 'run' | 'intervention' | 'memory' | null
+type DialogKind = 'history' | 'run' | 'intervention' | 'memory' | null
 const root = ref<HTMLElement>()
 const { width } = useElementSize(root)
 const attention = ref<HTMLElement>()
@@ -90,7 +92,10 @@ const menuOpen = ref(false)
 const rail = ref<HTMLElement>()
 const titleField = ref<HTMLInputElement>()
 const composer = ref<InstanceType<typeof BotComposer>>()
-const view = ref<'activity' | 'chat'>('activity')
+const modelPickerOpen = ref(false)
+const view = ref<'activity' | 'chat'>('chat')
+const showDraftHistory = ref(false)
+const earlierReport = ref<{ run: LongTermGoalRun; review?: LongTermGoalDailyReview } | null>(null)
 const activityViewport = ref<HTMLElement>()
 const chatViewport = ref<HTMLElement>()
 const contentViewport = computed(() => props.goal && view.value === 'activity' ? activityViewport.value : chatViewport.value)
@@ -99,7 +104,7 @@ const { pages, openPages } = useBotPages(() => props.goal?.id ?? '')
 const filePreview = { active: false, filePath: '', lineCount: 0, added: 0, removed: 0 }
 const promptSamples = [
   { icon: 'globe', id: 'watch' },
-  { icon: 'code', id: 'quality' },
+  { icon: 'folder-open', id: 'folder' },
   { icon: 'document', id: 'brief' }
 ]
 watch(compact, () => { detailsOpen.value = false })
@@ -112,6 +117,23 @@ function toggleDetails () {
     })
   }
 }
+function useSample (id: string) {
+  composer.value?.focus(t('chatUi.botDesk.' + id + 'Seed'))
+  if (id === 'folder') void composer.value?.pickFolder()
+}
+
+const historyScope = ref<'all' | 'chat' | 'decisions'>('all')
+function openHistory (scope: typeof historyScope.value) {
+  historyScope.value = scope
+  activeDialog.value = 'history'
+}
+
+function quoteHistory (text: string) {
+  closeDialog()
+  talk()
+  void nextTick(() => composer.value?.focus(text))
+}
+
 function talk () {
   view.value = 'chat'
   if (compact.value) detailsOpen.value = false
@@ -203,7 +225,48 @@ const running = computed(() => Boolean(props.goal && isBotRunning(props.goal)) |
 const runnable = computed(() => Boolean(props.goal && canRunBot(props.goal) && !running.value && !props.loading && !props.streamingReplan))
 const memories = computed(() => props.snapshot?.memories?.filter(item => item.goalId === props.goal?.id) || [])
 const memoryStats = computed(() => props.goal ? props.snapshot?.memoryStats?.[props.goal.id] : undefined)
-const conversations = computed(() => props.snapshot?.conversations || [])
+const conversations = computed(() => (props.snapshot?.conversations || []).filter(turn => turn.goalId === props.goal?.id))
+// Capture the boundary on entry so a background run never pushes a conversation out from under the reader.
+const lastRunOnOpen = ref('')
+const recentRun = computed(() => runs.value.find(run => !reviews.value.some(review => review.runId === run.id)))
+const recentProgress = computed(() => recentRun.value?.error || recentRun.value?.progressSummary || props.goal?.progressSummary)
+// Keep whole exchanges together. A long break starts a new thread on screen only.
+const focusedTurns = computed(() => {
+  const turns = conversations.value
+  const cutoff = lastRunOnOpen.value
+  if (cutoff && turns[0]?.createdAt < cutoff && !pendingCount.value && recentProgress.value) return []
+  let exchanges = 0
+  for (const [index, turn] of turns.entries()) {
+    if (turn.role !== 'user') continue
+    const prior = turns[index + 1]
+    if (++exchanges >= 3 || (prior && (prior.createdAt < cutoff || Date.parse(turn.createdAt) - Date.parse(prior.createdAt) > 30 * 60_000))) {
+      return turns.slice(0, index + 1)
+    }
+  }
+  return turns
+})
+const focusText = computed(() => {
+  const goal = props.goal
+  if (!goal) return ''
+  return (goal.status === 'active' && (goal.todayFocus || goal.nextTasks?.find(task => task.status === 'running' || task.status === 'todo')?.title))
+    || goal.objective
+})
+const latestDecision = computed(() => {
+  const turn = focusedTurns.value[0]
+  if (turn?.role !== 'assistant') return null
+  const change = props.snapshot?.changeSets?.find(item => item.goalId === turn.goalId &&
+    item.id === turn.appliedChangeId && item.status !== 'draft')
+  const requests = (props.snapshot?.capabilityRequests || []).filter(request =>
+    request.goalId === turn.goalId && request.source === 'conversation' && request.sourceTurnId === turn.id)
+  const approved = requests.filter(item => item.status === 'approved').length
+  const rejected = requests.filter(item => item.status === 'rejected').length
+  const text = [
+    change && t(change.status === 'applied' ? 'chatUi.botDesk.changeApplied' : 'chatUi.botDesk.changeCancelled'),
+    approved && t('chatUi.botDesk.allowed', { count: approved }),
+    rejected && t('chatUi.botDesk.declined', { count: rejected })
+  ].filter(Boolean).join(' · ')
+  return text ? { text, icon: change?.status === 'applied' || approved ? 'check' : 'x' } : null
+})
 const draftChangeSets = computed(() => (props.snapshot?.changeSets || []).filter(item => item.goalId === props.goal?.id && item.status === 'draft'))
 const latestReview = computed(() => reviews.value[0] || null)
 const openInterventions = computed(() => (props.goal?.openInterventions || []).filter(item => item.status === 'open'))
@@ -211,8 +274,9 @@ const selectedIntervention = computed(() => openInterventions.value.find(item =>
 watch([activeInterventionId, selectedIntervention], ([id, selected]) => {
   if (id && !selected && activeDialog.value === 'intervention') closeDialog()
 })
-const activeRun = computed(() => runs.value.find(item => item.id === activeRunId.value) || null)
-const activeReview = computed(() => reviews.value.find(review => review.runId === activeRun.value?.id))
+const activeRun = computed(() => runs.value.find(item => item.id === activeRunId.value) ||
+  (earlierReport.value?.run.id === activeRunId.value ? earlierReport.value.run : null))
+const activeReview = computed(() => reviews.value.find(review => review.runId === activeRun.value?.id) || earlierReport.value?.review)
 watch(activeRun, run => {
   if (!run && activeDialog.value === 'run') closeDialog()
 })
@@ -262,46 +326,15 @@ const pendingCapabilityRequests = computed(() => {
     !resolvedCapabilityRequestIds.value.includes(request.id))
 })
 
-function capabilityKindLabel (kind: CapabilityRequest['kind']): string {
-  const key = `chatUi.bot.capabilityKinds.${kind}`
-  return te(key) ? t(key) : kind
-}
-
-const CAPABILITY_PAYLOAD_KEYS = [
-  'path', 'mode', 'projectId', 'title', 'serverId', 'name', 'skillId', 'agentId',
-  'providerId', 'modelId', 'reasoningEffort', 'temperature', 'authMode',
-  'completionPolicy', 'successCriteria', 'enabled', 'details'
-]
-
-function payloadValueText (value: unknown): string {
-  if (typeof value === 'string') return value
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
-}
-
-function capabilityPayloadSummary (payload: unknown): string {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return ''
-  const record = payload as Record<string, unknown>
-  const keys = [...CAPABILITY_PAYLOAD_KEYS.filter(key => key in record), ...Object.keys(record).filter(key => !CAPABILITY_PAYLOAD_KEYS.includes(key))]
-  const parts: string[] = []
-  for (const key of keys) {
-    const raw = record[key]
-    if (raw === undefined || raw === null) continue
-    const text = payloadValueText(raw)
-    if (!text) continue
-    parts.push(`${key}: ${text.length > 120 ? `${text.slice(0, 120)}…` : text}`)
-    if (parts.length >= 6) break
-  }
-  return parts.join(' · ')
-}
+const standaloneRequests = computed(() => pendingCapabilityRequests.value.filter(request =>
+  request.source !== 'conversation' || !draftChangeSets.value.some(change => change.sourceTurnId === request.sourceTurnId)))
+const pendingCount = computed(() => pendingCapabilityRequests.value.length + draftChangeSets.value.length)
+const settingsExpanded = ref(false)
+watch(() => standaloneRequests.value[0]?.id, () => { settingsExpanded.value = true }, { immediate: true })
 
 async function resolveCapabilityRequest (request: CapabilityRequest, decision: 'approve' | 'reject'): Promise<void> {
   const goal = props.goal
-  if (!goal || capabilityBusy.value[request.id]) return
+  if (!goal || goal.id !== request.goalId || capabilityBusy.value[request.id]) return
   const api = window.electronAPI as unknown as BotCapabilityApi | undefined
   if (typeof api?.resolveBotCapabilityRequest !== 'function') {
     capabilityError.value = t('chatUi.bot.capabilityRequestUnavailable')
@@ -311,8 +344,9 @@ async function resolveCapabilityRequest (request: CapabilityRequest, decision: '
   capabilityBusy.value = { ...capabilityBusy.value, [request.id]: true }
   try {
     await api.resolveBotCapabilityRequest(goal.id, request.id, decision)
-    resolvedCapabilityRequestIds.value = [...resolvedCapabilityRequestIds.value, request.id]
+    if (props.goal?.id === goal.id) resolvedCapabilityRequestIds.value = [...resolvedCapabilityRequestIds.value, request.id]
   } catch (cause) {
+    if (props.goal?.id !== goal.id) return
     capabilityError.value = t('chatUi.bot.capabilityRequestFailed', {
       error: cause instanceof Error ? cause.message : String(cause)
     })
@@ -339,6 +373,7 @@ watch(
     titleDraft.value = props.goal?.title || ''
     editingTitle.value = false
     settingsOpen.value = false
+    modelPickerOpen.value = false
     createSettings.value = extendedSettings({})
     resolvedCapabilityRequestIds.value = []
     capabilityBusy.value = {}
@@ -346,7 +381,9 @@ watch(
     closeDialog()
     detailsOpen.value = false
     menuOpen.value = false
-    view.value = 'activity'
+    view.value = 'chat'
+    lastRunOnOpen.value = props.goal?.lastRunAt || ''
+    showDraftHistory.value = false
   },
   { immediate: true }
 )
@@ -410,24 +447,18 @@ function statusLabel (goal: LongTermGoalDefinition): string {
   return goal.nextRunAt ? t('chatUi.longTermGoalReady') : t('chatUi.longTermGoalActive')
 }
 
-function normalizeConversationToolRuns (turn: LongTermGoalConversationTurn): ToolRun[] {
-  return (turn.toolRuns || []).map(toolRun => ({
-    id: toolRun.id,
-    name: toolRun.name,
-    status: toolRun.status,
-    progress: toolRun.progress.map(step => ({ ...step }))
-  }))
-}
-
 function closeDialog (): void {
   activeDialog.value = null
   activeRunId.value = null
+  earlierReport.value = null
   activeInterventionId.value = null
   selectedAnswers.value = {}
   customAnswers.value = {}
 }
 
-function openRun (runId: string): void {
+function openRun (runId: string, run?: LongTermGoalRun, review?: LongTermGoalDailyReview): void {
+  if (run && (run.goalId !== props.goal?.id || run.id !== runId)) return
+  earlierReport.value = run ? { run, review } : null
   if (compact.value) detailsOpen.value = false
   activeRunId.value = runId
   activeDialog.value = 'run'
@@ -441,19 +472,7 @@ function openInterventionDialog (interventionId: string): void {
   activeDialog.value = 'intervention'
 }
 
-/**
- * MessageStudio memo: Bot conversations rebuild their message arrays from
- * `computed`s (conversation turns) on every snapshot change. Without
- * memoization each re-evaluation produces brand-new ChatMessage objects, so
- * MessageList's WeakMap (keyed by object identity) misses, assigns a new v-for
- * key, and tears down/rebuilds every MessageRow — which destroys ThinkingBlock
- * mid-toggle, making the expand/collapse feel stuck or snap-back.
- *
- * Cache each message by a stable key + content signature so the same data
- * returns the same object reference until something that affects rendering
- * actually changes. Streaming messages are held by the parent (useChatPanel)
- * and passed through verbatim, so they never hit this cache.
- */
+// Snapshot refreshes must preserve message identity, especially while scrolling and selecting text.
 const messageCache = new Map<string, { sig: string; msg: ChatMessage }>()
 watch(() => props.goal?.id, () => messageCache.clear())
 
@@ -470,11 +489,11 @@ function normalizeImageList (images?: string[]): string[] {
   return Array.isArray(images) ? images.filter(url => typeof url === 'string' && url.length > 0) : []
 }
 
-function asUserMessage (content: string, images?: string[]): ChatMessage {
+function asUserMessage (content: string, images?: string[], turnId?: string): ChatMessage {
   const imageList = normalizeImageList(images)
   if (imageList.length === 0) {
     return memoizeMessage(
-      `user:${content}`,
+      turnId || `user:${content}`,
       content,
       () => ({
         role: 'user',
@@ -493,7 +512,7 @@ function asUserMessage (content: string, images?: string[]): ChatMessage {
   if (content) blocks.push({ id: `goal_user_text_${hashStr(content)}`, kind: 'content', content })
   blocks.push({ id: `goal_user_images_${hashStr(signature)}`, kind: 'content', content: imageParts })
   return memoizeMessage(
-    `user:${hashStr(content)}:${signature}`,
+    turnId || `user:${hashStr(content)}:${signature}`,
     `${content}::${signature}`,
     () => ({
       role: 'user',
@@ -511,31 +530,18 @@ function hashStr (value: string): string {
 }
 
 function asConversationTurnMessage (turn: LongTermGoalConversationTurn): ChatMessage {
-  const toolRuns = normalizeConversationToolRuns(turn)
-  const thinking = turn.thinking?.trim() || ''
-  const content = turn.content
+  // Keep completed replies conversational. The history view has the full tool trace.
+  const { id, content } = turn
   const speakerName = props.goal?.title || 'Bot'
-  const sig = [turn.id, thinking, content, speakerName,
-    toolRuns.map(t => `${t.id}:${t.status}:${t.progress.map(p => `${p.stage}:${p.detail || ''}`).join('>')}`).join('|')
-  ].join('::')
-  return memoizeMessage(`turn:${turn.id}`, sig, () => {
-    const blocks: ChatMessageBlock[] = []
-    if (thinking) {
-      blocks.push({ id: `goal_turn_thinking_${turn.id}`, kind: 'thinking', text: thinking })
-    }
-    for (const toolRun of toolRuns) {
-      blocks.push({ id: `goal_turn_tool_${toolRun.id}`, kind: 'tool', toolRun })
-    }
-    blocks.push({ id: `goal_turn_content_${turn.id}`, kind: 'content', content })
-    return { role: 'assistant', content, speakerName, toolRuns, thinking, blocks }
-  })
+  return memoizeMessage(`turn:${id}`, JSON.stringify([speakerName, content]), () => ({
+    role: 'assistant', content, speakerName,
+    blocks: [{ id: `goal_turn_content_${id}`, kind: 'content', content }]
+  }))
 }
 
 const adjustMessages = computed<ChatMessage[]>(() => {
-  const turns = [...conversations.value]
-    .filter(turn => turn.goalId === props.goal?.id)
-    .reverse()
-    .map(turn => turn.role === 'user' ? asUserMessage(turn.content, turn.images) : asConversationTurnMessage(turn))
+  const turns = [...focusedTurns.value].reverse()
+    .map(turn => turn.role === 'user' ? asUserMessage(turn.content, turn.images, turn.id) : asConversationTurnMessage(turn))
   if (props.streamingAdjust) {
     return [...turns, asUserMessage(props.streamingAdjust.userContent, props.streamingAdjust.images), props.streamingAdjust.message]
   }
@@ -544,7 +550,8 @@ const adjustMessages = computed<ChatMessage[]>(() => {
 })
 
 const createMessages = computed<ChatMessage[]>(() => {
-  const base = props.createConversationHistory || []
+  const history = props.createConversationHistory || []
+  const base = showDraftHistory.value ? history : history.slice(-6)
   if (props.streamingCreate) {
     return [...base, asUserMessage(props.streamingCreate.userContent, props.streamingCreate.images), props.streamingCreate.message]
   }
@@ -557,6 +564,7 @@ function sendDialogMessage (text: string, images?: string[]): void {
   const imageList = normalizeImageList(images)
   if (busy.value || (!text && imageList.length === 0)) return
   if (!goal) {
+    showDraftHistory.value = false
     emit('create', text, {
       ...creationOptions(),
       providerId: createProviderId.value || null,
@@ -635,6 +643,12 @@ function saveGoalProvider (providerId: string, modelId?: string): void {
 function changeModel (providerId: string, modelId: string) {
   if (running.value && !window.confirm(t('chatUi.bot.interruptRun'))) return
   saveGoalProvider(providerId, modelId || undefined)
+}
+
+function selectComposerModel ({ providerId, model }: { providerId: string; model: string }) {
+  if (props.goal) return changeModel(providerId, model)
+  setCreateProvider(providerId)
+  setCreateModel(model)
 }
 
 function setCreateProvider (providerId: string): void {
@@ -770,15 +784,18 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
         :style="{ '--bot-attention-inset': attentionHeight + 'px', '--bot-content-height': contentHeight + 'px' }">
         <template v-if="goal">
           <div class="nav">
+            <UiButton size="inline" variant="ghost" data-bot-chat :aria-pressed="view === 'chat'" @click="talk">
+              <UiIcon name="message" />{{ t('chatUi.botDesk.chat') }}
+              <i v-if="busy || pendingCount"></i>
+            </UiButton>
             <UiButton size="inline" variant="ghost" data-bot-activity :aria-pressed="view === 'activity'" @click="view = 'activity'">
               <UiIcon name="list-tree" />{{ t('chatUi.botDesk.activity') }}
             </UiButton>
-            <UiButton size="inline" variant="ghost" data-bot-chat :aria-pressed="view === 'chat'" @click="talk">
-              <UiIcon name="message" />{{ t('chatUi.botDesk.chat') }}
-              <i v-if="busy || draftChangeSets.length"></i>
+            <UiButton size="inline" variant="ghost" data-bot-history @click="openHistory('all')">
+              <UiIcon name="clock" />{{ t('chatUi.botHistory.title') }}
             </UiButton>
             <span v-if="goal.status === 'active' && !openInterventions.length && goal.nextRunAt && !running" class="wake" :title="formatTime(goal.nextRunAt)">
-              <UiIcon name="clock" />{{ t('chatUi.botDesk.wake', { time: wakeTime(goal.nextRunAt) }) }}
+              {{ t('chatUi.botDesk.wake', { time: wakeTime(goal.nextRunAt) }) }}
             </span>
           </div>
           <div v-if="openInterventions.length || streamingReplan" class="decisions">
@@ -790,24 +807,17 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
               </UiButton>
             </template>
           </div>
-          <div v-if="pendingCapabilityRequests.length || capabilityError" class="capability-requests">
-            <p v-if="capabilityError" role="alert" class="capability-error">{{ capabilityError }}</p>
-            <article v-for="request in pendingCapabilityRequests" :key="request.id" class="capability-request">
-              <div class="request-head">
-                <span class="request-kind">{{ capabilityKindLabel(request.kind) }}</span>
-                <strong>{{ request.title }}</strong>
-              </div>
-              <p v-if="request.summary" class="request-summary">{{ request.summary }}</p>
-              <p v-if="request.reason" class="request-reason">{{ request.reason }}</p>
-              <code v-if="capabilityPayloadSummary(request.payload)" class="request-payload">{{ capabilityPayloadSummary(request.payload) }}</code>
-              <div class="request-actions">
-                <UiButton type="button" size="sm" variant="secondary" :disabled="!!capabilityBusy[request.id]"
-                  @click="resolveCapabilityRequest(request, 'reject')">{{ t('chatUi.bot.capabilityRequestReject') }}</UiButton>
-                <UiButton type="button" size="sm" variant="default" :disabled="!!capabilityBusy[request.id]"
-                  @click="resolveCapabilityRequest(request, 'approve')">{{ t('chatUi.bot.capabilityRequestApprove') }}</UiButton>
-              </div>
-            </article>
+          <div v-if="view === 'chat'" class="focus-line column">
+            <UiButton size="inline" variant="ghost" class="focus-text" :title="focusText" @click="view = 'activity'">
+              <UiIcon name="target" /><b>{{ t('chatUi.botDesk.focus') }}</b><span>{{ focusText }}</span>
+            </UiButton>
+            <UiButton v-if="conversations.length > focusedTurns.length" size="inline" variant="ghost" class="earlier" @click="openHistory('chat')">
+              {{ t('chatUi.botDesk.earlier') }}<UiIcon name="chevron-right" />
+            </UiButton>
           </div>
+          <UiButton v-else-if="pendingCount" variant="secondary" size="sm" class="column pending-link" @click="talk">
+            <UiIcon name="bell" />{{ t('chatUi.botDesk.pendingSettings', { count: pendingCount }) }}<UiIcon name="chevron-right" />
+          </UiButton>
         </template>
         <div v-if="goal" v-show="view === 'activity'" ref="activityViewport" class="activity-scroll">
           <div class="column">
@@ -821,58 +831,92 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
             <BotActivityFeed :goal="goal" :runs="runs" :reviews="reviews" :running="running || !!loading" @report="openRun" />
           </div>
         </div>
+        <UiButton v-if="!goal && (createConversationHistory?.length || 0) > 6" variant="ghost" size="sm"
+          class="draft-toggle" :aria-expanded="showDraftHistory" @click="showDraftHistory = !showDraftHistory">
+          <UiIcon name="clock" />{{ t(showDraftHistory ? 'chatUi.botDesk.recent' : 'chatUi.botDesk.earlier') }}
+        </UiButton>
         <div v-if="fresh" class="welcome column">
           <div class="welcome-mark"><UiIcon name="bot" /></div>
           <h2>{{ t('chatUi.botDesk.createTitle') }}</h2>
           <p>{{ t('chatUi.botDesk.createIntro') }}</p>
         </div>
         <div v-else-if="!goal || view === 'chat'" ref="chatViewport" class="chat">
-          <MessageList v-if="!goal || adjustMessages.length" :messages="goal ? adjustMessages : createMessages"
-            :file-preview="filePreview" :is-loading="busy" assistant-icon="svg:bot" assistant-name="Bot" />
+          <MessageList v-if="!goal || adjustMessages.length || pendingCount" :messages="goal ? adjustMessages : createMessages"
+            :file-preview="filePreview" :is-loading="busy" assistant-icon="svg:bot" :assistant-name="goal?.title || 'Bot'"
+            @open-link="emit('open-link', $event)" @open-file-path="emit('open-file-path', $event)">
+            <template #followup>
+              <div v-if="pendingCreationConfirm || (!busy && (pendingCount || latestDecision))" class="followup">
+                <template v-if="goal && !busy">
+                  <UiButton v-if="latestDecision" size="xs" variant="ghost" class="decision-log" @click="openHistory('decisions')">
+                    <UiIcon :name="latestDecision.icon" />
+                    {{ latestDecision.text }}
+                    <span>{{ t('chatUi.botDesk.checkDecisions') }}</span><UiIcon name="chevron-right" />
+                  </UiButton>
+                  <section v-if="standaloneRequests.length" class="capability-requests">
+                    <UiButton size="sm" variant="ghost" class="request-toggle" :aria-expanded="settingsExpanded" @click="settingsExpanded = !settingsExpanded">
+                      <UiIcon name="shield" />{{ t('chatUi.botDesk.pendingSettings', { count: standaloneRequests.length }) }}
+                      <UiIcon name="chevron-right" />
+                    </UiButton>
+                    <template v-if="settingsExpanded">
+                      <article v-for="request in standaloneRequests" :key="request.id">
+                        <div><strong>{{ describeBotRequest(request, t) }}</strong>
+                          <p v-if="request.reason || request.summary">{{ request.reason || request.summary }}</p>
+                        </div>
+                        <div class="request-actions">
+                          <UiButton type="button" size="xs" variant="ghost" :disabled="!!capabilityBusy[request.id]"
+                            @click="resolveCapabilityRequest(request, 'reject')">{{ t('chatUi.bot.capabilityRequestReject') }}</UiButton>
+                          <UiButton type="button" size="xs" :disabled="!!capabilityBusy[request.id]"
+                            @click="resolveCapabilityRequest(request, 'approve')">{{ t('chatUi.bot.capabilityRequestApprove') }}</UiButton>
+                        </div>
+                      </article>
+                    </template>
+                  </section>
+                  <GoalCreationConfirmCard v-for="change in draftChangeSets" :key="change.id"
+                    :change="change" :requests="pendingCapabilityRequests" :running="running"
+                    @confirm="emit('applyChangeSet', change.id, $event)"
+                    @cancel="emit('cancelChangeSet', change.id)" @adjust="talk" />
+                </template>
+                <GoalCreationConfirmCard v-if="!goal && pendingCreationConfirm" :key="pendingCreationConfirm.changeSet.id"
+                  :busy="confirmingCreation" :change="pendingCreationConfirm.changeSet" :requests="pendingCreationConfirm.requests"
+                  :settings="createSettings" :proposal="pendingCreationConfirm.proposal"
+                  @confirm="emit('confirmCreation', pendingCreationConfirm!.changeSet.id, $event)"
+                  @cancel="emit('cancelCreation', pendingCreationConfirm!.changeSet.id)"
+                  @adjust="emit('reviseCreation'); composer?.focus()" />
+              </div>
+            </template>
+          </MessageList>
+          <section v-else-if="recentProgress && (recentRun || goal.lastRunAt)" class="recap column">
+            <div><UiIcon name="bot" /><strong>{{ t('chatUi.botDesk.progress') }}</strong>
+              <time v-if="goal.lastRunAt" :datetime="goal.lastRunAt">{{ wakeTime(goal.lastRunAt) }}</time>
+            </div>
+            <p>{{ recentProgress }}</p>
+            <UiButton v-if="recentRun" size="sm" variant="secondary" @click="openRun(recentRun.id)">
+              {{ t('chatUi.botDesk.report') }}<UiIcon name="arrow-up-right" />
+            </UiButton>
+          </section>
           <div v-else class="empty-chat column">
             <UiIcon name="message" />
             <h2>{{ t('chatUi.quickAdjustGoal') }}</h2>
             <p>{{ t('chatUi.botDesk.chatIntro') }}</p>
           </div>
         </div>
-        <div v-if="error" class="failure column" role="alert">{{ error }}</div>
-        <div v-if="goal && draftChangeSets.length && !busy" class="changes column">
-          <article v-for="change in draftChangeSets" :key="change.id">
-            <strong>{{ t('chatUi.changePreview') }}</strong>
-            <p>{{ change.summary }}</p>
-            <small v-if="running">{{ t('chatUi.bot.interruptRun') }}</small>
-            <UiButton size="sm" @click="emit('applyChangeSet', change.id)">{{ t('chatUi.applyChange') }}</UiButton>
-            <UiButton variant="ghost" size="sm" @click="emit('cancelChangeSet', change.id)">{{ t('common.cancel') }}</UiButton>
-          </article>
-        </div>
-        <GoalCreationConfirmCard v-if="!goal && pendingCreationConfirm" :busy="confirmingCreation"
-          :settings="createSettings" :proposal="pendingCreationConfirm.proposal"
-          @confirm="emit('confirmCreation', pendingCreationConfirm!.changeSet.id)"
-          @cancel="emit('cancelCreation', pendingCreationConfirm!.changeSet.id)"
-          @adjust="emit('reviseCreation'); composer?.focus()" />
+        <div v-if="error || capabilityError" class="failure column" role="alert">{{ error || capabilityError }}</div>
         <div class="compose-area column">
           <div v-if="!activeDialog" ref="attention" class="attention-float">
             <slot name="attention" />
           </div>
-          <BotComposer ref="composer" :busy="busy" :creating="fresh" @send="sendDialogMessage">
-            <template v-if="!goal">
-              <ProviderModelDropdown v-if="providers.length" :providers="providers"
-                :active-provider-id="createProviderId" :selected-model="createModelId" :disabled="busy"
-                :title="t('chatUi.executionProvider')" @select="setCreateProvider($event.providerId); setCreateModel($event.model)" />
-              <UiButton size="xs" variant="ghost" class="policy-button" :disabled="busy" :title="t('chatUi.bot.settings')" :aria-label="t('chatUi.bot.settings')" @click="settingsOpen = true">
-                <UiIcon name="settings" /><span>{{ t(createSettings.completionPolicy === 'until_verified' ? 'chatUi.bot.until_verified' : 'chatUi.bot.continuous') }}</span>
-              </UiButton>
-            </template>
-            <UiButton v-else variant="ghost" size="xs" class="capabilities" @click="settingsOpen = true">
-              <UiIcon name="plug" /><span>{{ enabledTools || t('chatUi.bot.tools') }}</span>
-            </UiButton>
+          <BotComposer ref="composer" :busy="busy" :creating="fresh" :picker-open="modelPickerOpen" @send="sendDialogMessage">
+            <ProviderModelDropdown v-if="providers.length" :providers="providers"
+              :active-provider-id="settingsProviderId" :selected-model="settingsModelId" :disabled="busy"
+              :title="t('chatUi.executionProvider')" @update:open="modelPickerOpen = $event"
+              @select="selectComposerModel" />
           </BotComposer>
           <div v-if="fresh" class="samples">
-            <UiButton v-for="sample in promptSamples" :key="sample.id" variant="ghost" size="sm" type="button" @click="composer?.focus(t('chatUi.botDesk.' + sample.id + 'Seed'))">
+            <UiButton v-for="sample in promptSamples" :key="sample.id" variant="ghost" size="sm" type="button" @click="useSample(sample.id)">
               <UiIcon :name="sample.icon" />{{ t('chatUi.botDesk.' + sample.id) }}
             </UiButton>
           </div>
-          <p v-if="!goal" class="runtime"><span v-if="enabledTools">{{ enabledTools }} · </span>{{ t(createSettings.keepAppOpen ? 'chatUi.bot.runningInTray' : 'chatUi.bot.runtimeHint') }}</p>
+          <p v-if="fresh" class="runtime"><span v-if="enabledTools">{{ enabledTools }} · </span>{{ t(createSettings.keepAppOpen ? 'chatUi.bot.runningInTray' : 'chatUi.bot.runtimeHint') }}</p>
         </div>
       </main>
 
@@ -889,6 +933,10 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
     </div>
 
     <template v-if="goal">
+      <BotHistoryDialog v-if="activeDialog === 'history'" :key="goal.id" :goal="goal" :snapshot="snapshot" :initial-scope="historyScope"
+        @close="closeDialog" @quote="quoteHistory" @report="openRun">
+        <slot name="attention" />
+      </BotHistoryDialog>
       <BotRunReport
         v-if="activeDialog === 'run' && activeRun"
         :key="activeRun.id"
@@ -965,7 +1013,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
 .desk-bar { gap: 10px; padding: 0 16px 0 20px; min-height: 58px; border-bottom: 1px solid var(--app-border); }
 .desk-bar h1 { display: flex; padding-right: 4px; font-weight: 600; min-width: 0; margin: 0; font-size: 15px; }
 .desk-bar .title { max-width: 100%; border-radius: 6px; color: var(--app-text-strong); font-size: inherit; font-weight: inherit; gap: 5px; padding: 4px 0; flex-shrink: 1; min-width: 0; }
-.title span, .eyebrow span, .capabilities span, .runtime { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.title span, .eyebrow span, .runtime { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .title span { padding-right: 2px; }
 .title svg { opacity: 0; color: var(--app-text-muted); }
 .title:hover svg, .title:focus-visible svg { opacity: 1; }
@@ -1006,47 +1054,49 @@ aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-
 .eyebrow span + span::before { content: '·'; margin-right: 10px; }
 .mission h2 { color: var(--app-text-strong); font-size: clamp(17px, 3cqw, 21px); font-weight: 550; line-height: 1.55; max-height: 9.3em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; text-wrap: pretty; }
 .chat { display: flex; --chat-message-gutter: var(--gutter); --chat-input-card-inset: var(--bot-attention-inset); overflow: hidden; }
-.chat :deep(.message-date-divider) { display: none; }
-.chat :deep(.message-list-shell) { min-width: 0; }
+.chat :deep(.message-date-divider), .chat :deep(.question-outline), .chat :deep(.message-model-chip) { display: none; }
+.recap { align-self: stretch; padding-block: 18px; overflow: auto; overflow-wrap: anywhere; }
+.recap div { display: flex; gap: 8px; align-items: center; }
+.recap svg { color: var(--app-accent-strong); font-size: 18px; }
+.recap time { color: var(--app-text-muted); font-size: 12px; }
+.recap p { margin: 12px 0 16px; white-space: pre-wrap; font-size: 15px; line-height: 1.75; }
+.chat :deep(.message-list-shell) { min-width: 0; --chat-message-track-max: 780px; }
+.chat :deep(.message-item.with-leading-gap) { padding-top: 4px; }
+.followup { width: min(100%, 780px); margin: 6px auto 0; }
 .chat :deep(.chat-messages) { flex: 1; min-height: 0; min-width: 0; }
 .empty-chat, .welcome { text-align: center; margin-block: auto; color: var(--app-text-muted); text-wrap: balance; }
 .empty-chat svg { font-size: 26px; }
 .empty-chat h2, .welcome h2 { font-size: 18px; color: var(--app-text-strong); font-weight: 600; margin: 12px 0 8px; }
 .empty-chat p, .welcome p { line-height: 1.7; }
-.decisions, .changes, .failure { overflow: auto; max-height: 24vh; margin-block: 12px 0; border-radius: 12px; background: var(--app-warning-soft); }
+.decisions, .failure { overflow: auto; max-height: 24vh; margin-block: 12px 0; border-radius: 12px; background: var(--app-warning-soft); }
+.focus-line { display: flex; align-items: center; gap: 14px; padding: 12px 0; }
+.focus-line button, .decision-log, .draft-toggle { color: var(--app-text-muted); font-size: 12px; gap: 6px; }
+.focus-text { min-width: 0; flex-shrink: 1; }
+.focus-text b { flex: none; font-weight: 500; }
+.focus-text svg, .decision-log svg:first-child { color: var(--app-accent-strong); }
+.focus-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--app-text); }
+.earlier { flex: none; margin-left: auto; }
+.draft-toggle { margin: 10px auto 0; }
+.pending-link { margin-top: 10px; }
+.decision-log { justify-content: flex-start; max-width: 100%; height: auto; white-space: normal; flex-wrap: wrap; }
+.decision-log span { margin-left: 6px; }
 .capability-requests {
-  width: min(calc(100% - var(--gutter) * 2), 780px); margin: 12px auto 0; flex: none;
-  display: grid; gap: 8px; max-height: 32vh; overflow: auto; overscroll-behavior: contain;
+  min-height: 32px;
+  background: var(--app-panel-muted); border-radius: 12px; margin-block: 6px;
 }
-.capability-request {
-  display: grid; gap: 6px; min-width: 0; padding: 12px 14px; border-radius: 12px;
-  border: 1px solid var(--app-border); background: var(--app-panel-muted);
-}
-.request-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.request-head strong { color: var(--app-text-strong); font-weight: 600; overflow-wrap: anywhere; }
-.request-kind {
-  flex: none; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 500;
-  color: var(--app-accent-strong); background: var(--app-accent-soft);
-}
-.request-summary, .request-reason { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.request-reason { color: var(--app-text-muted); font-size: 12px; }
-.request-payload {
-  display: block; padding: 6px 8px; border-radius: 8px; background: var(--app-chat-canvas);
-  font-size: 12px; color: var(--app-text-soft); overflow-wrap: anywhere; white-space: pre-wrap;
-}
-.request-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.capability-error {
-  margin: 0; padding: 8px 12px; border-radius: 10px; overflow-wrap: anywhere;
-  background: color-mix(in srgb, var(--app-danger) 8%, transparent); color: var(--app-danger);
-}
-.decisions p, .changes article, .failure { padding: 12px 15px; overflow-wrap: anywhere; }
+.request-toggle { position: sticky; top: 0; width: 100%; justify-content: flex-start; background: var(--app-panel-muted); }
+.request-toggle svg:last-child { margin-left: auto; }
+.request-toggle[aria-expanded="true"] svg:last-child { transform: rotate(90deg); }
+.capability-requests article { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 14px; }
+.capability-requests article > :first-child { flex: 1 1 220px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.capability-requests strong { font-weight: 500; color: var(--app-text-strong); }
+.capability-requests p { color: var(--app-text-muted); font-size: 12px; margin: 2px 0 0; }
+.request-actions { display: flex; gap: 6px; margin-left: auto; }
+.decisions p, .failure { padding: 12px 15px; overflow-wrap: anywhere; }
 .decision { width: 100%; color: var(--app-warning-strong); }
 .decision span { flex: 1; white-space: normal; overflow-wrap: anywhere; }
 .decision small { display: block; color: var(--app-text-soft); margin-top: 4px; }
 .decision b { font-size: 12px; font-weight: 500; }
-.changes { background: var(--app-panel-muted); }
-.changes p { margin-block: 4px 10px; }
-.changes small { display: block; margin-bottom: 8px; }
 .failure { background: color-mix(in srgb, var(--app-danger) 8%, transparent); }
 .compose-area { position: relative; padding: 10px 0 20px; flex: none; }
 .attention-float {
@@ -1058,11 +1108,6 @@ aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-
   pointer-events: none;
   /* Leave room for the controls, the card gap and the message viewport padding. */
   --chat-detail-limit: clamp(96px, calc(var(--bot-content-height) - 84px), 400px);
-}
-.capabilities { max-width: calc(100% - 82px); min-width: 0; padding-inline: 6px; }
-.compose-area :deep(.provider-model-trigger[data-slot="button"]) {
-  flex: 0 1 190px; min-width: 0; justify-content: flex-start;
-  padding: 0 7px; background: transparent;
 }
 .runtime { margin: 0 18px 18px; font-size: 12px; line-height: 1.6; white-space: normal; color: var(--app-text-muted); }
 .compose-area .runtime { text-align: center; margin: 12px 0 0; text-wrap: balance; }
@@ -1097,15 +1142,19 @@ aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-
   .desk-bar .bot-badge { display: none; }
   .desk-actions button { width: 28px; height: 29px; }
 }
+@container work (max-width: 550px) {
+  .wake, .focus-text b { display: none; }
+  .nav { gap: 16px; }
+}
 @container work (max-width: 460px) {
   .nav { gap: 14px; }
   .wake { font-size: 11px; gap: 4px; }
   .compose-area { padding-bottom: 12px; }
 }
 @container work (max-width: 380px) {
-  .policy-button span { display: none; }
   .nav { flex-wrap: wrap; row-gap: 0; min-height: 40px; }
   .nav button { height: 40px; }
-  .wake { flex-basis: 100%; padding-bottom: 8px; }
+  .nav button { font-size: 12px; gap: 3px; }
+  .nav button svg { display: none; }
 }
 </style>

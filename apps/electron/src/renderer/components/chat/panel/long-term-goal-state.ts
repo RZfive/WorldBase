@@ -97,7 +97,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
   const streamingReplan = ref<{ goalId: string; message: ChatMessage } | null>(null)
   const memoryCompaction = ref<LongTermGoalMemoryCompactionProgress | null>(null)
   const createConversationHistory = ref<ChatMessage[]>([])
-  const pendingCreationConfirm = ref<{ changeSet: LongTermGoalChangeSet; proposal: NonNullable<LongTermGoalMessageResult['proposal']> } | null>(null)
+  const pendingCreationConfirm = ref<{ changeSet: LongTermGoalChangeSet; proposal: NonNullable<LongTermGoalMessageResult['proposal']>; requests?: LongTermGoalMessageResult['capabilityRequests'] } | null>(null)
   const goalAutoOpenRunId = ref<string | null>(null)
 
   let listRequest = 0
@@ -245,7 +245,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     }]
     // If the AI produced a proposal, surface the confirmation gate; otherwise stay open for more input.
     pendingCreationConfirm.value = result.changeSet && result.proposal
-      ? { changeSet: result.changeSet, proposal: result.proposal }
+      ? { changeSet: result.changeSet, proposal: result.proposal, requests: result.capabilityRequests }
       : null
   }
 
@@ -662,6 +662,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
       speakerName: 'Bot',
       blocks: [createContentBlock('')]
     })
+    botError.value = ''
     streamingAdjust.value = { userContent: content, message, ...(normalizedImages.length ? { images: normalizedImages } : {}) }
     const adjustment = streamingAdjust.value
     const result = await streamGoalConversation(message, streamId, () => normalizedImages.length
@@ -670,15 +671,28 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     if (result) {
       longTermGoals.value = longTermGoals.value.map(item => item.id === result.goal.id ? mergeGoalTitleState(result.goal, item) : item)
     }
-    if (streamingAdjust.value === adjustment) streamingAdjust.value = null
+    if (streamingAdjust.value === adjustment) {
+      if (!result) botError.value = message.blocks?.findLast(block => block.kind === 'error')?.message || t('chatUi.streamFailedUnknown')
+      streamingAdjust.value = null
+    }
     await loadLongTermGoalSnapshot(goalId)
   }
 
-  async function applyLongTermGoalChangeSet (changeSetId: string): Promise<void> {
-    if (!window.electronAPI?.applyLongTermGoalChangeSet) return
-    const change = await window.electronAPI.applyLongTermGoalChangeSet(changeSetId)
-    await loadLongTermGoals()
-    await loadLongTermGoalSnapshot(change.goalId)
+  const applyingChanges = new Set<string>()
+  async function applyLongTermGoalChangeSet (changeSetId: string, approvedRequestIds: string[] = []): Promise<void> {
+    if (!window.electronAPI?.applyLongTermGoalChangeSet || applyingChanges.has(changeSetId)) return
+    const goalId = selectedLongTermGoalId.value
+    applyingChanges.add(changeSetId)
+    botError.value = ''
+    try {
+      const change = await window.electronAPI.applyLongTermGoalChangeSet(changeSetId, [...approvedRequestIds])
+      await loadLongTermGoals()
+      await loadLongTermGoalSnapshot(change.goalId)
+    } catch (error) {
+      if (selectedLongTermGoalId.value === goalId) setBotError(error)
+    } finally {
+      applyingChanges.delete(changeSetId)
+    }
   }
 
   async function cancelLongTermGoalChangeSet (changeSetId: string): Promise<void> {
@@ -687,13 +701,13 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     await loadLongTermGoalSnapshot(change.goalId)
   }
 
-  async function applyLongTermGoalCreation (changeSetId: string): Promise<void> {
+  async function applyLongTermGoalCreation (changeSetId: string, approvedRequestIds: string[] = []): Promise<void> {
     if (!window.electronAPI?.applyLongTermGoalCreation || confirmingCreation.value || streamingCreate.value) return
     const request = ++creationRequest
     confirmingCreation.value = true
     botError.value = ''
     try {
-      const savedGoal = await window.electronAPI.applyLongTermGoalCreation(changeSetId)
+      const savedGoal = await window.electronAPI.applyLongTermGoalCreation(changeSetId, [...approvedRequestIds])
       await loadLongTermGoals()
       if (request !== creationRequest || !longTermGoalWorkspaceActive.value || selectedLongTermGoalId.value) return
       await openLongTermGoal(savedGoal.id)

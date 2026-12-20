@@ -727,24 +727,7 @@ interface WebFetchResultEntry {
   error?: string
 }
 
-type ChatMessageBlock =
-  | { id: string; kind: 'content'; content: MessageContent }
-  | { id: string; kind: 'thinking'; text: string }
-  | { id: string; kind: 'tool'; toolRun: ToolRun }
-  | { id: string; kind: 'todo'; items: TodoItem[] }
-  | { id: string; kind: 'file_preview'; filePath: string; lineCount: number; added: number; removed: number; active: boolean }
-  | { id: string; kind: 'agent_sidechat'; session: AgentSidechatSession }
-  | { id: string; kind: 'group_progress'; snapshot: AgentGroupProgressSnapshot }
-  | { id: string; kind: 'group_transcript'; transcript: AgentGroupTranscript }
-  | { id: string; kind: 'group_board'; board: SharedBoardSnapshot }
-  | { id: string; kind: 'group_direct_reply'; directReply: AgentGroupDirectReply }
-  | { id: string; kind: 'group_user_injection'; injection: AgentGroupUserInjection }
-  | { id: string; kind: 'group_peer_message'; peerMessage: AgentGroupMessage }
-  | { id: string; kind: 'web_search'; query: string; engine: string; results: WebSearchResultItem[] }
-  | { id: string; kind: 'web_fetch'; query?: string; result: WebFetchResultEntry }
-  | { id: string; kind: 'attachment'; fileName: string; fileType: string; fileSizeLabel: string; previewText: string }
-  | { id: string; kind: 'auth_request'; requestId: string; title: string; detail: string; purpose?: AuthRequestPayload['purpose']; status: 'pending' | 'approved' | 'denied' }
-  | { id: string; kind: 'sudo_password_request'; requestId: string; command: string; status: 'pending' | 'submitted' | 'canceled' }
+type ChatMessageBlock = import('./renderer/components/chat/types').ChatMessageBlock
 
 interface ConversationData extends ConversationSummary {
   messages: Array<{
@@ -1671,6 +1654,7 @@ interface ElectronAPI {
   onScheduledTaskReportRequested: (callback: (report: ScheduledTaskRunReport) => void) => () => void
   listLongTermGoals: () => Promise<LongTermGoalDefinition[]>
   getLongTermGoalSnapshot: (goalId?: string) => Promise<LongTermGoalSnapshot>
+  getBotHistoryPage: (goalId: string, before?: number) => Promise<{ snapshot: LongTermGoalSnapshot; next?: number }>
   saveLongTermGoal: (goal: LongTermGoalSaveInput) => Promise<LongTermGoalDefinition>
   renameLongTermGoal: (goalId: string, title: string) => Promise<LongTermGoalDefinition>
   setLongTermGoalStatus: (goalId: string, status: LongTermGoalDefinition['status']) => Promise<LongTermGoalDefinition>
@@ -1681,9 +1665,9 @@ interface ElectronAPI {
   sendLongTermGoalMessage: (goalId: string, content: string, images?: string[]) => Promise<LongTermGoalMessageResult>
   streamLongTermGoalMessage: (goalId: string, content: string, streamId: string, images?: string[]) => Promise<LongTermGoalMessageResult>
   streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => Promise<LongTermGoalMessageResult>
-  applyLongTermGoalChangeSet: (changeSetId: string) => Promise<LongTermGoalChangeSet>
+  applyLongTermGoalChangeSet: (changeSetId: string, approvedRequestIds?: string[]) => Promise<LongTermGoalChangeSet>
   cancelLongTermGoalChangeSet: (changeSetId: string) => Promise<LongTermGoalChangeSet>
-  applyLongTermGoalCreation: (changeSetId: string) => Promise<LongTermGoalDefinition>
+  applyLongTermGoalCreation: (changeSetId: string, approvedRequestIds?: string[]) => Promise<LongTermGoalDefinition>
   cancelLongTermGoalCreation: (changeSetId: string) => Promise<boolean>
   answerLongTermGoalIntervention: (goalId: string, interventionId: string, answers: Array<{ questionId: string; selectedOption?: string | null; customAnswer?: string | null }>, streamId?: string) => Promise<LongTermGoalDefinition>
   onLongTermGoalsChanged: (callback: (goals: LongTermGoalDefinition[]) => void) => () => void

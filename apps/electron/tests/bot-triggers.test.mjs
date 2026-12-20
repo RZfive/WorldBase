@@ -5,6 +5,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { normalizeBotTriggerProposal } from '../src/main/long-term-goals/bot-trigger-input.ts'
 import { BotTriggerStore } from '../src/main/long-term-goals/bot-trigger-store.ts'
 import { BotTriggerService } from '../src/main/long-term-goals/bot-triggers.ts'
 import { botWorkspaceRoot } from '../src/main/long-term-goals/bot-workspace-fs.ts'
@@ -154,6 +155,59 @@ test('shared trigger types and service/store exports are present', async () => {
   ]) {
     assert.equal(typeof BotTriggerService.prototype[method], 'function', method)
   }
+})
+
+test('conversation previews are complete, limited to public rule fields and checked before approval', () => {
+  const proposal = normalizeBotTriggerProposal({
+    kind: 'webhook', goalId: 'elsewhere', token: 'untrusted', path: 'ignored', bogus: true
+  })
+  assert.deepEqual(proposal, { kind: 'webhook', title: 'Webhook 触发', enabled: true, cooldownMinutes: 5 })
+  assert.deepEqual(normalizeBotTriggerProposal({ kind: 'file_changed', path: 'docs/./a.txt', pattern: 'txt$' }), {
+    kind: 'file_changed', title: '文件变更：docs/a.txt', enabled: true, cooldownMinutes: 5, path: 'docs/a.txt', pattern: 'txt$'
+  })
+  assert.deepEqual(normalizeBotTriggerProposal({ kind: 'url_changed', url: 'https://example.com/feed' }), {
+    kind: 'url_changed', title: 'URL：example.com', url: 'https://example.com/feed',
+    enabled: true, cooldownMinutes: 5, intervalMinutes: 15, condition: 'changed'
+  })
+  for (const input of [
+    { id: 'a', kind: 'file_changed' },
+    { id: 'a', kind: 'url_changed' },
+    { kind: 'file_changed', path: '../escape' },
+    { kind: 'file_changed', path: 'reports', pattern: '[' },
+    { kind: 'url_changed', url: 'file:///reports' },
+    { kind: 'url_changed', url: 'https://example.com', condition: 'match' },
+    { kind: 'url_changed', url: 'https://example.com', intervalMinutes: 0 },
+    { kind: 'webhook', cooldownMinutes: -1 },
+    { kind: 'webhook', id: ' ' },
+    { kind: 'bogus' }
+  ]) assert.throws(() => normalizeBotTriggerProposal(input))
+})
+
+test('confirmed previews replace old filters and an invalid batch has no partial effects', t => {
+  const { service, state, store } = createService(t)
+  const [file, url] = service.saveBatch([
+    { goalId: 'g1', kind: 'file_changed', path: 'notes', pattern: 'txt$' },
+    { goalId: 'g1', kind: 'url_changed', url: 'https://example.com', pattern: 'v1', condition: 'match', selector: 'version' }
+  ])
+  assert.equal(state.changed.length, 1)
+  const before = service.getSnapshot()
+  const edits = [
+    { id: file.id, kind: file.kind, path: 'reports' },
+    { id: url.id, kind: url.kind, url: 'https://example.com/next' }
+  ].map(input => ({ ...normalizeBotTriggerProposal(input), goalId: 'g1' }))
+  assert.throws(() => service.saveBatch([...edits, { goalId: 'g1', kind: 'file_changed', path: '../bad' }]), /Trigger path/)
+  assert.throws(() => service.saveBatch([...edits, edits[0]]), /same trigger/)
+  assert.equal(state.changed.length, 1)
+  assert.deepEqual(service.getSnapshot(), before)
+  assert.deepEqual(store.getSnapshot(), before)
+  const [newFile, newUrl] = service.saveBatch(edits)
+  assert.equal(newFile.path, 'reports')
+  assert.equal(newFile.pattern, undefined)
+  assert.equal(newUrl.condition, 'changed')
+  assert.equal(newUrl.pattern, undefined)
+  assert.equal(newUrl.selector, undefined)
+  assert.equal(state.changed.length, 2)
+  assert.deepEqual(store.getSnapshot().triggers, [newFile, newUrl])
 })
 
 test('save rejects invalid goals, kinds, paths, patterns, URLs and numeric ranges', t => {

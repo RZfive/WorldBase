@@ -5175,6 +5175,10 @@ export function setupIPC (): void {
     return longTermGoalService!.listGoals()
   })
 
+  ipcMain.handle('longTermGoals:historyPage', async (_event: IpcMainInvokeEvent, goalId: string, before?: number) => {
+    return mainState.longTermGoalStore!.getHistoryPage(goalId, before)
+  })
+
   ipcMain.handle('longTermGoals:getSnapshot', async (_event: IpcMainInvokeEvent, goalId?: string) => {
     return longTermGoalService!.getSnapshot(goalId)
   })
@@ -5251,16 +5255,16 @@ export function setupIPC (): void {
     return await longTermGoalService!.createGoalViaConversation(content, options, onEvent)
   })
 
-  ipcMain.handle('longTermGoals:applyChangeSet', async (_event: IpcMainInvokeEvent, changeSetId: string) => {
-    return longTermGoalService!.applyChangeSet(changeSetId)
+  ipcMain.handle('longTermGoals:applyChangeSet', async (_event: IpcMainInvokeEvent, changeSetId: string, approvedRequestIds?: string[]) => {
+    return longTermGoalService!.applyChangeSet(changeSetId, approvedRequestIds)
   })
 
   ipcMain.handle('longTermGoals:cancelChangeSet', async (_event: IpcMainInvokeEvent, changeSetId: string) => {
     return longTermGoalService!.cancelChangeSet(changeSetId)
   })
 
-  ipcMain.handle('longTermGoals:applyCreation', async (_event: IpcMainInvokeEvent, changeSetId: string) => {
-    return longTermGoalService!.applyGoalCreation(changeSetId)
+  ipcMain.handle('longTermGoals:applyCreation', async (_event: IpcMainInvokeEvent, changeSetId: string, approvedRequestIds?: string[]) => {
+    return longTermGoalService!.applyGoalCreation(changeSetId, approvedRequestIds)
   })
 
   ipcMain.handle('longTermGoals:cancelCreation', async (_event: IpcMainInvokeEvent, changeSetId: string) => {

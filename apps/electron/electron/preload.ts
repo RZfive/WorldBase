@@ -994,6 +994,7 @@ export interface ElectronAPI {
   onScheduledTaskReportRequested: (callback: (report: ScheduledTaskRunReport) => void) => () => void
   listLongTermGoals: () => Promise<LongTermGoalDefinition[]>
   getLongTermGoalSnapshot: (goalId?: string) => Promise<LongTermGoalSnapshot>
+  getBotHistoryPage: (goalId: string, before?: number) => Promise<{ snapshot: LongTermGoalSnapshot; next?: number }>
   saveLongTermGoal: (goal: LongTermGoalSaveInput) => Promise<LongTermGoalDefinition>
   renameLongTermGoal: (goalId: string, title: string) => Promise<LongTermGoalDefinition>
   setLongTermGoalStatus: (goalId: string, status: LongTermGoalDefinition['status']) => Promise<LongTermGoalDefinition>
@@ -1004,9 +1005,9 @@ export interface ElectronAPI {
   sendLongTermGoalMessage: (goalId: string, content: string, images?: string[]) => Promise<LongTermGoalMessageResult>
   streamLongTermGoalMessage: (goalId: string, content: string, streamId: string, images?: string[]) => Promise<LongTermGoalMessageResult>
   streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => Promise<LongTermGoalMessageResult>
-  applyLongTermGoalChangeSet: (changeSetId: string) => Promise<LongTermGoalChangeSet>
+  applyLongTermGoalChangeSet: (changeSetId: string, approvedRequestIds?: string[]) => Promise<LongTermGoalChangeSet>
   cancelLongTermGoalChangeSet: (changeSetId: string) => Promise<LongTermGoalChangeSet>
-  applyLongTermGoalCreation: (changeSetId: string) => Promise<LongTermGoalDefinition>
+  applyLongTermGoalCreation: (changeSetId: string, approvedRequestIds?: string[]) => Promise<LongTermGoalDefinition>
   cancelLongTermGoalCreation: (changeSetId: string) => Promise<boolean>
   answerLongTermGoalIntervention: (goalId: string, interventionId: string, answers: Array<{ questionId: string; selectedOption?: string | null; customAnswer?: string | null }>, streamId?: string) => Promise<LongTermGoalDefinition>
   onLongTermGoalsChanged: (callback: (goals: LongTermGoalDefinition[]) => void) => () => void
@@ -1545,6 +1546,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => { ipcRenderer.removeListener('scheduler:reportRequested', handler) }
   },
   listLongTermGoals: () => ipcRenderer.invoke('longTermGoals:list'),
+  getBotHistoryPage: (goalId: string, before?: number) => ipcRenderer.invoke('longTermGoals:historyPage', goalId, before),
   getLongTermGoalSnapshot: (goalId?: string) => ipcRenderer.invoke('longTermGoals:getSnapshot', goalId),
   saveLongTermGoal: (goal: LongTermGoalSaveInput) => ipcRenderer.invoke('longTermGoals:save', goal),
   renameLongTermGoal: (goalId: string, title: string) => ipcRenderer.invoke('longTermGoals:rename', goalId, title),
@@ -1556,9 +1558,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   sendLongTermGoalMessage: (goalId: string, content: string, images?: string[]) => ipcRenderer.invoke('longTermGoals:message', goalId, content, images),
   streamLongTermGoalMessage: (goalId: string, content: string, streamId: string, images?: string[]) => ipcRenderer.invoke('longTermGoals:streamMessage', goalId, content, streamId, images),
   streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => ipcRenderer.invoke('longTermGoals:streamCreate', content, options, streamId),
-  applyLongTermGoalChangeSet: (changeSetId: string) => ipcRenderer.invoke('longTermGoals:applyChangeSet', changeSetId),
+  applyLongTermGoalChangeSet: (changeSetId: string, approvedRequestIds?: string[]) => ipcRenderer.invoke('longTermGoals:applyChangeSet', changeSetId, approvedRequestIds),
   cancelLongTermGoalChangeSet: (changeSetId: string) => ipcRenderer.invoke('longTermGoals:cancelChangeSet', changeSetId),
-  applyLongTermGoalCreation: (changeSetId: string) => ipcRenderer.invoke('longTermGoals:applyCreation', changeSetId),
+  applyLongTermGoalCreation: (changeSetId: string, approvedRequestIds?: string[]) => ipcRenderer.invoke('longTermGoals:applyCreation', changeSetId, approvedRequestIds),
   cancelLongTermGoalCreation: (changeSetId: string) => ipcRenderer.invoke('longTermGoals:cancelCreation', changeSetId),
   answerLongTermGoalIntervention: (goalId: string, interventionId: string, answers: Array<{ questionId: string; selectedOption?: string | null; customAnswer?: string | null }>, streamId?: string) => ipcRenderer.invoke('longTermGoals:answerIntervention', goalId, interventionId, answers, streamId),
   onLongTermGoalsChanged: (callback: (goals: LongTermGoalDefinition[]) => void) => {

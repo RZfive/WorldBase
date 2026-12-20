@@ -109,3 +109,29 @@ test('image-only Bot creation with no usable images falls back to the creation w
   assert.equal(state.streamingCreate.value, null)
   assert.equal(state.createConversationHistory.value.length, 0)
 })
+
+test('proposal request ids reach the host on creation and adjustment, with recoverable failed changes', async t => {
+  const calls = []
+  const requests = [{ id: 'folder' }, { id: 'trigger' }]
+  const state = goalStateFixture(t, {
+    streamLongTermGoalCreate: async () => ({
+      goal: { id: 'draft' }, assistantTurn: { content: 'Ready' }, changeSet: { id: 'proposal' },
+      capabilityRequests: requests, proposal: { title: 'Track' }
+    }),
+    applyLongTermGoalCreation: async (...args) => { calls.push(structuredClone(args)); return { id: 'a' } },
+    applyLongTermGoalChangeSet: async (...args) => {
+      calls.push(structuredClone(args))
+      if (calls.length === 2) throw new Error('Rule changed')
+      return { goalId: 'a' }
+    }
+  })
+  await state.createLongTermGoal('Track the file')
+  assert.deepEqual(state.pendingCreationConfirm.value.requests, requests)
+  await state.applyLongTermGoalCreation('proposal', ref(['trigger']).value)
+  state.selectedLongTermGoalId.value = 'a'
+  await state.applyLongTermGoalChangeSet('change', ['folder'])
+  assert.equal(state.botError.value, 'Rule changed')
+  await state.applyLongTermGoalChangeSet('change', [])
+  assert.equal(state.botError.value, '')
+  assert.deepEqual(calls, [['proposal', ['trigger']], ['change', ['folder']], ['change', []]])
+})

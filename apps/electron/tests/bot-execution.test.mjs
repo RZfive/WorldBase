@@ -409,3 +409,37 @@ test('a delegation alone is not a verification, and the calendar does not invent
   assert.equal(bot.getGoal(id).nextTasks.length, 3)
   assert.deepEqual(bot.getGoal(id).upcomingSchedule.map(slot => slot.at), [at(30)])
 })
+
+test('restart restores a separate bounded conversation per Bot, including a quiet Bot and pending plan', async t => {
+  const { bot, open, root, calls } = fixture(t, async function * () { yield done })
+  const quiet = bot.saveGoal(base)
+  const busy = bot.saveGoal({ ...base, title: 'Busy' })
+  const store = new LongTermGoalStore(root)
+  const snapshot = store.getSnapshot()
+  const stamp = i => new Date(now - 1000 + i).toISOString()
+  const createTurn = (goalId, i, content) => ({
+    id: 'turn' + i, goalId, role: 'user', content, thinking: 'PRIVATE', createdAt: stamp(i)
+  })
+  snapshot.conversations = [
+    ...Array.from({ length: 202 }, (_, i) => createTurn(busy.id, i, 'busy-' + i)).reverse(),
+    createTurn(quiet.id, -1, 'Please track only release candidates')
+  ]
+  snapshot.changeSets = Array.from({ length: 203 }, (_, i) => ({
+    id: 'change' + i, goalId: busy.id, sourceTurnId: 'turn' + i,
+    status: i ? 'applied' : 'draft', summary: 'change' + i, before: {}, after: {}, createdAt: stamp(i)
+  })).reverse()
+  store.saveSnapshot(snapshot)
+  const { bot: reopened } = open()
+  const trimmed = reopened.getSnapshot(busy.id)
+  assert.equal(trimmed.conversations.length, 200)
+  assert.equal(trimmed.changeSets.length, 201)
+  const archive = new LongTermGoalStore(root).getHistoryPage(busy.id).snapshot
+  assert.deepEqual(archive.conversations.map(turn => turn.id), ['turn1', 'turn0'])
+  assert.deepEqual(archive.changeSets.map(change => change.id), ['change2', 'change1'])
+  assert.ok(trimmed.changeSets.some(change => change.id === 'change0' && change.status === 'draft'))
+  assert.equal(reopened.getSnapshot(quiet.id).conversations.length, 1)
+  await reopened.appendGoalMessage(quiet.id, 'Keep doing that.')
+  assert.equal(calls[0].messages.at(-2).role, 'user')
+  assert.match(calls[0].messages.at(-2).content, /only release candidates/)
+  assert.doesNotMatch(calls[0].messages.at(-2).content, /busy-|PRIVATE/)
+})

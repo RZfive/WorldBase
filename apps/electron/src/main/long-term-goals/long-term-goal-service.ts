@@ -21,7 +21,12 @@ import type { BotCapabilityRequest } from '../../shared/bot-capability-request-t
 import type { BotExtraWorkspaceFolder } from '../../shared/bot-workspace-extension-types.js'
 import type { MemoryEmbeddingRuntimeConfig } from '../../shared/agent-workspace-types.js'
 import type { BotHandoffRecord } from '../../shared/bot-handoff-types.js'
-import type { BotTriggerEvent } from '../../shared/bot-trigger-types.js'
+import type { BotTrigger, BotTriggerEvent, BotTriggerInput } from '../../shared/bot-trigger-types.js'
+import { normalizeBotTriggerProposal } from './bot-trigger-input.js'
+import {
+  BOT_REQUEST_PAYLOAD_GUIDANCE, BOT_SETTING_KINDS, BOT_SETUP_GUIDANCE, botConversationSettings,
+  botSettingUserText, lookupBotSetting, settingKey, triggerEditVersion, type BotSettingCatalog
+} from './bot-conversation-settings.js'
 import { BOT_RUN_CANCELLED } from '../scheduler/scheduled-task-service.js'
 import { normalizeSchedule, type LongTermGoalStore } from '../settings/long-term-goal-store.js'
 import type { ScheduledTaskDefinition, ScheduledTaskProgressEntry, ScheduledTaskRunReport } from '../settings/scheduled-task-store.js'
@@ -52,6 +57,8 @@ import type {
 } from '../../shared/long-term-goal-types.js'
 
 export interface BotTriggerFeed {
+  list? (goalId: string): BotTrigger[]
+  saveBatch? (inputs: BotTriggerInput[]): void
   pendingEvents (goalId: string): BotTriggerEvent[]
   ackEvents (goalId: string, ids: string[]): void
   deleteForGoal? (goalId: string): void
@@ -84,6 +91,7 @@ interface LongTermGoalServiceOptions {
   projectFS?: {
     readFile: (projectId: string, relativePath: string) => Promise<string | null>
   }
+  settingCatalog?: BotSettingCatalog
   triggerFeed?: BotTriggerFeed
   handoffFeed?: BotHandoffFeed
   resolveMemoryEmbedding?: () => MemoryEmbeddingRuntimeConfig | undefined
@@ -97,11 +105,15 @@ interface LongTermGoalServiceOptions {
 }
 
 interface GoalConversationSession {
-  phase: 'clarifying' | 'proposal'
-  contextTurns: LongTermGoalConversationTurn[]
-  lastAssistantTurnId: string | null
+  replying?: boolean
   proposal?: GoalAdjustmentProposal | null
   draftGoal?: LongTermGoalDefinition
+}
+
+interface ConversationRequestBatch {
+  userText: string
+  turnId: string
+  requests: BotCapabilityRequest[]
 }
 
 interface GoalAdjustmentProposal {
@@ -935,24 +947,12 @@ function normalizeGoalAdjustmentProposal (
   }
 }
 
-function formatGoalAdjustmentAssistantText (text: string, fallbackProposal?: GoalAdjustmentProposal | null): string {
+function formatGoalAdjustmentAssistantText (text: string, fallbackProposal: GoalAdjustmentProposal | null, settingsCount: number): string {
   const cleaned = stripGoalAdjustmentMetadataForDisplay(text)
   if (cleaned) return cleaned
   const parsed = fallbackProposal
-  if (!parsed) return '我还需要更多信息来继续把目标收敛成更好的版本。'
-  return [
-    '# 目标调整提案',
-    '',
-    parsed.summary,
-    '',
-    `## 建议目标`,
-    `- 标题：${parsed.title}`,
-    `- 最终目标：${parsed.objective}`,
-    '',
-    parsed.questions.length > 0 ? `## 还需要确认\n${parsed.questions.map(question => `- ${question.question}`).join('\n')}` : '',
-    '',
-    '如果你确认这版更好，我再把它正式应用到长期目标里。'
-  ].filter(Boolean).join('\n')
+  if (!parsed) return settingsCount ? `我整理了 ${settingsCount} 项设置，确认后就会生效。` : '你希望我先做什么？'
+  return [parsed.summary, ...parsed.questions.map(question => question.question), '确认后我就按这份安排工作。'].join('\n\n')
 }
 
 function buildGoalAdjustmentChangeSet (
@@ -1020,7 +1020,7 @@ export class LongTermGoalService {
       allowRunResult?: boolean
       runResultKey?: string
       allowCapabilityRequest?: boolean
-      capabilityRequestSource?: 'run' | 'conversation'
+      conversationBatch?: ConversationRequestBatch
       allowHandoff?: boolean
       allowAcceptanceChecks?: boolean
       onProposal?: (proposal: GoalAdjustmentProposal) => void
@@ -1043,6 +1043,10 @@ export class LongTermGoalService {
           parameters: {
             type: 'object',
             properties: {
+              ...(options.conversationBatch && this.options.settingCatalog ? {
+                setting_kind: { type: 'string', enum: [...BOT_SETTING_KINDS], description: 'Look up a named local setting for a proposal. Supply setting_name too.' },
+                setting_name: { type: 'string', description: 'Exact name from the current user message. Returns only matching IDs and names. Does not authorize access.' }
+              } : {}),
               memory_query: {
                 type: 'string',
                 description: 'Optional keywords to recall up to three additional relevant historical notes for this Bot only.'
@@ -1056,6 +1060,13 @@ export class LongTermGoalService {
         },
         handler: async (args) => {
           const goal = resolveGoal()
+          if (args.setting_kind !== undefined || args.setting_name !== undefined) {
+            if (!options.conversationBatch || !this.options.settingCatalog) throw new Error('仅在设置对话中支持按名查找。')
+            return {
+              kind: 'long_term_goal_setting_matches',
+              matches: await lookupBotSetting(this.options.settingCatalog, options.conversationBatch.userText, args.setting_kind, args.setting_name)
+            }
+          }
           const memoryQuery = normalizeString(args.memory_query)
           if (memoryQuery) {
             return {
@@ -1073,6 +1084,7 @@ export class LongTermGoalService {
               status: goal.status,
               successCriteria: clipBytes(goal.successCriteria || goal.objective, 2048),
               completionPolicy: goal.completionPolicy,
+              ...(options.conversationBatch ? { settings: this.planningSettings(goal) } : {}),
               lastEvidence: goal.lastEvidence?.slice(0, 6).map(value => clipBytes(value, 240)),
               stalledRuns: goal.stalledRuns,
               schedule: goal.schedule.kind === 'dates' ? { ...goal.schedule, dates: goal.schedule.dates.slice(0, 8) } : goal.schedule,
@@ -1300,19 +1312,19 @@ export class LongTermGoalService {
       tools.push({
         definition: {
           name: 'long_term_goal_request_capability',
-          description: 'Long-term goal custom tool: ask the user to confirm a capability or setting change for this Bot (browser, desktop control, project binding, MCP server, skill, local CLI, model, approval mode, completion policy, local CLI writes, or an extra folder). This only creates a pending request card for the user; it never changes settings by itself.',
+          description: 'Long-term goal custom tool: ask the user to confirm a capability or setting change for this Bot (browser, desktop control, project binding, MCP server, skill, local CLI, model, approval mode, completion policy, local CLI writes, folders, triggers, acceptance checks, memory scopes or background operation). This only creates a pending request card for the user; it never changes settings by itself.',
           parameters: {
             type: 'object',
             properties: {
               kind: {
                 type: 'string',
-                enum: ['browser_use', 'computer_use', 'bind_project', 'enable_mcp_server', 'enable_skill', 'enable_local_agent', 'set_model', 'auth_mode', 'completion_policy', 'workspace_write', 'extra_folder', 'other'],
+                enum: ['browser_use', 'computer_use', 'bind_project', 'enable_mcp_server', 'enable_skill', 'enable_local_agent', 'set_model', 'auth_mode', 'completion_policy', 'workspace_write', 'extra_folder', 'trigger', 'acceptance_check', 'memory_scopes', 'keep_app_open', 'other'],
                 description: 'Requested capability/setting kind.'
               },
               title: { type: 'string', description: 'Optional short title; defaults from kind.' },
               summary: { type: 'string', description: 'What is requested and why the user should confirm it.' },
               reason: { type: 'string', description: 'Optional extra context.' },
-              payload: { type: 'object', description: 'Kind-specific fields (e.g. projectId, serverId, skillId, agentId, path/mode, model fields, policy fields, enabled).' }
+              payload: { type: 'object', description: BOT_REQUEST_PAYLOAD_GUIDANCE }
             },
             required: ['kind', 'summary']
           }
@@ -1320,11 +1332,7 @@ export class LongTermGoalService {
         handler: async (args, onProgress) => {
           const goal = resolveGoal()
           options.signal?.throwIfAborted()
-          const request = this.queueCapabilityRequest(goal, args, {
-            source: options.capabilityRequestSource || 'run',
-            sourceRunId: options.capabilityRequestSource === 'conversation' ? null : this.activeRunId(goal.id),
-            allowConversationGoal: goal.id.startsWith('goal_draft')
-          })
+          const request = this.queueCapabilityRequest(goal, args, options.conversationBatch)
           onProgress?.('提交能力请求，等待用户确认', request.title)
           return {
             success: true,
@@ -1592,6 +1600,12 @@ export class LongTermGoalService {
   }
 
   saveGoal (input: LongTermGoalSaveInput): LongTermGoalDefinition {
+    const goal = this.saveGoalState(input)
+    this.persistAndEmit()
+    return this.getGoal(goal.id)!
+  }
+
+  private saveGoalState (input: LongTermGoalSaveInput): LongTermGoalDefinition {
     const now = nowIso()
     const existing = input.id ? this.snapshot.goals.find(item => item.id === input.id) : undefined
     const title = normalizeString(input.title)
@@ -1657,8 +1671,7 @@ export class LongTermGoalService {
       summary: existing ? '用户更新了长期目标配置。' : `已创建长期目标：${savedGoal.title}`,
       details: savedGoal.objective
     })
-    this.persistAndEmit()
-    return this.getGoal(savedGoal.id)!
+    return savedGoal
   }
 
   renameGoal (goalId: string, titleInput: string): LongTermGoalDefinition {
@@ -1826,7 +1839,7 @@ export class LongTermGoalService {
     }
   }
 
-  /** User decision on a pending capability/setting request. Only this method may apply it. */
+  /** A single user decision outside the plan confirmation flow. */
   resolveCapabilityRequest (
     goalId: string,
     requestId: string,
@@ -1838,18 +1851,49 @@ export class LongTermGoalService {
       .find(item => item.id === requestId && item.goalId === goalId)
     if (!request) throw new Error('能力请求不存在或已处理')
     if (request.status !== 'pending') throw new Error('能力请求已处理')
-    const now = nowIso()
     if (decision === 'approve') {
-      const patch = applyCapabilityRequestToGoal(goal, request)
-      if (Object.keys(patch).length > 0) {
-        this.saveGoal({ ...goal, ...patch, id: goal.id })
+      if (request.kind === 'trigger') this.applyTriggers(goal.id, [request])
+      else {
+        const patch = applyCapabilityRequestToGoal(goal, request)
+        if (Object.keys(patch).length > 0) this.saveGoalState({ ...goal, ...patch })
       }
     }
-    const stored = (this.snapshot.capabilityRequests || [])
-      .find(item => item.id === requestId && item.goalId === goalId)
-    if (!stored) throw new Error('能力请求不存在或已处理')
-    stored.status = decision === 'approve' ? 'approved' : 'rejected'
-    stored.resolvedAt = now
+    this.recordCapabilityDecision(request, decision)
+    this.persistAndEmit()
+    return this.getSnapshot(goalId)
+  }
+
+  private approvedSettings (change: LongTermGoalChangeSet, approvedIds: string[]): BotCapabilityRequest[] {
+    if (!Array.isArray(approvedIds) || approvedIds.length > 20 || new Set(approvedIds).size !== approvedIds.length) {
+      throw new Error('待确认设置无效，请刷新后重试。')
+    }
+    return approvedIds.map(id => {
+      const request = this.snapshot.capabilityRequests?.find(item => item.id === id && item.goalId === change.goalId &&
+        item.status === 'pending' && item.source === 'conversation' && item.sourceTurnId === change.sourceTurnId)
+      if (!request) throw new Error('该设置不属于本次方案或已处理，请刷新后重试。')
+      return request
+    })
+  }
+
+  private applyTriggers (goalId: string, requests: BotCapabilityRequest[]): void {
+    const triggers = requests.filter(request => request.kind === 'trigger')
+    if (!triggers.length) return
+    const feed = this.options.triggerFeed
+    if (!feed?.saveBatch) throw new Error('触发器服务未就绪，请稍后重试。')
+    const existing = feed.list?.(goalId) || []
+    const inputs = triggers.map(request => {
+      if (triggerEditVersion(request, existing) !== request.triggerVersion) {
+        throw new Error('触发器已经变更，请根据新设置重新拟定方案。')
+      }
+      return { ...normalizeBotTriggerProposal(request.payload), goalId }
+    })
+    feed.saveBatch(inputs)
+  }
+
+  private recordCapabilityDecision (request: BotCapabilityRequest, decision: 'approve' | 'reject'): void {
+    const { goalId } = request
+    request.status = decision === 'approve' ? 'approved' : 'rejected'
+    request.resolvedAt = nowIso()
     this.addActivity({
       goalId,
       actor: 'user',
@@ -1864,8 +1908,6 @@ export class LongTermGoalService {
       content: `${request.summary}${request.reason ? `\n原因：${request.reason}` : ''}`,
       importance: 0.86
     })
-    this.persistAndEmit()
-    return this.getSnapshot(goalId)
   }
 
   /** Async scheduler preparation: semantic memory recall for the upcoming Bot execution. */
@@ -1952,19 +1994,10 @@ export class LongTermGoalService {
 
     // Stash the draft goal on the creation session so applyGoalCreation can reuse its inferred
     // schedule/provider/model as fallback when the AI's proposal omits them.
-    const existingCreationSession = this.creationSessions.get(draftGoal.id)
-    if (existingCreationSession) {
-      existingCreationSession.draftGoal = draftGoal
-    } else {
-      this.creationSessions.set(draftGoal.id, {
-        phase: 'clarifying',
-        contextTurns: [],
-        lastAssistantTurnId: null,
-        proposal: null,
-        draftGoal
-      })
-    }
-
+    const session = this.creationSessions.get(draftGoal.id) || {}
+    if (session.replying) throw new Error('我还在整理上条消息，请稍等。')
+    session.draftGoal = draftGoal
+    this.creationSessions.set(draftGoal.id, session)
 
     // Do NOT persist the goal yet — the proposal is surfaced as a draft changeSet (already pushed
     // into snapshot.changeSets by handleGoalConversation) and requires user confirmation before
@@ -2016,27 +2049,20 @@ export class LongTermGoalService {
       createdAt: nowIso(),
       appliedChangeId: null
     }
-    this.snapshot.conversations.unshift(userTurn)
-
-    const session = sessions.get(goal.id) || {
-      phase: 'clarifying',
-      contextTurns: [],
-      lastAssistantTurnId: null,
-      proposal: null
-    }
-
-    const assistantResult = await this.generateGoalAdjustmentReply(goal, session, text, onEvent, turnImages)
-    if (assistantResult.proposal) {
-      session.phase = 'proposal'
-      session.proposal = assistantResult.proposal
-    } else {
-      session.phase = 'clarifying'
-      session.proposal = null
-    }
+    const session = sessions.get(goal.id) || {}
+    if (session.replying) throw new Error('我还在整理上条消息，请稍等。')
+    session.replying = true
     sessions.set(goal.id, session)
-
+    const batch: ConversationRequestBatch = { userText: botSettingUserText(text), turnId: generateId('goal_turn'), requests: [] }
+    let assistantResult: GoalAdjustmentReply
+    try {
+      assistantResult = await this.generateGoalAdjustmentReply(goal, batch, text, onEvent, turnImages)
+    } finally {
+      session.replying = false
+    }
+    if (sessions.get(goal.id) !== session) throw new Error('Bot 已更改，请重新发送消息。')
     const assistantTurn: LongTermGoalConversationTurn = {
-      id: generateId('goal_turn'),
+      id: batch.turnId,
       goalId: goal.id,
       role: 'assistant',
       content: assistantResult.content,
@@ -2045,26 +2071,17 @@ export class LongTermGoalService {
       createdAt: nowIso(),
       appliedChangeId: assistantResult.changeSet?.id || null
     }
-    this.snapshot.conversations.unshift(assistantTurn)
-    session.lastAssistantTurnId = assistantTurn.id
-    // Persist the full transcript separately. Only compact visible text belongs in later planning turns.
-    session.contextTurns = [...session.contextTurns, userTurn, assistantTurn].slice(-6).map(turn => ({
-      id: turn.id, goalId: turn.goalId, role: turn.role,
-      content: clipBytes(turn.content || (turn.images?.length ? '[用户发送了图片]' : ''), 960), createdAt: turn.createdAt
-    }))
-
-    if (assistantResult.changeSet) {
-      this.snapshot.changeSets = this.snapshot.changeSets.filter(cs =>
-        !(cs.goalId === goal.id && cs.status === 'draft')
-      )
-      this.snapshot.changeSets.unshift(assistantResult.changeSet)
-    }
+    this.storeConversationRequests(goal, batch, !!assistantResult.changeSet)
+    session.proposal = assistantResult.proposal
+    this.snapshot.conversations.unshift(assistantTurn, userTurn)
+    if (assistantResult.changeSet) this.snapshot.changeSets.unshift(assistantResult.changeSet)
 
     this.persistAndEmit()
 
     return {
       turn: clone(userTurn),
       assistantTurn: clone(assistantTurn),
+      capabilityRequests: clone(batch.requests),
       changeSet: assistantResult.changeSet ? clone(assistantResult.changeSet) : null,
       goal: goal.id.startsWith('goal_draft')
         ? (assistantResult.proposal ? this.buildDraftGoalFromProposal(goal, assistantResult.proposal) : clone(goal))
@@ -2104,7 +2121,7 @@ export class LongTermGoalService {
 
   private async generateGoalAdjustmentReply (
     goal: LongTermGoalDefinition,
-    session: GoalConversationSession,
+    batch: ConversationRequestBatch,
     latestUserText: string,
     onEvent?: (event: LongTermGoalStreamEvent) => void,
     images?: string[]
@@ -2119,7 +2136,7 @@ export class LongTermGoalService {
       allowMutation: false,
       allowProposal: true,
       allowCapabilityRequest: true,
-      capabilityRequestSource: 'conversation',
+      conversationBatch: batch,
       onProposal: proposal => {
         toolProposal = proposal
       }
@@ -2132,18 +2149,8 @@ export class LongTermGoalService {
       {
         role: 'system',
         content: [
-          creating
-            ? '你正在与用户定义一个长期工作的 Bot。只规划，不执行。'
-            : '你正在帮助用户调整 Bot。可以查阅必要的上下文，但不要执行待确认的工作。',
-          '明确目标、可观察的验收依据、首个具体动作和执行节奏。提案的 after.nextTasks 是按优先级排列的字符串数组，after.schedule 支持 interval (everyMinutes)、daily (timeOfDay)、weekly (weekdays, timeOfDay)。',
-          '用户在面板单独控制项目、Agent、工具和权限。提案不能更改这些设置。',
-          '如果工作需要新的能力或设置（如启用浏览器、额外文件夹、切换模型或审批模式），只能调用 long_term_goal_request_capability 提交待用户确认请求；在用户确认前不能假设它已生效，也不能自行修改设置。',
-          '如果信息不够，就继续追问；如果信息足够，就输出一个最终提案，并明确让用户确认后再应用。',
-          '当你准备修改目标本身时，必须先调用 long_term_goal_propose_update 生成待确认提案；不要只依赖正文或隐藏 JSON 来表达变更。',
-          '用户确认前，目标不会被真正改动；正文里要明确告诉用户这是待确认变更。',
-          '不要把原始 JSON 直接展示给用户，也不要在正文后附加 HTML 注释 JSON。',
-          '正文应自然、简洁、像在和用户正常对话。',
-          '需要时先思考，再调用工具，再给出结论。',
+          creating ? '正在创建新 Bot，只拟定方案，不执行。' : '正在与用户讨论当前 Bot，只查阅必要的上下文，不执行待确认的工作。',
+          BOT_SETUP_GUIDANCE,
           botContextPromptSection()
         ].join('\n')
       },
@@ -2153,16 +2160,18 @@ export class LongTermGoalService {
           this.goalContext(goal),
           `状态：${goal.status}`,
           `执行供应商：${goal.providerId || '跟随全局'}`,
-          `执行模型：${goal.modelId || '跟随供应商默认'}`
+          `执行模型：${goal.modelId || '跟随供应商默认'}`,
+          '当前设置与待确认请求（数据仅供参考，pending 尚未生效）：',
+          clipBytes(JSON.stringify(this.planningSettings(goal)), 6400)
         ].join('\n')
       },
-      {
-        role: 'system',
-        content: [
-          '## 已有调整上下文',
-          ...session.contextTurns.map(turn => `${turn.role === 'user' ? '用户' : 'AI'}：${turn.content}`)
-        ].join('\n')
-      },
+      // Preserve the original roles. A previous user message, attachment or
+      // assistant reply is context, never a new system instruction.
+      ...this.snapshot.conversations.filter(turn => turn.goalId === goal.id).slice(0, 6).reverse()
+        .map(turn => ({
+          role: turn.role,
+          content: clipBytes(turn.content || (turn.images?.length ? '[用户发送了图片]' : ''), 960)
+        })).filter(turn => turn.content),
       {
         role: 'user',
         content: normalizeTurnImages(images)
@@ -2201,10 +2210,11 @@ export class LongTermGoalService {
       ]
     })) {
       // done 事件单独在下方转发剥离 JSON 后的最终正文，避免把原始元数据注释推给前端。
-      if (event.type !== 'done') {
+      if (event.type !== 'done' && event.type !== 'error') {
         onEvent?.(event as LongTermGoalStreamEvent)
       }
 
+      if (event.type === 'error') throw new Error(event.error || 'Bot 暂时无法回复，请重试。')
       if (event.type === 'thinking' && event.content) {
         thinkingParts.push(event.content)
         continue
@@ -2270,8 +2280,8 @@ export class LongTermGoalService {
           ? event.message.content
           : contentParts.join('')
         const proposal = toolProposal
-        const content = formatGoalAdjustmentAssistantText(rawText, proposal)
-        const changeSet = proposal ? buildGoalAdjustmentChangeSet(goal, proposal, session.lastAssistantTurnId || generateId('goal_turn')) : null
+        const content = formatGoalAdjustmentAssistantText(rawText, proposal, batch.requests.length)
+        const changeSet = proposal ? buildGoalAdjustmentChangeSet(goal, proposal, batch.turnId) : null
 
         onEvent?.({
           type: 'done',
@@ -2290,6 +2300,7 @@ export class LongTermGoalService {
       }
     }
     } catch (err) {
+      batch.requests.length = 0
       const errorMessage = (err as Error)?.message || '目标调整失败，请稍后重试。'
       onEvent?.({ type: 'error', error: errorMessage })
       return {
@@ -2304,8 +2315,8 @@ export class LongTermGoalService {
 
     const rawText = contentParts.join('')
     const proposal = toolProposal
-    const content = formatGoalAdjustmentAssistantText(rawText, proposal)
-    const changeSet = proposal ? buildGoalAdjustmentChangeSet(goal, proposal, session.lastAssistantTurnId || generateId('goal_turn')) : null
+    const content = formatGoalAdjustmentAssistantText(rawText, proposal, batch.requests.length)
+    const changeSet = proposal ? buildGoalAdjustmentChangeSet(goal, proposal, batch.turnId) : null
     return {
       content,
       changeSet,
@@ -2316,25 +2327,28 @@ export class LongTermGoalService {
     }
   }
 
-  applyChangeSet (changeSetId: string): LongTermGoalChangeSet {
+  applyChangeSet (changeSetId: string, approvedRequestIds: string[] = []): LongTermGoalChangeSet {
     const changeSet = this.snapshot.changeSets.find(item => item.id === changeSetId)
     if (!changeSet) throw new Error('变更不存在')
     if (changeSet.status !== 'draft') return clone(changeSet)
     const goal = this.getGoalOrThrow(changeSet.goalId)
+    if (this.adjustmentSessions.get(goal.id)?.replying) throw new Error('正在更新方案，请稍等。')
+    const approved = this.approvedSettings(changeSet, approvedRequestIds)
     const now = nowIso()
+    const updated = { ...goal, ...normalizeGoalPatch(changeSet.after), updatedAt: now }
+    for (const request of approved) Object.assign(updated, applyCapabilityRequestToGoal(updated, request))
+    this.applyTriggers(goal.id, approved)
     if (goal.lastRunStatus === 'running' || goal.lastRunStatus === 'reviewing') {
       this.cancelBotRun(goal)
-      goal.lastRunStatus = null
+      updated.lastRunStatus = null
     }
-    const patch = normalizeGoalPatch(changeSet.after)
-    const updated = {
-      ...goal, ...patch,
-      ...(changeSet.after.schedule && JSON.stringify(changeSet.after.schedule) !== JSON.stringify(goal.schedule) ? { nextRunAt: null } : {}),
-      updatedAt: now
+    if (JSON.stringify(updated.schedule) !== JSON.stringify(goal.schedule)) updated.nextRunAt = null
+    if (JSON.stringify(updated.selectedLocalAgentIds) !== JSON.stringify(goal.selectedLocalAgentIds)) {
+      this.options.releaseBotSessions?.(goal.id)
     }
-    if (updated.objective !== goal.objective) this.resetTargetState(updated, goal)
-    const nextGoal = this.ensureScheduledTask(updated)
-    this.upsertGoal(nextGoal)
+    if (updated.objective !== goal.objective || updated.successCriteria !== goal.successCriteria) this.resetTargetState(updated, goal)
+    this.upsertGoal(this.ensureScheduledTask(updated))
+    for (const request of approved) this.recordCapabilityDecision(request, 'approve')
     changeSet.status = 'applied'
     changeSet.appliedAt = now
     this.addActivity({
@@ -2358,12 +2372,18 @@ export class LongTermGoalService {
   cancelChangeSet (changeSetId: string): LongTermGoalChangeSet {
     const changeSet = this.snapshot.changeSets.find(item => item.id === changeSetId)
     if (!changeSet) throw new Error('变更不存在')
+    if (changeSet.status !== 'draft') return clone(changeSet)
     changeSet.status = 'cancelled'
+    for (const request of this.snapshot.capabilityRequests || []) {
+      if (request.goalId !== changeSet.goalId || request.sourceTurnId !== changeSet.sourceTurnId || request.status !== 'pending') continue
+      request.status = 'cancelled'
+      request.resolvedAt = nowIso()
+    }
     this.persistAndEmit()
     return clone(changeSet)
   }
 
-  applyGoalCreation (changeSetId: string): LongTermGoalDefinition {
+  applyGoalCreation (changeSetId: string, approvedRequestIds: string[] = []): LongTermGoalDefinition {
     const changeSet = this.snapshot.changeSets.find(item => item.id === changeSetId)
     if (!changeSet) throw new Error('变更不存在')
     if (changeSet.status !== 'draft') throw new Error('变更已处理')
@@ -2373,32 +2393,41 @@ export class LongTermGoalService {
     if (!proposal || !draftGoal) {
       throw new Error('创建会话已过期，请重新发起目标创建')
     }
-    // saveGoal defaults status to 'active' and schedules the first run via ensureScheduledTask.
-    const savedGoal = this.saveGoal(this.buildSaveInputFromProposal(proposal, draftGoal))
-    const now = nowIso()
-    // Re-parent the changeSet + conversation turns from the draft goalId to the saved goal id.
-    this.snapshot.changeSets = this.snapshot.changeSets.map(cs =>
-      cs.id === changeSetId ? { ...cs, goalId: savedGoal.id, status: 'applied', appliedAt: now } : cs
-    )
-    this.snapshot.conversations = this.snapshot.conversations.map(turn =>
-      turn.goalId === changeSet.goalId ? { ...turn, goalId: savedGoal.id } : turn
-    )
-    this.snapshot.capabilityRequests = (this.snapshot.capabilityRequests || []).map(request =>
-      request.goalId === changeSet.goalId ? { ...request, goalId: savedGoal.id } : request
-    )
-    this.creationSessions.delete(changeSet.goalId)
-    this.adjustmentSessions.delete(changeSet.goalId)
-    this.persistAndEmit()
-    return clone(savedGoal)
+    if (session.replying) throw new Error('正在更新方案，请稍等。')
+    const approved = this.approvedSettings(changeSet, approvedRequestIds)
+    const configured = { ...draftGoal }
+    for (const request of approved) Object.assign(configured, applyCapabilityRequestToGoal(configured, request))
+    // The trigger service checks ownership against listGoals(). Keep the draft intact
+    // until the full batch has passed; a failed batch must never leave a second Bot.
+    const savedGoal = this.saveGoalState(this.buildSaveInputFromProposal(proposal, configured))
+    try {
+      this.applyTriggers(savedGoal.id, approved)
+    } catch (error) {
+      this.deleteGoal(savedGoal.id)
+      throw error
+    }
+    changeSet.status = 'applied'
+    changeSet.appliedAt = nowIso()
+    for (const collection of [this.snapshot.changeSets, this.snapshot.conversations, this.snapshot.activities, this.snapshot.capabilityRequests || []]) {
+      for (const item of collection) {
+        if (item.goalId === draftGoal.id) item.goalId = savedGoal.id
+      }
+    }
+    for (const request of approved) this.recordCapabilityDecision(request, 'approve')
+    this.creationSessions.delete(draftGoal.id)
+    // The archive sees the previous draft id until this first save under the permanent Bot id.
+    this.persistAndEmit(savedGoal.id)
+    return this.getGoal(savedGoal.id)!
   }
 
   cancelGoalCreation (changeSetId: string): void {
     const changeSet = this.snapshot.changeSets.find(item => item.id === changeSetId)
-    if (!changeSet) return
-    this.snapshot.changeSets = this.snapshot.changeSets.filter(cs => cs.id !== changeSetId)
+    if (!changeSet || changeSet.status !== 'draft' || !this.creationSessions.has(changeSet.goalId)) return
+    this.snapshot.changeSets = this.snapshot.changeSets.filter(cs => cs.goalId !== changeSet.goalId)
+    this.snapshot.conversations = this.snapshot.conversations.filter(turn => turn.goalId !== changeSet.goalId)
+    this.snapshot.activities = this.snapshot.activities.filter(activity => activity.goalId !== changeSet.goalId)
     this.snapshot.capabilityRequests = (this.snapshot.capabilityRequests || []).filter(request => request.goalId !== changeSet.goalId)
     this.creationSessions.delete(changeSet.goalId)
-    this.adjustmentSessions.delete(changeSet.goalId)
     this.persistAndEmit()
   }
 
@@ -2762,7 +2791,6 @@ export class LongTermGoalService {
       allowRunResult: true,
       runResultKey: task.id,
       allowCapabilityRequest: execution,
-      capabilityRequestSource: 'run',
       allowHandoff: execution,
       allowAcceptanceChecks: execution
     })
@@ -3843,14 +3871,25 @@ export class LongTermGoalService {
     }
   }
 
-  private trimCollections (): void {
+  private trimCollections (migratedGoalId?: string): void {
     this.snapshot.goals = sortGoals(this.snapshot.goals)
     this.snapshot.runs = this.snapshot.runs.sort((left, right) => right.startedAt.localeCompare(left.startedAt))
       .filter((run, index) => index < MAX_RUN_HISTORY || run.status === 'running' || run.status === 'reviewing')
     this.snapshot.reviews = this.snapshot.reviews.sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, MAX_REVIEW_HISTORY)
     this.snapshot.activities = this.snapshot.activities.sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, MAX_ACTIVITY_HISTORY)
-    this.snapshot.conversations = this.snapshot.conversations.sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, MAX_CONVERSATION_HISTORY)
-    this.snapshot.changeSets = this.snapshot.changeSets.sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, MAX_CONVERSATION_HISTORY)
+    const keepDraft = (id: string) => id === migratedGoalId || this.creationSessions.has(id)
+    // Busy Bots must not displace the current thread or pending decisions of a quieter Bot.
+    const recentByGoal = <T extends { goalId: string; createdAt: string }> (items: T[], keep: (item: T) => boolean): T[] => {
+      const counts = new Map<string, number>()
+      return items.sort((left, right) => right.createdAt.localeCompare(left.createdAt)).filter(item => {
+        if (keep(item)) return true
+        const count = counts.get(item.goalId) || 0
+        counts.set(item.goalId, count + 1)
+        return count < MAX_CONVERSATION_HISTORY
+      })
+    }
+    this.snapshot.conversations = recentByGoal(this.snapshot.conversations, turn => keepDraft(turn.goalId))
+    this.snapshot.changeSets = recentByGoal(this.snapshot.changeSets, change => change.status === 'draft' || keepDraft(change.goalId))
     const requests = this.snapshot.capabilityRequests || []
     if (requests.length > 0) {
       const pending = requests.filter(item => item.status === 'pending')
@@ -3861,7 +3900,7 @@ export class LongTermGoalService {
       const keptResolved: BotCapabilityRequest[] = []
       for (const item of resolved) {
         const count = perGoalResolved.get(item.goalId) || 0
-        if (count >= 60) continue
+        if (count >= 60 && !keepDraft(item.goalId)) continue
         perGoalResolved.set(item.goalId, count + 1)
         keptResolved.push(item)
       }
@@ -3898,28 +3937,71 @@ export class LongTermGoalService {
     return { request: clone(request), added: true }
   }
 
+  private planningSettings (goal: LongTermGoalDefinition) {
+    return {
+      workspaceRoot: this.options.userDataPath && !this.creationSessions.has(goal.id)
+        ? botWorkspaceRoot(this.options.userDataPath, goal.id)
+        : undefined,
+      ...botConversationSettings(goal, this.options.triggerFeed?.list?.(goal.id) || [], this.snapshot.capabilityRequests || []),
+      proposedPlan: this.snapshot.changeSets.find(item => item.goalId === goal.id && item.status === 'draft')?.after
+    }
+  }
+
+  // Hold the proposals until the reply is complete so a failing model call cannot leave orphan approvals.
   private queueCapabilityRequest (
     goal: LongTermGoalDefinition,
     args: unknown,
-    context: { source: 'run' | 'conversation'; sourceRunId?: string | null; sourceTurnId?: string | null; allowConversationGoal?: boolean }
+    batch?: ConversationRequestBatch
   ): BotCapabilityRequest {
-    if (context.source === 'run' && !this.snapshot.goals.some(item => item.id === goal.id)) {
-      throw new Error('目标 Bot 不存在')
-    }
+    if (!batch && !this.snapshot.goals.some(item => item.id === goal.id)) throw new Error('目标 Bot 不存在')
     const request = parseBotCapabilityRequest(args, {
       id: generateId('goal_cap_request'),
       goalId: goal.id,
-      source: context.source,
-      sourceRunId: context.sourceRunId ?? null,
-      sourceTurnId: context.sourceTurnId ?? null,
-      now: nowIso()
+      source: batch ? 'conversation' : 'run',
+      sourceRunId: batch ? null : this.activeRunId(goal.id),
+      sourceTurnId: batch?.turnId
     })
-    const stored = this.storePendingCapabilityRequest(request)
-    if (stored.added) {
-      this.trimCollections()
-      this.persistAndEmit()
+    this.captureTriggerVersion(request)
+    if (batch) {
+      const key = settingKey(request)
+      const previous = batch.requests.findIndex(item => settingKey(item) === key)
+      if (previous >= 0) {
+        request.id = batch.requests[previous].id
+        batch.requests[previous] = request
+      } else {
+        if (batch.requests.length >= 20) throw new Error('一次最多提议 20 项设置。')
+        batch.requests.push(request)
+      }
+      return request
     }
+    const stored = this.storePendingCapabilityRequest(request)
+    if (stored.added) this.persistAndEmit()
     return stored.request
+  }
+
+  private captureTriggerVersion (request: BotCapabilityRequest): void {
+    if (request.kind !== 'trigger' || !request.payload.id) return
+    request.triggerVersion = triggerEditVersion(request, this.options.triggerFeed?.list?.(request.goalId) || [])
+  }
+
+  private storeConversationRequests (goal: LongTermGoalDefinition, batch: ConversationRequestBatch, newPlan: boolean): void {
+    const creating = this.creationSessions.has(goal.id)
+    const superseded = this.snapshot.changeSets.filter(item => item.goalId === goal.id && item.status === 'draft' && (creating || newPlan))
+    const replacing = new Set(batch.requests.map(settingKey))
+    const duplicates = new Set(batch.requests.map(capabilityRequestFingerprint))
+    const pending = (this.snapshot.capabilityRequests || []).filter(item => item.goalId === goal.id && item.status === 'pending')
+    const cancelled = pending.filter(item => (item.source === 'conversation' &&
+      (creating || superseded.some(change => change.sourceTurnId === item.sourceTurnId) || replacing.has(settingKey(item)))) ||
+      duplicates.has(capabilityRequestFingerprint(item)))
+    if (pending.length - cancelled.length + batch.requests.length > 20) {
+      throw new Error('待确认的设置过多，请先处理已经提出的请求。')
+    }
+    for (const change of superseded) change.status = 'cancelled'
+    for (const request of cancelled) {
+      request.status = 'cancelled'
+      request.resolvedAt = nowIso()
+    }
+    for (const request of batch.requests) this.storePendingCapabilityRequest(request)
   }
 
   private recordRunCapabilityRequests (goal: LongTermGoalDefinition, raws: Array<Record<string, unknown>>, runId: string): void {
@@ -3932,6 +4014,7 @@ export class LongTermGoalService {
           sourceRunId: runId,
           now: nowIso()
         })
+        this.captureTriggerVersion(request)
         const stored = this.storePendingCapabilityRequest(request)
         if (stored.added) {
           this.addActivity({
@@ -4127,9 +4210,9 @@ export class LongTermGoalService {
     }
   }
 
-  private persistAndEmit (): void {
+  private persistAndEmit (migratedGoalId?: string): void {
     this.refreshMemory()
-    this.trimCollections()
+    this.trimCollections(migratedGoalId)
     this.snapshot = this.options.store.saveSnapshot(this.snapshot)
     this.options.onGoalsChanged?.(this.listGoals())
     this.options.onSnapshotChanged?.(this.getSnapshot())

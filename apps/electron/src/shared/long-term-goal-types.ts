@@ -329,6 +329,8 @@ export type LongTermGoalSaveInput = Partial<LongTermGoalDefinition> & {
 export interface LongTermGoalMessageResult {
   turn: LongTermGoalConversationTurn
   assistantTurn: LongTermGoalConversationTurn
+  /** Pending setting changes proposed by this reply. */
+  capabilityRequests?: BotCapabilityRequest[]
   changeSet?: LongTermGoalChangeSet | null
   goal: LongTermGoalDefinition
   phase?: 'clarifying' | 'proposal'

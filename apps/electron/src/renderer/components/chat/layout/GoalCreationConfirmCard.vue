@@ -1,126 +1,123 @@
 <script setup lang="ts">
-import UiButton from '../../ui/button/Button.vue'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { LongTermGoalMessageResult } from '../../../../shared/long-term-goal-types'
+import UiButton from '../../ui/button/Button.vue'
+import UiCheckbox from '../../ui/checkbox/Checkbox.vue'
+import UiIcon from '../../ui/icon/UiIcon.vue'
+import { describeBotRequest, describeBotSchedule } from '../panel/bot-request'
+import type { BotCapabilityRequest } from '../../../../shared/bot-capability-request-types'
+import type { LongTermGoalChangeSet, LongTermGoalMessageResult } from '../../../../shared/long-term-goal-types'
 
 const props = defineProps<{
   busy?: boolean
+  running?: boolean
   settings?: Partial<LongTermGoalDefinition>
-  proposal: NonNullable<LongTermGoalMessageResult['proposal']>
+  change: LongTermGoalChangeSet
+  proposal?: NonNullable<LongTermGoalMessageResult['proposal']>
+  requests?: BotCapabilityRequest[]
 }>()
-
 const emit = defineEmits<{
-  (e: 'confirm'): void
-  (e: 'cancel'): void
-  (e: 'adjust'): void
+  confirm: [approvedRequestIds: string[]]
+  cancel: []
+  adjust: []
 }>()
-
-const { t } = useI18n()
-
-function scheduleLabel (schedule?: unknown): string {
-  if (!schedule || typeof schedule !== 'object') return ''
-  const s = schedule as { kind?: string; timeOfDay?: string; weekdays?: number[]; everyMinutes?: number; runAt?: string; dates?: string[] }
-  if (s.kind === 'daily') return t('chatUi.longTermGoalScheduleDaily', { time: s.timeOfDay || '' })
-  if (s.kind === 'weekly') return t('chatUi.longTermGoalScheduleWeekly', { weekdays: (s.weekdays || []).join(', '), time: s.timeOfDay || '' })
-  if (s.kind === 'interval') return t('chatUi.longTermGoalScheduleInterval', { minutes: s.everyMinutes ?? '' })
-  if (s.kind === 'once') return t('chatUi.longTermGoalScheduleOnce', { time: s.runAt || '' })
-  if (s.kind === 'dates') return t('chatUi.longTermGoalScheduleDates', { count: (s.dates || []).length })
-  return ''
+const { t, locale } = useI18n()
+const selected = ref<string[]>([])
+const requests = computed(() => (props.requests || []).filter(request =>
+  request.status === 'pending' && request.source === 'conversation' &&
+  request.goalId === props.change.goalId && request.sourceTurnId === props.change.sourceTurnId))
+watch(() => props.change.id, () => { selected.value = [] })
+const approved = computed(() => requests.value.filter(item => selected.value.includes(item.id)).map(item => item.id))
+const allSelected = computed(() => requests.value.length > 0 && approved.value.length === requests.value.length)
+function toggleAll () {
+  selected.value = allSelected.value ? [] : requests.value.map(item => item.id)
 }
-
-const scheduleText = computed(() => scheduleLabel(props.proposal.after?.schedule))
-const title = computed(() => props.proposal.title || '')
-const objective = computed(() => props.proposal.objective || '')
+const after = computed(() => props.change.after)
+const schedule = computed(() => describeBotSchedule(after.value.schedule, t, locale.value))
+const title = computed(() => props.proposal?.title || props.change.summary)
+const objective = computed(() => props.proposal?.objective || after.value.objective)
+const criteria = computed(() => props.proposal ? props.settings?.successCriteria : after.value.successCriteria)
+const details = computed(() => [
+  after.value.todayFocus,
+  ...(after.value.nextTasks?.map(task => task.title) || []),
+  ...(after.value.upcomingSchedule?.map(slot => new Date(slot.at).toLocaleString(locale.value) + ' · ' + slot.title) || [])
+].filter(Boolean))
 </script>
 
 <template>
-  <section class="ask-shell goal-create-confirm-shell">
-    <div class="ask-float goal-create-confirm-float">
-      <div class="ask-detail">
-        <div class="ask-detail-head">
-          <span class="ask-strip-status">{{ $t('chatUi.createGoalConfirmBadge') }}</span>
-          <span>{{ $t('chatUi.createGoalConfirmTitle') }}</span>
-        </div>
-
-        <div class="ask-scroll">
-          <div class="ask-question">
-            <div class="goal-confirm-summary">
-              <p v-if="title" class="goal-confirm-title">{{ title }}</p>
-              <p v-if="objective" class="goal-confirm-objective">{{ objective }}</p>
-              <p v-if="settings?.successCriteria || proposal.after.successCriteria" class="goal-confirm-objective">{{ t('chatUi.bot.criteria') }} · {{ settings?.successCriteria || proposal.after.successCriteria }}</p>
-              <p v-if="scheduleText" class="goal-confirm-schedule">{{ scheduleText }}</p>
-              <p v-if="settings?.keepAppOpen" class="goal-confirm-schedule">{{ t('chatUi.bot.runningInTray') }}</p>
-            </div>
-          </div>
-        </div>
-
-        <div class="ask-actions">
-          <UiButton variant="secondary" size="sm" class="ask-cancel-btn" type="button" :disabled="busy" @click="emit('cancel')">{{ $t('chatUi.cancelCreation') }}</UiButton>
-          <UiButton variant="ghost" size="sm" class="ask-ghost-btn" type="button" :disabled="busy" @click="emit('adjust')">{{ $t('chatUi.adjustInstead') }}</UiButton>
-          <UiButton variant="default" size="sm" class="ask-submit-btn" type="button" :disabled="busy" @click="emit('confirm')">{{ $t('chatUi.confirmCreateGoal') }}</UiButton>
-        </div>
+  <section class="review-card" :aria-label="t('chatUi.botDesk.review')">
+    <div class="body">
+      <div class="plan-title"><UiIcon name="clipboard" /><strong>{{ title }}</strong></div>
+      <p v-if="objective && objective !== title">{{ objective }}</p>
+      <p v-if="criteria">{{ t('chatUi.bot.criteria') }} · {{ criteria }}</p>
+      <div class="meta">
+        <span v-if="schedule"><UiIcon name="calendar" />{{ schedule }}</span>
+        <span v-if="proposal"><UiIcon name="folder" />{{ t('chatUi.botDesk.ownWorkspace') }}</span>
+        <span v-if="proposal && settings?.keepAppOpen">{{ t('chatUi.bot.runningInTray') }}</span>
       </div>
+      <details v-if="details.length">
+        <summary>{{ t('chatUi.botDesk.planDetails') }}</summary>
+        <ol><li v-for="(step, i) in details" :key="i">{{ step }}</li></ol>
+      </details>
+      <small v-if="running">{{ t('chatUi.bot.interruptRun') }}</small>
+      <template v-if="requests.length">
+        <div class="hint">
+          <span>{{ t('chatUi.botDesk.reviewSettings') }}</span>
+          <UiButton v-if="requests.length > 1" variant="link" size="xs" type="button" :disabled="busy" @click="toggleAll">
+            {{ t(allSelected ? 'chatUi.botDesk.unselectAll' : 'common.selectAll') }}
+          </UiButton>
+        </div>
+        <label v-for="request in requests" :key="request.id" :class="{ chosen: selected.includes(request.id) }">
+          <UiCheckbox as-child><input v-model="selected" type="checkbox" :value="request.id" :disabled="busy"></UiCheckbox>
+          <span>{{ describeBotRequest(request, t) }}
+            <small v-if="request.reason || request.summary">{{ request.reason || request.summary }}</small>
+          </span>
+        </label>
+      </template>
+    </div>
+    <div class="actions">
+      <UiButton variant="ghost" size="sm" type="button" :disabled="busy" @click="emit('cancel')">
+        {{ t(proposal ? 'chatUi.cancelCreation' : 'common.cancel') }}
+      </UiButton>
+      <UiButton variant="secondary" size="sm" type="button" :disabled="busy" @click="emit('adjust')">{{ t('chatUi.adjustInstead') }}</UiButton>
+      <UiButton size="sm" type="button" data-bot-confirm :disabled="busy" @click="emit('confirm', approved)">
+        {{ approved.length
+          ? t(proposal ? 'chatUi.botDesk.createWithSettings' : 'chatUi.botDesk.changeWithSettings', { count: approved.length })
+          : t(proposal ? 'chatUi.confirmCreateGoal' : 'chatUi.applyChange') }}
+      </UiButton>
     </div>
   </section>
 </template>
 
 <style scoped>
 @reference '../../../../tailwind.css';
-
-.goal-create-confirm-float {
-  position: static;
-  transform: none;
-  width: 100%;
-  max-width: none;
-  padding: 0 18px 12px;
-  box-sizing: border-box;
-  pointer-events: auto;
+.review-card {
+  @apply text-ui-body;
+  border-radius: 15px; background: var(--app-panel-muted); border: 1px solid var(--app-border);
+  min-width: 0; display: flex; flex-direction: column;
 }
-
-.goal-create-confirm-float .ask-detail {
-  padding: 12px 14px;
-  border: 1px solid color-mix(in srgb, #f59e0b 32%, var(--app-border-strong));
-  @apply rounded-[var(--ui-radius-control)];
-  background: color-mix(in srgb, var(--app-panel) 96%, transparent);
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+.body { padding: 14px 16px 8px; overflow-wrap: anywhere; }
+.plan-title, .meta, .meta span, .actions, label { display: flex; align-items: center; gap: 8px; }
+.plan-title { color: var(--app-text-strong); font-size: 14px; }
+.plan-title :deep(svg), summary { color: var(--app-accent-strong); }
+p { margin: 6px 0; white-space: pre-wrap; }
+.meta { gap: 6px 16px; flex-wrap: wrap; }
+.meta span { gap: 5px; }
+.meta, .hint, small, details { @apply text-ui-caption; color: var(--app-text-muted); }
+details { margin-top: 6px; }
+summary { cursor: pointer; }
+ol { padding-left: 18px; list-style-type: decimal; }
+.hint { margin: 8px 0 4px; display: flex; gap: 6px; align-items: center; justify-content: space-between; }
+label { padding: 8px; gap: 10px; align-items: flex-start; cursor: pointer; border-radius: 8px; }
+label:hover { background: var(--app-chat-canvas); }
+label.chosen { background: var(--app-accent-soft); }
+small { display: block; margin-top: 2px; }
+.actions {
+  padding: 8px 12px; flex-wrap: wrap; border-top: 1px solid var(--app-border); justify-content: flex-end;
 }
-
-.ask-detail-head { display: flex; gap: 10px; @apply text-ui-caption text-muted-foreground; }
-.ask-scroll { max-height: 23vh; overflow: auto; overflow-wrap: anywhere; }
-.goal-create-confirm-float .ask-actions {
-  flex-wrap: wrap;
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
-
-.goal-confirm-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 4px 0 12px;
-}
-
-.goal-confirm-title {
-  margin: 0;
-  @apply font-bold text-(--app-text-strong);
-}
-
-.goal-confirm-objective {
-  margin: 0;
-  @apply text-foreground;
-  white-space: pre-wrap;
-}
-
-.goal-confirm-schedule {
-  margin: 0;
-  @apply text-muted-foreground text-ui-caption;
-}
-
-.ask-ghost-btn {
-  @apply cursor-pointer;
+.actions > :first-child { margin-right: auto; color: var(--app-text-muted); }
+@container work (max-width: 440px) {
+  .actions { gap: 4px; padding: 6px; }
+  .actions button { padding-inline: 6px; font-size: 12px; }
 }
 </style>

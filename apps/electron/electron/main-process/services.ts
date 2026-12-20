@@ -35,6 +35,7 @@ import { isBotTask, ScheduledTaskService } from '../../src/main/scheduler/schedu
 import { createBotCapabilities } from '../../src/main/long-term-goals/bot-capabilities.js'
 import { botWorkspaceId, isBotWorkspaceId } from '../../src/shared/bot-workspace.js'
 import { LongTermGoalService } from '../../src/main/long-term-goals/long-term-goal-service.js'
+import { enabledGenerationProviders, languageModels } from '../../src/shared/generation-models.js'
 import { BotTriggerStore } from '../../src/main/long-term-goals/bot-trigger-store.js'
 import { BotTriggerService } from '../../src/main/long-term-goals/bot-triggers.js'
 import { BotHandoffStore } from '../../src/main/long-term-goals/bot-handoff-store.js'
@@ -1956,15 +1957,23 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     skillStore: mainState.skillStore!,
     projectFS: mainState.projectFS!,
     resolveMemoryEmbedding: () => resolveMemoryEmbeddingRuntimeConfig(),
-    triggerFeed: {
-      pendingEvents: goalId => mainState.botTriggerService?.pendingEvents(goalId) || [],
-      ackEvents: (goalId, ids) => {
-        mainState.botTriggerService?.ackEvents(goalId, ids)
+    settingCatalog: {
+      project: async () => {
+        const result = await mainState.rustHarness!.call<Record<string, unknown>>('project.list', {})
+        return recordsFromRustValue(result.projects).map(project => {
+          const id = optionalString(project, 'id') || ''
+          return { id, name: optionalString(project, 'name') || id }
+        })
       },
-      deleteForGoal: goalId => {
-        mainState.botTriggerService?.deleteForGoal(goalId)
-      }
+      mcp: () => mainState.settingsStore!.getMcpServers().filter(server => server.enabled).map(({ id, name }) => ({ id, name })),
+      skill: () => mainState.skillStore!.list().map(({ id, name }) => ({ id, name })),
+      cli: () => mainState.localAgentRegistry!.installedNames().map(({ agentId: id, name, kind }) => ({
+        id, name, aliases: [kind, name.replace(/ CLI$/, '')]
+      })),
+      model: () => enabledGenerationProviders(mainState.settingsStore!.getProviders()).flatMap(provider =>
+        languageModels(provider).map(name => ({ id: name, name, providerId: provider.id, providerName: provider.name })))
     },
+    triggerFeed: mainState.botTriggerService,
     handoffFeed: {
       claimPending: (goalId, runKey) => mainState.botHandoffService?.claimPending(goalId, runKey) || [],
       completeClaimed: (goalId, runKey, outcome) => mainState.botHandoffService?.completeClaimed(goalId, runKey, outcome) || [],

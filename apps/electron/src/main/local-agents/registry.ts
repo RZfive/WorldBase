@@ -91,21 +91,28 @@ export class LocalAgentRegistry {
     }
   }
 
-  private async probe (catalog = CATALOG): Promise<LocalAgentProfile[]> {
-    const pathEntries = (process.env.PATH || '').split(path.delimiter).filter(entry => path.isAbsolute(entry))
-    return await Promise.all(catalog.map(async profile => {
-      let executablePath = ''
-      for (const entry of pathEntries) {
-        const candidate = path.join(entry, process.platform === 'win32' ? `${profile.kind}.exe` : profile.kind)
-        try {
-          fs.accessSync(candidate, fs.constants.X_OK)
-          if (!fs.statSync(candidate).isFile()) continue
-          executablePath = candidate
-          break
-        } catch {
-          continue
-        }
+  /** During Bot planning, check installation without launching any CLI, even with --version. */
+  installedNames (): Array<Pick<LocalAgentProfile, 'agentId' | 'name' | 'kind'>> {
+    return CATALOG.filter(profile => this.findExecutable(profile.kind)).map(({ agentId, name, kind }) => ({ agentId, name, kind }))
+  }
+
+  private findExecutable (kind: LocalAgentKind): string {
+    for (const entry of (process.env.PATH || '').split(path.delimiter)) {
+      if (!path.isAbsolute(entry)) continue
+      const candidate = path.join(entry, process.platform === 'win32' ? `${kind}.exe` : kind)
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK)
+        if (fs.statSync(candidate).isFile()) return candidate
+      } catch {
+        continue
       }
+    }
+    return ''
+  }
+
+  private async probe (catalog = CATALOG): Promise<LocalAgentProfile[]> {
+    return await Promise.all(catalog.map(async profile => {
+      const executablePath = this.findExecutable(profile.kind)
       return {
         ...profile,
         executablePath,

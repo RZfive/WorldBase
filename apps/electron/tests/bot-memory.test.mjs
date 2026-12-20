@@ -153,7 +153,12 @@ test('planning history has a rolling byte bound and excludes previous thinking, 
   })
   for (let i = 0; i < 9; i++) await bot.appendGoalMessage(goal.id, 'user-' + i + '🌱'.repeat(3000))
   const last = calls.at(-1)
-  const history = last.at(-2).content
+  const recent = last.slice(0, -1).filter(message => message.role !== 'system')
+  assert.deepEqual(recent.map(message => message.role), ['user', 'assistant', 'user', 'assistant', 'user', 'assistant'])
+  const history = recent.map(message => message.content).join('\n')
+  for (const message of last.filter(message => message.role === 'system')) {
+    assert.doesNotMatch(message.content, /user-7|NEVER_REPLAY_/)
+  }
   assert.ok(Buffer.byteLength(history) < 6144)
   assert.doesNotMatch(history, /NEVER_REPLAY_|user-[08]/)
   assert.match(history, /user-7/)

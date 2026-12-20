@@ -8,6 +8,9 @@ import type {
   BotCapabilityRequestStatus
 } from '../../shared/bot-capability-request-types.js'
 import type { LongTermGoalDefinition } from '../../shared/long-term-goal-types.js'
+import { normalizeBotTriggerProposal } from './bot-trigger-input.js'
+import { normalizeBotAcceptanceCheck, normalizeBotAcceptanceChecks } from './bot-acceptance.js'
+import { normalizeExtraWorkspaceFolders } from './bot-extra-folders.js'
 
 type GoalWithExtensions = LongTermGoalDefinition & {
   localAgentWriteEnabled?: boolean
@@ -26,6 +29,10 @@ const KIND_TITLES: Record<BotCapabilityRequestKind, string> = {
   completion_policy: '完成策略',
   workspace_write: '工作区写入',
   extra_folder: '绑定额外文件夹',
+  trigger: '事件触发器',
+  keep_app_open: '关闭窗口后继续运行',
+  memory_scopes: '共享记忆范围',
+  acceptance_check: '添加验收检查',
   other: '其他'
 }
 
@@ -68,6 +75,25 @@ function normalizePayload (kind: BotCapabilityRequestKind, raw: unknown): Record
     case 'computer_use':
     case 'workspace_write':
       return { enabled: payload.enabled !== false }
+    case 'keep_app_open':
+      if (typeof payload.enabled !== 'boolean') throw new Error('keep_app_open requires enabled')
+      return { enabled: payload.enabled }
+    case 'memory_scopes': {
+      const { scopes } = payload
+      if (!Array.isArray(scopes) || !scopes.every(value => ['agent', 'project', 'user'].includes(value))) {
+        throw new Error('memory_scopes requires scopes from agent, project, user')
+      }
+      return { scopes: [...new Set(scopes)] }
+    }
+    case 'trigger':
+      return { ...normalizeBotTriggerProposal(payload) }
+    case 'acceptance_check': {
+      // Only the explicit settings editor may install commands on the host.
+      const check = normalizeBotAcceptanceCheck(payload)
+      if (!check || check.kind === 'command') throw new Error('Expected a file or HTTP acceptance check')
+      const { id, ...fields } = check
+      return fields
+    }
     case 'bind_project': {
       const projectId = nonEmptyString(payload.projectId)
       if (!projectId) throw new Error('bind_project requires projectId')
@@ -158,7 +184,7 @@ function normalizePayload (kind: BotCapabilityRequestKind, raw: unknown): Record
         }
         mode = payload.mode
       }
-      return { path: folderPath, mode }
+      return { path: path.resolve(folderPath), mode }
     }
     case 'other': {
       const result: Record<string, unknown> = {}
@@ -274,6 +300,7 @@ export function normalizeBotCapabilityRequest (value: unknown): BotCapabilityReq
       createdAt
     }
     if (hasResolvedAt) result.resolvedAt = resolvedAt
+    if (kind === 'trigger' && typeof value.triggerVersion === 'string') result.triggerVersion = value.triggerVersion
     return result
   } catch {
     return null
@@ -355,25 +382,22 @@ export function applyCapabilityRequestToGoal (
     }
     case 'workspace_write':
       return { localAgentWriteEnabled: payload.enabled !== false } as Partial<LongTermGoalDefinition>
+    case 'keep_app_open':
+      return { keepAppOpen: payload.enabled === true }
+    case 'memory_scopes':
+      return { memoryShareScopes: payload.scopes as LongTermGoalDefinition['memoryShareScopes'] }
+    case 'acceptance_check':
+      return { acceptanceChecks: normalizeBotAcceptanceChecks([...(goal.acceptanceChecks || []), payload]) }
     case 'extra_folder': {
       const folder = {
         path: String(payload.path),
         mode: payload.mode as 'read' | 'read-write'
       }
-      const existing = extended.extraWorkspaceFolders ?? []
-      const merged: Array<{ path: string; mode: 'read' | 'read-write' }> = []
-      for (const item of existing) {
-        if (!item || typeof item.path !== 'string') continue
-        const mode: 'read' | 'read-write' = item.path === folder.path
-          ? folder.mode
-          : (item.mode === 'read-write' ? 'read-write' : 'read')
-        const index = merged.findIndex(entry => entry.path === item.path)
-        if (index >= 0) merged[index] = { path: item.path, mode }
-        else merged.push({ path: item.path, mode })
-      }
-      if (!merged.some(entry => entry.path === folder.path)) merged.push(folder)
-      return { extraWorkspaceFolders: merged } as Partial<LongTermGoalDefinition>
+      const merged = normalizeExtraWorkspaceFolders([...(extended.extraWorkspaceFolders || []), folder])
+      if (!merged.some(item => item.path === folder.path)) throw new Error('绑定文件夹已达上限，请先移除不需要的文件夹。')
+      return { extraWorkspaceFolders: merged }
     }
+    case 'trigger': // Applied by the host trigger service, never as a patch to the Bot.
     case 'other':
       return {}
   }

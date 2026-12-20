@@ -92,7 +92,7 @@ const KIND_CASES = [
   }
 ]
 
-test('parseBotCapabilityRequest normalizes all 12 kinds with default titles and context fields', () => {
+test('parseBotCapabilityRequest normalizes settings with default titles and context fields', () => {
   for (const entry of KIND_CASES) {
     const request = parseBotCapabilityRequest({
       kind: entry.kind,
@@ -494,6 +494,10 @@ const ALLOWED_PATCH_KEYS = {
   completion_policy: ['completionPolicy', 'successCriteria'],
   workspace_write: ['localAgentWriteEnabled'],
   extra_folder: ['extraWorkspaceFolders'],
+  trigger: [],
+  keep_app_open: ['keepAppOpen'],
+  memory_scopes: ['memoryShareScopes'],
+  acceptance_check: ['acceptanceChecks'],
   other: []
 }
 
@@ -531,6 +535,11 @@ const APPLY_CASES = [
       { path: '/new/c', mode: 'read' }
     ]
   }],
+  ['trigger', { kind: 'file_changed', path: 'reports' }, {}],
+  ['keep_app_open', { enabled: false }, { keepAppOpen: false }],
+  ['memory_scopes', { scopes: ['agent', 'agent', 'project'] }, { memoryShareScopes: ['agent', 'project'] }],
+  ['acceptance_check', { kind: 'file_exists', path: 'result.md', id: 'model', command: 'untrusted' },
+    { acceptanceChecks: [{ id: 'check_0', kind: 'file_exists', path: 'result.md' }] }],
   ['other', { details: 'whatever' }, {}]
 ]
 
@@ -670,4 +679,21 @@ test('applyCapabilityRequestToGoal accepts parse output end-to-end', () => {
     }
     if (entry.kind !== 'auth_mode') assert.equal('authMode' in patch, false)
   }
+})
+
+test('conversation-only proposal fields cannot install commands, grant extra permissions or supply trigger secrets', () => {
+  for (const [kind, payload] of [
+    ['acceptance_check', { kind: 'command', command: 'pwd' }],
+    ['acceptance_check', { kind: 'http', url: 'file:///etc/hosts' }],
+    ['memory_scopes', { scopes: ['agent', 'all'] }],
+    ['keep_app_open', { enabled: 'true' }],
+    ['trigger', { kind: 'file_changed', path: '../secret' }]
+  ]) {
+    assert.throws(() => parseBotCapabilityRequest({ kind, payload }, context))
+  }
+  const request = parseBotCapabilityRequest({
+    kind: 'trigger', payload: { kind: 'webhook', token: 'secret', goalId: 'foreign', authMode: 'auto' }
+  }, context)
+  assert.deepEqual(request.payload, { kind: 'webhook', title: 'Webhook 触发', enabled: true, cooldownMinutes: 5 })
+  assert.deepEqual(normalizeBotCapabilityRequest(request), request)
 })

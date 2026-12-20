@@ -7,6 +7,7 @@ import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-f
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
 const Panel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/LongTermGoalPanel.vue', import.meta.url))
+const ChatInput = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/ChatInput.vue', import.meta.url))
 const Composer = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/BotComposer.vue', import.meta.url))
 const Settings = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/BotSettingsDialog.vue', import.meta.url))
 const goal = { id: 'a', title: 'Demo', status: 'active', openInterventions: [], nextTasks: [] }
@@ -75,18 +76,28 @@ test('Bot settings model page selects provider-model and tunes reasoning strengt
   assert.equal(saved[2].temperature, null)
 })
 
-test('Bot composer emits image attachments, supports image-only sends and removes chips', t => {
+function mountComposer (fixture, sends) {
+  const { state } = fixture.mount(Composer, { onSend: (...args) => sends.push(structuredClone(args)) })
+  const input = fixture.mount(ChatInput, {
+    embedded: true, attachments: true, attachmentPolicy: 'bot', modelValue: '', onSend: state.send
+  })
+  state.editor = input.state
+  return { state, input, draft: input.state.attachmentsView }
+}
+
+test('Bot composer emits image attachments, supports image-only sends and clears chips after sending', t => {
   const sends = []
   const fixture = rendererFixture(t)
-  const { state } = fixture.mount(Composer, { onSend: (...args) => sends.push(structuredClone(args)) })
-  state.pendingImages = [{ id: 'i1', name: 'shot.png', dataUrl: PNG }, { id: 'i2', name: 'other.png', dataUrl: PNG }]
-  state.removeImage('i1')
-  assert.equal(state.pendingImages.length, 1)
+  const { state, input, draft } = mountComposer(fixture, sends)
+  draft.pendingImages = [{ base64: PNG, mimeType: 'image/png' }]
+  draft.pendingImages.push({ base64: 'delete me', mimeType: 'image/png' })
+  input.state.removeAttachmentImage(1)
+  assert.equal(draft.pendingImages.length, 1)
   state.inputText = '   '
   state.send()
   assert.deepEqual(sends, [['', [PNG]]])
-  assert.equal(state.pendingImages.length, 0)
-  state.pendingImages = [{ id: 'i3', name: 'shot.png', dataUrl: PNG }]
+  assert.equal(draft.pendingImages.length, 0)
+  draft.pendingImages = [{ base64: PNG, mimeType: 'image/png' }]
   state.inputText = '  see this '
   state.send()
   assert.deepEqual(sends[1], ['see this', [PNG]])
@@ -343,39 +354,47 @@ test('Bot composer reads supported images from files, rejects oversized/unsuppor
   })
   const fixture = rendererFixture(t)
   const sends = []
-  const { state } = fixture.mount(Composer, { onSend: (...args) => sends.push(structuredClone(args)) })
+  const { state, input, draft } = mountComposer(fixture, sends)
+  const reads = []
+  fixture.window.electronAPI = {
+    getPathForFile: file => '/docs/' + file.name,
+    readUploadedAttachmentFile: async filePath => {
+      reads.push(filePath)
+      return { filePath, fileName: 'notes.txt', fileType: 'text', size: 5, content: 'hello attachment' }
+    }
+  }
   const file = (name, type, size, extra = {}) => ({
     name, type, size, text: async () => 'hello attachment', ...extra
   })
-  await state.handleAddAttachments([
+  await input.state.addAttachments([
     file('shot.png', 'image/png', 2048, { dataUrl: PNG }),
     file('huge.jpg', 'image/jpeg', 20 * 1024 * 1024 + 1)
   ])
-  assert.equal(state.pendingImages.length, 1)
-  assert.equal(state.pendingImages[0].name, 'shot.png')
-  assert.equal(state.pendingImages[0].dataUrl, PNG)
-  assert.ok(state.uploadFeedback.includes(messages[DEFAULT_LOCALE].chatUi.botDesk.imageTooLarge))
-  assert.equal(state.uploading, false)
+  assert.equal(draft.pendingImages.length, 1)
+  assert.deepEqual(draft.pendingImages[0], { base64: PNG, mimeType: 'image/png' })
+  assert.ok(draft.uploadFeedback.includes(messages[DEFAULT_LOCALE].chatUi.botDesk.imageTooLarge))
+  assert.equal(draft.isUploadingFiles, false)
 
-  await state.handleAddAttachments([file('logo.svg', 'image/svg+xml', 10, { dataUrl: 'data:image/svg+xml;base64,PHN2Zy8+' })])
-  assert.equal(state.pendingImages.length, 1)
-  assert.ok(state.uploadFeedback.includes(messages[DEFAULT_LOCALE].chatUi.botDesk.unsupportedImage))
+  await input.state.addAttachments([file('logo.svg', 'image/svg+xml', 10, { dataUrl: 'data:image/svg+xml;base64,PHN2Zy8+' })])
+  assert.equal(draft.pendingImages.length, 1)
+  assert.ok(draft.uploadFeedback.includes(messages[DEFAULT_LOCALE].chatUi.botDesk.unsupportedImage))
 
-  await state.handleAddAttachments([file('notes.txt', 'text/plain', 5)])
-  assert.equal(state.pendingFiles.length, 1)
-  assert.equal(state.pendingFiles[0].name, 'notes.txt')
-  assert.equal(state.pendingFiles[0].promptContent, 'hello attachment')
-  assert.equal(state.uploadFeedback, '')
+  await input.state.addAttachments([file('notes.txt', 'text/plain', 5)])
+  assert.deepEqual(reads, ['/docs/notes.txt'])
+  assert.equal(draft.pendingFiles.length, 1)
+  assert.equal(draft.pendingFiles[0].name, 'notes.txt')
+  assert.equal(draft.pendingFiles[0].promptContent, 'hello attachment')
+  assert.equal(draft.uploadFeedback, '')
 
   let prevented = 0
-  state.onPaste({
+  input.state.handlePaste({
     clipboardData: { files: [file('paste.png', 'image/png', 6, { dataUrl: PNG })] },
     preventDefault: () => { prevented++ }
   })
   await flush()
   assert.equal(prevented, 1)
-  assert.equal(state.pendingImages.length, 2)
-  state.onPaste({ clipboardData: { files: [] }, preventDefault: () => { prevented++ } })
+  assert.equal(draft.pendingImages.length, 2)
+  input.state.handlePaste({ clipboardData: { files: [], getData: () => '' }, preventDefault: () => { prevented++ } })
   assert.equal(prevented, 1)
 
   state.inputText = '  check these '
@@ -386,9 +405,13 @@ test('Bot composer reads supported images from files, rejects oversized/unsuppor
   assert.ok(sends[0][0].startsWith('check these'))
   assert.ok(sends[0][0].includes('notes.txt'))
   assert.equal(state.inputText, '')
-  assert.equal(state.pendingImages.length, 0)
-  assert.equal(state.pendingFiles.length, 0)
-  assert.equal(state.uploadFeedback, '')
+  assert.equal(draft.pendingImages.length, 0)
+  assert.equal(draft.pendingFiles.length, 0)
+  await input.state.addAttachments(Array(5).fill(file('pic.png', 'image/png', 2048, { dataUrl: PNG })))
+  assert.equal(draft.pendingImages.length, 4)
+  assert.match(draft.uploadFeedback, /4/)
+  input.state.clearAttachments()
+  assert.equal(draft.uploadFeedback, '')
 })
 
 test('Bot panel renders text-with-image turns and create-mode image messages', async t => {
@@ -425,4 +448,39 @@ test('Bot panel renders text-with-image turns and create-mode image messages', a
   busy.state.sendDialogMessage('', [PNG])
   busy.state.sendDialogMessage('later')
   assert.equal(sends.length, 0)
+})
+
+test('temporary attachments belong to one composer, including reads completing after it closes', async t => {
+  const fixture = rendererFixture(t)
+  const discarded = []
+  const pending = Promise.withResolvers()
+  const upload = name => ({
+    temporaryId: name, filePath: '/temp/' + name, fileName: name, fileType: 'txt',
+    size: 1, content: '', mode: 'reference'
+  })
+  fixture.window.electronAPI = {
+    getPathForFile: file => file.name,
+    readUploadedAttachmentFile: async name => name === 'slow' ? pending.promise : upload(name),
+    discardStagedChatAttachment: async id => { discarded.push(id) }
+  }
+  const open = policy => fixture.mount(ChatInput, { embedded: true, attachmentPolicy: policy, modelValue: '' })
+  const file = name => new File(['a'], name, { type: 'text/plain' })
+  const bot = open('bot')
+  await bot.state.addAttachments([file('sent')])
+  bot.state.clearAttachments()
+  assert.deepEqual(discarded, [], 'a sent reference remains available to the Bot')
+  await bot.state.addAttachments([file('removed'), file('closed')])
+  bot.state.removeAttachmentFile(bot.state.getAttachments().files[0].id)
+  const reading = bot.state.addAttachments([file('slow')])
+  assert.equal(bot.state.canSubmit, false)
+  bot.app.unmount()
+  const next = open('bot')
+  pending.resolve(upload('slow'))
+  await reading
+  assert.deepEqual(next.state.getAttachments().files, [])
+  const quick = open('quick')
+  await quick.state.addAttachments([file('no-content')])
+  assert.equal(quick.state.canSubmit, false)
+  assert.ok(quick.state.attachmentsView.uploadFeedback)
+  assert.deepEqual(discarded, ['removed', 'closed', 'slow', 'no-content'])
 })

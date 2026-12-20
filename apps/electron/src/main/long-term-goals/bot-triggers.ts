@@ -11,10 +11,10 @@ import type {
   BotTriggerRuntimeInfo,
   BotTriggerSnapshot,
   BotUrlTrigger,
-  BotUrlTriggerCondition,
   BotWebhookTrigger
 } from '../../shared/bot-trigger-types.js'
 import type { LongTermGoalDefinition } from '../../shared/long-term-goal-types.js'
+import { normalizeBotTriggerId, normalizeBotTriggerRule } from './bot-trigger-input.js'
 import type { BotTriggerStore } from './bot-trigger-store.js'
 import { botWorkspaceRoot, ensureBotWorkspace } from './bot-workspace-fs.js'
 
@@ -51,13 +51,6 @@ interface HttpBodyReader {
   releaseLock: () => void
 }
 
-const TRIGGER_KINDS: BotTriggerKind[] = ['file_changed', 'url_changed', 'webhook']
-const URL_CONDITIONS: BotUrlTriggerCondition[] = ['changed', 'match', 'not_match']
-const DEFAULT_COOLDOWN_MINUTES = 5
-const MAX_COOLDOWN_MINUTES = 1440
-const DEFAULT_URL_INTERVAL_MINUTES = 15
-const MAX_URL_INTERVAL_MINUTES = 1440
-const MAX_TITLE_LENGTH = 120
 const MAX_SUMMARY_LENGTH = 500
 const MAX_ERROR_LENGTH = 500
 const MAX_PAYLOAD_BYTES = 16 * 1024
@@ -72,7 +65,6 @@ const FILE_POLL_MS = 5000
 const URL_INITIAL_DELAY_MS = 2000
 const RETRY_INTERVAL_MS = 15_000
 const MAX_SCAN_ENTRIES = 5000
-const DEFAULT_WEBHOOK_TITLE = 'Webhook 触发'
 const WEBHOOK_ROUTE_PREFIX = '/hooks/bot/'
 
 function emptySnapshot (): BotTriggerSnapshot {
@@ -109,63 +101,6 @@ function toPosixRelative (value: string): string {
     .replace(/^\.\//, '')
     .replace(/\/+/g, '/')
     .replace(/\/+$/, '')
-}
-
-function normalizeRelativePath (raw: unknown): string {
-  if (typeof raw !== 'string') throw new Error('Trigger path is required')
-  const value = raw.trim()
-  if (!value) throw new Error('Trigger path is required')
-  if (value.startsWith('/') || value.startsWith('~') || value.startsWith('\\') || path.isAbsolute(value)) {
-    throw new Error('Trigger path must stay inside the Bot workspace')
-  }
-  if (/^[A-Za-z]:/.test(value)) throw new Error('Trigger path must stay inside the Bot workspace')
-  const segments = value.split(/[\\/]+/)
-  for (const segment of segments) {
-    if (segment === '..') throw new Error('Trigger path must stay inside the Bot workspace')
-  }
-  const normalized = segments.filter(segment => segment !== '' && segment !== '.').join('/')
-  if (!normalized) throw new Error('Trigger path is required')
-  return normalized
-}
-
-function normalizePattern (raw: unknown, required: boolean, label: string): string | undefined {
-  if (raw === undefined || raw === null) {
-    if (required) throw new Error(`Pattern is required for ${label}`)
-    return undefined
-  }
-  if (typeof raw !== 'string') throw new Error('Pattern must be a string')
-  if (!raw.trim()) {
-    if (required) throw new Error(`Pattern is required for ${label}`)
-    return undefined
-  }
-  try {
-    new RegExp(raw)
-  } catch (error) {
-    throw new Error(`Invalid pattern: ${errorMessage(error)}`)
-  }
-  return raw
-}
-
-function normalizeUrl (raw: unknown): string {
-  if (typeof raw !== 'string' || !raw.trim()) throw new Error('Trigger URL is required')
-  const value = raw.trim()
-  let parsed: URL
-  try {
-    parsed = new URL(value)
-  } catch {
-    throw new Error('Trigger URL is invalid')
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('Trigger URL must use http or https')
-  }
-  return value
-}
-
-function normalizeSelector (raw: unknown): string | undefined {
-  if (raw === undefined || raw === null) return undefined
-  if (typeof raw !== 'string') throw new Error('Selector must be a string')
-  const value = raw.trim()
-  return value || undefined
 }
 
 /** Parses selectors like `data.releases[0].version`, `a['b'].c` or `a[0]["b"]`. */
@@ -474,161 +409,61 @@ export class BotTriggerService {
   }
 
   save (input: BotTriggerInput): BotTrigger {
+    return this.saveBatch([input])[0]
+  }
+
+  /** Validate all confirmed rules before installing watchers or mutating any trigger. */
+  saveBatch (inputs: BotTriggerInput[]): BotTrigger[] {
+    if (!inputs.length) return []
+    const goalIds = new Set(this.listGoalDefinitions().map(goal => goal.id))
+    const prepared = inputs.map(input => this.prepareTrigger(input, goalIds))
+    if (new Set(prepared.map(trigger => trigger.id)).size !== prepared.length) {
+      throw new Error('Cannot update the same trigger twice')
+    }
+    for (const trigger of prepared) this.applyTrigger(trigger)
+    this.rebuildFileWatchers()
+    this.rebuildUrlTimers()
+    this.syncWebhookServerState()
+    this.persistAndNotify()
+    return clone(prepared)
+  }
+
+  private prepareTrigger (input: BotTriggerInput, goalIds: Set<string>): BotTrigger {
     if (!isPlainObject(input)) throw new Error('Trigger input is required')
-    const kind = input.kind
-    if (!TRIGGER_KINDS.includes(kind)) throw new Error('Invalid trigger kind')
-    const goals = this.listGoalDefinitions()
-    let existing: BotTrigger | undefined
-    if (input.id !== undefined) {
-      const rawId = typeof input.id === 'string' ? input.id.trim() : ''
-      if (!rawId) throw new Error('Trigger id is invalid')
-      existing = this.snapshot.triggers.find(trigger => trigger.id === rawId)
-      if (!existing) throw new Error('Trigger not found')
-    }
+    const rawId = normalizeBotTriggerId(input.id)
+    const existing = rawId ? this.snapshot.triggers.find(trigger => trigger.id === rawId) : undefined
+    if (rawId && !existing) throw new Error('Trigger not found')
     const rawGoalId = typeof input.goalId === 'string' ? input.goalId.trim() : ''
-    let goalId: string
-    if (existing) {
-      if (rawGoalId && rawGoalId !== existing.goalId) throw new Error('Trigger does not belong to this Bot')
-      goalId = existing.goalId
-      if (kind !== existing.kind) throw new Error('Trigger kind cannot be changed')
-    } else {
-      if (!rawGoalId) throw new Error('Bot id is required')
-      goalId = rawGoalId
-    }
-    if (!goals.some(goal => goal.id === goalId)) throw new Error('Bot not found')
+    if (existing && rawGoalId && rawGoalId !== existing.goalId) throw new Error('Trigger does not belong to this Bot')
+    const goalId = existing?.goalId || rawGoalId
+    if (!goalId) throw new Error('Bot id is required')
+    if (!goalIds.has(goalId)) throw new Error('Bot not found')
 
-    let enabled: boolean
-    if (input.enabled === undefined) enabled = existing ? existing.enabled : true
-    else if (typeof input.enabled === 'boolean') enabled = input.enabled
-    else throw new Error('enabled must be a boolean')
-
-    let cooldownMinutes: number
-    if (input.cooldownMinutes === undefined) {
-      cooldownMinutes = existing ? existing.cooldownMinutes : DEFAULT_COOLDOWN_MINUTES
-    } else {
-      const value = input.cooldownMinutes
-      if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > MAX_COOLDOWN_MINUTES) {
-        throw new Error(`cooldownMinutes must be an integer between 0 and ${MAX_COOLDOWN_MINUTES}`)
-      }
-      cooldownMinutes = value
-    }
-
-    if (input.title !== undefined && typeof input.title !== 'string') throw new Error('Title must be a string')
-    const rawTitle = typeof input.title === 'string' ? input.title.trim() : ''
-
+    const rule = normalizeBotTriggerRule(input, existing)
     const nowIso = this.nowIso()
-    const id = existing ? existing.id : crypto.randomUUID()
-    const createdAt = existing ? existing.createdAt : nowIso
-    const updatedAt = nowIso
-    const base = { id, goalId, kind, enabled, cooldownMinutes, createdAt, updatedAt }
-
-    let filePath = ''
-    let urlValue = ''
-    let urlCondition: BotUrlTriggerCondition = 'changed'
-    let nextTrigger: BotTrigger
-    let initialTitleSource = ''
-
-    if (kind === 'file_changed') {
-      const existingFile = existing as BotFileTrigger | undefined
-      if (input.path === undefined) {
-        if (!existingFile) throw new Error('Trigger path is required')
-        filePath = existingFile.path
-      } else {
-        filePath = normalizeRelativePath(input.path)
-      }
-      const pattern = input.pattern === undefined
-        ? existingFile?.pattern
-        : normalizePattern(input.pattern, false, 'file trigger')
-      nextTrigger = {
-        ...base,
-        kind: 'file_changed',
-        title: '',
-        path: filePath,
-        ...(pattern !== undefined ? { pattern } : {})
-      }
-      initialTitleSource = `文件变更：${filePath}`
-    } else if (kind === 'url_changed') {
-      const existingUrl = existing as BotUrlTrigger | undefined
-      if (input.url === undefined) {
-        if (!existingUrl) throw new Error('Trigger URL is required')
-        urlValue = existingUrl.url
-      } else {
-        urlValue = normalizeUrl(input.url)
-      }
-      let intervalMinutes: number
-      if (input.intervalMinutes === undefined) {
-        intervalMinutes = existingUrl ? existingUrl.intervalMinutes : DEFAULT_URL_INTERVAL_MINUTES
-      } else {
-        const value = input.intervalMinutes
-        if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_URL_INTERVAL_MINUTES) {
-          throw new Error(`intervalMinutes must be an integer between 1 and ${MAX_URL_INTERVAL_MINUTES}`)
-        }
-        intervalMinutes = value
-      }
-      const conditionRaw = input.condition === undefined ? (existingUrl?.condition ?? 'changed') : input.condition
-      if (!URL_CONDITIONS.includes(conditionRaw)) throw new Error('Invalid URL trigger condition')
-      urlCondition = conditionRaw
-      const pattern = input.pattern === undefined
-        ? existingUrl?.pattern
-        : normalizePattern(input.pattern, false, 'url trigger')
-      if ((urlCondition === 'match' || urlCondition === 'not_match') && !pattern) {
-        throw new Error(`Pattern is required for ${urlCondition} condition`)
-      }
-      const selector = input.selector === undefined ? existingUrl?.selector : normalizeSelector(input.selector)
-      nextTrigger = {
-        ...base,
-        kind: 'url_changed',
-        title: '',
-        url: urlValue,
-        intervalMinutes,
-        condition: urlCondition,
-        ...(pattern !== undefined ? { pattern } : {}),
-        ...(selector !== undefined ? { selector } : {})
-      }
-      initialTitleSource = `URL：${new URL(urlValue).host}`
-    } else {
-      const existingWebhook = existing as BotWebhookTrigger | undefined
-      let token: string
-      if (existingWebhook) {
-        token = existingWebhook.token
-      } else if (input.token === undefined || input.token === null) {
-        token = crypto.randomBytes(24).toString('hex')
-      } else if (typeof input.token !== 'string') {
-        throw new Error('Invalid webhook token')
-      } else {
-        const trimmed = input.token.trim()
-        token = trimmed || crypto.randomBytes(24).toString('hex')
-      }
-      nextTrigger = {
-        ...base,
-        kind: 'webhook',
-        title: '',
-        token
-      }
-      initialTitleSource = DEFAULT_WEBHOOK_TITLE
+    const base = { id: existing?.id ?? crypto.randomUUID(), goalId, createdAt: existing?.createdAt ?? nowIso, updatedAt: nowIso }
+    if (rule.kind === 'webhook') {
+      if (!existing && input.token != null && typeof input.token !== 'string') throw new Error('Invalid webhook token')
+      const token = existing?.kind === 'webhook' ? existing.token : input.token?.trim() || crypto.randomBytes(24).toString('hex')
+      return { ...base, ...rule, token }
     }
+    return { ...base, ...rule }
+  }
 
-    let title: string
-    if (rawTitle) title = truncateText(rawTitle, MAX_TITLE_LENGTH)
-    else if (existing && input.title === undefined) title = existing.title
-    else title = truncateText(initialTitleSource, MAX_TITLE_LENGTH)
-    nextTrigger.title = title
-
+  private applyTrigger (nextTrigger: BotTrigger): void {
+    const index = this.snapshot.triggers.findIndex(trigger => trigger.id === nextTrigger.id)
+    const existing = this.snapshot.triggers[index]
     if (existing) {
-      const index = this.snapshot.triggers.findIndex(trigger => trigger.id === existing.id)
       this.snapshot.triggers[index] = nextTrigger
     } else {
       this.snapshot.triggers.push(nextTrigger)
     }
 
-    if (nextTrigger.kind === 'url_changed') {
-      const existingUrl = existing as BotUrlTrigger | undefined
-      const urlCheckFieldsChanged = Boolean(existingUrl) && (
-        existingUrl?.url !== nextTrigger.url ||
-        (existingUrl?.selector ?? '') !== (nextTrigger.selector ?? '') ||
-        existingUrl?.condition !== nextTrigger.condition ||
-        (existingUrl?.pattern ?? '') !== (nextTrigger.pattern ?? '')
-      )
+    if (nextTrigger.kind === 'url_changed' && existing?.kind === 'url_changed') {
+      const urlCheckFieldsChanged = existing.url !== nextTrigger.url ||
+        (existing.selector ?? '') !== (nextTrigger.selector ?? '') ||
+        existing.condition !== nextTrigger.condition ||
+        (existing.pattern ?? '') !== (nextTrigger.pattern ?? '')
       if (urlCheckFieldsChanged) {
         const current = this.snapshot.runtime[nextTrigger.id] ?? { triggerId: nextTrigger.id }
         this.snapshot.runtime[nextTrigger.id] = { ...current, triggerId: nextTrigger.id, fingerprint: null }
@@ -636,17 +471,11 @@ export class BotTriggerService {
     }
     if (nextTrigger.kind === 'file_changed') {
       try {
-        this.ensureWorkspaceRoot(goalId)
+        this.ensureWorkspaceRoot(nextTrigger.goalId)
       } catch (error) {
         this.setRuntimeError(nextTrigger.id, errorMessage(error))
       }
     }
-
-    this.rebuildFileWatchers()
-    this.rebuildUrlTimers()
-    this.syncWebhookServerState()
-    this.persistAndNotify()
-    return clone(nextTrigger)
   }
 
   remove (triggerId: string, goalId?: string): boolean {

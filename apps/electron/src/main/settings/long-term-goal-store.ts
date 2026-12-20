@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { BotHistoryStore } from './bot-history-store.js'
 import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
 import { normalizeReasoningEffortLevel, normalizeTemperatureSetting } from '../../shared/reasoning-effort.js'
 import { normalizeBotAcceptanceChecks } from '../long-term-goals/bot-acceptance.js'
@@ -575,9 +576,11 @@ function normalizeSnapshot (value: unknown): LongTermGoalSnapshot {
 
 export class LongTermGoalStore {
   private readonly filePath: string
+  private readonly history: BotHistoryStore
   private cache: LongTermGoalSnapshot | null = null
 
   constructor (userDataPath: string) {
+    this.history = new BotHistoryStore(userDataPath)
     this.filePath = path.join(userDataPath, 'long-term-goals.json')
   }
 
@@ -602,12 +605,19 @@ export class LongTermGoalStore {
       const normalized = normalizeSnapshot(snapshot)
       const temporary = this.filePath + '.tmp'
       fs.writeFileSync(temporary, JSON.stringify(normalized), { encoding: 'utf-8', mode: 0o600 })
+      if (this.cache) this.history.archive(this.cache, normalized)
       fs.renameSync(temporary, this.filePath)
       this.cache = normalized
     } catch (error) {
       console.error('[long-term-goal-store] Failed to write snapshot:', (error as Error).message)
       throw error
     }
+  }
+
+  getHistoryPage (goalId: string, before?: number): { snapshot: LongTermGoalSnapshot; next?: number } {
+    if (!this.readSnapshot().goals.some(goal => goal.id === goalId)) return { snapshot: normalizeSnapshot({}) }
+    const page = this.history.page(goalId, before)
+    return { snapshot: normalizeSnapshot(page.snapshot), next: page.next }
   }
 
   getSnapshot (): LongTermGoalSnapshot {
