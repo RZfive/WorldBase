@@ -13,7 +13,7 @@ const props = defineProps<{
 }>()
 const expanded = defineModel<string[]>('expanded', { required: true })
 const emit = defineEmits<{ navigate: [target: SettingsDestination, fromSearch?: boolean] }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const id = useId()
 const shortcut = /Mac/i.test(navigator.platform) ? '⌘K' : 'Ctrl K'
 const search = ref<HTMLInputElement>()
@@ -25,6 +25,7 @@ const cursor = ref(0)
 const highlighted = computed(() => results.value[cursor.value])
 const currentGroup = computed(() => expandableGroups.find(group => group.pages.some(selected))?.key)
 const hideCurrent = ref(false)
+const animateGroups = ref(false)
 const allOpen = computed(() => expandableGroups.every(group => isOpen(group.key)))
 
 function selected (item: SettingsDestination) {
@@ -36,12 +37,14 @@ function isOpen (key: string) {
 }
 
 function toggleGroup (key: string) {
+  animateGroups.value = true
   const closing = isOpen(key)
   if (key === currentGroup.value) hideCurrent.value = closing
   expanded.value = closing ? expanded.value.filter(item => item !== key) : [...expanded.value, key]
 }
 
 function toggleAll () {
+  animateGroups.value = true
   const closing = allOpen.value
   hideCurrent.value = closing
   expanded.value = closing ? [] : expandableGroups.map(group => group.key)
@@ -62,6 +65,8 @@ function onGroupKey (event: KeyboardEvent, key: string) {
 }
 
 function revealCurrent () {
+  // Search and deep links need the final layout before scrollIntoView runs.
+  animateGroups.value = false
   query.value = ''
   hideCurrent.value = false
   void nextTick(() => list.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' }))
@@ -110,7 +115,7 @@ defineExpose({ focusSearch, revealCurrent, resetSearch, searching })
 </script>
 
 <template>
-  <nav class="cat-nav" :class="{ compact }" :aria-label="$t('appShell.settings')">
+  <nav class="cat-nav" :class="{ compact }" :lang="locale" :aria-label="$t('appShell.settings')">
     <header class="nav-header" :class="{ 'ui-window-drag': !compact }">
       <h2 v-if="!compact">{{ $t('appShell.settings') }}</h2>
       <UiInput as-child variant="search" class="nav-search">
@@ -127,7 +132,7 @@ defineExpose({ focusSearch, revealCurrent, resetSearch, searching })
       </UiInput>
     </header>
 
-    <div ref="list" class="nav-scroll">
+    <div ref="list" class="nav-scroll" :class="{ 'animate-groups': animateGroups }">
       <template v-if="searching">
         <div v-if="results.length" class="results-count" role="status">{{ $t('settings.navigation.results', { count: results.length }) }}</div>
         <div :id="id + '-results'" role="listbox" :aria-label="$t('settings.navigation.search')">
@@ -152,17 +157,16 @@ defineExpose({ focusSearch, revealCurrent, resetSearch, searching })
           <h3 v-if="group.key !== 'common'">
             <UiButton variant="ghost" size="row" class="group-heading"
               :class="{ active: currentGroup === group.key && !isOpen(group.key) }"
+              :title="isOpen(group.key) ? undefined : $t('settings.navigation.preview.' + group.key)"
+              :aria-description="isOpen(group.key) ? undefined : $t('settings.navigation.preview.' + group.key)"
               :aria-controls="id + '-' + group.key" :aria-expanded="isOpen(group.key)" @click="toggleGroup(group.key)">
               <UiIcon :name="group.icon" />
-              <span class="cat-label">
-                {{ $t('settings.navigation.' + group.key) }}
-                <small v-if="!isOpen(group.key)">{{ $t('settings.navigation.preview.' + group.key) }}</small>
-              </span>
+              <span class="cat-label">{{ $t('settings.navigation.' + group.key) }}</span>
               <UiIcon name="chevron-right" class="group-chevron" />
             </UiButton>
           </h3>
-          <div :id="id + '-' + group.key" class="nav-pages">
-            <template v-if="group.key === 'common' || isOpen(group.key)">
+          <div :id="id + '-' + group.key" class="nav-pages" :inert="group.key !== 'common' && !isOpen(group.key)">
+            <div class="nav-items">
               <UiButton v-for="item in group.pages" :key="item.id" variant="ghost" size="row"
                 :data-category="item.id" class="cat-item" :class="{ active: selected(item) }"
                 :aria-current="selected(item) ? 'page' : undefined" @click="emit('navigate', item)">
@@ -171,7 +175,7 @@ defineExpose({ focusSearch, revealCurrent, resetSearch, searching })
                 <span v-if="item.id === 'general' && hasUpdate" class="cat-update-dot"
                   :title="$t('appShell.updateAvailable')" />
               </UiButton>
-            </template>
+            </div>
           </div>
           <div v-if="group.key === 'common'" class="nav-more">
             <span>{{ $t('settings.navigation.more') }}</span>
@@ -200,6 +204,8 @@ defineExpose({ focusSearch, revealCurrent, resetSearch, searching })
   user-select: none;
 }
 
+.cat-nav:lang(en):not(.compact) { flex-basis: 234px; }
+
 .cat-nav.compact {
   height: min(620px, calc(var(--reka-popover-content-available-height, 80vh) - 4px));
   background: transparent;
@@ -219,6 +225,7 @@ defineExpose({ focusSearch, revealCurrent, resetSearch, searching })
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
+  scrollbar-gutter: stable;
   padding: 0 10px 14px;
   scroll-padding-block: 8px;
 }
@@ -234,7 +241,7 @@ defineExpose({ focusSearch, revealCurrent, resetSearch, searching })
 .toggle-all { padding-inline: 7px; font-weight: 400; }
 .results-count { padding-block: 4px 8px; }
 
-.nav-section h3 { margin: 0; }
+.nav-section h3 { display: flex; margin: 0; }
 .group-heading, .cat-item {
   @apply text-ui-body text-ui-ink;
   width: 100%;
@@ -244,22 +251,31 @@ defineExpose({ focusSearch, revealCurrent, resetSearch, searching })
   border-radius: var(--ui-radius-sm);
 }
 .group-heading .ui-icon, .cat-item .ui-icon { font-size: 16px; color: var(--ui-muted); }
+.group-heading { font-weight: 500; }
+.group-heading .cat-label { @apply truncate; }
 .group-heading .group-chevron { margin-inline-start: auto; opacity: .7; font-size: 13px; }
 .group-heading[aria-expanded="true"] .group-chevron { transform: rotate(90deg); }
-.group-heading[aria-expanded="true"] { font-weight: 500; }
 .cat-label { min-width: 0; overflow-wrap: anywhere; }
 .cat-label small { @apply block text-ui-caption text-ui-muted font-normal; margin-top: 2px; }
-.nav-section:not([data-group="common"]) .nav-pages:not(:empty) {
-  margin: 0 0 5px 17px;
-  padding-left: 6px;
+.nav-pages { display: grid; grid-template-rows: 1fr; }
+.nav-pages[inert] { grid-template-rows: 0fr; opacity: 0; }
+.nav-items { min-height: 0; overflow: clip; overflow-clip-margin: 3px; }
+.nav-section:not([data-group="common"]) .nav-items {
+  margin-inline-start: 17px;
+  padding-inline-start: 6px;
   border-inline-start: 1px solid var(--ui-stroke);
 }
 .nav-section:not([data-group="common"]) .cat-item { min-height: 34px; padding-block: 6px; }
+.nav-section:not([data-group="common"]) .cat-item:last-child { margin-bottom: 5px; }
+@media (prefers-reduced-motion: no-preference) {
+  .animate-groups .nav-pages { transition: grid-template-rows var(--duration-base) ease, opacity var(--duration-fast) ease; }
+  .animate-groups .group-chevron { transition: transform var(--duration-base) ease; }
+}
 .cat-item.active, .group-heading.active {
   color: var(--ui-accent-ink);
   background: color-mix(in srgb, var(--ui-accent-ink) 12%, transparent);
-  font-weight: 600;
 }
+.cat-item.active { font-weight: 600; }
 .active .ui-icon { color: inherit; }
 .cat-item.highlighted {
   background: var(--ui-field);

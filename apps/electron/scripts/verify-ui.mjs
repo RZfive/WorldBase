@@ -932,13 +932,18 @@ browserTests: try {
     await evaluate("document.querySelectorAll('[data-variant=custom]').length"),
     0,
   );
-  const settingsLink = category => `document.querySelector('.cat-item[data-category="${category}"]')`;
+  const settingsItem = '.cat-item:not([inert] *)';
+  const settingsLink = category => `document.querySelector('${settingsItem}[data-category="${category}"]')`;
   const settingsSearch = "document.querySelector('.nav-search input')";
   const settingsGroup = key => `document.querySelector('.nav-section[data-group="${key}"] .group-heading')`;
   const allSettingsToggle = "document.querySelector('.cat-nav .toggle-all')";
-  await waitFor("document.querySelectorAll('.cat-item').length === 3 && document.querySelectorAll('.gs-nav-summary').length === 7");
-  assert.deepEqual(await evaluate("[...document.querySelectorAll('.cat-item')].map(item => item.dataset.category)"), ['general', 'providers', 'agent-workspace']);
-  assert.equal(await evaluate("document.querySelectorAll('.nav-section .group-heading small').length"), 5);
+  const settingsCategories = `[...document.querySelectorAll('${settingsItem}')].map(item => item.dataset.category)`;
+  const groupHeights = "[...document.querySelectorAll('.group-heading')].map(button => button.offsetHeight)";
+  await waitFor(`${settingsCategories}.length === 3 && document.querySelectorAll('.gs-nav-summary').length === 7`);
+  assert.deepEqual(await evaluate(settingsCategories), ['general', 'providers', 'agent-workspace']);
+  assert.equal(await evaluate("document.querySelectorAll('.group-heading[title][aria-description]').length"), 5);
+  const closedHeights = await evaluate(groupHeights);
+  assert.deepEqual(closedHeights, Array(5).fill(await evaluate(`${settingsLink('general')}.offsetHeight`)));
   const captureSettings = async name => {
     if (!process.argv.includes("--screenshots")) return;
     await pause(220);
@@ -1021,7 +1026,7 @@ browserTests: try {
     for (const width of [1200, 1132, 1070, 1000, 922, 810, 620, 430]) {
       await evaluate("document.querySelector('.settings-root').style.width = '" + width + "px'");
       await waitForLayout();
-      const overflow = await evaluate(`[...document.querySelectorAll('.gs-nav-list,.gs-nav-label,.gs-detail,.gs-subagents')]
+      const overflow = await evaluate(`[...document.querySelectorAll('.group-heading .cat-label,.gs-nav-list,.gs-nav-label,.gs-detail,.gs-subagents')]
         .filter(el => el.scrollWidth > el.clientWidth + 1)
         .map(el => [el.className, el.scrollWidth, el.clientWidth])`);
       assert.deepEqual(overflow, [], locale + ' General settings fit at ' + width + 'px');
@@ -1061,11 +1066,29 @@ browserTests: try {
   await clickElement(privacySwitch);
   await waitFor(`!document.querySelector('.gs-redaction-fields') && !${recent}`);
   await clickElement("document.querySelector('.gs-nav-item[data-section=appearance]')");
+  await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  assert.ok(await evaluate(`(async () => {
+    const heading = ${settingsGroup('intelligence')};
+    const panel = document.getElementById(heading.getAttribute('aria-controls'));
+    const start = heading.getBoundingClientRect();
+    heading.click();
+    await Promise.resolve();
+    for (const animation of panel.getAnimations()) animation.currentTime = animation.effect.getTiming().duration / 2;
+    const mid = heading.getBoundingClientRect();
+    return start.top === mid.top && start.height === mid.height
+      && panel.offsetHeight > 0 && panel.offsetHeight < panel.querySelector('.nav-items').scrollHeight;
+  })()`), 'the submenu opens progressively while its heading stays in place');
+  await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await clickElement(settingsGroup('intelligence'));
+  assert.equal(await evaluate("document.querySelector('[data-group=intelligence] .nav-pages').offsetHeight"), 0);
+  await call('Emulation.setEmulatedMedia', { features: [] });
   await clickElement(allSettingsToggle);
-  await waitFor("document.querySelectorAll('.cat-item').length === 16");
-  assert.equal(await evaluate("new Set([...document.querySelectorAll('.cat-item')].map(item => item.dataset.category)).size"), 16);
+  await waitFor(`${settingsCategories}.length === 16 && [...document.querySelectorAll('.nav-pages')].every(el => el.offsetHeight && !el.getAnimations().length)`);
+  assert.equal(new Set(await evaluate(settingsCategories)).size, 16);
+  assert.deepEqual(await evaluate(groupHeights), closedHeights, 'expanding keeps all group headings the same height');
   await clickElement(allSettingsToggle);
-  await waitFor("document.querySelectorAll('.cat-item').length === 3");
+  await waitFor(`${settingsCategories}.length === 3 && [...document.querySelectorAll('.nav-pages[inert]')].every(el => !el.offsetHeight)`);
+  assert.deepEqual(await evaluate(groupHeights), closedHeights);
   const collaborationToggle = settingsGroup('collaboration');
   await evaluate(`${collaborationToggle}.focus()`);
   await pressKey('ArrowRight', 39);
@@ -1076,6 +1099,8 @@ browserTests: try {
   await waitFor(`document.activeElement === ${collaborationToggle}`);
   await pressKey('ArrowLeft', 37);
   await waitFor(`!${settingsLink('group-chats')}`);
+  await evaluate("document.querySelector('.cat-item[data-category=group-chats]').focus()");
+  assert.ok(await evaluate(`document.activeElement === ${collaborationToggle}`), 'collapsed links cannot take focus');
   await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', {key:'k', ctrlKey:true, cancelable:true}))");
   await waitFor(`document.activeElement === ${settingsSearch}`);
   await call('Input.insertText', { text: 'IM' });
