@@ -652,6 +652,9 @@ class _RoomChatState extends ConsumerState<RoomChat>
     final lines = shared != null
         ? _lines(shared, indexed!.selfId)
         : localMessages.map(_Line.local).toList(growable: false);
+    final localId = room.online
+        ? null
+        : widget.archivedId ?? _local.session?.conversationId;
     final failure =
         _loadError ??
         (room.online && shared == null && !_loading ? '当前群聊已不可用。' : null);
@@ -786,9 +789,15 @@ class _RoomChatState extends ConsumerState<RoomChat>
                   : ChatTranscript(
                       position: draft.position,
                       itemCount: lines.length,
-                      onReachedEnd: shared == null
-                          ? null
-                          : () => _markRead(shared),
+                      onReachedEnd: () {
+                        if (shared != null) {
+                          _markRead(shared);
+                        } else if (localId != null) {
+                          ref
+                              .read(conversationActivitiesProvider.notifier)
+                              .markRead(localId);
+                        }
+                      },
                       lastUserMessage: lines.reversed
                           .where((m) => m.mine)
                           .firstOrNull

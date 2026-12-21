@@ -8,6 +8,8 @@ import AgentAvatar from '../../ui/icon/AgentAvatar.vue'
 import UiInput from '../../ui/input/Input.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import SidebarIcon from './SidebarIcon.vue'
+import ConversationActivityLabel from './ConversationActivityLabel.vue'
+import { activityFilter, conversationStatus } from './conversation-activity'
 import GroupParticipantCounts from './GroupParticipantCounts.vue'
 import type {
   AgentSidebarItem,
@@ -59,6 +61,7 @@ const emit = defineEmits<{
   (e: 'dragend'): void
 }>()
 
+const status = computed(() => conversationStatus(props.item))
 const itemIsPinned = computed(() => props.showPin && 'isPinned' in props.item && Boolean(props.item.isPinned))
 const isCompactConversation = computed(() => props.compact && props.variant === 'conversation')
 const groupCounts = computed(() => {
@@ -100,8 +103,10 @@ watch(
       dropClass,
       {
         active: item.isActive,
-        streaming: item.isStreaming,
-        waitingAuth: item.pendingAuthCount > 0,
+        streaming: status === 'streaming',
+        'has-status': status !== 'idle',
+        'needs-attention': activityFilter(item) === 'attention',
+        unread: item.unreadCount > 0,
         mentioned: groupIsMentioned,
         dragging: isDragging,
         pinned: itemIsPinned,
@@ -123,9 +128,9 @@ watch(
   >
     <div
       class="conv-main"
-      :role="variant === 'agent' ? 'button' : undefined"
-      :tabindex="variant === 'agent' ? 0 : undefined"
-      :title="variant === 'agent' ? [item.title, item.subtitle].filter(Boolean).join('\n') : undefined"
+      :role="renaming ? undefined : 'button'"
+      :tabindex="renaming ? undefined : 0"
+      :title="variant === 'agent' ? [item.title, item.subtitle].filter(Boolean).join('\n') : item.title"
       @keydown.enter.space.self.prevent="emit('click')"
     >
       <AgentAvatar v-if="variant === 'agent'" class="conv-agent-icon" :icon="item.icon" compact />
@@ -164,33 +169,7 @@ watch(
           >
             <span class="conv-status-dot"></span>{{ $t('onlineGroups.mentionedYou') }}
           </span>
-          <span
-            v-if="item.pendingAuthCount > 0"
-            :class="['conv-status', 'auth', { compact: isCompactConversation }]"
-            :title="item.pendingAuthCount > 1 ? $t('chatUi.waitingAuthCount', { count: item.pendingAuthCount }) : $t('chatUi.waitingAuth')"
-          >
-            <span class="conv-status-dot"></span>
-            <template v-if="!isCompactConversation">
-              {{ $t('chatUi.pendingAuthShort') }}<span v-if="item.pendingAuthCount > 1" class="conv-status-count">{{ item.pendingAuthCount }}</span>
-            </template>
-            <span v-else-if="item.pendingAuthCount > 1" class="conv-status-count">{{ item.pendingAuthCount }}</span>
-          </span>
-          <span
-            v-else-if="item.isStreaming"
-            :class="['conv-status', 'streaming', { compact: isCompactConversation }]"
-            :title="$t('chatUi.generating')"
-          >
-            <span class="conv-status-dot"></span>
-            <template v-if="!isCompactConversation">{{ $t('chatUi.runningShort') }}</template>
-          </span>
-          <span
-            v-else-if="item.unreadCount > 0"
-            :class="['conv-status', 'unread', { compact: isCompactConversation }]"
-            :title="$t('chatUi.conversationCompletedReply')"
-          >
-            <span class="conv-status-dot"></span>
-            <template v-if="!isCompactConversation">{{ $t('chatUi.conversationCompleted') }}</template>
-          </span>
+          <ConversationActivityLabel v-if="!renaming && status !== 'idle'" :item="item" />
         </div>
         <span v-if="!isCompactConversation && variant !== 'agent'" class="conv-subtitle">
           <span v-if="groupType" class="conv-group-kind" :class="groupType">
@@ -277,12 +256,8 @@ watch(
   opacity: 0.62;
 }
 
-.conv-item.waitingAuth {
-  @apply [background:var(--app-warning-soft)];
-}
-
-.conv-item.waitingAuth.active {
-  background: color-mix(in srgb, var(--app-warning-soft) 55%, var(--app-accent-wash, color-mix(in srgb, var(--app-accent) 16%, transparent)));
+.conv-item:is(.needs-attention, .unread) .conv-title {
+  @apply font-semibold text-(--app-text-strong);
 }
 
 .conv-item.drop-before::after,
@@ -345,6 +320,9 @@ watch(
 .group-item { min-height:40px; padding:7px 8px; }
 .group-item .conv-title { font-size:13px; line-height:20px; }
 .group-item .conv-copy { flex-direction:row; align-items:center; gap:8px; }
+.group-item:is(.has-status, .mentioned) .conv-copy { flex-direction:column; align-items:stretch; gap:2px; }
+.group-item.mentioned.has-status .conv-title-row { flex-wrap:wrap; }
+.group-item.mentioned.has-status .conv-title-stack { flex-basis:55%; }
 .group-item .conv-title-row, .group-item .conv-title-stack { flex:1; min-width:0; }
 .group-item .conv-subtitle { flex:0 0 auto; gap:7px; }
 .conv-group-counts { gap:8px; font-size:12px; color:var(--ui-muted); }
@@ -448,7 +426,7 @@ watch(
   padding: 3px 6px 3px 8px;
 }
 
-.agent-item .conv-main:focus-visible {
+.conv-main:focus-visible {
   outline: 2px solid var(--app-accent);
   outline-offset: 2px;
   @apply rounded-[var(--ui-radius-sm)];
@@ -466,44 +444,11 @@ watch(
   @apply text-foreground;
 }
 
-/* Row actions are hover/focus-only: the active state just highlights the row
-   (wash + gradient bar) and never parks buttons on it. That also keeps the
-   scrim pill exactly as wide as the two visible buttons — showing it while
-   only the pin is expanded used to leak a raised strip past the collapsed
-   delete slot. */
-
-/* Status as plain light text, not a pill chip — the colored dot carries the
-   state, so a tinted capsule behind the label is visual noise. */
-.conv-status {
+.conv-status.mention {
+  @apply text-(--app-danger-strong) font-semibold text-ui-caption whitespace-nowrap;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  @apply text-ui-caption font-medium;
-  letter-spacing: normal;
-  flex-shrink: 0;
-}
-
-.conv-status.compact {
-  gap: 0;
-  min-width: 7px;
-}
-
-.conv-status.streaming {
-  @apply text-(--app-accent-strong);
-}
-
-.conv-status.auth {
-  @apply text-(--app-warning-strong);
-}
-
-.conv-status.unread {
-  @apply text-(--app-warning-strong);
-}
-
-/* "@-named, not opened yet" (online groups): red, and heavier than the other
-   states so it is picked out at a glance. It does not pulse: it waits. */
-.conv-status.mention {
-  @apply text-(--app-danger-strong) font-semibold;
 }
 
 .conv-status-dot {
@@ -512,39 +457,6 @@ watch(
   @apply rounded-[50%]; corner-shape: round;
   flex-shrink: 0;
   background: currentColor;
-}
-
-.conv-status.compact .conv-status-dot {
-  width: 6px;
-  height: 6px;
-}
-
-.conv-status.compact .conv-status-count {
-  margin-left: 4px;
-}
-
-.conv-status.streaming .conv-status-dot {
-  animation: pulse-dot 1.15s ease-in-out infinite;
-}
-
-.conv-status.auth .conv-status-dot {
-  animation: pulse-dot 1.45s ease-in-out infinite;
-}
-
-.conv-status-count {
-  @apply text-ui-caption;
-  opacity: 0.86;
-}
-
-@keyframes pulse-dot {
-  0%, 100% { transform: scale(0.85); opacity: 0.72; }
-  50% { transform: scale(1.15); opacity: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .conv-status-dot {
-    animation: none;
-  }
 }
 
 @media (max-width: 880px) {
@@ -562,7 +474,16 @@ watch(
 
 .conv-actions { opacity:0; pointer-events:none; }
 .conv-item:hover .conv-actions, .conv-item:focus-within .conv-actions { opacity:1; pointer-events:auto; }
+/* Keep the status in the row when actions appear, including the always
+   visible pin. The title yields space first, without changing row height. */
 .conversation-item-compact .conv-actions { position:absolute; right:6px; top:50%; transform:translateY(-50%); z-index:2; background:var(--ui-surface); }
+.conversation-item-compact.has-status:is(.pinned, :hover, :focus-within) .conv-actions {
+  position: static;
+  transform: none;
+  margin-block: -3px;
+  margin-right: -3px;
+  flex: none;
+}
 .conv-item.pinned .conv-actions { opacity:1; pointer-events:auto; }
 .conv-item.pinned:not(:hover):not(:focus-within) .conv-delete { display:none; }
 .conv-actions[data-slot="button-group"] .conv-delete:hover:not(:disabled) { background:#ef4444; color:#fff; }

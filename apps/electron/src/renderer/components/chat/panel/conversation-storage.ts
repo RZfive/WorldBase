@@ -273,6 +273,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
   async function saveConversationNow (
     conversationId: string,
     messages: ChatMessage[],
+    context: ReturnType<typeof captureContext> | undefined,
     saveOptions?: SaveConversationOptions
   ): Promise<void> {
     if (!window.electronAPI) return
@@ -280,9 +281,6 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     const existingConversation = conversations.value.find(conversation => conversation.id === conversationId)
     if (messages.length === 0 && !saveOptions?.titleOverride && !saveOptions?.allowEmpty && !existingConversation) return
 
-    const context = currentConversationId.value === conversationId
-      ? captureContext()
-      : backgroundContexts.get(conversationId)
     const firstUserMessage = messages.find(message => message.role === 'user')
     const titleText = getConversationTitleText(firstUserMessage, { attachmentTitle: formatAttachmentConversationTitle })
     const shouldKeepManualTitle = Boolean(existingConversation?.manualTitle && !saveOptions?.titleOverride)
@@ -396,15 +394,20 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     }
     if (checkpoint) queuedCheckpoints.set(conversationId, checkpoint)
     else queuedCheckpoints.delete(conversationId)
+    // Capture the owner before waiting. Reopening a finished chat sets its
+    // current id immediately, but its provider and workspace are still empty.
+    const context = currentConversationId.value === conversationId
+      ? captureContext()
+      : backgroundContexts.get(conversationId)
     // Start the first save synchronously. `saveConversationNow` applies the
     // optimistic catalog row before its first IPC await, so the caller sees a
     // new conversation in the same turn as the submitted message.
     const next = previous
       ? previous.catch(() => {}).then(() => {
           if (checkpoint && queuedCheckpoints.get(conversationId) === checkpoint) queuedCheckpoints.delete(conversationId)
-          return saveConversationNow(conversationId, checkpoint?.messages ?? messages, checkpoint?.options ?? saveOptions)
+          return saveConversationNow(conversationId, checkpoint?.messages ?? messages, context, checkpoint?.options ?? saveOptions)
         })
-      : saveConversationNow(conversationId, messages, saveOptions)
+      : saveConversationNow(conversationId, messages, context, saveOptions)
     saveQueues.set(conversationId, next)
     const settled = () => {
       if (saveQueues.get(conversationId) !== next) return
@@ -455,6 +458,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
 
   return {
     loadConversations,
+    getPendingConversationSave: (id: string) => saveQueues.get(id),
     renameConversation,
     rememberConversationContext,
     releaseConversationContext,

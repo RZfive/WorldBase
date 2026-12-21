@@ -1,7 +1,9 @@
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, shallowReactive, watch } from 'vue'
+import { loadConversationResults, saveConversationResults } from './conversation-results'
 import { computerUsePermissions } from '../../../utils/computer-use-permissions'
 import { loadCodingState } from './coding-status-storage'
 import { clearSteeringQueue } from './steering-queue'
+import type { BotAskUserPendingRequest } from '../../../../shared/bot-ask-user-types.js'
 import type { CodingDiffState, CodingStatus } from '../../../../shared/coding-status-types.js'
 import type {
   AgentDefinition,
@@ -28,6 +30,9 @@ export interface CodingRunActions {
   cancel: () => Promise<void>
   retry: () => Promise<void>
 }
+
+const conversationResults = shallowReactive(loadConversationResults())
+watch(conversationResults, saveConversationResults, { deep: false, flush: 'post' })
 
 export const sharedChatPanelState = {
   messages: ref<ChatMessage[]>([]),
@@ -66,6 +71,7 @@ export const sharedChatPanelState = {
   availableAgentGroups: ref<AgentGroupDefinition[]>([]),
   availableChannelBindings: ref<ChannelBinding[]>([]),
   longTermGoals: ref<LongTermGoalDefinition[]>([]),
+  botAskUserRequests: ref<BotAskUserPendingRequest[]>([]),
   botReportRequest: ref<{ taskId: string; reportId: string } | null>(null),
   longTermGoalSnapshot: ref<LongTermGoalSnapshot | null>(null),
   selectedLongTermGoalId: ref<string | null>(null),
@@ -89,7 +95,7 @@ export const sharedChatPanelState = {
   pendingAuthRequestsByConversation: reactive(new Map<string, AuthRequestPayload[]>()),
   pendingSudoPasswordRequestsByConversation: reactive(new Map<string, SudoPasswordRequestPayload[]>()),
   pendingAskUserRequestsByConversation: reactive(new Map<string, AskUserRequestPayload[]>()),
-  unreadConversationIds: reactive(new Set<string>()),
+  conversationResults,
   backgroundStreamMessages: new Map<string, BackgroundStreamState>(),
   activeCleanups: new Map<string, () => void>(),
   activeStreamSessionIds: reactive(new Map<string, string>()),

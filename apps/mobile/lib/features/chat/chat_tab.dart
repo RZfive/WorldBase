@@ -747,8 +747,19 @@ class _ChatTabState extends ConsumerState<ChatTab> {
   }
 
   Widget _buildMessageList(List<UiMessage> messages) {
+    final owner = _draft;
     return ChatTranscript(
       position: _draft.position,
+      onReachedEnd: () {
+        if (!mounted ||
+            _draft != owner ||
+            owner.loading ||
+            _remote ||
+            _scaffold.currentState?.isDrawerOpen == true) {
+          return;
+        }
+        ref.read(conversationActivitiesProvider.notifier).markRead(owner.id);
+      },
       lastUserMessage: messages.reversed
           .where((m) => m.role == 'user')
           .firstOrNull

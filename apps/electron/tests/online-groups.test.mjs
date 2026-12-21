@@ -1568,7 +1568,8 @@ test('the chat list offers the people of an online group to @-name, and marks a 
     activeProviderId: ref(''), selectedModel: ref(''), availableAgents: ref([]), availableAgentGroups: ref([conversation]),
     longTermGoals: ref([]), selectedLongTermGoalId: ref(null), selectedAgentId: ref(''),
     selectedGroupId: ref(onlineGroupConversationId(group.id)), selectedChannelBindingId: ref(''), currentConversationId: ref('chat-1'),
-    streamingConversationIds: new Set(), getPendingAuthCount: () => 0, getUnreadCount: () => 0,
+    streamingConversationIds: new Set(), pendingAuthRequestsByConversation: new Map(), pendingAskUserRequestsByConversation: new Map(),
+    pendingSudoPasswordRequestsByConversation: new Map(), conversationResults: new Map(),
     // Marks are kept under the group's own id, not the chat's.
     isGroupMentioned: id => {
       assert.equal(id, group.id, 'asked by the group id, not the chat id')

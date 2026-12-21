@@ -1,5 +1,7 @@
-import { reactive, ref, watch, type Ref } from 'vue'
+import { computed, reactive, ref, watch, type Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
+import { botWorkspaceId } from '../../../../shared/bot-workspace.js'
+import type { ConversationResult } from '../layout/conversation-activity'
 import type {
   BotCreationOptions,
   LongTermGoalChangeSet,
@@ -45,6 +47,8 @@ interface LongTermGoalStateOptions {
   longTermGoalSnapshot: Ref<LongTermGoalSnapshot | null>
   selectedLongTermGoalId: Ref<string | null>
   longTermGoalWorkspaceActive: Ref<boolean>
+  streamingConversationIds?: Set<string>
+  conversationResults?: Map<string, ConversationResult>
   activeProviderId: Ref<string>
   selectedModel: Ref<string>
   prepareGoalWorkspace: () => void
@@ -85,6 +89,8 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     longTermGoalSnapshot,
     selectedLongTermGoalId,
     longTermGoalWorkspaceActive,
+    streamingConversationIds,
+    conversationResults,
     activeProviderId,
     selectedModel,
     prepareGoalWorkspace,
@@ -92,6 +98,10 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
   } = options
 
   const streamingAdjust = ref<{ userContent: string; message: ChatMessage; images?: string[] } | null>(null)
+  // Navigation unmounts the visible desk while the host keeps replying.
+  const adjustments = new Map<string, NonNullable<typeof streamingAdjust.value>>()
+  const replyIds = new Map<string, string>()
+  const replyErrors = new Map<string, string>()
   const streamingCreate = ref<{ userContent: string; message: ChatMessage; images?: string[] } | null>(null)
   const streamingRun = ref<{ goalId: string; run: LongTermGoalRun } | null>(null)
   const streamingReplan = ref<{ goalId: string; message: ChatMessage } | null>(null)
@@ -111,14 +121,31 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     botError.value = error instanceof Error ? error.message : String(error)
   }
 
+  // The reply IPC can resolve before the updated snapshot arrives. An old
+  // conversation still visible in this desk must not acknowledge a new turn.
+  const readableBotConversationId = computed(() => {
+    const goalId = selectedLongTermGoalId.value
+    if (!goalId || !longTermGoalWorkspaceActive.value) return null
+    const id = botWorkspaceId(goalId)
+    const result = conversationResults?.get(id)
+    const snapshot = longTermGoalSnapshot.value
+    if (!result?.unread || !snapshot?.goals.some(goal => goal.id === goalId)) return null
+    if (result.outcome === 'failed') return botError.value ? id : null
+    const replyId = replyIds.get(goalId)
+    return snapshot.conversations.some(turn => turn.goalId === goalId && turn.role === 'assistant'
+      && (!replyId || turn.id === replyId)) ? id : null
+  })
+
   // Creating a goal and reading a chat both have a null goal id. Invalidate
   // pending work synchronously even when navigation happens in the same tick.
   watch([longTermGoalWorkspaceActive, selectedLongTermGoalId], () => {
-    botError.value = ''
+    const goalId = selectedLongTermGoalId.value
+    botError.value = goalId && conversationResults?.get(botWorkspaceId(goalId))?.outcome === 'failed'
+      ? replyErrors.get(goalId) || t('chatUi.streamFailedUnknown') : ''
     snapshotRequest++
     longTermGoalSnapshot.value = null
     goalAutoOpenRunId.value = null
-    streamingAdjust.value = null
+    streamingAdjust.value = goalId ? adjustments.get(goalId) ?? null : null
     streamingRun.value = null
     streamingReplan.value = null
     memoryCompaction.value = null
@@ -381,6 +408,11 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     if (!window.electronAPI?.deleteLongTermGoal) return
     const goalId = typeof goalOrId === 'string' ? goalOrId : goalOrId.id
     await window.electronAPI.deleteLongTermGoal(goalId)
+    adjustments.delete(goalId)
+    replyIds.delete(goalId)
+    replyErrors.delete(goalId)
+    streamingConversationIds?.delete(botWorkspaceId(goalId))
+    conversationResults?.delete(botWorkspaceId(goalId))
     longTermGoals.value = longTermGoals.value.filter(item => item.id !== goalId)
     if (selectedLongTermGoalId.value === goalId) {
       selectedLongTermGoalId.value = longTermGoals.value[0]?.id || null
@@ -653,7 +685,8 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
   }
 
   async function sendLongTermGoalMessage (goalId: string, content: string, images?: string[]): Promise<void> {
-    if (!window.electronAPI?.streamLongTermGoalMessage) return
+    if (!window.electronAPI?.streamLongTermGoalMessage || adjustments.has(goalId)) return
+    const id = botWorkspaceId(goalId)
     const normalizedImages = normalizeTurnImages(images)
     const streamId = generateId()
     const message = reactive<ChatMessage>({
@@ -662,19 +695,37 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
       speakerName: 'Bot',
       blocks: [createContentBlock('')]
     })
-    botError.value = ''
-    streamingAdjust.value = { userContent: content, message, ...(normalizedImages.length ? { images: normalizedImages } : {}) }
-    const adjustment = streamingAdjust.value
-    const result = await streamGoalConversation(message, streamId, () => normalizedImages.length
-      ? window.electronAPI!.streamLongTermGoalMessage!(goalId, content, streamId, normalizedImages)
-      : window.electronAPI!.streamLongTermGoalMessage!(goalId, content, streamId))
+    const adjustment = reactive({ userContent: content, message, ...(normalizedImages.length ? { images: normalizedImages } : {}) })
+    adjustments.set(goalId, adjustment)
+    replyIds.delete(goalId)
+    replyErrors.delete(goalId)
+    conversationResults?.delete(id)
+    streamingConversationIds?.add(id)
+    if (!selectedLongTermGoalId.value || selectedLongTermGoalId.value === goalId) {
+      botError.value = ''
+      streamingAdjust.value = adjustment
+    }
+    let result: LongTermGoalMessageResult | null = null
+    try {
+      result = await streamGoalConversation(message, streamId, () => normalizedImages.length
+        ? window.electronAPI!.streamLongTermGoalMessage!(goalId, content, streamId, normalizedImages)
+        : window.electronAPI!.streamLongTermGoalMessage!(goalId, content, streamId))
+    } catch (error) {
+      setAssistantErrorState(message, (error as Error).message, getMessageTextContent)
+    }
+    if (adjustments.get(goalId) !== adjustment) return
+    adjustments.delete(goalId)
+    streamingConversationIds?.delete(id)
+    if (streamingAdjust.value === adjustment) streamingAdjust.value = null
     if (result) {
       longTermGoals.value = longTermGoals.value.map(item => item.id === result.goal.id ? mergeGoalTitleState(result.goal, item) : item)
+      if (result.assistantTurn?.id) replyIds.set(goalId, result.assistantTurn.id)
+    } else {
+      const error = message.blocks?.findLast(block => block.kind === 'error')?.message || t('chatUi.streamFailedUnknown')
+      replyErrors.set(goalId, error)
+      if (selectedLongTermGoalId.value === goalId) botError.value = error
     }
-    if (streamingAdjust.value === adjustment) {
-      if (!result) botError.value = message.blocks?.findLast(block => block.kind === 'error')?.message || t('chatUi.streamFailedUnknown')
-      streamingAdjust.value = null
-    }
+    conversationResults?.set(id, { outcome: result ? 'completed' : 'failed', unread: true })
     await loadLongTermGoalSnapshot(goalId)
   }
 
@@ -802,6 +853,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
 
   return {
     answerLongTermGoalIntervention,
+    readableBotConversationId,
     startingBotIds,
     botError,
     confirmingCreation,

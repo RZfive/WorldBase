@@ -104,7 +104,7 @@ function createStreamFixture (context, groupId = 'room', surfaces = {}) {
     activeCleanups,
     activeGroupSessionIds: new Set(),
     backgroundStreamMessages: new Map(),
-    unreadConversationIds: new Set(),
+    conversationResults: new Map(),
     codingStatusByConversation: new Map(),
     codingDiffByConversation: new Map(),
     resolveAssistantSpeaker: () => ({ speakerName: 'Member', speakerIcon: '🎨' }),
@@ -113,7 +113,7 @@ function createStreamFixture (context, groupId = 'room', surfaces = {}) {
       saves.push(JSON.parse(JSON.stringify(snapshot)))
     },
     resetTransientStreamState: () => {},
-    clearPendingAskUserRequests: () => {}
+    clearPendingRequests: () => {}
   }
   const sender = createChatMessageSender(options)
   return {

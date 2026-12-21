@@ -85,7 +85,6 @@ export function disposeSideChat (tabId: string): void {
   if (shared.activeComputerUseConversationId.value === tabId) shared.activeComputerUseConversationId.value = null
   shared.streamingConversationIds.delete(tabId)
   clearSideChatRequests(tabId)
-  shared.unreadConversationIds.delete(tabId)
   shared.codingStatusByConversation.delete(tabId)
   shared.codingDiffByConversation.delete(tabId)
   for (const file of state.pendingFiles.value) {
@@ -135,7 +134,6 @@ export function useSideChat (tabId: string, host: SideChatHost) {
     getActivePageContext: () => null,
     isDeletingConversation: () => !isActive() || main.isDeletingConversation(main.currentConversationId.value),
     setConversationTarget: () => {},
-    clearPendingAskUserRequests: () => clearSideChatRequests(tabId),
     resetTransientStreamState: () => { state.filePreview.value = emptyPreview() }
   })
 

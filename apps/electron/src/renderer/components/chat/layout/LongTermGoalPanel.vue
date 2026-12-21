@@ -36,6 +36,7 @@ interface ProviderItem {
 const props = defineProps<{
   goal: LongTermGoalDefinition | null
   snapshot: LongTermGoalSnapshot | null
+  hasUnreadReply?: boolean
   autoOpenCreate?: boolean
   loading?: boolean
   providers?: ProviderItem[]
@@ -144,6 +145,17 @@ const activeDialog = ref<DialogKind>(null)
 const activeRunId = ref<string | null>(null)
 const activeInterventionId = ref<string | null>(null)
 const settingsOpen = ref(false)
+const messageListRef = ref<{ readingLatest: boolean; scrollToBottom: () => void } | null>(null)
+const readingLatest = computed(() => view.value === 'chat' && !activeDialog.value && !settingsOpen.value
+  && !(compact.value && detailsOpen.value) && (Boolean(props.error) || messageListRef.value?.readingLatest === true))
+
+function showLatest () {
+  talk()
+  void nextTick(() => messageListRef.value?.scrollToBottom())
+}
+
+defineExpose({ readingLatest, showLatest })
+
 type ExtendedBotSettings = {
   localAgentWriteEnabled?: boolean
   extraWorkspaceFolders?: LongTermGoalDefinition['extraWorkspaceFolders']
@@ -382,7 +394,7 @@ watch(
     detailsOpen.value = false
     menuOpen.value = false
     view.value = 'chat'
-    lastRunOnOpen.value = props.goal?.lastRunAt || ''
+    lastRunOnOpen.value = props.hasUnreadReply ? '' : props.goal?.lastRunAt || ''
     showDraftHistory.value = false
   },
   { immediate: true }
@@ -841,7 +853,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
           <p>{{ t('chatUi.botDesk.createIntro') }}</p>
         </div>
         <div v-else-if="!goal || view === 'chat'" ref="chatViewport" class="chat">
-          <MessageList v-if="!goal || adjustMessages.length || pendingCount" :messages="goal ? adjustMessages : createMessages"
+          <MessageList v-if="!goal || adjustMessages.length || pendingCount" ref="messageListRef" :messages="goal ? adjustMessages : createMessages"
             :file-preview="filePreview" :is-loading="busy" assistant-icon="svg:bot" :assistant-name="goal?.title || 'Bot'"
             @open-link="emit('open-link', $event)" @open-file-path="emit('open-file-path', $event)">
             <template #followup>

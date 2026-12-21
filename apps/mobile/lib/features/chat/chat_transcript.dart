@@ -29,18 +29,35 @@ class ChatTranscript extends StatefulWidget {
   State<ChatTranscript> createState() => _ChatTranscriptState();
 }
 
-class _ChatTranscriptState extends State<ChatTranscript> {
+class _ChatTranscriptState extends State<ChatTranscript>
+    with WidgetsBindingObserver {
   late final _scroll = ScrollController(
     initialScrollOffset: widget.position.offset ?? 0,
     keepScrollOffset: false,
   );
   bool _scheduled = false;
   bool _reading = false;
+  bool _current = false;
 
   @override
   void initState() {
     super.initState();
-    _follow();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _current = ModalRoute.isCurrentOf(context) != false;
+    if (_current) _follow();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _follow();
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
   }
 
   @override
@@ -71,7 +88,11 @@ class _ChatTranscriptState extends State<ChatTranscript> {
       }
       // A lazy list may still be computing its real extent after a jump.
       // Only a visible tail can acknowledge a read, not a cached last row.
-      if (position.extentAfter <= .5 && widget.position.offset == null) {
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (position.extentAfter <= .5 &&
+          widget.position.offset == null &&
+          _current &&
+          (lifecycle == null || lifecycle == AppLifecycleState.resumed)) {
         widget.onReachedEnd?.call();
       }
     });
@@ -99,6 +120,7 @@ class _ChatTranscriptState extends State<ChatTranscript> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _scroll.dispose();
     super.dispose();
   }

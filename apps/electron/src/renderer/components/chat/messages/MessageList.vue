@@ -895,7 +895,7 @@ watch(messageStream,(element,previous)=>{
   if(previous) containerObserver?.unobserve(previous)
   if(element) containerObserver?.observe(element)
 },{flush:'post'})
-defineExpose({ scrollToBottom })
+defineExpose({ scrollToBottom, readingLatest: computed(() => viewportVisible.value && atBottom.value) })
 
 onUnmounted(() => {
   document.removeEventListener('click', hideSelectionCopyMenu)

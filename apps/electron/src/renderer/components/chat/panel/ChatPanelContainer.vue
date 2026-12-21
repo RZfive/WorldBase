@@ -9,6 +9,8 @@ import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConversationSidebar from '../layout/ConversationSidebar.vue'
+import ConversationActivityLabel from '../layout/ConversationActivityLabel.vue'
+import { conversationStatus, countActivity, type ConversationActivity } from '../layout/conversation-activity'
 import WorkspaceFoldersDialog from '../layout/WorkspaceFoldersDialog.vue'
 import ConversationOrganizeDialog from '../layout/ConversationOrganizeDialog.vue'
 import OnlineGroupsDialog from '../layout/OnlineGroupsDialog.vue'
@@ -108,6 +110,8 @@ const props = withDefaults(defineProps<ChatPanelProps>(), { visible: true })
 const emit = defineEmits<ChatPanelEmit>()
 const { t } = useI18n()
 const pageInteractive = providePageInteraction(() => props.visible !== false)
+const botPanelRef = ref<{ readingLatest: boolean; showLatest: () => void } | null>(null)
+const messageListRef = ref<{ $el?: HTMLElement; scrollToBottom?: () => void; readingLatest: boolean } | null>(null)
 
 const autoFocusedCodingDiff = new Set<string>()
 watch(() => [...sharedChatPanelState.streamingConversationIds], () => {
@@ -303,6 +307,8 @@ const {
   uploadFeedback,
   addAttachments
 } = useChatPanel(props, {
+  isReadingLatest: () => pageInteractive.value && messageListRef.value?.readingLatest === true,
+  isReadingBotLatest: () => pageInteractive.value && !!botPanelRef.value?.readingLatest,
   onContextConsumed: () => emit('contextConsumed')
 })
 
@@ -769,7 +775,6 @@ const CONVERSATION_SIDEBAR_COLLAPSE_STORAGE_KEY = 'chat-conversation-sidebar-col
 // The composer ref is also used by the shell to focus the textarea when a
 // workspace surface asks for input. Keep the ref at the component boundary;
 // layout sizing is intentionally handled by normal flex flow below.
-const messageListRef = ref<{ $el?: HTMLElement; scrollToBottom?: () => void } | null>(null)
 const chatPanelRef = ref<HTMLElement | null>(null)
 const chatPanelWidth = ref(0)
 const shellWidth = ref(0)
@@ -866,53 +871,58 @@ const collapsedCapsuleIcon = computed(() => {
   return 'bubble'
 })
 
-type CapsuleFlyoutRowStatus = 'idle' | 'streaming' | 'auth' | 'unread' | 'mentioned'
-type CapsuleFlyoutRow = { id: string; title: string; active: boolean; status: CapsuleFlyoutRowStatus; onlineGroup?: boolean }
+const capsuleCounts = computed(() => countActivity(
+  agentSidebarItems.value, groupSidebarItems.value, longTermGoalSidebarItems.value, conversationSidebarItems.value
+))
+const capsuleIndicator = computed(() => {
+  const { attention, unread, running } = capsuleCounts.value
+  return attention ? 'attention' : unread ? 'unread' : running ? 'running' : null
+})
+const capsuleSummary = computed(() => capsuleIndicator.value
+  ? t('chatUi.conversationActivity.summary', capsuleCounts.value) : '')
+
+function capsuleRow (item: ConversationActivity & {
+  id: string; title: string; isActive: boolean; mentioned?: boolean; groupType?: string
+}) {
+  return {
+    id: item.id, title: item.title, active: item.isActive,
+    status: item.mentioned ? 'mentioned' : conversationStatus(item),
+    activity: item,
+    onlineGroup: item.groupType === 'online'
+  }
+}
 type CapsuleFlyoutSection = {
   key: 'agents' | 'groups' | 'goals' | 'conversations'
   label: string
-  rows: CapsuleFlyoutRow[]
+  rows: ReturnType<typeof capsuleRow>[]
 }
 
 const capsuleFlyoutSections = computed<CapsuleFlyoutSection[]>(() => {
-  const statusOf = (item: { isStreaming: boolean; pendingAuthCount: number; unreadCount: number; mentioned?: boolean }): CapsuleFlyoutRowStatus => {
-    if (item.mentioned) return 'mentioned'
-    if (item.pendingAuthCount > 0) return 'auth'
-    if (item.isStreaming) return 'streaming'
-    if (item.unreadCount > 0) return 'unread'
-    return 'idle'
-  }
   const sections: CapsuleFlyoutSection[] = []
   if (agentSidebarItems.value.length > 0) {
     sections.push({
       key: 'agents',
       label: 'Agent',
-      rows: agentSidebarItems.value.map(item => ({ id: item.id, title: item.title, active: item.isActive, status: statusOf(item) }))
+      rows: agentSidebarItems.value.map(capsuleRow)
     })
   }
   if (groupSidebarItems.value.length > 0) {
     sections.push({
       key: 'groups',
       label: t('chatUi.groups'),
-      rows: groupSidebarItems.value.map(item => ({
-        id: item.id,
-        title: item.title,
-        active: item.isActive,
-        status: statusOf(item),
-        onlineGroup: item.groupType === 'online'
-      }))
+      rows: groupSidebarItems.value.map(capsuleRow)
     })
   }
   if (longTermGoalSidebarItems.value.length > 0) {
     sections.push({
       key: 'goals',
       label: t('chatUi.longTermGoalsShort'),
-      rows: longTermGoalSidebarItems.value.map(item => ({ id: item.id, title: item.title, active: item.isActive, status: statusOf(item) }))
+      rows: longTermGoalSidebarItems.value.map(capsuleRow)
     })
   }
   if (conversationSidebarItems.value.length > 0) {
     const mode = sidebarGroupingMode.value
-    const toRows = (items: SidebarConversationItem[]) => items.map(item => ({ id: item.id, title: item.title, active: item.isActive, status: statusOf(item) }))
+    const toRows = (items: SidebarConversationItem[]) => items.map(capsuleRow)
     if (mode === 'project') {
       const groups = buildConversationProjectGroups(conversationSidebarItems.value, projectIndex.value, {
         ungrouped: t('chatUi.groupUngrouped'),
@@ -948,11 +958,20 @@ const capsuleFlyoutSections = computed<CapsuleFlyoutSection[]>(() => {
 
 const hasCapsuleFlyoutRows = computed(() => capsuleFlyoutSections.value.some(section => section.rows.length > 0))
 
-function openCapsuleFlyoutRow (key: CapsuleFlyoutSection['key'], id: string): void {
+function openSidebarRow (key: CapsuleFlyoutSection['key'], id: string): void {
+  const conversationId = key === 'agents' ? agentSidebarItems.value.find(item => item.id === id)?.conversationId
+    : key === 'groups' ? groupSidebarItems.value.find(item => item.id === id)?.conversationId
+      : key === 'conversations' ? id : null
+  if (conversationId && conversationId === currentConversationId.value && sharedChatPanelState.conversationResults.get(conversationId)?.unread) {
+    messageListRef.value?.scrollToBottom?.()
+  }
   if (key === 'agents') void openAgentWorkspaceConversation(id)
   else if (key === 'groups') void openGroupWorkspaceConversation(id)
-  else if (key === 'goals') void openLongTermGoal(id)
-  else void loadConversation(id)
+  else if (key === 'goals') {
+    const goal = longTermGoalSidebarItems.value.find(item => item.id === id)
+    if (goal?.isActive && (goal.unreadCount || goal.needsUserInput)) botPanelRef.value?.showLatest()
+    else void openLongTermGoal(id)
+  } else void loadConversation(id)
 }
 
 // ── Sidebar grouping (time / project / folders) ────────────────────────────
@@ -2491,13 +2510,13 @@ watch(
           @new-conversation="newConversation"
           @new-long-term-goal="startLongTermGoalCreation"
           @toggle-collapse="toggleConversationSidebar"
-          @select-conversation="loadConversation"
-          @open-agent="openAgentWorkspaceConversation"
+          @select-conversation="openSidebarRow('conversations', $event)"
+          @open-agent="openSidebarRow('agents', $event)"
           @new-agent="emit('openSettings', 'agent-workspace', { createAgent: true })"
           @manage-agents="emit('openSettings', 'agent-workspace')"
-          @open-group="openGroupWorkspaceConversation"
+          @open-group="openSidebarRow('groups', $event)"
           @open-online-groups="onlineGroupsOpen = true"
-          @open-long-term-goal="openLongTermGoal"
+          @open-long-term-goal="openSidebarRow('goals', $event)"
           @delete-long-term-goal="deleteLongTermGoalById"
           @delete-conversation="deleteConversation"
           @rename-conversation="renameConversation"
@@ -2520,13 +2539,15 @@ watch(
             <UiButton variant="ghost" size="icon-sm"
               class="conversation-capsule-btn"
               type="button"
-              :aria-label="$t('chatUi.expandConversationList')"
+              :aria-label="[$t('chatUi.expandConversationList'), capsuleSummary].filter(Boolean).join(' · ')"
+              :title="capsuleSummary || $t('chatUi.expandConversationList')"
               @click="toggleConversationSidebar"
             >
               <SidebarIcon name="panel" :size="14" />
             </UiButton>
             <span class="conversation-capsule-av" aria-hidden="true">
               <SidebarIcon :name="collapsedCapsuleIcon" :size="12" />
+              <span v-if="capsuleIndicator" :class="['capsule-indicator', capsuleIndicator]" />
             </span>
             <UiButton variant="ghost" size="icon-sm"
               class="conversation-capsule-new"
@@ -2543,8 +2564,8 @@ watch(
           <div class="capsule-flyout-head" aria-hidden="true">{{ $t('chatUi.quickSwitch') }}</div>
           <div class="capsule-flyout-body">
             <section
-              v-for="section in capsuleFlyoutSections"
-              :key="section.key"
+              v-for="(section, index) in capsuleFlyoutSections"
+              :key="section.key + index"
               class="capsule-flyout-section"
             >
               <div class="capsule-flyout-label" aria-hidden="true">{{ section.label }}</div>
@@ -2554,10 +2575,11 @@ watch(
                 :class="['capsule-flyout-row', { active: row.active }]"
                 type="button"
                 :title="row.title"
-                @click="openCapsuleFlyoutRow(section.key, row.id)"
+                @click="openSidebarRow(section.key, row.id)"
               >
-                <span :class="['capsule-flyout-dot', row.status]" aria-hidden="true"></span>
+                <span v-if="row.status === 'idle' || row.status === 'mentioned'" :class="['capsule-flyout-dot', row.status]" aria-hidden="true"></span>
                 <span class="capsule-flyout-title">{{ row.title }}</span>
+                <ConversationActivityLabel v-if="row.status !== 'idle'" :item="row.activity" />
                 <span v-if="row.onlineGroup" class="capsule-flyout-online">{{ $t('onlineGroups.onlineBadge') }}</span>
               </UiButton>
             </section>
@@ -2648,7 +2670,9 @@ watch(
       <div class="chat-main">
         <LongTermGoalPanel
           v-if="goalMode"
+          ref="botPanelRef"
           :goal="currentLongTermGoal"
+          :has-unread-reply="longTermGoalSidebarItems.some(item => item.isActive && item.unreadCount)"
           :auto-open-create="longTermGoalWorkspaceActive && !currentLongTermGoal"
           :snapshot="longTermGoalSnapshot"
           :providers="providers"
@@ -3172,6 +3196,7 @@ watch(
 }
 
 .conversation-capsule-av {
+  position: relative;
   width: 22px;
   height: 22px;
   @apply rounded-sm;
@@ -3303,29 +3328,19 @@ watch(
   background: color-mix(in srgb, var(--app-text-faint) 55%, transparent);
 }
 
-.capsule-flyout-dot.streaming {
-  @apply [background:var(--app-accent-strong)];
-  animation: capsule-flyout-pulse 1.15s ease-in-out infinite;
+.capsule-indicator {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  background: var(--app-warning);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--ui-field);
 }
-
-.capsule-flyout-dot.auth {
-  @apply [background:var(--app-warning-strong)];
-  animation: capsule-flyout-pulse 1.45s ease-in-out infinite;
-}
-
-/* Someone @-named this person in the group; same red as the mark in the list. */
-.capsule-flyout-dot.mentioned {
-  @apply [background:var(--app-danger-strong)];
-}
-
-.capsule-flyout-dot.unread {
-  @apply [background:var(--app-warning-strong)];
-}
-
-@keyframes capsule-flyout-pulse {
-  0%, 100% { transform: scale(0.85); opacity: 0.72; }
-  50% { transform: scale(1.15); opacity: 1; }
-}
+.capsule-indicator.unread { background: var(--app-success); }
+.capsule-indicator.running { background: var(--app-accent-strong); }
+.capsule-flyout-dot.mentioned { background: var(--app-danger); }
 
 .capsule-flyout-empty {
   padding: 14px 10px 16px;
@@ -3364,10 +3379,6 @@ watch(
     transform: translateY(-50%);
   }
 
-  .capsule-flyout-dot.streaming,
-  .capsule-flyout-dot.auth {
-    animation: none;
-  }
 }
 
 .chat-panel {

@@ -75,6 +75,7 @@ const snapshot: DailySuggestionSnapshot = {
   weekTheme: 'automation', lastGeneration: null, generating: false, providerMissing: false
 };
 import ConversationSidebar from '../../src/renderer/components/chat/layout/ConversationSidebar.vue';
+import type { ConversationActivity } from '../../src/renderer/components/chat/layout/conversation-activity';
 import WorkspaceFoldersDialog from '../../src/renderer/components/chat/layout/WorkspaceFoldersDialog.vue';
 import { useConversationProjectGroupNames } from '../../src/renderer/components/chat/layout/useConversationSidebarGrouping';
 import ConversationSidebarItemCard from '../../src/renderer/components/chat/layout/ConversationSidebarItemCard.vue';
@@ -175,10 +176,23 @@ const search = ref('');
 const events = ref({pin:0,delete:0,send:0,stop:0});
 const sidebarItem = {id:'ui-conversation',title:'你好',subtitle:'',searchText:'',icon:'',isActive:true,isStreaming:false,pendingAuthCount:0,unreadCount:0};
 const sidebarProject = { id: 'ui-project', name: 'Sidebar project' };
+const sidebarTitles = ['首页改版需求确认', '更新项目依赖', '整理本周会议纪要', '设计产品演示稿', '检查工作区权限', '导出数据看板', '比较两版配色', '安装开发工具', '同步项目进度', '优化移动端排版'];
+const sidebarStart = Date.now();
+const sidebarActivity: Partial<ConversationActivity>[] = [
+  { isStreaming:true, pendingAuthCount:2, pending:{ask:2} },
+  { isStreaming:true, pendingAuthCount:1, pending:{auth:1} },
+  { unreadCount:1, outcome:'completed' },
+  { isStreaming:true },
+  { isStreaming:true, pendingAuthCount:1, pending:{reviewing:1} },
+  { outcome:'failed', unreadCount:1 },
+  { outcome:'stopped' },
+  { isStreaming:true, pendingAuthCount:1, pending:{password:1} }
+];
 const sidebarItems = ref(Array.from({ length: 60 }, (_, index) => ({
-  ...sidebarItem,
+  ...sidebarItem, ...sidebarActivity[index],
   id: `ui-conversation-${index}`,
-  title: `Conversation ${index + 1}`,
+  title: sidebarTitles[index] || `Conversation ${index + 1}`,
+  createdAt: new Date(sidebarStart - index).toISOString(),
   isActive: index === 0,
   projectId: index === 0 ? sidebarProject.id : undefined,
   workspaceRootPath: index === 1 ? '/tmp/frontend' : undefined,

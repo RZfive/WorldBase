@@ -7,12 +7,14 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'chat_attachments.dart';
+import 'conversation_activity.dart';
 import 'harness_client.dart';
 import 'harness_ffi.dart';
 import 'subagent_progress.dart';
 
 export 'harness_client.dart';
 export 'chat_attachments.dart';
+export 'conversation_activity.dart';
 export 'subagent_progress.dart';
 
 export 'harness_client.dart'
@@ -519,6 +521,9 @@ class ChatController extends Notifier<List<UiMessage>> {
   String get _currentConversationId =>
       ref.read(currentConversationProvider)?.id ?? _draftConversationId;
 
+  ConversationActivities get _activities =>
+      ref.read(conversationActivitiesProvider.notifier);
+
   bool get busy => isConversationRunning(_currentConversationId);
   String? get activeStreamId => _conversationStreamIds[_currentConversationId];
   bool get activeReasoningFallback =>
@@ -695,6 +700,7 @@ class ChatController extends Notifier<List<UiMessage>> {
   }
 
   void _removeConversationCache(String conversationId) {
+    _activities.setTurn(conversationId, null);
     _conversationMessages.remove(conversationId);
     if (_currentConversationId == conversationId) startNewConversation();
   }
@@ -742,6 +748,9 @@ class ChatController extends Notifier<List<UiMessage>> {
       _removeConversationCache(conversationId);
     } catch (_) {
       _deletedConversationIds.remove(conversationId);
+      if (wasRunning) {
+        _activities.setTurn(conversationId, ConversationActivity.stopped);
+      }
       if (cached != null) _conversationMessages[conversationId] = cached;
       if (wasSelected && selected != null) {
         ref.read(currentConversationProvider.notifier).set(selected);
@@ -911,6 +920,7 @@ class ChatController extends Notifier<List<UiMessage>> {
     target.text = target.imageStatus == 'done'
         ? '图片生成完成 · ${target.imageEntries.length} 张'
         : '正在生成图片 · ${target.imageEntries.length}${target.imageExpected > 0 ? '/${target.imageExpected}' : ''}';
+    _updateImageActivity(conversationId, target);
     _publishMessages(conversationId, messages);
   }
 
@@ -928,6 +938,12 @@ class ChatController extends Notifier<List<UiMessage>> {
       return false;
     }
     _startingConversationIds.add(initialConversationId);
+    if (conversation != null) {
+      _activities.setTurn(
+        initialConversationId,
+        ConversationActivity.generating,
+      );
+    }
     _publishRuntimeChange(initialConversationId);
 
     final client = HarnessClient.instance;
@@ -964,6 +980,7 @@ class ChatController extends Notifier<List<UiMessage>> {
         conversationId = conversation.id;
         _startingConversationIds.remove(_draftConversationId);
         _startingConversationIds.add(conversationId);
+        _activities.setTurn(conversationId, ConversationActivity.generating);
         final keepSelected = onCreated?.call(conversation) ?? true;
         if (keepSelected && ref.read(currentConversationProvider) == null) {
           ref.read(currentConversationProvider.notifier).set(conversation);
@@ -1034,9 +1051,21 @@ class ChatController extends Notifier<List<UiMessage>> {
             onError: (Object error) {
               if (_streamConversationIds[streamId] != conversationId) return;
               _replacePending(conversationId, '⚠️ $error');
-              _finishChatStream(streamId, conversationId);
+              _finishChatStream(
+                streamId,
+                conversationId,
+                ConversationActivity.failed,
+              );
             },
-            onDone: () => _finishChatStream(streamId, conversationId),
+            onDone: () {
+              if (_streamConversationIds[streamId] != conversationId) return;
+              _replacePending(conversationId, '⚠️ 对话连接提前结束');
+              _finishChatStream(
+                streamId,
+                conversationId,
+                ConversationActivity.failed,
+              );
+            },
           );
       _chatSubscriptions[streamId] = sub;
       _publishRuntimeChange(conversationId);
@@ -1046,6 +1075,9 @@ class ChatController extends Notifier<List<UiMessage>> {
         ..remove(initialConversationId)
         ..remove(conversationId);
       if (_deletedConversationIds.contains(conversationId)) return false;
+      if (conversationId != _draftConversationId) {
+        _activities.setTurn(conversationId, ConversationActivity.failed);
+      }
       // Conversation creation can fail before a pending bubble exists.
       // `_replacePending` is a no-op in that case; keep the error visible.
       final messages = _messagesFor(conversationId);
@@ -1077,6 +1109,8 @@ class ChatController extends Notifier<List<UiMessage>> {
       return;
     }
     switch (frame.kind) {
+      case 'permission_request' || 'permission_resolved' || 'host_request':
+        _activities.handleRequest(conversationId, frame);
       case 'reasoning_fallback':
         if (_reasoningFallbackStreams.add(frame.streamId) &&
             conversationId == _currentConversationId) {
@@ -1178,13 +1212,21 @@ class ChatController extends Notifier<List<UiMessage>> {
           conversationId,
           frame.kind == 'error' ? '⚠️ ${frame.data['message'] ?? '出错了'}' : null,
         );
-        _finishChatStream(frame.streamId, conversationId);
+        _finishChatStream(
+          frame.streamId,
+          conversationId,
+          ConversationActivity.terminal(frame),
+        );
       default:
         break;
     }
   }
 
-  void _finishChatStream(String streamId, String conversationId) {
+  void _finishChatStream(
+    String streamId,
+    String conversationId,
+    ConversationActivity activity,
+  ) {
     if (_streamConversationIds[streamId] != conversationId) return;
     _streamConversationIds.remove(streamId);
     _reasoningFallbackStreams.remove(streamId);
@@ -1200,7 +1242,54 @@ class ChatController extends Notifier<List<UiMessage>> {
       }
     }
     _chatSubscriptions.remove(streamId)?.cancel();
+    _activities.setTurn(
+      conversationId,
+      activity == ConversationActivity.unread
+          ? _outputActivity(conversationId)
+          : activity,
+    );
     _publishRuntimeChange(conversationId);
+  }
+
+  // The assistant can finish its text while the images it requested are
+  // still queued. Only the latest user turn controls the history badge.
+  ConversationActivity _outputActivity(String id) {
+    var hasOutput = false;
+    var imageFailed = false;
+    for (final message in _messagesFor(id).reversed) {
+      if (message.role == 'user') break;
+      if (message.imageStatus == 'waiting' || message.imageStatus == 'queued') {
+        return ConversationActivity.generating;
+      }
+      if (message.imageStatus == 'error') imageFailed = true;
+      if (message.isError || message.isSubagentCall) continue;
+      if (message.attachments.isNotEmpty ||
+          message.imageEntries.isNotEmpty ||
+          ((message.role == 'assistant' ||
+                  message.toolPhase == ToolPhase.completed) &&
+              message.text.trim().isNotEmpty)) {
+        hasOutput = true;
+      }
+    }
+    return hasOutput && !imageFailed
+        ? ConversationActivity.unread
+        : ConversationActivity.failed;
+  }
+
+  void _updateImageActivity(String id, UiMessage image) {
+    if (isConversationRunning(id)) return;
+    final current = ref.read(conversationActivitiesProvider)[id];
+    if (current == ConversationActivity.stopped ||
+        current == ConversationActivity.failed) {
+      return;
+    }
+    for (final message in _messagesFor(id).reversed) {
+      if (message.role == 'user') return;
+      if (message == image) {
+        _activities.setTurn(id, _outputActivity(id));
+        return;
+      }
+    }
   }
 
   void _appendToLastAssistant(String conversationId, String delta) {
@@ -1436,6 +1525,7 @@ class ChatController extends Notifier<List<UiMessage>> {
     if (message == null || message.imageStatus != 'queued') return;
     message.imageStatus = 'waiting';
     message.text = '正在准备图片生成…';
+    _updateImageActivity(conversationId, message);
     _publishMessages(conversationId, [...messages]);
     final requests = await HarnessClient.instance.drainStudioTasks();
     if (requests.isEmpty) {
@@ -1671,6 +1761,7 @@ class ChatController extends Notifier<List<UiMessage>> {
         message.imageStatus = 'error';
         message.isError = true;
         message.text = '图片生成失败：$error';
+        _updateImageActivity(conversationId, message);
         _publishMessages(conversationId, [...messages]);
         return;
       }
@@ -1692,6 +1783,7 @@ class ChatController extends Notifier<List<UiMessage>> {
       message.imageStatus = 'waiting';
       message.isError = false;
       message.text = '正在生成图片…';
+      _updateImageActivity(conversationId, message);
       _publishMessages(conversationId, [...messages]);
       return;
     }
@@ -1720,6 +1812,7 @@ class ChatController extends Notifier<List<UiMessage>> {
       message.text = message.imageStatus == 'done'
           ? '图片生成完成 · ${message.imageEntries.length} 张'
           : '正在生成图片 · ${message.imageEntries.length}${message.imageExpected > 0 ? '/${message.imageExpected}' : ''}';
+      _updateImageActivity(conversationId, message);
       _publishMessages(conversationId, [...messages]);
       return;
     }
@@ -1755,6 +1848,7 @@ class ChatController extends Notifier<List<UiMessage>> {
         message.isError = true;
         message.text = '图片生成未返回结果';
       }
+      _updateImageActivity(conversationId, message);
       _publishMessages(conversationId, [...messages]);
       return;
     }
@@ -1792,6 +1886,7 @@ class ChatController extends Notifier<List<UiMessage>> {
         message.isError = true;
         message.text = '图片生成未返回结果';
       }
+      _updateImageActivity(imageTarget.conversationId, message);
       _publishMessages(imageTarget.conversationId, [...messages]);
       return;
     }
@@ -1805,9 +1900,14 @@ class ChatController extends Notifier<List<UiMessage>> {
       streamId: streamId,
       conversationId: conversation?.id,
     );
+    if (_conversationStreamIds[conversationId] != streamId) return;
     _replacePending(conversationId);
     _startingConversationIds.remove(conversationId);
-    if (streamId != null) _finishChatStream(streamId, conversationId);
+    if (streamId != null) {
+      _finishChatStream(streamId, conversationId, ConversationActivity.stopped);
+    } else if (conversation != null) {
+      _activities.setTurn(conversationId, ConversationActivity.stopped);
+    }
   }
 
   void clear() => startNewConversation();
@@ -1838,6 +1938,7 @@ class ChatController extends Notifier<List<UiMessage>> {
 
   @visibleForTesting
   void startConversationRunForTesting(String conversationId, String streamId) {
+    _activities.setTurn(conversationId, ConversationActivity.generating);
     _assistantCheckpoints.remove(conversationId);
     _conversationStreamIds[conversationId] = streamId;
     _streamConversationIds[streamId] = conversationId;
@@ -2475,6 +2576,7 @@ class GroupChatController extends Notifier<List<UiMessage>> {
   String _assistantCheckpoint = '';
   bool _receivedReply = false;
   bool _terminalReceived = false;
+  bool _stopping = false;
   bool _running = false;
   void Function()? _release;
   bool get _busy => _running;
@@ -2497,6 +2599,13 @@ class GroupChatController extends Notifier<List<UiMessage>> {
 
   GroupSession? get session => _session;
   bool get busy => _busy;
+
+  void _showActivity(ConversationActivity activity) {
+    final id = _session?.conversationId;
+    if (id != null && ref.mounted) {
+      ref.read(conversationActivitiesProvider.notifier).setTurn(id, activity);
+    }
+  }
 
   Future<void> openRoom(String groupId) async {
     if (_busy) return;
@@ -2548,12 +2657,21 @@ class GroupChatController extends Notifier<List<UiMessage>> {
 
   Future<void> stop() async {
     final id = _activeStreamId;
-    if (id != null) await HarnessClient.instance.abortChat(streamId: id);
+    if (id == null) return;
+    _stopping = true;
+    try {
+      await HarnessClient.instance.abortChat(streamId: id);
+    } catch (_) {
+      _stopping = false;
+      rethrow;
+    }
   }
 
   Future<bool> send(String text) async {
     if (_busy || text.trim().isEmpty || _session == null) return false;
     _busy = true;
+    _showActivity(ConversationActivity.generating);
+    _stopping = false;
     _latestNotice = null;
     _assistantBuffer = '';
     _assistantCheckpoint = '';
@@ -2598,6 +2716,7 @@ class GroupChatController extends Notifier<List<UiMessage>> {
           );
       return true;
     } catch (error) {
+      _showActivity(ConversationActivity.failed);
       _busy = false;
       _activeStreamId = null;
       state = [
@@ -2616,6 +2735,12 @@ class GroupChatController extends Notifier<List<UiMessage>> {
   void _handleFrame(EventFrame frame) {
     if (_terminalReceived) return;
     switch (frame.kind) {
+      case 'permission_request' || 'permission_resolved' || 'host_request':
+        if (_session != null) {
+          ref
+              .read(conversationActivitiesProvider.notifier)
+              .handleRequest(_session!.conversationId, frame);
+        }
       case 'notice':
         final notice = frame.data['text'] as String? ?? '';
         if (notice.trim().isEmpty) return;
@@ -2707,16 +2832,17 @@ class GroupChatController extends Notifier<List<UiMessage>> {
         _assistantBuffer = _assistantCheckpoint;
         _updatePendingText(_assistantBuffer);
       case 'error':
+        if (ConversationActivity.terminal(frame) ==
+            ConversationActivity.stopped) {
+          _stopping = true;
+        }
         _finishWithError(frame.data['message'] as String? ?? '群聊执行失败');
       case 'done':
-        final stopReason =
-            (frame.data['stopReason'] ?? frame.data['stop_reason'])
-                as String? ??
-            '';
-        if (stopReason == 'group_error') {
+        final activity = ConversationActivity.terminal(frame);
+        if (activity == ConversationActivity.failed) {
           _finishWithError(_latestNotice ?? '群聊执行失败');
         } else {
-          _finishSuccessfully();
+          _finishSuccessfully(activity);
         }
     }
   }
@@ -2749,7 +2875,7 @@ class GroupChatController extends Notifier<List<UiMessage>> {
     }
   }
 
-  void _finishSuccessfully() {
+  void _finishSuccessfully(ConversationActivity activity) {
     if (_terminalReceived) return;
     if (_assistantBuffer.trim().isNotEmpty) {
       _appendGroupReply(
@@ -2760,10 +2886,18 @@ class GroupChatController extends Notifier<List<UiMessage>> {
       _assistantBuffer = '';
     }
     _terminalReceived = true;
+    final stopped = _stopping || activity == ConversationActivity.stopped;
+    _showActivity(
+      stopped
+          ? ConversationActivity.stopped
+          : _receivedReply
+          ? activity
+          : ConversationActivity.failed,
+    );
     _busy = false;
     _activeStreamId = null;
     _dropPending();
-    if (_receivedReply) return;
+    if (_receivedReply || stopped) return;
     state = [
       ...state,
       UiMessage(
@@ -2778,8 +2912,15 @@ class GroupChatController extends Notifier<List<UiMessage>> {
   void _finishWithError(String message) {
     if (_terminalReceived) return;
     _terminalReceived = true;
+    _showActivity(
+      _stopping ? ConversationActivity.stopped : ConversationActivity.failed,
+    );
     _busy = false;
     _activeStreamId = null;
+    if (_stopping) {
+      _dropPending();
+      return;
+    }
     final messages = state.where((item) => !item.streaming).toList();
     messages.add(
       UiMessage(

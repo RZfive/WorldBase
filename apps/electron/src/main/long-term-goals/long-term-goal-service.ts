@@ -1574,21 +1574,36 @@ export class LongTermGoalService {
     return this.snapshot.goals.some(goal => goal.status === 'active' && goal.keepAppOpen === true)
   }
 
+  // The renderer replaces list entries with both snapshot and single-goal
+  // responses. Give all three the same counts without storing another copy.
+  private goalSummaries (goals: LongTermGoalDefinition[]): LongTermGoalDefinition[] {
+    const counts = new Map<string, number>()
+    const add = (id: string) => counts.set(id, (counts.get(id) ?? 0) + 1)
+    for (const request of this.snapshot.capabilityRequests || []) {
+      if (request.status === 'pending') add(request.goalId)
+    }
+    for (const change of this.snapshot.changeSets) {
+      if (change.status === 'draft') add(change.goalId)
+    }
+    return goals.map(goal => ({ ...goal, pendingApprovalCount: counts.get(goal.id) ?? 0 }))
+  }
+
   listGoals (): LongTermGoalDefinition[] {
-    return clone(sortGoals(this.snapshot.goals))
+    return clone(this.goalSummaries(sortGoals(this.snapshot.goals)))
   }
 
   getGoal (goalId: string): LongTermGoalDefinition | null {
     const goal = this.snapshot.goals.find(item => item.id === goalId)
-    return goal ? clone(goal) : null
+    return goal ? clone(this.goalSummaries([goal])[0]) : null
   }
 
   getSnapshot (goalId?: string): LongTermGoalSnapshot {
-    if (!goalId) return clone({ ...this.snapshot, memoryStats: Object.fromEntries(this.memoryStats) })
+    const goals = this.goalSummaries(goalId ? this.snapshot.goals.filter(item => item.id === goalId) : this.snapshot.goals)
+    if (!goalId) return clone({ ...this.snapshot, goals, memoryStats: Object.fromEntries(this.memoryStats) })
     const stats = this.memoryStats.get(goalId)
     return clone({
       memoryStats: stats ? { [goalId]: stats } : {},
-      goals: this.snapshot.goals.filter(item => item.id === goalId),
+      goals,
       runs: this.snapshot.runs.filter(item => item.goalId === goalId),
       reviews: this.snapshot.reviews.filter(item => item.goalId === goalId),
       activities: this.snapshot.activities.filter(item => item.goalId === goalId),
@@ -1678,7 +1693,7 @@ export class LongTermGoalService {
     const goal = this.getGoalOrThrow(goalId)
     const title = normalizeString(titleInput)
     if (!title) throw new Error('目标名称不能为空')
-    if (title === goal.title) return clone(goal)
+    if (title === goal.title) return this.getGoal(goalId)!
 
     const now = nowIso()
     const nextGoal: LongTermGoalDefinition = {
@@ -1717,7 +1732,7 @@ export class LongTermGoalService {
     if (status !== 'active' && status !== 'paused' && status !== 'completed' && status !== 'archived') {
       throw new Error('目标状态无效')
     }
-    if (status === goal.status) return clone(goal)
+    if (status === goal.status) return this.getGoal(goalId)!
 
     if (status !== 'active') this.cancelBotRun(goal)
     const nextGoal: LongTermGoalDefinition = {
@@ -1732,7 +1747,7 @@ export class LongTermGoalService {
       updatedAt: nowIso()
     }
     const scheduledGoal = this.ensureScheduledTask(nextGoal)
-    const savedGoal = this.upsertGoal({
+    this.upsertGoal({
       ...scheduledGoal,
       status,
       updatedAt: nowIso()
@@ -1745,7 +1760,7 @@ export class LongTermGoalService {
       summary: status
     })
     this.persistAndEmit()
-    return clone(savedGoal)
+    return this.getGoal(goalId)!
   }
 
   deleteGoal (goalId: string): boolean {
@@ -2439,7 +2454,7 @@ export class LongTermGoalService {
   ): LongTermGoalDefinition {
     const goal = this.getGoalOrThrow(goalId)
     const intervention = goal.openInterventions.find(item => item.id === interventionId)
-    if (!intervention) return clone(goal)
+    if (!intervention) return this.getGoal(goalId)!
     const answerText = answers
       .map(answer => {
         const question = intervention.questions.find(item => item.id === answer.questionId)

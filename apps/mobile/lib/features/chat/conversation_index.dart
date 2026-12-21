@@ -11,6 +11,103 @@ import 'workbench_chrome.dart';
 
 enum HistoryShortcut { groups, tools, tasks, settings }
 
+enum _ActivityFilter {
+  attention('待处理'),
+  running('进行中'),
+  unread('未读');
+
+  const _ActivityFilter(this.label);
+  final String label;
+
+  static _ActivityFilter? of(ConversationActivity? status) => switch (status) {
+    ConversationActivity.approval || ConversationActivity.question => attention,
+    ConversationActivity.generating ||
+    ConversationActivity.reviewing => running,
+    ConversationActivity.unread => unread,
+    _ => null,
+  };
+}
+
+Color _activityColor(_ActivityFilter filter, DawnPalette p) => switch (filter) {
+  _ActivityFilter.attention =>
+    p.isDark ? const Color(0xffffc471) : const Color(0xff8a4800),
+  _ActivityFilter.running => p.indigo,
+  _ActivityFilter.unread =>
+    p.isDark ? const Color(0xff73d9b6) : const Color(0xff087253),
+};
+
+class _ActivityLabel extends StatelessWidget {
+  const _ActivityLabel(this.activity);
+  final ConversationActivity activity;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = DawnPalette.of(context);
+    final action = _activityColor(_ActivityFilter.attention, p);
+    final (label, icon, color) = switch (activity) {
+      ConversationActivity.approval => (
+        '待审核',
+        CupertinoIcons.exclamationmark_shield_fill,
+        action,
+      ),
+      ConversationActivity.question => (
+        '待回答',
+        CupertinoIcons.question_circle_fill,
+        action,
+      ),
+      ConversationActivity.reviewing => (
+        'AI 审核中',
+        CupertinoIcons.shield_lefthalf_fill,
+        p.indigo,
+      ),
+      ConversationActivity.generating => ('生成中', null, p.indigo),
+      ConversationActivity.unread => (
+        '已完成 · 未读',
+        CupertinoIcons.checkmark_circle_fill,
+        _activityColor(_ActivityFilter.unread, p),
+      ),
+      ConversationActivity.failed => (
+        '失败',
+        CupertinoIcons.exclamationmark_circle_fill,
+        p.isDark ? const Color(0xffff8980) : const Color(0xffbc342d),
+      ),
+      ConversationActivity.stopped => (
+        '已停止',
+        CupertinoIcons.stop_circle,
+        p.ink2,
+      ),
+    };
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 112),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null)
+              Icon(icon, size: 14, color: color)
+            else
+              CupertinoActivityIndicator(
+                radius: 6,
+                color: color,
+                animating: !MediaQuery.disableAnimationsOf(context),
+              ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w600,
+                fontSize: 12,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Owned by the chat shell so that opening a drawer, folding and resizing
 /// all keep the same filter and reading position.
 class HistoryViewState {
@@ -79,8 +176,10 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
   final _results = <ConversationMeta>[];
   bool _moreMatches = true;
   bool _resolving = false;
+  bool _resolveAgain = false;
   bool _busy = false;
   bool _failed = false;
+  _ActivityFilter? _filter;
   int _revision = 0;
   late String _lastQuery;
 
@@ -106,8 +205,16 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
   }
 
   Future<void> _resolveSaved() async {
-    if (_resolving) return;
-    final selected = {...view.pinned, if (view.showArchive) ...view.archived};
+    if (_resolving) {
+      // Preferences can restore unread IDs after a pinned lookup starts.
+      _resolveAgain = true;
+      return;
+    }
+    final selected = {
+      ...view.pinned,
+      if (view.showArchive) ...view.archived,
+      ...ref.read(conversationActivitiesProvider).keys,
+    };
     if (selected.isEmpty) return;
     _resolving = true;
     try {
@@ -126,7 +233,11 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
         setState(() {
           for (final c in page) {
             if (selected.contains(c.id) &&
-                (view.pinned.contains(c.id) || view.archived.contains(c.id))) {
+                (view.pinned.contains(c.id) ||
+                    view.archived.contains(c.id) ||
+                    ref
+                        .read(conversationActivitiesProvider)
+                        .containsKey(c.id))) {
               view.savedRows[c.id] = c;
             }
           }
@@ -136,6 +247,10 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
       // Keep the visible history usable when a background lookup fails.
     } finally {
       _resolving = false;
+      if (_resolveAgain && mounted) {
+        _resolveAgain = false;
+        unawaited(_resolveSaved());
+      }
     }
   }
 
@@ -155,7 +270,7 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
   }
 
   bool get _hasMore => _query.isEmpty
-      ? ref.read(conversationsProvider.notifier).hasMore
+      ? _filter == null && ref.read(conversationsProvider.notifier).hasMore
       : _moreMatches;
 
   void _onSearch() {
@@ -207,20 +322,27 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
   Widget build(BuildContext context) {
     final p = DawnPalette.of(context);
     final history = ref.watch(conversationsProvider);
-    final running = ref
-        .watch(
-          chatProvider.select(
-            (_) => ref
-                .read(chatProvider.notifier)
-                .runningConversationIds
-                .join('\n'),
-          ),
-        )
-        .split('\n')
-        .toSet();
-    running.addAll(
-      ref.watch(activeRoomsProvider).values.map((room) => room.conversationId),
-    );
+    final activities = ref.watch(conversationActivitiesProvider);
+    ref.listen(conversationActivitiesProvider, (previous, next) {
+      if (_filter != null &&
+          !next.entries.any(
+            (entry) =>
+                view.archived.contains(entry.key) == view.showArchive &&
+                _ActivityFilter.of(entry.value) == _filter,
+          )) {
+        _filter = null;
+      }
+      if (next.keys.any((id) => previous?.containsKey(id) != true)) {
+        unawaited(_resolveSaved());
+      }
+    });
+    final counts = <_ActivityFilter, int>{};
+    for (final entry in activities.entries) {
+      if (view.archived.contains(entry.key) != view.showArchive) continue;
+      final filter = _ActivityFilter.of(entry.value);
+      if (filter != null) counts[filter] = (counts[filter] ?? 0) + 1;
+    }
+    final selectedFilter = counts.containsKey(_filter) ? _filter : null;
     final narrow = widget.persistent;
     return LayoutBuilder(
       builder: (context, box) {
@@ -361,11 +483,21 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
                   ),
                 ),
               Container(height: .5, color: p.separator),
+              if (counts.isNotEmpty && (!short || selectedFilter != null))
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (final filter in _ActivityFilter.values)
+                      if (counts[filter] case final count?)
+                        Flexible(child: _filterButton(filter, count, p)),
+                  ],
+                ),
               Expanded(
                 child: _entries(
                   p,
                   history.value ?? const [],
-                  running,
+                  activities,
+                  selectedFilter,
                   history.isLoading,
                   history.hasError,
                 ),
@@ -377,10 +509,46 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
     );
   }
 
+  Widget _filterButton(_ActivityFilter filter, int count, DawnPalette p) {
+    final active = _filter == filter;
+    final color = _activityColor(filter, p);
+    return WorkbenchButton(
+      label: '${active ? '取消筛选' : '筛选'}${filter.label}，$count 个对话',
+      selected: active,
+      onTap: () {
+        setState(() => _filter = active ? null : filter);
+        if (_scroll.hasClients) _scroll.jumpTo(0);
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        child: Container(
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: active ? .18 : .065),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: active ? color : const Color(0x00000000)),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              '${filter.label} $count',
+              style: TextStyle(
+                color: color,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _entries(
     DawnPalette p,
     List<ConversationMeta> history,
-    Set<String> running,
+    Map<String, ConversationActivity> activities,
+    _ActivityFilter? filter,
     bool loading,
     bool loadFailed,
   ) {
@@ -403,6 +571,9 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
     };
     for (final c in all.values) {
       if (view.archived.contains(c.id) != view.showArchive) continue;
+      if (filter != null && _ActivityFilter.of(activities[c.id]) != filter) {
+        continue;
+      }
       final when = DateTime.tryParse(c.updatedAt)?.toLocal();
       final days = when == null
           ? 8
@@ -458,7 +629,7 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
           return Padding(
             padding: const EdgeInsets.all(24),
             child: Text(
-              query.isNotEmpty
+              query.isNotEmpty || filter != null
                   ? '没有匹配的对话'
                   : view.showArchive
                   ? '没有归档的对话'
@@ -490,7 +661,10 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
                     WorkbenchButton(
                       label: view.showArchive ? '全部对话' : '已归档',
                       onTap: () {
-                        setState(() => view.showArchive = !view.showArchive);
+                        setState(() {
+                          _filter = null;
+                          view.showArchive = !view.showArchive;
+                        });
                         if (view.showArchive) unawaited(_resolveSaved());
                         _scroll.jumpTo(0);
                       },
@@ -508,13 +682,20 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
           );
         }
         final c = entry as ConversationMeta;
-        return _row(c, running.contains(c.id), p, now);
+        return _row(c, activities[c.id], p, now);
       },
     );
   }
 
-  Widget _row(ConversationMeta c, bool running, DawnPalette p, DateTime now) {
+  Widget _row(
+    ConversationMeta c,
+    ConversationActivity? activity,
+    DawnPalette p,
+    DateTime now,
+  ) {
     final selected = c.id == widget.activeId;
+    final needsAction =
+        _ActivityFilter.of(activity) == _ActivityFilter.attention;
     final draft = widget.drafts.containsKey(c.id);
     final date = DateTime.tryParse(c.updatedAt)?.toLocal();
     String two(int n) => n.toString().padLeft(2, '0');
@@ -563,15 +744,18 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
                         style: TextStyle(
                           fontSize: 15,
                           color: p.ink,
-                          fontWeight: selected
+                          fontWeight:
+                              selected ||
+                                  needsAction ||
+                                  activity == ConversationActivity.unread
                               ? FontWeight.w600
                               : FontWeight.w400,
                         ),
                       ),
                     ),
                     const SizedBox(width: 6),
-                    if (running)
-                      const CupertinoActivityIndicator(radius: 6)
+                    if (activity != null)
+                      _ActivityLabel(activity)
                     else
                       Text(
                         draft ? '草稿' : stamp,
@@ -643,6 +827,7 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
           }
           if (!pinned && _scroll.hasClients) _scroll.jumpTo(0);
         case 'archive':
+          _filter = null;
           if (!view.archived.remove(c.id)) {
             view.archived.add(c.id);
             view.savedRows[c.id] = c;

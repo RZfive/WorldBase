@@ -2,14 +2,16 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/cupertino.dart';
-import '../core/ios_ui.dart';
-import '../core/workbench.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import '../core/conversation_activity.dart';
 import '../core/glass.dart';
-import '../core/markdown_renderer.dart';
 import '../core/harness_client.dart';
+import '../core/ios_ui.dart';
+import '../core/markdown_renderer.dart';
+import '../core/workbench.dart';
 
 /// 活跃 WebView 控制器持有者：供页面自动化反向请求使用。
 class WebviewControllerHolder {
@@ -956,6 +958,13 @@ class _GlobalDialogHostState extends ConsumerState<GlobalDialogHost> {
       // A disconnect or teardown can invalidate a response after the dialog
       // closes. The stream lifecycle remains authoritative in that case.
     } finally {
+      // ask_user has no permission_resolved event. Retire only this prompt
+      // so questions queued for the same conversation remain visible.
+      if (mounted && !_disposing) {
+        ref
+            .read(conversationActivitiesProvider.notifier)
+            .resolve(request.streamId, request.requestId);
+      }
       if (identical(_activeDialog, request)) _activeDialog = null;
       _drainDialogQueue();
     }

@@ -757,6 +757,14 @@ const zhCN = {
     runningShort: '运行中',
     conversationCompletedReply: '任务已完成，查看结果',
     conversationCompleted: '已完成',
+    conversationActivity: {
+      ask: '待回答', auth: '待审核', password: '待输入密码', intervention: '待确认',
+      reviewing: 'AI 审核中', streaming: '生成中', unread: '已完成 · 未读', failed: '失败', stopped: '已停止',
+      filters: { attention: '待处理', running: '进行中', unread: '未读' },
+      filter: '仅显示{label}的会话，共 {count} 个',
+      showAll: '显示全部会话',
+      summary: '{attention} 个待处理，{running} 个进行中，{unread} 个未读'
+    },
     unreadReply: '有未查看的回复',
     unread: '未读',
     pin: '置顶',

@@ -12,6 +12,7 @@ import { useI18n } from 'vue-i18n'
 import ConversationSidebarFolder from './ConversationSidebarFolder.vue'
 import ConversationSidebarItemCard from './ConversationSidebarItemCard.vue'
 import SidebarIcon from './SidebarIcon.vue'
+import { activityFilter, activityFilters, countActivity, type ActivityFilter, type ConversationActivity } from './conversation-activity'
 import { isMacPlatform } from './online-group-discovery'
 import {
   type AgentSidebarItem,
@@ -74,6 +75,23 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n()
 const searchQuery = ref('')
+const selectedActivity = ref<ActivityFilter | null>(null)
+const activityCounts = computed(() => countActivity(
+  props.agentItems, props.groupItems, props.longTermGoalItems, props.conversationItems
+))
+const visibleFilters = computed(() => activityFilters.filter(key => activityCounts.value[key] > 0))
+const activitySummary = computed(() => t('chatUi.conversationActivity.summary', activityCounts.value))
+watch(visibleFilters, filters => {
+  if (selectedActivity.value && !filters.includes(selectedActivity.value)) selectedActivity.value = null
+})
+
+function filterHint (key: ActivityFilter): string {
+  return selectedActivity.value === key ? t('chatUi.conversationActivity.showAll')
+    : t('chatUi.conversationActivity.filter', {
+        label: t(`chatUi.conversationActivity.filters.${key}`), count: activityCounts.value[key]
+      })
+}
+
 const searchInputEl = ref<HTMLInputElement | null>(null)
 const listEl = ref<HTMLElement | null>(null)
 const searchShortcut = isMacPlatform(navigator.platform) ? '⌘K' : 'Ctrl+K'
@@ -128,15 +146,26 @@ function resetResult (): void {
 }
 
 watch(searchQuery, resetResult)
+let unfilteredScrollTop = 0
+watch(selectedActivity, async (filter, previous) => {
+  resetResult()
+  if (!listEl.value) return
+  if (!previous) unfilteredScrollTop = listEl.value.scrollTop
+  await nextTick()
+  if (listEl.value && selectedActivity.value === filter) {
+    listEl.value.scrollTop = filter || searchQuery.value ? 0 : unfilteredScrollTop
+  }
+})
 
 // Navigate only mounted results in their visual order. Nested conversation
 // cards share the same selection path as a click, including folder results.
 function handleSearchKeydown (event: KeyboardEvent): void {
   if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
-  if (event.key === 'Escape' && searchQuery.value) {
+  if (event.key === 'Escape' && (searchQuery.value || selectedActivity.value)) {
     event.preventDefault()
     event.stopPropagation()
-    clearSearch()
+    if (searchQuery.value) clearSearch()
+    else selectedActivity.value = null
     return
   }
   if (!isSearching.value || !listEl.value || !['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return
@@ -153,7 +182,11 @@ function handleSearchKeydown (event: KeyboardEvent): void {
   currentResult = items[next]
   currentResult.setAttribute('data-search-current', '')
   currentResult.scrollIntoView({ block: 'nearest' })
-  searchAnnouncement.value = `${next + 1} / ${items.length}  ${currentResult.querySelector('.conv-title')?.textContent || ''}`
+  searchAnnouncement.value = [
+    `${next + 1} / ${items.length}`,
+    currentResult.querySelector('.conv-title')?.textContent,
+    currentResult.querySelector('.conv-status')?.textContent
+  ].filter(Boolean).join('  ')
 }
 
 const SECTION_COLLAPSE_STORAGE_KEY = 'conversation-sidebar-sections'
@@ -206,13 +239,13 @@ function normalizeSearchValue (value: string): string {
     .trim()
 }
 
-function filterItems<T extends { title: string; subtitle: string; searchText: string }> (items: T[]): T[] {
+function filterItems<T extends ConversationActivity & { title: string; subtitle: string; searchText: string }> (items: T[]): T[] {
   const query = normalizeSearchValue(searchQuery.value)
-  if (!query) {
-    return items
-  }
-
+  const filter = selectedActivity.value
+  if (!query && !filter) return items
   return items.filter((item) => {
+    if (filter && activityFilter(item) !== filter) return false
+    if (!query) return true
     const haystack = normalizeSearchValue([item.title, item.subtitle, item.searchText].join(' '))
     return haystack.includes(query)
   })
@@ -225,7 +258,7 @@ const filteredLongTermGoalItems = computed(() => filterItems(props.longTermGoalI
 const {
   conversationEntries,
   conversationFolders,
-  isSearching,
+  isSearching: hasSearchQuery,
   renamingFolderId,
   renameInput,
   dragItem,
@@ -266,6 +299,7 @@ const {
   defaultFolderName
 )
 
+const isSearching = computed(() => hasSearchQuery.value || Boolean(selectedActivity.value))
 const AGENT_PREVIEW_LIMIT = 4
 const showAllAgents = ref(false)
 const agentsExpanded = computed(() => isSectionExpanded('agents', filteredAgentItems.value.length))
@@ -313,6 +347,7 @@ const {
 } = useConversationSidebarGrouping({
   conversationItems: computed(() => props.conversationItems),
   searchQuery,
+  selectedActivity,
   normalizeSearchValue,
   conversationListLoaded: toRef(props, 'conversationListLoaded'),
   folderEntries: conversationEntries,
@@ -482,6 +517,7 @@ function getFolderNames (): Array<{ id: string; name: string }> {
 
 function revealGroup (groupId: string): void {
   searchQuery.value = ''
+  selectedActivity.value = null
   collapsedSections.conversations = false
   if (isGroupCollapsed(groupId)) toggleGroupCollapsed(groupId)
 }
@@ -491,6 +527,7 @@ watch(() => props.conversationItems, async (items, previousItems) => {
   if (!active || previousItems.some(item => item.id === active.id)) return
 
   searchQuery.value = ''
+  selectedActivity.value = null
   collapsedSections.conversations = false
   const group = groupedEntries.value.find(entry => entry.kind === 'group' && entry.items.some(item => item.id === active.id))
   if (group?.kind === 'group' && group.collapsed) toggleGroupCollapsed(group.groupId)
@@ -608,7 +645,22 @@ function cancelRenameConversation () {
           <kbd v-else class="conv-search-kbd">{{ searchShortcut }}</kbd>
         </template>
       </UiInput>
+      <div v-if="visibleFilters.length" class="conv-activity-filters" role="group" :aria-label="activitySummary">
+        <UiButton
+          v-for="key in visibleFilters" :key="key"
+          variant="ghost" size="xs" type="button"
+          :class="['conv-activity-filter', key]"
+          :aria-pressed="selectedActivity === key"
+          :title="filterHint(key)"
+          @click="selectedActivity = selectedActivity === key ? null : key"
+        >
+          <span class="filter-dot" aria-hidden="true" />
+          {{ $t(`chatUi.conversationActivity.filters.${key}`) }}
+          <span class="filter-count">{{ activityCounts[key] }}</span>
+        </UiButton>
+      </div>
     </header>
+    <span class="sr-only" role="status">{{ visibleFilters.length ? activitySummary : '' }}</span>
     <span class="sr-only" role="status">{{ searchAnnouncement }}</span>
     <div ref="listEl" class="conv-list" :class="{ searching: isSearching }">
       <section v-if="!isSearching || filteredAgentItems.length" class="conv-section conv-agents">
@@ -831,7 +883,7 @@ function cancelRenameConversation () {
               <span class="conv-section-title">{{ $t('chatUi.conversationHistory') }}</span>
             </span>
           </UiButton>
-          <div class="conv-grouping-controls">
+          <div v-if="!selectedActivity" class="conv-grouping-controls">
             <UiSelect :model-value="groupingMode" @update:model-value="requestGroupingMode">
               <UiSelectTrigger class="conv-mode-select" :aria-label="$t('chatUi.conversationGrouping')">
                 <UiSelectValue>{{ groupingModes.find(mode => mode.key === groupingMode)?.title }}</UiSelectValue>
@@ -1219,6 +1271,40 @@ function cancelRenameConversation () {
 .conv-search-shell:focus-within {
   outline: 1px solid color-mix(in srgb, var(--app-accent) 54%, transparent);
   outline-offset: -1px;
+}
+
+.conv-activity-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin: -4px -4px -5px;
+  -webkit-app-region: no-drag;
+}
+
+.conv-activity-filter {
+  --state-color: var(--app-warning);
+  padding: 0 5px;
+  gap: 4px;
+  height: 26px;
+  @apply text-ui-ink;
+}
+.conv-activity-filter.running { --state-color: var(--app-accent-strong); }
+.conv-activity-filter.unread { --state-color: var(--app-success); }
+.conv-activity-filter[aria-pressed=true] {
+  background: color-mix(in srgb, var(--state-color) 13%, transparent);
+  color: var(--state-color);
+}
+.filter-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--state-color);
+}
+.filter-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  color: var(--state-color);
 }
 
 .conv-list.searching .conv-section-toggle {

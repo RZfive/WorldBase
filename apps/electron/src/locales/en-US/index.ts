@@ -758,6 +758,14 @@ const enUS: MessageSchema = {
     runningShort: 'Running',
     conversationCompletedReply: 'Task completed — view the result',
     conversationCompleted: 'Completed',
+    conversationActivity: {
+      ask: 'Reply needed', auth: 'Review', password: 'Password', intervention: 'Confirm',
+      reviewing: 'AI review', streaming: 'Generating', unread: 'Done · Unread', failed: 'Failed', stopped: 'Stopped',
+      filters: { attention: 'Pending', running: 'Running', unread: 'Unread' },
+      filter: 'Show only {label} conversations ({count})',
+      showAll: 'Show all conversations',
+      summary: '{attention} pending, {running} running, {unread} unread'
+    },
     unreadReply: 'Unread reply',
     unread: 'Unread',
     pin: 'Pin',

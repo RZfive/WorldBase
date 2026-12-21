@@ -96,14 +96,14 @@ function createSenderFixture (context) {
     activeCleanups,
     activeGroupSessionIds: new Set(),
     backgroundStreamMessages: new Map(),
-    unreadConversationIds: new Set(),
+    conversationResults: new Map(),
     codingStatusByConversation: new Map(),
     codingDiffByConversation: new Map(),
     setConversationTarget: () => {},
     resolveAssistantSpeaker: () => ({ speakerName: 'Assistant', speakerIcon: '🤖' }),
     saveConversation: async () => {},
     resetTransientStreamState: () => {},
-    clearPendingAskUserRequests: () => {}
+    clearPendingRequests: () => {}
   }
   const sender = createChatMessageSender(options)
   return {

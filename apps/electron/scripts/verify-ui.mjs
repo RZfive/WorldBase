@@ -1833,6 +1833,58 @@ browserTests: try {
     assert.deepEqual(bg,['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)']);
   }
   await capturePolish('sidebar-flat-hover');
+  const activityLabels = "[...document.querySelectorAll('.conv-history .conv-status')].map(e=>e.textContent.trim().replace(/\\s+/g,''))";
+  assert.deepEqual(await evaluate(activityLabels), ['待回答2','待审核','已完成·未读','生成中','AI审核中','失败','已停止','待输入密码']);
+  const activityButtons = "document.querySelector('.conv-activity-filters')";
+  const pendingFilter = `(${activityButtons}).querySelector('.attention')`;
+  assert.deepEqual(await evaluate(`[...(${activityButtons}).querySelectorAll('button')].map(e=>e.textContent.trim().replace(/\\s+/g,''))`), ['待处理3','进行中2','未读2']);
+  const captureSidebar = async name => {
+    if (!process.argv.includes('--screenshots')) return;
+    const clip = await evaluate(`(() => {
+      const { x, y, width, height } = document.querySelector('.conv-sidebar').getBoundingClientRect();
+      return { x, y, width, height, scale: 1 };
+    })()`);
+    const shot = await call('Page.captureScreenshot', { format:'png', clip });
+    await fs.writeFile(`/tmp/worldbase-polish-sidebar-${name}.png`, Buffer.from(shot.data,'base64'));
+  };
+  const assertActivityFits = async selector => {
+    const row = `document.querySelector('.conv-history .conv-status.${selector}').closest('.conv-item')`;
+    await hoverElement(row, false);
+    await pause(180);
+    assert.ok(await evaluate(`(() => {
+      const row = ${row};
+      const label = row.querySelector('.conv-status');
+      return label.scrollWidth <= label.clientWidth && label.getBoundingClientRect().right <= row.querySelector('.conv-actions').getBoundingClientRect().left
+        && row.querySelector('.conv-title').clientWidth > 30 && row.scrollWidth <= row.clientWidth;
+    })()`), `status ${selector}, title and actions fit side by side on hover`);
+  };
+  const originalTheme = await evaluate("document.documentElement.dataset.theme");
+  for (const theme of ['dark','light']) {
+    await evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+    await pause(240);
+    await captureSidebar(theme);
+  }
+  await clickElement(pendingFilter, false);
+  await waitFor("document.querySelectorAll('.conv-history .conv-item').length === 3");
+  assert.deepEqual(await evaluate(activityLabels), ['待回答2','待审核','待输入密码']);
+  await assertActivityFits('ask');
+  await captureSidebar('pending');
+  await clickElement(`(${activityButtons}).querySelector('.running')`, false);
+  await waitFor("document.querySelectorAll('.conv-history .conv-item').length === 2");
+  assert.deepEqual(await evaluate(activityLabels), ['生成中','AI审核中']);
+  const unreadFilter = `(${activityButtons}).querySelector('.unread')`;
+  await clickElement(unreadFilter, false);
+  await waitFor("document.querySelector('.conv-history .conv-status.unread')");
+  assert.deepEqual(await evaluate(activityLabels), ['已完成·未读','失败']);
+  await evaluate("(async () => (await import('/src/renderer/i18n.ts')).setLocale('en-US'))()");
+  await waitFor("document.querySelector('.conv-status.unread')?.textContent.includes('Unread')");
+  await assertActivityFits('unread');
+  await captureSidebar('unread-en');
+  await clickElement(unreadFilter, false);
+  await evaluate(`document.documentElement.dataset.theme = '${originalTheme}'`);
+  await evaluate("(async () => (await import('/src/renderer/i18n.ts')).setLocale('zh-CN'))()");
+  await waitFor("document.querySelectorAll('.conv-history .conv-item').length === 60");
+  console.log('Conversation activity: decisions, live runs and unseen results filter independently, status labels fit alongside actions');
   const groupingSelect = "document.querySelector('.conv-mode-select')";
   const groupingOptions = "[...document.querySelectorAll('[data-slot=select-content] [role=option]')]";
   assert.equal(await evaluate(`(${groupingSelect}).textContent.trim()`), '按时间');

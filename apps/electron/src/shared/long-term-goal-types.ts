@@ -175,6 +175,8 @@ export interface LongTermGoalDefinition extends BotSettings {
   nextTasks: LongTermGoalNextTask[]
   upcomingSchedule: LongTermGoalScheduleSlot[]
   openInterventions: LongTermGoalIntervention[]
+  /** Derived from pending capability requests and draft plans, excluding open interventions. */
+  pendingApprovalCount?: number
   memorySummary?: string
   /** Earlier reports remain viewable but are no longer evidence for this target. */
   targetChangedAt?: string

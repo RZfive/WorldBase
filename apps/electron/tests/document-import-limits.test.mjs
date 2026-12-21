@@ -252,10 +252,10 @@ test('adding and sending a large local file never reopens its bytes, even when c
     activeComputerUseConversationId: ref(null), verifyComputerUse: async () => true,
     getActivePageContext: () => null, getActiveTerminalContext: () => null, getActiveCodeContext: () => null,
     streamingConversationIds: new Set(), activeStreamSessionIds: new Map(), activeCleanups: new Map(),
-    activeGroupSessionIds: new Set(), backgroundStreamMessages: new Map(), unreadConversationIds: new Set(),
+    activeGroupSessionIds: new Set(), backgroundStreamMessages: new Map(), conversationResults: new Map(),
     codingStatusByConversation: new Map(), codingDiffByConversation: new Map(),
     resolveAssistantSpeaker: () => ({}), saveConversation: async (_, data) => { snapshots.push(JSON.stringify(data)) },
-    resetTransientStreamState: () => {}, clearPendingAskUserRequests: () => {}
+    resetTransientStreamState: () => {}, clearPendingRequests: () => {}
   })
   await sender.sendMessage()
   state.inputText.value = '接着处理'

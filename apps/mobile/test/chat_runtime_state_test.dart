@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:worldbase_mobile/core/providers.dart';
 
 EventFrame _frame(
@@ -18,6 +19,123 @@ EventFrame _frame(
 }
 
 void main() {
+  test('empty replies and queued images are not completed replies', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final chat = container.read(chatProvider.notifier);
+    for (final id in ['empty', 'queued', 'waiting']) {
+      chat.restoreConversationForTesting(id, [
+        UiMessage(id: 'old', role: 'assistant', text: '上一轮的回答'),
+        UiMessage(id: 'user', role: 'user', text: '下一轮'),
+        if (id != 'empty')
+          UiMessage(id: 'image', role: 'tool', imageStatus: id, text: '图片排队中'),
+        UiMessage(
+          id: 'pending',
+          role: 'assistant',
+          text: '  ',
+          streaming: true,
+        ),
+      ]);
+      chat.startConversationRunForTesting(id, id);
+      chat.handleFrameForTesting(_frame(id, 1, 'done', {}));
+    }
+    expect(container.read(conversationActivitiesProvider), {
+      'empty': ConversationActivity.failed,
+      'queued': ConversationActivity.generating,
+      'waiting': ConversationActivity.generating,
+    });
+  });
+
+  test(
+    'only unseen completed replies survive restart and late storage loads',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'chat.unreadReplies': ['older', 'seen', 'gone', 'active'],
+      });
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final activities = container.read(
+        conversationActivitiesProvider.notifier,
+      );
+      activities.markRead('seen');
+      activities.setTurn('gone', null);
+      activities.setTurn('active', ConversationActivity.approval);
+      activities.setTurn('new', ConversationActivity.unread);
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(conversationActivitiesProvider), {
+        'older': ConversationActivity.unread,
+        'active': ConversationActivity.approval,
+        'new': ConversationActivity.unread,
+      });
+      final restarted = ProviderContainer();
+      addTearDown(restarted.dispose);
+      final restored = restarted.read(conversationActivitiesProvider.notifier);
+      await Future<void>.delayed(Duration.zero);
+      expect(restarted.read(conversationActivitiesProvider), {
+        'older': ConversationActivity.unread,
+        'new': ConversationActivity.unread,
+      });
+      restored.markRead('new');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList('chat.unreadReplies'), ['older']);
+      SharedPreferences.setMockInitialValues({});
+    },
+  );
+
+  test('history prioritizes live approvals, questions and automatic review by conversation', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final chat = container.read(chatProvider.notifier);
+    final activities = container.read(conversationActivitiesProvider.notifier);
+    ConversationActivity? activity(String id) =>
+        container.read(conversationActivitiesProvider)[id];
+    var seq = 0;
+    void emit(String stream, String kind, Map<String, dynamic> data) =>
+        chat.handleFrameForTesting(_frame(stream, seq++, kind, data));
+    for (final id in ['a', 'b']) {
+      chat.restoreConversationForTesting(id, [
+        UiMessage(id: 'pending', role: 'assistant', streaming: true),
+      ]);
+      chat.startConversationRunForTesting(id, 'run-$id');
+    }
+    const question = {'requestId': 'ask', 'requestKind': 'ask_user'};
+    emit('run-a', 'permission_request', {
+      'managed': true,
+      'requestId': 'review',
+      'reviewStatus': 'reviewing',
+    });
+    expect(activity('a'), ConversationActivity.reviewing);
+    emit('run-a', 'host_request', question);
+    expect(activity('a'), ConversationActivity.question);
+    emit('run-b', 'host_request', question);
+    for (var i = 0; i < 2; i++) {
+      emit('run-a', 'permission_request', {
+        'managed': true,
+        'requestId': 'review',
+        'reviewStatus': 'manual',
+      });
+    }
+    activities.markRead('a');
+    expect(activity('a'), ConversationActivity.approval);
+    emit('run-a', 'permission_resolved', {'requestId': 'review'});
+    expect(activity('a'), ConversationActivity.question);
+    activities.resolve('run-a', 'ask');
+    expect(activity('a'), ConversationActivity.generating);
+    expect(activity('b'), ConversationActivity.question);
+    emit('run-a', 'error', {'message': 'connection lost'});
+    emit('run-b', 'done', {'stopReason': 'aborted'});
+    activities.resolve('run-b', 'ask');
+    activities.markRead('a');
+    expect(activity('a'), ConversationActivity.failed);
+    expect(activity('b'), ConversationActivity.stopped);
+    chat.startConversationRunForTesting('a', 'retry');
+    emit('run-a', 'host_request', question);
+    expect(activity('a'), ConversationActivity.generating);
+    chat.forgetConversation('a');
+    chat.forgetConversation('b');
+    expect(container.read(conversationActivitiesProvider), isEmpty);
+  });
+
   test('subtasks follow their own call, ignore stale frames and settle on disconnect', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);
@@ -222,6 +340,9 @@ void main() {
     controller.handleFrameForTesting(_frame('stream-a', 3, 'done', {}));
     expect(controller.isConversationRunning('conversation-a'), isFalse);
     expect(container.read(chatProvider).single.text, 'B');
+    expect(container.read(conversationActivitiesProvider), {
+      'conversation-a': ConversationActivity.unread,
+    });
 
     controller.selectConversationForTesting('conversation-a');
     final reply = container.read(chatProvider).last;
@@ -404,6 +525,10 @@ void main() {
       'conversation-a',
       'queue-message',
     );
+    expect(
+      container.read(conversationActivitiesProvider)['conversation-a'],
+      ConversationActivity.generating,
+    );
     controller.appendStudioQueueImage('conversation-a', 'queue-message', entry);
     controller.finishStudioQueueTask(
       'studio-task',
@@ -412,6 +537,10 @@ void main() {
     );
 
     expect(container.read(chatProvider).single.text, '仍显示 B');
+    expect(
+      container.read(conversationActivitiesProvider)['conversation-a'],
+      ConversationActivity.unread,
+    );
     controller.selectConversationForTesting('conversation-a');
     final message = container.read(chatProvider).single;
     expect(message.imageStatus, 'done');

@@ -8,6 +8,8 @@ import { cleanupSharedChatPanelResources, sharedChatPanelState } from '../src/re
 import { registerWorkspaceTab } from '../src/renderer/components/workspace/tab-registry.ts'
 import { buildActiveCodeViewContext, buildCurrentFolderWorkspaceState, workspaceStore } from '../src/renderer/components/workspace/workspace-store.ts'
 import { buildConversationProjectGroups } from '../src/renderer/components/chat/layout/useConversationSidebarGrouping.ts'
+import { conversationStatus } from '../src/renderer/components/chat/layout/conversation-activity.ts'
+import { loadConversationResults } from '../src/renderer/components/chat/panel/conversation-results.ts'
 
 const panel = await loadSetupComponent(new URL('../src/renderer/components/chat/panel/ChatPanelContainer.vue', import.meta.url))
 for (const kind of ['folder', 'document', 'project']) {
@@ -25,6 +27,10 @@ async function mountChat (t, overrides = {}, component = panel) {
     cleanupSharedChatPanelResources()
     sharedChatPanelState.streamingConversationIds.clear()
     sharedChatPanelState.backgroundStreamMessages.clear()
+    sharedChatPanelState.pendingAskUserRequestsByConversation.clear()
+    sharedChatPanelState.pendingAuthRequestsByConversation.clear()
+    sharedChatPanelState.pendingSudoPasswordRequestsByConversation.clear()
+    sharedChatPanelState.conversationResults.clear()
   })
   const view = rendererFixture(t)
   const viewed = []
@@ -721,6 +727,192 @@ test('side chats survive navigation and hidden background completion until their
   assert.deepEqual(discarded, [draft, first, second, other])
   assert.deepEqual(workspaceStore.tabs.value, [])
 })
+
+async function mountStreamingChat (t, overrides = {}) {
+  const stream = Promise.withResolvers()
+  let emit
+  let chat = { ...records[0], messages: [] }
+  const mounted = await mountChat(t, {
+    getConversation: async id => id === 'chat' ? chat : records.find(row => row.id === id),
+    saveConversation: async record => { chat = record; return { summary: record } },
+    onStreamEvent (id, callback) { emit = callback; return () => {} },
+    chatStream: () => stream.promise,
+    ...overrides
+  })
+  const { state } = mounted
+  await state.loadConversation('chat')
+  // This setup-only renderer has no MessageList DOM. Simulate a visible tail.
+  state.messageListRef = { readingLatest: true }
+  state.inputText = 'Write the report'
+  const sending = state.sendMessage()
+  await flush()
+  const row = () => state.conversationSidebarItems.find(item => item.id === 'chat')
+  const status = () => conversationStatus(row())
+  assert.equal(status(), 'streaming')
+  async function finish (event = { type: 'done', message: { role: 'assistant', content: 'Report ready' } }) {
+    emit(event)
+    stream.resolve()
+    await sending
+    await flush()
+  }
+  return { ...mounted, row, status, finish }
+}
+
+test('background questions survive navigation and only a finished reply becomes unread', async t => {
+  let ask, cancel
+  const { state, row, status, finish } = await mountStreamingChat(t, {
+    onAskUserRequest (cb) { ask = cb },
+    onAskUserCancelled (cb) { cancel = cb },
+    respondAskUser () {}
+  })
+  await state.loadConversation('room')
+  const request = { conversationId: 'chat', sessionId: 'native', questions: [{ id: 'q', question: 'Format?', options: [] }] }
+  ask({ ...request, requestId: 'expired' })
+  assert.equal(status(), 'ask')
+  assert.equal(state.currentAskUserRequests.length, 0)
+  cancel({ requestId: 'expired' })
+  assert.equal(status(), 'streaming')
+  assert.equal(row().unreadCount, 0)
+  ask({ ...request, requestId: 'live' })
+  await state.loadConversation('chat')
+  assert.equal(status(), 'ask')
+  assert.equal(state.currentAskUserRequests[0].requestId, 'live')
+  state.respondToAskUserRequest('live', [{ questionId: 'q', selectedOption: null, customAnswer: 'PDF' }])
+  assert.equal(status(), 'streaming')
+  await finish()
+  assert.equal(status(), 'idle')
+  assert.equal(row().unreadCount, 0)
+})
+
+test('model review hands the same request to the user and password prompts supersede generation', async t => {
+  let auth, resolve, sudo
+  const { state, status, finish } = await mountStreamingChat(t, {
+    onAuthRequest (cb) { auth = cb },
+    onAuthResolved (cb) { resolve = cb },
+    onSudoPasswordRequest (cb) { sudo = cb },
+    respondSudoPassword () {}
+  })
+  await state.loadConversation('room')
+  const request = { sessionId: sharedChatPanelState.activeStreamSessionIds.get('chat'), requestId: 'permission' }
+  auth({ ...request, reviewStatus: 'reviewing' })
+  assert.equal(status(), 'reviewing')
+  auth({ ...request, reviewStatus: 'manual' })
+  assert.equal(status(), 'auth')
+  assert.equal(state.currentPendingAuthCount, 0)
+  await state.loadConversation('chat')
+  assert.equal(state.currentPendingAuthCount, 1)
+  assert.equal(status(), 'auth')
+  resolve({ requestId: request.requestId, approved: true })
+  assert.equal(status(), 'streaming')
+  sudo({ conversationId: 'chat', requestId: 'password' })
+  assert.equal(status(), 'password')
+  state.respondToSudoPasswordRequest('password', null)
+  assert.equal(status(), 'streaming')
+  sudo({ conversationId: 'chat', requestId: 'another-password' })
+  auth({ ...request, requestId: 'another-permission' })
+  assert.equal(state.currentSudoPasswordRequest.requestId, 'another-password')
+  assert.equal(state.currentPendingAuthCount, 1)
+  await finish({ type: 'stopped' })
+  assert.equal(state.currentSudoPasswordRequest, null)
+  assert.equal(state.currentPendingAuthCount, 0)
+  assert.equal(status(), 'stopped')
+})
+
+test('a background result stays unread through pending and failed reads until the detail opens', async t => {
+  const { state, api, row, status, finish } = await mountStreamingChat(t)
+  await state.loadConversation('room')
+  await finish()
+  assert.equal(status(), 'unread')
+  const read = Promise.withResolvers()
+  const normalRead = api.getConversation
+  api.getConversation = () => read.promise
+  const opening = state.loadConversation('chat')
+  await flush()
+  assert.equal(row().unreadCount, 1)
+  read.reject(new Error('offline'))
+  await opening
+  assert.equal(state.conversationDetailState, 'error')
+  assert.equal(status(), 'unread')
+  api.getConversation = normalRead
+  await state.loadConversation('chat')
+  await flush()
+  assert.equal(state.messages.at(-1).content, 'Report ready')
+  assert.equal(status(), 'idle')
+  assert.equal(row().unreadCount, 0)
+})
+
+test('only unread result ids and outcomes survive a reload, until their conversation is seen', async t => {
+  const { state, finish } = await mountStreamingChat(t)
+  const saved = new Map()
+  const key = 'worldbase.unread-conversations.v1'
+  window.localStorage = {
+    getItem: key => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value),
+    removeItem: key => saved.delete(key)
+  }
+  await state.loadConversation('room')
+  await finish()
+  assert.equal(saved.get(key), '[["chat","completed"]]')
+  assert.deepEqual(loadConversationResults().get('chat'), { outcome: 'completed', unread: true })
+  await state.loadConversation('chat')
+  await flush()
+  assert.equal(loadConversationResults().size, 0)
+  saved.set(key, '[["other","ask"],[null,"completed"],["chat","failed"]]')
+  assert.deepEqual([...loadConversationResults()], [['chat', { outcome: 'failed', unread: true }]])
+  saved.set(key, '{')
+  assert.equal(loadConversationResults().size, 0)
+})
+
+test('a done event without visible output is never labeled as a completed reply', async t => {
+  const { state, status, finish } = await mountStreamingChat(t)
+  await state.loadConversation('room')
+  await finish({ type: 'done' })
+  assert.equal(status(), 'failed')
+})
+
+test('a selected conversation stays unread until its panel and message list are visible', async t => {
+  const { state, props, status, finish } = await mountStreamingChat(t)
+  props.visible = false
+  await flush()
+  await finish()
+  assert.equal(status(), 'unread')
+  state.messageListRef = null
+  props.visible = true
+  await flush()
+  assert.equal(status(), 'unread')
+  state.messageListRef = { readingLatest: true }
+  await flush()
+  assert.equal(status(), 'idle')
+})
+
+test('a reply stays unread while scrolled up and until the window regains focus', async t => {
+  const { state, status, finish } = await mountStreamingChat(t)
+  state.messageListRef = { readingLatest: false }
+  await finish()
+  assert.equal(status(), 'unread')
+  document.hasFocus = () => false
+  window.dispatchEvent({ type: 'blur' })
+  state.messageListRef.readingLatest = true
+  await flush()
+  assert.equal(status(), 'unread')
+  document.hasFocus = () => true
+  window.dispatchEvent({ type: 'focus' })
+  await flush()
+  assert.equal(status(), 'idle')
+})
+
+for (const [type, expected] of [['error', 'failed'], ['stopped', 'stopped']]) {
+  test(`a ${expected} background turn has its own unread status`, async t => {
+    const { state, row, status, finish } = await mountStreamingChat(t)
+    await state.loadConversation('room')
+    await finish(type === 'error' ? { type, error: 'offline' } : { type })
+    assert.equal(status(), expected)
+    assert.equal(row().unreadCount, 1)
+    await state.loadConversation('chat')
+    await flush()
+    assert.equal(row().unreadCount, 0)
+  })
+}
 
 test('Bot approvals are visible only on the matching Bot and stay actionable across navigation', async t => {
   let auth, ask

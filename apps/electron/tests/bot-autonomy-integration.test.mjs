@@ -422,6 +422,7 @@ test('capability requests stay pending until the user approves or rejects them, 
   let snapshot = bot.getSnapshot(goal.id)
   const pending = snapshot.capabilityRequests.filter(item => item.status === 'pending')
   assert.equal(pending.length, 3)
+  assert.equal(bot.listGoals()[0].pendingApprovalCount, 3)
   assert.deepEqual(pending.map(item => item.kind).sort(), ['browser_use', 'extra_folder', 'set_model'])
   const browserRequest = pending.find(item => item.kind === 'browser_use')
   assert.equal(browserRequest.id, firstRequestId)
@@ -432,6 +433,7 @@ test('capability requests stay pending until the user approves or rejects them, 
 
   snapshot = bot.resolveCapabilityRequest(goal.id, browserRequest.id, 'approve')
   let current = snapshot.goals.find(item => item.id === goal.id)
+  assert.equal(current.pendingApprovalCount, 2)
   assert.equal(current.browserUseEnabled, true)
   let resolved = snapshot.capabilityRequests.find(item => item.id === browserRequest.id)
   assert.equal(resolved.status, 'approved')
@@ -443,6 +445,7 @@ test('capability requests stay pending until the user approves or rejects them, 
   const modelRequest = pending.find(item => item.kind === 'set_model')
   snapshot = bot.resolveCapabilityRequest(goal.id, modelRequest.id, 'reject')
   current = snapshot.goals.find(item => item.id === goal.id)
+  assert.equal(current.pendingApprovalCount, 1)
   assert.equal(current.providerId, 'p-orig')
   assert.equal(current.modelId, 'm-orig')
   resolved = snapshot.capabilityRequests.find(item => item.id === modelRequest.id)
@@ -452,6 +455,7 @@ test('capability requests stay pending until the user approves or rejects them, 
   const folderRequest = pending.find(item => item.kind === 'extra_folder')
   snapshot = bot.resolveCapabilityRequest(goal.id, folderRequest.id, 'approve')
   current = snapshot.goals.find(item => item.id === goal.id)
+  assert.equal(bot.listGoals()[0].pendingApprovalCount, 0)
   assert.deepEqual(current.extraWorkspaceFolders, [{ path: extraPath, mode: 'read' }])
 
   const stored = new LongTermGoalStore(root).getSnapshot()
@@ -720,6 +724,32 @@ const setupStep = (settings, after = { nextTasks: ['Check releases'] }) => async
   })
   yield { type: 'done', message: { role: 'assistant', content: 'Ready.' } }
 }
+
+test('Bot summaries count only their own pending settings and draft plans across restarts', async t => {
+  let listed, pushed
+  const { bot, root } = fixture(t, [
+    setupStep([['computer_use', { enabled: true }]]), setupStep([])
+  ], { serviceOptions: {
+    onGoalsChanged: goals => { listed = goals },
+    onSnapshotChanged: snapshot => { pushed = snapshot.goals }
+  } })
+  const goal = bot.saveGoal(goalBase)
+  const other = bot.saveGoal({ ...goalBase, title: 'Other' })
+  const first = await bot.appendGoalMessage(goal.id, 'Change the plan and enable computer use')
+  assert.equal(first.goal.pendingApprovalCount, 2)
+  const second = await bot.appendGoalMessage(other.id, 'Change the plan')
+  const counts = goals => Object.fromEntries(goals.map(item => [item.id, item.pendingApprovalCount]))
+  const expected = { [goal.id]: 2, [other.id]: 1 }
+  assert.deepEqual(counts(listed), expected)
+  assert.deepEqual(counts(pushed), expected)
+  assert.ok(new LongTermGoalStore(root).getSnapshot().goals.every(item => item.pendingApprovalCount === undefined))
+  bot.start()
+  assert.deepEqual(counts(bot.listGoals()), expected)
+  bot.cancelChangeSet(first.changeSet.id)
+  assert.deepEqual(counts(listed), { [goal.id]: 0, [other.id]: 1 })
+  bot.applyChangeSet(second.changeSet.id)
+  assert.deepEqual(counts(pushed), { [goal.id]: 0, [other.id]: 0 })
+})
 
 test('a single creation decision applies only the selected, same-reply workspace, trigger and validation settings', async t => {
   const { bot, errors, triggers, scheduler, root } = fixture(t, [

@@ -26,6 +26,7 @@ function temporary (t) {
 function chatFixture (t, api = {}) {
   const environment = rendererFixture(t)
   environment.window.electronAPI = api
+  const clearedUnread = []
   const options = {
     t: key => key,
     formatAttachmentConversationTitle: names => names.join(', '),
@@ -47,13 +48,13 @@ function chatFixture (t, api = {}) {
     buildCurrentDocumentWorkspaceState: () => undefined, buildCurrentFolderWorkspaceState: () => undefined,
     applyDocumentWorkspaceState: () => {}, applyFolderWorkspaceState: () => {},
     resetDocumentWorkspaceState: () => {}, resetFolderWorkspaceState: () => {},
-    resetTransientStreamState: () => {}, clearConversationUnread: () => {}
+    resetTransientStreamState: () => {}, clearConversationUnread: id => clearedUnread.push(id)
   }
   options.providersById = computed(() => new Map(options.providers.value.map(provider => [provider.id, provider])))
   const storage = createChatConversationStorage(options)
   const providers = createChatProviderState({ ...options, saveConversationMetadata: storage.saveConversationMetadata })
   const navigation = createChatConversationNavigation({ ...options, ...storage, ...providers })
-  return { ...options, storage, providersState: providers, navigation }
+  return { ...options, storage, providersState: providers, navigation, clearedUnread }
 }
 
 test('fixed reasoning on an opted-in model survives navigation and metadata saves, and resets in a new chat', async t => {
@@ -267,6 +268,80 @@ test('rapid conversation switches discard stale loads and only select cached pro
   assert.equal(fixture.activeProviderId.value, 'b')
   assert.equal(fixture.selectedModel.value, 'b2')
   assert.equal(catalogReads, 0)
+})
+
+test('opening a just-finished background chat waits for its final reply and preserves its workspace', async t => {
+  const checkpoint = Promise.withResolvers()
+  const reads = []
+  let saved = record('alpha')
+  const fixture = chatFixture(t, {
+    getConversation (id) {
+      reads.push(id)
+      return id === 'alpha' ? saved : { ...record(id), providerId: 'b', selectedModel: 'b2' }
+    },
+    async saveConversation (value) {
+      if (value.messages.length === 1) await checkpoint.promise
+      saved = value
+      const { messages, ...summary } = value
+      return { summary }
+    }
+  })
+  const messages = fixture.messages.value
+  fixture.streamingConversationIds.add('alpha')
+  await fixture.navigation.loadConversation('beta')
+  const workspace = { tabs: [{ id: 'job', kind: 'project', state: { projectId: 'one' } }] }
+  fixture.storage.updateBackgroundConversationWorkspace('alpha', workspace)
+  const partial = fixture.storage.saveConversation('alpha', messages, { refreshSidebar: false })
+  fixture.streamingConversationIds.delete('alpha')
+  fixture.backgroundStreamMessages.delete('alpha')
+  const final = fixture.storage.saveConversation('alpha', [...messages, { id: 'answer', role: 'assistant', content: 'done' }])
+  const opening = fixture.navigation.loadConversation('alpha')
+  assert.equal(fixture.navigation.conversationDetailState.value, 'loading')
+  assert.deepEqual(reads, ['beta'])
+  assert.deepEqual(fixture.clearedUnread, [])
+  checkpoint.resolve()
+  await Promise.all([partial, final, opening])
+  assert.deepEqual(reads, ['beta', 'alpha'])
+  assert.equal(fixture.navigation.conversationDetailState.value, 'ready')
+  assert.equal(fixture.messages.value.at(-1).content, 'done')
+  assert.equal(fixture.activeProviderId.value, 'a')
+  assert.deepEqual(saved.workspace, workspace)
+})
+
+test('waiting for a save leaves other chats responsive and skips a superseded history read', async t => {
+  const write = Promise.withResolvers()
+  const reads = []
+  const fixture = chatFixture(t, {
+    saveConversation: () => write.promise,
+    getConversation (id) { reads.push(id); return record(id) }
+  })
+  const saving = fixture.storage.saveConversation('beta', record('beta').messages)
+  const first = fixture.navigation.loadConversation('beta')
+  const next = fixture.navigation.loadConversation('gamma')
+  assert.deepEqual(reads, ['gamma'])
+  write.resolve({ summary: { id: 'beta', updatedAt: date } })
+  await Promise.all([saving, first, next])
+  assert.deepEqual(reads, ['gamma'])
+  assert.equal(fixture.currentConversationId.value, 'gamma')
+  assert.equal(fixture.messages.value[0].id, 'gamma-1')
+  assert.deepEqual(fixture.clearedUnread, [])
+})
+
+test('a failed final save leaves the reply unread and avoids loading an older checkpoint', async t => {
+  const write = Promise.withResolvers()
+  const fixture = chatFixture(t, {
+    saveConversation: () => write.promise,
+    getConversation: () => record('beta')
+  })
+  const saving = fixture.storage.saveConversation('beta', record('beta').messages)
+  const opening = fixture.navigation.loadConversation('beta')
+  write.reject(new Error('write failed'))
+  await assert.rejects(saving, /write failed/)
+  await opening
+  assert.equal(fixture.navigation.conversationDetailState.value, 'error')
+  assert.equal(fixture.navigation.conversationDetailError.value, 'write failed')
+  assert.deepEqual(fixture.messages.value, [])
+  assert.deepEqual(fixture.clearedUnread, [])
 })
 
 test('starting a new chat invalidates pending loads; reselecting the current chat does no IO', async t => {

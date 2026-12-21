@@ -1,9 +1,12 @@
 import { computed, type ComputedRef, type Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
+import type { BotAskUserPendingRequest } from '../../../../shared/bot-ask-user-types.js'
 import type { LongTermGoalDefinition } from '../../../../shared/long-term-goal-types.js'
 import { resolveRoomAddress, ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
 import { botWorkspaceId } from '../../../../shared/bot-workspace.js'
 import { isBotRunning } from './bot-settings'
+import type { ConversationActivity, ConversationResult, PendingRequests } from '../layout/conversation-activity'
+import { onlineGroupCatalog } from './online-group-catalog'
 import { roomLocalWorkerName } from '../../../../shared/local-agent-types.js'
 import { ONLINE_GROUP_EVERYONE_TOKENS, onlineGroupAgentNamings } from '../../../../shared/online-group-mentions'
 import {
@@ -18,6 +21,9 @@ import {
 import type {
   AgentDefinition,
   AgentGroupDefinition,
+  AskUserRequestPayload,
+  AuthRequestPayload,
+  SudoPasswordRequestPayload,
   ConversationSummary,
   GroupMentionHint,
   ProviderOption,
@@ -45,8 +51,11 @@ interface ChatSidebarStateOptions {
   selectedChannelBindingId: Ref<string>
   currentConversationId: Ref<string | null>
   streamingConversationIds: Set<string>
-  getPendingAuthCount: (conversationId: string) => number
-  getUnreadCount: (conversationId: string) => number
+  pendingAuthRequestsByConversation: Map<string, AuthRequestPayload[]>
+  pendingAskUserRequestsByConversation: Map<string, AskUserRequestPayload[]>
+  pendingSudoPasswordRequestsByConversation: Map<string, SudoPasswordRequestPayload[]>
+  conversationResults: Map<string, ConversationResult>
+  botAskUserRequests?: Ref<BotAskUserPendingRequest[]>
   /** Whether someone @-named this person in an online group and they have not opened it since. */
   isGroupMentioned?: (groupId: string) => boolean
 }
@@ -79,8 +88,10 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     selectedChannelBindingId,
     currentConversationId,
     streamingConversationIds,
-    getPendingAuthCount,
-    getUnreadCount,
+    pendingAuthRequestsByConversation,
+    pendingAskUserRequestsByConversation,
+    pendingSudoPasswordRequestsByConversation,
+    conversationResults,
     isGroupMentioned
   } = options
 
@@ -119,12 +130,63 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     return selectedGroupId.value ? groupsById.value.get(selectedGroupId.value) || null : null
   })
 
+  // Index only live requests. Selecting another row in a large history
+  // should not rescan every queue or subscribe to text in request payloads.
+  const pendingById = computed(() => {
+    const pending = new Map<string, PendingRequests>()
+    for (const [id, requests] of pendingAuthRequestsByConversation) {
+      const reviewing = requests.filter(request => request.reviewStatus === 'reviewing').length
+      pending.set(id, { reviewing, auth: requests.length - reviewing })
+    }
+    for (const [id, requests] of pendingSudoPasswordRequestsByConversation) {
+      pending.set(id, { ...pending.get(id), password: requests.length })
+    }
+    for (const [id, requests] of pendingAskUserRequestsByConversation) {
+      const ask = requests.reduce((count, request) => count + (request.questions.length || 1), 0)
+      pending.set(id, { ...pending.get(id), ask })
+    }
+    // The global Bot dialog owns these responses. Only mirror its counts.
+    for (const request of options.botAskUserRequests?.value || []) {
+      const id = botWorkspaceId(request.goalId)
+      const queued = pending.get(id)
+      pending.set(id, { ...queued, ask: (queued?.ask || 0) + (request.questions.length || 1) })
+    }
+    return pending
+  })
+
+  function activityFor (id?: string, approvals = 0, goal?: LongTermGoalDefinition): ConversationActivity {
+    let pending = id ? pendingById.value.get(id) : undefined
+    if (approvals) pending = { ...pending, auth: (pending?.auth || 0) + approvals }
+    if (goal) {
+      for (const item of goal.openInterventions) {
+        if (item.status !== 'open') continue
+        const kind = item.severity === 'authorization' ? 'auth' : item.questions?.length ? 'ask' : 'intervention'
+        const count = kind === 'ask' ? item.questions.length : 1
+        pending = { ...pending, [kind]: (pending?.[kind] || 0) + count }
+      }
+    }
+    const result = id ? conversationResults.get(id) : undefined
+    return {
+      isStreaming: Boolean(id && streamingConversationIds.has(id)),
+      pending,
+      pendingAuthCount: pending ? Object.values(pending).reduce((sum, count) => sum + count, 0) : 0,
+      unreadCount: result?.unread ? 1 : 0,
+      outcome: result?.outcome
+    }
+  }
+
+  // A shortcut represents one conversation. Branches of the same Agent or
+  // room must still be reachable when they have their own requests/results.
+  const agentConversations = computed(() => new Map(nonDefaultAgents.value.map(agent =>
+    [agent.id, getPinnedAgentConversation(conversations.value, agent.id)]
+  )))
+  const groupConversations = computed(() => new Map(availableAgentGroups.value.map(group =>
+    [group.id, getPinnedGroupConversation(conversations.value, group.id)]
+  )))
   const agentSidebarItems = computed<SidebarAgentItem[]>(() => {
-    const defaultAgentId = getDefaultAgentId()
-    return availableAgents.value
-      .filter(agent => agent.id !== defaultAgentId)
+    return nonDefaultAgents.value
       .map((agent) => {
-        const conversation = getPinnedAgentConversation(conversations.value, agent.id)
+        const conversation = agentConversations.value.get(agent.id)
         const selection = getAgentModelSelection(agent, providersById.value, activeProviderId.value, t('chatUi.unconfiguredProvider'))
 
         return {
@@ -147,9 +209,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
           modelId: selection.modelId,
           providerName: selection.providerName,
           modelOptions: selection.modelOptions,
-          isStreaming: conversation ? streamingConversationIds.has(conversation.id) : false,
-          pendingAuthCount: conversation ? getPendingAuthCount(conversation.id) : 0,
-          unreadCount: conversation ? getUnreadCount(conversation.id) : 0,
+          ...activityFor(conversation?.id),
           isActive: Boolean(conversation && currentConversationId.value === conversation.id)
         }
       })
@@ -157,7 +217,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
 
   const groupSidebarItems = computed<SidebarGroupItem[]>(() => {
     return availableAgentGroups.value.map((group) => {
-      const conversation = getPinnedGroupConversation(conversations.value, group.id)
+      const conversation = groupConversations.value.get(group.id)
       const memberIds = roomMemberIds(group)
       const online = group.online
       const onlineHumans = online?.members.filter(member => member.kind === 'human' && !(online.hosted && member.peerId === online.ownerPeerId)) || []
@@ -167,7 +227,10 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
         && delegation.toOwnerPeerId === online.selfPeerId
       )).length || 0
       const memberCount = online ? onlineHumans.length + onlineAgents.length : memberIds.length + (group.localWorkers?.length || 0)
-      const pendingAuthCount = (conversation ? getPendingAuthCount(conversation.id) : 0) + pendingOnlineApprovals
+      const pendingJoins = online && (online.ownerPeerId === online.selfPeerId || online.accessRole === 'admin')
+        ? onlineGroupCatalog.state.value?.inbox?.filter(item => item.groupId === online.groupId
+          && item.type === 'join-request' && item.direction === 'incoming' && item.status === 'pending').length || 0
+        : 0
       const isActive = Boolean(conversation && currentConversationId.value === conversation.id)
 
       return {
@@ -193,9 +256,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
           conversation?.previewText,
         ]),
         icon: getGroupIcon(group),
-        isStreaming: conversation ? streamingConversationIds.has(conversation.id) : false,
-        pendingAuthCount,
-        unreadCount: conversation ? getUnreadCount(conversation.id) : 0,
+        ...activityFor(conversation?.id, pendingOnlineApprovals + pendingJoins),
         // The group that is open is being read; its mark is already on its way out.
         // Marks are kept under the group's own id, not the chat's.
         mentioned: Boolean(online && isGroupMentioned?.(online.groupId)) && !isActive,
@@ -230,8 +291,8 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
   })
   const longTermGoalSidebarItems = computed<SidebarLongTermGoalItem[]>(() => {
     return longTermGoals.value.map((goal) => {
-      const pendingAuthCount = getPendingAuthCount(botWorkspaceId(goal.id)) + goal.openInterventions.filter(item => item.status === 'open').length
-      const needsUserInput = pendingAuthCount > 0
+      const activity = activityFor(botWorkspaceId(goal.id), goal.pendingApprovalCount, goal)
+      const needsUserInput = activity.pendingAuthCount > (activity.pending?.reviewing || 0)
       const isRunningGoal = isBotRunning(goal)
       return {
         id: goal.id,
@@ -248,9 +309,9 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
         status: goal.status,
         isRunning: isRunningGoal,
         needsUserInput,
-        isStreaming: isRunningGoal,
-        pendingAuthCount,
-        unreadCount: needsUserInput ? 1 : 0,
+        ...activity,
+        isStreaming: activity.isStreaming || isRunningGoal,
+        outcome: activity.outcome ?? (goal.lastRunStatus === 'failed' && goal.status === 'active' ? 'failed' : undefined),
         isActive: selectedLongTermGoalId.value === goal.id
       }
     })
@@ -286,12 +347,8 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
   // Membership does not depend on the selected chat/provider or unread badges.
   // In particular, don't derive it from agentSidebarItems (which does).
   const regularConversations = computed(() => {
-    const defaultAgentId = getDefaultAgentId()
-    return conversations.value.filter(conversation => {
-      if (conversation.groupId && groupsById.value.has(conversation.groupId)) return false
-      if (conversation.agentId && conversation.agentId !== defaultAgentId && agentsById.value.has(conversation.agentId)) return false
-      return true
-    })
+    const shortcuts = new Set([...agentConversations.value.values(), ...groupConversations.value.values()])
+    return conversations.value.filter(conversation => !shortcuts.has(conversation))
   })
 
   let previousConversationRows = new Map<string, { presentation: ConversationPresentation; item: SidebarConversationItem }>()
@@ -301,17 +358,16 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     const items = regularConversations.value.map(conversation => {
       const presentation = getConversationPresentation(conversation)
       const isActive = activeId === conversation.id
-      const isStreaming = streamingConversationIds.has(conversation.id)
-      const pendingAuthCount = getPendingAuthCount(conversation.id)
-      const unreadCount = getUnreadCount(conversation.id)
+      const activity = activityFor(conversation.id)
       const previous = previousConversationRows.get(conversation.id)
       // Stable props let Vue skip every unaffected card. Switching chats only
       // changes two rows, not thousands of date labels and 6 KB search strings.
       const entry = previous && previous.presentation === presentation
-        && previous.item.isActive === isActive && previous.item.isStreaming === isStreaming
-        && previous.item.pendingAuthCount === pendingAuthCount && previous.item.unreadCount === unreadCount
+        && previous.item.isActive === isActive && previous.item.isStreaming === activity.isStreaming
+        && previous.item.pending === activity.pending && previous.item.unreadCount === activity.unreadCount
+        && previous.item.outcome === activity.outcome
         ? previous
-        : { presentation, item: { ...presentation, isActive, isStreaming, pendingAuthCount, unreadCount } }
+        : { presentation, item: { ...presentation, isActive, ...activity } }
       nextRows.set(conversation.id, entry)
       return entry.item
     })

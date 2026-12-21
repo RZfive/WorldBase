@@ -1,4 +1,6 @@
-export interface AgentSidebarItem {
+import type { ConversationActivity } from './conversation-activity'
+
+export interface AgentSidebarItem extends ConversationActivity {
   id: string
   conversationId: string | null
   title: string
@@ -8,13 +10,10 @@ export interface AgentSidebarItem {
   modelId: string
   providerName: string
   modelOptions: string[]
-  isStreaming: boolean
-  pendingAuthCount: number
-  unreadCount: number
   isActive: boolean
 }
 
-export interface GroupSidebarItem {
+export interface GroupSidebarItem extends ConversationActivity {
   humanCount?: number
   agentCount?: number
   id: string
@@ -24,23 +23,17 @@ export interface GroupSidebarItem {
   groupType?: 'online' | 'local'
   searchText: string
   icon: string
-  isStreaming: boolean
-  pendingAuthCount: number
-  unreadCount: number
   isActive: boolean
   /** Someone @-named this person in the group and they have not opened it since. */
   mentioned?: boolean
 }
 
-export interface ConversationSidebarItem {
+export interface ConversationSidebarItem extends ConversationActivity {
   id: string
   title: string
   subtitle: string
   searchText: string
   icon: string
-  isStreaming: boolean
-  pendingAuthCount: number
-  unreadCount: number
   isActive: boolean
   isPinned?: boolean
   /** Forked from another conversation (lineage badge ⑂). */
@@ -54,7 +47,7 @@ export interface ConversationSidebarItem {
   workspaceRootName?: string
 }
 
-export interface LongTermGoalSidebarItem {
+export interface LongTermGoalSidebarItem extends ConversationActivity {
   id: string
   title: string
   subtitle: string
@@ -63,9 +56,6 @@ export interface LongTermGoalSidebarItem {
   status: LongTermGoalDefinition['status']
   isRunning: boolean
   needsUserInput: boolean
-  isStreaming: boolean
-  pendingAuthCount: number
-  unreadCount: number
   isActive: boolean
 }
 

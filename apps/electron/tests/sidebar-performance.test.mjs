@@ -3,6 +3,7 @@ import test from 'node:test'
 import { computed, effectScope, h, reactive, ref } from 'vue'
 import './register-ts-hooks.mjs'
 import { createChatSidebarState } from '../src/renderer/components/chat/panel/sidebar-state.ts'
+import { activityFilter, conversationStatus, countActivity } from '../src/renderer/components/chat/layout/conversation-activity.ts'
 import { useConversationSidebarFolders } from '../src/renderer/components/chat/layout/useConversationSidebarFolders.ts'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 import { createI18n } from 'vue-i18n'
@@ -20,7 +21,9 @@ function sidebarFixture (count = 5000) {
     activeProviderId: ref('a'), selectedModel: ref('a1'), availableAgents: ref([]), availableAgentGroups: ref([]),
     longTermGoals: ref([]), selectedLongTermGoalId: ref(null), selectedAgentId: ref(''), selectedGroupId: ref(''),
     selectedChannelBindingId: ref(''), currentConversationId: ref('chat-0'), streamingConversationIds: reactive(new Set()),
-    getPendingAuthCount: () => 0, getUnreadCount: () => 0
+    pendingAuthRequestsByConversation: reactive(new Map()), pendingAskUserRequestsByConversation: reactive(new Map()),
+    pendingSudoPasswordRequestsByConversation: reactive(new Map()), conversationResults: reactive(new Map()),
+    botAskUserRequests: ref([])
   }
   return { ...options, state: createChatSidebarState(options), searchReads: () => searchReads }
 }
@@ -89,6 +92,70 @@ test('default-agent histories remain visible, custom agent/group histories remai
   assert.ok(fixture.state.conversationSidebarItems.value.some(item => item.id === 'chat-1'))
 })
 
+test('a pinned Agent or room only replaces its own row, keeping requests on older branches reachable', () => {
+  const fixture = sidebarFixture(4)
+  fixture.availableAgents.value = [{ id: 'custom', name: 'Custom' }]
+  fixture.availableAgentGroups.value = [{ id: 'group', name: 'Group', memberAgentIds: [] }]
+  for (const item of fixture.conversations.value.slice(0, 2)) item.agentId = 'custom'
+  for (const item of fixture.conversations.value.slice(2)) item.groupId = 'group'
+  fixture.pendingAskUserRequestsByConversation.set('chat-1', [{ questions: [{}] }])
+  fixture.pendingAuthRequestsByConversation.set('chat-3', [{}])
+  const { conversationSidebarItems, agentSidebarItems, groupSidebarItems } = fixture.state
+  assert.equal(agentSidebarItems.value[0].conversationId, 'chat-0')
+  assert.equal(groupSidebarItems.value[0].conversationId, 'chat-2')
+  assert.deepEqual(conversationSidebarItems.value.map(item => item.id), ['chat-1', 'chat-3'])
+  assert.deepEqual(conversationSidebarItems.value.map(conversationStatus), ['ask', 'auth'])
+  assert.equal(countActivity(agentSidebarItems.value, groupSidebarItems.value, conversationSidebarItems.value).attention, 2)
+})
+
+test('manual actions outrank automatic review, streams and results without double counting conversations', () => {
+  const fixture = sidebarFixture(3)
+  const rows = () => fixture.state.conversationSidebarItems.value
+  const row = () => rows()[1]
+  fixture.streamingConversationIds.add('chat-1')
+  fixture.pendingAuthRequestsByConversation.set('chat-1', [{ reviewStatus: 'reviewing' }])
+  fixture.pendingAskUserRequestsByConversation.set('chat-1', [{ questions: [{}, {}] }])
+  fixture.conversationResults.set('chat-2', { outcome: 'completed', unread: true })
+  assert.equal(conversationStatus(row()), 'ask')
+  assert.equal(row().pendingAuthCount, 3)
+  assert.deepEqual(countActivity(rows()), { attention: 1, running: 0, unread: 1 })
+  fixture.pendingSudoPasswordRequestsByConversation.set('chat-1', [{}])
+  assert.equal(conversationStatus(row()), 'password')
+  fixture.pendingAuthRequestsByConversation.get('chat-1').push({})
+  assert.equal(conversationStatus(row()), 'auth')
+  fixture.pendingSudoPasswordRequestsByConversation.clear()
+  fixture.pendingAskUserRequestsByConversation.clear()
+  fixture.pendingAuthRequestsByConversation.get('chat-1').pop()
+  assert.equal(conversationStatus(row()), 'reviewing')
+  assert.equal(activityFilter(row()), 'running')
+  fixture.pendingAuthRequestsByConversation.clear()
+  assert.equal(conversationStatus(row()), 'streaming')
+})
+
+test('Bot questions, approvals and open interventions take precedence over live Bot replies', () => {
+  const fixture = sidebarFixture(0)
+  fixture.longTermGoals.value = [{ id: 'g', title: 'Bot', status: 'active', openInterventions: [] }]
+  const row = () => fixture.state.longTermGoalSidebarItems.value[0]
+  fixture.streamingConversationIds.add('bot:g')
+  assert.equal(conversationStatus(row()), 'streaming')
+  fixture.botAskUserRequests.value = [{ goalId: 'g', questions: [{}, {}] }]
+  assert.equal(conversationStatus(row()), 'ask')
+  assert.equal(row().pendingAuthCount, 2)
+  fixture.longTermGoals.value[0].pendingApprovalCount = 1
+  assert.equal(conversationStatus(row()), 'auth')
+  fixture.botAskUserRequests.value = []
+  fixture.longTermGoals.value[0].pendingApprovalCount = 0
+  fixture.longTermGoals.value[0].openInterventions = [
+    { status: 'closed', severity: 'authorization' }, { status: 'open', questions: [] }
+  ]
+  assert.equal(conversationStatus(row()), 'intervention')
+  fixture.streamingConversationIds.clear()
+  fixture.conversationResults.set('bot:g', { outcome: 'completed', unread: true })
+  assert.equal(activityFilter(row()), 'attention')
+  fixture.longTermGoals.value[0].openInterventions = []
+  assert.equal(conversationStatus(row()), 'unread')
+})
+
 test('folder layout observes ids only, not active flags or large search strings', async t => {
   const environment = rendererFixture(t)
   const saved = new Map()
@@ -136,6 +203,36 @@ test('new top-level conversations appear below pinned entries and preserve the e
   await flush()
   assert.deepEqual(folders.conversationEntries.value.map(entry => entry.item.id), ['first', 'new', 'third', 'second'])
   assert.equal(folders.conversationEntries.value[0].item.isPinned, true)
+})
+
+test('activity filters reveal collapsed chats, combine with search and clear after the last action', async t => {
+  const environment = rendererFixture(t)
+  const layout = JSON.stringify({
+    folders: [{ id: 'f', name: 'Reports', conversationIds: ['chat-1'], collapsed: true }],
+    topLevelOrder: ['folder:f'], pinnedIds: []
+  })
+  environment.window.localStorage = {
+    getItem: key => key === 'conversation-sidebar-layout' ? layout : null, setItem () {}
+  }
+  const component = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/ConversationSidebar.vue', import.meta.url))
+  const fixture = sidebarFixture(3)
+  fixture.pendingAskUserRequestsByConversation.set('chat-1', [{ questions: [{}] }])
+  const sidebar = ref(null)
+  environment.mount({ render: () => h(component, {
+    ref: sidebar, conversationListLoaded: true, agentItems: [], groupItems: [], longTermGoalItems: [],
+    groupingMode: 'folders', conversationItems: fixture.state.conversationSidebarItems.value
+  }) })
+  const state = sidebar.value.$.setupState
+  state.selectedActivity = 'attention'
+  await flush()
+  assert.deepEqual(state.groupedEntries.map(entry => entry.item.id), ['chat-1'])
+  state.searchQuery = 'Chat 0'
+  assert.equal(state.groupedEntries.length, 0)
+  state.searchQuery = ''
+  fixture.pendingAskUserRequestsByConversation.clear()
+  await flush()
+  assert.equal(state.selectedActivity, null)
+  assert.equal(state.groupedEntries.find(entry => entry.kind === 'folder').folder.collapsed, true)
 })
 
 test('sidebar search navigates visible results, ignores IME enter and clears with Escape', async t => {

@@ -1,5 +1,4 @@
 import { computed, type Ref } from 'vue'
-import { isCanvasWorkspaceId } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import { isSideChatId } from '../../../../shared/conversation-metadata.js'
 import { emitAuthResolution, type AuthResolutionPayload } from '../../../utils/auth-events'
 import type {
@@ -20,7 +19,6 @@ interface ChatAuthorizationStateOptions {
   pendingAuthRequestsByConversation: Map<string, AuthRequestPayload[]>
   pendingSudoPasswordRequestsByConversation: Map<string, SudoPasswordRequestPayload[]>
   pendingAskUserRequestsByConversation: Map<string, AskUserRequestPayload[]>
-  unreadConversationIds: Set<string>
 }
 
 export function createChatAuthorizationState (options: ChatAuthorizationStateOptions) {
@@ -31,8 +29,7 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
     backgroundStreamMessages,
     pendingAuthRequestsByConversation,
     pendingSudoPasswordRequestsByConversation,
-    pendingAskUserRequestsByConversation,
-    unreadConversationIds
+    pendingAskUserRequestsByConversation
   } = options
 
   function resolveConversationId (request: { conversationId?: string; sessionId?: string }): string | null {
@@ -144,7 +141,6 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
         window.electronAPI?.respondAuth(request.requestId, false)
         return
       }
-      if (conversationId !== currentConversationId.value && !isSideChatId(conversationId)) unreadConversationIds.add(conversationId)
     }
     if (!trackPendingAuthRequest(request)) {
       if (isSideChatId(request.conversationId)) {
@@ -212,7 +208,6 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
     if (!currentRequests.some(item => item.requestId === normalizedRequest.requestId)) {
       pendingAskUserRequestsByConversation.set(conversationId, [...currentRequests, normalizedRequest])
     }
-    if (currentConversationId.value !== conversationId && !isCanvasWorkspaceId(conversationId) && !isSideChatId(conversationId)) unreadConversationIds.add(conversationId)
   }
 
   /** The host settled the tool call without this panel's answers (abort,
@@ -224,8 +219,10 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
 
   /** A stream reached its terminal state, so no pending panel of this
       conversation can still be answered by the model. */
-  function clearPendingAskUserRequests (conversationId?: string | null): void {
+  function clearPendingRequests (conversationId?: string | null): void {
     if (!conversationId) return
+    pendingAuthRequestsByConversation.delete(conversationId)
+    pendingSudoPasswordRequestsByConversation.delete(conversationId)
     pendingAskUserRequestsByConversation.delete(conversationId)
   }
 
@@ -240,8 +237,7 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
     currentPendingAuthRequest,
     currentPendingSudoPasswordCount,
     currentSudoPasswordRequest,
-    clearPendingAskUserRequests,
-    getPendingAuthCount,
+    clearPendingRequests,
     handleAskUserCancellation,
     handleAskUserRequest,
     handleAuthRequest,

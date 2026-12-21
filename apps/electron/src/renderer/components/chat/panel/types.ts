@@ -210,74 +210,12 @@ export interface OpenSettingsOptions {
   createAgent?: boolean
 }
 
-export interface SidebarAgentItem {
-  id: string
-  conversationId: string | null
-  title: string
-  subtitle: string
-  searchText: string
-  icon: string
-  modelId: string
-  providerName: string
-  modelOptions: string[]
-  isStreaming: boolean
-  pendingAuthCount: number
-  unreadCount: number
-  isActive: boolean
-}
-
-export interface SidebarGroupItem {
-  humanCount?: number
-  agentCount?: number
-  id: string
-  conversationId: string | null
-  title: string
-  subtitle: string
-  groupType: 'online' | 'local'
-  searchText: string
-  icon: string
-  isStreaming: boolean
-  pendingAuthCount: number
-  unreadCount: number
-  isActive: boolean
-  /** Someone @-named this person in the group and they have not opened it since. */
-  mentioned?: boolean
-}
-
-export interface SidebarConversationItem {
-  id: string
-  title: string
-  subtitle: string
-  searchText: string
-  icon: string
-  isStreaming: boolean
-  pendingAuthCount: number
-  unreadCount: number
-  isActive: boolean
-  isFork?: boolean
-  /** Launchpad 项目归属（按项目聚合侧栏；时间/文件夹模式下渲染归属徽标）。 */
-  projectId?: string
-  createdAt?: string
-  updatedAt?: string
-  /** 会话工作过的代码目录（无 Launchpad 归属时代替分组）。 */
-  workspaceRootPath?: string
-  workspaceRootName?: string
-}
-
-export interface SidebarLongTermGoalItem {
-  id: string
-  title: string
-  subtitle: string
-  searchText: string
-  icon: string
-  status: LongTermGoalDefinition['status']
-  isRunning: boolean
-  needsUserInput: boolean
-  isStreaming: boolean
-  pendingAuthCount: number
-  unreadCount: number
-  isActive: boolean
-}
+export type {
+  AgentSidebarItem as SidebarAgentItem,
+  GroupSidebarItem as SidebarGroupItem,
+  ConversationSidebarItem as SidebarConversationItem,
+  LongTermGoalSidebarItem as SidebarLongTermGoalItem
+} from '../layout/ConversationSidebar.types'
 
 export interface GroupMentionHint {
   token: string

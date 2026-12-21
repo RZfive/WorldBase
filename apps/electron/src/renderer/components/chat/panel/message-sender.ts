@@ -1,5 +1,6 @@
 import { applySubagentUpdate, settleSubagents } from '../subagent-progress'
 import type { Ref } from 'vue'
+import type { ConversationOutcome, ConversationResult } from '../layout/conversation-activity'
 import type { ComposerTranslation } from 'vue-i18n'
 import type { RoomMemberMessage } from '../../../../shared/agent-workspace-types.js'
 import {
@@ -128,15 +129,15 @@ export interface ChatMessageSenderOptions {
   activeStreamSessionIds: Map<string, string>
   activeGroupSessionIds: Set<string>
   backgroundStreamMessages: Map<string, BackgroundStreamState>
-  unreadConversationIds: Set<string>
+  conversationResults: Map<string, ConversationResult>
   codingStatusByConversation: Map<string, CodingStatus>
   codingDiffByConversation: Map<string, CodingDiffState>
   setConversationTarget: (conversationId: string, projectId: string | null | undefined) => void
   resolveAssistantSpeaker: (sourceText: string) => Pick<ChatMessage, 'speakerName' | 'speakerIcon'>
   saveConversation: (conversationId: string, messages: ChatMessage[], options?: { refreshSidebar?: boolean }) => Promise<void>
   resetTransientStreamState: () => void
-  /** Drops ask-user panels that can no longer be answered once a stream ends. */
-  clearPendingAskUserRequests: (conversationId?: string | null) => void
+  /** Drops prompts that can no longer be answered once a stream ends. */
+  clearPendingRequests: (conversationId?: string | null) => void
 }
 
 const DOCUMENT_TAG_PATTERN = /\[\[doc:([A-Za-z0-9_-]+)(?:\|([^\]]*))?\]\]/g
@@ -232,14 +233,14 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     activeStreamSessionIds,
     activeGroupSessionIds,
     backgroundStreamMessages,
-    unreadConversationIds,
+    conversationResults,
     codingStatusByConversation,
     codingDiffByConversation,
     setConversationTarget,
     resolveAssistantSpeaker,
     mainThread,
     resetTransientStreamState,
-    clearPendingAskUserRequests
+    clearPendingRequests
   } = options
 
   // Side chats have no conversation record. Keep the same stream, tools,
@@ -286,13 +287,6 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     activeStreamSessionIds.delete(convId)
     streamingConvIds.delete(convId)
     backgroundStreamMessages.delete(convId)
-    // If a stream wraps up while the user is looking at a different conversation,
-    // surface an unread badge on the originating conversation so they notice that
-    // it has new output. Streaming sessions tied to the active conversation are
-    // already visible, so we don't badge those.
-    if (currentConversationId.value !== convId) {
-      unreadConversationIds.add(convId)
-    }
   }
 
   async function stopCurrentStream (conversationId?: string) {
@@ -673,6 +667,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
 
     const finishStream = (event: StreamEvent = { type: 'done' }, errorStage = t('chatUi.toolStageError')) => {
       if (!ownsStream()) return
+      let outcome: ConversationOutcome = event.type === 'stopped' ? 'stopped' : 'failed'
       try {
         flushPendingStreamText()
         closeOpenThinkingBlocks(assistantMessage)
@@ -700,6 +695,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
             appendFinalContentBlock(assistantMessage, event.message.content)
           }
           const hasReply = hasRenderableContent(assistantMessage) || toolRuns.some(run => run.media?.length)
+          if (hasReply) outcome = 'completed'
           if (isRoomMemberPending) assistantMessage.roomReplyStatus = hasReply ? 'completed' : 'failed'
           if (!hasReply) {
             const noResponseText = getNoResponseText()
@@ -716,12 +712,14 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
         clearPendingStreamSave()
         if (!mainThread) flushCodingStateSave(convId)
         releaseStreamSession(convId, sessionId)
-        clearPendingAskUserRequests(convId)
+        clearPendingRequests(convId)
+        if (!mainThread) conversationResults.set(convId, { outcome, unread: true })
         void doSaveConversation(convId, targetMessages)
         if (currentConversationId.value === convId) resetTransientStreamState()
       }
     }
 
+    if (!mainThread) conversationResults.delete(convId)
     streamingConvIds.add(convId)
     activeStreamSessionIds.set(convId, sessionId)
     if (useComputer) activeComputerUseConversationId.value = convId

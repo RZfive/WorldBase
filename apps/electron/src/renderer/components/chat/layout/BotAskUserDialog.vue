@@ -5,6 +5,7 @@ import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiInput from '../../ui/input/Input.vue'
+import { sharedChatPanelState } from '../panel/shared-state'
 import type { BotAskUserAnswer, BotAskUserPendingRequest } from '../../../../shared/bot-ask-user-types'
 
 interface BotAskUserApi {
@@ -20,7 +21,7 @@ interface DraftAnswer {
 }
 
 const { t } = useI18n()
-const requests = ref<BotAskUserPendingRequest[]>([])
+const requests = sharedChatPanelState.botAskUserRequests
 const drafts = reactive<Record<string, DraftAnswer>>({})
 const submitting = ref(false)
 const error = ref('')
@@ -160,6 +161,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   alive = false
+  requests.value = []
   const requestCleanup = cleanupRequest
   const cancelledCleanup = cleanupCancelled
   cleanupRequest = null

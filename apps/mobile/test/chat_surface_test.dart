@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show DisplayFeature, DisplayFeatureState, DisplayFeatureType;
 
 import 'package:flutter/cupertino.dart';
@@ -65,12 +66,18 @@ class _LongHistory extends ConversationsNotifier {
 }
 
 class _PagedHistory extends _LongHistory {
+  Completer<void>? gate;
+  final lookups = <List<String>>[];
+
   @override
   Future<List<ConversationMeta>> build() async => items.take(100).toList();
 
   @override
-  Future<List<ConversationMeta>> lookup(List<String> ids) async =>
-      items.where((c) => ids.contains(c.id)).toList();
+  Future<List<ConversationMeta>> lookup(List<String> ids) async {
+    lookups.add(ids);
+    await gate?.future;
+    return items.where((c) => ids.contains(c.id)).toList();
+  }
 }
 
 Widget _home({bool dark = false, bool paged = false}) => ProviderScope(
@@ -583,6 +590,156 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'drawer shows live status and reads only the visible conversation tail',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 680));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(_home(dark: true));
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChatTab)),
+        listen: false,
+      );
+      final chat = container.read(chatProvider.notifier);
+      final activities = container.read(
+        conversationActivitiesProvider.notifier,
+      );
+      const id = 'room-0';
+      chat.restoreConversationForTesting(id, [
+        UiMessage(
+          id: 'pending',
+          role: 'assistant',
+          streaming: true,
+          text: '回复',
+        ),
+      ]);
+      chat.startConversationRunForTesting(id, 'stream');
+      activities.setTurn('room-1', ConversationActivity.approval);
+      activities.setTurn('room-2', ConversationActivity.question);
+      activities.setTurn('room-3', ConversationActivity.reviewing);
+      activities.setTurn('room-4', ConversationActivity.failed);
+      activities.setTurn('room-5', ConversationActivity.stopped);
+      await tester.tap(find.byIcon(CupertinoIcons.sidebar_left));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      for (final (i, label) in [
+        '生成中',
+        '待审核',
+        '待回答',
+        'AI 审核中',
+        '失败',
+        '已停止',
+      ].indexed) {
+        final row = find.byKey(ValueKey('history-room-$i'));
+        expect(
+          find.descendant(of: row, matching: find.text(label)),
+          findsOneWidget,
+        );
+        expect(tester.getSize(row).height, 44);
+      }
+      void finish(String stream) => chat.handleFrameForTesting(
+        EventFrame(streamId: stream, seq: 1, ts: '', kind: 'done', data: {}),
+      );
+      finish('stream');
+      await tester.pumpAndSettle();
+      expect(find.text('已完成 · 未读'), findsOneWidget);
+      await tester.tap(find.text('待处理 2'));
+      await tester.pumpAndSettle();
+      expect(find.text('待审核'), findsOneWidget);
+      expect(find.text('待回答'), findsOneWidget);
+      expect(find.text('第 0 段对话'), findsNothing);
+      await tester.tap(find.text('进行中 1'));
+      await tester.pumpAndSettle();
+      expect(find.text('AI 审核中'), findsOneWidget);
+      expect(find.text('待审核'), findsNothing);
+      await tester.tap(find.text('未读 1'));
+      await tester.pumpAndSettle();
+      expect(find.text('第 0 段对话'), findsOneWidget);
+      expect(find.text('AI 审核中'), findsNothing);
+      await tester.tap(find.text('第 0 段对话'));
+      await tester.pumpAndSettle();
+      expect(container.read(conversationActivitiesProvider)[id], isNull);
+      expect(
+        container.read(conversationActivitiesProvider)['room-1'],
+        ConversationActivity.approval,
+      );
+
+      // A full-width drawer hides the active transcript on a phone.
+      await tester.tap(find.byIcon(CupertinoIcons.sidebar_left));
+      await tester.pumpAndSettle();
+      chat.startConversationRunForTesting(id, 'next');
+      finish('next');
+      await tester.pumpAndSettle();
+      expect(find.text('已完成 · 未读'), findsOneWidget);
+      await tester.tap(find.text('第 0 段对话'));
+      await tester.pumpAndSettle();
+      expect(container.read(conversationActivitiesProvider)[id], isNull);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      chat.startConversationRunForTesting(id, 'away');
+      finish('away');
+      await tester.pumpAndSettle();
+      expect(
+        container.read(conversationActivitiesProvider)[id],
+        ConversationActivity.unread,
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(container.read(conversationActivitiesProvider)[id], isNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('unread lookup is retried when a pinned lookup is in flight', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'chat.pinned': ['room-448'],
+    });
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_home(paged: true));
+    await tester.pumpAndSettle();
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(ChatTab)),
+      listen: false,
+    );
+    final history = scope.read(conversationsProvider.notifier) as _PagedHistory;
+    final gate = history.gate = Completer<void>();
+    await tester.tap(find.byIcon(CupertinoIcons.sidebar_left));
+    await tester.pumpAndSettle();
+    expect(history.lookups.single, ['room-448']);
+    scope
+        .read(conversationActivitiesProvider.notifier)
+        .setTurn('room-449', ConversationActivity.unread);
+    gate.complete();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('未读 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('第 449 段对话'), findsOneWidget);
+    expect(history.lookups.last, ['room-449']);
+  });
+
+  testWidgets('unread filter resolves replies outside the first page', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'chat.unreadReplies': ['room-449'],
+    });
+    await tester.binding.setSurfaceSize(const Size(600, 620));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_home(paged: true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('未读 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('第 449 段对话'), findsOneWidget);
+    expect(find.text('第 0 段对话'), findsNothing);
+    await tester.tap(find.text('未读 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('第 0 段对话'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'history builds compact rows lazily and finds saved message content',

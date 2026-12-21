@@ -1,4 +1,5 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { activityFilter, type ActivityFilter } from './conversation-activity'
 import { normalizeAdditionalRoots, workspacePathKey } from '../../../../shared/workspace-folders.js'
 import type {
   ConversationGroupingMode,
@@ -216,6 +217,7 @@ export function loadConversationGroupingMode (): ConversationGroupingMode {
 export function useConversationSidebarGrouping (options: {
   conversationItems: ComputedRef<ConversationSidebarItem[]>
   searchQuery: Ref<string>
+  selectedActivity?: Ref<ActivityFilter | null>
   normalizeSearchValue: (value: string) => string
   conversationListLoaded: Ref<boolean>
   /** Folder-mode entries from useConversationSidebarFolders (passthrough). */
@@ -305,11 +307,14 @@ export function useConversationSidebarGrouping (options: {
   const groupedEntries = computed<ConversationSidebarEntry[]>(() => {
     const query = normalizeSearchValue(searchQuery.value)
 
-    if (groupingMode.value === 'folders') return folderEntries.value
+    const filter = options.selectedActivity?.value
+    if (groupingMode.value === 'folders' && !filter) return folderEntries.value
 
     const pinnedSet = new Set(pinnedIds.value)
-    const matched = conversationItems.value.filter(item => matchesQuery(item, query))
-    if (groupingMode.value === 'project' && !query) {
+    const matched = conversationItems.value.filter(item =>
+      (!filter || activityFilter(item) === filter) && matchesQuery(item, query)
+    )
+    if (groupingMode.value === 'project' && !query && !filter) {
       return buildConversationProjectGroups(matched, projects.value, labels, projectGroupNames?.value, pinnedSet, isGroupCollapsed)
     }
     const matchedById = new Map(matched.map(item => [item.id, item]))
@@ -320,7 +325,7 @@ export function useConversationSidebarGrouping (options: {
     const unpinned = matched.filter(item => !pinnedSet.has(item.id)).sort(compareNewestConversationFirst)
 
     const pinnedEntries: ConversationSidebarEntry[] = pinnedItems.map(item => ({ kind: 'conversation', item }))
-    if (query) return [...pinnedEntries, ...unpinned.map(item => ({ kind: 'conversation' as const, item }))]
+    if (query || filter) return [...pinnedEntries, ...unpinned.map(item => ({ kind: 'conversation' as const, item }))]
 
     const entries: ConversationSidebarEntry[] = [...pinnedEntries]
     const itemsByBucket = new Map<TimeBucketKey, ConversationSidebarItem[]>()

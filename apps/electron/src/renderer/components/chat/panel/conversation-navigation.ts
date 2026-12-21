@@ -87,6 +87,7 @@ interface ChatConversationNavigationOptions {
   syncProviderSelectionForAgent: (agentId: string) => void
   selectConversationProvider: (preferredProviderId?: string | null, preferredModelId?: string | null) => void
   rememberConversationContext: (conversationId: string) => void
+  getPendingConversationSave: (conversationId: string) => Promise<void> | undefined
   loadConversations: () => Promise<void>
   saveConversation: (conversationId: string, messages: ChatMessage[], options?: SaveConversationOptions) => Promise<void>
   deleteSavedConversation: (conversationId: string, source?: 'storage') => Promise<boolean>
@@ -128,6 +129,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     syncProviderSelectionForAgent,
     selectConversationProvider,
     rememberConversationContext,
+    getPendingConversationSave,
     loadConversations,
     saveConversation,
     deleteSavedConversation,
@@ -449,13 +451,21 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     // Detach the previous room, project and workspace before the history IPC.
     // A slow or failed read must never pair the new id with the old context.
     const version = beginNavigation(conversationId)
-    clearConversationUnread(conversationId)
     const parked = parkedViews.get(conversationId)
 
     const backgroundState = backgroundStreamMessages.get(conversationId)
     try {
       const room = backgroundState ? undefined : takeRoomHistory(conversationId)
-      if (!backgroundState && !room) conversationDetailState.value = 'loading'
+      if (!backgroundState && !room) {
+        conversationDetailState.value = 'loading'
+        // A finished reply can still be queued behind its last checkpoint.
+        // Reading the earlier snapshot would mark an unseen result as read.
+        const pendingSave = getPendingConversationSave(conversationId)
+        if (pendingSave) {
+          await pendingSave
+          if (version !== navigationVersion.value || currentConversationId.value !== conversationId) return
+        }
+      }
       const conversation = backgroundState ?? room ?? await window.electronAPI.getConversation(conversationId)
       if (version !== navigationVersion.value || currentConversationId.value !== conversationId) return
       if (!conversation) throw new Error(t('chatUi.conversationLoadFailed'))

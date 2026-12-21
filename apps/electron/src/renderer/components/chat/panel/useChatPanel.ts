@@ -21,6 +21,7 @@ import { getLatestVisibleTodoItems } from './message-runtime'
 import { addSelectionQuote } from './selection-quote-state'
 import { hydrateCodingStateForConversation, sharedChatPanelState } from './shared-state'
 import { createChatSidebarState } from './sidebar-state'
+import { useConversationReadState } from './conversation-results'
 import { createChatWorkspaceOptionsState } from './workspace-options-state'
 import { buildActiveCodeViewContext } from '../../workspace/workspace-store'
 import type { ChatPanelProps } from './types'
@@ -28,6 +29,8 @@ import type { MessageAnnotationLocator, MessageAnnotationTurn } from '../types'
 
 interface UseChatPanelBindings {
   onContextConsumed: () => void
+  isReadingLatest: () => boolean
+  isReadingBotLatest?: () => boolean
 }
 
 export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindings) {
@@ -81,7 +84,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     pendingAuthRequestsByConversation,
     pendingSudoPasswordRequestsByConversation,
     pendingAskUserRequestsByConversation,
-    unreadConversationIds,
+    conversationResults,
     backgroundStreamMessages,
     activeCleanups,
     activeStreamSessionIds,
@@ -108,8 +111,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     currentPendingAuthRequest,
     currentPendingSudoPasswordCount,
     currentSudoPasswordRequest,
-    clearPendingAskUserRequests,
-    getPendingAuthCount,
+    clearPendingRequests,
     handleAskUserCancellation,
     handleAskUserRequest,
     handleAuthRequest,
@@ -125,27 +127,15 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     backgroundStreamMessages,
     pendingAuthRequestsByConversation,
     pendingSudoPasswordRequestsByConversation,
-    pendingAskUserRequestsByConversation,
-    unreadConversationIds
+    pendingAskUserRequestsByConversation
   })
 
-  function getUnreadCount (conversationId?: string | null): number {
-    if (!conversationId) return 0
-    return unreadConversationIds.has(conversationId) ? 1 : 0
+  function clearConversationUnread (id: string | null | undefined): void {
+    if (id) conversationResults.delete(id)
   }
 
-  function clearConversationUnread (conversationId: string | null | undefined): void {
-    if (!conversationId) return
-    unreadConversationIds.delete(conversationId)
-  }
-
-  // Whenever the user navigates into a conversation (via load, open, etc.) we clear
-  // any unread badge. Hooked here as a backstop for code paths that bypass loadConversation.
   watch(currentConversationId, (id) => {
-    if (id) {
-      clearConversationUnread(id)
-      hydrateCodingStateForConversation(id)
-    }
+    if (id) hydrateCodingStateForConversation(id)
   }, { immediate: true })
 
   const activeTodoItems = computed(() => selectedGroupId.value ? [] : getLatestVisibleTodoItems(messages.value, isLoading.value))
@@ -201,10 +191,11 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     selectedChannelBindingId,
     currentConversationId,
     streamingConversationIds: streamingConvIds,
-    getPendingAuthCount: id => getPendingAuthCount(id) + (isBotWorkspaceId(id)
-      ? (pendingAskUserRequestsByConversation.get(id)?.length || 0) + (pendingSudoPasswordRequestsByConversation.get(id)?.length || 0)
-      : 0),
-    getUnreadCount,
+    pendingAuthRequestsByConversation,
+    pendingAskUserRequestsByConversation,
+    pendingSudoPasswordRequestsByConversation,
+    conversationResults,
+    botAskUserRequests: sharedChatPanelState.botAskUserRequests,
     isGroupMentioned: groupId => onlineGroupCatalog.mentionedGroupIds.value.has(groupId)
   })
 
@@ -223,6 +214,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   const {
     loadConversations,
     renameConversation,
+    getPendingConversationSave,
     rememberConversationContext,
     releaseConversationContext,
     updateBackgroundConversationWorkspace,
@@ -460,6 +452,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     clearConversationUnread,
     syncProviderSelectionForAgent,
     selectConversationProvider,
+    getPendingConversationSave,
     rememberConversationContext,
     loadConversations,
     saveConversation: doSaveConversation,
@@ -527,6 +520,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
 
   const {
     answerLongTermGoalIntervention,
+    readableBotConversationId,
     startingBotIds,
     botError,
     confirmingCreation,
@@ -564,6 +558,8 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   } = createLongTermGoalState({
     t,
     conversationsLoaded,
+    conversationResults,
+    streamingConversationIds: streamingConvIds,
     botReportRequest: sharedChatPanelState.botReportRequest,
     longTermGoals,
     longTermGoalSnapshot,
@@ -574,6 +570,14 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     prepareGoalWorkspace: prepareLongTermGoalWorkspace,
     startNewConversation: newConversation
   })
+
+  const visibleConversationId = computed(() => longTermGoalWorkspaceActive.value
+    ? readableBotConversationId.value : currentConversationId.value)
+  useConversationReadState(conversationResults, visibleConversationId, () =>
+    props.visible !== false && (longTermGoalWorkspaceActive.value
+      ? bindings.isReadingBotLatest?.() === true
+      : conversationDetailState.value !== 'loading' && conversationDetailState.value !== 'error' && bindings.isReadingLatest())
+  )
 
   const senderOptions: ChatMessageSenderOptions = {
     t,
@@ -610,14 +614,14 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     activeStreamSessionIds,
     activeGroupSessionIds,
     backgroundStreamMessages,
-    unreadConversationIds,
+    conversationResults,
     codingStatusByConversation,
     codingDiffByConversation,
     setConversationTarget,
     resolveAssistantSpeaker,
     saveConversation: (conversationId, chatMessages, options) => doSaveConversation(conversationId, chatMessages, options),
     resetTransientStreamState,
-    clearPendingAskUserRequests
+    clearPendingRequests
   }
   const { sendMessage, stopCurrentStream, retryLastUserMessage } = createChatMessageSender(senderOptions)
   provide(sideChatHostKey, {

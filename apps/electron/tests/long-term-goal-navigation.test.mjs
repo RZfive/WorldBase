@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ref } from 'vue'
+import { reactive, ref } from 'vue'
 import { createLongTermGoalState } from '../src/renderer/components/chat/panel/long-term-goal-state.ts'
+import { useConversationReadState } from '../src/renderer/components/chat/panel/conversation-results.ts'
 import { ensureSharedChatPanelLifecycleBindings } from '../src/renderer/components/chat/panel/lifecycle-bindings.ts'
 import { cleanupSharedChatPanelResources } from '../src/renderer/components/chat/panel/shared-state.ts'
 import { flush, rendererFixture } from './helpers/renderer-fixture.mjs'
@@ -21,6 +22,8 @@ function goalFixture (t, api) {
     longTermGoalSnapshot: ref(null),
     selectedLongTermGoalId: ref(null),
     longTermGoalWorkspaceActive: ref(false),
+    streamingConversationIds: reactive(new Set()),
+    conversationResults: reactive(new Map()),
     activeProviderId: ref(''),
     selectedModel: ref(''),
     prepareGoalWorkspace () { options.longTermGoalWorkspaceActive.value = true },
@@ -29,8 +32,105 @@ function goalFixture (t, api) {
       options.longTermGoalWorkspaceActive.value = false
     }
   }
-  return { ...options, ...createLongTermGoalState(options) }
+  const state = createLongTermGoalState(options)
+  const readingLatest = ref(true)
+  environment.mount({
+    setup () {
+      useConversationReadState(options.conversationResults, state.readableBotConversationId, () => readingLatest.value)
+      return () => null
+    }
+  })
+  return { ...options, ...state, readingLatest }
 }
+
+test('Bot replies survive navigation, stay scoped to one desk and wait for the matching snapshot', async t => {
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const calls = []
+  let saved = null
+  const goals = goalFixture(t, {
+    getLongTermGoalSnapshot: async id => ({
+      ...snapshot(id), conversations: [saved ?? { id: 'older', goalId: id, role: 'assistant' }]
+    }),
+    streamLongTermGoalMessage (id) { calls.push(id); return id === 'a' ? first.promise : second.promise }
+  })
+  await goals.openLongTermGoal('a')
+  const sending = goals.sendLongTermGoalMessage('a', 'First')
+  assert.ok(goals.streamingConversationIds.has('bot:a'))
+  await goals.openLongTermGoal('b')
+  assert.equal(goals.streamingAdjust.value, null)
+  const other = goals.sendLongTermGoalMessage('b', 'Second')
+  await goals.openLongTermGoal('a')
+  assert.equal(goals.streamingAdjust.value.userContent, 'First')
+  await goals.sendLongTermGoalMessage('a', 'Duplicate')
+  assert.deepEqual(calls, ['a', 'b'])
+  await goals.openLongTermGoal('b')
+  const answer = { id: 'answer', goalId: 'a', role: 'assistant', content: 'Ready' }
+  first.resolve({ goal: { id: 'a' }, assistantTurn: answer })
+  await sending
+  assert.deepEqual([...goals.streamingConversationIds], ['bot:b'])
+  assert.equal(goals.streamingAdjust.value.userContent, 'Second')
+  assert.deepEqual(goals.conversationResults.get('bot:a'), { outcome: 'completed', unread: true })
+  await goals.openLongTermGoal('a')
+  await flush()
+  assert.ok(goals.conversationResults.get('bot:a').unread, 'an older snapshot is not the new reply')
+  goals.readingLatest.value = false
+  saved = answer
+  await goals.loadLongTermGoalSnapshot('a')
+  await flush()
+  assert.ok(goals.conversationResults.get('bot:a').unread, 'viewing an activity feed does not read the chat')
+  goals.readingLatest.value = true
+  await flush()
+  assert.equal(goals.conversationResults.has('bot:a'), false)
+  second.resolve({ goal: { id: 'b' }, assistantTurn: { ...answer, id: 'second', goalId: 'b' } })
+  await other
+  assert.ok(goals.conversationResults.get('bot:b').unread)
+})
+
+test('a failed background Bot reply shows its error only on that desk and a retry replaces it', async t => {
+  const failed = Promise.withResolvers()
+  const retry = Promise.withResolvers()
+  const goals = goalFixture(t, {
+    streamLongTermGoalMessage: (_, text) => text === 'Retry' ? retry.promise : failed.promise,
+    getLongTermGoalSnapshot: async id => ({
+      ...snapshot(id), conversations: [{ id: 'retry', goalId: id, role: 'assistant' }]
+    })
+  })
+  await goals.openLongTermGoal('a')
+  const sending = goals.sendLongTermGoalMessage('a', 'First')
+  await goals.openLongTermGoal('b')
+  failed.reject(new Error('offline'))
+  await sending
+  assert.equal(goals.botError.value, '')
+  assert.deepEqual(goals.conversationResults.get('bot:a'), { outcome: 'failed', unread: true })
+  await goals.openLongTermGoal('a')
+  await flush()
+  assert.equal(goals.botError.value, 'offline')
+  assert.deepEqual(goals.conversationResults.get('bot:a'), { outcome: 'failed', unread: false })
+  const retrying = goals.sendLongTermGoalMessage('a', 'Retry')
+  assert.equal(goals.botError.value, '')
+  assert.equal(goals.conversationResults.has('bot:a'), false)
+  retry.resolve({ goal: { id: 'a' }, assistantTurn: { id: 'retry', goalId: 'a', role: 'assistant' } })
+  await retrying
+  await flush()
+  assert.equal(goals.conversationResults.has('bot:a'), false)
+})
+
+test('a deleted Bot cannot regain a badge from a late reply', async t => {
+  const reply = Promise.withResolvers()
+  const goals = goalFixture(t, {
+    streamLongTermGoalMessage: () => reply.promise,
+    deleteLongTermGoal: async () => {}
+  })
+  await goals.openLongTermGoal('a')
+  const sending = goals.sendLongTermGoalMessage('a', 'First')
+  await goals.deleteLongTermGoal('a')
+  reply.resolve({ goal: { id: 'a' }, assistantTurn: { id: 'late' } })
+  await sending
+  assert.equal(goals.streamingConversationIds.size, 0)
+  assert.equal(goals.conversationResults.size, 0)
+  assert.equal(goals.selectedLongTermGoalId.value, 'b')
+})
 
 test('a notification waits for startup, opens the matching Bot run and keeps pending decisions visible', async t => {
   const a = { id: 'a', scheduleTaskId: 'task_goal_a', openInterventions: [] }

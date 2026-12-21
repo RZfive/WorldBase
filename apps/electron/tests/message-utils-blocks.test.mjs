@@ -142,8 +142,7 @@ test('review updates stay in queue order and only the host settles a competing m
     backgroundStreamMessages: new Map(),
     pendingAuthRequestsByConversation: reactive(new Map()),
     pendingSudoPasswordRequestsByConversation: new Map(),
-    pendingAskUserRequestsByConversation: new Map(),
-    unreadConversationIds: new Set()
+    pendingAskUserRequestsByConversation: new Map()
   })
   const request = { requestId: 'first', sessionId: 'turn', reviewStatus: 'reviewing', title: 'Edit', detail: 'file' }
   state.handleAuthRequest(request)
@@ -174,8 +173,7 @@ test('a room directory request enters the normal permission queue without alteri
     backgroundStreamMessages: new Map(),
     pendingAuthRequestsByConversation: reactive(new Map()),
     pendingSudoPasswordRequestsByConversation: new Map(),
-    pendingAskUserRequestsByConversation: new Map(),
-    unreadConversationIds: new Set()
+    pendingAskUserRequestsByConversation: new Map()
   })
   const request = { requestId: 'approval', sessionId: 'turn', purpose: 'room_workspace', title: 'Codex CLI', detail: '/example' }
   state.handleAuthRequest(request)
