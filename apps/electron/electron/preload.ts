@@ -118,6 +118,7 @@ interface StreamEvent {
   name?: string
   callId?: string
   task?: SubagentProgress
+  media?: import('../src/shared/generated-media.js').GeneratedMedia[]
   seq?: number
   summary?: string
   message?: ChatMessage
@@ -197,6 +198,7 @@ interface ToolProgressEntry {
 
 interface ToolRun {
   subagents?: SubagentTask[]
+  media?: import('../src/shared/generated-media.js').GeneratedMedia[]
   id: string
   name: string
   status: 'running' | 'completed' | 'failed'

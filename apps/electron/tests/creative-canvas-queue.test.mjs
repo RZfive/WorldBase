@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
-import { canvasHostKey } from '@worldbase/creative-canvas/host-ui'
+import { canvasHostKey, createStudioImageQueue } from '@worldbase/creative-canvas/host-ui'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 
 const component = name => loadSetupComponent(new URL('../../../packages/creative-canvas/src/ui/' + name + '.vue', import.meta.url))
@@ -22,6 +22,131 @@ function queueFixture (t) {
   const studio = services => fixture.mount(Studio, {}, [host(services)])
   return { ...fixture, studio, values }
 }
+
+test('chat requests run before Studio opens and share one scheduler and result list with the mounted view', async t => {
+  const { mount, values, window } = queueFixture(t)
+  values.set('studio:maxConcurrentTasks', '1')
+  const first = Promise.withResolvers()
+  const requests = [
+    { ...image('').request, mode: 'generate', inputImages: [], _queueId: 'studio-queue-1' },
+    { ...image('').request, _queueId: 'studio-queue-2' },
+  ]
+  let pending = [...requests, requests[0]]
+  let notify
+  const writes = []
+  const services = {
+    loadStudioImageTasks: t.mock.fn(async () => []),
+    saveStudioImageTasks: async tasks => { writes.push(structuredClone(tasks)) },
+    drainPendingStudioImageTasks: async () => pending.splice(0),
+    onStudioImageTasksAdded: t.mock.fn(callback => {
+      notify = callback
+      return () => { notify = undefined }
+    }),
+    generateStudioImage: t.mock.fn(async request => {
+      const { _queueId } = structuredClone(request)
+      if (_queueId === 'studio-queue-1') return first.promise
+      return { ok: true, entries: [{ id: _queueId + '-image' }] }
+    }),
+  }
+  const imageQueue = createStudioImageQueue(services)
+  await Promise.all([imageQueue.start(), imageQueue.start()])
+  await flush()
+  assert.deepEqual(imageQueue.tasks.value.map(task => [task.id, task.status, task.createdByAgent]), [
+    ['studio-queue-2', 'queued', true], ['studio-queue-1', 'running', true],
+  ])
+  assert.deepEqual(writes.at(-1).map(task => task.id), ['studio-queue-2'])
+  const { state, app } = mount(Studio, {}, [app => app.provide(canvasHostKey, { ui: {}, services, imageQueue })])
+  assert.equal(state.tasks, imageQueue.tasks.value)
+  assert.equal(services.loadStudioImageTasks.mock.callCount(), 1)
+  assert.equal(services.onStudioImageTasksAdded.mock.callCount(), 1)
+  first.resolve({ ok: true, entries: [{ id: 'result-a' }, { id: 'result-b' }] })
+  await flush()
+  assert.deepEqual(services.generateStudioImage.mock.calls.map(call => call.arguments[0]), requests)
+  assert.deepEqual(state.tasks.map(task => task.status), ['success', 'success'])
+  assert.deepEqual(state.tasks[1].entries.map(entry => entry.id), ['result-a', 'result-b'])
+  assert.deepEqual(state.libraryEntries.map(entry => entry.id).sort(), ['result-a', 'result-b', 'studio-queue-2-image'])
+  assert.deepEqual(writes.at(-1), [])
+
+  app.unmount()
+  pending = [requests[1], { ...requests[1], _queueId: 'studio-queue-3' }]
+  notify({ count: pending.length })
+  await flush()
+  assert.equal(services.generateStudioImage.mock.callCount(), 3)
+  assert.equal(imageQueue.tasks.value[0].entries[0].id, 'studio-queue-3-image')
+  imageQueue.stop()
+  assert.equal(notify, undefined)
+  assert.equal(window.listenerCount(), 0)
+})
+
+test('a live handoff racing startup reconciles old receipt IDs and does not silently resubmit failed work', async t => {
+  queueFixture(t)
+  const loading = Promise.withResolvers()
+  const failed = image('old-renderer-id')
+  failed.request._queueId = 'studio-queue-retry'
+  let notify
+  const generate = t.mock.fn(async () => ({ ok: false, error: 'Offline' }))
+  const writes = []
+  const queue = createStudioImageQueue({
+    loadStudioImageTasks: () => loading.promise,
+    onStudioImageTasksAdded: callback => { notify = callback },
+    drainPendingStudioImageTasks: async () => [failed.request],
+    saveStudioImageTasks: async tasks => { writes.push(structuredClone(tasks)) },
+    generateStudioImage: generate,
+  })
+  const ready = queue.start()
+  notify({ count: 1 })
+  await flush()
+  assert.equal(generate.mock.callCount(), 0)
+  loading.resolve([failed])
+  await ready
+  await flush()
+  assert.deepEqual(queue.tasks.value.map(task => [task.id, task.status]), [['studio-queue-retry', 'error']])
+  assert.equal(generate.mock.callCount(), 0)
+  queue.retryTask('studio-queue-retry')
+  await flush()
+  assert.equal(generate.mock.callCount(), 1)
+  assert.equal(writes.at(-1)[0].error, 'Offline')
+  assert.equal(writes.at(-1)[0].id, 'studio-queue-retry')
+  queue.removeTask('studio-queue-retry')
+  await queue.drainAgentTasks()
+  assert.deepEqual(queue.tasks.value, [])
+  assert.equal(generate.mock.callCount(), 1)
+  queue.stop()
+})
+
+test('Studio without a host queue drains its own requests only when the generation API is present', async t => {
+  const { studio } = queueFixture(t)
+  const drain = t.mock.fn(async () => [{ ...image('').request, _queueId: 'studio-queue-local' }])
+  const unavailable = studio({ drainPendingStudioImageTasks: drain })
+  await flush()
+  assert.equal(drain.mock.callCount(), 0)
+  unavailable.app.unmount()
+  const { state } = studio({
+    drainPendingStudioImageTasks: drain,
+    generateStudioImage: async () => ({ ok: true, entries: [{ id: 'local-image' }] }),
+  })
+  await flush()
+  assert.equal(drain.mock.callCount(), 1)
+  assert.equal(state.tasks[0].id, 'studio-queue-local')
+  assert.equal(state.tasks[0].entries[0].id, 'local-image')
+})
+
+test('a chat queue link opens Studio on first mount and can reopen it over a cached task detail', async t => {
+  const { mount } = queueFixture(t)
+  const { state, props } = mount(Studio, { queueRequest: 1 }, [host({})])
+  await flush()
+  assert.equal(state.showTaskDropdown, true)
+  state.openTaskDetail(image('previous'))
+  assert.equal(state.showTaskDropdown, false)
+  props.queueRequest = 2
+  await flush()
+  assert.equal(state.activeTaskId, null)
+  assert.equal(state.showTaskDropdown, true)
+  state.showTaskDropdown = false
+  props.workspaceRoot = 'another-project'
+  await flush()
+  assert.equal(state.showTaskDropdown, false)
+})
 
 test('deleting one failed image writes a cloneable checkpoint even when the previous save failed', async t => {
   const { studio } = queueFixture(t)

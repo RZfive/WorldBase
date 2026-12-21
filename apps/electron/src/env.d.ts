@@ -253,6 +253,7 @@ interface StreamEvent {
   name?: string
   callId?: string
   task?: SubagentProgress
+  media?: import('./shared/generated-media.js').GeneratedMedia[]
   seq?: number
   /** Compact argument summary for tool_start rows (built host-side). */
   summary?: string
@@ -694,6 +695,7 @@ interface TodoItem {
 
 interface ToolRun {
   subagents?: SubagentTask[]
+  media?: import('./shared/generated-media.js').GeneratedMedia[]
   id: string
   name: string
   status: 'running' | 'completed' | 'failed'

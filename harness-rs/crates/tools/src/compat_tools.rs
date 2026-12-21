@@ -8728,6 +8728,9 @@ fn image_model_is_capable(
     model: &str,
     edit: bool,
 ) -> bool {
+    if model.trim().is_empty() {
+        return false;
+    }
     match provider
         .models
         .iter()
@@ -8743,7 +8746,10 @@ fn image_model_is_capable(
         // Older Rust-only profiles stored only the provider-level generation
         // flag. Keep those profiles usable while Electron profiles use the
         // stricter per-model capability fields above.
-        None => provider.models.is_empty() || (!edit && provider.image_generation),
+        None => {
+            provider.models.is_empty()
+                || (!edit && provider.image_generation && model == provider.active_model)
+        }
     }
 }
 
@@ -8765,6 +8771,9 @@ fn image_model_for_provider(
         .models
         .iter()
         .find(|model| {
+            if model.id.trim().is_empty() {
+                return false;
+            }
             if edit {
                 model.image_editing
             } else {
@@ -8831,24 +8840,25 @@ fn resolve_image_provider(
         return Ok((provider.clone(), model));
     }
 
-    let mut candidates: Vec<&worldbase_protocol::types::ProviderEntry> =
-        providers.providers.iter().collect();
-    if let Some(active_id) = providers.active_provider_id.as_deref() {
-        if let Some(index) = candidates
-            .iter()
-            .position(|provider| provider.id == active_id)
-        {
-            let active = candidates.remove(index);
-            candidates.insert(0, active);
-        }
-    }
-    candidates
-        .into_iter()
-        .find_map(|provider| {
+    // The active chat provider may be an unconfigured demo or a legacy
+    // entry with no model list. Prefer a real, declared image model over
+    // either fallback, while honoring an explicit provider above.
+    providers
+        .providers
+        .iter()
+        .filter_map(|provider| {
             image_model_for_provider(provider, requested_model, edit)
                 .or_else(|| image_model_for_mock_provider(provider, requested_model))
-                .map(|model| (provider.clone(), model))
+                .map(|model| (provider, model))
         })
+        .min_by_key(|(provider, _)| {
+            (
+                provider.api_key.trim().is_empty(),
+                provider.models.is_empty(),
+                providers.active_provider_id.as_deref() != Some(provider.id.as_str()),
+            )
+        })
+        .map(|(provider, model)| (provider.clone(), model))
         .or_else(|| {
             // A brand-new mobile installation has no provider entry at all.
             // Keep the local/demo path functional; the empty key guarantees
@@ -9115,7 +9125,7 @@ fn attach_studio_queue_id(request: &mut Value) -> Result<String> {
 }
 
 fn queued_studio_metadata(index: usize, request: &Value, queue_id: &str) -> Value {
-    json!({
+    let metadata = json!({
         "index": index,
         "_queueId": queue_id,
         "prompt": request.get("prompt"),
@@ -9127,7 +9137,29 @@ fn queued_studio_metadata(index: usize, request: &Value, queue_id: &str) -> Valu
         "outputFormat": request.get("outputFormat"),
         "n": request.get("n"),
         "inputCount": request.get("inputImages").and_then(Value::as_array).map(Vec::len),
+    });
+    // A 20-item batch must stay below the agent's 30k-character inline
+    // limit. Truncating the JSON would lose the queue IDs and the renderer
+    // would never receive its wake-up event. Keep full inputs in the queue.
+    if metadata.to_string().len() <= 1200 {
+        return metadata;
+    }
+    json!({
+        "index": index,
+        "_queueId": queue_id,
+        "mode": request.get("mode"),
+        "n": request.get("n"),
+        "prompt": request["prompt"].as_str().map(studio_receipt_preview),
     })
+}
+
+fn studio_receipt_preview(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut preview = chars.by_ref().take(100).collect::<String>();
+    if chars.next().is_some() {
+        preview.push('…');
+    }
+    preview
 }
 
 async fn enqueue_studio_batch(input: &Value, services: &ToolServices, edit: bool) -> Result<Value> {
@@ -9165,14 +9197,14 @@ async fn enqueue_studio_batch(input: &Value, services: &ToolServices, edit: bool
             }
             Err(error) => errors.push(json!({
                 "index": index,
-                "prompt": merged.get("prompt"),
-                "error": error.to_string(),
+                "prompt": merged.get("prompt").and_then(Value::as_str).map(studio_receipt_preview),
+                "error": studio_receipt_preview(&error.to_string()),
             })),
         }
     }
     let truncated = raw_tasks.len().saturating_sub(20);
     let added = services.store.enqueue_studio_pending_tasks(&requests)?;
-    Ok(json!({
+    let mut receipt = json!({
         "ok": added > 0,
         "mode": if edit { "edit" } else { "generate" },
         "queued": added,
@@ -9180,8 +9212,17 @@ async fn enqueue_studio_batch(input: &Value, services: &ToolServices, edit: bool
         "tasks": queued,
         "errors": if errors.is_empty() { Value::Null } else { Value::Array(errors) },
         "truncated": truncated,
-        "message": format!("已将 {added} 个{}任务加入绘制工作台的任务队列。", if edit { "图片编辑" } else { "图片生成" }),
-    }))
+    });
+    if added == 0 {
+        // The agent recognizes tool failures via the top-level error field.
+        receipt["error"] = receipt["errors"][0]["error"].clone();
+    } else {
+        receipt["message"] = json!(format!(
+            "已将 {added} 个{}任务加入创作工作台的任务队列。",
+            if edit { "图片编辑" } else { "图片生成" }
+        ));
+    }
+    Ok(receipt)
 }
 
 pub struct GenerateImageTool;
@@ -9191,7 +9232,7 @@ impl Tool for GenerateImageTool {
         "generate_image"
     }
     fn description(&self) -> &str {
-        "Generate one or more images and save them to the image library."
+        "Queue one or more images for generation. Supply a prompt and omit provider_id and model to use a configured image model. A queued task is not a finished image."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"prompt":{"type":"string"},"tasks":{"type":"array","items":{"type":"object"}},"provider_id":{"type":"string"},"model":{"type":"string"},"negative_prompt":{"type":"string"},"aspect_ratio":{"type":"string"},"resolution":{"type":"string"},"size":{"type":"string"},"quality":{"type":"string"},"output_format":{"type":"string"},"folder":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"n":{"type":"integer"}},"anyOf":[{"required":["prompt"]},{"required":["tasks"]}]})
@@ -9219,7 +9260,7 @@ impl Tool for EditImageTool {
         "edit_image"
     }
     fn description(&self) -> &str {
-        "Edit a reference image and save the result to the image library."
+        "Queue edits to a reference image. Omit provider_id and model to use a configured editing model. A queued task is not a finished image."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"prompt":{"type":"string"},"tasks":{"type":"array","items":{"type":"object"}},"input_image_ids":{"type":"array","items":{"type":"string"}},"input_image_paths":{"type":"array","items":{"type":"string"}},"input_images":{"type":"array","items":{"type":"string"}},"input_image_b64":{"type":"string"},"image_base64":{"type":"string"},"provider_id":{"type":"string"},"model":{"type":"string"},"aspect_ratio":{"type":"string"},"resolution":{"type":"string"},"size":{"type":"string"},"quality":{"type":"string"},"output_format":{"type":"string"},"folder":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"n":{"type":"integer"}},"anyOf":[{"required":["prompt"]},{"required":["tasks"]}]})
@@ -9299,6 +9340,30 @@ mod image_provider_tests {
         };
 
         assert!(resolve_image_provider(&config, Some("mobile-demo"), None, false).is_err());
+    }
+
+    #[test]
+    fn automatic_image_selection_prefers_configured_models_over_demo_and_legacy_entries() {
+        let mut image = provider("key");
+        image.id = "studio".into();
+        image.models[0].id = "image-model".into();
+        image.models[0].image_generation = true;
+        image.models[0].image_editing = true;
+        let mut legacy = provider("key");
+        legacy.id = "legacy".into();
+        legacy.models.clear();
+        let config = ProvidersConfig {
+            providers: vec![provider(""), legacy, image],
+            active_provider_id: Some("mobile-demo".into()),
+        };
+        for edit in [false, true] {
+            let (resolved, model) = resolve_image_provider(&config, None, None, edit).unwrap();
+            assert_eq!(resolved.id, "studio");
+            assert_eq!(model, "image-model");
+        }
+        let (resolved, _) =
+            resolve_image_provider(&config, Some("mobile-demo"), None, false).unwrap();
+        assert_eq!(resolved.id, "mobile-demo");
     }
 
     #[test]

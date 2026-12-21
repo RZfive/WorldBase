@@ -1091,6 +1091,7 @@ function rustStudioImageEntry (value: unknown, request?: ImageStudioGenerateRequ
   return {
     id,
     fileName,
+    queueId: stringFromUnknown(meta.queueId) || request?._queueId,
     createdAt: stringFromUnknown(raw.createdAt) || new Date().toISOString(),
     mode,
     providerId: stringFromUnknown(raw.providerId) || request?.providerId || '',
@@ -1121,6 +1122,7 @@ function rustStudioImageItem (value: unknown): ImageLibraryItem | null {
   if (!entry) return null
   return {
     id: entry.id,
+    queueId: entry.queueId,
     createdAt: entry.createdAt,
     mode: entry.mode,
     providerId: entry.providerId,
@@ -1159,6 +1161,7 @@ function rustStudioFolderCard (value: unknown): ImageLibraryFolderCard | null {
 
 function rustStudioParams (request: ImageStudioGenerateRequest): Record<string, unknown> {
   return {
+    queueId: request._queueId,
     prompt: request.prompt,
     mode: request.mode,
     negativePrompt: request.negativePrompt,
@@ -1942,6 +1945,7 @@ export function setupIPC (): void {
           if ('error' in event) safe.error = String(event.error || '')
           if ('stage' in event) safe.stage = String(event.stage || '')
           if ('detail' in event) safe.detail = String(event.detail || '')
+          if (Array.isArray(event.media)) safe.media = JSON.parse(JSON.stringify(event.media))
           if ('active' in event) safe.active = Boolean(event.active)
           if ('groupId' in event) safe.groupId = String(event.groupId || '')
           if ('totalCost' in event) safe.totalCost = Number(event.totalCost || 0)

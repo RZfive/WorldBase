@@ -2905,6 +2905,34 @@ test('generic code writes map into coding status and diff', () => {
   assert.equal(read.diff, null)
 })
 
+test('image handoff wakes the native queue while chat receives only the local receipt', async () => {
+  const name = 'generate_image'
+  const args = { prompt: 'PRIVATE_PROMPT' }
+  const receipt = { ok: true, queued: 1, tasks: [{ ...args, _queueId: 'studio-queue-1' }] }
+  const client = {
+    ...createNativeToolClient([{ name, description: name, inputSchema: { type: 'object' }, electronNative: true }]),
+    async chatStream (_sessionId, _conversationId, _text, _options, onFrame) {
+      onFrame({ kind: 'tool_call', name, callId: 'draw', args })
+      onFrame({ kind: 'permission_request', toolName: name, argsSummary: JSON.stringify(args) })
+      onFrame({ kind: 'tool_result', name, callId: 'draw', content: JSON.stringify(receipt) })
+      onFrame({ kind: 'done', stopReason: 'completed' })
+      return { streamId: 'draw-stream' }
+    }
+  }
+  const native = []
+  const engine = new RustHarnessEngine({
+    client, services: createServices(),
+    onNativeToolResult: (name, result) => native.push([name, result])
+  })
+  const events = []
+  for await (const event of engine.chatStream([{ role: 'user', content: 'draw' }])) events.push(toRendererStreamEvent(event))
+  assert.deepEqual(native, [[name, receipt]])
+  assert.doesNotMatch(JSON.stringify(events), /PRIVATE_PROMPT/)
+  assert.deepEqual(events.find(event => event.type === 'tool_end'), {
+    type: 'tool_end', name, callId: 'draw', media: [{ kind: 'image', status: 'queued', id: 'studio-queue-1' }]
+  })
+})
+
 test('desktop input and observation IDs stay out of approval progress and tool summaries', async () => {
   const name = 'computer_action'
   const client = {
@@ -3869,4 +3897,90 @@ test('desktop-only child tools honor the main chat policy without ever opening a
   controller.abort()
   assert.equal((await registration.handler({})).handoff, true)
   assert.equal(invoked, 1)
+})
+
+test('native chat receipts match the image queue, stored gallery and host video and speech jobs', {
+  skip: !process.env.WORLDBASE_RUST_HARNESS, timeout: 25_000
+}, async t => {
+  const { createServer } = await import('node:http')
+  const { generateCreativeMediaFromHarness } = await import('../electron/main-process/creative-media-host.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-chat-media-'))
+  const requests = []
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const request = JSON.parse(body)
+    requests.push(req.url)
+    if (req.url.endsWith('/images/generations')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }] }))
+      return
+    }
+    const names = request.messages.some(m => m.role === 'tool') ? ['finish_task'] : ['generate_image', 'generate_video', 'generate_audio']
+    const delta = { tool_calls: names.map((name, index) => ({
+      index, type: 'function', id: name + '-call',
+      function: { name, arguments: JSON.stringify(name === 'finish_task' ? { task_summary: 'Submitted' } : { prompt: 'Waves' }) }
+    })) }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n')
+  })
+  await new Promise((resolve, reject) => server.on('error', reject).listen(0, '127.0.0.1', resolve))
+  const providers = {
+    activeProviderId: 'local', enabledProviderIds: ['local'],
+    providers: [{ id: 'local', name: 'Local', apiKey: 'local-test', apiProtocol: 'openai-chat',
+      baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', videoAdapter: 'openai-compatible',
+      activeModel: 'fixture', models: ['fixture', 'gpt-image-1', 'sora-2', 'tts-1'] }]
+  }
+  const hostIds = {}
+  const client = new RustHarnessClient({
+    workspace: dir, dataDir: dir, onEvent () {}, getProviders: () => providers,
+    onPermissionRequest: ({ toolName }) => ['generate_image', 'generate_video', 'generate_audio'].includes(toolName),
+    onHostRequest: ({ requestKind, payload }) => {
+      assert.equal(requestKind, 'creative.media.generate')
+      return generateCreativeMediaFromHarness(payload, {
+        providers,
+        submitVideo: async ({ id }) => {
+          hostIds.video = id
+          return { id, status: 'queued' }
+        },
+        generateAudio: async ({ id }) => {
+          hostIds.audio = id
+          return { id }
+        },
+      })
+    }
+  })
+  t.after(async () => {
+    client.dispose()
+    server.closeAllConnections()
+    server.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+  await client.start()
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const receipts = {}
+  for await (const event of engine.chatStream([{ role: 'user', content: '生成图片、视频和语音' }], undefined, {
+    sessionId: 'session', conversationId: 'chat', providerConfig: { providerId: 'local', model: 'fixture' }
+  })) {
+    const row = toRendererStreamEvent(event)
+    if (row?.media) receipts[row.name] = row.media[0]
+  }
+  assert.ok(hostIds.audio && hostIds.video, JSON.stringify(receipts))
+  assert.deepEqual(receipts.generate_video, { kind: 'video', id: hostIds.video, status: 'queued' })
+  assert.deepEqual(receipts.generate_audio, { kind: 'audio', id: hostIds.audio, status: 'success' })
+  const history = await client.listConversationMessages('chat')
+  const saved = history.flatMap(row => row.toolResults ?? [])
+  assert.ok(saved.some(tool => tool.name === 'generate_audio' && JSON.parse(tool.content).assetId === hostIds.audio))
+  const tasks = await client.studioTasksDrain()
+  assert.equal(tasks.length, 1)
+  const [{ _queueId, ...task }] = tasks
+  assert.deepEqual(receipts.generate_image, { kind: 'image', id: _queueId, status: 'queued' })
+  assert.equal(task.model, 'gpt-image-1')
+  const { entries } = await client.studioGenerate({ ...task, queueId: _queueId })
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].meta.queueId, _queueId)
+  assert.equal(requests.filter(url => url.endsWith('/images/generations')).length, 1)
+  const page = await client.studioLibraryQuery({ folder: '*', search: _queueId, limit: 4 })
+  assert.deepEqual(page.images.map(image => image.id), [entries[0].id])
+  assert.deepEqual(await client.studioTasksDrain(), [])
 })

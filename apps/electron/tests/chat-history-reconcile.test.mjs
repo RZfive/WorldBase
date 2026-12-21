@@ -72,6 +72,34 @@ test('restores the assistant turn lost to an abnormal stream end', () => {
   }
 })
 
+test('direct chat recovery restores only fresh local media references from Rust tool result rows', () => {
+  const state = conversation([userMessage('Make a video')])
+  const rows = [
+    { role: 'user', content: 'Make a video', createdAt: '2026-10-14T12:51:00Z' },
+    { role: 'user', content: '', createdAt: '2026-10-14T12:51:00Z', toolResults: [
+      { name: 'generate_video', content: '{"kind":"video","status":"success","jobId":"stale"}' }
+    ] },
+    { role: 'user', content: '', createdAt: '2026-10-14T12:52:00Z', toolResults: [
+      { name: 'read_file', content: 'private' },
+      { name: 'generate_video', content: '{"kind":"video","status":"running","jobId":"job","prompt":"private"}' },
+      { name: 'generate_audio', content: 'Invalid voice', isError: true }
+    ] },
+    { role: 'assistant', content: 'Submitted', createdAt: '2026-10-14T12:52:01Z' }
+  ]
+  const { conversation: merged, restoredCount } = restoreLostHarnessMessages(state, rows)
+  assert.equal(restoredCount, 2)
+  const message = merged.messages[1]
+  assert.equal(message.role, 'assistant')
+  assert.deepEqual(message.blocks.map(block => block.toolRun.media[0]), [
+    { kind: 'video', status: 'running', id: 'job' },
+    { kind: 'audio', status: 'error', error: 'Invalid voice' }
+  ])
+  assert.deepEqual(message.toolRuns.map(run => run.status), ['completed', 'failed'])
+  assert.equal(merged.messages[2].content, 'Submitted')
+  assert.doesNotMatch(JSON.stringify(merged), /stale|private/)
+  assert.equal(restoreLostHarnessMessages({ ...state, groupId: 'room' }, rows).restoredCount, 1)
+})
+
 test('does nothing when the JSON already ends on an assistant reply', () => {
   const state = conversation([userMessage('给我生成日报'), assistantMessage('# 今日工作日报')])
   const rows = [harnessRow('user', '给我生成日报', '2026-10-14T12:51:00Z')]

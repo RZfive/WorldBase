@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { computed, reactive, ref } from 'vue'
+import { toolRunEventFromFrame } from '../src/main/ai-harness/tool-run-summary.ts'
+import { buildMessageBlocks } from '../src/renderer/components/chat/message-utils.ts'
 import { buildOutgoingChatMessages } from '../src/renderer/components/chat/panel/message-runtime.ts'
 import { createChatMessageSender } from '../src/renderer/components/chat/panel/message-sender.ts'
 import { applyFolderWorkspaceState, resetWorkspaceState, workspaceStore } from '../src/renderer/components/workspace/workspace-store.ts'
@@ -437,6 +439,42 @@ test('a mounted tool row receives progress and failure before the next message b
   stream.emit({ type: 'done', message: { role: 'assistant', content: '已检查' } })
   stream.resolve()
   await stream.finished
+})
+
+test('direct media tools retain results on the correct live and saved rows even without a text reply', async context => {
+  const fixture = createStreamFixture(context, '')
+  const stream = await fixture.send()
+  const first = { name: 'generate_audio', callId: 'first' }
+  const second = { name: 'generate_audio', callId: 'second' }
+  const image = { name: 'generate_image', callId: 'image' }
+  const video = { name: 'generate_video', callId: 'video' }
+  for (const call of [first, second, image, video]) stream.emit(toolRunEventFromFrame({ kind: 'tool_call', ...call }))
+  const live = computed(() => fixture.messages.value[1].blocks.map(block => block.toolRun.media?.[0]))
+  assert.deepEqual(live.value, [undefined, undefined, undefined, undefined])
+  const reply = (call, content, isError = false) =>
+    stream.emit(toolRunEventFromFrame({ kind: 'tool_result', ...call, content: JSON.stringify(content), isError }))
+  reply(second, { ok: false, error: 'Invalid voice' }, true)
+  reply(video, { kind: 'video', status: 'running', jobId: 'video-job' })
+  reply(first, { kind: 'audio', status: 'success', assetId: 'audio-id' })
+  reply(image, { ok: true, queued: 1, tasks: [{ _queueId: 'studio-queue-test', prompt: 'private' }] })
+  const expected = [
+    { kind: 'audio', status: 'success', id: 'audio-id' },
+    { kind: 'audio', status: 'error', error: 'Invalid voice' },
+    { kind: 'image', status: 'queued', id: 'studio-queue-test' },
+    { kind: 'video', status: 'running', id: 'video-job' }
+  ]
+  assert.deepEqual(live.value, expected)
+  stream.emit(roomDone)
+  stream.resolve()
+  await stream.finished
+  const saved = fixture.saves.at(-1)[1]
+  assert.equal(saved.content, '')
+  assert.deepEqual(saved.toolRuns.map(run => run.status), ['completed', 'failed', 'completed', 'completed'])
+  assert.doesNotMatch(JSON.stringify(saved), /private/)
+  for (const message of [saved, { ...saved, blocks: undefined }]) {
+    const blocks = buildMessageBlocks(message, 1, { active: false }, 1, false)
+    assert.deepEqual(blocks.map(block => block.toolRun.media[0]), expected)
+  }
 })
 
 test('concurrent calls and late file previews stay in one group without phantom tools or misattributed progress', async context => {

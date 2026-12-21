@@ -888,6 +888,7 @@ impl Store {
         let mirror = serde_json::json!({
             "id": entry.id,
             "createdAt": entry.created_at,
+            "queueId": string("queueId"),
             "mode": string("mode").unwrap_or("generate"),
             "providerId": entry.provider_id,
             "model": entry.model,
@@ -4123,6 +4124,7 @@ mod tests {
         );
         entry.meta = json!({
             "mode": "generate",
+            "queueId": "studio-queue-roundtrip",
             "size": "1024x1024",
             "thumbName": "entry.thumb.webp"
         });
@@ -4145,6 +4147,11 @@ mod tests {
         assert_eq!(loaded.folder, "design");
         assert_eq!(loaded.tags, vec!["first", "second"]);
         assert_eq!(loaded.meta["thumbName"], "entry.thumb.webp");
+        let matches = restored
+            .query_images(None, None, Some("studio-queue-roundtrip"), 4)
+            .unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].meta["queueId"], "studio-queue-roundtrip");
         assert!(restored
             .list_image_folders()
             .unwrap()

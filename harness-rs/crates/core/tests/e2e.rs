@@ -1353,11 +1353,70 @@ async fn mobile_generate_image_is_allowed_queued_and_agent_continues() {
 }
 
 #[tokio::test]
+async fn electron_media_requests_expose_authorized_tools_on_the_first_turn() {
+    let hub = test_hub(vec![]).await;
+    let provider = Arc::new(CapturingProvider::default());
+    hub.set_custom_provider(provider.clone());
+    let mut capabilities = Capabilities::desktop();
+    capabilities.platform = "electron".into();
+    let ctx = ConnectionContext::new(capabilities);
+    let mut events = hub.event_tx.subscribe();
+    for (text, denied, video, audio) in [
+        ("直接生成一段视频并配音", vec![], true, true),
+        ("Generate a TTS narration", vec![], false, true),
+        ("生视频和语音", vec!["generate_video"], false, true),
+        ("Send an invoice", vec![], false, false),
+    ] {
+        let conversation = hub.store.create_conversation("media", None).unwrap();
+        let first_request = provider.requests().len();
+        let result = dispatch(
+            &hub,
+            &ctx,
+            method::CHAT_SEND,
+            serde_json::json!({
+                "conversationId": conversation.id,
+                "text": text,
+                "deniedToolNames": denied
+            }),
+        )
+        .await
+        .unwrap();
+        let stream = result["streamId"].as_str().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.stream_id == stream && matches!(event.kind, EventKind::Done { .. }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let requests = provider.requests();
+        let tools = &requests[first_request].tools;
+        assert!(tools.iter().any(|name| name == "generate_image"));
+        assert_eq!(tools.iter().any(|name| name == "generate_video"), video);
+        assert_eq!(tools.iter().any(|name| name == "generate_audio"), audio);
+    }
+}
+
+#[tokio::test]
 async fn electron_media_tools_ask_then_return_host_queue_and_asset_receipts() {
+    let prompt = "海边火车".repeat(500);
     let hub = test_hub(vec![
         MockTurn {
-            text: "I will request both media tasks.".into(),
+            text: "I will request the media tasks.".into(),
             tool_calls: vec![
+                (
+                    "image-call".into(),
+                    "generate_image".into(),
+                    serde_json::json!({"prompt": prompt, "tasks": vec![serde_json::json!({}); 20]}),
+                ),
+                (
+                    "edit-call".into(),
+                    "edit_image".into(),
+                    serde_json::json!({"prompt": "Unsupported edit", "provider_id": "studio"}),
+                ),
                 (
                     "video-call".into(),
                     "generate_video".into(),
@@ -1372,12 +1431,25 @@ async fn electron_media_tools_ask_then_return_host_queue_and_asset_receipts() {
             stream_in_chunks: false,
         },
         MockTurn {
-            text: "The video is queued, and the narration is in the library.".into(),
+            text: "Images and video queued, narration saved. Editing unavailable.".into(),
             tool_calls: vec![],
             stream_in_chunks: false,
         },
     ])
     .await;
+    hub.store
+        .set_setting(
+            "providers",
+            &serde_json::json!({
+                "activeProviderId": "chat",
+                "providers": [
+                    {"id":"chat", "name":"Demo", "activeModel":"text", "models":[{"id":"text"}]},
+                    {"id":"studio", "name":"Studio", "apiKey":"key", "activeModel":"text",
+                     "models":[{"id":"text"}, {"id":"art", "imageGeneration":true}]}
+                ]
+            }),
+        )
+        .unwrap();
     let mut capabilities = Capabilities::desktop();
     capabilities.platform = "electron".into();
     let ctx = ConnectionContext::new(capabilities);
@@ -1396,7 +1468,7 @@ async fn electron_media_tools_ask_then_return_host_queue_and_asset_receipts() {
         method::CHAT_SEND,
         serde_json::json!({
             "conversationId": conversation["id"],
-            "text": "Generate a short video and narration."
+            "text": "Generate and edit images, make a short video and narration."
         }),
     )
     .await
@@ -1413,7 +1485,7 @@ async fn electron_media_tools_ask_then_return_host_queue_and_asset_receipts() {
             }
             match frame.kind {
                 EventKind::PermissionRequest { request_id, tool_name, .. } => {
-                    assert!(matches!(tool_name.as_str(), "generate_video" | "generate_audio"));
+                    assert!(matches!(tool_name.as_str(), "generate_image" | "edit_image" | "generate_video" | "generate_audio"));
                     assert!(approved.insert(tool_name));
                     let response = dispatch(
                         &hub,
@@ -1443,7 +1515,7 @@ async fn electron_media_tools_ask_then_return_host_queue_and_asset_receipts() {
                     assert!(hub.host_respond(&request_id, result));
                 }
                 EventKind::ToolResult { name, content, is_error, .. } => {
-                    assert!(!is_error, "{name} failed: {content}");
+                    assert_eq!(is_error, name == "edit_image", "unexpected result for {name}: {content}");
                     results.insert(name, serde_json::from_str::<serde_json::Value>(&content).unwrap());
                 }
                 EventKind::Done { .. } => break,
@@ -1455,6 +1527,20 @@ async fn electron_media_tools_ask_then_return_host_queue_and_asset_receipts() {
     .await
     .expect("media conversation should finish");
 
+    let image = &results["generate_image"];
+    assert_eq!(image["queued"], 20);
+    let pending = hub.store.drain_studio_pending_tasks().unwrap();
+    assert_eq!(pending.len(), 20);
+    for (index, request) in pending.iter().enumerate() {
+        assert_eq!(request["providerId"], "studio");
+        assert_eq!(request["model"], "art");
+        assert_eq!(request["prompt"], prompt);
+        assert!(request["_queueId"].is_string());
+        assert_eq!(request["_queueId"], image["tasks"][index]["_queueId"]);
+    }
+    let edit = &results["edit_image"];
+    assert_eq!(edit["queued"], 0);
+    assert_eq!(edit["error"], edit["errors"][0]["error"]);
     let video = &results["generate_video"];
     assert_eq!(video["jobId"], "video-job");
     assert_eq!(video["status"], "queued");

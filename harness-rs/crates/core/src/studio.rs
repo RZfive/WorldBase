@@ -126,6 +126,9 @@ impl StudioService {
                 "inputCount": source_image_file_names.len(),
                 "sourceImageFileNames": source_image_file_names,
             });
+            if let Some(queue_id) = &params.queue_id {
+                meta["queueId"] = serde_json::json!(queue_id);
+            }
             if let Some(thumbnail) = thumbnail {
                 let metadata = meta
                     .as_object_mut()
@@ -482,6 +485,7 @@ mod tests {
     ) -> ImageGenerateParams {
         ImageGenerateParams {
             prompt: "test".into(),
+            queue_id: None,
             mode: mode.into(),
             negative_prompt: None,
             aspect: None,

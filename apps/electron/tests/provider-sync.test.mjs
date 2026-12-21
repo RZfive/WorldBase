@@ -34,6 +34,32 @@ function config (model) {
 
 const catalog = { catalog: { data: [{ id: 'chat', context_window: 8192 }] } }
 
+test('chat and Studio use the same enabled providers, inferred image models and capability overrides', async () => {
+  const settings = config('gpt-image-1')
+  const source = settings.providers[0]
+  source.models.push('seedream-4', 'custom', 'chat')
+  source.modelCapabilities = {
+    'seedream-4': { imageGeneration: false, imageEditing: false },
+    custom: { imageGeneration: true }
+  }
+  settings.providers.unshift({ ...source, id: 'off' })
+  const client = new RustHarnessClient({
+    workspace: process.cwd(), dataDir: process.cwd(), getProviders: () => settings
+  })
+  const saved = new Map()
+  client.request = async (method, params) => {
+    if (method === 'provider.save') saved.set(params.provider.id, params.provider)
+    return {}
+  }
+  await client.syncProviderSettings()
+  assert.equal(saved.get('vendor').imageGeneration, true)
+  assert.deepEqual(saved.get('vendor').models.map(m => [m.id, m.imageGeneration, m.imageEditing]), [
+    ['gpt-image-1', true, true], ['seedream-4', false, false], ['custom', true, false], ['chat', false, false]
+  ])
+  assert.equal(saved.get('off').imageGeneration, false)
+  assert.ok(saved.get('off').models.every(m => !m.imageGeneration && !m.imageEditing))
+})
+
 function setupRefresh (t, fetchProviderCatalog, syncProviders) {
   const previous = { settingsStore: mainState.settingsStore, rustHarness: mainState.rustHarness }
   t.after(() => {

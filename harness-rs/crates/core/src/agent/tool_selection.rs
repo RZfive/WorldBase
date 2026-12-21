@@ -65,6 +65,10 @@ enum Family {
     OnDemand,
 }
 
+const VIDEO_TERMS: &str = "视频 生成视频 短片 video";
+const AUDIO_TERMS: &str =
+    "音频 生成音频 语音 朗读 配音 旁白 有声 audio voice voiceover narration speech tts";
+
 // Explicit migration list. Tools outside it (including group handoffs and
 // caller-defined tools) retain their existing visibility.
 fn family(name: &str) -> Option<(Family, &'static str)> {
@@ -101,11 +105,8 @@ fn family(name: &str) -> Option<(Family, &'static str)> {
         | "save_current_page_as_document"
         | "manage_workspace_tabs" => (Page, "网页 浏览器 页面 browser"),
         "read_active_terminal" | "write_active_terminal" => (Terminal, "终端 terminal"),
-        "generate_video" => (OnDemand, "视频 生成视频 video"),
-        "generate_audio" => (
-            OnDemand,
-            "音频 生成音频 语音 朗读 配音 narration speech tts",
-        ),
+        "generate_video" => (OnDemand, VIDEO_TERMS),
+        "generate_audio" => (OnDemand, AUDIO_TERMS),
         "create_scheduled_task" | "list_scheduled_tasks" | "schedule_delete" => {
             (OnDemand, "定时任务 提醒 schedule reminder")
         }
@@ -207,6 +208,32 @@ impl DeferredTools {
 
     pub(super) fn activate_scene(&self, catalog: &RunToolCatalog, context: &ChatRunContext) {
         self.activate_matching(catalog, |family| in_scope(family, context));
+    }
+
+    /// Surface the relevant schema before the model's first response. Only
+    /// tools deferred from this run's authorized catalog can be activated.
+    pub(super) fn activate_media(&self, catalog: &RunToolCatalog, text: &str) {
+        let names = [
+            ("generate_video", VIDEO_TERMS),
+            ("generate_audio", AUDIO_TERMS),
+        ]
+        .into_iter()
+        .filter(|(name, terms)| {
+            self.0.contains_key(*name)
+                && terms.split_whitespace().any(|term| {
+                    if term.is_ascii() {
+                        text.split(|c: char| !c.is_ascii_alphabetic())
+                            .any(|word| word.eq_ignore_ascii_case(term))
+                    } else {
+                        text.contains(term)
+                    }
+                })
+        })
+        .map(|(name, _)| name.to_owned())
+        .collect::<Vec<_>>();
+        if !names.is_empty() {
+            let _ = catalog.activate(&names);
+        }
     }
 
     fn activate_matching(&self, catalog: &RunToolCatalog, matches: impl Fn(Family) -> bool) {

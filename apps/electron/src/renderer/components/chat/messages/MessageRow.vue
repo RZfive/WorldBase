@@ -8,11 +8,12 @@ import { computed } from 'vue'
 import SidebarIcon from '../layout/SidebarIcon.vue'
 import { useI18n } from 'vue-i18n'
 import { buildMessageBlocks, getContentText, hasRenderableContent } from '../message-utils'
-import { buildRenderSegments, isSubagentBlock } from '../message-segments'
+import { buildRenderSegments, isMediaBlock, isSubagentBlock } from '../message-segments'
 import type { ChatMessage, ChatMessageBlock, FilePreviewState } from '../types'
 import ThinkingBlock from '../blocks/ThinkingBlock.vue'
 import ToolGroupBlock from '../blocks/ToolGroupBlock.vue'
 import SubagentDelegationBlock from '../blocks/SubagentDelegationBlock.vue'
+import GeneratedMediaBlock from '../blocks/GeneratedMediaBlock.vue'
 import GroupProgressBlock from '../blocks/GroupProgressBlock.vue'
 import GroupDirectReplyBlock from '../blocks/GroupDirectReplyBlock.vue'
 import GroupUserInjectionBlock from '../blocks/GroupUserInjectionBlock.vue'
@@ -136,7 +137,7 @@ const lastGroupSegmentIndex = computed(() => {
     const segment = renderSegments.value[i]
     if (segment.type === 'group') {
       const last = segment.groupEntries.at(-1)?.blockIndex ?? segment.blockIndex
-      if (blocks.value.slice(last + 1).some(isSubagentBlock) &&
+      if (blocks.value.slice(last + 1).some(block => isSubagentBlock(block) || isMediaBlock(block)) &&
           !segment.groupEntries.some(({ block }) => block.kind === 'tool' && block.toolRun.status === 'running')) return -1
       return i
     }
@@ -242,6 +243,13 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                 :run="segment.block.toolRun"
                 @open-subagent="(taskId, keyboard) => emit('openSubagent', taskId, keyboard)"
                 @open-subagents="keyboard => emit('openSubagents', keyboard)"
+              />
+
+              <GeneratedMediaBlock
+                v-else-if="segment.block.kind === 'tool' && isMediaBlock(segment.block)"
+                :run="segment.block.toolRun"
+                :streaming="isWorkStreaming"
+                @open-image="emit('openAttachmentLightbox', $event)"
               />
 
               <ThinkingBlock

@@ -10,11 +10,12 @@ import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import { resolveModelPricing, type ModelPricing } from '../../src/main/ai-harness/cost-tracker.js'
 import { normalizeAuthMode, type AIExecutionAuthMode } from '../../src/shared/conversation-metadata.js'
 import { isSubagentProgress, subagentActive, subagentRoot, type SubagentAction, type SubagentOptions } from '../../src/shared/subagents.js'
-import { languageModels } from '../../src/shared/generation-models.js'
+import { enabledGenerationProviders, languageModels, supportsGeneration } from '../../src/shared/generation-models.js'
 import { supportsPersistentReasoning } from '../../src/shared/reasoning-effort.js'
 import type { MCPServerSnapshot, MCPStateSnapshot } from '../../src/main/mcp/mcp-service.js'
 import type { AIProvidersConfig, ConcreteApiProtocol, MCPServerConfig, ProviderApiProtocol } from '../../src/main/settings/settings-store.js'
 import type { UsageRecordInput } from '../../src/main/settings/usage-store.js'
+import type { HarnessMessageRow } from '../../src/main/settings/chat-history-reconcile.js'
 import type { AgentDefinition, AgentGroupDefinition, MemoryEmbeddingRuntimeConfig, MemoryIndexStatus, MemoryEntry, MemorySearchScope, MemoryType } from '../../src/shared/agent-workspace-types.js'
 import type { LocalAgentKind, RoomLocalWorker, RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
 import type { ImageStudioGenerateRequest, ImageStudioTask } from '../../src/shared/image-studio-types.js'
@@ -152,11 +153,8 @@ export interface RustSyncMessage {
 }
 
 /** A persisted message row from the harness SQLite store (`conversation.messages`). */
-export interface RustConversationMessageRow {
+export interface RustConversationMessageRow extends HarnessMessageRow {
   id?: number
-  role: string
-  content: string
-  created_at?: string | null
 }
 
 export interface RustToolDescriptor {
@@ -1875,8 +1873,11 @@ export class RustHarnessClient {
     // Rust's provider registry is persisted in the shared harness database.
     // Keep its shape deliberately explicit so new Electron-only fields do not
     // make provider.save fail deserialization.
+    const imageProviderIds = new Set(enabledGenerationProviders(config).map(provider => provider.id))
     for (const provider of config.providers || []) {
       const apiProtocol = provider.apiProtocol || provider.detectedApiProtocol || 'openai-chat'
+      // Match image:generate, including legacy model names and explicit opt-outs.
+      const enabled = imageProviderIds.has(provider.id)
       const models = (provider.models || []).map(model => {
         const facts = provider.modelCalibrations?.[model]
         const contextWindow = facts?.contextWindow ?? provider.modelContextWindows?.[model] ?? 0
@@ -1893,8 +1894,8 @@ export class RustHarnessClient {
           inputPrice: pricing?.inputPerMillion ?? 0,
           outputPrice: pricing?.outputPerMillion ?? 0,
           cacheReadPrice: pricing?.cacheReadPerMillion ?? 0,
-          imageGeneration: provider.modelCapabilities?.[model]?.imageGeneration === true,
-          imageEditing: provider.modelCapabilities?.[model]?.imageEditing === true,
+          imageGeneration: enabled && supportsGeneration(provider, model, 'imageGeneration'),
+          imageEditing: enabled && supportsGeneration(provider, model, 'imageEditing'),
           ...(provider.modelCapabilities?.[model]?.persistentReasoning === true && supportsPersistentReasoning(model, apiProtocol)
             ? { persistentReasoning: true }
             : {})
@@ -1913,7 +1914,7 @@ export class RustHarnessClient {
           activeModel: provider.activeModel,
           temperature: normalizeTemperature(provider.temperature),
           enableThinking: provider.enableThinking === true,
-          imageGeneration: provider.modelCapabilities?.[provider.activeModel]?.imageGeneration === true
+          imageGeneration: models.some(model => model.id === provider.activeModel && model.imageGeneration)
         }
       })
     }

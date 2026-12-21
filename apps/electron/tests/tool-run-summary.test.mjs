@@ -10,6 +10,79 @@ import { translateAuthDetail, translateAuthTitle } from '../src/renderer/compone
 import { translateProgressEntry } from '../src/renderer/components/chat/progress-i18n.ts'
 import { buildOutgoingChatMessages } from '../src/renderer/components/chat/panel/message-runtime.ts'
 
+test('image receipts keep task order, partial failures, and legacy library IDs without the payload', () => {
+  const queued = toolRunEventFromFrame({
+    kind: 'tool_result', name: 'generate_image', call_id: 'batch',
+    content: JSON.stringify({
+      ok: true, queued: 2, failed: 1, truncated: 3,
+      tasks: [
+        { index: 0, _queueId: 'studio-queue-one', prompt: 'private', n: 4 },
+        { index: 2, _queueId: 'studio-queue-two', model: 'private' }
+      ],
+      errors: [{ index: 1, prompt: 'private', error: 'Unsupported size' }]
+    })
+  })
+  assert.deepEqual(queued, {
+    type: 'tool_end', name: 'generate_image', callId: 'batch',
+    media: [
+      { kind: 'image', status: 'queued', id: 'studio-queue-one' },
+      { kind: 'image', status: 'error', error: 'Unsupported size' },
+      { kind: 'image', status: 'queued', id: 'studio-queue-two' },
+      { kind: 'image', status: 'error', error: t('mainDialog.imageBatchSkipped', { count: 3 }) }
+    ]
+  })
+  const legacy = toolRunEventFromFrame({
+    kind: 'tool_result', name: 'edit_image', content: {
+      ok: true, images: [{ id: 'one', file: '/private' }, { id: 'two', fullUrl: 'https://private' }]
+    }
+  })
+  assert.deepEqual(legacy.media, [
+    { kind: 'image', status: 'success', id: 'one' },
+    { kind: 'image', status: 'success', id: 'two' }
+  ])
+})
+
+test('video receipts distinguish pending jobs from assets and audio returns a library ID', () => {
+  for (const status of ['queued', 'running', 'success']) {
+    const result = toolRunEventFromFrame({
+      kind: 'tool_result', name: 'generate_video', callId: 'call',
+      content: JSON.stringify({ kind: 'video', jobId: 'job_1', status, src: 'https://private', message: 'private' })
+    })
+    assert.deepEqual(result, {
+      type: 'tool_end', name: 'generate_video', callId: 'call', media: [{ kind: 'video', status, id: 'job_1' }]
+    })
+  }
+  const audio = toolRunEventFromFrame({
+    kind: 'tool_result', name: 'generate_audio', content: { kind: 'audio', assetId: 'clip', status: 'success', text: 'private' }
+  })
+  assert.deepEqual(audio.media, [{ kind: 'audio', status: 'success', id: 'clip' }])
+  assert.deepEqual(toolRunEventFromFrame({ kind: 'tool_result', name: 'read_file', content: audio }), { type: 'tool_end', name: 'read_file' })
+})
+
+test('failed and malformed generation receipts become safe errors, including pre-queue failures', () => {
+  for (const [name, content, isError, expected] of [
+    ['generate_video', { kind: 'video', status: 'error', jobId: 'job', error: 'Invalid duration' }, true, 'Invalid duration'],
+    ['generate_audio', 'Permission denied', true, 'Permission denied'],
+    ['edit_image', { ok: false, queued: 0, errors: [{ prompt: 'private', error: 'Source image missing' }] }, false, 'Source image missing'],
+    ['generate_image', { tasks: [{ _queueId: '../private' }] }, false],
+    ['generate_audio', { kind: 'audio', status: 'success', assetId: 'https://private' }, false],
+    ['generate_video', { kind: 'video', status: 'success', jobId: 'private\n' }, false],
+    ['generate_video', { kind: 'audio', status: 'success', jobId: 'private' }, false],
+    ['generate_video', '{"prompt":"private"', true],
+    ['generate_audio', 'Provider failed with Bearer private', true],
+    ['generate_image', { error: 'Failed at https://private' }, true]
+  ]) {
+    const event = toolRunEventFromFrame({
+      kind: 'tool_result', name, isError, content: typeof content === 'string' ? content : JSON.stringify(content)
+    })
+    assert.equal(event.error, expected ?? t('mainDialog.mediaReceiptMissing'))
+    assert.equal(event.media.length, 1)
+    assert.equal(event.media[0].status, 'error')
+    assert.equal(event.media[0].error, event.error)
+    assert.doesNotMatch(JSON.stringify(event), /private/)
+  }
+})
+
 test('legacy desktop approvals and progress no longer show or resend raw arguments', () => {
   const detail = 'computer_action: action="type", text="private", observation_id="private"'
   const step = { stage: 'permission', detail }

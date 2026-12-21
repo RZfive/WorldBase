@@ -14,14 +14,15 @@ import type {
   ImageStudioTask,
   StudioMediaTask
 } from '../contracts/image-studio-types'
-import { studioPageActiveKey, useCanvasHost } from '../host-ui'
+import { createStudioImageQueue, studioPageActiveKey, useCanvasHost } from '../host-ui'
+import { MIN_CONCURRENT_TASKS, MAX_CONCURRENT_TASKS_LIMIT } from '../studio-image-queue'
 import type { CanvasProvidersConfig as ProvidersConfig } from '../host-ui'
 import type { AssetBrowserPosition } from '../media-library'
 import ImageLibraryPanel from './ImageLibraryPanel.vue'
 import PromptOptimizeTask from './PromptOptimizeTask.vue'
-import { batchRetryable, imageRepair, type FailedGeneration, type RecoveryKind } from '../generation-recovery'
+import { batchRetryable, type FailedGeneration, type RecoveryKind } from '../generation-recovery'
 import { recoveryKey } from './studio-recovery'
-import { applyImageCorrections, imageFormOptions } from './studio-auto-repair'
+import { imageFormOptions } from './studio-auto-repair'
 import StudioTaskQueue from './StudioTaskQueue.vue'
 import StudioTaskDetail from './StudioTaskDetail.vue'
 import CreativeCanvasWorkbench from './CreativeCanvasWorkbench.vue'
@@ -38,24 +39,17 @@ import {
 
 const { t, locale } = useI18n()
 const providerDefault = computed(() => locale.value.startsWith('zh') ? '服务商默认' : 'Provider default')
-const props = defineProps<{ workspaceRoot?: string }>()
+const props = defineProps<{ workspaceRoot?: string; queueRequest?: number }>()
 const emit = defineEmits<{
   (event: 'model-settings', providerId?: string): void
   (event: 'active-project', id: string | null): void
   (event: 'remove-project', id: string): void
 }>()
-const { ui: { UiIcon, UiNumberStepper, UiButton, UiInput, UiNativeSelect, UiTextarea }, services: api } = useCanvasHost()
+const { ui: { UiIcon, UiNumberStepper, UiButton, UiInput, UiNativeSelect, UiTextarea }, services: api, imageQueue: hostQueue } = useCanvasHost()
 const pageActive = ref(true)
 provide(studioPageActiveKey, pageActive)
 
 const MAX_COUNT = 4
-// How many image generation/edit jobs may run at the same time. Adjustable in
-// the task queue and persisted; multiple tasks can be queued while
-// others are still in flight, so editing several images runs concurrently.
-const MIN_CONCURRENT_TASKS = 1
-const MAX_CONCURRENT_TASKS_LIMIT = 8
-const DEFAULT_CONCURRENT_TASKS = 2
-const CONCURRENCY_STORAGE_KEY = 'studio:maxConcurrentTasks'
 
 type ImageTarget = { projectId: string; nodeId: string }
 
@@ -78,40 +72,17 @@ const count = ref(1)
 const inputImages = ref<string[]>([])
 
 const errorMsg = ref('')
-const tasks = ref<ImageStudioTask[]>([])
-const tasksLoaded = ref(false)
-
-/** User-adjustable cap on concurrent generation/edit jobs (persisted to localStorage). */
-function loadInitialConcurrency (): number {
-  try {
-    const raw = Number(window.localStorage.getItem(CONCURRENCY_STORAGE_KEY))
-    if (Number.isFinite(raw) && raw >= MIN_CONCURRENT_TASKS && raw <= MAX_CONCURRENT_TASKS_LIMIT) {
-      return Math.round(raw)
-    }
-  } catch {
-    // storage unavailable — fall back to default
-  }
-  return DEFAULT_CONCURRENT_TASKS
-}
-
-const maxConcurrentTasks = ref(loadInitialConcurrency())
-
-function setConcurrency (next: number) {
-  const clamped = Math.min(MAX_CONCURRENT_TASKS_LIMIT, Math.max(MIN_CONCURRENT_TASKS, Math.round(next)))
-  if (clamped === maxConcurrentTasks.value) return
-  maxConcurrentTasks.value = clamped
-  try {
-    window.localStorage.setItem(CONCURRENCY_STORAGE_KEY, String(clamped))
-  } catch {
-    // storage unavailable — keep the in-memory value
-  }
-  // Raising the limit should immediately start more queued tasks.
-  runScheduler()
-}
+const imageQueue = hostQueue ?? createStudioImageQueue(api, () => t('studioUi.imageGenerationFailed'))
+const { tasks, tasksLoaded, maxConcurrentTasks, setConcurrency, retryTask, isTaskDismissed, rememberDismissals } = imageQueue
 
 // Task-queue dropdown + open task detail
-const showTaskDropdown = ref(false)
+const showTaskDropdown = ref(Boolean(props.queueRequest))
 const activeTaskId = ref<string | null>(null)
+watch(() => props.queueRequest, next => {
+  if (!next) return
+  closeTaskDetail()
+  showTaskDropdown.value = true
+})
 
 // Library items are immutable display data replaced wholesale on each load, so a
 // shallowRef avoids Vue deep-converting thousands of objects into reactive proxies.
@@ -135,8 +106,6 @@ const currentRatio = computed(() => RATIO_PRESETS.find(r => r.label === aspectRa
 
 const textModelOptions = computed(() => buildTextModelOptions(providersConfig.value))
 
-const dismissedTasksKey = 'worldbase.creative-canvas.dismissed-tasks.v1'
-const dismissedTasks = ref(readDismissedTasks())
 const folderNames = computed(() => folders.value.map(f => f.name))
 const activeTaskDetail = computed(() => tasks.value.find(t => t.id === activeTaskId.value) ?? null)
 
@@ -147,6 +116,7 @@ function entryToLibraryItem (entry: ImageLibraryEntry): ImageLibraryItem {
   const imageUrl = (variant: 'thumb' | 'full') => `studio-img://i/${encodeURIComponent(entry.id)}/${variant}`
   return {
     id: entry.id,
+    queueId: entry.queueId,
     autoRepair: entry.autoRepair,
     createdAt: entry.createdAt,
     mode: entry.mode,
@@ -265,67 +235,10 @@ async function loadFolders () {
 
 /* ---- Task queue ---- */
 
-function findNextQueuedTask (): ImageStudioTask | null {
-  // Schedule oldest-first (FIFO) even though the list renders newest-first.
-  for (let i = tasks.value.length - 1; i >= 0; i--) {
-    if (tasks.value[i].status === 'queued') return tasks.value[i]
-  }
-  return null
-}
-
-function runScheduler () {
-  let running = tasks.value.filter(t => t.status === 'running').length
-  while (running < maxConcurrentTasks.value) {
-    const next = findNextQueuedTask()
-    if (!next) break
-    running += 1
-    void executeTask(next)
-  }
-}
-
-// Only the two arrays can be nested Vue proxies. Preserve immutable strings
-// directly instead of round-tripping several full-size images through JSON.
-function imageRequestPayload (request: ImageStudioGenerateRequest) {
-  const copy = { ...request }
-  if (copy.tags) copy.tags = [...copy.tags]
-  if (copy.inputImages) copy.inputImages = [...copy.inputImages]
-  return copy
-}
-
-async function executeTask (task: ImageStudioTask) {
-  task.status = 'running'
-  try {
-    const payload = imageRequestPayload(task.request)
-    const response = await api.generateStudioImage!(payload)
-    if (response.ok) {
-      applyImageCorrections(task.request, payload, response.entries[0])
-      task.status = 'success'
-      task.entries = response.entries
-      // A completed task survives for the lifetime of the cached studio. Only
-      // release its inputs once every result has a complete copy on disk.
-      const inputs = task.request.inputImages?.length
-      if (inputs && api.getImageLibraryData && response.entries.length &&
-          response.entries.every(entry => entry.sourceImageFileNames?.length === inputs)) {
-        delete task.request.inputImages
-        delete task.inputPreview
-      }
-      prependLibraryEntries(response.entries)
-      await Promise.all([loadLibrary(), loadFolders()])
-      prependLibraryEntries(response.entries)
-    } else {
-      task.status = 'error'
-      task.error = response.error
-    }
-  } catch (error) {
-    task.status = 'error'
-    task.error = error instanceof Error ? error.message : t('studioUi.imageGenerationFailed')
-  } finally {
-    // Both success and error change what should be persisted: success drops the
-    // task from the checkpoint (its images already landed in the library), error
-    // adds the failure reason so it survives a restart.
-    void persistTasks()
-    runScheduler()
-  }
+async function refreshGeneratedEntries (entries: ImageLibraryEntry[]) {
+  prependLibraryEntries(entries)
+  await Promise.all([loadLibrary(), loadFolders()])
+  prependLibraryEntries(entries)
 }
 
 function enqueueTask (req: ImageStudioGenerateRequest, opts?: { createdByAgent?: boolean; canvas?: ImageTarget }) {
@@ -336,93 +249,12 @@ function enqueueTask (req: ImageStudioGenerateRequest, opts?: { createdByAgent?:
   errorMsg.value = ''
   const projectFolder = opts?.canvas ? canvasWorkbench.value?.getProjectFolder(opts.canvas.projectId) : undefined
   const request = { ...req, folder: req.folder || projectFolder || undefined }
-  const task: ImageStudioTask = {
-    id: crypto.randomUUID(),
-    status: 'queued',
-    createdAt: Date.now(),
-    request,
-    label: request.prompt,
-    createdByAgent: opts?.createdByAgent || undefined,
-    inputPreview: request.mode === 'edit' ? request.inputImages?.[0] : undefined,
-    entries: []
-  }
-  // Newest task on top of the queue panel.
-  tasks.value = [task, ...tasks.value]
-  if (opts?.canvas) canvasWorkbench.value?.trackImage(opts.canvas, task)
-  void persistTasks()
-  runScheduler()
-}
-
-/**
- * Pull any image tasks the AI agent handed to the studio and add them to the queue.
- * Idempotent across callers: the main process clears its buffer atomically on drain,
- * so invoking this from both the activation hook and the live "tasks added" event
- * never double-enqueues.
- */
-async function drainAgentTasks () {
-  if (!api.drainPendingStudioImageTasks) return
-  try {
-    const pending = await api.drainPendingStudioImageTasks()
-    for (const req of pending) {
-      enqueueTask(req, { createdByAgent: true })
-    }
-  } catch {
-    // ignore — tasks stay buffered in main for the next drain
-  }
+  const task = imageQueue.enqueue(request, opts?.createdByAgent)
+  if (task && opts?.canvas) canvasWorkbench.value?.trackImage(opts.canvas, task)
 }
 
 function removeTask (id: string) {
-  const task = tasks.value.find(item => item.id === id)
-  if (!task || task.status === 'running') return
-  rememberDismissals(['image:' + id])
-  tasks.value = tasks.value.filter(item => item.id !== id)
-  if (activeTaskId.value === id) closeTaskDetail()
-  void persistTasks()
-}
-
-function retryTask (id: string, repair = false) {
-  const task = tasks.value.find(t => t.id === id)
-  if (!task || task.status !== 'error') return
-  if (repair) {
-    const patch = imageRepair(task.request, task.error)
-    if (!patch) return
-    task.request = { ...task.request, ...patch }
-  }
-  task.status = 'queued'
-  task.error = undefined
-  task.entries = []
-  void persistTasks()
-  runScheduler()
-}
-
-// The media services keep jobs for the library and node retries. Only dismiss
-// their queue entries. Record image removals before the async checkpoint too,
-// so an interrupted save cannot restore (or run) a removed task on startup.
-function readDismissedTasks (): Set<string> {
-  try {
-    const keys: unknown = JSON.parse(window.localStorage.getItem(dismissedTasksKey) ?? '[]')
-    if (Array.isArray(keys)) return new Set(keys.filter(key => typeof key === 'string' && /^(image|video|audio):.+/.test(key)))
-  } catch { /* keep the queue usable if storage is unavailable */ }
-  return new Set()
-}
-
-function isTaskDismissed (kind: 'image' | StudioMediaTask['kind'], id: string) {
-  return dismissedTasks.value.has(kind + ':' + id)
-}
-
-function rememberDismissals (keys: string[]) {
-  if (!keys.length) return
-  for (const key of readDismissedTasks()) dismissedTasks.value.add(key)
-  for (const key of keys) dismissedTasks.value.add(key)
-  try {
-    window.localStorage.setItem(dismissedTasksKey, JSON.stringify([...dismissedTasks.value]))
-  } catch { /* keep dismissals for this session */ }
-}
-
-function syncDismissals (event: StorageEvent) {
-  if (event.key !== dismissedTasksKey) return
-  for (const key of readDismissedTasks()) dismissedTasks.value.add(key)
-  tasks.value = tasks.value.filter(task => task.status === 'running' || !isTaskDismissed('image', task.id))
+  if (imageQueue.removeTask(id) && activeTaskId.value === id) closeTaskDetail()
 }
 
 function mediaTaskKey (task: StudioMediaTask) {
@@ -438,12 +270,7 @@ function dismissMediaTask (task: StudioMediaTask) {
 }
 
 function clearFinishedQueue (mediaTasks: StudioMediaTask[]) {
-  rememberDismissals([
-    ...tasks.value.filter(task => task.status === 'success').map(task => 'image:' + task.id),
-    ...mediaTasks.filter(task => task.status === 'success').map(mediaTaskKey),
-  ])
-  tasks.value = tasks.value.filter(task => task.status !== 'success')
-  void persistTasks()
+  imageQueue.clearFinished(mediaTasks.filter(task => task.status === 'success').map(mediaTaskKey))
 }
 
 const pendingRetries = ref(new Set<string>())
@@ -498,61 +325,6 @@ provide(recoveryKey, {
 function retryFailedQueue () {
   for (const item of failures.value.values()) {
     if (batchRetryable(item)) void retryFailure(item, false).catch(() => undefined)
-  }
-}
-
-/**
- * Persist the queue so failed/queued tasks survive an app restart. Only those two
- * states are worth saving — `success` results already live in the image library,
- * and `running` is transient. Fire-and-forget: a missed checkpoint just means the
- * in-memory queue is the source of truth until the next state change.
- */
-let persistInFlight = false
-let persistPending = false
-async function persistTasks (): Promise<void> {
-  if (!api.saveStudioImageTasks) return
-  // Coalesce concurrent calls: if a save is already in flight, flag a follow-up
-  // and let the in-flight one re-check when it finishes. This avoids N parallel
-  // IPC writes when several tasks transition in the same tick.
-  if (persistInFlight || !tasksLoaded.value) {
-    persistPending = true
-    return
-  }
-  persistInFlight = true
-  try {
-    do {
-      persistPending = false
-      const snapshot = tasks.value
-        .filter(t => (t.status === 'queued' || t.status === 'error') && !isTaskDismissed('image', t.id))
-        .map(task => ({ ...task, request: imageRequestPayload(task.request), entries: [] }))
-      try {
-        await api.saveStudioImageTasks(snapshot)
-      } catch { /* still flush any changes made while this save was pending */ }
-    } while (persistPending)
-  } finally {
-    persistInFlight = false
-  }
-}
-
-/** Reload any failed/queued tasks left over from a previous session. */
-async function loadPersistedTasks () {
-  if (!api.loadStudioImageTasks) return
-  try {
-    const persisted = await api.loadStudioImageTasks()
-    if (!persisted.length) return
-    // Drop any whose id already matches a task we already have (e.g. an
-    // agent-queued task drained before this resolved) to avoid duplicates.
-    const existing = new Set(tasks.value.map(t => t.id))
-    const remaining = persisted.filter(t => !isTaskDismissed('image', t.id))
-    if (remaining.length !== persisted.length) persistPending = true
-    const fresh = remaining.filter(t => !existing.has(t.id))
-    if (!fresh.length) return
-    // tasks render newest-first; persisted tasks are oldest-first, so prepend in
-    // reverse so the oldest ends up at the bottom of the visible list.
-    tasks.value = [...fresh.reverse(), ...tasks.value]
-    runScheduler()
-  } catch {
-    // Non-fatal — start with an empty queue.
   }
 }
 
@@ -812,22 +584,21 @@ function closeTaskDetail () {
   activeTaskId.value = null
 }
 
-// This component is cached by <KeepAlive> in App.vue, so its in-memory state — the
-// task queue, in-flight generations, and the form — survives switching to a chat or
-// another view and is only discarded when the app closes. onActivated fires on the
-// initial mount *and* every time the studio is reopened, so external data (providers,
-// library, folders) stays fresh while the cached task queue is preserved.
+// The host queue can predate this view. Refresh external data on each
+// activation while keeping the host's running tasks and our cached form.
 function refreshStudio () {
   void loadProviders()
   void loadLibrary()
   void loadFolders()
-  void drainAgentTasks()
 }
 
 let activatedOnce = false
 onActivated(() => {
   pageActive.value = true
-  if (activatedOnce) refreshStudio()
+  if (activatedOnce) {
+    refreshStudio()
+    void imageQueue.drainAgentTasks()
+  }
   activatedOnce = true
 })
 
@@ -836,35 +607,28 @@ onDeactivated(() => {
   showTaskDropdown.value = false
 })
 
-let unsubscribeAgentTasks: (() => void) | null = null
+let unsubscribeGenerated: (() => void) | undefined
 let unsubscribeProviders: (() => void) | undefined
 let unsubscribeImageLibraryChanged: (() => void) | null = null
 
 onMounted(() => {
-  window.addEventListener('storage', syncDismissals)
+  unsubscribeGenerated = imageQueue.onGenerated(refreshGeneratedEntries)
+  void imageQueue.start()
+  if (hostQueue && tasksLoaded.value) void imageQueue.drainAgentTasks()
   unsubscribeProviders = api.onProvidersChanged?.(config => {
     // Ignore an older getProviders response that is still in flight.
     providerRevision++
     providersConfig.value = config
   })
   refreshStudio()
-  // Live drain when the agent queues tasks while the studio is already open.
-  unsubscribeAgentTasks = api.onStudioImageTasksAdded?.(() => { void drainAgentTasks() }) ?? null
   unsubscribeImageLibraryChanged = api.onImageLibraryChanged?.(() => { void handleLibraryRefresh() }) ?? null
-  // Restore any failed/queued tasks left over from the last session so the user
-  // can retry or dismiss them.
-  void loadPersistedTasks().finally(() => {
-    tasksLoaded.value = true
-    if (persistPending) void persistTasks()
-  })
 })
 
 onUnmounted(() => {
-  window.removeEventListener('storage', syncDismissals)
+  unsubscribeGenerated?.()
+  if (!hostQueue) imageQueue.stop()
   providerRevision++
   unsubscribeProviders?.()
-  unsubscribeAgentTasks?.()
-  unsubscribeAgentTasks = null
   unsubscribeImageLibraryChanged?.()
   unsubscribeImageLibraryChanged = null
 })

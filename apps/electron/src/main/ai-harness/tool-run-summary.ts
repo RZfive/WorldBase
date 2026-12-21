@@ -1,5 +1,6 @@
 import type { RustEventFrame } from '../../../electron/main-process/rust-harness-client.js'
 import { computerActionSummary, computerToolOutcome, isComputerTool } from './computer-use-presentation.js'
+import { generatedMediaResult } from './generated-media-result.js'
 import type { StreamEvent } from './types.js'
 
 /**
@@ -152,6 +153,8 @@ export function toolRunEventFromFrame (frame: RustEventFrame): Extract<StreamEve
     if (isComputerTool(name)) {
       return { type: 'tool_end', name, ...(callId ? { callId } : {}), ...computerToolOutcome(frame.content, frame.isError === true) }
     }
+    const receipt = generatedMediaResult(name, frame.content, frame.isError === true)
+    if (receipt) return { type: 'tool_end', name, ...(callId ? { callId } : {}), ...receipt }
     const error = frame.isError === true ? (typeof frame.content === 'string' ? frame.content : 'tool failed') : undefined
     return { type: 'tool_end', name, ...(callId ? { callId } : {}), ...(error !== undefined ? { error } : {}) }
   }

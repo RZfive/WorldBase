@@ -699,7 +699,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
             assistantMessage.content = event.message.content
             appendFinalContentBlock(assistantMessage, event.message.content)
           }
-          const hasReply = hasRenderableContent(assistantMessage)
+          const hasReply = hasRenderableContent(assistantMessage) || toolRuns.some(run => run.media?.length)
           if (isRoomMemberPending) assistantMessage.roomReplyStatus = hasReply ? 'completed' : 'failed'
           if (!hasReply) {
             const noResponseText = getNoResponseText()
@@ -887,6 +887,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               if (event.callId) runningCalls.delete(event.callId)
               if (activeToolRun) {
                 settleSubagents(activeToolRun)
+                if (event.media?.length) activeToolRun.media = event.media
                 if (event.error) {
                   activeToolRun.status = 'failed'
                   activeToolRun.progress.push({ stage: 'error', detail: event.error })

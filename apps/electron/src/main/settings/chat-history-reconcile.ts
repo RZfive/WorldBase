@@ -1,15 +1,18 @@
 import crypto from 'node:crypto'
-import type { ChatMessage, Conversation } from './chat-history.js'
+import { generatedMediaResult } from '../ai-harness/generated-media-result.js'
+import type { ChatMessage, Conversation, ToolRun } from './chat-history.js'
 
 /**
  * A message row as returned by the harness `conversation.messages` bridge
  * (the Rust SQLite store). Only the fields reconciliation needs are typed;
- * the row carries more (parts, tool_calls, tool_results).
+ * provider context and tool arguments must stay private.
  */
 export interface HarnessMessageRow {
   role: string
   content: string
+  createdAt?: string | null
   created_at?: string | null
+  toolResults?: Array<{ name: string; content: string; isError?: boolean }>
 }
 
 export interface ConversationReconcileResult {
@@ -46,6 +49,27 @@ function harnessRowMatchesText (row: HarnessMessageRow, text: string): boolean {
   return text.length >= 8 && normalizeText(row.content).startsWith(text)
 }
 
+// Rust persists tool results in an empty user row. Rebuild only the same
+// locally addressable media cards that the live stream would have emitted.
+function recoverMedia (row: HarnessMessageRow): ChatMessage | undefined {
+  if (row.role !== 'user' || !Array.isArray(row.toolResults)) return
+  const toolRuns: ToolRun[] = []
+  for (const result of row.toolResults) {
+    if (typeof result?.name !== 'string' || typeof result.content !== 'string') continue
+    const receipt = generatedMediaResult(result.name, result.content, result.isError === true)
+    if (!receipt) continue
+    toolRuns.push({
+      id: crypto.randomUUID(), name: result.name, media: receipt.media,
+      status: receipt.error ? 'failed' : 'completed',
+      progress: receipt.error ? [{ stage: 'error', detail: receipt.error }] : []
+    })
+  }
+  if (toolRuns.length) return {
+    id: crypto.randomUUID(), role: 'assistant', content: '', toolRuns,
+    blocks: toolRuns.map(toolRun => ({ id: crypto.randomUUID(), kind: 'tool', toolRun }))
+  }
+}
+
 /** Check the saved tail before fetching the provider's full message history. */
 export function getHarnessRecoveryAnchor (conversation: Conversation): { lastText: string; cutoffMs: number } | null {
   const messages = conversation.messages
@@ -70,7 +94,7 @@ export function getHarnessRecoveryAnchor (conversation: Conversation): { lastTex
  * - Only rows created after the conversation's last JSON save are eligible.
  *   In-place edit & resend legitimately truncates the tail and bumps
  *   `updatedAt`, so its removed rows (created earlier) stay deleted.
- * - Provider tool rows (empty content) stay harness-internal and are skipped.
+ * - Empty provider rows are ignored except for validated media receipts.
  */
 export function restoreLostHarnessMessages (
   conversation: Conversation,
@@ -98,10 +122,13 @@ export function restoreLostHarnessMessages (
   for (const row of rows.slice(anchor + 1)) {
     if (restored.length >= MAX_RESTORED_MESSAGES) break
     if (row.role !== 'assistant' && row.role !== 'user') continue
-    const text = normalizeText(row.content)
-    if (!text) continue
-    const createdMs = row.created_at ? Date.parse(row.created_at) : Number.NaN
+    const createdMs = Date.parse(row.createdAt ?? row.created_at ?? '')
     if (!Number.isFinite(createdMs) || createdMs <= cutoffMs) continue
+    if (!normalizeText(row.content)) {
+      const media = !conversation.groupId && recoverMedia(row)
+      if (media) restored.push(media)
+      continue
+    }
     const messageId = crypto.randomUUID()
     restored.push({
       role: row.role,

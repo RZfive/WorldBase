@@ -9384,6 +9384,12 @@ async fn run_chat_inner(
             None => (None, None),
         };
     deferred.restore(&catalog, &context, &full_history, loaded_ledger.as_ref());
+    if let Some(message) = full_history
+        .last()
+        .filter(|message| message.role == Role::User && message.tool_results.is_empty())
+    {
+        deferred.activate_media(&catalog, &message.content);
+    }
     context.inherited_tool_names =
         worldbase_tools::ToolCatalogRuntime::active_tool_names(catalog.as_ref());
     if subagents_enabled {
@@ -9613,6 +9619,7 @@ async fn run_chat_inner(
                     content.clone(),
                 ));
                 if user {
+                    deferred.activate_media(&catalog, &content);
                     turn_memory.record_user(&content);
                     publish(&hub, &channel, &stream_id, EventKind::Steered { content }).await;
                 }

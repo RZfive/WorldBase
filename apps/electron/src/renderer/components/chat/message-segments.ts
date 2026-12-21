@@ -1,8 +1,14 @@
 import type { ChatMessageBlock } from './types'
+import { generatedMediaKind } from '../../../shared/generated-media'
 import { hasRenderableContent } from './message-utils'
 
 export function isSubagentBlock (block: ChatMessageBlock): boolean {
   return block.kind === 'tool' && block.toolRun.name === 'spawn_subagents'
+}
+
+export function isMediaBlock (block: ChatMessageBlock): boolean {
+  return block.kind === 'tool' && Boolean(generatedMediaKind(block.toolRun.name)) &&
+    (block.toolRun.status === 'running' || Boolean(block.toolRun.media?.length))
 }
 
 export interface BuildRenderSegmentsOptions {
@@ -56,9 +62,8 @@ export function buildRenderSegments (
   }
 
   blocks.forEach((block, blockIndex) => {
-    // Delegation is visible output: keep its own card and split surrounding
-    // work bursts so the card stays where the turn dispatched the work.
-    if (isSubagentBlock(block)) {
+    // Keep visible results outside collapsed tool activity and in turn order.
+    if (isSubagentBlock(block) || isMediaBlock(block)) {
       finishGroup()
       segments.push(singleSegment(block, blockIndex))
       return

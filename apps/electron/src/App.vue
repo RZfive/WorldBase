@@ -5,7 +5,7 @@ import UiFloatingSurface from './renderer/components/ui/popover/FloatingSurface.
 import UiDialogFrame from './renderer/components/ui/dialog/DialogFrame.vue'
 import UiDialogSurface from './renderer/components/ui/dialog/DialogSurface.vue'
 import UiButton from './renderer/components/ui/button/Button.vue'
-import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, nextTick, provide, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import { computerUsePermissions } from './renderer/utils/computer-use-permissions'
@@ -14,6 +14,7 @@ import type { OpenSettingsOptions, PluginAuthoringRequest } from './renderer/com
 import Launchpad from './renderer/components/launchpad/Launchpad.vue'
 import AISettings from './renderer/components/settings/AISettings.vue'
 import PluginWorkbench from './renderer/plugins/PluginWorkbench.vue'
+import { chatMediaKey, createChatMedia } from './renderer/plugins/chat-media'
 import { creativeCanvasManifest } from '@worldbase/creative-canvas/manifest'
 import { canvasWorkspaceId, isCanvasWorkspaceId } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import { createScopedWorkspaces } from './renderer/components/workspace/scoped-workspaces'
@@ -96,6 +97,19 @@ interface ProjectListItem {
 const standaloneProjectId = new URLSearchParams(window.location.search).get('projectWindow')
 const isStandaloneProjectWindow = Boolean(standaloneProjectId)
 const { t } = useI18n()
+
+// The main window owns a single scheduler. Chat can generate images before
+// the workbench is first opened, and project windows never replay its queue.
+const studioQueueRequest = ref(0)
+if (!isStandaloneProjectWindow) {
+  const media = createChatMedia(window.electronAPI ?? {}, () => {
+    studioQueueRequest.value++
+    openStudio()
+  }, () => t('studioUi.imageGenerationFailed'))
+  provide(chatMediaKey, media)
+  onMounted(() => { void media.imageQueue.start() })
+  onUnmounted(() => media.imageQueue.stop())
+}
 
 type MainView = 'chat' | 'app' | 'source' | 'settings' | 'studio' | 'automation'
 type AppChatPresentation = 'full' | 'bubble' | 'overlay'
@@ -2948,10 +2962,10 @@ onUnmounted(() => {
             @open-web-link="openWebLinkInApp"
           />
 
-          <!-- Cached so the studio's in-memory task queue and form survive leaving
-               the view (e.g. switching to a conversation); discarded only on app close. -->
+          <!-- Keep the studio form and canvas selection when returning from chat. -->
           <KeepAlive>
             <PluginWorkbench v-if="currentView === 'studio' && !showLaunchpad" :key="creativeCanvasManifest.id" :plugin-id="creativeCanvasManifest.id"
+              :queue-request="studioQueueRequest"
               @model-settings="openSettingsCategory('providers', { reviewProviderId: $event })" :workspace-root="canvasWorkspaceRoot" @active-project="selectCanvasProject" @remove-project="removeCanvasProject">
               <template #workspace-tools>
                 <UiButton v-if="activeCanvasWorkspace" variant="secondary" size="sm" type="button"

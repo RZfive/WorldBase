@@ -30,6 +30,8 @@ export interface StudioMediaAsset {
 
 /** Request payload sent from the renderer to generate or edit images. */
 export interface ImageStudioGenerateRequest {
+  /** Rust handoff ID shared with the corresponding chat tool receipt. */
+  _queueId?: string
   providerId: string
   model: string
   mode: ImageStudioMode
@@ -56,6 +58,8 @@ export interface ImageStudioGenerateRequest {
 /** A persisted library record returned after generation/editing. */
 export interface ImageLibraryEntry {
   id: string
+  /** Original chat receipt ID, shared by every result from a single job. */
+  queueId?: string
   /** Provider fields automatically corrected for this successful generation. */
   autoRepair?: string[]
   createdAt: string
@@ -97,6 +101,8 @@ export interface ImageLibraryEntry {
  */
 export interface ImageLibraryItem {
   id: string
+  /** Original chat receipt ID, when the image came from a queued request. */
+  queueId?: string
   autoRepair?: string[]
   createdAt: string
   mode: ImageStudioMode

@@ -1,4 +1,5 @@
 import type { SubagentOptions, SubagentProgress } from '../../shared/subagents.js'
+import type { GeneratedMedia } from '../../shared/generated-media.js'
 import type { AILogSessionLogger } from '../settings/ai-log-store.js'
 import type { AIExecutionAuthMode } from '../settings/settings-store.js'
 import type { ChatMessage, ToolDefinition } from './contracts.js'
@@ -26,7 +27,7 @@ export type StreamEvent =
   | { type: 'token'; content: string }
   | { type: 'thinking'; content: string }
   | { type: 'tool_start'; name: string; callId?: string; summary?: string; filePath?: string }
-  | { type: 'tool_end'; name: string; callId?: string; error?: string; detail?: string }
+  | { type: 'tool_end'; name: string; callId?: string; error?: string; detail?: string; media?: GeneratedMedia[] }
   | ProgressEvent
   | { type: 'coding_status'; status: CodingStatus }
   | { type: 'coding_diff'; diff: CodingDiffState }

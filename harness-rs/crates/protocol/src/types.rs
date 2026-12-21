@@ -965,6 +965,9 @@ pub struct ModelUsage {
 #[serde(rename_all = "camelCase")]
 pub struct ImageGenerateParams {
     pub prompt: String,
+    /// Chat queue receipt, retained locally to find all images from this job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_id: Option<String>,
     /// "generate"（默认）| "edit"（输入参考图）。
     #[serde(default)]
     pub mode: String,

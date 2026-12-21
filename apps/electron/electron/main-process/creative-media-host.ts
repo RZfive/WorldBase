@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { AIProvidersConfig } from '../../src/main/settings/settings-store.js'
-import { STUDIO_SPEECH_TEXT_LIMIT, STUDIO_SPEECH_VOICES } from '../../src/shared/creative-canvas-audio.js'
+import { normalizeStudioSpeechVoice, STUDIO_SPEECH_TEXT_LIMIT, STUDIO_SPEECH_VOICES } from '../../src/shared/creative-canvas-audio.js'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioRequest } from '../../src/shared/creative-canvas-audio.js'
 import { MAX_VIDEO_REFERENCE_IMAGES, QUICK_MEDIA_PROJECT_ID, normalizeVideoSettings, videoModelIssue } from '../../src/shared/creative-canvas-video.js'
 import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from '../../src/shared/creative-canvas-video.js'
@@ -51,9 +51,10 @@ export async function generateCreativeMediaFromHarness (payload: Record<string, 
 
   if (kind === 'audio') {
     if (!operations.generateAudio) throw new Error('The speech generation service is not available.')
-    const voice = payload.voice === undefined ? STUDIO_SPEECH_VOICES[0] : STUDIO_SPEECH_VOICES.find(candidate => candidate === payload.voice)
-    if (!voice) throw new Error('Select a supported Studio voice.')
-    const { providerId, model } = models[0]
+    const requestedVoice = STUDIO_SPEECH_VOICES.find(candidate => candidate === payload.voice)
+    if (payload.voice !== undefined && !requestedVoice) throw new Error('Select a supported Studio voice.')
+    const { providerId, model, audioAdapter } = models[0]
+    const voice = normalizeStudioSpeechVoice(requestedVoice, model, audioAdapter)
     const asset = await operations.generateAudio({ id, providerId, model, title, text: prompt, voice })
     return { kind, status: 'success', assetId: asset.id }
   }

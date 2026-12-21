@@ -6,7 +6,9 @@ import type { CreativeCanvasAudioAsset, CreativeCanvasAudioJob, CreativeCanvasAu
 import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from './contracts/creative-canvas-video'
 import type { GenerationProvider } from './contracts/generation-models'
 import type { ImageLibraryData, ImageLibraryFolderCard, ImageLibraryPage, ImageLibraryQuery, ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStudioTask } from './contracts/image-studio-types'
+import type { StudioImageQueue } from './studio-image-queue.ts'
 
+export { createStudioImageQueue, type StudioImageQueue } from './studio-image-queue.ts'
 export type { StudioLanguageModelOption, StudioModelOption } from './ui/image-studio-utils'
 export type { CanvasConversationTurn } from './document'
 
@@ -65,6 +67,8 @@ export interface CanvasHost {
     Component
   > & { CanvasAgentAttention?: Component }
   services: Partial<CanvasServices>
+  /** When supplied, the host owns the queue across workbench mounts. */
+  imageQueue?: StudioImageQueue
 }
 
 export const canvasHostKey: InjectionKey<CanvasHost> = Symbol('creative-canvas-host')

@@ -177,10 +177,14 @@ function getDownloadName (imageUrl: string): string {
 }
 
 async function downloadImage (imageUrl: string) {
-  const defaultName = getDownloadName(imageUrl)
   if (window.electronAPI?.saveImageToFile) {
     try {
-      await window.electronAPI.saveImageToFile(imageUrl, defaultName)
+      // Studio URLs are renderer protocol URLs. Resolve the original bytes
+      // only for an explicit download so the save dialog gets the right type.
+      const id = imageUrl.match(/^studio-img:\/\/i\/([a-zA-Z0-9_-]{1,128})\/full$/)?.[1]
+      const source = id ? (await window.electronAPI.getImageLibraryData(id))?.dataUrl : imageUrl
+      if (!source) return
+      await window.electronAPI.saveImageToFile(source, getDownloadName(source))
       return
     } catch (error) {
       console.error('Failed to save image via Electron API:', error)
@@ -188,7 +192,7 @@ async function downloadImage (imageUrl: string) {
   }
   const link = document.createElement('a')
   link.href = imageUrl
-  link.download = defaultName
+  link.download = getDownloadName(imageUrl)
   link.rel = 'noopener'
   document.body.appendChild(link)
   link.click()
