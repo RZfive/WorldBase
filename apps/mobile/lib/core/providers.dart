@@ -403,18 +403,11 @@ final chatSwitchesProvider =
       ChatSwitchesNotifier.new,
     );
 
-/// 轻应用列表版本号：工具生成新应用 / 切到应用 Tab 时自增，触发列表刷新。
-class LightAppsVersionNotifier extends Notifier<int> {
-  @override
-  int build() => 0;
-
-  void bump() => state++;
-}
-
-final lightAppsVersionProvider =
-    NotifierProvider<LightAppsVersionNotifier, int>(
-      LightAppsVersionNotifier.new,
-    );
+/// 工具库打开时读取本机轻应用，重连和创建、删除后刷新。
+final lightAppsProvider = FutureProvider.autoDispose<List<LightApp>>((ref) {
+  ref.watch(connectionProvider);
+  return HarnessClient.instance.listLightApps();
+}, retry: (_, _) => null);
 
 /// 聊天消息 UI 模型。
 enum ToolPhase { running, recorded, completed, interrupted }
@@ -1154,9 +1147,8 @@ class ChatController extends Notifier<List<UiMessage>> {
           failed,
           _callId(frame.data),
         );
-        // Agent 生成了新轻应用 → 应用 Tab 自动刷新
         if (frame.data['name'] == 'create_lightweight_app' && !failed) {
-          ref.read(lightAppsVersionProvider.notifier).bump();
+          ref.invalidate(lightAppsProvider);
         }
         if (!failed) {
           if (toolName == 'create_agent') {

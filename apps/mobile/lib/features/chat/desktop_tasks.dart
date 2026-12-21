@@ -261,7 +261,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   };
   static const _kinds = {
     'chat': ('对话', CupertinoIcons.chat_bubble),
-    'group': ('群聊', CupertinoIcons.person_2_fill),
+    'group': ('群组任务', CupertinoIcons.person_2_fill),
     'schedule': ('定时任务', CupertinoIcons.calendar),
     'bot': ('Bot', CupertinoIcons.bolt),
     'studio': ('绘图', CupertinoIcons.photo),
@@ -496,15 +496,6 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
               if (_data == null && !_reading)
                 CupertinoButton(onPressed: _refresh, child: const Text('重新读取')),
               if (_data != null) ...[
-                if (_data?['shareRooms'] == true)
-                  IosRow(
-                    icon: CupertinoIcons.person_2,
-                    iconColor: p.indigo,
-                    title: '电脑群聊',
-                    subtitle: '查看本机助手群的成员和文字记录',
-                    onTap: () =>
-                        _open(DesktopTasksPage(device: device, rooms: true)),
-                  ),
                 const SizedBox(height: 12),
                 CupertinoSearchTextField(
                   placeholder: '搜索任务、类型或状态',

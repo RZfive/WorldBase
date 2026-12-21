@@ -12,6 +12,7 @@ library;
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io' show HttpClient, HttpStatus;
 import 'dart:typed_data';
 
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -3130,6 +3131,33 @@ class HarnessClient {
     return list
         .map((e) => LightApp.fromJson((e as Map).cast<String, dynamic>()))
         .toList();
+  }
+
+  /// Read the HTML here so generated JavaScript never receives the FFI
+  /// resource URL (including the token used for all local RPCs).
+  Future<String> readLightApp(String id) async {
+    if (!RegExp(r'^[a-zA-Z0-9-]{1,63}$').hasMatch(id)) {
+      throw const FormatException('无效的小工具 ID');
+    }
+    final http = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 5)
+      ..findProxy = (_) => 'DIRECT';
+    try {
+      final request = await http.getUrl(resourceUri('/lightapp/$id'));
+      request.followRedirects = false;
+      final response = await request.close().timeout(
+        const Duration(seconds: 5),
+      );
+      if (response.statusCode != HttpStatus.ok) {
+        throw StateError('小工具已删除或暂时无法读取');
+      }
+      return await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 5));
+    } finally {
+      http.close(force: true);
+    }
   }
 
   Future<void> deleteLightApp(String id) => call('lightapp.delete', {'id': id});

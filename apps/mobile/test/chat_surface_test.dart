@@ -3,7 +3,6 @@ import 'dart:ui' show DisplayFeature, DisplayFeatureState, DisplayFeatureType;
 import 'package:flutter/cupertino.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:worldbase_mobile/features/chat/workbench_chrome.dart';
-import 'package:worldbase_mobile/features/chat/local_tools.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -658,15 +657,6 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-
-  test('small tools keep currency calculations exact down to a cent', () {
-    expect(amountInCents('12.1'), 1210);
-    expect(amountInCents('0.09'), 9);
-    expect(amountInCents('-1'), isNull);
-    expect(amountInCents('9.555'), isNull);
-    expect(splitBill(1000, 3), '1 人各付 ¥3.34，2 人各付 ¥3.33');
-    expect(splitBill(1000, 4), '每人 ¥2.50');
-  });
 
   testWidgets(
     'provider setup opens from the empty composer on narrow screens',

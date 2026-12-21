@@ -1614,8 +1614,20 @@ fn work_mode_selection_prompt() -> String {
     "## Work mode\nBefore file or project changes use `select_work_mode`. Choose `coding` to load project and coding tools for apps, source or config. Choose `document` to load document tools for Office, PDF or Markdown. Read before editing and use only `doc_draft` for existing Office documents. Plain questions need no mode switch.".into()
 }
 
-fn coding_mode_activation_requested(tool_uses: &[(String, String, serde_json::Value)]) -> bool {
+// A mobile light app is saved directly in the device library. It has no
+// project workspace or build command, even when another call edits a project.
+fn is_mobile_light_app(platform: &str, name: &str) -> bool {
+    name == "create_lightweight_app" && platform.starts_with("mobile")
+}
+
+fn coding_mode_activation_requested(
+    platform: &str,
+    tool_uses: &[(String, String, serde_json::Value)],
+) -> bool {
     for (_, name, input) in tool_uses {
+        if is_mobile_light_app(platform, name) {
+            continue;
+        }
         if name == "select_work_mode"
             && input
                 .get("mode")
@@ -4202,23 +4214,34 @@ mod tests {
         let call = |name: &str, input: serde_json::Value| {
             (format!("call-{name}"), name.to_string(), input)
         };
-        assert!(coding_mode_activation_requested(&[call(
+        let desktop = |calls: &[_]| coding_mode_activation_requested("electron", calls);
+        let app = call("create_lightweight_app", serde_json::json!({}));
+        assert!(desktop(std::slice::from_ref(&app)));
+        assert!(!coding_mode_activation_requested(
+            "mobile-ios",
+            std::slice::from_ref(&app)
+        ));
+        assert!(coding_mode_activation_requested(
+            "mobile-android",
+            &[app, call("create_project", serde_json::json!({}))]
+        ));
+        assert!(desktop(&[call(
             "select_work_mode",
             serde_json::json!({"mode": "coding"})
         )]));
-        assert!(!coding_mode_activation_requested(&[call(
+        assert!(!desktop(&[call(
             "select_work_mode",
             serde_json::json!({"mode": "document"})
         )]));
-        assert!(coding_mode_activation_requested(&[call(
+        assert!(desktop(&[call(
             "create_project",
             serde_json::json!({"name": "demo"})
         )]));
-        assert!(!coding_mode_activation_requested(&[call(
+        assert!(!desktop(&[call(
             "write_project_file",
             serde_json::json!({"file_path": "src/main.ts", "content": "x"})
         )]));
-        assert!(!coding_mode_activation_requested(&[call(
+        assert!(!desktop(&[call(
             "doc_draft",
             serde_json::json!({"file_path": "docs/report.docx"})
         )]));
@@ -10468,7 +10491,7 @@ async fn run_chat_inner(
         // or implicitly by creating a project / editing a code file. Activation
         // is monotonic for this run: document or chat selection never disables
         // a coding gate that the model already triggered.
-        if !context.coding_mode && coding_mode_activation_requested(&tool_uses) {
+        if !context.coding_mode && coding_mode_activation_requested(&caps.platform, &tool_uses) {
             context.coding_mode = true;
             scene_changed = true;
             deferred.activate_scene(&catalog, &context);
@@ -10834,6 +10857,9 @@ async fn run_chat_inner(
                     let Some((_, name, input)) = iteration_calls.get(*index) else {
                         continue;
                     };
+                    if is_mobile_light_app(&caps.platform, name) {
+                        continue;
+                    }
                     let Some(outcome) = apply_coding_tool_outcome(
                         state,
                         name,

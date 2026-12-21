@@ -1,4 +1,4 @@
-//! 轻应用工具：Agent 生成单页应用（HTML 单文件），移动端"应用"Tab 可直接打开。
+//! 将 Agent 生成的单页 HTML 小工具保存到本机工具库。
 
 use super::{require_str, Tool, ToolServices};
 use anyhow::Result;
@@ -13,14 +13,16 @@ impl Tool for CreateLightAppTool {
         "create_lightweight_app"
     }
     fn description(&self) -> &str {
-        "创建一个单页轻应用（单个 HTML 文件，内联 CSS/JS）。生成移动端友好的完整页面，用户将在应用列表中打开它"
+        "用户想要可直接使用的手机小工具或轻应用时，调用此工具创建并保存完整单页 HTML。\
+         按需求实现可操作的功能，界面简洁，突出主要操作，适配窄屏、触控和深浅色模式。\
+         所有样式、脚本和素材内联，不依赖网络、外部库或后端。"
     }
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "name": { "type": "string", "description": "应用名称（展示用）" },
-                "html": { "type": "string", "description": "完整的 HTML 文档（<!DOCTYPE html> 开头，内联样式与脚本）" }
+                "name": { "type": "string", "description": "简短、能说明用途的小工具名称" },
+                "html": { "type": "string", "description": "以 <!DOCTYPE html> 开头的完整文档，包含 UTF-8、移动端 viewport 和内联 CSS/JS，不加 Markdown 围栏。需要保存输入时，兼容本地存储不可用的情况。" }
             },
             "required": ["name", "html"]
         })
@@ -49,7 +51,7 @@ impl Tool for CreateLightAppTool {
         Ok(json!({
             "app": app,
             "url": "/lightapp/".to_string() + id.as_str(),
-            "note": "已创建，用户可在「应用」Tab 打开"
+            "note": "小工具已创建，可从本机工具库打开。"
         }))
     }
 }

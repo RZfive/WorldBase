@@ -15,7 +15,7 @@ import 'package:worldbase_mobile/core/glass.dart';
 import 'package:worldbase_mobile/features/chat/room_setup.dart';
 import 'package:worldbase_mobile/features/chat/room_join.dart';
 import 'package:worldbase_mobile/core/providers.dart';
-import 'package:worldbase_mobile/features/chat/local_tools.dart';
+import 'package:worldbase_mobile/features/chat/legacy_tool_records.dart';
 import 'package:worldbase_mobile/features/chat/chat_tab.dart';
 import 'package:worldbase_mobile/features/chat/task_execution.dart';
 import 'package:worldbase_mobile/features/chat/workbench_tools.dart';
@@ -301,15 +301,32 @@ class _WorkspaceChat extends ChatController {
   void publish(UiMessage message) => state = [state.first, message];
 }
 
+class _ToolChat extends _WorkspaceChat {
+  final requests = <String>[];
+
+  @override
+  Future<bool> send(
+    String text, {
+    List<ChatAttachment> attachments = const [],
+    bool Function(ConversationMeta conversation)? onCreated,
+  }) async {
+    expect(attachments, isEmpty);
+    requests.add(text);
+    return false; // A failed request remains editable in the new chat.
+  }
+}
+
 Widget _app(
   Widget home, {
   double scale = 1,
   bool dark = false,
   _WorkspaceChat? chat,
+  List<LightApp> tools = const [],
 }) => ProviderScope(
   retry: (_, _) => null,
   overrides: [
     if (chat != null) chatProvider.overrideWith(() => chat),
+    lightAppsProvider.overrideWith((_) => tools),
     studioQueueProvider.overrideWith(_Queue.new),
     onlineGroupsProvider.overrideWith(_Online.new),
     agentGroupsProvider.overrideWith(_Groups.new),
@@ -438,28 +455,174 @@ void main() {
     },
   );
 
+  test(
+    'legacy tools keep only existing records available for copying',
+    () async {
+      const ledger = '{"limit":"12.50","rows":[{"title":"车费","cents":305}]}';
+      SharedPreferences.setMockInitialValues({
+        'workbench.tool.checklist.v1': '{"rows":[{"title":"带水","done":true}]}',
+        'workbench.tool.ledger.v1': ledger,
+        'workbench.tool.split.v1': '{"amount":"10.00","limit":"3","rows":[]}',
+      });
+      final container = ProviderContainer.test();
+      final records = await container.read(legacyToolRecordsProvider.future);
+      expect(records, contains('- [x] 带水'));
+      expect(records, contains('预算（元） 12.50'));
+      expect(records, contains('车费 · ¥3.05'));
+      expect(records, contains('参与人数 3'));
+      expect(records, contains('总金额（元） 10.00'));
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('workbench.tool.ledger.v1'), ledger);
+    },
+  );
+
   testWidgets(
-    'GFM tasks import once, persist completion and skip code examples',
+    'tools create a separate AI request and preserve the original draft',
     (tester) async {
       _phone(tester);
-      final tasks = markdownTasks(
-        '- [ ] 带水\n- [x] 检查路线\n- [ ] 带水\n~~~\n- [ ] 仅作为示例\n~~~\n- 普通列表',
+      final chat = _ToolChat();
+      await tester.pumpWidget(_app(const ChatTab(), chat: chat));
+      await tester.pumpAndSettle();
+      final input = find.byKey(const ValueKey('local-input'));
+      await tester.enterText(input, '暂时不发送的草稿');
+      await tester.tap(find.byKey(const ValueKey('chat-tools')));
+      await tester.pumpAndSettle();
+      for (final title in ['清单', '记账本', 'AA 分账', '群聊', '旧版小工具记录', '我的小工具']) {
+        expect(find.text(title), findsNothing);
+      }
+      final generate = find.byKey(const ValueKey('generate-tool'));
+      expect(tester.widget<CupertinoButton>(generate).onPressed, isNull);
+      await tester.enterText(
+        find.byKey(const ValueKey('tool-request')),
+        '  按人数估算食材用量  ',
       );
-      expect(tasks.map((item) => item.title), isNot(contains('仅作为示例')));
-      Widget page() =>
-          _app(LocalToolPage(tool: LocalTool.checklist, additions: tasks));
-      await tester.pumpWidget(page());
       await tester.pumpAndSettle();
-      expect(find.text('带水'), findsOneWidget);
-      expect(find.text('已完成 1 / 2 项'), findsOneWidget);
-      await tester.tap(find.bySemanticsLabel('标为完成'));
+      expect(chat.requests, isEmpty);
+      await tester.tap(generate);
       await tester.pumpAndSettle();
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpWidget(page());
+      expect(chat.requests, hasLength(1));
+      expect(chat.requests.single, startsWith('按人数估算食材用量\n'));
+      expect(chat.requests.single, contains('轻应用'));
+      expect(chat.requests.single, isNot(contains('草稿')));
+      expect(
+        tester.widget<CupertinoTextField>(input).controller!.text,
+        chat.requests.single,
+      );
+      await tester.tap(find.byIcon(CupertinoIcons.chevron_left).hitTestable());
       await tester.pumpAndSettle();
-      expect(find.text('已完成 2 / 2 项'), findsOneWidget);
-      expect(find.text('带到本机对话'), findsOneWidget);
+      expect(
+        tester.widget<CupertinoTextField>(input).controller!.text,
+        '暂时不发送的草稿',
+      );
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('an assistant reply is editable before creating a tool', (
+    tester,
+  ) async {
+    _phone(tester);
+    final chat = _ToolChat();
+    await tester.pumpWidget(_app(const ChatTab(), chat: chat));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ChatTab)),
+    );
+    container
+        .read(currentConversationProvider.notifier)
+        .set(ConversationMeta(id: 'c', title: '开会', updatedAt: ''));
+    chat.publish(UiMessage(id: 'a', role: 'assistant', text: '- [ ] 核对报价'));
+    await tester.pumpAndSettle();
+    expect(find.text('导入清单'), findsNothing);
+    await tester.tap(find.bySemanticsLabel('消息操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('做成小工具'));
+    await tester.pumpAndSettle();
+    final input = find.byKey(const ValueKey('tool-request'));
+    expect(
+      tester.widget<CupertinoTextField>(input).controller!.text,
+      '- [ ] 核对报价',
+    );
+    expect(chat.requests, isEmpty);
+    await tester.enterText(input, '做一个报价器');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('发送给 AI'));
+    await tester.pumpAndSettle();
+    expect(chat.requests.single, startsWith('做一个报价器'));
+    expect(chat.requests.single, isNot(contains('核对报价')));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'tool library separates generated apps and links, supports search at large type',
+    (tester) async {
+      _phone(tester);
+      SharedPreferences.setMockInitialValues({
+        'webapps': '[{"name":"出行网站","url":"https://example.com"}]',
+      });
+      await tester.pumpWidget(
+        _app(
+          WorkbenchTools(onStudio: () {}, onInsert: (_) {}, onGenerate: (_) {}),
+          tools: [
+            for (var i = 0; i < 6; i++)
+              LightApp(id: 't$i', name: '行程助手$i', createdAt: ''),
+          ],
+          scale: 2,
+          dark: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byType(CustomScrollView).first,
+        const Offset(0, -215),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('我的小工具'), findsOneWidget);
+      expect(find.text('行程助手0'), findsOneWidget);
+      final search = find.byType(CupertinoSearchTextField);
+      await tester.enterText(search, '网站');
+      await tester.pumpAndSettle();
+      expect(find.text('行程助手0'), findsNothing);
+      expect(find.text('网页快捷方式'), findsOneWidget);
+      expect(find.text('出行网站'), findsOneWidget);
+      await tester.enterText(search, '找不到');
+      await tester.pumpAndSettle();
+      expect(find.text('没有匹配的结果'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'successful tool receipts open the exact app, failed ones have no shortcut',
+    (tester) async {
+      _phone(tester);
+      LightApp? opened;
+      Widget page({bool failed = false, String? text}) => _app(
+        Scaffold(
+          body: TaskExecution(
+            message: UiMessage(
+              id: 'r',
+              role: 'tool',
+              toolName: 'create_lightweight_app',
+              toolPhase: ToolPhase.completed,
+              isError: failed,
+              text: text ?? '{"app":{"id":"abc","name":"咖啡用水量"}}',
+            ),
+            onOpenApp: (app) => opened = app,
+            onRead: (_, _) {},
+          ),
+        ),
+      );
+      await tester.pumpWidget(page());
+      expect(find.text('咖啡用水量'), findsOneWidget);
+      await tester.tap(find.text('打开小工具'));
+      expect(opened?.id, 'abc');
+      await tester.pumpWidget(page(failed: true));
+      expect(find.text('打开小工具'), findsNothing);
+      expect(find.text('打开工具库'), findsNothing);
+      await tester.pumpWidget(page(text: '已创建'));
+      await tester.tap(find.text('打开工具库'));
+      expect(opened, isNull);
     },
   );
 
@@ -556,7 +719,7 @@ void main() {
                   toolArguments: '{"path":"今日.md"}',
                   text: content,
                 ),
-                onOpenApps: () {},
+                onOpenApp: (_) {},
                 onRead: (data, raw) => opened = data,
               ),
             ),
@@ -1046,8 +1209,7 @@ void main() {
                   cupertinoRoute(
                     WorkbenchTools(
                       onInsert: (prompt) => inserted = prompt,
-                      onApps: () {},
-                      onGroup: () {},
+                      onGenerate: (_) {},
                       onStudio: () {},
                     ),
                   ),

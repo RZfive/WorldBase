@@ -8,11 +8,13 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 import 'package:worldbase_mobile/app/worldbase_app.dart';
 import 'package:worldbase_mobile/core/glass.dart';
 import 'package:worldbase_mobile/core/harness_ffi.dart';
 import 'package:worldbase_mobile/core/providers.dart';
+import 'package:worldbase_mobile/features/chat/desktop_collaboration.dart';
 import 'package:worldbase_mobile/features/chat/workbench_chrome.dart';
 import 'package:worldbase_mobile/main.dart' as app;
 
@@ -164,7 +166,12 @@ void main() {
       );
       await scope.read(agentsProvider.notifier).refresh();
       await scope.read(agentGroupsProvider.notifier).refresh();
-      await tap(find.text('群聊'));
+      await tap(
+        find.descendant(
+          of: find.byType(DesktopCollaboration),
+          matching: find.text('群聊'),
+        ),
+      );
       await tap(key('room-false-${group.id}'));
       final room = roomChatProvider(group.id);
       final input = key('room-input');
@@ -215,20 +222,13 @@ void main() {
       }
 
       await sidebar('工具库');
-      await tap(find.text('应用广场'));
-      await waitFor(
-        () => find.text('还没有应用').evaluate().isNotEmpty,
-        'new light app library',
-      );
-      await back();
-      await sidebar('工具库');
       await tap(find.text('绘图工作室'));
       await tap(find.text('编辑'));
       expect(find.text('选择参考图'), findsWidgets);
       await tap(find.text('图库'));
       expect(find.text('搜索提示词'), findsOneWidget);
       await back();
-      debugPrint('[gui] light apps and Studio');
+      debugPrint('[gui] Studio');
 
       await sidebar('我的');
       await tap(find.text('模型供应商'));
@@ -261,6 +261,29 @@ void main() {
       await back();
       await tap(find.text('用量统计'));
       expect(find.textContaining('tokens'), findsWidgets);
+      await back();
+      await back();
+      await sidebar('工具库');
+      expect(find.text('记账本'), findsNothing);
+      expect(find.text('AA 分账'), findsNothing);
+      expect(find.text('群聊'), findsNothing);
+      await tester.enterText(key('tool-request'), '「旅途备忘」');
+      await tap(key('generate-tool'));
+      await tap(find.text('允许'));
+      await tap(find.text('打开小工具'));
+      await waitFor(
+        () => find.byType(WebViewWidget).evaluate().isNotEmpty,
+        'generated app',
+      );
+      expect(find.text('旅途备忘'), findsOneWidget);
+      await back();
+      await sidebar('工具库');
+      await tap(find.text('旅途备忘'));
+      await waitFor(
+        () => find.byType(WebViewWidget).evaluate().isNotEmpty,
+        'saved app',
+      );
+      await back();
       await back();
       expect(tester.takeException(), isNull);
       debugPrint(

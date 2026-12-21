@@ -9,7 +9,7 @@ import '../../core/ios_ui.dart';
 import '../../core/providers.dart';
 import 'workbench_chrome.dart';
 
-enum HistoryShortcut { collaboration, tools, tasks, settings }
+enum HistoryShortcut { groups, tools, tasks, settings }
 
 /// Owned by the chat shell so that opening a drawer, folding and resizing
 /// all keep the same filter and reading position.
@@ -314,11 +314,7 @@ class _ConversationIndexState extends ConsumerState<ConversationIndex> {
                   child: Row(
                     children: [
                       for (final (action, label, icon) in const [
-                        (
-                          HistoryShortcut.collaboration,
-                          '协作',
-                          CupertinoIcons.device_laptop,
-                        ),
+                        (HistoryShortcut.groups, '群聊', CupertinoIcons.person_2),
                         (
                           HistoryShortcut.tools,
                           '工具库',

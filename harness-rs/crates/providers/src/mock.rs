@@ -41,17 +41,37 @@ impl MockProvider {
         Self::new(model, vec![])
     }
 
-    fn default_turn(&self, messages: &[LlmMessage]) -> MockTurn {
+    fn default_turn(&self, messages: &[LlmMessage], tools: &[LlmTool]) -> MockTurn {
         let last_user = messages.iter().rev().find(|m| m.role == LlmRole::User);
-        // 工具结果轮：确认
-        if let Some(m) = last_user {
-            if matches!(m.content.first(), Some(ContentBlock::ToolResult { .. })) {
+        if let Some(ContentBlock::ToolResult { is_error, .. }) =
+            last_user.and_then(|m| m.content.first())
+        {
+            let summary = if *is_error {
+                "未创建演示小工具。"
+            } else {
+                "演示小工具已创建，可在工具库打开。"
+            };
+            // Close the tool turn explicitly so the mock never echoes the
+            // runtime's missing-completion reminder into the conversation.
+            if tools.iter().any(|t| t.name == "finish_task") {
                 return MockTurn {
-                    text: "✅ 轻应用已创建，可在「应用」页打开。".into(),
-                    tool_calls: vec![],
+                    text: String::new(),
+                    tool_calls: vec![(
+                        "t2".into(),
+                        "finish_task".into(),
+                        serde_json::json!({
+                            "status": if *is_error { "blocked" } else { "completed" },
+                            "task_summary": summary,
+                        }),
+                    )],
                     stream_in_chunks: true,
                 };
             }
+            return MockTurn {
+                text: summary.into(),
+                tool_calls: vec![],
+                stream_in_chunks: true,
+            };
         }
         let text = last_user.map(|m| m.text_view()).unwrap_or_default();
         // Internal runtime directives (coding mode, finish-task nudges,
@@ -73,7 +93,7 @@ impl MockProvider {
         if app_intent {
             let name = extract_app_name(&text);
             return MockTurn {
-                text: format!("好的，我来创建单页轻应用「{name}」。"),
+                text: format!("当前使用演示模型，将创建示例小工具「{name}」。"),
                 tool_calls: vec![(
                     "t1".into(),
                     "create_lightweight_app".into(),
@@ -104,7 +124,7 @@ impl Provider for MockProvider {
         &self,
         _system: Option<&str>,
         messages: Vec<LlmMessage>,
-        _tools: Vec<LlmTool>,
+        tools: Vec<LlmTool>,
         _max_tokens: u32,
         _options: ChatOptions,
     ) -> Result<ChunkStream> {
@@ -118,7 +138,7 @@ impl Provider for MockProvider {
                 script.get(idx.min(last)).cloned()
             }
         }
-        .unwrap_or_else(|| self.default_turn(&messages));
+        .unwrap_or_else(|| self.default_turn(&messages, &tools));
 
         let stream: BoxStream<'static, Result<StreamChunk>> = if turn.stream_in_chunks {
             let chunks: Vec<Result<StreamChunk>> = turn
@@ -265,7 +285,7 @@ mod tests {
     fn default_turn_detects_app_intent() {
         let provider = MockProvider::default_script("mock");
         let messages = vec![LlmMessage::text(LlmRole::User, "帮我做一个「番茄钟」应用")];
-        let turn = provider.default_turn(&messages);
+        let turn = provider.default_turn(&messages, &[]);
         assert_eq!(turn.tool_calls.len(), 1);
         assert_eq!(turn.tool_calls[0].1, "create_lightweight_app");
         assert!(turn.tool_calls[0].2["html"]
@@ -295,12 +315,12 @@ mod tests {
                 }],
             },
         ];
-        let turn2 = provider.default_turn(&after);
+        let turn2 = provider.default_turn(&after, &[]);
         assert!(turn2.tool_calls.is_empty());
         assert!(turn2.text.contains("已创建"));
 
         // 无意图 → 回显
-        let turn3 = provider.default_turn(&[LlmMessage::text(LlmRole::User, "你好")]);
+        let turn3 = provider.default_turn(&[LlmMessage::text(LlmRole::User, "你好")], &[]);
         assert!(turn3.tool_calls.is_empty());
         assert!(turn3.text.contains("你好"));
     }

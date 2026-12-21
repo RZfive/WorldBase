@@ -5,117 +5,230 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/daily_suggestions_provider.dart';
 import '../../core/glass.dart';
-import '../settings/daily_suggestions_page.dart';
 import '../../core/ios_ui.dart';
 import '../../core/markdown_renderer.dart';
 import '../../core/providers.dart';
+import '../launchpad/launchpad_tab.dart';
+import '../settings/daily_suggestions_page.dart';
 import '../settings/settings_tab.dart';
-import 'local_tools.dart';
+import 'legacy_tool_records.dart';
 import 'task_execution.dart';
 import 'workbench_chrome.dart';
 
-class WorkbenchTools extends StatelessWidget {
+class WorkbenchTools extends ConsumerWidget {
   const WorkbenchTools({
     super.key,
     required this.onInsert,
     required this.onStudio,
-    required this.onGroup,
-    required this.onApps,
+    required this.onGenerate,
+    this.initialRequest = '',
   });
 
   final ValueChanged<String> onInsert;
   final VoidCallback onStudio;
-  final VoidCallback onGroup;
-  final VoidCallback onApps;
+  final ValueChanged<String> onGenerate;
+  final String initialRequest;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final nav = Navigator.of(context);
+    final legacy = ref.watch(legacyToolRecordsProvider).value ?? '';
     void closeThen(VoidCallback action) {
       nav.pop();
       action();
     }
 
-    Future<void> local(LocalTool tool) async {
-      final result = await nav.push<String>(
-        CupertinoPageRoute(builder: (_) => LocalToolPage(tool: tool)),
-      );
-      if (result != null && context.mounted) {
-        closeThen(() => onInsert(result));
-      }
-    }
-
     return WorkbenchPage(
       title: '工具库',
-      child: ListView(
-        padding: const EdgeInsets.only(top: 12, bottom: 20),
-        children: [
-          IosSection(
-            header: '本机小工具',
-            footer: '无需连接电脑或模型。记录保存在这台设备上。',
-            children: [
-              for (final tool in LocalTool.values)
-                IosRow(
-                  icon: tool.icon,
-                  iconColor: tool.color,
-                  title: tool.title,
-                  subtitle: tool.description,
-                  onTap: () => local(tool),
-                ),
-            ],
+      action: WorkbenchIcon(
+        label: '添加网页快捷方式',
+        icon: CupertinoIcons.link,
+        onTap: () => addWebShortcut(context, ref),
+      ),
+      child: CustomScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        slivers: [
+          SliverToBoxAdapter(
+            child: _ToolComposer(
+              initialRequest: initialRequest,
+              onGenerate: (request) => closeThen(() => onGenerate(request)),
+            ),
           ),
-          const SizedBox(height: 18),
-          IosSection(
-            header: '创作',
-            children: [
-              IosRow(
-                icon: CupertinoIcons.lightbulb,
-                iconColor: iosOrange,
-                title: '每日推荐',
-                onTap: () async {
-                  final prompt = await nav.push<String>(
-                    CupertinoPageRoute(builder: (_) => const _IdeasPage()),
-                  );
-                  if (prompt != null && context.mounted) {
-                    closeThen(() => onInsert(prompt));
-                  }
-                },
+          const ToolLibrary(),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 24),
+              child: IosSection(
+                header: '更多',
+                children: [
+                  IosRow(
+                    icon: CupertinoIcons.lightbulb,
+                    iconColor: iosOrange,
+                    title: '每日推荐',
+                    onTap: () async {
+                      final prompt = await nav.push<String>(
+                        CupertinoPageRoute(builder: (_) => const _IdeasPage()),
+                      );
+                      if (prompt != null && context.mounted) {
+                        closeThen(() => onInsert(prompt));
+                      }
+                    },
+                  ),
+                  IosRow(
+                    icon: CupertinoIcons.paintbrush_fill,
+                    iconColor: iosPurple,
+                    title: '绘图工作室',
+                    onTap: () => closeThen(onStudio),
+                  ),
+                  IosRow(
+                    icon: CupertinoIcons.cube_box,
+                    iconColor: iosIndigo,
+                    title: '技能',
+                    onTap: () => nav.push(cupertinoRoute(const SkillsPage())),
+                  ),
+                  if (legacy.isNotEmpty)
+                    IosRow(
+                      icon: CupertinoIcons.archivebox,
+                      iconColor: iosTeal,
+                      title: '旧版小工具记录',
+                      subtitle: '查看和复制之前保存在本机的内容',
+                      onTap: () => nav.push(
+                        cupertinoRoute(
+                          WorkbenchReader(
+                            title: '旧版小工具记录',
+                            markdown: legacy,
+                            startInSource: true,
+                            allowNetworkImages: false,
+                            onInsert: (text) => closeThen(() => onInsert(text)),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
-              IosRow(
-                icon: CupertinoIcons.wand_stars,
-                iconColor: iosIndigo,
-                title: '生成小工具',
-                subtitle: '用对话描述用途，生成后在应用广场打开',
-                onTap: () =>
-                    closeThen(() => onInsert('请为我创建一个能在手机上使用的轻应用，用途是')),
-              ),
-              IosRow(
-                icon: CupertinoIcons.square_grid_2x2,
-                iconColor: iosBlue,
-                title: '应用广场',
-                onTap: () => closeThen(onApps),
-              ),
-              IosRow(
-                icon: CupertinoIcons.paintbrush_fill,
-                iconColor: iosPurple,
-                title: '绘图工作室',
-                onTap: () => closeThen(onStudio),
-              ),
-              IosRow(
-                icon: CupertinoIcons.person_2_fill,
-                iconColor: iosTeal,
-                title: '群聊',
-                onTap: () => closeThen(onGroup),
-              ),
-              IosRow(
-                icon: CupertinoIcons.cube_box,
-                iconColor: iosOrange,
-                title: '技能',
-                onTap: () => nav.push(cupertinoRoute(const SkillsPage())),
-              ),
-            ],
+            ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ToolComposer extends StatefulWidget {
+  const _ToolComposer({required this.initialRequest, required this.onGenerate});
+
+  final String initialRequest;
+  final ValueChanged<String> onGenerate;
+
+  @override
+  State<_ToolComposer> createState() => _ToolComposerState();
+}
+
+class _ToolComposerState extends State<_ToolComposer> {
+  late final _input = TextEditingController(text: widget.initialRequest);
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = DawnPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: WorkbenchPanel(
+        child: Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                p.indigo.withValues(alpha: .09),
+                p.indigo.withValues(alpha: 0),
+              ],
+            ),
+          ),
+          padding: const EdgeInsets.fromLTRB(16, 17, 14, 11),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(CupertinoIcons.sparkles, size: 20, color: p.indigo),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '想做个什么小工具？',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              CupertinoTextField(
+                key: const ValueKey('tool-request'),
+                controller: _input,
+                decoration: const BoxDecoration(),
+                placeholder: '比如，输入咖啡豆重量，算出手冲用水量',
+                style: TextStyle(fontSize: 15, height: 1.5, color: p.ink),
+                placeholderStyle: TextStyle(
+                  fontSize: 15,
+                  height: 1.5,
+                  color: p.ink2,
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 13),
+                minLines: 2,
+                maxLines: 5,
+                keyboardType: TextInputType.multiline,
+                onTapOutside: (_) =>
+                    FocusManager.instance.primaryFocus?.unfocus(),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '在新对话中生成',
+                      style: TextStyle(color: p.ink2, fontSize: 12.5),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ValueListenableBuilder(
+                    valueListenable: _input,
+                    builder: (_, value, _) {
+                      final text = value.text.trim();
+                      return CupertinoButton(
+                        key: const ValueKey('generate-tool'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 15,
+                          vertical: 9,
+                        ),
+                        color: p.ink,
+                        disabledColor: p.ink.withValues(alpha: .09),
+                        borderRadius: BorderRadius.circular(24),
+                        onPressed: text.isEmpty
+                            ? null
+                            : () => widget.onGenerate(text),
+                        child: Text(
+                          '发送给 AI',
+                          style: TextStyle(
+                            color: text.isEmpty ? p.ink2 : p.cardBg,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -231,21 +344,26 @@ class WorkbenchTasks extends ConsumerWidget {
     super.key,
     required this.onConversation,
     required this.onStudio,
-    required this.onGroup,
   });
 
   final ValueChanged<ConversationMeta> onConversation;
   final VoidCallback onStudio;
-  final VoidCallback onGroup;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     ref.watch(chatProvider);
     final chat = ref.read(chatProvider.notifier);
     final running = chat.runningConversationIds;
-    final activeRooms = ref.watch(activeRoomsProvider).values;
     final items =
         ref.watch(conversationsProvider).value ?? const <ConversationMeta>[];
+    final activeChats = running
+        .map(
+          (id) =>
+              items.where((c) => c.id == id).firstOrNull ??
+              ConversationMeta(id: id, title: '运行中的对话', updatedAt: ''),
+        )
+        .where((c) => !c.isGroup)
+        .toList();
     final queue = ref.watch(studioQueueProvider).tasks;
     final activeImages = queue
         .where((task) => task.status == 'queued' || task.status == 'running')
@@ -291,18 +409,16 @@ class WorkbenchTasks extends ConsumerWidget {
     }
 
     final recent = items
-        .where(
-          (c) => !running.contains(c.id) && chat.latestExecution(c.id) != null,
-        )
-        .where(
-          (c) => ![
-            'waiting',
-            'queued',
-          ].contains(chat.latestExecution(c.id)?.imageStatus),
-        )
+        .where((c) {
+          if (c.isGroup || running.contains(c.id)) return false;
+          final tool = chat.latestExecution(c.id);
+          return tool != null &&
+              tool.imageStatus != 'waiting' &&
+              tool.imageStatus != 'queued';
+        })
         .take(8)
         .toList();
-    final count = running.length + activeRooms.length + activeImages.length;
+    final count = activeChats.length + activeImages.length;
     return WorkbenchPage(
       title: '本机任务',
       child: ListView(
@@ -332,33 +448,7 @@ class WorkbenchTasks extends ConsumerWidget {
             IosSection(
               header: '进行中 · $count',
               children: [
-                for (final id in running)
-                  session(
-                    items.where((c) => c.id == id).firstOrNull ??
-                        ConversationMeta(
-                          id: id,
-                          title: '运行中的对话',
-                          updatedAt: '',
-                        ),
-                    active: true,
-                  ),
-                for (final room in activeRooms)
-                  IosRow(
-                    icon: CupertinoIcons.person_2,
-                    iconColor: iosTeal,
-                    title: room.topic,
-                    subtitle: '群聊中',
-                    trailing: const CupertinoActivityIndicator(radius: 7),
-                    onTap: () => open(
-                      () => onConversation(
-                        ConversationMeta(
-                          id: room.conversationId,
-                          title: room.topic,
-                          updatedAt: room.createdAt,
-                        ),
-                      ),
-                    ),
-                  ),
+                for (final c in activeChats) session(c, active: true),
                 for (final task in activeImages.take(6))
                   IosRow(
                     icon: CupertinoIcons.paintbrush,
@@ -376,12 +466,6 @@ class WorkbenchTasks extends ConsumerWidget {
           IosSection(
             header: '任务管理',
             children: [
-              IosRow(
-                icon: CupertinoIcons.person_2,
-                iconColor: iosTeal,
-                title: '群聊',
-                onTap: () => open(onGroup),
-              ),
               IosRow(
                 icon: CupertinoIcons.calendar,
                 iconColor: iosOrange,
@@ -406,7 +490,7 @@ class WorkbenchTasks extends ConsumerWidget {
           if (recent.isNotEmpty) ...[
             const SizedBox(height: 12),
             IosSection(
-              header: '最近打开的对话',
+              header: '对话执行记录',
               children: [for (final c in recent) session(c, active: false)],
             ),
           ],

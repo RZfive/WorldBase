@@ -77,17 +77,29 @@ String _summary(UiMessage message) {
   return data.split('\n').first;
 }
 
+LightApp? _createdApp(String receipt) {
+  try {
+    final data = jsonDecode(receipt);
+    if (data is Map && data['app'] is Map<String, dynamic>) {
+      return LightApp.fromJson(data['app']);
+    }
+  } catch (_) {
+    // Older conversations can have a plain text receipt. Open the library.
+  }
+  return null;
+}
+
 class TaskExecution extends StatefulWidget {
   const TaskExecution({
     super.key,
     required this.message,
     required this.onRead,
-    required this.onOpenApps,
+    required this.onOpenApp,
     this.onWaitForImages,
   });
   final UiMessage message;
   final void Function(String text, bool source) onRead;
-  final VoidCallback onOpenApps;
+  final ValueChanged<LightApp?> onOpenApp;
   final VoidCallback? onWaitForImages;
   @override
   State<TaskExecution> createState() => _TaskExecutionState();
@@ -135,13 +147,14 @@ class _TaskExecutionState extends State<TaskExecution> {
         : p.isDark
         ? const Color(0xff68d3ae)
         : const Color(0xff197b5c);
-    final summary = _summary(m);
     final args = m.toolArguments;
     final showApp =
         m.toolName == 'create_lightweight_app' &&
         !m.isError &&
         !running &&
         !incomplete;
+    final app = showApp ? _createdApp(m.text) : null;
+    final summary = app?.name ?? _summary(m);
     final showDetails =
         args?.isNotEmpty == true ||
         m.text.isNotEmpty ||
@@ -337,9 +350,11 @@ class _TaskExecutionState extends State<TaskExecution> {
             if (queued && widget.onWaitForImages != null || showApp)
               CupertinoButton(
                 padding: const EdgeInsets.symmetric(horizontal: 10),
-                onPressed: showApp ? widget.onOpenApps : widget.onWaitForImages,
+                onPressed: showApp
+                    ? () => widget.onOpenApp(app)
+                    : widget.onWaitForImages,
                 child: Text(
-                  showApp ? '打开应用广场' : '等待生成并显示',
+                  showApp ? (app == null ? '打开工具库' : '打开小工具') : '等待生成并显示',
                   style: TextStyle(fontSize: 14, color: p.indigo),
                 ),
               ),

@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'package:worldbase_mobile/core/harness_client.dart';
 import 'package:worldbase_mobile/core/harness_ffi.dart';
 
 Uri _loopbackUri(int port, String token, String scheme, String path) => Uri(
@@ -65,6 +66,7 @@ void main() {
     final askUserPayloads = <Map<String, dynamic>>[];
     final doneWaiters = <String, Completer<void>>{};
     final doneStreams = <String>{};
+    var allowLightApp = true;
 
     ws.stream.listen((raw) {
       final msg = jsonDecode(raw as String) as Map<String, dynamic>;
@@ -83,15 +85,17 @@ void main() {
         // ignore: avoid_print
         print('event: ${frame['kind']}');
         eventLog.add(frame);
-        // HITL：权限询问自动允许（验证完整反向流程）
+        // 轻应用分别验证同意与拒绝，其余权限沿用自动允许。
         if (frame['kind'] == 'permission_request') {
           final reqId = frame['requestId'] as String;
+          final allow =
+              frame['toolName'] != 'create_lightweight_app' || allowLightApp;
           ws.sink.add(
             jsonEncode({
               'jsonrpc': '2.0',
-              'id': 'perm-\$reqId',
+              'id': 'perm-$reqId',
               'method': 'chat.respond',
-              'params': {'requestId': reqId, 'allow': true},
+              'params': {'requestId': reqId, 'allow': allow},
             }),
           );
         }
@@ -612,31 +616,41 @@ void main() {
     expect(convIds, contains(convId));
     expect(convIds, contains(forkedId));
 
-    // 10.5) 对话驱动生成轻应用：mock Agent 识别意图 → 权限应答 → 创建 → 列表可见
-    final conv2 = await call('conversation.create', {'title': 'AI 做应用'});
-    final send2 =
-        await call('chat.send', {
-              'conversationId': conv2['id'],
-              'text': '帮我做一个「番茄钟」应用',
-            })
-            as Map;
-    if (!doneStreams.contains(send2['streamId'])) {
-      await doneWaiters
-          .putIfAbsent(send2['streamId'] as String, () => Completer<void>())
-          .future
-          .timeout(const Duration(seconds: 20));
+    // 10.5) 生成成功或拒绝后都应正常结束，不能因手机缺少项目构建工具而报错。
+    Future<Map<String, dynamic>> requestLightApp({required bool allow}) async {
+      allowLightApp = allow;
+      final chat = await call('conversation.create', {'title': 'AI 做应用'});
+      final run = await call('chat.send', {
+        'conversationId': chat['id'],
+        'text': '「番茄钟」\n\n请按上面的需求创建一个可直接在手机上使用的轻应用，保存到工具库。',
+      });
+      final streamId = run['streamId'] as String;
+      await waitStreamDone(streamId);
+      allowLightApp = true;
+      final events = eventLog.where((e) => e['streamId'] == streamId);
+      expect(events.where((e) => e['kind'] == 'error'), isEmpty);
+      expect(events.last['kind'], 'done');
+      final permission = events.singleWhere(
+        (e) => e['kind'] == 'permission_request',
+      );
+      expect(permission['toolName'], 'create_lightweight_app');
+      final result = events.singleWhere((e) => e['kind'] == 'tool_result');
+      expect(result['name'], 'create_lightweight_app');
+      expect(result['isError'], !allow);
+      final summary = events.lastWhere(
+        (e) => e['kind'] == 'assistant_message',
+      )['content'];
+      expect(summary, allow ? contains('已创建') : contains('未创建'));
+      return result;
     }
-    final lightApps2 = await call('lightapp.list', {}) as Map;
-    final names = (lightApps2['apps'] as List)
-        .map((a) => (a as Map)['name'])
-        .where((n) => n.toString().contains('番茄钟'))
-        .toList();
-    expect(names, isNotEmpty, reason: '对话中的 Agent 应生成轻应用并入库');
-    final permEvents = eventLog
-        .where((e) => e['kind'] == 'permission_request')
-        .map((e) => e['toolName'])
-        .toSet();
-    expect(permEvents, contains('create_lightweight_app'), reason: '创建前应弹权限询问');
+
+    final created = await requestLightApp(allow: true);
+    final receipt = jsonDecode(created['content'] as String) as Map;
+    final listedApps = (await call('lightapp.list', {}))['apps'] as List;
+    expect(listedApps.single['name'], '番茄钟');
+    expect(listedApps.single['id'], receipt['app']['id']);
+    await requestLightApp(allow: false);
+    expect((await call('lightapp.list', {}))['apps'], listedApps);
 
     // 11) 轻应用：create_lightweight_app 工具（tool.call）→ 列表 → /lightapp/{id} 页面
     final toolCall =
@@ -655,14 +669,15 @@ void main() {
       2,
       reason: '对话生成 1 个 + tool.call 创建 1 个',
     );
-    final pageReq = await HttpClient().getUrl(
-      _loopbackUri(port, authToken, 'http', '/lightapp/$lightAppId'),
-    );
-    final pageResp = await pageReq.close();
-    expect(pageResp.statusCode, 200);
-    final pageHtml = await pageResp.transform(utf8.decoder).join();
-    expect(pageHtml, contains('番茄钟'));
+    final client = HarnessClient.instance
+      ..configure(host: '127.0.0.1', port: port, authToken: authToken);
+    final generated = await client.readLightApp(receipt['app']['id'] as String);
+    expect(generated, contains('<title>番茄钟</title>'));
+    expect(generated, isNot(contains(authToken)));
+    expect(await client.readLightApp(lightAppId), contains('<h1>番茄钟</h1>'));
     await call('lightapp.delete', {'id': lightAppId});
+    await expectLater(client.readLightApp(lightAppId), throwsStateError);
+    await expectLater(client.readLightApp('../invalid'), throwsFormatException);
 
     // 12) 用量统计：对话已记账（mock 估算 tokens）
     final usage = await call('usage.summary', {'days': 30}) as Map;

@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -10,155 +8,123 @@ import '../../core/ios_ui.dart';
 import '../../core/providers.dart';
 import '../../core/workbench.dart';
 
-/// 应用页(晨昏 2.0):Agent 生成的轻应用与网页快捷方式合并为一个网格,
-/// 不再分类、无默认条目。长按删除,右上角添加网页快捷方式。
-class LaunchpadTab extends ConsumerStatefulWidget {
-  const LaunchpadTab({super.key});
+/// Only user-created tools and web shortcuts belong in this library.
+class ToolLibrary extends ConsumerStatefulWidget {
+  const ToolLibrary({super.key});
 
   @override
-  ConsumerState<LaunchpadTab> createState() => _LaunchpadTabState();
+  ConsumerState<ToolLibrary> createState() => _ToolLibraryState();
 }
 
-class _LaunchpadTabState extends ConsumerState<LaunchpadTab> {
-  List<LightApp>? _generatedApps;
-  bool _failed = false;
+class _ToolLibraryState extends ConsumerState<ToolLibrary> {
   String _search = '';
-  StreamSubscription? _connSub;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadGenerated();
-    // 连接建立/恢复后重载(首帧时 WS 可能尚未就绪)
-    _connSub = HarnessClient.instance.stateStream.listen((state) {
-      if (state == HarnessState.connected) _loadGenerated();
-    });
-  }
-
-  @override
-  void dispose() {
-    _connSub?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _loadGenerated() async {
-    try {
-      final apps = await HarnessClient.instance.listLightApps();
-      if (mounted) {
-        setState(() {
-          _generatedApps = apps;
-          _failed = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _failed = true;
-          _generatedApps ??= [];
-        });
-      }
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
-    // 版本号变化(工具生成新应用)→ 刷新轻应用列表
-    ref.listen(lightAppsVersionProvider, (_, _) => _loadGenerated());
-    final webApps = ref.watch(webAppsProvider).value ?? const <WebApp>[];
+    final generated = ref.watch(lightAppsProvider);
+    final tools = generated.value ?? const <LightApp>[];
+    final links = ref.watch(webAppsProvider).value ?? const <WebApp>[];
+    bool matches(String name) => name.toLowerCase().contains(_search);
+    final apps = tools.where((app) => matches(app.name)).toList();
+    final web = links.where((app) => matches(app.name)).toList();
+    final p = DawnPalette.of(context);
 
-    final items =
-        <({String name, bool web, VoidCallback open, VoidCallback remove})>[
-          for (final app in _generatedApps ?? const <LightApp>[])
-            (
-              name: app.name,
-              web: false,
-              open: () => Navigator.of(
-                context,
-              ).push(cupertinoRoute(_LightAppPage(app: app))),
-              remove: () => _confirmRemoveGenerated(context, app),
+    Widget grid<T>(String title, List<T> items, Widget Function(T) tile) =>
+        SliverMainAxisGroup(
+          slivers: [
+            SliverToBoxAdapter(child: WorkbenchCaption(title)),
+            SliverGrid.builder(
+              gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 124,
+                mainAxisExtent: 85 + MediaQuery.textScalerOf(context).scale(16),
+                crossAxisSpacing: 6,
+                mainAxisSpacing: 6,
+              ),
+              itemCount: items.length,
+              itemBuilder: (_, index) => tile(items[index]),
             ),
-          for (final (index, app) in webApps.indexed)
-            (
-              name: app.name,
-              web: true,
-              open: () => Navigator.of(
-                context,
-              ).push(cupertinoRoute(_WebviewPage(app: app))),
-              remove: () => _confirmRemoveWeb(context, ref, index),
-            ),
-        ];
-    final filtered = items
-        .where((item) => item.name.toLowerCase().contains(_search))
-        .toList();
-    return IosScreen(
-      navBar: IosNavBar(
-        title: '应用广场',
-        actions: [
-          IosIconButton(
-            icon: CupertinoIcons.add_circled,
-            tooltip: '添加网页快捷方式',
-            onPressed: () => _addApp(context, ref),
-          ),
-        ],
-      ),
-      child: CustomScrollView(
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          ],
+        );
+
+    return SliverPadding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      sliver: SliverMainAxisGroup(
         slivers: [
-          if (_failed)
+          if (generated.hasError)
             SliverToBoxAdapter(
               child: CupertinoButton(
-                onPressed: _loadGenerated,
+                onPressed: () => ref.invalidate(lightAppsProvider),
                 child: const Text(
-                  '无法刷新轻应用，点按重试',
+                  '无法读取小工具，点按重试',
                   style: TextStyle(fontSize: 14),
                 ),
               ),
+            )
+          else if (generated.isLoading && tools.isEmpty)
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.all(12),
+                child: CupertinoActivityIndicator(),
+              ),
             ),
-          if (items.length > 6 || _search.isNotEmpty)
+          if (tools.length + links.length > 6 || _search.isNotEmpty)
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                padding: const EdgeInsets.only(top: 12),
                 child: CupertinoSearchTextField(
-                  placeholder: '搜索应用',
+                  placeholder: '搜索小工具或网页',
                   onChanged: (v) =>
                       setState(() => _search = v.trim().toLowerCase()),
                 ),
               ),
             ),
-          if (_generatedApps == null && items.isEmpty)
-            const SliverFillRemaining(
-              hasScrollBody: false,
-              child: Center(child: CupertinoActivityIndicator()),
-            )
-          else if (filtered.isEmpty)
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: IosEmptyHint(
-                icon: CupertinoIcons.square_grid_2x2,
-                title: _search.isEmpty ? '还没有应用' : '没有匹配的应用',
-                subtitle: _search.isEmpty ? '在本机对话中生成小工具，或点右上角添加网页。' : null,
+          if (apps.isNotEmpty)
+            grid(
+              '我的小工具',
+              apps,
+              (app) => _AppIcon(
+                name: app.name,
+                web: false,
+                onOpen: () =>
+                    Navigator.of(context)
+                        .push(cupertinoRoute(LightAppPage(app: app))),
+                onLongPress: () => _confirmRemove(app.name, () async {
+                  await HarnessClient.instance.deleteLightApp(app.id);
+                  if (mounted) ref.invalidate(lightAppsProvider);
+                }),
               ),
-            )
-          else
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-              sliver: SliverGrid.builder(
-                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 124,
-                  mainAxisExtent: 108,
-                  crossAxisSpacing: 6,
-                  mainAxisSpacing: 6,
+            ),
+          if (web.isNotEmpty)
+            grid(
+              '网页快捷方式',
+              web,
+              (app) => _AppIcon(
+                name: app.name,
+                web: true,
+                onOpen: () =>
+                    Navigator.of(context)
+                        .push(cupertinoRoute(_WebviewPage(app: app))),
+                onLongPress: () => _confirmRemove(app.name, () async {
+                  final index =
+                      ref.read(webAppsProvider).value?.indexOf(app) ?? -1;
+                  if (index >= 0) {
+                    await ref.read(webAppsProvider.notifier).removeAt(index);
+                  }
+                }),
+              ),
+            ),
+          if (_search.isNotEmpty &&
+              apps.isEmpty &&
+              web.isEmpty &&
+              !generated.isLoading)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  '没有匹配的结果',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: p.ink2, fontSize: 14),
                 ),
-                itemCount: filtered.length,
-                itemBuilder: (_, index) {
-                  final item = filtered[index];
-                  return _AppIcon(
-                    name: item.name,
-                    web: item.web,
-                    onOpen: item.open,
-                    onLongPress: item.remove,
-                  );
-                },
               ),
             ),
         ],
@@ -166,50 +132,18 @@ class _LaunchpadTabState extends ConsumerState<LaunchpadTab> {
     );
   }
 
-  Future<void> _confirmRemoveGenerated(
-    BuildContext context,
-    LightApp app,
+  Future<void> _confirmRemove(
+    String name,
+    Future<void> Function() onRemove,
   ) async {
-    _confirmRemove(
-      context,
-      name: app.name,
-      onRemove: () async {
-        await HarnessClient.instance.deleteLightApp(app.id);
-        _loadGenerated();
-      },
-    );
-  }
-
-  Future<void> _confirmRemoveWeb(
-    BuildContext context,
-    WidgetRef ref,
-    int index,
-  ) async {
-    final apps = ref.read(webAppsProvider).value ?? [];
-    if (index >= apps.length) return;
-    _confirmRemove(
-      context,
-      name: apps[index].name,
-      onRemove: () async => ref.read(webAppsProvider.notifier).removeAt(index),
-    );
-  }
-
-  void _confirmRemove(
-    BuildContext context, {
-    required String name,
-    required Future<void> Function() onRemove,
-  }) {
-    showCupertinoModalPopup<void>(
+    final remove = await showCupertinoModalPopup<bool>(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
         title: Text(name),
         actions: [
           CupertinoActionSheetAction(
             isDestructiveAction: true,
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await onRemove();
-            },
+            onPressed: () => Navigator.pop(ctx, true),
             child: const Text('删除'),
           ),
         ],
@@ -219,74 +153,92 @@ class _LaunchpadTabState extends ConsumerState<LaunchpadTab> {
         ),
       ),
     );
+    if (!mounted || remove != true) return;
+    try {
+      await onRemove();
+    } catch (_) {
+      if (!mounted) return;
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('删除失败，请稍后重试'),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('好'),
+            ),
+          ],
+        ),
+      );
+    }
   }
+}
 
-  Future<void> _addApp(BuildContext context, WidgetRef ref) async {
-    final name = TextEditingController();
-    final url = TextEditingController();
-    String? error;
-    final result = await showCupertinoModalPopup<WebApp>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (_, update) => WorkbenchSheet(
-          title: '添加网页快捷方式',
-          shrink: true,
-          footer: WorkbenchSubmit(
-            title: '添加',
-            error: error,
-            onTap: () {
-              final text = url.text.trim();
-              final uri = Uri.tryParse(
-                text.contains('://') ? text : 'https://$text',
-              );
-              if (uri == null ||
-                  uri.host.isEmpty ||
-                  uri.userInfo.isNotEmpty ||
-                  !['http', 'https'].contains(uri.scheme)) {
-                update(() => error = '请输入有效的网页地址。');
-                return;
-              }
-              Navigator.pop(
-                ctx,
-                WebApp(
-                  name: name.text.trim().isEmpty ? uri.host : name.text.trim(),
-                  url: uri.toString(),
-                ),
-              );
-            },
-          ),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
-            child: WorkbenchPanel(
-              child: Column(
-                children: [
-                  CupertinoTextField(
-                    controller: name,
-                    placeholder: '名称（选填）',
-                    decoration: const BoxDecoration(),
-                    padding: const EdgeInsets.all(14),
-                  ),
-                  const WorkbenchDivider(),
-                  CupertinoTextField(
-                    controller: url,
-                    placeholder: 'https://example.com',
-                    decoration: const BoxDecoration(),
-                    autocorrect: false,
-                    keyboardType: TextInputType.url,
-                    padding: const EdgeInsets.all(14),
-                  ),
-                ],
+Future<void> addWebShortcut(BuildContext context, WidgetRef ref) async {
+  final name = TextEditingController();
+  final url = TextEditingController();
+  String? error;
+  final result = await showWorkbenchForm<WebApp>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (_, update) => WorkbenchSheet(
+        title: '添加网页快捷方式',
+        shrink: true,
+        footer: WorkbenchSubmit(
+          title: '添加',
+          error: error,
+          onTap: () {
+            final text = url.text.trim();
+            final uri = Uri.tryParse(
+              text.contains('://') ? text : 'https://$text',
+            );
+            if (uri == null ||
+                uri.host.isEmpty ||
+                uri.userInfo.isNotEmpty ||
+                !['http', 'https'].contains(uri.scheme)) {
+              update(() => error = '请输入有效的网页地址。');
+              return;
+            }
+            Navigator.pop(
+              ctx,
+              WebApp(
+                name: name.text.trim().isEmpty ? uri.host : name.text.trim(),
+                url: uri.toString(),
               ),
+            );
+          },
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+          child: WorkbenchPanel(
+            child: Column(
+              children: [
+                CupertinoTextField(
+                  controller: name,
+                  placeholder: '名称（选填）',
+                  decoration: const BoxDecoration(),
+                  padding: const EdgeInsets.all(14),
+                ),
+                const WorkbenchDivider(),
+                CupertinoTextField(
+                  controller: url,
+                  placeholder: 'https://example.com',
+                  decoration: const BoxDecoration(),
+                  autocorrect: false,
+                  keyboardType: TextInputType.url,
+                  padding: const EdgeInsets.all(14),
+                ),
+              ],
             ),
           ),
         ),
       ),
-    );
-    name.dispose();
-    url.dispose();
-    if (mounted && result != null) {
-      ref.read(webAppsProvider.notifier).add(result);
-    }
+    ),
+  );
+  name.dispose();
+  url.dispose();
+  if (context.mounted && result != null) {
+    ref.read(webAppsProvider.notifier).add(result);
   }
 }
 
@@ -312,7 +264,7 @@ class _AppIcon extends StatelessWidget {
     ][name.hashCode.abs() % 4];
     return Semantics(
       button: true,
-      label: web ? '网页 $name' : '轻应用 $name',
+      label: web ? '网页 $name' : '小工具 $name',
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onOpen,
@@ -357,34 +309,60 @@ class _AppIcon extends StatelessWidget {
   }
 }
 
-class _LightAppPage extends StatelessWidget {
-  const _LightAppPage({required this.app});
+class LightAppPage extends StatefulWidget {
+  const LightAppPage({super.key, required this.app});
 
   final LightApp app;
 
   @override
-  Widget build(BuildContext context) {
-    final p = DawnPalette.of(context);
-    return CupertinoPageScaffold(
-      navigationBar: CupertinoNavigationBar(
-        middle: Text(app.name, style: const TextStyle(fontSize: 16)),
-        leading: CupertinoButton(
-          padding: EdgeInsets.zero,
-          onPressed: () => Navigator.pop(context),
-          child: Icon(CupertinoIcons.chevron_left, size: 24, color: p.indigo),
-        ),
-      ),
-      child: SafeArea(
-        child: WebViewWidget(
-          controller: WebViewController()
-            ..setJavaScriptMode(JavaScriptMode.unrestricted)
-            ..loadRequest(
-              HarnessClient.instance.resourceUri('/lightapp/${app.id}'),
-            ),
-        ),
+  State<LightAppPage> createState() => _LightAppPageState();
+}
+
+class _LightAppPageState extends State<LightAppPage> {
+  late Future<WebViewController> _page = _load();
+
+  Future<WebViewController> _load() async {
+    final id = widget.app.id;
+    final html = await HarnessClient.instance.readLightApp(id);
+    if (!mounted || html.trim().isEmpty) throw StateError('小工具不可用');
+    final base = 'https://$id.lightapp.invalid/';
+    final controller = WebViewController();
+    await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+    await controller.setNavigationDelegate(
+      NavigationDelegate(
+        onNavigationRequest: (request) {
+          final url = request.url;
+          return url == 'about:blank' || url == base || url.startsWith('$base#')
+              ? NavigationDecision.navigate
+              : NavigationDecision.prevent;
+        },
       ),
     );
+    await controller.loadHtmlString(html, baseUrl: base);
+    return controller;
   }
+
+  @override
+  Widget build(BuildContext context) => WorkbenchPage(
+    title: widget.app.name,
+    child: FutureBuilder<WebViewController>(
+      future: _page,
+      builder: (context, snapshot) {
+        if (snapshot.hasData) {
+          return WebViewWidget(controller: snapshot.requireData);
+        }
+        if (snapshot.hasError) {
+          return Center(
+            child: CupertinoButton(
+              onPressed: () => setState(() => _page = _load()),
+              child: const Text('小工具已删除或暂时无法打开，点按重试'),
+            ),
+          );
+        }
+        return const Center(child: CupertinoActivityIndicator());
+      },
+    ),
+  );
 }
 
 /// 网页快捷方式 WebView 页。

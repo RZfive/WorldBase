@@ -17,7 +17,6 @@ import '../launchpad/launchpad_tab.dart';
 import '../settings/settings_tab.dart';
 import '../studio/studio_tab.dart';
 import 'group_page.dart';
-import 'local_tools.dart';
 import 'subagent_workspace.dart';
 import 'task_execution.dart';
 import 'chat_composer.dart';
@@ -113,21 +112,32 @@ class _ChatTabState extends ConsumerState<ChatTab> {
     Navigator.of(context).push(cupertinoRoute(page));
   }
 
-  void _tools() {
+  void _tools({String initialRequest = ''}) {
     _openPage(
       WorkbenchTools(
         onInsert: _insert,
         onStudio: () => _openPage(const StudioTab()),
-        onApps: () => _openPage(const LaunchpadTab()),
-        onGroup: () => _openPage(const GroupPage()),
+        initialRequest: initialRequest,
+        onGenerate: _generateTool,
       ),
     );
   }
 
+  void _generateTool(String request) {
+    // Never attach files from another draft or steer an unrelated running chat.
+    _newLocal(focus: false);
+    _draft.input.text = '$request\n\n请按上面的需求创建一个可直接在手机上使用的轻应用，保存到工具库。';
+    if (ref.read(chatSwitchesProvider).planMode) {
+      setState(() => _draft.error = '计划模式下无法创建小工具。关闭计划模式后即可发送。');
+      return;
+    }
+    _send();
+  }
+
   void _shortcut(HistoryShortcut entry) {
     switch (entry) {
-      case HistoryShortcut.collaboration:
-        _selectSpace(true);
+      case HistoryShortcut.groups:
+        _openPage(const GroupPage());
       case HistoryShortcut.tools:
         _tools();
       case HistoryShortcut.tasks:
@@ -135,7 +145,6 @@ class _ChatTabState extends ConsumerState<ChatTab> {
           WorkbenchTasks(
             onConversation: _select,
             onStudio: () => _openPage(const StudioTab(showQueue: true)),
-            onGroup: () => _openPage(const GroupPage()),
           ),
         );
       case HistoryShortcut.settings:
@@ -163,7 +172,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
     });
   }
 
-  void _newLocal() {
+  void _newLocal({bool focus = true}) {
     _selectSpace(false);
     if (_previous != null &&
         _draft.conversation == null &&
@@ -171,13 +180,13 @@ class _ChatTabState extends ConsumerState<ChatTab> {
         !_draft.submitting &&
         !_draft.importing &&
         ref.read(selectedAgentProvider) == null) {
-      _focus();
+      if (focus) _focus();
       return;
     }
     final next = _Draft();
     _previous = _draft;
     _activate(next);
-    _focus();
+    if (focus) _focus();
   }
 
   void _newChat() {
@@ -751,7 +760,8 @@ class _ChatTabState extends ConsumerState<ChatTab> {
           return TaskExecution(
             key: ValueKey(m.toolCallId ?? m.id),
             message: m,
-            onOpenApps: () => _openPage(const LaunchpadTab()),
+            onOpenApp: (app) =>
+                app == null ? _tools() : _openPage(LightAppPage(app: app)),
             onRead: (data, raw) => _openPage(
               WorkbenchReader(
                 title: operationLabel(m.toolName),
@@ -793,7 +803,6 @@ class _ChatTabState extends ConsumerState<ChatTab> {
         final question = lastReply
             ? messages.reversed.where((item) => item.role == 'user').firstOrNull
             : null;
-        final tasks = markdownTasks(m.text);
         Widget action(IconData icon, String label, VoidCallback onTap) =>
             WorkbenchButton(
               label: label,
@@ -825,18 +834,6 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                     '消息操作',
                     () => _showMessageActions(m),
                   ),
-                  if (tasks.isNotEmpty)
-                    WorkbenchButton(
-                      label: '导入本机清单',
-                      onTap: () => _addTasks(tasks),
-                      child: Text(
-                        '导入清单',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: p.isDark ? const Color(0xff88aeff) : iosBlue,
-                        ),
-                      ),
-                    ),
                 ],
               ),
             ),
@@ -847,16 +844,6 @@ class _ChatTabState extends ConsumerState<ChatTab> {
   }
 
   void _quote(String text) => _insert('> ${text.replaceAll('\n', '\n> ')}\n\n');
-
-  Future<void> _addTasks(List<ChecklistItem> tasks) async {
-    final markdown = await Navigator.of(context).push<String>(
-      CupertinoPageRoute(
-        builder: (_) =>
-            LocalToolPage(tool: LocalTool.checklist, additions: tasks),
-      ),
-    );
-    if (mounted && markdown != null) _insert(markdown);
-  }
 
   Future<void> _retry(UiMessage question) async {
     final draft = _draft;
@@ -918,6 +905,14 @@ class _ChatTabState extends ConsumerState<ChatTab> {
               },
               child: const Text('引用并追问'),
             ),
+            if (message.role == 'assistant')
+              CupertinoActionSheetAction(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _tools(initialRequest: message.text);
+                },
+                child: const Text('做成小工具'),
+              ),
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);

@@ -104,7 +104,7 @@ List<Map<String, dynamic>> normalizePageAutomationActions(
 Future<dynamic> runPageAutomation(Map<String, dynamic> payload) async {
   final controller = WebviewControllerHolder.instance.controller;
   if (controller == null) {
-    return {'ok': false, 'error': '没有活跃的 WebView 页面，请先在「应用」中打开一个轻应用'};
+    return {'ok': false, 'error': '请先从「工具库 → 网页快捷方式」打开要操作的网页'};
   }
   final envelopeAction = payload['action'] as String? ?? 'read';
   if (envelopeAction == 'read') {
@@ -705,7 +705,9 @@ class ExecutionPermission extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    '「${permission.toolName}」请求执行',
+                    permission.toolName == 'create_lightweight_app'
+                        ? '允许将小工具保存到这台手机？'
+                        : '「${permission.toolName}」请求执行',
                     style: TextStyle(
                       fontSize: 16,
                       color: p.ink,
@@ -740,7 +742,9 @@ class ExecutionPermission extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(4, 10, 4, 2),
               child: Text(
-                '请核对上面的操作和目标。本次选择只对当前请求生效。',
+                permission.toolName == 'create_lightweight_app'
+                    ? '保存后可以在工具库中找到它。打开时会运行 AI 生成的网页代码。'
+                    : '请核对上面的操作和目标。本次选择只对当前请求生效。',
                 style: TextStyle(color: p.ink2, fontSize: 13, height: 1.5),
               ),
             ),
