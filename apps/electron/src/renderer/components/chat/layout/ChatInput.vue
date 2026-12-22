@@ -523,7 +523,7 @@ const pluginTags = computed<PluginTaskChip[]>(() => {
 
   return tags
 })
-const toolTags = computed(() => [...pluginTags.value, ...actionReferences(taggedDraft.value).tags])
+const toolTags = computed(() => [...pluginTags.value, ...actionReferences(taggedDraft.value, t).tags])
 function insertAction (text: string) {
   if (!text.startsWith('[[action:')) return insertTextIntoInput(text)
   if (!toolTags.value.some(t => t.raw === text)) {

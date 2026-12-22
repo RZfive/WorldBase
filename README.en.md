@@ -39,7 +39,7 @@ The walkthrough below uses the desktop app. Download it for Windows, macOS (Appl
 
 ### Use the same data in an app and in chat
 
-In a desktop build from this source, add **Project budget** in **Launchpad → Light apps**. Record an expense, close the app, click the puzzle icon in chat and choose `balance`. Ask “How much do I have left?” The app keeps its own local data. Chat requires a configured model. See the [light app guide and examples (Chinese)](docs/ai-native-lightapps.md).
+In a desktop build from this source, add **Project budget** in **Launchpad → Light apps**. Record an expense, close the app, click the puzzle icon in chat and choose **Project budget → Check balance**. Ask “How much do I have left?” The app keeps its own local data. Chat requires a configured model. See the [light app guide and examples (Chinese)](docs/ai-native-lightapps.md).
 
 ### Build a packing list that remembers your progress
 

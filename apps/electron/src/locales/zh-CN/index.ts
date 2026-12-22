@@ -445,6 +445,16 @@ const zhCN = {
     selectFile: '选择左侧文件查看源码'
   },
   lightAppUi: {
+    actionPicker: {
+      apps: '轻应用', actions: '可用操作', search: '搜索应用或操作', pick: '引用应用操作',
+      noResults: '没有匹配的应用或操作', noApps: '暂无可用操作，可以先从启动台添加模板。',
+      read: '只读', write: '写入', hint: '选择后添加到输入框，发送前可以移除。',
+      create: '创建轻应用', newPrompt: '请帮我创建一个轻应用，提供可在对话中调用的操作。我的需求是',
+      balance: '查询余额', addexpense: '记录支出', listpalettes: '查看收藏色板', checkduration: '检查旁白时长', shootdays: '估算拍摄天数', sum: '求和',
+      balanceHint: '查看总预算、已支出和剩余金额', addexpenseHint: '把支出项目和金额记入账本',
+      listpalettesHint: '获取最近收藏的色板和色值', checkdurationHint: '按语速和留白找出超时的镜头',
+      shootdaysHint: '扣除应急预留后，计算还能拍多少天'
+    },
     title: '轻应用',
     create: '用 AI 创作',
     createPrompt: '帮我做一个能直接在 WorldBase 里用的轻应用。我的想法是',

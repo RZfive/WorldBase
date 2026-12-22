@@ -56,6 +56,6 @@ test('computer actions keep a settled screenshot warning with the action summary
 
 test('light app operation summaries hide the internal app identifier', () => {
   const run = { name: 'app__wb_aabbcc123456789012__balance' }
-  assert.equal(describeTool(run, zh).action, '轻应用 · balance')
-  assert.equal(describeTool(run, en).action, 'Light apps · balance')
+  assert.equal(describeTool(run, zh).action, '轻应用 · 查询余额')
+  assert.equal(describeTool(run, en).action, 'Light apps · Check balance')
 })

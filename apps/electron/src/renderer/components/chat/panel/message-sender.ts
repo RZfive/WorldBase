@@ -396,7 +396,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       const quoteExtract = extractSelectionQuoteRefs(codeExtract.normalizedText, SELECTION_QUOTE_TAG_PATTERN)
       const webQuoteExtract = extractWebQuoteRefs(quoteExtract.normalizedText, WEB_QUOTE_TAG_PATTERN)
       const pluginExtract = extractPluginTaskRefs(webQuoteExtract.normalizedText, PLUGIN_TASK_TAG_PATTERN)
-      const { normalizedText, tags: appActions } = actionReferences(pluginExtract.normalizedText)
+      const { normalizedText, tags: appActions } = actionReferences(pluginExtract.normalizedText, t)
       const actionPrompt = appActions.map(action => action.instruction).join('\n')
 
       let docSelectionsPrompt = ''

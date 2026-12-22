@@ -65,6 +65,42 @@ test('actions use exact scoped search and are removable independently of draft t
   assert.equal(actionReferences('[[action:../abc/bad|x]]').tags.length, 0)
 })
 
+test('chat groups budget actions by app, searches localized labels and resets the filter on reopen', async t => {
+  const view = rendererFixture(t)
+  const budget = {
+    id: 'budget', name: '项目预算', surfaces: ['chat'],
+    actions: [
+      { name: 'balance', description: '计算项目总预算、已支出、剩余金额与条数，单位为元。Get project budget balance.' },
+      { name: 'addExpense', description: '在项目预算中新增一笔支出，amount 单位为元。Record one expense.', mutates: true }
+    ]
+  }
+  const apps = [budget, { ...budget, id: 'disabled', enabled: false }]
+  view.window.electronAPI = { lightapps: { list: async () => ({ apps }) } }
+  let inserted
+  const { state } = view.mount(actions, { surface: 'chat', onInsert: value => { inserted = value } })
+  state.opened = true
+  await flush()
+  assert.deepEqual(state.groups.map(group => group.app.id), ['budget'])
+  assert.deepEqual(state.groups[0].rows.map(row => row.title), ['查询余额', '记录支出'])
+  for (const [query, names] of [
+    ['项目预算', ['balance', 'addExpense']], ['addExpense', ['addExpense']],
+    ['查询余额', ['balance']], ['剩余金额', ['balance']], ['无匹配', []]
+  ]) {
+    state.query = query
+    assert.deepEqual(state.groups.flatMap(group => group.rows.map(row => row.action.name)), names)
+  }
+  assert.deepEqual(state.groups, [])
+  state.query = '记录支出'
+  const [group] = state.groups
+  state.insert(group.app, group.rows[0].action.name)
+  assert.equal(inserted, '[[action:budget/addExpense|项目预算]]')
+  await flush()
+  state.opened = true
+  await flush()
+  assert.equal(state.query, '')
+  assert.equal(state.groups[0].rows.length, 2)
+})
+
 for (const surface of ['bot', 'chat', 'automation', 'canvas']) {
   test(surface + ' filters by entry point and excludes disabled apps', async t => {
     const view = rendererFixture(t)

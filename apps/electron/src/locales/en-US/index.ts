@@ -445,6 +445,16 @@ const enUS: MessageSchema = {
     selectFile: 'Select a file on the left to view source'
   },
   lightAppUi: {
+    actionPicker: {
+      apps: 'Light apps', actions: 'Actions', search: 'Search apps or actions', pick: 'Insert app action',
+      noResults: 'No matching apps or actions', noApps: 'No actions available. Add a template in Launchpad.',
+      read: 'Read only', write: 'Writes data', hint: 'Add an action to your draft. You can remove it before sending.',
+      create: 'Create app', newPrompt: 'Build a light app with actions I can use in chat. I need ',
+      balance: 'Check balance', addexpense: 'Record expense', listpalettes: 'View saved palettes', checkduration: 'Check voiceover timing', shootdays: 'Estimate filming days', sum: 'Sum',
+      balanceHint: 'See the budget, spending and remaining funds', addexpenseHint: 'Save an expense with its name and amount',
+      listpalettesHint: 'Get recently saved palettes and color codes', checkdurationHint: 'Find lines that run past their shots',
+      shootdaysHint: 'Calculate full filming days after setting aside a reserve'
+    },
     title: 'Light apps',
     create: 'Create with AI',
     createPrompt: 'Build a light app I can use inside WorldBase. I want it to',

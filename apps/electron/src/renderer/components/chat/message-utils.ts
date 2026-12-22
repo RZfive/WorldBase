@@ -1,3 +1,4 @@
+import { actionTitle } from '../lightapps/action-ref'
 import type { MessageContent, ChatContentPart, ChatMessage, ChatMessageBlock, FilePreviewState } from './types'
 
 export function getContentParts (content: MessageContent): ChatContentPart[] {
@@ -97,7 +98,7 @@ export function getToolRunDisplayName (name: string, translate?: (key: string) =
   if (name === 'long_term_goal_update_schedule') return '更新 Bot 排期'
   if (name === 'long_term_goal_record_run_result') return '记录 Bot 执行结果'
   const entry = /^app__wb_[a-f0-9]{18}__(.+)$/i.exec(name)
-  if (entry) return [translate?.('lightAppUi.title'), entry[1]].filter(Boolean).join(' · ')
+  if (entry) return [translate?.('lightAppUi.title'), actionTitle(entry[1], translate)].filter(Boolean).join(' · ')
   if (name.startsWith('mcp__')) {
     const segments = name.slice('mcp__'.length).split('__').filter(Boolean)
     const last = segments[segments.length - 1] || ''
