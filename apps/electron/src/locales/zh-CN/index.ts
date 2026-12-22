@@ -444,6 +444,43 @@ const zhCN = {
     lineCount: '{count} 行',
     selectFile: '选择左侧文件查看源码'
   },
+  appLibrary: {
+    showToolbar: '首页显示工具栏', hideToolbar: '首页收起工具栏',
+    kind: { all: '全部', light: '轻应用', service: '服务应用', fullstack: '全栈应用', web: '网页' },
+    label: { light: '轻应用', service: '服务应用', fullstack: '全栈应用', web: '网页' },
+    filter: '按类型筛选', actionCount: '{count} 项操作', agent: '可调用 AI', disabled: '已停用',
+    running: '运行中', starting: '启动中', options: '管理「{name}」', folderCount: '{count} 个应用',
+    import: '导入', importHint: '导入轻应用 (.wbapp.json) 或项目包 (.twapp)',
+    drop: '松开以导入 .wbapp.json 或 .twapp', oneAtATime: '请一次导入一个轻应用，或选择多个 .twapp 项目包。',
+    template: '轻应用模板', back: '我的应用', create: '创建应用', createKind: '创建{kind}',
+    intro: {
+      light: '打开即用，能嵌入对话和工作区',
+      service: '独立运行接口，按需搭配前端',
+      fullstack: '适合多页面和复杂业务流程'
+    },
+    tech: { light: 'WorldBase SDK', service: 'Node.js / Hono', fullstack: 'Next.js' },
+    placeholder: {
+      service: '比如，给多个应用共用的素材检索服务',
+      fullstack: '比如，带库存管理和销售分析的多页面工作台'
+    },
+    prompt: {
+      service: '帮我用 create_project 的 node-api 模板做一个可独立运行的服务应用，提供 AI 可调用的 API。如需界面，用 hono 特性提供独立静态前端。我的需求是',
+      fullstack: '帮我用 create_project 创建 Next.js 全栈应用，提供可供 AI 调用的操作，做好页面、后端和数据持久化。我的需求是'
+    },
+    newIdeas: {
+      assets: { name: '素材检索', prompt: '把素材按标签和项目分类，提供共享的检索接口和轻量预览页，让 AI 能查找并引用素材。' },
+      sync: { name: '数据汇总', prompt: '提供一组接收事件、去重和统计的接口，按周汇总数据，让 AI 能查询统计结果。' },
+      sales: { name: '销售看板', prompt: '做一个销售工作台，有库存、订单、趋势分析三个页面，支持录入明细和查询每月销售额。' },
+      team: { name: '项目管理', prompt: '按项目管理任务、成员和进度，提供看板、日历和项目详情页，支持 AI 生成项目周报。' }
+    },
+    clear: '清除筛选', noKind: '还没有{kind}', localData: '本机数据',
+    storage: '通过 SDK 或写入操作保存的数据仅存于本机，每个轻应用最多 2 MiB。更新时保留，导出时不包含，删除应用时一并清除。',
+    loadProjectsError: '未能加载项目', loadWebError: '未能加载网页快捷方式',
+    open: '打开应用', workspace: '在工作区标签页中打开，边聊边用。',
+    search: '搜索应用名称或操作', noMatch: '没有找到匹配的应用', noApps: '还没有可在工作区打开的应用',
+    codingHint: '选择要编辑源码的服务应用或全栈应用。',
+    projectSearch: '搜索项目', launchpad: '前往启动台', inWorkspace: '已打开'
+  },
   lightAppUi: {
     actionPicker: {
       apps: '轻应用', actions: '可用操作', search: '搜索应用或操作', pick: '引用应用操作',
@@ -741,7 +778,7 @@ const zhCN = {
     workspaceOpenDocument: '查看本地文档',
     workspaceOpenBrowser: '访问网页',
     workspaceOpenTerminal: '运行本地命令',
-    workspaceOpenApp: '启动已创建的应用',
+    workspaceOpenApp: '轻应用、服务与全栈应用',
     workspaceTabSideChat: '侧边聊天',
     sideChatHint: '每次提问都会带上主聊天的最新上下文。这里的消息只在当前标签中保留，关闭标签后清除。',
     workspaceTabFolder: '代码',

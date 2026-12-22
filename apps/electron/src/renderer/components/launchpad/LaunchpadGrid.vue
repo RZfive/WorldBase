@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import ApplicationMark from '../ui/icon/ApplicationMark.vue'
-import UiInput from '../ui/input/Input.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiIcon from '../ui/icon/UiIcon.vue'
+import ApplicationInfo from './ApplicationInfo.vue'
+import { libraryKind } from './library'
+import FolderNameInput from './FolderNameInput.vue'
 import type { LaunchFolder, LaunchpadDropTarget, LaunchpadGridItem, Project } from './types'
 import { computed } from 'vue'
 
 const props = defineProps<{
   gridItems: LaunchpadGridItem[]
+  canReorder: boolean
   projects: Project[]
   dropTarget: LaunchpadDropTarget | null
   renamingId: string | null
@@ -18,25 +23,13 @@ const emit = defineEmits<{
   (e: 'dragleave'): void
   (e: 'drop', payload: { event: DragEvent; targetId: string; targetType: 'project' | 'folder' }): void
   (e: 'dragend'): void
-  (e: 'openFolder', payload: { folder: LaunchFolder; event: MouseEvent }): void
+  (e: 'openFolder', folder: LaunchFolder): void
   (e: 'selectProject', project: Project): void
   (e: 'showMenu', payload: { event: MouseEvent; target: Project | LaunchFolder; kind: 'project' | 'folder' }): void
   (e: 'update:renameInput', value: string): void
   (e: 'commitRename', folderId: string): void
   (e: 'cancelRename'): void
 }>()
-
-function asFolder (item: LaunchpadGridItem): LaunchFolder {
-  return item.data as LaunchFolder
-}
-
-function asProject (item: LaunchpadGridItem): Project {
-  return item.data as Project
-}
-
-function updateRenameInput (event: Event) {
-  emit('update:renameInput', (event.target as HTMLInputElement).value)
-}
 
 function dropClass (item: LaunchpadGridItem): string | null {
   if (!props.dropTarget || props.dropTarget.id !== item.data.id) return null
@@ -47,84 +40,80 @@ const projectsById = computed(() => new Map(props.projects.map(project => [proje
 </script>
 
 <template>
-  <div class="lp-grid">
+  <div class="app-grid">
     <div
-      v-for="item in gridItems"
-      :key="item.kind + '-' + item.data.id"
-      :class="[
-        'lp-cell',
-        item.kind === 'folder' ? 'lp-cell-folder' : 'lp-cell-app',
-        dropClass(item)
-      ]"
-      draggable="true"
-      @dragstart="emit('dragstart', { event: $event, itemId: item.data.id, itemType: item.kind === 'folder' ? 'folder' : 'project' })"
-      @dragover="emit('dragover', { event: $event, targetId: item.data.id, targetType: item.kind === 'folder' ? 'folder' : 'project' })"
+      v-for="item in gridItems" :key="item.kind + '-' + item.data.id"
+      :class="['app-tile', dropClass(item)]"
+      :data-kind="item.kind === 'project' ? libraryKind(item.data) : 'folder'"
+      :draggable="canReorder && !renamingId"
+      @dragstart="emit('dragstart', { event: $event, itemId: item.data.id, itemType: item.kind })"
+      @dragover="emit('dragover', { event: $event, targetId: item.data.id, targetType: item.kind })"
       @dragleave="emit('dragleave')"
-      @drop="emit('drop', { event: $event, targetId: item.data.id, targetType: item.kind === 'folder' ? 'folder' : 'project' })"
+      @drop="emit('drop', { event: $event, targetId: item.data.id, targetType: item.kind })"
       @dragend="emit('dragend')"
-      @click="item.kind === 'folder' ? emit('openFolder', { folder: asFolder(item), event: $event }) : emit('selectProject', asProject(item))"
-      @contextmenu="emit('showMenu', { event: $event, target: item.data, kind: item.kind === 'folder' ? 'folder' : 'project' })"
+      @contextmenu="emit('showMenu', { event: $event, target: item.data, kind: item.kind })"
     >
       <template v-if="item.kind === 'folder'">
-        <div class="lp-folder-icon">
-          <div class="folder-mini-grid" :class="{ dense: asFolder(item).projectIds.length > 4 }">
-            <span
-              v-for="projectId in asFolder(item).projectIds.slice(0, 9)"
-              :key="projectId"
-              class="folder-mini"
-            >
-              <ApplicationMark
-                :app-id="projectId" :type="projectsById.get(projectId)?.type" :icon="projectsById.get(projectId)?.icon"
-                :size="asFolder(item).projectIds.length > 4 ? 14 : 21"
-              />
-            </span>
-            <span
-              v-for="n in Math.max(0, 4 - Math.min(asFolder(item).projectIds.length, 9))"
-              :key="'empty-' + n"
-              class="folder-mini empty"
-            ></span>
-          </div>
-        </div>
-        <UiInput as-child v-if="renamingId === asFolder(item).id"><input
-
-          :value="renameInput"
-          class="lp-rename-input"
-          autofocus
-          @input="updateRenameInput"
-          @keydown.enter.prevent="emit('commitRename', asFolder(item).id)"
-          @keydown.escape="emit('cancelRename')"
-          @blur="emit('commitRename', asFolder(item).id)"
-          @click.stop
-        /></UiInput>
-        <span v-else class="lp-cell-name">{{ asFolder(item).name }}</span>
+        <FolderNameInput
+          v-if="renamingId === item.data.id" :value="renameInput" class="mx-3"
+          @input="emit('update:renameInput', $event)" @commit="emit('commitRename', item.data.id)"
+          @cancel="emit('cancelRename')"
+        />
+        <UiButton v-else variant="ghost" size="row" class="open-app" @click="emit('openFolder', item.data)">
+          <span class="folder-preview">
+            <ApplicationMark
+              v-for="id in item.data.projectIds.slice(0, 4)" :key="id"
+              :app-id="id" :type="projectsById.get(id)?.type" :icon="projectsById.get(id)?.icon" :size="16"
+            />
+            <UiIcon v-if="!item.data.projectIds.length" name="folder" />
+          </span>
+          <span class="grid min-w-0 gap-1">
+            <strong class="truncate font-semibold text-ui-ink" :title="item.data.name">{{ item.data.name }}</strong>
+            <span class="text-ui-caption text-ui-muted">{{ $t('appLibrary.folderCount', { count: item.data.projectIds.length }, item.data.projectIds.length) }}</span>
+          </span>
+        </UiButton>
       </template>
-
-      <template v-else>
-        <div
-          class="lp-app-icon"
-          :title="asProject(item).aiUpgradeAvailable
-            ? $t('launchpad.aiUpgradeHint')
-            : asProject(item).aiReady ? $t('launchpad.aiReadyHint') : undefined"
-        >
-          <ApplicationMark :app-id="asProject(item).id" :type="asProject(item).type" :icon="asProject(item).icon" />
-          <span v-if="asProject(item).runtime?.status === 'running'" class="lp-running-badge"></span>
-          <span
-            v-if="asProject(item).aiUpgradeAvailable"
-            class="lp-ai-upgrade-badge"
-            role="img"
-            :aria-label="$t('launchpad.aiUpgradeHint')"
-          >AI<span aria-hidden="true">↑</span></span>
-        </div>
-        <span class="lp-cell-name">{{ asProject(item).name || asProject(item).id }}</span>
-      </template>
+      <UiButton
+        v-else variant="ghost" size="row" class="open-app" :class="{ 'installed-app': item.data.lightApp }"
+        :disabled="item.data.lightApp?.enabled === false" @click="emit('selectProject', item.data)"
+      >
+        <ApplicationInfo :app="item.data" />
+      </UiButton>
+      <UiButton
+        v-if="renamingId !== item.data.id" variant="ghost" size="icon-xs" class="tile-more"
+        aria-haspopup="menu" :aria-label="$t('appLibrary.options', { name: item.data.name || item.data.id })"
+        @click.stop="emit('showMenu', { event: $event, target: item.data, kind: item.kind })"
+      ><UiIcon name="more" /></UiButton>
     </div>
   </div>
 </template>
 
 <style scoped>
 @reference '../../../tailwind.css';
-
-.folder-mini-grid.dense {
-  @apply grid-cols-3 grid-rows-3;
+.app-grid {
+  @apply grid gap-3;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 244px), 1fr));
 }
+.app-tile {
+  @apply relative flex min-h-21 min-w-0 items-center rounded-[var(--ui-radius-panel)] bg-ui-surface;
+  border: 1px solid var(--ui-stroke);
+  transition: background-color .15s, border-color .15s;
+}
+.app-tile:is(:hover, :focus-within) { @apply bg-ui-field; }
+.open-app { @apply h-full min-w-0 flex-1 shrink gap-3 rounded-[inherit] py-4 pl-4 pr-9 hover:bg-transparent; }
+.tile-more { @apply absolute right-1.5 top-1/2 -translate-y-1/2 text-ui-muted hover:bg-ui-field-hover; }
+.tile-more :deep(svg) { width: 16px; height: 16px; }
+.folder-preview {
+  @apply grid size-[46px] shrink-0 grid-cols-2 grid-rows-2 place-items-center gap-0.5 rounded-xl p-[5px];
+  background: var(--lp-folder-soft);
+  border: 1px solid var(--lp-folder-border);
+}
+.folder-preview > svg { @apply col-span-2 row-span-2; }
+.drop-merge, .drop-into-folder { @apply border-ui-accent bg-(--app-accent-soft); }
+.drop-before::before, .drop-after::after {
+  content: '';
+  @apply absolute inset-y-2 w-0.5 rounded-full bg-ui-primary;
+}
+.drop-before::before { left: -8px; }
+.drop-after::after { right: -8px; }
 </style>

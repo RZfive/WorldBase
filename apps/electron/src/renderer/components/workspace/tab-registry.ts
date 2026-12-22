@@ -8,6 +8,9 @@ export interface WorkspaceTabInstance {
   state?: Record<string, unknown>
   /** Title override shown in the tab strip; falls back to the kind title. */
   title?: string
+  /** Presentation only, never serialized as project or conversation data. */
+  appIcon?: string
+  showAppBar?: boolean
 }
 
 /**

@@ -2,16 +2,25 @@
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ContextMenu from './ContextMenu.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import LaunchpadGrid from './LaunchpadGrid.vue'
-import LightAppGallery from './LightAppGallery.vue'
+import ApplicationCreator from './ApplicationCreator.vue'
+import ApplicationFilters from './ApplicationFilters.vue'
+import LightAppDetails from '../lightapps/LightAppDetails.vue'
+import type { LightAppSummary } from '../../../shared/lightapps'
+import { openLightApp } from '../lightapps/links'
+import { readLightAppBundle, type SharedLightApp } from '../lightapps/bundle'
+import { getElectronFilePath } from '../chat/panel/attachment-utils'
+import {
+  launchpadUrl, libraryCounts, libraryIcons, libraryMatches, lightAppEntry, loadProjectEntries, visibleGridItems,
+  type AppKind, type LibraryFilter
+} from './library'
 import FolderBubble from './FolderBubble.vue'
 import ProjectAppearanceDialog from './ProjectAppearanceDialog.vue'
-import { canInterpretAsWebUrl, createWebAppId, getWebAppNameFromUrl, normalizeWebUrlInput } from '../../utils/web-app'
-import { resolveProjectAiStatus } from '../../utils/project-ai-status'
+import { createWebAppId, getWebAppNameFromUrl } from '../../utils/web-app'
 import type {
   LaunchFolder,
   LaunchpadDragItem,
@@ -20,6 +29,7 @@ import type {
   Project
 } from './types'
 
+const props = defineProps<{ startCreating?: boolean }>()
 const emit = defineEmits<{
   (e: 'select', project: Project): void
   (e: 'viewSource', project: Project): void
@@ -33,17 +43,26 @@ const { t } = useI18n()
 const projects = ref<Project[]>([])
 const folders = ref<LaunchFolder[]>([])
 const topLevelOrder = ref<string[]>([])
-const isLoading = ref(false)
+const isLoading = ref(true)
 const error = ref<string | null>(null)
 const isPackageActionPending = ref(false)
 const isPackageDragActive = ref(false)
 const packageDragDepth = ref(0)
 const searchQuery = ref('')
 const searchRef = ref<HTMLInputElement | null>(null)
-const lightAppGallery = ref<InstanceType<typeof LightAppGallery> | null>(null)
+const gridContainer = ref<HTMLElement>()
+const filter = ref<LibraryFilter>('all')
+const creation = ref<AppKind | undefined>(props.startCreating ? 'light' : undefined)
+const importInput = ref<HTMLInputElement>()
+const preview = shallowRef<SharedLightApp>()
+const selectedId = ref('')
+const selected = computed(() => projects.value.find(project => project.id === selectedId.value)?.lightApp)
+const importedName = ref('')
+const loadErrors = ref<string[]>([])
+let generation = 0
+let disposed = false
 
 const openFolderId = ref<string | null>(null)
-const folderPopupAnchor = ref<{ x: number; y: number }>({ x: 0, y: 0 })
 
 const dragItem = ref<LaunchpadDragItem | null>(null)
 const dropTarget = ref<LaunchpadDropTarget | null>(null)
@@ -65,39 +84,18 @@ const appearanceDialog = ref<{ visible: boolean; project: Project | null }>({
 })
 
 let projectChangedCleanup: (() => void) | null = null
-const PROJECT_PACKAGE_EXTENSION = 'twapp'
+
+function packageFiles (transfer: DataTransfer | null) {
+  return Array.from(transfer?.files ?? []).filter(file => /\.(twapp|wbapp\.json)$/i.test(file.name))
+}
+
+function hasProjectPackageDrag (transfer: DataTransfer | null): boolean {
+  // Chromium protects the file list until drop.
+  return Boolean(transfer?.types.includes('Files')) || packageFiles(transfer).length > 0
+}
 
 function projectKey (projectId: string): string {
-  return `project:${projectId}`
-}
-
-function getElectronFilePath (file: File): string | null {
-  const candidate = (file as File & { path?: string }).path
-  return typeof candidate === 'string' && candidate.trim().length > 0 ? candidate : null
-}
-
-function isProjectPackageFileName (fileName: string): boolean {
-  return fileName.toLowerCase().endsWith(`.${PROJECT_PACKAGE_EXTENSION}`)
-}
-
-function extractProjectPackagePaths (dataTransfer: DataTransfer | null): string[] {
-  if (!dataTransfer) return []
-
-  const seen = new Set<string>()
-  const paths: string[] = []
-  for (const file of Array.from(dataTransfer.files || [])) {
-    if (!isProjectPackageFileName(file.name)) continue
-    const filePath = getElectronFilePath(file)
-    if (!filePath || seen.has(filePath)) continue
-    seen.add(filePath)
-    paths.push(filePath)
-  }
-
-  return paths
-}
-
-function hasProjectPackageDrag (dataTransfer: DataTransfer | null): boolean {
-  return extractProjectPackagePaths(dataTransfer).length > 0 || Array.from(dataTransfer?.files || []).some(file => isProjectPackageFileName(file.name))
+  return 'project:' + projectId
 }
 
 function resetProjectPackageDragState () {
@@ -118,12 +116,14 @@ function handleProjectPackageDragOver (e: DragEvent): boolean {
 function handleProjectPackageDrop (e: DragEvent): boolean {
   if (dragItem.value) return false
 
-  const projectPackagePaths = extractProjectPackagePaths(e.dataTransfer)
-  if (projectPackagePaths.length === 0) return false
+  const files = packageFiles(e.dataTransfer)
+  if (!files.length && !hasProjectPackageDrag(e.dataTransfer)) return false
 
   e.preventDefault()
   e.stopPropagation()
-  void importProjectPackagesFromPaths(projectPackagePaths)
+  resetProjectPackageDragState()
+  if (files.length) void importFiles(files)
+  else error.value = t('appLibrary.importHint')
   return true
 }
 
@@ -195,33 +195,46 @@ const orderedTopLevelItems = computed<LaunchpadGridItem[]>(() => {
   return ordered
 })
 
-function matchesProjectQuery (project: Project, query: string): boolean {
-  return (project.name || project.id).toLowerCase().includes(query)
-    || (project.type || '').toLowerCase().includes(query)
-    || (typeof project.url === 'string' && project.url.toLowerCase().includes(query))
-}
+const query = computed(() => searchQuery.value.trim())
+const matches = computed(() => projects.value.filter(project => libraryMatches(project, query.value, t)))
+const counts = computed(() => libraryCounts(matches.value))
+const gridItems = computed(() => visibleGridItems(orderedTopLevelItems.value, matches.value, filter.value, query.value))
+const canReorder = computed(() => !query.value && filter.value === 'all' && !loadErrors.value.length)
+const emptyLibrary = computed(() => !isLoading.value && !loadErrors.value.length && !projects.value.length && !folders.value.length)
+const showCreation = computed(() => !query.value && (Boolean(creation.value) || emptyLibrary.value))
+const createKind = computed<AppKind>(() => filter.value === 'fullstack' || filter.value === 'service' ? filter.value : 'light')
 
-function matchesFolderQuery (folder: LaunchFolder, query: string): boolean {
-  if (folder.name.toLowerCase().includes(query)) return true
-  return folder.projectIds.some((projectId) => {
-    const project = projects.value.find(entry => entry.id === projectId)
-    return project ? matchesProjectQuery(project, query) : false
-  })
-}
-
-const gridItems = computed(() => {
-  const query = searchQuery.value.trim().toLowerCase()
-  if (!query) return orderedTopLevelItems.value
-  return orderedTopLevelItems.value.filter((item) => {
-    return item.kind === 'folder'
-      ? matchesFolderQuery(item.data, query)
-      : matchesProjectQuery(item.data, query)
-  })
+watch([query, filter, showCreation], () => {
+  if (gridContainer.value) gridContainer.value.scrollTop = 0
+  resetDragState()
+  hideCtxMenu()
 })
 
+function showApps () {
+  creation.value = undefined
+  searchQuery.value = ''
+  filter.value = 'all'
+}
+
+function showCreator (kind: AppKind) {
+  searchQuery.value = ''
+  creation.value = kind
+}
+
+function selectApp (project: Project) {
+  if (project.lightApp) {
+    if (project.lightApp.enabled !== false) openLightApp(project.lightApp.id)
+  } else emit('select', project)
+}
+
+function appDetails (project: Project) {
+  closeFolder()
+  selectedId.value = project.id
+}
+
 const searchUrlCandidate = computed(() => {
-  if (!canInterpretAsWebUrl(searchQuery.value)) return null
-  return normalizeWebUrlInput(searchQuery.value)
+  if (gridItems.value.length && !/^https?:\/\//i.test(query.value)) return null
+  return launchpadUrl(query.value)
 })
 
 const openFolderData = computed(() => {
@@ -369,39 +382,32 @@ function syncLayoutWithProjects (nextProjects: Project[]) {
 }
 
 async function loadProjects () {
+  const current = ++generation
+  const api = window.electronAPI
   isLoading.value = true
   error.value = null
-  try {
-    if (!window.electronAPI) return
-    const applicationsApi = window.electronAPI.applications
-    const applicationCatalogPromise = applicationsApi?.list
-      ? applicationsApi.list().catch((err) => {
-          console.warn('[launchpad] Failed to load AI application status:', err)
-          return null
-        })
-      : Promise.resolve(null)
-    const [nextProjects, nextWebApps, applicationCatalog] = await Promise.all([
-      window.electronAPI.listProjects() as Promise<Project[]>,
-      window.electronAPI.getWebApps ? window.electronAPI.getWebApps() as Promise<WebAppShortcut[]> : Promise.resolve([]),
-      applicationCatalogPromise
-    ])
-    console.info('[launchpad] loadProjects webApps', (nextWebApps as WebAppShortcut[]).map(app => ({
-      id: app.id,
-      name: app.name,
-      url: app.url
-    })))
-    const projectApps = Array.isArray(applicationCatalog?.apps) ? applicationCatalog.apps : null
-    const enrichedProjects = projectApps
-      ? nextProjects.map(project => ({ ...project, ...resolveProjectAiStatus(project, projectApps) }))
-      : nextProjects
-    const mergedApps = [...enrichedProjects, ...(nextWebApps as unknown as Project[])]
-    projects.value = mergedApps
-    syncLayoutWithProjects(mergedApps)
-  } catch (err) {
-    error.value = (err as Error).message
-  } finally {
-    isLoading.value = false
-  }
+  const [light, managed, web] = await Promise.allSettled([
+    api?.lightapps?.list() ?? Promise.resolve({ apps: [] }),
+    loadProjectEntries(),
+    api?.getWebApps?.() ?? Promise.resolve([])
+  ])
+  if (current !== generation) return
+
+  const errors: string[] = []
+  const entries: Project[] = []
+  if (light.status === 'fulfilled') entries.push(...light.value.apps.map(lightAppEntry))
+  else errors.push('lightAppUi.loadError')
+  if (managed.status === 'fulfilled') entries.push(...managed.value)
+  else errors.push('appLibrary.loadProjectsError')
+  if (web.status === 'fulfilled') entries.push(...web.value.map(app => ({ ...app, kind: 'web' as const, lightApp: undefined })))
+  else errors.push('appLibrary.loadWebError')
+
+  projects.value = entries
+  loadErrors.value = errors
+  // An unavailable source must never purge saved folders or custom order.
+  if (!errors.length) syncLayoutWithProjects(entries)
+  if (filter.value === 'web' && web.status === 'fulfilled' && !web.value.length) filter.value = 'all'
+  isLoading.value = false
 }
 
 function openTypedUrl () {
@@ -420,12 +426,13 @@ function openTypedUrl () {
   })
 }
 
-function handleSearchEnter () {
-  if (searchUrlCandidate.value) {
-    openTypedUrl()
-  } else {
-    lightAppGallery.value?.openFirstMatch()
-  }
+function handleSearchEnter (event: KeyboardEvent) {
+  if (event.isComposing || !query.value) return
+  event.preventDefault()
+  if (searchUrlCandidate.value) return openTypedUrl()
+  const first = gridItems.value[0]
+  if (first?.kind === 'project') selectApp(first.data)
+  else if (first) openFolderId.value = first.data.id
 }
 
 function cleanupFolderAfterMove (folderId: string): { collapsed: boolean; remainingProjectIds: string[] } {
@@ -470,12 +477,12 @@ function detachProjectFromCurrentLocation (projectId: string) {
 
 function createFolderWith (draggedProjectId: string, targetProjectId: string) {
   const targetKey = projectKey(targetProjectId)
-  const targetIndex = topLevelOrder.value.indexOf(targetKey)
   const id = 'folder_' + Date.now().toString(36)
   const name = t('launchpad.newFolder')
 
   detachProjectFromCurrentLocation(draggedProjectId)
 
+  const targetIndex = topLevelOrder.value.indexOf(targetKey)
   topLevelOrder.value = topLevelOrder.value.filter(key => key !== targetKey)
   folders.value.push({ id, name, projectIds: [targetProjectId, draggedProjectId] })
 
@@ -491,6 +498,7 @@ function createFolderWith (draggedProjectId: string, targetProjectId: string) {
 }
 
 function createEmptyFolder () {
+  showApps()
   const id = 'folder_' + Date.now().toString(36)
   const name = t('launchpad.newFolder')
   folders.value.push({ id, name, projectIds: [] })
@@ -527,7 +535,7 @@ function startRenameFolder (folder: LaunchFolder) {
 
 function commitRename (folderId: string) {
   const folder = getFolderById(folderId)
-  if (folder && renameInput.value.trim()) {
+  if (folder && renamingId.value === folderId && renameInput.value.trim()) {
     folder.name = renameInput.value.trim()
     persistLayout()
   }
@@ -620,16 +628,34 @@ async function exportProjectPackage (project: Project) {
   }
 }
 
-async function importProjectPackagesFromDialog () {
-  if (!window.electronAPI?.importProjectPackage) return
+function importSelection () {
+  const input = importInput.value
+  if (!input?.files?.length) return
+  const files = Array.from(input.files)
+  input.value = ''
+  void importFiles(files)
+}
 
+async function importFiles (files: File[]) {
+  if (isPackageActionPending.value || !files.length) return
   isPackageActionPending.value = true
+  importedName.value = ''
   error.value = null
   try {
-    const result = await window.electronAPI.importProjectPackage()
-    if (result.success && (result.importedProjects?.length || 0) > 0) {
-      await loadProjects()
+    if (files.length === 1 && /\.json$/i.test(files[0].name)) {
+      preview.value = await readLightAppBundle(files[0]).catch(() => {
+        throw new Error(t('lightAppUi.invalidPackage'))
+      })
+      return
     }
+    if (!files.every(file => /\.twapp$/i.test(file.name))) throw new Error(t('appLibrary.oneAtATime'))
+    const paths = new Set(files.map(getElectronFilePath))
+    if (paths.has(null) || !window.electronAPI?.importProjectPackageFromFile) throw new Error(t('appLibrary.importHint'))
+    for (const path of paths) {
+      if (path) await window.electronAPI.importProjectPackageFromFile(path)
+    }
+    showApps()
+    await loadProjects()
   } catch (err) {
     error.value = (err as Error).message
   } finally {
@@ -638,22 +664,10 @@ async function importProjectPackagesFromDialog () {
   }
 }
 
-async function importProjectPackagesFromPaths (filePaths: string[]) {
-  if (!window.electronAPI?.importProjectPackageFromFile || filePaths.length === 0) return
-
-  isPackageActionPending.value = true
-  error.value = null
-  try {
-    for (const filePath of filePaths) {
-      await window.electronAPI.importProjectPackageFromFile(filePath)
-    }
-    await loadProjects()
-  } catch (err) {
-    error.value = (err as Error).message
-  } finally {
-    isPackageActionPending.value = false
-    resetProjectPackageDragState()
-  }
+function imported (app: LightAppSummary) {
+  preview.value = undefined
+  importedName.value = app.name
+  showApps()
 }
 
 async function openInWindow (project: Project) {
@@ -896,6 +910,7 @@ function resetDragState () {
 }
 
 function onDragStart (e: DragEvent, itemId: string, itemType: 'project' | 'folder', source: 'top-level' | 'folder' = 'top-level', folderId: string | null = null) {
+  if (!canReorder.value) return e.preventDefault()
   dragItem.value = { id: itemId, type: itemType, source, folderId }
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = 'move'
@@ -1043,18 +1058,12 @@ function onDragEnd () {
 function showCtxMenu (e: MouseEvent, target: Project | LaunchFolder | null, kind: 'project' | 'folder' | 'blank') {
   e.preventDefault()
   e.stopPropagation()
-  ctxMenu.value = { visible: true, x: e.clientX, y: e.clientY, target, kind }
+  const anchor = e.type === 'click' ? (e.currentTarget as HTMLElement).getBoundingClientRect() : null
+  ctxMenu.value = { visible: true, x: anchor?.left ?? e.clientX, y: anchor?.bottom ?? e.clientY, target, kind }
 }
 
 function hideCtxMenu () {
   ctxMenu.value.visible = false
-}
-
-function openFolder (folder: LaunchFolder, e: MouseEvent) {
-  const element = e.currentTarget as HTMLElement
-  const rect = element.getBoundingClientRect()
-  folderPopupAnchor.value = { x: rect.left + rect.width / 2, y: rect.top }
-  openFolderId.value = folder.id
 }
 
 function closeFolder () {
@@ -1087,8 +1096,8 @@ function onFolderOverlayDrop (e: DragEvent) {
 }
 
 function onKeydown (e: KeyboardEvent) {
-  if (e.key === 'Escape') {
-    if (e.defaultPrevented || (e.target instanceof Element && e.target.closest('.lightapp-details'))) return
+  if (e.key === 'Escape' && !e.isComposing) {
+    if (e.defaultPrevented || selected.value || preview.value || (e.target instanceof Element && e.target.closest('.lightapp-details'))) return
     if (appearanceDialog.value.visible) {
       closeEditProject()
       return
@@ -1097,14 +1106,19 @@ function onKeydown (e: KeyboardEvent) {
       confirmDialogCancel()
       return
     }
-    if (openFolderId.value) {
-      closeFolder()
-      return
-    }
     if (ctxMenu.value.visible) {
       hideCtxMenu()
       return
     }
+    if (openFolderId.value) {
+      closeFolder()
+      return
+    }
+    if (query.value) {
+      searchQuery.value = ''
+      return
+    }
+    if (creation.value || filter.value !== 'all') return showApps()
     emit('close')
   }
 }
@@ -1115,23 +1129,24 @@ function onDocClick () {
 
 async function initializeLaunchpad () {
   await loadLayout()
+  if (disposed) return
+  window.addEventListener('worldbase:lightapps-changed', loadProjects)
+  projectChangedCleanup = window.electronAPI?.onProjectChanged?.(() => { void loadProjects() }) ?? null
   await loadProjects()
   await nextTick()
-  searchRef.value?.focus()
+  if (!showCreation.value) searchRef.value?.focus()
 }
 
 onMounted(() => {
   void initializeLaunchpad()
   document.addEventListener('click', onDocClick)
   document.addEventListener('keydown', onKeydown)
-  if (window.electronAPI?.onProjectChanged) {
-    projectChangedCleanup = window.electronAPI.onProjectChanged(() => {
-      void loadProjects()
-    })
-  }
 })
 
 onUnmounted(() => {
+  disposed = true
+  generation++
+  window.removeEventListener('worldbase:lightapps-changed', loadProjects)
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('keydown', onKeydown)
   projectChangedCleanup?.()
@@ -1141,7 +1156,7 @@ onUnmounted(() => {
 
 <template>
   <div class="lp-overlay" @click.self="emit('close')">
-    <div class="lp-content" @click.self="emit('close')">
+    <div class="lp-content">
       <!-- Search bar -->
       <div class="lp-search-bar">
         <div class="lp-toolbar">
@@ -1154,14 +1169,35 @@ onUnmounted(() => {
               :aria-label="$t('launchpad.searchPlaceholder')"
               class="lp-search-input"
               @click.stop
-              @keydown.enter.prevent="handleSearchEnter"
+              @input="creation = undefined"
+              @keydown.enter="handleSearchEnter"
             />
             <template #trailing>
               <UiButton v-if="searchQuery" variant="ghost" size="icon-xs" :aria-label="t('common.clear')" @click="searchQuery = ''; searchRef?.focus()"><UiIcon name="x" /></UiButton>
             </template>
           </UiInput>
-          <UiButton variant="secondary" size="sm" class="lp-import-btn" type="button" :disabled="isPackageActionPending" @click="importProjectPackagesFromDialog">
-            <UiIcon name="arrow-down-to-line" />{{ isPackageActionPending ? $t('launchpad.processing') : $t('launchpad.importApp') }}
+          <UiInput as-child>
+            <input ref="importInput" hidden type="file" accept=".wbapp.json,.json,.twapp" multiple @change="importSelection" />
+          </UiInput>
+          <UiButton
+            variant="secondary" class="lp-import-btn" type="button" :disabled="isPackageActionPending"
+            :title="t('appLibrary.importHint')" @click="importInput?.click()"
+          >
+            <UiIcon name="arrow-down-to-line" />{{ t(isPackageActionPending ? 'launchpad.processing' : 'appLibrary.import') }}
+          </UiButton>
+          <UiButton v-if="!showCreation" class="lp-create" @click="showCreator(createKind)">
+            <UiIcon name="sparkles" />{{ t('appLibrary.create') }}
+          </UiButton>
+          <UiButton v-else-if="!emptyLibrary" class="lp-back" variant="ghost" @click="showApps">
+            <UiIcon name="arrow-left" />{{ t('appLibrary.back') }}
+          </UiButton>
+        </div>
+        <div v-if="!showCreation && (projects.length || folders.length)" class="lp-filter-bar">
+          <ApplicationFilters
+            v-model="filter" :counts="counts" :show-web="projects.some(app => app.kind === 'web')"
+          />
+          <UiButton variant="ghost" size="sm" class="show-templates" @click="showCreator('light')">
+            <UiIcon name="layers" />{{ t('lightAppUi.templates') }}
           </UiButton>
         </div>
       </div>
@@ -1178,7 +1214,7 @@ onUnmounted(() => {
 
       <!-- Grid -->
       <div
-        class="lp-grid-container"
+        ref="gridContainer" class="lp-grid-container"
         @contextmenu="showCtxMenu($event, null, 'blank')"
         @dragenter="onGridContainerDragEnter"
         @dragover="onGridContainerDragOver"
@@ -1187,48 +1223,67 @@ onUnmounted(() => {
       >
         <div v-if="isPackageDragActive" class="lp-import-drop-overlay">
           <div class="lp-import-drop-card">
-            {{ isPackageActionPending ? $t('launchpad.installingApp') : $t('launchpad.dropToInstall') }}
+            {{ isPackageActionPending ? $t('launchpad.installingApp') : $t('appLibrary.drop') }}
           </div>
         </div>
 
-        <LightAppGallery
-          ref="lightAppGallery" :query="searchQuery" :has-other-results="Boolean(gridItems.length || searchUrlCandidate)"
-          @imported="searchQuery = ''"
-        />
-
-        <h2 v-if="gridItems.length" class="lp-project-heading">{{ t('lightAppUi.projects') }}</h2>
-        <div v-if="isLoading && projects.length === 0" class="lp-status">
-          <span class="lp-spinner"><UiIcon name="hourglass" /></span> {{ $t('common.loading') }}
+        <div v-if="importedName" role="status" class="lp-note">
+          <UiIcon name="success" /><span class="truncate">{{ t('lightAppUi.imported', { name: importedName }) }}</span>
+          <UiButton size="icon-xs" variant="ghost" :aria-label="t('common.close')" @click="importedName = ''"><UiIcon name="x" /></UiButton>
         </div>
-        <div v-else-if="error" class="lp-status lp-error"><UiIcon name="error" /> {{ error }}</div>
-
+        <div v-if="error || loadErrors.length" class="lp-error lp-note" role="alert">
+          <UiIcon name="error" />{{ error || loadErrors.map(key => t(key)).join(' · ') }}
+          <UiButton v-if="loadErrors.length" variant="secondary" size="xs" @click="loadProjects">{{ t('common.retry') }}</UiButton>
+          <UiButton v-else size="icon-xs" variant="ghost" :aria-label="t('common.close')" @click="error = null"><UiIcon name="x" /></UiButton>
+        </div>
+        <div v-if="isLoading && !projects.length" class="lp-status" role="status">
+          <span class="lp-spinner"><UiIcon name="hourglass" /></span>{{ t('common.loading') }}
+        </div>
+        <ApplicationCreator v-else-if="showCreation" :initial-kind="creation || 'light'" />
+        <div v-else-if="!gridItems.length && !searchUrlCandidate && !loadErrors.length" class="lp-empty">
+          <UiIcon :name="query || filter === 'all' ? 'search' : libraryIcons[filter]" />
+          <strong role="status">{{ query ? t('lightAppUi.noResults') : t('appLibrary.noKind', { kind: t('appLibrary.kind.' + filter) }) }}</strong>
+          <template v-if="!query && filter !== 'web' && filter !== 'all'">
+            <span>{{ t('appLibrary.intro.' + filter) }} · {{ t('appLibrary.tech.' + filter) }}</span>
+            <UiButton size="sm" @click="showCreator(createKind)">
+              <UiIcon name="sparkles" />{{ t('appLibrary.createKind', { kind: t('appLibrary.kind.' + filter) }) }}
+            </UiButton>
+          </template>
+          <UiButton v-else variant="secondary" size="sm" @click="showApps">{{ t('appLibrary.clear') }}</UiButton>
+        </div>
         <LaunchpadGrid
-          v-else-if="gridItems.length"
+          v-else-if="gridItems.length" :can-reorder="canReorder"
           :grid-items="gridItems"
           :projects="projects"
           :drop-target="dropTarget"
-          :renaming-id="renamingId"
+          :renaming-id="openFolderData ? null : renamingId"
           :rename-input="renameInput"
           @dragstart="onDragStart($event.event, $event.itemId, $event.itemType)"
           @dragover="onDragOver($event.event, $event.targetId, $event.targetType)"
           @dragleave="onDragLeave"
           @drop="onDrop($event.event, $event.targetId, $event.targetType)"
           @dragend="onDragEnd"
-          @open-folder="openFolder($event.folder, $event.event)"
-          @select-project="emit('select', $event)"
+          @open-folder="openFolderId = $event.id"
+          @select-project="selectApp"
           @show-menu="showCtxMenu($event.event, $event.target, $event.kind)"
           @update:rename-input="renameInput = $event"
           @commit-rename="commitRename"
           @cancel-rename="cancelRename"
         />
+        <ApplicationCreator
+          v-if="query && !searchUrlCandidate && (filter === 'all' || filter === 'light')"
+          initial-kind="light" :query="query"
+        />
       </div>
 
     </div>
 
+    <LightAppDetails v-if="preview" :app="preview" importing @close="preview = undefined" @imported="imported" />
+    <LightAppDetails v-else-if="selected" :app="selected" @close="selectedId = ''" @deleted="selectedId = ''; importedName = ''" />
     <FolderBubble
       :open-folder-data="openFolderData"
       :open-folder-projects="openFolderProjects"
-      :folder-popup-anchor="folderPopupAnchor"
+      :can-reorder="canReorder"
       :drop-target="dropTarget"
       :renaming-id="renamingId"
       :rename-input="renameInput"
@@ -1241,7 +1296,7 @@ onUnmounted(() => {
       @dragover-body="onFolderBodyDragOver"
       @drop-body="onFolderBodyDrop"
       @dragend="onDragEnd"
-      @select-project="emit('select', $event)"
+      @select-project="selectApp"
       @show-menu="showCtxMenu($event.event, $event.target, $event.kind)"
       @update:rename-input="renameInput = $event"
       @commit-rename="commitRename"
@@ -1260,7 +1315,8 @@ onUnmounted(() => {
       :foldered-ids="folderedIds"
       @hide="hideCtxMenu"
       @edit-project="openEditProject($event)"
-      @open-project="emit('select', $event)"
+      @open-project="selectApp"
+      @details="appDetails"
       @view-source="openSourceCode($event)"
       @export-project="exportProjectPackage($event)"
       @open-in-window="openInWindow($event)"
@@ -1274,7 +1330,7 @@ onUnmounted(() => {
       @rename-folder="startRenameFolder($event)"
       @delete-folder="deleteFolder($event)"
       @create-folder="createEmptyFolder"
-      @import-package="importProjectPackagesFromDialog"
+      @import-package="importInput?.click()"
       @refresh="loadProjects"
     />
 
@@ -1304,7 +1360,6 @@ onUnmounted(() => {
   --lp-accent-strong: var(--app-accent-glow);
   --lp-folder-soft: rgba(245, 158, 11, 0.18);
   --lp-folder-border: rgba(245, 158, 11, 0.26);
-  --lp-folder-glow: rgba(245, 158, 11, 0.12);
   position: absolute;
   inset: 0;
   /* Match the main content frame so the overlay cannot paint over the shell
@@ -1337,7 +1392,8 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 24px 24px 16px;
+  padding: clamp(16px, 3vw, 40px) clamp(10px, 3vw, 40px) 16px;
+  container: launcher / inline-size;
   box-sizing: border-box;
   overflow: hidden;
 }
@@ -1375,30 +1431,22 @@ onUnmounted(() => {
   gap: 12px;
 }
 
-.lp-toolbar h1 { @apply m-0 mr-auto shrink-0 text-xl font-semibold text-ui-ink; }
-.lp-toolbar .lp-search-box { width: min(340px, 45%); }
-.lp-project-heading { @apply mb-3 mt-0 text-ui-section font-semibold text-ui-ink; }
-
-.lp-import-btn {
-  @apply cursor-pointer;
-  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
-}
-
-.lp-import-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-}
-
-.lp-import-btn:disabled {
-  opacity: 0.62;
-  cursor: wait;
-}
-
-/* ============ Status / empty ============ */
-.lp-status {
-  @apply text-muted-foreground text-ui-caption;
-  margin-top: 40px;
-}
+.lp-toolbar h1 { @apply m-0 mr-auto shrink-0 text-2xl font-semibold text-ui-ink; }
+.lp-toolbar .lp-search-box { width: min(360px, 40%); }
+.lp-filter-bar { @apply mt-6 flex flex-wrap items-center justify-between gap-2 pb-3; border-bottom: 1px solid var(--ui-stroke); }
+.lp-filter-bar .show-templates { @apply ml-auto; }
+.lp-status, .lp-note { @apply mb-3 flex items-center gap-2 text-ui-body text-ui-muted; }
 .lp-error { @apply text-(--app-danger); }
+.lp-empty { @apply flex flex-col items-center gap-3 py-16 text-center text-ui-body text-ui-muted; }
+.lp-empty:has(+ .app-creator) { display: none; }
+.lp-empty > svg { @apply mb-1 text-3xl; }
+.lp-empty strong { @apply text-ui-section font-semibold text-ui-ink; }
+@container launcher (max-width: 640px) {
+  .lp-toolbar { @apply flex-wrap gap-2; }
+  .lp-toolbar h1 { @apply text-xl; }
+  .lp-toolbar .lp-search-box { @apply order-last mt-2 w-full; }
+  .lp-filter-bar { @apply mt-3; }
+}
 .lp-spinner { animation: spin 1s linear infinite; display: inline-block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -1436,249 +1484,4 @@ onUnmounted(() => {
   @apply text-(--app-text-strong) text-ui-body font-semibold;
 }
 
-.lp-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
-  gap: 24px 20px;
-  justify-items: center;
-}
-
-/* ============ Grid cell (shared) ============ */
-.lp-cell {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  @apply cursor-pointer;
-  padding: 12px 8px;
-  @apply rounded-lg;
-  transition: all 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
-  user-select: none;
-  position: relative;
-  width: 96px;
-}
-.lp-cell:hover {
-  @apply [background:var(--app-panel-muted)];
-  transform: translateY(-3px) scale(1.06);
-}
-.lp-cell:active {
-  transform: scale(0.96);
-}
-.lp-cell.drop-merge,
-.lp-cell.drop-into-folder {
-  @apply [background:var(--lp-accent-soft)];
-  box-shadow: none;
-  transform: scale(1.08);
-}
-.lp-cell.drop-before::before,
-.lp-cell.drop-after::after {
-  content: '';
-  position: absolute;
-  top: 10px;
-  bottom: 10px;
-  width: 4px;
-  @apply rounded-[999px]; corner-shape: round;
-  background: linear-gradient(180deg, var(--app-accent), var(--app-accent-strong));
-  box-shadow: none;
-}
-.lp-cell.drop-before::before {
-  left: -8px;
-}
-.lp-cell.drop-after::after {
-  right: -8px;
-}
-
-/* ============ App icon ============ */
-.lp-app-icon {
-  position: relative;
-  width: 64px;
-  height: 64px;
-  @apply inline-flex items-center justify-center;
-}
-.lp-running-badge {
-  position: absolute;
-  bottom: -2px;
-  right: -2px;
-  width: 10px;
-  height: 10px;
-  @apply rounded-[50%] [background:var(--app-success)]; corner-shape: round;
-  border: 2px solid var(--app-panel-strong);
-  box-shadow: none;
-}
-.lp-ai-upgrade-badge {
-  position: absolute;
-  top: -6px;
-  right: -7px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 1px;
-  min-width: 28px;
-  height: 18px;
-  padding: 0 5px;
-  border: 2px solid var(--app-panel-strong);
-  @apply rounded-[999px]; corner-shape: round;
-  background: linear-gradient(135deg, #f59e0b, #f97316);
-  @apply text-[#fff] text-ui-caption;
-  font-weight: 750;
-  line-height: 1;
-  letter-spacing: normal;
-  box-shadow: none;
-  pointer-events: none;
-}
-
-.lp-cell-name {
-  @apply text-ui-caption text-foreground text-center;
-  max-width: 90px;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
-  text-shadow: none;
-}
-
-/* ============ Folder icon ============ */
-.lp-folder-icon {
-  width: 64px;
-  height: 64px;
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.18) 0%, var(--app-panel-subtle) 100%);
-  border: 1px solid var(--lp-folder-border);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 8px;
-  border-radius: 25%;
-  corner-shape: superellipse(1.3);
-  transition: all 0.18s;
-}
-.lp-cell:hover .lp-folder-icon {
-  border-color: rgba(245, 158, 11, 0.36);
-  box-shadow: none;
-}
-
-.folder-mini-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2px;
-  width: 100%;
-  height: 100%;
-}
-.folder-mini {
-  @apply text-ui-caption;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.folder-mini.empty { opacity: 0; }
-
-.lp-rename-input {
-  @apply [background:var(--app-input-bg)];
-  border: 1px solid var(--lp-accent-strong);
-  @apply rounded-[var(--ui-radius-sm)] text-(--app-text-strong);
-  padding: 3px 8px;
-  @apply text-ui-caption;
-  outline: none;
-  width: 80px;
-  @apply text-center;
-}
-
-/* ============ Folder popup bubble ============ */
-.folder-bubble-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 6000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.folder-bubble {
-  position: relative;
-  /* --app-panel-strong is already ~opaque; the 30px blur underneath it was
-     invisible but re-ran on every frame of the pop-in/out animation. */
-  @apply [background:var(--app-panel-strong)];
-  border: 1px solid var(--app-border-strong);
-  @apply rounded-[var(--ui-radius-large)];
-  width: min(420px, calc(100vw - 24px));
-  max-height: 50vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  box-shadow: none;
-  transform-origin: var(--anchor-x, 50%) var(--anchor-y, 50%);
-}
-
-.folder-bubble-arrow {
-  position: absolute;
-  top: -8px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 16px;
-  height: 8px;
-  overflow: hidden;
-}
-.folder-bubble-arrow::before {
-  content: '';
-  display: block;
-  width: 12px;
-  height: 12px;
-  @apply [background:var(--app-panel-strong)];
-  border: 1px solid var(--app-border-strong);
-  transform: rotate(45deg);
-  margin: 4px auto 0;
-}
-
-.folder-bubble-header {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px 20px 12px;
-  border-bottom: 1px solid var(--app-border);
-}
-.folder-bubble-title {
-  margin: 0;
-  @apply text-ui-body font-semibold text-(--app-text-strong);
-  cursor: text;
-}
-.folder-rename-input {
-  @apply [background:var(--app-input-bg)];
-  border: 1px solid var(--lp-accent-strong);
-  @apply rounded-sm text-(--app-text-strong);
-  padding: 6px 12px;
-  @apply text-ui-body;
-  outline: none;
-  @apply text-center;
-}
-
-.folder-bubble-body {
-  padding: 16px 20px 20px;
-  overflow-y: auto;
-}
-.folder-empty {
-  @apply text-center text-muted-foreground text-ui-caption;
-  padding: 20px 0;
-}
-.folder-bubble-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
-  gap: 16px;
-  justify-items: center;
-}
-
-/* Folder popup transition */
-.folder-pop-enter-active {
-  animation: folder-pop-in 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-.folder-pop-leave-active {
-  animation: folder-pop-out 0.18s ease-in;
-}
-@keyframes folder-pop-in {
-  from { opacity: 0; transform: scale(0.7); }
-  to { opacity: 1; transform: scale(1); }
-}
-@keyframes folder-pop-out {
-  from { opacity: 1; transform: scale(1); }
-  to { opacity: 0; transform: scale(0.7); }
-}
 </style>

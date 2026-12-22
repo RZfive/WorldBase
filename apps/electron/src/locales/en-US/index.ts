@@ -444,6 +444,43 @@ const enUS: MessageSchema = {
     lineCount: '{count} lines',
     selectFile: 'Select a file on the left to view source'
   },
+  appLibrary: {
+    showToolbar: 'Show toolbar on app home', hideToolbar: 'Hide toolbar on app home',
+    kind: { all: 'All', light: 'Light apps', service: 'Services', fullstack: 'Full-stack', web: 'Web' },
+    label: { light: 'Light app', service: 'Service', fullstack: 'Full-stack', web: 'Web' },
+    filter: 'Filter by type', actionCount: '{count} action | {count} actions', agent: 'Uses AI', disabled: 'Disabled',
+    running: 'Running', starting: 'Starting', options: 'Manage {name}', folderCount: '{count} app | {count} apps',
+    import: 'Import', importHint: 'Import a light app (.wbapp.json) or project (.twapp)',
+    drop: 'Drop a .wbapp.json or .twapp file to import', oneAtATime: 'Import one light app at a time or select multiple .twapp packages.',
+    template: 'Light app templates', back: 'My apps', create: 'Create app', createKind: 'Create an app',
+    intro: {
+      light: 'Open instantly in chat or a workspace',
+      service: 'Run an API with an optional frontend',
+      fullstack: 'Build multi-page apps with complex workflows'
+    },
+    tech: { light: 'WorldBase SDK', service: 'Node.js / Hono', fullstack: 'Next.js' },
+    placeholder: {
+      service: 'For example, an asset search API shared by several apps',
+      fullstack: 'For example, a multi-page inventory and sales dashboard'
+    },
+    prompt: {
+      service: 'Use create_project with the node-api template to build an independent service with AI-callable APIs. If a UI is needed, use the hono feature for a static frontend. My idea is',
+      fullstack: 'Use create_project to build a Next.js full-stack app with pages, backend, persistent data and AI-callable actions. My idea is'
+    },
+    newIdeas: {
+      assets: { name: 'Asset search', prompt: 'Index assets by project and tag. Provide a shared search API and a preview page so AI can find and reference assets.' },
+      sync: { name: 'Event reports', prompt: 'Provide an API to receive, deduplicate and count events. Aggregate them by week and let AI query the results.' },
+      sales: { name: 'Sales dashboard', prompt: 'Build a sales workspace with inventory, orders and trend analysis pages. Let me add entries and look up monthly sales.' },
+      team: { name: 'Project manager', prompt: 'Track tasks, people and progress by project with a board, calendar and project detail pages. Let AI draft weekly updates.' }
+    },
+    clear: 'Clear filters', noKind: 'No apps of this type yet', localData: 'Local data',
+    storage: 'Data saved through the SDK or a write action stays on this device, up to 2 MiB per app. It survives updates, is excluded from exports and is removed when you delete the app.',
+    loadProjectsError: 'Could not load projects', loadWebError: 'Could not load web shortcuts',
+    open: 'Open app', workspace: 'Open an app in a workspace tab alongside your chat.',
+    search: 'Search apps or actions', noMatch: 'No matching apps', noApps: 'No apps available for this workspace yet',
+    codingHint: 'Choose a service or full-stack app to edit its source.',
+    projectSearch: 'Search projects', launchpad: 'Go to Launchpad', inWorkspace: 'Open in tab'
+  },
   lightAppUi: {
     actionPicker: {
       apps: 'Light apps', actions: 'Actions', search: 'Search apps or actions', pick: 'Insert app action',
@@ -742,7 +779,7 @@ const enUS: MessageSchema = {
     workspaceOpenDocument: 'View local documents',
     workspaceOpenBrowser: 'Visit a website',
     workspaceOpenTerminal: 'Run local commands',
-    workspaceOpenApp: 'Launch an existing app',
+    workspaceOpenApp: 'Light apps, services and more',
     workspaceTabSideChat: 'Side chat',
     sideChatHint: 'Each question includes the latest context from the main chat. Messages stay in this tab and are cleared when you close it.',
     workspaceTabFolder: 'Code',

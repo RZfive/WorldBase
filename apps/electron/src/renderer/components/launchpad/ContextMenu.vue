@@ -1,24 +1,11 @@
 <script setup lang="ts">
+import UiButton from '../ui/button/Button.vue'
+import { useI18n } from 'vue-i18n'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiFloatingSurface from '../ui/popover/FloatingSurface.vue'
-import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
-interface Project {
-  id: string
-  name?: string
-  type?: string
-  kind?: 'project' | 'web'
-  url?: string
-  icon?: string
-  runtime?: { status?: string; port?: number }
-  [key: string]: unknown
-}
-
-interface LaunchFolder {
-  id: string
-  name: string
-  projectIds: string[]
-}
+import type { LaunchFolder, Project } from './types'
 
 const props = defineProps<{
   visible: boolean
@@ -32,6 +19,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'hide'): void
+  (e: 'details', project: Project): void
   (e: 'editProject', project: Project): void
   (e: 'openProject', project: Project): void
   (e: 'viewSource', project: Project): void
@@ -51,6 +39,7 @@ const emit = defineEmits<{
   (e: 'refresh'): void
 }>()
 
+const { t } = useI18n()
 const menuRef = ref<HTMLElement | null>(null)
 const menuPosition = ref({ x: 0, y: 0 })
 
@@ -75,6 +64,7 @@ watch(
     if (!visible) return
     await nextTick()
     clampMenuPosition()
+    menuRef.value?.querySelector<HTMLButtonElement>('.ctx-item')?.focus({ preventScroll: true })
   },
   { immediate: true }
 )
@@ -87,105 +77,124 @@ onUnmounted(() => {
   window.removeEventListener('resize', clampMenuPosition)
 })
 
-function asProject (target: Project | LaunchFolder | null): Project {
-  return target as Project
-}
+type MenuItem = { icon: string; label: string; run: () => void; danger?: boolean }
 
-function asFolder (target: Project | LaunchFolder | null): LaunchFolder {
-  return target as LaunchFolder
+const sections = computed<MenuItem[][]>(() => {
+  if (props.kind === 'blank') {
+    return [[
+      { icon: 'folder', label: t('launchpad.newFolder'), run: () => emit('createFolder') },
+      { icon: 'arrow-down-to-line', label: t('launchpad.importApp'), run: () => emit('importPackage') },
+      { icon: 'refresh', label: t('launchpad.refresh'), run: () => emit('refresh') }
+    ]]
+  }
+  if (!props.target) return []
+  if (props.kind === 'folder') {
+    const folder = props.target as LaunchFolder
+    return [[
+      { icon: 'pencil', label: t('common.rename'), run: () => emit('renameFolder', folder) },
+      { icon: 'trash', label: t('launchpad.deleteFolder'), run: () => emit('deleteFolder', folder.id), danger: true }
+    ]]
+  }
+
+  const project = props.target as Project
+  const web = project.kind === 'web'
+  const groups: MenuItem[][] = []
+  const actions: MenuItem[] = []
+  if (project.lightApp?.enabled !== false) {
+    actions.push({
+      icon: web ? 'globe' : project.lightApp ? 'zap' : 'wand',
+      label: t(web ? 'launchpad.openWeb' : 'launchpad.openApp'), run: () => emit('openProject', project)
+    })
+  }
+  groups.push(actions)
+  if (project.lightApp) {
+    actions.push({ icon: 'shield', label: t('lightAppUi.details'), run: () => emit('details', project) })
+  } else if (!web) {
+    actions.push(
+      { icon: 'pencil', label: t('launchpad.editNameIcon'), run: () => emit('editProject', project) },
+      { icon: 'laptop', label: t('launchpad.viewSource'), run: () => emit('viewSource', project) },
+      { icon: 'package', label: t('launchpad.exportApp'), run: () => emit('exportProject', project) },
+      { icon: 'arrow-up-right', label: t('launchpad.openInWindow'), run: () => emit('openInWindow', project) }
+    )
+    groups.push([
+      project.runtime?.status === 'running'
+        ? { icon: 'stop', label: t('launchpad.stop'), run: () => emit('stopProject', project) }
+        : { icon: 'play', label: t('launchpad.start'), run: () => emit('startProject', project) },
+      { icon: 'message', label: t('launchpad.continueOptimize'), run: () => emit('optimizeInChat', project) }
+    ])
+  }
+  const moves: MenuItem[] = props.folders.filter(folder => !folder.projectIds.includes(project.id)).map(folder => ({
+    icon: 'folder', label: t('launchpad.moveToFolder', { name: folder.name }),
+    run: () => emit('moveToFolder', project.id, folder.id)
+  }))
+  if (props.folderedIds.has(project.id)) {
+    moves.push({ icon: 'arrow-up-from-line', label: t('launchpad.removeFromFolder'), run: () => emit('removeFromFolder', project.id) })
+  }
+  if (moves.length) groups.push(moves)
+  if (!project.lightApp) {
+    groups.push([web
+      ? { icon: 'trash', label: t('launchpad.removeFromLaunchpad'), run: () => emit('deleteWebApp', project.id), danger: true }
+      : { icon: 'trash', label: t('launchpad.deleteProject'), run: () => emit('deleteProject', project), danger: true }
+    ])
+  }
+  return groups
+})
+
+function navigate (event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.stopPropagation()
+    event.preventDefault()
+    emit('hide')
+    return
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  const buttons = Array.from(menuRef.value?.querySelectorAll<HTMLButtonElement>('.ctx-item') ?? [])
+  if (!buttons.length) return
+  event.preventDefault()
+  const index = buttons.findIndex(item => item === document.activeElement)
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+    : (index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length
+  buttons[next]?.focus()
 }
 </script>
 
 <template>
   <Teleport to="body">
-    <UiFloatingSurface v-if="props.visible"><div
-
-      ref="menuRef"
-      class="lp-ctx-menu"
-      :style="{ left: menuPosition.x + 'px', top: menuPosition.y + 'px' }"
-      @click.stop
-    >
-      <template v-if="props.kind === 'project' && props.target">
-        <template v-if="asProject(props.target).kind === 'web'">
-          <div class="ctx-item" @click="emit('openProject', asProject(props.target)); emit('hide')"><UiIcon name="globe" /> {{ $t('launchpad.openWeb') }}</div>
-          <div v-if="props.folders.length > 0" class="ctx-divider"></div>
-          <div v-for="folder in props.folders" :key="folder.id" class="ctx-item" @click="emit('moveToFolder', asProject(props.target).id, folder.id); emit('hide')"> <UiIcon name="folder" /> {{ $t('launchpad.moveToFolder', { name: folder.name }) }}
-          </div>
-          <div v-if="props.folderedIds.has(asProject(props.target).id)" class="ctx-item" @click="emit('removeFromFolder', asProject(props.target).id); emit('hide')"><UiIcon name="arrow-up-from-line" /> {{ $t('launchpad.removeFromFolder') }}</div>
-          <div class="ctx-divider"></div>
-          <div class="ctx-item ctx-danger" @click="emit('deleteWebApp', asProject(props.target).id); emit('hide')"><UiIcon name="trash" /> {{ $t('launchpad.removeFromLaunchpad') }}</div>
-        </template>
-
-        <template v-else>
-          <div class="ctx-item" @click="emit('openProject', asProject(props.target)); emit('hide')"><UiIcon name="wand" /> {{ $t('launchpad.openApp') }}</div>
-          <div class="ctx-item" @click="emit('editProject', asProject(props.target)); emit('hide')"><UiIcon name="pencil" /> {{ $t('launchpad.editNameIcon') }}</div>
-          <div class="ctx-item" @click="emit('viewSource', asProject(props.target)); emit('hide')"><UiIcon name="laptop" /> {{ $t('launchpad.viewSource') }}</div>
-          <div class="ctx-item" @click="emit('exportProject', asProject(props.target)); emit('hide')"><UiIcon name="package" /> {{ $t('launchpad.exportApp') }}</div>
-          <div class="ctx-item" @click="emit('openInWindow', asProject(props.target)); emit('hide')"><UiIcon name="arrow-up-right" /> {{ $t('launchpad.openInWindow') }}</div>
-          <div class="ctx-divider"></div>
-          <div v-if="asProject(props.target).runtime?.status !== 'running'" class="ctx-item" @click="emit('startProject', asProject(props.target)); emit('hide')"><UiIcon name="play" /> {{ $t('launchpad.start') }}</div>
-          <div v-if="asProject(props.target).runtime?.status === 'running'" class="ctx-item" @click="emit('stopProject', asProject(props.target)); emit('hide')"><UiIcon name="stop" /> {{ $t('launchpad.stop') }}</div>
-          <div class="ctx-divider"></div>
-          <div class="ctx-item" @click="emit('optimizeInChat', asProject(props.target)); emit('hide')"><UiIcon name="message" /> {{ $t('launchpad.continueOptimize') }}</div>
-          <div v-if="props.folders.length > 0" class="ctx-divider"></div>
-          <div v-for="folder in props.folders" :key="folder.id" class="ctx-item" @click="emit('moveToFolder', asProject(props.target).id, folder.id); emit('hide')"> <UiIcon name="folder" /> {{ $t('launchpad.moveToFolder', { name: folder.name }) }}
-          </div>
-          <div v-if="props.folderedIds.has(asProject(props.target).id)" class="ctx-item" @click="emit('removeFromFolder', asProject(props.target).id); emit('hide')"><UiIcon name="arrow-up-from-line" /> {{ $t('launchpad.removeFromFolder') }}</div>
-          <div class="ctx-divider"></div>
-          <div class="ctx-item ctx-danger" @click="emit('deleteProject', asProject(props.target)); emit('hide')"><UiIcon name="trash" /> {{ $t('launchpad.deleteProject') }}</div>
-        </template>
-      </template>
-
-      <template v-if="props.kind === 'folder' && props.target">
-        <div class="ctx-item" @click="emit('renameFolder', asFolder(props.target)); emit('hide')"><UiIcon name="pencil" /> {{ $t('common.rename') }}</div>
-        <div class="ctx-item ctx-danger" @click="emit('deleteFolder', asFolder(props.target).id); emit('hide')"><UiIcon name="trash" /> {{ $t('launchpad.deleteFolder') }}</div>
-      </template>
-
-      <template v-if="props.kind === 'blank'">
-        <div class="ctx-item" @click="emit('createFolder'); emit('hide')"><UiIcon name="folder" /> {{ $t('launchpad.newFolder') }}</div>
-        <div class="ctx-item" @click="emit('importPackage'); emit('hide')"><UiIcon name="arrow-down-to-line" /> {{ $t('launchpad.importApp') }}</div>
-        <div class="ctx-item" @click="emit('refresh'); emit('hide')"><UiIcon name="refresh" /> {{ $t('launchpad.refresh') }}</div>
-      </template>
-    </div></UiFloatingSurface>
+    <UiFloatingSurface v-if="props.visible">
+      <div
+        ref="menuRef" class="lp-ctx-menu" role="menu"
+        :aria-label="props.target?.name || t('appShell.launchpad')"
+        :style="{ left: menuPosition.x + 'px', top: menuPosition.y + 'px' }"
+        @click.stop @contextmenu.prevent.stop @keydown="navigate"
+      >
+        <div v-for="(section, index) in sections" :key="index" role="group" class="ctx-section">
+          <UiButton
+            v-for="(action, i) in section" :key="i" type="button" size="row" variant="ghost"
+            role="menuitem" class="ctx-item" :class="{ 'ctx-danger': action.danger }"
+            @click="emit('hide'); action.run()"
+          >
+            <UiIcon :name="action.icon" /><span class="truncate" :title="action.label">{{ action.label }}</span>
+          </UiButton>
+        </div>
+      </div>
+    </UiFloatingSurface>
   </Teleport>
 </template>
 
 <style scoped>
 @reference '../../../tailwind.css';
-
 .lp-ctx-menu {
-  position: fixed;
-  z-index: 10000;
-  @apply [background:var(--app-panel-strong)];
-  backdrop-filter: none;
-  border: 1px solid var(--app-border-strong);
-  @apply rounded-[var(--ui-radius-card)];
-  padding: 4px 0;
-  min-width: 180px;
+  @apply fixed z-[10000] min-w-[180px] overflow-y-auto overscroll-contain p-1;
+  max-width: min(340px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  width: max-content;
 }
-
-.ctx-item {
-  padding: 8px 16px;
-  @apply text-ui-caption text-foreground cursor-pointer whitespace-nowrap;
-  transition: background 0.1s ease, color 0.1s ease;
-}
-
-.ctx-item:hover {
-  @apply [background:var(--app-accent-soft)] text-(--app-text-strong);
-}
-
-.ctx-item.ctx-danger {
-  @apply text-(--app-danger);
-}
-
-.ctx-item.ctx-danger:hover {
-  background: color-mix(in srgb, var(--app-danger) 18%, transparent);
-  @apply text-(--app-danger);
-}
-
-.ctx-divider {
-  height: 1px;
-  @apply [background:var(--app-border)];
-  margin: 4px 0;
+.ctx-section { @apply flex flex-col; }
+.ctx-section + .ctx-section { @apply mt-1 border-t border-ui-stroke pt-1; }
+.ctx-item { @apply w-full min-w-0 px-2.5 py-1.5 text-ui-body text-ui-ink; }
+.ctx-item:is(:hover, :focus-visible) { @apply bg-ui-field; }
+.ctx-item.ctx-danger { @apply text-(--app-danger); }
+.ctx-item.ctx-danger:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--app-danger) 12%, transparent);
 }
 </style>

@@ -22,7 +22,7 @@
     "test:diagram-viewport": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/diagram-viewport.test.mjs",
     "test:creative-canvas-viewport": "node --experimental-strip-types --test tests/creative-canvas-viewport.test.mjs",
     "test:ui": "node scripts/verify-ui.mjs",
-    "test:lightapps": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/lightapp*.test.mjs",
+    "test:lightapps": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/lightapp*.test.mjs tests/app-library.test.mjs",
     "test:lightapps:desktop": "electron scripts/verify-lightapps.cjs",
     "test:desktop-notifications": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/desktop-*.test.mjs",
     "test:desktop-panel": "node scripts/verify-desktop-panel.mjs",

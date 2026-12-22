@@ -84,9 +84,9 @@ test('light app file tabs keep selections private and reject stale or incompatib
   const app = { id: 'read', name: 'Analyze', surfaces: ['files'] }
   const context = { surface: 'files', fileName: 'ideas.md', type: 'md' }
   await state.openChatDocument('ideas.md', { menu: true })
-  assert.deepEqual(state.lightAppPicker, { surface: 'files', context })
+  assert.deepEqual(state.workspaceAppPicker, { surface: 'files', context })
   await state.selectLightApp({ ...app, surfaces: ['workspace'] })
-  assert.equal(state.lightAppPicker.surface, 'files')
+  assert.equal(state.workspaceAppPicker.surface, 'files')
   await state.selectLightApp(app)
   assert.equal(state.workspaceVisible, true)
   const tab = workspaceStore.tabs.value.at(-1)
@@ -96,9 +96,9 @@ test('light app file tabs keep selections private and reject stale or incompatib
   tab.state.context.text = 'private selection'
   assert.doesNotMatch(JSON.stringify(buildCurrentWorkspaceState()), /private selection|lightapp|ideas.md/)
   state.handleWorkspaceAddTab('lightapp')
-  assert.equal(state.lightAppPicker.surface, 'workspace')
+  assert.equal(state.workspaceAppPicker.surface, 'workspace')
   await state.loadConversation('room')
-  assert.equal(state.lightAppPicker, null)
+  assert.equal(state.workspaceAppPicker, null)
   await state.selectLightApp({ ...app, surfaces: ['workspace'] })
   assert.ok(!workspaceStore.tabs.value.some(item => item.kind === 'lightapp'))
 })

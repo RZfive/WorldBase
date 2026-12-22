@@ -203,6 +203,8 @@ const embeddedApps = ref(new Map<string, EmbeddedAppState>())
 const activeEmbeddedProjectId = ref<string | null>(null)
 const sourceProject = ref<Record<string, unknown> | null>(null)
 const showLaunchpad = ref(false)
+const startCreatingApp = ref(false)
+watch(showLaunchpad, open => { if (!open) startCreatingApp.value = false })
 const lightApp = shallowRef<{ id: string; context?: unknown; returnTo: MainView; fromLaunchpad: boolean } | null>(null)
 const lightAppAuthoringRequest = shallowRef<{ prompt: string } | null>(null)
 const chatSurfaceStatus = ref<ChatSurfaceStatusSummary>({
@@ -2042,6 +2044,12 @@ const titleContextTitle = computed(() => {
   return stripLeadingSymbols(chatSurfaceStatus.value.contextLabel || '')
 })
 
+function openLaunchpad (event: Event) {
+  startCreatingApp.value = (event as CustomEvent).detail?.create === true
+  showLaunchpad.value = true
+  hideDockCtx()
+}
+
 function toggleLaunchpad () {
   showLaunchpad.value = !showLaunchpad.value
   hideDockCtx()
@@ -2668,6 +2676,7 @@ function onVisibilityChangeGlobal () {
 
 onMounted(async () => {
   if (!isStandaloneProjectWindow) {
+    window.addEventListener('worldbase:open-launchpad', openLaunchpad)
     window.addEventListener('worldbase:open-lightapp', openLightApp)
     window.addEventListener('worldbase:create-lightapp', createLightApp)
     window.addEventListener('resize', refreshWindowMaximized)
@@ -2856,6 +2865,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('worldbase:open-launchpad', openLaunchpad)
   window.removeEventListener('worldbase:open-lightapp', openLightApp)
   window.removeEventListener('worldbase:create-lightapp', createLightApp)
   window.removeEventListener('resize', refreshWindowMaximized)
@@ -3090,6 +3100,7 @@ onUnmounted(() => {
 
           <Launchpad
             v-if="showLaunchpad"
+            :start-creating="startCreatingApp"
             @select="openProjectFromLaunchpad"
             @viewSource="openProjectSource"
             @optimizeInChat="optimizeProjectInChat"

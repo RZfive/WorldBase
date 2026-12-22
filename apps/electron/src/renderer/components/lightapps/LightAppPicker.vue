@@ -16,6 +16,7 @@ import DialogDescription from '../ui/dialog/DialogDescription.vue'
 import { usePageInteraction } from '../ui/page-interaction'
 import LightAppSurface from './LightAppSurface.vue'
 import { actionTag, actionInstruction, presentAction } from './action-ref'
+import { lightAppIcon as icon } from './links'
 import { authorLightApp } from './links'
 
 const props = defineProps<{ surface: 'canvas' | 'bot' | 'automation' | 'chat'; context?: unknown }>()
@@ -53,15 +54,6 @@ const groups = computed(() => {
 const current = computed(() => groups.value.find(group => group.app.id === selectedId.value) ?? groups.value[0])
 const hasCreate = computed(() => props.surface === 'chat' || canvas.value)
 
-function icon (app: LightAppSummary) {
-  const names = app.actions?.map(a => a.name) ?? []
-  if (names.includes('balance')) return 'svg:table'
-  if (names.includes('listPalettes')) return 'svg:palette'
-  if (names.includes('checkDuration')) return 'svg:layers'
-  if (names.includes('shootDays')) return 'svg:scissors'
-  if (app.format === 'headless') return 'svg:zap'
-  return app.permissions?.includes('agent.run') ? 'svg:wand' : 'svg:clipboard'
-}
 function showSelection () {
   panel.value?.querySelector('.app-choice[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }

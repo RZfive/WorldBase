@@ -101,6 +101,7 @@ const props = withDefaults(defineProps<{
   title: string;
   icon?: string;
   hideBar?: boolean;
+  compactAppBar?: boolean;
   closable?: boolean;
   allowPopups?: boolean;
   backgroundHost?: boolean;
@@ -115,6 +116,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (e: "stateChange", payload: BrowserAppStatePayload): void;
+  (e: "showAppBar"): void;
   (e: "contextMenu", payload: BrowserContextMenuPayload): void;
   (e: "contextAdd", payload: BrowserContextAddPayload): void;
   (e: "aiOperateRequest"): void;
@@ -157,8 +159,13 @@ function flash(message: string) {
   noticeTimeout = setTimeout(() => { notice.value = ""; }, 1800);
 }
 
-function focusAddress() {
+async function focusAddress() {
   if (!canInteract.value) return;
+  if (compactHome.value) {
+    emit("showAppBar");
+    await nextTick();
+    if (!canInteract.value) return;
+  }
   addressInputRef.value?.focus({ preventScroll: true });
   addressInputRef.value?.select();
 }
@@ -285,6 +292,14 @@ let diagnosticsNavigationId = 0;
 let diagnosticsNetworkClearedAt = 0;
 let diagnosticsHookInstall: { key: string; promise: Promise<void> } | null = null;
 const isAddressInputFocused = ref(false);
+// Only the initial local app page can use the entire tab. Navigation,
+// browser tools and failure recovery must keep their normal controls.
+const compactHome = computed(() => {
+  if (!props.compactAppBar || !/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(initialSrc)) return false;
+  if (activeTool.value || failedPage.value || invalidAddress.value || isAddressInputFocused.value) return false;
+  const home = initialSrc.replace(/\/$/, "");
+  return [currentUrl.value, pendingAddress.value || currentUrl.value].every(url => url === home || url === home + "/");
+});
 const addressContextMenu = reactive({
   visible: false,
   x: 0,
@@ -4163,6 +4178,7 @@ onUnmounted(() => {
   >
     <div
       v-if="!props.hideBar"
+      v-show="!compactHome"
       class="browser-view-bar"
       @contextmenu.prevent="emitShellContextMenu($event)"
     >
@@ -4177,7 +4193,7 @@ onUnmounted(() => {
       <form class="browser-view-address-form" @submit.prevent="submitAddress">
         <span class="browser-view-icon-wrap" aria-hidden="true">
           <CircleAlert v-if="invalidAddress || failedPage" class="browser-view-warning" />
-          <img v-else-if="resolvedIcon.kind === 'image'" :src="resolvedIcon.value" alt="" class="browser-view-icon-img" />
+          <img v-else-if="resolvedIcon.kind === 'image'" :src="resolvedIcon.value" alt="" class="browser-view-icon-img" @error="currentIcon = undefined" />
           <UiIconText v-else-if="resolvedIcon.value.startsWith('svg:') || resolvedIcon.value.length <= 2" :text="resolvedIcon.value" />
           <Globe v-else />
         </span>

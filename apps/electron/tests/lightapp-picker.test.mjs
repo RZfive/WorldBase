@@ -6,7 +6,7 @@ import { actionTag, actionReferences } from '../src/renderer/components/lightapp
 import { lightAppFileContext } from '../src/renderer/components/lightapps/file-context.ts'
 import { matchesLightApp, openLightApp } from '../src/renderer/components/lightapps/links.ts'
 
-const picker = await loadSetupComponent(new URL('../src/renderer/components/lightapps/WorkspaceLightAppPicker.vue', import.meta.url))
+const picker = await loadSetupComponent(new URL('../src/renderer/components/workspace/WorkspaceAppPicker.vue', import.meta.url))
 
 test('selected text stays inside the serialized context budget and excludes directory names', () => {
   assert.deepEqual(lightAppFileContext('C:\\Users\\private\\Plan.MD'), { fileName: 'Plan.MD', type: 'md', surface: 'files' })

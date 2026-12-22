@@ -123,6 +123,8 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
 
   registerWorkspaceTab({
     kind: 'lightapp',
+    // The single app picker resolves the tab kind after selection.
+    userAddable: false,
     titleKey: 'lightAppUi.title',
     descriptionKey: 'lightAppUi.workspaceHint',
     icon: PROJECT_APP_ICON,
@@ -267,8 +269,9 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
       const payloadProject = typeof payload?.projectId === 'string' ? payload.projectId : ''
       return Boolean(tabProject) && tabProject === payloadProject
     },
-    getActions: () => [
+    getActions: tab => [
       { id: 'reload', labelKey: 'chatUi.workspaceActionReload' },
+      { id: 'toggleAppBar', labelKey: tab.showAppBar ? 'appLibrary.hideToolbar' : 'appLibrary.showToolbar' },
       { id: 'copyUrl', labelKey: 'chatUi.workspaceActionCopyUrl' },
       { id: 'aiOperate', labelKey: 'chatUi.workspaceActionAiOperate' }
     ]

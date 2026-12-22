@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ApplicationMark from '../../ui/icon/ApplicationMark.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiButton from '../../ui/button/Button.vue'
 import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
@@ -208,7 +209,12 @@ async function copyUrl (): Promise<void> {
   }
 }
 
+function toggleAppBar () {
+  props.tab.showAppBar = !props.tab.showAppBar
+}
+
 defineExpose({
+  toggleAppBar,
   reload,
   copyUrl,
   aiOperate
@@ -223,6 +229,9 @@ defineExpose({
         :app-id="appId"
         :url="appUrl"
         :title="projectName"
+        :icon="tab.appIcon"
+        :compact-app-bar="!tab.showAppBar"
+        @show-app-bar="tab.showAppBar = true"
         :chat-context-actions="trackChatContext !== false"
         @state-change="handleStateChange"
         @context-add="handleContextAdd"
@@ -230,12 +239,14 @@ defineExpose({
       />
     </template>
 
-    <div v-else-if="phase === 'starting'" class="project-app-state">
-      <span class="project-app-spinner"><UiIcon name="hourglass" /></span>
+    <div v-else-if="phase === 'starting'" class="project-app-state" role="status">
+      <ApplicationMark :app-id="projectId" :icon="tab.appIcon" :size="52" />
+      <span class="launch-progress" aria-hidden="true" />
       <p>{{ $t('chatUi.projectAppStarting', { name: projectName }) }}</p>
     </div>
 
-    <div v-else class="project-app-state">
+    <div v-else class="project-app-state" role="alert">
+      <UiIcon name="alert" class="text-2xl text-(--app-danger)" />
       <p>
         {{ phase === 'missing'
           ? $t('chatUi.projectAppMissing')
@@ -269,12 +280,18 @@ defineExpose({
   justify-content: center;
   gap: 10px;
   padding: 24px;
-  @apply text-muted-foreground text-center;
+  @apply overflow-y-auto text-center text-ui-body text-ui-ink;
 }
 
-.project-app-spinner {
-  @apply text-ui-title;
+.project-app-state p { @apply m-0; }
+.launch-progress { @apply mt-2 h-1 w-32 overflow-hidden rounded-full bg-ui-field; }
+.launch-progress::before {
+  content: '';
+  @apply block h-full w-1/2 rounded-full bg-ui-primary;
+  animation: project-load 1.15s ease-in-out infinite alternate;
 }
+@keyframes project-load { to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .launch-progress::before { animation: none; } }
 
 .project-app-error {
   max-width: 80%;

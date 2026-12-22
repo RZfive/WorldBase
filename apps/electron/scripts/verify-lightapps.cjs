@@ -1,6 +1,6 @@
 // Run with Electron after building the renderer, main and Rust harness.
 // No personal projects, credentials or external model requests are used.
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, webContents } = require('electron')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -17,7 +17,7 @@ process.env.HOME = profile
 process.env.WORLDBASE_HOME = profile
 process.env.WORLDBASE_RUST_HARNESS = process.env.WORLDBASE_RUST_HARNESS || path.resolve(root, 'resources/harness/worldbase-app-server' + (process.platform === 'win32' ? '.exe' : ''))
 delete process.env.VITE_DEV_SERVER_URL
-app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND, EXCLUDE localhost')
+app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1')
 let main
 const requests = []
 let creating = false
@@ -100,7 +100,262 @@ async function snap (name) {
   if (!process.env.WB_TEST_SCREENSHOTS) return
   await pause(280)
   fs.mkdirSync(process.env.WB_TEST_SCREENSHOTS, { recursive: true })
-  fs.writeFileSync(path.join(process.env.WB_TEST_SCREENSHOTS, name + '.png'), (await main.capturePage()).resize({ width: 1180 }).toPNG())
+  fs.writeFileSync(path.join(process.env.WB_TEST_SCREENSHOTS, name + '.png'), (await main.capturePage()).resize({ width: Math.min(1180, main.getContentSize()[0]) }).toPNG())
+}
+async function exerciseLibrary () {
+  const data = app.getPath('userData')
+  assert.ok(data.startsWith(profile + path.sep))
+  const examples = [
+    { id: 'assets', name: '素材检索', framework: 'node', type: 'fullstack', template: { id: 'node-api' }, features: ['hono'], icon: 'svg:plug' },
+    { id: 'calendar', name: '拍摄排期', framework: 'nextjs', type: 'fullstack', icon: 'svg:calendar' },
+    { id: 'library', name: '镜头资料库', framework: 'nextjs', type: 'frontend', icon: 'svg:image' },
+    { id: 'reports', name: '周报汇总', framework: 'node', type: 'backend', icon: 'svg:database' }
+  ]
+  for (const entry of examples) {
+    const folder = path.join(data, 'projects', entry.id)
+    fs.mkdirSync(folder, { recursive: true })
+    if (entry.id === 'reports') {
+      entry.runtime = { type: 'api', backend: { command: 'node server.mjs' } }
+      fs.writeFileSync(path.join(folder, 'server.mjs'), `
+        import { createServer } from 'node:http'
+        createServer((_request, response) => {
+          response.writeHead(200, {'Content-Type':'text/html; charset=utf-8'})
+          response.end('<main>WorldBase service ready</main>')
+        }).listen(Number(process.env.PORT), '127.0.0.1')
+      `)
+    }
+    fs.writeFileSync(path.join(folder, '.world-meta.json'), JSON.stringify(entry))
+  }
+  const shortcut = {
+    id: 'web-references', kind: 'web', type: 'browser', url: 'https://example.test/references',
+    name: '参考资料', icon: 'svg:globe', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+  }
+  await check('window.electronAPI.saveWebApps(' + JSON.stringify([shortcut]) + ')')
+  const changed = () => check('window.dispatchEvent(new Event("worldbase:lightapps-changed"))')
+  await changed()
+  const count = selector => check('document.querySelectorAll(' + JSON.stringify(selector) + ').length')
+  const click = selector => check('document.querySelector(' + JSON.stringify(selector) + ').click()')
+  const press = key => check('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key:' + JSON.stringify(key) + ', bubbles:true, cancelable:true }))')
+  async function openMenu (selector) {
+    await check('document.querySelector(' + JSON.stringify(selector) + ').focus()')
+    await click(selector)
+    await until(() => check('document.activeElement?.matches(".lp-ctx-menu .ctx-item")'), 'menu keyboard focus')
+    assert.ok(await check(`(() => {
+      const el = document.querySelector('.lp-ctx-menu .ctx-item')
+      const b = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2))
+    })()`), 'menu is clickable')
+  }
+  await until(async () => await count('.app-tile') === 8, 'mixed library')
+  await snap('app-library')
+  for (const [kind, expected] of Object.entries({ light: 3, service: 2, fullstack: 2, web: 1, all: 8 })) {
+    await click('.library-filters [data-kind=' + kind + ']')
+    assert.equal(await count('.app-tile'), expected)
+    if (kind !== 'all') assert.equal(await count('.app-tile[data-kind=' + kind + ']'), expected)
+  }
+  const search = value => check('(() => { const input = document.querySelector(".lp-search-input"); input.value = ' + JSON.stringify(value) + '; input.dispatchEvent(new Event("input", {bubbles:true})) })()')
+  await search('localhost:3030')
+  assert.equal(await count('.lp-search-action'), 1)
+  await search('查询余额')
+  assert.equal(await count('.lp-search-action'), 0)
+  assert.equal(await count('.app-tile'), 1)
+  await openMenu('.app-tile .tile-more')
+  await press('ArrowDown')
+  assert.ok(await check('document.activeElement.innerText.includes("能力与权限")'))
+  await check('document.activeElement.click()')
+  await until(() => check('!!document.querySelector(".lightapp-details .local-data")'), 'local app data info')
+  await snap('app-storage')
+  await click('.lightapp-details [data-slot=dialog-close]')
+  await until(async () => !(await count('.lightapp-details')), 'closed detail')
+  await search('Hono')
+  assert.equal(await count('.app-tile[data-kind=service]'), 1)
+  await openMenu('.app-tile .tile-more')
+  await press('End')
+  assert.ok(await check('document.activeElement.classList.contains("ctx-danger")'))
+  await press('Escape')
+  await until(async () => !await count('.lp-ctx-menu') && await count('.app-tile') === 1, 'Escape keeps the search')
+  await search('')
+  await click('.lp-create')
+  await click('.app-creator [data-kind=service]')
+  assert.equal(await count('.app-creator .template'), 0)
+  await click('.lp-back')
+  assert.equal(await count('.app-tile'), 8)
+  await check(`(() => {
+    const source = document.querySelector('.app-tile[data-kind=light]')
+    const target = document.querySelector('.app-tile[data-kind=service]')
+    const rect = target.getBoundingClientRect()
+    const init = { bubbles:true, cancelable:true, dataTransfer:new DataTransfer(), clientX:rect.left + rect.width / 2, clientY:rect.top + rect.height / 2 }
+    source.dispatchEvent(new DragEvent('dragstart',init))
+    target.dispatchEvent(new DragEvent('dragover',init))
+    target.dispatchEvent(new DragEvent('drop',init))
+  })()`)
+  await until(async () => await count('.folder-bubble-grid > *') === 2, 'mixed folder')
+  await until(() => check('document.activeElement?.matches(".folder-bubble .folder-rename-input")'), 'name new folder')
+  assert.equal(await count('.folder-rename-input'), 1)
+  await check('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter",bubbles:true,isComposing:true}))')
+  assert.equal(await count('.folder-rename-input'), 1, 'confirming an IME candidate does not save the folder name')
+  await check(`(() => {const i=document.querySelector('.folder-rename-input'); i.value="制片工具"; i.dispatchEvent(new Event("input",{bubbles:true})); i.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"Enter"}))})()`)
+  await snap('app-folder')
+  await openMenu('.folder-item .folder-more')
+  assert.equal(await count('.lp-ctx-menu [data-icon=folder]'), 0, 'do not offer to move to current folder')
+  assert.equal(await count('.lp-ctx-menu [data-icon=arrow-up-from-line]'), 1)
+  await press('Escape')
+  await until(async () => !await count('.lp-ctx-menu') && await count('.folder-item') === 2, 'Escape keeps folder open')
+  await click('.folder-bubble-overlay')
+  await until(async () => !await count('.folder-bubble-overlay'), 'collapse folder')
+  await changed()
+  await until(async () => await count('.app-tile') === 7, 'saved folder')
+  await click('.library-filters [data-kind=service]')
+  assert.equal(await count('.app-tile[data-kind=service]'), 2)
+  assert.equal(await count('.app-tile[draggable=true]'), 0)
+  await click('.library-filters [data-kind=all]')
+  assert.equal(await count('.app-tile[data-kind=folder]'), 1)
+  await openMenu('.app-tile[data-kind=folder] .tile-more')
+  await check('document.activeElement.click()')
+  await until(() => check('document.activeElement?.matches(".app-tile .folder-rename-input")'), 'rename from the grid')
+  await check('document.activeElement.value = "临时名称"; document.activeElement.dispatchEvent(new Event("input",{bubbles:true}))')
+  await press('Escape')
+  await until(() => check('document.querySelector(".app-tile[data-kind=folder] strong")?.innerText === "制片工具"'), 'cancel inline rename')
+  const layout = await check('window.electronAPI.getLaunchpadLayout()')
+  assert.equal(layout.folders[0].name, '制片工具')
+  assert.ok(layout.folders[0].projectIds.some(id => id.startsWith('lightapp:')))
+  await click('.dock-bottom .dock-item')
+  await until(async () => !await count('.lp-overlay') && await count('.header-workspace-toggle'), 'workspace button')
+  await click('.header-workspace-toggle')
+  await until(() => count('.workspace-panel-empty-btn[data-kind=project]'), 'workspace entry')
+  assert.equal(await count('.workspace-panel-empty-btn[data-kind=lightapp]'), 0)
+  await snap('workspace-start')
+  await click('.workspace-panel-empty-btn[data-kind=project]')
+  const picker = '.workspace-app-picker'
+  await until(async () => await count(picker + ' .app-choice') === 7, 'one picker for all workspace apps')
+  assert.equal(await count(picker + ' [data-kind=web]'), 0)
+  await snap('workspace-apps')
+  assert.ok(await check('document.activeElement?.matches(".workspace-app-picker input")'), 'autofocus search')
+  assert.ok(await check('(() => {const e=document.querySelector(".workspace-app-picker");return e.scrollWidth<=e.clientWidth && e.scrollHeight<=e.clientHeight+1})()'))
+  await check('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key:"ArrowDown", bubbles:true }))')
+  assert.ok(await check('document.activeElement?.matches(".workspace-app-picker .app-choice")'))
+  await click(picker + ' .filter[data-kind=service]')
+  assert.equal(await count(picker + ' .app-choice'), 2)
+  await click(picker + ' .filter[data-kind=all]')
+  await check('(() => {const input = document.querySelector(".workspace-app-picker input"); input.focus(); input.value = "查询余额"; input.dispatchEvent(new Event("input", { bubbles:true }))})()')
+  assert.equal(await count(picker + ' .app-choice'), 1)
+  await check('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key:"Enter", bubbles:true, isComposing:true }))')
+  assert.equal(await count(picker), 1)
+  await check('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key:"Enter", bubbles:true }))')
+  await until(async () => view() && await view().executeJavaScript('document.body?.innerText.includes("摄影器材")'), 'saved budget in workspace')
+  assert.equal(await view().executeJavaScript('wb.db.get("note")'), 'saved')
+  assert.equal(await view().executeJavaScript('wb.db.get("revision")'), 2)
+  await snap('workspace-budget')
+  await click('.workspace-add-btn')
+  assert.equal(await count('.workspace-add-option[data-kind=lightapp]'), 0)
+  await click('.workspace-add-option[data-kind=project]')
+  await until(async () => await count(picker + ' .open-status') === 1, 'open tab status')
+  await click(picker + ' .app-choice')
+  await until(async () => !(await count(picker)), 'reuse tab')
+  assert.equal(await count('.workspace-tab[data-kind=lightapp]'), 1)
+  await click('.workspace-add-btn')
+  await click('.workspace-add-option[data-kind=project]')
+  await until(async () => await count(picker + ' .app-choice[data-kind=service]') === 2, 'reopen services')
+  try {
+    await check('Array.from(document.querySelectorAll(".workspace-app-picker .app-choice")).find(b=>b.innerText.includes("周报汇总")).click()')
+    const service = () => webContents.getAllWebContents().find(w => w.getType() === 'webview' && /^http:\/\/127\.0\.0\.1:/.test(w.getURL()))
+    await until(async () => service() && await service().executeJavaScript('document.querySelector("main")?.innerText === "WorldBase service ready"'), 'local Node app in a second workspace tab')
+    assert.equal(await count('.workspace-tab[data-kind=project]'), 1)
+    assert.equal(await count('.workspace-tab[data-kind=lightapp]'), 1)
+    assert.equal(await count('.workspace-tab .application-mark'), 2)
+    const barVisible = () => check('Boolean(document.querySelector(".project-app-workspace-tab .browser-view-bar")?.offsetHeight)')
+    const toggleBar = async () => {
+      await click('.workspace-actions-btn')
+      await click('.workspace-actions-option[data-action=toggleAppBar]')
+    }
+    assert.equal(await barVisible(), false)
+    await toggleBar()
+    assert.equal(await barVisible(), true)
+    await toggleBar()
+    assert.equal(await barVisible(), false)
+    await service().executeJavaScript('location.href="/details"')
+    await until(barVisible, 'navigation shows address and recovery controls')
+    await service().executeJavaScript('location.href="/"')
+    await until(async () => !await barVisible(), 'full workspace height on local app home')
+    await click('.workspace-add-btn')
+    await click('.workspace-add-option[data-kind=project]')
+    await until(async () => await count(picker + ' .status') === 1, 'service running badge')
+    await snap('workspace-running')
+    await click(picker + ' [data-slot=dialog-close]')
+    await until(async () => !await count(picker), 'close app picker')
+    await click('.workspace-tab[data-kind=project] .workspace-tab-close')
+    await until(async () => view() && await view().executeJavaScript('document.body?.innerText.includes("摄影器材")'), 'workspace reactivation')
+  } finally {
+    await check('window.electronAPI.stopProject("reports")')
+  }
+  await click('.workspace-tab .workspace-tab-close')
+  await until(async () => !view() && await count('.header-workspace-toggle[aria-pressed=false]'), 'disposed workspace app')
+  await until(async () => {
+    if (await count('.workspace-panel-empty-btn[data-kind=project]')) return true
+    if (await count('.header-workspace-toggle[aria-pressed=false]')) await click('.header-workspace-toggle')
+    return false
+  }, 'reopen closed workspace')
+  await click('.workspace-panel-empty-btn[data-kind=project]')
+  await until(() => count(picker + ' .app-choice'), 'reopen app picker')
+  await click(picker + ' footer button')
+  await until(() => count('.app-grid'), 'open launchpad from workspace')
+  console.log('[app-library] desktop data folder', data)
+}
+async function exerciseLibraryLayout () {
+  const item = {
+    name: 'Production calendar for a documentary with a very long working title',
+    description: 'Plan shoots, share schedules and estimate costs.',
+    surfaces: ['workspace', 'launchpad', 'files'], permissions: ['db'], html: '<main>Production calendar</main>'
+  }
+  await check('window.electronAPI.lightapps.save(' + JSON.stringify(item) + ')')
+  await check('window.electronAPI.saveLocalePreference("en-US")')
+  await check('window.electronAPI.saveThemePreference("light")')
+  const loaded = once(main.webContents, 'did-finish-load')
+  main.reload()
+  await loaded
+  const click = selector => check('document.querySelector(' + JSON.stringify(selector) + ').click()')
+  const exists = selector => check('!!document.querySelector(' + JSON.stringify(selector) + ')')
+  const fits = selector => check('Array.from(document.querySelectorAll(' + JSON.stringify(selector) + ')).every(el=>el.scrollWidth<=el.clientWidth+1)')
+  await until(() => exists('[data-theme=light] .dock-bottom .dock-item'), 'light desktop')
+  main.setMinimumSize(400, 460)
+  main.setSize(728, 630)
+  await click('.dock-bottom .dock-item')
+  await until(() => exists('.lp-grid-container .app-tile'), 'narrow launchpad')
+  await until(() => check('document.querySelector(".lp-filter-bar")?.innerText.includes("Services")'), 'English filters')
+  assert.ok(await fits('.lp-content, .lp-toolbar, .app-grid, .app-tile, .lp-filter-bar'))
+  await snap('app-library-narrow')
+  await click('.lp-create')
+  await click('.app-creator [data-kind=service]')
+  await snap('app-create-narrow')
+  assert.ok(await fits('.app-creator, .idea-panel, .choice, .idea-field'))
+  await click('.idea-suggestions button')
+  await click('.idea-field button')
+  await until(() => check('document.querySelector(".chat-input textarea")?.value.includes("node-api")'), 'service creation draft')
+  await click('.dock-bottom .dock-item')
+  await until(() => exists('.app-grid'), 'back to narrow launchpad')
+  await click('.lp-create')
+  await click('.app-creator [data-kind=fullstack]')
+  await click('.idea-field button')
+  await until(() => check('document.querySelector(".chat-input textarea")?.value.includes("Next.js")'), 'full-stack creation draft')
+  await click('.header-workspace-toggle')
+  await until(() => exists('.workspace-panel-empty-btn[data-kind=project]'), 'English workspace')
+  await click('.workspace-panel-empty-btn[data-kind=project]')
+  await until(() => exists('.workspace-app-picker .app-choice'), 'English app picker')
+  await snap('workspace-apps-light')
+  main.setMinimumSize(400, 460)
+  main.setSize(505, 600)
+  await until(() => check('window.innerWidth<=530'), 'compact dialog')
+  await snap('workspace-apps-narrow')
+  assert.ok(await check('Array.from(document.querySelectorAll(".app-choice .library-title strong")).some(el => el.title === ' + JSON.stringify(item.name) + ' && el.scrollWidth > el.clientWidth)'), 'long title remains available on hover')
+  assert.ok(await fits('.workspace-app-picker, .app-options, .app-choice, .library-filters'))
+  assert.ok(await check('(() => {const e=document.querySelector(".workspace-app-picker");return e.scrollHeight<=e.clientHeight+1 && getComputedStyle(e.querySelector(".app-options")).gridTemplateColumns.split(" ").length === 1})()'))
+  await click('.workspace-app-picker .create')
+  await until(() => check('document.querySelectorAll(".app-creator .choice").length === 3 && !document.querySelector(".workspace-app-picker")'), 'unfiltered creation offers all three types')
+  assert.ok(await fits('.lp-toolbar, .app-creator, .idea-field, .choice, .idea-panel'))
+  await click('.dock-bottom .dock-item')
+  await until(() => check('!document.querySelector(".lp-overlay")'), 'dismiss creation')
+  await click('.dock-bottom .dock-item')
+  await until(() => exists('.lp-grid-container .app-tile'), 'normal launchpad opens on the library again')
 }
 async function exercise () {
   assert.ok(fs.existsSync(process.env.WORLDBASE_RUST_HARNESS), 'Build worldbase-app-server first')
@@ -118,13 +373,18 @@ async function exercise () {
   main.setSize(1180, 810)
   main.webContents.on('console-message', e => { if (e.level === 'error') console.warn(e.message?.slice(0, 240)) })
   await check('document.querySelector(".dock-bottom .dock-item").click()')
-  await until(() => check('document.querySelectorAll(".lightapp-gallery .template").length===3'), 'three example templates')
+  await until(() => check('document.querySelectorAll(".app-creator .template").length===3'), 'three example templates')
   await snap('lightapp-gallery')
+  await check('(() => {const i=document.querySelector(".lp-search-input"); i.value="配色"; i.dispatchEvent(new Event("input", {bubbles:true}))})()')
+  assert.equal(await check('document.querySelectorAll(".app-creator .template").length'), 1)
+  assert.equal(await check('document.querySelector(".lp-empty")?.offsetHeight || 0'), 0)
+  await check('document.querySelector(".lp-search-box button").click()')
+  await until(() => check('document.querySelectorAll(".app-creator .template").length===3'), 'clear template search')
   const api = 'window.electronAPI.lightapps.'
   for (let i = 0; i < 3; i++) {
-    if (i) await check('document.querySelector(".lightapp-gallery header button[aria-expanded=false]").click()')
-    await until(() => check('document.querySelectorAll(".lightapp-gallery .template").length===3'), 'open template library')
-    await check('document.querySelectorAll(".lightapp-gallery .template")[' + i + '].click()')
+    if (i) await check('document.querySelector(".show-templates").click()')
+    await until(() => check('document.querySelectorAll(".app-creator .template").length===3'), 'open template library')
+    await check('document.querySelectorAll(".app-creator .template")[' + i + '].click()')
     await until(async () => view() && await view().executeJavaScript('!!document.querySelector("main h1")'), 'TSX render')
     assert.equal(await view().executeJavaScript('typeof window.electronAPI + "/" + typeof window.require'), 'undefined/undefined')
     const { apps } = await check(api + 'list()')
@@ -153,14 +413,16 @@ async function exercise () {
       await until(() => view().executeJavaScript('document.querySelectorAll("li small.good").length===3'), 'accepted edits')
     }
     if (i === 1) {
+      await view().executeJavaScript("wb.db.set('note', 'saved').then(() => wb.db.patch({ revision: 2 }))")
+      assert.equal(await view().executeJavaScript("wb.db.get('note')"), 'saved')
       await view().executeJavaScript("wb.actions.invoke('addExpense',{label:'摄影器材',amount:123.45})")
       await view().executeJavaScript('document.querySelector("header button").click()')
-      await until(() => view().executeJavaScript('document.body.innerText.includes("摄影器材")'), 'saved entry')
+      await until(() => view().executeJavaScript('document.body?.innerText.includes("摄影器材")'), 'saved entry')
     }
     if (i === 2) await view().executeJavaScript('document.querySelector("footer button").click()')
     if (i) await snap('lightapp-' + i)
     await check('document.querySelector(".lightapp-workspace header button").click()')
-    await until(async () => !view() && await check('!!document.querySelector(".lightapp-gallery .installed-app")'), 'view disposed')
+    await until(async () => !view() && await check('!!document.querySelector(".app-grid .installed-app")'), 'view disposed')
     if (i === 1) {
       const invoke = api + 'invoke(' + JSON.stringify(item.id) + ',"balance",{})'
       assert.equal((await check(invoke)).result.remaining, 5876.55)
@@ -169,11 +431,12 @@ async function exercise () {
       assert.equal((await check(invoke)).result.spent, 123.45)
     }
   }
+  await exerciseLibrary()
   const save = async app => (await check(api + 'save(' + JSON.stringify(app) + ')')).app
   const open = async (id, context) => check('window.dispatchEvent(new CustomEvent("worldbase:open-lightapp",{detail:' + JSON.stringify({ id, context }) + '}))')
   const back = async () => {
     await check('document.querySelector(".lightapp-workspace header button").click()')
-    await until(async () => !view() && await check('!!document.querySelector(".lightapp-gallery")'), 'back')
+    await until(async () => !view() && await check('!!document.querySelector(".app-grid")'), 'back')
   }
   const { apps } = await check(api + 'list()')
   const voice = apps.find(item => item.actions.some(a => a.name === 'checkDuration'))
@@ -207,7 +470,7 @@ async function exercise () {
   const portable = JSON.parse(fs.readFileSync(path.resolve(root, '../../docs/examples/shoot-days.wbapp.json'), 'utf8'))
   portable.app.id = html.id // simulate a bundle attempting an overwrite
   await check(`(() => {
-    const input = document.querySelector('.lightapp-gallery input[type=file]')
+    const input = document.querySelector('.lp-toolbar input[type=file]')
     const data = new DataTransfer()
     data.items.add(new File([${JSON.stringify(JSON.stringify(portable))}], 'example.wbapp.json'))
     input.files = data.files
@@ -215,7 +478,7 @@ async function exercise () {
   })()`)
   await until(() => check('!!document.querySelector(".confirm-import")'), 'import review')
   await check('document.querySelector(".confirm-import").click()')
-  await until(() => check('document.querySelector(".lightapp-gallery").innerText.includes("还能拍几天")'), 'import success')
+  await until(() => check('document.querySelector(".lp-grid-container").innerText.includes("还能拍几天")'), 'import success')
   const copy = (await check(api + 'list()')).apps.find(app => app.name === portable.app.name)
   assert.ok(copy && copy.id !== html.id && !view())
   await open(copy.id)
@@ -292,15 +555,16 @@ async function exercise () {
   }))
   assert.ok(selected, 'The user question and the exact light app reference must reach the model together')
   await snap('lightapp-chat')
+  await exerciseLibraryLayout()
   model.close()
-  console.log('[lightapps] PASS: templates, sandbox, consent, Agent streaming, drafts, persistence, selection, WASM, HTML, offline graphics, import, Agent creation, inline preview, chat action')
+  console.log('[lightapps] PASS: templates, sandbox, consent, Agent streaming, drafts, persistence, selection, WASM, HTML, offline graphics, import, Agent creation, inline preview, chat action, mixed app library, workspace tabs, local Node service, compact layout')
 }
 exercise().then(() => app.exit(0)).catch(async error => {
   console.error(error)
   console.error({ requests: requests.length, creating, called, queryStep })
   if (main && !main.isDestroyed()) {
     console.error(await check('document.body.innerText.slice(-1000)'))
-    console.error(await view()?.executeJavaScript('document.body.innerText.slice(0,500)'))
+    console.error(await view()?.executeJavaScript('document.body?.innerText.slice(0,500)'))
     await snap('lightapp-error')
   }
   app.exit(1)

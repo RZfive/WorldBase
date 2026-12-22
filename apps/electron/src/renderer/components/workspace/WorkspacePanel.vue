@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ChevronDown, Ellipsis, FolderOpen, Plus, X } from '@lucide/vue'
 import ChatHeaderBackdrop from '../chat/layout/ChatHeaderBackdrop.vue'
+import ApplicationMark from '../ui/icon/ApplicationMark.vue'
+import UiIcon from '../ui/icon/UiIcon.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
 import { lightAppFileContext, lightAppPickerKey } from '../lightapps/file-context'
@@ -163,6 +165,8 @@ const addableDefinitions = computed(() => {
       if (!definition.singleton) return true
       return !props.tabs.some(tab => tab.kind === definition.kind)
     })
+    .map(definition => definition.kind === 'project' ? { ...definition, titleKey: 'appLibrary.open' } : definition)
+    .sort((a, b) => Number(b.kind === 'project') - Number(a.kind === 'project'))
 })
 
 const startEntries = computed(() => addableDefinitions.value.map(definition => ({
@@ -686,7 +690,8 @@ watch(
               @click="emit('activateTab', tab.id)"
               @keydown="onTabKeydown($event, index)"
             >
-              <svg class="workspace-tab-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="getTabDefinition(tab)?.icon || ''"></svg>
+              <ApplicationMark v-if="tab.appIcon" :icon="tab.appIcon" :size="18" />
+              <svg v-else class="workspace-tab-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="getTabDefinition(tab)?.icon || ''"></svg>
               <span class="workspace-tab-label">{{ getTabLabel(tab) }}</span>
               <span v-if="tab.kind === 'subagents' && tab.id !== activeTabId && taskProgress?.active" class="workspace-task-count">
                 <span aria-hidden="true">{{ taskProgress.count.completed }}/{{ taskProgress.total }}</span>
@@ -763,11 +768,12 @@ watch(
               <UiButton variant="ghost" size="row"
                 v-for="definition in addableDefinitions"
                 :key="definition.kind"
-                class="workspace-add-option"
+                class="workspace-add-option" :data-kind="definition.kind"
                 type="button"
                 @click="handleAddTab(definition.kind)"
               >
-                <svg class="workspace-add-option-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="definition.icon"></svg>
+                <UiIcon v-if="definition.kind === 'project'" name="layers" class="workspace-add-option-icon" />
+                <svg v-else class="workspace-add-option-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="definition.icon"></svg>
                 <span>{{ t(definition.titleKey) }}</span>
               </UiButton>
             </div>
@@ -798,7 +804,7 @@ watch(
               <UiButton variant="ghost" size="row"
                 v-for="action in activeTabActions"
                 :key="action.id"
-                class="workspace-actions-option"
+                class="workspace-actions-option" :data-action="action.id"
                 type="button"
                 @mousedown.prevent
                 @click="runTabAction(action.id)"
@@ -853,7 +859,8 @@ watch(
                 @click="handleAddTab(entry.kind)"
               >
                 <span class="workspace-entry-glyph">
-                  <svg class="workspace-panel-empty-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="entry.icon"></svg>
+                  <UiIcon v-if="entry.kind === 'project'" name="layers" class="workspace-panel-empty-icon" />
+                  <svg v-else class="workspace-panel-empty-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="entry.icon"></svg>
                 </span>
                 <span class="workspace-entry-copy">
                   <span class="workspace-entry-label">{{ t(entry.titleKey) }}</span>
@@ -1303,11 +1310,8 @@ watch(
   z-index: 21;
   min-width: 180px;
   padding: 5px;
-  @apply rounded-md;
-  border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 97%, transparent);
-  backdrop-filter: none;
-  box-shadow: none;
+  @apply rounded-[var(--ui-radius-panel)];
+  border: 1px solid var(--ui-stroke);
 }
 
 .workspace-add-option {
@@ -1319,6 +1323,10 @@ watch(
   @apply cursor-pointer;
 }
 
+.workspace-add-option[data-kind=project] {
+  @apply mb-1 bg-(--app-accent-soft) font-medium text-ui-accent;
+}
+.workspace-add-option[data-kind=project]:hover { @apply bg-ui-field-hover; }
 .workspace-add-option-icon {
   width: 16px;
   height: 16px;
@@ -1401,6 +1409,16 @@ watch(
   background: var(--ui-field-hover);
 }
 
+.workspace-panel-empty-btn[data-kind=project] {
+  background: linear-gradient(115deg, var(--app-accent-soft), var(--ui-field));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent-ink) 22%, transparent);
+}
+.workspace-panel-empty-btn[data-kind=project]:is(:hover, :focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--ui-accent-ink);
+}
+.workspace-panel-empty-btn[data-kind=project] .workspace-entry-glyph {
+  @apply bg-ui-primary text-primary-foreground;
+}
 .workspace-entry-glyph {
   display: grid;
   place-items: center;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { LightAppSource, LightAppSummary } from '../../../shared/lightapps'
 import { downloadDataUrlFile } from '../chat/export-utils'
@@ -9,12 +9,14 @@ import Dialog from '../ui/dialog/Dialog.vue'
 import DialogContent from '../ui/dialog/DialogContent.vue'
 import DialogTitle from '../ui/dialog/DialogTitle.vue'
 import DialogDescription from '../ui/dialog/DialogDescription.vue'
+import { presentAction } from './action-ref'
 import { authorLightApp } from './links'
 import { lightAppSourceOnly, makeLightAppBundle } from './bundle'
 
 const props = defineProps<{ app: LightAppSummary | LightAppSource; importing?: boolean }>()
 const emit = defineEmits<{ close: []; deleted: []; imported: [app: LightAppSummary] }>()
-const { t, te } = useI18n()
+const { t, te, locale } = useI18n()
+const actions = computed(() => props.app.actions?.map(action => presentAction(action, t, locale.value.startsWith('zh'))))
 const confirm = ref(false)
 const busy = ref(false)
 const error = ref('')
@@ -79,10 +81,15 @@ async function perform (operation: 'import' | 'export' | 'delete') {
         <p v-if="importing" class="m-0 rounded-[var(--ui-radius-sm)] bg-ui-field px-3 py-2 text-ui-body">{{ t('lightAppUi.importHint') }}</p>
         <section>
           <h3 class="mb-2 flex items-center gap-2 text-ui-section font-semibold"><UiIcon name="zap" />{{ t('lightAppUi.actions') }}</h3>
-          <div v-for="action in app.actions" :key="action.name" class="mb-1 rounded-[var(--ui-radius-sm)] bg-ui-surface px-3 py-2">
-            <code>{{ action.name }}</code>
-            <span v-if="action.mutates" class="ml-2 text-ui-caption text-(--app-danger)">{{ t('lightAppUi.writes') }}</span>
-            <div class="text-ui-caption text-ui-muted">{{ action.description }}</div>
+          <div v-for="row in actions" :key="row.action.name" class="mb-1 rounded-[var(--ui-radius-sm)] bg-ui-surface px-3 py-2">
+            <div class="flex flex-wrap items-center gap-2 text-ui-body">
+              <strong class="font-medium">{{ row.title }}</strong>
+              <code v-if="row.title !== row.action.name" class="text-ui-caption text-ui-muted">{{ row.action.name }}</code>
+              <span class="ml-auto text-ui-caption" :class="row.action.mutates ? 'text-(--app-danger)' : 'text-ui-muted'">
+                {{ t(row.action.mutates ? 'lightAppUi.writes' : 'lightAppUi.actionPicker.read') }}
+              </span>
+            </div>
+            <div v-if="row.description" class="text-ui-caption text-ui-muted" :title="row.action.description">{{ row.description }}</div>
           </div>
           <span v-if="!app.actions?.length" class="text-ui-caption text-ui-muted">{{ t('lightAppUi.noActions') }}</span>
         </section>
@@ -93,6 +100,10 @@ async function perform (operation: 'import' | 'export' | 'delete') {
             <code class="text-ui-caption text-ui-muted">{{ permission }}</code>
           </div>
           <span v-if="!app.permissions?.length" class="text-ui-caption text-ui-muted">{{ t('lightAppUi.noPermissions') }}</span>
+        </section>
+        <section v-if="app.permissions?.includes('db') || app.actions?.some(action => action.mutates)" class="local-data rounded-[var(--ui-radius-control)] bg-ui-field p-3">
+          <h3 class="mb-1 flex items-center gap-2 text-ui-body font-semibold"><UiIcon name="database" />{{ t('appLibrary.localData') }}</h3>
+          <p class="m-0 text-ui-caption text-ui-muted">{{ t('appLibrary.storage') }}</p>
         </section>
         <section v-if="app.surfaces?.length">
           <h3 class="mb-2 text-ui-section font-semibold">{{ t('lightAppUi.surfaces') }}</h3>

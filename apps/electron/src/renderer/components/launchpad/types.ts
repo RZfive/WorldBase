@@ -1,3 +1,5 @@
+import type { LightAppSummary } from '../../../shared/lightapps'
+
 export interface ProjectRuntime {
   status?: string
   port?: number
@@ -10,6 +12,9 @@ export interface Project {
   icon?: string
   kind?: 'project' | 'web'
   url?: string
+  description?: string
+  framework?: string
+  lightApp?: LightAppSummary
   createdAt?: string
   updatedAt?: string
   runtime?: ProjectRuntime

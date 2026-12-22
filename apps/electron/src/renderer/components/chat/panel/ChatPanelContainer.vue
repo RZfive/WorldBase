@@ -1,9 +1,5 @@
 <script setup lang="ts">
-import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { providePageInteraction } from '../../ui/page-interaction'
-import ApplicationMark from '../../ui/icon/ApplicationMark.vue'
-import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
-import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
 import UiButtonGroup from '../../ui/button-group/ButtonGroup.vue'
 import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
@@ -42,7 +38,10 @@ import QuickAskPopover from '../layout/QuickAskPopover.vue'
 import { generateId } from './message-blocks'
 import type { ProjectOpenTarget } from '../../../../shared/project-open-targets.js'
 import WorkspacePanel from '../../workspace/WorkspacePanel.vue'
-import WorkspaceLightAppPicker from '../../lightapps/WorkspaceLightAppPicker.vue'
+import WorkspaceAppPicker from '../../workspace/WorkspaceAppPicker.vue'
+import { lightAppIcon } from '../../lightapps/links'
+import { libraryIcons, libraryKind } from '../../launchpad/library'
+import type { Project as LibraryProject } from '../../launchpad/types'
 import { lightAppFileContext, lightAppPickerKey, supportsLightAppSurface, type LightAppFileContext } from '../../lightapps/file-context'
 import type { LightAppSummary } from '../../../../shared/lightapps'
 import { provideSubagentWorkspace, type SubagentSource } from '../../workspace/subagent-workspace'
@@ -368,7 +367,11 @@ const goalMode = computed(() => longTermGoalWorkspaceActive.value || Boolean(cur
 const conversationReady = computed(() => conversationDetailState.value !== 'loading' && conversationDetailState.value !== 'error')
 const workspaceAvailable = computed(() => !goalMode.value && conversationReady.value && !isOnlineGroupConversation.value)
 const workspaceVisible = computed(() => workspaceAvailable.value && workspaceStore.visible.value)
-const lightAppPicker = ref<{ surface: 'workspace' | 'files'; context?: LightAppFileContext } | null>(null)
+const workspaceAppPicker = ref<{
+  surface: 'workspace' | 'files' | 'coding'
+  context?: LightAppFileContext
+  initialFilter?: 'light'
+} | null>(null)
 const groupMembersPanelVisible = computed(() => (
   !goalMode.value && isGroupConversation.value && Boolean(currentGroupDefinition.value) && !workspaceVisible.value
 ))
@@ -1582,11 +1585,10 @@ async function animateWindowWidthRecovery (targetWidth: number): Promise<void> {
 // A window resize or file picker can finish after navigation, including a
 // round trip back to the original id. Release the new view immediately.
 watch(navigationVersion, () => {
-  lightAppPicker.value = null
+  workspaceAppPicker.value = null
   isOpeningWorkspace.value = false
   isClosingWorkspace.value = false
   chatWindowWidthBeforeWorkspace.value = null
-  closeProjectPicker()
 }, { flush: 'sync' })
 
 async function openWorkspace (): Promise<void> {
@@ -1716,16 +1718,19 @@ function ensureCodingDiffTab (conversationId: string): void {
 
 function chooseLightApp (context?: LightAppFileContext) {
   if (!pageInteractive.value || !workspaceAvailable.value) return
-  lightAppPicker.value = context ? { surface: 'files', context } : { surface: 'workspace' }
+  workspaceAppPicker.value = context ? { surface: 'files', context } : { surface: 'workspace', initialFilter: 'light' }
 }
 provide(lightAppPickerKey, chooseLightApp)
 
 async function selectLightApp (app: LightAppSummary) {
-  const picker = lightAppPicker.value
-  if (!picker || !pageInteractive.value || !workspaceAvailable.value || !supportsLightAppSurface(app, picker.surface)) return
-  lightAppPicker.value = null
+  const picker = workspaceAppPicker.value
+  if (!picker || picker.surface === 'coding' || !pageInteractive.value || !workspaceAvailable.value || !supportsLightAppSurface(app, picker.surface)) return
+  workspaceAppPicker.value = null
   const result = ensureWorkspaceTab('lightapp', { appId: app.id, context: picker.context })
-  if (result) result.tab.title = app.name
+  if (result) {
+    result.tab.title = app.name
+    result.tab.appIcon = lightAppIcon(app)
+  }
   await revealWorkspaceTab(result)
 }
 
@@ -1915,6 +1920,7 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
       const name = typeof payload?.name === 'string' && payload.name.trim() ? payload.name.trim() : ''
       const result = ensureWorkspaceTab('project', { projectId, ...(name ? { name } : {}) })
       if (result && name) result.tab.title = name
+      if (result && typeof payload?.appIcon === 'string') result.tab.appIcon = payload.appIcon
       const activeId = currentConversationId.value
       await revealWorkspaceTab(result)
       // Auto-ownership (R3b): an unassigned conversation that opens a project
@@ -1924,8 +1930,8 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
       }
       return
     }
-    // No target project: let the user pick from the developed-app catalog.
-    await openProjectPicker()
+    // The generic app entry covers projects and workspace-capable light apps.
+    openProjectPicker()
     return
   }
 
@@ -2033,31 +2039,10 @@ async function openChatDocument (path: string, options: FileLinkOptions = {}): P
   }
 }
 
-interface ProjectPickerEntry {
-  id: string
-  name: string
-  type?: string
-  icon?: string
-}
-
-const projectPicker = reactive({
-  visible: false,
-  loading: false,
-  error: '',
-  purpose: 'open' as 'open' | 'coding',
-  entries: [] as ProjectPickerEntry[]
-})
-
-function closeProjectPicker (): void {
-  projectPicker.visible = false
-  projectPicker.purpose = 'open'
-}
-
 watch(pageInteractive, interactive => {
   if (interactive) return
-  lightAppPicker.value = null
+  workspaceAppPicker.value = null
   handleCloseQuickAsk()
-  closeProjectPicker()
   groupSettingsOpen.value = false
   localGroupSettingsOpen.value = false
   groupProfileOpen.value = false
@@ -2069,44 +2054,21 @@ async function handleAuthModeChange (mode: Parameters<typeof updateAuthMode>[0])
   if (pageInteractive.value) await updateAuthMode(mode)
 }
 
-async function openProjectPicker (purpose: 'open' | 'coding' = 'open'): Promise<void> {
-  projectPicker.visible = true
-  projectPicker.purpose = purpose
-  projectPicker.error = ''
-  if (projectPicker.entries.length > 0) return
-
-  projectPicker.loading = true
-  try {
-    const projects = await window.electronAPI?.listProjects() || []
-    projectPicker.entries = projects
-      .filter(project => typeof project?.id === 'string' && project.id)
-      .map(project => ({
-        id: String(project.id),
-        name: typeof project.name === 'string' && project.name.trim() ? project.name : String(project.id),
-        type: typeof project.type === 'string' ? project.type : undefined,
-        icon: typeof project.icon === 'string' ? project.icon : undefined
-      }))
-    if (projectPicker.entries.length === 0) {
-      projectPicker.error = t('chatUi.projectPickerEmpty')
-    }
-  } catch (error) {
-    projectPicker.error = error instanceof Error ? error.message : String(error)
-  } finally {
-    projectPicker.loading = false
-  }
+function openProjectPicker (purpose: 'open' | 'coding' = 'open'): void {
+  if (!pageInteractive.value || !workspaceAvailable.value) return
+  workspaceAppPicker.value = { surface: purpose === 'coding' ? 'coding' : 'workspace' }
 }
 
-function pickProject (entry: ProjectPickerEntry): void {
-  const purpose = projectPicker.purpose
-  projectPicker.visible = false
-  projectPicker.purpose = 'open'
-  if (purpose === 'coding') {
-    targetProjectId.value = entry.id
-    void openWorkspaceTab('project', { projectId: entry.id, name: entry.name })
-    void sendMessage()
-    return
-  }
-  void openWorkspaceTab('project', { projectId: entry.id, name: entry.name })
+function pickProject (entry: LibraryProject): void {
+  const picker = workspaceAppPicker.value
+  if (!picker || picker.surface === 'files' || entry.lightApp || entry.kind === 'web' ||
+    !pageInteractive.value || !workspaceAvailable.value) return
+  workspaceAppPicker.value = null
+  if (picker.surface === 'coding') targetProjectId.value = entry.id
+  void openWorkspaceTab('project', {
+    projectId: entry.id, name: entry.name || entry.id, appIcon: entry.icon || 'svg:' + libraryIcons[libraryKind(entry)]
+  })
+  if (picker.surface === 'coding') void sendMessage()
 }
 
 function getDocumentTabsForRunContext (): WorkspaceTabInstance[] {
@@ -3032,34 +2994,6 @@ watch(
             @ask="handleQuickAskFlight"
           />
 
-          <UiPageTeleport>
-            <UiDialogFrame :escape-dismiss="false" :open="Boolean(projectPicker.visible)" @close="closeProjectPicker"><template #title v-if="projectPicker.visible">WorldBase</template><div v-if="projectPicker.visible" class="project-picker-backdrop" @click="closeProjectPicker">
-              <UiDialogSurface><div class="project-picker" role="dialog" @click.stop>
-                <p class="project-picker-title">
-                  {{ projectPicker.purpose === 'coding'
-                    ? $t('chatUi.projectPickerCodingTitle')
-                    : $t('chatUi.projectPickerTitle') }}
-                </p>
-                <div v-if="projectPicker.loading" class="project-picker-hint">{{ $t('chatUi.projectPickerLoading') }}</div>
-                <div v-else-if="projectPicker.error" class="project-picker-hint project-picker-error">{{ projectPicker.error }}</div>
-                <div v-else class="project-picker-list">
-                  <UiButton variant="ghost" size="row"
-                    v-for="entry in projectPicker.entries"
-                    :key="entry.id"
-                    class="project-picker-option"
-                    type="button"
-                    @click="pickProject(entry)"
-                  >
-                    <ApplicationMark :app-id="entry.id" :type="entry.type" :icon="entry.icon" :size="26" />
-                    <span class="project-picker-name">{{ entry.name }}</span>
-                  </UiButton>
-                </div>
-                <UiButton variant="ghost" size="icon-sm" class="project-picker-close" type="button" @click="closeProjectPicker">
-                  {{ $t('common.cancel') }}
-                </UiButton>
-              </div></UiDialogSurface>
-            </div></UiDialogFrame>
-          </UiPageTeleport>
         </template>
       </div>
 
@@ -3128,9 +3062,10 @@ watch(
       />
       </div>
 
-      <WorkspaceLightAppPicker
-        v-if="lightAppPicker" v-bind="lightAppPicker"
-        @close="lightAppPicker = null" @select="selectLightApp"
+      <WorkspaceAppPicker
+        v-if="workspaceAppPicker" :key="workspaceAppPicker.surface" v-bind="workspaceAppPicker"
+        :tabs="workspaceStore.tabs.value" @close="workspaceAppPicker = null"
+        @select="selectLightApp" @project="pickProject"
       />
       <WorkspacePanel
         class="chat-panel-workspace"
@@ -3730,70 +3665,6 @@ watch(
 .chat-main {
   min-width: var(--chat-main-protected-min-width, 360px);
   flex-shrink: 0;
-}
-
-.project-picker-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 4000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(15, 23, 42, 0.32);
-}
-
-.project-picker {
-  width: min(360px, 86vw);
-  max-height: min(420px, 70vh);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 16px;
-  border: 1px solid var(--app-border);
-  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel)];
-  box-shadow: none;
-}
-
-.project-picker-title {
-  margin: 0;
-  @apply text-(--app-text-strong) text-ui-caption font-bold;
-}
-
-.project-picker-hint {
-  @apply text-muted-foreground text-ui-caption;
-  padding: 8px 2px;
-}
-
-.project-picker-error {
-  overflow-wrap: anywhere;
-}
-
-.project-picker-list {
-  min-height: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  overflow-y: auto;
-}
-
-.project-picker-option {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
-  @apply cursor-pointer;
-}
-
-.project-picker-name {
-  min-width: 0;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
-}
-
-.project-picker-close {
-  align-self: flex-end;
-  @apply cursor-pointer;
 }
 
 .conversation-sidebar-capsule-wrap .conversation-sidebar-capsule,

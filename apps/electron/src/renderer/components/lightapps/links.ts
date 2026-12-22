@@ -35,3 +35,13 @@ export function matchesLightApp (app: LightAppSummary, query: string): boolean {
   return !needle || [app.name, app.description, ...(app.actions ?? []).flatMap(action => [action.name, action.description])]
     .some(text => text?.toLowerCase().includes(needle))
 }
+
+export function lightAppIcon (app: LightAppSummary) {
+  const names = app.actions?.map(a => a.name) ?? []
+  if (names.includes('balance')) return 'svg:table'
+  if (names.includes('listPalettes')) return 'svg:palette'
+  if (names.includes('checkDuration')) return 'svg:layers'
+  if (names.includes('shootDays')) return 'svg:scissors'
+  if (app.format === 'headless') return 'svg:zap'
+  return app.permissions?.includes('agent.run') ? 'svg:wand' : 'svg:clipboard'
+}
