@@ -212,7 +212,7 @@ function confirmDelete () {
   transition: opacity 140ms ease, background-color 140ms ease;
 }
 
-.conversation-title:is(:hover, :focus-visible, [data-state=open])::before { opacity: 1; }
+.conversation-title:is(:hover, :focus-visible, [data-state=open])::before { opacity: 0.65; }
 .conversation-title[data-state=open]::before { background: color-mix(in srgb, var(--ui-field) 66%, transparent); }
 .title-chevron { transition: transform 150ms ease; }
 .conversation-title[data-state=open] .title-chevron { transform: rotate(180deg); }
