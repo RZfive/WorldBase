@@ -1538,6 +1538,7 @@ async function handleRustPermissionRequest (request: RustPermissionRequest): Pro
   if (!win || win.isDestroyed() || win.webContents.isDestroyed() || request.signal?.aborted) return false
   const session = activeChatSessions.get(request.sessionId)
   if (session && (session.senderId !== win.webContents.id || session.conversationId !== request.conversationId)) return false
+  if (request.windowsElevation && !request.argsSummary.trim()) return false
   const computerApproval = computerToolApproval(request.toolName, request.argsSummary)
   return await waitForToolAuthorization({
     win,
@@ -1545,8 +1546,11 @@ async function handleRustPermissionRequest (request: RustPermissionRequest): Pro
       requestId: request.requestId,
       conversationId: request.conversationId,
       sessionId: request.sessionId,
-      title: computerApproval?.title ?? t('mainDialog.permissionToolAuthTitle', { toolName: request.toolName }),
-      detail: computerApproval?.detail ?? request.argsSummary,
+      windowsElevation: request.windowsElevation,
+      title: request.windowsElevation
+        ? t('mainDialog.permissionWindowsElevationTitle')
+        : computerApproval?.title ?? t('mainDialog.permissionToolAuthTitle', { toolName: request.toolName }),
+      detail: request.windowsElevation ? request.argsSummary : computerApproval?.detail ?? request.argsSummary,
       reviewStatus: request.reviewStatus
     },
     signal: request.signal,

@@ -681,7 +681,8 @@ mod permission_modes {
                 text: "Checking the requested changes.".into(),
                 tool_calls: calls
                     .into_iter()
-                    .map(|(name, args)| (format!("id-{name}"), name.to_owned(), args))
+                    .enumerate()
+                    .map(|(i, (name, args))| (format!("id-{name}-{i}"), name.to_owned(), args))
                     .collect(),
                 stream_in_chunks: false,
             }];
@@ -800,14 +801,39 @@ mod permission_modes {
                 args_summary,
                 review_status,
                 managed,
+                windows_elevation,
             } = event
             else {
                 panic!("expected a document request, got {event:?}")
             };
             assert_eq!(tool_name, "doc_write");
+            assert!(!windows_elevation);
             assert!(args_summary.contains('…'));
             assert_eq!(review_status.as_deref(), expected);
             assert_eq!(managed, managed_by_harness);
+            assert!(!self.hub.workspace.join("notes.md").exists());
+            request_id
+        }
+
+        async fn elevation_request(&mut self, command: &str, managed_by_harness: bool) -> String {
+            let event = self.next().await;
+            let EventKind::PermissionRequest {
+                request_id,
+                tool_name,
+                args_summary,
+                review_status,
+                managed,
+                windows_elevation,
+            } = event
+            else {
+                panic!("expected a Windows elevation request, got {event:?}")
+            };
+            assert_eq!(tool_name, "run_shell_command");
+            assert!(windows_elevation);
+            assert_eq!(managed, managed_by_harness);
+            assert_eq!(review_status.as_deref(), Some("manual"));
+            assert!(args_summary.contains(command), "{args_summary}");
+            assert_eq!(self.model.calls.lock().unwrap().len(), 1);
             assert!(!self.hub.workspace.join("notes.md").exists());
             request_id
         }
@@ -980,6 +1006,45 @@ mod permission_modes {
                     .trim(),
                 "shell-reviewed"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn windows_elevation_always_waits_for_a_person_even_after_switching_to_auto() {
+        // The command would normally be safe. Keep its target beyond the
+        // ordinary argument preview so a truncated approval card fails here.
+        let command = format!("echo {} > notes.md", "文".repeat(200));
+        for mode in [Some("auto"), Some("review"), Some("strict"), None] {
+            let mut chat = Session::start(
+                "electron",
+                mode,
+                None,
+                vec![
+                    (
+                        "run_shell_command",
+                        json!({"command": command, "run_as_admin": true}),
+                    ),
+                    // A second attempt in the same turn must not reopen the
+                    // prompt or allow an approved-looking variant to run.
+                    (
+                        "run_shell_command",
+                        json!({"command":"echo again > notes.md", "run_as_admin":true}),
+                    ),
+                ],
+            )
+            .await;
+            let id = chat.elevation_request(&command, mode.is_some()).await;
+            if mode == Some("strict") {
+                assert!(chat.switch("auto").await);
+                assert_eq!(chat.elevation_request(&command, true).await, id);
+            }
+            assert!(chat.respond(&id, false).await);
+            if mode.is_some() {
+                chat.resolved(&id, false).await;
+            }
+            // Only the initial chat and final response should reach the model.
+            chat.finish(false, 2).await;
+            assert!(!chat.respond(&id, true).await);
         }
     }
 

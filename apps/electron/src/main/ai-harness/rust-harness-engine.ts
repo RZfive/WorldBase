@@ -1216,7 +1216,7 @@ function frameToStreamEvent (frame: RustEventFrame, assistantContent: MessageCon
     case 'permission_request':
       // The authorization card already records the safe action title in the
       // active tool's progress. Older app-servers also send literal input here.
-      if (isComputerTool(frame.toolName) || generatedMediaKind(stringValue(frame.toolName))) return null
+      if (frame.windowsElevation === true || isComputerTool(frame.toolName) || generatedMediaKind(stringValue(frame.toolName))) return null
       return {
         type: 'progress',
         stage: 'permission',

@@ -167,6 +167,10 @@ pub enum EventKind {
         managed: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review_status: Option<String>,
+        /// Windows administrator requests must be answered by a person, even
+        /// when the host handles an unmanaged request in automatic mode.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        windows_elevation: bool,
     },
     PermissionResolved {
         request_id: String,
@@ -576,6 +580,18 @@ mod tests {
             EventKind::PermissionRequest {
                 managed: true,
                 review_status: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(event).unwrap(), wire);
+
+        wire["windowsElevation"] = Value::Bool(true);
+        wire["reviewStatus"] = Value::String("manual".into());
+        let event: EventKind = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(
+            event,
+            EventKind::PermissionRequest {
+                windows_elevation: true,
                 ..
             }
         ));

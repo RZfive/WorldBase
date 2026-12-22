@@ -160,6 +160,9 @@ pub struct RunHandle {
     /// Internal depth for Rust-native `spawn_subagents` recursion. Root runs
     /// start at zero and spawned children are capped in core.
     pub subagent_nesting_depth: u8,
+    /// A rejected administrator request cannot be retried via a different
+    /// shell or terminal during the same turn.
+    pub windows_elevation_declined: bool,
     /// Interactive root chats can delegate permission decisions to the harness.
     pub approval: Option<crate::approval_review::ApprovalSession>,
 }
@@ -1162,6 +1165,7 @@ mod tests {
                 context: ChatRunContext::default(),
                 group_collaboration: None,
                 subagent_nesting_depth: 0,
+                windows_elevation_declined: false,
                 approval: None,
             },
         );

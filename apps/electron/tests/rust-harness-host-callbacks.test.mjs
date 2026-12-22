@@ -1832,6 +1832,33 @@ test('managed requests reuse a single card and never echo a Rust resolution, eve
   assert.deepEqual(replies, [{ method: 'chat.respond', params: { requestId: 'human', allow: false } }])
 })
 
+test('automatic sessions require a human reply to each elevation and unmanaged manual request', async () => {
+  const requests = []
+  const replies = []
+  const client = permissionClient(request => new Promise(resolve => requests.push({ request, resolve })))
+  client.sessionAuthModes.set('s', 'auto')
+  client.callRunning = async (method, params) => { replies.push({ method, params }) }
+  const argsSummary = 'Start-Process msiexec -Verb RunAs\n' + 'a'.repeat(500)
+  for (const [requestId, flags, allow] of [
+    ['managed', { windowsElevation: true, managed: true, reviewStatus: 'manual' }, true],
+    ['legacy', { windowsElevation: true }, false],
+    ['manual', { reviewStatus: 'manual' }, false]
+  ]) {
+    const pending = client.handlePermissionRequest({
+      kind: 'permission_request', requestId, toolName: 'run_shell_command', argsSummary, ...flags
+    }, 's')
+    assert.deepEqual(replies, [])
+    const { request, resolve } = requests.shift()
+    assert.equal(request.reviewStatus, 'manual')
+    assert.equal(request.windowsElevation, flags.windowsElevation)
+    assert.equal(request.argsSummary, argsSummary)
+    resolve(allow)
+    await pending
+    assert.deepEqual(replies.splice(0), [{ method: 'chat.respond', params: { requestId, allow } }])
+  }
+  client.dispose()
+})
+
 test('managed requests close on stop, terminal frames and harness exit without late replies', async () => {
   for (const end of ['stop', 'done', 'error', 'dispose', 'exit']) {
     const statuses = []
@@ -2931,6 +2958,23 @@ test('image handoff wakes the native queue while chat receives only the local re
   assert.deepEqual(events.find(event => event.type === 'tool_end'), {
     type: 'tool_end', name, callId: 'draw', media: [{ kind: 'image', status: 'queued', id: 'studio-queue-1' }]
   })
+})
+
+test('the full Windows elevation prompt stays out of permission progress', async () => {
+  const client = {
+    ...createNativeToolClient(),
+    async chatStream (_sessionId, _conversationId, _text, _options, onFrame) {
+      onFrame({ kind: 'permission_request', toolName: 'run_shell_command', windowsElevation: true, argsSummary: 'PRIVATE_COMMAND' })
+      onFrame({ kind: 'done', stopReason: 'completed' })
+      return { streamId: 'elevation' }
+    }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const events = []
+  for await (const event of engine.chatStream([{ role: 'user', content: 'run' }], (...args) => events.push(args))) {
+    events.push(toRendererStreamEvent(event))
+  }
+  assert.doesNotMatch(JSON.stringify(events), /PRIVATE_COMMAND/)
 })
 
 test('desktop input and observation IDs stay out of approval progress and tool summaries', async () => {

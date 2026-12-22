@@ -159,6 +159,10 @@ test('review updates stay in queue order and only the host settles a competing m
   assert.equal(state.currentPendingAuthRequest.value.requestId, 'second')
   state.handleAuthResolution({ requestId: 'second', approved: false })
   assert.equal(state.currentPendingAuthCount.value, 0)
+  // A Windows command without a matching conversation cannot be reviewed.
+  state.handleAuthRequest({ ...request, requestId: 'orphan', sessionId: 'closed', windowsElevation: true, reviewStatus: 'manual' })
+  assert.deepEqual(submitted.at(-1), ['orphan', false])
+  assert.equal(state.currentPendingAuthCount.value, 0)
 })
 
 test('a room directory request enters the normal permission queue without altering the transcript', context => {

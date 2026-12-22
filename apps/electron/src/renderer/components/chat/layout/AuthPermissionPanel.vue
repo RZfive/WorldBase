@@ -22,7 +22,10 @@ const detailId = useId()
 const localExpanded = ref(true)
 const collapsed = computed(() => !(props.expanded ?? localExpanded.value))
 const translatedTitle = computed(() => translateAuthTitle(props.request.title, t))
-const translatedDetail = computed(() => translateAuthDetail(props.request.detail, t))
+// A line in a command can look like a translatable permission label.
+const translatedDetail = computed(() => props.request.windowsElevation
+  ? props.request.detail
+  : translateAuthDetail(props.request.detail, t))
 const reviewing = computed(() => props.request.reviewStatus === 'reviewing')
 const statusLabel = computed(() => t(reviewing.value ? 'chatUi.authReviewing'
   : props.request.reviewStatus === 'manual' ? 'chatUi.authReviewManual' : 'chatUi.waitingAuth'))
@@ -74,6 +77,9 @@ function toggleCollapsed (): void {
       <div v-if="!collapsed" :id="detailId" class="task-detail auth-detail">
         <div :key="'details-' + props.request.requestId" class="auth-detail-body" tabindex="0">
           <div class="auth-detail-title">{{ translatedTitle }}</div>
+          <p v-if="props.request.windowsElevation" class="mt-2 text-ui-caption text-muted-foreground">
+            {{ $t('mainDialog.permissionWindowsElevationHint') }}
+          </p>
           <pre v-if="translatedDetail">{{ translatedDetail }}</pre>
         </div>
         <!-- A review can resolve between pointerdown and click. Replace the
@@ -84,7 +90,7 @@ function toggleCollapsed (): void {
             {{ $t('chatUi.deny') }}
           </UiButton>
           <UiButton variant="default" size="sm" class="auth-btn allow" type="button" @click="approve">
-            {{ $t('chatUi.allowExecution') }}
+            {{ $t(props.request.windowsElevation ? 'mainDialog.permissionWindowsElevationAllow' : 'chatUi.allowExecution') }}
           </UiButton>
         </div>
       </div>

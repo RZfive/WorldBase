@@ -3,6 +3,8 @@
 //! These tools preserve the public Electron contracts so prompts and persisted
 //! tool calls continue to work while the underlying services migrate to Rust.
 
+mod windows_admin;
+
 use crate::host_tools::{interact_page_actions, normalize_page_actions};
 use crate::{require_str, Tool, ToolServices};
 use anyhow::{Context, Result};
@@ -1237,7 +1239,18 @@ fn spawn_shell_command(
     sandbox: bool,
     project_root: Option<&Path>,
     project_id: Option<&str>,
+    admin: bool,
 ) -> Result<Child> {
+    if admin {
+        // Do not put the workspace's node_modules/.bin on the UAC launcher's PATH.
+        return windows_admin::command(command)?
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("request Windows administrator privileges");
+    }
     let (program, args) = shell_program(command);
     let mut process = if sandbox && cfg!(target_os = "macos") {
         let mut wrapped = Command::new("sandbox-exec");
@@ -1301,6 +1314,7 @@ pub(crate) enum CommandPolicy {
     Project,
     Workspace,
     Shell,
+    WindowsAdmin,
 }
 
 /// Execute a command while retaining the child process after the foreground
@@ -1323,7 +1337,7 @@ pub(crate) async fn run_managed_command(
     let parsed = match policy {
         CommandPolicy::Project => validate_project_command(command)?,
         CommandPolicy::Workspace => validate_project_like_command(command)?,
-        CommandPolicy::Shell => validate_shell_command(command)?,
+        CommandPolicy::Shell | CommandPolicy::WindowsAdmin => validate_shell_command(command)?,
     };
     let manual_build = parsed.base_command == "npm"
         && parsed
@@ -1364,7 +1378,19 @@ pub(crate) async fn run_managed_command(
         record["observedReadySignal"] = json!(false);
     }
 
-    let mut child = match spawn_shell_command(command, cwd, sandbox, project_root, project_id) {
+    let admin = policy == CommandPolicy::WindowsAdmin;
+    if admin {
+        record["windowsElevation"] = json!(true);
+        record["outputCapture"] = json!("exit_code_only");
+    }
+    let mut child = match spawn_shell_command(
+        command,
+        cwd,
+        sandbox,
+        project_root,
+        project_id,
+        admin,
+    ) {
         Ok(child) => child,
         Err(error) => {
             record["status"] = json!("failed");
@@ -1372,6 +1398,15 @@ pub(crate) async fn run_managed_command(
             record["exitCode"] = json!(-1);
             record["completed_at"] = json!(worldbase_protocol::event::now_rfc3339());
             record["error"] = json!(error.to_string());
+            if cfg!(windows)
+                && !admin
+                && error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.raw_os_error() == Some(740))
+            {
+                record["reason"] = json!("windows_elevation_required");
+                record["error"] = json!("Windows requires elevation. Request approval using run_shell_command with run_as_admin=true.");
+            }
             command_history_insert(
                 record["command_id"].as_str().unwrap_or_default(),
                 record.clone(),
@@ -1421,6 +1456,9 @@ pub(crate) async fn run_managed_command(
         let mut successful_manual_build = false;
         let mut history = command_history().lock().unwrap();
         if let Some(record) = history.get_mut(&output_id) {
+            if let Some(object) = record.as_object_mut() {
+                object.remove("message");
+            }
             match &wait_result {
                 Ok(status) => {
                     let code = status.code().map(|value| value as i64).unwrap_or(-1);
@@ -1456,6 +1494,9 @@ pub(crate) async fn run_managed_command(
                             record["error"] = json!(format!("Command exited with code {code}"));
                         }
                     }
+                    if cfg!(windows) && !status.success() {
+                        windows_admin::annotate_failure(record, admin);
+                    }
                 }
                 Err(error) => {
                     record["status"] = json!("failed");
@@ -1466,9 +1507,6 @@ pub(crate) async fn run_managed_command(
             }
             record["completed_at"] = json!(worldbase_protocol::event::now_rfc3339());
             record["background"] = json!(false);
-            if let Some(object) = record.as_object_mut() {
-                object.remove("message");
-            }
         }
         drop(history);
 
@@ -1522,7 +1560,11 @@ pub(crate) async fn run_managed_command(
                 record["reason"] = json!("timeout");
                 record["timedOut"] = json!(true);
                 record["background"] = json!(true);
-                record["message"] = json!("Command exceeded the foreground wait timeout but is still running in the background. Use get_command_status with this command_id to check progress before retrying.");
+                record["message"] = if admin {
+                    json!("The Windows administrator request or process is still pending. Tell the user to check for a Windows prompt and poll this command_id with get_command_status. Do not retry or interact with the prompt.")
+                } else {
+                    json!("Command exceeded the foreground wait timeout but is still running in the background. Use get_command_status with this command_id to check progress before retrying.")
+                };
             }
             Ok(record.clone())
         }
@@ -2666,7 +2708,14 @@ impl Tool for WorkspaceShellCommandTool {
         "Run a short-lived shell command with normal shell semantics: chaining (&& || ;), pipes, redirections, newlines, and $()/backtick substitution are all allowed, and any interpreter (node, python, go, sqlite3, …) may be used. Requires a selected folder workspace, an active managed project, or an explicit `project_id`; if none is bound yet, call `open_workspace_tab` with `kind: \"folder\"` and `root_path` first (it takes effect immediately in the current run) instead of falling back to `write_active_terminal`. When no folder workspace is selected and the conversation has an active managed project, the command runs in that project root with project-scoped ownership while keeping normal shell semantics. Destructive commands (rm -rf /, sudo, mkfs, fork bombs, curl | bash) are blocked; `cd` targets outside the workspace and a `cwd` outside it require user approval. Do not start long-lived dev servers. Output is captured inline up to 20k chars of stdout / 10k of stderr plus their last few thousand chars (tail fields); when the cap is exceeded the command keeps running and the full output is saved to files listed in stdoutFile / stderrFile. If the foreground wait times out (default 90s, max 180) the command keeps running in the background and returns a command_id; poll it with get_command_status instead of retrying."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"command":{"type":"string","description":"Shell command to run, e.g. \"pnpm test\", \"git add -A && git commit -m 'msg'\", \"python3 script.py\", \"ls -la | head -50\"."},"cwd":{"type":"string","description":"Working directory relative to the primary folder or project root, or absolute in a selected folder."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 90, max 180."},"project_id":{"type":"string","description":"Run inside this managed project instead of the selected folder workspace or the conversation's active managed project."}},"required":["command"]})
+        let mut schema = json!({"type":"object","properties":{"command":{"type":"string","description":"Shell command to run, e.g. \"pnpm test\", \"git add -A && git commit -m 'msg'\", \"python3 script.py\", \"ls -la | head -50\"."},"cwd":{"type":"string","description":"Working directory relative to the primary folder or project root, or absolute in a selected folder."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 90, max 180."},"project_id":{"type":"string","description":"Run inside this managed project instead of the selected folder workspace or the conversation's active managed project."}},"required":["command"]});
+        if cfg!(windows) {
+            schema["properties"]["run_as_admin"] = json!({
+                "type": "boolean",
+                "description": "Windows only. Set true for one command that needs administrator privileges. Requests explicit user approval and Windows UAC. Supply the plain command, without a RunAs wrapper. Only the exit code is available from the elevated process. Never retry after rejection or cancellation."
+            });
+        }
+        schema
     }
     fn domain(&self) -> &str {
         "desktop"
@@ -2679,6 +2728,12 @@ impl Tool for WorkspaceShellCommandTool {
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let command = require_str(&input, "command")?;
+        let policy = match input.get("run_as_admin") {
+            None | Some(Value::Bool(false)) => CommandPolicy::Shell,
+            Some(Value::Bool(true)) if cfg!(windows) => CommandPolicy::WindowsAdmin,
+            Some(Value::Bool(true)) => anyhow::bail!("run_as_admin requires Windows"),
+            Some(_) => anyhow::bail!("run_as_admin must be a boolean"),
+        };
         let spill_dir = services.store.data_dir().join("tool-results");
         let project = input
             .get("project_id")
@@ -2702,7 +2757,7 @@ impl Tool for WorkspaceShellCommandTool {
                 false,
                 Some(&root),
                 Some(Arc::clone(&services.projects)),
-                CommandPolicy::Shell,
+                policy,
                 Some(&spill_dir),
             )
             .await;
@@ -2718,7 +2773,7 @@ impl Tool for WorkspaceShellCommandTool {
                 false,
                 Some(root),
                 None,
-                CommandPolicy::Shell,
+                policy,
                 Some(&spill_dir),
             )
             .await;
@@ -2742,7 +2797,7 @@ impl Tool for WorkspaceShellCommandTool {
             false,
             Some(&root),
             Some(Arc::clone(&services.projects)),
-            CommandPolicy::Shell,
+            policy,
             Some(&spill_dir),
         )
         .await

@@ -220,6 +220,7 @@ impl PendingReview {
         request_id: &str,
         tool_name: &str,
         args_summary: String,
+        windows_elevation: bool,
         review_args: Option<Value>,
         mut reply: oneshot::Receiver<bool>,
     ) -> bool {
@@ -239,7 +240,7 @@ impl PendingReview {
             if policy.mode == AuthMode::Auto && !self.human_only {
                 break true;
             }
-            let review = if policy.mode == AuthMode::Review {
+            let review = if !self.human_only && policy.mode == AuthMode::Review {
                 self.model
                     .as_deref()
                     .filter(|model| model.within_budget())
@@ -249,7 +250,7 @@ impl PendingReview {
             };
             let review_status = if review.is_some() {
                 Some("reviewing".into())
-            } else if policy.mode == AuthMode::Review {
+            } else if windows_elevation || policy.mode == AuthMode::Review {
                 Some("manual".into())
             } else {
                 None
@@ -262,6 +263,7 @@ impl PendingReview {
                     args_summary: args_summary.clone(),
                     managed: true,
                     review_status,
+                    windows_elevation,
                 },
             )
             .await;

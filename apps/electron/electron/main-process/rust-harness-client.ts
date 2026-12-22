@@ -135,6 +135,7 @@ export interface RustPermissionRequest {
   requestId: string
   toolName: string
   argsSummary: string
+  windowsElevation?: boolean
   /** Rust owns the decision. The host presents one card for the request's lifetime. */
   managed?: boolean
   reviewStatus?: RustPermissionStatus['reviewStatus']
@@ -2202,8 +2203,10 @@ export class RustHarnessClient {
   private async handlePermissionRequest (frame: RustEventFrame, sessionId: string): Promise<void> {
     const requestId = String(frame.requestId || '')
     if (!requestId) return
+    const windowsElevation = frame.windowsElevation === true
     const reviewStatus: RustPermissionStatus['reviewStatus'] =
-      frame.reviewStatus === 'reviewing' || frame.reviewStatus === 'manual' ? frame.reviewStatus : undefined
+      windowsElevation || frame.reviewStatus === 'manual' ? 'manual'
+        : frame.reviewStatus === 'reviewing' ? 'reviewing' : undefined
     if (this.managedPermissions.has(requestId)) {
       this.updateManagedPermission(sessionId, requestId, { reviewStatus })
       return
@@ -2221,9 +2224,10 @@ export class RustHarnessClient {
         requestId,
         toolName: String(frame.toolName || ''),
         argsSummary: String(frame.argsSummary || ''),
+        ...(windowsElevation ? { windowsElevation: true } : {}),
+        ...(reviewStatus ? { reviewStatus } : {}),
         ...(pending ? {
           managed: true,
-          reviewStatus,
           onStatus: (listener: (status: RustPermissionStatus) => void) => {
             pending.listener = listener
             if (pending.latest) listener(pending.latest)
@@ -2233,7 +2237,7 @@ export class RustHarnessClient {
         ...(context ? { conversationId: context.conversationId, signal } : {})
       })
       allow = !signal?.aborted && (
-        (!pending && this.sessionAuthModes.get(sessionId) === 'auto') ||
+        (!pending && reviewStatus !== 'manual' && this.sessionAuthModes.get(sessionId) === 'auto') ||
         Boolean(await (context ? context.runInContext(ask) : ask()))
       )
     } catch (error) {

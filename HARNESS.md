@@ -100,6 +100,14 @@ Flutter/FFI 不依赖 Electron host handler，使用 Rust 原生实现，并在�
 
 详细边界见 [docs/rust-harness-architecture.md](docs/rust-harness-architecture.md)；新增 provider、工具、RPC、事件或文档能力按 [docs/rust-harness-development.md](docs/rust-harness-development.md) 执行。
 
+## Windows 管理员授权
+
+在 Windows 上，工具 `run_shell_command` 可以用 `run_as_admin: true` 为一条命令申请管理员权限。请在对话中核对工作目录和完整命令，选择「仅允许本次」或「拒绝」。同意后，Windows 可能会弹出用户账户控制（UAC）窗口。只在系统窗口中完成确认或输入凭据。提权进程使用独立窗口，工具返回退出码，前台等待超时后可用 `get_command_status` 查询。
+
+即使开启自动授权或模型审核，提权仍需本人确认。子智能体会交回主智能体，无人值守任务不能批准提权。拒绝或取消后，本轮不会再次发起提权。检测到常见的 RunAs、MSI 安装和卸载等命令时也会先询问，只有明确申请管理员权限时才由 Harness 调用系统提权。命令文本检查无法识别任意外部程序或脚本的内部行为。
+
+明确要求提权的单条可执行程序失败后，Harness 可以直接为原命令请求新的授权。不会自动重放批处理或仍在后台运行的命令。MSI 返回 1603 时请先检查安装日志，若日志报告 1730，则为失败的卸载操作单独申请管理员权限。
+
 ## 子智能体协作
 
 单聊和临时对话使用「通用设置 → 任务与权限」里的协作偏好。桌面端在每次发送时把偏好放进 `chat.send` 的可选字段 `subagents`。旧客户端可以省略这个字段。

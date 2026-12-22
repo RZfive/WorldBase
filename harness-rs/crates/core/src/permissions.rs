@@ -9,6 +9,8 @@ use tokio_util::sync::CancellationToken;
 use worldbase_protocol::event::EventKind;
 use worldbase_protocol::types::{CapabilityRisk, PermissionRequest};
 
+pub(crate) mod windows_elevation;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum SafetyLevel {
     Safe,
@@ -136,6 +138,47 @@ pub async fn check_with_risk(
         .as_ref()
         .map_or(stream_id, |child| child.approval_root.as_str());
     let configured = configured_rule_decision(hub, tool_name, args);
+    // A grant, a safe-looking interpreter, or a scheduled task's blanket
+    // approval must never substitute for consent to run as administrator.
+    if windows_elevation::requires_confirmation(tool_name, args, cfg!(windows)) {
+        // A stored MCP launcher could run again without this card. Simulated
+        // keystrokes have neither a bound shell nor a reviewable command.
+        // Both must hand the operation back to the one-shot command tool.
+        if matches!(tool_name, "install_mcp_server" | "computer_action") {
+            return false;
+        }
+        if !interactive
+            || child.is_some()
+            || policy == "deny"
+            || configured.as_deref() == Some("deny")
+            || abort.is_some_and(CancellationToken::is_cancelled)
+            || windows_elevation::declined(hub, stream_id)
+        {
+            return false;
+        }
+        let safety = if tool_name == "write_active_terminal" {
+            classify_command(args["text"].as_str().unwrap_or_default(), workspace_root)
+        } else {
+            classify_command_args(args, workspace_root)
+        };
+        if safety == SafetyLevel::Deny {
+            return false;
+        }
+        let summary = windows_elevation::summary(tool_name, args, workspace_root);
+        let approved = ask_host(
+            hub,
+            stream_id,
+            tool_name,
+            args,
+            abort,
+            AskPolicy::WindowsElevation(summary),
+        )
+        .await;
+        if !approved {
+            windows_elevation::decline(hub, stream_id);
+        }
+        return approved && !windows_elevation::declined(hub, stream_id);
+    }
     let policy = configured.as_deref().unwrap_or(policy);
     // An explicit deny always wins, including for application capabilities.
     if policy == "deny" {
@@ -1072,6 +1115,7 @@ fn reviewable_arguments(tool_name: &str, args: &Value, root: &Path) -> bool {
 enum AskPolicy {
     // The application's capability contract requires a person even in Auto.
     HumanOnly,
+    WindowsElevation(String),
     Standard,
     Reviewable(Value),
 }
@@ -1084,12 +1128,14 @@ async fn ask_host(
     abort: Option<&CancellationToken>,
     policy: AskPolicy,
 ) -> bool {
+    let human_only = matches!(
+        policy,
+        AskPolicy::HumanOnly | AskPolicy::WindowsElevation(_)
+    );
     // Resolve delegated work before allocating a human request ID or
     // publishing any permission frame. Never fall back to the UI on denial.
     if let Some(child) = crate::subagents::ChildControl::lookup(hub, stream_id) {
-        if abort.is_some_and(CancellationToken::is_cancelled)
-            || matches!(policy, AskPolicy::HumanOnly)
-        {
+        if abort.is_some_and(CancellationToken::is_cancelled) || human_only {
             return false;
         }
         let Some(owner) =
@@ -1117,18 +1163,16 @@ async fn ask_host(
         return false;
     }
     let request_id = uuid::Uuid::new_v4().to_string();
-    let args_summary = match tool_name {
-        "computer_action" => computer_action_summary(args).to_string(),
-        "computer_observe" => "Share a desktop screenshot with the current model.".to_string(),
-        "manage_providers" => provider_config_summary(args).to_string(),
-        "manage_plugins" => plugin_action_summary(args).to_string(),
+    let windows_elevation = matches!(policy, AskPolicy::WindowsElevation(_));
+    let args_summary = match (&policy, tool_name) {
+        (AskPolicy::WindowsElevation(summary), _) => summary.clone(),
+        (_, "computer_action") => computer_action_summary(args).to_string(),
+        (_, "computer_observe") => "Share a desktop screenshot with the current model.".to_string(),
+        (_, "manage_providers") => provider_config_summary(args).to_string(),
+        (_, "manage_plugins") => plugin_action_summary(args).to_string(),
         _ => summarize_args(args),
     };
-    let managed = crate::approval_review::PendingReview::for_run(
-        hub,
-        stream_id,
-        matches!(policy, AskPolicy::HumanOnly),
-    );
+    let managed = crate::approval_review::PendingReview::for_run(hub, stream_id, human_only);
     if managed.as_ref().is_some_and(|pending| pending.auto()) {
         return !abort.is_some_and(CancellationToken::is_cancelled);
     }
@@ -1154,6 +1198,7 @@ async fn ask_host(
                 &request_id,
                 tool_name,
                 args_summary,
+                windows_elevation,
                 review_args,
                 rx,
             )
@@ -1169,7 +1214,8 @@ async fn ask_host(
         tool_name: tool_name.to_string(),
         args_summary: args_summary.clone(),
         managed: false,
-        review_status: None,
+        review_status: windows_elevation.then(|| "manual".to_owned()),
+        windows_elevation,
     };
     hub.emit(stream_id, frame_kind).await;
 

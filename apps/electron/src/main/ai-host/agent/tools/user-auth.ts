@@ -149,7 +149,14 @@ export function waitForToolAuthorization ({
     detach = onRendererGone(sender, cancel)
     if (settled) return
     signal?.addEventListener('abort', cancel, { once: true })
-    if (mode) {
+    if (request.windowsElevation || (mode && request.reviewStatus === 'manual')) {
+      // A manual-only request must never inherit a legacy session's auto mode.
+      // Only the originating renderer may approve it. Rust can still close it.
+      display('manual')
+      onStatus?.(status => {
+        if (typeof status.approved === 'boolean') cancel()
+      })
+    } else if (mode) {
       // Legacy clients and host-only prompts have no Rust lifecycle events.
       const sync = () => {
         const current = mode()

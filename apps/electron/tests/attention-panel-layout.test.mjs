@@ -413,6 +413,20 @@ test('the approval panel shows model review, handoff and regular authorization w
   assert.equal(panel.state.statusLabel, '等待授权')
 })
 
+test('the Windows elevation card preserves every command line and denies only that request', t => {
+  const responses = []
+  const detail = 'Command:   Start-Process msiexec -Verb RunAs\nFile:   安装包.msi'
+  const panel = rendererFixture(t).mount(AuthPermissionPanel, {
+    request: { requestId: 'windows', title: 'Windows', detail, windowsElevation: true, reviewStatus: 'manual' },
+    pendingCount: 1,
+    onRespond: (...args) => responses.push(args)
+  })
+  assert.equal(panel.state.statusLabel, '需要你确认')
+  assert.equal(panel.state.translatedDetail, detail)
+  panel.state.deny()
+  assert.deepEqual(responses, [['windows', false]])
+})
+
 test('the composer keeps the chosen mode visible during review and cannot reuse an open picker in another chat', async t => {
   const changes = []
   const composer = rendererFixture(t).mount(ChatInput, {

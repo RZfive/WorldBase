@@ -1566,6 +1566,12 @@ async fn tool_call(
         }
         None => resolved.tool.execute(args, &services).await,
     };
+    crate::permissions::windows_elevation::record_cancellation(
+        hub,
+        &permission_stream,
+        name,
+        &result,
+    );
     let status = if result.is_ok() { "ok" } else { "error" };
     record_application_call(
         hub,
@@ -4123,6 +4129,7 @@ fn group_message(
                 context: run_context.clone(),
                 group_collaboration: None,
                 subagent_nesting_depth: 0,
+                windows_elevation_declined: false,
                 approval: None,
             },
         );
@@ -7295,8 +7302,13 @@ fn project_package_import(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorO
 async fn exec_run(
     hub: &Arc<Hub>,
     ctx: &ConnectionContext,
-    params: Value,
+    mut params: Value,
 ) -> Result<Value, ErrorObject> {
+    // This RPC only executes argv. Never let an unused shell string replace
+    // the actual executable in the classifier or on the confirmation card.
+    if let Some(fields) = params.as_object_mut() {
+        fields.remove("command");
+    }
     let program = required_string_param(&params, &["program"], "program")?;
     let args_value = params.get("args");
     let args = match args_value {
@@ -7540,6 +7552,7 @@ mod tests {
                 context: ChatRunContext::default(),
                 group_collaboration: None,
                 subagent_nesting_depth: 0,
+                windows_elevation_declined: false,
                 approval: None,
             },
         );
@@ -7851,6 +7864,7 @@ mod tests {
                 context: ChatRunContext::default(),
                 group_collaboration: None,
                 subagent_nesting_depth: 0,
+                windows_elevation_declined: false,
                 approval: None,
             },
         );

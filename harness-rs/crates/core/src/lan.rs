@@ -1768,6 +1768,7 @@ mod tests {
             context: Default::default(),
             group_collaboration: None,
             subagent_nesting_depth: 0,
+            windows_elevation_declined: false,
             approval: None,
         };
         run.context

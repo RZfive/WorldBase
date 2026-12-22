@@ -148,6 +148,7 @@ fn register_run(hub: &Arc<Hub>, token: &str, interactive: bool, auto_approve: bo
             },
             group_collaboration: None,
             subagent_nesting_depth: 0,
+            windows_elevation_declined: false,
             approval: None,
         },
     );

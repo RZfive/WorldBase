@@ -143,7 +143,7 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
       }
     }
     if (!trackPendingAuthRequest(request)) {
-      if (isSideChatId(request.conversationId)) {
+      if (request.windowsElevation || isSideChatId(request.conversationId)) {
         window.electronAPI?.respondAuth(request.requestId, false)
         return
       }

@@ -70,6 +70,22 @@ impl Provider for Assignments {
                     }),
                 )],
             ),
+            "elevate" if first => (
+                "",
+                vec![(
+                    "batch".into(),
+                    "spawn_subagents".into(),
+                    json!({"tasks": [{"description":"admin command","prompt":"child elevate"}]}),
+                )],
+            ),
+            "child elevate" if first => (
+                "",
+                vec![(
+                    "elevated".into(),
+                    "run_shell_command".into(),
+                    json!({"command":"echo blocked > notes.md","run_as_admin":true}),
+                )],
+            ),
             "write" | "nested write" if first => (
                 "",
                 vec![(
@@ -670,6 +686,15 @@ async fn parent_reviews_direct_and_nested_work_using_only_the_root_user_intent()
         assert!(written, "{prompt}: {states:?}");
         assert_eq!(states.last(), Some(&SubagentStatus::Completed));
     }
+}
+
+#[tokio::test]
+async fn windows_elevation_is_handed_back_even_when_the_parent_is_in_auto_mode() {
+    let (states, written, reviews) =
+        run_delegation("elevate", "auto", "write notes.md", None, false).await;
+    assert_eq!(states.last(), Some(&SubagentStatus::Handoff));
+    assert!(!written);
+    assert_eq!(reviews, 0);
 }
 
 #[tokio::test]

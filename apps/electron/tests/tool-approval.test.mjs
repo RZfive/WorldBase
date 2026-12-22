@@ -4,7 +4,7 @@ import test from 'node:test'
 import { ipcMain } from 'electron'
 import { requestSudoPassword, waitForToolAuthorization } from '../src/main/ai-host/agent/tools/user-auth.ts'
 
-function harness (t, legacyMode) {
+function harness (t, legacyMode, overrides = {}) {
   const events = new EventEmitter()
   for (const method of ['on', 'removeListener']) ipcMain[method] = events[method].bind(events)
   const controller = new AbortController()
@@ -18,7 +18,7 @@ function harness (t, legacyMode) {
   const request = { requestId: 'ask', conversationId: 'c', sessionId: 's', title: 'Approval', detail: 'notes.md' }
   let update
   const result = waitForToolAuthorization({
-    win, signal: controller.signal, request: { ...request, reviewStatus: 'reviewing' },
+    win, signal: controller.signal, request: { ...request, reviewStatus: 'reviewing', ...overrides },
     mode: legacyMode,
     onStatus: listener => { update = listener },
     onWaiting: pending => notifications.push(pending)
@@ -106,6 +106,31 @@ test('a host-only request stays manual in review mode', async t => {
   assert.equal(calls[0].reviewStatus, 'manual')
   answer(false)
   assert.equal(await result, false)
+})
+
+test('Windows elevation waits for the originating renderer even in automatic mode', async t => {
+  const h = harness(t, () => 'auto', { windowsElevation: true })
+  assert.equal(h.calls[0].reviewStatus, 'manual')
+  h.update({ reviewStatus: 'reviewing' })
+  h.answer(true, {})
+  h.answer(true, undefined, 'other')
+  assert.equal(h.calls.length, 1)
+  h.answer(true)
+  assert.equal(await h.result, true)
+})
+
+test('a managed elevation cannot be approved by a review status update', async t => {
+  const h = harness(t, undefined, { windowsElevation: true, reviewStatus: 'manual' })
+  h.update({ approved: true })
+  assert.equal(await h.result, false)
+  assert.equal(h.calls.at(-1).approved, false)
+})
+
+test('an unmanaged manual request cannot be approved by the mode poll', async t => {
+  const h = harness(t, () => 'auto', { reviewStatus: 'manual' })
+  assert.equal(h.calls[0].reviewStatus, 'manual')
+  h.answer(false)
+  assert.equal(await h.result, false)
 })
 
 test('an old host-only confirmation still follows explicit auto approval', async t => {
