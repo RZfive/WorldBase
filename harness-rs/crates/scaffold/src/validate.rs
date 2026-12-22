@@ -41,6 +41,9 @@ pub fn validate(input: &ScaffoldInput) -> Result<()> {
     }
     let mut features = HashSet::new();
     for feature in &input.features {
+        if feature == "hono" && input.template != "node-api" {
+            bail!("the hono feature requires the node-api template");
+        }
         if !SUPPORTED_FEATURES.contains(&feature.as_str()) {
             bail!(
                 "unsupported feature: {feature} (expected one of {})",

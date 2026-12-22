@@ -69,6 +69,7 @@ register('other', 'toolActions.callApi', 'call_project_api')
 register('other', 'toolActions.queryDatabase', 'query_project_database')
 register('other', 'toolActions.analyzeData', 'analyze_project_data')
 register('other', 'toolActions.createApp', 'create_lightweight_app')
+register('read', 'toolActions.readApp', 'read_lightweight_app')
 register('search', 'toolActions.inspectCode', 'coding_project', 'coding_lsp')
 register('edit', 'toolActions.editCode', 'coding_edit', 'coding_apply')
 register('other', 'toolActions.diagnose', 'coding_diagnose')
@@ -134,6 +135,9 @@ export function describeTool (run: ToolRun, t: Translate): ToolDescription {
     return { action: getToolRunDisplayName(name, t), target, category: 'other' }
   }
 
+  if (name.startsWith('app__wb_')) {
+    return { action: getToolRunDisplayName(name, t), target, category: 'run' }
+  }
   if (!known) {
     const parts = name.startsWith('mcp__') ? getToolRunDisplayName(name).split(' · ') : [name]
     const action = readableName(parts.pop() || '') || t('mainDialog.groupProgressToolStart')

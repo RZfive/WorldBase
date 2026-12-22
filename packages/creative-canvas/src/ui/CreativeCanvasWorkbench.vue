@@ -83,7 +83,7 @@ const emit = defineEmits<{
 }>()
 defineSlots<{
   queue(props: { mediaTasks: StudioMediaTask[] }): unknown
-  'workspace-tools'(): unknown
+  'workspace-tools'(props: { selection: unknown }): unknown
   workspace(): unknown
   materials(props: {
     assets: StudioMediaAsset[]
@@ -438,6 +438,16 @@ const assistantSelection = computed(() => {
   if (!storyboardNode.value) return selectedIds.value
   const id = storyboardNode.value.timeline ? clip.value?.node.id : shotId.value
   return [id || storyboardNode.value.id]
+})
+// Scope the handoff to selected, editable text. Never expose local paths,
+// raw image data, credentials or the rest of the project to extensions.
+const lightAppSelection = computed(() => {
+  const nodes = activeProject.value?.nodes ?? []
+  const ids = new Set(assistantSelection.value.slice(0, 20))
+  return { surface: 'canvas', nodes: nodes.filter(n => ids.has(n.id)).map(n => ({
+    kind: n.kind, title: n.title.slice(0, 160), text: n.text?.slice(0, 1000),
+    prompt: n.prompt?.slice(0, 1000), seconds: n.video && n.video.duration > 0 ? n.video.duration : undefined
+  })) }
 })
 const assistantPrimary = computed(() => director.value || storyboardNode.value ? assistantSelection.value[0] : selectedId.value)
 const nodeAgentNode = computed(() => assistantSelection.value.length === 1
@@ -2935,7 +2945,7 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, focusA
           </nav>
           <span class="header-split" />
         </template>
-        <div v-if="activeProject" class="project-tools-slot" @click.capture="keepBlankProject"><slot name="workspace-tools" /></div>
+        <div v-if="activeProject" class="project-tools-slot" @click.capture="keepBlankProject"><slot name="workspace-tools" :selection="lightAppSelection" /></div>
         <slot name="queue" :media-tasks="mediaTasks" />
       </div>
     </header>

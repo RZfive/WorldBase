@@ -1,0 +1,66 @@
+// Under WorldBase, always use the project's own data API. An exported app
+// started without a host keeps independent records under data/standalone.sqlite.
+import { mkdirSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import * as host from './host.mjs'
+
+export const newId = host.newId
+const hosted = process.env.THE_WORLD_PROJECT_DATA_BASE_URL || process.env.NEXT_PUBLIC_THE_WORLD_PROJECT_DATA_BASE_URL
+const keys = {{id_fields}}
+let db
+
+async function localStore () {
+  const { DatabaseSync } = await import('node:sqlite')
+  if (db) return db
+  const dir = new URL('../../data/', import.meta.url)
+  mkdirSync(dir, { recursive: true })
+  db = new DatabaseSync(fileURLToPath(new URL('standalone.sqlite', dir)))
+  db.exec('CREATE TABLE IF NOT EXISTS records (entity TEXT NOT NULL, id TEXT NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (entity, id))')
+  return db
+}
+
+export async function queryRecords (table, input = {}) {
+  if (hosted) return host.queryRecords(table, input)
+  const database = await localStore()
+  const args = [table]
+  let sql = 'SELECT doc FROM records WHERE entity = ?'
+  for (const [field, value] of Object.entries(input.filters ?? {})) {
+    if (field === keys[table]) {
+      sql += ' AND id = ?'
+      args.push(String(value))
+    } else {
+      sql += ' AND json_extract(doc, ?) IS ?'
+      args.push(`$.${field}`, typeof value === 'boolean' ? Number(value) : value)
+    }
+  }
+  if (input.orderBy) {
+    sql += ' ORDER BY json_extract(doc, ?) ' + (input.orderDirection === 'desc' ? 'DESC' : 'ASC')
+    args.push(`$.${input.orderBy}`)
+  }
+  const limit = Math.min(1000, Math.max(0, Math.trunc(input.limit ?? 100)))
+  const offset = Math.max(0, Math.trunc(input.offset ?? 0))
+  return database.prepare(sql + ' LIMIT ? OFFSET ?').all(...args, limit, offset).map(row => {
+    const doc = JSON.parse(row.doc)
+    return input.columns ? Object.fromEntries(input.columns.map(key => [key, doc[key]])) : doc
+  })
+}
+
+export async function saveRecords (table, records, mode) {
+  if (hosted) return host.saveRecords(table, records, mode)
+  const database = await localStore()
+  const sql = 'INSERT INTO records(entity,id,doc) VALUES(?,?,?)' +
+    (mode === 'upsert' ? ' ON CONFLICT(entity,id) DO UPDATE SET doc = excluded.doc' : '')
+  const insert = database.prepare(sql)
+  database.exec('BEGIN')
+  try {
+    for (const record of records) {
+      const id = record[keys[table]]
+      if (typeof id !== 'string' && typeof id !== 'number') throw new Error('missing record ID')
+      insert.run(table, String(id), JSON.stringify(record))
+    }
+    database.exec('COMMIT')
+  } catch (error) {
+    database.exec('ROLLBACK')
+    throw error
+  }
+}

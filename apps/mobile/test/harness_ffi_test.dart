@@ -174,11 +174,15 @@ void main() {
     final tools = availableTools.map((t) => (t as Map)['name']).toSet();
     expect(
       tools,
-      hasLength(52),
+      hasLength(53),
       reason:
           'without webview automation only the mobile executable surface remains',
     );
     expect(tools, contains('read_file'));
+    expect(
+      tools,
+      containsAll(['create_lightweight_app', 'read_lightweight_app']),
+    );
     expect(
       tools,
       containsAll([

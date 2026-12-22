@@ -359,13 +359,57 @@ pub async fn dispatch(
             let apps = hub.store.list_lightapps().map_err(internal)?;
             Ok(json!({ "apps": apps }))
         }
+        LIGHTAPP_GET => {
+            let id = required_string_param(&params, &["id"], "id")?;
+            let app = hub.store.get_lightapp(id).map_err(internal)?;
+            Ok(json!({"app": app}))
+        }
+        LIGHTAPP_SAVE => {
+            if ctx.effective_capabilities().platform.starts_with("mobile") {
+                worldbase_tools::lightapp_tool::validate_mobile(&params).map_err(internal)?;
+            }
+            let app = worldbase_tools::lightapp_tool::save(&hub.store, params)
+                .await
+                .map_err(|e| params_err(format!("{e:#}")))?;
+            hub.application_registry
+                .sync_light_apps()
+                .map_err(internal)?;
+            Ok(json!({"app": app}))
+        }
+        LIGHTAPP_INVOKE => {
+            let id = required_string_param(&params, &["id"], "id")?;
+            let name = required_string_param(&params, &["name"], "name")?;
+            let version = optional_string_value(&params, &["version"])?;
+            let input = params.get("input").cloned().unwrap_or_else(|| json!({}));
+            let result =
+                worldbase_tools::lightapp_tool::invoke(&hub.store, id, name, input, version)
+                    .await
+                    .map_err(internal)?;
+            Ok(json!({"result": result}))
+        }
+        LIGHTAPP_STATE | LIGHTAPP_PATCH => {
+            let id = required_string_param(&params, &["id"], "id")?;
+            let version = optional_string_value(&params, &["version"])?;
+            let patch = if method == LIGHTAPP_PATCH {
+                Some(
+                    params
+                        .get("patch")
+                        .ok_or_else(|| params_err("missing patch"))?,
+                )
+            } else {
+                None
+            };
+            let state = worldbase_tools::lightapp_tool::state(&hub.store, id, patch, version)
+                .await
+                .map_err(internal)?;
+            Ok(json!({"state": state}))
+        }
         LIGHTAPP_DELETE => {
             let id = required_string_param(&params, &["id"], "id")?;
-            let dir = crate::studio::StudioService::lightapp_dir().join(id);
-            if dir.starts_with(crate::studio::StudioService::lightapp_dir()) {
-                let _ = std::fs::remove_dir_all(dir);
-            }
             let deleted = hub.store.delete_lightapp(id).map_err(internal)?;
+            hub.application_registry
+                .sync_light_apps()
+                .map_err(internal)?;
             Ok(json!({ "deleted": deleted }))
         }
 
@@ -1347,29 +1391,29 @@ fn tool_policy_for(
     tool: &dyn worldbase_tools::Tool,
     app_call: Option<&AppCallIdentity>,
 ) -> String {
-    if let Some(policy) = hub
+    let configured = hub
         .store
         .get_setting("permissions")
         .ok()
         .flatten()
-        .and_then(|p| p.get(name).and_then(|v| v.as_str()).map(String::from))
-    {
-        return policy;
-    }
+        .and_then(|p| p.get(name).and_then(|v| v.as_str()).map(String::from));
     if let Some(app_call) = app_call {
         let grants = hub
             .application_registry
             .list_grants(Some(&app_call.app_id))
             .unwrap_or_default();
-        return crate::application::policy::effective_policy(
+        let policy = crate::application::policy::effective_policy(
             app_call.risk,
             &app_call.app_id,
             &app_call.capability_id,
             &grants,
-        )
-        .to_string();
+        );
+        if policy == "deny" || configured.as_deref() == Some("deny") {
+            return "deny".into();
+        }
+        return configured.unwrap_or_else(|| policy.to_string());
     }
-    tool.permission().to_string()
+    configured.unwrap_or_else(|| tool.permission().to_string())
 }
 
 fn record_application_call(
@@ -1582,6 +1626,11 @@ async fn tool_call(
         status,
         started.elapsed().as_millis() as u64,
     );
+    if name == "create_lightweight_app" && result.is_ok() {
+        hub.application_registry
+            .sync_light_apps()
+            .map_err(internal)?;
+    }
     if should_refresh_application_catalog(name, result.is_ok()) {
         hub.refresh_managed_applications();
         hub.application_registry.invalidate();

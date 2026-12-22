@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ChevronRight, FileCode2, FileText, Folder, Image as ImageIcon, Search, X } from '@lucide/vue'
+import { ChevronRight, FileCode2, FileText, Folder, Image as ImageIcon, Puzzle, Search, X } from '@lucide/vue'
+import { lightAppFileContext, lightAppPickerKey } from '../../lightapps/file-context'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
@@ -1077,6 +1078,14 @@ function showPreviewError (item: WorkspaceEntry, error?: unknown): void {
 }
 
 const fileHost = inject(openWorkspaceFileKey, null)
+const chooseLightApp = inject(lightAppPickerKey, null)
+function openCodeInLightApp () {
+  const selection = normalizedCodeSelection.value
+  const file = selectedFile.value
+  if (!selection || !file || !chooseLightApp || !props.trackChatContext) return
+  const text = sourceCodeLines.slice(selection.start - 1, selection.end).join('\n')
+  chooseLightApp(lightAppFileContext(file.fileName, text))
+}
 
 function fileMenu (event: MouseEvent, path: string) {
   if (!props.trackChatContext || !fileHost || !listedRoot) return
@@ -1479,6 +1488,7 @@ defineExpose({
                 <span class="code-selection-range" :title="`${selectedFile.filePath}#${codeSelectionRange}`">{{ $t('chatUi.codeSelectionReady', { range: codeSelectionRange }) }}</span>
                 <div class="code-selection-popover-actions">
                   <UiButton variant="default" size="xs" class="code-selection-insert" type="button" @mousedown.prevent @click="insertCodeSelectionTag">{{ $t('chatUi.insertCodeSelectionTag') }}</UiButton>
+                  <UiButton v-if="chooseLightApp && trackChatContext" variant="ghost" size="icon-xs" type="button" :title="$t('lightAppUi.openWith')" :aria-label="$t('lightAppUi.openWith')" @mousedown.prevent @click="openCodeInLightApp"><Puzzle /></UiButton>
                   <UiButton variant="ghost" size="icon-xs" class="code-selection-cancel" type="button" :title="$t('common.cancel')" @mousedown.prevent @click="resetCodeSelection"><X aria-hidden="true" /></UiButton>
                 </div>
               </div>

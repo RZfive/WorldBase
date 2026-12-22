@@ -313,6 +313,15 @@ fn canonicalize(value: &Value) -> Value {
 }
 
 pub fn capability_tool_name(app_id: &str, capability_id: &str) -> String {
+    // Preserve the canonical app ID in the catalog, but keep generated tool
+    // names within the 64-byte limit enforced by several providers.
+    if let Some(id) = app_id.strip_prefix("worldbase.lightapp.") {
+        return format!(
+            "app__wb_{}__{}",
+            sanitize_component(id, 22),
+            sanitize_component(capability_id, 32)
+        );
+    }
     let app = sanitize_component(app_id, 40);
     let capability = sanitize_component(capability_id, 40);
     format!("app__{app}__{capability}")

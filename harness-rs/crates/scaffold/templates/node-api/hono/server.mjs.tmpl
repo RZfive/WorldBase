@@ -1,0 +1,106 @@
+import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { serve } from '@hono/node-server'
+import { serveStatic } from '@hono/node-server/serve-static'
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { invokeCapability } from './src/ai/invoke.mjs'
+
+{{entity_imports}}
+
+export const app = new Hono({ strict: false })
+const root = fileURLToPath(new URL('./public/', import.meta.url))
+const manifest = new URL('./.worldbase/app-capabilities.json', import.meta.url)
+
+app.use('*', bodyLimit({
+  maxSize: 2 * 1024 * 1024,
+  onError: c => c.json({ error: 'request too large' }, 413)
+}))
+app.onError((error, c) => {
+  if (error instanceof SyntaxError) return c.json({ error: 'invalid JSON body' }, 400)
+  if (error.message?.endsWith(' not found')) return c.json({ error: 'record not found' }, 404)
+  return c.json({ error: 'request failed' }, 500)
+})
+app.notFound(c => c.json({ error: 'not found' }, 404))
+
+function numberParam (url, name) {
+  const value = url.searchParams.get(name)
+  return value !== null && Number.isFinite(Number(value)) ? Number(value) : undefined
+}
+
+function directionParam (url) {
+  const value = url.searchParams.get('orderDirection')
+  return value === 'asc' || value === 'desc' ? value : undefined
+}
+
+const entityRoutes = [
+{{entity_routes}}
+]
+
+app.on('GET', ['/health', '/api/health'], c => c.json({
+  status: 'ok',
+  app: {{project_name_ts}},
+  appId: {{app_id_ts}},
+  template: 'node-api',
+  collections: entityRoutes.filter(route => route.handlers.POST).map(route => route.path),
+  time: new Date().toISOString()
+}))
+
+app.get('/.well-known/worldbase/capabilities', async c => {
+  try {
+    return c.json(JSON.parse(await readFile(manifest, 'utf8')))
+  } catch {
+    return c.json({ status: 'error', errorCode: 'manifest_invalid', message: 'app manifest is unavailable' }, 500)
+  }
+})
+
+app.post('/worldbase/capabilities/invoke', async c => {
+  const token = process.env.WORLDBASE_APP_TOKEN
+  if (!token || c.req.header('authorization') !== `Bearer ${token}`) {
+    return c.json({ status: 'error', errorCode: 'permission_required', message: 'invalid app token' }, 401)
+  }
+  const envelope = await c.req.json().catch(() => null)
+  if (envelope?.protocolVersion !== 1) {
+    return c.json({ status: 'error', errorCode: 'input_schema_invalid', message: 'expected protocolVersion 1' }, 400)
+  }
+  const reply = await invokeCapability(envelope)
+  const status = reply.status === 'ok' ? 200
+    : reply.errorCode === 'capability_not_found' ? 404
+    : reply.errorCode === 'operation_timeout' ? 408 : 400
+  return c.json(reply, status)
+})
+
+// The same service implementations back the HTTP API and Agent operations.
+for (const { path, handlers } of entityRoutes) {
+  for (const [method, handler] of Object.entries(handlers)) {
+    app.on(method, path, async c => {
+      const id = c.req.param('id')
+      const body = ['POST', 'PUT'].includes(method) ? await c.req.json() : undefined
+      if (body !== undefined && (body === null || typeof body !== 'object' || Array.isArray(body))) {
+        return c.json({ error: 'expected a JSON object' }, 400)
+      }
+      const result = await handler({
+        url: new URL(c.req.url),
+        id: id === undefined ? undefined : encodeURIComponent(id),
+        body
+      })
+      return c.json(result.body, result.status ?? 200)
+    })
+  }
+  app.all(path, c => c.json({ error: 'method not allowed' }, 405))
+}
+
+// Only public/ is served. Source code, the local database and environment
+// files stay outside that directory. Keep host-only credentials server-side.
+app.use('*', async (c, next) => {
+  if (c.req.path.split('/').some(segment => segment.startsWith('.'))) return c.notFound()
+  return next()
+})
+app.use('*', serveStatic({ root }))
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const port = Number(process.env.PORT ?? 3000)
+  serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, info => {
+    console.log(`[hono] listening on http://127.0.0.1:${info.port}`)
+  })
+}

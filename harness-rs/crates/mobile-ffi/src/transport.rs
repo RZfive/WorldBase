@@ -4,7 +4,7 @@
 //! - `POST /rpc`：无状态单请求单响应（每次使用 transport bootstrap capabilities）
 //! - `GET /ws`：WS 全双工（事件帧下行 + 请求上行），`initialize` 能力在连接内持久
 //! - `GET /studio/{id}`：图库图片
-//! - `GET /lightapp/{id}`：Agent 生成的单页应用
+//! - `GET /lightapp/{id}`：供旧客户端读取的单页应用源码
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
@@ -69,21 +69,30 @@ pub async fn run(
         )
         .route(
             "/lightapp/{id}",
-            get(move |Path(id): Path<String>| async move {
-                match worldbase_core::studio::StudioService::read_lightapp(&id) {
-                    Ok(html) => (
-                        [(
-                            axum::http::header::CONTENT_TYPE,
-                            "text/html; charset=utf-8".to_string(),
-                        )],
-                        html,
-                    )
-                        .into_response(),
-                    Err(e) => {
-                        (StatusCode::NOT_FOUND, format!("{{ \"error\": \"{e}\" }}")).into_response()
+            get(
+                |State(state): State<TransportState>, Path(id): Path<String>| async move {
+                    match state.hub.store.get_lightapp(&id).and_then(|app| {
+                        app.html
+                            .filter(|_| app.enabled)
+                            .ok_or_else(|| anyhow::anyhow!("light app unavailable"))
+                    }) {
+                        // Legacy Flutter clients read these bytes as a string.
+                        // Never run app code under the token-bearing FFI URL.
+                        Ok(html) => (
+                            [
+                                ("content-type", "text/plain; charset=utf-8"),
+                                ("content-security-policy", "sandbox; default-src 'none'"),
+                                ("x-content-type-options", "nosniff"),
+                                ("referrer-policy", "no-referrer"),
+                                ("cache-control", "no-store"),
+                            ],
+                            html,
+                        )
+                            .into_response(),
+                        Err(_) => (StatusCode::NOT_FOUND, "light app unavailable").into_response(),
                     }
-                }
-            }),
+                },
+            ),
         )
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .with_state(state);

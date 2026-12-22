@@ -3,6 +3,7 @@ import { inject, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
+import LightAppPicker from '../../lightapps/LightAppPicker.vue'
 import ChatInput from './ChatInput.vue'
 import type { AIExecutionAuthMode, ReasoningChoice } from '../panel/types'
 import { buildUploadedFilesPrompt } from '../panel/attachment-utils'
@@ -102,6 +103,7 @@ function send (): void {
       </div>
     </template>
     <template #execution-controls>
+      <LightAppPicker v-if="!busy && !saving" surface="bot" @insert="focus" />
       <UiButton v-if="canPickFolder" type="button" size="sm" variant="ghost" class="folder-picker" :disabled="picking || busy"
         :title="t('chatUi.botDesk.pickFolder')" :aria-label="t('chatUi.botDesk.pickFolder')" @click="pickFolder">
         <UiIcon name="folder-open" /><span>{{ t('chatUi.botDesk.folderLabel') }}</span>

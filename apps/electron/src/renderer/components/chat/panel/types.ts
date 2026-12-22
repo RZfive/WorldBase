@@ -114,6 +114,7 @@ export interface ChatPanelProps {
   agentOpenRequest?: string | null
   /** Settings → Plugins "author with AI" jump-back request; consumed on first watch. */
   pluginAuthoringRequest?: PluginAuthoringRequest | null
+  lightAppAuthoringRequest?: { prompt: string } | null
 }
 
 export interface PluginAuthoringRequest {
@@ -129,6 +130,7 @@ export interface ChatPanelEmit {
   (e: 'onlineGroupOpenRequestConsumed'): void
   (e: 'agentOpenRequestConsumed'): void
   (e: 'pluginAuthoringRequestConsumed'): void
+  (e: 'lightAppAuthoringRequestConsumed'): void
   /** A background conversation opened/activated a browser or project tab. */
   (e: 'backgroundWorkspaceTabOpened', payload: BackgroundWorkspaceTabOpenedPayload): void
   /** A background conversation closed a workspace tab. */

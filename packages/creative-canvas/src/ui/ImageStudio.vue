@@ -644,7 +644,7 @@ onUnmounted(() => {
       @active-project="emit('active-project', $event)" @remove-project="emit('remove-project', $event)"
       @image-settings="openCanvasImageSettings" @retry-image="retryTask" @close-image-settings="showImageSettings = false"
       @queue-image="(target, request) => enqueueTask(request, { canvas: target, createdByAgent: true })" @queue-quick-image="enqueueTask($event)">
-      <template #workspace-tools><slot name="workspace-tools" /></template>
+      <template #workspace-tools="{ selection }"><slot name="workspace-tools" :selection="selection" /></template>
       <template #workspace><slot name="workspace" /></template>
       <template #queue="{ mediaTasks }">
         <StudioTaskQueue

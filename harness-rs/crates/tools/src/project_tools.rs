@@ -998,7 +998,7 @@ impl Tool for ProjectCreateTool {
                         "required": ["name"]
                     }
                 },
-                "features": { "type": "array", "items": { "type": "string" }, "description": "Scaffold features such as core, data, crud-ui, ai, search, upload, chart, settings." }
+                "features": { "type": "array", "items": { "type": "string" }, "description": "Scaffold features such as core, data, crud-ui, ai, search, upload, chart, settings. Only with template node-api, add hono to serve a static public/ frontend and JSON API with Hono. Omit hono for a dependency-free Node API." }
             },
             "required": ["name", "type"]
         })

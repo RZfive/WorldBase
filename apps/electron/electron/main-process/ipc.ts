@@ -1,3 +1,6 @@
+import type { LightAppDefinition } from '../../src/shared/lightapps.js'
+import { registerLightAppAgentIpc } from './lightapp-agent.js'
+import { readLightAppText } from './lightapp-network.js'
 import { skillPreviewText } from '../../src/main/settings/skill-store.js'
 import { mcpSkillIds } from '../../src/shared/skill-types.js'
 import type { SubagentAction } from '../../src/shared/subagents.js'
@@ -2701,15 +2704,73 @@ export function setupIPC (): void {
     return { audits: applicationRpcList(result, ['audits', 'items', 'records']) }
   })
 
-  ipcMain.handle('lightapp:list', async () => {
+  const isLightAppHost = (event: IpcMainInvokeEvent) => event.sender === getMainWindow()?.webContents &&
+    event.senderFrame === event.sender.mainFrame
+  function assertLightAppHost (event: IpcMainInvokeEvent) {
+    if (!isLightAppHost(event)) throw new Error('Light apps require the trusted workspace window.')
+  }
+  const getLightApp = async (id: string) => {
     const client = await applicationRpc()
-    return await client.call('lightapp.list', {})
+    const { app } = await client.call<{ app: LightAppDefinition }>('lightapp.get', { id: applicationStringArg(id, 'lightapp id') })
+    return app
+  }
+  const requireLightPermission = async (event: IpcMainInvokeEvent, id: string, permission: string) => {
+    assertLightAppHost(event)
+    const app = await getLightApp(id)
+    if (app.enabled === false || !app.permissions?.includes(permission)) throw new Error('Permission denied')
+  }
+  registerLightAppAgentIpc(ipcMain, {
+    getApp: getLightApp,
+    isTrusted: isLightAppHost,
+    startHarness: startSelectedRustHarness,
+    resolveProvider: () => {
+      const provider = resolveProviderConfig()
+      return provider && settingsStore?.getProviders().enabledProviderIds.includes(provider.providerId) ? provider : undefined
+    }
   })
-
-  ipcMain.handle('lightapp:delete', async (_event: IpcMainInvokeEvent, rawId?: unknown) => {
-    const id = applicationStringArg(rawId, 'lightapp id')
-    const client = await applicationRpc()
-    return await client.call('lightapp.delete', { id })
+  ipcMain.handle('lightapp:list', async event => {
+    assertLightAppHost(event)
+    return (await applicationRpc()).call('lightapp.list', {})
+  })
+  ipcMain.handle('lightapp:delete', async (event, id) => {
+    assertLightAppHost(event)
+    return (await applicationRpc()).call('lightapp.delete', { id: applicationStringArg(id, 'lightapp id') })
+  })
+  ipcMain.handle('lightapp:get', async (event, id) => {
+    assertLightAppHost(event)
+    return { app: await getLightApp(id) }
+  })
+  ipcMain.handle('lightapp:save', async (event, app) => {
+    assertLightAppHost(event)
+    return (await applicationRpc()).call('lightapp.save', app)
+  })
+  ipcMain.handle('lightapp:state', async (event, id, version) => {
+    assertLightAppHost(event)
+    return (await applicationRpc()).call('lightapp.state', { id, version })
+  })
+  ipcMain.handle('lightapp:patch', async (event, id, patch, version) => {
+    assertLightAppHost(event)
+    return (await applicationRpc()).call('lightapp.patch', { id, patch, version })
+  })
+  ipcMain.handle('lightapp:invoke', async (event, id, name, input, version) => {
+    assertLightAppHost(event)
+    return (await applicationRpc()).call('lightapp.invoke', { id, name, input, version })
+  })
+  ipcMain.handle('lightapp:fetch', async (event, id, url) => {
+    await requireLightPermission(event, id, 'network.fetch')
+    return readLightAppText(url)
+  })
+  ipcMain.handle('lightapp:generate', async (event, id, prompt) => {
+    await requireLightPermission(event, id, 'media.generate')
+    if (!settingsStore || typeof prompt !== 'string' || !prompt.trim() || prompt.length > 4000) throw new Error('Invalid image request')
+    for (const provider of enabledGenerationProviders(settingsStore.getProviders())) {
+      const model = provider.models.find(candidate => supportsGeneration(provider, candidate, 'imageGeneration'))
+      if (!model) continue
+      const result = await generateStudioImage({ providerId: provider.id, model, mode: 'generate', prompt, n: 1, size: '1024x1024' })
+      if (!result.ok) throw new Error(result.error)
+      return { id: result.entries[0].id, model }
+    }
+    throw new Error(t('mainDialog.providerNoModels'))
   })
 
   ipcMain.handle('agentGroups:list', async () => {
@@ -3600,6 +3661,7 @@ export function setupIPC (): void {
         { label: path.basename(file.filePath).slice(0, 100).replace(/&/g, '&&'), enabled: false },
         { type: 'separator' },
         { label: t('chatUi.filePreviewHere'), enabled: preview && file.kind !== 'directory', click: () => resolve('preview') },
+        { label: t('lightAppUi.openWith'), enabled: preview && file.kind === 'file', click: () => resolve('lightapp') },
         { label: t('chatUi.fileOpenLocal'), enabled: file.kind === 'file' && canOpenLocally(file.filePath), click: () => resolve('open') },
         { label: t('chatUi.fileReveal'), click: () => resolve('reveal') },
         { type: 'separator' },

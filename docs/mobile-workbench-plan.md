@@ -222,7 +222,7 @@ iOS 26 及以上先做原生导航、工具栏和输入区样机，用 UIKit 标
 
 ### 轻应用的工程改造
 
-**已经具备的基础**。手机端工具白名单已有 `create_lightweight_app`。目前每次调用新建一个 ID 和单文件 HTML，[Flutter 收到成功事件](../apps/mobile/lib/core/providers.dart)后刷新列表，应用页通过 WebView 打开。[工具库](../apps/mobile/lib/features/chat/workbench_tools.dart)和本机对话共用生成流程。[轻应用协议](../harness-rs/crates/protocol/src/method.rs)有列表和删除，[应用目录](../harness-rs/crates/core/src/application/registry.rs)把静态轻应用标记为仅展示。要能续改同一工具、保留记录、让 Agent 可靠操作数据，还需以下改造。
+手机端的 [Agent 工具](../harness-rs/crates/tools/src/lightapp_tool.rs)已经支持新建与按 ID 续改。Rust 分开保存源码与应用状态，[Flutter 应用页](../apps/mobile/lib/features/launchpad/lightapp_page.dart)直接运行离线 HTML，能以原生表单调用动作。TSX 视图在桌面打开。下文保留后续的结构化组件、版本恢复与跨端规划，当前可用范围见[轻应用指南](./ai-native-lightapps.md)。
 
 - **共用定义和渲染**。先把表单、列表、筛选、计算、汇总、分镜定义成一组有版本的组件。由模型生成受限结构，手机端校验组件、字段类型、单位、公式和权限后渲染。金额使用整数分，AA 的余数分配到具体人数。只运行白名单运算，公式不调用任意脚本。已有 HTML 继续保留兼容入口。
 - **数据独立**。Rust 统一管理 `toolId`、名称、来源、运行类型、定义版本和权限。字段与记录有稳定 ID。数据表与布局版本分开，按工具隔离存储。生成阶段只写草稿，确认后事务提交。撤销定义变更时保留之后填入的数据，结构不兼容先生成可恢复副本。写入带版本和幂等 ID，避免手机重复点按记两笔。

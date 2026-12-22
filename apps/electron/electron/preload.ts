@@ -749,10 +749,7 @@ export interface ElectronAPI {
       list: (options?: { appId?: string; limit?: number }) => Promise<{ audits: ApplicationCallAudit[] }>
     }
   }
-  lightapps: {
-    list: () => Promise<{ apps?: ApplicationLightApp[] }>
-    delete: (id: string) => Promise<unknown>
-  }
+  lightapps: import('../src/shared/lightapps.js').LightAppAPI
   getAgent: (id: string) => Promise<AgentDefinition | null>
   saveAgent: (agent: Partial<AgentDefinition>) => Promise<AgentDefinition>
   deleteAgent: (id: string) => Promise<boolean>
@@ -1314,7 +1311,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   lightapps: {
     list: () => ipcRenderer.invoke('lightapp:list'),
-    delete: (id: string) => ipcRenderer.invoke('lightapp:delete', id)
+    delete: id => ipcRenderer.invoke('lightapp:delete', id),
+    get: id => ipcRenderer.invoke('lightapp:get', id),
+    save: app => ipcRenderer.invoke('lightapp:save', app),
+    state: (id, version) => ipcRenderer.invoke('lightapp:state', id, version),
+    patch: (id, patch, version) => ipcRenderer.invoke('lightapp:patch', id, patch, version),
+    invoke: (id, name, input, version) => ipcRenderer.invoke('lightapp:invoke', id, name, input, version),
+    agent: request => ipcRenderer.invoke('lightapp:agent', request),
+    cancel: runId => ipcRenderer.invoke('lightapp:agent-cancel', runId),
+    onProgress: cb => {
+      const listener = (_e: Electron.IpcRendererEvent, progress: import('../src/shared/lightapps.js').LightAppAgentProgress) => cb(progress)
+      ipcRenderer.on('lightapp:agent-progress', listener)
+      return () => ipcRenderer.removeListener('lightapp:agent-progress', listener)
+    },
+    fetch: (id, url) => ipcRenderer.invoke('lightapp:fetch', id, url),
+    generate: (id, prompt) => ipcRenderer.invoke('lightapp:generate', id, prompt)
   },
   listImConnectors: () => ipcRenderer.invoke('im:listConnectors'),
   listChannelBindings: () => ipcRenderer.invoke('im:listBindings'),

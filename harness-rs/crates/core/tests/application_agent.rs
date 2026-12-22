@@ -766,3 +766,62 @@ async fn builtin_application_capabilities_are_searchable() {
         "builtin document capabilities were not activated: {second:?}"
     );
 }
+
+#[tokio::test]
+async fn lightapp_created_in_run_is_discoverable_before_the_next_user_message() {
+    let ctx = setup(vec![
+        assistant_with_tool(
+            "create_lightweight_app",
+            json!({
+                "name":"Calculator","actions":[{
+                    "name":"cube","description":"Cube a number","code":"return input.n ** 3;",
+                    "inputSchema":{"type":"object","properties":{"n":{"type":"number"}},"required":["n"]}
+                }]
+            }),
+        ),
+        assistant_with_tool("search_tools", json!({"source":"app","query":"cube"})),
+        assistant_text("done"),
+    ]);
+    let mut caps = Capabilities::desktop();
+    caps.platform = "electron".into();
+    let run = start_chat(
+        ctx.hub.clone(),
+        ctx.conversation_id.clone(),
+        "make a calculator".into(),
+        Vec::new(),
+        caps,
+        false,
+        None,
+        None,
+        None,
+        ChatRunContext {
+            auto_approve_permissions: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    wait_for_run_end(&ctx.hub, &run.stream_id).await;
+    let requests = ctx.provider.requests();
+    assert!(requests[0]
+        .tool_names
+        .iter()
+        .any(|name| name == "create_lightweight_app"));
+    assert!(requests[0]
+        .tool_names
+        .iter()
+        .any(|name| name == "read_lightweight_app"));
+    assert!(!requests[0]
+        .tool_names
+        .iter()
+        .any(|name| name == "create_project"));
+    assert!(requests
+        .iter()
+        .skip(2)
+        .any(|turn| turn.tool_names.iter().any(|name| name.ends_with("__cube"))));
+    assert!(requests
+        .iter()
+        .all(|turn| !turn.tool_names.iter().any(|name| name == "coding_verify")));
+    let apps = ctx.hub.store.list_lightapps().unwrap();
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].format, "headless");
+}

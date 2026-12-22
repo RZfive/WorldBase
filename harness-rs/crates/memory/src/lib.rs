@@ -23,6 +23,7 @@ mod embedding;
 mod embedding_service;
 mod embedding_store;
 mod ingest;
+mod lightapps;
 mod privacy;
 mod room_store;
 mod search;
@@ -379,6 +380,14 @@ impl Store {
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS lightapp_bundles (
+                id TEXT PRIMARY KEY REFERENCES lightapps(id) ON DELETE CASCADE,
+                version TEXT NOT NULL,
+                metadata TEXT NOT NULL,
+                source TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT '{}',
+                revision INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS usage (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3106,36 +3115,6 @@ impl Store {
             .and_then(serde_json::Value::as_array)
             .and_then(|requests| requests.iter().find(|request| request["_queueId"] == id))
             .map(|request| serde_json::json!({"status": "queued", "mode": request["mode"]})))
-    }
-
-    // ---------- 轻应用 ----------
-
-    pub fn add_lightapp(&self, id: &str, name: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO lightapps (id, name, created_at) VALUES (?1, ?2, ?3)",
-            params![id, name, now_ts()],
-        )?;
-        Ok(())
-    }
-
-    pub fn list_lightapps(&self) -> Result<Vec<worldbase_protocol::types::LightApp>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT * FROM lightapps ORDER BY created_at DESC")?;
-        let rows = stmt.query_map([], |row| {
-            Ok(worldbase_protocol::types::LightApp {
-                id: row.get("id")?,
-                name: row.get("name")?,
-                created_at: row.get("created_at")?,
-            })
-        })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
-    }
-
-    pub fn delete_lightapp(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        let n = conn.execute("DELETE FROM lightapps WHERE id = ?1", params![id])?;
-        Ok(n > 0)
     }
 
     // ---------- 应用能力平台 ----------

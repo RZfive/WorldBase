@@ -236,12 +236,6 @@ interface ApplicationCallAudit {
   createdAt?: string
 }
 
-interface ApplicationLightApp {
-  id: string
-  name: string
-  createdAt: string
-}
-
 declare module '*.vue' {
   import type { DefineComponent } from 'vue'
   const component: DefineComponent<Record<string, unknown>, Record<string, unknown>, unknown>
@@ -1431,10 +1425,7 @@ interface ElectronAPI {
       list: (options?: { appId?: string; limit?: number }) => Promise<{ audits: ApplicationCallAudit[] }>
     }
   }
-  lightapps: {
-    list: () => Promise<{ apps?: ApplicationLightApp[] }>
-    delete: (id: string) => Promise<unknown>
-  }
+  lightapps: import('./shared/lightapps.js').LightAppAPI
   getAgent: (id: string) => Promise<AgentDefinition | null>
   saveAgent: (agent: Partial<AgentDefinition>) => Promise<AgentDefinition>
   deleteAgent: (id: string) => Promise<boolean>
@@ -1839,4 +1830,9 @@ interface FontData {
 
 interface Window {
   queryLocalFonts?: (options?: { postscriptNames?: string[] }) => Promise<FontData[]>
+}
+
+declare module 'virtual:wb-*' {
+  const source: string
+  export default source
 }

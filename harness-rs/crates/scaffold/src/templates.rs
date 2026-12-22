@@ -47,6 +47,10 @@ const BLANK_SEED: &str = include_str!("../templates/blank/scripts/seed.mjs");
 const NODE_PACKAGE: &str = include_str!("../templates/node-api/package.json.tmpl");
 const NODE_GITIGNORE: &str = include_str!("../templates/node-api/gitignore.tmpl");
 const NODE_SERVER: &str = include_str!("../templates/node-api/server.mjs.tmpl");
+const HONO_SERVER: &str = include_str!("../templates/node-api/hono/server.mjs.tmpl");
+const HONO_DATA: &str = include_str!("../templates/node-api/hono/client.mjs.tmpl");
+const HONO_INDEX: &str = include_str!("../templates/node-api/hono/index.html");
+const HONO_TEST: &str = include_str!("../templates/node-api/hono/server.test.mjs");
 const NODE_ROUTES: &str = include_str!("../templates/node-api/entity/routes.mjs.tmpl");
 const NODE_IMPORTS: &str = include_str!("../templates/node-api/entity/imports.mjs.tmpl");
 const NODE_CLIENT: &str = include_str!("../templates/node-api/src/data/client.mjs");
@@ -112,17 +116,49 @@ fn next_dashboard_files(input: &ScaffoldInput) -> Result<BTreeMap<String, String
 fn node_api_files(input: &ScaffoldInput) -> Result<BTreeMap<String, String>> {
     let globals = global_vars(input);
     let mut files = BTreeMap::new();
-    files.insert(
-        "package.json".into(),
-        render::render(NODE_PACKAGE, &globals),
-    );
+    let hono = input.has_feature("hono");
+    let mut package = render::render(NODE_PACKAGE, &globals);
+    if hono {
+        let mut manifest: Value = serde_json::from_str(&package)?;
+        manifest["dependencies"] = json!({"@hono/node-server": "2.1.11", "hono": "4.13.23"});
+        manifest["engines"] = json!({"node": ">=22.13"});
+        package = format!("{}\n", serde_json::to_string_pretty(&manifest)?);
+        files.insert("public/index.html".into(), HONO_INDEX.to_string());
+        files.insert("tests/hono.test.mjs".into(), HONO_TEST.to_string());
+        files.insert("src/data/host.mjs".into(), NODE_CLIENT.to_string());
+        let keys: BTreeMap<_, _> = input
+            .entities
+            .iter()
+            .map(|entity| {
+                let id = entity.id_field().map(|f| f.name.as_str()).unwrap_or("id");
+                (entity.table.as_str(), id)
+            })
+            .collect();
+        files.insert(
+            "src/data/client.mjs".into(),
+            HONO_DATA.replace("{{id_fields}}", &serde_json::to_string(&keys)?),
+        );
+    } else {
+        files.insert("src/data/client.mjs".into(), NODE_CLIENT.to_string());
+    }
+    files.insert("package.json".into(), package);
     files.insert(".gitignore".into(), NODE_GITIGNORE.to_string());
-    files.insert("src/data/client.mjs".into(), NODE_CLIENT.to_string());
 
     let mut routes = String::new();
     let mut imports = String::new();
     for entity in &input.entities {
-        let vars = entity_vars(entity);
+        let mut vars = entity_vars(entity);
+        let base = format!("/api/{}", entity.table);
+        let (collection, item) = if hono {
+            (format!("path: '{base}'"), format!("path: '{base}/:id'"))
+        } else {
+            (
+                format!("pattern: new RegExp('^{base}/?$')"),
+                format!("pattern: new RegExp('^{base}/([^/]+)/?$')"),
+            )
+        };
+        vars.insert("collection_matcher".into(), collection);
+        vars.insert("item_matcher".into(), item);
         routes.push_str(&render::render(NODE_ROUTES, &vars));
         imports.push_str(&render::render(NODE_IMPORTS, &vars));
     }
@@ -131,7 +167,7 @@ fn node_api_files(input: &ScaffoldInput) -> Result<BTreeMap<String, String>> {
     server_vars.insert("entity_imports".into(), imports);
     files.insert(
         "server.mjs".into(),
-        render::render(NODE_SERVER, &server_vars),
+        render::render(if hono { HONO_SERVER } else { NODE_SERVER }, &server_vars),
     );
 
     for entity in &input.entities {

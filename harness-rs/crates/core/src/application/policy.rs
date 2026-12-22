@@ -27,6 +27,7 @@ pub fn effective_policy(
     if let Some(grant) = grant {
         match grant.mode.as_str() {
             "deny" => return "deny",
+            "ask" => return "ask",
             "allow" if risk == CapabilityRisk::Read => return "allow",
             "allow" => return risk.default_permission(),
             _ => {}

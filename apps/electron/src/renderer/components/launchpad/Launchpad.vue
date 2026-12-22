@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n'
 import ContextMenu from './ContextMenu.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import LaunchpadGrid from './LaunchpadGrid.vue'
+import LightAppGallery from './LightAppGallery.vue'
 import FolderBubble from './FolderBubble.vue'
 import ProjectAppearanceDialog from './ProjectAppearanceDialog.vue'
 import { canInterpretAsWebUrl, createWebAppId, getWebAppNameFromUrl, normalizeWebUrlInput } from '../../utils/web-app'
@@ -39,6 +40,7 @@ const isPackageDragActive = ref(false)
 const packageDragDepth = ref(0)
 const searchQuery = ref('')
 const searchRef = ref<HTMLInputElement | null>(null)
+const lightAppGallery = ref<InstanceType<typeof LightAppGallery> | null>(null)
 
 const openFolderId = ref<string | null>(null)
 const folderPopupAnchor = ref<{ x: number; y: number }>({ x: 0, y: 0 })
@@ -421,6 +423,8 @@ function openTypedUrl () {
 function handleSearchEnter () {
   if (searchUrlCandidate.value) {
     openTypedUrl()
+  } else {
+    lightAppGallery.value?.openFirstMatch()
   }
 }
 
@@ -1084,6 +1088,7 @@ function onFolderOverlayDrop (e: DragEvent) {
 
 function onKeydown (e: KeyboardEvent) {
   if (e.key === 'Escape') {
+    if (e.defaultPrevented || (e.target instanceof Element && e.target.closest('.lightapp-details'))) return
     if (appearanceDialog.value.visible) {
       closeEditProject()
       return
@@ -1140,20 +1145,23 @@ onUnmounted(() => {
       <!-- Search bar -->
       <div class="lp-search-bar">
         <div class="lp-toolbar">
-          <div class="lp-search-box">
-            <span class="lp-search-icon"><UiIcon name="search" /></span>
-            <UiInput as-child><input
+          <h1>{{ t('appShell.launchpad') }}</h1>
+          <UiInput variant="search" class="lp-search-box" as-child><input
               ref="searchRef"
               v-model="searchQuery"
               type="text"
               :placeholder="$t('launchpad.searchPlaceholder')"
+              :aria-label="$t('launchpad.searchPlaceholder')"
               class="lp-search-input"
               @click.stop
               @keydown.enter.prevent="handleSearchEnter"
-            /></UiInput>
-          </div>
+            />
+            <template #trailing>
+              <UiButton v-if="searchQuery" variant="ghost" size="icon-xs" :aria-label="t('common.clear')" @click="searchQuery = ''; searchRef?.focus()"><UiIcon name="x" /></UiButton>
+            </template>
+          </UiInput>
           <UiButton variant="secondary" size="sm" class="lp-import-btn" type="button" :disabled="isPackageActionPending" @click="importProjectPackagesFromDialog">
-            {{ isPackageActionPending ? $t('launchpad.processing') : $t('launchpad.importApp') }}
+            <UiIcon name="arrow-down-to-line" />{{ isPackageActionPending ? $t('launchpad.processing') : $t('launchpad.importApp') }}
           </UiButton>
         </div>
       </div>
@@ -1168,15 +1176,8 @@ onUnmounted(() => {
         <span class="lp-search-action-copy">{{ $t('launchpad.openWebUrl', { url: searchUrlCandidate }) }}</span>
       </UiButton>
 
-      <!-- Loading -->
-      <div v-if="isLoading && projects.length === 0" class="lp-status">
-        <span class="lp-spinner"><UiIcon name="hourglass" /></span> {{ $t('common.loading') }}
-      </div>
-      <div v-else-if="error" class="lp-status lp-error"><UiIcon name="error" /> {{ error }}</div>
-
       <!-- Grid -->
       <div
-        v-else
         class="lp-grid-container"
         @contextmenu="showCtxMenu($event, null, 'blank')"
         @dragenter="onGridContainerDragEnter"
@@ -1190,14 +1191,19 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div v-if="gridItems.length === 0" class="lp-empty">
-          <div class="lp-empty-icon"><UiIcon name="rocket" /></div>
-          <p>{{ $t('launchpad.emptyTitle') }}</p>
-          <p class="lp-empty-hint">{{ $t('launchpad.emptyHint') }}</p>
+        <LightAppGallery
+          ref="lightAppGallery" :query="searchQuery" :has-other-results="Boolean(gridItems.length || searchUrlCandidate)"
+          @imported="searchQuery = ''"
+        />
+
+        <h2 v-if="gridItems.length" class="lp-project-heading">{{ t('lightAppUi.projects') }}</h2>
+        <div v-if="isLoading && projects.length === 0" class="lp-status">
+          <span class="lp-spinner"><UiIcon name="hourglass" /></span> {{ $t('common.loading') }}
         </div>
+        <div v-else-if="error" class="lp-status lp-error"><UiIcon name="error" /> {{ error }}</div>
 
         <LaunchpadGrid
-          v-else
+          v-else-if="gridItems.length"
           :grid-items="gridItems"
           :projects="projects"
           :drop-target="dropTarget"
@@ -1217,10 +1223,6 @@ onUnmounted(() => {
         />
       </div>
 
-      <!-- Page dots (decorative) -->
-      <div class="lp-page-dots">
-        <span class="lp-dot active"></span>
-      </div>
     </div>
 
     <FolderBubble
@@ -1361,7 +1363,8 @@ onUnmounted(() => {
 }
 
 .lp-search-bar {
-  max-width: 100%;
+  width: min(100%, 1080px);
+  padding: 0 8px;
   flex-shrink: 0;
   margin-bottom: 20px;
 }
@@ -1372,31 +1375,9 @@ onUnmounted(() => {
   gap: 12px;
 }
 
-.lp-search-box {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  @apply [background:var(--app-input-bg)];
-  border: 1px solid var(--app-input-border);
-  @apply rounded-[var(--ui-radius-card)];
-  padding: 8px 16px;
-  width: 300px;
-  transition: all 0.2s ease;
-}
-.lp-search-box:focus-within {
-  border-color: var(--lp-accent-strong);
-  @apply [background:var(--app-panel)];
-  width: 360px;
-  box-shadow: none;
-}
-.lp-search-icon {
-  @apply text-[length:0.85em] text-(--app-text-faint);
-}
-.lp-search-input {
-  flex: 1;
-  min-width: 0;
-}
+.lp-toolbar h1 { @apply m-0 mr-auto shrink-0 text-xl font-semibold text-ui-ink; }
+.lp-toolbar .lp-search-box { width: min(340px, 45%); }
+.lp-project-heading { @apply mb-3 mt-0 text-ui-section font-semibold text-ui-ink; }
 
 .lp-import-btn {
   @apply cursor-pointer;
@@ -1421,20 +1402,12 @@ onUnmounted(() => {
 .lp-spinner { animation: spin 1s linear infinite; display: inline-block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.lp-empty {
-  @apply text-center;
-  margin-top: 40px;
-  @apply text-muted-foreground;
-}
-.lp-empty-icon { @apply text-[length:3em]; margin-bottom: 16px; }
-.lp-empty-hint { @apply text-ui-caption text-(--app-text-faint); margin-top: 8px; }
-
 /* ============ Grid container ============ */
 .lp-grid-container {
   position: relative;
   flex: 1;
   width: 100%;
-  max-width: 100%;
+  max-width: 1080px;
   padding: 0 8px 8px;
   overflow-y: auto;
   overflow-x: hidden;
@@ -1606,21 +1579,6 @@ onUnmounted(() => {
   width: 80px;
   @apply text-center;
 }
-
-/* ============ Page dots ============ */
-.lp-page-dots {
-  flex-shrink: 0;
-  padding: 12px 0 8px;
-  display: flex;
-  gap: 6px;
-  justify-content: center;
-}
-.lp-dot {
-  width: 7px;
-  height: 7px;
-  @apply rounded-[50%] [background:var(--app-panel-muted)]; corner-shape: round;
-}
-.lp-dot.active { @apply [background:var(--app-text-muted)]; }
 
 /* ============ Folder popup bubble ============ */
 .folder-bubble-overlay {

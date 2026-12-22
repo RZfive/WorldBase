@@ -12,6 +12,7 @@ import BrowserWorkspaceTab from './tabs/BrowserWorkspaceTab.vue'
 import TerminalWorkspaceTab from './tabs/TerminalWorkspaceTab.vue'
 import ProjectAppWorkspaceTab from './tabs/ProjectAppWorkspaceTab.vue'
 import CodingDiffTab from './tabs/CodingDiffTab.vue'
+import LightAppTab from './tabs/LightAppTab.vue'
 
 /**
  * Built-in workspace tab kinds. Folder keeps its conversation binding in the
@@ -117,6 +118,24 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
       { id: 'chooseFolder', labelKey: 'chatUi.chooseFolder' },
       { id: 'refreshWorkspace', labelKey: 'chatUi.refresh' },
       { id: 'copyRootPath', labelKey: 'chatUi.workspaceActionCopyPath' }
+    ]
+  })
+
+  registerWorkspaceTab({
+    kind: 'lightapp',
+    titleKey: 'lightAppUi.title',
+    descriptionKey: 'lightAppUi.workspaceHint',
+    icon: PROJECT_APP_ICON,
+    singleton: false,
+    minWidth: MIN_WORKSPACE_WIDTH,
+    maxWidth: MAX_WORKSPACE_WIDTH,
+    defaultWidth: DEFAULT_WORKSPACE_WIDTH,
+    component: LightAppTab,
+    // Each explicit selection stays with its own tab and authorization.
+    matches: (tab, payload) => !payload?.context && !tab.state?.context && tab.state?.appId === payload?.appId,
+    getActions: () => [
+      { id: 'expandApp', labelKey: 'lightAppUi.expand' },
+      { id: 'editApp', labelKey: 'lightAppUi.optimize' }
     ]
   })
 

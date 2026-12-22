@@ -12,6 +12,8 @@ import { computerUsePermissions } from './renderer/utils/computer-use-permission
 import ChatPanel from './renderer/components/chat/ChatPanel.vue'
 import type { OpenSettingsOptions, PluginAuthoringRequest } from './renderer/components/chat/panel/types'
 import Launchpad from './renderer/components/launchpad/Launchpad.vue'
+import LightAppPicker from './renderer/components/lightapps/LightAppPicker.vue'
+import LightAppWorkspace from './renderer/components/lightapps/LightAppWorkspace.vue'
 import AISettings from './renderer/components/settings/AISettings.vue'
 import PluginWorkbench from './renderer/plugins/PluginWorkbench.vue'
 import { chatMediaKey, createChatMedia } from './renderer/plugins/chat-media'
@@ -113,7 +115,7 @@ if (!isStandaloneProjectWindow) {
   onUnmounted(() => media.imageQueue.stop())
 }
 
-type MainView = 'chat' | 'app' | 'source' | 'settings' | 'studio' | 'automation'
+type MainView = 'chat' | 'app' | 'source' | 'settings' | 'studio' | 'automation' | 'lightapp'
 type AppChatPresentation = 'full' | 'bubble' | 'overlay'
 type ChatShellMode = 'full' | 'overlay' | 'hidden'
 
@@ -201,6 +203,8 @@ const embeddedApps = ref(new Map<string, EmbeddedAppState>())
 const activeEmbeddedProjectId = ref<string | null>(null)
 const sourceProject = ref<Record<string, unknown> | null>(null)
 const showLaunchpad = ref(false)
+const lightApp = shallowRef<{ id: string; context?: unknown; returnTo: MainView; fromLaunchpad: boolean } | null>(null)
+const lightAppAuthoringRequest = shallowRef<{ prompt: string } | null>(null)
 const chatSurfaceStatus = ref<ChatSurfaceStatusSummary>({
   contextLabel: t('appShell.newChatContext'),
   contextDetail: 'WorldBase AI',
@@ -1866,6 +1870,40 @@ function openChat () {
   hideDockCtx()
 }
 
+// A light app has no project server or Dock entry. Dispose its view and the
+// selection passed by the caller as soon as the user leaves this workspace.
+watch(currentView, view => {
+  if (view !== 'lightapp') lightApp.value = null
+})
+
+function openLightApp (event: Event) {
+  const detail = (event as CustomEvent).detail
+  const id = cleanOptionalString(detail?.id)
+  if (!id) return
+  lightApp.value = {
+    id, context: detail.context,
+    returnTo: lightApp.value?.returnTo ?? currentView.value,
+    fromLaunchpad: showLaunchpad.value || Boolean(lightApp.value?.fromLaunchpad)
+  }
+  currentView.value = 'lightapp'
+  showLaunchpad.value = false
+  hideDockCtx()
+}
+
+function returnFromLightApp () {
+  const previous = lightApp.value
+  const view = previous?.returnTo ?? 'chat'
+  currentView.value = view === 'app' && !activeEmbeddedProjectId.value ? 'chat' : view
+  showLaunchpad.value = Boolean(previous?.fromLaunchpad)
+}
+
+function createLightApp (event: Event) {
+  const prompt = cleanOptionalString((event as CustomEvent).detail?.prompt)
+  if (!prompt) return
+  openChat()
+  lightAppAuthoringRequest.value = { prompt }
+}
+
 function openSettings () {
   appChatPresentation.value = 'full'
   currentView.value = 'settings'
@@ -1993,6 +2031,7 @@ const titleViewLabel = computed(() => {
     case 'automation': return t('appShell.automationTitle')
     case 'settings': return t('appShell.settings')
     case 'app': return t('appShell.titleViewApp')
+    case 'lightapp': return t('lightAppUi.title')
     case 'source': return t('appShell.titleViewSource')
     default: return ''
   }
@@ -2629,6 +2668,8 @@ function onVisibilityChangeGlobal () {
 
 onMounted(async () => {
   if (!isStandaloneProjectWindow) {
+    window.addEventListener('worldbase:open-lightapp', openLightApp)
+    window.addEventListener('worldbase:create-lightapp', createLightApp)
     window.addEventListener('resize', refreshWindowMaximized)
     void refreshWindowMaximized()
     onlineGroupOpenRequestedCleanup = window.electronAPI?.onOnlineGroupOpenRequested?.((groupId) => {
@@ -2815,6 +2856,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('worldbase:open-lightapp', openLightApp)
+  window.removeEventListener('worldbase:create-lightapp', createLightApp)
   window.removeEventListener('resize', refreshWindowMaximized)
   stopThemeWatcher?.()
   if (runningAppsInterval) {
@@ -2874,12 +2917,12 @@ onUnmounted(() => {
 
       <div class="app-layout">
         <DockBar
-          :current-view="currentView"
+          :current-view="currentView === 'lightapp' ? 'app' : currentView"
           :activity="dockActivity"
           :show-launchpad="showLaunchpad"
           :running-apps="dockApps"
           :pinned-apps="pinnedDockItems"
-          :embedded-project-id="activeEmbeddedProjectId"
+          :embedded-project-id="currentView === 'lightapp' ? null : activeEmbeddedProjectId"
           @open-chat="openChat"
           @open-studio="openStudio"
           @open-automation="openAutomation"
@@ -2891,6 +2934,11 @@ onUnmounted(() => {
         />
 
         <main class="main-content">
+          <LightAppWorkspace
+            v-if="currentView === 'lightapp' && lightApp && !showLaunchpad"
+            :key="lightApp.id" :app-id="lightApp.id" :context="lightApp.context"
+            :from-launchpad="lightApp.fromLaunchpad" @back="returnFromLightApp"
+          />
           <!-- Embedded apps: each app keeps its iframe alive, only the active one is visible -->
           <div v-show="currentView === 'app' && !showLaunchpad" :inert="currentView !== 'app' || showLaunchpad || chatShellMode === 'overlay'" class="embedded-app">
             <template v-for="[appId, appState] in embeddedApps" :key="appId">
@@ -2947,6 +2995,7 @@ onUnmounted(() => {
                   :online-group-open-request="onlineGroupOpenRequest"
                   :agent-open-request="agentOpenRequest"
                   :plugin-authoring-request="pluginAuthoringRequest"
+                  :light-app-authoring-request="lightAppAuthoringRequest"
                   :visible="chatShellMode !== 'hidden'"
                   @contextConsumed="chatProjectContext = null"
                   @current-conversation-change="chatCurrentConversationId = $event"
@@ -2958,6 +3007,7 @@ onUnmounted(() => {
                   @online-group-open-request-consumed="onlineGroupOpenRequest = null"
                   @agent-open-request-consumed="agentOpenRequest = null"
                   @plugin-authoring-request-consumed="handlePluginAuthoringRequestConsumed"
+                  @light-app-authoring-request-consumed="lightAppAuthoringRequest = null"
                   @page-surface-change="workspacePageSurface = $event"
                   @terminal-surface-change="workspaceTerminalSurface = $event"
                   @open-web-link="openWebLinkInApp"
@@ -3008,7 +3058,8 @@ onUnmounted(() => {
             <PluginWorkbench v-if="currentView === 'studio' && !showLaunchpad" :key="creativeCanvasManifest.id" :plugin-id="creativeCanvasManifest.id"
               :queue-request="studioQueueRequest"
               @model-settings="openSettingsCategory('providers', { reviewProviderId: $event })" :workspace-root="canvasWorkspaceRoot" @active-project="selectCanvasProject" @remove-project="removeCanvasProject">
-              <template #workspace-tools>
+              <template #workspace-tools="{ selection }">
+                <LightAppPicker v-if="activeCanvasWorkspace" surface="canvas" :context="selection" />
                 <UiButton v-if="activeCanvasWorkspace" variant="secondary" size="sm" type="button"
                   :aria-expanded="activeCanvasWorkspace.visible" @click="toggleCanvasWorkspace">
                   <UiIcon name="globe" /> {{ t('chatUi.workspace') }}

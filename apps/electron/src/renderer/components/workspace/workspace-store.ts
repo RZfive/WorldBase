@@ -433,10 +433,10 @@ export function activateWorkspaceTab (tabId: string): void {
   workspaceStore.activeTabId.value = tabId
 }
 
-// Both tabs are bound to live conversation state. Child snapshots already
-// live in their owning message, never in the tab or in its automation data.
+// Live conversation state and selections shared with a light app must stay
+// out of saved workspace snapshots and automation data.
 export function isConversationOnlyTab (kind: string): boolean {
-  return kind === 'side-chat' || kind === 'subagents'
+  return kind === 'side-chat' || kind === 'subagents' || kind === 'lightapp'
 }
 
 // Keep temporary tabs apart from the snapshot used by both history and AI

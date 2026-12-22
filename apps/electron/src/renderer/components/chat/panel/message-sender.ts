@@ -1,4 +1,6 @@
 import { applySubagentUpdate, settleSubagents } from '../subagent-progress'
+import { LIGHT_APP_ACTION, actionReferences } from '../../lightapps/action-ref'
+import { lightAppResult } from '../../lightapps/links'
 import type { Ref } from 'vue'
 import type { ConversationOutcome, ConversationResult } from '../layout/conversation-activity'
 import type { ComposerTranslation } from 'vue-i18n'
@@ -378,6 +380,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
         .replace(SELECTION_QUOTE_TAG_PATTERN, '')
         .replace(WEB_QUOTE_TAG_PATTERN, '')
         .replace(PLUGIN_TASK_TAG_PATTERN, '')
+        .replace(LIGHT_APP_ACTION, '')
         .trim()
 
       const attachments = boundedAttachments(pendingFiles.value, t('chatUi.attachmentExcerpt'))
@@ -393,7 +396,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       const quoteExtract = extractSelectionQuoteRefs(codeExtract.normalizedText, SELECTION_QUOTE_TAG_PATTERN)
       const webQuoteExtract = extractWebQuoteRefs(quoteExtract.normalizedText, WEB_QUOTE_TAG_PATTERN)
       const pluginExtract = extractPluginTaskRefs(webQuoteExtract.normalizedText, PLUGIN_TASK_TAG_PATTERN)
-      const normalizedText = pluginExtract.normalizedText
+      const { normalizedText, tags: appActions } = actionReferences(pluginExtract.normalizedText)
+      const actionPrompt = appActions.map(action => action.instruction).join('\n')
 
       let docSelectionsPrompt = ''
       if (referencedDocumentRegionIds.length > 0 && window.electronAPI?.buildDocumentSelectionsPrompt) {
@@ -413,7 +417,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       const webQuotesPrompt = buildWebQuotesPrompt(webQuoteExtract.quoteIds)
       const pluginPrompt = buildPluginTasksPrompt(pluginExtract.pluginIds)
 
-      const combinedText = [quotesPrompt, webQuotesPrompt, pluginPrompt, normalizedText, filePrompt, docSelectionsPrompt, docfileContextPrompt].filter(Boolean).join('\n\n')
+      const combinedText = [quotesPrompt, webQuotesPrompt, pluginPrompt, actionPrompt, normalizedText, filePrompt, docSelectionsPrompt, docfileContextPrompt].filter(Boolean).join('\n\n')
 
       if (normalizedText) {
         userBlocks.push(createContentBlock(normalizedText))
@@ -694,7 +698,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
             assistantMessage.content = event.message.content
             appendFinalContentBlock(assistantMessage, event.message.content)
           }
-          const hasReply = hasRenderableContent(assistantMessage) || toolRuns.some(run => run.media?.length)
+          const hasReply = hasRenderableContent(assistantMessage) || toolRuns.some(run => run.media?.length || lightAppResult(run))
           if (hasReply) outcome = 'completed'
           if (isRoomMemberPending) assistantMessage.roomReplyStatus = hasReply ? 'completed' : 'failed'
           if (!hasReply) {
@@ -892,6 +896,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
                 } else {
                   activeToolRun.status = 'completed'
                   if (event.detail) activeToolRun.progress.push({ stage: t('chatUi.toolStatusCompleted'), detail: event.detail })
+                  if (lightAppResult(activeToolRun)) window.dispatchEvent(new Event('worldbase:lightapps-changed'))
                 }
                 activeToolRun.endedAt = Date.now()
                 syncAssistantToolRuns()

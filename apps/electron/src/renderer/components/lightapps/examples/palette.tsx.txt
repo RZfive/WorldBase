@@ -1,0 +1,35 @@
+import React,{useState,useEffect} from 'react'
+import {wb} from '@worldbase/sdk'
+const tr=(a,b)=>document.documentElement.lang==='zh'?a:b
+const sample=['#173E48','#31737A','#89B4AB','#F0CC98','#D27055']
+export default function App(){
+  const [colors,set]=useState(sample),[text,change]=useState(tr('海岸线，橘色的日落，起风了','Sunset over a windswept coast'))
+  const [saved,list]=useState([]),[busy,wait]=useState(false),[note,say]=useState('')
+  function run(fn){wait(true);say('');Promise.resolve().then(fn).catch(e=>{if(!/Request declined/.test(e.message))say(e.message)}).finally(()=>wait(false))}
+  useEffect(()=>{run(async()=>list(await wb.actions.invoke('listPalettes')))},[])
+  async function generate(){
+    const reply=await wb.agent.run({task:'Design a harmonious palette for the supplied theme. Return exactly 5 #RRGGBB hex colors, nothing else.',input:text})
+    const next=reply.match(/#[0-9a-f]{6}\b/ig)
+    if(next?.length!==5)throw Error(tr('缺少有效色值，请重试。','Invalid palette. Try again.'))
+    set(next)
+  }
+  return <main>
+    <header><div><small>{tr('素材  /  色彩','STUDIO  /  COLOR')}</small><h1>{tr('灵感配色','Color study')}</h1></div>
+      <button disabled={busy} onClick={()=>run(async()=>{const c=await wb.context.read();const t=c?.nodes?.map(n=>n.title+' '+(n.text||n.prompt||'')).join('，');if(t)change(t.slice(0,1200));else say(tr('从画布选中节点后再打开。','Select a canvas node first.'))})}>{tr('从画布取主题','From canvas')}</button></header>
+    <div className="row"><input className="flexible" value={text} aria-label={tr('配色主题','Theme')} onChange={e=>change(e.target.value)}/>
+    <button className="primary" disabled={busy||!text.trim()} onClick={()=>run(generate)}>{tr('AI 配色','Generate')}</button></div>
+    <div style={{display:'grid',gridTemplateColumns:'repeat(5,minmax(0,1fr))',gap:3,borderRadius:18,overflow:'hidden'}}>
+      {colors.map((c,i)=><label key={i} style={{minWidth:0}}>
+        <div style={{background:c,height:'clamp(125px,32vh,330px)'}}/>
+        <input style={{textAlign:'center',width:'100%',minWidth:0,padding:'9px 0',fontSize:'clamp(10px,2vw,14px)',border:'none',fontFamily:'monospace'}} readOnly value={c} onClick={e=>{e.target.select();if(!document.execCommand('copy'))say(tr('请用 ⌘/Ctrl + C 复制色值。','Press ⌘/Ctrl + C to copy.'));else say(tr('已复制 ','Copied ')+c)}}/>
+      </label>)}
+    </div>
+    <footer><small>{tr('点色值复制。可随时编辑下方颜色。','Click a code to copy. Edit swatches below.')}</small>
+      <div className="row">{colors.map((c,i)=><input key={i} style={{padding:1,width:30,height:30}} type="color" aria-label={c} value={c} onChange={e=>set(colors.map((old,k)=>k===i?e.target.value:old))}/>)}</div>
+      <button disabled={busy} onClick={()=>run(async()=>{const next=[{text,colors},...saved.filter(s=>s.colors.join()!==colors.join())].slice(0,20);await wb.db.set('saved',next);list(next)})}>{tr('收藏色板','Save palette')}</button>
+    </footer>
+    {note&&<div role="status" className="note">{note}</div>}
+    {saved.length>0&&<h2>{tr('最近收藏','Saved palettes')}</h2>}
+    {saved.map((s,i)=><button key={i} className="row" onClick={()=>{set(s.colors);change(s.text)}}>{s.colors.map((c,k)=><span key={k} style={{width:24,height:24,borderRadius:6,background:c}}/>)}{s.text}</button>)}
+  </main>
+}

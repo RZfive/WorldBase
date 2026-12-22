@@ -43,6 +43,7 @@ pub struct ApplicationRegistry {
     state: RwLock<RegistryState>,
     version: AtomicU64,
     reserved_tool_names: RwLock<HashSet<String>>,
+    lightapp_refresh: std::sync::Mutex<()>,
 }
 
 impl ApplicationRegistry {
@@ -52,6 +53,7 @@ impl ApplicationRegistry {
             state: RwLock::new(RegistryState::default()),
             version: AtomicU64::new(1),
             reserved_tool_names: RwLock::new(HashSet::new()),
+            lightapp_refresh: std::sync::Mutex::new(()),
         });
         registry.load_persisted();
         registry
@@ -218,6 +220,7 @@ impl ApplicationRegistry {
     }
 
     pub fn set_enabled(&self, app_id: &str, enabled: bool) -> Result<()> {
+        let _refresh = self.lightapp_refresh.lock().unwrap();
         let persisted = self.store.set_application_enabled(app_id, enabled)?;
         if !persisted {
             anyhow::bail!("unknown application: {app_id}");
@@ -501,44 +504,98 @@ impl ApplicationRegistry {
         self.version.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Static light apps have no operation API, but they still belong in the
-    /// application directory as presentation-only entries.
+    /// Reconcile the local bundle slice, including edits, deletes and startup.
+    /// Persist only public descriptors here, never executable source or state.
     pub fn refresh_light_apps(&self) {
-        let Ok(apps) = self.store.list_lightapps() else {
-            return;
-        };
-        let mut state = self.state.write().unwrap();
-        let mut changed = false;
+        if let Err(error) = self.sync_light_apps() {
+            tracing::warn!(%error, "light app catalog refresh failed");
+        }
+    }
+
+    pub fn sync_light_apps(&self) -> Result<()> {
+        let _refresh = self.lightapp_refresh.lock().unwrap();
+        let apps = self.store.list_lightapps()?;
+        let mut stale: HashSet<_> = self
+            .list()
+            .into_iter()
+            .filter(|a| a.source_id == "lightapp")
+            .map(|a| a.app_id)
+            .collect();
         for app in apps {
-            let app_id = format!("worldbase.lightapp.{}", app.id);
-            if state.apps.contains_key(&app_id) {
+            let app_id = app.catalog_id();
+            stale.remove(&app_id);
+            if self
+                .get(&app_id)
+                .is_some_and(|a| a.version == app.version && a.enabled == app.enabled)
+                && self.provider_for(&app_id).is_some()
+            {
                 continue;
             }
-            state.apps.insert(
-                app_id.clone(),
+            let capabilities = app
+                .actions
+                .into_iter()
+                .map(|action| CapabilityRecord {
+                    capability_id: action.name.clone(),
+                    title: format!("{} · {}", app.name, action.name),
+                    description: action.description,
+                    input_schema: action.input_schema,
+                    risk: if action.mutates {
+                        CapabilityRisk::WriteReversible
+                    } else {
+                        CapabilityRisk::Read
+                    },
+                    side_effects: action.mutates,
+                    permissions: vec![if action.mutates {
+                        "state.write"
+                    } else {
+                        "state.read"
+                    }
+                    .into()],
+                    data_scopes: vec![app_id.clone()],
+                    deadline_ms: Some(10_000),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>();
+            let provider = worldbase_tools::lightapp_tool::LightAppProvider {
+                id: app.id,
+                version: app.version.clone(),
+            };
+            self.register(
                 ApplicationRecord {
                     source_id: "lightapp".into(),
                     app_id,
                     name: app.name,
-                    version: "1.0.0".into(),
-                    description: "Presentation-only light app (no AI operations).".into(),
-                    tags: vec!["lightapp".into()],
-                    trust_level: TrustLevel::Builtin,
-                    enabled: true,
-                    platforms: vec!["desktop".into(), "mobile".into()],
-                    runtime_kind: RuntimeKind::HostService,
-                    capabilities: Vec::new(),
+                    version: app.version,
+                    description: app.description,
+                    tags: vec!["lightapp".into(), "轻应用".into()],
+                    trust_level: TrustLevel::Untrusted,
+                    enabled: app.enabled,
+                    platforms: vec![
+                        "desktop".into(),
+                        "mobile".into(),
+                        "cli".into(),
+                        "server".into(),
+                    ],
+                    runtime_kind: RuntimeKind::Plugin,
+                    ai_ready: !capabilities.is_empty(),
+                    capabilities,
                     health: AppHealth::ready(),
-                    last_seen_at: Some(app.created_at),
+                    last_seen_at: Some(app.updated_at),
                     manifest_hash: String::new(),
-                    ai_ready: false,
                 },
-            );
-            changed = true;
+                Arc::new(provider),
+            )?;
         }
-        if changed {
-            self.version.fetch_add(1, Ordering::SeqCst);
+        for id in stale {
+            self.store.delete_application(&id)?;
+            let mut state = self.state.write().unwrap();
+            state.apps.remove(&id);
+            state.providers.remove(&id);
+            state.requirements.remove(&id);
+            state.grants.retain(|grant| grant.app_id != id);
+            self.invalidate();
         }
+        Ok(())
     }
 
     /// Register the first-party applications from SPEC §8.4. Missing native

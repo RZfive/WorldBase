@@ -22,6 +22,7 @@ String operationLabel(String? name) => switch (name) {
   'generate_image' => '生成图片',
   'edit_image' => '编辑图片',
   'create_lightweight_app' => '生成小工具',
+  'read_lightweight_app' => '读取小工具',
   'create_agent' => '创建助手',
   'create_agent_group' => '创建群组',
   'ask_user' => '等待回答',

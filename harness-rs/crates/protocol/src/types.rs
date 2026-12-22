@@ -909,13 +909,68 @@ pub struct ImageFolder {
     pub cover_image_ids: Vec<String>,
 }
 
-/// 轻应用（Agent 生成的单页应用）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// A saved lightweight app. List results omit view source and action bodies.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct LightApp {
     pub id: String,
     pub name: String,
+    pub description: String,
     pub created_at: String,
+    pub updated_at: String,
+    pub version: String,
+    pub enabled: bool,
+    pub format: String,
+    pub permissions: Vec<String>,
+    pub surfaces: Vec<String>,
+    pub actions: Vec<LightAppAction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tsx: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LightAppAction {
+    pub name: String,
+    pub description: String,
+    #[serde(default = "lightapp_object_schema")]
+    pub input_schema: Value,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm: Option<LightAppWasm>,
+    #[serde(default)]
+    pub mutates: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightAppWasm {
+    pub base64: String,
+    pub export: String,
+    pub args: Vec<String>,
+}
+
+fn lightapp_object_schema() -> Value {
+    serde_json::json!({"type":"object","properties":{}})
+}
+
+impl LightApp {
+    pub fn catalog_id(&self) -> String {
+        format!("worldbase.lightapp.{}", self.id)
+    }
+
+    pub fn metadata(mut self) -> Self {
+        self.html = None;
+        self.tsx = None;
+        for action in &mut self.actions {
+            action.code.clear();
+            action.wasm = None;
+        }
+        self
+    }
 }
 
 /// 用量统计条目。

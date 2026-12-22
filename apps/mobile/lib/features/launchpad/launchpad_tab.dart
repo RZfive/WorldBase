@@ -7,6 +7,9 @@ import '../../core/glass.dart';
 import '../../core/ios_ui.dart';
 import '../../core/providers.dart';
 import '../../core/workbench.dart';
+import 'lightapp_page.dart';
+
+export 'lightapp_page.dart' show LightAppPage;
 
 /// Only user-created tools and web shortcuts belong in this library.
 class ToolLibrary extends ConsumerStatefulWidget {
@@ -85,9 +88,9 @@ class _ToolLibraryState extends ConsumerState<ToolLibrary> {
               (app) => _AppIcon(
                 name: app.name,
                 web: false,
-                onOpen: () =>
-                    Navigator.of(context)
-                        .push(cupertinoRoute(LightAppPage(app: app))),
+                onOpen: () => Navigator.of(
+                  context,
+                ).push(cupertinoRoute(LightAppPage(app: app))),
                 onLongPress: () => _confirmRemove(app.name, () async {
                   await HarnessClient.instance.deleteLightApp(app.id);
                   if (mounted) ref.invalidate(lightAppsProvider);
@@ -101,9 +104,9 @@ class _ToolLibraryState extends ConsumerState<ToolLibrary> {
               (app) => _AppIcon(
                 name: app.name,
                 web: true,
-                onOpen: () =>
-                    Navigator.of(context)
-                        .push(cupertinoRoute(_WebviewPage(app: app))),
+                onOpen: () => Navigator.of(
+                  context,
+                ).push(cupertinoRoute(_WebviewPage(app: app))),
                 onLongPress: () => _confirmRemove(app.name, () async {
                   final index =
                       ref.read(webAppsProvider).value?.indexOf(app) ?? -1;
@@ -307,62 +310,6 @@ class _AppIcon extends StatelessWidget {
       ),
     );
   }
-}
-
-class LightAppPage extends StatefulWidget {
-  const LightAppPage({super.key, required this.app});
-
-  final LightApp app;
-
-  @override
-  State<LightAppPage> createState() => _LightAppPageState();
-}
-
-class _LightAppPageState extends State<LightAppPage> {
-  late Future<WebViewController> _page = _load();
-
-  Future<WebViewController> _load() async {
-    final id = widget.app.id;
-    final html = await HarnessClient.instance.readLightApp(id);
-    if (!mounted || html.trim().isEmpty) throw StateError('小工具不可用');
-    final base = 'https://$id.lightapp.invalid/';
-    final controller = WebViewController();
-    await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
-    await controller.setNavigationDelegate(
-      NavigationDelegate(
-        onNavigationRequest: (request) {
-          final url = request.url;
-          return url == 'about:blank' || url == base || url.startsWith('$base#')
-              ? NavigationDecision.navigate
-              : NavigationDecision.prevent;
-        },
-      ),
-    );
-    await controller.loadHtmlString(html, baseUrl: base);
-    return controller;
-  }
-
-  @override
-  Widget build(BuildContext context) => WorkbenchPage(
-    title: widget.app.name,
-    child: FutureBuilder<WebViewController>(
-      future: _page,
-      builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return WebViewWidget(controller: snapshot.requireData);
-        }
-        if (snapshot.hasError) {
-          return Center(
-            child: CupertinoButton(
-              onPressed: () => setState(() => _page = _load()),
-              child: const Text('小工具已删除或暂时无法打开，点按重试'),
-            ),
-          );
-        }
-        return const Center(child: CupertinoActivityIndicator());
-      },
-    ),
-  );
 }
 
 /// 网页快捷方式 WebView 页。

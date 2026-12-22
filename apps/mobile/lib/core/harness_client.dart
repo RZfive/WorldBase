@@ -154,6 +154,11 @@ class EventFrame {
   );
 }
 
+Map<String, dynamic> _readObject(Object? value) {
+  if (value is Map) return value.cast<String, dynamic>();
+  return const <String, dynamic>{};
+}
+
 class ToolDescriptor {
   ToolDescriptor({
     required this.name,
@@ -180,11 +185,6 @@ class ToolDescriptor {
     inputSchema: _readObject(j['inputSchema'] ?? j['input_schema']),
     permission: j['permission'] as String? ?? 'allow',
   );
-
-  static Map<String, dynamic> _readObject(Object? value) {
-    if (value is Map) return value.cast<String, dynamic>();
-    return const <String, dynamic>{};
-  }
 
   Map<String, dynamic> toJson() => {
     'name': name,
@@ -1031,16 +1031,57 @@ class ImageEntry {
   };
 }
 
-/// 轻应用（Agent 生成的单页应用）。
+/// The action source stays in Rust. Flutter only needs its public contract.
+class LightAppAction {
+  LightAppAction.fromJson(Map<String, dynamic> json)
+    : name = json['name'] as String,
+      description = json['description'] as String? ?? '',
+      inputSchema = _readObject(json['inputSchema']),
+      mutates = json['mutates'] == true;
+
+  final String name;
+  final String description;
+  final Map<String, dynamic> inputSchema;
+  final bool mutates;
+}
+
 class LightApp {
-  LightApp({required this.id, required this.name, required this.createdAt});
+  LightApp({
+    required this.id,
+    required this.name,
+    required this.createdAt,
+    this.version,
+    this.description = '',
+    this.format = 'html',
+    this.enabled = true,
+    this.permissions = const [],
+    this.actions = const [],
+    this.html,
+  });
   final String id;
   final String name;
   final String createdAt;
+  final String? version;
+  final String description;
+  final String format;
+  final bool enabled;
+  final List<String> permissions;
+  final List<LightAppAction> actions;
+  final String? html;
   static LightApp fromJson(Map<String, dynamic> j) => LightApp(
     id: j['id'] as String,
     name: j['name'] as String? ?? '',
     createdAt: j['createdAt'] as String? ?? '',
+    version: j['version'] as String?,
+    description: j['description'] as String? ?? '',
+    format: j['format'] as String? ?? 'html',
+    enabled: j['enabled'] != false,
+    permissions: (j['permissions'] as List? ?? []).whereType<String>().toList(),
+    actions: (j['actions'] as List? ?? [])
+        .whereType<Map<String, dynamic>>()
+        .map(LightAppAction.fromJson)
+        .toList(),
+    html: j['html'] as String?,
   );
 }
 
@@ -3125,7 +3166,7 @@ class HarnessClient {
     _activeStudioStreams.remove(streamId);
   }
 
-  // ---------- 轻应用（Agent 生成的单页应用）----------
+  // ---------- 轻应用 ----------
 
   Future<List<LightApp>> listLightApps() async {
     final result = await call('lightapp.list', {});
@@ -3133,6 +3174,16 @@ class HarnessClient {
     return list
         .map((e) => LightApp.fromJson((e as Map).cast<String, dynamic>()))
         .toList();
+  }
+
+  Future<LightApp> getLightApp(String id) async {
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(id)) {
+      throw const FormatException('无效的小工具 ID');
+    }
+    final result = await call('lightapp.get', {'id': id});
+    final app = LightApp.fromJson(_readObject(result?['app']));
+    if (app.id != id) throw const FormatException('小工具不匹配');
+    return app;
   }
 
   /// Read the HTML here so generated JavaScript never receives the FFI

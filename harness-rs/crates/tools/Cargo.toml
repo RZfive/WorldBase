@@ -40,6 +40,13 @@ worldbase-scaffold = { path = "../scaffold" }
 worldbase-providers = { path = "../providers" }
 worldbase-plugins = { path = "../plugins" }
 rusqlite = { workspace = true }
+rquickjs = "0.15.0"
+wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
+
+# QuickJS ships desktop bindings. Generate target-correct bindings for the
+# mobile ABIs with the platform toolchain's libclang.
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+rquickjs = { version = "0.15.0", features = ["bindgen"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -1,6 +1,7 @@
 import type { ChatMessageBlock } from './types'
 import { generatedMediaKind } from '../../../shared/generated-media'
 import { hasRenderableContent } from './message-utils'
+import { lightAppResult, type LightAppLink } from '../lightapps/links'
 
 export function isSubagentBlock (block: ChatMessageBlock): boolean {
   return block.kind === 'tool' && block.toolRun.name === 'spawn_subagents'
@@ -25,6 +26,7 @@ export interface WorkBurstEntry {
 }
 
 export interface MessageRenderSegment {
+  lightApp?: LightAppLink
   type: 'single' | 'group'
   key: string
   block: ChatMessageBlock
@@ -63,6 +65,12 @@ export function buildRenderSegments (
 
   blocks.forEach((block, blockIndex) => {
     // Keep visible results outside collapsed tool activity and in turn order.
+    const lightApp = block.kind === 'tool' && lightAppResult(block.toolRun)
+    if (lightApp) {
+      finishGroup()
+      segments.push({ ...singleSegment(block, blockIndex), lightApp })
+      return
+    }
     if (isSubagentBlock(block) || isMediaBlock(block)) {
       finishGroup()
       segments.push(singleSegment(block, blockIndex))

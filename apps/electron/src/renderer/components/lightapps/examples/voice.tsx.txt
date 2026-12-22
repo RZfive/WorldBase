@@ -1,0 +1,99 @@
+import React, {useState, useEffect} from 'react'
+import {wb} from '@worldbase/sdk'
+const zh=document.documentElement.lang==='zh'
+const tr=(cn,en)=>zh?cn:en
+const artwork=[
+  <svg className="wb-art" viewBox="0 0 128 72" aria-hidden="true">
+    <defs><linearGradient id="wb-dawn" x2="0" y2="1"><stop stopColor="#829db9"/><stop offset=".6" stopColor="#ffd0a6"/><stop offset="1" stopColor="#829eaf"/></linearGradient></defs>
+    <path fill="url(#wb-dawn)" d="M0 0h128v72H0z"/><circle cx="88" cy="31" r="10" fill="#fff2c7"/>
+    <path d="M0 42Q15 25 31 31T61 37L71 43 0 48Z M97 43L114 36 128 32V44" fill="#897f91" opacity=".64"/>
+    <path fill="#6d92a6" d="M0 44h128v28H0z"/><path fill="#fbcf9e" d="M62 44h54l-29 2 16 1-24 2 20 1-23 1 15 1-8 2 9 1-24 1 13-3-7-1 9-3-17-1 15-2z"/>
+    <path d="M0 26l10 7v8l13-8 9 5v7l8-5 7 4v6l9-4 10 7v16H0z" fill="#49586c"/><path fill="#273b52" d="M0 45l18 5 11 8 23-3 33 17H0z"/>
+    <path stroke="#ffda97" strokeWidth="2" d="M7 40h2m7 5h2m5-4h3m12 7h2m2 0h2m10 4h2"/>
+    <path d="M40 20q4-2 7 2 3-4 7-3m1-7q2-1 4 1 2-2 5-2" fill="none" stroke="#455066"/>
+  </svg>,
+  <svg className="wb-art" viewBox="0 0 128 72" aria-hidden="true">
+    <defs><linearGradient id="wb-haze" x2="0.38" y2="1"><stop stopColor="#bd8495"/><stop offset=".8" stopColor="#ffbf7d"/><stop offset="1" stopColor="#f8d6ab"/></linearGradient></defs>
+    <path fill="url(#wb-haze)" d="M0 0h128v72H0z"/><circle cx="32" cy="43" r="15" fill="#ffedac"/>
+    <path d="M0 47l13-1 23 5 17-4 9-4 19 9H0" fill="#b47b7b"/><path fill="#865e75" d="M0 52h128v20H0z"/>
+    <path stroke="#ffd192" d="M13 53h34m-25 2h23m-29 3h18m-9 3h16m-13 2h6"/><path fill="#3e3953" d="M25 72l17-9 14-2 10-8 23-4 15-1 17 4 7 4v16"/>
+    <path fill="#ffddb1" d="M76 52l4-32h8l4 32z"/><path fill="#b76660" d="M85 20h3l4 32h-7z"/><path fill="#4c3949" d="M77 19h14v3H77zm2-7h10v7H79zm-2 0 7-6 7 6zM82 45h4v7h-4zm0-17h2v4h-2z"/>
+    <path fill="#ffe7a0" d="M80 13h5v5h-5z"/><path fill="#fff3a3" opacity=".48" d="M80 14L4 19l2 12 74-14z"/>
+    <path fill="#ebaf89" d="M93 43h12v7H93z"/><path fill="#733f47" d="M91 43l8-5 8 5z"/>
+  </svg>,
+  <svg className="wb-art" viewBox="0 0 128 72" aria-hidden="true">
+    <defs><linearGradient id="wb-sea" x2="0" y2="1"><stop stopColor="#27375c"/><stop offset=".58" stopColor="#be94a7"/><stop offset=".61" stopColor="#577091"/><stop offset="1" stopColor="#1a304b"/></linearGradient></defs>
+    <path fill="url(#wb-sea)" d="M0 0h128v72H0z"/>
+    <path fill="#fcf2c8" d="M97 10a7 7 0 1 0 8 9 8 8 0 0 1-8-9"/><path fill="#465277" d="M0 33l10-4 8 1 20 7 16 1 16 5H0zm128-2-26 9-14 2h40"/>
+    <path stroke="#f3dfc6" d="M12 11h1m9 5h1m38-8h1m-7 17h1m59-13h1m-28 37h15m-18 4h12m-9 6h17" opacity=".7"/>
+    <path fill="#b5c8d8" d="M31 39h38v8H31zM39 34h19v5H39z"/><path fill="#28304a" d="M25 45h53l-8 7H34zM43 29h5v6h-5z"/><path stroke="#ffd483" strokeWidth="2" strokeDasharray="3 2" d="M33 42h34m-26-5h15"/>
+    <path stroke="#a7becc" opacity=".65" d="M4 54h29M10 57h39m-7 3h18m-13 6h12"/>
+  </svg>
+]
+const sample=[
+  {image:0,seconds:3.5,text:tr('海风把小城吹醒了。','The tide turns.')},
+  {image:1,seconds:4,text:tr('我在这座旧灯塔下，等了你整整一个夏天。','I waited by the old lighthouse all summer.')},
+  {image:2,seconds:3,text:tr('最后一班渡船，带走了我的回信。','My reply sailed away on the last ferry.')}
+]
+export default function App(){
+  const [shots,setShots]=useState(sample), [speed,setSpeed]=useState(4), [pause,setPause]=useState(.5)
+  const [checks,check]=useState([]), [draft,preview]=useState(null), [message,notify]=useState(''), [busy,wait]=useState(false)
+  const [ready,init]=useState(false)
+  useEffect(()=>{wb.db.all().then(s=>{if(s.shots)setShots(s.shots);setSpeed(s.speed??4);setPause(s.pause??.5);init(true)}).catch(e=>notify(e.message))},[])
+  useEffect(()=>{
+    let active=true
+    check([]);preview(null)
+    const timer=setTimeout(()=>{
+      const lines=shots.map(({text,seconds})=>({text,seconds}))
+      wb.actions.invoke('checkDuration',{shots:lines,speed,pause}).then(c=>{if(active)check(c)}).catch(e=>{if(active)notify(e.message)})
+    },100)
+    return ()=>{active=false;clearTimeout(timer)}
+  },[shots,speed,pause])
+  const bad=checks.filter(c=>c.excess)
+  async function run(action){
+    wait(true);notify('')
+    try{await action()}catch(e){if(!/Request declined/.test(e.message))notify(e.message)}finally{wait(false)}
+  }
+  async function shorten(){
+    const input=bad.map(c=>({number:c.shot,limit:c.limit,text:shots[c.shot-1].text}))
+    const reply=await wb.agent.run({task:'逐句精简旁白到 limit 字以内。保留原语言和意境。只返回 JSON 字符串数组，顺序与输入一致。',input})
+    const lines=JSON.parse(reply.replace(/^```(?:json)?\s*|\s*```$/gi,''))
+    if(!Array.isArray(lines)||lines.length!==bad.length||lines.some(s=>typeof s!=='string')) throw Error(tr('未能解析改写，请重试','Invalid reply, try again'))
+    const next=shots.map(s=>({...s}))
+    bad.forEach((c,i)=>{next[c.shot-1].text=lines[i]})
+    preview(next)
+  }
+  async function load(canvas){
+    const source=canvas?await wb.context.read():await wb.files.read()
+    const items=(source?.text?source.text.split(/\r?\n/).map(text=>({text,seconds:4})):
+      source?.nodes?.map(n=>({text:n.text||n.prompt||n.title,seconds:n.seconds||4})))?.filter(s=>s.text?.trim())
+    if(!items?.length)throw Error(tr('请从画布选区或文本文件打开，也可以用「导入文本」选择文件。','Open from selected canvas nodes or a text file, or use Import text.'))
+    setShots(items.slice(0,60))
+    if(items.length>60||source.truncated)notify(tr('仅载入前 60 行以内的预览。','Only the first 60 lines of the preview are loaded.'))
+  }
+  function edit(i,patch){notify('');setShots(s=>s.map((x,j)=>j===i?{...x,...patch}:x))}
+  return <main>
+    <header><div><small>{tr('分镜工具  /  按字数估算','VOICEOVER  /  Character estimate')}</small><h1>{tr('旁白时长检查','Voiceover timing')}</h1></div>
+      <div className="row"><button disabled={busy} onClick={()=>run(()=>load(true))}>{tr('读取选区或文件','Use selection or file')}</button><button disabled={busy} onClick={()=>run(()=>load(false))}>{tr('导入文本','Import text')}</button></div>
+    </header>
+    <section className="hero" style={{gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))'}}>
+      <label>{tr('语速','Speed')}　<strong>{speed.toFixed(1)} {tr('字 / 秒','chars/s')}</strong><input disabled={busy} type="range" min="2" max="12" step=".5" value={speed} onChange={e=>setSpeed(+e.target.value)}/></label>
+      <label>{tr('每镜留白','Pause')}　<strong>{pause.toFixed(1)} s</strong><input disabled={busy} type="range" min="0" max="2" step=".1" value={pause} onChange={e=>setPause(+e.target.value)}/></label>
+    </section>
+    <ol>{shots.map((s,i)=><li className="item" key={i}>
+      {artwork[s.image]}
+      <div className="flexible"><div className="row" style={{marginBottom:7}}><strong>{String(i+1).padStart(2,'0')}</strong>
+        <input disabled={busy} style={{width:82,padding:'3px 8px'}} type="number" min="0" step=".5" value={s.seconds} aria-label={tr('镜头时长','Duration')} onChange={e=>edit(i,{seconds:Math.max(0,+e.target.value)})}/>s
+        {checks[i]&&<small className={checks[i].excess?'bad':'good'}>{checks[i].excess?tr('超 '+checks[i].excess+' 字','Over by '+checks[i].excess):tr('可读完','Fits')} · {checks[i].count}/{checks[i].limit}</small>}
+        <button style={{marginLeft:'auto',padding:'3px 8px'}} aria-label={tr('删除镜头','Remove')} disabled={busy||shots.length===1} onClick={()=>setShots(shots.filter((_,k)=>k!==i))}>×</button>
+      </div>
+      <input disabled={busy} style={{width:'100%'}} aria-label={tr('旁白','Voiceover')} value={s.text} onChange={e=>edit(i,{text:e.target.value})}/>
+      {draft&&draft[i].text!==s.text&&<div className="note">{draft[i].text}</div>}</div>
+    </li>)}</ol>
+    <footer><button disabled={busy||shots.length>=60} onClick={()=>setShots([...shots,{seconds:4,text:''}])}>＋ {tr('镜头','Shot')}</button>
+      <button disabled={busy||!ready} onClick={()=>run(async()=>{await wb.db.patch({speed,pause,shots});notify(tr('已保存。剪辑助手可直接使用这组语速和留白。','Saved for reuse by the editing assistant.'))})}>{tr('保存并供助手复用','Save for the assistant')}</button>
+      {draft?<div className="row"><button onClick={()=>preview(null)}>{tr('放弃','Discard')}</button><button className="primary" onClick={()=>setShots(draft)}>{tr('采用草稿','Apply draft')}</button></div>:<button className="primary" disabled={busy||!bad.length} onClick={()=>run(shorten)}>{tr('让 AI 精简','Shorten with AI')} · {bad.length}</button>}
+    </footer>
+    {message&&<div className="note" role="status">{message}</div>}
+  </main>
+}

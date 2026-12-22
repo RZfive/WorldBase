@@ -544,3 +544,487 @@ async fn unsupported_methods_still_return_method_not_found() {
     assert_eq!(error.code, METHOD_NOT_FOUND);
     let _ = std::fs::remove_dir_all(workspace);
 }
+
+#[tokio::test]
+async fn lightapp_roundtrip_agent_and_view_share_actions_and_revoke_old_code() {
+    let (hub, workspace) = setup();
+    let token = "lightapp-token";
+    register_run(&hub, token, false, false);
+    let mut source = json!({
+        "name":"计数器",
+        "description":"计数",
+        "tsx":"export default function App(){return <p>Count</p>}",
+        "permissions":["db"],
+        "actions":[
+            {"name":"count","description":"Read current counter","code":"state.count=(state.count??0)+1; return state.count-1;"},
+            {"name":"increment","description":"Add a number","mutates":true,
+            "inputSchema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false},
+            "code":"state.count=(state.count??0)+input.n;return state.count;"}
+        ]
+    });
+    let app = call(&hub, method::LIGHTAPP_SAVE, source.clone())
+        .await
+        .unwrap()["app"]
+        .clone();
+    assert_eq!(app["format"], "tsx");
+    assert_eq!(app["surfaces"], json!(["chat", "launchpad"]));
+    assert!(app.get("tsx").is_none() && app["actions"][0].get("code").is_none());
+    let id = &app["id"];
+    assert_eq!(
+        call(&hub, method::LIGHTAPP_LIST, json!({})).await.unwrap()["apps"][0],
+        app
+    );
+    let full = call(&hub, method::LIGHTAPP_GET, json!({"id":id}))
+        .await
+        .unwrap();
+    assert_eq!(full["app"]["tsx"], source["tsx"]);
+    assert_eq!(
+        full["app"]["actions"][0]["code"],
+        source["actions"][0]["code"]
+    );
+    let catalog = hub.lookup_run_catalog(token).unwrap();
+    let search = || worldbase_protocol::types::ApplicationSearchParams {
+        query: "计数器".into(),
+        source: Some("app".into()),
+        ..Default::default()
+    };
+    let activated = catalog.search_and_activate(search()).await.unwrap();
+    assert_eq!(activated.activated.len(), 2);
+    let tool = activated
+        .activated
+        .iter()
+        .find(|name| name.ends_with("__count"))
+        .unwrap()
+        .clone();
+    let mutating = activated
+        .activated
+        .iter()
+        .find(|name| name.ends_with("__increment"))
+        .unwrap();
+    let denied = call(
+        &hub,
+        method::TOOL_CALL,
+        json!({"name":mutating,"args":{"n":1},"runCapabilityToken":token}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error_code(&denied), Some(error_code::PERMISSION_REQUIRED));
+    let request = json!({"name":tool,"args":{},"runCapabilityToken":token});
+    call(
+        &hub,
+        method::LIGHTAPP_PATCH,
+        json!({"id":id,"patch":{"count":4,"title":"kept"}}),
+    )
+    .await
+    .unwrap();
+    assert!(call(
+        &hub,
+        method::LIGHTAPP_INVOKE,
+        json!({"id":id,"name":"increment","input":{"n":"oops"}})
+    )
+    .await
+    .is_err());
+    let before = call(&hub, method::TOOL_CALL, request.clone())
+        .await
+        .unwrap();
+    assert_eq!(before["data"], 4);
+    let writes = (0..6).map(|_| {
+        call(
+            &hub,
+            method::LIGHTAPP_INVOKE,
+            json!({"id":id,"name":"increment","input":{"n":1}}),
+        )
+    });
+    assert!(futures::future::join_all(writes)
+        .await
+        .iter()
+        .all(Result::is_ok));
+    assert_eq!(
+        call(&hub, method::TOOL_CALL, request.clone())
+            .await
+            .unwrap()["data"],
+        10
+    );
+    source["id"] = id.clone();
+    source["actions"][0]["code"]=json!("interface Counter { count:number }; type N=number; const twice=(n:N):number=>n*2; const row:Counter=state as Counter; return twice(row.count!);");
+    let edit = call(&hub, method::LIGHTAPP_SAVE, source.clone())
+        .await
+        .unwrap();
+    assert_ne!(edit["app"]["version"], app["version"]);
+    assert!(call(&hub, method::TOOL_CALL, request.clone())
+        .await
+        .is_err());
+    assert!(call(
+        &hub,
+        method::LIGHTAPP_INVOKE,
+        json!({"id":id,"name":"count","version":app["version"]})
+    )
+    .await
+    .is_err());
+    assert!(call(
+        &hub,
+        method::LIGHTAPP_PATCH,
+        json!({"id":id,"patch":{"count":0},"version":app["version"]})
+    )
+    .await
+    .is_err());
+    catalog.search_and_activate(search()).await.unwrap();
+    assert_eq!(
+        call(&hub, method::TOOL_CALL, request.clone())
+            .await
+            .unwrap()["data"],
+        20
+    );
+    let app_id = format!("worldbase.lightapp.{}", id.as_str().unwrap());
+    call(
+        &hub,
+        method::APPLICATION_SET_ENABLED,
+        json!({"appId":app_id,"enabled":false}),
+    )
+    .await
+    .unwrap();
+    assert!(call(&hub, method::TOOL_CALL, request.clone())
+        .await
+        .is_err());
+    assert!(call(
+        &hub,
+        method::LIGHTAPP_INVOKE,
+        json!({"id":id,"name":"count"})
+    )
+    .await
+    .is_err());
+    assert!(
+        !call(&hub, method::LIGHTAPP_SAVE, source).await.unwrap()["app"]["enabled"]
+            .as_bool()
+            .unwrap()
+    );
+    assert!(catalog
+        .search_and_activate(search())
+        .await
+        .unwrap()
+        .activated
+        .is_empty());
+    call(
+        &hub,
+        method::APPLICATION_SET_ENABLED,
+        json!({"appId":app_id,"enabled":true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        call(&hub, method::LIGHTAPP_STATE, json!({"id":id}))
+            .await
+            .unwrap()["state"],
+        json!({"count":10,"title":"kept"})
+    );
+    assert_eq!(
+        call(&hub, method::LIGHTAPP_DELETE, json!({"id":id}))
+            .await
+            .unwrap()["deleted"],
+        true
+    );
+    assert!(hub.application_registry.get(&app_id).is_none());
+    assert!(hub.store.get_application(&app_id).unwrap().is_none());
+    assert!(call(&hub, method::LIGHTAPP_GET, json!({"id":id}))
+        .await
+        .is_err());
+    assert!(call(&hub, method::LIGHTAPP_DELETE, json!({"id":".."}))
+        .await
+        .is_err());
+    let _ = std::fs::remove_dir_all(workspace);
+}
+
+#[tokio::test]
+async fn lightapp_actions_are_synchronous_isolated_bounded_and_transactional() {
+    let (hub, workspace) = setup();
+    for invalid in [
+        json!({"name":"bad","html":"a","tsx":"b"}),
+        json!({"name":"bad","permissions":["root"],"html":"<p/>"}),
+        json!({"name":"bad","actions":[{"name":"foo","description":"bad","code":"return ; )"}]}),
+        json!({"name":"bad","actions":[{"name":"foo","description":"bad","code":"return 2;","inputSchema":{"type":"object","$ref":"http://invalid"}}]}),
+        json!({"name":"bad","actions":[{"name":"a.b","description":"a","code":"return 0;"},{"name":"a_b","description":"b","code":"return 1;"}]}),
+    ] {
+        assert!(call(&hub, method::LIGHTAPP_SAVE, invalid).await.is_err());
+    }
+    let app=call(&hub,method::LIGHTAPP_SAVE,json!({"name":"Sandbox","actions":[
+        {"name":"read","description":"read","code":"return [typeof process,typeof fetch,typeof require,typeof wb,typeof globalThis.injected,state.value||0];"},
+        {"name":"bad","description":"fail","mutates":true,"code":"globalThis.injected=1;state.value=42;throw new Error('reverted');"},
+        {"name":"hang","description":"timeout","mutates":true,"code":"state.value=3;for(;;){}"},
+        {"name":"promise","description":"unsupported","code":"return Promise.resolve(42);"},
+        {"name":"write","description":"write","mutates":true,"code":"state.value=7;return true;"}
+    ]})).await.unwrap();
+    let id = &app["app"]["id"];
+    assert!(call(
+        &hub,
+        method::LIGHTAPP_PATCH,
+        json!({"id":id,"patch":{"value":1}})
+    )
+    .await
+    .is_err());
+    for name in ["bad", "promise", "hang"] {
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            call(&hub, method::LIGHTAPP_INVOKE, json!({"id":id,"name":name})),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_err(), "{name}");
+    }
+    let read = call(
+        &hub,
+        method::LIGHTAPP_INVOKE,
+        json!({"id":id,"name":"read"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read["result"],
+        json!([
+            "undefined",
+            "undefined",
+            "undefined",
+            "undefined",
+            "undefined",
+            0
+        ])
+    );
+    call(
+        &hub,
+        method::LIGHTAPP_INVOKE,
+        json!({"id":id,"name":"write"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        call(
+            &hub,
+            method::LIGHTAPP_INVOKE,
+            json!({"id":id,"name":"read"})
+        )
+        .await
+        .unwrap()["result"][5],
+        7
+    );
+    let _ = std::fs::remove_dir_all(workspace);
+}
+
+#[tokio::test]
+async fn lightapp_wasm_numeric_exports_are_stateless_and_bounded() {
+    // Precompiled tiny modules keep the runtime and tests independent of a WAT compiler.
+    // All export the same function name with two numeric inputs and a numeric output.
+    const ADD: &str = "AGFzbQEAAAABBwFgAn9/AX8DAgEABwcBA2FkZAAACgkBBwAgACABags=";
+    const DIVIDE: &str = "AGFzbQEAAAABBwFgAnx8AXwDAgEABwcBA2FkZAAACgkBBwAgACABows=";
+    const LOOP: &str = "AGFzbQEAAAABBwFgAn9/AX8DAgEABwcBA2FkZAAACgsBCQADQAwAC0EACw==";
+    const IMPORT: &str = "AGFzbQEAAAABBwFgAn9/AX8CBwEBYQFiAAADAgEABwcBA2FkZAAACgkBBwAgACABags=";
+    const OVERSIZED_MEMORY: &str =
+        "AGFzbQEAAAABBwFgAn9/AX8DAgEABQMBAEEHBwEDYWRkAAAKCQEHACAAIAFqCw==";
+
+    let (hub, workspace) = setup();
+    let action = |name: &str, module: &str| {
+        json!({
+            "name":name,"description":"Numeric function",
+            "wasm":{"base64":module,"export":"add","args":["x","y"]}
+        })
+    };
+    for module in [IMPORT, OVERSIZED_MEMORY, "invalid"] {
+        let app = json!({"name":"invalid","actions":[action("bad",module)]});
+        assert!(call(&hub, method::LIGHTAPP_SAVE, app).await.is_err());
+    }
+    for (path, value) in [
+        ("/mutates", json!(true)),
+        ("/code", json!("return 0;")),
+        ("/wasm/export", json!("missing")),
+        ("/wasm/args", json!(["x"])),
+        ("/wasm/args", json!(vec!["n"; 17])),
+        ("/wasm/base64", json!("A".repeat(180_000))),
+    ] {
+        let mut invalid = action("bad", ADD);
+        invalid["mutates"] = json!(false);
+        invalid["code"] = json!("");
+        *invalid.pointer_mut(path).unwrap() = value;
+        let app = json!({"name":"invalid","actions":[invalid]});
+        assert!(call(&hub, method::LIGHTAPP_SAVE, app).await.is_err());
+    }
+    let app = call(
+        &hub,
+        method::LIGHTAPP_SAVE,
+        json!({
+            "name":"Math module",
+            "actions":[action("sum", ADD), action("divide",DIVIDE), action("infinite",LOOP),
+                {"name":"js","description":"constant","code":"return 7;"}]
+        }),
+    )
+    .await
+    .unwrap();
+    let id = &app["app"]["id"];
+    assert_eq!(app["app"]["format"], "headless");
+    assert!(app["app"]["actions"][0].get("wasm").is_none());
+    assert_eq!(
+        call(&hub, method::LIGHTAPP_GET, json!({"id":id}))
+            .await
+            .unwrap()["app"]["actions"][0]["wasm"]["base64"],
+        ADD
+    );
+    let invoke = |name: &str, x: Value, y: Value| {
+        call(
+            &hub,
+            method::LIGHTAPP_INVOKE,
+            json!({"id":id,"name":name,"input":{"x":x,"y":y}}),
+        )
+    };
+    assert_eq!(
+        invoke("sum", json!(5), json!(8)).await.unwrap()["result"],
+        13
+    );
+    assert_eq!(
+        invoke("divide", json!(5), json!(2)).await.unwrap()["result"],
+        2.5
+    );
+    assert!(invoke("sum", json!("5"), json!(8)).await.is_err());
+    assert!(invoke("sum", json!(4.5), json!(8)).await.is_err());
+    assert!(invoke("divide", json!(5), json!(0)).await.is_err());
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        invoke("infinite", json!(1), json!(1)),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(format!("{error:?}").contains("fuel"), "{error:?}");
+    assert_eq!(invoke("js", json!(1), json!(2)).await.unwrap()["result"], 7);
+    let _ = std::fs::remove_dir_all(workspace);
+}
+
+#[tokio::test]
+async fn lightapp_mobile_contract_persists_source_state_and_catalog_across_restart() {
+    let (hub, workspace) = setup();
+    let ctx = ConnectionContext::new(Capabilities::mobile("mobile-ios"));
+    for app in [
+        json!({"name":"invalid","tsx":"export default function App(){}"}),
+        json!({"name":"invalid","html":"<p/>","permissions":["network.fetch"]}),
+        json!({"name":"invalid","html":"<p/>","surfaces":["workspace"]}),
+    ] {
+        assert!(dispatch(&hub, &ctx, method::LIGHTAPP_SAVE, app)
+            .await
+            .is_err());
+    }
+    let source = json!({
+        "name":"Mobile counter","html":"<p>Counter</p>","permissions":["db","agent.run"],
+        "actions":[{"name":"value","description":"Read counter","code":"return state.count;"}]
+    });
+    let app = dispatch(&hub, &ctx, method::LIGHTAPP_SAVE, source.clone())
+        .await
+        .unwrap();
+    let id = &app["app"]["id"];
+    let version = &app["app"]["version"];
+    assert_eq!(app["app"]["format"], "html");
+    assert!(app["app"].get("html").is_none());
+    dispatch(
+        &hub,
+        &ctx,
+        method::LIGHTAPP_PATCH,
+        json!({"id":id,"version":version,"patch":{"count":8}}),
+    )
+    .await
+    .unwrap();
+    drop(hub);
+    let store = Arc::new(worldbase_memory::Store::open(&workspace.join("app.sqlite")).unwrap());
+    let hub =
+        Hub::new_with_plugins_root(workspace.clone(), store, workspace.join("plugins")).unwrap();
+    let read = dispatch(&hub, &ctx, method::LIGHTAPP_GET, json!({"id":id}))
+        .await
+        .unwrap();
+    assert_eq!(read["app"]["html"], source["html"]);
+    assert_eq!(read["app"]["version"], *version);
+    assert!(read["app"].get("state").is_none());
+    let token = "restart-token";
+    register_run(&hub, token, false, false);
+    let catalog = hub.lookup_run_catalog(token).unwrap();
+    let found = catalog
+        .search_and_activate(worldbase_protocol::types::ApplicationSearchParams {
+            app_id: Some(format!("worldbase.lightapp.{}", id.as_str().unwrap())),
+            source: Some("app".into()),
+            query: "value".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(found.activated.len(), 1);
+    let read = call(
+        &hub,
+        method::TOOL_CALL,
+        json!({
+            "name":found.activated[0],"args":{},"runCapabilityToken":token
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read["data"], 8);
+    let _ = std::fs::remove_dir_all(workspace);
+}
+
+#[tokio::test]
+async fn lightapp_exact_tool_discovery_respects_application_grants() {
+    let (hub, workspace) = setup();
+    let token = "discovery-token";
+    register_run(&hub, token, false, false);
+    let saved = call(&hub, method::LIGHTAPP_SAVE, json!({
+        "name":"Metrics",
+        "actions":[{"name":"metrics.daily-total","description":"Daily total","code":"return 42;"}]
+    })).await.unwrap();
+    let app_id = format!(
+        "worldbase.lightapp.{}",
+        saved["app"]["id"].as_str().unwrap()
+    );
+    let query = json!({
+        "name":"search_tools","runCapabilityToken":token,
+        "args":{"appId":app_id,"source":"app","query":"metrics.daily-total"}
+    });
+    let found = call(&hub, method::TOOL_CALL, query.clone()).await.unwrap();
+    let tool = found["activated"][0].as_str().expect("discovered tool");
+    let request = json!({"name":tool,"runCapabilityToken":token,"args":{}});
+    assert_eq!(
+        call(&hub, method::TOOL_CALL, request.clone())
+            .await
+            .unwrap()["data"],
+        42
+    );
+    for mode in ["ask", "deny"] {
+        call(
+            &hub,
+            method::APPLICATION_GRANTS_SAVE,
+            json!({
+                "id":"grant-local","appId":app_id,"capabilityPattern":"metrics.*","mode":mode
+            }),
+        )
+        .await
+        .unwrap();
+        if mode == "deny" {
+            hub.store
+                .set_setting("permissions", &json!({(tool):"allow"}))
+                .unwrap();
+            hub.store
+                .set_setting("permissionRules", &json!([{"tool":"*","decision":"allow"}]))
+                .unwrap();
+        }
+        let found = call(&hub, method::TOOL_CALL, query.clone()).await.unwrap();
+        assert_eq!(found["activated"][0], tool);
+        let denied = call(&hub, method::TOOL_CALL, request.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(&denied), Some(error_code::PERMISSION_REQUIRED));
+    }
+    call(
+        &hub,
+        method::APPLICATION_GRANTS_REVOKE,
+        json!({"grantId":"grant-local"}),
+    )
+    .await
+    .unwrap();
+    call(&hub, method::TOOL_CALL, query).await.unwrap();
+    assert_eq!(
+        call(&hub, method::TOOL_CALL, request).await.unwrap()["data"],
+        42
+    );
+    let _ = std::fs::remove_dir_all(workspace);
+}

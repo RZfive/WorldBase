@@ -1,5 +1,5 @@
   {
-    pattern: new RegExp('^/api/{{table_name}}/?$'),
+    {{collection_matcher}},
     handlers: {
       GET: async ({ url }) => {
         const q = url.searchParams.get('q')?.trim()
@@ -19,7 +19,7 @@
     }
   },
   {
-    pattern: new RegExp('^/api/{{table_name}}/([^/]+)/?$'),
+    {{item_matcher}},
     handlers: {
       GET: async ({ id }) => {
         const item = await get{{entity_pascal}}(decodeURIComponent(id))

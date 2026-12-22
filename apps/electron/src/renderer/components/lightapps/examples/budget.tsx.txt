@@ -1,0 +1,34 @@
+import React,{useState,useEffect} from 'react'
+import {wb} from '@worldbase/sdk'
+const tr=(a,b)=>document.documentElement.lang==='zh'?a:b
+const money=n=>'¥ '+n.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})
+export default function App(){
+  const [summary,set]=useState(null),[entries,list]=useState([]),[amount,value]=useState(''),[label,title]=useState(''),[total,limit]=useState('6000')
+  const [busy,wait]=useState(false),[note,say]=useState('')
+  async function reload(){
+    const s=await wb.actions.invoke('balance')
+    set(s);limit(String(s.total));list((await wb.db.get('entries'))||[])
+  }
+  function run(fn){wait(true);say('');Promise.resolve().then(fn).catch(e=>{if(!/Request declined/.test(e.message))say(e.message)}).finally(()=>wait(false))}
+  useEffect(()=>{run(reload);const update=()=>run(reload);window.addEventListener('focus',update);return ()=>window.removeEventListener('focus',update)},[])
+  return <main>
+    <header><h1>{tr('项目预算','Project budget')}</h1><button onClick={()=>run(reload)}>{tr('刷新','Refresh')}</button></header>
+    <section className="hero">
+      <div><small>{tr('当前可用','Available')}</small><h1 style={{fontSize:'clamp(27px,6vw,44px)'}} className={summary?.remaining<0?'bad':''}>{money(summary?.remaining??0)}</h1></div>
+      <div style={{height:9,background:'var(--line)',borderRadius:20}}><div style={{height:'100%',borderRadius:20,width:Math.min(100,100*(summary?.spent||0)/(summary?.total||1))+'%',background:'var(--tone)'}}/></div>
+      <footer><span>{tr('已用','Spent')} {money(summary?.spent??0)}</span><span>{tr('总额','Total')} {money(summary?.total??0)}</span></footer>
+      <div className="row"><input type="number" aria-label={tr('预算上限','Budget')} className="flexible" value={total} onChange={e=>limit(e.target.value)}/>
+      <button disabled={busy||!(+total>0&&+total<=1e9)} onClick={()=>run(async()=>{await wb.db.set('total',Math.round(+total*100)/100);await reload()})}>{tr('设置预算','Set budget')}</button></div>
+    </section>
+    <h2>{tr('记录支出','Add expense')}</h2>
+    <div className="row"><input className="flexible" maxLength={120} placeholder={tr('项目名称','Item')} value={label} onChange={e=>title(e.target.value)}/>
+      <input type="number" placeholder={tr('金额','Amount')} style={{width:120}} value={amount} onChange={e=>value(e.target.value)}/>
+      <button className="primary" disabled={busy||!label.trim()||!(+amount>=.01&&+amount<=1e8)} onClick={()=>run(async()=>{await wb.actions.invoke('addExpense',{label,amount:+amount});title('');value('');await reload()})}>{tr('记一笔','Add')}</button>
+    </div>
+    <footer><h2>{tr('明细','Expenses')} · {entries.length}</h2>
+      <button disabled={busy||!entries.length} onClick={()=>run(async()=>say(await wb.agent.run({task:tr('简明分析花销，提出两条具体的预算建议。','Give two concrete budget recommendations.'),input:{summary,recent:entries.slice(0,30)}})))}>{tr('AI 支出建议','AI review')}</button></footer>
+    {note&&<div role="status" className="note">{note}</div>}
+    {!entries.length&&<small>{tr('添加第一笔支出，也可以在对话中让助手帮你记账。','Add your first expense here or ask the assistant in chat.')}</small>}
+    <ol>{entries.map((entry,i)=><li className="item" key={i}><span className="flexible">{entry.label}</span><strong>{money(entry.amount)}</strong></li>)}</ol>
+  </main>
+}

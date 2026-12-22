@@ -3,6 +3,7 @@ import { ChevronDown, Ellipsis, FolderOpen, Plus, X } from '@lucide/vue'
 import ChatHeaderBackdrop from '../chat/layout/ChatHeaderBackdrop.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
+import { lightAppFileContext, lightAppPickerKey } from '../lightapps/file-context'
 import { providePageInteraction } from '../ui/page-interaction'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, useId, watch } from 'vue'
 import { subagentWorkspaceKey } from './subagent-workspace'
@@ -157,7 +158,7 @@ const activeTabProps = computed<Record<string, unknown>>(() => {
 const addableDefinitions = computed(() => {
   return listUserAddableWorkspaceTabDefinitions()
     .filter(definition => {
-      if (props.isolated && definition.kind === 'side-chat') return false
+      if (props.isolated && (definition.kind === 'side-chat' || definition.kind === 'lightapp')) return false
       if (props.addableKinds && !props.addableKinds.includes(definition.kind)) return false
       if (!definition.singleton) return true
       return !props.tabs.some(tab => tab.kind === definition.kind)
@@ -480,18 +481,20 @@ function onTabMouseDown (event: MouseEvent, tab: WorkspaceTabInstance): void {
 
 const CONTEXT_MENU_MIN_WIDTH = 176
 const CONTEXT_MENU_EST_HEIGHT = 116
+const chooseLightApp = inject(lightAppPickerKey, null)
 const tabActionError = ref('')
 const contextFile = computed(() => {
   const tab = tabContextMenu.value?.tab
   return tab?.kind === 'document' ? getDocumentTabFilePath(tab) : null
 })
 
-async function handleContextFile (action: 'copy' | 'open' | 'reveal') {
+async function handleContextFile (action: 'copy' | 'open' | 'reveal' | 'lightapp') {
   const path = contextFile.value
   const menu = tabContextMenu.value
   if (!path || !menu) return
   try {
-    if (action === 'copy') await copyTextToClipboard(path)
+    if (action === 'lightapp') chooseLightApp?.(lightAppFileContext(path))
+    else if (action === 'copy') await copyTextToClipboard(path)
     else if (window.electronAPI?.localFileAction) await window.electronAPI.localFileAction(path, action)
     else throw new Error(t('chatUi.fileInvalid'))
     if (menu === tabContextMenu.value) closeTabContextMenu()
@@ -502,7 +505,7 @@ async function handleContextFile (action: 'copy' | 'open' | 'reveal') {
 
 function openTabContextMenu (tab: WorkspaceTabInstance, event: MouseEvent): void {
   tabActionError.value = ''
-  const height = CONTEXT_MENU_EST_HEIGHT + (getDocumentTabFilePath(tab) ? 116 : 0)
+  const height = CONTEXT_MENU_EST_HEIGHT + (getDocumentTabFilePath(tab) ? 116 + (chooseLightApp && !props.isolated ? 38 : 0) : 0)
   tabContextMenu.value = {
     tab,
     x: Math.max(8, Math.min(event.clientX, window.innerWidth - CONTEXT_MENU_MIN_WIDTH - 8)),
@@ -810,7 +813,7 @@ watch(
       </header>
 
       <div class="workspace-panel-content" role="tabpanel" :aria-label="activeTab && getTabLabel(activeTab) || undefined">
-        <KeepAlive v-for="id in tabBodyIds" :key="id" exclude="SideChatTab,SubagentsTab">
+        <KeepAlive v-for="id in tabBodyIds" :key="id" exclude="SideChatTab,SubagentsTab,LightAppTab">
           <component
             :is="activeTabComponent"
             v-if="visible && activeTab && activeTab.id === id && activeTabComponent"
@@ -874,6 +877,9 @@ watch(
         :style="{ left: `${tabContextMenu.x}px`, top: `${tabContextMenu.y}px` }"
       >
         <template v-if="contextFile">
+          <UiButton v-if="chooseLightApp && !isolated" variant="ghost" size="row" class="workspace-tab-context-option" @click="handleContextFile('lightapp')">
+            {{ t('lightAppUi.openWith') }}
+          </UiButton>
           <UiButton v-if="canOpenLocally(contextFile)" variant="ghost" size="row" class="workspace-tab-context-option" @click="handleContextFile('open')">
             {{ t('chatUi.fileOpenLocal') }}
           </UiButton>

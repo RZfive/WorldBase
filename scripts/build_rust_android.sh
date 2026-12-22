@@ -150,8 +150,13 @@ fi
 
 TARGET_KEY="$(printf '%s' "$TARGET" | tr '[:lower:]-' '[:upper:]_')"
 TARGET_VAR="${TARGET//-/_}"
+# Bindgen runs on the build host and does not inherit the NDK clang
+# wrapper's sysroot when generating QuickJS bindings.
+SYSROOT="${TOOLCHAIN_BIN%/bin}/sysroot"
+INCLUDE_TARGET="${TARGET/armv7-linux/arm-linux}"
 BUILD_ENV=(
   "CARGO_TARGET_${TARGET_KEY}_LINKER=$TOOLCHAIN_BIN/$CLANG_NAME"
+  "BINDGEN_EXTRA_CLANG_ARGS_${TARGET_VAR}=--sysroot=\"$SYSROOT\" -I\"$SYSROOT/usr/include/$INCLUDE_TARGET\" -D__ANDROID_API__=$API"
   "CC_${TARGET}=$TOOLCHAIN_BIN/$CLANG_NAME"
   "CC_${TARGET_VAR}=$TOOLCHAIN_BIN/$CLANG_NAME"
   "AR_${TARGET}=$TOOLCHAIN_BIN/llvm-ar"

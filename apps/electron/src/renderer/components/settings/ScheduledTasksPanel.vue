@@ -11,6 +11,7 @@ import UiTextarea from '../ui/textarea/Textarea.vue'
 import { providePageInteraction } from '../ui/page-interaction'
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import LightAppPicker from '../lightapps/LightAppPicker.vue'
 import ScheduledTaskReportPanel from './ScheduledTaskReportPanel.vue'
 import { renderMarkdown } from '../chat/markdown'
 
@@ -68,6 +69,9 @@ const activeProviderId = ref('')
 const selectedTaskId = ref('')
 const editing = ref(false)
 const draft = ref<ScheduledTaskDraft | null>(null)
+function insertLightAppAction (text: string) {
+  if (draft.value) draft.value.prompt = [draft.value.prompt.trim(), text].filter(Boolean).join('\n')
+}
 const saving = ref(false)
 const aiGenerating = ref(false)
 const statusMessage = ref('')
@@ -1171,6 +1175,7 @@ onUnmounted(() => {
               <small class="st-field-hint">{{ $t('settings.scheduledTasks.contentSectionHint') }}</small>
             </label>
 
+            <div class="full-span"><LightAppPicker surface="automation" @insert="insertLightAppAction" /></div>
             <div class="st-schedule-block full-span">
               <span class="st-field-label">{{ $t('settings.scheduledTasks.scheduleMode') }}</span>
               <div class="st-mode-grid">

@@ -745,7 +745,7 @@ class ExecutionPermission extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(4, 10, 4, 2),
               child: Text(
                 permission.toolName == 'create_lightweight_app'
-                    ? '保存后可以在工具库中找到它。打开时会运行 AI 生成的网页代码。'
+                    ? '保存后可以在工具库中找到它。使用时会运行 AI 生成的代码。每次向模型发送内容前，都会请你确认。'
                     : '请核对上面的操作和目标。本次选择只对当前请求生效。',
                 style: TextStyle(color: p.ink2, fontSize: 13, height: 1.5),
               ),

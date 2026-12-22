@@ -37,6 +37,10 @@ The walkthrough below uses the desktop app. Download it for Windows, macOS (Appl
 
 > **No API key yet?** Open **Studio → Projects → Moonlit Passage → Use template**. Drag *Looking back* to the front to see how a different opening changes the story. The template includes a first frame and three editable shot drafts. Opening it makes no model calls.
 
+### Use the same data in an app and in chat
+
+In a desktop build from this source, add **Project budget** in **Launchpad → Light apps**. Record an expense, close the app, click the puzzle icon in chat and choose `balance`. Ask “How much do I have left?” The app keeps its own local data. Chat requires a configured model. See the [light app guide and examples (Chinese)](docs/ai-native-lightapps.md).
+
 ### Build a packing list that remembers your progress
 
 1. **Connect your model.** Choose **Start with DeepSeek** or **Other providers** on the welcome screen, or go to **Settings → Model Providers**. Enter your provider’s API key, select a chat model that supports tool calls and save. Your provider may charge for usage.
@@ -48,10 +52,10 @@ Start with three items per group
 (essentials, gear and electronics).
 Let me add items and check them off.
 Show packing progress at the top.
-Save locally and launch a preview.
+Save locally and let me ask about unpacked items in chat.
 ```
 
-Check off two items and refresh the preview to see if they stay checked. Then ask **“Add a toggle to show only what’s left to pack. Keep my checkmarks.”** To come back later, right-click the project in **Launchpad** and choose **Continue optimizing**.
+Check off two items and refresh the preview to see if they stay checked. Then ask **“Add a toggle to show only what’s left to pack. Keep my checkmarks.”** To keep editing, open the light app in **Launchpad** and click **Edit with AI**. Full projects still support **Continue optimizing** in the context menu.
 
 <details>
 <summary>Got code but no running app?</summary>

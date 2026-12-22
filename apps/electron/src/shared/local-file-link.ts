@@ -21,7 +21,7 @@ export interface LocalFileResult {
   archive?: { count: number; entries: Array<{ name: string; size: number }> } | null
 }
 
-export type LocalFileAction = 'open' | 'reveal' | 'preview' | 'copy'
+export type LocalFileAction = 'open' | 'reveal' | 'preview' | 'copy' | 'lightapp'
 
 export function isWorkbenchFile (path: string): boolean {
   return !!textDocumentType(path) || isImageFilePath(path) || /\.(?:pdf|docx?|xlsx?|pptx?)$/i.test(path)

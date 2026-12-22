@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WorldBase</title>
+  <style>
+    :root { color-scheme:light dark; --muted: light-dark(#68706d,#aab6b1); --line:light-dark(#dce3df,#3b4340); --accent:light-dark(#047a5d,#5be0af) }
+    body { margin:0; background:light-dark(#fbfcfa,#171a19); color:light-dark(#182a24,#f2f8f4); font:15px/1.6 system-ui,sans-serif }
+    main { width:min(960px,90%); margin:6vh auto }
+    header, nav { display:flex; gap:12px; align-items:center; flex-wrap:wrap }
+    header { color:var(--accent); font-weight:600 }
+    header svg { width:38px; height:38px }
+    h1 { margin:14px 0 34px; font-size:clamp(30px,5vw,52px); line-height:1.2; letter-spacing:-.04em }
+    select, input { color:inherit; background:transparent; font:inherit; border:1px solid var(--line); border-radius:10px; padding:8px 12px; min-width:0 }
+    input { flex:1 }
+    section { overflow:auto }
+    table { border-collapse:collapse; width:100%; text-align:left }
+    th,td { padding:12px 18px 12px 0; border-bottom:1px solid var(--line); white-space:nowrap; max-width:320px; overflow:hidden; text-overflow:ellipsis }
+    th, p, a { color:var(--muted); font-size:14px }
+    a { text-underline-offset:4px }
+  </style>
+</head>
+<body>
+  <main>
+    <header><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12L20 3l17 9-17 9zM3 20l17 9 17-9M3 28l17 9 17-9"/></svg>WorldBase</header>
+    <h1>正在打开…</h1>
+    <nav><select aria-label="数据表"></select><input type="search" placeholder="搜索记录" aria-label="搜索记录"></nav>
+    <p role="status"></p>
+    <section><table></table></section>
+    <p><a href="/api/health">服务状态</a></p>
+  </main>
+  <script type="module">
+    const select = document.querySelector('select')
+    const search = document.querySelector('input')
+    const status = document.querySelector('[role=status]')
+    const table = document.querySelector('table')
+    const title = document.querySelector('h1')
+    let generation = 0
+    async function load () {
+      const current = ++generation
+      table.replaceChildren()
+      status.textContent = '正在读取…'
+      const url = new URL(select.value, location.href)
+      url.searchParams.set('q', search.value)
+      try {
+        const response = await fetch(url)
+        if (!response.ok) throw new Error()
+        const { items, total } = await response.json()
+        if (current !== generation) return
+        status.textContent = total ? `显示 ${items.length} 条，共 ${total} 条` : '暂无记录'
+        if (!items.length) return
+        const fields = Object.keys(items[0]).filter(key => key !== 'deleted_at')
+        const row = table.createTHead().insertRow()
+        for (const field of fields) row.appendChild(document.createElement('th')).textContent = field
+        const body = table.createTBody()
+        for (const item of items) {
+          const row = body.insertRow()
+          for (const field of fields) row.insertCell().textContent = item[field] ?? ''
+        }
+      } catch {
+        if (current === generation) status.textContent = '暂时无法读取记录'
+      }
+    }
+    try {
+      const { app, collections } = await (await fetch('/api/health')).json()
+      document.title = title.textContent = app
+      for (const path of collections) select.add(new Option(path.slice(5), path))
+      if (collections.length) {
+        select.onchange = load
+        let timer
+        search.oninput = () => { clearTimeout(timer); timer = setTimeout(load, 200) }
+        await load()
+      } else {
+        document.querySelector('nav').remove()
+        status.textContent = '服务已启动'
+      }
+    } catch {
+      title.textContent = '无法连接本地服务'
+    }
+  </script>
+</body>
+</html>

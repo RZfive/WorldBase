@@ -256,6 +256,11 @@ pub const STUDIO_TASKS_DRAIN: &str = "studio.tasks.drain";
 pub const USAGE_SUMMARY: &str = "usage.summary";
 
 pub const LIGHTAPP_LIST: &str = "lightapp.list";
+pub const LIGHTAPP_GET: &str = "lightapp.get";
+pub const LIGHTAPP_SAVE: &str = "lightapp.save";
+pub const LIGHTAPP_INVOKE: &str = "lightapp.invoke";
+pub const LIGHTAPP_STATE: &str = "lightapp.state";
+pub const LIGHTAPP_PATCH: &str = "lightapp.patch";
 pub const LIGHTAPP_DELETE: &str = "lightapp.delete";
 
 pub const CONVERSATION_FORK: &str = "conversation.fork";
@@ -543,6 +548,11 @@ pub const ALL_METHODS: &[&str] = &[
     STUDIO_TASKS_DRAIN,
     USAGE_SUMMARY,
     LIGHTAPP_LIST,
+    LIGHTAPP_GET,
+    LIGHTAPP_SAVE,
+    LIGHTAPP_INVOKE,
+    LIGHTAPP_STATE,
+    LIGHTAPP_PATCH,
     LIGHTAPP_DELETE,
     CONVERSATION_FORK,
     GROUP_INJECT,

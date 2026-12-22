@@ -1248,7 +1248,14 @@ fn tool_priorities_prompt(tools: &PromptToolContext<'_>) -> Option<String> {
     }
     lines.push("- Independent, side-effect-free reads, searches, lists, and status checks may be requested together. Keep dependent and mutating actions ordered.".into());
     if tools.has("create_lightweight_app") {
-        lines.push("- Use `create_lightweight_app` only for a self-contained lightweight HTML app; provide complete runnable HTML matching its schema.".into());
+        if tools.tools.iter().any(|tool| {
+            tool.name == "create_lightweight_app"
+                && tool.input_schema["properties"].get("tsx").is_some()
+        }) {
+            lines.push("- Default to `create_lightweight_app` for new personal apps, reusable workflows and agent tools. Write a single TSX view, self-contained HTML or headless actions. Skip coding mode, project scaffolding and builds for these apps. Share business logic between views and the agent via actions. After saving, discover with `search_tools` (source app) and verify a safe action. For edits read `read_lightweight_app` first, preserve its ID and send the full updated bundle. Reserve managed projects for explicit project requests, servers or unsupported dependencies.".into());
+        } else {
+            lines.push("- Use `create_lightweight_app` for self-contained mobile apps. Supply complete runnable HTML with inline assets, styles and scripts, or headless actions. For edits use read_lightweight_app and preserve the ID. Skip coding mode and builds.".into());
+        }
     }
     Some(lines.join("\n"))
 }
@@ -1559,6 +1566,9 @@ fn new_project_prompt(tools: &PromptToolContext<'_>, context: &ChatRunContext) -
         "patch_project_file",
     ]);
     let mut lines = vec!["## New managed project workflow".to_string()];
+    if tools.has("create_lightweight_app") {
+        lines.push("- This planning and approval workflow applies only to full-stack managed projects. Use lightweight apps by default.".into());
+    }
     if tools.has("open_workspace_tab") {
         lines.push(
             "- Before implementation, write a concise PRD-style plan covering the goal, modules, pages, interactions, layout, stack, data model, and primary flow, with a ```mermaid block for the primary user flow and any architecture or data-model relationships. Put the complete PRD in an in-memory Markdown document and open it in the workspace panel: call `open_workspace_tab` with kind \"document\", a short `title`, and the full `markdown` body. Do not paste the full PRD into the chat message; the document tab is the long-form review surface.".into(),
@@ -1617,23 +1627,11 @@ fn coding_mode_prompt() -> String {
 }
 
 fn work_mode_selection_prompt() -> String {
-    "## Work mode\nBefore file or project changes use `select_work_mode`. Choose `coding` to load project and coding tools for apps, source or config. Choose `document` to load document tools for Office, PDF or Markdown. Read before editing and use only `doc_draft` for existing Office documents. Plain questions need no mode switch.".into()
+    "## Work mode\nBefore file or project changes use `select_work_mode`. Choose `coding` to load project and coding tools for managed projects, source or config. Lightweight apps need no mode switch. Choose `document` to load document tools for Office, PDF or Markdown. Read before editing and use only `doc_draft` for existing Office documents. Plain questions need no mode switch.".into()
 }
 
-// A mobile light app is saved directly in the device library. It has no
-// project workspace or build command, even when another call edits a project.
-fn is_mobile_light_app(platform: &str, name: &str) -> bool {
-    name == "create_lightweight_app" && platform.starts_with("mobile")
-}
-
-fn coding_mode_activation_requested(
-    platform: &str,
-    tool_uses: &[(String, String, serde_json::Value)],
-) -> bool {
+fn coding_mode_activation_requested(tool_uses: &[(String, String, serde_json::Value)]) -> bool {
     for (_, name, input) in tool_uses {
-        if is_mobile_light_app(platform, name) {
-            continue;
-        }
         if name == "select_work_mode"
             && input
                 .get("mode")
@@ -1643,9 +1641,7 @@ fn coding_mode_activation_requested(
         {
             return true;
         }
-        if matches!(name.as_str(), "create_project" | "create_lightweight_app")
-            || name.starts_with("coding_")
-        {
+        if name == "create_project" || name.starts_with("coding_") {
             return true;
         }
     }
@@ -2246,6 +2242,7 @@ mod tests {
         system: String,
         messages: Vec<LlmMessage>,
         tools: Vec<LlmTool>,
+        max_tokens: u32,
         options: ChatOptions,
     }
 
@@ -2328,7 +2325,7 @@ mod tests {
             system: Option<&str>,
             messages: Vec<LlmMessage>,
             tools: Vec<LlmTool>,
-            _max_tokens: u32,
+            max_tokens: u32,
             options: ChatOptions,
         ) -> Result<ChunkStream> {
             if system == Some(crate::context::engine::SUMMARY_SYSTEM_PROMPT) {
@@ -2352,6 +2349,7 @@ mod tests {
                 system: system.unwrap_or_default().to_owned(),
                 messages,
                 tools,
+                max_tokens,
                 options,
             });
             let mut turns = self.turns.lock().unwrap();
@@ -4237,34 +4235,29 @@ mod tests {
         let call = |name: &str, input: serde_json::Value| {
             (format!("call-{name}"), name.to_string(), input)
         };
-        let desktop = |calls: &[_]| coding_mode_activation_requested("electron", calls);
         let app = call("create_lightweight_app", serde_json::json!({}));
-        assert!(desktop(std::slice::from_ref(&app)));
-        assert!(!coding_mode_activation_requested(
-            "mobile-ios",
-            std::slice::from_ref(&app)
-        ));
-        assert!(coding_mode_activation_requested(
-            "mobile-android",
-            &[app, call("create_project", serde_json::json!({}))]
-        ));
-        assert!(desktop(&[call(
+        assert!(!coding_mode_activation_requested(std::slice::from_ref(&app)));
+        assert!(coding_mode_activation_requested(&[
+            app,
+            call("create_project", serde_json::json!({}))
+        ]));
+        assert!(coding_mode_activation_requested(&[call(
             "select_work_mode",
             serde_json::json!({"mode": "coding"})
         )]));
-        assert!(!desktop(&[call(
+        assert!(!coding_mode_activation_requested(&[call(
             "select_work_mode",
             serde_json::json!({"mode": "document"})
         )]));
-        assert!(desktop(&[call(
+        assert!(coding_mode_activation_requested(&[call(
             "create_project",
             serde_json::json!({"name": "demo"})
         )]));
-        assert!(!desktop(&[call(
+        assert!(!coding_mode_activation_requested(&[call(
             "write_project_file",
             serde_json::json!({"file_path": "src/main.ts", "content": "x"})
         )]));
-        assert!(!desktop(&[call(
+        assert!(!coding_mode_activation_requested(&[call(
             "doc_draft",
             serde_json::json!({"file_path": "docs/report.docx"})
         )]));
@@ -5040,6 +5033,35 @@ mod tests {
                 .all(|message| !message.text_view().contains("COMPACTION_NOTE"))
         }));
 
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
+    async fn lightapp_side_chat_is_one_isolated_text_request() {
+        let (hub, provider, workspace, _) =
+            protocol_test_hub(vec![protocol_assistant("reply", vec![])]);
+        let id = "lightapp_test";
+        let context = serde_json::from_value(json!({
+            "sideChatHistory": [],
+            "allowedToolNames": ["__electron_policy_denied_all_tools__"],
+            "deniedToolNames": ["search_tools"],
+            "activeSkillContents": ["private skill"],
+            "activeSurface": {"page": "private active page"},
+            "workspaceRoot": workspace,
+            "inheritedToolNames": ["read_file", "search_tools"],
+            "systemPromptSections": ["approved text task"]
+        }))
+        .unwrap();
+        run_protocol_chat_with_context(hub.clone(), id, context).await;
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert!(request.tools.is_empty());
+        assert!(request.max_tokens > 0 && request.max_tokens <= 4096);
+        assert_eq!(request.system, "approved text task");
+        assert_eq!(request.messages.len(), 1);
+        assert!(hub.store.get_conversation(id).unwrap().is_none());
         drop(hub);
         std::fs::remove_dir_all(workspace).unwrap();
     }
@@ -7168,7 +7190,7 @@ mod tests {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct RunToolPolicy {
     /// `None` means unrestricted. `Some(empty)` is a real deny-all policy,
     /// which can result from intersecting two non-empty allow lists.
@@ -8458,7 +8480,6 @@ fn is_coding_mutation_tool(name: &str) -> bool {
             | "local_write_file"
             | "install_dependencies"
             | "finalize_project"
-            | "create_lightweight_app"
     )
 }
 
@@ -9134,6 +9155,9 @@ async fn execute_tool_for_run(
         .unwrap_or(false);
     let (content, is_error, images) =
         process_tool_result(exec_result, &name, &call_id, storage_dir).await;
+    if !is_error && name == "create_lightweight_app" {
+        hub.application_registry.refresh_light_apps();
+    }
     if !is_error && matches!(name.as_str(), "create_project" | "upgrade_project") {
         hub.refresh_managed_applications();
         hub.application_registry.invalidate();
@@ -9220,6 +9244,28 @@ async fn run_chat_inner(
             )
         });
 
+    // Light apps opt into a one-shot, in-memory text task. The normal agent
+    // catalog deliberately keeps discovery available even under an allowlist.
+    // Here the host has explicitly disabled both tools and discovery.
+    let isolated_text = context.side_chat_history.is_some()
+        && context.allowed_tool_names == ["__electron_policy_denied_all_tools__"]
+        && context
+            .denied_tool_names
+            .iter()
+            .any(|t| t == "search_tools");
+    if isolated_text {
+        context = ChatRunContext {
+            side_chat_history: Some(Vec::new()),
+            allowed_tool_names: context.allowed_tool_names,
+            denied_tool_names: context.denied_tool_names,
+            system_prompt_sections: context.system_prompt_sections,
+            budget_limit: context.budget_limit,
+            temperature: context.temperature,
+            persistent_reasoning: Some(false),
+            enable_thinking: Some(false),
+            ..Default::default()
+        };
+    }
     // 会话绑定 agent：persona + provider/model override
     let conversation_agent_id = transcript
         .get_conversation(&conversation_id)
@@ -9231,7 +9277,8 @@ async fn run_chat_inner(
         .map(str::trim)
         .filter(|agent_id| !agent_id.is_empty())
         .map(ToOwned::to_owned)
-        .or(conversation_agent_id);
+        .or(conversation_agent_id)
+        .filter(|_| !isolated_text);
     let agent = agent_id
         .as_deref()
         .and_then(|id| hub.store.get_agent(id).ok().flatten());
@@ -9243,7 +9290,8 @@ async fn run_chat_inner(
             && (agent_id.is_none() || agent.is_some()),
     );
     apply_persisted_agent_context(&hub, &mut context, agent.as_ref());
-    let subagents_enabled = subagent_nesting_depth < MAX_SUBAGENT_NESTING_DEPTH
+    let subagents_enabled = !isolated_text
+        && subagent_nesting_depth < MAX_SUBAGENT_NESTING_DEPTH
         && context.subagents.unwrap_or_default().mode != SubagentMode::Off;
     if !subagents_enabled {
         context.denied_tool_names.push("spawn_subagents".into());
@@ -9380,11 +9428,15 @@ async fn run_chat_inner(
     // MCP server configuration comes from Electron, but discovery and the
     // resulting call path are native to this Rust run. Dynamic names follow
     // Electron's historic mcp__... format so saved allow lists still apply.
-    let allowed_mcp_servers = services.allowed_mcp_server_ids();
-    let discovered_mcp_tools = worldbase_tools::dynamic_mcp_tools(
-        hub.mcp.list_tools_for(allowed_mcp_servers.as_ref()).await,
-    );
-    catalog_tools.extend(platform_tools(discovered_mcp_tools, &context));
+    if isolated_text {
+        catalog_tools.clear();
+    } else {
+        let allowed_mcp_servers = services.allowed_mcp_server_ids();
+        let discovered_mcp_tools = worldbase_tools::dynamic_mcp_tools(
+            hub.mcp.list_tools_for(allowed_mcp_servers.as_ref()).await,
+        );
+        catalog_tools.extend(platform_tools(discovered_mcp_tools, &context));
+    }
     let mut catalog_custom_tools = executable_custom_tools(&context.custom_tools, &catalog_tools);
     // `finish_task` is an LLM-only completion signal. Even if a host sends a
     // same-named descriptor, it must never become an executable callback or
@@ -9419,7 +9471,11 @@ async fn run_chat_inner(
         .as_deref()
         .is_some_and(|root| !root.trim().is_empty());
 
-    let application_entries = application_catalog_entries(&hub, &caps);
+    let application_entries = if isolated_text {
+        Vec::new()
+    } else {
+        application_catalog_entries(&hub, &caps)
+    };
     let mut visible_tool_catalog = catalog_tools
         .iter()
         .map(|tool| {
@@ -9460,30 +9516,36 @@ async fn run_chat_inner(
     );
     let deferred =
         DeferredTools::prepare(&mut base_entries, &context, tool_policy.allowed.is_some());
-    base_entries.extend(
-        application_entries
-            .into_iter()
-            .filter(|entry| tool_allowed_for_run(&entry.descriptor.name, &tool_policy)),
-    );
-    let mut skills = skill_catalog_entries(&hub);
+    // Applications are looked up against the live registry during discovery.
+    // A frozen copy in base_entries could revive old code after an edit or
+    // removal and prevents the same run from using an app it just created.
+    let mut skills = if isolated_text {
+        Vec::new()
+    } else {
+        skill_catalog_entries(&hub)
+    };
     let mut selected_ids = std::mem::take(&mut context.active_mcp_skill_ids);
     if let Some(agent) = &agent {
         selected_ids.extend(worldbase_tools::remote_skills::pinned_ids(&agent.skill_ids));
     }
-    let can_run_skills = base_entries.iter().any(|entry| entry.descriptor.name == "run_skill");
-    let (mcp_skills, remote_skill_data) = mcp_skills::prepare(
-        &services,
-        &selected_ids,
-        can_run_skills.then_some(&mut skills),
-        &abort,
-    ).await;
+    let can_run_skills = base_entries
+        .iter()
+        .any(|entry| entry.descriptor.name == "run_skill");
+    let (mcp_skills, remote_skill_data) = if isolated_text {
+        (Default::default(), None)
+    } else {
+        mcp_skills::prepare(
+            &services,
+            &selected_ids,
+            can_run_skills.then_some(&mut skills),
+            &abort,
+        )
+        .await
+    };
     let run_capability_token = hub
         .run_capability_token_for_stream(&stream_id)
         .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
-    let allowed_base_names: std::collections::HashSet<String> = base_entries
-        .iter()
-        .map(|entry| entry.descriptor.name.clone())
-        .collect();
+    let app_policy = tool_policy.clone();
     let catalog = RunToolCatalog::new_with_policy(
         stream_id.clone(),
         run_capability_token.clone(),
@@ -9491,7 +9553,7 @@ async fn run_chat_inner(
         base_entries,
         skills,
         caps.clone(),
-        Arc::new(move |name: &str| allowed_base_names.contains(name)),
+        Arc::new(move |name: &str| !isolated_text && tool_allowed_for_run(name, &app_policy)),
         mcp_skills,
     );
     hub.register_run_catalog(&stream_id, &run_capability_token, catalog.clone());
@@ -9551,18 +9613,31 @@ async fn run_chat_inner(
             });
     let initial_snapshot = catalog.snapshot();
     let mut last_catalog_version = initial_snapshot.version;
-    let mut tools_meta = tools_meta_from_snapshot(&initial_snapshot, &services, &[]);
+    let mut tools_meta = if isolated_text {
+        Vec::new()
+    } else {
+        tools_meta_from_snapshot(&initial_snapshot, &services, &[])
+    };
     let memory_query_vector = resolve_memory_query_vector(&hub, &context).await;
     let recalled_memory =
         memory_prompt_sections(&hub, &context, memory_query_vector.as_ref()).await;
-    let mut prompt = system_prompt(
-        &hub,
-        agent.as_ref(),
-        &context,
-        &tools_meta,
-        &recalled_memory,
-        &initial_snapshot.active_skill_instructions,
-    );
+    let mut prompt = if isolated_text {
+        // Keep even the host environment and normal conversation formatting
+        // rules out of a generated app's task (which may require raw JSON).
+        SystemPromptBuild {
+            full: context.system_prompt_sections.join("\n\n"),
+            dynamic_tail: None,
+        }
+    } else {
+        system_prompt(
+            &hub,
+            agent.as_ref(),
+            &context,
+            &tools_meta,
+            &recalled_memory,
+            &initial_snapshot.active_skill_instructions,
+        )
+    };
     let mut active_skills = initial_snapshot.active_skill_instructions.clone();
     let mut scene_changed = false;
     let selected_model = model_override
@@ -9780,9 +9855,10 @@ async fn run_chat_inner(
         catalog.refresh_from_registry();
         let turn_snapshot = catalog.snapshot();
         let planning = services.plan_mode_active();
-        if turn_snapshot.version != last_catalog_version
-            || scene_changed
-            || context.plan_mode_active != planning
+        if !isolated_text
+            && (turn_snapshot.version != last_catalog_version
+                || scene_changed
+                || context.plan_mode_active != planning)
         {
             let plan_changed = context.plan_mode_active != planning;
             context.plan_mode_active = planning;
@@ -10258,11 +10334,12 @@ async fn run_chat_inner(
         let mut assistant: Option<LlmMessage> = None;
         let mut stop_reason = String::new();
         let mut stream_error: Option<String> = None;
-        let stream_attempts = if persistent_reasoning || persistent_failure.is_some() {
-            1
-        } else {
-            MAX_STREAM_RETRIES
-        };
+        let stream_attempts =
+            if isolated_text || persistent_reasoning || persistent_failure.is_some() {
+                1
+            } else {
+                MAX_STREAM_RETRIES
+            };
         let correction = steering.wait();
         tokio::pin!(correction);
         let mut partial = String::new();
@@ -10304,7 +10381,11 @@ async fn run_chat_inner(
                     Some(&prompt.full),
                     request_messages.clone(),
                     tools_meta.clone(),
-                    token_budget.actual_max_output_tokens as u32,
+                    if isolated_text {
+                        token_budget.actual_max_output_tokens.min(4096) as u32
+                    } else {
+                        token_budget.actual_max_output_tokens as u32
+                    },
                     ChatOptions {
                         require_unmodified_input: false,
                         session_id: Some(conversation_id.clone()),
@@ -10447,7 +10528,8 @@ async fn run_chat_inner(
         }
         let initial_failure = persistent_failure.take();
         if let Some(err) = stream_error {
-            if !persistent_reasoning
+            if !isolated_text
+                && !persistent_reasoning
                 && !requires_model_intervention(&err)
                 && (worldbase_providers::is_context_overflow_error(&err)
                     || rejected_context_limit(&err).is_some())
@@ -10623,6 +10705,29 @@ async fn run_chat_inner(
             return Err(anyhow::anyhow!("provider ended without completion"));
         };
 
+        // Never dispatch a hallucinated operation, even if a provider emits
+        // one without having received any tool schemas.
+        if isolated_text
+            && (!assistant_msg.tool_uses().is_empty()
+                || matches!(
+                    stop_reason.as_str(),
+                    "length" | "max_tokens" | "content_filter"
+                ))
+        {
+            let message = "The light app task did not return a complete text response.";
+            publish(
+                &hub,
+                &channel,
+                &stream_id,
+                EventKind::Error {
+                    message: message.into(),
+                },
+            )
+            .await;
+            result = Err(anyhow::anyhow!(message));
+            break;
+        }
+
         // A malformed path is a request for model correction, not an attempted
         // filesystem operation. Keep the pair off the local transcript and UI.
         if let Some(feedback) = crate::privacy::path_correction(&assistant_msg) {
@@ -10668,7 +10773,7 @@ async fn run_chat_inner(
         // or implicitly by creating a project / editing a code file. Activation
         // is monotonic for this run: document or chat selection never disables
         // a coding gate that the model already triggered.
-        if !context.coding_mode && coding_mode_activation_requested(&caps.platform, &tool_uses) {
+        if !context.coding_mode && coding_mode_activation_requested(&tool_uses) {
             context.coding_mode = true;
             scene_changed = true;
             deferred.activate_scene(&catalog, &context);
@@ -11034,7 +11139,7 @@ async fn run_chat_inner(
                     let Some((_, name, input)) = iteration_calls.get(*index) else {
                         continue;
                     };
-                    if is_mobile_light_app(&caps.platform, name) {
+                    if name == "create_lightweight_app" {
                         continue;
                     }
                     let Some(outcome) = apply_coding_tool_outcome(

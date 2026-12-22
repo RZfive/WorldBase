@@ -6,13 +6,14 @@ import { addSelectionQuote, getSelectionQuoteText, SELECTION_QUOTE_TAG_PATTERN }
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 import { cleanupSharedChatPanelResources, sharedChatPanelState } from '../src/renderer/components/chat/panel/shared-state.ts'
 import { registerWorkspaceTab } from '../src/renderer/components/workspace/tab-registry.ts'
-import { buildActiveCodeViewContext, buildCurrentFolderWorkspaceState, workspaceStore } from '../src/renderer/components/workspace/workspace-store.ts'
+import { buildActiveCodeViewContext, buildCurrentFolderWorkspaceState, buildCurrentWorkspaceState, workspaceStore } from '../src/renderer/components/workspace/workspace-store.ts'
+import { buildRenderSegments } from '../src/renderer/components/chat/message-segments.ts'
 import { buildConversationProjectGroups } from '../src/renderer/components/chat/layout/useConversationSidebarGrouping.ts'
 import { conversationStatus } from '../src/renderer/components/chat/layout/conversation-activity.ts'
 import { loadConversationResults } from '../src/renderer/components/chat/panel/conversation-results.ts'
 
 const panel = await loadSetupComponent(new URL('../src/renderer/components/chat/panel/ChatPanelContainer.vue', import.meta.url))
-for (const kind of ['folder', 'document', 'project']) {
+for (const kind of ['folder', 'document', 'project', 'lightapp']) {
   registerWorkspaceTab({ kind, singleton: kind === 'folder' })
 }
 
@@ -59,6 +60,48 @@ function checkPanels (state, expected) {
   assert.equal(state.groupMembersPanelVisible, expected === 'members')
   assert.equal(state.goalMode, expected === 'goal')
 }
+
+test('light app authoring opens an editable draft without sending or replacing prior chat input', async t => {
+  const { state, props } = await mountChat(t)
+  await state.loadConversation('chat')
+  state.inputText = 'Earlier note'
+  const prompt = 'Use create_lightweight_app to build a reading list'
+  props.lightAppAuthoringRequest = { prompt }
+  await flush()
+  assert.equal(state.currentConversationId, null)
+  assert.equal(state.inputText, prompt)
+  assert.deepEqual(state.messages, [])
+  await state.loadConversation('chat')
+  assert.equal(state.inputText, 'Earlier note')
+})
+
+test('light app file tabs keep selections private and reject stale or incompatible picks', async t => {
+  const { state } = await mountChat(t, {
+    resolveLocalFile: async () => ({ kind: 'file', filePath: '/personal/private/ideas.md' }),
+    localFileMenu: async () => 'lightapp'
+  })
+  await state.loadConversation('chat')
+  const app = { id: 'read', name: 'Analyze', surfaces: ['files'] }
+  const context = { surface: 'files', fileName: 'ideas.md', type: 'md' }
+  await state.openChatDocument('ideas.md', { menu: true })
+  assert.deepEqual(state.lightAppPicker, { surface: 'files', context })
+  await state.selectLightApp({ ...app, surfaces: ['workspace'] })
+  assert.equal(state.lightAppPicker.surface, 'files')
+  await state.selectLightApp(app)
+  assert.equal(state.workspaceVisible, true)
+  const tab = workspaceStore.tabs.value.at(-1)
+  assert.equal(tab.kind, 'lightapp')
+  assert.equal(tab.title, app.name)
+  assert.deepEqual(tab.state, { appId: app.id, context })
+  tab.state.context.text = 'private selection'
+  assert.doesNotMatch(JSON.stringify(buildCurrentWorkspaceState()), /private selection|lightapp|ideas.md/)
+  state.handleWorkspaceAddTab('lightapp')
+  assert.equal(state.lightAppPicker.surface, 'workspace')
+  await state.loadConversation('room')
+  assert.equal(state.lightAppPicker, null)
+  await state.selectLightApp({ ...app, surfaces: ['workspace'] })
+  assert.ok(!workspaceStore.tabs.value.some(item => item.kind === 'lightapp'))
+})
 
 test('editing a workspace changes old and new chats, keeps the preview separate and drops removed roots', async t => {
   const { state } = await mountChat(t, {
@@ -852,8 +895,23 @@ async function mountStreamingChat (t, overrides = {}) {
     await sending
     await flush()
   }
-  return { ...mounted, row, status, finish }
+  return { ...mounted, row, status, finish, emit }
 }
+
+test('a live creation refreshes the light app library and is a complete reply even without prose', async t => {
+  const { state, emit, finish } = await mountStreamingChat(t)
+  const app = { id: 'voice', name: 'Pacing', format: 'tsx' }
+  let refreshed = 0
+  window.addEventListener('worldbase:lightapps-changed', () => refreshed++)
+  const call = { name: 'create_lightweight_app', callId: 'a1' }
+  emit({ ...call, type: 'tool_start' })
+  emit({ ...call, type: 'tool_end', detail: JSON.stringify({ app }) })
+  await finish({ type: 'done', message: { role: 'assistant', content: '' } })
+  assert.equal(refreshed, 1)
+  const reply = state.messages.at(-1)
+  assert.equal(reply.content, '')
+  assert.deepEqual(buildRenderSegments(reply.blocks).find(segment => segment.lightApp)?.lightApp, app)
+})
 
 test('background questions survive navigation and only a finished reply becomes unread', async t => {
   let ask, cancel

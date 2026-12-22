@@ -42,6 +42,9 @@ import QuickAskPopover from '../layout/QuickAskPopover.vue'
 import { generateId } from './message-blocks'
 import type { ProjectOpenTarget } from '../../../../shared/project-open-targets.js'
 import WorkspacePanel from '../../workspace/WorkspacePanel.vue'
+import WorkspaceLightAppPicker from '../../lightapps/WorkspaceLightAppPicker.vue'
+import { lightAppFileContext, lightAppPickerKey, supportsLightAppSurface, type LightAppFileContext } from '../../lightapps/file-context'
+import type { LightAppSummary } from '../../../../shared/lightapps'
 import { provideSubagentWorkspace, type SubagentSource } from '../../workspace/subagent-workspace'
 import { appendSubagentDraft } from '../subagent-progress'
 import { appendSideChatTaskDraft, sideChatSubagentSource } from './side-chat-sessions'
@@ -365,6 +368,7 @@ const goalMode = computed(() => longTermGoalWorkspaceActive.value || Boolean(cur
 const conversationReady = computed(() => conversationDetailState.value !== 'loading' && conversationDetailState.value !== 'error')
 const workspaceAvailable = computed(() => !goalMode.value && conversationReady.value && !isOnlineGroupConversation.value)
 const workspaceVisible = computed(() => workspaceAvailable.value && workspaceStore.visible.value)
+const lightAppPicker = ref<{ surface: 'workspace' | 'files'; context?: LightAppFileContext } | null>(null)
 const groupMembersPanelVisible = computed(() => (
   !goalMode.value && isGroupConversation.value && Boolean(currentGroupDefinition.value) && !workspaceVisible.value
 ))
@@ -577,6 +581,25 @@ watch([() => props.agentOpenRequest, conversationsLoaded, availableAgents], ([ag
   if (!agentId || !loaded || !agents.some(agent => agent.id === agentId)) return
   emit('agentOpenRequestConsumed')
   void openAgentWorkspaceConversation(agentId)
+}, { immediate: true })
+
+// Launchpad, canvas and file selections all start an editable draft. Never
+// send a generated prompt or mix it with the previous chat's pending files.
+watch([() => props.lightAppAuthoringRequest, conversationsLoaded, isUploadingFiles], async ([request, loaded, uploading]) => {
+  if (!request || !loaded || uploading) return
+  const version = navigationVersion.value
+  try {
+    if (!await preserveNotificationDraft() || version !== navigationVersion.value ||
+      request !== props.lightAppAuthoringRequest || !props.visible) return
+    newConversation()
+    inputText.value = request.prompt
+    await nextTick()
+    window.dispatchEvent(new CustomEvent('world:focus-composer'))
+  } catch (error) {
+    uploadFeedback.value = t('common.saveFailed', { message: String(error) })
+  } finally {
+    if (request === props.lightAppAuthoringRequest) emit('lightAppAuthoringRequestConsumed')
+  }
 }, { immediate: true })
 
 watch(() => props.pluginAuthoringRequest, (request) => {
@@ -1559,6 +1582,7 @@ async function animateWindowWidthRecovery (targetWidth: number): Promise<void> {
 // A window resize or file picker can finish after navigation, including a
 // round trip back to the original id. Release the new view immediately.
 watch(navigationVersion, () => {
+  lightAppPicker.value = null
   isOpeningWorkspace.value = false
   isClosingWorkspace.value = false
   chatWindowWidthBeforeWorkspace.value = null
@@ -1690,7 +1714,23 @@ function ensureCodingDiffTab (conversationId: string): void {
   ]
 }
 
+function chooseLightApp (context?: LightAppFileContext) {
+  if (!pageInteractive.value || !workspaceAvailable.value) return
+  lightAppPicker.value = context ? { surface: 'files', context } : { surface: 'workspace' }
+}
+provide(lightAppPickerKey, chooseLightApp)
+
+async function selectLightApp (app: LightAppSummary) {
+  const picker = lightAppPicker.value
+  if (!picker || !pageInteractive.value || !workspaceAvailable.value || !supportsLightAppSurface(app, picker.surface)) return
+  lightAppPicker.value = null
+  const result = ensureWorkspaceTab('lightapp', { appId: app.id, context: picker.context })
+  if (result) result.tab.title = app.name
+  await revealWorkspaceTab(result)
+}
+
 function handleWorkspaceAddTab (kind: string, payload?: Record<string, unknown>): void {
+  if (kind === 'lightapp') return chooseLightApp()
   if (kind === 'coding-diff') {
     void openWorkspaceTab(kind, { conversationId: currentConversationId.value })
     return
@@ -1971,6 +2011,7 @@ async function openChatDocument (path: string, options: FileLinkOptions = {}): P
     if (options.menu || !workspaceAvailable.value) {
       const choice = await api?.localFileMenu?.(file, workspaceAvailable.value)
       if (!choice || stale()) return
+      if (choice === 'lightapp') return chooseLightApp(lightAppFileContext(filePath))
       if (choice === 'copy') return await copyTextToClipboard(filePath)
       if (choice !== 'preview') return await api?.localFileAction(filePath, choice)
     }
@@ -2014,6 +2055,7 @@ function closeProjectPicker (): void {
 
 watch(pageInteractive, interactive => {
   if (interactive) return
+  lightAppPicker.value = null
   handleCloseQuickAsk()
   closeProjectPicker()
   groupSettingsOpen.value = false
@@ -3086,6 +3128,10 @@ watch(
       />
       </div>
 
+      <WorkspaceLightAppPicker
+        v-if="lightAppPicker" v-bind="lightAppPicker"
+        @close="lightAppPicker = null" @select="selectLightApp"
+      />
       <WorkspacePanel
         class="chat-panel-workspace"
         :project-labels="workspaceProjectLabels"

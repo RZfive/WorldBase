@@ -12,6 +12,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'package:worldbase_mobile/core/harness_client.dart';
 import 'package:worldbase_mobile/core/harness_ffi.dart';
+import 'package:worldbase_mobile/features/launchpad/lightapp_runtime.dart';
 
 Uri _loopbackUri(int port, String token, String scheme, String path) => Uri(
   scheme: scheme,
@@ -172,7 +173,11 @@ void main() {
     expect(init['protocolVersion'], '1.0');
     final availableTools = init['availableTools'] as List;
     final toolNames = availableTools.map((t) => (t as Map)['name']).toSet();
-    expect(toolNames, hasLength(56), reason: 'mobile 工具面必须是显式、稳定的可执行集合');
+    expect(toolNames, hasLength(57), reason: 'mobile 工具面必须是显式、稳定的可执行集合');
+    expect(
+      toolNames,
+      containsAll(['create_lightweight_app', 'read_lightweight_app']),
+    );
     expect(
       toolNames,
       containsAll([
@@ -675,9 +680,90 @@ void main() {
     expect(generated, contains('<title>番茄钟</title>'));
     expect(generated, isNot(contains(authToken)));
     expect(await client.readLightApp(lightAppId), contains('<h1>番茄钟</h1>'));
+    final http = HttpClient()..findProxy = (_) => 'DIRECT';
+    try {
+      final request = await http.getUrl(
+        client.resourceUri('/lightapp/$lightAppId'),
+      );
+      final response = await request.close();
+      expect(response.headers.contentType?.mimeType, 'text/plain');
+      expect(
+        response.headers.value('content-security-policy'),
+        contains('sandbox'),
+      );
+      expect(response.headers.value('x-content-type-options'), 'nosniff');
+      await response.drain<void>();
+    } finally {
+      http.close(force: true);
+    }
     await call('lightapp.delete', {'id': lightAppId});
     await expectLater(client.readLightApp(lightAppId), throwsStateError);
     await expectLater(client.readLightApp('../invalid'), throwsFormatException);
+
+    // 11.5) 使用正式的移动端桥接与 FFI 通信。状态、动作及 Agent 都限定到当前应用。
+    await client.connect();
+    addTearDown(client.dispose);
+    expect(
+      (await client.getLightApp(receipt['app']['id'] as String)).html,
+      generated,
+    );
+    await expectLater(
+      client.call('lightapp.save', {
+        'name': '越权',
+        'html': '<div>不应保存</div>',
+        'permissions': ['files.read'],
+      }),
+      throwsException,
+    );
+    final savedApp = await client.call('lightapp.save', {
+      'name': '计数器',
+      'permissions': ['db', 'agent.run'],
+      'actions': [
+        {
+          'name': 'increment',
+          'description': '累加',
+          'inputSchema': {
+            'type': 'object',
+            'properties': {
+              'by': {'type': 'integer'},
+            },
+            'required': ['by'],
+          },
+          'mutates': true,
+          'code': 'state.count += input.by; return state.count;',
+        },
+      ],
+    });
+    final counter = await client.getLightApp(savedApp['app']['id'] as String);
+    expect(counter.format, 'headless');
+    expect(counter.version, isNotEmpty);
+    final session = LightAppSession(
+      counter,
+      client,
+      approve: (task, input) async => task == '复述' && input == '{"count":5}',
+      onBusy: (_) {},
+    );
+    addTearDown(session.dispose);
+    await session.invoke('db.patch', {
+      'patch': {'count': 2},
+    });
+    expect(
+      await session.invoke('action', {
+        'name': 'increment',
+        'input': {'by': 3},
+      }),
+      5,
+    );
+    final state = await session.invoke('db.all', {});
+    expect(state, {'count': 5});
+    final reply = await session.invoke('agent.run', {
+      'task': '复述',
+      'input': state,
+    });
+    expect(reply, contains('"count":5'));
+    expect(reply, isNot(contains(authToken)));
+    await client.deleteLightApp(counter.id);
+    await expectLater(session.invoke('db.all', {}), throwsException);
 
     // 12) 用量统计：对话已记账（mock 估算 tokens）
     final usage = await call('usage.summary', {'days': 30}) as Map;

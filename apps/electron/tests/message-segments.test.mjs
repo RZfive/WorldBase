@@ -43,6 +43,27 @@ function shapeOf (segments) {
     : { output: [segment.block.id, segment.blockIndex] })
 }
 
+test('light app receipts become reusable results without trusting historical code, URLs or capabilities', () => {
+  const block = tool('build')
+  block.toolRun.name = 'create_lightweight_app'
+  const app = { id: 'app_123', name: 'Balance', format: 'headless', description: 'Track money' }
+  const detail = JSON.stringify({ app: { ...app, actions: [{ code: 'unsafe' }], html: '<html>' }, url: 'file:///bad' })
+  block.toolRun.progress = [{ stage: 'building' }, { detail }]
+  const segments = buildRenderSegments([tool('start'), block, tool('end')])
+  assert.deepEqual(segments.map(item => item.type), ['group', 'single', 'group'])
+  assert.deepEqual(segments[1].lightApp, app)
+  assert.deepEqual(buildRenderSegments([structuredClone(block)], { roomReply: true })[0].lightApp, app)
+  for (const status of ['running', 'failed']) {
+    block.toolRun.status = status
+    assert.equal(buildRenderSegments([block])[0].type, 'group')
+  }
+  block.toolRun.status = 'completed'
+  for (const detail of ['Legacy app created', '{}', '{"app":{"id":"../odd","name":"invalid"}}']) {
+    block.toolRun.progress = [{ detail }]
+    assert.equal(buildRenderSegments([block])[0].type, 'group')
+  }
+})
+
 test('stored reports and final summaries both stay visible in their original order', () => {
   const report = content('## 日报\n\n| 内容 | 状态 |\n| --- | --- |\n| 报告 | 完成 |', 'report')
   const summary = content('## 任务小结\n\n已生成报告。', 'final')

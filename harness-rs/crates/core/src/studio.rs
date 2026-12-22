@@ -167,35 +167,6 @@ impl StudioService {
         Ok(entries)
     }
 
-    /// 轻应用落盘目录。
-    pub fn lightapp_dir() -> std::path::PathBuf {
-        worldbase_memory::Store::default_dir().join("lightweight-apps")
-    }
-
-    /// 保存 Agent 生成的单页应用。
-    pub fn save_lightapp(name: &str, html: &str) -> Result<worldbase_protocol::types::LightApp> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let dir = Self::lightapp_dir().join(&id);
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join("index.html"), html)?;
-        let app = worldbase_protocol::types::LightApp {
-            id: id.clone(),
-            name: name.to_string(),
-            created_at: worldbase_protocol::event::now_rfc3339(),
-        };
-        Ok(app)
-    }
-
-    /// 读取单页应用 HTML。
-    pub fn read_lightapp(id: &str) -> Result<String> {
-        let path = Self::lightapp_dir().join(id).join("index.html");
-        anyhow::ensure!(
-            path.starts_with(Self::lightapp_dir()),
-            "invalid lightapp id"
-        );
-        Ok(std::fs::read_to_string(path)?)
-    }
-
     /// 读取图片字节（serve /studio/{id} 用）。
     pub fn read_image_bytes(hub: &Hub, id: &str) -> Result<(Vec<u8>, String)> {
         let entry = hub

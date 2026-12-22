@@ -402,3 +402,90 @@ fn blank_template_rejects_entities() {
         "{error}"
     );
 }
+
+#[test]
+fn hono_is_an_opt_in_node_api_with_static_assets_and_domain_rpc() {
+    let mut request = input("node-api", vec![expense_entity()]);
+    let default = plan(&request).unwrap();
+    assert!(!default.files["package.json"].contains("dependencies"));
+    assert!(!default.files.contains_key("public/index.html"));
+
+    request.features = vec!["hono".into()];
+    let planned = plan(&request).unwrap();
+    let package: Value = serde_json::from_str(&planned.files["package.json"]).unwrap();
+    for name in ["hono", "@hono/node-server"] {
+        assert!(package["dependencies"][name].is_string());
+    }
+    assert!(package["dependencies"]["next"].is_null());
+    assert_eq!(
+        planned.meta["runtime"]["backend"]["command"],
+        "node server.mjs"
+    );
+    let server = &planned.files["server.mjs"];
+    for marker in [
+        "new Hono(",
+        "serveStatic({ root })",
+        "path: '/api/expenses/:id'",
+        "path: '/api/expenses'",
+        "hostname: '127.0.0.1'",
+        "/worldbase/capabilities/invoke",
+        "WORLDBASE_APP_TOKEN",
+    ] {
+        assert!(server.contains(marker), "missing {marker}");
+    }
+    assert!(planned.files["src/data/client.mjs"].contains("node:sqlite"));
+    assert!(planned.files["src/data/host.mjs"].contains("THE_WORLD_PROJECT_DATA_BASE_URL"));
+    assert!(planned.files["public/index.html"].contains("/api/health"));
+    assert!(!planned.files["public/index.html"].contains("WORLDBASE_APP_TOKEN"));
+    assert_eq!(
+        planned.files["src/ai/capabilities.mjs"],
+        default.files["src/ai/capabilities.mjs"]
+    );
+    assert_eq!(
+        planned.files["src/domain/expense-service.mjs"],
+        default.files["src/domain/expense-service.mjs"]
+    );
+
+    request.template = "next-crud".into();
+    assert!(plan(&request).unwrap_err().to_string().contains("node-api"));
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "Set WORLDBASE_HONO_NODE_MODULES to a local node_modules with hono and @hono/node-server"]
+fn hono_generated_app_runs_offline() {
+    use std::process::Command;
+    let mut request = input("node-api", vec![expense_entity()]);
+    request.features.push("hono".into());
+    let planned = plan(&request).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    for (path, source) in planned.files {
+        let path = root.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    let deps = std::env::var("WORLDBASE_HONO_NODE_MODULES").unwrap();
+    std::os::unix::fs::symlink(
+        std::fs::canonicalize(deps).unwrap(),
+        root.path().join("node_modules"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("tests/runtime.test.mjs"),
+        include_str!("hono-runtime.mjs"),
+    )
+    .unwrap();
+    assert!(Command::new("node")
+        .current_dir(root.path())
+        .env_remove("THE_WORLD_PROJECT_DATA_BASE_URL")
+        .env_remove("NEXT_PUBLIC_THE_WORLD_PROJECT_DATA_BASE_URL")
+        .args([
+            "--test",
+            "tests/runtime.test.mjs",
+            "tests/hono.test.mjs",
+            "tests/expenses-contract.test.mjs"
+        ])
+        .status()
+        .unwrap()
+        .success());
+}

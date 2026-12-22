@@ -603,6 +603,11 @@ export function createWindow (show = true): { window: BrowserWindow; loaded: Pro
     }
   })
   mainState.mainWindow = mainWindow
+  // An opaque srcdoc cannot leave its document, even via a script or meta refresh.
+  mainWindow.webContents.on('will-frame-navigate', event => {
+    if ([event.frame, event.initiator].some(frame => frame?.url.startsWith('about:srcdoc')) &&
+        event.url !== 'about:srcdoc' && event.url !== 'about:blank') event.preventDefault()
+  })
 
   if (useWindowsFallback) {
     const updateBackgroundColor = () => mainWindow.setBackgroundColor(windowsFallbackColor())

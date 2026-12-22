@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import UiButton from '../../ui/button/Button.vue'
-import { computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onActivated, onDeactivated, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { lightAppFileContext, lightAppPickerKey } from '../../lightapps/file-context'
 import { useI18n } from 'vue-i18n'
 import DocumentWriting from './DocumentWriting.vue'
 import OfficeWorkbench from './OfficeWorkbench.vue'
@@ -11,7 +12,7 @@ import { useOfficeLayout } from './use-office-layout'
 import {
   ArrowRight, Check, ChevronLeft, ChevronRight, CircleCheck, Columns2, Copy, ExternalLink, Eye,
   FilePenLine, FileSearch, FolderOpen, History, LoaderCircle, Maximize, Minimize, Minus,
-  PencilLine, Plus, Save, SaveAll, Scan, Trash2, X
+  PencilLine, Plus, Puzzle, Save, SaveAll, Scan, Trash2, X
 } from '@lucide/vue'
 import { clearOfficeChanges, hasDraftEdits, revealOfficeItem, sheetTable } from './office-session'
 import DocumentRenderHost from '../../chat/blocks/DocumentRenderHost.vue'
@@ -57,6 +58,7 @@ const loadFailure = ref<{ missing: boolean; message: string } | null>(null)
 const activeArtifact = ref<DocumentArtifact | null>(null)
 const originalPath = computed(() => activeArtifact.value?.filePath || filePath)
 const activeSelections = ref<SelectionRegion[]>([])
+const chooseLightApp = inject(lightAppPickerKey, null)
 const importError = ref('')
 const isResolving = ref(false)
 /** Mirrors onActivated/onDeactivated so cached (KeepAlive) tabs stay passive. */
@@ -934,6 +936,11 @@ defineExpose({
           <UiButton size="xs" variant="ghost" :title="getSelectionTooltip(selection)" @click="insertSelectionTag(selection)">
             <span class="truncate">{{ getSelectionTooltip(selection) }}</span>
           </UiButton>
+          <UiButton
+            v-if="chooseLightApp && selection.excerpt" size="icon-xs" variant="ghost"
+            :aria-label="t('lightAppUi.openWith')" :title="t('lightAppUi.openWith')"
+            @click="chooseLightApp(lightAppFileContext(fileName, selection.excerpt))"
+          ><Puzzle /></UiButton>
           <UiButton size="icon-xs" variant="ghost" :aria-label="t('chatUi.deleteTag')" @click="removeSelection(selection.id)"><X /></UiButton>
         </div>
       </details>

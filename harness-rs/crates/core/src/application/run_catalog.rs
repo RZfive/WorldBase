@@ -117,7 +117,7 @@ pub struct RunToolCatalog {
     registry_version: AtomicU64,
     cache: Mutex<HashMap<String, ApplicationSearchResult>>,
     /// Run-policy predicate. `new` defaults to allow-all for tests and
-    /// standalone catalogs; the agent passes the policy-filtered base names.
+    /// standalone catalogs; the agent passes its allow and deny policy.
     policy_allowed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
@@ -182,6 +182,7 @@ impl RunToolCatalog {
     }
 
     pub fn snapshot(&self) -> RunCatalogSnapshot {
+        self.refresh_from_registry();
         let state = self.state.read().unwrap();
         let mut entries = Vec::new();
         let mut names = HashSet::new();
@@ -242,6 +243,7 @@ impl RunToolCatalog {
     }
 
     pub fn activate(&self, names: &[String]) -> anyhow::Result<Vec<String>> {
+        self.refresh_from_registry();
         let active_names = self
             .state
             .read()
@@ -274,6 +276,7 @@ impl RunToolCatalog {
     }
 
     pub fn active_tool_names(&self) -> Vec<String> {
+        self.refresh_from_registry();
         self.state.read().unwrap().active.keys().cloned().collect()
     }
 
@@ -324,7 +327,7 @@ impl RunToolCatalog {
         if !app.enabled || capability.availability != CapabilityAvailability::Available {
             return None;
         }
-        if !platform_matches(&app, &self.caps) {
+        if !self.registry.app_visible(&app.app_id, &self.caps) {
             return None;
         }
         Some(build_app_entry(app, capability, provider))
@@ -577,7 +580,7 @@ impl ToolCatalogRuntime for RunToolCatalog {
     }
 
     fn active_tool_names(&self) -> Vec<String> {
-        self.state.read().unwrap().active.keys().cloned().collect()
+        RunToolCatalog::active_tool_names(self)
     }
 
     fn active_skill_instructions(&self) -> Vec<String> {
@@ -636,22 +639,6 @@ fn is_app_entry(entry: &CatalogEntry) -> bool {
             .source
             .as_deref()
             .is_some_and(|source| source.starts_with("app:"))
-}
-
-fn platform_matches(app: &ApplicationRecord, caps: &Capabilities) -> bool {
-    if app.platforms.is_empty() {
-        return true;
-    }
-    let platform = if caps.platform.starts_with("mobile") {
-        "mobile"
-    } else if caps.platform == "cli" {
-        "cli"
-    } else if caps.platform == "server" {
-        "server"
-    } else {
-        "desktop"
-    };
-    app.platforms.iter().any(|value| value == platform)
 }
 
 fn normalize_query(request: &ApplicationSearchParams) -> String {
@@ -729,8 +716,14 @@ fn skill_source_matches(filter: Option<&str>, skill: &SkillCatalogEntry) -> bool
 }
 
 fn score_app_candidate(candidate: &ApplicationCandidate, tags: &[String], terms: &[&str]) -> u32 {
+    // Capability names can contain dots and hyphens. They disappear in the
+    // sanitized tool name and would otherwise be split apart by tokenization.
+    if terms.len() == 1 && candidate.capability_id.eq_ignore_ascii_case(terms[0]) {
+        return 100;
+    }
     let aliases = [
         candidate.title.as_str(),
+        candidate.app_name.as_str(),
         candidate.app_id.as_str(),
         candidate.capability_id.as_str(),
         candidate.source.as_str(),

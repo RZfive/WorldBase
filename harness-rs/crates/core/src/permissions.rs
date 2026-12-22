@@ -179,11 +179,11 @@ pub async fn check_with_risk(
         }
         return approved && !windows_elevation::declined(hub, stream_id);
     }
-    let policy = configured.as_deref().unwrap_or(policy);
     // An explicit deny always wins, including for application capabilities.
-    if policy == "deny" {
+    if policy == "deny" || configured.as_deref() == Some("deny") {
         return false;
     }
+    let policy = configured.as_deref().unwrap_or(policy);
     if let Some(summary) = mcp_skill_review(hub, stream_id, approval_owner, tool_name, args) {
         if !interactive
             || (is_command_tool(canonical_tool_name(tool_name))
@@ -375,6 +375,7 @@ fn mcp_skill_review(
             | "coding_lsp"
             | "start_async_task"
             | "create_project"
+            | "create_lightweight_app"
             | "upgrade_project"
             | "coding_fix_dependencies"
             | "computer_action"

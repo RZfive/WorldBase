@@ -91,7 +91,7 @@ pub use host_tools::{
     AskUserTool, InteractCurrentPageTool, ReadActiveTerminalTool, ReadCurrentPageTool,
     WriteActiveTerminalTool,
 };
-pub use lightapp_tool::CreateLightAppTool;
+pub use lightapp_tool::{CreateLightAppTool, ReadLightAppTool};
 pub use mcp_tools::{
     dynamic_mcp_tools, McpCallTool, McpGetPromptTool, McpListPromptsTool, McpListResourcesTool,
     McpListServersTool, McpReadResourceTool,
@@ -251,6 +251,7 @@ impl ToolServices {
         !matches!(
             tool_name,
             "create_project"
+                | "create_lightweight_app"
                 | "write_project_file"
                 | "patch_project_file"
                 | "delete_project_file"
@@ -595,6 +596,7 @@ fn mobile_tool_supported(name: &str) -> bool {
                 | "mcp_get_prompt"
                 | "install_mcp_server"
                 | "create_lightweight_app"
+                | "read_lightweight_app"
                 | "ask_user"
                 | "read_current_page"
                 | "interact_current_page"
@@ -655,6 +657,9 @@ pub fn filter_tools<'a>(
                 return None;
             }
 
+            if is_mobile && tool.name() == "create_lightweight_app" {
+                return Some(Arc::new(lightapp_tool::MobileLightAppTool) as Arc<dyn Tool>);
+            }
             if is_mobile && tool.name() == "install_mcp_server" {
                 return Some(Arc::new(MobileInstallMcpServerTool {
                     inner: tool.clone(),
@@ -741,6 +746,7 @@ pub fn builtin_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(McpListPromptsTool),
         Arc::new(McpGetPromptTool),
         Arc::new(CreateLightAppTool),
+        Arc::new(ReadLightAppTool),
         Arc::new(AskUserTool),
         Arc::new(ReadCurrentPageTool),
         Arc::new(InteractCurrentPageTool),
@@ -1183,6 +1189,7 @@ mod tests {
             "create_agent",
             "create_agent_group",
             "create_lightweight_app",
+            "read_lightweight_app",
             "create_scheduled_task",
             "delete_file",
             "doc_parse",

@@ -14,6 +14,7 @@ import ThinkingBlock from '../blocks/ThinkingBlock.vue'
 import ToolGroupBlock from '../blocks/ToolGroupBlock.vue'
 import SubagentDelegationBlock from '../blocks/SubagentDelegationBlock.vue'
 import GeneratedMediaBlock from '../blocks/GeneratedMediaBlock.vue'
+import LightAppCard from '../../lightapps/LightAppCard.vue'
 import GroupProgressBlock from '../blocks/GroupProgressBlock.vue'
 import GroupDirectReplyBlock from '../blocks/GroupDirectReplyBlock.vue'
 import GroupUserInjectionBlock from '../blocks/GroupUserInjectionBlock.vue'
@@ -135,6 +136,7 @@ const isWorkStreaming = computed(() => (props.isLoading && roomReplyStatus.value
 const lastGroupSegmentIndex = computed(() => {
   for (let i = renderSegments.value.length - 1; i >= 0; i--) {
     const segment = renderSegments.value[i]
+    if (segment.lightApp) return -1
     if (segment.type === 'group') {
       const last = segment.groupEntries.at(-1)?.blockIndex ?? segment.blockIndex
       if (blocks.value.slice(last + 1).some(block => isSubagentBlock(block) || isMediaBlock(block)) &&
@@ -238,8 +240,10 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
             <!-- Single (ungrouped) blocks only: a group renders its own members,
                  so this chain can never duplicate a block that lives inside one. -->
             <template v-else>
+              <LightAppCard v-if="segment.lightApp" :app="segment.lightApp" />
+
               <SubagentDelegationBlock
-                v-if="segment.block.kind === 'tool' && segment.block.toolRun.name === 'spawn_subagents'"
+                v-else-if="segment.block.kind === 'tool' && segment.block.toolRun.name === 'spawn_subagents'"
                 :run="segment.block.toolRun"
                 @open-subagent="(taskId, keyboard) => emit('openSubagent', taskId, keyboard)"
                 @open-subagents="keyboard => emit('openSubagents', keyboard)"

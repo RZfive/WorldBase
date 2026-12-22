@@ -1,0 +1,52 @@
+{
+  "format": "worldbase.lightapp",
+  "version": 1,
+  "app": {
+    "name": "还能拍几天？",
+    "description": "从「项目预算」获取余额，预留应急资金，估算还够拍多少个整天。",
+    "permissions": [
+      "apps.call"
+    ],
+    "surfaces": [
+      "launchpad",
+      "workspace",
+      "chat",
+      "bot",
+      "automation"
+    ],
+    "actions": [
+      {
+        "name": "shootDays",
+        "description": "按可用余额 remaining、每日费用 daily 和应急预留 reserve 计算完整拍摄天数。费用单位为元。",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "remaining": {
+              "type": "number",
+              "minimum": -1000000000,
+              "maximum": 1000000000
+            },
+            "daily": {
+              "type": "number",
+              "minimum": 0.01,
+              "maximum": 1000000000
+            },
+            "reserve": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000
+            }
+          },
+          "required": [
+            "remaining",
+            "daily",
+            "reserve"
+          ],
+          "additionalProperties": false
+        },
+        "code": "const cents = (v: number) => Math.round(v * 100)\nconst daily = cents(input.daily)\nconst available = cents(input.remaining) - cents(input.reserve)\nconst days = Math.max(0, Math.floor(available / daily))\nreturn { days, spare: (available - days * daily) / 100 }"
+      }
+    ],
+    "tsx": "import React, { useState, useEffect } from 'react'\nimport { wb } from '@worldbase/sdk'\n\nexport default function App() {\n  const [balance, setBalance] = useState('')\n  const [daily, setDaily] = useState('1250')\n  const [reserve, setReserve] = useState('500')\n  const [summary, setSummary] = useState(null)\n  const [error, setError] = useState('')\n  const [waiting, setWaiting] = useState(false)\n  useEffect(() => {\n    let current = true\n    setSummary(null)\n    setError('')\n    if (!balance || !daily || +daily < .01 || !reserve || +reserve < 0) return\n    wb.actions.invoke('shootDays', { remaining: +balance, daily: +daily, reserve: +reserve })\n      .then(value => { if (current) setSummary(value) })\n      .catch(() => { if (current) setError('请检查金额，单项最高支持十亿元。') })\n    return () => { current = false }\n  }, [balance, daily, reserve])\n  async function readBudget() {\n    setError('')\n    setWaiting(true)\n    try {\n      const entry = await wb.apps.request('balance', {})\n      if (!Number.isFinite(entry?.remaining)) throw Error('invalid balance')\n      setBalance(String(entry.remaining))\n    } catch (err) {\n      if (!/declined/.test(err.message)) setError('没有读到余额，可以手填金额，或在启动台添加「项目预算」。')\n    } finally { setWaiting(false) }\n  }\n  return <main className=\"max-w-xl mx-auto p-6 grid gap-5\">\n    <div><p className=\"text-sm opacity-70\">制片手册　/　拍摄计划</p>\n      <h1 className=\"font-semibold text-2xl mt-2\">还能拍几天？</h1></div>\n    <section className=\"rounded-3xl p-6 text-white\" style={{ background: 'linear-gradient(120deg,#154b50,#176a62)' }}>\n      <h2>可安排的完整拍摄日</h2>\n      <div className=\"mt-2 mb-4\"><b className=\"text-6xl\">{summary?.days ?? '—'}</b>　天</div>\n      <div className=\"flex gap-1 mb-4\" aria-hidden=\"true\">{Array.from({length:14},(_,i)=>\n        <div key={i} className=\"flex-1 rounded-md h-8\" style={{background:i<summary?.days?'#fbd39e':'#ffffff25'}}/>)}</div>\n      <div>{summary ? (summary.spare < 0 ? '应急金缺口 ' : '扣除拍摄费用与应急金后，结余 ') + '¥' + Math.abs(summary.spare).toFixed(2) : '从项目预算同步余额，或在下方手动填写。'}</div>\n    </section>\n    <button disabled={waiting} onClick={readBudget} className=\"read-budget rounded-xl px-4 py-3 font-semibold\" style={{background:'var(--wb-surface)'}}>\n      {waiting?'等待授权…':'从其他应用读取余额 ↗'}</button>\n    {error && <p role=\"alert\">{error}</p>}\n    {[[balance,setBalance,'当前余额'],[daily,setDaily,'每日费用'],[reserve,setReserve,'应急预留']].map(([value,set,label])=>\n      <label key={label} className=\"flex items-center justify-between gap-4\">\n        {label}（元）<input className=\"w-1/2 p-3 rounded-xl\" type=\"number\" step=\"0.01\" disabled={waiting} style={{background:'var(--wb-surface)'}} value={value} onChange={e=>set(e.target.value)}/>\n      </label>)}\n    <p className=\"text-sm opacity-60\">每次只读取一份预算快照。此工具不会修改账本，也不会把余额发送给模型。</p>\n  </main>\n}"
+  }
+}

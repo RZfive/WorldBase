@@ -90,6 +90,8 @@ export function buildToolRunSummary (name: string, args: unknown): string {
   const a = args as Record<string, unknown>
 
   switch (name) {
+    case 'create_lightweight_app':
+      return clamp(argString(a, 'name'))
     case 'computer_action':
       return computerActionSummary(a)
     case 'grep_search':
@@ -150,6 +152,16 @@ export function toolRunEventFromFrame (frame: RustEventFrame): Extract<StreamEve
   const name = typeof frame.name === 'string' ? frame.name : 'tool'
   const callId = typeof frame.callId === 'string' ? frame.callId : typeof frame.call_id === 'string' ? frame.call_id : undefined
   if (frame.kind === 'tool_result') {
+    if (name === 'create_lightweight_app' && !frame.isError) {
+      try {
+        const receipt = typeof frame.content === 'string' ? JSON.parse(frame.content) : frame.content
+        const app = receipt?.app
+        if (typeof app?.id === 'string' && typeof app.name === 'string') {
+          const { id, name: title, description, format } = app
+          return { type: 'tool_end', name, callId, detail: JSON.stringify({ app: { id, name: title, description, format } }) }
+        }
+      } catch { /* A legacy text receipt still gets a normal completion row. */ }
+    }
     if (isComputerTool(name)) {
       return { type: 'tool_end', name, ...(callId ? { callId } : {}), ...computerToolOutcome(frame.content, frame.isError === true) }
     }
