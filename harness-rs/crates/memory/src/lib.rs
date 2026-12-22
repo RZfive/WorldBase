@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use image::io::Reader as ImageReader;
 use image::{GenericImageView, ImageOutputFormat};
 use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtension, Row};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -52,6 +52,7 @@ pub struct Store {
     /// 主库文件路径，用于按需打开共享的派生向量库 `memory-vector.sqlite`。
     memory_path: PathBuf,
     memory_compaction_status: Mutex<MemoryCompactionStatus>,
+    studio_task_activity: Mutex<VecDeque<(String, serde_json::Value)>>,
 }
 
 /// A bounded preview produced by Rust for an image-library entry.
@@ -369,6 +370,8 @@ impl Store {
                 created_at TEXT NOT NULL,
                 meta TEXT NOT NULL DEFAULT '{}'
             );
+            CREATE INDEX IF NOT EXISTS idx_images_studio_queue_id
+                ON images (json_extract(CASE WHEN json_valid(meta) THEN meta END, '$.queueId'));
             CREATE TABLE IF NOT EXISTS image_folders (
                 name TEXT PRIMARY KEY
             );
@@ -557,6 +560,7 @@ impl Store {
             memory_conn: Mutex::new(memory_conn),
             memory_path: path.to_path_buf(),
             memory_compaction_status: Mutex::new(empty_memory_compaction_status()),
+            studio_task_activity: Mutex::default(),
         })
     }
 
@@ -1301,6 +1305,20 @@ impl Store {
         Ok(self
             .query_image_page(None, true, &[], None, limit, 0)?
             .images)
+    }
+
+    pub fn images_for_studio_task(
+        &self,
+        queue_id: &str,
+    ) -> Result<Vec<worldbase_protocol::types::ImageEntry>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT * FROM images
+             WHERE json_extract(CASE WHEN json_valid(meta) THEN meta END, '$.queueId') = ?1
+             ORDER BY created_at, id",
+        )?;
+        let rows = stmt.query_map([queue_id], Self::row_to_image)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Legacy compact query. Its absence of a folder filter historically meant
@@ -2847,7 +2865,19 @@ impl Store {
                 .and_then(serde_json::Value::as_i64)
                 .unwrap_or(0)
         });
-        tasks.truncate(MAX_STUDIO_TASKS);
+        // Desktop running snapshots let the AI query work during handoff.
+        // Keep them from displacing queued and retryable requests.
+        let mut saved_tasks = 0;
+        let mut status_snapshots = 0;
+        tasks.retain(|task| {
+            let count = if task["statusOnly"] == true && task["status"] == "running" {
+                &mut status_snapshots
+            } else {
+                &mut saved_tasks
+            };
+            *count += 1;
+            *count <= MAX_STUDIO_TASKS
+        });
         tasks
     }
 
@@ -2878,10 +2908,14 @@ impl Store {
     /// the legacy Electron JSON checkpoint so switching engines does not hide
     /// queued work.
     pub fn load_studio_tasks(&self) -> Result<Vec<serde_json::Value>> {
+        let conn = self.conn.lock().unwrap();
+        Self::load_studio_tasks_locked(&conn)
+    }
+
+    fn load_studio_tasks_locked(conn: &Connection) -> Result<Vec<serde_json::Value>> {
         // An empty checkpoint is also authoritative. A crash between the
         // database update and the JSON mirror must not resurrect deleted jobs.
-        let conn = self.conn.lock().unwrap();
-        if let Some(value) = Self::read_setting_locked(&conn, "studio_tasks") {
+        if let Some(value) = Self::read_setting_locked(conn, "studio_tasks") {
             return Ok(Self::normalize_studio_tasks(&value));
         }
         let legacy_path = Self::default_dir().join("studio-tasks.json");
@@ -2889,7 +2923,7 @@ impl Store {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
                 let tasks = Self::normalize_studio_tasks(&value);
                 Self::write_setting_locked(
-                    &conn,
+                    conn,
                     "studio_tasks",
                     &serde_json::Value::Array(tasks.clone()),
                 )?;
@@ -2910,6 +2944,19 @@ impl Store {
                 "studio_tasks",
                 &serde_json::Value::Array(normalized.clone()),
             )?;
+            self.studio_task_activity
+                .lock()
+                .unwrap()
+                .retain(|(id, activity)| {
+                    !normalized.iter().any(|task| {
+                        Self::studio_task_queue_id(task) == Some(id.as_str())
+                            && match activity["status"].as_str() {
+                                Some("queued") => true,
+                                Some("error") => task["status"] == "error",
+                                _ => false,
+                            }
+                    })
+                });
         }
 
         let directory = Self::default_dir();
@@ -2961,7 +3008,104 @@ impl Store {
             "studio_pending_tasks",
             &serde_json::Value::Array(Vec::new()),
         )?;
+        // Keep the receipt queryable while the host hands the request to its
+        // scheduler. The renderer may start work before its first checkpoint.
+        let mut activity = self.studio_task_activity.lock().unwrap();
+        for request in &pending {
+            if let Some(id) = request["_queueId"].as_str() {
+                Self::record_studio_task_activity(
+                    &mut activity,
+                    id,
+                    serde_json::json!({"status": "queued", "mode": request["mode"]}),
+                );
+            }
+        }
         Ok(pending)
+    }
+
+    fn studio_task_queue_id(task: &serde_json::Value) -> Option<&str> {
+        task["request"]["_queueId"]
+            .as_str()
+            .or_else(|| task["id"].as_str())
+    }
+
+    fn record_studio_task_activity(
+        activity: &mut VecDeque<(String, serde_json::Value)>,
+        id: &str,
+        snapshot: serde_json::Value,
+    ) {
+        activity.retain(|(existing_id, _)| existing_id != id);
+        if activity.len() >= MAX_STUDIO_TASKS {
+            // Keep active generations even when a large batch is handed off.
+            if let Some(index) = activity
+                .iter()
+                .position(|(_, task)| task["status"] != "running")
+            {
+                activity.remove(index);
+            }
+        }
+        activity.push_back((id.to_owned(), snapshot));
+    }
+
+    /// Track the native worker even when the host checkpoints only queued
+    /// and failed work. A new attempt replaces the previous snapshot.
+    pub fn start_studio_task(&self, id: &str, mode: &str, stream_id: &str) {
+        Self::record_studio_task_activity(
+            &mut self.studio_task_activity.lock().unwrap(),
+            id,
+            serde_json::json!({"status": "running", "mode": mode, "stream_id": stream_id}),
+        );
+    }
+
+    pub fn finish_studio_task(&self, id: &str, stream_id: &str, error: Option<&str>) {
+        let mut activity = self.studio_task_activity.lock().unwrap();
+        if let Some((_, task)) = activity
+            .iter_mut()
+            .find(|(queue_id, task)| queue_id == id && task["stream_id"] == stream_id)
+        {
+            task["status"] = serde_json::json!(if error.is_some() { "error" } else { "success" });
+            task["error"] = serde_json::json!(error);
+        }
+    }
+
+    pub fn studio_task_snapshot(&self, id: &str) -> Result<Option<serde_json::Value>> {
+        let conn = self.conn.lock().unwrap();
+        if let Some((_, snapshot)) = self
+            .studio_task_activity
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(queue_id, _)| queue_id == id)
+        {
+            return Ok(Some(snapshot.clone()));
+        }
+
+        let checkpoint = match Self::read_setting_locked(&conn, "studio_tasks") {
+            Some(value) => value,
+            None => serde_json::Value::Array(Self::load_studio_tasks_locked(&conn)?),
+        };
+        if let Some(task) = checkpoint
+            .as_array()
+            .or_else(|| checkpoint["tasks"].as_array())
+            .and_then(|tasks| {
+                tasks
+                    .iter()
+                    .find(|task| Self::studio_task_queue_id(task) == Some(id))
+            })
+        {
+            return Ok(Some(serde_json::json!({
+                "status": task["status"],
+                "mode": task["request"]["mode"],
+                "error": task["error"],
+                "entries": task["entries"],
+            })));
+        }
+        let pending = Self::read_setting_locked(&conn, "studio_pending_tasks");
+        Ok(pending
+            .as_ref()
+            .and_then(serde_json::Value::as_array)
+            .and_then(|requests| requests.iter().find(|request| request["_queueId"] == id))
+            .map(|request| serde_json::json!({"status": "queued", "mode": request["mode"]})))
     }
 
     // ---------- 轻应用 ----------

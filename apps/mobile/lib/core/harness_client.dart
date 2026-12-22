@@ -2947,6 +2947,7 @@ class HarnessClient {
   /// 生图/改图全参数（对齐桌面 ImageStudio），支持供应商/模型选择。
   Future<String> studioGenerate({
     required String prompt,
+    String? queueId,
     String mode = 'generate',
     String? negativePrompt,
     String? aspect,
@@ -2965,6 +2966,7 @@ class HarnessClient {
   }) async {
     final result = await call('studio.generate', {
       'prompt': prompt,
+      'queueId': ?queueId,
       'mode': mode,
       if (negativePrompt != null && negativePrompt.isNotEmpty)
         'negativePrompt': negativePrompt,

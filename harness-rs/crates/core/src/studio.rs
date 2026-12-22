@@ -20,6 +20,10 @@ impl StudioService {
     pub fn generate(hub: Arc<Hub>, params: ImageGenerateParams) -> Result<String> {
         let stream_id = format!("studio-{}", uuid::Uuid::new_v4());
         let stream_id_task = stream_id.clone();
+        if let Some(queue_id) = &params.queue_id {
+            hub.store
+                .start_studio_task(queue_id, &params.mode, &stream_id);
+        }
         tokio::spawn(async move {
             let stream_id = stream_id_task;
             hub.emit(
@@ -30,6 +34,11 @@ impl StudioService {
             )
             .await;
             let result = Self::run(&hub, &params).await;
+            if let Some(queue_id) = &params.queue_id {
+                let error = result.as_ref().err().map(ToString::to_string);
+                hub.store
+                    .finish_studio_task(queue_id, &stream_id, error.as_deref());
+            }
             match result {
                 Ok(entries) => {
                     for entry in entries {

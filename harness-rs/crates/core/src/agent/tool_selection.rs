@@ -110,7 +110,7 @@ fn family(name: &str) -> Option<(Family, &'static str)> {
         "create_scheduled_task" | "list_scheduled_tasks" | "schedule_delete" => {
             (OnDemand, "定时任务 提醒 schedule reminder")
         }
-        "start_async_task" | "get_task_status" => (OnDemand, "异步任务 后台任务"),
+        "start_async_task" => (OnDemand, "异步任务 后台任务"),
         "create_agent" | "create_agent_group" | "list_agent_workspace_catalog" => {
             (OnDemand, "智能体 群组 agent")
         }

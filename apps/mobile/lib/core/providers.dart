@@ -1593,6 +1593,10 @@ class ChatController extends Notifier<List<UiMessage>> {
     try {
       final streamId = await HarnessClient.instance.studioGenerate(
         prompt: request['prompt'] as String? ?? '',
+        queueId: switch (request['_queueId']) {
+          String id => id,
+          _ => null,
+        },
         mode: request['mode'] as String? ?? 'generate',
         negativePrompt: request['negativePrompt'] as String?,
         aspect:
@@ -2356,6 +2360,10 @@ class StudioQueueController extends Notifier<StudioQueueState> {
     try {
       final streamId = await HarnessClient.instance.studioGenerate(
         prompt: request['prompt'] as String? ?? '',
+        queueId: switch (request['_queueId']) {
+          String id => id,
+          _ => null,
+        },
         mode: request['mode'] as String? ?? 'generate',
         negativePrompt: request['negativePrompt'] as String?,
         aspect:

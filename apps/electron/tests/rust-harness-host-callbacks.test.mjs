@@ -3906,12 +3906,16 @@ test('native chat receipts match the image queue, stored gallery and host video 
   const { generateCreativeMediaFromHarness } = await import('../electron/main-process/creative-media-host.ts')
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-chat-media-'))
   const requests = []
+  const imageRequestStarted = Promise.withResolvers()
+  const sendImageResponse = Promise.withResolvers()
   const server = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
     const request = JSON.parse(body)
     requests.push(req.url)
     if (req.url.endsWith('/images/generations')) {
+      imageRequestStarted.resolve()
+      await sendImageResponse.promise
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }] }))
       return
@@ -3950,8 +3954,11 @@ test('native chat receipts match the image queue, stored gallery and host video 
       })
     }
   })
+  const reopened = new RustHarnessClient({ workspace: dir, dataDir: dir, onEvent () {} })
   t.after(async () => {
+    sendImageResponse.resolve()
     client.dispose()
+    reopened.dispose()
     server.closeAllConnections()
     server.close()
     await fs.rm(dir, { recursive: true, force: true })
@@ -3971,16 +3978,56 @@ test('native chat receipts match the image queue, stored gallery and host video 
   const history = await client.listConversationMessages('chat')
   const saved = history.flatMap(row => row.toolResults ?? [])
   assert.ok(saved.some(tool => tool.name === 'generate_audio' && JSON.parse(tool.content).assetId === hostIds.audio))
+  const taskStatus = (taskId, harness = client) => harness.call('tool.call', { name: 'get_task_status', args: { task_id: taskId } })
+  const queueId = receipts.generate_image?.id
+  assert.ok(queueId?.startsWith('studio-queue-'))
+  const imageTool = saved.find(tool => tool.name === 'generate_image')
+  assert.ok(imageTool)
+  const [submittedImage] = JSON.parse(imageTool.content).tasks
+  assert.equal(submittedImage._queueId, queueId)
+  assert.equal(submittedImage.task_id, queueId)
+  assert.equal((await taskStatus(queueId)).status, 'queued')
+  await assert.rejects(taskStatus('studio-queue-unknown'), /task not found/i)
   const tasks = await client.studioTasksDrain()
   assert.equal(tasks.length, 1)
   const [{ _queueId, ...task }] = tasks
   assert.deepEqual(receipts.generate_image, { kind: 'image', id: _queueId, status: 'queued' })
   assert.equal(task.model, 'gpt-image-1')
-  const { entries } = await client.studioGenerate({ ...task, queueId: _queueId })
+  assert.equal((await taskStatus(_queueId)).status, 'queued')
+  const generation = client.studioGenerate({ ...task, queueId: _queueId })
+  await Promise.race([imageRequestStarted.promise, generation])
+  assert.equal((await taskStatus(_queueId)).status, 'running')
+  sendImageResponse.resolve()
+  const { entries } = await generation
   assert.equal(entries.length, 1)
   assert.equal(entries[0].meta.queueId, _queueId)
+  const completed = await taskStatus(_queueId)
+  assert.equal(completed.status, 'completed')
+  assert.deepEqual(completed.result.images, [{
+    id: entries[0].id,
+    file: entries[0].file,
+    path: path.join(dir, 'image-library', entries[0].file)
+  }])
   assert.equal(requests.filter(url => url.endsWith('/images/generations')).length, 1)
   const page = await client.studioLibraryQuery({ folder: '*', search: _queueId, limit: 4 })
   assert.deepEqual(page.images.map(image => image.id), [entries[0].id])
   assert.deepEqual(await client.studioTasksDrain(), [])
+
+  const legacyQueueId = 'studio-queue-legacy-checkpoint'
+  const reason = 'Image provider is no longer configured'
+  await client.studioTasksSave([{
+    id: queueId, status: 'running', statusOnly: true, createdAt: Date.now(),
+    request: { ...task, _queueId: queueId }, entries: []
+  }, {
+    id: 'studio-legacy-row', status: 'error', createdAt: Date.now(),
+    request: { ...task, _queueId: legacyQueueId }, error: reason, entries: []
+  }])
+  const failed = await taskStatus(legacyQueueId)
+  assert.equal(failed.task_id, legacyQueueId)
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.failure_reason, reason)
+
+  client.dispose()
+  assert.deepEqual(await taskStatus(_queueId, reopened), completed)
+  assert.deepEqual(await taskStatus(legacyQueueId, reopened), failed)
 })

@@ -8010,23 +8010,94 @@ impl Tool for GetTaskStatusTool {
         "get_task_status"
     }
     fn description(&self) -> &str {
-        "Get the current status, progress, and final result of an async task."
+        "Get the current status and result of a background task, including Studio image generation and editing. Use the task_id from the submission receipt (the same as _queueId for Studio images). Completed image tasks return image IDs and local file paths."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"]})
     }
-    async fn execute(&self, input: Value, _services: &ToolServices) -> Result<Value> {
+    async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let id = require_str(&input, "task_id")?;
-        async_tasks()
-            .lock()
-            .unwrap()
-            .get(id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("Async task not found: {id}"))
+        if let Some(task) = async_tasks().lock().unwrap().get(id).cloned() {
+            return Ok(task);
+        }
+        if id.starts_with("studio-queue-") {
+            if let Some(task) = studio_image_task_status(id, services)? {
+                return Ok(task);
+            }
+        }
+        anyhow::bail!("Async task not found: {id}")
     }
     fn electron_native(&self) -> bool {
         true
     }
+}
+
+fn studio_image_task_status(id: &str, services: &ToolServices) -> Result<Option<Value>> {
+    let snapshot = services.store.studio_task_snapshot(id)?;
+    let state = snapshot.as_ref().and_then(|task| task["status"].as_str());
+    let mut status = match state {
+        Some("error") => "failed",
+        Some("success") => "completed",
+        Some("running") => "running",
+        _ => "queued",
+    };
+    let mut mode = snapshot
+        .as_ref()
+        .and_then(|task| task["mode"].as_str())
+        .map(str::to_owned);
+    let mut images = Vec::new();
+    // After an Electron restart or a cleared timeline the gallery can be
+    // the only record of completion, even with a stale running checkpoint.
+    let native_running = status == "running"
+        && snapshot
+            .as_ref()
+            .is_some_and(|task| task["stream_id"].is_string());
+    if status != "failed" && !native_running {
+        for entry in services.store.images_for_studio_task(id)? {
+            if let Some(image) = studio_task_image(&entry.id, &entry.file) {
+                if mode.is_none() {
+                    mode = entry.meta["mode"].as_str().map(str::to_owned);
+                }
+                images.push(image);
+            }
+        }
+        if status == "completed" && images.is_empty() {
+            // Older mobile checkpoints recorded results without a queue ID
+            // in the library metadata.
+            if let Some(entries) = snapshot
+                .as_ref()
+                .and_then(|task| task["entries"].as_array())
+            {
+                images.extend(entries.iter().filter_map(|entry| {
+                    studio_task_image(entry["id"].as_str()?, entry["file"].as_str()?)
+                }));
+            }
+        }
+        if !images.is_empty() {
+            status = "completed";
+        }
+    }
+    if state.is_none() && images.is_empty() {
+        return Ok(None);
+    }
+    let mut result = json!({"task_id": id, "task": "studio_image", "status": status});
+    if let Some(mode) = mode {
+        result["mode"] = json!(mode);
+    }
+    if status == "completed" {
+        result["result"] = json!({"images": images});
+    }
+    if status == "failed" {
+        if let Some(reason) = snapshot.as_ref().and_then(|task| task["error"].as_str()) {
+            result["failure_reason"] = json!(reason);
+        }
+    }
+    Ok(Some(result))
+}
+
+fn studio_task_image(id: &str, file: &str) -> Option<Value> {
+    let file = Path::new(file).file_name()?.to_str()?;
+    Some(json!({"id": id, "file": file, "path": image_file_dir().join(file)}))
 }
 
 pub struct SpawnSubagentsTool;
@@ -9127,6 +9198,7 @@ fn attach_studio_queue_id(request: &mut Value) -> Result<String> {
 fn queued_studio_metadata(index: usize, request: &Value, queue_id: &str) -> Value {
     let metadata = json!({
         "index": index,
+        "task_id": queue_id,
         "_queueId": queue_id,
         "prompt": request.get("prompt"),
         "mode": request.get("mode"),
@@ -9146,6 +9218,7 @@ fn queued_studio_metadata(index: usize, request: &Value, queue_id: &str) -> Valu
     }
     json!({
         "index": index,
+        "task_id": queue_id,
         "_queueId": queue_id,
         "mode": request.get("mode"),
         "n": request.get("n"),
@@ -9218,7 +9291,7 @@ async fn enqueue_studio_batch(input: &Value, services: &ToolServices, edit: bool
         receipt["error"] = receipt["errors"][0]["error"].clone();
     } else {
         receipt["message"] = json!(format!(
-            "已将 {added} 个{}任务加入创作工作台的任务队列。",
+            "已将 {added} 个{}任务加入创作工作台的任务队列。可用 get_task_status 和回执中的 task_id 查询状态及成品。",
             if edit { "图片编辑" } else { "图片生成" }
         ));
     }
@@ -9232,7 +9305,7 @@ impl Tool for GenerateImageTool {
         "generate_image"
     }
     fn description(&self) -> &str {
-        "Queue one or more images for generation. Supply a prompt and omit provider_id and model to use a configured image model. A queued task is not a finished image."
+        "Queue one or more images for generation. Supply a prompt and omit provider_id and model to use a configured image model. Use get_task_status with each returned task_id to check progress or retrieve finished images."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"prompt":{"type":"string"},"tasks":{"type":"array","items":{"type":"object"}},"provider_id":{"type":"string"},"model":{"type":"string"},"negative_prompt":{"type":"string"},"aspect_ratio":{"type":"string"},"resolution":{"type":"string"},"size":{"type":"string"},"quality":{"type":"string"},"output_format":{"type":"string"},"folder":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"n":{"type":"integer"}},"anyOf":[{"required":["prompt"]},{"required":["tasks"]}]})
@@ -9260,7 +9333,7 @@ impl Tool for EditImageTool {
         "edit_image"
     }
     fn description(&self) -> &str {
-        "Queue edits to a reference image. Omit provider_id and model to use a configured editing model. A queued task is not a finished image."
+        "Queue edits to a reference image. Omit provider_id and model to use a configured editing model. Use get_task_status with each returned task_id to check progress or retrieve finished images."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"prompt":{"type":"string"},"tasks":{"type":"array","items":{"type":"object"}},"input_image_ids":{"type":"array","items":{"type":"string"}},"input_image_paths":{"type":"array","items":{"type":"string"}},"input_images":{"type":"array","items":{"type":"string"}},"input_image_b64":{"type":"string"},"image_base64":{"type":"string"},"provider_id":{"type":"string"},"model":{"type":"string"},"aspect_ratio":{"type":"string"},"resolution":{"type":"string"},"size":{"type":"string"},"quality":{"type":"string"},"output_format":{"type":"string"},"folder":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"n":{"type":"integer"}},"anyOf":[{"required":["prompt"]},{"required":["tasks"]}]})

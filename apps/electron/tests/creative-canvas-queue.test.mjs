@@ -54,7 +54,9 @@ test('chat requests run before Studio opens and share one scheduler and result l
   assert.deepEqual(imageQueue.tasks.value.map(task => [task.id, task.status, task.createdByAgent]), [
     ['studio-queue-2', 'queued', true], ['studio-queue-1', 'running', true],
   ])
-  assert.deepEqual(writes.at(-1).map(task => task.id), ['studio-queue-2'])
+  assert.deepEqual(writes.at(-1).map(task => [task.id, task.status]), [
+    ['studio-queue-2', 'queued'], ['studio-queue-1', 'running'],
+  ])
   const { state, app } = mount(Studio, {}, [app => app.provide(canvasHostKey, { ui: {}, services, imageQueue })])
   assert.equal(state.tasks, imageQueue.tasks.value)
   assert.equal(services.loadStudioImageTasks.mock.callCount(), 1)

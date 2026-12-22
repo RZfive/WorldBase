@@ -89,8 +89,18 @@ export function createStudioImageQueue (api: Partial<CanvasServices>, fallbackEr
       do {
         persistPending = false
         const snapshot = tasks.value
-          .filter(t => (t.status === 'queued' || t.status === 'error') && !isTaskDismissed('image', t.id))
-          .map(task => ({ ...task, request: imageRequestPayload(task.request), entries: [] }))
+          .filter(task => !isTaskDismissed('image', task.id) && (
+            task.status === 'queued' || task.status === 'error' ||
+            (task.status === 'running' && task.request._queueId)
+          ))
+          .map(task => {
+            const checkpoint = { ...task, request: imageRequestPayload(task.request), entries: [] }
+            if (task.status !== 'running') return checkpoint
+            // The status remains queryable while the native worker is starting.
+            delete checkpoint.request.inputImages
+            delete checkpoint.inputPreview
+            return { ...checkpoint, statusOnly: true }
+          })
         try {
           await api.saveStudioImageTasks(snapshot)
         } catch { /* the in-memory queue remains available */ }
@@ -209,7 +219,9 @@ export function createStudioImageQueue (api: Partial<CanvasServices>, fallbackEr
         // Older Studio versions generated a second ID while retaining the
         // original chat receipt ID on the request. Honor either dismissal.
         const id = task.request._queueId || task.id
-        if (isTaskDismissed('image', task.id) || isTaskDismissed('image', id) || existing.has(id)) {
+        // Running snapshots are status records. Replaying one after a
+        // renderer restart could submit a second provider request.
+        if (task.status === 'running' || isTaskDismissed('image', task.id) || isTaskDismissed('image', id) || existing.has(id)) {
           persistPending = true
           continue
         }
