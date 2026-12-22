@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { isSideChatId, normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../src/shared/conversation-metadata.js'
 import { createComputerUsePermissionService } from './permissions/computer-use.js'
 import { registerComputerUsePermissionIpc } from './permissions/computer-use-ipc.js'
+import { registerProjectOpenIpc } from './project-open.js'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -4285,9 +4286,20 @@ export function setupIPC (): void {
   })
 
   const renderer = buildRendererWindowUrl()
+  const rendererUrl = renderer.devUrl ?? pathToFileURL(renderer.filePath!).href
+  registerProjectOpenIpc(ipcMain, {
+    getMainWindow,
+    rendererUrl,
+    openPath: folder => shell.openPath(folder),
+    // File icons can be identical for all .app bundles. Quick Look resolves
+    // the application's own icon, including the system Finder and Terminal.
+    getFileIcon: file => process.platform === 'darwin'
+      ? nativeImage.createThumbnailFromPath(file, { width: 40, height: 40 })
+      : app.getFileIcon(file, { size: 'normal' })
+  })
   registerComputerUsePermissionIpc(ipcMain, computerUsePermissions, {
     windows: () => [getMainWindow(), ...projectWindows.values()],
-    rendererUrl: renderer.devUrl ?? pathToFileURL(renderer.filePath!).href,
+    rendererUrl,
     backendAccess: async () => {
       const client = mainState.rustHarness
       if (!client?.isRunning()) return null

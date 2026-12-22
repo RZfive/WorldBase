@@ -728,6 +728,37 @@ test('side chats survive navigation and hidden background completion until their
   assert.deepEqual(workspaceStore.tabs.value, [])
 })
 
+test('title destinations open the bound directory and never follow a stale project lookup', async t => {
+  const opened = []
+  const pending = Promise.withResolvers()
+  const { state, api } = await mountChat(t, {
+    openProjectDirectory: async (...args) => opened.push(args),
+    getProjectWorkspaceRoot: () => pending.promise,
+    saveConversation: async record => ({ summary: record })
+  })
+  assert.equal(state.canOpenProject, false)
+  await state.loadConversation('chat')
+  assert.equal(state.canOpenProject, true)
+  await state.openProjectDirectory('file-manager')
+  assert.deepEqual(opened, [['/personal', 'file-manager']])
+  await state.startProjectConversation('old', 'Old')
+  const stale = state.openProjectDirectory('terminal')
+  await state.startProjectConversation('new', 'New')
+  pending.resolve({ rootPath: '/projects/old', rootName: 'Old' })
+  await stale
+  assert.equal(opened.length, 1)
+  api.getProjectWorkspaceRoot = async () => ({ rootPath: '/projects/new', rootName: 'New' })
+  await state.openProjectDirectory('vscode')
+  assert.deepEqual(opened[1], ['/projects/new', 'vscode'])
+  assert.equal(workspaceStore.folderRootPath.value, null)
+  api.getProjectWorkspaceRoot = async () => null
+  await state.openProjectDirectory('terminal')
+  assert.ok(state.fileFeedback)
+  assert.equal(opened.length, 2)
+  await state.loadConversation('room')
+  assert.equal(state.canOpenProject, false)
+})
+
 async function mountStreamingChat (t, overrides = {}) {
   const stream = Promise.withResolvers()
   let emit
@@ -1054,6 +1085,38 @@ test('parallel side chats share live main context but isolate tools, approvals, 
   assert.deepEqual(saves, [])
 })
 
+test('the title and sidebar share titles and pins while the sidebar is folded away', async t => {
+  const sidebar = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/ConversationSidebar.vue', import.meta.url))
+  const { state } = await mountChat(t, { renameConversation: async () => ({ success: true }) }, {
+    ...panel,
+    render (_ctx, _cache, _props, panelState) {
+      if (panelState.conversationSidebarCollapsed) return null
+      return h(sidebar, {
+        ref: 'conversationSidebarRef', conversationLayout: panelState.conversationLayout,
+        conversationItems: panelState.conversationSidebarItems, conversationListLoaded: panelState.conversationsLoaded,
+        agentItems: [], groupItems: [], longTermGoalItems: []
+      })
+    }
+  })
+  assert.equal(state.headerConversation, undefined)
+  await state.loadConversation('chat')
+  state.toggleConversationSidebar()
+  await flush()
+  assert.equal(state.conversationSidebarRef, null)
+  state.conversationLayout.togglePinConversation(state.headerConversation.id)
+  await state.renameConversation('chat', 'New title')
+  assert.equal(state.headerConversation.title, 'New title')
+  state.toggleConversationSidebar()
+  await flush()
+  const list = state.conversationSidebarRef.$.setupState
+  assert.equal(list.groupedEntries[0].item.isPinned, true)
+  assert.equal(list.groupedEntries[0].item.title, 'New title')
+  list.togglePinConversation('chat')
+  assert.deepEqual(state.conversationLayout.pinnedIds.value, [])
+  await state.loadConversation('room')
+  assert.equal(state.headerConversation, undefined)
+})
+
 test('a slow save puts a new chat at the top of its folder without moving the folder', async t => {
   const sidebar = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/ConversationSidebar.vue', import.meta.url))
   const saved = Promise.withResolvers()
@@ -1077,7 +1140,7 @@ test('a slow save puts a new chat at the top of its folder without moving the fo
     },
     render () {
       return h(sidebar, {
-        ref: 'conversationSidebarRef', groupingMode: 'folders',
+        ref: 'conversationSidebarRef', groupingMode: 'folders', conversationLayout: panelState.conversationLayout,
         conversationItems: panelState.conversationSidebarItems.value, conversationListLoaded: panelState.conversationsLoaded.value,
         agentItems: [], groupItems: [], longTermGoalItems: []
       })

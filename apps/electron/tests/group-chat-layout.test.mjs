@@ -82,6 +82,67 @@ test('chat header identity text keeps its original non-blended styling', async (
   assert.ok(chatHeader.indexOf('class="header-online-group-tag"') < chatHeader.indexOf('class="header-meta-separator"'))
 })
 
+test('the title edits the active chat and requires confirmation before deleting an idle chat', async t => {
+  const fixture = rendererFixture(t)
+  const menu = await loadSetupComponent(layoutUrl('ConversationTitleMenu.vue'))
+  const renamed = []
+  const deleted = []
+  const { state, props } = fixture.mount(menu, {
+    conversation: { id: 'a', title: 'First chat', isStreaming: false },
+    pinned: false,
+    rename: async (id, title) => { renamed.push([id, title]); return true },
+    onDelete: id => deleted.push(id)
+  })
+  state.open = true
+  await state.beginRename()
+  assert.equal(state.draft, 'First chat')
+  state.draft = '   '
+  await state.saveRename()
+  assert.deepEqual(renamed, [])
+  state.draft = '  Project notes  '
+  await state.saveRename()
+  assert.deepEqual(renamed, [['a', 'Project notes']])
+  assert.equal(state.open, false)
+
+  fixture.window.confirm = () => false
+  state.confirmDelete()
+  fixture.window.confirm = () => true
+  props.conversation.isStreaming = true
+  state.confirmDelete()
+  assert.deepEqual(deleted, [])
+  props.conversation.isStreaming = false
+  state.confirmDelete()
+  assert.deepEqual(deleted, ['a'])
+})
+
+test('the title blocks streaming and repeated forks and allows a retry after a failed save', async t => {
+  const fixture = rendererFixture(t)
+  const menu = await loadSetupComponent(layoutUrl('ConversationTitleMenu.vue'))
+  const saving = Promise.withResolvers()
+  let attempts = 0
+  const { state, props } = fixture.mount(menu, {
+    conversation: { id: 'a', title: 'First chat', isStreaming: true },
+    pinned: false,
+    rename: async () => true,
+    canFork: true,
+    fork: () => ++attempts === 1 ? saving.promise : Promise.resolve('fork')
+  })
+  state.open = true
+  await state.forkCurrent()
+  assert.equal(attempts, 0)
+  props.conversation = { ...props.conversation, isStreaming: false }
+  const first = state.forkCurrent()
+  await state.forkCurrent()
+  assert.equal(attempts, 1)
+  saving.resolve(null)
+  await first
+  assert.equal(state.open, true)
+  assert.ok(state.error)
+  await state.forkCurrent()
+  assert.equal(attempts, 2)
+  assert.equal(state.open, false)
+})
+
 test('new conversations drop the header agent switcher and subagent chip', async () => {
   const [chatHeader, chatPanel] = await Promise.all([
     readFile(layoutUrl('ChatHeader.vue'), 'utf8'),
@@ -142,7 +203,8 @@ test('the title row spans the member list and the settings drawer stays under it
   assert.doesNotMatch(chatHeader, /header-group-settings/)
   assert.match(cssRule(chatHeader, '.header-group-members'), /opacity:\s*0/)
   assert.match(chatHeader, /\.header-group-members\.revealed/)
-  assert.ok(chatHeader.indexOf('class="header-group-action header-group-more"') > chatHeader.indexOf('class="header-model-picker"'), 'the three-dot button is the last control on the right')
+  assert.doesNotMatch(chatHeader, /header-model-picker|ProviderModelDropdown/)
+  assert.ok(chatHeader.indexOf('class="header-group-action header-group-more"') > chatHeader.indexOf('class="header-group-action header-group-members"'), 'the three-dot button is the last control on the right')
 })
 
 test('the member list has no title bar of its own and folds through the human cards', async () => {

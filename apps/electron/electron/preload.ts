@@ -1,4 +1,5 @@
 import type { SubagentAction, SubagentTask, SubagentProgress } from '../src/shared/subagents.js'
+import type { ProjectOpenTarget } from '../src/shared/project-open-targets.js'
 import type { SkillInfo, SkillImportResult } from '../src/shared/skill-types.js'
 import type { LocalFileAction, LocalFileRequest, LocalFileResult } from '../src/shared/local-file-link.js'
 import type { RelayConfig, RelayStatus } from '../src/shared/relay-types.js'
@@ -887,6 +888,8 @@ export interface ElectronAPI {
   importProjectPackage: () => Promise<{ success: boolean; canceled?: boolean; filePaths?: string[]; importedProjects?: Array<{ projectId: string; name: string; filePath: string }> }>
   importProjectPackageFromFile: (filePath: string) => Promise<{ success: boolean; filePath?: string; importedProject?: { projectId: string; name: string } }>
   openProjectFolder: (projectId: string) => Promise<{ success: boolean }>
+  listProjectOpenTargets: () => Promise<Array<{ id: ProjectOpenTarget; icon?: string }>>
+  openProjectDirectory: (rootPath: string, target: ProjectOpenTarget) => Promise<void>
   deleteProject: (projectId: string, source?: 'storage') => Promise<{ success: boolean }>
   onProjectChanged: (callback: (event: { action: string; projectId: string; port?: number }) => void) => () => void
 
@@ -1391,6 +1394,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   importProjectPackage: () => ipcRenderer.invoke('projects:importPackage'),
   importProjectPackageFromFile: (filePath: string) => ipcRenderer.invoke('projects:importPackageFromFile', filePath),
   openProjectFolder: (projectId: string) => ipcRenderer.invoke('projects:openFolder', projectId),
+  listProjectOpenTargets: () => ipcRenderer.invoke('projects:listOpenTargets'),
+  openProjectDirectory: (rootPath, target) => ipcRenderer.invoke('projects:openDirectory', rootPath, target),
   deleteProject: (projectId: string, source?: 'storage') => ipcRenderer.invoke('projects:delete', projectId, source),
   onProjectChanged: (callback: (event: { action: string; projectId: string; port?: number }) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, event: { action: string; projectId: string; port?: number }) => callback(event)

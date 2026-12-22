@@ -23,7 +23,7 @@ import {
   type GroupSidebarItem,
   type LongTermGoalSidebarItem
 } from './ConversationSidebar.types'
-import { useConversationSidebarFolders } from './useConversationSidebarFolders'
+import { useConversationSidebarFolders, type useConversationSidebarLayout } from './useConversationSidebarFolders'
 import {
   useConversationSidebarGrouping,
   type ConversationProjectGroupNames,
@@ -36,6 +36,7 @@ const props = defineProps<{
   longTermGoalItems: LongTermGoalSidebarItem[]
   conversationItems: ConversationSidebarItem[]
   conversationListLoaded: boolean
+  conversationLayout?: ReturnType<typeof useConversationSidebarLayout>
   projectItems?: SidebarProjectInfo[]
   projectGroupNames?: ConversationProjectGroupNames
   workspaceFolders?: Record<string, string[]>
@@ -59,7 +60,6 @@ const emit = defineEmits<{
   (e: 'deleteLongTermGoal', goalId: string): void
   (e: 'deleteConversation', id: string): void
   (e: 'renameConversation', id: string, title: string): void
-  (e: 'pinConversation', id: string): void
   (e: 'update:groupingMode', mode: ConversationGroupingMode): void
   (e: 'assignConversationProject', conversationId: string, projectId: string | null): void
   (e: 'updateProjectGroupName', groupId: string, name: string | null): void
@@ -296,7 +296,8 @@ const {
   searchQuery,
   normalizeSearchValue,
   toRef(props, 'conversationListLoaded'),
-  defaultFolderName
+  defaultFolderName,
+  props.conversationLayout
 )
 
 const isSearching = computed(() => hasSearchQuery.value || Boolean(selectedActivity.value))
@@ -449,7 +450,7 @@ const contextMenuStyle = computed(() => {
 
 function menuTogglePin (): void {
   const item = contextMenuItem()
-  if (item) emit('pinConversation', item.id)
+  if (item) togglePinConversation(item.id)
   closeConversationMenu()
 }
 
@@ -1139,7 +1140,7 @@ function cancelRenameConversation () {
           <template v-if="contextMenuState.view === 'main'">
             <UiButton variant="ghost" size="row" class="conv-ctx-item" type="button" role="menuitem" @click="menuTogglePin">
               <SidebarIcon name="pin" :size="12" />
-              {{ contextMenuItem()?.isPinned ? $t('chatUi.unpin') : $t('chatUi.pin') }}
+              {{ pinnedIdsRef.includes(contextMenuState.conversationId) ? $t('chatUi.unpin') : $t('chatUi.pin') }}
             </UiButton>
             <UiButton variant="ghost" size="row" class="conv-ctx-item" type="button" role="menuitem" @click="contextMenuState.view = 'projects'">
               <SidebarIcon name="folder" :size="12" />

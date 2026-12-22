@@ -654,6 +654,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   const {
     editingMessageId,
     cancelEditMessage,
+    forkConversation,
     forkFromMessage,
     startEditMessage,
     submitEdit
@@ -663,6 +664,9 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     currentConversationId,
     conversations,
     streamingConversationIds: streamingConvIds,
+    navigationVersion,
+    getPendingConversationSave,
+    isDeletingConversation,
     loadConversation,
     loadConversations,
     sendMessage
@@ -808,6 +812,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     editUserMessage: submitEdit,
     editingMessageId,
     filePreview,
+    forkConversation,
     forkFromMessage,
     groupMentionHints,
     roomLocalWorkers: computed(() => currentGroupDefinition.value?.online ? [] : currentGroupDefinition.value?.localWorkers),

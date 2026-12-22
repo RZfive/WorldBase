@@ -38,6 +38,7 @@ function fixture (startSelectedRustHarness) {
     onlineGroupIpcListeners: () => [],
     registerCreativeCanvasAgentIpc () {},
     registerComputerUsePermissionIpc () {},
+    registerProjectOpenIpc () {},
     createComputerUsePermissionService: () => ({ initialize () {} }),
     buildRendererWindowUrl: () => ({ devUrl: 'http://localhost/' }),
     ChatAttachmentStaging: class {},

@@ -4,6 +4,7 @@ import { createApp, defineComponent, h, ref } from 'vue'
 import '../style.css'
 import { i18n } from './i18n'
 import ConversationSidebar from './components/chat/layout/ConversationSidebar.vue'
+import ConversationTitleMenu from './components/chat/layout/ConversationTitleMenu.vue'
 import ChatHeader from './components/chat/layout/ChatHeader.vue'
 import MessageList from './components/chat/messages/MessageList.vue'
 import ChatInput from './components/chat/layout/ChatInput.vue'
@@ -15,7 +16,7 @@ import { provideSubagentWorkspace } from './components/workspace/subagent-worksp
 import { activateWorkspaceTab, ensureWorkspaceTab, removeWorkspaceTab, workspaceStore } from './components/workspace/workspace-store'
 import CodingDiffTab from './components/workspace/tabs/CodingDiffTab.vue'
 import type { ChatMessage } from './components/chat/types'
-import type { AIExecutionAuthMode } from './components/chat/panel/types'
+import type { AIExecutionAuthMode, ReasoningStrength } from './components/chat/panel/types'
 import type { CodingDiffState, CodingStatus } from '../shared/coding-status-types.js'
 import { sharedChatPanelState } from './components/chat/panel/shared-state'
 import type { AgentSidebarItem, ConversationSidebarItem, GroupSidebarItem, LongTermGoalSidebarItem } from './components/chat/layout/ConversationSidebar.types'
@@ -150,7 +151,7 @@ const App = defineComponent({
     }
     // ?coding=1 exposes the real diagnostics tab; switch to the diff tab to
     // exercise the new per-file open/copy actions.
-    // ?new=1 renders a brand-new conversation with the plain agent badge.
+    // ?new=1 renders a brand-new conversation without saved-chat actions.
     const isNew = params.get('new') === '1'
     const agents = params.get('subagents') === '1'
     if (agents && params.has('withDiff')) {
@@ -158,6 +159,9 @@ const App = defineComponent({
       ensureWorkspaceTab('coding-diff', { conversationId: previewConversationId })
       workspaceStore.visible.value = true
     }
+    const previewConversation = ref(conversationItems[0])
+    const effort = ref<ReasoningStrength>('high')
+    const temperature = ref<number | null>(null)
     const authMode = ref<AIExecutionAuthMode>(agents ? 'review' : 'strict')
     const previewMessages = agents ? subagentPreview(params.has('complete')) : messages
     const subagentWorkspace = agents ? provideSubagentWorkspace(
@@ -185,7 +189,15 @@ const App = defineComponent({
         h(ChatHeader,{
           workspaceVisible: workspaceStore.visible.value,
           onToggleWorkspace: () => { workspaceStore.visible.value = !workspaceStore.visible.value },
-          contextLabel:isNew?'💬 新对话':'🤖 主 Agent',contextDetail:'',availableChannelBindings:[],selectedChannelBindingId:'',providers:[{id:'anthropic',name:'Anthropic',models:['Opus 4.8']}],activeProviderId:'anthropic',selectedModel:'Opus 4.8',showProviderSelector:true,reasoningStrength:'high',temperature:null,providerDefaultTemperature:1,isGroupConversation:false,codingStatus:coding?previewCodingStatus:null,codingDiffFileCount:coding?2:0,codingLoading,onSelectProviderModel:()=>{},'onUpdate:reasoningStrength':()=>{},'onUpdate:temperature':()=>{},onOpenCodingDiff:()=>{},onCancelCoding:()=>{},onRetryCoding:()=>{}}),
+          contextLabel: '', showContextLabel: false, contextDetail: '', availableChannelBindings: [], selectedChannelBindingId: '',
+          codingStatus: coding ? previewCodingStatus : null, codingDiffFileCount: coding ? 2 : 0, codingLoading,
+        }, isNew ? {} : {
+          title: () => h(ConversationTitleMenu, {
+            conversation: previewConversation.value, pinned: !!previewConversation.value.isPinned,
+            rename: async (_id, title) => { previewConversation.value.title = title; return true },
+            onTogglePin: () => { previewConversation.value.isPinned = !previewConversation.value.isPinned }
+          })
+        }),
         h(MessageList,{messages:previewMessages,isLoading,
           onAddToContext:(quote:string)=>{text.value = quote},
           onOpenSubagent:(taskId:string,keyboard:boolean)=>openSubagent(taskId,keyboard),
@@ -211,6 +223,12 @@ const App = defineComponent({
           })
         ]),
         h(ChatInput,{
+          modelPicker: {
+            providers: [{ id:'anthropic', name:'Anthropic', models:['Opus 4.8'] }], activeProviderId:'anthropic', selectedModel:'Opus 4.8',
+            showTuning: true, reasoningStrength: effort.value, temperature: temperature.value, providerDefaultTemperature: 1
+          },
+          'onUpdate:reasoning-strength': level => { if (level !== 'persistent') effort.value = level },
+          'onUpdate:temperature': value => { temperature.value = value },
           conversationId: previewConversationId,
           modelValue:text.value,'onUpdate:modelValue':(v:string)=>text.value=v,isLoading,pendingAuthCount:auth?1:0,pendingImages:[],pendingFiles:[],isUploadingFiles:false,uploadFeedback:'',workspaceVisible:false,
           authMode:authMode.value, 'onUpdate:auth-mode':(mode:AIExecutionAuthMode)=>authMode.value=mode,

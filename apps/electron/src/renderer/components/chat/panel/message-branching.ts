@@ -3,11 +3,26 @@ import type { ComposerTranslation } from 'vue-i18n'
 import { createContentBlock, generateId } from './message-blocks'
 import { getMessageTextContent } from './message-runtime'
 import { chatSnapshot } from './chat-snapshot'
+import { createWorkspaceTabId } from '../../workspace/tab-registry'
+import { isConversationOnlyTab } from '../../workspace/workspace-store'
 import type { PreparedUserMessage, SendMessageOptions } from './message-sender'
 import type { ChatMessage, ChatMessageBlock, ConversationSummary } from './types'
 
 /** One-shot interactive blocks that have no meaning in a copied branch (PRD R6). */
 const DROPPED_BLOCK_KINDS = new Set(['auth_request', 'sudo_password_request'])
+
+/** Preserve files and paths without reconnecting the source's live tabs or terminal session. */
+function forkWorkspace (source?: ConversationWorkspaceState): ConversationWorkspaceState | undefined {
+  if (!source?.tabs) return source
+  let activeTabId: string | null = null
+  const tabs = source.tabs.filter(tab => !isConversationOnlyTab(tab.kind) && tab.kind !== 'coding-diff').map(tab => {
+    const id = createWorkspaceTabId(tab.kind)
+    if (tab.id && tab.id === source.activeTabId) activeTabId = id
+    const state = tab.kind === 'terminal' ? { cwd: tab.state?.cwd } : tab.state
+    return { ...tab, id, state }
+  })
+  return { ...source, tabs, activeTabId }
+}
 
 /**
  * Backfill stable ids onto legacy messages that predate message identity.
@@ -31,6 +46,9 @@ interface ChatMessageBranchingOptions {
   currentConversationId: Ref<string | null>
   conversations: Ref<ConversationSummary[]>
   streamingConversationIds: Set<string>
+  navigationVersion?: Ref<number>
+  getPendingConversationSave?: (id: string) => Promise<void> | undefined
+  isDeletingConversation?: (id: string) => boolean
   /** Omitted in temporary chats, which can edit in place but never create a saved fork. */
   loadConversation?: (conversationId: string) => Promise<void>
   loadConversations?: () => Promise<void>
@@ -49,6 +67,9 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
     currentConversationId,
     conversations,
     streamingConversationIds,
+    navigationVersion,
+    getPendingConversationSave,
+    isDeletingConversation,
     loadConversation,
     loadConversations,
     sendMessage
@@ -56,6 +77,7 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
 
   /** Message id currently open in the inline editor, if any. */
   const editingMessageId = ref<string | null>(null)
+  const pendingForks = new Set<string>()
 
   function isMessageBranchable (message: ChatMessage): boolean {
     return message.role === 'user' && Boolean(message.id)
@@ -63,7 +85,7 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
 
   function isBranchingBlocked (): boolean {
     const conversationId = currentConversationId.value
-    return !conversationId || streamingConversationIds.has(conversationId)
+    return !conversationId || streamingConversationIds.has(conversationId) || !!isDeletingConversation?.(conversationId)
   }
 
   function resolveMessageIndexById (messageId: string): number {
@@ -86,66 +108,89 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
     editingMessageId.value = null
   }
 
-  /** Strip one-shot interactive blocks from a copied message list. */
-  function sanitizeCopiedMessages (source: ChatMessage[]): ChatMessage[] {
-    return source.map(message => {
-      if (!Array.isArray(message.blocks) || message.blocks.length === 0) {
-        return { ...message }
-      }
-      return {
-        ...message,
-        blocks: message.blocks.filter(block => !DROPPED_BLOCK_KINDS.has(block.kind))
-      }
-    })
+  /** A message fork ends at a user turn. A title-menu fork includes the final reply. */
+  function forkFromMessage (messageId: string): Promise<string | null> {
+    return messageId ? forkHistory(messageId) : Promise.resolve(null)
   }
 
-  /**
-   * Fork a new conversation from the given user message: copy the prefix
-   * (anchor message included) plus all conversation metadata, record lineage,
-   * then switch the panel to the new conversation. The source is untouched.
-   * Returns the new conversation id, or null when forking is not possible.
-   */
-  async function forkFromMessage (messageId: string): Promise<string | null> {
+  function forkConversation (): Promise<string | null> {
+    return forkHistory(null)
+  }
+
+  async function forkHistory (messageId: string | null): Promise<string | null> {
     const sourceId = currentConversationId.value
-    if (!sourceId || streamingConversationIds.has(sourceId)) return null
+    if (!sourceId || !messages.value.length || isBranchingBlocked() || pendingForks.has(sourceId)) return null
     if (!window.electronAPI || !loadConversation || !loadConversations) return null
 
-    const source = await window.electronAPI.getConversation(sourceId)
-    if (!source) return null
+    const version = navigationVersion?.value
+    const displayed = messages.value
+    const count = displayed.length
+    const stillCurrent = () => currentConversationId.value === sourceId && navigationVersion?.value === version &&
+      displayed === messages.value && displayed.length === count && !isBranchingBlocked()
 
-    const anchorIndex = source.messages.findIndex(message => message.id === messageId)
-    if (anchorIndex < 0 || source.messages[anchorIndex].role !== 'user') return null
+    pendingForks.add(sourceId)
+    try {
+      // The final reply may still be queued behind a streaming checkpoint.
+      const pending = getPendingConversationSave?.(sourceId)
+      if (pending) await pending
+      if (!stillCurrent()) return null
+      const source = await window.electronAPI.getConversation(sourceId)
+      if (!stillCurrent() || !source?.messages.length || source.id !== sourceId) return null
 
-    const newId = generateId()
-    const now = new Date().toISOString()
-    await window.electronAPI.saveConversation(chatSnapshot({
-      id: newId,
-      title: `${source.title} · ${t('chatUi.forkTitleSuffix')}`,
-      messages: sanitizeCopiedMessages(source.messages.slice(0, anchorIndex + 1) as ChatMessage[]),
-      createdAt: now,
-      updatedAt: now,
-      manualTitle: true,
-      authMode: source.authMode,
-      providerId: source.providerId,
-      selectedModel: source.selectedModel,
-      reasoningStrength: source.reasoningStrength,
-      persistentReasoning: source.persistentReasoning,
-      temperature: source.temperature,
-      targetProjectId: source.targetProjectId,
-      agentId: source.agentId,
-      // Forks are plain conversations - group/channel runtime identity is not inherited.
-      documentWorkspace: source.documentWorkspace,
-      folderWorkspace: source.folderWorkspace,
-      forkedFromConversationId: sourceId,
-      forkedFromMessageId: messageId,
-      rootConversationId: source.rootConversationId ?? sourceId,
-      forkDepth: (source.forkDepth ?? 0) + 1,
-      forkedAt: now
-    }))
+      // Legacy ids can exist only in the loaded view. Reuse those identities
+      // on the copy without writing back to the source or copying live blocks.
+      const history = source.messages as ChatMessage[]
+      const savedId = (message: ChatMessage, index: number) => {
+        if (message.id) return message.id
+        const visible = displayed[index]
+        if (history.length === count && visible.role === message.role &&
+          getMessageTextContent(visible.content) === getMessageTextContent(message.content)) return visible.id
+      }
+      const end = messageId === null ? history.length - 1 : history.findIndex((message, i) => savedId(message, i) === messageId)
+      if (end < 0 || (messageId !== null && history[end].role !== 'user')) return null
+      const copied = history.slice(0, end + 1).map((message, index) => ({
+        ...message,
+        id: savedId(message, index) || generateId(),
+        blocks: message.blocks?.filter(block => !DROPPED_BLOCK_KINDS.has(block.kind))
+      }))
 
-    await loadConversations()
-    await loadConversation(newId)
-    return newId
+      const newId = generateId()
+      const now = new Date().toISOString()
+      const saved = await window.electronAPI.saveConversation(chatSnapshot({
+        id: newId,
+        title: `${source.title} · ${t('chatUi.forkTitleSuffix')}`,
+        messages: copied,
+        createdAt: now,
+        updatedAt: now,
+        manualTitle: true,
+        authMode: source.authMode,
+        providerId: source.providerId,
+        selectedModel: source.selectedModel,
+        reasoningStrength: source.reasoningStrength,
+        persistentReasoning: source.persistentReasoning,
+        temperature: source.temperature,
+        projectId: source.projectId,
+        targetProjectId: source.targetProjectId,
+        agentId: source.agentId,
+        // Forks are plain conversations. Group/channel identity belongs to the source.
+        documentWorkspace: source.documentWorkspace,
+        folderWorkspace: source.folderWorkspace,
+        workspace: forkWorkspace(source.workspace),
+        forkedFromConversationId: sourceId,
+        forkedFromMessageId: copied[end].id,
+        rootConversationId: source.rootConversationId ?? sourceId,
+        forkDepth: (source.forkDepth ?? 0) + 1,
+        forkedAt: now
+      }))
+      if (!saved.success) return null
+      await loadConversations()
+      // Keep a saved fork discoverable without overriding a later navigation.
+      if (!stillCurrent()) return null
+      await loadConversation(newId)
+      return currentConversationId.value === newId ? newId : null
+    } finally {
+      pendingForks.delete(sourceId)
+    }
   }
 
   /**
@@ -231,6 +276,7 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
   return {
     editingMessageId,
     cancelEditMessage,
+    forkConversation,
     forkFromMessage,
     getConversationForkCount,
     getMessageEditableText,

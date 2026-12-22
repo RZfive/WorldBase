@@ -1930,6 +1930,15 @@ const zhCN = {
     deleteLongTermGoal: '删除 Bot',
     deleteLongTermGoalConfirm: '确定删除 Bot「{title}」？执行履历、报告和记忆会一起删除。',
     editMessageAction: '编辑',
+    forkConversation: '分叉对话',
+    forkConversationHint: '复制当前对话的完整记录，在新对话中继续。',
+    forkConversationFailed: '分叉失败，请稍后重试。',
+    conversationOpenWith: '打开方式',
+    conversationDestinations: {
+      finder: '访达',
+      fileManager: '文件管理器',
+      terminal: '终端'
+    },
     forkFromHereAction: '从此分叉',
     editResendFork: '分叉重发',
     editResendInPlace: '原地重发',

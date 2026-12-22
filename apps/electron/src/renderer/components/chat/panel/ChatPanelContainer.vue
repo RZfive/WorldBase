@@ -9,6 +9,8 @@ import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConversationSidebar from '../layout/ConversationSidebar.vue'
+import ConversationTitleMenu from '../layout/ConversationTitleMenu.vue'
+import { useConversationSidebarLayout } from '../layout/useConversationSidebarFolders'
 import ConversationActivityLabel from '../layout/ConversationActivityLabel.vue'
 import { conversationStatus, countActivity, type ConversationActivity } from '../layout/conversation-activity'
 import WorkspaceFoldersDialog from '../layout/WorkspaceFoldersDialog.vue'
@@ -38,6 +40,7 @@ import OnlineGroupProfileDialog from '../layout/OnlineGroupProfileDialog.vue'
 import OnlineGroupAddAgentDialog from '../layout/OnlineGroupAddAgentDialog.vue'
 import QuickAskPopover from '../layout/QuickAskPopover.vue'
 import { generateId } from './message-blocks'
+import type { ProjectOpenTarget } from '../../../../shared/project-open-targets.js'
 import WorkspacePanel from '../../workspace/WorkspacePanel.vue'
 import { provideSubagentWorkspace, type SubagentSource } from '../../workspace/subagent-workspace'
 import { appendSubagentDraft } from '../subagent-progress'
@@ -234,6 +237,7 @@ const {
   editUserMessage,
   editingMessageId,
   forkFromMessage,
+  forkConversation,
   selectedChannelBindingId,
   selectedGroupId,
   selectedModel,
@@ -977,6 +981,13 @@ function openSidebarRow (key: CapsuleFlyoutSection['key'], id: string): void {
 // ── Sidebar grouping (time / project / folders) ────────────────────────────
 // The ConversationSidebar owns group rendering + collapse state; the shell
 // mirrors the mode for the collapsed-capsule flyout and project联动 events.
+const conversationLayout = useConversationSidebarLayout(
+  regularConversations, conversationsLoaded, computed(() => t('launchpad.newFolder'))
+)
+const headerConversation = computed(() => conversationSidebarItems.value.find(item => item.isActive))
+const canOpenProject = computed(() => Boolean(headerConversation.value && workspaceAvailable.value &&
+  window.electronAPI?.openProjectDirectory && (workspaceStore.folderRootPath.value || currentCodeProject())))
+
 const sidebarGroupingMode = ref<ConversationGroupingMode>(loadConversationGroupingMode())
 const projectIndex = ref<SidebarProjectInfo[]>([])
 const addingProjectFolder = ref(false)
@@ -1830,6 +1841,29 @@ provide(openWorkspaceFileKey, {
 const fileFeedback = ref('')
 watch(navigationVersion, () => { fileFeedback.value = '' })
 
+async function openProjectDirectory (target: ProjectOpenTarget) {
+  if (!canOpenProject.value) return
+  const version = navigationVersion.value
+  fileFeedback.value = ''
+  try {
+    let root = workspaceStore.folderRootPath.value
+    if (!root) {
+      const projectId = currentCodeProject()
+      if (!projectId) return
+      const project = await resolveCodeProject(projectId)
+      if (project === undefined || version !== navigationVersion.value) return
+      root = project?.rootPath ?? null
+    }
+    if (!root) {
+      fileFeedback.value = t('chatUi.sidebarWorkFolderError')
+      return
+    }
+    await window.electronAPI?.openProjectDirectory(root, target)
+  } catch (error) {
+    if (version === navigationVersion.value) reportFileError(error)
+  }
+}
+
 function reportFileError (error: unknown) {
   const detail = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : ''
   if (/^(?:EACCES|EPERM)\b/i.test(detail)) fileFeedback.value = t('chatUi.documentAccessDenied')
@@ -2501,6 +2535,7 @@ watch(
           :long-term-goal-items="longTermGoalSidebarItems"
           :conversation-items="conversationSidebarItems"
           :conversation-list-loaded="conversationsLoaded"
+          :conversation-layout="conversationLayout"
           :project-items="projectIndex"
           :project-group-names="projectGroupNames"
           :workspace-folders="workspaceFolders"
@@ -2653,7 +2688,23 @@ watch(
         @retry-coding="retryLastUserMessage"
         @open-group-settings="openGroupSettings"
         @toggle-group-members="toggleGroupMembers"
-      />
+      >
+        <template v-if="headerConversation" #title>
+          <ConversationTitleMenu
+            :key="headerConversation.id"
+            :conversation="headerConversation"
+            :pinned="conversationLayout.pinnedIds.value.includes(headerConversation.id)"
+            :rename="renameConversation"
+            :fork="forkConversation"
+            :can-fork="conversationReady && messages.length > 0 && !isLoading"
+            :can-open-project="canOpenProject"
+            @open-with="openProjectDirectory"
+            @toggle-pin="conversationLayout.togglePinConversation"
+            @new-conversation="newConversation"
+            @delete="deleteConversation"
+          />
+        </template>
+      </ChatHeader>
 
       <div class="chat-main">
         <LongTermGoalPanel

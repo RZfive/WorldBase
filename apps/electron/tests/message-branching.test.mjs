@@ -4,7 +4,7 @@ import { ref } from 'vue'
 import './register-ts-hooks.mjs'
 import { createChatMessageBranching, ensureMessageIds } from '../src/renderer/components/chat/panel/message-branching.ts'
 
-function createHarness ({ sourceMessages, sourceConversation = {} } = {}) {
+function createHarness ({ sourceMessages, sourceConversation = {}, getPendingConversationSave } = {}) {
   const savedConversations = []
   const loadedConversationIds = []
   const sentPrepared = []
@@ -39,13 +39,17 @@ function createHarness ({ sourceMessages, sourceConversation = {} } = {}) {
   const messages = ref([...sourceMessages])
   const currentConversationId = ref('conv-1')
   const conversations = ref([])
+  const navigationVersion = ref(0)
+  const streamingConversationIds = new Set()
 
   const branching = createChatMessageBranching({
     t: (key) => key,
     messages,
     currentConversationId,
     conversations,
-    streamingConversationIds: new Set(),
+    streamingConversationIds,
+    navigationVersion,
+    getPendingConversationSave,
     loadConversation: async (id) => {
       loadedConversationIds.push(id)
       messages.value = [...savedConversations.at(-1).messages]
@@ -62,8 +66,101 @@ function createHarness ({ sourceMessages, sourceConversation = {} } = {}) {
     }
   })
 
-  return { branching, messages, currentConversationId, savedConversations, loadedConversationIds, sentPrepared, confirmResult }
+  return { branching, messages, currentConversationId, navigationVersion, streamingConversationIds, savedConversations, loadedConversationIds, sentPrepared, confirmResult }
 }
+
+test('forkConversation copies the last reply, setup and workspace without sending or mutating the source', async () => {
+  const sourceMessages = [
+    createImageUserMessage('u1', 'look'),
+    { role: 'assistant', id: 'a1', content: 'result', blocks: [
+      { kind: 'auth_request', id: 'auth' }, { kind: 'sudo_password_request', id: 'sudo' },
+      { kind: 'content', id: 'reply', content: 'result' }
+    ] }
+  ]
+  const sourceConversation = {
+    projectId: 'launchpad', targetProjectId: 'code', authMode: 'review',
+    reasoningStrength: 'high', persistentReasoning: false, temperature: 0, channelBindingId: 'binding',
+    workspace: { tabs: [
+      { kind: 'folder', id: 'tab', state: { rootPath: '/project' } },
+      { kind: 'terminal', id: 'term', state: { cwd: '/project', conversationId: 'conv-1', sessionId: 'live' } },
+      { kind: 'coding-diff', id: 'diff', state: { conversationId: 'conv-1' } }
+    ], activeTabId: 'tab' }
+  }
+  const original = structuredClone({ sourceMessages, sourceConversation })
+  const { branching, loadedConversationIds, savedConversations, sentPrepared } = createHarness({ sourceMessages, sourceConversation })
+  assert.equal(await branching.forkFromMessage('a1'), null, 'a message fork still requires a user turn')
+  const id = await branching.forkConversation()
+  const [fork] = savedConversations
+  assert.ok(id && id !== 'conv-1')
+  assert.deepEqual(loadedConversationIds, [id])
+  assert.equal(sentPrepared.length, 0)
+  assert.equal(fork.messages.length, 2)
+  assert.deepEqual(fork.messages[0], sourceMessages[0])
+  assert.deepEqual(fork.messages[1].blocks, [sourceMessages[1].blocks[2]])
+  assert.equal(fork.forkedFromMessageId, 'a1')
+  assert.equal(fork.forkedFromConversationId, 'conv-1')
+  assert.equal(fork.rootConversationId, 'root-1')
+  assert.equal(fork.forkDepth, 2)
+  assert.equal(fork.manualTitle, true)
+  assert.equal(fork.groupId, undefined)
+  assert.equal(fork.channelBindingId, undefined)
+  assert.equal(fork.selectedModel, 'model-a')
+  for (const key of ['projectId', 'targetProjectId', 'authMode', 'reasoningStrength', 'persistentReasoning', 'temperature']) {
+    assert.equal(fork[key], sourceConversation[key])
+  }
+  assert.equal(fork.workspace.tabs[0].state.rootPath, '/project')
+  assert.deepEqual(fork.workspace.tabs.map(tab => tab.kind), ['folder', 'terminal'])
+  assert.deepEqual(fork.workspace.tabs[1].state, { cwd: '/project' })
+  assert.equal(fork.workspace.activeTabId, fork.workspace.tabs[0].id)
+  assert.notEqual(fork.workspace.activeTabId, 'tab')
+  assert.deepEqual({ sourceMessages, sourceConversation }, original)
+})
+
+test('forkConversation reuses legacy display ids or backfills the copy alone', async () => {
+  const sourceMessages = [{ role: 'user', content: 'old' }, { role: 'assistant', content: 'answer' }]
+  const { messages, branching, savedConversations } = createHarness({ sourceMessages })
+  messages.value = [sourceMessages[0], { ...sourceMessages[1], id: 'display-id' }]
+  await branching.forkConversation()
+  const [fork] = savedConversations
+  assert.ok(fork.messages[0].id)
+  assert.equal(fork.messages[1].id, 'display-id')
+  assert.equal(fork.forkedFromMessageId, 'display-id')
+  assert.ok(sourceMessages.every(row => !row.id))
+})
+
+test('forkConversation waits for the last checkpoint and suppresses duplicate clicks', async () => {
+  const pending = Promise.withResolvers()
+  const sourceMessages = [{ role: 'user', id: 'u', content: 'question' }]
+  const { messages, branching, savedConversations } = createHarness({ sourceMessages, getPendingConversationSave: () => pending.promise })
+  const answer = { role: 'assistant', id: 'a', content: 'final' }
+  messages.value.push(answer)
+  const fork = branching.forkConversation()
+  assert.equal(await branching.forkConversation(), null)
+  assert.equal(savedConversations.length, 0)
+  sourceMessages.push(answer)
+  pending.resolve()
+  assert.ok(await fork)
+  assert.equal(savedConversations[0].forkedFromMessageId, 'a')
+})
+
+test('forkConversation refuses empty, streaming and stale sources and respects navigation after a save', async () => {
+  assert.equal(await createHarness({ sourceMessages: [] }).branching.forkConversation(), null)
+  const sourceMessages = [{ role: 'user', id: 'u', content: 'question' }]
+  const { branching, streamingConversationIds, savedConversations, navigationVersion, loadedConversationIds } = createHarness({ sourceMessages })
+  streamingConversationIds.add('conv-1')
+  assert.equal(await branching.forkConversation(), null)
+  streamingConversationIds.clear()
+  const reading = branching.forkConversation()
+  navigationVersion.value++
+  assert.equal(await reading, null)
+  assert.equal(savedConversations.length, 0)
+  const saving = branching.forkConversation()
+  await Promise.resolve()
+  assert.equal(savedConversations.length, 1)
+  navigationVersion.value++
+  assert.equal(await saving, null)
+  assert.deepEqual(loadedConversationIds, [])
+})
 
 test('forkFromMessage copies the prefix, records lineage and inherits metadata', async () => {
   const sourceMessages = [

@@ -116,10 +116,10 @@ function parseConversationKey (key: string): { type: 'conversation' | 'folder'; 
   return null
 }
 
-export function useConversationSidebarFolders (
-  conversationItems: ComputedRef<ConversationSidebarItem[]>,
-  searchQuery: Ref<string>,
-  normalizeSearchValue: (value: string) => string,
+// The panel keeps one layout alive so the title menu can pin a chat even
+// when the sidebar (and its search/drag UI) is unmounted.
+export function useConversationSidebarLayout (
+  conversationItems: ComputedRef<{ id: string }[]>,
   conversationListLoaded: Ref<boolean>,
   defaultFolderName: Ref<string>
 ) {
@@ -127,10 +127,6 @@ export function useConversationSidebarFolders (
   const conversationFolders = ref<ConversationFolderLayout[]>(initialConversationLayout.folders)
   const conversationTopLevelOrder = ref<string[]>(initialConversationLayout.topLevelOrder)
   const pinnedIds = ref<string[]>(initialConversationLayout.pinnedIds)
-  const renamingFolderId = ref<string | null>(null)
-  const renameInput = ref('')
-  const dragItem = ref<ConversationDragItem | null>(null)
-  const dropTarget = ref<ConversationDropTarget | null>(null)
 
   function persistConversationLayout () {
     if (typeof window === 'undefined') return
@@ -243,6 +239,58 @@ export function useConversationSidebarFolders (
     { immediate: true }
   )
 
+  function finalizeConversationLayout () {
+    if (conversationListLoaded.value) {
+      applyNormalizedConversationLayout()
+    }
+    persistConversationLayout()
+  }
+
+  function pinConversation (conversationId: string) {
+    if (pinnedIds.value.includes(conversationId)) return
+    pinnedIds.value = [...pinnedIds.value, conversationId]
+    finalizeConversationLayout()
+  }
+
+  function unpinConversation (conversationId: string) {
+    if (!pinnedIds.value.includes(conversationId)) return
+    pinnedIds.value = pinnedIds.value.filter(id => id !== conversationId)
+    finalizeConversationLayout()
+  }
+
+  function togglePinConversation (conversationId: string) {
+    if (pinnedIds.value.includes(conversationId)) {
+      unpinConversation(conversationId)
+    } else {
+      pinConversation(conversationId)
+    }
+  }
+
+  return {
+    conversationFolders, conversationTopLevelOrder, pinnedIds,
+    pinConversation, unpinConversation, togglePinConversation,
+    persistConversationLayout, finalizeConversationLayout
+  }
+}
+
+export function useConversationSidebarFolders (
+  conversationItems: ComputedRef<ConversationSidebarItem[]>,
+  searchQuery: Ref<string>,
+  normalizeSearchValue: (value: string) => string,
+  conversationListLoaded: Ref<boolean>,
+  defaultFolderName: Ref<string>,
+  layout = useConversationSidebarLayout(conversationItems, conversationListLoaded, defaultFolderName)
+) {
+  const {
+    conversationFolders, conversationTopLevelOrder, pinnedIds,
+    pinConversation, unpinConversation, togglePinConversation,
+    persistConversationLayout, finalizeConversationLayout
+  } = layout
+  const renamingFolderId = ref<string | null>(null)
+  const renameInput = ref('')
+  const dragItem = ref<ConversationDragItem | null>(null)
+  const dropTarget = ref<ConversationDropTarget | null>(null)
+
   const isSearching = computed(() => normalizeSearchValue(searchQuery.value).length > 0)
   const conversationItemsById = computed(() => new Map(conversationItems.value.map(item => [item.id, item])))
 
@@ -327,38 +375,11 @@ export function useConversationSidebarFolders (
     return conversationFolders.value.find(folder => folder.conversationIds.includes(conversationId)) || null
   }
 
-  function finalizeConversationLayout () {
-    if (conversationListLoaded.value) {
-      applyNormalizedConversationLayout()
-    }
-    persistConversationLayout()
-  }
-
   function isFolderExpanded (folder: ConversationFolderLayout, visibleCount: number): boolean {
     if (isSearching.value) {
       return visibleCount > 0
     }
     return !folder.collapsed
-  }
-
-  function pinConversation (conversationId: string) {
-    if (pinnedIds.value.includes(conversationId)) return
-    pinnedIds.value = [...pinnedIds.value, conversationId]
-    finalizeConversationLayout()
-  }
-
-  function unpinConversation (conversationId: string) {
-    if (!pinnedIds.value.includes(conversationId)) return
-    pinnedIds.value = pinnedIds.value.filter(id => id !== conversationId)
-    finalizeConversationLayout()
-  }
-
-  function togglePinConversation (conversationId: string) {
-    if (pinnedIds.value.includes(conversationId)) {
-      unpinConversation(conversationId)
-    } else {
-      pinConversation(conversationId)
-    }
   }
 
   // Folders share the pinnedIds list (their ids are prefixed `folder_`, so they never

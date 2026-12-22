@@ -13,8 +13,6 @@ import {
   type CodingStatus,
 } from '../../../../shared/coding-status-types.js'
 import ChatHeaderBackdrop from './ChatHeaderBackdrop.vue'
-import ProviderModelDropdown from './ProviderModelDropdown.vue'
-import type { ReasoningChoice, ReasoningStrength } from '../panel/types'
 import SidebarIcon from './SidebarIcon.vue'
 import GroupParticipantCounts from './GroupParticipantCounts.vue'
 
@@ -22,12 +20,6 @@ interface ChannelBindingOption {
   id: string
   connectorType: string
   externalChannelId: string
-}
-
-interface ProviderItem {
-  id: string
-  name: string
-  models: string[]
 }
 
 const props = defineProps<{
@@ -39,16 +31,6 @@ const props = defineProps<{
   onlineGroupCounts?: { humans: number; agents: number }
   availableChannelBindings: ChannelBindingOption[]
   selectedChannelBindingId: string
-  providers?: ProviderItem[]
-  activeProviderId?: string
-  selectedModel?: string
-  showProviderSelector?: boolean
-  reasoningStrength?: ReasoningStrength
-  /** Levels the active model declares; rendered as the strength control's choices. */
-  reasoningEffortOptions?: string[]
-  persistentReasoning?: boolean
-  temperature?: number | null
-  providerDefaultTemperature?: number
   isGroupConversation?: boolean
   onlineGroupMode?: boolean
   pendingApprovalCount?: number
@@ -71,9 +53,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:selected-channel-binding-id', channelBindingId: string): void
-  (e: 'selectProviderModel', selection: { providerId: string; model: string }): void
-  (e: 'update:reasoning-strength', value: ReasoningChoice): void
-  (e: 'update:temperature', value: number | null): void
   (e: 'openCodingDiff'): void
   (e: 'cancelCoding'): void
   (e: 'retryCoding'): void
@@ -87,13 +66,6 @@ function onChannelBindingChange (event: Event) {
 }
 
 const { t, locale } = useI18n()
-
-// The right-side provider pill already shows the model identity — only keep
-// the detail line when it carries unique info (goal status, group size).
-const showContextDetail = computed(() => Boolean(
-  props.contextDetail &&
-  !(props.showProviderSelector && props.providers && props.providers.length > 0)
-))
 
 const CODING_PHASE_LABEL_KEYS: Record<CodingStatus['phase'], string> = {
   idle: 'chatUi.codingPhaseIdle',
@@ -276,8 +248,10 @@ onBeforeUnmount(() => {
   <div class="chat-header ui-window-drag">
     <ChatHeaderBackdrop class="header-backdrop" />
     <div class="chat-header-copy">
-      <!-- Plain agent identity; new conversations always use the default agent. -->
-      <div v-if="showContextLabel !== false" class="header-agent-badge">
+      <slot v-if="showContextLabel === false && !isGroupConversation" name="title">
+        <span class="truncate text-ui-section font-semibold text-ui-ink">{{ $t('chatUi.newConversation') }}</span>
+      </slot>
+      <div v-else class="header-agent-badge">
         <span class="header-agent-badge-label"><UiIconText :text="contextLabel" /></span>
       </div>
       <span v-if="onlineGroupMode" class="header-online-group-tag">
@@ -285,9 +259,7 @@ onBeforeUnmount(() => {
         {{ $t('onlineGroups.onlineBadge') }}
       </span>
 
-      <!-- The model identity lives in the right-side provider pill; only show
-           the detail line when it carries unique info (goal/group status). -->
-      <template v-if="showContextDetail">
+      <template v-if="contextDetail">
         <span class="header-meta-separator" aria-hidden="true">·</span>
         <GroupParticipantCounts v-if="onlineGroupCounts" :humans="onlineGroupCounts.humans" :agents="onlineGroupCounts.agents" />
         <p v-else :title="contextDetail">{{ contextDetail }}</p>
@@ -471,25 +443,6 @@ onBeforeUnmount(() => {
         </select></UiNativeSelect>
       </div>
 
-      <div v-if="!onlineGroupMode && showProviderSelector && providers && providers.length > 0" class="header-model-picker">
-        <ProviderModelDropdown
-          :providers="providers"
-          :active-provider-id="activeProviderId"
-          :selected-model="selectedModel"
-          :title="$t('chatUi.providerModelTitle')"
-          :show-tuning="true"
-          :reasoning-strength="reasoningStrength"
-          :reasoning-effort-options="reasoningEffortOptions"
-          :persistent-reasoning="persistentReasoning"
-          :temperature="temperature"
-          :provider-default-temperature="providerDefaultTemperature"
-          :is-group-conversation="isGroupConversation"
-          @select="emit('selectProviderModel', $event)"
-          @update:reasoning-strength="emit('update:reasoning-strength', $event)"
-          @update:temperature="emit('update:temperature', $event)"
-        />
-      </div>
-
       <UiButton v-if="!onlineGroupMode" variant="ghost" size="icon-sm" class="header-workspace-toggle" :class="{ active: workspaceVisible }" :aria-pressed="Boolean(workspaceVisible)" :aria-label="$t(workspaceVisible ? 'chatUi.closeWorkspace' : 'chatUi.workspace')" :title="$t(workspaceVisible ? 'chatUi.closeWorkspace' : 'chatUi.workspace')" type="button" @click="emit('toggleWorkspace')">
         <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path  d="M5.5000 4.0000L18.5000 4.0000L18.5000 4.0000L19.0924 4.0151L19.4613 4.0605L19.7675 4.1361L20.0314 4.2418L20.2600 4.3775L20.4566 4.5434L20.6225 4.7400L20.7582 4.9686L20.8639 5.2325L20.9395 5.5387L20.9849 5.9076L21.0000 6.5000L21.0000 17.5000L20.9849 18.0924L20.9395 18.4613L20.8639 18.7675L20.7582 19.0314L20.6225 19.2600L20.4566 19.4566L20.2600 19.6225L20.0314 19.7582L19.7675 19.8639L19.4613 19.9395L19.0924 19.9849L18.5000 20.0000L5.5000 20.0000L4.9076 19.9849L4.5387 19.9395L4.2325 19.8639L3.9686 19.7582L3.7400 19.6225L3.5434 19.4566L3.3775 19.2600L3.2418 19.0314L3.1361 18.7675L3.0605 18.4613L3.0151 18.0924L3.0000 17.5000L3.0000 6.5000L3.0151 5.9076L3.0605 5.5387L3.1361 5.2325L3.2418 4.9686L3.3775 4.7400L3.5434 4.5434L3.7400 4.3775L3.9686 4.2418L4.2325 4.1361L4.5387 4.0605L4.9076 4.0151L5.5000 4.0000Z" /><path d="M14.5 4v16"/><path :d="workspaceVisible ? 'm10 8 4 4-4 4' : 'm12 8-4 4 4 4'"/></svg>
       </UiButton>
@@ -622,13 +575,6 @@ onBeforeUnmount(() => {
   opacity: 0.7;
 }
 
-.header-model-picker {
-  display: flex;
-  align-items: center;
-  max-width: min(360px, 54cqi);
-  min-width: 0;
-}
-
 .header-controls {
   z-index: 1;
   flex: 0 1 auto;
@@ -638,16 +584,8 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-@container chat-header (max-width: 530px) {
-  .header-model-picker { max-width: min(245px, 62cqi); }
-  .header-model-picker :deep(.provider-model-source) { display: none; }
-}
 @container chat-header (max-width: 360px) {
-  .header-model-picker :deep(.provider-model-effort svg) { display: none; }
   .header-controls { gap: 3px; }
-}
-@container chat-header (max-width: 280px) {
-  .header-model-picker :deep(.provider-model-effort) { display: none; }
 }
 
 /* Shared chrome for the two group-only controls at the row's right end. */
@@ -1062,9 +1000,6 @@ onBeforeUnmount(() => {
     transition: none;
   }
 }
-
-/* ---- header「更多」settings menu (design v1.7 P2) ---- */
-/* (moved into ProviderModelDropdown's tuning section) */
 
 .channel-binding-selector,
 .auth-mode-selector {

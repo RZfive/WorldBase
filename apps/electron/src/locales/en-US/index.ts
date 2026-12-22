@@ -1932,6 +1932,15 @@ const enUS: MessageSchema = {
     deleteLongTermGoal: 'Delete Bot',
     deleteLongTermGoalConfirm: 'Delete Bot “{title}”? This also deletes its history, reports and memory.',
     editMessageAction: 'Edit',
+    forkConversation: 'Fork chat',
+    forkConversationHint: 'Continue in a new chat with a copy of the full conversation.',
+    forkConversationFailed: 'Could not fork this chat. Please try again.',
+    conversationOpenWith: 'Open in',
+    conversationDestinations: {
+      finder: 'Finder',
+      fileManager: 'File Manager',
+      terminal: 'Terminal'
+    },
     forkFromHereAction: 'Fork here',
     editResendFork: 'Fork & resend',
     editResendInPlace: 'Resend in place',

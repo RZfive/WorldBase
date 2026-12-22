@@ -308,8 +308,18 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     const optimisticRootName = context?.folderWorkspace?.rootName || existingConversation?.workspaceRootName
     const updatedAt = new Date().toISOString()
     const createdAt = existingConversation?.createdAt || existingConversation?.updatedAt || updatedAt
+    // Full saves replace the history file. Keep the original fork edge in
+    // both the optimistic row and every subsequent checkpoint.
+    const lineage = existingConversation?.forkedFromConversationId ? {
+      forkedFromConversationId: existingConversation.forkedFromConversationId,
+      forkedFromMessageId: existingConversation.forkedFromMessageId,
+      rootConversationId: existingConversation.rootConversationId,
+      forkDepth: existingConversation.forkDepth,
+      forkedAt: existingConversation.forkedAt
+    } : {}
     const optimisticSummary: ConversationSummary = {
       id: conversationId,
+      ...lineage,
       title: resolvedTitle,
       createdAt,
       updatedAt,
@@ -343,6 +353,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
 
     const result = await window.electronAPI.saveConversation(chatSnapshot({
       id: conversationId,
+      ...lineage,
       title: resolvedTitle,
       messages,
       createdAt,

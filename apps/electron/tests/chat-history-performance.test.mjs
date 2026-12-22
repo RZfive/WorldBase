@@ -151,6 +151,32 @@ test('history saves update one summary instead of reloading the complete sidebar
   assert.equal(fixture.conversations.value.length, 3)
 })
 
+test('a fork keeps its ancestry through optimistic, checkpoint and final history saves', async t => {
+  const dir = temporary(t)
+  const history = new ChatHistoryStorage(dir)
+  const lineage = {
+    forkedFromConversationId: 'parent', forkedFromMessageId: 'reply',
+    rootConversationId: 'grandparent', forkDepth: 2, forkedAt: date
+  }
+  history.save({ ...record('alpha'), ...lineage })
+  const fixture = chatFixture(t, {
+    listConversations: async () => history.list(),
+    saveConversation: async value => ({ success: true, summary: history.save(value) })
+  })
+  const check = row => {
+    for (const [key, value] of Object.entries(lineage)) assert.equal(row[key], value)
+  }
+  await fixture.storage.loadConversations()
+  const initial = fixture.storage.saveConversation('alpha', fixture.messages.value)
+  check(fixture.conversations.value[0])
+  await initial
+  await fixture.storage.saveConversation('alpha', fixture.messages.value, { refreshSidebar: false })
+  check(history.get('alpha'))
+  await fixture.storage.saveConversation('alpha', [...fixture.messages.value, { role: 'assistant', content: 'done' }])
+  check(new ChatHistoryStorage(dir).get('alpha'))
+  check(fixture.conversations.value[0])
+})
+
 test('streaming checkpoint saves do not reorder or repaint the live sidebar', async t => {
   const fixture = chatFixture(t, {
     saveConversation: async value => {

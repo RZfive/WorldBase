@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+type ProjectOpenTarget = import('./shared/project-open-targets.js').ProjectOpenTarget
 type SubagentAction = import('./shared/subagents.js').SubagentAction
 type SubagentTask = import('./shared/subagents.js').SubagentTask
 type SubagentProgress = import('./shared/subagents.js').SubagentProgress
@@ -1556,6 +1557,8 @@ interface ElectronAPI {
   importProjectPackage: () => Promise<{ success: boolean; canceled?: boolean; filePaths?: string[]; importedProjects?: Array<{ projectId: string; name: string; filePath: string }> }>
   importProjectPackageFromFile: (filePath: string) => Promise<{ success: boolean; filePath?: string; importedProject?: { projectId: string; name: string } }>
   openProjectFolder: (projectId: string) => Promise<{ success: boolean }>
+  listProjectOpenTargets: () => Promise<Array<{ id: ProjectOpenTarget; icon?: string }>>
+  openProjectDirectory: (rootPath: string, target: ProjectOpenTarget) => Promise<void>
   deleteProject: (projectId: string, source?: 'storage') => Promise<{ success: boolean }>
   onProjectChanged: (callback: (event: { action: string; projectId: string; port?: number }) => void) => () => void
 
