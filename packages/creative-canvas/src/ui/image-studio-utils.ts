@@ -98,6 +98,8 @@ export interface StudioModelOption {
 
 export interface StudioLanguageModelOption extends StudioModelOption {
   supportsVision: boolean
+  tuning?: { active: string; choices: string[] }
+  providerDefaultTemperature?: number
 }
 
 export function isTextModel (provider: ProviderOption, model: string): boolean {
@@ -148,6 +150,8 @@ export function buildCanvasLanguageModelOptions (config: ProvidersConfig | null)
   return buildTextModelOptions(config).map(option => ({
     ...option,
     supportsVision: providers.get(option.providerId)?.modelCapabilities?.[option.model]?.visionUnderstanding === true,
+    tuning: providers.get(option.providerId)?.modelTuning?.[option.model],
+    providerDefaultTemperature: providers.get(option.providerId)?.temperature,
   }))
 }
 

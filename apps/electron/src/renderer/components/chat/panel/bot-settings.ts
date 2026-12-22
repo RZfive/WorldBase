@@ -1,6 +1,29 @@
 import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
-import { normalizeReasoningEffortLevel, normalizeTemperatureSetting } from '../../../../shared/reasoning-effort.js'
+import { normalizeReasoningEffortLevel, normalizeTemperatureSetting, resolveModelStrength, type ReasoningCapabilityFields } from '../../../../shared/reasoning-effort.js'
 import type { LongTermGoalDefinition } from '../../../../shared/long-term-goal-types.js'
+import type { GenerationCapabilities } from '../../../../shared/generation-models.js'
+
+export interface BotModelProvider {
+  id: string
+  name: string
+  models: string[]
+  activeModel?: string
+  temperature?: number
+  modelCapabilities?: Record<string, GenerationCapabilities & ReasoningCapabilityFields>
+}
+
+/** Keep the Bot composer and its settings dialog on the same per-Bot defaults. */
+export function botModelTuning (provider: BotModelProvider | undefined, model: string, effort?: string | null) {
+  const { active, levels } = resolveModelStrength(provider?.modelCapabilities?.[model], {
+    remembered: effort || undefined,
+    current: effort || 'max'
+  })
+  return {
+    reasoningStrength: normalizeReasoningEffortLevel(active),
+    reasoningEffortOptions: levels.filter(level => normalizeReasoningEffortLevel(level)),
+    providerDefaultTemperature: normalizeTemperatureSetting(provider?.temperature) ?? 0.3
+  }
+}
 
 /** Only fields the operator can configure. Never copy a live run into a save. */
 export function botSettings (source: Partial<LongTermGoalDefinition> = {}) {

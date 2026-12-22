@@ -15,23 +15,17 @@ import UiPopoverTrigger from '../../ui/popover/PopoverTrigger.vue'
 import { botAgentName } from '../panel/bot-display'
 import { useBotPages } from '../../workspace/bot-pages'
 import BotSettingsDialog from './BotSettingsDialog.vue'
-import { botSettings, canRunBot, isBotRunning, type BotSettings } from '../panel/bot-settings'
+import { botModelTuning, botSettings, canRunBot, isBotRunning, type BotModelProvider, type BotSettings } from '../panel/bot-settings'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GoalConversationDialog from './GoalConversationDialog.vue'
 import GoalCreationConfirmCard from './GoalCreationConfirmCard.vue'
-import ProviderModelDropdown from './ProviderModelDropdown.vue'
+import { normalizeAuthMode } from '../../../../shared/conversation-metadata'
+import { normalizeReasoningEffortLevel, normalizeTemperatureSetting } from '../../../../shared/reasoning-effort'
 import type { ChatMessage, ChatMessageBlock } from '../types'
 import type { BotCreationOptions, LongTermGoalConversationTurn, LongTermGoalDailyReview, LongTermGoalMessageResult } from '../../../../shared/long-term-goal-types'
-
-interface ProviderItem {
-  id: string
-  name: string
-  models: string[]
-  activeModel?: string
-}
 
 const props = defineProps<{
   goal: LongTermGoalDefinition | null
@@ -39,7 +33,7 @@ const props = defineProps<{
   hasUnreadReply?: boolean
   autoOpenCreate?: boolean
   loading?: boolean
-  providers?: ProviderItem[]
+  providers?: BotModelProvider[]
   activeProviderId?: string
   selectedModel?: string
   saveSettings: (goal: LongTermGoalDefinition, patch: Partial<LongTermGoalDefinition>) => Promise<void>
@@ -93,7 +87,6 @@ const menuOpen = ref(false)
 const rail = ref<HTMLElement>()
 const titleField = ref<HTMLInputElement>()
 const composer = ref<InstanceType<typeof BotComposer>>()
-const modelPickerOpen = ref(false)
 const view = ref<'activity' | 'chat'>('chat')
 const showDraftHistory = ref(false)
 const earlierReport = ref<{ run: LongTermGoalRun; review?: LongTermGoalDailyReview } | null>(null)
@@ -205,13 +198,13 @@ function creationOptions (): FullBotSettings {
   return options
 }
 
+type ComposerEdits = Partial<Pick<BotSettings, 'providerId' | 'modelId' | 'reasoningEffort' | 'temperature' | 'authMode'>>
+const pendingEdits = ref<ComposerEdits | null>(null)
 const createSettings = ref<FullBotSettings>(extendedSettings({}))
 const selectedAnswers = ref<Record<string, string>>({})
 const customAnswers = ref<Record<string, string>>({})
 const titleDraft = ref('')
 const editingTitle = ref(false)
-const createProviderId = ref('')
-const createModelId = ref('')
 const enabledTools = computed(() => {
   const settings = props.goal || createSettings.value
   return [
@@ -234,7 +227,7 @@ const runs = computed(() => {
 })
 const running = computed(() => Boolean(props.goal && isBotRunning(props.goal)) ||
   liveRun.value?.status === 'running' || liveRun.value?.status === 'reviewing')
-const runnable = computed(() => Boolean(props.goal && canRunBot(props.goal) && !running.value && !props.loading && !props.streamingReplan))
+const runnable = computed(() => Boolean(props.goal && canRunBot(props.goal) && !running.value && !pendingEdits.value && !props.loading && !props.streamingReplan))
 const memories = computed(() => props.snapshot?.memories?.filter(item => item.goalId === props.goal?.id) || [])
 const memoryStats = computed(() => props.goal ? props.snapshot?.memoryStats?.[props.goal.id] : undefined)
 const conversations = computed(() => (props.snapshot?.conversations || []).filter(turn => turn.goalId === props.goal?.id))
@@ -297,30 +290,33 @@ const activeMemoryCompaction = computed(() => (
     ? props.memoryCompaction
     : null
 ))
-const currentProviderId = computed(() => {
-  const goalProvider = props.goal?.providerId || ''
-  if (goalProvider && providers.value.some(provider => provider.id === goalProvider)) return goalProvider
-  if (props.activeProviderId && providers.value.some(provider => provider.id === props.activeProviderId)) return props.activeProviderId
-  return providers.value[0]?.id || ''
+const composerError = ref('')
+let lastSave: Promise<void> | undefined
+const settingsValue = computed(() => {
+  if (!props.goal) return createSettings.value
+  return pendingEdits.value ? { ...props.goal, ...pendingEdits.value } : props.goal
 })
-
+const currentProvider = computed(() => providers.value.find(item => item.id === settingsValue.value.providerId)
+  || providers.value.find(item => item.id === props.activeProviderId)
+  || providers.value[0])
+const currentProviderId = computed(() => currentProvider.value?.id || '')
 const currentModelId = computed(() => {
-  const provider = providers.value.find(item => item.id === currentProviderId.value)
-  if (props.goal?.modelId && provider?.models.includes(props.goal.modelId)) return props.goal.modelId
+  const provider = currentProvider.value
+  const modelId = settingsValue.value.modelId
+  if (modelId && provider?.models.includes(modelId)) return modelId
   if (props.selectedModel && provider?.models.includes(props.selectedModel)) return props.selectedModel
   return provider?.activeModel || provider?.models[0] || ''
 })
-
-const settingsProviderId = computed(() => props.goal ? currentProviderId.value : createProviderId.value)
-const settingsModelId = computed(() => props.goal ? currentModelId.value : createModelId.value)
-const settingsValue = computed(() => {
-  if (props.goal) return props.goal
-  return {
-    ...createSettings.value,
-    providerId: createProviderId.value || null,
-    modelId: createModelId.value || null
-  }
-})
+const composerModelPicker = computed(() => currentProvider.value ? {
+  providers: providers.value,
+  activeProviderId: currentProviderId.value,
+  selectedModel: currentModelId.value,
+  title: t('chatUi.executionProvider'),
+  disabled: busy.value || props.loading,
+  showTuning: true,
+  ...botModelTuning(currentProvider.value, currentModelId.value, settingsValue.value.reasoningEffort),
+  temperature: settingsValue.value.temperature ?? null
+} : undefined)
 
 interface BotCapabilityApi {
   resolveBotCapabilityRequest?: (goalId: string, requestId: string, decision: 'approve' | 'reject') => Promise<unknown>
@@ -385,7 +381,9 @@ watch(
     titleDraft.value = props.goal?.title || ''
     editingTitle.value = false
     settingsOpen.value = false
-    modelPickerOpen.value = false
+    lastSave = undefined
+    pendingEdits.value = null
+    composerError.value = ''
     createSettings.value = extendedSettings({})
     resolvedCapabilityRequestIds.value = []
     capabilityBusy.value = {}
@@ -407,23 +405,13 @@ watch(
   }
 )
 
-watch(
-  () => [props.activeProviderId, props.selectedModel, providers.value.map(provider => provider.id).join('|')],
-  () => {
-    if (createProviderId.value && providers.value.some(provider => provider.id === createProviderId.value)) return
-    createProviderId.value = props.activeProviderId || providers.value[0]?.id || ''
-    const provider = providers.value.find(item => item.id === createProviderId.value)
-    createModelId.value = props.selectedModel && provider?.models.includes(props.selectedModel)
-      ? props.selectedModel
-      : provider?.activeModel || provider?.models[0] || ''
-    createSettings.value = {
-      ...createSettings.value,
-      providerId: createProviderId.value || null,
-      modelId: createModelId.value || null
-    }
-  },
-  { immediate: true }
-)
+// A draft starts with the visible language model. Existing Bots may follow
+// the global model, so never write fallback IDs into a saved Bot.
+watch([() => props.goal?.id, currentProviderId, currentModelId], ([goalId, providerId, modelId]) => {
+  if (goalId) return
+  createSettings.value.providerId = providerId || null
+  createSettings.value.modelId = modelId || null
+}, { immediate: true })
 
 watch(
   () => props.goalAutoOpenRunId && runs.value.some(run => run.id === props.goalAutoOpenRunId) ? props.goalAutoOpenRunId : null,
@@ -574,13 +562,11 @@ function sendDialogMessage (text: string, images?: string[]): void {
   const goal = props.goal
   text = text.trim()
   const imageList = normalizeImageList(images)
-  if (busy.value || (!text && imageList.length === 0)) return
+  if (busy.value || pendingEdits.value || (!text && imageList.length === 0)) return
   if (!goal) {
     showDraftHistory.value = false
     emit('create', text, {
       ...creationOptions(),
-      providerId: createProviderId.value || null,
-      modelId: createModelId.value || null,
       ...(imageList.length ? { images: imageList } : {})
     })
     return
@@ -598,12 +584,6 @@ async function saveBotSettings (patch: FullBotSettings): Promise<void> {
   if (props.goal) {
     await props.saveSettings(props.goal, merged)
   } else {
-    if (patch.providerId && providers.value.some(provider => provider.id === patch.providerId)) {
-      if (patch.providerId !== createProviderId.value && props.pendingCreationConfirm) emit('reviseCreation')
-      createProviderId.value = patch.providerId
-    }
-    if (patch.modelId && patch.modelId !== createModelId.value && props.pendingCreationConfirm) emit('reviseCreation')
-    if (patch.modelId) createModelId.value = patch.modelId
     createSettings.value = merged
     // Regenerate a preview with these exact settings before the user confirms.
     if (props.pendingCreationConfirm) emit('reviseCreation')
@@ -639,48 +619,44 @@ function commitTitle (): void {
   emit('save-goal', goal, { title })
 }
 
-function saveGoalProvider (providerId: string, modelId?: string): void {
+async function updateComposerSettings (patch: ComposerEdits) {
+  if (busy.value || props.loading) return
+  const current = settingsValue.value
+  if ((Object.keys(patch) as (keyof ComposerEdits)[]).every(key => (current[key] ?? null) === patch[key])) return
   const goal = props.goal
-  if (!goal) return
-  const provider = providers.value.find(item => item.id === providerId)
-  const resolvedModelId = modelId != null
-    ? modelId
-    : (provider?.models.includes(currentModelId.value) ? currentModelId.value : provider?.activeModel || provider?.models[0] || '')
-  emit('save-goal', goal, {
-    providerId: providerId || null,
-    modelId: resolvedModelId || null
+  if (!goal) return saveBotSettings({ ...createSettings.value, ...patch })
+  if (running.value && !window.confirm(t('chatUi.bot.interruptRun'))) return
+
+  // Keep rapid slider changes in order. Only send the fields the user changed.
+  composerError.value = ''
+  pendingEdits.value = { ...pendingEdits.value, ...patch }
+  const save = (lastSave ?? Promise.resolve()).then(() => props.saveSettings(goal, patch))
+  const pending = save.catch(cause => {
+    if (props.goal?.id === goal.id) composerError.value = t('common.saveFailed', {
+      message: cause instanceof Error ? cause.message : String(cause)
+    })
   })
+  lastSave = pending
+  await pending
+  if (lastSave === pending) {
+    pendingEdits.value = null
+    lastSave = undefined
+  }
 }
 
 function changeModel (providerId: string, modelId: string) {
-  if (running.value && !window.confirm(t('chatUi.bot.interruptRun'))) return
-  saveGoalProvider(providerId, modelId || undefined)
-}
-
-function selectComposerModel ({ providerId, model }: { providerId: string; model: string }) {
-  if (props.goal) return changeModel(providerId, model)
-  setCreateProvider(providerId)
-  setCreateModel(model)
-}
-
-function setCreateProvider (providerId: string): void {
-  if (providerId !== createProviderId.value && props.pendingCreationConfirm) emit('reviseCreation')
-  createProviderId.value = providerId
   const provider = providers.value.find(item => item.id === providerId)
-  if (!provider?.models.includes(createModelId.value)) {
-    createModelId.value = provider?.activeModel || provider?.models[0] || ''
-  }
-  createSettings.value = {
-    ...createSettings.value,
-    providerId: createProviderId.value || null,
-    modelId: createModelId.value || null
-  }
+  if (!provider?.models.includes(modelId)) return
+  if (providerId === currentProviderId.value && modelId === currentModelId.value) return
+  const tuning = botModelTuning(provider, modelId, settingsValue.value.reasoningEffort)
+  return updateComposerSettings({ providerId, modelId, reasoningEffort: tuning.reasoningStrength ?? null })
 }
 
-function setCreateModel (modelId: string): void {
-  if (modelId !== createModelId.value && props.pendingCreationConfirm) emit('reviseCreation')
-  createModelId.value = modelId
-  createSettings.value = { ...createSettings.value, modelId: modelId || null }
+function setComposerStrength (value: string) {
+  const reasoningEffort = normalizeReasoningEffortLevel(value)
+  if (reasoningEffort && composerModelPicker.value?.reasoningEffortOptions.includes(reasoningEffort)) {
+    return updateComposerSettings({ reasoningEffort })
+  }
 }
 
 function confirmDeleteGoal (): void {
@@ -763,7 +739,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
             <UiIcon name="play" /><span>{{ t('chatUi.resumeGoal') }}</span>
           </UiButton>
         </template>
-        <UiButton type="button" size="icon-sm" variant="ghost" data-bot-settings :disabled="!goal && busy"
+        <UiButton type="button" size="icon-sm" variant="ghost" data-bot-settings :disabled="!!pendingEdits || (!goal && busy)"
           :aria-label="t('chatUi.bot.settings')" :title="t('chatUi.bot.settings')" @click="settingsOpen = true">
           <UiIcon name="settings" />
         </UiButton>
@@ -912,17 +888,18 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
             <p>{{ t('chatUi.botDesk.chatIntro') }}</p>
           </div>
         </div>
-        <div v-if="error || capabilityError" class="failure column" role="alert">{{ error || capabilityError }}</div>
+        <div v-if="error || capabilityError || composerError" class="failure column" role="alert">{{ error || capabilityError || composerError }}</div>
         <div class="compose-area column">
           <div v-if="!activeDialog" ref="attention" class="attention-float">
             <slot name="attention" />
           </div>
-          <BotComposer ref="composer" :busy="busy" :creating="fresh" :picker-open="modelPickerOpen" @send="sendDialogMessage">
-            <ProviderModelDropdown v-if="providers.length" :providers="providers"
-              :active-provider-id="settingsProviderId" :selected-model="settingsModelId" :disabled="busy"
-              :title="t('chatUi.executionProvider')" @update:open="modelPickerOpen = $event"
-              @select="selectComposerModel" />
-          </BotComposer>
+          <BotComposer ref="composer" :busy="busy || loading" :saving="!!pendingEdits" :creating="fresh"
+            :model-picker="composerModelPicker" :auth-mode="normalizeAuthMode(settingsValue.authMode)"
+            @select-provider-model="changeModel($event.providerId, $event.model)"
+            @update:reasoning-strength="setComposerStrength"
+            @update:temperature="updateComposerSettings({ temperature: normalizeTemperatureSetting($event) ?? null })"
+            @update:auth-mode="updateComposerSettings({ authMode: $event })"
+            @send="sendDialogMessage" />
           <div v-if="fresh" class="samples">
             <UiButton v-for="sample in promptSamples" :key="sample.id" variant="ghost" size="sm" type="button" @click="useSample(sample.id)">
               <UiIcon :name="sample.icon" />{{ t('chatUi.botDesk.' + sample.id) }}
@@ -1008,7 +985,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
       </GoalConversationDialog>
     </template>
     <BotSettingsDialog v-if="settingsOpen" :value="settingsValue" :running="running"
-      :providers="providers" :active-provider-id="settingsProviderId" :selected-model="settingsModelId"
+      :providers="providers" :active-provider-id="currentProviderId" :selected-model="currentModelId"
       :save="saveBotSettings" @close="settingsOpen = false" />
   </section>
 </template>

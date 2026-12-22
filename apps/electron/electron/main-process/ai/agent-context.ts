@@ -222,7 +222,8 @@ function effortClampDomain (caps?: { reasoningEfforts?: string[]; allowedReasoni
   return intersected.length > 0 ? intersected : declared
 }
 
-export function resolveProviderConfig (requestedProviderId?: string, requestedModelId?: string, reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', requestedTemperature?: number) {
+// Gateways may declare fixed effort names beyond the standard chat presets.
+export function resolveProviderConfig (requestedProviderId?: string, requestedModelId?: string, reasoningEffort?: string, requestedTemperature?: number) {
   const providersConfig = mainState.settingsStore!.getProviders()
   const requestedProvider = requestedProviderId
     ? providersConfig.providers.find(provider => provider.id === requestedProviderId && languageModels(provider).length)
@@ -253,7 +254,7 @@ export function resolveProviderConfig (requestedProviderId?: string, requestedMo
     reasoningEffort: clampReasoningEffort(
       effectiveReasoningEffort,
       effortClampDomain(provider.modelCapabilities?.[resolvedModel])
-    ) as NonNullable<typeof reasoningEffort>,
+    ) as NonNullable<AIConfigInput['reasoningEffort']>,
     temperature: requestedTemperature ?? provider.temperature,
     contextWindow: provider.modelContextWindows?.[resolvedModel]
   }

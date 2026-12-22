@@ -484,3 +484,87 @@ test('temporary attachments belong to one composer, including reads completing a
   assert.ok(quick.state.attachmentsView.uploadFeedback)
   assert.deepEqual(discarded, ['removed', 'closed', 'slow', 'no-content'])
 })
+
+const composerProviders = [{
+  id: 'local', name: 'Local', activeModel: 'default', models: ['default', 'small'], temperature: 0.4,
+  modelCapabilities: {
+    default: { reasoningEfforts: ['low', 'medium', 'high'], reasoningEffort: 'medium' },
+    small: { reasoningEfforts: ['low', 'high', 'persistent'], allowedReasoningEfforts: ['low', 'high'] }
+  }
+}]
+
+test('Bot composer changes a creation draft and invalidates its preview once per edit', async t => {
+  let revisions = 0
+  const creates = []
+  const { state } = rendererFixture(t).mount(Panel, {
+    goal: null, snapshot: null, providers: composerProviders, pendingCreationConfirm: { requests: [] },
+    onReviseCreation: () => revisions++, onCreate: (text, options) => creates.push(options),
+    saveSettings: () => assert.fail('creation must not save an existing Bot')
+  })
+  assert.equal(state.composerModelPicker.reasoningStrength, 'medium')
+  assert.equal(state.composerModelPicker.providerDefaultTemperature, 0.4)
+  await state.changeModel('local', 'small')
+  assert.equal(revisions, 1)
+  assert.deepEqual(state.composerModelPicker.reasoningEffortOptions, ['low', 'high'])
+  assert.equal(state.composerModelPicker.reasoningStrength, 'high')
+  await state.setComposerStrength('persistent')
+  await state.setComposerStrength('medium')
+  await state.changeModel('local', 'small')
+  assert.equal(revisions, 1)
+  await state.setComposerStrength('low')
+  await state.updateComposerSettings({ temperature: 0 })
+  await state.updateComposerSettings({ authMode: 'review' })
+  assert.equal(revisions, 4)
+  state.sendDialogMessage('work')
+  assert.deepEqual(creates[0], {
+    ...botSettings(), modelId: 'small', providerId: 'local', reasoningEffort: 'low', temperature: 0, authMode: 'review'
+  })
+})
+
+test('saving Bot controls only patches explicit edits and confirms before interrupting a run', async t => {
+  const fixture = rendererFixture(t)
+  const saves = []
+  let confirmations = 0
+  fixture.window.confirm = () => { confirmations++; return false }
+  const { state, props } = fixture.mount(Panel, {
+    goal: { ...goal, lastRunStatus: 'running', temperature: 0.8, authMode: 'strict' }, snapshot: null,
+    providers: composerProviders, saveSettings: async (item, patch) => saves.push([item.id, patch])
+  })
+  await state.changeModel('local', 'default')
+  await state.updateComposerSettings({ temperature: 0.8 })
+  assert.equal(confirmations, 0)
+  await state.updateComposerSettings({ authMode: 'auto' })
+  assert.equal(confirmations, 1)
+  assert.deepEqual(saves, [])
+  fixture.window.confirm = () => true
+  await state.updateComposerSettings({ authMode: 'review' })
+  await state.updateComposerSettings({ temperature: null })
+  assert.deepEqual(saves, [['a', { authMode: 'review' }], ['a', { temperature: null }]])
+  props.streamingAdjust = { userContent: 'draft' }
+  await state.setComposerStrength('high')
+  assert.equal(saves.length, 2)
+})
+
+test('a slow Bot save cannot leak approval or tuning into the next Bot', async t => {
+  let finish
+  const result = new Promise(resolve => { finish = resolve })
+  const saves = []
+  const { state, props } = rendererFixture(t).mount(Panel, {
+    goal, snapshot: null, providers: composerProviders,
+    saveSettings: async (item, patch) => { saves.push([item.id, patch]); await result }
+  })
+  const first = state.updateComposerSettings({ authMode: 'auto' })
+  const second = state.setComposerStrength('low')
+  await flush()
+  assert.equal(saves.length, 1)
+  assert.equal(state.composerModelPicker.reasoningStrength, 'low')
+  props.goal = { ...goal, id: 'b', authMode: 'strict' }
+  await flush()
+  assert.equal(state.settingsValue.authMode, 'strict')
+  assert.equal(state.composerModelPicker.reasoningStrength, 'medium')
+  finish()
+  await Promise.all([first, second])
+  assert.deepEqual(saves, [['a', { authMode: 'auto' }], ['a', { reasoningEffort: 'low' }]])
+  assert.equal(state.pendingEdits, null)
+  assert.equal(state.settingsValue.authMode, 'strict')
+})

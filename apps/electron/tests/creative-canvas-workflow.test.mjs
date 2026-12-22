@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
-import { CANVAS_AGENT_CHANNELS, CANVAS_AGENT_TOOLS } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
+import { CANVAS_AGENT_CHANNELS, CANVAS_AGENT_TOOLS, canvasWorkspaceId } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import { canvasDraftStep, canvasMotionReferences, executeCanvasSteps, orderStoryboardSteps } from '@worldbase/creative-canvas/workflow'
 import { canvasHostKey } from '@worldbase/creative-canvas/host-ui'
-import { registerCreativeCanvasAgentIpc } from '../electron/main-process/creative-canvas-agent.ts'
+import { registerCreativeCanvasAgentIpc, streamCanvasAgent } from '../electron/main-process/creative-canvas-agent.ts'
 import { createNode, createProject, readProjects } from '../../../packages/creative-canvas/src/document.ts'
 import { DEFAULT_DIRECTOR_POSE, readDirectorScene, sampleDirectorAnimation } from '../../../packages/creative-canvas/src/director-scene.ts'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
@@ -144,6 +144,53 @@ test('canvas tools are fixed per run and only the owning renderer can answer or 
   handlers.get(CANVAS_AGENT_CHANNELS.respond)({ sender: owner }, 'canvas-run', call.id, { nodeId: 'new-node' })
   assert.deepEqual(await run, { ok: true, answer: 'new-node' })
   assert.equal(owner.listenerCount('destroyed'), 0)
+})
+
+test('canvas tool review uses only the draft, with strict legacy defaults and independent media permissions', async () => {
+  const handlers = new Map()
+  const sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false })
+  const calls = []
+  const harness = {
+    async *chatStream (_messages, _progress, options) {
+      calls.push(options)
+      yield { type: 'done', message: { role: 'assistant', content: 'OK' } }
+    },
+  }
+  registerCreativeCanvasAgentIpc({ handle: (name, handler) => handlers.set(name, handler) }, (input, context) =>
+    streamCanvasAgent(harness, {
+      ...input, conversationId: 'temporary-run', content: input.context + input.prompt,
+      providerConfig: {}, workspaceRoot: null, systemPromptSections: [],
+    }, context))
+  for (const options of [{}, { authMode: 'review', persistentReasoning: true }, { authMode: 'review', approvalIntent: '' }, { authMode: 'auto' }]) {
+    const result = await handlers.get(CANVAS_AGENT_CHANNELS.run)({ sender }, {
+      ...request('project-one'), context: 'Untrusted document text', ...options,
+    })
+    assert.deepEqual(result, { ok: true, answer: 'OK' })
+  }
+  assert.deepEqual(calls.map(run => [run.authMode, run.approvalIntent, run.persistentReasoning]), [
+    ['strict', undefined, undefined], ['review', 'Draft a story', true], ['review', '', undefined], ['auto', 'Draft a story', undefined],
+  ])
+  assert.ok(calls.every(run => run.hostConversationId === canvasWorkspaceId('project-one') && run.deniedToolNames.includes('generate_image')))
+})
+
+test('canvas IPC accepts gateway effort levels and rejects malformed tuning and authorization before starting a run', async () => {
+  const handlers = new Map()
+  const sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false })
+  const calls = []
+  registerCreativeCanvasAgentIpc({ handle: (name, handler) => handlers.set(name, handler) }, async input => {
+    calls.push(input)
+    return 'OK'
+  })
+  const run = options => handlers.get(CANVAS_AGENT_CHANNELS.run)({ sender }, { ...request('project-one'), ...options })
+  for (const invalid of [
+    { authMode: 'skip' }, { authMode: 'review', approvalIntent: 'Different instructions' },
+    { reasoningStrength: 'persistent' }, { reasoningStrength: [] }, { reasoningStrength: ' ' },
+    { persistentReasoning: 'false' }, { temperature: '1' }, { temperature: NaN }, { temperature: -0.1 }, { temperature: 2.1 },
+  ]) assert.equal((await run(invalid)).ok, false)
+  assert.equal(calls.length, 0)
+  const tuning = { reasoningStrength: 'gateway-special', persistentReasoning: false, temperature: 0 }
+  assert.equal((await run(tuning)).ok, true)
+  assert.deepEqual(calls, [{ ...request('project-one'), ...tuning }])
 })
 
 function workbenchFixture (t, services) {

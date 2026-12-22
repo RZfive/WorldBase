@@ -21,16 +21,22 @@ import { findGroupMentionQuery, normalizeMentionToken } from '../../../../shared
 import { copyTextToClipboard } from '../export-utils'
 import ImageLightbox from '../media/ImageLightbox.vue'
 import EmojiPicker from './EmojiPicker.vue'
+import ProviderModelDropdown from './ProviderModelDropdown.vue'
 import SteeringQueue from './SteeringQueue.vue'
 import { acknowledgeSteering, beginSteering, dismissSteering, steeringItems, type SteeringEntry } from '../panel/steering-queue'
 import { removeSelectionQuote, SELECTION_QUOTE_TAG_PATTERN } from '../panel/selection-quote-state'
 import { removeWebQuote, WEB_QUOTE_TAG_PATTERN } from '../panel/web-quote-state'
 import { PLUGIN_TASK_TAG_PATTERN, removePluginTask } from '../panel/plugin-task-state'
-import type { AIExecutionAuthMode, AuthRequestPayload, GroupMentionHint, PendingAttachment } from '../panel/types'
+import type { AIExecutionAuthMode, AuthRequestPayload, GroupMentionHint, PendingAttachment, ReasoningChoice } from '../panel/types'
 import type { RoomLocalWorker } from '../../../../shared/local-agent-types'
 import type { GalleryImage } from '../types'
 import { boundedAttachments } from '../panel/attachment-utils'
 import { createComposerAttachments, type AttachmentPolicy } from '../panel/attachment-state'
+
+type ComposerModelPicker = Pick<InstanceType<typeof ProviderModelDropdown>['$props'],
+  'providers' | 'activeProviderId' | 'selectedModel' | 'title' | 'disabled' | 'showTuning' |
+  'reasoningStrength' | 'reasoningEffortOptions' | 'persistentReasoning' | 'temperature' | 'providerDefaultTemperature'
+>
 
 interface DocumentTagChip {
   whole: boolean
@@ -106,7 +112,11 @@ const props = withDefaults(defineProps<{
   uploadFeedback?: string
   workspaceVisible?: boolean
   sideChat?: boolean
+  modelPicker?: ComposerModelPicker
+  /** Embedded editors opt into the shared approval menu by supplying an execution mode. */
   authMode?: AIExecutionAuthMode
+  authDisabled?: boolean
+  authModeHints?: Partial<Record<AIExecutionAuthMode, string>>
   computerUseEnabled?: boolean
   computerUsePendingGrant?: boolean
   computerUseRunning?: boolean
@@ -128,8 +138,7 @@ const props = withDefaults(defineProps<{
   targetProjectId?: string | null
 }>(), {
   pendingImages: () => [],
-  pendingFiles: () => [],
-  authMode: 'strict'
+  pendingFiles: () => []
 })
 
 const emit = defineEmits<{
@@ -144,6 +153,10 @@ const emit = defineEmits<{
   (e: 'removeFile', id: string): void
   (e: 'toggleWorkspace'): void
   (e: 'openProject', projectId: string): void
+  (e: 'selectProviderModel', selection: { providerId: string; model: string }): void
+  (e: 'update:reasoning-strength', value: ReasoningChoice): void
+  (e: 'update:temperature', value: number | null): void
+  (e: 'update:picker-open', value: boolean): void
   (e: 'update:auth-mode', value: AIExecutionAuthMode): void
   (e: 'toggleComputerUse'): void
   (e: 'toggleSkillPicker'): void
@@ -205,7 +218,13 @@ function setSkillPickerOpen(open: boolean) {
 const inputFocused = ref(false)
 const pageInteractive = usePageInteraction()
 const isGroupChat = computed(() => Boolean(props.isGroupConversation || props.onlineGroupMode))
+const showAuthPicker = computed(() => !isGroupChat.value && (!props.embedded || props.authMode !== undefined))
+const showModelPicker = computed(() => !isGroupChat.value && !!props.modelPicker)
 const authPickerOpen = ref(false)
+const modelPickerOpen = ref(false)
+const pickerOpen = computed(() => modelPickerOpen.value || authPickerOpen.value)
+watch(pickerOpen, value => emit('update:picker-open', value), { flush: 'sync' })
+watch([showAuthPicker, () => props.authDisabled], () => { authPickerOpen.value = false })
 const emojiPickerOpen = ref(false)
 let emojiSelection = { start: 0, end: 0 }
 function captureEmojiSelection() {
@@ -230,7 +249,7 @@ const hasMultilineDraft = ref(false)
 let composerResizeObserver: ResizeObserver | null = null
 let composerMeasureFrame = 0
 let lastComposerWidth = -1
-const composerExpanded = computed(() => props.forceExpanded || props.computerUseEnabled || composerFocused.value || inputFocused.value || emojiPickerOpen.value || authPickerOpen.value
+const composerExpanded = computed(() => props.forceExpanded || props.computerUseEnabled || composerFocused.value || inputFocused.value || emojiPickerOpen.value || pickerOpen.value
   || (hasSkills.value && props.showSkillPicker) || hasMultilineDraft.value
   || Boolean(props.replyPreview) || attachmentsView.pendingFiles.length > 0 || attachmentsView.pendingImages.length > 0 || dragActive.value)
 watch(() => props.isLoading, loading => {
@@ -257,7 +276,7 @@ function handleComposerFocusOut(event: FocusEvent) {
 function handleToolbarPointerDown(event: PointerEvent) {
   // The popovers live outside the composer. Put focus back before dismissal
   // so the tools don't become inert between pointerdown and click.
-  if ((props.forceExpanded || props.showSkillPicker || emojiPickerOpen.value || authPickerOpen.value) && !(event.target as Element).closest('[aria-expanded="true"]')) {
+  if ((props.forceExpanded || props.showSkillPicker || emojiPickerOpen.value || pickerOpen.value) && !(event.target as Element).closest('[aria-expanded="true"]')) {
     handleFocusComposerRequest()
   }
 }
@@ -359,7 +378,8 @@ const authModes = {
   review: { icon: Bot, label: 'chatUi.authModeReview', hint: 'chatUi.reviewAuthTooltip' },
   auto: { icon: Zap, label: 'chatUi.authModeAuto', hint: 'chatUi.autoAuthTooltip' }
 } as const
-const currentAuthMode = computed(() => authModes[props.authMode] ?? authModes.strict)
+const authMode = computed(() => props.authMode ?? 'strict')
+const currentAuthMode = computed(() => authModes[authMode.value] ?? authModes.strict)
 const authButtonLabel = computed(() => [
   t('chatUi.authModeTitle'), t(currentAuthMode.value.label),
   props.authReviewStatus === 'reviewing' ? t('chatUi.authReviewing')
@@ -374,7 +394,7 @@ function focusCurrentAuthMode(event: Event) {
 }
 
 function selectAuthMode(mode: AIExecutionAuthMode) {
-  if (!pageInteractive.value || !authPickerOpen.value) return
+  if (!pageInteractive.value || props.authDisabled || !authPickerOpen.value) return
   authPickerOpen.value = false
   if (mode !== props.authMode) emit('update:auth-mode', mode)
   nextTick(handleFocusComposerRequest)
@@ -552,7 +572,7 @@ defineExpose({
 const showSteerButton = computed(() => canSteer.value && Boolean(plainDraftText.value.trim()))
 const primaryActionLabel = computed(() => props.isLoading
   ? t('chatUi.stopGenerating')
-  : props.isSending ? t('onlineGroups.sending')
+  : props.isSending ? t('chatUi.sending')
   : attachmentsView.isUploadingFiles ? t('chatUi.processingFiles') : props.sendLabel || t('chatUi.send'))
 
 function restoreSteering (entry: SteeringEntry) {
@@ -1214,7 +1234,8 @@ onUnmounted(() => {
 <template>
   <div ref="composerRootRef" class="chat-input"
     :class="{ 'is-embedded': embedded, 'no-leading': !acceptsAttachments, 'has-trailing': !!$slots.trailing,
-      'no-tools': embedded && !$slots['execution-controls'], 'is-expanded': composerExpanded, 'is-multiline': hasMultilineDraft, 'has-steer': showSteerButton }"
+      'no-tools': embedded && !$slots['execution-controls'] && !showModelPicker && !showAuthPicker,
+      'has-model-picker': showModelPicker, 'is-expanded': composerExpanded, 'is-multiline': hasMultilineDraft, 'has-steer': showSteerButton }"
     :data-composer-state="composerState"
     :style="{ '--composer-expanded-width': expandedComposerWidth ? `${expandedComposerWidth}px` : undefined, '--composer-textarea-height': `${composerTextareaHeight}px` }"
     @focusin="handleComposerFocusIn" @focusout="handleComposerFocusOut">
@@ -1437,33 +1458,6 @@ onUnmounted(() => {
               <span class="composer-action-label">{{ t('chatUi.computerUseAction') }}</span>
               <span v-if="computerUseStatus" class="computer-use-status">{{ computerUseStatus }}</span>
             </UiButton>
-            <Popover v-if="!embedded && !isGroupChat && pageInteractive" v-model:open="authPickerOpen">
-              <PopoverTrigger as-child>
-                <UiButton variant="ghost" size="sm" class="action-btn state-pill auth-mode-btn" type="button"
-                  :aria-label="authButtonLabel" :aria-description="t(currentAuthMode.hint)" :title="authButtonLabel">
-                  <Clock3 v-if="waitingForAuth" class="auth-pending" aria-hidden="true" />
-                  <component v-else :is="currentAuthMode.icon" aria-hidden="true" />
-                  <span class="auth-mode-label">{{ t(currentAuthMode.label) }}</span>
-                  <ChevronDown class="auth-mode-chevron" aria-hidden="true" />
-                </UiButton>
-              </PopoverTrigger>
-              <PopoverContent side="top" align="end" :side-offset="composerTextareaHeight + 12" :collision-padding="12"
-                update-position-strategy="always" :aria-label="t('chatUi.authModeTitle')"
-                class="composer-auth-dropdown z-[6000] w-[320px] max-h-(--reka-popover-content-available-height) overflow-y-auto p-1.5"
-                @open-auto-focus="focusCurrentAuthMode" @close-auto-focus.prevent @escape-key-down="nextTick(handleFocusComposerRequest)">
-                <strong class="auth-mode-title">{{ t('chatUi.authModeTitle') }}</strong>
-                <UiButton v-for="(option, mode) in authModes" :key="mode" variant="ghost" size="row" type="button"
-                  class="auth-mode-option" :data-mode="mode" :aria-pressed="props.authMode === mode"
-                  @click="selectAuthMode(mode)">
-                  <component :is="option.icon" aria-hidden="true" />
-                  <span>
-                    <strong>{{ t(option.label) }}</strong>
-                    <span class="auth-mode-hint">{{ t(option.hint) }}</span>
-                  </span>
-                  <Check v-if="props.authMode === mode" aria-hidden="true" />
-                </UiButton>
-              </PopoverContent>
-            </Popover>
           </slot>
           <!-- In an online group this also names people: whoever is @-named
                sees it in the chat list. -->
@@ -1484,6 +1478,41 @@ onUnmounted(() => {
               <AtSign aria-hidden="true" />
             </UiButton>
           </template>
+          <Popover v-if="showAuthPicker && pageInteractive" v-model:open="authPickerOpen">
+            <PopoverTrigger as-child>
+              <UiButton variant="ghost" size="sm" class="action-btn state-pill auth-mode-btn" type="button" :disabled="authDisabled"
+                :aria-label="authButtonLabel" :aria-description="authModeHints?.[authMode] || t(currentAuthMode.hint)" :title="authButtonLabel">
+                <Clock3 v-if="waitingForAuth" class="auth-pending" aria-hidden="true" />
+                <component v-else :is="currentAuthMode.icon" aria-hidden="true" />
+                <span class="auth-mode-label">{{ t(currentAuthMode.label) }}</span>
+                <ChevronDown class="auth-mode-chevron" aria-hidden="true" />
+              </UiButton>
+            </PopoverTrigger>
+            <PopoverContent side="top" align="end" :side-offset="6" :collision-padding="12"
+              update-position-strategy="always" :aria-label="t('chatUi.authModeTitle')"
+              class="composer-auth-dropdown data-[state=closed]:pointer-events-none z-[6000] w-[320px] max-h-(--reka-popover-content-available-height) overflow-y-auto p-1.5"
+              @open-auto-focus="focusCurrentAuthMode" @close-auto-focus.prevent @escape-key-down="nextTick(handleFocusComposerRequest)">
+              <strong class="auth-mode-title">{{ t('chatUi.authModeTitle') }}</strong>
+              <UiButton v-for="(option, mode) in authModes" :key="mode" variant="ghost" size="row" type="button"
+                class="auth-mode-option" :data-mode="mode" :aria-pressed="authMode === mode"
+                @click="selectAuthMode(mode)">
+                <component :is="option.icon" aria-hidden="true" />
+                <span>
+                  <strong>{{ t(option.label) }}</strong>
+                  <span class="auth-mode-hint">{{ authModeHints?.[mode] || t(option.hint) }}</span>
+                </span>
+                <Check v-if="authMode === mode" aria-hidden="true" />
+              </UiButton>
+              <slot name="approval-options" />
+            </PopoverContent>
+          </Popover>
+          <div v-if="showModelPicker && modelPicker && pageInteractive" class="composer-model">
+            <ProviderModelDropdown :key="conversationId ?? ''" composer v-bind="modelPicker"
+              @update:open="modelPickerOpen = $event"
+              @select="emit('selectProviderModel', $event)"
+              @update:reasoning-strength="emit('update:reasoning-strength', $event)"
+              @update:temperature="emit('update:temperature', $event)" />
+          </div>
         </div>
         <div v-if="$slots.trailing" class="composer-trailing"><slot name="trailing" /></div>
         <UiButton v-if="showSteerButton" variant="default" size="icon"
@@ -2037,18 +2066,6 @@ onUnmounted(() => {
   background: var(--chat-input-control-border);
 }
 
-.composer-tools :deep(.provider-model-trigger[data-slot='button']) {
-  margin-left: auto;
-  min-width: 0;
-  max-width: min(100%, 220px);
-  height: 32px;
-  padding: 0 7px;
-  background: transparent;
-}
-.composer-tools :deep(.provider-model-trigger[data-slot='button']:is(:hover, .open)) {
-  background: var(--ui-field-hover);
-}
-
 .input-actions .action-btn:not(.send-btn),
 .composer-tools :deep(.emoji-trigger) {
   border-radius: var(--ui-radius-sm);
@@ -2104,6 +2121,14 @@ onUnmounted(() => {
   color: var(--ui-online-badge-text);
 }
 .auth-mode-btn { margin-left: auto; min-width: 0; flex-shrink: 1; }
+.has-model-picker .auth-mode-btn { margin-left: 0; flex: none; }
+.composer-model {
+  display: flex;
+  justify-content: flex-end;
+  flex: 1 1 0;
+  min-width: 0;
+  margin-left: auto;
+}
 .auth-mode-label { overflow: hidden; text-overflow: ellipsis; }
 .input-actions .state-pill .auth-mode-chevron { width: 13px; height: 13px; }
 .auth-mode-btn[data-state=open] .auth-mode-chevron { transform: rotate(180deg); }
@@ -2161,6 +2186,28 @@ onUnmounted(() => {
   font-variant-numeric: tabular-nums;
   line-height: 16px;
   border-radius: var(--ui-radius-xs);
+}
+
+/* Keep the selected model readable before shortening the standalone tool row. */
+@container composer-tools (max-width: 600px) {
+  .has-model-picker .composer-action-label { display: none; }
+  .has-model-picker .input-actions .state-pill { padding-inline: 6px; gap: 4px; }
+}
+@container composer-tools (max-width: 440px) {
+  .has-model-picker .tool-separator,
+  .has-model-picker .computer-use-btn:not(.needs-access, [aria-pressed=true]) .computer-use-status { display: none; }
+}
+@container composer-tools (max-width: 360px) {
+  .has-model-picker .auth-mode-label, .has-model-picker .skill-count { display: none; }
+}
+@container composer-tools (max-width: 285px) {
+  .has-model-picker .input-actions .state-pill { padding-inline: 4px; gap: 3px; }
+  .has-model-picker .auth-mode-chevron { display: none; }
+}
+@container composer-tools (max-width: 225px) {
+  .has-model-picker .computer-use-btn.needs-access svg,
+  .has-model-picker .computer-use-btn:not(.needs-access) .computer-use-status { display: none; }
+  .has-model-picker .computer-use-status { max-width: 44px; overflow: hidden; text-overflow: ellipsis; }
 }
 
 /* Base breakpoints on space left after reserving attachment and send/stop. */

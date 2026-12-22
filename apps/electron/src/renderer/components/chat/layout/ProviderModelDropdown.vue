@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
+import { usePageInteraction } from '../../ui/page-interaction'
 import UiButton from '../../ui/button/Button.vue'
 import ModelTuningBar, { effortLabel } from './ModelTuningBar.vue'
 import { Check, ChevronDown, Infinity as InfinityIcon, Zap } from '@lucide/vue'
 import type { ReasoningChoice, ReasoningStrength } from '../panel/types'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 interface ProviderItem {
@@ -21,6 +22,8 @@ const props = withDefaults(defineProps<{
   title?: string
   automaticLabel?: string
   disabled?: boolean
+  /** Text trigger in the expanded chat toolbar. */
+  composer?: boolean
   /** Show the model tuning section (reasoning strength / temperature). */
   showTuning?: boolean
   reasoningStrength?: ReasoningStrength
@@ -52,10 +55,14 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const panelId = useId()
+const pageInteractive = usePageInteraction()
 
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const open = ref(false)
 watch(open, value => emit('update:open', value), { flush: 'sync' })
+watch([pageInteractive, () => props.disabled, () => props.providers.length], ([interactive, disabled, count]) => {
+  if (props.composer && (!interactive || disabled || !count)) open.value = false
+})
 const expandedProviderId = ref('')
 const panelRef = ref<HTMLElement | null>(null)
 const modelListRef = ref<HTMLElement | null>(null)
@@ -156,11 +163,12 @@ const combinedLabel = computed(() => {
 const viewportRevision = ref(0)
 function updateViewport () { viewportRevision.value++ }
 
-// The header panel grows down from its controls. Other pickers can open
-// upwards, so keep their rows stable when hovering across providers.
+// Freeze the height of the upward-opening list while navigating providers.
+// Otherwise hovering over a shorter list moves its rows out from under the pointer.
+const initialModelCount = ref(0)
 const listHeight = computed(() => {
-  const modelCount = props.showTuning ? currentExpandedProvider.value?.models.length ?? 0
-    : Math.max(...props.providers.map(provider => provider.models.length))
+  const modelCount = !props.showTuning ? Math.max(...props.providers.map(provider => provider.models.length))
+    : props.composer ? initialModelCount.value : currentExpandedProvider.value?.models.length ?? 0
   return Math.min(7, Math.max(1, props.providers.length, modelCount)) * MODEL_ROW_HEIGHT + 10
 })
 const panelStyle = computed(() => {
@@ -175,7 +183,10 @@ const panelStyle = computed(() => {
   const left = Math.max(pad, Math.min(anchor, window.innerWidth - width - pad))
   const below = window.innerHeight - rect.bottom - pad - gap
   const above = rect.top - pad - gap
-  const placeAbove = below < listHeight.value + (props.showTuning ? 46 : 0) && above > below
+  const height = listHeight.value + (props.showTuning ? 45 : 0) + (props.automaticLabel ? 36 : 0) + 2
+  const placeAbove = props.composer
+    ? above >= height || above > below
+    : below < height && above > below
   return {
     position: 'fixed' as const,
     left: left + 'px',
@@ -205,6 +216,7 @@ function toggleOpen (event: MouseEvent) {
   open.value = !open.value
   if (open.value) {
     expandedProviderId.value = resolvedSelectedProvider.value?.id || props.providers[0]?.id || ''
+    initialModelCount.value = currentExpandedProvider.value?.models.length ?? 0
     nextTick(() => {
       scrollCurrentIntoView()
       if (event.detail === 0) {
@@ -240,8 +252,9 @@ function selectModel (providerId: string, model: string) {
 function handlePanelKeydown (e: KeyboardEvent) {
   if (open.value && e.key === 'Escape') {
     e.preventDefault()
+    if (props.composer) e.stopPropagation()
     open.value = false
-    triggerRef.value?.focus()
+    triggerRef.value?.focus({ preventScroll: true })
   }
 }
 
@@ -262,16 +275,34 @@ const triggerTitle = computed(() => {
 })
 watch([open, currentLevel, () => props.activeProviderId, () => props.selectedModel], updateViewport, { flush: 'post' })
 
+// The toolbar animates into place and may move with a canvas node or split pane
+// without a window resize. Only track the anchor while its portal is visible.
+watch(open, (visible, _, cleanup) => {
+  if (!visible || !props.composer) return
+  let last: DOMRect | undefined
+  let frame: number
+  function trackAnchor () {
+    const rect = triggerRef.value?.getBoundingClientRect()
+    if (!rect?.width) {
+      open.value = false
+      return
+    }
+    if (rect.top !== last?.top || rect.right !== last.right || rect.left !== last.left || rect.bottom !== last.bottom) {
+      last = rect
+      updateViewport()
+    }
+    frame = window.requestAnimationFrame(trackAnchor)
+  }
+  frame = window.requestAnimationFrame(trackAnchor)
+  cleanup(() => window.cancelAnimationFrame(frame))
+})
+
 function scrollCurrentIntoView () {
   const selectedProvider = panelRef.value?.querySelector<HTMLElement>('.provider-model-provider.selected')
   selectedProvider?.scrollIntoView({ block: 'nearest' })
 }
 
 function onDocumentPointerDown (e: MouseEvent) {
-  if (!open.value) {
-    return
-  }
-
   const target = e.target as HTMLElement
   if (triggerRef.value?.contains(target)) {
     return
@@ -280,25 +311,41 @@ function onDocumentPointerDown (e: MouseEvent) {
     return
   }
 
+  // Commit a typed temperature before unmounting its native number field.
+  if (props.composer) panelRef.value?.querySelector<HTMLInputElement>('input[type="number"]:focus')?.blur()
   open.value = false
 }
 
-onMounted(() => {
-  document.addEventListener('pointerdown', onDocumentPointerDown, true)
+// Enter and Escape inside the temperature field blur it to commit/cancel the
+// edit. The next Escape should still close the picker, even with focus on body.
+function onDocumentKeydown (event: KeyboardEvent) {
+  if (event.target === document.body && !event.defaultPrevented) handlePanelKeydown(event)
+}
+
+watch(open, (visible, _, cleanup) => {
+  if (!visible) return
+  // Let the composer focus the next toolbar control before closing the portal.
+  const capture = !props.composer
+  document.addEventListener('pointerdown', onDocumentPointerDown, capture)
+  if (props.composer) document.addEventListener('keydown', onDocumentKeydown)
   window.addEventListener('resize', updateViewport)
+  cleanup(() => {
+    document.removeEventListener('pointerdown', onDocumentPointerDown, capture)
+    document.removeEventListener('keydown', onDocumentKeydown)
+    window.removeEventListener('resize', updateViewport)
+  })
 })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('pointerdown', onDocumentPointerDown, true)
-  window.removeEventListener('resize', updateViewport)
+  if (props.composer && open.value) emit('update:open', false)
 })
 </script>
 
 <template>
-  <UiButton as-child variant="secondary" size="sm"><button
+  <UiButton as-child :variant="composer ? 'ghost' : 'secondary'" size="sm"><button
     ref="triggerRef"
     class="provider-model-trigger"
-    :class="{ open, 'has-tuning': showTuning }"
+    :class="{ open, 'is-composer': composer, 'has-tuning': showTuning && !composer }"
     type="button"
     :disabled="disabled || providers.length === 0"
     :title="triggerTitle"
@@ -309,11 +356,13 @@ onBeforeUnmount(() => {
     @click="toggleOpen"
     @keydown.esc="handlePanelKeydown"
   >
-    <span class="provider-model-value">{{ showTuning && selectedModel ? selectedModel : combinedLabel }}</span>
-    <span v-if="showTuning && selectedModel && resolvedSelectedProvider" class="provider-model-source">{{ resolvedSelectedProvider.name }}</span>
+    <span class="provider-model-value">{{ (composer || showTuning) && selectedModel ? selectedModel : combinedLabel }}</span>
+    <span v-if="!composer && showTuning && selectedModel && resolvedSelectedProvider" class="provider-model-source">{{ resolvedSelectedProvider.name }}</span>
     <span v-if="showTuning && !isGroupConversation" class="provider-model-effort">
-      <InfinityIcon v-if="isPersistent" class="size-4" aria-hidden="true" />
-      <Zap v-else class="size-3.5" aria-hidden="true" />{{ effortLabel(currentLevel) }}
+      <template v-if="!composer">
+        <InfinityIcon v-if="isPersistent" class="size-4" aria-hidden="true" />
+        <Zap v-else class="size-3.5" aria-hidden="true" />
+      </template>{{ effortLabel(currentLevel) }}
     </span>
     <ChevronDown class="provider-model-caret size-3.5" aria-hidden="true" />
   </button></UiButton>
@@ -431,7 +480,6 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 
-/* The chat trigger stays a single target, including the live effort readout. */
 .provider-model-trigger.has-tuning {
   max-width: 100%;
   height: 28px;
@@ -469,6 +517,27 @@ onBeforeUnmount(() => {
   border-left: 1px solid var(--ui-stroke);
   color: var(--ui-accent-ink);
   line-height: 14px;
+}
+
+.provider-model-trigger.is-composer {
+  flex: 0 1 auto;
+  max-width: 100%;
+  height: 32px;
+  padding-inline: 6px;
+  gap: 5px;
+  color: var(--ui-ink);
+  border-radius: var(--ui-radius-sm);
+}
+.provider-model-trigger.is-composer:is(:hover, .open) {
+  background: var(--ui-field-hover);
+}
+.is-composer .provider-model-effort {
+  display: block;
+  max-width: 50%;
+  padding: 0;
+  border: 0;
+  color: var(--ui-muted);
+  @apply truncate text-ui-caption font-normal;
 }
 
 .provider-model-caret {

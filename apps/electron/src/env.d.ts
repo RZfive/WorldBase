@@ -775,6 +775,7 @@ interface AIProviderConfig {
   audioAdapter?: import('./shared/generation-models.js').AudioGenerationAdapter
   activeModel: string
   enableThinking?: boolean
+  temperature?: number
   templateId?: string
   links?: import('./shared/provider-templates.js').ProviderTemplateLinks
 }

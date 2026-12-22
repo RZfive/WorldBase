@@ -3328,7 +3328,7 @@ export function setupIPC (): void {
     if (!requestWindow || requestWindow.isDestroyed()) throw new Error('No active window for the canvas Agent.')
     const validatedImages = validateQuickAskImages(request.images)
     if (!validatedImages.ok) throw new Error(validatedImages.error)
-    const providerConfig = resolveProviderConfig(request.providerId, request.model, 'max')
+    const providerConfig = resolveProviderConfig(request.providerId, request.model, request.reasoningStrength ?? 'max', request.temperature)
     if (!providerConfig || !settingsStore?.getProviders().enabledProviderIds.includes(providerConfig.providerId) ||
         (request.providerId && request.providerId !== providerConfig.providerId)) throw new Error(t('mainDialog.providerNotFound'))
     if (!providerConfig.apiKey) throw new Error(t('mainDialog.providerApiKeyMissing'))
@@ -3345,6 +3345,7 @@ export function setupIPC (): void {
       try {
         const reply = await streamCanvasAgent(harness, {
           conversationId, projectId: request.projectId, content, providerConfig, workspaceRoot: workspace.root,
+          authMode: request.authMode, approvalIntent: request.approvalIntent, persistentReasoning: request.persistentReasoning,
           systemPromptSections: [MODEL_SETTINGS_STORAGE_PROMPT, MODEL_CALIBRATION_PROMPT, ...(workspacePrompt ? [workspacePrompt] : [])],
         }, { tools: [...tools, modelCalibrationTool(providerConfig, signal, publishCalibratedProviders, false)], signal, publish })
         clearModelFailure(providerConfig)

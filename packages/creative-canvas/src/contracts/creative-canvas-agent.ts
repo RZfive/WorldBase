@@ -20,6 +20,14 @@ export interface CanvasAgentRequest {
   referencedIds?: string[]
   providerId?: string
   model?: string
+  /** Fixed effort, including provider-declared levels. Persistent mode is separate. */
+  reasoningStrength?: string
+  persistentReasoning?: boolean
+  temperature?: number
+  /** Agent tool authorization is independent of the project's media generation permission. */
+  authMode?: 'strict' | 'review' | 'auto'
+  /** Defaults to the typed prompt. Send an empty string for attachment-only turns. */
+  approvalIntent?: string
   context: string
   images?: string[]
 }

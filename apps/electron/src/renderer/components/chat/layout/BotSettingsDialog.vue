@@ -18,10 +18,9 @@ import ModelTuningBar from './ModelTuningBar.vue'
 import BotAcceptanceChecksSection from './BotAcceptanceChecksSection.vue'
 import BotTriggersSection from './BotTriggersSection.vue'
 import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
-import { botSettings, type BotSettings } from '../panel/bot-settings'
-import { normalizeReasoningEffortLevel, normalizeTemperatureSetting, resolveModelStrength } from '../../../../shared/reasoning-effort'
-import type { ReasoningStrength } from '../panel/types'
-import { languageModels, type GenerationCapabilities } from '../../../../shared/generation-models'
+import { botModelTuning, botSettings, type BotModelProvider, type BotSettings } from '../panel/bot-settings'
+import { normalizeReasoningEffortLevel, normalizeTemperatureSetting } from '../../../../shared/reasoning-effort'
+import { languageModels } from '../../../../shared/generation-models'
 import type { BotWorkspaceInfo } from '../../../../shared/bot-workspace'
 import type {
   BotAcceptanceCheck,
@@ -32,27 +31,10 @@ import type {
   BotJsonEqualsCheck
 } from '../../../../shared/bot-acceptance-types'
 
-interface ProviderSummary {
-  id: string
-  name: string
-  models: string[]
-  activeModel?: string
-}
-
-interface ProviderConfigLike extends ProviderSummary {
-  temperature?: number
-  modelCapabilities?: Record<string, GenerationCapabilities & {
-    reasoningEfforts?: string[]
-    defaultReasoningEffort?: string
-    reasoningEffort?: string
-    allowedReasoningEfforts?: string[]
-  }>
-}
-
 const props = defineProps<{
   value: Partial<LongTermGoalDefinition>
   running?: boolean
-  providers?: ProviderSummary[]
+  providers?: BotModelProvider[]
   activeProviderId?: string
   selectedModel?: string
   save: (changes: BotSettings) => Promise<void>
@@ -157,7 +139,7 @@ interface Entry {
 const entries = ref<Partial<Record<ListKey, Entry[]>>>({})
 const loading = ref<Partial<Record<ListKey, boolean>>>({})
 const failed = ref<Partial<Record<ListKey, boolean>>>({})
-const providerConfigs = ref<ProviderConfigLike[]>([])
+const providerConfigs = ref<BotModelProvider[]>([])
 const goalId = computed(() => typeof props.value?.id === 'string' ? props.value.id.trim() : '')
 const workspace = ref<BotWorkspaceInfo | null>(null)
 const workspaceLoading = ref(false)
@@ -180,7 +162,7 @@ const workspaceRows = computed<Array<{ entry: WorkspaceEntry; depth: number }>>(
 })
 let alive = true
 onBeforeUnmount(() => { alive = false })
-const modelProviders = computed<ProviderSummary[]>(() => {
+const modelProviders = computed<BotModelProvider[]>(() => {
   if (providerConfigs.value.length) {
     return providerConfigs.value.map(({ id, name, models, activeModel }) => ({ id, name, models, activeModel }))
   }
@@ -204,30 +186,20 @@ const selectedModelId = computed(() => {
   if (available(props.selectedModel)) return props.selectedModel as string
   return provider?.activeModel || provider?.models[0] || ''
 })
-const currentProviderConfig = computed(() => providerConfigs.value.find(item => item.id === selectedProviderId.value))
-const currentModelCaps = computed(() => currentProviderConfig.value?.modelCapabilities?.[selectedModelId.value])
-const strengthView = computed(() => resolveModelStrength(currentModelCaps.value, {
-  remembered: draft.value.reasoningEffort || undefined,
-  current: draft.value.reasoningEffort || 'max'
-}))
-const effectiveStrength = computed(() => strengthView.value.active as ReasoningStrength)
-const reasoningLevels = computed(() => strengthView.value.levels)
-const defaultTemperature = computed(() => {
-  const value = currentProviderConfig.value?.temperature
-  return typeof value === 'number' && Number.isFinite(value) ? Math.min(2, Math.max(0, value)) : 0.3
-})
+const tuning = computed(() => botModelTuning(
+  (providerConfigs.value.length ? providerConfigs.value : modelProviders.value).find(item => item.id === selectedProviderId.value),
+  selectedModelId.value, draft.value.reasoningEffort
+))
+const effectiveStrength = computed(() => tuning.value.reasoningStrength ?? 'max')
+const reasoningLevels = computed(() => tuning.value.reasoningEffortOptions)
+const defaultTemperature = computed(() => tuning.value.providerDefaultTemperature)
 const temperatureValue = computed(() => draft.value.temperature ?? defaultTemperature.value)
 
 function selectProviderModel (payload: { providerId: string; model: string }): void {
   if (saving.value) return
   draft.value.providerId = payload.providerId || null
   draft.value.modelId = payload.model || null
-  const provider = providerConfigs.value.find(item => item.id === payload.providerId)
-  const view = resolveModelStrength(provider?.modelCapabilities?.[payload.model], {
-    remembered: draft.value.reasoningEffort || undefined,
-    current: draft.value.reasoningEffort || 'max'
-  })
-  draft.value.reasoningEffort = normalizeReasoningEffortLevel(view.active) ?? null
+  draft.value.reasoningEffort = tuning.value.reasoningStrength ?? null
 }
 
 function setReasoningStrength (value: string): void {
@@ -338,7 +310,7 @@ onMounted(() => {
     try {
       const api = window.electronAPI as unknown as {
         getProviders?: () => Promise<{
-          providers?: ProviderConfigLike[]
+          providers?: BotModelProvider[]
           enabledProviderIds?: string[]
           activeProviderId?: string
         }>

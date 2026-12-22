@@ -6,6 +6,21 @@ import type {
   ProvidersConfig
 } from './types'
 import { languageModels } from '../../../../shared/generation-models'
+import { resolveModelStrength, supportsPersistentReasoning } from '../../../../shared/reasoning-effort'
+
+/** Use the same declared levels and persistent-mode eligibility in every composer. */
+export function composerReasoning (
+  provider: Pick<ProviderOption, 'modelCapabilities' | 'enableThinking' | 'apiProtocol' | 'detectedApiProtocol'> | undefined,
+  model: string,
+  current = 'max',
+  allowPersistent = true
+) {
+  const caps = provider?.modelCapabilities?.[model]
+  const { active, levels: choices } = resolveModelStrength(caps, { current })
+  if (allowPersistent && provider?.enableThinking === true && caps?.persistentReasoning === true &&
+    supportsPersistentReasoning(model, provider.apiProtocol || provider.detectedApiProtocol)) choices.push('persistent')
+  return { active, choices }
+}
 
 export function languageProvider (provider: ProviderOption): ProviderOption {
   const models = languageModels(provider)

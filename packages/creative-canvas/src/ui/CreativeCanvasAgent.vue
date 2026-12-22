@@ -117,10 +117,9 @@ const COPY = {
     pickerClose: '关闭节点搜索',
     promptLabel: '给创作助手的指令',
     contextBadge: '安全上下文',
-    permission: '生成权限',
-    permissionDescription: '审核：生成前确认一次。自动：无需确认，直接生成。',
-    review: '审核',
-    auto: '自动',
+    permission: '媒体生成',
+    review: '生成前确认',
+    auto: '自动生成',
     preparing: '正在准备请求…',
     planning: '正在处理…',
     move: '拖动或用方向键移动',
@@ -170,10 +169,9 @@ const COPY = {
     pickerClose: 'Close node search',
     promptLabel: 'Instruction for the creative assistant',
     contextBadge: 'Safe context',
-    permission: 'Generation permission',
-    permissionDescription: 'Review: confirm once before generation. Auto: generate without asking.',
-    review: 'Review',
-    auto: 'Auto',
+    permission: 'Media generation',
+    review: 'Ask first',
+    auto: 'Generate automatically',
     preparing: 'Preparing request…',
     planning: 'Working…',
     move: 'Drag or use arrow keys to move',
@@ -197,7 +195,7 @@ const COPY = {
 } as const
 
 const { locale } = useI18n()
-const { ui: { CanvasAgentAttention, CanvasTranscriptTurn, ChatInput, UiButton, UiIcon, UiNativeSelect, ProviderModelDropdown } } = useCanvasHost()
+const { ui: { CanvasAgentAttention, CanvasTranscriptTurn, ChatInput, UiButton, UiIcon, ProviderModelDropdown } } = useCanvasHost()
 const isZh = computed(() => locale.value.toLowerCase().startsWith('zh'))
 const copy = computed(() => COPY[isZh.value ? 'zh' : 'en'])
 const kinds = computed(() => KIND_COPY[isZh.value ? 'zh' : 'en'])
@@ -209,7 +207,9 @@ const input = ref<{
   getAttachments: () => { originals: File[]; files: AttachedDocument[] }
   clearAttachments: () => void
 } | null>(null)
-const modelPickerOpen = ref(false)
+const composerPickerOpen = ref(false)
+const generationPickerOpen = ref(false)
+const pickerOpen = computed(() => composerPickerOpen.value || generationPickerOpen.value)
 const prompt = ref('')
 const languageModelValue = ref(props.languageModel)
 const generationModelValue = ref('')
@@ -302,6 +302,7 @@ const workflowPending = computed(() => canStop.value || props.workflow?.state ==
 const canSubmit = computed(() => Boolean(
   props.project && !preparing.value && !workflowPending.value && (!inputTask.value || inputTask.value.canSend()),
 ))
+const generationModes: CanvasAgentPermission[] = ['review', 'auto']
 const permission = computed(() => props.project?.agentPermission ?? DEFAULT_CANVAS_AGENT_PERMISSION)
 const languageModelSelection = computed({
   get: () => languageModelValue.value,
@@ -312,6 +313,39 @@ const languageModelSelection = computed({
 })
 const selectedLanguageModel = computed(() => props.languageModels.find(model => model.value === languageModelSelection.value))
 const languageProviders = computed(() => providersForModels(props.languageModels))
+// Tool permissions start in manual mode for each editor. The project remembers
+// its separate media-generation preference, never an execution permission.
+const authMode = ref<NonNullable<CanvasAgentRequest['authMode']>>('strict')
+const temperature = ref<number | null>(null)
+const efforts = ref(new Map<string, { fixed: string; persistent: boolean }>())
+const modelPicker = computed(() => {
+  const model = selectedLanguageModel.value
+  const previous = model && efforts.value.get(model.value)
+  const choices = model?.tuning?.choices
+  const fixed = previous && (!choices || choices.includes(previous.fixed)) ? previous.fixed : model?.tuning?.active ?? 'max'
+  return {
+    providers: languageProviders.value,
+    activeProviderId: model?.providerId,
+    selectedModel: model?.model,
+    title: model ? copy.value.agentModel : copy.value.noLanguageModels,
+    disabled: preparing.value || inputTask.value?.pending(),
+    // Text-only storyboard and review tasks use their own generation service.
+    showTuning: !!model && !inputTask.value,
+    reasoningStrength: fixed,
+    reasoningEffortOptions: choices,
+    persistentReasoning: !!choices?.includes('persistent') && previous?.persistent !== false,
+    temperature: temperature.value,
+    providerDefaultTemperature: model?.providerDefaultTemperature,
+  }
+})
+
+function changeReasoning (level: string) {
+  const model = selectedLanguageModel.value
+  if (!model || (model.tuning && !model.tuning.choices.includes(level))) return
+  const persistent = level === 'persistent'
+  efforts.value.set(model.value, { fixed: persistent ? modelPicker.value.reasoningStrength : level, persistent })
+}
+
 const workflowStatus = computed(() => {
   const run = props.workflow
   if (!run) return ''
@@ -390,6 +424,9 @@ watch(
 watch(
   () => props.project?.id ?? '',
   () => {
+    authMode.value = 'strict'
+    efforts.value.clear()
+    temperature.value = null
     explicitIds.value = []
     prompt.value = ''
     input.value?.clearAttachments()
@@ -448,7 +485,7 @@ function toggleCollapsed () {
 }
 
 function escapeTask (event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || modelPickerOpen.value) return
+  if (event.defaultPrevented || event.isComposing || pickerOpen.value) return
   if (task.value) task.value.close()
   else if (visibleTurns.value.length) historyMode.value = 'hidden'
   else collapsed.value = true
@@ -478,13 +515,8 @@ function scopeLabel(scope: string) {
   return scope
 }
 
-function changePermission(event: Event) {
-  const mode = (event.target as HTMLSelectElement).value
-  if ((mode === 'review' || mode === 'auto') && mode !== permission.value) emit('agent-permission', mode)
-}
-
 function onComposerFocusOut(event: FocusEvent) {
-  if (modelPickerOpen.value || root.value?.contains(event.relatedTarget as Node | null)) return
+  if (pickerOpen.value || root.value?.contains(event.relatedTarget as Node | null)) return
   closeMention()
 }
 
@@ -662,7 +694,7 @@ function onEditorKeydown(event: KeyboardEvent) {
 function onDocumentPointerDown(event: PointerEvent) {
   if (!root.value?.isConnected) return
   const target = event.target as Node
-  if (root.value?.contains(target) || modelPickerOpen.value) return
+  if (root.value?.contains(target) || pickerOpen.value) return
   if (mentionOpen.value) closeMention()
 }
 
@@ -793,7 +825,8 @@ async function submit() {
     notice.value = isZh.value ? `一次最多添加 ${MAX_AGENT_EXPLICIT_REFERENCES} 个媒体文件。` : `Attach up to ${MAX_AGENT_EXPLICIT_REFERENCES} media files at a time.`
     return
   }
-  const instruction = prompt.value.slice(0, MAX_AGENT_USER_PROMPT_CHARS).trim() ||
+  const typedPrompt = prompt.value.slice(0, MAX_AGENT_USER_PROMPT_CHARS).trim()
+  const instruction = typedPrompt ||
     (media.length || files.length ? copy.value.attachmentPrompt : '')
   if (!instruction) {
     notice.value = copy.value.promptRequired
@@ -807,6 +840,8 @@ async function submit() {
     selectedId === selectedNode.value?.id && selection.length === (props.selectedIds?.length ?? 0) &&
     selection.every((id, index) => id === props.selectedIds?.[index])
   const languageModel = selectedLanguageModel.value
+  const { reasoningStrength, persistentReasoning, temperature: sampling } = modelPicker.value
+  const mode = authMode.value
   closeMention()
   notice.value = ''
   preparing.value = true
@@ -867,7 +902,13 @@ async function submit() {
       scope,
       ...(selectedId ? { selectedId } : {}),
       ...(referencedIds.length ? { referencedIds } : {}),
-      ...(languageModel ? { providerId: languageModel.providerId, model: languageModel.model } : {}),
+      authMode: mode,
+      ...(!typedPrompt ? { approvalIntent: '' } : {}),
+      ...(languageModel ? {
+        providerId: languageModel.providerId, model: languageModel.model,
+        reasoningStrength, persistentReasoning,
+        ...(sampling != null && !persistentReasoning ? { temperature: sampling } : {}),
+      } : {}),
       context: context.json,
       ...(visionImages.length ? { images: visionImages.map(image => image.dataUrl) } : {}),
     }, summary)
@@ -1037,7 +1078,11 @@ onBeforeUnmount(() => {
       :placeholder="inputTask?.placeholder() ?? nodePlaceholder" :input-label="inputTask?.title() ?? copy.promptLabel"
       :send-label="inputTask?.sendLabel() ?? copy.send" :maxlength="inputTask?.maxLength ?? MAX_AGENT_USER_PROMPT_CHARS"
       :is-loading="canStop" :disabled="preparing || inputTask?.disabled()" :send-disabled="!canSubmit"
-      :force-expanded="!!task || modelPickerOpen || mentionOpen"
+      :force-expanded="!!task || generationPickerOpen || mentionOpen"
+      :model-picker="modelPicker" @select-provider-model="selectLanguageModel"
+      @update:reasoning-strength="changeReasoning" @update:temperature="temperature = $event"
+      :auth-mode="inputTask ? undefined : authMode" :auth-disabled="!project || preparing || workflowPending"
+      @update:auth-mode="authMode = $event" @update:picker-open="composerPickerOpen = $event"
       :mention-controls="mentionListId" :mention-expanded="mentionOpen"
       :mention-active-id="mentionOpen && availableMatchIndex >= 0 ? `${mentionListId}-${availableMatchIndex}` : undefined"
       @update:model-value="syncMentionFromCaret" @editor-click="syncMentionFromCaret"
@@ -1091,6 +1136,12 @@ onBeforeUnmount(() => {
               <UiIcon name="x" />
             </button></UiButton>
           </span>
+          <div v-if="generationProviders.length" class="node-model">
+            <ProviderModelDropdown composer :providers="generationProviders" :active-provider-id="selectedGenerationModel?.providerId"
+              :selected-model="selectedGenerationModel?.model" :disabled="preparing"
+              :title="copy.generationModel" :automatic-label="copy.agentChooses"
+              @update:open="generationPickerOpen = $event" @select="selectGenerationModel" />
+          </div>
         </div>
       </template>
       <template #execution-controls>
@@ -1100,23 +1151,15 @@ onBeforeUnmount(() => {
           @mousedown.prevent @click="mentionOpen ? closeMention(true) : insertMention()">
           @
         </UiButton>
-        <div class="model-pickers">
-          <ProviderModelDropdown
-            :providers="languageProviders" :active-provider-id="selectedLanguageModel?.providerId"
-            :selected-model="selectedLanguageModel?.model" :disabled="preparing || inputTask?.pending()"
-            :title="languageProviders.length ? copy.agentModel : copy.noLanguageModels"
-            @update:open="modelPickerOpen = $event" @select="selectLanguageModel" />
-          <ProviderModelDropdown v-if="!inputTask && generationProviders.length"
-            :providers="generationProviders" :active-provider-id="selectedGenerationModel?.providerId"
-            :selected-model="selectedGenerationModel?.model" :disabled="preparing"
-            :title="copy.generationModel" :automatic-label="copy.agentChooses" @update:open="modelPickerOpen = $event" @select="selectGenerationModel" />
+        <span v-else class="assistant-action">{{ inputTask.sendLabel() }}</span>
+      </template>
+      <template #approval-options>
+        <div class="generation-permission" role="group" :aria-label="copy.permission">
+          <strong>{{ copy.permission }}</strong>
+          <UiButton v-for="mode in generationModes" class="generation-mode" :key="mode" type="button" variant="ghost" size="xs"
+            :data-generation="mode" :aria-pressed="permission === mode"
+            @click="mode !== permission && emit('agent-permission', mode)">{{ copy[mode] }}</UiButton>
         </div>
-        <span v-if="inputTask" class="assistant-action">{{ inputTask.sendLabel() }}</span>
-        <UiNativeSelect v-else as-child><select class="permission-select" :value="permission" :aria-label="copy.permission" :title="copy.permissionDescription"
-          :disabled="!project || preparing || workflowPending" @change="changePermission">
-          <option value="review">{{ copy.review }}</option>
-          <option value="auto">{{ copy.auto }}</option>
-        </select></UiNativeSelect>
       </template>
     </ChatInput>
 
@@ -1185,9 +1228,6 @@ onBeforeUnmount(() => {
 .agent-body .agent-composer :deep(.input-container) { border-radius: 0 0 15px 15px; box-shadow: none; }
 .agent-body .agent-composer { border-top: 1px solid var(--ui-stroke); }
 .agent-body .composer-notice { padding-bottom: 8px; }
-@container assistant (max-width: 380px) {
-  .model-pickers { gap: 2px; }
-}
 @container assistant (max-width: 300px) {
   .assistant-handle .grip { display: none; }
   .assistant-bar:has(.assistant-progress) .assistant-context { display: none; }
@@ -1512,31 +1552,20 @@ select:focus-visible,
   white-space: nowrap;
 }
 
-.model-pickers {
+.node-model { display: flex; min-width: 0; max-width: min(100%, 210px); margin-left: auto; }
+.generation-permission {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  flex: 1;
-  min-width: 0;
-  gap: 7px;
+  gap: 4px;
+  padding: 6px 4px 0;
+  margin-top: 5px;
+  border-top: 1px solid var(--ui-stroke);
 }
-
-
-.agent-composer :deep(.permission-select) {
-  flex: none;
-  width: auto;
-  min-width: 0;
-  height: 32px;
-  padding-inline: 8px;
-  font-size: 12px;
-}
-
+.generation-permission strong { margin: 0 auto 0 6px; color: var(--ui-muted); font-size: 12px; font-weight: 500; }
+.generation-permission button[aria-pressed='true'] { background: var(--app-accent-soft); color: var(--ui-accent-ink); }
 .mention-trigger { font-size: 16px; font-weight: 600; }
 .mention-trigger[aria-expanded='true'] { color: var(--ui-accent-ink); }
-
-@container composer-tools (max-width: 220px) {
-  .agent-composer :deep(.permission-select) { padding-inline: 4px; }
-  .model-pickers :deep(.provider-model-trigger) { padding-inline: 4px; gap: 2px; }
-}
 
 .status-dot {
   display: inline-block;

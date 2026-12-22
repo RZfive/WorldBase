@@ -1,7 +1,7 @@
 import { computed, nextTick, type ComputedRef, type Ref } from 'vue'
 import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
-import { resolveModelStrength, supportsPersistentReasoning } from '../../../../shared/reasoning-effort'
-import { getEnabledProviders } from './provider-utils'
+import { resolveModelStrength } from '../../../../shared/reasoning-effort'
+import { composerReasoning, getEnabledProviders } from './provider-utils'
 import type {
   AIExecutionAuthMode,
   ConversationSummary,
@@ -64,13 +64,8 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
   // for gateways that need to fall back during the current turn.
   const activeModelReasoning = computed(() => {
     const provider = providersConfig.value.providers.find(item => item.id === activeProviderId.value)
-    const model = selectedModel.value
-    const caps = provider?.modelCapabilities?.[model]
-    const available = !selectedGroupId.value && provider?.enableThinking === true &&
-      caps?.persistentReasoning === true && supportsPersistentReasoning(model, provider.apiProtocol || provider.detectedApiProtocol)
-    const persistent = available && conversationPersistentReasoning.value !== false
-    const { levels: choices } = resolveModelStrength(caps, { current: reasoningStrength.value })
-    if (available) choices.push('persistent')
+    const { choices } = composerReasoning(provider, selectedModel.value, reasoningStrength.value, !selectedGroupId.value)
+    const persistent = choices.includes('persistent') && conversationPersistentReasoning.value !== false
     return { choices, persistent }
   })
   const persistentReasoning = computed(() => activeModelReasoning.value.persistent)

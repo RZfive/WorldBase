@@ -4,10 +4,23 @@ import { useI18n } from 'vue-i18n'
 import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import ChatInput from './ChatInput.vue'
+import type { AIExecutionAuthMode, ReasoningChoice } from '../panel/types'
 import { buildUploadedFilesPrompt } from '../panel/attachment-utils'
 
-const props = defineProps<{ creating?: boolean; busy?: boolean; pickerOpen?: boolean }>()
-const emit = defineEmits<{ send: [text: string, images?: string[]] }>()
+const props = defineProps<{
+  creating?: boolean
+  busy?: boolean
+  saving?: boolean
+  modelPicker?: InstanceType<typeof ChatInput>['$props']['modelPicker']
+  authMode?: AIExecutionAuthMode
+}>()
+const emit = defineEmits<{
+  send: [text: string, images?: string[]]
+  selectProviderModel: [selection: { providerId: string; model: string }]
+  'update:reasoning-strength': [value: ReasoningChoice]
+  'update:temperature': [value: number | null]
+  'update:auth-mode': [value: AIExecutionAuthMode]
+}>()
 const editor = ref<InstanceType<typeof ChatInput>>()
 let disposed = false
 const { t } = useI18n()
@@ -41,7 +54,7 @@ defineExpose({ focus, pickFolder })
 onBeforeUnmount(() => { disposed = true })
 
 function send (): void {
-  if (props.busy || picking.value) return
+  if (props.busy || props.saving || picking.value) return
   const attachments = editor.value?.getAttachments()
   const images = attachments?.images.map(image => image.base64) || []
   const text = inputText.value.trim()
@@ -62,8 +75,14 @@ function send (): void {
   <ChatInput ref="editor" v-model="inputText" class="bot-composer" embedded attachments attachment-policy="bot"
     :placeholder="t(creating ? 'chatUi.botDesk.createPrompt' : 'chatUi.botDesk.askPrompt')"
     :input-label="t(creating ? 'chatUi.newLongTermGoal' : 'chatUi.quickAdjustGoal')"
-    :send-label="t('chatUi.botDesk.send')" :is-sending="busy" :send-disabled="picking"
-    :upload-feedback="uploadFeedback" :has-content="!!folders.length" :force-expanded="!!folders.length || pickerOpen"
+    :send-label="t('chatUi.botDesk.send')" :is-sending="busy" :send-disabled="picking || saving"
+    :upload-feedback="uploadFeedback" :has-content="!!folders.length" :force-expanded="!!folders.length"
+    :model-picker="modelPicker" :auth-mode="authMode ?? 'strict'" :auth-disabled="busy || saving"
+    :auth-mode-hints="{ review: t('chatUi.bot.preferences.reviewAuthHint'), auto: t('chatUi.bot.preferences.autoAuthHint') }"
+    @select-provider-model="emit('selectProviderModel', $event)"
+    @update:reasoning-strength="emit('update:reasoning-strength', $event)"
+    @update:temperature="emit('update:temperature', $event)"
+    @update:auth-mode="emit('update:auth-mode', $event)"
     @send="send">
     <template #context>
       <div v-if="folders.length" class="folders">
@@ -79,15 +98,14 @@ function send (): void {
         :title="t('chatUi.botDesk.pickFolder')" :aria-label="t('chatUi.botDesk.pickFolder')" @click="pickFolder">
         <UiIcon name="folder-open" /><span>{{ t('chatUi.botDesk.folderLabel') }}</span>
       </UiButton>
-      <slot />
     </template>
   </ChatInput>
 </template>
 
 <style scoped>
 @reference '../../../../tailwind.css';
-.folder-picker { color: var(--ui-muted); }
-@container composer-tools (max-width: 300px) {
+.folder-picker { flex: none; color: var(--ui-muted); }
+@container composer-tools (max-width: 400px) {
   .folder-picker { padding-inline: 7px; }
   .folder-picker span { display: none; }
 }

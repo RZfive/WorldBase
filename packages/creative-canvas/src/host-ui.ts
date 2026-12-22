@@ -14,6 +14,8 @@ export type { CanvasConversationTurn } from './document'
 
 export interface CanvasProviderOption extends GenerationProvider {
   activeModel: string
+  temperature?: number
+  modelTuning?: Record<string, { active: string; choices: string[] }>
 }
 
 export interface CanvasProvidersConfig {

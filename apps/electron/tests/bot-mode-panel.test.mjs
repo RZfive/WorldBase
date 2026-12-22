@@ -175,14 +175,12 @@ test('the main chat focuses on recent exchanges and keeps prior turns and their 
   assert.deepEqual(state.adjustMessages.map(m => m.content), ['Same question', 'Answer 5'])
   assert.equal(state.conversations.length, 10)
   assert.equal(state.latestDecision, null)
-  state.modelPickerOpen = true
   props.goal = { ...goal, lastRunAt: date(90), progressSummary: 'Done' }
   await flush()
   assert.equal(state.adjustMessages.length, 2, 'a live completion does not take over the active conversation')
   props.goal = { ...goal, id: 'b' }
   await flush()
   assert.equal(state.adjustMessages.length, 0)
-  assert.equal(state.modelPickerOpen, false)
   props.goal = { ...goal, lastRunAt: date(90), progressSummary: 'Done' }
   await flush()
   assert.equal(state.adjustMessages.length, 0)

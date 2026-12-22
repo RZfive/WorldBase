@@ -39,6 +39,8 @@ const asChild = (_props, { slots }) => slots.default?.()
 const UiButton = (props, { slots }) => props.asChild ? slots.default?.() : h('button', slots.default?.())
 const CreativeCanvasAgent = await loadView(new URL('../../../packages/creative-canvas/src/ui/CreativeCanvasAgent.vue', import.meta.url))
 const ChatInput = await loadView(new URL('../src/renderer/components/chat/layout/ChatInput.vue', import.meta.url), {
+  Popover: asChild, PopoverTrigger: asChild, PopoverContent: asChild,
+  ProviderModelDropdown: () => null,
   UiButton, UiTextarea: asChild, UiInput: asChild, UiIcon: () => null, UiPageTeleport: () => null,
 })
 
@@ -166,7 +168,7 @@ test('a single selection sends a node-scoped request with a redacted selected no
   assert.equal(requests.length, 1)
   const { id, context, ...request } = requests[0]
   assert.match(id, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i)
-  assert.deepEqual(request, { projectId: project.id, selectedId: 'hero', scope: 'node', prompt: 'Suggest a closing camera beat' })
+  assert.deepEqual(request, { authMode: 'strict', projectId: project.id, selectedId: 'hero', scope: 'node', prompt: 'Suggest a closing camera beat' })
   const graph = JSON.parse(context)
   assert.match(graph.currentSelection.text, /‹warm lighting›/)
   assert.equal(graph.currentSelection.id, 'hero')
@@ -231,11 +233,11 @@ test('the canvas uses the shared editor and keeps focus, drafts and model-picker
   await flush()
   assert.equal(state(), 'multiline')
   editor.hasMultilineDraft = false
-  composer.state.modelPickerOpen = true
+  editor.modelPickerOpen = true
   editor.handleTextareaBlur()
   await flush()
   assert.equal(state(), 'focused', 'the teleported model picker does not collapse its anchor')
-  composer.state.modelPickerOpen = false
+  editor.modelPickerOpen = false
   await flush()
   assert.equal(state(), 'compact')
   assert.equal(composer.state.input.textarea, field)
@@ -386,6 +388,7 @@ test('the shared canvas editor sends a mixed drop without a typed prompt, priori
   const { request, summary } = requests[0]
   assert.equal(summary, '4 attachments')
   assert.match(request.prompt, /attachments/)
+  assert.equal(request.approvalIntent, '', 'a synthesized instruction cannot authorize tools')
   assert.doesNotMatch(request.context, /local-only|private-key|blob:|<demo>/)
   const context = JSON.parse(request.context)
   assert.deepEqual(context.explicitReferences.map(node => node.kind), ['audio', 'video', 'image'])
@@ -561,19 +564,62 @@ test('the assistant defaults to Auto and keeps Review when switching between nod
       assert.equal('agentPermission' in request || 'permission' in request, false)
     },
   })
-  const permission = composer.find('permission-select')
-  assert.equal(permission.props.value, 'auto')
-  assert.equal(permission.props['aria-label'], '生成权限')
-  assert.deepEqual(permission.children.map(option => option.children), ['审核', '自动'])
+  const generation = mode => composer.findAll('generation-mode').find(node => node.props['data-generation'] === mode)
+  assert.equal(generation('auto').props['aria-pressed'], true)
+  assert.equal(composer.find('generation-permission').props['aria-label'], '媒体生成')
+  assert.ok(composer.find('auth-mode-btn').props['aria-label'].includes('手动确认'))
   await submit(composer, 'Start in auto')
   await composer.select('hero')
-  composer.find('permission-select').props.onChange({ target: { value: 'review' } })
+  generation('review').props.onClick()
   await composer.select()
-  assert.equal(composer.find('permission-select').props.value, 'review')
-  composer.find('permission-select').props.onChange({ target: { value: 'auto' } })
+  assert.equal(generation('review').props['aria-pressed'], true)
+  generation('auto').props.onClick()
   await composer.select('video')
-  assert.equal(composer.find('permission-select').props.value, 'auto')
+  assert.equal(generation('auto').props['aria-pressed'], true)
+  assert.equal(composer.state.authMode, 'strict')
   assert.deepEqual(choices, ['auto', 'review', 'auto'])
+})
+
+test('the shared canvas toolbar sends separate approval, per-model reasoning and temperature settings', async t => {
+  const fixture = canvasAgentFixture(t)
+  const requests = []
+  const primary = { ...modelOption('shared', 'planner'), tuning: { active: 'low', choices: ['low', 'high'] }, providerDefaultTemperature: 0.8 }
+  const secondary = { ...modelOption('alternate', 'planner'), tuning: { active: 'medium', choices: ['medium', 'persistent'] } }
+  const composer = fixture.mount({
+    project: reactive({ ...canvasProject(), agentPermission: 'review' }), selectedId: null,
+    languageModels: [primary, secondary], onRunAgent: request => requests.push(request),
+  })
+  const editor = composer.find('agent-composer').component.setupState
+  const picker = () => composer.find('composer-model').children[0].props
+  assert.equal(picker().reasoningStrength, 'low')
+  assert.equal(picker().providerDefaultTemperature, 0.8)
+  editor.authPickerOpen = true
+  composer.findAll('auth-mode-option').find(node => node.props['data-mode'] === 'review').props.onClick()
+  picker()['onUpdate:reasoningStrength']('high')
+  picker()['onUpdate:temperature'](0)
+  await flush()
+  await submit(composer, 'Adjust pacing')
+  assert.equal(requests[0].authMode, 'review')
+  assert.equal(requests[0].reasoningStrength, 'high')
+  assert.equal(requests[0].temperature, 0)
+  assert.equal(composer.state.permission, 'review')
+  picker().onSelect(secondary)
+  await flush()
+  await submit(composer, 'Review shot')
+  assert.equal(requests[1].providerId, 'alternate')
+  assert.equal(requests[1].persistentReasoning, true)
+  assert.equal(requests[1].reasoningStrength, 'medium')
+  assert.equal('temperature' in requests[1], false)
+  picker().onSelect(primary)
+  picker()['onUpdate:temperature'](null)
+  await flush()
+  assert.equal(picker().reasoningStrength, 'high')
+  await submit(composer, 'Review again')
+  assert.equal('temperature' in requests[2], false)
+  composer.props.project = { ...canvasProject(), id: 'new-project' }
+  await flush()
+  assert.equal(composer.state.authMode, 'strict')
+  assert.equal(picker().reasoningStrength, 'low')
 })
 
 test('one streamed workflow stays visible across canvas interactions with a single set of review and stop actions', async t => {

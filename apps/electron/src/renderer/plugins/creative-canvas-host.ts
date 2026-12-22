@@ -1,4 +1,5 @@
 import type { CanvasHost, CanvasProvidersConfig, CanvasServices } from '@worldbase/creative-canvas/host-ui'
+import { composerReasoning } from '../components/chat/panel/provider-utils'
 import ChatInput from '../components/chat/layout/ChatInput.vue'
 import ProviderModelDropdown from '../components/chat/layout/ProviderModelDropdown.vue'
 import UiButton from '../components/ui/button/Button.vue'
@@ -24,13 +25,17 @@ import CanvasTranscriptTurn from './CreativeCanvasTranscriptTurn.vue'
 import CanvasAgentAttention from './CreativeCanvasAgentAttention.vue'
 
 // Initial reads and live updates must expose the same credential-free fields.
-function canvasProviders ({ activeProviderId, enabledProviderIds, providers }: CanvasProvidersConfig): CanvasProvidersConfig {
+function canvasProviders ({ activeProviderId, enabledProviderIds, providers }: AIProvidersConfig): CanvasProvidersConfig {
   return {
     activeProviderId,
     enabledProviderIds,
-    providers: providers.map(({ id, name, models, activeModel, baseUrl, apiProtocol, detectedApiProtocol, modelCapabilities, videoAdapter, audioAdapter }) => ({
-      id, name, models, activeModel, baseUrl, apiProtocol, detectedApiProtocol, modelCapabilities, videoAdapter, audioAdapter,
-    })),
+    providers: providers.map(provider => {
+      const { id, name, models, activeModel, baseUrl, apiProtocol, detectedApiProtocol, modelCapabilities, videoAdapter, audioAdapter, temperature } = provider
+      return {
+        id, name, models, activeModel, baseUrl, apiProtocol, detectedApiProtocol, modelCapabilities, videoAdapter, audioAdapter, temperature,
+        modelTuning: Object.fromEntries(Object.keys(modelCapabilities ?? {}).map(model => [model, composerReasoning(provider, model)])),
+      }
+    }),
   }
 }
 

@@ -4,6 +4,7 @@ import { CANVAS_AGENT_CHANNELS, CANVAS_AGENT_TOOL_LIMIT, CANVAS_AGENT_TOOLS, CAN
 import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAgentToolResult } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import type { AIConfigInput, AIExecutionEngine, CustomToolRegistration, MessageContent } from '../../src/main/ai-harness/types.js'
 import { onRendererGone } from '../../src/main/renderer-lifetime.js'
+import { normalizeAuthMode } from '../../src/shared/conversation-metadata.js'
 import { getMessageText } from './chat-message-utils.js'
 
 type CanvasHarness = (request: CanvasAgentRequest, context: {
@@ -28,14 +29,19 @@ function unreportedCanvasToolError (error: string) {
   return error.slice(0, 1000)
 }
 
-export async function streamCanvasAgent (harness: Pick<AIExecutionEngine, 'chatStream'>, input: {
-  projectId: string
+interface CanvasStreamInput extends Pick<CanvasAgentRequest, 'projectId' | 'authMode' | 'approvalIntent' | 'persistentReasoning'> {
   conversationId: string
   content: MessageContent
   providerConfig: AIConfigInput
   workspaceRoot: string | null
   systemPromptSections: string[]
-}, { tools, signal, publish }: Omit<Parameters<CanvasHarness>[1], 'sender'>): Promise<string> {
+}
+
+export async function streamCanvasAgent (
+  harness: Pick<AIExecutionEngine, 'chatStream'>,
+  input: CanvasStreamInput,
+  { tools, signal, publish }: Omit<Parameters<CanvasHarness>[1], 'sender'>,
+): Promise<string> {
   let answer: string | undefined
   for await (const event of harness.chatStream([{ role: 'user', content: input.content }], undefined, {
     conversationId: input.conversationId,
@@ -46,7 +52,9 @@ export async function streamCanvasAgent (harness: Pick<AIExecutionEngine, 'chatS
     planModeActive: false,
     targetProjectId: null,
     workspaceRoot: input.workspaceRoot,
-    authMode: 'strict',
+    authMode: input.authMode ?? 'strict',
+    approvalIntent: input.approvalIntent,
+    persistentReasoning: input.persistentReasoning,
     systemPromptSections: [CANVAS_HARNESS_PROMPT, ...input.systemPromptSections],
     deniedToolNames: ['generate_image', 'edit_image', 'generate_video', 'generate_audio'],
     customTools: tools,
@@ -88,6 +96,20 @@ function parseRequest (raw: unknown): CanvasAgentRequest {
   if ([request.model, request.providerId].some(value => value !== undefined && (typeof value !== 'string' || value.length > 200))) {
     throw new Error('Invalid canvas Agent model.')
   }
+  const { authMode, approvalIntent, reasoningStrength, persistentReasoning, temperature } = request
+  if ((authMode !== undefined && authMode !== normalizeAuthMode(authMode)) ||
+      (approvalIntent !== undefined && approvalIntent !== '' && approvalIntent !== request.prompt)) {
+    throw new Error('Invalid canvas Agent authorization.')
+  }
+  if ((reasoningStrength !== undefined && (typeof reasoningStrength !== 'string' || !reasoningStrength ||
+        reasoningStrength !== reasoningStrength.trim() || reasoningStrength.length > 200 || reasoningStrength === 'persistent')) ||
+      (persistentReasoning !== undefined && typeof persistentReasoning !== 'boolean') ||
+      (temperature !== undefined && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2))) {
+    throw new Error('Invalid canvas Agent model settings.')
+  }
+  // Only the user's draft may authorize tools. Never infer it from the composed
+  // message, which also contains untrusted canvas nodes and attachment text.
+  if (authMode !== undefined && approvalIntent === undefined) return { ...request, approvalIntent: request.prompt }
   return request
 }
 
