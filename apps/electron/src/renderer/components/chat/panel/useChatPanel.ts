@@ -169,7 +169,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     groupsById,
     isGroupConversation,
     showCurrentContextLabel,
-    longTermGoalSidebarItems,
+    longTermGoalSidebarItems: savedGoalSidebarItems,
     nonDefaultAgents,
     providersById,
     resolveAssistantSpeaker,
@@ -523,6 +523,8 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     readableBotConversationId,
     startingBotIds,
     botError,
+    creationDraft,
+    draftSidebarItems,
     confirmingCreation,
     applyLongTermGoalChangeSet,
     applyLongTermGoalCreation,
@@ -570,6 +572,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     prepareGoalWorkspace: prepareLongTermGoalWorkspace,
     startNewConversation: newConversation
   })
+  const longTermGoalSidebarItems = computed(() => [...draftSidebarItems.value, ...savedGoalSidebarItems.value])
 
   const visibleConversationId = computed(() => longTermGoalWorkspaceActive.value
     ? readableBotConversationId.value : currentConversationId.value)
@@ -822,6 +825,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     longTermGoalSnapshot,
     streamingAdjust,
     streamingCreate,
+    creationDraft,
     streamingRun,
     streamingReplan,
     memoryCompaction,

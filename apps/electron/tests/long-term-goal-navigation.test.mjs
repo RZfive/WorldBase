@@ -194,15 +194,21 @@ test('late snapshots cannot replace another goal or a newer refresh of the same 
 
 test('confirming a goal only opens it while the same creation is still active', async t => {
   const listing = Promise.withResolvers()
+  const confirmations = []
   const goals = goalFixture(t, {
-    applyLongTermGoalCreation: async () => ({ id: 'new' }),
+    streamLongTermGoalCreate: async id => ({ goal: { id }, changeSet: { id }, proposal: { title: id } }),
+    applyLongTermGoalCreation: async id => { confirmations.push(id); return { id: 'new' } },
     listLongTermGoals: () => listing.promise
   })
   goals.startLongTermGoalCreation()
+  await goals.createLongTermGoal('draft-1')
   const confirming = goals.applyLongTermGoalCreation('draft-1')
   await flush()
   goals.startNewConversation()
   goals.startLongTermGoalCreation()
+  await goals.applyLongTermGoalCreation('draft-1')
+  assert.deepEqual(confirmations, ['draft-1'])
+  await goals.createLongTermGoal('draft-2')
   listing.resolve([{ id: 'new' }])
   await confirming
   assert.equal(goals.selectedLongTermGoalId.value, null)
@@ -212,16 +218,118 @@ test('confirming a goal only opens it while the same creation is still active', 
   assert.deepEqual(goals.longTermGoalSnapshot.value, snapshot('new'))
 })
 
-test('a proposal finishing after a new draft starts cannot replace it', async t => {
-  const draft = Promise.withResolvers()
-  const goals = goalFixture(t, { streamLongTermGoalCreate: () => draft.promise })
+test('a proposal finishing after a new draft starts stays with the original draft', async t => {
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const calls = []
+  const goals = goalFixture(t, {
+    streamLongTermGoalCreate (seed, options) {
+      calls.push(structuredClone(options))
+      if (seed === 'first') return first.promise
+      if (seed === 'second') return second.promise
+      return { goal: { id: 'draft-a' }, assistantTurn: { content: 'Revised' } }
+    }
+  })
   goals.startLongTermGoalCreation()
-  const creating = goals.createLongTermGoal('first')
+  const creating = goals.createLongTermGoal('first', { modelId: 'one', browserUseEnabled: false })
+  const firstId = goals.draftSidebarItems.value[0].id
   goals.startLongTermGoalCreation()
-  draft.resolve({ changeSet: { id: 'old' }, proposal: { title: 'old' } })
+  const other = goals.createLongTermGoal('second', { modelId: 'two' })
+  const secondId = goals.draftSidebarItems.value[0].id
+  first.resolve({ goal: { id: 'draft-a' }, changeSet: { id: 'old' }, proposal: { title: 'old' } })
   await creating
   assert.equal(goals.pendingCreationConfirm.value, null)
   assert.deepEqual(goals.createConversationHistory.value, [])
+  assert.equal(goals.streamingCreate.value.userContent, 'second')
+  await goals.openLongTermGoal(firstId)
+  assert.equal(goals.pendingCreationConfirm.value.changeSet.id, 'old')
+  goals.reviseBotCreation()
+  await goals.createLongTermGoal('revise')
+  assert.equal(calls[2].draftGoalId, 'draft-a')
+  assert.equal(calls[2].modelId, 'one')
+  assert.equal(calls[2].browserUseEnabled, false)
+  assert.equal(goals.createConversationHistory.value.length, 4)
+  second.resolve({ goal: { id: 'draft-b' }, assistantTurn: { content: 'Which version?' } })
+  await other
+  await goals.openLongTermGoal(secondId)
+  assert.deepEqual(goals.createConversationHistory.value.map(turn => turn.content), ['second', 'Which version?'])
+  assert.equal(goals.creationDraft.value.settings.modelId, 'two')
+})
+
+test('discarding an unfinished Bot drops its late reply without deleting a saved Bot or clearing another draft', async t => {
+  const first = Promise.withResolvers()
+  const cancelled = []
+  const goals = goalFixture(t, {
+    streamLongTermGoalCreate: seed => seed === 'first' ? first.promise : {
+      goal: { id: 'draft-b' }, changeSet: { id: 'plan-b' }, proposal: { title: 'Second' }
+    },
+    cancelLongTermGoalCreation: async id => cancelled.push(id),
+    deleteLongTermGoal: () => assert.fail('a draft is not a saved Bot')
+  })
+  goals.startLongTermGoalCreation()
+  const sending = goals.createLongTermGoal('first')
+  const id = goals.draftSidebarItems.value[0].id
+  goals.startLongTermGoalCreation()
+  await goals.createLongTermGoal('second')
+  await goals.deleteLongTermGoal(id)
+  first.resolve({ goal: { id: 'draft-a' }, assistantTurn: { content: 'Late question' } })
+  await sending
+  assert.deepEqual(cancelled, ['draft-a'])
+  assert.equal(goals.draftSidebarItems.value.length, 1)
+  assert.equal(goals.pendingCreationConfirm.value.changeSet.id, 'plan-b')
+  await goals.cancelLongTermGoalCreation('plan-b')
+  assert.deepEqual(cancelled, ['draft-a', 'plan-b'])
+  assert.equal(goals.draftSidebarItems.value.length, 0)
+  assert.deepEqual(goals.createConversationHistory.value, [])
+})
+
+test('a failed first reply remains in the draft and can be retried after switching chats', async t => {
+  const reply = Promise.withResolvers()
+  const goals = goalFixture(t, {
+    streamLongTermGoalCreate: seed => seed === 'first' ? reply.promise : {
+      goal: { id: 'retried' }, assistantTurn: { content: 'Which version?' }
+    }
+  })
+  goals.startLongTermGoalCreation()
+  const sending = goals.createLongTermGoal('first')
+  const id = goals.draftSidebarItems.value[0].id
+  goals.startNewConversation()
+  reply.reject(new Error('offline'))
+  await sending
+  assert.equal(goals.draftSidebarItems.value[0].outcome, 'failed')
+  await goals.openLongTermGoal(id)
+  assert.equal(goals.streamingCreate.value, null)
+  assert.equal(goals.createConversationHistory.value[1].content, 'offline')
+  await goals.createLongTermGoal('retry')
+  assert.equal(goals.draftSidebarItems.value.length, 1)
+  assert.equal(goals.draftSidebarItems.value[0].outcome, undefined)
+  assert.equal(goals.createConversationHistory.value.at(-1).content, 'Which version?')
+})
+
+test('a background creation failure remains retryable only on the matching draft', async t => {
+  const confirm = Promise.withResolvers()
+  let attempt = 0
+  const goals = goalFixture(t, {
+    streamLongTermGoalCreate: async () => ({
+      goal: { id: 'draft' }, changeSet: { id: 'plan' }, proposal: { title: 'Release Bot' }
+    }),
+    applyLongTermGoalCreation: async () => ++attempt === 1 ? confirm.promise : { id: 'saved' }
+  })
+  goals.startLongTermGoalCreation()
+  await goals.createLongTermGoal('track releases')
+  const id = goals.draftSidebarItems.value[0].id
+  const confirming = goals.applyLongTermGoalCreation('plan')
+  await goals.openLongTermGoal('a')
+  confirm.reject(new Error('save failed'))
+  await confirming
+  assert.equal(goals.botError.value, '')
+  await goals.openLongTermGoal(id)
+  assert.equal(goals.botError.value, 'save failed')
+  assert.equal(goals.pendingCreationConfirm.value.changeSet.id, 'plan')
+  await goals.applyLongTermGoalCreation('plan')
+  assert.equal(goals.draftSidebarItems.value.length, 0)
+  assert.equal(goals.selectedLongTermGoalId.value, 'saved')
+  assert.equal(goals.botError.value, '')
 })
 
 test('background snapshot and run events respect the visible goal', async t => {
@@ -249,7 +357,7 @@ test('background snapshot and run events respect the visible goal', async t => {
   assert.deepEqual(goals.longTermGoalSnapshot.value, snapshot('b'))
 })
 
-test('Bot creation keeps the same draft through revisions and drops it on reset', async t => {
+test('Bot creation keeps the same draft through revisions and starts fresh for a new Bot', async t => {
   const requests = []
   const goals = goalFixture(t, {
     streamLongTermGoalCreate: async (content, options) => {

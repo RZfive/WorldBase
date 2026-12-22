@@ -32,6 +32,8 @@ const props = defineProps<{
   snapshot: LongTermGoalSnapshot | null
   hasUnreadReply?: boolean
   autoOpenCreate?: boolean
+  creationTitle?: string
+  creationSettings?: BotCreationOptions
   loading?: boolean
   providers?: BotModelProvider[]
   activeProviderId?: string
@@ -51,6 +53,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'create', seed?: string, options?: BotCreationOptions): void
+  (e: 'update:creationSettings', settings: BotCreationOptions): void
   (e: 'runNow', goalId: string): void
   (e: 'pause', goal: LongTermGoalDefinition): void
   (e: 'resume', goal: LongTermGoalDefinition): void
@@ -384,7 +387,7 @@ watch(
     lastSave = undefined
     pendingEdits.value = null
     composerError.value = ''
-    createSettings.value = extendedSettings({})
+    createSettings.value = extendedSettings(props.creationSettings || {})
     resolvedCapabilityRequestIds.value = []
     capabilityBusy.value = {}
     capabilityError.value = ''
@@ -585,6 +588,7 @@ async function saveBotSettings (patch: FullBotSettings): Promise<void> {
     await props.saveSettings(props.goal, merged)
   } else {
     createSettings.value = merged
+    emit('update:creationSettings', merged)
     // Regenerate a preview with these exact settings before the user confirms.
     if (props.pendingCreationConfirm) emit('reviseCreation')
   }
@@ -717,10 +721,11 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
           <span>{{ goal.title }}</span><UiIcon name="pencil" />
         </UiButton>
       </h1>
-      <h1 v-else>{{ t('chatUi.newLongTermGoal') }}</h1>
+      <h1 v-else><span class="draft-title">{{ creationTitle || t(fresh ? 'chatUi.newLongTermGoal' : 'chatUi.defaultLongTermGoalTitle') }}</span></h1>
       <span v-if="goal" role="status" class="status" :class="statusTone" :title="statusLabel(goal)">
         <i></i><span>{{ statusLabel(goal) }}</span>
       </span>
+      <span v-else-if="!fresh" role="status" class="status">{{ t('chatUi.botPendingCreation') }}</span>
       <div class="desk-actions">
         <template v-if="goal">
           <UiButton v-if="pages.length" type="button" size="sm" variant="secondary" data-testid="bot-pages-open"
@@ -1002,7 +1007,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
 .desk-bar { gap: 10px; padding: 0 16px 0 20px; min-height: 58px; border-bottom: 1px solid var(--app-border); }
 .desk-bar h1 { display: flex; padding-right: 4px; font-weight: 600; min-width: 0; margin: 0; font-size: 15px; }
 .desk-bar .title { max-width: 100%; border-radius: 6px; color: var(--app-text-strong); font-size: inherit; font-weight: inherit; gap: 5px; padding: 4px 0; flex-shrink: 1; min-width: 0; }
-.title span, .eyebrow span, .runtime { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.title span, .draft-title, .eyebrow span, .runtime { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .title span { padding-right: 2px; }
 .title svg { opacity: 0; color: var(--app-text-muted); }
 .title:hover svg, .title:focus-visible svg { opacity: 1; }

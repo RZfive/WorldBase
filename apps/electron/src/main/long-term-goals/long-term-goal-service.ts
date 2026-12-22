@@ -2435,14 +2435,15 @@ export class LongTermGoalService {
     return this.getGoal(savedGoal.id)!
   }
 
-  cancelGoalCreation (changeSetId: string): void {
-    const changeSet = this.snapshot.changeSets.find(item => item.id === changeSetId)
-    if (!changeSet || changeSet.status !== 'draft' || !this.creationSessions.has(changeSet.goalId)) return
-    this.snapshot.changeSets = this.snapshot.changeSets.filter(cs => cs.goalId !== changeSet.goalId)
-    this.snapshot.conversations = this.snapshot.conversations.filter(turn => turn.goalId !== changeSet.goalId)
-    this.snapshot.activities = this.snapshot.activities.filter(activity => activity.goalId !== changeSet.goalId)
-    this.snapshot.capabilityRequests = (this.snapshot.capabilityRequests || []).filter(request => request.goalId !== changeSet.goalId)
-    this.creationSessions.delete(changeSet.goalId)
+  cancelGoalCreation (changeSetOrDraftId: string): void {
+    // A clarification can be discarded from the sidebar before a plan exists.
+    const changeSet = this.snapshot.changeSets.find(item => item.id === changeSetOrDraftId && item.status === 'draft')
+    const goalId = changeSet?.goalId ?? changeSetOrDraftId
+    if (!this.creationSessions.delete(goalId)) return
+    this.snapshot.changeSets = this.snapshot.changeSets.filter(cs => cs.goalId !== goalId)
+    this.snapshot.conversations = this.snapshot.conversations.filter(turn => turn.goalId !== goalId)
+    this.snapshot.activities = this.snapshot.activities.filter(activity => activity.goalId !== goalId)
+    this.snapshot.capabilityRequests = (this.snapshot.capabilityRequests || []).filter(request => request.goalId !== goalId)
     this.persistAndEmit()
   }
 

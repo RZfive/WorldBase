@@ -68,11 +68,21 @@ test('a blocked Bot requires an explicit decision before submitting', async t =>
 test('Bot creation forwards selected capabilities, including an explicitly disabled browser', async t => {
   const fixture = rendererFixture(t)
   const messages = []
-  const { state } = fixture.mount(Panel, { goal: null, snapshot: null, autoOpenCreate: true, saveSettings, onCreate: (...args) => messages.push(structuredClone(args)) })
+  let creationSettings
+  const props = {
+    goal: null, snapshot: null, autoOpenCreate: true, saveSettings,
+    'onUpdate:creationSettings': value => { creationSettings = value },
+    onCreate: (...args) => messages.push(structuredClone(args))
+  }
+  const { state, app } = fixture.mount(Panel, props)
   const patch = botSettings({ authMode: 'review', completionPolicy: 'until_verified', keepAppOpen: true, browserUseEnabled: false, selectedLocalAgentIds: ['codex'] })
   await state.saveBotSettings(patch)
   state.sendDialogMessage('Track releases')
   assert.deepEqual(messages[0], ['Track releases', { ...patch, providerId: null, modelId: null }])
+  app.unmount()
+  const resumed = fixture.mount(Panel, { ...props, creationSettings, createConversationHistory: [{ role: 'user', content: 'Track releases' }] })
+  resumed.state.sendDialogMessage('Check daily')
+  assert.deepEqual(messages[1], ['Check daily', messages[0][1]])
 })
 
 const Feed = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/BotActivityFeed.vue', import.meta.url))

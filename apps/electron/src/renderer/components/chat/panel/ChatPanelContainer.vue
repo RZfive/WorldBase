@@ -285,6 +285,7 @@ const {
   answerLongTermGoalIntervention,
   streamingAdjust,
   streamingCreate,
+  creationDraft,
   streamingRun,
   streamingReplan,
   memoryCompaction,
@@ -1416,10 +1417,15 @@ watch(showEmptyStateSuggestions, (visible) => {
 }, { immediate: true })
 
 function deleteLongTermGoalById (goalId: string): void {
+  const row = longTermGoalSidebarItems.value.find(item => item.id === goalId)
+  if (row?.status === 'draft') {
+    if (window.confirm(t('chatUi.discardBotDraftConfirm', { title: row.title }))) void deleteLongTermGoal(goalId)
+    return
+  }
   const goal = currentLongTermGoal.value?.id === goalId
     ? currentLongTermGoal.value
     : longTermGoalSnapshot.value?.goals.find(item => item.id === goalId) || null
-  const title = goal?.title || longTermGoalSidebarItems.value.find(item => item.id === goalId)?.title || goalId
+  const title = goal?.title || row?.title || goalId
   const ok = window.confirm(t('chatUi.deleteLongTermGoalConfirm', { title }))
   if (!ok) return
   void deleteLongTermGoal(goal || goalId)
@@ -2709,8 +2715,11 @@ watch(
       <div class="chat-main">
         <LongTermGoalPanel
           v-if="goalMode"
+          :key="creationDraft?.id"
           ref="botPanelRef"
           :goal="currentLongTermGoal"
+          :creation-title="creationDraft?.title"
+          :creation-settings="creationDraft?.settings"
           :has-unread-reply="longTermGoalSidebarItems.some(item => item.isActive && item.unreadCount)"
           :auto-open-create="longTermGoalWorkspaceActive && !currentLongTermGoal"
           :snapshot="longTermGoalSnapshot"
@@ -2729,6 +2738,7 @@ watch(
           :create-conversation-history="createConversationHistory"
           :pending-creation-confirm="pendingCreationConfirm"
           :goal-auto-open-run-id="goalAutoOpenRunId"
+          @update:creation-settings="creationDraft && (creationDraft.settings = $event)"
           @create="createLongTermGoal"
           @run-now="runLongTermGoalNow"
           @pause="pauseLongTermGoal"

@@ -53,7 +53,8 @@ export interface LongTermGoalSidebarItem extends ConversationActivity {
   subtitle: string
   searchText: string
   icon: string
-  status: LongTermGoalDefinition['status']
+  status: LongTermGoalDefinition['status'] | 'draft'
+  confirmingCreation?: boolean
   isRunning: boolean
   needsUserInput: boolean
   isActive: boolean

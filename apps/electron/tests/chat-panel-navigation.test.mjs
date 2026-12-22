@@ -470,6 +470,72 @@ test('late path lookups never reveal a file in a different chat, and background 
   assert.equal(workspaceStore.tabs.value.at(-1).state.filePath, '/personal/结果.csv')
 })
 
+test('a pending Bot stays in the sidebar through a chat switch, streaming and background confirmation', async t => {
+  const reply = Promise.withResolvers()
+  const saved = Promise.withResolvers()
+  const goal = { id: 'goal', title: 'Existing', openInterventions: [] }
+  const catalog = [goal]
+  const snapshots = []
+  let push
+  const { state } = await mountChat(t, {
+    listLongTermGoals: async () => [...catalog],
+    getLongTermGoalSnapshot: async id => { snapshots.push(id); return { goals: [goal], runs: [], conversations: [] } },
+    onLongTermGoalStreamEvent (id, callback) { push = callback; return () => {} },
+    streamLongTermGoalCreate: () => reply.promise,
+    applyLongTermGoalCreation: () => saved.promise
+  })
+  const drafts = () => state.longTermGoalSidebarItems.filter(item => item.status === 'draft')
+  state.startLongTermGoalCreation()
+  assert.equal(drafts().length, 0)
+  const sending = state.createLongTermGoal('Track releases', { browserUseEnabled: false, selectedSkillIds: ['notes'] })
+  const [row] = drafts()
+  assert.equal(row.title, 'Track releases')
+  assert.equal(row.subtitle, '待新建')
+  assert.equal(row.isActive, true)
+  assert.equal(row.isStreaming, true)
+  assert.equal(row.isRunning, false)
+  assert.equal(state.currentLongTermGoal, null)
+  await state.loadConversation('chat')
+  assert.equal(drafts()[0].isActive, false)
+  push({ type: 'token', content: 'Planning' })
+  push({ type: 'tool_start', name: 'search' })
+  state.openSidebarRow('goals', row.id)
+  checkPanels(state, 'goal')
+  assert.equal(state.streamingCreate.message.content, 'Planning')
+  assert.equal(state.streamingCreate.userContent, 'Track releases')
+  assert.equal(state.creationDraft.settings.browserUseEnabled, false)
+  assert.deepEqual(state.creationDraft.settings.selectedSkillIds, ['notes'])
+  await state.openLongTermGoal('goal')
+  assert.equal(state.streamingCreate, null)
+  reply.resolve({
+    goal: { id: 'goal_draft_a' }, assistantTurn: { content: 'Ready' },
+    changeSet: { id: 'plan' }, proposal: { title: 'Release Bot' }
+  })
+  await sending
+  assert.equal(state.currentLongTermGoal.id, 'goal')
+  assert.equal(state.pendingCreationConfirm, null)
+  assert.equal(drafts()[0].id, row.id)
+  assert.equal(drafts()[0].isStreaming, false)
+  assert.equal(drafts()[0].unreadCount, 1)
+  assert.equal(drafts()[0].title, 'Release Bot')
+  const section = state.capsuleFlyoutSections.find(section => section.key === 'goals')
+  state.openSidebarRow('goals', section.rows[0].id)
+  assert.deepEqual(snapshots, ['goal'])
+  assert.equal(state.currentLongTermGoal, null)
+  assert.equal(drafts()[0].unreadCount, 0)
+  assert.equal(state.pendingCreationConfirm.changeSet.id, 'plan')
+  assert.deepEqual(state.createConversationHistory.map(turn => turn.content), ['Track releases', 'Ready'])
+  const confirming = state.applyLongTermGoalCreation('plan')
+  await state.loadConversation('chat')
+  catalog.push({ ...goal, id: 'saved', title: 'Release Bot' })
+  saved.resolve(catalog[1])
+  await confirming
+  assert.equal(state.currentConversationId, 'chat')
+  assert.equal(state.goalMode, false)
+  assert.equal(drafts().length, 0)
+  assert.deepEqual(state.longTermGoalSidebarItems.map(item => item.id), ['goal', 'saved'])
+})
+
 test('background document drafts update the streaming conversation without taking over a room or goal', async t => {
   const { state, props } = await mountChat(t)
   await state.loadConversation('chat')

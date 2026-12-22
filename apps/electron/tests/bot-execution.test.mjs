@@ -134,6 +134,21 @@ test('multi-turn Bot creation has no external actions and only honors user-selec
   assert.equal(bot.getSnapshot(saved.id).conversations.length, 4)
 })
 
+test('a Bot draft can be discarded before a proposal without affecting saved Bots', async t => {
+  const { bot, scheduler } = fixture(t, async function * () {
+    yield { type: 'done', message: { content: 'Which version?' } }
+  })
+  const draft = await bot.createGoalViaConversation('Track versions')
+  assert.equal(draft.phase, 'clarifying')
+  assert.equal(bot.getSnapshot(draft.goal.id).conversations.length, 2)
+  assert.equal(scheduler.listTasks({ includeHidden: true }).length, 0)
+  const saved = bot.saveGoal(base)
+  bot.cancelGoalCreation(draft.goal.id)
+  bot.cancelGoalCreation(saved.id)
+  assert.equal(bot.getSnapshot(draft.goal.id).conversations.length, 0)
+  assert.deepEqual(bot.listGoals().map(goal => goal.id), [saved.id])
+})
+
 test('saved Bot approval modes reach execution without changing daily review or tool scope', async t => {
   const { bot, scheduler, root, tick, calls } = fixture(t, response(), response(), response({}, { name: null }))
   const created = bot.saveGoal({
