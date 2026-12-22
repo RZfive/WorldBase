@@ -1774,6 +1774,13 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
         broadcastToAppWindows('skills:changed', { action: 'saved', source: 'rust' })
         return
       }
+      if (name === 'manage_plugins') {
+        const id = (result as { changedPluginId?: unknown } | null)?.changedPluginId
+        if (typeof id === 'string' && id) {
+          broadcastToAppWindows('plugins:changed', { id })
+        }
+        return
+      }
       if (name === 'create_agent' || name === 'create_agent_group') {
         // Native Agent Workspace writes land in the Rust store; refresh the
         // synchronous Electron mirror so group deliberation and IM replies

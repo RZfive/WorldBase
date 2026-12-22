@@ -140,12 +140,15 @@ impl Tool for ManagePluginsTool {
                 let summary = registry
                     .save(manifest, files, source)
                     .map_err(plugin_error)?;
-                Ok(json!({ "plugin": strip_config(serde_json::to_value(summary)?) }))
+                Ok(json!({
+                    "changedPluginId": summary.id,
+                    "plugin": strip_config(serde_json::to_value(&summary)?),
+                }))
             }
             "delete" => {
                 let id = required_id(&input)?;
                 registry.delete(id).map_err(plugin_error)?;
-                Ok(json!({ "ok": true }))
+                Ok(json!({ "ok": true, "changedPluginId": id }))
             }
             "set_enabled" => {
                 let id = required_id(&input)?;
@@ -154,7 +157,10 @@ impl Tool for ManagePluginsTool {
                     .and_then(Value::as_bool)
                     .ok_or_else(|| anyhow!("missing required boolean parameter: enabled"))?;
                 let summary = registry.set_enabled(id, enabled).map_err(plugin_error)?;
-                Ok(json!({ "plugin": strip_config(serde_json::to_value(summary)?) }))
+                Ok(json!({
+                    "changedPluginId": id,
+                    "plugin": strip_config(serde_json::to_value(summary)?),
+                }))
             }
             "set_config" => {
                 let id = required_id(&input)?;
@@ -164,7 +170,10 @@ impl Tool for ManagePluginsTool {
                     Some(_) => bail!("config must be an object"),
                 };
                 let summary = registry.set_config(id, config).map_err(plugin_error)?;
-                Ok(json!({ "plugin": strip_config(serde_json::to_value(summary)?) }))
+                Ok(json!({
+                    "changedPluginId": id,
+                    "plugin": strip_config(serde_json::to_value(summary)?),
+                }))
             }
             "test" => {
                 let id = required_id(&input)?;
@@ -606,6 +615,7 @@ end
             .await
             .unwrap();
         assert_eq!(saved["plugin"]["id"], "demo-chat");
+        assert_eq!(saved["changedPluginId"], "demo-chat");
         assert!(saved["plugin"].get("config").is_none(), "save omits config");
 
         let listed = ManagePluginsTool
@@ -613,6 +623,7 @@ end
             .await
             .unwrap();
         assert_eq!(listed["plugins"][0]["id"], "demo-chat");
+        assert!(listed.get("changedPluginId").is_none());
         assert!(
             listed["plugins"][0].get("config").is_none(),
             "list omits config"
@@ -638,6 +649,7 @@ end
             .await
             .unwrap();
         assert!(configured["plugin"].get("config").is_none());
+        assert_eq!(configured["changedPluginId"], "demo-chat");
 
         let bad_config = ManagePluginsTool
             .execute(
@@ -671,12 +683,14 @@ end
             .unwrap();
         assert!(disabled["plugin"].get("config").is_none());
         assert_eq!(disabled["plugin"]["enabled"], false);
+        assert_eq!(disabled["changedPluginId"], "demo-chat");
 
         let deleted = ManagePluginsTool
             .execute(json!({ "action": "delete", "id": "demo-chat" }), &services)
             .await
             .unwrap();
         assert_eq!(deleted["ok"], true);
+        assert_eq!(deleted["changedPluginId"], "demo-chat");
         let missing = ManagePluginsTool
             .execute(json!({ "action": "get", "id": "demo-chat" }), &services)
             .await

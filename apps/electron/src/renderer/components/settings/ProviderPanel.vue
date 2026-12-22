@@ -869,7 +869,9 @@ function pluginIdFromProtocol (protocol: string): string {
 }
 
 const providerPlugins = ref<PluginSummary[]>([])
+const providerPluginsState = ref<'loading' | 'ready' | 'error'>('loading')
 let pluginsChangedCleanup: (() => void) | null = null
+let pluginsRevision = 0
 
 const chatProviderPlugins = computed(() => providerPlugins.value.filter(plugin =>
   Boolean(plugin) && plugin.kind === 'provider' && Array.isArray(plugin.capabilities) && plugin.capabilities.includes('provider.chat')))
@@ -880,12 +882,19 @@ function findProviderPlugin (id: string): PluginSummary | undefined {
 
 async function loadProviderPlugins (): Promise<void> {
   const api = window.electronAPI?.plugins
-  if (!api?.list) return
+  if (!api?.list) {
+    providerPluginsState.value = 'ready'
+    return
+  }
+  const revision = ++pluginsRevision
+  providerPluginsState.value = 'loading'
   try {
     const result = await api.list()
+    if (revision !== pluginsRevision) return
     providerPlugins.value = Array.isArray(result?.plugins) ? result.plugins : []
+    providerPluginsState.value = 'ready'
   } catch {
-    // A failed plugin listing must never block the built-in protocol choices.
+    if (revision === pluginsRevision) providerPluginsState.value = 'error'
   }
 }
 
@@ -906,9 +915,16 @@ const selectedMissingPluginProtocol = computed<PluginApiProtocol | ''>(() => {
 
 const protocolHintText = computed(() => {
   const protocol = editDraft.value?.apiProtocol
+  if (!chatProviderPlugins.value.length && providerPluginsState.value === 'loading') {
+    return t('settings.provider.apiProtocolPluginsLoading')
+  }
   if (isPluginProtocol(protocol)) return t('settings.provider.apiProtocolPluginHint')
   if (!protocol && !chatProviderPlugins.value.length) return t('settings.provider.apiProtocolPluginDisabled')
   return t('settings.provider.apiProtocolHint')
+})
+
+watch(editing, (active) => {
+  if (active) void loadProviderPlugins()
 })
 
 function protocolDisplayName (protocol: string): string {
@@ -958,6 +974,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   settingsRevision++
+  pluginsRevision++
   window.removeEventListener('focus', onWindowFocus)
   providersChangedCleanup?.()
   pluginsChangedCleanup?.()
@@ -2060,7 +2077,7 @@ function formatContextWindow (value: number): string {
               </div>
 
               <div class="pp-field">
-                <label for="pp-chat-protocol">{{ mediaLabel('对话 API 协议', 'Chat API protocol') }}</label>
+                <label for="pp-chat-protocol">{{ $t('settings.provider.apiProtocolConnection') }}</label>
                 <UiNativeSelect as-child><select id="pp-chat-protocol" v-model="editApiProtocol" class="pp-select">
                   <option value="">{{ $t('settings.provider.apiProtocolAuto') }}</option>
                   <option value="openai-chat">OpenAI Chat Completions</option>
@@ -2069,10 +2086,14 @@ function formatContextWindow (value: number): string {
                   <optgroup v-if="protocolPluginOptions.length" :label="$t('settings.provider.apiProtocolPlugin')">
                     <option v-for="option in protocolPluginOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
                   </optgroup>
-                  <option v-if="selectedMissingPluginProtocol" :value="selectedMissingPluginProtocol">{{ $t('settings.provider.apiProtocolPluginMissing', { id: selectedMissingPluginProtocol }) }}</option>
+                  <option v-if="selectedMissingPluginProtocol" :value="selectedMissingPluginProtocol">{{ providerPluginsState === 'ready' ? $t('settings.provider.apiProtocolPluginMissing', { id: selectedMissingPluginProtocol }) : selectedMissingPluginProtocol }}</option>
                 </select></UiNativeSelect>
-                <span class="pp-hint">{{ protocolHintText }}</span>
-                <span v-if="selectedMissingPluginProtocol" class="pp-hint">{{ $t('settings.provider.apiProtocolPluginUnavailable') }}</span>
+                <span v-if="providerPluginsState === 'error'" class="pp-hint" role="status">
+                  {{ $t('settings.provider.apiProtocolPluginsLoadFailed') }}
+                  <UiButton variant="ghost" size="sm" type="button" class="pp-link" @click="loadProviderPlugins">{{ $t('common.retry') }}</UiButton>
+                </span>
+                <span v-else class="pp-hint">{{ protocolHintText }}</span>
+                <span v-if="selectedMissingPluginProtocol && providerPluginsState === 'ready'" class="pp-hint">{{ $t('settings.provider.apiProtocolPluginUnavailable') }}</span>
                 <div v-if="editApiProtocol === ''" class="pp-protocol-detect">
                   <UiButton variant="ghost" size="sm"
                     class="pp-btn-ghost pp-btn-small"
@@ -2177,7 +2198,7 @@ function formatContextWindow (value: number): string {
                 <dd class="pp-view-value">{{ selectedProvider.baseUrl || '—' }}</dd>
               </div>
               <div class="pp-view-field">
-                <dt>{{ mediaLabel('对话 API 协议', 'Chat API protocol') }}</dt>
+                <dt>{{ $t('settings.provider.apiProtocolConnection') }}</dt>
                 <dd class="pp-view-value">{{ providerProtocolLabel(selectedProvider) }}</dd>
               </div>
               <div v-if="hasVideoModels || selectedProvider.videoAdapter" class="pp-view-field">

@@ -1013,6 +1013,30 @@ test('provider panel hints when no provider plugins are installed and keeps miss
   assert.equal(state.selectedMissingPluginProtocol, 'plugin:demo-chat')
 })
 
+test('opening the connection editor refreshes provider plugins and ignores older list responses', async t => {
+  const fixture = rendererFixture(t)
+  const initial = Promise.withResolvers()
+  const installed = plugin({ id: 'new-plugin', name: 'MaaSWan 统一网关' })
+  let calls = 0
+  const list = t.mock.fn(async () => ++calls === 1 ? initial.promise : { plugins: [installed] })
+  fixture.window.electronAPI = {
+    getProviders: async () => ({ providers: [], activeProviderId: '', enabledProviderIds: [] }),
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
+    plugins: { list }
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  assert.equal(list.mock.callCount(), 1)
+  state.startAdd()
+  await flush()
+  assert.equal(list.mock.callCount(), 2)
+  assert.deepEqual(state.protocolPluginOptions.map(option => option.value), ['plugin:new-plugin'])
+
+  initial.resolve({ plugins: [] })
+  await flush()
+  assert.deepEqual(state.protocolPluginOptions.map(option => option.value), ['plugin:new-plugin'])
+})
+
 test('protocol detection can detect an installed plugin protocol and show its name', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const fixture = rendererFixture(t)
