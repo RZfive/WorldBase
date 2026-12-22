@@ -79,6 +79,7 @@ import type { ConversationActivity } from '../../src/renderer/components/chat/la
 import WorkspaceFoldersDialog from '../../src/renderer/components/chat/layout/WorkspaceFoldersDialog.vue';
 import { useConversationProjectGroupNames } from '../../src/renderer/components/chat/layout/useConversationSidebarGrouping';
 import ConversationSidebarItemCard from '../../src/renderer/components/chat/layout/ConversationSidebarItemCard.vue';
+import ConversationTitleMenu from '../../src/renderer/components/chat/layout/ConversationTitleMenu.vue';
 import ChatHeader from '../../src/renderer/components/chat/layout/ChatHeader.vue';
 import GroupMembersPanel from '../../src/renderer/components/chat/layout/GroupMembersPanel.vue';
 import LocalGroupSettingsDialog from '../../src/renderer/components/chat/layout/LocalGroupSettingsDialog.vue';
@@ -89,6 +90,8 @@ import { confirmSteering, finishSteering } from '../../src/renderer/components/c
 import MessageList from '../../src/renderer/components/chat/messages/MessageList.vue';
 import type { ChatMessage, ChatMessageBlock } from '../../src/renderer/components/chat/types';
 import ChatInput from '../../src/renderer/components/chat/layout/ChatInput.vue';
+import LongTermGoalPanel from '../../src/renderer/components/chat/layout/LongTermGoalPanel.vue';
+import type { BotCreationOptions, LongTermGoalDefinition } from '../../src/shared/long-term-goal-types';
 import PluginWorkbench from '../../src/renderer/plugins/PluginWorkbench.vue';
 import { creativeCanvasManifest } from '@worldbase/creative-canvas/manifest';
 import ScheduledTasksPanel from '../../src/renderer/components/settings/ScheduledTasksPanel.vue';
@@ -142,6 +145,9 @@ const workspaceOpen = ref(false);
 const drawerOpen = ref(false);
 const studioWorkspaceOpen = ref(false);
 const studioWorkspaceWidth = ref(360);
+const tuningConversation = ref({ id: 'tune', title: '整理 1.7.2 版本发布说明', isStreaming: false });
+const tuningPinned = ref(false);
+const titleAction = ref('');
 const tuningProviders = [
   { id: 'lite', name: '火山agent', models: ['glm-5.3', 'kimi-k3', 'GLM-5.3-Flash', 'deepseek-v4.1-flash-1214'] },
   { id: 'relay', name: '二狗子', models: ['gpt-6.3-astra', 'gpt-6.2-sol'] },
@@ -155,6 +161,25 @@ function changeTuningLevel(level: ReasoningChoice) {
   if (level !== 'persistent') tuningLevel.value = level;
 }
 const tuningTemperature = ref<number | null>(null);
+const botProviders = [
+  { id: 'lite', name: 'Lite', models: ['deepseek-v4.1-flash-1214'], activeModel: 'deepseek-v4.1-flash-1214',
+    modelCapabilities: { 'deepseek-v4.1-flash-1214': { reasoningEfforts: ['low', 'medium', 'high', 'max'] } } },
+  { id: 'relay', name: 'Relay', models: ['gpt-6.2-sol'], activeModel: 'gpt-6.2-sol',
+    modelCapabilities: { 'gpt-6.2-sol': { reasoningEfforts: ['low', 'high', 'max'] } } }
+];
+const existingBot = ref<LongTermGoalDefinition>({
+  id: 'fixture-bot', title: '每日进展', objective: '整理每日进展', status: 'active',
+  schedule: { kind: 'daily', timeOfDay: '18:00' }, notificationPolicy: 'minimal',
+  providerId: 'relay', modelId: 'gpt-6.2-sol', reasoningEffort: 'high', temperature: 0.45, authMode: 'auto',
+  nextTasks: [], upcomingSchedule: [], openInterventions: [], selectedSkillIds: [], selectedMcpServerIds: [], targetProjectIds: [],
+  createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:00:00Z'
+});
+const botCreation = ref<{ text?: string; options?: BotCreationOptions }>();
+const botMessage = ref<{ id: string; text: string }>();
+async function saveFixtureBot(goal: LongTermGoalDefinition, patch: Partial<LongTermGoalDefinition>) {
+  if (goal.id !== existingBot.value.id) throw new Error('Unexpected Bot');
+  existingBot.value = { ...existingBot.value, ...patch };
+}
 const openedProject = ref('');
 const uploadBusy = ref(false);
 const composerLoading = ref(false);
@@ -401,7 +426,9 @@ onMounted(() => {
       draft: () => draft.value,
       openedSettingsLink: () => settingsLink.value,
       openedProject: () => openedProject.value,
+      titleAction: () => titleAction.value,
       temperature: () => tuningTemperature.value,
+      bot: () => ({ goal: existingBot.value, creation: botCreation.value, message: botMessage.value }),
       suggestions: () => { suggestions.value = true },
       picked: () => picked.value,
       category: (value: string) => {
@@ -457,15 +484,28 @@ onMounted(() => {
   <div v-else-if="polishPage === 'tool-options'" style="width:220px;margin:24px">
     <MultiSelectDropdown v-model="selectedTools" label="允许使用的工具" :options="toolOptions" />
   </div>
+  <LongTermGoalPanel v-else-if="polishPage === 'bot-create' || polishPage === 'bot-chat'"
+    :goal="polishPage === 'bot-chat' ? existingBot : null" :snapshot="null" :auto-open-create="polishPage === 'bot-create'"
+    :providers="botProviders" active-provider-id="lite" selected-model="deepseek-v4.1-flash-1214"
+    :save-settings="saveFixtureBot" @save-goal="saveFixtureBot"
+    @create="(text, options) => { botCreation = { text, options } }"
+    @send-message="(id, text) => { botMessage = { id, text } }" />
   <div v-else-if="polishPage === 'model-tuning'" class="tuning-fixture">
-    <ChatHeader context-label="主 Agent" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id=""
-      show-provider-selector :providers="tuningProviders" :active-provider-id="tuningSelection.providerId"
-      :selected-model="tuningSelection.model" @select-provider-model="tuningSelection = $event; changeTuningLevel('max')"
-      :reasoning-effort-options="tuningSelection.model === 'gpt-6.3-astra' ? ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'] : undefined"
-      :reasoning-strength="tuningLevel" :persistent-reasoning="tuningPersistent"
-      @update:reasoning-strength="changeTuningLevel" v-model:temperature="tuningTemperature" />
+    <ChatHeader context-label="主 Agent" :show-context-label="false" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="">
+      <template #title>
+        <ConversationTitleMenu :conversation="tuningConversation" :pinned="tuningPinned" @toggle-pin="tuningPinned = !tuningPinned"
+          :rename="async (_, title) => { tuningConversation.title = title; return true }"
+          can-fork :fork="async () => { titleAction = 'fork'; return 'fork-1' }"
+          can-open-project @open-with="titleAction = $event" />
+      </template>
+    </ChatHeader>
     <ChatInput v-model="draft" :is-loading="false" :pending-images="[]" :pending-files="[]" :is-uploading-files="false"
       upload-feedback="" :workspace-visible="false" auth-mode="strict"
+      :model-picker="{ providers: tuningProviders, activeProviderId: tuningSelection.providerId, selectedModel: tuningSelection.model,
+        showTuning: true, reasoningStrength: tuningLevel, persistentReasoning: tuningPersistent, temperature: tuningTemperature,
+        reasoningEffortOptions: tuningSelection.model === 'gpt-6.3-astra' ? ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'] : undefined }"
+      @select-provider-model="tuningSelection = $event; changeTuningLevel('max')"
+      @update:reasoning-strength="changeTuningLevel" @update:temperature="tuningTemperature = $event"
       @open-project="openedProject = $event" />
   </div>
   <div v-else-if="polishPage === 'workspace-motion'" class="workspace-motion" :class="{open:drawerOpen}">
@@ -491,6 +531,7 @@ onMounted(() => {
     <ChatInput v-model="draft" :is-loading="composerLoading" :active-stream-session-id="composerLoading ? 'live-chat' : undefined"
       :is-group-conversation="!!composerGroup" :online-group-mode="composerGroup === 'online'" :selected-group-id="composerGroup"
       :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="uploadBusy" upload-feedback="" :workspace-visible="false"
+      :model-picker="{ providers: tuningProviders, activeProviderId: 'lite', selectedModel: 'deepseek-v4.1-flash', showTuning: true, reasoningStrength: 'max' }"
       v-model:auth-mode="composerAuth" :computer-use-permission-granted="false" @toggle-computer-use="computerAccessRequested = true"
       :available-skills="[{ id: 'review', name: '代码审查' }]" :active-skill-ids="composerSkills"
       :show-skill-picker="composerSkillPicker" @toggle-skill-picker="composerSkillPicker = !composerSkillPicker"

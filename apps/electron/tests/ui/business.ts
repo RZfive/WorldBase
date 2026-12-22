@@ -78,6 +78,7 @@ Object.assign(window, {
   __businessWrites: writes,
   __computerAccess: computerAccess,
   electronAPI: {
+    listProjectOpenTargets: async () => ['file-manager', 'vscode', 'cursor', 'zed', 'terminal'].map(id => ({ id })),
     steerChatStream: async (sessionId: string, text: string) => {
       writes.push({ sessionId, text });
       return { queued: true };
@@ -131,6 +132,7 @@ Object.assign(window, {
     setOnlineGroupViewed: async () => {},
     getRoomLocalWorkspace: async () => ({ path: '/tmp/ui-room', source: 'room' }),
     pickFolderWorkspace: async () => ({ canceled: false, rootPath: '/tmp/ui-room', rootName: 'ui-room' }),
+    pickBotExtraFolder: async () => '/tmp/ui-bot/工作记录',
     setRoomLocalWorkspace: async (id: string, workspaceRoot: string) => ({ id, name: '本地开发群', workspaceRoot, memberAgentIds: [], maxRounds: 1 }),
     discoverLocalAgents: async () => [
       { agentId: 'local_cli_codex', kind: 'codex', name: 'Codex CLI', available: true },

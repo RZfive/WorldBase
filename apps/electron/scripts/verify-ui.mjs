@@ -1374,15 +1374,39 @@ browserTests: try {
   })()`);
   console.log('Storage settings: cleanup, app uninstall, chat sizes, token usage, protections and deletion passed');
 
+  await evaluate(`(() => {
+    const previous = window.electronAPI.plugins;
+    window.__providerPluginTest = { requests: 0, restore: () => {
+      if (previous) window.electronAPI.plugins = previous;
+      else delete window.electronAPI.plugins;
+    } };
+    window.electronAPI.plugins = {
+      async list() {
+        if (++window.__providerPluginTest.requests === 1) throw new Error('Plugin registry temporarily unavailable');
+        return { plugins: [{
+          id: 'maaswan', name: 'MaaSWan 统一网关', version: '1.0.0', kind: 'provider',
+          capabilities: ['provider.chat', 'provider.models'], enabled: true
+        }] };
+      },
+      onChanged: () => () => {},
+    };
+  })()`);
   await evaluate("window.__businessTest.category('providers')");
   await waitFor("Boolean(document.querySelector('.pp-add-btn'))");
   await waitFor("document.querySelector('.pp-provider-row [role=switch]')?.getAttribute('aria-checked') === 'true'");
+  await waitFor("window.__providerPluginTest.requests >= 1");
   assert.equal(await evaluate("document.querySelectorAll('.pp-editor [role=tab]').length"), 0);
   await clickElement("document.querySelector('.pp-add-btn')");
   await waitFor("Boolean(document.querySelector('.pp-field input'))");
-  const bridge = "document.querySelector('select[data-enhanced]')";
+  const bridge = "document.querySelector('#pp-chat-protocol[data-enhanced]')";
+  const protocolTrigger = "document.querySelector('#pp-chat-protocol-trigger')";
+  const pluginOption = "[...document.querySelectorAll('[role=option]')].find(el => el.textContent.includes('MaaSWan 统一网关'))";
   await waitFor(`Boolean(${bridge})`);
-  await clickElement("document.querySelector('[data-native-select-trigger]')");
+  await clickElement(protocolTrigger);
+  await waitFor(`Boolean(${pluginOption})`);
+  await clickElement(pluginOption);
+  await waitFor(`${bridge}.value === 'plugin:maaswan' && !document.querySelector('[role=listbox]')`);
+  await clickElement(protocolTrigger);
   await waitFor("Boolean(document.querySelector('[role=option]'))");
   await clickElement(
     "[...document.querySelectorAll('[role=option]')].find(el => el.textContent.includes('Anthropic'))",
@@ -1485,8 +1509,9 @@ browserTests: try {
     const shot = await call('Page.captureScreenshot', { format: 'png' });
     await fs.writeFile('/tmp/worldbase-provider-model-list.png', Buffer.from(shot.data, 'base64'));
   }
+  await evaluate("window.__providerPluginTest.restore(); delete window.__providerPluginTest");
   if (process.argv.includes('--through-providers')) {
-    console.log('Provider settings: media defaults and per-model adapter selections passed');
+    console.log('Provider settings: installed plugin, media defaults and per-model adapter selections passed');
     break browserTests;
   }
   await evaluate("window.__businessTest.execution()");
@@ -1752,7 +1777,7 @@ browserTests: try {
 
   // A workspace can leave only 360px for chat, including the composer gutters.
   const checkNarrowTools = async (endButtons) => {
-    const selectors = ['.upload-btn', '.skills-pill', '.computer-use-btn', '.auth-mode-btn', ...endButtons];
+    const selectors = ['.upload-btn', '.skills-pill', '.computer-use-btn', '.auth-mode-btn', '.composer-model .provider-model-trigger', ...endButtons];
     assert.ok(await evaluate(`(() => {
       const status = document.querySelector('.polish-components .computer-use-btn .computer-use-status');
       return status?.textContent.trim() === '需授权' && status.checkVisibility({opacityProperty:true,visibilityProperty:true});
@@ -2680,7 +2705,7 @@ browserTests: try {
   assert.equal(await evaluate(savedNodeCount), 2);
   assert.equal(await evaluate("document.querySelector('.canvas-redo').disabled"), true);
   await clickElement("document.querySelector('.lib-picker-close')");
-  assert.equal(await evaluate("document.querySelector('.agent-main .permission-select').value"), 'auto');
+  assert.equal(await evaluate("document.querySelector('.agent-main .auth-mode-btn').textContent.trim()"), '手动确认');
   const canvasComposerState = "document.querySelector('.agent-main .chat-input').dataset.composerState";
   const canvasComposerHeight = "document.querySelector('.agent-main .chat-input').getBoundingClientRect().height";
   assert.equal(await evaluate(canvasComposerState), 'compact');
@@ -2703,11 +2728,23 @@ browserTests: try {
   assert.equal(await evaluate(savedNodeCount), 2, 'removed attachments are not added to the project');
   await clickElement(canvasInput);
   await waitFor(`${canvasComposerState} === 'focused' && ${canvasComposerHeight} > ${compactCanvasHeight} + 42`);
+  await settleAssistant();
   assert.ok(await evaluate(`(() => {
-    const model = document.querySelector('.agent-main .provider-model-trigger').getBoundingClientRect();
-    const permission = document.querySelector('.agent-main [data-native-select-trigger].permission-select').getBoundingClientRect();
-    return model.right < permission.left;
+    const model = document.querySelector('.agent-main .composer-model .provider-model-trigger').getBoundingClientRect();
+    const permission = document.querySelector('.agent-main .auth-mode-btn').getBoundingClientRect();
+    return permission.right < model.left && model.width > 0 && model.right < document.querySelector('.agent-main .send-btn').getBoundingClientRect().left;
   })()`));
+  await clickElement("document.querySelector('.agent-main .composer-model .provider-model-trigger')", false);
+  await waitFor("document.querySelector('.provider-model-tuning')");
+  assert.ok(await evaluate(`Math.abs(document.querySelector('.agent-main .composer-model .provider-model-trigger').getBoundingClientRect().top -
+    document.querySelector('.provider-model-panel').getBoundingClientRect().bottom - 6) < 1`));
+  await clickElement("document.querySelector('.temperature-value input')", false);
+  await clickElement("document.querySelector('.agent-main .auth-mode-btn')", false);
+  await waitFor("!document.querySelector('.provider-model-panel') && document.querySelector('.generation-permission [data-generation=auto][aria-pressed=true]')");
+  await waitFor("document.querySelector('.composer-auth-dropdown').getAnimations().length === 0");
+  await capturePolish('canvas-approvals');
+  await clickElement("document.querySelector('.auth-mode-option[data-mode=review]')", false);
+  await waitFor(`!document.querySelector('.composer-auth-dropdown') && document.activeElement === ${canvasInput} && document.querySelector('.agent-main .auth-mode-btn').textContent.includes('帮我审批')`);
   await settleAssistant();
   assert.ok(await evaluate(`window.__canvasField === ${canvasInput} && document.querySelectorAll('.creative-canvas-agent').length === 1 && ${agentBox}.dataset.scope === 'node'`));
   await clickElement("document.querySelector('.agent-main .clear-selection')");
@@ -3684,8 +3721,42 @@ browserTests: try {
   assert.deepEqual(fieldAlignment,{top:0,bottom:0,iconHeight:36,inputHeight:36});
   await capturePolish('group-settings-layering');
   await evaluate("window.__businessTest.polish('model-tuning');window.__businessTest.setDraft('[[project:disk|磁盘管家 DiskCare]] ')");
-  await waitFor("document.querySelector('.provider-model-trigger')");
-  await clickElement("document.querySelector('.provider-model-trigger')");
+  await waitFor("document.querySelector('.conversation-title') && document.querySelector('.composer-tools[inert] .provider-model-trigger')");
+  assert.equal(await evaluate("!!document.querySelector('.chat-header .provider-model-trigger')"), false);
+  await hoverElement("document.querySelector('.conversation-title')", false);
+  await waitFor(`(() => {
+    const style = getComputedStyle(document.querySelector('.conversation-title'), '::before');
+    return style.opacity === '1' && style.boxShadow !== 'none' && style.backdropFilter.includes('blur');
+  })()`);
+  await clickElement("document.querySelector('.conversation-title')");
+  await waitFor("document.querySelector('.conversation-actions')?.closest('.conversation-menu').getAnimations().length === 0");
+  await capturePolish('conversation-actions');
+  await clickElement("document.querySelector('.conversation-actions button')");
+  await waitFor("document.activeElement.matches('form input')");
+  await call('Input.insertText', {text:'整理模型接入文档'});
+  await pressKey('Enter', 13, '\r');
+  await waitFor("document.querySelector('.conversation-title').textContent.trim() === '整理模型接入文档'");
+  await clickElement("document.querySelector('.conversation-title')", false);
+  await waitFor("document.querySelector('.conversation-fork:not(:disabled)') && !document.querySelector('.conversation-menu').getAnimations().length");
+  await clickElement("document.querySelector('.conversation-fork')", false);
+  await waitFor("window.__businessTest.titleAction() === 'fork' && !document.querySelector('.conversation-menu')");
+  await clickElement("document.querySelector('.conversation-title')", false);
+  await waitFor("document.querySelector('.conversation-open-with') && !document.querySelector('.conversation-menu').getAnimations().length");
+  await hoverElement("document.querySelector('.conversation-open-with')", false);
+  await waitFor("document.querySelector('.conversation-destinations')?.closest('.conversation-menu').getAnimations().length === 0");
+  assert.ok(await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('[data-open-with]')].map(button => button.getBoundingClientRect());
+    return rows.length === 5 && rows.every((box, i) => box.left >= 0 && box.right <= innerWidth && (!i || box.top >= rows[i - 1].bottom));
+  })()`), 'open destinations form a vertical submenu on screen');
+  await capturePolish('conversation-open-with');
+  await clickElement("document.querySelector('[data-open-with=vscode]')", false);
+  await waitFor("window.__businessTest.titleAction() === 'vscode' && !document.querySelector('.conversation-menu')");
+  const openTuningPanel = async () => {
+    await evaluate("document.querySelector('.chat-input textarea').focus()");
+    await waitFor("document.querySelector('.chat-input.is-expanded .composer-tools:not([inert])') && !document.querySelector('.composer-stage').getAnimations({subtree:true}).some(a => a.effect.getTiming().iterations !== Infinity && a.playState === 'running')");
+    await clickElement("document.querySelector('.composer-model .provider-model-trigger')", false);
+  };
+  await openTuningPanel();
   await waitFor("document.querySelector('.provider-model-panel')");
   for (const theme of ['light', 'dark']) {
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);
@@ -3698,6 +3769,7 @@ browserTests: try {
         const [strength, temperature] = [...bar.querySelectorAll('input[type=range]')].map(el => el.getBoundingClientRect());
         const input = document.querySelector('.input-container');
         const tag = document.querySelector('.project-tag-chip').getBoundingClientRect();
+        const trigger = input.querySelector('.provider-model-trigger').getBoundingClientRect();
         return {
           inViewport: r.left >= 0 && r.right <= innerWidth && r.height <= 185 && p.scrollWidth <= p.clientWidth,
           levels: bar.querySelectorAll('.effort-ticks i').length,
@@ -3705,11 +3777,11 @@ browserTests: try {
           oneRow: bar.offsetHeight <= 46 && strength.y === temperature.y && strength.right < temperature.left,
           effortVisible: document.querySelector('.provider-model-effort').offsetWidth > 0,
           usable: strength.width >= 110 && temperature.width >= 54 && temperature.height >= 28,
-          compact: input.offsetHeight === 44 && tag.height <= 30 && tag.bottom <= input.getBoundingClientRect().top,
+          expanded: input.offsetHeight === 88 && Math.abs(trigger.top - r.bottom - 6) <= 1 && tag.height <= 30 && tag.bottom <= input.getBoundingClientRect().top,
           empty: input.querySelector('textarea').matches(':placeholder-shown') && input.querySelector('.send-btn').disabled
         };
       })()`);
-      assert.deepEqual(tuning,{inViewport:true,levels:8,persistent:false,oneRow:true,effortVisible:true,usable:true,compact:true,empty:true});
+      assert.deepEqual(tuning,{inViewport:true,levels:8,persistent:false,oneRow:true,effortVisible:true,usable:true,expanded:true,empty:true});
       await evaluate("document.querySelector('.provider-model-strength input').focus()");
       await pressKey('End', 35);
       await waitFor("document.querySelector('.provider-model-effort').textContent.includes('Ultra')");
@@ -3735,9 +3807,10 @@ browserTests: try {
   await waitFor("window.__businessTest.temperature() === 0.65 && document.querySelector('.temperature-value input').value === '0.65'");
   await clickElement("document.querySelector('.temperature-value input')");
   await call('Input.insertText',{text:'0.87'});
-  await clickElement("document.querySelector('.tuning-fixture')");
+  await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: 8, y: 80, button: 'left', clickCount: 1 });
+  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 8, y: 80, button: 'left', clickCount: 1 });
   await waitFor("!document.querySelector('.provider-model-panel') && window.__businessTest.temperature() === 0.87");
-  await clickElement("document.querySelector('.provider-model-trigger')");
+  await openTuningPanel();
   await waitFor("document.querySelector('.temperature-value input')?.value === '0.87'");
   await clickElement("document.querySelector('.temperature-reset')");
   await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
@@ -3785,7 +3858,8 @@ browserTests: try {
   await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'End', code: 'End', windowsVirtualKeyCode: 35 });
   await waitFor("document.activeElement.dataset.modelIndex === '119'");
   await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await waitFor("!document.querySelector('.provider-model-panel')");
+  await waitFor("!document.querySelector('.provider-model-panel') && document.activeElement.matches('.provider-model-trigger')");
+  await evaluate("document.activeElement.blur()");
   await call('Emulation.clearDeviceMetricsOverride');
   await pause(350);
   await clickElement("document.querySelector('.project-tag-open')",false);
@@ -3804,6 +3878,75 @@ browserTests: try {
   await clickElement("document.querySelector('.project-tag-chip-remove')",false);
   await waitFor("!document.querySelector('.project-tag-chip') && window.__businessTest.draft() === '检查磁盘' && document.activeElement.matches('.chat-input textarea')");
   console.log('Chat tuning: compact levels, temperature, persistent mode, virtual list and project chip interactions passed');
+
+  // Exercise the actual Bot desk in both modes. Draft settings travel with the
+  // first message, while edits to an existing Bot must survive a settings save.
+  await call('Emulation.setDeviceMetricsOverride', {width:360, height:740, deviceScaleFactor:1, mobile:false});
+  const botTrigger = "document.querySelector('.bot-composer .composer-model .provider-model-trigger.is-composer')";
+  for (const creating of [true, false]) {
+    const page = creating ? 'bot-create' : 'bot-chat';
+    const modelId = creating ? 'gpt-6.2-sol' : 'deepseek-v4.1-flash-1214';
+    const temperature = creating ? 0.65 : 1.25;
+    const authMode = creating ? 'review' : 'strict';
+    await evaluate(`window.__businessTest.polish('${page}')`);
+    await waitFor(`${botTrigger}?.querySelector('.provider-model-value').textContent === '${creating ? 'deepseek-v4.1-flash-1214' : 'gpt-6.2-sol'}'`);
+    await clickElement("document.querySelector('.bot-composer textarea')", false);
+    await openTuningPanel();
+    await waitFor("document.querySelector('.provider-model-tuning .temperature-value input')");
+    if (!creating) {
+      assert.equal(await evaluate(`${botTrigger}.querySelector('.provider-model-effort').textContent`), 'High');
+      assert.equal(await evaluate("document.querySelector('.temperature-value input').value"), '0.45');
+    }
+    await clickElement("document.querySelector('.provider-model-provider:not(.selected)')", false);
+    await waitFor(`document.querySelector('.provider-model-item-label').textContent === '${modelId}'`);
+    await clickElement("document.querySelector('.provider-model-item')", false);
+    await waitFor(`${botTrigger}.querySelector('.provider-model-value').textContent === '${modelId}' &&
+      document.querySelectorAll('.effort-ticks i').length === ${creating ? 3 : 4}`);
+    await evaluate("document.querySelector('.provider-model-strength input').focus()");
+    await pressKey('Home', 36);
+    await waitFor(`${botTrigger}.querySelector('.provider-model-effort').textContent === 'Low'`);
+    await clickElement("document.querySelector('.temperature-value input')", false);
+    await call('Input.insertText', {text:String(temperature)});
+    await pressKey('Enter', 13);
+    await waitFor(`${botTrigger}.title.includes('${temperature}')`);
+    assert.ok(await evaluate(`(() => {
+      const root = document.querySelector('.bot-composer');
+      const card = root.querySelector('.input-container').getBoundingClientRect();
+      const controls = ['.upload-btn', '.folder-picker', '.auth-mode-btn', '.provider-model-trigger', '.send-btn']
+        .map(selector => root.querySelector(selector).getBoundingClientRect());
+      const panel = document.querySelector('.provider-model-panel').getBoundingClientRect();
+      return root.querySelectorAll('.provider-model-trigger').length === 1 &&
+        ['.provider-model-value', '.provider-model-effort'].every(selector => root.querySelector(selector).offsetWidth > 0) &&
+        controls.every((box, i) => box.width > 0 && box.left >= card.left && box.right <= card.right &&
+          (!i || controls[i-1].right <= box.left)) &&
+        panel.left >= 0 && panel.right <= innerWidth && Math.abs(controls[3].top - panel.bottom - 6) < 1;
+    })()`), page + ' keeps the toolbar and model panel aligned at 360px');
+    await capturePolish(page + '-tuning');
+    await openApprovalPicker(creating ? 'strict' : 'auto');
+    assert.match(await evaluate("document.querySelector('.auth-mode-option[data-mode=review]').textContent"), /Bot/);
+    await capturePolish(page + '-approval');
+    await clickElement(`document.querySelector('.auth-mode-option[data-mode=${authMode}]')`, false);
+    await checkApprovalMode(creating ? '帮我审批' : '手动确认');
+    await call('Input.insertText', {text:'整理工作记录'});
+    await clickElement("document.querySelector('.bot-composer .folder-picker')", false);
+    await waitFor("document.querySelector('.bot-composer .folders button')?.title === '/tmp/ui-bot/工作记录'");
+    await clickElement("document.querySelector('.bot-composer .send-btn')", false);
+    await waitFor(`window.__businessTest.bot().${creating ? 'creation' : 'message'} && !document.querySelector('.bot-composer .folders')`);
+    const {goal, creation, message} = JSON.parse(await evaluate('JSON.stringify(window.__businessTest.bot())'));
+    const settings = creating ? creation.options : goal;
+    assert.equal(settings.providerId, creating ? 'relay' : 'lite');
+    assert.equal(settings.modelId, modelId);
+    assert.equal(settings.reasoningEffort, 'low');
+    assert.equal(settings.temperature, temperature);
+    assert.equal(settings.authMode, authMode);
+    assert.ok(!settings.extraWorkspaceFolders?.length, 'attaching a path does not grant access');
+    if (!creating) assert.equal(message.id, goal.id);
+    const text = creating ? creation.text : message.text;
+    assert.ok(text.includes('整理工作记录') && text.includes('/tmp/ui-bot/工作记录'));
+  }
+  await call('Emulation.clearDeviceMetricsOverride');
+  console.log('Bot creation and chat share model tuning, approval modes and folder attachments at 360px');
+
   await evaluate("window.__businessTest.polish('components');window.__businessTest.setDraft('')");
   await waitFor("document.querySelector('.chat-input[data-composer-state=compact]')");
   await pause(760);
