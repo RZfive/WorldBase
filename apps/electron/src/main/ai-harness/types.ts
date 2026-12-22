@@ -98,6 +98,7 @@ export interface AIRequestOptions {
   getAuthMode?: () => AIExecutionAuthMode
   aiLogger?: AILogSessionLogger
   activeSkillContents?: string[]
+  activeMcpSkillIds?: string[]
   inheritActiveSkills?: boolean
   allowedMcpServerIds?: string[]
   systemPromptSections?: string[]

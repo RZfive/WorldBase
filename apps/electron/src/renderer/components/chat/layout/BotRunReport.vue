@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import UiPageTeleport from '../../ui/PageTeleport.vue'
-import { computed, inject, nextTick, onBeforeUnmount, ref, useId } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, useId, watchPostEffect } from 'vue'
+import { useConversationWindowFocus } from '../panel/conversation-results'
+import { usePageInteraction } from '../../ui/page-interaction'
+import { unreadBotReport } from '../panel/desktop-activity'
 import { messageFilePath, openWorkspaceFileKey } from '../../workspace/workspace-file'
 import { useI18n } from 'vue-i18n'
 import type { LongTermGoalDailyReview, LongTermGoalRun } from '../../../../shared/long-term-goal-types'
@@ -28,6 +31,17 @@ let priorScroll = 0
 const diagram = ref<{ code: string } | null>(null)
 const traceId = useId()
 const live = computed(() => ['running', 'reviewing'].includes(props.run.status))
+const pageInteractive = usePageInteraction()
+const focused = useConversationWindowFocus()
+const visibleReceipt = computed(() => {
+  const { goalId, scheduledReportId } = props.run
+  return focused.value && pageInteractive.value && !live.value && scheduledReportId === unreadBotReport(goalId)
+    ? scheduledReportId : null
+})
+watchPostEffect(() => {
+  const reportId = visibleReceipt.value
+  if (reportId) window.electronAPI?.desktopNotifications?.viewed({ kind: 'bot', id: props.run.goalId, reportId })
+})
 const failed = computed(() => props.run.status === 'failed')
 const title = computed(() => t(props.review || props.run.status === 'reviewing' ? 'chatUi.botReport.review' : 'chatUi.botReport.title'))
 const state = computed(() => t(live.value ? 'chatUi.toolStageRunning' : failed.value ? 'chatUi.botReport.failure' : 'chatUi.longTermGoalCompleted'))

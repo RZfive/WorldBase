@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { PROJECT_PACKAGE_EXTENSION } from '../../src/main/project-fs/project-package-service.js'
 import { LAN_SERVER_PORT } from '../../src/main/constants.js'
 import { t } from '../../src/main/i18n/main-i18n.js'
-import { keepBotWindowInTray } from './bot-background.js'
+import { closeToDesktopTray } from './desktop-native.js'
 import type { PageAutomationRendererRequest, PageAutomationRendererResult } from '../../src/shared/page-automation-types.js'
 import type { WorkspaceTabControlRequest, WorkspaceTabControlResult } from '../../src/shared/workspace-control-types.js'
 import { forwardProjectRuntimeLog } from './project-runtime-log-routing.js'
@@ -630,10 +630,7 @@ export function createWindow (show = true): { window: BrowserWindow; loaded: Pro
       return
     }
     event.preventDefault()
-    if (mainState.longTermGoalService?.shouldKeepAppOpen()) {
-      if (mainWindow.isVisible()) keepBotWindowInTray(mainWindow)
-      return
-    }
+    if (closeToDesktopTray(mainWindow, mainState.longTermGoalService?.shouldKeepAppOpen() ?? false)) return
     mainState.isClosingMainWindow = true
     app.quit()
   })

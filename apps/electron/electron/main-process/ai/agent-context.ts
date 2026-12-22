@@ -1,4 +1,4 @@
-import type { AIExecutionPreferences, AIProvidersConfig, AIProvider } from '../../../src/main/settings/settings-store.js'
+import type { AIProvidersConfig, AIProvider } from '../../../src/main/settings/settings-store.js'
 import type { MessageContent } from '../../../src/main/ai-harness/contracts.js'
 import type { AIConfigInput } from '../../../src/main/ai-harness/types.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentMemoryScope, ChannelBinding, MemoryEmbeddingRuntimeConfig } from '../../../src/shared/agent-workspace-types.js'
@@ -7,8 +7,7 @@ import { runModelCalibration } from './model-calibration.js'
 import { clampReasoningEffort } from '../../../src/main/settings/provider-model-service.js'
 import { mainState } from '../state.js'
 import { broadcastToAppWindows } from '../windows.js'
-import { focusMainWindow, isNotificationSupported, showAppNotification } from '../../../src/main/notifications.js'
-import { getLastUserMessageText, getTaskLabelFromMessages } from '../chat-message-utils.js'
+import { getLastUserMessageText } from '../chat-message-utils.js'
 import { languageModels } from '../../../src/shared/generation-models.js'
 
 export interface ResolvedAgentRuntimeContext {
@@ -136,33 +135,6 @@ export function buildActiveChannelSection (binding: ChannelBinding): string {
     `- Auto reply: ${binding.autoReply ? 'enabled' : 'disabled'}`,
     `- Risky tools require approval: ${binding.requireApprovalForRiskyTools ? 'yes' : 'no'}`
   ].join('\n')
-}
-
-export function notifyAiTaskStatus (
-  preferences: AIExecutionPreferences,
-  messages: Array<{ role: string; content: MessageContent }>,
-  status: 'completed' | 'failed' | 'stopped',
-  detail?: string
-): void {
-  if (!preferences.notifyOnTaskComplete || !isNotificationSupported()) return
-
-  const taskLabel = getTaskLabelFromMessages(messages)
-  let title = t('mainDialog.aiTaskCompletedTitle')
-  let statusLabel = t('mainDialog.aiTaskStatusCompleted')
-  if (status === 'failed') {
-    title = t('mainDialog.aiTaskFailedTitle')
-    statusLabel = t('mainDialog.aiTaskStatusFailed')
-  } else if (status === 'stopped') {
-    title = t('mainDialog.aiTaskStoppedTitle')
-    statusLabel = t('mainDialog.aiTaskStatusStopped')
-  }
-  const body = detail
-    ? t('mainDialog.aiTaskNotificationBodyWithDetail', { task: taskLabel, status: statusLabel, detail })
-    : t('mainDialog.aiTaskNotificationBody', { task: taskLabel, status: statusLabel })
-
-  showAppNotification(title, body, () => {
-    focusMainWindow(mainState.mainWindow)
-  })
 }
 
 export function applyActiveProviderToAiEngine (): AIProvidersConfig {

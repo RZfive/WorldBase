@@ -1,3 +1,5 @@
+import { skillPreviewText } from '../../src/main/settings/skill-store.js'
+import { mcpSkillIds } from '../../src/shared/skill-types.js'
 import type { SubagentAction } from '../../src/shared/subagents.js'
 import { callRelay, scheduleConversationCatalogSave, scheduleConversationCatalogSync } from './services.js'
 import { trackStudioGeneration } from './task-link.js'
@@ -77,7 +79,7 @@ import type { AILogSessionLogger } from '../../src/main/settings/ai-log-store.js
 import { MODEL_CALIBRATION_PROMPT, MODEL_SETTINGS_STORAGE_PROMPT, canCalibrateModels, clearModelFailure, modelCalibrationTool, recordModelFailure } from './ai/model-calibration.js'
 import { PROVIDER_CONFIG_PROMPT, canManageProviderConfig, providerConfigTool } from './ai/provider-config-tool.js'
 import { PLUGIN_AUTHORING_PROMPT, resolvePluginAuthoringAccess } from './ai/plugin-authoring.js'
-import { applyActiveProviderToAiEngine, publishCalibratedProviders, notifyAgentWorkspaceChanged, notifyAiTaskStatus, refreshProviderReasoningMetadata, resolveAgentRuntimeContext, resolveMemoryEmbeddingRuntimeConfig, resolveProviderConfig } from './ai/agent-context.js'
+import { applyActiveProviderToAiEngine, publishCalibratedProviders, notifyAgentWorkspaceChanged, refreshProviderReasoningMetadata, resolveAgentRuntimeContext, resolveMemoryEmbeddingRuntimeConfig, resolveProviderConfig } from './ai/agent-context.js'
 import { toRendererStreamEvent } from './ai/stream-event-contract.js'
 import { startSelectedRustHarness } from './ai/selected-execution-engine.js'
 import { onlineGroupIpcListeners } from './lan-bridge.js'
@@ -92,6 +94,8 @@ import {
   callOnlineGroups,
   disconnectMcpServerForSelectedHarness,
   getMcpStateForSelectedHarness,
+  listAvailableSkills,
+  lookupMcpSkill,
   refreshMcpServerForSelectedHarness,
   mirrorDocumentArtifact,
   refreshRustScheduledTasks
@@ -1909,6 +1913,7 @@ export function setupIPC (): void {
     const authModeRef = { current: normalizeAuthMode(authMode, !!groupId) }
     // Register before any asynchronous context resolution so a stop request
     // arriving immediately after invocation can always find this stream.
+    if (conversationId && !sideChat) mainState.desktop?.releaseChat(conversationId)
     const activeSession = {
       conversationId,
       senderId: sender.id,
@@ -2172,7 +2177,6 @@ export function setupIPC (): void {
             }
           })
         })
-        notifyAiTaskStatus(executionPreferences, messages, 'completed')
         aiLogger?.finish('completed', { role: 'assistant', content: formatRoomReplies(replies) })
         sendEventToRenderer({ type: 'done' })
         return { ok: true, roomReplies: replies }
@@ -2242,7 +2246,6 @@ export function setupIPC (): void {
 
           if (!sideChat && streamEvent.type === 'done') {
             clearModelFailure(runtimeContext.providerConfig)
-            notifyAiTaskStatus(executionPreferences, messages, 'completed')
             aiLogger?.finish('completed', streamEvent.message)
 
             // Session memory ingestion goes to the Rust harness — the single
@@ -2279,14 +2282,6 @@ export function setupIPC (): void {
         recordModelFailure(runtimeContext.providerConfig, errorMessage)
       }
       const finalStatus = errorMessage === USER_ABORT_MESSAGE ? 'stopped' : 'failed'
-      if (!sideChat) {
-        notifyAiTaskStatus(
-          executionPreferences,
-          messages,
-          finalStatus,
-          errorMessage === USER_ABORT_MESSAGE ? t('mainDialog.userAbortedTask') : errorMessage
-        )
-      }
       aiLogger?.logError('stream', err as Error, { sessionId, conversationId })
       aiLogger?.finish(finalStatus)
       if (!sender.isDestroyed()) {
@@ -2403,6 +2398,7 @@ export function setupIPC (): void {
   })
 
   ipcMain.handle('conversations:save', async (_event: IpcMainInvokeEvent, conversation: Conversation) => {
+    mainState.desktop?.releaseChat(conversation.id)
     const summary = await chatHistory!.save(conversation)
     scheduleConversationCatalogSave(conversation)
     return { success: true, summary }
@@ -2416,6 +2412,7 @@ export function setupIPC (): void {
 
   ipcMain.handle('conversations:rename', async (_event: IpcMainInvokeEvent, id: string, title: string) => {
     const renamed = await chatHistory!.rename(id, title)
+    if (renamed) mainState.desktop?.renameChat(id, title.trim())
     if (renamed) scheduleConversationCatalogSync()
     return { success: renamed }
   })
@@ -2439,6 +2436,7 @@ export function setupIPC (): void {
       await client.call('conversation.delete', { id })
     }
     if (!conversation?.groupId) {
+      mainState.desktop?.releaseChat(id, true)
       terminal()?.killConversationSessions(id)
       const deleted = await chatHistory.delete(id)
       if (deleted) scheduleConversationCatalogSync()
@@ -2825,6 +2823,7 @@ export function setupIPC (): void {
       throw new TypeError('Invalid online group reminder preference')
     }
     settingsStore.saveOnlineGroupMessageReminders(groupId, enabled)
+    mainState.desktop?.refresh()
   })
 
   ipcMain.handle('im:listConnectors', async () => {
@@ -3031,6 +3030,19 @@ export function setupIPC (): void {
 
   // --- Drawing studio (image generation / editing) ---
   ipcMain.handle('image:generate', async (_event: IpcMainInvokeEvent, req: ImageStudioGenerateRequest): Promise<ImageStudioGenerateResponse> => {
+    const key = 'image:' + randomUUID()
+    mainState.desktop?.studioJob(key, 'running')
+    let ok = false
+    try {
+      const result = await generateStudioImage(req)
+      ok = result.ok
+      return result
+    } finally {
+      mainState.desktop?.studioJob(key, ok ? 'success' : 'error')
+    }
+  })
+
+  async function generateStudioImage (req: ImageStudioGenerateRequest): Promise<ImageStudioGenerateResponse> {
     if (!settingsStore) return { ok: false, error: t('mainDialog.settingsNotInitialized') }
 
     // Queued tasks and retries may predate a provider or capability change.
@@ -3063,7 +3075,7 @@ export function setupIPC (): void {
       // accepted it; that would duplicate a billable generation/edit task.
       return { ok: false, error: rustStudioError(req, error) }
     }
-  })
+  }
 
   ipcMain.handle('image:library:query', async (_event: IpcMainInvokeEvent, opts: ImageLibraryQuery): Promise<ImageLibraryPage> => {
     const rustHarness = await startSelectedRustHarness()
@@ -4546,6 +4558,8 @@ export function setupIPC (): void {
     return await getMcpStateForSelectedHarness()
   })
 
+  ipcMain.handle('settings:lookupMcpSkill', (_event, serverId: string, uri: string) => lookupMcpSkill(serverId, uri))
+
   ipcMain.handle('settings:refreshMcpServer', async (_event: IpcMainInvokeEvent, serverId?: string) => {
     return await refreshMcpServerForSelectedHarness(serverId)
   })
@@ -4594,6 +4608,7 @@ export function setupIPC (): void {
   ipcMain.handle('settings:saveThemePreference', async (_event: IpcMainInvokeEvent, preference: 'system' | 'light' | 'dark') => {
     settingsStore!.saveThemePreference(preference)
     nativeTheme.themeSource = settingsStore!.getThemePreference()
+    mainState.desktop?.refresh()
     return { success: true }
   })
 
@@ -4604,6 +4619,7 @@ export function setupIPC (): void {
   ipcMain.handle('settings:saveLanguagePreference', async (_event: IpcMainInvokeEvent, preference: LanguagePreference) => {
     settingsStore!.saveLanguagePreference(preference)
     setMainLocale(preference)
+    mainState.desktop?.refresh()
     return { success: true }
   })
 
@@ -4820,9 +4836,13 @@ export function setupIPC (): void {
   })
 
   // --- Skill management ---
-  ipcMain.handle('skills:list', () => skillStore.list().map(({ content, ...skill }) => ({
-    ...skill, fileCount: skill.files.length
-  })))
+  ipcMain.handle('skills:list', listAvailableSkills)
+
+  ipcMain.handle('skills:readFile', async (_event, id: string, relativePath: string) => {
+    if (!id.startsWith('mcp-skill:')) return await skillStore.readFile(id, relativePath)
+    const content = await mainState.rustHarness!.readMcpSkillFile(id, relativePath)
+    return skillPreviewText(Buffer.from(content, 'utf8'))
+  })
 
   ipcMain.handle('skills:import', async (_event, kind: 'file' | 'folder' = 'file') => {
     const folder = kind === 'folder'
@@ -4864,8 +4884,10 @@ export function setupIPC (): void {
       const content = skillStore.getPromptContent(id)
       if (content) contents.push(content)
     }
-    mainState.rustHarnessEngine?.setActiveSkills(contents)
-    return { success: true, count: contents.length }
+    // Keep only identifiers until the run's server allow-list is known.
+    const remoteIds = mcpSkillIds(skillIds)
+    mainState.rustHarnessEngine?.setActiveSkills(contents, remoteIds)
+    return { success: true, count: contents.length + remoteIds.length }
   })
 
   // --- Embedded Lua plugin management (Rust owns the registry; IPC forwards) ---

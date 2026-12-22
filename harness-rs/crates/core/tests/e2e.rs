@@ -6548,3 +6548,6 @@ async fn memory_index_control_plane_reports_real_state_and_accepts_explicit_disa
         "disabled"
     );
 }
+
+#[path = "e2e/mcp_skills.rs"]
+mod mcp_skills;

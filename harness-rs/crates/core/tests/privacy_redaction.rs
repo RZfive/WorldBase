@@ -8,12 +8,17 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use worldbase_core::Hub;
 use worldbase_memory::Store;
-use worldbase_providers::{ChatOptions, ContentBlock, LlmMessage, LlmRole};
+use worldbase_providers::{ChatOptions, ContentBlock, LlmMessage, LlmRole, Provider, StreamChunk};
 
 const KEY: &str = "sk-test-0123456789abcdefghijklmnopqrstuvwxyz";
 const CALL_ID: &str = "call-13912345678";
+const CHAT_OK: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
 
-async fn capture(listener: &TcpListener, path: &str, reply: &str) -> Value {
+async fn capture(
+    listener: &TcpListener,
+    path: &str,
+    reply: impl FnOnce(&Value) -> String,
+) -> Value {
     let (socket, _) = listener.accept().await.unwrap();
     let mut reader = BufReader::new(socket);
     let mut head = String::new();
@@ -35,6 +40,8 @@ async fn capture(listener: &TcpListener, path: &str, reply: &str) -> Value {
     }
     let mut body = vec![0; header("content-length").parse().unwrap()];
     reader.read_exact(&mut body).await.unwrap();
+    let body = serde_json::from_slice(&body).unwrap();
+    let reply = reply(&body);
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{reply}"
     );
@@ -43,10 +50,10 @@ async fn capture(listener: &TcpListener, path: &str, reply: &str) -> Value {
         .write_all(response.as_bytes())
         .await
         .unwrap();
-    serde_json::from_slice(&body).unwrap()
+    body
 }
 
-async fn check_protocol(protocol: &str, path: &str, reply: &str) {
+async fn relay(protocol: &str) -> (tempfile::TempDir, Arc<Hub>, TcpListener) {
     let temp = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(&temp.path().join("app.sqlite")).unwrap());
     let hub =
@@ -63,7 +70,39 @@ async fn check_protocol(protocol: &str, path: &str, reply: &str) {
             }]}),
         )
         .unwrap();
+    (temp, hub, listener)
+}
 
+async fn exchange(
+    provider: &dyn Provider,
+    listener: &TcpListener,
+    path: &str,
+    system: &str,
+    messages: Vec<LlmMessage>,
+    reply: impl FnOnce(&Value) -> String,
+) -> (Value, LlmMessage) {
+    let send = async {
+        let chunks = provider
+            .chat_stream(Some(system), messages, vec![], 64, ChatOptions::default())
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        let Some(StreamChunk::Completed { assistant, .. }) = chunks.into_iter().last() else {
+            panic!("missing completed message")
+        };
+        assistant
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(capture(listener, path, reply), send)
+    })
+    .await
+    .unwrap()
+}
+
+async fn check_protocol(protocol: &str, path: &str, reply: &str) {
+    let (_temp, hub, listener) = relay(protocol).await;
     let mut assistant = LlmMessage::text(LlmRole::Assistant, "history agent@example.com");
     assistant.content.push(ContentBlock::ToolUse {
         id: CALL_ID.into(),
@@ -98,27 +137,29 @@ async fn check_protocol(protocol: &str, path: &str, reply: &str) {
                 .set_setting("privacy.redactionEnabled", &json!(enabled))
                 .unwrap();
         }
-        let send = async {
-            provider
-                .chat_stream(
-                    Some("instructions admin@example.com"),
-                    messages.clone(),
-                    vec![],
-                    64,
-                    ChatOptions::default(),
-                )
-                .await
-                .unwrap()
-                .try_collect::<Vec<_>>()
-                .await
-                .unwrap();
-        };
-        let (body, ()) = tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::join!(capture(&listener, path, reply), send)
-        })
-        .await
-        .unwrap();
+        let (body, _) = exchange(
+            provider.as_ref(),
+            &listener,
+            path,
+            "instructions admin@example.com",
+            messages.clone(),
+            |_| reply.to_owned(),
+        )
+        .await;
         assert_eq!(body["model"], "test-model");
+        let system = match path {
+            "chat/completions" => &body["messages"][0]["content"],
+            "responses" => &body["instructions"],
+            "messages" => &body["system"][0]["text"],
+            _ => unreachable!(),
+        }
+        .as_str()
+        .unwrap();
+        assert_eq!(
+            system.contains("verbatim"),
+            setting == Some(true),
+            "{protocol}"
+        );
         let wire = body.to_string();
         assert_eq!(wire.matches(CALL_ID).count(), 2, "{protocol}: {wire}");
         let recent = hub.store.recent_redactions();
@@ -163,13 +204,87 @@ async fn check_protocol(protocol: &str, path: &str, reply: &str) {
 }
 
 #[tokio::test]
+async fn workspace_path_is_restored_locally_then_masked_again_on_replay() {
+    const ROOT: &str = "/Users/13800138000/work";
+    let (_temp, hub, listener) = relay("openai-chat").await;
+    hub.store
+        .set_setting("privacy.redactionEnabled", &json!(true))
+        .unwrap();
+    let (provider, _, _) = hub.provider_by_ids(Some("relay"), None).unwrap();
+    let chat = |messages, reply: fn(&Value) -> String| {
+        exchange(
+            provider.as_ref(),
+            &listener,
+            "chat/completions",
+            "open the folder",
+            messages,
+            reply,
+        )
+    };
+    let mut messages = vec![LlmMessage::text(LlmRole::User, ROOT)];
+    let echo_folder = |body: &Value| {
+        let root = &body["messages"][1]["content"];
+        let arguments = json!({"kind": "folder", "root_path": root}).to_string();
+        let call = json!({
+            "index": 0, "id": "call_1",
+            "function": {"name": "open_workspace_tab", "arguments": arguments}
+        });
+        let event = json!({"choices": [{"delta": {"tool_calls": [call]}}]});
+        format!("data: {event}\n\ndata: [DONE]\n\n")
+    };
+    let (first, assistant) = chat(messages.clone(), echo_folder).await;
+    let masked = first["messages"][1]["content"].as_str().unwrap();
+    assert!(masked.starts_with("/Users/[WB_phone_") && masked.ends_with("]/work"));
+    assert!(!first.to_string().contains("13800138000"));
+    assert_eq!(assistant.tool_uses()[0].2["root_path"], ROOT);
+    assert!(matches!(
+        &assistant.content[0],
+        ContentBlock::ToolUse {
+            input_error: None,
+            ..
+        }
+    ));
+    let instructions = first["messages"][0]["content"].as_str().unwrap();
+    assert!(instructions.contains("[WB_") && instructions.contains("verbatim"));
+
+    messages.push(assistant);
+    messages.push(LlmMessage {
+        role: LlmRole::User,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: "call_1".into(),
+            content: json!({"rootPath": ROOT}).to_string(),
+            is_error: false,
+        }],
+    });
+    let (second, _) = chat(messages, |_| CHAT_OK.to_owned()).await;
+    let fresh = second["messages"][1]["content"].as_str().unwrap();
+    let wire = second.to_string();
+    assert!(!wire.contains("13800138000") && !wire.contains(masked));
+    assert_eq!(
+        wire.matches(fresh).count(),
+        3,
+        "user, tool request and result"
+    );
+
+    let clean = vec![LlmMessage::text(LlmRole::User, "/Users/us/work")];
+    let (plain, _) = chat(clean, |_| CHAT_OK.to_owned()).await;
+    assert_eq!(plain["messages"][0]["content"], "open the folder");
+
+    // Switching off on an existing provider must bypass the previous mapping,
+    // even when the path still contains the exact same sensitive substring.
+    hub.store
+        .set_setting("privacy.redactionEnabled", &json!(false))
+        .unwrap();
+    let (plain, assistant) = chat(vec![LlmMessage::text(LlmRole::User, ROOT)], echo_folder).await;
+    assert_eq!(plain["messages"][1]["content"], ROOT);
+    assert_eq!(assistant.tool_uses()[0].2["root_path"], ROOT);
+    assert!(!plain.to_string().contains("[WB_"));
+    assert_eq!(hub.store.recent_redactions(), json!([]));
+}
+
+#[tokio::test]
 async fn openai_chat_redacts_only_when_enabled() {
-    check_protocol(
-        "openai-chat",
-        "chat/completions",
-        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
-    )
-    .await;
+    check_protocol("openai-chat", "chat/completions", CHAT_OK).await;
 }
 
 #[tokio::test]

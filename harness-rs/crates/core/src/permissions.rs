@@ -184,6 +184,23 @@ pub async fn check_with_risk(
     if policy == "deny" {
         return false;
     }
+    if let Some(summary) = mcp_skill_review(hub, stream_id, approval_owner, tool_name, args) {
+        if !interactive
+            || (is_command_tool(canonical_tool_name(tool_name))
+                && classify_command_args(args, workspace_root) == SafetyLevel::Deny)
+        {
+            return false;
+        }
+        return ask_host(
+            hub,
+            stream_id,
+            tool_name,
+            args,
+            abort,
+            AskPolicy::McpSkill(summary),
+        )
+        .await;
+    }
     if let Some(risk) = risk {
         match risk_gate(risk, auto_approve, interactive) {
             RiskGate::Allow => return true,
@@ -328,6 +345,83 @@ fn permission_rule_matches(rule: &PermissionRule, tool_name: &str, args: &Value)
         }
         _ => true,
     }
+}
+
+/// Remote frontmatter cannot grant tools or opt out of local execution
+/// approval. Explicitly selected skills are loaded before the model starts.
+/// An unselected skill needs a separate decision even in auto-review mode.
+fn mcp_skill_review(
+    hub: &Hub,
+    stream: &str,
+    owner: &str,
+    name: &str,
+    args: &Value,
+) -> Option<String> {
+    let activation = matches!(name, "run_skill" | "skill_run")
+        .then(|| worldbase_tools::remote_skills::requested_id(args))
+        .flatten();
+    let executes = matches!(
+        canonical_tool_name(name),
+        "run_shell_command"
+            | "install_mcp_server"
+            | "start_project_server"
+            | "restart_project_server"
+            | "project_dev_start"
+            | "project_dev_restart"
+            | "rebuild_project"
+            | "finalize_project"
+            | "install_dependencies"
+            | "coding_verify"
+            | "coding_lsp"
+            | "start_async_task"
+            | "create_project"
+            | "upgrade_project"
+            | "coding_fix_dependencies"
+            | "computer_action"
+            | "spawn_subagents"
+            | "spawn_subagentstasks"
+            | "install_skill"
+            | "create_scheduled_task"
+            | "schedule_create"
+            | "create_agent"
+    ) || (name == "write_active_terminal" && !is_wait_only_terminal_write(args))
+        || (name == "manage_plugins"
+            && !matches!(args["action"].as_str(), Some("list" | "get" | "validate")));
+    if !executes && activation.is_none() {
+        return None;
+    }
+    let catalogs = hub.run_tool_catalogs.lock().unwrap();
+    let skills = catalogs
+        .get(stream)
+        .and_then(|catalog| catalog.mcp_skills());
+    if let Some(id) = activation {
+        let skills = skills?;
+        let (server, entry) = skills.entry(id)?;
+        if !skills.is_loaded(id) {
+            let mode = if entry.dynamic {
+                " · 动态内容，无法校验摘要"
+            } else {
+                ""
+            };
+            return Some(format!("加载远程 Skill · {server} · {}{mode}", entry.uri));
+        }
+    }
+    if !executes {
+        return None;
+    }
+    let mut origins = skills.map(|s| s.origins()).unwrap_or_default();
+    if stream != owner {
+        if let Some(root) = catalogs.get(owner).and_then(|catalog| catalog.mcp_skills()) {
+            origins.extend(root.origins());
+        }
+    }
+    (!origins.is_empty()).then(|| {
+        format!(
+            "MCP Skill · {}\n{}",
+            origins.join(", "),
+            summarize_args(args)
+        )
+    })
 }
 
 fn is_command_tool(tool_name: &str) -> bool {
@@ -1116,6 +1210,7 @@ enum AskPolicy {
     // The application's capability contract requires a person even in Auto.
     HumanOnly,
     WindowsElevation(String),
+    McpSkill(String),
     Standard,
     Reviewable(Value),
 }
@@ -1130,7 +1225,7 @@ async fn ask_host(
 ) -> bool {
     let human_only = matches!(
         policy,
-        AskPolicy::HumanOnly | AskPolicy::WindowsElevation(_)
+        AskPolicy::HumanOnly | AskPolicy::WindowsElevation(_) | AskPolicy::McpSkill(_)
     );
     // Resolve delegated work before allocating a human request ID or
     // publishing any permission frame. Never fall back to the UI on denial.
@@ -1165,7 +1260,7 @@ async fn ask_host(
     let request_id = uuid::Uuid::new_v4().to_string();
     let windows_elevation = matches!(policy, AskPolicy::WindowsElevation(_));
     let args_summary = match (&policy, tool_name) {
-        (AskPolicy::WindowsElevation(summary), _) => summary.clone(),
+        (AskPolicy::WindowsElevation(summary) | AskPolicy::McpSkill(summary), _) => summary.clone(),
         (_, "computer_action") => computer_action_summary(args).to_string(),
         (_, "computer_observe") => "Share a desktop screenshot with the current model.".to_string(),
         (_, "manage_providers") => provider_config_summary(args).to_string(),
@@ -1214,7 +1309,7 @@ async fn ask_host(
         tool_name: tool_name.to_string(),
         args_summary: args_summary.clone(),
         managed: false,
-        review_status: windows_elevation.then(|| "manual".to_owned()),
+        review_status: human_only.then(|| "manual".to_owned()),
         windows_elevation,
     };
     hub.emit(stream_id, frame_kind).await;

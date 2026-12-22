@@ -250,7 +250,7 @@ impl PendingReview {
             };
             let review_status = if review.is_some() {
                 Some("reviewing".into())
-            } else if windows_elevation || policy.mode == AuthMode::Review {
+            } else if self.human_only || policy.mode == AuthMode::Review {
                 Some("manual".into())
             } else {
                 None

@@ -5,7 +5,8 @@ import { pathToFileURL } from 'node:url'
 import { STUDIO_IMAGE_SCHEME } from '../src/main/settings/image-library-store.js'
 import { APP_DISPLAY_NAME } from './main-process/constants.js'
 import { mainState } from './main-process/state.js'
-import { initializeServices, warmDesktopServices } from './main-process/services.js'
+import { DesktopService } from './main-process/desktop-service.js'
+import { initializeServices, warmDesktopServices, scheduleConversationCatalogSave } from './main-process/services.js'
 import { setupIPC } from './main-process/ipc.js'
 import { startSelectedRustHarness } from './main-process/ai/selected-execution-engine.js'
 import { botAskUserBroker } from '../src/main/long-term-goals/bot-ask-user-broker.js'
@@ -76,6 +77,7 @@ function showStartupWindow (): BrowserWindow {
 }
 
 function focusDesktopWindow (): void {
+  mainState.desktop?.hidePanel()
   if (!desktopReady) {
     focusMainWindow(startupWindow)
   } else if (mainState.mainWindow && !mainState.mainWindow.isDestroyed()) {
@@ -129,6 +131,7 @@ async function bootDesktop (): Promise<void> {
   if (hasProjects) backendHealthy = await checkStartupHarness(true)
 
   const { window, loaded } = createWindow(false)
+  mainState.desktop?.start()
   await withStartupDeadline('Main window', 20_000, () => loaded)
   desktopReady = true
   window.show()
@@ -156,6 +159,7 @@ async function bootDesktop (): Promise<void> {
 async function registerDesktopIpc (): Promise<void> {
   setupEmbeddedAppCorsWorkaround()
   setMainLocale(mainState.settingsStore!.getLanguagePreference())
+  mainState.desktop = new DesktopService(scheduleConversationCatalogSave)
   setupIPC()
   await registerCreativeCanvasAudio()
   await registerCreativeCanvasVideoProtocol()
@@ -267,6 +271,8 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', (event) => {
+  mainState.desktop?.dispose()
+  mainState.desktop = null
   // Partial startup has no renderer writes to drain. Do not block quitting
   // behind RPCs or a stalled migration when closing the startup window.
   if (!desktopReady) {

@@ -978,7 +978,10 @@ interface MCPServerSnapshot {
   tools: MCPToolSummary[]
   resources: MCPResourceSummary[]
   prompts: MCPPromptSummary[]
+  skills?: import('./shared/skill-types.js').MCPSkillSummary[]
+  skillsError?: string
   capabilities: {
+    skills?: boolean
     tools: boolean
     resources: boolean
     prompts: boolean
@@ -1365,6 +1368,7 @@ interface DocumentFileChangedDTO {
 }
 
 interface ElectronAPI {
+  desktopNotifications: import('./shared/desktop-notifications.js').DesktopNotificationsAPI
   discoverLocalAgents: () => Promise<LocalAgentProfile[]>
   getLocalCliModels: (agentId: string, groupId?: string) => Promise<import('./shared/local-agent-types.js').LocalCliModelCatalog | null>
   getRoomLocalWorkspace: (groupId: string, taskDirectory?: string | null, projectId?: string | null) => Promise<RoomLocalWorkspace>
@@ -1629,6 +1633,7 @@ interface ElectronAPI {
   getMcpServers: () => Promise<MCPServerConfig[]>
   saveMcpServers: (servers: MCPServerConfig[]) => Promise<{ success: boolean }>
   getMcpState: () => Promise<MCPStateSnapshot>
+  lookupMcpSkill: (serverId: string, uri: string) => Promise<MCPServerSnapshot>
   refreshMcpServer: (serverId?: string) => Promise<MCPStateSnapshot | MCPServerSnapshot>
   disconnectMcpServer: (serverId: string) => Promise<MCPServerSnapshot>
   onMcpStateChanged: (callback: (state: MCPStateSnapshot) => void) => () => void
@@ -1699,6 +1704,7 @@ interface ElectronAPI {
 
   // Skills
   listSkills: () => Promise<SkillInfo[]>
+  readSkillFile: (id: string, relativePath: string) => Promise<string>
   importSkills: (kind: 'file' | 'folder') => Promise<SkillImportResult>
   revealSkill: (id: string) => Promise<boolean>
   importSkillContent: (name: string, content: string, description?: string) => Promise<{ id: string; name: string }>
@@ -1818,6 +1824,7 @@ interface ElectronAPI {
 
 interface Window {
   electronAPI?: ElectronAPI
+  desktopPanel: import('./shared/desktop-notifications.js').DesktopPanelAPI
 }
 
 // Local Font Access API — typed here because the bundled TS lib.dom.d.ts does

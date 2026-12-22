@@ -4,12 +4,81 @@
 use crate::Hub;
 use anyhow::{ensure, Result};
 use futures::{stream, StreamExt};
+use serde_json::Value;
 use std::sync::Arc;
 use worldbase_memory::Store;
 use worldbase_privacy::{Redactor, ReplyBuffer, Restorer};
 use worldbase_providers::{
     ChatOptions, ChunkStream, ContentBlock, LlmMessage, LlmTool, Provider, StreamChunk,
 };
+
+const PLACEHOLDER_GUIDANCE: &str = "Copy each [WB_…] placeholder from this request verbatim, \
+including brackets, case and digits, in replies and local file paths (root_path, file_path, cwd). \
+The client restores these locally. Never guess, shorten, or substitute [redacted]. \
+Use cwd and relative paths instead of embedding placeholders in shell commands.\n\n";
+
+const UNRESOLVED_PATH: &str = "This path contains an invalid placeholder. Do not reuse it. \
+Use a relative path in the selected folder, or copy the exact path verbatim from the current \
+request or a successful directory listing. If unavailable, ask the user to select the folder.";
+
+/// Older clients could persist calls that passed a generic mask to the filesystem.
+/// Keep each call/result pair for protocol continuity without teaching the model
+/// to reuse the failed path on 'continue'. Only touch the provider's history copy.
+pub(crate) fn prepare_path_history(calls: &mut [ContentBlock], results: &mut [ContentBlock]) {
+    let mut failures = results
+        .iter_mut()
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error: true,
+            } => Some((tool_use_id.trim(), content)),
+            _ => None,
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    if failures.is_empty() {
+        return;
+    }
+    let empty = Restorer::default();
+    for block in calls {
+        if let ContentBlock::ToolUse {
+            id, name, input, ..
+        } = block
+        {
+            if let Some(error) = failures.remove(id.trim()) {
+                if !restore_tool(&empty, name, input) {
+                    *input = serde_json::json!({});
+                    *error = UNRESOLVED_PATH.into();
+                }
+            }
+        }
+    }
+}
+
+/// A turn containing only unusable paths can be corrected before publishing
+/// tool events. Mixed batches still run their valid calls through the scheduler.
+pub(crate) fn path_correction(message: &LlmMessage) -> Option<LlmMessage> {
+    let mut content = Vec::new();
+    for block in &message.content {
+        if let ContentBlock::ToolUse {
+            id, input_error, ..
+        } = block
+        {
+            if input_error.as_deref() != Some(UNRESOLVED_PATH) {
+                return None;
+            }
+            content.push(ContentBlock::ToolResult {
+                tool_use_id: id.clone(),
+                content: UNRESOLVED_PATH.into(),
+                is_error: true,
+            });
+        }
+    }
+    (!content.is_empty()).then_some(LlmMessage {
+        role: worldbase_providers::LlmRole::User,
+        content,
+    })
+}
 
 struct GuardedProvider {
     store: Arc<Store>,
@@ -64,14 +133,18 @@ impl Provider for GuardedProvider {
             );
             Ok(())
         })?;
+        if restore.is_some() {
+            // Leave the dynamic suffix at the end for providers that cache the prefix.
+            system
+                .get_or_insert_with(Default::default)
+                .to_mut()
+                .insert_str(0, PLACEHOLDER_GUIDANCE);
+        }
         let stream = self
             .inner
             .chat_stream(system.as_deref(), messages, tools, max_tokens, options)
             .await?;
-        Ok(match restore {
-            Some(restore) => restore_text(stream, restore),
-            None => stream,
-        })
+        Ok(restore_response(stream, restore))
     }
 }
 
@@ -110,9 +183,131 @@ fn redact_message(mask: &mut Redactor, message: &mut LlmMessage) {
     });
 }
 
-// Restore only text for the local reader. Never expand model-controlled tool
-// arguments, image URLs, IDs, or signed blocks into private values.
-fn restore_text(stream: ChunkStream, restore: Restorer) -> ChunkStream {
+fn restore_display_text(restore: &Restorer, text: &mut String) {
+    if text.contains("[WB_") {
+        *text = restore.restore(text);
+    }
+}
+
+// Tool inputs become the transcript, approval evidence and execution arguments.
+// Only restore local display text and explicit filesystem fields. In particular
+// an API request or an MCP call may also have a field named "path".
+fn restore_tool(restore: &Restorer, name: &str, input: &mut Value) -> bool {
+    fn display(restore: &Restorer, value: &mut Value) {
+        match value {
+            Value::String(text) => restore_display_text(restore, text),
+            Value::Array(items) => items.iter_mut().for_each(|v| display(restore, v)),
+            Value::Object(items) => items.values_mut().for_each(|v| display(restore, v)),
+            _ => {}
+        }
+    }
+    fn path(restore: &Restorer, value: &mut Value) -> bool {
+        match value {
+            Value::String(text) => restore.restore_path(text),
+            Value::Array(items) => items.iter_mut().all(|item| path(restore, item)),
+            _ => true,
+        }
+    }
+    let fields: &[&str] = match name {
+        "finish_task" | "ask_user" => {
+            display(restore, input);
+            return true;
+        }
+        "open_workspace_tab" => {
+            for key in ["title", "markdown"] {
+                if let Some(value) = input.get_mut(key) {
+                    display(restore, value);
+                }
+            }
+            &["root_path", "file_path", "active_file_path"]
+        }
+        "manage_workspace_tabs" => &["file_path", "cwd"],
+        "read_file" | "write_file" | "edit_file" | "patch_file" | "delete_file" | "list_dir"
+        | "doc_parse" | "doc_write" => &["path"],
+        "read_workspace_file"
+        | "write_workspace_file"
+        | "edit_workspace_file"
+        | "patch_workspace_file"
+        | "delete_workspace_file"
+        | "read_project_file"
+        | "write_project_file"
+        | "edit_project_file"
+        | "patch_project_file"
+        | "delete_project_file"
+        | "local_read_file"
+        | "local_write_file"
+        | "view_image"
+        | "coding_edit"
+        | "coding_lsp" => &["file_path"],
+        "doc_draft" => &["file_path", "filePath"],
+        "list_workspace_files"
+        | "list_project_files"
+        | "glob_workspace"
+        | "grep_workspace"
+        | "glob_search"
+        | "grep_search" => &["dir_path"],
+        "run_shell_command"
+        | "run_workspace_command"
+        | "run_project_command"
+        | "execute_command"
+        | "local_run_command" => &["cwd"],
+        "coding_project" => &["file_path", "dir_path"],
+        "coding_verify" => &["changed_files", "files"],
+        "coding_apply" => {
+            if let Some(Value::Array(edits)) = input.get_mut("edits") {
+                return edits.iter_mut().all(|edit| {
+                    ["file_path", "depends_on"]
+                        .iter()
+                        .all(|key| edit.get_mut(*key).is_none_or(|v| path(restore, v)))
+                });
+            }
+            return true;
+        }
+        _ => return true,
+    };
+    fields
+        .iter()
+        .all(|key| input.get_mut(*key).is_none_or(|v| path(restore, v)))
+}
+
+fn restore_completed(restore: &Restorer, assistant: &mut LlmMessage) {
+    for block in &mut assistant.content {
+        match block {
+            ContentBlock::Text { text } | ContentBlock::OpenAiReasoning { text } => {
+                restore_display_text(restore, text);
+            }
+            ContentBlock::ToolUse {
+                name,
+                input,
+                input_error,
+                raw_input: None,
+                ..
+            } if input_error.is_none() => {
+                if !restore_tool(restore, name, input) {
+                    // Never publish a partial expansion or forward it to a host.
+                    *input = serde_json::json!({});
+                    *input_error = Some(UNRESOLVED_PATH.into());
+                }
+            }
+            // Signed thoughts, malformed calls, protocol IDs and URLs stay opaque.
+            _ => {}
+        }
+    }
+}
+
+fn restore_response(stream: ChunkStream, restore: Option<Restorer>) -> ChunkStream {
+    let Some(restore) = restore else {
+        // Even a relay with no client-side substitutions can emit a generic mask.
+        let empty = Restorer::default();
+        return stream
+            .map(move |mut chunk| {
+                if let Ok(StreamChunk::Completed { assistant, .. }) = &mut chunk {
+                    restore_completed(&empty, assistant);
+                }
+                chunk
+            })
+            .boxed();
+    };
     let mut pending = ReplyBuffer::default();
     let mut thinking = ReplyBuffer::default();
     stream
@@ -139,11 +334,7 @@ fn restore_text(stream: ChunkStream, restore: Restorer) -> ChunkStream {
                         output.push(Ok(StreamChunk::TextDelta(text)));
                     }
                     if let Ok(StreamChunk::Completed { assistant, .. }) = &mut end {
-                        for block in &mut assistant.content {
-                            if let ContentBlock::Text { text } = block {
-                                *text = restore.restore(text);
-                            }
-                        }
+                        restore_completed(&restore, assistant);
                     }
                     output.push(end);
                 }
@@ -287,8 +478,71 @@ mod tests {
         assert_eq!(msg.content.len(), 4);
     }
 
+    #[test]
+    fn only_local_paths_and_display_text_are_restored_before_dispatch() {
+        let original = "/Users/me@example.org/project";
+        let mut path = original.to_string();
+        let mut mask = Redactor::for_chat();
+        mask.mask(&mut path);
+        let mut assistant = LlmMessage::text(LlmRole::Assistant, path.clone());
+        let url = format!("https://example.org{path}");
+        for (name, input) in [
+            (
+                "open_workspace_tab",
+                json!({
+                    "kind": "folder", "root_path": path,
+                    "active_file_path": format!("{path}/test"), "url": url
+                }),
+            ),
+            ("run_shell_command", json!({"cwd":path, "command":"pwd"})),
+            (
+                "coding_apply",
+                json!({"edits":[{"file_path":path, "replacement":path}]}),
+            ),
+            (
+                "finish_task",
+                json!({"task_summary":path, "final_response":url}),
+            ),
+            ("call_project_api", json!({"path":path})),
+            ("mcp_call", json!({"arguments":{"file_path":path}})),
+            (
+                "read_workspace_file",
+                json!({"file_path":"/Users/[redacted]"}),
+            ),
+        ] {
+            assistant.content.push(ContentBlock::ToolUse {
+                id: name.to_owned(),
+                name: name.to_owned(),
+                input,
+                raw_input: None,
+                input_error: None,
+            });
+        }
+        restore_completed(&mask.into_restorer().unwrap(), &mut assistant);
+        let calls = assistant.tool_uses();
+        assert_eq!(calls[0].2["root_path"], original);
+        assert_eq!(calls[0].2["active_file_path"], format!("{original}/test"));
+        assert_eq!(calls[0].2["url"], url);
+        assert_eq!(calls[1].2["cwd"], original);
+        assert_eq!(calls[2].2["edits"][0]["file_path"], original);
+        assert_eq!(calls[2].2["edits"][0]["replacement"], path);
+        assert_eq!(calls[3].2["task_summary"], original);
+        assert_eq!(calls[3].2["final_response"], url);
+        assert_eq!(calls[4].2["path"], path);
+        assert_eq!(calls[5].2["arguments"]["file_path"], path);
+        let Some(ContentBlock::ToolUse {
+            input, input_error, ..
+        }) = assistant.content.last()
+        else {
+            panic!("missing rejected tool call");
+        };
+        assert_eq!(input, &json!({}));
+        assert_eq!(input_error.as_deref(), Some(UNRESOLVED_PATH));
+        assert!(path_correction(&assistant).is_none());
+    }
+
     #[tokio::test]
-    async fn echoed_placeholders_restore_local_text_only() {
+    async fn echoed_placeholders_do_not_fill_external_recipients() {
         let mut mask = Redactor::for_chat();
         let mut tag = "hello@example.org".to_string();
         mask.mask(&mut tag);
@@ -310,7 +564,7 @@ mod tests {
             }),
         ])
         .boxed();
-        let mut stream = restore_text(stream, mask.into_restorer().unwrap());
+        let mut stream = restore_response(stream, mask.into_restorer());
         assert!(
             matches!(stream.next().await.unwrap().unwrap(), StreamChunk::TextDelta(text) if text == "hello@example.org")
         );

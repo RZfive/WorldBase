@@ -426,7 +426,10 @@ interface MCPServerSnapshot {
   tools: MCPToolSummary[]
   resources: MCPResourceSummary[]
   prompts: MCPPromptSummary[]
+  skills?: import('../src/shared/skill-types.js').MCPSkillSummary[]
+  skillsError?: string
   capabilities: {
+    skills?: boolean
     tools: boolean
     resources: boolean
     prompts: boolean
@@ -693,6 +696,7 @@ interface PluginTestInput {
  * Must stay in sync with the ElectronAPI declaration in src/env.d.ts.
  */
 export interface ElectronAPI {
+  desktopNotifications: import('../src/shared/desktop-notifications.js').DesktopNotificationsAPI
   // AI
   chat: (messages: ChatMessage[], providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => Promise<ChatMessage>
   chatStream: (messages: ChatMessage[], sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean) => Promise<ChatStreamResult>
@@ -970,6 +974,7 @@ export interface ElectronAPI {
   getMcpServers: () => Promise<MCPServerConfig[]>
   saveMcpServers: (servers: MCPServerConfig[]) => Promise<{ success: boolean }>
   getMcpState: () => Promise<MCPStateSnapshot>
+  lookupMcpSkill: (serverId: string, uri: string) => Promise<MCPServerSnapshot>
   refreshMcpServer: (serverId?: string) => Promise<MCPStateSnapshot | MCPServerSnapshot>
   disconnectMcpServer: (serverId: string) => Promise<MCPServerSnapshot>
   onMcpStateChanged: (callback: (state: MCPStateSnapshot) => void) => () => void
@@ -1038,6 +1043,7 @@ export interface ElectronAPI {
 
   // Skills
   listSkills: () => Promise<SkillInfo[]>
+  readSkillFile: (id: string, relativePath: string) => Promise<string>
   importSkills: (kind: 'file' | 'folder') => Promise<SkillImportResult>
   revealSkill: (id: string) => Promise<boolean>
   importSkillContent: (name: string, content: string, description?: string) => Promise<{ id: string; name: string }>
@@ -1146,7 +1152,25 @@ export interface ElectronAPI {
   onDailySuggestionsChanged: (callback: (snapshot: DailySuggestionSnapshot) => void) => () => void
 }
 
+function onDesktopEvent<T> (channel: string, callback: (data: T) => void): () => void {
+  const listener = (_event: Electron.IpcRendererEvent, data: T) => callback(data)
+  ipcRenderer.on(channel, listener)
+  return () => { ipcRenderer.removeListener(channel, listener) }
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
+  desktopNotifications: {
+    getState: () => ipcRenderer.invoke('desktop:state'),
+    configure: patch => ipcRenderer.invoke('desktop:configure', patch),
+    onChange: callback => onDesktopEvent('desktop:change', callback),
+    publish: (rows, visibleId) => ipcRenderer.send('desktop:publish', rows, visibleId),
+    onOpen: callback => onDesktopEvent('desktop:open', callback),
+    onHistoryChanged: callback => onDesktopEvent('desktop:history', callback),
+    show: mode => ipcRenderer.send('desktop:show', mode),
+    test: () => ipcRenderer.send('desktop:test'),
+    openSystemSettings: () => ipcRenderer.invoke('desktop:systemSettings'),
+    viewed: target => ipcRenderer.send('desktop:viewed', target)
+  },
   // AI
   chat: (messages: ChatMessage[], providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => ipcRenderer.invoke('ai:chat', messages, providerId, modelId, reasoningStrength, agentId, groupId, channelBindingId, targetProjectId, activePageContext, folderWorkspaceRoot),
   chatStream: (messages: ChatMessage[], sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean) => ipcRenderer.invoke('ai:chatStream', messages, sessionId, conversationId, providerId, modelId, targetProjectId, authMode, reasoningStrength, agentId, groupId, channelBindingId, activePageContext, temperature, folderWorkspaceRoot, computerUseEnabled, activeTerminalContext, activeCodeContext, codingWorkspaceRoot, persistentReasoning, approvalIntent, sideChat),
@@ -1508,6 +1532,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getMcpServers: () => ipcRenderer.invoke('settings:getMcpServers'),
   saveMcpServers: (servers: MCPServerConfig[]) => ipcRenderer.invoke('settings:saveMcpServers', servers),
   getMcpState: () => ipcRenderer.invoke('settings:getMcpState'),
+  lookupMcpSkill: (serverId, uri) => ipcRenderer.invoke('settings:lookupMcpSkill', serverId, uri),
   refreshMcpServer: (serverId?: string) => ipcRenderer.invoke('settings:refreshMcpServer', serverId),
   disconnectMcpServer: (serverId: string) => ipcRenderer.invoke('settings:disconnectMcpServer', serverId),
   onMcpStateChanged: (callback: (state: MCPStateSnapshot) => void) => {
@@ -1644,6 +1669,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Skills
   listSkills: () => ipcRenderer.invoke('skills:list'),
+  readSkillFile: (id, relativePath) => ipcRenderer.invoke('skills:readFile', id, relativePath),
   importSkills: (kind) => ipcRenderer.invoke('skills:import', kind),
   revealSkill: (id) => ipcRenderer.invoke('skills:reveal', id),
   importSkillContent: (name: string, content: string, description?: string) => ipcRenderer.invoke('skills:importContent', name, content, description),

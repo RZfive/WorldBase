@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { persistentSkillOptions, skillLabel } from '../../../../shared/skill-types'
 import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -129,6 +130,8 @@ const groups = [
 ] as const
 type ListKey = typeof groups[number]['key']
 interface Entry {
+  serverId?: string
+  serverName?: string
   id: string
   name: string
   description?: string
@@ -220,7 +223,10 @@ const counts = computed(() => ({
 }))
 const lists = computed(() => groups.map(group => {
   const selected = new Set(draft.value[group.key])
-  const items = entries.value[group.key]
+  const items = entries.value[group.key]?.map(item =>
+    item.serverId && !draft.value.selectedMcpServerIds.includes(item.serverId)
+      ? { ...item, unavailable: true, description: t('chatUi.skillNeedsServer', { server: item.serverName }) }
+      : item)
   const knownIds = new Set(items?.map(item => item.id))
   // A temporarily missing installation must never silently widen or clear a
   // saved scope. Keep its selected row visible so it can be removed explicitly.
@@ -273,7 +279,10 @@ async function readList (key: ListKey): Promise<Entry[]> {
         description: item.name && item.name !== item.id ? String(item.id) : undefined
       }))
     case 'selectedSkillIds':
-      return (await api.listSkills()).map(({ id, name, description }) => ({ id, name, description }))
+      return persistentSkillOptions(await api.listSkills()).map(skill => ({
+        id: skill.id, name: skillLabel(skill), description: skill.description,
+        serverId: skill.mcp?.serverId, serverName: skill.mcp?.serverName
+      }))
     case 'selectedMcpServerIds':
       return (await api.getMcpServers()).map(({ id, name, enabled, transport }) => ({
         id, name, description: transport, unavailable: !enabled, state: enabled ? 'enabled' : 'disabled'

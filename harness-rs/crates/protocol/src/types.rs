@@ -370,6 +370,10 @@ pub struct ChatRunContext {
     pub system_prompt_sections: Vec<String>,
     #[serde(default)]
     pub active_skill_contents: Vec<String>,
+    /// IDs from the host's skill picker. Resolve only after applying this
+    /// run's MCP server policy, never through a local path or display name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_mcp_skill_ids: Vec<String>,
     /// Electron agent policy. An empty allow list means all tools; deny always
     /// wins. Custom descriptors are host-executed domain tools.
     #[serde(default)]

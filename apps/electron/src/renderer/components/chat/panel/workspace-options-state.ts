@@ -1,3 +1,4 @@
+import { skillSelectionId } from '../../../../shared/skill-types'
 import type { Ref } from 'vue'
 import type {
   AgentDefinition,
@@ -36,10 +37,13 @@ export function createChatWorkspaceOptionsState (options: ChatWorkspaceOptionsSt
     syncProviderSelectionForAgent
   } = options
 
+  let skillRequest = 0
+
   async function syncActiveSkills (): Promise<void> {
     if (!window.electronAPI?.setActiveSkills) return
     try {
-      await window.electronAPI.setActiveSkills(Array.from(activeSkillIds.value))
+      const selected = availableSkills.value.filter(skill => activeSkillIds.value.has(skill.id))
+      await window.electronAPI.setActiveSkills(selected.map(skillSelectionId))
     } catch {
       /* ignore */
     }
@@ -48,11 +52,15 @@ export function createChatWorkspaceOptionsState (options: ChatWorkspaceOptionsSt
   async function loadSkills (): Promise<void> {
     if (!window.electronAPI?.listSkills) return
     try {
+      const current = ++skillRequest
       const nextSkills = await window.electronAPI.listSkills() as SkillItem[]
+      if (current !== skillRequest) return
+      const previous = new Map(availableSkills.value.map(skill => [skill.id, skillSelectionId(skill)]))
       availableSkills.value = nextSkills
 
-      const availableIds = new Set(nextSkills.map(skill => skill.id))
-      const nextActiveIds = Array.from(activeSkillIds.value).filter(id => availableIds.has(id))
+      const availableIds = new Map(nextSkills.map(skill => [skill.id, skillSelectionId(skill)]))
+      const nextActiveIds = Array.from(activeSkillIds.value).filter(id =>
+        availableIds.has(id) && (!previous.has(id) || previous.get(id) === availableIds.get(id)))
       if (nextActiveIds.length !== activeSkillIds.value.size) {
         activeSkillIds.value = new Set(nextActiveIds)
         void syncActiveSkills()

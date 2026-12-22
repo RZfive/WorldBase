@@ -7,23 +7,40 @@ import { t } from '../../src/main/i18n/main-i18n.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
-// A hidden renderer still owns Bot approvals, tabs and page automation.
-// Keep a visible way to restore or quit, including on Windows without a dock.
+export function desktopIcon (file: string) {
+  const built = path.join(__dirname, '../../dist', file)
+  const icon = nativeImage.createFromPath(fs.existsSync(built) ? built : path.join(app.getAppPath(), 'public', file))
+  if (icon.isEmpty()) throw new Error('Missing desktop icon ' + file)
+  return icon
+}
+
+export function trayIcon (attention: boolean) {
+  if (process.platform !== 'darwin') return desktopIcon(attention ? 'trayAlert.png' : 'icon-small.png')
+  const icon = desktopIcon(attention ? 'trayAlertTemplate.png' : 'trayTemplate.png')
+  icon.setTemplateImage(true)
+  return icon
+}
+
+// The application tray normally handles Bot background mode. Keep the old
+// minimal restore/quit menu if desktop notifications did not initialize.
+let clearFallback: (() => void) | undefined
+
+export function releaseBotTray (): void {
+  clearFallback?.()
+}
+
 export function keepBotWindowInTray (win: BrowserWindow): void {
+  if (clearFallback) return
   let tray: Tray | undefined
   const restore = () => focusMainWindow(win)
   const clear = () => {
+    clearFallback = undefined
     tray?.destroy()
-    tray = undefined
     win.removeListener('show', clear)
     win.removeListener('closed', clear)
   }
   try {
-    const iconPath = path.join(__dirname, '../../dist/icon-small.png')
-    const icon = nativeImage.createFromPath(fs.existsSync(iconPath) ? iconPath : path.join(app.getAppPath(), 'public/icon-small.png'))
-    if (icon.isEmpty()) throw new Error('Missing tray icon')
-    const size = process.platform === 'darwin' ? 18 : 24
-    tray = new Tray(icon.resize({ width: size, height: size }))
+    tray = new Tray(trayIcon(false))
     tray.setToolTip('WorldBase · Bot')
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: t('chatUi.bot.trayShow'), click: restore },
@@ -31,6 +48,7 @@ export function keepBotWindowInTray (win: BrowserWindow): void {
       { label: t('chatUi.bot.trayQuit'), click: () => app.quit() }
     ]))
     if (process.platform !== 'darwin') tray.on('click', restore)
+    clearFallback = clear
     win.once('show', clear)
     win.once('closed', clear)
     win.hide()

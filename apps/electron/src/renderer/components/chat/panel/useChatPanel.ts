@@ -13,7 +13,8 @@ import { createChatMessageSender, type ChatMessageSenderOptions } from './messag
 import { sideChatHostKey } from './side-chat-sessions'
 import { createChatMessageBranching } from './message-branching'
 import { getAgentIcon } from './provider-utils'
-import { onlineGroupCatalog } from './online-group-catalog'
+import { onlineGroupCatalog, rawOnlineGroupId } from './online-group-catalog'
+import { desktopChatOpenRequest, useDesktopChatActivity, withDesktopResults } from './desktop-activity'
 import { createOnlineGroupChatState } from './online-group-chat'
 import { createChatProviderState } from './provider-state'
 import { clearCodingState } from './coding-status-storage'
@@ -412,6 +413,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     navigationVersion,
     newConversation,
     onRoomHistoryRemoved,
+    preserveNotificationDraft,
     startBlankConversation,
     openAgentWorkspaceConversation,
     openGroupWorkspaceConversation: openGroupFromCatalog,
@@ -563,6 +565,8 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     conversationResults,
     streamingConversationIds: streamingConvIds,
     botReportRequest: sharedChatPanelState.botReportRequest,
+    requestReport: (id, reportId) => { desktopChatOpenRequest.value = { kind: 'bot', id, reportId } },
+    hasPendingInput: id => savedGoalSidebarItems.value.some(item => item.id === id && item.needsUserInput),
     longTermGoals,
     longTermGoalSnapshot,
     selectedLongTermGoalId,
@@ -576,11 +580,29 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
 
   const visibleConversationId = computed(() => longTermGoalWorkspaceActive.value
     ? readableBotConversationId.value : currentConversationId.value)
-  useConversationReadState(conversationResults, visibleConversationId, () =>
-    props.visible !== false && (longTermGoalWorkspaceActive.value
-      ? bindings.isReadingBotLatest?.() === true
-      : conversationDetailState.value !== 'loading' && conversationDetailState.value !== 'error' && bindings.isReadingLatest())
-  )
+  const readingLatest = () => !desktopChatOpenRequest.value && props.visible !== false && (longTermGoalWorkspaceActive.value
+    ? bindings.isReadingBotLatest?.() === true
+    : conversationDetailState.value !== 'loading' && conversationDetailState.value !== 'error' && bindings.isReadingLatest())
+  const focused = useConversationReadState(conversationResults, visibleConversationId, readingLatest)
+  // Restore both kinds of persisted chat results before establishing the
+  // initial notification baseline. A late Bot list must not replay old alerts.
+  const botListReady = ref(false)
+  useDesktopChatActivity(() => conversationsLoaded.value && botListReady.value ? {
+    agents: agentSidebarItems.value,
+    groups: groupSidebarItems.value,
+    goals: longTermGoalSidebarItems.value,
+    conversations: conversationSidebarItems.value,
+    mentions: onlineGroupCatalog.mentionedGroupIds.value
+  } : null, () => {
+    if (!focused.value || !readingLatest()) return null
+    if (longTermGoalWorkspaceActive.value) {
+      const id = selectedLongTermGoalId.value || creationDraft.value?.id
+      return id ? { kind: 'bot', id } : null
+    }
+    const group = rawOnlineGroupId(selectedGroupId.value)
+    if (group) return { kind: 'group', id: group }
+    return currentConversationId.value ? { kind: 'conversation', id: currentConversationId.value } : null
+  })
 
   const senderOptions: ChatMessageSenderOptions = {
     t,
@@ -683,6 +705,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     })
   }, { immediate: true })
 
+  let stopHistoryUpdates: (() => void) | undefined
   onMounted(async () => {
     sharedChatPanelState.deleteConversationFromStorage.value = deleteConversationFromStorage
     // Bind configuration updates before startup reads can complete out of order.
@@ -710,9 +733,13 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     // making the renderer appear blank while each store waits for the previous
     // native read to finish.
     initialConversations = loadConversations()
+    stopHistoryUpdates = window.electronAPI?.desktopNotifications?.onHistoryChanged(id => {
+      void loadConversations()
+      if (id === currentConversationId.value) void loadConversation(id, true)
+    })
     await Promise.all([
       initialConversations,
-      loadLongTermGoals(),
+      loadLongTermGoals().finally(() => { botListReady.value = true }),
       loadProviders(),
       loadSkills(),
       loadAgentWorkspaceOptions(),
@@ -740,6 +767,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
 
   onUnmounted(() => {
     disposed = true
+    stopHistoryUpdates?.()
     if (sharedChatPanelState.deleteConversationFromStorage.value === deleteConversationFromStorage) {
       sharedChatPanelState.deleteConversationFromStorage.value = null
     }
@@ -791,7 +819,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     availableChannelBindings,
     availableSkills,
     conversationsLoaded,
-    conversationSidebarItems,
+    conversationSidebarItems: computed(() => withDesktopResults(conversationSidebarItems.value, 'conversation')),
     regularConversations,
     conversationDetailError,
     conversationDetailState,
@@ -821,7 +849,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     roomLocalWorkers: computed(() => currentGroupDefinition.value?.online ? [] : currentGroupDefinition.value?.localWorkers),
     currentGroupDefinition,
     groupSidebarItems,
-    longTermGoalSidebarItems,
+    longTermGoalSidebarItems: computed(() => withDesktopResults(longTermGoalSidebarItems.value, 'bot')),
     longTermGoalSnapshot,
     streamingAdjust,
     streamingCreate,
@@ -845,6 +873,9 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     isLoading,
     isUploadingFiles,
     loadConversation,
+    loadConversations,
+    loadLongTermGoals,
+    preserveNotificationDraft,
     longTermGoalWorkspaceActive,
     openLongTermGoal,
     messages,

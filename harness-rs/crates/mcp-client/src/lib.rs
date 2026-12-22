@@ -5,17 +5,25 @@
 //! Electron's server ID, working directory, headers and timeout unchanged so
 //! a Rust-selected run does not silently fall back to the TypeScript client.
 
+mod modern;
+mod skills;
+
+use modern::ModernProtocol;
+
+use skills::SkillCatalog;
+pub use skills::{parse_skill_id, McpSkillFileSummary, McpSkillSummary};
+
 use anyhow::{bail, Context, Result};
 use futures::StreamExt;
 use serde::{de, Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{oneshot, watch, Mutex, Notify};
+use tokio::sync::{oneshot, watch, Mutex, Notify, OnceCell};
 
 // Keep the default identical to Electron's settings normalization.  A server
 // loaded through `mcp.reload` may omit timeoutMs entirely, so this value is
@@ -270,6 +278,7 @@ pub struct McpCapabilities {
     pub tools: bool,
     pub resources: bool,
     pub prompts: bool,
+    pub skills: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -286,6 +295,9 @@ pub struct McpServerSnapshot {
     pub tools: Vec<McpToolSummary>,
     pub resources: Vec<McpResourceSummary>,
     pub prompts: Vec<McpPromptSummary>,
+    pub skills: Vec<McpSkillSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills_error: Option<String>,
     pub capabilities: McpCapabilities,
 }
 
@@ -320,6 +332,7 @@ impl Default for McpServerMetadata {
                 tools: false,
                 resources: false,
                 prompts: false,
+                skills: false,
             },
         }
     }
@@ -356,6 +369,7 @@ pub enum McpConnection {
         child: Mutex<Child>,
         stdin: Mutex<tokio::process::ChildStdin>,
         reader: Mutex<BufReader<tokio::process::ChildStdout>>,
+        modern: OnceLock<ModernProtocol>,
         next_id: AtomicI64,
         timeout: Duration,
     },
@@ -366,6 +380,8 @@ pub enum McpConnection {
         client: reqwest::Client,
         next_id: AtomicI64,
         session_id: Mutex<Option<String>>,
+        protocol_version: OnceLock<String>,
+        modern: OnceLock<ModernProtocol>,
     },
     Sse {
         name: String,
@@ -395,7 +411,29 @@ impl McpConnection {
         }
     }
 
-    async fn request(&self, method: &str, params: Value) -> Result<Value> {
+    fn modern_slot(&self) -> Option<&OnceLock<ModernProtocol>> {
+        match self {
+            Self::Stdio { modern, .. } | Self::Http { modern, .. } => Some(modern),
+            Self::Sse { .. } => None,
+        }
+    }
+
+    fn modern_http(&self) -> Option<&ModernProtocol> {
+        match self {
+            Self::Http { modern, .. } => modern.get(),
+            _ => None,
+        }
+    }
+
+    async fn request(&self, method: &str, mut params: Value) -> Result<Value> {
+        let modern = self.modern_slot().and_then(OnceLock::get);
+        let stateless = modern.is_some() || method == modern::DISCOVER;
+        if let Some(protocol) = modern {
+            protocol.check_method(method)?;
+        }
+        if stateless {
+            params["_meta"] = modern::metadata();
+        }
         match self {
             McpConnection::Stdio {
                 stdin,
@@ -422,11 +460,12 @@ impl McpConnection {
                         continue;
                     }
                     let value: Value = serde_json::from_str(trimmed).context("mcp stdio parse")?;
-                    if value.get("id").and_then(Value::as_i64) == Some(id) {
-                        if let Some(error) = value.get("error") {
-                            bail!("mcp error: {error}");
-                        }
-                        return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+                    if value.get("id").and_then(Value::as_i64) == Some(id)
+                        || (method == "initialize"
+                            && value["id"].is_null()
+                            && value.get("error").is_some())
+                    {
+                        return modern::response(method, stateless, id, value);
                     }
                 }
             }
@@ -435,11 +474,11 @@ impl McpConnection {
                 client,
                 next_id,
                 session_id,
+                protocol_version,
                 ..
             } => {
                 let id = next_id.fetch_add(1, Ordering::SeqCst);
                 let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-                let session = session_id.lock().await.clone();
                 let mut request = client
                     .post(endpoint)
                     .header(
@@ -447,22 +486,62 @@ impl McpConnection {
                         "application/json, text/event-stream",
                     )
                     .json(&req);
-                if let Some(session) = session {
-                    request = request.header("mcp-session-id", session);
+                if stateless {
+                    request = request
+                        .header("mcp-protocol-version", modern::VERSION)
+                        .header("mcp-method", method);
+                    let field = match method {
+                        "resources/read" => Some("uri"),
+                        "tools/call" | "prompts/get" => Some("name"),
+                        _ => None,
+                    };
+                    if let Some(field) = field {
+                        let name = params[field].as_str().context("missing Mcp-Name source")?;
+                        request = request.header("mcp-name", modern::header_value(name)?);
+                        if method == "tools/call" {
+                            request = request.headers(
+                                modern
+                                    .context("missing discovery")?
+                                    .call_headers(name, &params["arguments"])?,
+                            );
+                        }
+                    }
+                } else {
+                    if let Some(version) = protocol_version.get() {
+                        request = request.header("mcp-protocol-version", version);
+                    }
+                    if let Some(session) = session_id.lock().await.clone() {
+                        request = request.header("mcp-session-id", session);
+                    }
                 }
-                let response = request
-                    .send()
-                    .await
-                    .context("mcp http request")?
-                    .error_for_status()
-                    .context("mcp http response")?;
-                if let Some(session) = response
-                    .headers()
-                    .get("mcp-session-id")
-                    .and_then(|value| value.to_str().ok())
-                    .filter(|value| !value.trim().is_empty())
-                {
-                    *session_id.lock().await = Some(session.to_string());
+                let response = request.send().await.context("mcp http request")?;
+                let status = response.status().as_u16();
+                if method == "initialize" && matches!(status, 400 | 404) {
+                    // Some HTTP gateways reject missing protocol headers before
+                    // they can parse JSON-RPC. Never retry auth, 5xx or network
+                    // failures, or assume an ordinary 404 is a modern server.
+                    let bytes = response.bytes().await.context("mcp initialize rejection")?;
+                    let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+                    let error = &body["error"];
+                    if (body["id"].is_null() || body["id"] == id)
+                        && ((status == 400
+                            && (error.is_null() || modern::rejects_initialize(error)))
+                            || (status == 404 && error["code"] == -32601))
+                    {
+                        return Err(modern::HandshakeRejected.into());
+                    }
+                    bail!("mcp http response ({status}) while initializing");
+                }
+                let response = response.error_for_status().context("mcp http response")?;
+                if !stateless {
+                    if let Some(session) = response
+                        .headers()
+                        .get("mcp-session-id")
+                        .and_then(|value| value.to_str().ok())
+                        .filter(|value| !value.trim().is_empty())
+                    {
+                        *session_id.lock().await = Some(session.to_string());
+                    }
                 }
                 let is_sse = response
                     .headers()
@@ -475,10 +554,7 @@ impl McpConnection {
                 } else {
                     response.json().await.context("mcp http parse")?
                 };
-                if let Some(error) = value.get("error") {
-                    bail!("mcp error: {error}");
-                }
-                Ok(value.get("result").cloned().unwrap_or(Value::Null))
+                modern::response(method, stateless, id, value)
             }
             McpConnection::Sse {
                 client,
@@ -512,6 +588,7 @@ impl McpConnection {
                 endpoint,
                 client,
                 session_id,
+                protocol_version,
                 ..
             } => {
                 let notification = json!({
@@ -527,6 +604,9 @@ impl McpConnection {
                         "application/json, text/event-stream",
                     )
                     .json(&notification);
+                if let Some(version) = protocol_version.get() {
+                    request = request.header("mcp-protocol-version", version);
+                }
                 if let Some(session) = session {
                     request = request.header("mcp-session-id", session);
                 }
@@ -556,16 +636,40 @@ impl McpConnection {
     }
 
     pub async fn initialize(&self) -> Result<Value> {
-        let result = self
+        let init = self
             .request(
-            "initialize",
-            json!({
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": { "name": "worldbase-harness", "version": env!("CARGO_PKG_VERSION") },
-            }),
-        )
-        .await?;
+                "initialize",
+                json!({
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": modern::capabilities(),
+                    "clientInfo": modern::client_info(),
+                }),
+            )
+            .await;
+        let result = match init {
+            Err(error) if error.is::<modern::HandshakeRejected>() => {
+                let slot = self
+                    .modern_slot()
+                    .context("legacy SSE requires initialize")?;
+                let discovered = self
+                    .request(modern::DISCOVER, json!({}))
+                    .await
+                    .context("server/discover after rejected initialize")?;
+                let protocol = ModernProtocol::from_discovery(&discovered)?;
+                anyhow::ensure!(slot.set(protocol).is_ok(), "MCP protocol already selected");
+                // No session, no notifications/initialized on this binding.
+                return Ok(discovered);
+            }
+            other => other?,
+        };
+        if let Self::Http {
+            protocol_version, ..
+        } = self
+        {
+            if let Some(version) = result["protocolVersion"].as_str() {
+                let _ = protocol_version.set(version.to_owned());
+            }
+        }
         self.notify("notifications/initialized", json!({})).await?;
         Ok(result)
     }
@@ -598,10 +702,19 @@ impl McpConnection {
                 });
             }
         }
+        if let Some(protocol) = self.modern_http() {
+            protocol.filter_http_tools(&mut out);
+        }
         Ok(out)
     }
 
     pub async fn call_tool(&self, tool: &str, args: Value) -> Result<Value> {
+        if self
+            .modern_http()
+            .is_some_and(ModernProtocol::needs_tool_list)
+        {
+            self.list_tools().await?;
+        }
         self.request("tools/call", json!({ "name": tool, "arguments": args }))
             .await
     }
@@ -784,15 +897,20 @@ async fn notify_over_legacy_sse(
     Ok(())
 }
 
-fn legacy_sse_event_boundary(buffer: &[u8]) -> Option<(usize, usize)> {
-    for index in 0..buffer.len().saturating_sub(1) {
+/// Keep at most a partial CRLF boundary to rescan. A resource event can
+/// span thousands of chunks, so rescanning the entire buffer is quadratic.
+fn sse_event_boundary(buffer: &[u8], cursor: &mut usize) -> Option<(usize, usize)> {
+    for index in *cursor..buffer.len().saturating_sub(1) {
         if buffer[index..].starts_with(b"\n\n") {
+            *cursor = 0;
             return Some((index, 2));
         }
         if buffer[index..].starts_with(b"\r\n\r\n") {
+            *cursor = 0;
             return Some((index, 4));
         }
     }
+    *cursor = buffer.len().saturating_sub(3);
     None
 }
 
@@ -864,6 +982,7 @@ async fn read_legacy_sse_stream(
 ) {
     let mut stream = response.bytes_stream();
     let mut buffer = Vec::new();
+    let mut cursor = 0;
     let mut failure = "mcp legacy SSE stream closed".to_string();
     loop {
         tokio::select! {
@@ -878,7 +997,7 @@ async fn read_legacy_sse_stream(
             chunk = stream.next() => match chunk {
                 Some(Ok(chunk)) => {
                     buffer.extend_from_slice(&chunk);
-                    while let Some((index, boundary_length)) = legacy_sse_event_boundary(&buffer) {
+                    while let Some((index, boundary_length)) = sse_event_boundary(&buffer, &mut cursor) {
                         let event: Vec<u8> = buffer.drain(..index).collect();
                         buffer.drain(..boundary_length);
                         if let Err(error) = dispatch_legacy_sse_event(&event, &stream_url, &state).await {
@@ -1082,6 +1201,7 @@ pub async fn connect(config: &McpServerConfig) -> Result<Arc<McpConnection>> {
                 child: Mutex::new(child),
                 stdin: Mutex::new(stdin),
                 reader: Mutex::new(BufReader::new(stdout)),
+                modern: OnceLock::new(),
                 next_id: AtomicI64::new(1),
                 timeout: config.timeout(),
             }))
@@ -1109,6 +1229,8 @@ pub async fn connect(config: &McpServerConfig) -> Result<Arc<McpConnection>> {
                 client,
                 next_id: AtomicI64::new(1),
                 session_id: Mutex::new(None),
+                protocol_version: OnceLock::new(),
+                modern: OnceLock::new(),
             }))
         }
         "sse" => {
@@ -1179,21 +1301,23 @@ pub async fn connect(config: &McpServerConfig) -> Result<Arc<McpConnection>> {
 /// while intentionally ignoring notifications and keep-alive comments.
 async fn read_sse_response(response: reqwest::Response, request_id: i64) -> Result<Value> {
     let mut stream = response.bytes_stream();
-    let mut pending = String::new();
+    let mut pending = Vec::new();
+    let mut cursor = 0;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.context("mcp sse response")?;
-        pending.push_str(&String::from_utf8_lossy(&chunk));
-        // MCP SSE uses LF; accept CRLF as emitted by some proxies too.
-        pending = pending.replace("\r\n", "\n");
-        while let Some(boundary) = pending.find("\n\n") {
-            let event = pending[..boundary].to_string();
-            pending.drain(..boundary + 2);
+        // A UTF-8 character can span packets. Lossy per-chunk conversion
+        // corrupts resource text and breaks the skill manifest digest.
+        pending.extend_from_slice(&chunk);
+        while let Some((index, length)) = sse_event_boundary(&pending, &mut cursor) {
+            let event = std::str::from_utf8(&pending[..index]).context("mcp SSE UTF-8")?;
+
             let data = event
                 .lines()
                 .filter_map(|line| line.strip_prefix("data:"))
                 .map(str::trim_start)
                 .collect::<Vec<_>>()
                 .join("\n");
+            pending.drain(..index + length);
             if data.is_empty() || data == "[DONE]" {
                 continue;
             }
@@ -1206,89 +1330,251 @@ async fn read_sse_response(response: reqwest::Response, request_id: i64) -> Resu
     bail!("mcp SSE stream ended before response {request_id}")
 }
 
-/// Lazily manages configured MCP connections. Reloading settings never blocks
-/// an Electron chat preparation on every configured server; only the servers
-/// needed by Rust discovery/execution are connected.
+/// The connection, metadata and skills are owned by a single configuration.
+/// Disconnect/reload swaps the entire slot so in-flight discovery can never
+/// publish an old server's manifest under a new connection with the same ID.
+struct Server {
+    config: McpServerConfig,
+    metadata: Mutex<McpServerMetadata>,
+    session: OnceCell<Session>,
+}
+
+struct Session {
+    connection: Arc<McpConnection>,
+    skills: Option<SkillCatalog>,
+}
+
+impl Server {
+    fn new(config: McpServerConfig, metadata: McpServerMetadata) -> Self {
+        Self {
+            config,
+            metadata: Mutex::new(metadata),
+            session: OnceCell::new(),
+        }
+    }
+
+    async fn connect(&self) -> Result<&Session> {
+        anyhow::ensure!(self.config.enabled, "mcp server is disabled");
+        self.session
+            .get_or_try_init(|| async {
+                let open: Result<_> = async {
+                    let connection = connect(&self.config).await?;
+                    let init = connection.initialize().await?;
+                    let skills = SkillCatalog::discover(&connection, &init).await;
+                    Ok(Session { connection, skills })
+                }
+                .await;
+                let mut metadata = self.metadata.lock().await;
+                metadata.updated_at = Some(worldbase_protocol::event::now_rfc3339());
+                match &open {
+                    Ok(_) => {
+                        metadata.status = "connected".into();
+                        metadata.error = None;
+                    }
+                    Err(error) => {
+                        metadata.status = "error".into();
+                        metadata.error = Some(format!("{error:#}"));
+                    }
+                }
+                open
+            })
+            .await
+    }
+
+    async fn refresh(&self) {
+        let already_connected = self.session.initialized();
+        let Ok(session) = self.connect().await else {
+            return; // connect records the error for Settings.
+        };
+        if already_connected {
+            if let Some(skills) = &session.skills {
+                skills.refresh(&session.connection).await;
+            }
+        }
+        let tools = session.connection.list_tools().await;
+        let resources = session.connection.list_resources().await;
+        let prompts = session.connection.list_prompts().await;
+        let mut metadata = self.metadata.lock().await;
+        metadata.updated_at = Some(worldbase_protocol::event::now_rfc3339());
+        metadata.capabilities.tools = tools.is_ok();
+        metadata.capabilities.resources = resources.is_ok();
+        metadata.capabilities.prompts = prompts.is_ok();
+        metadata.tools = tools.unwrap_or_default().iter().map(tool_summary).collect();
+        metadata.resources = resources
+            .unwrap_or_default()
+            .iter()
+            .filter_map(resource_summary)
+            .collect();
+        metadata.prompts = prompts
+            .unwrap_or_default()
+            .iter()
+            .filter_map(prompt_summary)
+            .collect();
+    }
+
+    fn skills(&self) -> Option<&SkillCatalog> {
+        self.session.get()?.skills.as_ref()
+    }
+
+    async fn snapshot(&self) -> McpServerSnapshot {
+        let mut metadata = self.metadata.lock().await.clone();
+        let (skills, skills_error) = if let Some(catalog) = self.skills() {
+            metadata.capabilities.resources = true;
+            metadata.capabilities.skills = true;
+            catalog.snapshot().await
+        } else {
+            (Vec::new(), None)
+        };
+        McpServerSnapshot {
+            id: self.config.name.clone(),
+            name: self.config.display_name_or_id(),
+            enabled: self.config.enabled,
+            transport: self.config.transport.clone(),
+            status: metadata.status,
+            error: metadata.error,
+            updated_at: metadata.updated_at,
+            tools: metadata.tools,
+            resources: metadata.resources,
+            prompts: metadata.prompts,
+            skills,
+            skills_error,
+            capabilities: metadata.capabilities,
+        }
+    }
+}
+
+/// Lazily connects only the configured servers needed by discovery/execution.
+/// A single OnceCell coalesces simultaneous Settings and chat handshakes.
 #[derive(Default)]
 pub struct McpManager {
-    servers: Mutex<BTreeMap<String, Arc<McpConnection>>>,
-    configs: Mutex<Vec<McpServerConfig>>,
-    metadata: Mutex<BTreeMap<String, McpServerMetadata>>,
+    servers: Mutex<Vec<Arc<Server>>>,
 }
 
 impl McpManager {
     pub async fn configure(&self, configs: Vec<McpServerConfig>) {
-        // Publish the new catalog before clearing connections. A concurrent
-        // connection attempt can then only recreate a connection from the new
-        // config (which this reload may conservatively drop), never an old
-        // credential/cwd that survives the reload.
-        *self.configs.lock().await = configs;
-        // Config changes must not leave an old auth header, cwd, or process
-        // alive. Stdio children use kill_on_drop above.
-        let previous_connections = {
-            let mut servers = self.servers.lock().await;
-            std::mem::take(&mut *servers)
-        };
-        drop(previous_connections);
-        self.metadata.lock().await.clear();
+        // As in Electron Settings, the first occurrence owns each origin ID.
+        let mut seen = BTreeSet::new();
+        *self.servers.lock().await = configs
+            .into_iter()
+            .filter(|config| seen.insert(config.name.clone()))
+            .map(|config| Arc::new(Server::new(config, McpServerMetadata::default())))
+            .collect();
     }
 
-    async fn configured_server(&self, server: &str) -> Result<McpServerConfig> {
-        self.configs
+    async fn configured_server(&self, id: &str) -> Result<Arc<Server>> {
+        self.servers
             .lock()
             .await
             .iter()
-            .find(|config| config.name == server)
+            .find(|server| server.config.name == id)
             .cloned()
             .context("mcp server not configured")
     }
 
-    async fn config_for(&self, server: &str) -> Result<McpServerConfig> {
-        let config = self.configured_server(server).await?;
-        anyhow::ensure!(config.enabled, "mcp server is disabled");
-        Ok(config)
+    async fn ensure_current(&self, server: &Arc<Server>) -> Result<()> {
+        let current = self.configured_server(&server.config.name).await?;
+        anyhow::ensure!(
+            Arc::ptr_eq(&current, server),
+            "MCP server disconnected or changed"
+        );
+        Ok(())
     }
 
-    async fn connection_for(&self, server: &str) -> Result<Arc<McpConnection>> {
-        if let Some(connection) = self.servers.lock().await.get(server).cloned() {
-            return Ok(connection);
-        }
-        let config = self.config_for(server).await?;
-        let connection = match connect(&config).await {
-            Ok(connection) => connection,
-            Err(error) => {
-                self.record_error(server, format!("{error:#}")).await;
-                return Err(error);
-            }
-        };
-        if let Err(error) = connection.initialize().await {
-            self.record_error(server, format!("{error:#}")).await;
-            return Err(error);
-        }
-
-        let mut servers = self.servers.lock().await;
-        let connection = servers
-            .entry(server.to_string())
-            .or_insert_with(|| connection.clone())
-            .clone();
-        drop(servers);
-        self.record_connected(server).await;
-        Ok(connection)
+    async fn connection_for(&self, id: &str) -> Result<Arc<McpConnection>> {
+        let server = self.configured_server(id).await?;
+        let session = server.connect().await?;
+        self.ensure_current(&server).await?;
+        Ok(session.connection.clone())
     }
 
-    async fn selected_configs(&self, allowed: Option<&BTreeSet<String>>) -> Vec<McpServerConfig> {
-        self.configs
+    async fn selected_servers(&self, allowed: Option<&BTreeSet<String>>) -> Vec<Arc<Server>> {
+        self.servers
             .lock()
             .await
             .iter()
-            .filter(|config| {
-                config.enabled
-                    && allowed
-                        .map(|allowed| allowed.contains(&config.name))
-                        .unwrap_or(true)
+            .filter(|server| {
+                server.config.enabled && allowed.is_none_or(|ids| ids.contains(&server.config.name))
             })
             .cloned()
             .collect()
+    }
+
+    /// Only previously discovered entries. No reads, connections or tool calls.
+    pub async fn skills_for(
+        &self,
+        allowed: Option<&BTreeSet<String>>,
+    ) -> Vec<(String, McpSkillSummary)> {
+        let mut entries = Vec::new();
+        for server in self.selected_servers(allowed).await {
+            if let Some(skills) = server.skills() {
+                let (summaries, _) = skills.snapshot().await;
+                entries.extend(
+                    summaries
+                        .into_iter()
+                        .map(|skill| (server.config.name.clone(), skill)),
+                );
+            }
+        }
+        entries
+    }
+
+    /// Explicit URIs may refer to skills that the server does not enumerate.
+    pub async fn get_skill(&self, server: &str, uri: &str) -> Result<McpSkillSummary> {
+        let server = self.configured_server(server).await?;
+        let session = server.connect().await?;
+        self.ensure_current(&server).await?;
+        let catalog = session
+            .skills
+            .as_ref()
+            .context("server does not advertise MCP skills")?;
+        let summary = catalog.get(&session.connection, uri).await?;
+        self.ensure_current(&server).await?;
+        Ok(summary)
+    }
+
+    /// Preview a file from the currently connected server's latest manifest.
+    pub async fn read_skill_file(
+        &self,
+        server: &str,
+        uri: &str,
+        relative_path: &str,
+    ) -> Result<String> {
+        self.read_skill(server, uri, relative_path, None).await
+    }
+
+    /// Refuse to read under a different manifest than the one selected for a run.
+    pub async fn read_skill_file_at(
+        &self,
+        server: &str,
+        uri: &str,
+        relative_path: &str,
+        revision: &str,
+    ) -> Result<String> {
+        self.read_skill(server, uri, relative_path, Some(revision))
+            .await
+    }
+
+    async fn read_skill(
+        &self,
+        server: &str,
+        uri: &str,
+        path: &str,
+        revision: Option<&str>,
+    ) -> Result<String> {
+        let server = self.configured_server(server).await?;
+        let session = server
+            .session
+            .get()
+            .context("MCP server is not connected")?;
+        let catalog = session
+            .skills
+            .as_ref()
+            .context("server does not advertise MCP skills")?;
+        let text = catalog
+            .read(&session.connection, uri, path, revision)
+            .await?;
+        self.ensure_current(&server).await?;
+        Ok(text)
     }
 
     pub async fn list_server_info(&self, allowed: Option<&BTreeSet<String>>) -> Vec<McpServerInfo> {
@@ -1316,26 +1602,32 @@ impl McpManager {
     }
 
     pub async fn list_tools_for(&self, allowed: Option<&BTreeSet<String>>) -> Vec<McpTool> {
-        let configs = self.selected_configs(allowed).await;
         let mut tools = Vec::new();
-        for config in configs {
-            match self.connection_for(&config.name).await {
-                Ok(connection) => match connection.list_tools().await {
-                    Ok(discovered) => {
-                        self.record_tools(&config.name, &discovered).await;
-                        tools.extend(discovered);
-                    }
-                    Err(error) => {
-                        // `tools/list` is an optional MCP capability. Match
-                        // Electron's MCPService: a server that exposes only
-                        // resources/prompts stays connected rather than being
-                        // marked as a failed transport.
-                        self.record_tools_unavailable(&config.name).await;
-                        tracing::debug!(server = %config.name, error = %error, "mcp tools/list unsupported or unavailable")
-                    }
-                },
+        for server in self.selected_servers(allowed).await {
+            let name = &server.config.name;
+            let session = match server.connect().await {
+                Ok(session) => session,
                 Err(error) => {
-                    tracing::warn!(server = %config.name, error = %error, "mcp connect failed")
+                    tracing::warn!(server = %name, error = %error, "mcp connect failed");
+                    continue;
+                }
+            };
+            let discovered = session.connection.list_tools().await;
+            if self.ensure_current(&server).await.is_err() {
+                continue;
+            }
+            let mut metadata = server.metadata.lock().await;
+            metadata.updated_at = Some(worldbase_protocol::event::now_rfc3339());
+            metadata.capabilities.tools = discovered.is_ok();
+            match discovered {
+                Ok(discovered) => {
+                    metadata.tools = discovered.iter().map(tool_summary).collect();
+                    tools.extend(discovered);
+                }
+                Err(error) => {
+                    // A resources-only server remains connected and may serve skills.
+                    metadata.tools.clear();
+                    tracing::debug!(server = %name, error = %error, "mcp tools/list unsupported or unavailable");
                 }
             }
         }
@@ -1368,68 +1660,41 @@ impl McpManager {
             .await
     }
 
-    /// Reconnect one configured server and refresh its tools/resources/prompts.
-    /// Errors are retained in its snapshot instead of making a bulk Settings
-    /// refresh fail because another server is unavailable.
+    /// Discovery errors stay local to one server and one optional capability.
     pub async fn refresh_server(&self, server: &str) -> Result<McpServerSnapshot> {
-        let config = self.configured_server(server).await?;
-        if !config.enabled {
-            self.disconnect_server(server).await?;
-            return Ok(self.snapshot_for_config(&config).await);
+        let selected = self.configured_server(server).await?;
+        if selected.config.enabled {
+            selected.refresh().await;
         }
-
-        match self.refresh_metadata(server).await {
-            Ok(metadata) => self.store_metadata(server, metadata).await,
-            Err(error) => {
-                let message = format!("{error:#}");
-                self.remove_connection(server).await;
-                self.record_error(server, message).await;
-            }
-        }
-        Ok(self.snapshot_for_config(&config).await)
+        Ok(self.configured_server(server).await?.snapshot().await)
     }
 
-    /// Refresh all enabled servers while preserving a per-server error state.
     pub async fn refresh_enabled(&self) -> McpStateSnapshot {
-        let server_ids: Vec<String> = self
-            .configs
-            .lock()
-            .await
-            .iter()
-            .filter(|config| config.enabled)
-            .map(|config| config.name.clone())
-            .collect();
-        // Match Electron's settings service: one unavailable MCP server must
-        // not serialize discovery for every other configured server.
-        futures::future::join_all(
-            server_ids
-                .iter()
-                .map(|server_id| self.refresh_server(server_id)),
-        )
-        .await;
+        let servers = self.selected_servers(None).await;
+        futures::future::join_all(servers.iter().map(|server| server.refresh())).await;
         self.state_snapshot().await
     }
 
-    /// Disconnect without discarding already-discovered metadata, matching the
-    /// Electron MCP service's disconnect action.
+    /// Keep the prior tool/resource metadata for Settings, but forget all
+    /// skill manifests and trust state as soon as the session ends.
     pub async fn disconnect_server(&self, server: &str) -> Result<McpServerSnapshot> {
-        let config = self.configured_server(server).await?;
-        self.remove_connection(server).await;
-        let mut metadata = self.metadata_for(server).await;
+        let mut servers = self.servers.lock().await;
+        let slot = servers
+            .iter_mut()
+            .find(|slot| slot.config.name == server)
+            .context("mcp server not configured")?;
+        let mut metadata = slot.metadata.lock().await.clone();
         metadata.status = "disconnected".into();
         metadata.error = None;
-        self.store_metadata(server, metadata).await;
-        Ok(self.snapshot_for_config(&config).await)
+        *slot = Arc::new(Server::new(slot.config.clone(), metadata));
+        Ok(slot.snapshot().await)
     }
 
-    /// Electron Settings reads this directly in Rust mode. It intentionally
-    /// includes disabled/unconnected configs so the UI remains a durable
-    /// catalog rather than a view of only live sockets.
     pub async fn state_snapshot(&self) -> McpStateSnapshot {
-        let configs = self.configs.lock().await.clone();
-        let mut servers = Vec::with_capacity(configs.len());
-        for config in configs {
-            servers.push(self.snapshot_for_config(&config).await);
+        let configured = self.servers.lock().await.clone();
+        let mut servers = Vec::with_capacity(configured.len());
+        for server in configured {
+            servers.push(server.snapshot().await);
         }
         servers.sort_by(|left, right| left.name.cmp(&right.name));
         McpStateSnapshot {
@@ -1438,126 +1703,11 @@ impl McpManager {
         }
     }
 
-    async fn refresh_metadata(&self, server: &str) -> Result<McpServerMetadata> {
-        let connection = self.connection_for(server).await?;
-        let tools = connection.list_tools().await;
-        let resources = connection.list_resources().await;
-        let prompts = connection.list_prompts().await;
-
-        let tools_supported = tools.is_ok();
-        let resources_supported = resources.is_ok();
-        let prompts_supported = prompts.is_ok();
-        Ok(McpServerMetadata {
-            status: "connected".into(),
-            error: None,
-            updated_at: Some(worldbase_protocol::event::now_rfc3339()),
-            tools: tools.unwrap_or_default().iter().map(tool_summary).collect(),
-            resources: resources
-                .unwrap_or_default()
-                .iter()
-                .filter_map(resource_summary)
-                .collect(),
-            prompts: prompts
-                .unwrap_or_default()
-                .iter()
-                .filter_map(prompt_summary)
-                .collect(),
-            capabilities: McpCapabilities {
-                tools: tools_supported,
-                resources: resources_supported,
-                prompts: prompts_supported,
-            },
-        })
-    }
-
-    async fn remove_connection(&self, server: &str) {
-        let connection = self.servers.lock().await.remove(server);
-        drop(connection);
-    }
-
-    async fn metadata_for(&self, server: &str) -> McpServerMetadata {
-        self.metadata
-            .lock()
-            .await
-            .get(server)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    async fn store_metadata(&self, server: &str, metadata: McpServerMetadata) {
-        self.metadata
-            .lock()
-            .await
-            .insert(server.to_string(), metadata);
-    }
-
-    async fn record_connected(&self, server: &str) {
-        let mut metadata = self.metadata_for(server).await;
-        metadata.status = "connected".into();
-        metadata.error = None;
-        metadata.updated_at = Some(worldbase_protocol::event::now_rfc3339());
-        self.store_metadata(server, metadata).await;
-    }
-
-    async fn record_error(&self, server: &str, error: String) {
-        let mut metadata = self.metadata_for(server).await;
-        metadata.status = "error".into();
-        metadata.error = Some(error);
-        metadata.updated_at = Some(worldbase_protocol::event::now_rfc3339());
-        self.store_metadata(server, metadata).await;
-    }
-
-    async fn record_tools(&self, server: &str, tools: &[McpTool]) {
-        let mut metadata = self.metadata_for(server).await;
-        metadata.status = "connected".into();
-        metadata.error = None;
-        metadata.updated_at = Some(worldbase_protocol::event::now_rfc3339());
-        metadata.tools = tools.iter().map(tool_summary).collect();
-        metadata.capabilities.tools = true;
-        self.store_metadata(server, metadata).await;
-    }
-
-    async fn record_tools_unavailable(&self, server: &str) {
-        let mut metadata = self.metadata_for(server).await;
-        metadata.status = "connected".into();
-        metadata.error = None;
-        metadata.updated_at = Some(worldbase_protocol::event::now_rfc3339());
-        metadata.tools.clear();
-        metadata.capabilities.tools = false;
-        self.store_metadata(server, metadata).await;
-    }
-
-    async fn snapshot_for_config(&self, config: &McpServerConfig) -> McpServerSnapshot {
-        let connected = self.servers.lock().await.contains_key(&config.name);
-        let mut metadata = self.metadata_for(&config.name).await;
-        if !config.enabled {
-            metadata.status = "disconnected".into();
-            metadata.error = None;
-        } else if connected && metadata.status != "error" {
-            metadata.status = "connected".into();
-        }
-        McpServerSnapshot {
-            id: config.name.clone(),
-            name: config.display_name_or_id(),
-            enabled: config.enabled,
-            transport: config.transport.clone(),
-            status: metadata.status,
-            error: metadata.error,
-            updated_at: metadata.updated_at,
-            tools: metadata.tools,
-            resources: metadata.resources,
-            prompts: metadata.prompts,
-            capabilities: metadata.capabilities,
-        }
-    }
-
     pub async fn server_names(&self) -> Vec<String> {
-        self.configs
-            .lock()
+        self.selected_servers(None)
             .await
             .iter()
-            .filter(|config| config.enabled)
-            .map(|config| config.name.clone())
+            .map(|server| server.config.name.clone())
             .collect()
     }
 }
@@ -1759,7 +1909,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
+    pub(super) async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
         let mut buffer = Vec::new();
         let mut body_length = None;
         loop {

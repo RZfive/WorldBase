@@ -48,6 +48,9 @@ const content = ref<HTMLElement>()
 const nav = ref<InstanceType<typeof SettingsNavigation>>()
 const editor = ref<InstanceType<typeof AgentWorkspacePanel>>()
 const providers = ref<InstanceType<typeof ProviderPanel>>()
+const mcp = ref<InstanceType<typeof MCPSettingsPanel>>()
+const initialServerId = ref('')
+const initialSkillId = ref('')
 // Only deliberate expansion choices are remembered. Searching and following
 // deep links must never change how the user left the rest of the sidebar.
 const expanded = useLocalStorage('worldbase.settings.expandedGroups', [] as string[], { writeDefaults: false })
@@ -70,7 +73,9 @@ const editorSection = computed(() => {
 })
 
 function navigate ({ id, section }: SettingsDestination, fromSearch = false) {
-  if (id !== activeCategoryId.value && (editor.value?.canLeave() === false || providers.value?.canLeave() === false)) return
+  if (id !== activeCategoryId.value && (editor.value?.canLeave() === false || providers.value?.canLeave() === false || mcp.value?.canLeave() === false)) return
+  if (id !== 'skills') initialSkillId.value = ''
+  if (id !== 'mcp') initialServerId.value = ''
   activeCategoryId.value = id
   if (section) generalSection.value = section
   menuOpen.value = false
@@ -145,8 +150,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
       />
       <UsagePanel v-else-if="activeCategoryId === 'usage'" />
       <StoragePanel v-else-if="activeCategoryId === 'storage'" />
-      <MCPSettingsPanel v-else-if="activeCategoryId === 'mcp'" />
-      <SkillManager v-else-if="activeCategoryId === 'skills'" />
+      <MCPSettingsPanel v-else-if="activeCategoryId === 'mcp'" ref="mcp" :initial-server-id="initialServerId"
+        @open-skill="id => { initialSkillId = id; navigate({ id: 'skills' }) }" />
+      <SkillManager v-else-if="activeCategoryId === 'skills'" :initial-skill-id="initialSkillId"
+        @open-mcp="id => { initialServerId = id; navigate({ id: 'mcp' }) }" />
       <PluginManager v-else-if="activeCategoryId === 'plugins'" @author-plugin="emit('authorPlugin', $event)" />
       <MemorySettingsPanel v-else-if="activeCategoryId === 'memory'" />
       <AgentWorkspacePanel

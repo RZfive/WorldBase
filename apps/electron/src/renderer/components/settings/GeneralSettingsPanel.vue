@@ -8,6 +8,7 @@ import UiPageTeleport from '../ui/PageTeleport.vue'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiBadge from "../ui/badge/Badge.vue";
 import RecentRedactions from "./RecentRedactions.vue";
+import DesktopNotificationSettings from "./DesktopNotificationSettings.vue";
 import { usePageInteraction } from "../ui/page-interaction";
 import type { PrivacyRedaction } from "../../../shared/privacy-redaction";
 import UiSwitch from "../ui/switch/Switch.vue";
@@ -974,6 +975,8 @@ function handleFontReposition() {
               @update:model-value="toggleTaskNotificationPreference"
             />
           </section>
+
+          <DesktopNotificationSettings />
 
           <section class="gs-control-card">
             <div class="gs-control-copy">

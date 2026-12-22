@@ -178,6 +178,15 @@ impl Tool for McpReadResourceTool {
         let server = server_id(&input)?;
         ensure_server_allowed(services, server)?;
         let uri = require_str(&input, "uri")?;
+        if let Some(skills) = services
+            .catalog_runtime
+            .as_ref()
+            .and_then(|rt| rt.mcp_skills())
+        {
+            if let Some(result) = skills.scoped_read(&services.mcp, server, uri).await? {
+                return Ok(result);
+            }
+        }
         let result = services.mcp.read_resource(server, uri).await?;
         Ok(json!({
             "server_id": server,

@@ -1,3 +1,4 @@
+import { pinnedMcpSkillIds } from '../../shared/skill-types.js'
 import crypto from 'node:crypto'
 import path from 'node:path'
 import type { AIConfigInput, CustomToolRegistration } from '../ai-host/engine-contracts.js'
@@ -2210,6 +2211,7 @@ export class LongTermGoalService {
       allowedMcpServerIds,
       ...botPlanningOptions(goal),
       customTools,
+      activeMcpSkillIds: pinnedMcpSkillIds(goal.selectedSkillIds),
       activeSkillContents: activeSkillContents.length > 0 ? activeSkillContents : undefined,
       systemPromptSections: [
         [
@@ -2733,6 +2735,7 @@ export class LongTermGoalService {
         ...botPlanningOptions(goal),
         allowedMcpServerIds: botMcpSelection(goal),
         customTools,
+        activeMcpSkillIds: pinnedMcpSkillIds(goal.selectedSkillIds),
         activeSkillContents: activeSkillContents.length > 0 ? activeSkillContents : undefined,
         systemPromptSections: [
           [
@@ -2823,6 +2826,7 @@ export class LongTermGoalService {
       workspaceRoot,
       allowedMcpServerIds: botMcpSelection(goal),
       allowedToolNames: execution ? undefined : [...tools.map(tool => tool.definition.name), ...BOT_CONTEXT_READ_TOOL_NAMES],
+      activeMcpSkillIds: execution ? pinnedMcpSkillIds(goal.selectedSkillIds) : [],
       activeSkillContents: execution ? this.resolveSkillContents(goal) : [],
       ...(providerConfig ? { providerConfig } : {}),
       customTools: [...tools, ...(capabilities?.customTools || [])],

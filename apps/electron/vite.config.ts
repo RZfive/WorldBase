@@ -34,6 +34,7 @@ export default defineConfig({
     }
   },
   build: {
+    rollupOptions: { input: ['index.html', 'desktop-panel.html'] },
     target: 'chrome140',
     cssTarget: 'chrome140',
     modulePreload: false,

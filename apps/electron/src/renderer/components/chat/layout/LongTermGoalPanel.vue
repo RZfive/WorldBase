@@ -898,7 +898,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
           <div v-if="!activeDialog" ref="attention" class="attention-float">
             <slot name="attention" />
           </div>
-          <BotComposer ref="composer" :busy="busy || loading" :saving="!!pendingEdits" :creating="fresh"
+          <BotComposer ref="composer" :key="goal?.id" :draft-key="goal?.id" :busy="busy || loading" :saving="!!pendingEdits" :creating="fresh"
             :model-picker="composerModelPicker" :auth-mode="normalizeAuthMode(settingsValue.authMode)"
             @select-provider-model="changeModel($event.providerId, $event.model)"
             @update:reasoning-strength="setComposerStrength"

@@ -86,6 +86,7 @@ export class RustHarnessEngine implements AIHarness {
   private readonly onPlanModeChanged?: RustHarnessEngineOptions['onPlanModeChanged']
   private baseConfig: AIConfigInput = {}
   private activeSkillContents: string[] = []
+  private activeMcpSkillIds: string[] = []
   private defaultTargetProjectId: string | null = null
   private planModeDefault = false
   private customModelPricing: Record<string, { inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion?: number }> = {}
@@ -438,6 +439,7 @@ export class RustHarnessEngine implements AIHarness {
         contentParts: pending.content,
         systemPromptSections,
         activeSurface: options?.activeSurface,
+        activeMcpSkillIds: mergeStrings(options?.inheritActiveSkills === false ? undefined : this.activeMcpSkillIds, options?.activeMcpSkillIds),
         activeSkillContents: mergeStrings(options?.inheritActiveSkills === false ? undefined : this.activeSkillContents, options?.activeSkillContents),
         allowedToolNames,
         deniedToolNames,
@@ -537,7 +539,8 @@ export class RustHarnessEngine implements AIHarness {
     this.defaultTargetProjectId = projectId
   }
 
-  setActiveSkills (contents: string[]): void {
+  setActiveSkills (contents: string[], remoteIds: string[] = []): void {
+    this.activeMcpSkillIds = mergeStrings(remoteIds)
     this.activeSkillContents = mergeStrings(contents)
   }
 

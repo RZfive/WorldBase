@@ -50,6 +50,8 @@ const PARKED_VIEW_LIMIT = 12
 interface ParkedConversationView {
   visible: boolean
   input: string
+  images: PendingImage[]
+  files: PendingAttachment[]
   workspace?: ConversationWorkspaceState
   sideChats?: ReturnType<typeof parkSideChatTabs>
 }
@@ -232,10 +234,13 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     }
     const workspace = buildCurrentWorkspaceState()
     const sideChats = parkSideChatTabs()
-    if (sideChats || workspaceStore.visible.value || inputText.value || (!streaming && (workspace || loadedWithWorkspace))) {
+    if (sideChats || workspaceStore.visible.value || inputText.value || pendingImages.value.length || pendingFiles.value.length ||
+      (!streaming && (workspace || loadedWithWorkspace))) {
       rememberParkedView(conversationId, {
         visible: workspaceStore.visible.value,
         input: inputText.value,
+        images: pendingImages.value,
+        files: pendingFiles.value,
         sideChats,
         // A running stream can still change its own tabs in the background.
         // Keep an explicitly emptied strip distinct from a first visit.
@@ -415,6 +420,32 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     syncProviderSelectionForAgent(selectedAgentId.value)
   }
 
+  // A blank composer has no sidebar destination to return to yet. Create its
+  // empty history entry before switching, keeping unsent text and files local.
+  async function preserveNotificationDraft (): Promise<boolean> {
+    if (longTermGoalWorkspaceActive?.value) return true
+    if (currentConversationId.value) {
+      await getPendingConversationSave(currentConversationId.value)
+      return true
+    }
+    if (!inputText.value && !pendingImages.value.length && !pendingFiles.value.length) return true
+    const id = generateId()
+    const version = navigationVersion.value
+    currentConversationId.value = id
+    try {
+      await saveConversation(id, [], { allowEmpty: true, refreshSidebar: false })
+      await loadConversations()
+      if (navigationVersion.value !== version || currentConversationId.value !== id) return false
+      if (!conversations.value.some(item => item.id === id)) throw new Error(t('chatUi.conversationLoadFailed'))
+      return true
+    } catch (error) {
+      if (version === navigationVersion.value && currentConversationId.value === id && !messages.value.length) {
+        currentConversationId.value = null
+      }
+      throw error
+    }
+  }
+
   function takeRoomHistory (conversationId: string) {
     const summary = conversations.value.find(item => item.id === conversationId)
     const cached = recentRooms.get(conversationId)
@@ -430,8 +461,10 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     selectedGroupId.value = summary.groupId
   }
 
-  async function loadConversation (conversationId: string): Promise<void> {
-    if (!window.electronAPI || (currentConversationId.value === conversationId && conversationDetailState.value !== 'error')) return
+  async function loadConversation (conversationId: string, refresh = false): Promise<void> {
+    if (!window.electronAPI) return
+    if (currentConversationId.value === conversationId && conversationDetailState.value !== 'error' &&
+      (!refresh || streamingConversationIds.has(conversationId))) return
 
     // "Return to chat" for a background computer-use request can target
     // a temporary tab. Only the owning main conversation exists on disk.
@@ -472,6 +505,8 @@ export function createChatConversationNavigation (options: ChatConversationNavig
 
       messages.value = room ? room.messages : ensureMessageIds(conversation.messages)
       inputText.value = parked?.input ?? ''
+      pendingImages.value = parked?.images ?? []
+      pendingFiles.value = parked?.files ?? []
       targetProjectId.value = conversation.targetProjectId || null
       currentAuthMode.value = normalizeAuthMode(conversation.authMode, !!conversation.groupId)
       reasoningStrength.value = conversation.reasoningStrength || DEFAULT_REASONING_STRENGTH
@@ -594,6 +629,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     navigationVersion,
     newConversation,
     onRoomHistoryRemoved,
+    preserveNotificationDraft,
     startBlankConversation,
     openAgentWorkspaceConversation,
     openGroupWorkspaceConversation,

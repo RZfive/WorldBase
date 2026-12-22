@@ -52,6 +52,7 @@ import ChatAttentionPanel from '../layout/ChatAttentionPanel.vue'
 import LongTermGoalPanel from '../layout/LongTermGoalPanel.vue'
 import { useChatPanel } from './useChatPanel'
 import { sharedChatPanelState } from './shared-state'
+import { desktopChatOpenRequest, unreadBotReport } from './desktop-activity'
 import {
   dailySuggestionSnapshot,
   dismissDailySuggestion,
@@ -113,6 +114,7 @@ const props = withDefaults(defineProps<ChatPanelProps>(), { visible: true })
 const emit = defineEmits<ChatPanelEmit>()
 const { t } = useI18n()
 const pageInteractive = providePageInteraction(() => props.visible !== false)
+provide('botComposerDrafts', new Map<string, string>())
 const botPanelRef = ref<{ readingLatest: boolean; showLatest: () => void } | null>(null)
 const messageListRef = ref<{ $el?: HTMLElement; scrollToBottom?: () => void; readingLatest: boolean } | null>(null)
 
@@ -199,6 +201,9 @@ const {
   isLoading,
   isUploadingFiles,
   loadConversation,
+  loadConversations,
+  loadLongTermGoals,
+  preserveNotificationDraft,
   openLongTermGoal,
   messages,
   navigationVersion,
@@ -519,7 +524,51 @@ async function openOnlineGroupConversation (rawGroupId: string, warning = '', sn
 watch([() => props.onlineGroupOpenRequest, conversationsLoaded], ([request, loaded]) => {
   if (!request || !loaded) return
   emit('onlineGroupOpenRequestConsumed')
-  void openOnlineGroupConversation(request.groupId)
+  desktopChatOpenRequest.value = { kind: 'group', id: request.groupId }
+}, { immediate: true })
+
+// Resolve only against this window's live catalog. A newer click or manual
+// navigation wins over any delayed startup, history or draft operation.
+watch([desktopChatOpenRequest, conversationsLoaded, isUploadingFiles], async ([request, loaded, uploading]) => {
+  if (!request || !loaded || uploading) return
+  const version = navigationVersion.value
+  const current = () => request === desktopChatOpenRequest.value && navigationVersion.value === version
+  const { kind, id } = request
+  try {
+    if (kind === 'conversation') {
+      if (request.refresh || !sharedChatPanelState.conversations.value.some(row => row.id === id)) await loadConversations()
+      if (!sharedChatPanelState.conversations.value.some(row => row.id === id)) return
+    } else if (kind === 'bot' && !longTermGoalSidebarItems.value.some(row => row.id === id)) {
+      await loadLongTermGoals()
+      if (!longTermGoalSidebarItems.value.some(row => row.id === id)) return
+    } else if (kind === 'group' && !onlineGroupCatalog.state.value?.groups.some(group => group.id === id)) {
+      await refreshOnlineGroupCatalog()
+      if (!onlineGroupCatalog.state.value?.groups.some(group => group.id === id)) return
+    }
+    if (!current() || !await preserveNotificationDraft() || !current()) return
+    if (kind === 'bot') {
+      if (request.reportId || !longTermGoalSidebarItems.value.some(row => row.id === id && row.isActive)) {
+        await openLongTermGoal(id, request.reportId)
+      }
+    } else if (kind === 'group') {
+      await openOnlineGroupConversation(id)
+    } else if (kind === 'conversation') {
+      await loadConversation(id, request.refresh)
+    }
+    await nextTick()
+    if (request !== desktopChatOpenRequest.value) return
+    if (kind === 'bot' && longTermGoalSidebarItems.value.some(row => row.id === id && row.isActive)) {
+      if (!request.reportId || currentLongTermGoal.value?.openInterventions.length ||
+        longTermGoalSidebarItems.value.some(row => row.id === id && row.needsUserInput)) botPanelRef.value?.showLatest()
+    } else if ((kind === 'conversation' && currentConversationId.value === id) ||
+      (kind === 'group' && activeOnlineGroupId.value === id)) {
+      messageListRef.value?.scrollToBottom?.()
+    }
+  } catch (error) {
+    if (current()) uploadFeedback.value = t('common.saveFailed', { message: String(error) })
+  } finally {
+    if (request === desktopChatOpenRequest.value) desktopChatOpenRequest.value = null
+  }
 }, { immediate: true })
 
 // Saving a new agent can finish before the workspace change notification
@@ -967,14 +1016,19 @@ function openSidebarRow (key: CapsuleFlyoutSection['key'], id: string): void {
   const conversationId = key === 'agents' ? agentSidebarItems.value.find(item => item.id === id)?.conversationId
     : key === 'groups' ? groupSidebarItems.value.find(item => item.id === id)?.conversationId
       : key === 'conversations' ? id : null
-  if (conversationId && conversationId === currentConversationId.value && sharedChatPanelState.conversationResults.get(conversationId)?.unread) {
+  if (conversationId && conversationId === currentConversationId.value &&
+    (sharedChatPanelState.conversationResults.get(conversationId)?.unread ||
+      conversationSidebarItems.value.some(row => row.id === conversationId && row.unreadCount))) {
     messageListRef.value?.scrollToBottom?.()
   }
   if (key === 'agents') void openAgentWorkspaceConversation(id)
   else if (key === 'groups') void openGroupWorkspaceConversation(id)
   else if (key === 'goals') {
     const goal = longTermGoalSidebarItems.value.find(item => item.id === id)
-    if (goal?.isActive && (goal.unreadCount || goal.needsUserInput)) botPanelRef.value?.showLatest()
+    const reportId = unreadBotReport(id)
+    if (reportId && !goal?.needsUserInput && !sharedChatPanelState.conversationResults.get('bot:' + id)?.unread) {
+      desktopChatOpenRequest.value = { kind: 'bot', id, reportId }
+    } else if (goal?.isActive && (goal.unreadCount || goal.needsUserInput)) botPanelRef.value?.showLatest()
     else void openLongTermGoal(id)
   } else void loadConversation(id)
 }

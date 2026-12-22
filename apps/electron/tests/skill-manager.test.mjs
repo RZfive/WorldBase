@@ -86,3 +86,115 @@ test('file tree puts the entry first and folds branches without losing nested st
   assert.ok(paths().includes('assets/templates'))
   assert.ok(!paths().includes('assets/templates/brief.xlsx'))
 })
+
+const remote = {
+  ...skill, id: 'mcp-skill:61636d65:skill://sales/weekly/SKILL.md', name: 'Report',
+  mcp: { serverId: 'acme', serverName: 'Northwind', uri: 'skill://sales/weekly/SKILL.md', dynamic: false },
+  readOnly: true
+}
+
+test('filters by origin and server, keeps namesakes distinct and follows MCP links once', async t => {
+  const fixture = rendererFixture(t)
+  let changed
+  let list = [skill, remote]
+  fixture.window.electronAPI = {
+    listSkills: async () => list,
+    onSkillsChanged: callback => { changed = callback },
+    readSkillFile: () => assert.fail('A link must not read file contents automatically')
+  }
+  const { state } = fixture.mount(Manager, { initialSkillId: remote.id })
+  await flush()
+  assert.equal(state.expanded, remote.id)
+  state.search = 'report'
+  assert.deepEqual(state.sources.map(item => item.count), [2, 1, 1])
+  state.source = 'local'
+  assert.deepEqual(state.filteredSkills.map(row => row.id), [skill.id])
+  state.source = 'mcp'
+  for (const query of ['Report', 'Northwind', 'sales/weekly', 'render.py']) {
+    state.search = query
+    assert.deepEqual(state.filteredSkills.map(row => row.id), [remote.id])
+  }
+  state.expanded = ''
+  changed()
+  await flush()
+  assert.equal(state.expanded, '')
+  state.expanded = remote.id
+  list = [skill]
+  changed()
+  await flush()
+  assert.equal(state.expanded, '')
+  assert.equal(state.filteredSkills.length, 0)
+  state.resetFilters()
+  assert.deepEqual(state.filteredSkills.map(row => row.id), [skill.id])
+})
+
+test('MCP Skills never use the local uninstall or reveal actions', async t => {
+  const fixture = rendererFixture(t)
+  const calls = []
+  fixture.window.electronAPI = {
+    listSkills: async () => [remote],
+    revealSkill: async id => { calls.push(id); return true },
+    deleteSkill: async id => { calls.push(id); return true }
+  }
+  const { state } = fixture.mount(Manager)
+  await flush()
+  state.pendingRemoval = remote
+  await state.removeSkill()
+  await state.reveal(remote)
+  assert.deepEqual(calls, [])
+  await state.reveal(skill)
+  assert.deepEqual(calls, [skill.id])
+})
+
+test('a local import clears a remote filter only on success, with feedback if a linked Skill disappears', async t => {
+  const fixture = rendererFixture(t)
+  let list = []
+  fixture.window.electronAPI = {
+    listSkills: async () => list,
+    importSkills: async () => ({ imported: list, errors: [] })
+  }
+  const { state } = fixture.mount(Manager, { initialSkillId: remote.id })
+  await flush()
+  assert.equal(state.errors.length, 1)
+  state.source = 'mcp'
+  await state.install('file')
+  assert.equal(state.source, 'mcp')
+  list = [skill]
+  await state.install('file')
+  assert.equal(state.source, 'all')
+  assert.equal(state.expanded, skill.id)
+  assert.equal(state.errors.length, 0)
+})
+
+test('previews are on demand and stale file reads never replace a newer selection', async t => {
+  const fixture = rendererFixture(t)
+  const calls = []
+  const first = Promise.withResolvers()
+  const retry = Promise.withResolvers()
+  fixture.window.electronAPI = {
+    readSkillFile: async (id, path) => {
+      calls.push([id, path])
+      if (calls.length === 1) return first.promise
+      if (calls.length === 2) return '<b>Hello</b>'
+      if (calls.length === 3) throw new Error('offline')
+      return retry.promise
+    }
+  }
+  const { state } = fixture.mount(Tree, { skill: remote, formatSize: String })
+  assert.equal(calls.length, 0)
+  const pending = state.readFile('SKILL.md')
+  assert.equal(state.preview.state, 'loading')
+  await state.readFile('scripts/render.py')
+  assert.deepEqual(calls, [[remote.id, 'SKILL.md'], [remote.id, 'scripts/render.py']])
+  first.resolve('out of date')
+  await pending
+  assert.equal(state.preview.path, 'scripts/render.py')
+  assert.equal(state.preview.text, '<b>Hello</b>')
+  await state.readFile('SKILL.md')
+  assert.equal(state.preview.state, 'failed')
+  const retrying = state.readFile('SKILL.md')
+  state.closePreview()
+  retry.resolve('too late')
+  await retrying
+  assert.equal(state.preview, undefined)
+})

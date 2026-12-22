@@ -317,7 +317,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     })
   })
 
-  type ConversationPresentation = Pick<SidebarConversationItem, 'id' | 'title' | 'subtitle' | 'searchText' | 'icon' | 'isFork' | 'projectId' | 'createdAt' | 'updatedAt' | 'workspaceRootPath' | 'workspaceRootName'>
+  type ConversationPresentation = Pick<SidebarConversationItem, 'id' | 'groupId' | 'title' | 'subtitle' | 'searchText' | 'icon' | 'isFork' | 'projectId' | 'createdAt' | 'updatedAt' | 'workspaceRootPath' | 'workspaceRootName'>
   const presentations = new WeakMap<ConversationSummary, ComputedRef<ConversationPresentation>>()
 
   function getConversationPresentation (conversation: ConversationSummary): ConversationPresentation {
@@ -327,6 +327,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
         const timestamp = formatConversationSubtitle(conversation.updatedAt, locale.value)
         return {
           id: conversation.id,
+          groupId: conversation.groupId,
           title: conversation.title,
           subtitle: conversation.previewText ? `${timestamp} · ${conversation.previewText}` : timestamp,
           searchText: buildSidebarSearchText([conversation.title, conversation.previewText, timestamp]),

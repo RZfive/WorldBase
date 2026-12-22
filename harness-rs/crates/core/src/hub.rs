@@ -964,6 +964,7 @@ impl Hub {
             .unwrap_or_default();
         ChatRunContext {
             active_skill_contents,
+            active_mcp_skill_ids: worldbase_tools::remote_skills::pinned_ids(&entry.selected_skill_ids),
             // 无人值守运行：执行报告只回传 finish_task 的 task_summary（及
             // 汇总的 assistant 输出），没有用户实时阅读对话流。约束模型把
             // 完整交付内容写进 task_summary，否则报告里只剩"已完成"概述。

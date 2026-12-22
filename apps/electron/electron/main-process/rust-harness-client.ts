@@ -287,6 +287,7 @@ export interface RustChatOptions {
   systemPromptSections?: string[]
   activeSurface?: ActiveSurfaceContext
   activeSkillContents?: string[]
+  activeMcpSkillIds?: string[]
   allowedToolNames?: string[]
   deniedToolNames?: string[]
   customTools?: RustCustomToolRegistration[]
@@ -1161,6 +1162,7 @@ export class RustHarnessClient {
         activeSurface: options?.activeSurface,
         systemPromptSections: normalizeStringArray(options?.systemPromptSections),
         activeSkillContents: normalizeStringArray(options?.activeSkillContents),
+        activeMcpSkillIds: normalizeStringArray(options?.activeMcpSkillIds),
         allowedToolNames: normalizeStringArray(options?.allowedToolNames),
         deniedToolNames: normalizeStringArray(options?.deniedToolNames),
         customTools: (options?.customTools || []).map(toRustToolDescriptor),
@@ -1418,6 +1420,18 @@ export class RustHarnessClient {
     await this.start()
     await this.syncMcpSettings()
     return await this.request('mcp.status', {}) as unknown as MCPStateSnapshot
+  }
+
+  async lookupMcpSkill (serverId: string, uri: string): Promise<MCPServerSnapshot> {
+    await this.syncMcpServers()
+    return await this.request('mcp.lookupSkill', { serverId, uri }) as unknown as MCPServerSnapshot
+  }
+
+  async readMcpSkillFile (id: string, relativePath: string): Promise<string> {
+    await this.syncMcpServers()
+    const result = await this.request<{ text?: string }>('mcp.readSkillFile', { id, relativePath })
+    if (typeof result?.text !== 'string') throw new Error('Invalid MCP skill file')
+    return result.text
   }
 
   /** Rediscover one Rust MCP server, or every enabled server when omitted. */
@@ -2593,6 +2607,7 @@ function nativeGroupContext (options?: RustChatOptions, additionalTools: RustCus
     activeSurface: options?.activeSurface,
     systemPromptSections: normalizeStringArray(options?.systemPromptSections),
     activeSkillContents: normalizeStringArray(options?.activeSkillContents),
+    activeMcpSkillIds: normalizeStringArray(options?.activeMcpSkillIds),
     allowedToolNames: normalizeStringArray(options?.allowedToolNames),
     deniedToolNames: normalizeStringArray(options?.deniedToolNames),
     customTools: [...(options?.customTools || []), ...additionalTools].map(toRustToolDescriptor),

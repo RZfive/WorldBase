@@ -495,6 +495,7 @@ class CreativeCanvasVideoService {
         if (!current || current.status === 'success' || current.status === 'error') return
         if (this.activeJobs.has(current.id)) return
 
+        mainState.desktop?.studioJob('video:' + current.id, 'running')
         if (this.now() >= Date.parse(current.deadlineAt)) {
           await this.failJob(current, 'The video job exceeded its overall time limit before it could be resumed.')
           return
@@ -1118,6 +1119,7 @@ class CreativeCanvasVideoService {
       path.join(this.jobsDirectory, `${job.id}.json`),
       Buffer.from(`${JSON.stringify(stored, null, 2)}\n`, 'utf8')
     )
+    mainState.desktop?.studioJob('video:' + job.id, job.status === 'queued' ? 'running' : job.status)
   }
 
   private async atomicWriteBuffer (destination: string, bytes: Buffer): Promise<void> {

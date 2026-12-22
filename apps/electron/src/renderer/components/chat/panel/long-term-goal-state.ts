@@ -71,6 +71,8 @@ interface LongTermGoalStateOptions {
   t: ComposerTranslation
   conversationsLoaded: Ref<boolean>
   botReportRequest: Ref<{ taskId: string; reportId: string } | null>
+  requestReport?: (id: string, reportId: string) => void
+  hasPendingInput?: (id: string) => boolean
   longTermGoals: Ref<LongTermGoalDefinition[]>
   longTermGoalSnapshot: Ref<LongTermGoalSnapshot | null>
   selectedLongTermGoalId: Ref<string | null>
@@ -239,7 +241,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     }
   }
 
-  async function openLongTermGoal (goalId: string): Promise<void> {
+  async function openLongTermGoal (goalId: string, reportId?: string): Promise<void> {
     const draft = drafts.get(goalId)
     if (draft) {
       openCreationDraft(draft)
@@ -248,6 +250,12 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     prepareGoalWorkspace()
     selectedLongTermGoalId.value = goalId
     await loadLongTermGoalSnapshot(goalId)
+    if (!reportId || selectedLongTermGoalId.value !== goalId || options.hasPendingInput?.(goalId)) return
+    const snapshot = longTermGoalSnapshot.value
+    const goal = snapshot?.goals.find(item => item.id === goalId) || longTermGoals.value.find(item => item.id === goalId)
+    if (goal?.openInterventions.some(item => item.status === 'open')) return
+    const run = snapshot?.runs.find(item => item.scheduledReportId === reportId && item.goalId === goalId)
+    if (run) goalAutoOpenRunId.value = run.id
   }
 
   // Notification clicks can arrive before chat restoration and the Bot list.
@@ -257,13 +265,8 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     const owner = goals.find(goal => goal.scheduleTaskId === request.taskId || goal.reviewScheduleTaskId === request.taskId)
     if (!owner) return
     options.botReportRequest.value = null
-    await openLongTermGoal(owner.id)
-    if (selectedLongTermGoalId.value !== owner.id) return
-    const snapshot = longTermGoalSnapshot.value
-    const goal = snapshot?.goals.find(item => item.id === owner.id) || owner
-    if (goal.openInterventions.some(item => item.status === 'open')) return
-    const run = snapshot?.runs.find(item => item.scheduledReportId === request.reportId && item.goalId === owner.id)
-    if (run) goalAutoOpenRunId.value = run.id
+    if (options.requestReport) options.requestReport(owner.id, request.reportId)
+    else await openLongTermGoal(owner.id, request.reportId)
   }, { immediate: true })
 
   function openCreationDraft (draft: BotCreationDraft): void {

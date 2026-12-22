@@ -1,10 +1,12 @@
+import { isUtf8 } from 'node:buffer'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { parse as parseYaml } from 'yaml'
+import type { MCPStateSnapshot } from '../mcp/mcp-service.js'
 import { t } from '../i18n/main-i18n.js'
-import type { SkillFile, SkillImportResult, SkillInfo } from '../../shared/skill-types.js'
+import { MAX_PREVIEW_BYTES, type SkillFile, type SkillImportResult, type SkillInfo } from '../../shared/skill-types.js'
 import { copySkillPackage, ignoreSkillFile, readSkillPackages, safeSkillPath, type SkillPackage } from './skill-package.js'
 
 export interface Skill extends Omit<SkillInfo, 'fileCount'> {
@@ -110,6 +112,26 @@ function primaryFile (files: SkillFile[]) {
     .sort((a, b) => a.relativePath.split('/').length - b.relativePath.split('/').length)[0]?.relativePath
 }
 
+export function skillPreviewText (bytes: Buffer): string {
+  if (bytes.length > MAX_PREVIEW_BYTES || bytes.includes(0) || !isUtf8(bytes)) {
+    throw new Error(t('mainDialog.skillPreviewLimit'))
+  }
+  return bytes.toString('utf8')
+}
+
+export function remoteSkillInfo (state: MCPStateSnapshot): SkillInfo[] {
+  return state.servers.filter(server => server.enabled && server.status === 'connected')
+    .flatMap(server => (server.skills || []).map(skill => {
+      const files = skill.dynamic ? [fileInfo('SKILL.md', 0)] : skill.files.map(file => fileInfo(file.relativePath, file.size))
+      return {
+        id: skill.id, name: skill.name, description: skill.description,
+        mcp: { serverId: server.id, serverName: server.name, uri: skill.uri, dynamic: skill.dynamic, revision: skill.revision },
+        readOnly: true, entryFile: 'SKILL.md', files, fileCount: files.length,
+        scripts: scriptsFor(files), tools: [], createdAt: '', updatedAt: server.updatedAt || ''
+      }
+    }))
+}
+
 interface Installation {
   skill: Skill
   // Folder containing the package, before resolving legacy nested entries.
@@ -136,6 +158,34 @@ export class SkillStore {
     }
     return Array.from(ids, id => this.get(id)).filter((s): s is Skill => !!s)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  }
+
+  listInfo (): SkillInfo[] {
+    return this.list().map(({ content, mcp, ...skill }) => ({ ...skill, fileCount: skill.files.length }))
+  }
+
+  async readFile (id: string, relativePath: string): Promise<string> {
+    const found = this.resolve(id)
+    if (!found || !found.skill.files.some(file => file.relativePath === relativePath)) {
+      throw new Error(t('mainDialog.skillUnsafePath'))
+    }
+    const file = found.root ? installedFile(found.root, relativePath) : found.entry
+    if (!file || stat(file)?.isFile() !== true) throw new Error(t('mainDialog.skillUnsafePath'))
+    const handle = await fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+    try {
+      const info = await handle.stat()
+      if (!info.isFile() || info.size > MAX_PREVIEW_BYTES) throw new Error(t('mainDialog.skillPreviewLimit'))
+      const bytes = Buffer.alloc(info.size)
+      let offset = 0
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset)
+        if (!bytesRead) break
+        offset += bytesRead
+      }
+      return skillPreviewText(bytes.subarray(0, offset))
+    } finally {
+      await handle.close()
+    }
   }
 
   get (id: string): Skill | null {

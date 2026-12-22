@@ -78,6 +78,7 @@ export const pendingWorkspaceTabControlRequests = new Map<string, PendingWorkspa
 export const activeWindowWidthAnimations = new Map<number, ActiveWindowWidthAnimation>()
 
 export const mainState = {
+  desktop: null as import('./desktop-service.js').DesktopService | null,
   mainWindow: null as BrowserWindow | null,
   rustHarness: null as RustHarnessClient | null,
   // Rust is the only execution backend (design: harness-rs owns the loop).

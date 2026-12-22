@@ -1,3 +1,4 @@
+import { pinnedMcpSkillIds } from '../../shared/skill-types.js'
 import crypto from 'node:crypto'
 import { type BrowserWindow } from 'electron'
 import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
@@ -33,6 +34,7 @@ interface ScheduledTaskServiceOptions {
   shouldNotifyReport?: (report: ScheduledTaskRunReport) => boolean | undefined
   onTasksChanged?: (tasks: ScheduledTaskDefinition[]) => void
   onReportsChanged?: (reports: ScheduledTaskRunReport[]) => void
+  onDesktopResult?: (report: ScheduledTaskRunReport, botId?: string) => void
   onReportNotificationClick?: (report: ScheduledTaskRunReport) => void
 }
 
@@ -648,8 +650,13 @@ export class ScheduledTaskService {
    * reports arrive.
    */
   upsertRustTasks (tasks: ScheduledTaskDefinition[]): void {
+    const visible = new Set(this.rustTasks.filter(task => !task.hidden).map(task => task.id))
     this.rustTasks = tasks.filter(task => !isBotTask(task)).map(task => ({ ...task, hidden: task.hidden === true }))
     this.emitTasksChanged()
+    // Reports can be restored before the Rust task catalog. Publish the
+    // updated visibility once the corresponding tasks become available.
+    const current = this.rustTasks.filter(task => !task.hidden)
+    if (current.length !== visible.size || current.some(task => !visible.has(task.id))) this.emitReportsChanged()
   }
 
   /** Drop only successfully migrated automations, preserving concurrent Bot edits. */
@@ -975,6 +982,7 @@ export class ScheduledTaskService {
         targetProjectId: null,
         workspaceRoot: null,
         activeSkillContents,
+        activeMcpSkillIds: pinnedMcpSkillIds(task.selectedSkillIds),
         inheritActiveSkills: false,
         allowedMcpServerIds: task.selectedMcpServerIds,
         ...taskOptions,
@@ -1091,6 +1099,16 @@ export class ScheduledTaskService {
   private notifyCompletion (report: ScheduledTaskRunReport, botId?: string): void {
     const shouldNotify = this.options.shouldNotifyReport?.(report)
     if (shouldNotify === false) {
+      return
+    }
+    if (this.options.onDesktopResult) {
+      // Deliver results even if banners are muted. The desktop owns unread receipts.
+      if (botId) {
+        queueMicrotask(() => {
+          const goal = this.options.resolveBotForNotification?.(botId)
+          if (goal && goal.status !== 'paused' && goal.status !== 'archived') this.options.onDesktopResult?.(report, botId)
+        })
+      } else this.options.onDesktopResult(report)
       return
     }
     if (!this.options.getNotificationPreference?.() || !isNotificationSupported()) {

@@ -30,11 +30,7 @@ export function saveConversationResults (results: Map<string, ConversationResult
   } catch { /* Reading a reply must still work when storage is full. */ }
 }
 
-export function useConversationReadState (
-  results: Map<string, ConversationResult>,
-  currentId: Ref<string | null>,
-  canSeeReply: () => boolean
-): void {
+export function useConversationWindowFocus (): Ref<boolean> {
   const hasFocus = () => document.visibilityState !== 'hidden' && (document.hasFocus?.() ?? true)
   const focused = ref(hasFocus())
   const syncFocus = () => { focused.value = hasFocus() }
@@ -46,7 +42,15 @@ export function useConversationReadState (
     window.removeEventListener('blur', syncFocus)
     document.removeEventListener('visibilitychange', syncFocus)
   })
+  return focused
+}
 
+export function useConversationReadState (
+  results: Map<string, ConversationResult>,
+  currentId: Ref<string | null>,
+  canSeeReply: () => boolean
+): Ref<boolean> {
+  const focused = useConversationWindowFocus()
   watch(() => {
     const id = currentId.value
     return id && focused.value && canSeeReply() && results.get(id)?.unread ? id : null
@@ -56,4 +60,5 @@ export function useConversationReadState (
     if (result.outcome === 'completed') results.delete(id)
     else results.set(id, { ...result, unread: false })
   }, { immediate: true, flush: 'post' })
+  return focused
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { persistentSkillOptions, skillLabel } from '../../../shared/skill-types'
 import { languageModels } from '../../../shared/generation-models'
 import AgentBuilder from './AgentBuilder.vue'
 import type { AgentBlueprint } from './agent-creation'
@@ -290,7 +291,7 @@ function includeSavedOptions (options: { value: string; label: string; descripti
 const skillOptions = computed(() => {
   return includeSavedOptions(skills.value.map(skill => ({
     value: skill.id,
-    label: skill.name,
+    label: skillLabel(skill),
     description: skill.description
   })), draftAgent.skillIds)
 })
@@ -574,7 +575,7 @@ async function loadProvidersCatalog () {
 
 async function loadSkillsCatalog () {
   if (!window.electronAPI?.listSkills) return
-  skills.value = await window.electronAPI.listSkills()
+  skills.value = persistentSkillOptions(await window.electronAPI.listSkills())
 }
 
 async function loadToolCatalog () {

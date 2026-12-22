@@ -324,6 +324,7 @@ export interface AskUserAnswerPayload {
 }
 
 export interface SkillItem {
+  mcp?: SkillInfo['mcp']
   id: string
   name: string
   description?: string

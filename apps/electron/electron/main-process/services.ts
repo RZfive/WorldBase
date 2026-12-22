@@ -22,7 +22,8 @@ import { AILogStore } from '../../src/main/settings/ai-log-store.js'
 import { ImageLibraryStore } from '../../src/main/settings/image-library-store.js'
 import { StudioTaskStore } from '../../src/main/settings/studio-task-store.js'
 import { UsageStore } from '../../src/main/settings/usage-store.js'
-import { SkillStore } from '../../src/main/settings/skill-store.js'
+import { persistentSkillOptions, skillLabel } from '../../src/shared/skill-types.js'
+import { remoteSkillInfo, SkillStore } from '../../src/main/settings/skill-store.js'
 import { AgentStore } from '../../src/main/settings/agent-store.js'
 import { AgentGroupStore } from '../../src/main/settings/agent-group-store.js'
 import { ScheduledTaskStore, type ScheduledTaskDefinition, type ScheduledTaskRunReport } from '../../src/main/settings/scheduled-task-store.js'
@@ -49,7 +50,6 @@ import { onlineGroupCliKind, readOnlineGroupCliOptions, releaseOnlineGroupCliRun
 import { onlineGroupAgentTimeout } from '../../src/main/local-agents/online-group-timeout.js'
 import { localAgentKindFromId } from '../../src/main/local-agents/registry.js'
 import { getMainLocale, t } from '../../src/main/i18n/main-i18n.js'
-import { focusMainWindow, showAppNotification } from '../../src/main/notifications.js'
 import type { AppUpdateState } from '../../src/shared/app-update-types.js'
 import type { OnlineGroup, OnlineGroupDelegationResult, OnlineGroupIdentity } from '../../src/shared/online-group-types.js'
 import type { BrowserAutomationAction, BrowserAutomationArticle, BrowserAutomationActionResult, BrowserAutomationSearchResults, BrowserAutomationSnapshot, PageAutomationRendererRequest, PageAutomationRendererResult } from '../../src/shared/page-automation-types.js'
@@ -313,6 +313,8 @@ export async function applyMcpServersToService (): Promise<MCPServerConfig[]> {
     const client = rust
     try {
       await client.syncMcpServers()
+      // A reload briefly empties the catalog, including unchanged servers.
+      // Prune chat selections only when discovery has finished.
       broadcastToAppWindows('settings:mcpStateChanged', await client.getMcpState())
     } catch (error) {
       // Do not reconnect Electron MCP clients here. Rust remains selected and
@@ -326,10 +328,11 @@ export async function applyMcpServersToService (): Promise<MCPServerConfig[]> {
     void client.refreshMcpServer()
       .then(async (refreshed) => {
         const state = 'servers' in refreshed ? refreshed : await client.getMcpState()
-        broadcastToAppWindows('settings:mcpStateChanged', state)
+        publishMcpState(state)
       })
       .catch((error) => {
         console.error('[main:mcp] Background MCP discovery failed:', error)
+        broadcastToAppWindows('skills:changed', { action: 'mcp' })
       })
     return servers
   }
@@ -340,6 +343,31 @@ export async function applyMcpServersToService (): Promise<MCPServerConfig[]> {
     console.error('[main:mcp] Failed to apply MCP settings:', error)
   }
   return servers
+}
+
+function publishMcpState (state: MCPStateSnapshot) {
+  broadcastToAppWindows('settings:mcpStateChanged', state)
+  broadcastToAppWindows('skills:changed', { action: 'mcp' })
+}
+
+export async function listAvailableSkills () {
+  const local = mainState.skillStore!.listInfo()
+  if (!mainState.settingsStore!.getMcpServers().some(server => server.enabled)) return local
+  try {
+    return local.concat(remoteSkillInfo(await getMcpStateForSelectedHarness()))
+  } catch (error) {
+    // Settings and local imports remain usable if the Rust process is offline.
+    console.warn('[main:mcp] Could not load MCP skills:', error)
+    return local
+  }
+}
+
+export async function lookupMcpSkill (serverId: string, uri: string) {
+  await startSelectedRustHarness()
+  const client = mainState.rustHarness!
+  const snapshot = await client.lookupMcpSkill(serverId, uri)
+  publishMcpState(await client.getMcpState())
+  return snapshot
 }
 
 export async function getMcpStateForSelectedHarness (): Promise<MCPStateSnapshot> {
@@ -362,7 +390,7 @@ export async function refreshMcpServerForSelectedHarness (serverId?: string): Pr
   await parkElectronMcpForRust()
   const snapshot = await rust.refreshMcpServer(serverId)
   const state = 'servers' in snapshot ? snapshot : await rust.getMcpState()
-  broadcastToAppWindows('settings:mcpStateChanged', state)
+  publishMcpState(state)
   return snapshot
 }
 
@@ -372,7 +400,7 @@ export async function disconnectMcpServerForSelectedHarness (serverId: string): 
 
   await parkElectronMcpForRust()
   const snapshot = await rust.disconnectMcpServer(serverId)
-  broadcastToAppWindows('settings:mcpStateChanged', await rust.getMcpState())
+  publishMcpState(await rust.getMcpState())
   return snapshot
 }
 
@@ -979,13 +1007,7 @@ function handleRustHostEvent (event: string, payload: unknown): void {
     const groupId = mention?.groupId
     const groupName = mention?.groupName
     if (typeof groupId !== 'string' || !groupId || typeof groupName !== 'string') return
-    if (mainState.settingsStore?.getOnlineGroupMessageReminders(groupId) === false) return
-    showAppNotification(groupName, t('onlineGroups.mentionNotificationBody'), () => {
-      const mainWindow = mainState.mainWindow
-      if (!mainWindow || mainWindow.isDestroyed()) return
-      focusMainWindow(mainWindow)
-      mainWindow.webContents.send('onlineGroups:openRequested', groupId)
-    })
+    mainState.desktop?.mention(groupId, groupName)
     return
   }
   if (event !== 'onlineGroups.changed') return
@@ -1557,28 +1579,7 @@ async function handleRustPermissionRequest (request: RustPermissionRequest): Pro
     // A managed run resolves its own requests, including mid-turn mode changes.
     onStatus: request.onStatus,
     mode: request.managed ? undefined : () =>
-      session?.authMode.current ?? (mainState.rustHarness?.isSessionAutoApproved(request.sessionId) ? 'auto' : 'strict'),
-    onWaiting: pending => {
-      if (isBotWorkspaceId(request.conversationId) && !win.isFocused() &&
-        mainState.settingsStore?.getAIExecutionPreferences().notifyOnTaskComplete !== false) {
-        const bot = mainState.longTermGoalService?.getGoal(request.conversationId.slice('bot:'.length))
-        if (bot?.scheduleTaskId) {
-          // Keep arguments on the in-app approval card, off the lock screen.
-          try {
-            const label = computerApproval ? t('chatUi.botActions.' + request.toolName) : request.toolName
-            showAppNotification(t('mainDialog.botWaitingNotificationTitle', { title: bot.title }), label, () => {
-              if (!pending()) return
-              focusMainWindow(win)
-              const report = mainState.scheduledTaskService?.listAllReports()
-                .find(item => item.taskId === bot.scheduleTaskId && item.status === 'running')
-              if (report) win.webContents.send('scheduler:reportRequested', report)
-            })
-          } catch (error) {
-            console.warn('[bot] Could not display permission notification:', error)
-          }
-        }
-      }
-    }
+      session?.authMode.current ?? (mainState.rustHarness?.isSessionAutoApproved(request.sessionId) ? 'auto' : 'strict')
   })
 }
 
@@ -1621,7 +1622,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
   mainState.usageStore = new UsageStore(userDataPath)
   mainState.mcpService = new MCPService()
   mainState.mcpService.on('stateChanged', (state: MCPStateSnapshot) => {
-    broadcastToAppWindows('settings:mcpStateChanged', state)
+    publishMcpState(state)
   })
   mainState.terminalManager = new TerminalManager()
 
@@ -1879,7 +1880,9 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     onTasksChanged: (tasks: ScheduledTaskDefinition[]) => {
       broadcastToAppWindows('scheduler:tasksChanged', JSON.parse(JSON.stringify(tasks)))
     },
+    onDesktopResult: (report, botId) => mainState.desktop?.reportEnded(report, botId),
     onReportsChanged: (reports: ScheduledTaskRunReport[]) => {
+      mainState.desktop?.reportsChanged(reports)
       broadcastToAppWindows('scheduler:reportsChanged', JSON.parse(JSON.stringify(reports)))
       // Reconcile after terminal state is persisted and before another due
       // timer can start a run against the previous goal plan.
@@ -1930,19 +1933,6 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     resolveGoalTitle: goalId => mainState.longTermGoalService?.getGoal(goalId)?.title,
     onRequest: (pending: BotAskUserPendingRequest) => {
       broadcastToAppWindows('botAskUser:request', pending)
-      try {
-        const mainWindow = mainState.mainWindow
-        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused() &&
-          mainState.settingsStore?.getAIExecutionPreferences().notifyOnTaskComplete !== false) {
-          showAppNotification(
-            t('mainDialog.botWaitingNotificationTitle', { title: pending.goalTitle }),
-            pending.questions[0]?.question || '',
-            () => focusMainWindow(mainWindow)
-          )
-        }
-      } catch (error) {
-        console.warn('[bot] Could not display ask_user notification:', error)
-      }
     },
     onCancelled: payload => {
       broadcastToAppWindows('botAskUser:cancelled', payload)
@@ -1977,7 +1967,9 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
         })
       },
       mcp: () => mainState.settingsStore!.getMcpServers().filter(server => server.enabled).map(({ id, name }) => ({ id, name })),
-      skill: () => mainState.skillStore!.list().map(({ id, name }) => ({ id, name })),
+      skill: async () => persistentSkillOptions(await listAvailableSkills()).map(skill => ({
+        id: skill.id, name: skillLabel(skill), aliases: skill.mcp ? [skill.name] : undefined
+      })),
       cli: () => mainState.localAgentRegistry!.installedNames().map(({ agentId: id, name, kind }) => ({
         id, name, aliases: [kind, name.replace(/ CLI$/, '')]
       })),
@@ -1999,6 +1991,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     },
     resolveProviderConfig: (providerId, modelId, reasoningEffort, temperature) => resolveProviderConfig(providerId || undefined, modelId || undefined, reasoningEffort, temperature),
     onGoalsChanged: (goals) => {
+      mainState.desktop?.refresh()
       broadcastToAppWindows('longTermGoals:goalsChanged', goals)
     },
     onSnapshotChanged: (snapshot) => {

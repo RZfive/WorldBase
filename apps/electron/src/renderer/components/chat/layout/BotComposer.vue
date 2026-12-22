@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { inject, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
@@ -8,6 +8,7 @@ import type { AIExecutionAuthMode, ReasoningChoice } from '../panel/types'
 import { buildUploadedFilesPrompt } from '../panel/attachment-utils'
 
 const props = defineProps<{
+  draftKey?: string
   creating?: boolean
   busy?: boolean
   saving?: boolean
@@ -24,7 +25,11 @@ const emit = defineEmits<{
 const editor = ref<InstanceType<typeof ChatInput>>()
 let disposed = false
 const { t } = useI18n()
-const inputText = ref('')
+// Notification navigation may unmount this desk. Retain only its unsent text
+// in the owning chat shell, without sharing it with another Bot or the panel.
+const drafts = inject<Map<string, string> | null>('botComposerDrafts', null)
+const inputText = ref(props.draftKey && drafts?.get(props.draftKey) || '')
+if (props.draftKey) drafts?.delete(props.draftKey)
 const uploadFeedback = ref('')
 
 function focus (seed?: string) {
@@ -51,7 +56,10 @@ async function pickFolder () {
 }
 defineExpose({ focus, pickFolder })
 
-onBeforeUnmount(() => { disposed = true })
+onBeforeUnmount(() => {
+  disposed = true
+  if (props.draftKey && inputText.value) drafts?.set(props.draftKey, inputText.value)
+})
 
 function send (): void {
   if (props.busy || props.saving || picking.value) return

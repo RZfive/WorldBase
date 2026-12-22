@@ -17,11 +17,11 @@ await Promise.all([
 ])
 
 await build({
-  entryPoints: [path.join(workspaceRoot, 'electron/preload.ts')],
+  entryPoints: ['preload', 'desktop-preload'].map(name => path.join(workspaceRoot, 'electron', name + '.ts')),
   bundle: true,
   platform: 'node',
   format: 'cjs',
-  outfile: preloadLoaderPath,
+  outdir: outputDir,
   external: ['electron'],
   target: ['node22'],
   treeShaking: true,

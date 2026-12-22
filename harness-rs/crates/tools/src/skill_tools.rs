@@ -24,7 +24,24 @@ impl Tool for SkillListTool {
         true
     }
     async fn execute(&self, _input: Value, services: &ToolServices) -> Result<Value> {
-        let skills = services.skills.list()?;
+        let mut skills = services
+            .skills
+            .list()?
+            .into_iter()
+            .map(serde_json::to_value)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        if let Some(runtime) = services.catalog_runtime.as_deref() {
+            if let Some(remote) = runtime.mcp_skills() {
+                for (server, skill) in remote.entries() {
+                    skills.push(crate::remote_skills::metadata(server, skill));
+                }
+            }
+        } else {
+            let allowed = services.allowed_mcp_server_ids();
+            for (server, skill) in services.mcp.skills_for(allowed.as_ref()).await {
+                skills.push(crate::remote_skills::metadata(&server, &skill));
+            }
+        }
         Ok(json!({ "skills": skills }))
     }
 }
@@ -37,14 +54,15 @@ impl Tool for SkillRunTool {
         "skill_run"
     }
     fn description(&self) -> &str {
-        "执行一个预定义的 Skill。Skills 包含领域专家知识和工作流程，能帮助你更好地完成特定类型的任务。调用前先查看可用 Skills 列表。"
+        "执行一个预定义的 Skill。Skills 包含领域专家知识和工作流程，能帮助你更好地完成特定类型的任务。调用前查看 Skills 列表。MCP 技能需要完整的 mcp-skill: 标识，用 relative_path 读取已加载技能的附属文件。"
     }
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
                 "name": { "type": "string" },
-                "skill_name": { "type": "string", "description": "Skill 名称" },
+                "skill_name": { "type": "string", "description": "Skill 名称或来自列表的完整 MCP Skill ID" },
+                "relative_path": { "type": "string", "description": "Optional file within a loaded MCP skill, e.g. references/guide.md" },
                 "arguments": { "type": "object", "description": "Skill 参数键值对", "additionalProperties": { "type": "string" } }
             },
             "anyOf": [{ "required": ["name"] }, { "required": ["skill_name"] }]
@@ -59,6 +77,9 @@ impl Tool for SkillRunTool {
             .or_else(|| input.get("name"))
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("missing required string parameter: skill_name"))?;
+        if name.starts_with("mcp-skill:") {
+            return crate::remote_skills::run(&input, services, name).await;
+        }
         let skill = services
             .skills
             .get(name)?

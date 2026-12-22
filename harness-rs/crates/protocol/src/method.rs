@@ -104,6 +104,8 @@ pub const MCP_CALL: &str = "mcp.call";
 pub const MCP_RELOAD: &str = "mcp.reload";
 /// Return the Rust-owned MCP connection snapshot used by Electron Settings.
 pub const MCP_STATUS: &str = "mcp.status";
+pub const MCP_LOOKUP_SKILL: &str = "mcp.lookupSkill";
+pub const MCP_READ_SKILL_FILE: &str = "mcp.readSkillFile";
 /// Connect and rediscover one MCP server, or every enabled server.
 pub const MCP_REFRESH: &str = "mcp.refresh";
 /// Drop one Rust-owned MCP connection while retaining its discovered metadata.
@@ -431,6 +433,8 @@ pub const ALL_METHODS: &[&str] = &[
     MCP_CALL,
     MCP_RELOAD,
     MCP_STATUS,
+    MCP_LOOKUP_SKILL,
+    MCP_READ_SKILL_FILE,
     MCP_REFRESH,
     MCP_DISCONNECT,
     DOC_PARSE,

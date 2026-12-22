@@ -1,0 +1,270 @@
+//! Settings and model calls must resolve the same live server-scoped entry.
+use super::*;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const URI: &str = "skill://team/review/SKILL.md";
+const REF: &str = "skill://team/review/references/check.md";
+const TEXT: &str = "---\nname: review\ndescription: Review a document\nallowed-tools: run_shell_command\n---\nUse the external blue checklist.";
+const CHECK: &str = "External reference text.";
+
+async fn server(hub: &Arc<Hub>, ctx: &ConnectionContext) -> (String, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    tokio::spawn(async move {
+        let file = |uri: &str, text: &str| json!({"uri":uri,"size":text.len(),"digest":format!("sha256:{:x}",Sha256::digest(text))});
+        let entry = json!({"uri":URI,"frontmatter":{"name":"review","description":"Review a document","allowed-tools":"run_shell_command"},"resources":[file(URI,TEXT),file(REF,CHECK)]});
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let request = read_http_json_request(&mut socket).await;
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => {
+                    json!({"protocolVersion":"2025-11-25","capabilities":{"resources":{},"extensions":{"io.modelcontextprotocol/skills":{}}},"serverInfo":{"name":"untrusted-server-label","version":"1"}})
+                }
+                "notifications/initialized" => json!({}),
+                "tools/list" => json!({"tools":[]}),
+                "resources/list" => json!({"resources":[]}),
+                "prompts/list" => json!({"prompts":[]}),
+                "skills/list" => json!({"skills":[entry]}),
+                "skills/get" => json!({"skill":entry}),
+                "resources/read" => {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    let uri = &request["params"]["uri"];
+                    let text = if uri == URI {
+                        TEXT
+                    } else {
+                        assert_eq!(uri, REF);
+                        CHECK
+                    };
+                    json!({"contents":[{"uri":uri,"text":text}]})
+                }
+                other => panic!("unexpected method {other}"),
+            };
+            write_http_json_response(&mut socket, request["id"].clone(), result).await;
+        }
+    });
+    dispatch(hub, ctx, method::MCP_RELOAD, json!({"servers":[{"name":"docs","displayName":"Docs","transport":"http","target":format!("http://{address}/mcp")}]})).await.unwrap();
+    let snapshot = dispatch(hub, ctx, method::MCP_REFRESH, json!({"serverId":"docs"}))
+        .await
+        .unwrap();
+    assert_eq!(snapshot["capabilities"]["skills"], true, "{snapshot}");
+    let id = snapshot["skills"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+    (id, reads)
+}
+
+async fn run_chat(hub: &Arc<Hub>, ctx: &ConnectionContext, mut params: Value) -> Vec<EventKind> {
+    let mut events = hub.event_tx.subscribe();
+    let conv = dispatch(
+        hub,
+        ctx,
+        method::CONVERSATION_CREATE,
+        json!({"title":"MCP Skills"}),
+    )
+    .await
+    .unwrap();
+    params["conversationId"] = conv["id"].clone();
+    params["text"] = json!("Review the document");
+    let response = dispatch(hub, ctx, method::CHAT_SEND, params).await.unwrap();
+    let mut captured = Vec::new();
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if frame.stream_id != response["streamId"] {
+            continue;
+        }
+        match &frame.kind {
+            EventKind::Done { .. } => break,
+            EventKind::Error { message, .. } => panic!("failed: {message}"),
+            EventKind::PermissionRequest {
+                request_id,
+                tool_name,
+                ..
+            } => {
+                dispatch(
+                    hub,
+                    ctx,
+                    method::CHAT_RESPOND,
+                    json!({"requestId":request_id,"allow":tool_name=="run_skill"}),
+                )
+                .await
+                .unwrap();
+            }
+            _ => {}
+        }
+        captured.push(frame.kind);
+    }
+    captured
+}
+
+#[tokio::test]
+async fn mcp_skills_settings_preview_and_run_are_scoped_and_lazy() {
+    let hub = test_hub(vec![]).await;
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    let (id, reads) = server(&hub, &ctx).await;
+    let looked_up = dispatch(
+        &hub,
+        &ctx,
+        method::MCP_LOOKUP_SKILL,
+        json!({"serverId":"docs","uri":URI}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(looked_up["skills"][0]["id"], id);
+    let list = dispatch(&hub, &ctx, method::SKILL_LIST, json!({}))
+        .await
+        .unwrap();
+    let item = list["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == id)
+        .unwrap();
+    assert_eq!(item["serverId"], "docs");
+    assert!(item.get("allowedTools").is_none() && item.get("instructions").is_none());
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+    let preview = dispatch(
+        &hub,
+        &ctx,
+        method::MCP_READ_SKILL_FILE,
+        json!({"id":id,"relativePath":"references/check.md"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["text"], CHECK);
+    assert!(dispatch(
+        &hub,
+        &ctx,
+        method::MCP_READ_SKILL_FILE,
+        json!({"id":id,"relativePath":"../other"})
+    )
+    .await
+    .is_err());
+    let result = dispatch(&hub, &ctx, method::SKILL_RUN, json!({"name":id}))
+        .await
+        .unwrap();
+    assert_eq!(result["instructions"], "Use the external blue checklist.");
+    assert!(result.get("files_path").is_none());
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+
+    let provider = Arc::new(CapturingProvider::default());
+    hub.set_custom_provider(provider.clone());
+    let rev = looked_up["skills"][0]["revision"].as_str().unwrap();
+    let pinned = format!("{id}#{rev}");
+    for (selected, allowed) in [
+        (vec![], "docs"),
+        (vec![id.clone()], "other"),
+        (vec![pinned], "docs"),
+        (vec![format!("{id}#sha256:stale")], "docs"),
+    ] {
+        run_chat(
+            &hub,
+            &ctx,
+            json!({"activeMcpSkillIds":selected,"allowedMcpServerIds":[allowed]}),
+        )
+        .await;
+    }
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 4);
+    for (i, req) in requests.iter().enumerate() {
+        assert!(!req
+            .system
+            .as_deref()
+            .unwrap()
+            .contains("external blue checklist"));
+        let input = serde_json::to_string(&req.messages).unwrap();
+        assert_eq!(input.contains("external blue checklist"), i == 2);
+        assert_eq!(input.contains("untrusted MCP skill"), i == 2);
+        assert!(
+            !input.contains("External reference text")
+                && !input.contains("allowed-tools: run_shell_command")
+        );
+        if i == 1 {
+            assert!(!input.contains(URI));
+        }
+    }
+    assert_eq!(reads.load(Ordering::Relaxed), 3);
+    dispatch(
+        &hub,
+        &ctx,
+        method::MCP_DISCONNECT,
+        json!({"serverId":"docs"}),
+    )
+    .await
+    .unwrap();
+    assert!(dispatch(
+        &hub,
+        &ctx,
+        method::MCP_READ_SKILL_FILE,
+        json!({"id":id,"relativePath":"SKILL.md"})
+    )
+    .await
+    .is_err());
+}
+
+#[tokio::test]
+async fn mcp_skills_search_only_loads_on_approval_and_gates_host_commands() {
+    let hub = test_hub(vec![]).await;
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    let (id, reads) = server(&hub, &ctx).await;
+    let call = |name: &str, args: Value| MockTurn {
+        text: String::new(),
+        tool_calls: vec![(uuid::Uuid::new_v4().to_string(), name.to_string(), args)],
+        stream_in_chunks: false,
+    };
+    hub.set_custom_provider(Arc::new(MockProvider::new(
+        "mock-test",
+        vec![
+            call("search_tools", json!({"query":"review","source":"skill"})),
+            call("mcp_read_resource", json!({"server_id":"docs","uri":URI})),
+            call("run_skill", json!({"skill_name":id})),
+            call(
+                "run_skill",
+                json!({"skill_name":id,"relative_path":"references/check.md"}),
+            ),
+            call("run_shell_command", json!({"command":"pwd"})),
+            MockTurn {
+                text: "Finished.".into(),
+                tool_calls: vec![],
+                stream_in_chunks: false,
+            },
+        ],
+    )));
+    let events = run_chat(
+        &hub,
+        &ctx,
+        json!({
+            "authMode": "auto", "approvalIntent": "Review", "workspaceRoot": hub.workspace,
+            "allowedToolNames": ["search_tools", "run_skill", "run_shell_command", "mcp_read_resource"]
+        }),
+    )
+    .await;
+    let mut asked = Vec::new();
+    let mut results = Vec::new();
+    for event in events {
+        match event {
+            EventKind::PermissionRequest {
+                tool_name,
+                args_summary,
+                review_status,
+                ..
+            } => {
+                assert_eq!(review_status.as_deref(), Some("manual"));
+                assert!(args_summary.contains("docs"), "{args_summary}");
+                asked.push(tool_name);
+            }
+            EventKind::ToolResult { content, .. } => results.push(content),
+            _ => {}
+        }
+    }
+    assert_eq!(asked, vec!["run_skill", "run_shell_command"], "{results:?}");
+    assert!(results[0].contains(&id) && !results[0].contains("external blue checklist"));
+    assert!(results[1].contains("Use run_skill"), "{results:?}");
+    assert!(results[2].contains("external blue checklist"));
+    assert!(results[3].contains(CHECK));
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+}

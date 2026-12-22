@@ -5,7 +5,7 @@ import UiFloatingSurface from './renderer/components/ui/popover/FloatingSurface.
 import UiDialogFrame from './renderer/components/ui/dialog/DialogFrame.vue'
 import UiDialogSurface from './renderer/components/ui/dialog/DialogSurface.vue'
 import UiButton from './renderer/components/ui/button/Button.vue'
-import { computed, nextTick, provide, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, nextTick, provide, ref, shallowRef, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import { computerUsePermissions } from './renderer/utils/computer-use-permissions'
@@ -31,6 +31,8 @@ import FloatingTaskBubble from './renderer/components/app/FloatingTaskBubble.vue
 import ProjectWindowShell from './renderer/components/app/ProjectWindowShell.vue'
 import type { BackgroundWorkspaceTabClosedPayload, BackgroundWorkspaceTabOpenedPayload, ChatSurfaceStatusSummary, WorkspacePageSurfaceSummary, WorkspaceTerminalSurfaceSummary } from './renderer/components/chat/panel/types'
 import { sharedChatPanelState } from './renderer/components/chat/panel/shared-state'
+import { desktopChatOpenRequest, syncDesktopResults } from './renderer/components/chat/panel/desktop-activity'
+import type { DesktopActivity, DesktopSnapshot, DesktopTarget } from './shared/desktop-notifications'
 import { addWebQuote } from './renderer/components/chat/panel/web-quote-state'
 import WorkspacePanel from './renderer/components/workspace/WorkspacePanel.vue'
 import { stageWorkspaceDocumentDraft, workspaceBrowserSurfaces } from './renderer/components/workspace/workspace-store'
@@ -479,6 +481,9 @@ let workspaceTabControlCleanup: (() => void) | null = null
 let workspaceDocumentDraftCleanup: (() => void) | null = null
 let schedulerReportRequestedCleanup: (() => void) | null = null
 let onlineGroupOpenRequestedCleanup: (() => void) | null = null
+let desktopOpenCleanup: (() => void) | undefined
+let desktopChangeCleanup: (() => void) | undefined
+const dockActivity = shallowRef<DesktopActivity[]>([])
 const onlineGroupOpenRequest = ref<{ groupId: string } | null>(null)
 const agentOpenRequest = ref<string | null>(null)
 const pluginAuthoringRequest = ref<PluginAuthoringRequest | null>(null)
@@ -1912,6 +1917,42 @@ function openAutomation () {
   hideDockCtx()
 }
 
+function openScheduledReport (report: ScheduledTaskRunReport) {
+  if (report.taskId.startsWith('task_goal_') || sharedChatPanelState.longTermGoals.value.some(
+    goal => goal.scheduleTaskId === report.taskId || goal.reviewScheduleTaskId === report.taskId
+  )) {
+    openChat()
+    sharedChatPanelState.botReportRequest.value = { taskId: report.taskId, reportId: report.id }
+    return
+  }
+  automationReportRequest.value = { report, seq: ++automationReportRequestSeq }
+  openAutomation()
+}
+
+async function openDesktopTarget (target: DesktopTarget) {
+  desktopChatOpenRequest.value = null
+  if (target.kind === 'settings') {
+    // A repeated click should return to Notifications even after the user has
+    // switched sections inside the still-mounted Settings view.
+    settingsInitialCategory.value = null
+    await nextTick()
+    openSettingsCategory('general-execution')
+    await nextTick()
+    document.getElementById('desktop-notifications')?.scrollIntoView({ block: 'nearest' })
+  } else if (target.kind === 'studio') {
+    openStudio()
+    studioQueueRequest.value++
+  } else if (target.kind === 'report') {
+    openAutomation()
+    const report = await window.electronAPI?.getScheduledTaskReport(target.reportId || target.id).catch(() => null)
+    if (report && currentView.value === 'automation') openScheduledReport(report)
+  } else if (target.id) {
+    desktopChatOpenRequest.value = target
+    botPageViewer.close()
+    openChat()
+  }
+}
+
 function optimizeProjectInChat (project: Record<string, unknown>) {
   chatProjectContext.value = project
   appChatPresentation.value = 'full'
@@ -2594,6 +2635,21 @@ onMounted(async () => {
       openChat()
       onlineGroupOpenRequest.value = { groupId }
     }) ?? null
+    schedulerReportRequestedCleanup = window.electronAPI?.onScheduledTaskReportRequested?.(openScheduledReport) ?? null
+    const desktop = window.electronAPI?.desktopNotifications
+    if (desktop) {
+      let receivedSnapshot = false
+      const syncDock = (snapshot: DesktopSnapshot) => {
+        receivedSnapshot = true
+        syncDesktopResults(snapshot.rows)
+        dockActivity.value = snapshot.preferences.badge ? snapshot.rows : []
+      }
+      desktopOpenCleanup = desktop.onOpen(target => void openDesktopTarget(target))
+      desktopChangeCleanup = desktop.onChange(syncDock)
+      void desktop.getState().then(snapshot => {
+        if (!receivedSnapshot) syncDock(snapshot)
+      }).catch(() => { /* The next desktop activity event will retry. */ })
+    }
   }
   void computerUsePermissions.initialize()
 
@@ -2751,24 +2807,6 @@ onMounted(async () => {
     })
   }
 
-  if (window.electronAPI?.onScheduledTaskReportRequested) {
-    schedulerReportRequestedCleanup = window.electronAPI.onScheduledTaskReportRequested((report) => {
-      if (report.taskId.startsWith('task_goal_') || sharedChatPanelState.longTermGoals.value.some(
-        goal => goal.scheduleTaskId === report.taskId || goal.reviewScheduleTaskId === report.taskId
-      )) {
-        openChat()
-        sharedChatPanelState.botReportRequest.value = { taskId: report.taskId, reportId: report.id }
-        return
-      }
-      automationReportRequestSeq += 1
-      automationReportRequest.value = {
-        report,
-        seq: automationReportRequestSeq
-      }
-      openAutomation()
-    })
-  }
-
   if (window.electronAPI?.onPageAutomationRequest) {
     pageAutomationRequestCleanup = window.electronAPI.onPageAutomationRequest((payload) => {
       void handlePageAutomationRequest(payload)
@@ -2797,6 +2835,8 @@ onUnmounted(() => {
     workspaceDocumentDraftCleanup?.()
   schedulerReportRequestedCleanup?.()
   onlineGroupOpenRequestedCleanup?.()
+  desktopOpenCleanup?.()
+  desktopChangeCleanup?.()
   pageAutomationRequestCleanup?.()
 })
 </script>
@@ -2835,6 +2875,7 @@ onUnmounted(() => {
       <div class="app-layout">
         <DockBar
           :current-view="currentView"
+          :activity="dockActivity"
           :show-launchpad="showLaunchpad"
           :running-apps="dockApps"
           :pinned-apps="pinnedDockItems"

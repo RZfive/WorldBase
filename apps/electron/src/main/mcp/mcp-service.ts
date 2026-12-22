@@ -50,7 +50,10 @@ export interface MCPServerSnapshot {
   tools: MCPToolSummary[]
   resources: MCPResourceSummary[]
   prompts: MCPPromptSummary[]
+  skills?: import('../../shared/skill-types.js').MCPSkillSummary[]
+  skillsError?: string
   capabilities: {
+    skills?: boolean
     tools: boolean
     resources: boolean
     prompts: boolean

@@ -87,10 +87,47 @@ static TAG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\[WB_[a-zA-Z]+_[0-9a-f]{16}_[0-9]+\]|\[REDACTED_[a-zA-Z]+\]").unwrap()
 });
 
+// Also recognize generic masks supplied by a relay and damaged/old chat tags.
+// They have no trustworthy inverse and must never become filesystem targets.
+static PATH_MASK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\[(?:WB_(?:[a-z]+_|\.|…)|REDACTED(?:\]|_))|\bWB_[a-z]+_[0-9a-f]{16}_\d+")
+        .unwrap()
+});
+
+fn in_path(text: &str, start: usize, end: usize) -> bool {
+    // The match can be part of a filename, e.g. /reports/run-13800138000.txt.
+    // Bound the lookback for large tool outputs with many adjacent matches.
+    let from = text[..start]
+        .char_indices()
+        .rev()
+        .take(512)
+        .take_while(|(_, c)| !matches!(c, '\n' | '\r' | '\t' | '"' | '\'' | '=' | '`'))
+        .last()
+        .map_or(start, |(index, _)| index);
+    let prefix = text[from..start].trim_start();
+    // Spaces are valid inside a quoted or standalone absolute path. In prose,
+    // an earlier directory must not turn an unrelated value into a path alias.
+    let absolute =
+        prefix.starts_with('/') || prefix.get(1..3).is_some_and(|s| matches!(s, ":\\" | ":/"));
+    let token = if absolute {
+        prefix
+    } else {
+        prefix
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or_default()
+    };
+    !token.contains("://")
+        && !token.starts_with("//")
+        && !token.starts_with(r"\\")
+        && (token.contains(['/', '\\']) || text[end..].starts_with(['/', '\\']))
+}
+
 struct Alias {
     field: String,
     tag: String,
     order: usize,
+    path: bool,
 }
 
 #[derive(Default)]
@@ -113,13 +150,15 @@ impl Redactor {
         self.substitutions > 0
     }
 
-    fn substitute(&mut self, field: &str, value: &str) -> String {
+    fn substitute(&mut self, field: &str, value: &str, path: bool) -> String {
         self.substitutions += 1;
         let order = self.aliases.len();
         self.aliases
             .entry(value.to_owned())
+            .and_modify(|alias| alias.path |= path)
             .or_insert_with(|| Alias {
                 order,
+                path,
                 field: field.to_string(),
                 tag: match &self.nonce {
                     Some(nonce) => format!("[WB_{field}_{}_{order}]", &nonce[..16]),
@@ -145,7 +184,15 @@ impl Redactor {
         Some(Restorer(
             self.aliases
                 .into_iter()
-                .map(|(value, alias)| (alias.tag, value))
+                .map(|(value, alias)| {
+                    (
+                        alias.tag,
+                        Replacement {
+                            value,
+                            path: alias.path,
+                        },
+                    )
+                })
                 .collect(),
         ))
     }
@@ -197,7 +244,7 @@ impl Redactor {
             }
             Value::String(text) if !text.is_empty() => {
                 if let Some(field) = secret {
-                    *text = self.substitute(field, text);
+                    *text = self.substitute(field, text, false);
                 } else {
                     self.mask(text);
                 }
@@ -205,7 +252,7 @@ impl Redactor {
             Value::Number(number) => {
                 let mut text = number.to_string();
                 if let Some(field) = secret {
-                    *value = Value::String(self.substitute(field, &text));
+                    *value = Value::String(self.substitute(field, &text, false));
                 } else if self.mask(&mut text) {
                     *value = Value::String(text);
                 }
@@ -300,7 +347,11 @@ impl Redactor {
             format!(
                 "{}{}{}",
                 &c[0][..start],
-                self.substitute(field, value.as_str()),
+                self.substitute(
+                    field,
+                    value.as_str(),
+                    value.start() == matched.start() && in_path(text, value.start(), value.end())
+                ),
                 &c[0][start + value.len()..]
             )
         });
@@ -357,6 +408,7 @@ impl Secrets {
             out.push_str(&mask.substitute(
                 &self.fields[m.pattern().as_usize()],
                 &text[m.start()..m.end()],
+                in_path(text, m.start(), m.end()),
             ));
             last = m.end();
         }
@@ -369,7 +421,13 @@ impl Secrets {
 
 /// Only placeholders actually sent on this request are eligible for recovery.
 /// Do not recursively expand text supplied by the user.
-pub struct Restorer(HashMap<String, String>);
+#[derive(Default)]
+pub struct Restorer(HashMap<String, Replacement>);
+
+struct Replacement {
+    value: String,
+    path: bool,
+}
 
 /// Separate state for each stream of text (answer or reasoning).
 #[derive(Default)]
@@ -407,6 +465,31 @@ impl Location {
 }
 
 impl Restorer {
+    /// Only replay aliases seen in path context. A token from a password
+    /// assignment alone must not be usable as a model-chosen filename.
+    pub fn restore_path(&self, path: &mut String) -> bool {
+        if !PATH_MASK.is_match(path) {
+            return true;
+        }
+        let restored = TAG.replace_all(path, |captures: &Captures| {
+            let tag = &captures[0];
+            match self.0.get(tag) {
+                Some(entry) if entry.path => entry.value.clone(),
+                _ => tag.to_owned(),
+            }
+        });
+        let local = restored.trim_start();
+        if PATH_MASK.is_match(&restored)
+            || local.starts_with(r"\\")
+            || local.starts_with("//")
+            || local.contains("://")
+        {
+            return false;
+        }
+        *path = restored.into_owned();
+        true
+    }
+
     pub fn restore(&self, text: &str) -> String {
         self.expand(&mut Location::default(), text)
     }
@@ -419,7 +502,11 @@ impl Restorer {
             location.advance(prefix);
             out.push_str(prefix);
             let value = self.0.get(tag.as_str()).filter(|_| !location.in_url);
-            out.push_str(value.map(String::as_str).unwrap_or(tag.as_str()));
+            out.push_str(
+                value
+                    .map(|entry| entry.value.as_str())
+                    .unwrap_or(tag.as_str()),
+            );
             location.previous = ']';
             last = tag.end();
         }
@@ -556,6 +643,56 @@ mod tests {
             json!({
             "password":"[REDACTED_password]","clientSecret":"[REDACTED_apiKey]","ok":true})
         );
+    }
+
+    #[test]
+    fn remote_paths_and_unrelated_prose_do_not_issue_local_path_aliases() {
+        for source in [
+            "Open https://example.org/files/13800138000/report",
+            "see /docs/ and me@example.org",
+        ] {
+            let mut mask = Redactor::for_chat();
+            let mut text = source.to_owned();
+            mask.mask(&mut text);
+            let tag = TAG.find(&text).unwrap().as_str();
+            assert!(!mask
+                .into_restorer()
+                .unwrap()
+                .restore_path(&mut format!("/local/{tag}")));
+        }
+    }
+
+    #[test]
+    fn path_aliases_are_request_local_and_include_literal_pass_matches() {
+        let mut mask = Redactor::for_chat();
+        let mut labeled = "password=directory-name token=unrelated".to_owned();
+        let original = r"C:\Users\directory-name\报告\run 13800138000.txt";
+        let mut path = original.to_owned();
+        mask.mask(&mut labeled);
+        mask.mask(&mut path);
+        assert!(mask.begin_literal_pass(vec![]));
+        mask.mask(&mut path);
+        assert!(path.contains("[WB_password_") && path.contains("[WB_phone_"));
+        let restore = mask.into_restorer().unwrap();
+        let mut local = path.clone();
+        assert!(restore.restore_path(&mut local));
+        assert_eq!(local, original);
+        let unrelated = labeled.split_once("token=").unwrap().1;
+        for invalid in [
+            format!("/tmp/{unrelated}"),
+            format!("https://example.org/{path}"),
+            format!(r"\\server\{path}"),
+            format!("{path}/[redacted]"),
+            "/tmp/[REDACTED_phone]".into(),
+            "/tmp/[WB_phone_0123456789abcdef_9]".into(),
+            "/tmp/[WB_phone_broken]".into(),
+        ] {
+            let mut copy = invalid.clone();
+            assert!(!restore.restore_path(&mut copy));
+            assert_eq!(copy, invalid);
+        }
+        assert!(!Restorer::default().restore_path(&mut path));
+        assert!(restore.restore_path(&mut "src/[slug]/page.tsx".to_owned()));
     }
 
     #[test]

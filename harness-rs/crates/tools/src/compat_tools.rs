@@ -6972,14 +6972,12 @@ fn agent_workspace_provider_catalog(
         .collect()
 }
 
-fn agent_workspace_skill_catalog(
-    skills: &[worldbase_protocol::types::SkillDescriptor],
-) -> Vec<Value> {
+async fn agent_workspace_skill_catalog(services: &ToolServices) -> Result<Vec<Value>> {
+    let skills = services.skills.list()?;
     // Native skills use their unique YAML name as their durable identifier.
     // Expose that identity explicitly so the catalog and create validation use
     // the same contract as Electron's `{ id, name, description }` entries.
-    skills
-        .iter()
+    let mut catalog: Vec<Value> = skills.iter()
         .map(|skill| {
             json!({
                 "id": skill.name,
@@ -6987,7 +6985,18 @@ fn agent_workspace_skill_catalog(
                 "description": skill.description,
             })
         })
-        .collect()
+        .collect();
+    let allowed = services.allowed_mcp_server_ids();
+    for (server, skill) in services.mcp.skills_for(allowed.as_ref()).await {
+        if !skill.dynamic {
+            catalog.push(json!({
+                "id": format!("{}#{}", skill.id, skill.revision),
+                "name": skill.name, "description": skill.description,
+                "source": "mcp", "serverId": server, "uri": skill.uri
+            }));
+        }
+    }
+    Ok(catalog)
 }
 
 async fn agent_workspace_tool_catalog(services: &ToolServices) -> Vec<Value> {
@@ -7135,10 +7144,9 @@ impl Tool for ListAgentWorkspaceCatalogTool {
 
     async fn execute(&self, _input: Value, services: &ToolServices) -> Result<Value> {
         let providers = agent_workspace_providers(services)?;
-        let skills = services.skills.list()?;
         Ok(json!({
             "providers": agent_workspace_provider_catalog(&providers),
-            "skills": agent_workspace_skill_catalog(&skills),
+            "skills": agent_workspace_skill_catalog(services).await?,
             "tools": agent_workspace_tool_catalog(services).await,
             "agents": services.store.list_agents()?,
             "groups": services.store.get_agent_groups_setting()?,
@@ -7235,10 +7243,10 @@ impl Tool for CreateAgentTool {
             return Ok(json!({"error": error}));
         }
 
-        let skills = services.skills.list()?;
+        let skills = agent_workspace_skill_catalog(services).await?;
         let known_skill_ids = skills
             .iter()
-            .map(|skill| skill.name.as_str())
+            .filter_map(|skill| skill["id"].as_str())
             .collect::<std::collections::HashSet<_>>();
         let invalid_skill_ids = unknown_agent_workspace_entries(&skill_ids, &known_skill_ids);
         if !invalid_skill_ids.is_empty() {

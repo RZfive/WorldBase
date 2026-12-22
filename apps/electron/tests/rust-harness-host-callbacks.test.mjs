@@ -933,6 +933,7 @@ test('canvas run extends the standard Rust catalog, inherits skills and streams 
     assert.deepEqual(options.allowedToolNames, [], 'Rust must be able to discover configured MCP tools dynamically')
     assert.equal(options.allowedMcpServerIds, undefined)
     assert.deepEqual(options.activeSkillContents, ['Use the installed style guide.'])
+    assert.deepEqual(options.activeMcpSkillIds, ['mcp-skill:61:skill://team/review/SKILL.md'])
     assert.deepEqual(options.deniedToolNames, ['generate_image', 'edit_image', 'generate_video', 'generate_audio'])
     for (const name of ['open_workspace_tab', 'read_current_page', 'canvas_read_graph']) {
       assert.ok(options.customTools.some(tool => tool.definition.name === name), `${name} is available`)
@@ -946,7 +947,7 @@ test('canvas run extends the standard Rust catalog, inherits skills and streams 
     frame({ kind: 'done', stopReason: 'stop' })
   }
   const engine = new RustHarnessEngine({ client, services: createServices({ runPageAutomation: async () => ({}) }) })
-  engine.setActiveSkills(['Use the installed style guide.'])
+  engine.setActiveSkills(['Use the installed style guide.'], ['mcp-skill:61:skill://team/review/SKILL.md'])
   for (const name of nativeTools) assert.ok(engine.getAvailableTools().some(tool => tool.name === name))
   const events = []
   const answer = await streamCanvasAgent(engine, {

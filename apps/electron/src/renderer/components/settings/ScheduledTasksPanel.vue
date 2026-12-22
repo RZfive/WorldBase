@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { persistentSkillOptions, skillLabel } from '../../../shared/skill-types'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiCheckbox from '../ui/checkbox/Checkbox.vue'
 import UiRadio from '../ui/radio/Radio.vue'
@@ -184,8 +185,28 @@ const activeReport = computed(() => {
 
 const reportPanelOpen = computed(() => Boolean(activeReport.value))
 
+// A KeepAlive panel can receive updates while another workspace is visible.
+// Only acknowledge the report that has actually reached the foreground.
+function acknowledgeReport () {
+  const report = activeReport.value
+  if (pageActive.value && report && document.visibilityState === 'visible' && document.hasFocus() &&
+      (report.status === 'completed' || report.status === 'failed')) {
+    window.electronAPI?.desktopNotifications?.viewed({ kind: 'report', id: report.taskId, reportId: report.id })
+  }
+}
+watch([pageActive, activeReport], acknowledgeReport, { flush: 'post' })
+onMounted(() => {
+  window.addEventListener('focus', acknowledgeReport)
+  document.addEventListener('visibilitychange', acknowledgeReport)
+  acknowledgeReport()
+})
+onUnmounted(() => {
+  window.removeEventListener('focus', acknowledgeReport)
+  document.removeEventListener('visibilitychange', acknowledgeReport)
+})
+
 const skillNameMap = computed(() => {
-  return new Map(skills.value.map(skill => [skill.id, skill.name]))
+  return new Map(skills.value.map(skill => [skill.id, skillLabel(skill)]))
 })
 
 const mcpNameMap = computed(() => {
@@ -493,6 +514,12 @@ function materializeDraft (value: ScheduledTaskDraft): ScheduledTaskDefinition |
   const allowedSkillIds = new Set(skills.value.map(skill => skill.id))
   const allowedServerIds = new Set(mcpServers.value.map(server => server.id))
   const existingTask = tasks.value.find(task => task.id === value.id)
+  const blocked = skills.value.find(skill => skill.mcp && value.selectedSkillIds.includes(skill.id) &&
+    value.selectedMcpServerIds.length > 0 && !value.selectedMcpServerIds.includes(skill.mcp.serverId))
+  if (blocked?.mcp) {
+    setStatus(t('chatUi.skillNeedsServer', { server: blocked.mcp.serverName }))
+    return null
+  }
   const now = new Date().toISOString()
 
   return {
@@ -633,7 +660,7 @@ async function loadData () {
 
     tasks.value = nextTasks
     reports.value = nextReports
-    skills.value = nextSkills
+    skills.value = persistentSkillOptions(nextSkills)
     mcpServers.value = nextServers
 
     if (tasks.value.length > 0 && !tasks.value.some(task => task.id === selectedTaskId.value)) {
@@ -894,7 +921,7 @@ async function generateDraftWithAi () {
       'tool_policy 只能是 standard（默认，需确认的工具会被跳过）或 auto_approve（用户明确要求任务可以执行 shell 等需要确认的操作时使用）；只有当用户描述明确需要执行命令/shell 时才设置 auto_approve。'
     ].join('\n')
 
-    const availableSkills = skills.value.map(skill => `${skill.id}: ${skill.name}`).join('\n') || '无'
+    const availableSkills = skills.value.map(skill => `${skill.id}: ${skillLabel(skill)}`).join('\n') || '无'
     const availableServers = mcpServers.value.map(server => `${server.id}: ${server.name}${server.enabled ? '' : ' (disabled)'}`).join('\n') || '无'
     const userPrompt = [
       `当前时间: ${new Date().toISOString()}`,
@@ -1308,7 +1335,7 @@ onUnmounted(() => {
               <label v-for="skill in skills" :key="skill.id" class="st-check-item">
                 <UiCheckbox as-child><input v-model="draft.selectedSkillIds" type="checkbox" :value="skill.id" /></UiCheckbox>
                 <span>
-                  <strong>{{ skill.name }}</strong>
+                  <strong>{{ skillLabel(skill) }}</strong>
                   <small>{{ skill.description || skill.id }}</small>
                 </span>
               </label>

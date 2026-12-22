@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { skillLabel } from '../../../../shared/skill-types'
 import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { usePageInteraction } from '../../ui/page-interaction'
 import {
@@ -123,7 +124,7 @@ const props = withDefaults(defineProps<{
   computerUseInBackground?: boolean
   /** null until the first macOS permission query lands; false gates the toggle. */
   computerUsePermissionGranted?: boolean | null
-  availableSkills?: Array<{ id: string; name: string }>
+  availableSkills?: Array<Pick<SkillInfo, 'id' | 'name' | 'mcp'>>
   activeSkillIds?: Set<string>
   showSkillPicker?: boolean
   selectedGroupId?: string
@@ -1438,7 +1439,9 @@ onUnmounted(() => {
                 <UiButton v-for="skill in props.availableSkills" :key="skill.id" variant="ghost" size="row"
                   type="button" class="composer-skill-option" :aria-pressed="!!props.activeSkillIds?.has(skill.id)"
                   @click="emit('toggleSkill', skill.id)">
-                  <span>{{ skill.name }}</span>
+                  <span :title="skill.mcp?.dynamic ? t('settings.skills.dynamicHint') : skill.mcp?.uri">
+                    {{ skillLabel(skill) }}<template v-if="skill.mcp?.dynamic"> · {{ t('settings.skills.dynamic') }}</template>
+                  </span>
                   <Check v-if="props.activeSkillIds?.has(skill.id)" aria-hidden="true" />
                 </UiButton>
               </div>

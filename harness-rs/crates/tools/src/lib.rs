@@ -43,6 +43,7 @@ pub mod project_tools;
 pub mod recall_context;
 pub mod schedule_tools;
 pub mod search_tools;
+pub mod remote_skills;
 pub mod skill_tools;
 pub mod subagent;
 pub mod todo;

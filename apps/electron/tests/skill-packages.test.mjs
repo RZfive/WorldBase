@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
-import { SkillStore } from '../src/main/settings/skill-store.ts'
+import { remoteSkillInfo, SkillStore } from '../src/main/settings/skill-store.ts'
+import { MAX_PREVIEW_BYTES, persistentSkillOptions, pinnedMcpSkillIds, skillLabel, skillSelectionId } from '../src/shared/skill-types.ts'
 
 function fixture (t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worldbase-skill-packages-'))
@@ -21,6 +22,44 @@ function fixture (t) {
 }
 
 const binary = Buffer.from([0, 255, 1, 128, 0, 42])
+
+test('preview reads bounded UTF-8 files only within the installed skill', async t => {
+  const { tmp, store, write } = fixture(t)
+  write('pkg/SKILL.md', '# Guide')
+  write('pkg/references/guide.md', '中文示例')
+  write('pkg/large.txt', Buffer.alloc(MAX_PREVIEW_BYTES + 1, 97))
+  write('pkg/invalid.txt', Buffer.from([0xff]))
+  write('pkg/null.txt', 'a\0b')
+  const { id } = await store.importFromFile(path.join(tmp, 'pkg'))
+  assert.equal(await store.readFile(id, 'references/guide.md'), '中文示例')
+  for (const file of ['../outside', 'references/../SKILL.md', 'large.txt', 'invalid.txt', 'null.txt']) {
+    await assert.rejects(store.readFile(id, file))
+  }
+  if (process.platform !== 'win32') {
+    const reference = path.join(store.getSkillFilesDir(id), 'references/guide.md')
+    fs.unlinkSync(reference)
+    fs.symlinkSync(write('outside', 'private'), reference)
+    await assert.rejects(store.readFile(id, 'references/guide.md'))
+  }
+})
+
+test('MCP options preserve provenance, hide disconnected entries and pin only static selections', () => {
+  const uri = 'skill://team/review/SKILL.md'
+  const revision = 'sha256:' + 'a'.repeat(64)
+  const skill = { id: 'mcp-skill:61:' + uri, name: 'review', uri, dynamic: false, revision, files: [{ relativePath: 'SKILL.md', size: 100 }] }
+  const dynamic = { ...skill, id: 'mcp-skill:61:skill://live/review/SKILL.md', uri: 'skill://live/review/SKILL.md', dynamic: true, revision: '', files: [] }
+  const server = { id: 'a', name: 'Docs', enabled: true, status: 'connected', skills: [skill, dynamic] }
+  const available = remoteSkillInfo({ servers: [server, { ...server, enabled: false }, { ...server, status: 'error' }] })
+  assert.equal(available.length, 2)
+  assert.ok(available.every(item => item.readOnly && item.files[0].relativePath === 'SKILL.md'))
+  assert.equal(skillLabel(available[0]), 'team/review · MCP · Docs')
+  assert.equal(skillSelectionId(available[1]), dynamic.id)
+  const local = { id: 'local', name: 'review' }
+  const pinned = skill.id + '#' + revision
+  assert.deepEqual(persistentSkillOptions([local, ...available]).map(item => item.id), ['local', pinned])
+  assert.deepEqual(pinnedMcpSkillIds(['local', pinned, skill.id, dynamic.id, dynamic.id + '#sha256:bad']), [pinned])
+  assert.equal(available[0].id, skill.id)
+})
 
 test('a directory uses SKILL.md, preserves its entire resource tree and activates only its instructions', async t => {
   const { tmp, data, store, write } = fixture(t)

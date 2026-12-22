@@ -26,6 +26,11 @@ pub trait ToolCatalogRuntime: Send + Sync {
     /// them to the dynamic system suffix on the next turn.
     fn active_skill_instructions(&self) -> Vec<String>;
 
+    /// The remote skill registry and origin bindings live only for this run.
+    fn mcp_skills(&self) -> Option<&crate::remote_skills::RunMcpSkills> {
+        None
+    }
+
     /// Mark the catalog stale (application disabled, grants changed, MCP
     /// reloaded). The next turn must re-snapshot and may require re-search.
     fn invalidate(&self);

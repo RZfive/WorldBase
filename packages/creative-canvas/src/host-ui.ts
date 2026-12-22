@@ -71,6 +71,8 @@ export interface CanvasHost {
   services: Partial<CanvasServices>
   /** When supplied, the host owns the queue across workbench mounts. */
   imageQueue?: StudioImageQueue
+  /** Optional host acknowledgment while the task queue is actually visible. */
+  observeQueue?: () => () => void
 }
 
 export const canvasHostKey: InjectionKey<CanvasHost> = Symbol('creative-canvas-host')

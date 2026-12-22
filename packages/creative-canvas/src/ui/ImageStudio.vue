@@ -45,7 +45,7 @@ const emit = defineEmits<{
   (event: 'active-project', id: string | null): void
   (event: 'remove-project', id: string): void
 }>()
-const { ui: { UiIcon, UiNumberStepper, UiButton, UiInput, UiNativeSelect, UiTextarea }, services: api, imageQueue: hostQueue } = useCanvasHost()
+const { ui: { UiIcon, UiNumberStepper, UiButton, UiInput, UiNativeSelect, UiTextarea }, services: api, imageQueue: hostQueue, observeQueue } = useCanvasHost()
 const pageActive = ref(true)
 provide(studioPageActiveKey, pageActive)
 
@@ -78,6 +78,9 @@ const { tasks, tasksLoaded, maxConcurrentTasks, setConcurrency, retryTask, isTas
 // Task-queue dropdown + open task detail
 const showTaskDropdown = ref(Boolean(props.queueRequest))
 const activeTaskId = ref<string | null>(null)
+watch(() => pageActive.value && showTaskDropdown.value, (showing, _, onCleanup) => {
+  if (showing && observeQueue) onCleanup(observeQueue())
+}, { immediate: true, flush: 'post' })
 watch(() => props.queueRequest, next => {
   if (!next) return
   closeTaskDetail()

@@ -44,7 +44,12 @@ export function focusMainWindow (mainWindow: BrowserWindow | null | undefined): 
  */
 export function showAppNotification (title: string, body: string, onClick?: () => void): void {
   if (!ElectronNotification.isSupported()) return
-  const notification = new ElectronNotification({ title, body })
+  let notification: AppNotification
+  try {
+    notification = new ElectronNotification({ title, body })
+  } catch {
+    return
+  }
   if (onClick) {
     notification.once('click', () => {
       try {
@@ -57,6 +62,11 @@ export function showAppNotification (title: string, body: string, onClick?: () =
   notification.once('close', () => {
     activeNotifications.delete(notification)
   })
+  notification.once('failed', () => activeNotifications.delete(notification))
   activeNotifications.add(notification)
-  notification.show()
+  try {
+    notification.show()
+  } catch {
+    activeNotifications.delete(notification)
+  }
 }

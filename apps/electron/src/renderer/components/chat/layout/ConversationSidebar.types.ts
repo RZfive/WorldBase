@@ -30,6 +30,7 @@ export interface GroupSidebarItem extends ConversationActivity {
 
 export interface ConversationSidebarItem extends ConversationActivity {
   id: string
+  groupId?: string
   title: string
   subtitle: string
   searchText: string

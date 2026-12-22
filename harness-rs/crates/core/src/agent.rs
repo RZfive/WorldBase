@@ -1,6 +1,7 @@
 //! Agent 循环：流式事件发布、工具执行、权限询问、中止与断点续传。
 
 mod local_memory;
+mod mcp_skills;
 mod tool_selection;
 
 use self::tool_selection::DeferredTools;
@@ -882,6 +883,7 @@ fn to_sourced_llm_messages(messages: &[ChatMessage]) -> Vec<SourcedLlmMessage> {
                     raw_input: None,
                     input_error: None,
                 }));
+                crate::privacy::prepare_path_history(&mut assistant_blocks, &mut result_blocks);
                 out.push(SourcedLlmMessage {
                     message: LlmMessage {
                         role: LlmRole::Assistant,
@@ -1757,22 +1759,39 @@ fn static_system_prompt_sections(
         sections.push(section);
     }
     let mut environment = format!("## Environment\n- Current date: {today} UTC.");
-    if tools.has_any(&[
+    let selected_root = context
+        .workspace_root
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(Path::new);
+    let can_bind = tools.has("open_workspace_tab");
+    let has_files = tools.has_any(&[
         "read_file",
         "read_workspace_file",
         "run_shell_command",
         "coding_verify",
-    ]) {
-        let root = context
-            .workspace_root
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(Path::new)
-            .unwrap_or(workspace);
+    ]);
+    if has_files || (can_bind && selected_root.is_some()) {
+        let root = selected_root.unwrap_or(workspace);
+        let label = if can_bind && selected_root.is_none() {
+            "Harness working directory"
+        } else {
+            "Workspace root"
+        };
         environment.push_str(&format!(
-            "\n- Workspace root: `{}`. Inspect manifests before assuming runtime versions.",
+            "\n- {label}: `{}`. Inspect manifests before assuming runtime versions.",
             root.display()
         ));
+    }
+    if can_bind || has_files {
+        environment.push_str("\n- Copy local paths verbatim from the current request, selected folders or successful file listings. Never mask a path yourself, invent a directory or reuse a masked path from an earlier failure.");
+    }
+    if can_bind {
+        environment.push_str(if selected_root.is_some() {
+            "\n- The folder is already bound. Use relative paths there without reopening it. Only change root_path to select a different folder."
+        } else {
+            "\n- No user folder is bound. For folder binding, use a verified absolute root_path. If the intended path is unknown, ask the user to select the folder."
+        });
     }
     if !context.additional_workspace_roots.is_empty() {
         environment.push_str(&format!(
@@ -6152,6 +6171,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disabled_redaction_does_not_replay_or_execute_masked_workspace_paths() {
+        let (hub, provider, workspace, conversation_id) = protocol_test_hub(vec![
+            tool_turn(
+                "bad-root",
+                "open_workspace_tab",
+                json!({"kind": "folder", "root_path": "/Users/test/[redacted]"}),
+            ),
+            tool_turn("read", "read_file", json!({"path": "notes.txt"})),
+            finish_turn(),
+        ]);
+        hub.store
+            .set_setting(worldbase_privacy::SETTING, &json!(false))
+            .unwrap();
+        // A previous client persisted both a failed bind and a successful sibling.
+        for row in [
+            json!({"role":"assistant","content":"","toolCalls":[
+                {"id":"old","name":"open_workspace_tab","args":{"kind":"folder","root_path":"/Users/test/[redacted]"}},
+                {"id":"ok","name":"read_file","args":{"path":"keep.txt"}}
+            ]}),
+            json!({"role":"user","content":"","toolResults":[
+                {"toolCallId":"ok","name":"read_file","content":"keep result"},
+                {"toolCallId":"old","name":"open_workspace_tab","content":"ENOENT: /Users/test/[redacted]","isError":true}
+            ]}),
+        ] {
+            hub.store
+                .append_message(&conversation_id, &serde_json::from_value(row).unwrap())
+                .unwrap();
+        }
+        let folder = workspace.join("13800138000");
+        std::fs::create_dir(&folder).unwrap();
+        let context = ChatRunContext {
+            workspace_root: Some(folder.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let events = run_protocol_chat_with_context(hub.clone(), &conversation_id, context).await;
+        assert_eq!(tool_result_order(&events), vec![("read".into(), false)]);
+        assert!(!events.iter().any(|event| matches!(
+            event, EventKind::ToolCall { call_id, .. } if call_id == "bad-root"
+        )));
+        let requests = provider.requests();
+        let first = serde_json::to_string(&requests[0].messages).unwrap();
+        assert!(first.contains("keep.txt") && first.contains("keep result"));
+        assert!(!first.contains("[redacted]") && !first.contains("ENOENT"));
+        assert!(requests[0].system.contains("13800138000"));
+        assert!(requests[0].system.contains("Never mask a path yourself"));
+        assert!(!requests[0].system.contains("[WB_"));
+        assert_eq!(hub.store.recent_redactions(), json!([]));
+        assert!(matches!(
+            requests[1].messages.last().unwrap().content.as_slice(),
+            [ContentBlock::ToolResult {tool_use_id, content, is_error: true}]
+                if tool_use_id == "bad-root" && content.contains("verbatim")
+        ));
+        assert!(!serde_json::to_string(&requests[2].messages)
+            .unwrap()
+            .contains("bad-root"));
+        let stored = hub.store.list_messages(&conversation_id, 20).unwrap();
+        assert_eq!(
+            stored[0].tool_calls[0].args["root_path"],
+            "/Users/test/[redacted]"
+        );
+        assert!(!serde_json::to_string(&stored).unwrap().contains("bad-root"));
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
     async fn non_coding_mode_keeps_the_existing_tool_loop() {
         let (hub, provider, workspace, conversation_id) = protocol_test_hub(vec![
             protocol_assistant(
@@ -9380,7 +9465,18 @@ async fn run_chat_inner(
             .into_iter()
             .filter(|entry| tool_allowed_for_run(&entry.descriptor.name, &tool_policy)),
     );
-    let skills = skill_catalog_entries(&hub);
+    let mut skills = skill_catalog_entries(&hub);
+    let mut selected_ids = std::mem::take(&mut context.active_mcp_skill_ids);
+    if let Some(agent) = &agent {
+        selected_ids.extend(worldbase_tools::remote_skills::pinned_ids(&agent.skill_ids));
+    }
+    let can_run_skills = base_entries.iter().any(|entry| entry.descriptor.name == "run_skill");
+    let (mcp_skills, remote_skill_data) = mcp_skills::prepare(
+        &services,
+        &selected_ids,
+        can_run_skills.then_some(&mut skills),
+        &abort,
+    ).await;
     let run_capability_token = hub
         .run_capability_token_for_stream(&stream_id)
         .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
@@ -9396,6 +9492,7 @@ async fn run_chat_inner(
         skills,
         caps.clone(),
         Arc::new(move |name: &str| allowed_base_names.contains(name)),
+        mcp_skills,
     );
     hub.register_run_catalog(&stream_id, &run_capability_token, catalog.clone());
     services.catalog_runtime = Some(catalog.clone());
@@ -9531,6 +9628,7 @@ async fn run_chat_inner(
     let result: std::result::Result<String, anyhow::Error>;
     let mut last_iteration_fingerprint: Option<String> = None;
     let mut duplicate_iterations = 0usize;
+    let mut path_correction: Option<[LlmMessage; 2]> = None;
     let mut finish_task_state = FinishTaskState::default();
     let mut coding_state = context.coding_mode.then(|| {
         let mut state = CodingState::new(CodingPolicy {
@@ -9608,6 +9706,7 @@ async fn run_chat_inner(
         // tool arguments or private reasoning from an interrupted request.
         let corrections = steering.drain();
         if !corrections.is_empty() {
+            path_correction = None;
             finish_task_state.nudge_count = 0;
             last_iteration_fingerprint = None;
             duplicate_iterations = 0;
@@ -10084,7 +10183,7 @@ async fn run_chat_inner(
             inject_run_ledger_once(&mut llm_messages, &ledger_snapshot, &mut ledger_injected);
         }
         let note = compaction_note.drain_for_provider_request();
-        let (request_messages, cache_prefix_messages) = match provider.name() {
+        let (mut request_messages, cache_prefix_messages) = match provider.name() {
             "openai-responses" => {
                 let messages = if note.is_some() {
                     crate::context::engine::assemble_request_without_ledger_tail_counted(
@@ -10138,6 +10237,21 @@ async fn run_chat_inner(
                 (messages, None)
             }
         };
+        if let Some(data) = remote_skill_data.as_deref() {
+            mcp_skills::attach(&mut request_messages, data);
+        }
+        if let Some(correction) = &path_correction {
+            request_messages.extend_from_slice(correction);
+            if persistent_reasoning {
+                // Replay the current path aliases rather than referring to a
+                // saved response that can only see an earlier request's tags.
+                for message in &mut request_messages {
+                    message
+                        .content
+                        .retain(|block| !matches!(block, ContentBlock::OpenAiResponseId { .. }));
+                }
+            }
+        }
         let request_estimate =
             token_estimator.estimate_request(&prompt.full, &request_messages, &tools_meta);
 
@@ -10508,6 +10622,30 @@ async fn run_chat_inner(
             cleanup(&hub, &stream_id);
             return Err(anyhow::anyhow!("provider ended without completion"));
         };
+
+        // A malformed path is a request for model correction, not an attempted
+        // filesystem operation. Keep the pair off the local transcript and UI.
+        if let Some(feedback) = crate::privacy::path_correction(&assistant_msg) {
+            publish(&hub, &channel, &stream_id, EventKind::Reset).await;
+            if path_correction.is_some() {
+                let message =
+                    "模型未能返回可用的本地路径，已停止重试。请重新选择文件或文件夹后继续。";
+                publish(
+                    &hub,
+                    &channel,
+                    &stream_id,
+                    EventKind::Error {
+                        message: message.into(),
+                    },
+                )
+                .await;
+                result = Err(anyhow::anyhow!(message));
+                break;
+            }
+            path_correction = Some([assistant_msg, feedback]);
+            continue;
+        }
+        path_correction = None;
 
         let deferred_finish_ids = if persistent_reasoning {
             assistant_msg

@@ -63,6 +63,30 @@ test('Bot settings keep draft scope and counts across navigation, search and sel
   assert.deepEqual(initial, { targetProjectIds: ['project-b'], selectedSkillIds: ['qa'] })
 })
 
+test('Bot skills need their source server and save the selected manifest version', async t => {
+  const uri = 'skill://team/review/SKILL.md'
+  const id = 'mcp-skill:6369:' + uri
+  const revision = 'sha256:' + 'b'.repeat(64)
+  const mcp = { serverId: 'ci', serverName: 'CI', uri, revision, dynamic: false }
+  const state = await mountSettings(t, {}, {
+    listSkills: async () => [
+      { id, name: 'review', mcp },
+      { id: 'live', name: 'review', mcp: { ...mcp, dynamic: true, revision: '' } }
+    ]
+  })
+  state.navigate('integrations')
+  const rows = key => state.filteredLists.find(list => list.key === key).rows
+  const remote = () => rows('selectedSkillIds')[0]
+  assert.equal(rows('selectedSkillIds').length, 1)
+  assert.equal(remote().unavailable, true)
+  state.toggle('selectedSkillIds', remote())
+  assert.deepEqual(state.draft.selectedSkillIds, [])
+  state.toggle('selectedMcpServerIds', rows('selectedMcpServerIds')[0])
+  assert.match(remote().name, /review · MCP · CI/)
+  state.toggle('selectedSkillIds', remote())
+  assert.deepEqual(state.draft.selectedSkillIds, [id + '#' + revision])
+})
+
 test('Bot settings restore and save the selected permission mode', async t => {
   const saved = []
   const state = await mountSettings(t, { authMode: 'review' }, {}, {

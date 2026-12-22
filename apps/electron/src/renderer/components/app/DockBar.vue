@@ -8,6 +8,7 @@ import { useI18n } from 'vue-i18n'
 import { appUpdateState } from '../../utils/app-update-state'
 import ApplicationMark from '../ui/icon/ApplicationMark.vue'
 import WorkbenchGlyph from '../ui/icon/WorkbenchGlyph.vue'
+import { desktopCounts, type DesktopActivity } from '../../../shared/desktop-notifications'
 
 interface RunningApp {
   id: string
@@ -26,6 +27,7 @@ interface RunningApp {
 
 const props = defineProps<{
   currentView: 'chat' | 'app' | 'source' | 'settings' | 'studio' | 'automation'
+  activity?: DesktopActivity[]
   showLaunchpad: boolean
   runningApps: Map<string, RunningApp>
   pinnedApps: RunningApp[]
@@ -46,6 +48,29 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const { updateAvailable } = appUpdateState
+
+const dockLabels = computed(() => {
+  const chat: DesktopActivity[] = []
+  const studio: DesktopActivity[] = []
+  const automation: DesktopActivity[] = []
+  for (const row of props.activity || []) {
+    if (row.target.kind === 'report') automation.push(row)
+    else if (row.target.kind === 'studio') studio.push(row)
+    else if (row.target.kind !== 'settings') chat.push(row)
+  }
+  function label (rows: DesktopActivity[], name: string, title: string) {
+    const { badgeCount, attentionCount, unreadCount, runningCount } = desktopCounts(rows)
+    const summary = badgeCount || runningCount ? ' · ' + t('chatUi.conversationActivity.summary', {
+      attention: attentionCount, unread: unreadCount, running: runningCount
+    }) : ''
+    return { badge: badgeCount > 99 ? '99+' : badgeCount || '', tip: name + summary, title: title + summary }
+  }
+  return {
+    chat: label(chat, t('appShell.chat'), t('appShell.aiChatTitle')),
+    studio: label(studio, t('appShell.studio'), t('appShell.studioTitle')),
+    automation: label(automation, t('appShell.automation'), t('appShell.automationTitle'))
+  }
+})
 
 /** Gear tooltip doubles as the update hint while a newer version is pending. */
 const settingsDockLabel = computed(() =>
@@ -79,33 +104,44 @@ function closeTitle (app: RunningApp): string {
     <div class="dock-top">
       <div
         :class="['dock-item', { 'dock-active': props.currentView === 'chat' && !props.showLaunchpad }]"
-        :title="$t('appShell.aiChatTitle')"
-        :data-tip="$t('appShell.chat')"
+        role="button" tabindex="0" :aria-label="dockLabels.chat.tip"
+        :title="dockLabels.chat.title"
+        :data-tip="dockLabels.chat.tip"
         @click="emit('openChat')"
+        @keydown.enter.prevent="emit('openChat')"
+        @keydown.space.prevent="emit('openChat')"
       >
         <span class="dock-item-surface">
           <SidebarIcon class="dock-item-svg" name="bubble" :size="17" />
         </span>
-        <span class="dock-tooltip">{{ $t('appShell.chat') }}</span>
+        <span v-if="dockLabels.chat.badge" class="dock-count" aria-hidden="true">{{ dockLabels.chat.badge }}</span>
+        <span class="dock-tooltip">{{ dockLabels.chat.tip }}</span>
       </div>
 
       <div
         :class="['dock-item', { 'dock-active': props.currentView === 'studio' && !props.showLaunchpad }]"
-        :title="$t('appShell.studioTitle')"
-        :data-tip="$t('appShell.studio')"
+        role="button" tabindex="0" :aria-label="dockLabels.studio.tip"
+        :title="dockLabels.studio.title"
+        :data-tip="dockLabels.studio.tip"
         @click="emit('openStudio')"
+        @keydown.enter.prevent="emit('openStudio')"
+        @keydown.space.prevent="emit('openStudio')"
       >
         <span class="dock-item-surface">
           <WorkbenchGlyph class="dock-item-svg" name="studio" />
         </span>
-        <span class="dock-tooltip">{{ $t('appShell.studio') }}</span>
+        <span v-if="dockLabels.studio.badge" class="dock-count" aria-hidden="true">{{ dockLabels.studio.badge }}</span>
+        <span class="dock-tooltip">{{ dockLabels.studio.tip }}</span>
       </div>
 
       <div
         :class="['dock-item', { 'dock-active': props.currentView === 'automation' && !props.showLaunchpad }]"
-        :title="$t('appShell.automationTitle')"
-        :data-tip="$t('appShell.automation')"
+        role="button" tabindex="0" :aria-label="dockLabels.automation.tip"
+        :title="dockLabels.automation.title"
+        :data-tip="dockLabels.automation.tip"
         @click="emit('openAutomation')"
+        @keydown.enter.prevent="emit('openAutomation')"
+        @keydown.space.prevent="emit('openAutomation')"
       >
         <span class="dock-item-surface">
           <svg class="dock-item-svg" width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -114,7 +150,8 @@ function closeTitle (app: RunningApp): string {
             <path d="M12.6 1.65l.28.82.82.28-.82.28-.28.82-.28-.82-.82-.28.82-.28.28-.82Z" fill="currentColor" />
           </svg>
         </span>
-        <span class="dock-tooltip">{{ $t('appShell.automation') }}</span>
+        <span v-if="dockLabels.automation.badge" class="dock-count" aria-hidden="true">{{ dockLabels.automation.badge }}</span>
+        <span class="dock-tooltip">{{ dockLabels.automation.tip }}</span>
       </div>
     </div>
 
@@ -375,9 +412,29 @@ function closeTitle (app: RunningApp): string {
   transition: opacity 0.14s ease, transform 0.14s ease;
 }
 
-.dock-item:hover .dock-tooltip {
+.dock-item:is(:hover, :focus-visible) .dock-tooltip {
   opacity: 1;
   transform: translateY(-50%) translateX(0);
+}
+
+.dock-count {
+  position: absolute;
+  z-index: 2;
+  top: -2px;
+  right: -4px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  corner-shape: round;
+  pointer-events: none;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  color: white;
+  background: var(--app-danger-strong);
+  box-shadow: 0 0 0 1.5px var(--ui-surface);
 }
 
 .dock-item-icon-wrap {

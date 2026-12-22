@@ -191,8 +191,8 @@ pub async fn dispatch(
         MEMORY_CONFIGURE_EMBEDDING => memory_configure_embedding(hub, params).await,
         MEMORY_INDEX_STATUS => hub.memory_queue.index_status().await.map_err(internal),
 
-        SKILL_LIST => skill_list(hub),
-        SKILL_RUN => skill_run(hub, params),
+        SKILL_LIST => skill_list(hub).await,
+        SKILL_RUN => skill_run(hub, params).await,
 
         SCHEDULE_LIST => schedule_list(hub),
         SCHEDULE_CREATE => schedule_create(hub, params),
@@ -230,6 +230,8 @@ pub async fn dispatch(
         MCP_CALL => mcp_call(hub, params).await,
         MCP_RELOAD => mcp_reload(hub, ctx, params).await,
         MCP_STATUS => Ok(serde_json::to_value(hub.mcp.state_snapshot().await).unwrap()),
+        MCP_LOOKUP_SKILL => mcp_lookup_skill(hub, params).await,
+        MCP_READ_SKILL_FILE => mcp_read_skill_file(hub, params).await,
         MCP_REFRESH => mcp_refresh(hub, params).await,
         MCP_DISCONNECT => mcp_disconnect(hub, params).await,
 
@@ -2195,12 +2197,15 @@ fn validate_memory_ingest_params(params: &Value) -> Result<(), ErrorObject> {
 
 // ---------- skills ----------
 
-fn skill_list(hub: &Arc<Hub>) -> Result<Value, ErrorObject> {
-    let skills = hub.skills.list().map_err(internal)?;
-    Ok(json!({ "skills": skills }))
+async fn skill_list(hub: &Arc<Hub>) -> Result<Value, ErrorObject> {
+    use worldbase_tools::Tool;
+    worldbase_tools::SkillListTool
+        .execute(json!({}), &hub.services())
+        .await
+        .map_err(internal)
 }
 
-fn skill_run(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+async fn skill_run(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let name = required_string_param(&params, &["name", "skill_name"], "name or skill_name")?;
     let arguments = match params.get("arguments") {
         None | Some(Value::Null) => std::collections::HashMap::new(),
@@ -2220,6 +2225,11 @@ fn skill_run(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
                 .collect::<std::collections::HashMap<_, _>>()
         }
     };
+    if name.starts_with("mcp-skill:") {
+        return worldbase_tools::remote_skills::run(&params, &hub.services(), name)
+            .await
+            .map_err(internal);
+    }
     let skill = hub
         .skills
         .get(name)
@@ -4461,6 +4471,37 @@ async fn mcp_reload(
     } else {
         Ok(json!({ "servers": servers }))
     }
+}
+
+async fn mcp_lookup_skill(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let server = required_string_param(&params, &["serverId"], "serverId")?;
+    let uri = required_string_param(&params, &["uri"], "uri")?;
+    hub.mcp.get_skill(server, uri).await.map_err(internal)?;
+    let snapshot = hub
+        .mcp
+        .state_snapshot()
+        .await
+        .servers
+        .into_iter()
+        .find(|s| s.id == server)
+        .ok_or_else(|| params_err("MCP server is no longer configured"))?;
+    serde_json::to_value(snapshot).map_err(internal)
+}
+
+async fn mcp_read_skill_file(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let id = required_string_param(&params, &["id"], "id")?;
+    let (server, uri) = worldbase_mcp_client::parse_skill_id(id)
+        .ok_or_else(|| params_err("invalid MCP skill ID"))?;
+    let path = required_string_param(&params, &["relativePath"], "relativePath")?;
+    let text = hub
+        .mcp
+        .read_skill_file(&server, &uri, path)
+        .await
+        .map_err(internal)?;
+    if text.len() > 1024 * 1024 || text.contains('\0') {
+        return Err(params_err("Preview supports text up to 1 MiB"));
+    }
+    Ok(json!({ "text": text }))
 }
 
 async fn mcp_refresh(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {

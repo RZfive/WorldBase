@@ -1,0 +1,399 @@
+import {
+  app, BrowserWindow, globalShortcut, Menu, powerMonitor, screen, Tray,
+  type MenuItemConstructorOptions, type Rectangle
+} from 'electron'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { focusMainWindow } from '../../src/main/notifications.js'
+import type { DesktopSnapshot, DesktopTarget } from '../../src/shared/desktop-notifications.js'
+import { desktopIcon, keepBotWindowInTray, releaseBotTray, trayIcon } from './bot-background.js'
+import { desktopBadge, desktopPanelBounds, desktopPanelHeight } from './desktop-native-layout.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const mac = process.platform === 'darwin'
+type Mode = 'tasks' | 'chat'
+interface DesktopNativeOptions {
+  getMainWindow: () => BrowserWindow | null
+  onOpen: (target: DesktopTarget) => void
+  onVisible: (visible: boolean, mode: Mode) => void
+  onToggleQuiet: () => void
+  onSettings: () => void
+}
+
+let desktop: DesktopNative | undefined
+
+/** Called only for the main window's close button, after the explicit quit guard. */
+export function closeToDesktopTray (win: BrowserWindow, keepBot: boolean): boolean {
+  if (desktop) return desktop.backgroundWindow(win, keepBot)
+  if (!keepBot) return false
+  if (win.isVisible()) keepBotWindowInTray(win)
+  return true
+}
+
+export class DesktopNative {
+  private readonly options: DesktopNativeOptions
+  private state?: DesktopSnapshot
+  private tray?: Tray
+  private trayMenu?: Menu
+  private main: BrowserWindow | null = null
+  private background = false
+  private shortcut = ''
+  private popup: BrowserWindow | null = null
+  private loaded = false
+  private mode: Mode = 'tasks'
+  private requested = false
+  private visible = false
+  private locked = false
+  private disposed = false
+  private blurTimer?: NodeJS.Timeout
+  private placement?: { area: Rectangle, icon?: Rectangle }
+  private readonly heights = { tasks: 520, chat: 480 }
+  private menuKey = ''
+  private badgeKey = ''
+  private alert = false
+
+  constructor (options: DesktopNativeOptions) {
+    this.options = options
+    desktop?.dispose()
+    releaseBotTray()
+    desktop = this
+    powerMonitor.on('lock-screen', this.lock)
+    powerMonitor.on('unlock-screen', this.unlock)
+    powerMonitor.on('suspend', this.dismiss)
+    powerMonitor.on('user-did-resign-active', this.dismiss)
+    screen.on('display-removed', this.dismiss)
+    screen.on('display-metrics-changed', this.reposition)
+  }
+
+  get panel (): BrowserWindow | null {
+    return this.popup
+  }
+
+  private lock = () => {
+    this.locked = true
+    this.hide()
+  }
+
+  private unlock = () => { this.locked = false }
+  private dismiss = () => this.hide()
+
+  setShortcut (shortcut: string): boolean {
+    if (this.disposed) return false
+    if (this.shortcut === shortcut) return true
+    // Acquire the replacement before releasing the previous binding. A conflict
+    // must not disable a working shortcut or unregister another feature's keys.
+    try {
+      if (shortcut && !globalShortcut.register(shortcut, () => this.show('chat'))) return false
+      if (this.shortcut) globalShortcut.unregister(this.shortcut)
+      this.shortcut = shortcut
+      return true
+    } catch (error) {
+      console.warn('[desktop] Shortcut unavailable', error)
+      return false
+    }
+  }
+
+  update (state: DesktopSnapshot): void {
+    if (this.disposed) return
+    const old = this.state?.preferences
+    this.state = state
+    const main = this.options.getMainWindow()
+    if (main !== this.main) {
+      this.main?.removeListener('show', this.restored)
+      this.main = main
+      this.main?.on('show', this.restored)
+      this.badgeKey = ''
+      this.background = false
+    }
+    if (this.background && !state.preferences.tray &&
+      (old?.tray || (old?.background && !state.preferences.background))) {
+      // Never remove the last restore command from a hidden application.
+      focusMainWindow(main)
+    }
+    this.syncBadge()
+    this.syncTray()
+  }
+
+  private restored = () => {
+    this.background = false
+    // Windows removes the overlay when its taskbar button is hidden.
+    if (process.platform === 'win32') this.badgeKey = ''
+    this.syncBadge()
+    this.syncTray()
+  }
+
+  private syncBadge (clear = false): void {
+    const state = this.state
+    const badge = desktopBadge(!clear && state?.preferences.badge ? state.badgeCount : 0)
+    const key = badge.total + ':' + state?.locale
+    if (key === this.badgeKey) return
+    try {
+      if (mac) app.dock?.setBadge(badge.dock)
+      else if (process.platform === 'linux') app.setBadgeCount(badge.total)
+      else if (process.platform === 'win32' && this.main && !this.main.isDestroyed()) {
+        const overlay = badge.overlay ? desktopIcon('taskbar-counts.png').crop(badge.overlay) : null
+        const label = state?.locale === 'zh-CN' ? `${badge.total} 项待处理或未读` : `${badge.total} pending or unread`
+        this.main.setOverlayIcon(overlay, overlay ? label : '')
+      }
+      this.badgeKey = key
+    } catch (error) {
+      console.warn('[desktop] Application badge unavailable', error)
+    }
+  }
+
+  private destroyTray (): void {
+    if (this.tray && !this.tray.isDestroyed()) this.tray.destroy()
+    this.tray = undefined
+    this.trayMenu = undefined
+    this.menuKey = ''
+  }
+
+  private syncTray (): void {
+    const state = this.state
+    if (!state || this.disposed) return
+    if (this.tray?.isDestroyed()) this.destroyTray()
+    const wanted = state.preferences.tray || this.background
+    const quiet = state.preferences.quietUntil > Date.now()
+    const key = [wanted, state.locale, quiet, state.attentionCount, state.unreadCount, state.runningCount].join(':')
+    if (this.menuKey === key) return
+    const zh = state.locale === 'zh-CN'
+    const tasks = zh ? '查看动态' : 'View activity'
+    const commands: MenuItemConstructorOptions[] = [
+      { label: zh ? '快速对话' : 'Quick chat', click: () => this.show('chat') },
+      { label: tasks + (state.badgeCount ? ` (${state.badgeCount})` : ''), click: () => this.show('tasks') }
+    ]
+    try {
+      if (mac) app.dock?.setMenu(Menu.buildFromTemplate(commands))
+      if (!wanted) {
+        this.destroyTray()
+        this.menuKey = key
+        return
+      }
+      const alert = state.attentionCount > 0
+      if (!this.tray) {
+        const tray = this.tray = new Tray(trayIcon(alert))
+        tray.on('click', () => {
+          if (this.requested) this.hide()
+          else this.show('tasks')
+        })
+        if (mac) {
+          // A permanently attached macOS context menu intercepts the primary click.
+          tray.setIgnoreDoubleClickEvents(true)
+          tray.on('right-click', () => {
+            this.hide()
+            tray.popUpContextMenu(this.trayMenu)
+          })
+        }
+      } else if (this.alert !== alert) {
+        this.tray.setImage(trayIcon(alert))
+      }
+      this.alert = alert
+      const summary = zh
+        ? `待处理 ${state.attentionCount} · 未读 ${state.unreadCount} · 进行中 ${state.runningCount}`
+        : `${state.attentionCount} pending · ${state.unreadCount} unread · ${state.runningCount} running`
+      this.tray.setToolTip('WorldBase · ' + summary)
+      this.trayMenu = Menu.buildFromTemplate([
+        { label: summary, enabled: false },
+        ...commands,
+        { type: 'separator' },
+        { label: zh ? '打开 WorldBase' : 'Open WorldBase', click: () => this.openMain() },
+        {
+          label: quiet ? (zh ? '恢复提醒' : 'Resume notifications') : (zh ? '暂停提醒 1 小时' : 'Pause notifications for 1 hour'),
+          click: this.options.onToggleQuiet
+        },
+        { label: zh ? '通知设置…' : 'Notification settings…', click: () => { this.hide(); this.options.onSettings() } },
+        { type: 'separator' },
+        { label: zh ? '退出 WorldBase' : 'Quit WorldBase', click: () => app.quit() }
+      ])
+      if (!mac) this.tray.setContextMenu(this.trayMenu)
+      this.menuKey = key
+    } catch (error) {
+      this.destroyTray()
+      if (this.background && !this.main?.isVisible()) this.openMain()
+      console.warn('[desktop] System tray unavailable', error)
+    }
+  }
+
+  private openMain (): void {
+    this.hide()
+    focusMainWindow(this.options.getMainWindow())
+  }
+
+  backgroundWindow (win: BrowserWindow, keepBot: boolean): boolean {
+    if (!keepBot && !this.state?.preferences.background) return false
+    if (!win.isVisible()) return true
+    this.hide()
+    // Linux desktop shells may accept a status item without ever showing it.
+    if (process.platform === 'linux') {
+      win.minimize()
+      return true
+    }
+    this.background = true
+    this.syncTray()
+    if (!this.tray || this.tray.isDestroyed()) {
+      this.background = false
+      win.minimize()
+    } else {
+      win.hide()
+    }
+    return true
+  }
+
+  private reposition = () => {
+    if (!this.requested) return
+    let display = screen.getPrimaryDisplay()
+    let icon
+    try {
+      display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+      const rect = process.platform !== 'linux' ? this.tray?.getBounds() : undefined
+      if (rect?.width && rect.height && screen.getDisplayMatching(rect).id === display.id) icon = rect
+    } catch {
+      // Wayland may not expose the global cursor or the status item position.
+    }
+    this.placement = { area: display.workArea, icon }
+    this.applyBounds()
+  }
+
+  private applyBounds (): void {
+    if (!this.popup || !this.placement) return
+    const { area, icon } = this.placement
+    this.popup.setBounds(desktopPanelBounds(area, icon, this.heights[this.mode]), false)
+  }
+
+  resize (height: number): void {
+    const next = desktopPanelHeight(height)
+    if (this.heights[this.mode] === next) return
+    this.heights[this.mode] = next
+    this.applyBounds()
+  }
+
+  show (mode: Mode): void {
+    if (this.disposed || this.locked) return
+    clearTimeout(this.blurTimer)
+    this.mode = mode
+    this.requested = true
+    if (this.popup) {
+      if (this.loaded) this.present()
+      return
+    }
+    void this.loadPanel().catch(error => {
+      if (this.disposed) return
+      console.warn('[desktop] Unable to open status panel', error)
+      this.popup?.destroy()
+      this.openMain()
+    })
+  }
+
+  private async loadPanel (): Promise<void> {
+    const panel = this.popup = new BrowserWindow({
+      show: false,
+      width: 368,
+      height: this.heights[this.mode],
+      title: 'WorldBase',
+      frame: false,
+      resizable: false,
+      fullscreenable: false,
+      maximizable: false,
+      minimizable: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      hasShadow: true,
+      ...(mac ? { type: 'panel', transparent: true, vibrancy: 'popover' as const, visualEffectState: 'active' as const } : {}),
+      webPreferences: {
+        partition: 'worldbase-desktop-panel',
+        preload: path.join(__dirname, 'desktop-preload.js'),
+        sandbox: true,
+        nodeIntegration: false,
+        contextIsolation: true,
+        webviewTag: false,
+        navigateOnDragDrop: false
+      }
+    })
+    if (mac) panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
+    else panel.setMenu(null)
+    const contents = panel.webContents
+    contents.session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
+    contents.session.setPermissionCheckHandler(() => false)
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('will-navigate', event => event.preventDefault())
+    contents.on('will-redirect', event => event.preventDefault())
+    contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || input.key !== 'Escape' || input.isComposing) return
+      event.preventDefault()
+      this.hide()
+    })
+    panel.on('blur', () => {
+      // A second click on the status item can blur the panel before tray.click.
+      clearTimeout(this.blurTimer)
+      this.blurTimer = setTimeout(() => {
+        if (panel === this.popup && !panel.isFocused()) this.hide()
+      }, 160)
+    })
+    panel.on('focus', () => clearTimeout(this.blurTimer))
+    panel.on('close', event => {
+      if (this.disposed) return
+      event.preventDefault()
+      this.hide()
+    })
+    panel.on('hide', () => this.didHide())
+    panel.on('closed', () => {
+      this.popup = null
+      this.loaded = false
+      this.didHide()
+    })
+    contents.on('render-process-gone', () => panel.destroy())
+    const dev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL
+    try {
+      if (dev) await panel.loadURL(new URL('/desktop-panel.html', dev).href)
+      else await panel.loadFile(path.join(__dirname, '../../dist/desktop-panel.html'))
+    } catch (error) {
+      if (this.popup !== panel) return
+      throw error
+    }
+    if (this.popup !== panel) return
+    this.loaded = true
+    if (this.requested) this.present()
+  }
+
+  private present (): void {
+    const panel = this.popup
+    if (!panel || this.disposed || this.locked) return
+    this.reposition()
+    panel.show()
+    panel.focus()
+    this.visible = true
+    this.options.onVisible(true, this.mode)
+  }
+
+  private didHide (): void {
+    clearTimeout(this.blurTimer)
+    this.requested = false
+    if (!this.visible) return
+    this.visible = false
+    this.options.onVisible(false, this.mode)
+  }
+
+  hide (): void {
+    this.didHide()
+    if (this.popup?.isVisible()) this.popup.hide()
+  }
+
+  dispose (): void {
+    if (this.disposed) return
+    this.setShortcut('')
+    this.disposed = true
+    if (desktop === this) desktop = undefined
+    this.main?.removeListener('show', this.restored)
+    powerMonitor.removeListener('lock-screen', this.lock)
+    powerMonitor.removeListener('unlock-screen', this.unlock)
+    powerMonitor.removeListener('suspend', this.dismiss)
+    powerMonitor.removeListener('user-did-resign-active', this.dismiss)
+    screen.removeListener('display-removed', this.dismiss)
+    screen.removeListener('display-metrics-changed', this.reposition)
+    this.hide()
+    this.popup?.destroy()
+    this.destroyTray()
+    this.syncBadge(true)
+    if (mac) app.dock?.setMenu(Menu.buildFromTemplate([]))
+  }
+}
