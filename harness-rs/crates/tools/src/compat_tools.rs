@@ -1317,6 +1317,29 @@ pub(crate) enum CommandPolicy {
     WindowsAdmin,
 }
 
+/// A cancelled tool future may already have been dropped by the agent loop.
+/// The command owner must stop descendants and reap the shell independently.
+async fn stop_managed_command(child: &mut Child, pid: Option<u32>) {
+    if let Some(pid) = pid.filter(|&id| id > 1 && id <= i32::MAX as u32) {
+        #[cfg(unix)]
+        {
+            // SAFETY: spawn_shell_command created a private process group with
+            // this positive child PID. A descendant may still hold a pipe
+            // open after the shell itself exited.
+            unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+        }
+        #[cfg(windows)]
+        if child.id() == Some(pid) {
+            let mut kill = Command::new("taskkill.exe");
+            kill.args(["/pid", &pid.to_string(), "/t", "/f"])
+                .creation_flags(0x08000000)
+                .kill_on_drop(true);
+            let _ = tokio::time::timeout(Duration::from_secs(3), kill.output()).await;
+        }
+    }
+    let _ = child.kill().await;
+}
+
 /// Execute a command while retaining the child process after the foreground
 /// timeout. The returned snapshot is also written to `command_history`, which
 /// makes subsequent `get_command_status` calls observe live output and the
@@ -1333,6 +1356,7 @@ pub(crate) async fn run_managed_command(
     project_runtime: Option<Arc<worldbase_project_runtime::ProjectRuntime>>,
     policy: CommandPolicy,
     spill_dir: Option<&Path>,
+    abort: Option<CancellationToken>,
 ) -> Result<Value> {
     let parsed = match policy {
         CommandPolicy::Project => validate_project_command(command)?,
@@ -1383,6 +1407,8 @@ pub(crate) async fn run_managed_command(
         record["windowsElevation"] = json!(true);
         record["outputCapture"] = json!("exit_code_only");
     }
+    let abort = abort.unwrap_or_default();
+    anyhow::ensure!(!abort.is_cancelled(), "command cancelled before start");
     let mut child = match spawn_shell_command(
         command,
         cwd,
@@ -1428,31 +1454,35 @@ pub(crate) async fn run_managed_command(
     let spill_root = spill_dir.map(|dir| dir.to_path_buf());
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
-        let stdout_task = stdout.map(|reader| {
-            tokio::spawn(capture_command_output(
-                reader,
-                output_id.clone(),
-                "stdout",
-                MAX_COMMAND_STDOUT_CHARS,
-                spill_root.clone(),
-            ))
-        });
-        let stderr_task = stderr.map(|reader| {
-            tokio::spawn(capture_command_output(
-                reader,
-                output_id.clone(),
-                "stderr",
-                MAX_COMMAND_STDERR_CHARS,
-                spill_root.clone(),
-            ))
-        });
-        let wait_result = child.wait().await;
-        if let Some(task) = stdout_task {
-            let _ = task.await;
-        }
-        if let Some(task) = stderr_task {
-            let _ = task.await;
-        }
+        let pid = child.id();
+        // Keep the cancellation listener alive even after the foreground
+        // timeout. Scope both pipe readers to this task so cancellation also
+        // releases any handles inherited by detached children.
+        let wait_result = tokio::select! {
+            biased;
+            _ = abort.cancelled() => {
+                stop_managed_command(&mut child, pid).await;
+                None
+            }
+            result = async {
+                let (status, _, _) = tokio::join!(
+                    child.wait(),
+                    async {
+                        if let Some(reader) = stdout {
+                            capture_command_output(reader, output_id.clone(), "stdout",
+                                MAX_COMMAND_STDOUT_CHARS, spill_root.clone()).await;
+                        }
+                    },
+                    async {
+                        if let Some(reader) = stderr {
+                            capture_command_output(reader, output_id.clone(), "stderr",
+                                MAX_COMMAND_STDERR_CHARS, spill_root.clone()).await;
+                        }
+                    }
+                );
+                status
+            } => Some(result),
+        };
         let mut successful_manual_build = false;
         let mut history = command_history().lock().unwrap();
         if let Some(record) = history.get_mut(&output_id) {
@@ -1460,7 +1490,13 @@ pub(crate) async fn run_managed_command(
                 object.remove("message");
             }
             match &wait_result {
-                Ok(status) => {
+                None => {
+                    record["status"] = json!("cancelled");
+                    record["reason"] = json!("cancelled");
+                    record["exitCode"] = json!(-1);
+                    record["error"] = json!("Command cancelled by the user. Do not retry.");
+                }
+                Some(Ok(status)) => {
                     let code = status.code().map(|value| value as i64).unwrap_or(-1);
                     record["exitCode"] = json!(code);
                     record["status"] = json!(if status.success() {
@@ -1498,7 +1534,7 @@ pub(crate) async fn run_managed_command(
                         windows_admin::annotate_failure(record, admin);
                     }
                 }
-                Err(error) => {
+                Some(Err(error)) => {
                     record["status"] = json!("failed");
                     record["reason"] = json!("spawn_error");
                     record["exitCode"] = json!(-1);
@@ -2669,6 +2705,7 @@ impl Tool for WorkspaceCommandTool {
                 None,
                 CommandPolicy::Workspace,
                 Some(&spill_dir),
+                services.abort.clone(),
             )
             .await;
         }
@@ -2693,6 +2730,7 @@ impl Tool for WorkspaceCommandTool {
             Some(Arc::clone(&services.projects)),
             CommandPolicy::Project,
             Some(&spill_dir),
+            services.abort.clone(),
         )
         .await
     }
@@ -2759,6 +2797,7 @@ impl Tool for WorkspaceShellCommandTool {
                 Some(Arc::clone(&services.projects)),
                 policy,
                 Some(&spill_dir),
+                services.abort.clone(),
             )
             .await;
         }
@@ -2775,6 +2814,7 @@ impl Tool for WorkspaceShellCommandTool {
                 None,
                 policy,
                 Some(&spill_dir),
+                services.abort.clone(),
             )
             .await;
         }
@@ -2799,6 +2839,7 @@ impl Tool for WorkspaceShellCommandTool {
             Some(Arc::clone(&services.projects)),
             policy,
             Some(&spill_dir),
+            services.abort.clone(),
         )
         .await
     }
@@ -2959,6 +3000,92 @@ mod command_status_tests {
     }
 
     #[tokio::test]
+    async fn shell_stop_interrupts_foreground_and_prevents_restart() {
+        use tokio::time::{sleep, timeout, Duration};
+        let temp = tempfile::tempdir().unwrap();
+        let mut service = services(temp.path());
+        let workspace = temp.path().join("workspace").canonicalize().unwrap();
+        service.folder_workspace = Some(workspace.clone().into());
+        let abort = super::CancellationToken::new();
+        service.abort = Some(abort.clone());
+        let script = r#"node -e "require('fs').writeFileSync('child.pid', String(process.pid)); setTimeout(() => {}, 30000)" && echo finished"#;
+        let marker = workspace.join("child.pid");
+        let command = WorkspaceShellCommandTool.execute(json!({"command":script}), &service);
+        let cancel = async {
+            while std::fs::read_to_string(&marker)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+            abort.cancel();
+        };
+        let (result, _) = timeout(Duration::from_secs(8), async {
+            tokio::join!(command, cancel)
+        })
+        .await
+        .expect("stopping the run must interrupt the foreground wait");
+        let record = result.unwrap();
+        assert_eq!(record["status"], "cancelled");
+        assert_eq!(record["background"], false);
+        #[cfg(unix)]
+        {
+            let pid: libc::pid_t = std::fs::read_to_string(marker).unwrap().parse().unwrap();
+            assert_ne!(pid as i64, record["pid"].as_i64().unwrap());
+            timeout(Duration::from_secs(2), async {
+                // SAFETY: signal zero probes liveness without sending a signal.
+                while unsafe { libc::kill(pid, 0) } == 0 {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the shell's child must exit too");
+        }
+        let error = WorkspaceShellCommandTool
+            .execute(json!({"command":"echo restarted"}), &service)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("cancelled before start"));
+    }
+
+    #[tokio::test]
+    async fn shell_stop_after_foreground_timeout_updates_command_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let abort = super::CancellationToken::new();
+        let started = run_managed_command(
+            r#"node -e "setTimeout(() => {}, 30000)""#,
+            temp.path(),
+            1,
+            None,
+            false,
+            None,
+            None,
+            CommandPolicy::Shell,
+            None,
+            Some(abort.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started["background"], true);
+        abort.cancel();
+        let id = started["command_id"].as_str().unwrap();
+        let record = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let snapshot = super::command_history().lock().unwrap()[id].clone();
+                if snapshot["status"] != "running" {
+                    break snapshot;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(record["status"], "cancelled");
+        assert_eq!(record["background"], false);
+        assert_eq!(record["reason"], "cancelled");
+    }
+
+    #[tokio::test]
     async fn timed_out_project_command_remains_pollable_in_background() {
         let temp = tempfile::tempdir().unwrap();
         let started = run_managed_command(
@@ -2970,6 +3097,7 @@ mod command_status_tests {
             None,
             None,
             CommandPolicy::Project,
+            None,
             None,
         )
         .await
@@ -3114,7 +3242,11 @@ mod command_status_tests {
             .await;
             let saved = std::fs::read_to_string(dir.join(format!("{id}.stdout.log"))).unwrap();
             assert_eq!(saved, expected);
-            let record = super::command_history().lock().unwrap().remove(&id).unwrap();
+            let record = super::command_history()
+                .lock()
+                .unwrap()
+                .remove(&id)
+                .unwrap();
             assert_eq!(record["stdout"], expected[..5_000]);
             assert_eq!(record["stdoutTail"], expected[expected.len() - 4_000..]);
         }
@@ -3134,6 +3266,7 @@ mod command_status_tests {
             None,
             CommandPolicy::Workspace,
             Some(&spill_dir),
+            None,
         )
         .await
         .unwrap();
@@ -3168,6 +3301,7 @@ mod command_status_tests {
             None,
             CommandPolicy::Shell,
             Some(&spill_dir),
+            None,
         )
         .await
         .unwrap();
@@ -3923,6 +4057,7 @@ impl Tool for RunProjectCommandTool {
             Some(Arc::clone(&services.projects)),
             CommandPolicy::Project,
             Some(&spill_dir),
+            services.abort.clone(),
         )
         .await?;
         Ok(result)

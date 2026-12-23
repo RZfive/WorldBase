@@ -46,7 +46,8 @@ export function commandFor (profile: LocalAgentProfile, prompt: string, sessionI
     return {
       args: [
         '-p', '--output-format', 'stream-json', '--verbose', '--permission-prompts', 'none',
-        '--permission-mode', allowWorkspaceWrites ? 'acceptEdits' : 'plan',
+        '--permission-mode', allowWorkspaceWrites ? 'acceptEdits' : 'default',
+        ...(allowWorkspaceWrites ? [] : ['--tools', 'Read,Glob,Grep', '--strict-mcp-config', '--disallowedTools', 'mcp__*']),
         ...model, ...(effort ? [`--effort=${effort}`] : []),
         ...(contextDirectory ? ['--add-dir', contextDirectory] : []),
         ...(sessionId ? ['--resume', sessionId] : [])
@@ -58,7 +59,7 @@ export function commandFor (profile: LocalAgentProfile, prompt: string, sessionI
     args: [
       'run', '--format', 'json', '--dir', '.',
       ...model, ...(effort ? [`--variant=${effort}`] : []),
-      ...(allowWorkspaceWrites ? [] : ['--agent', 'plan']),
+      ...(allowWorkspaceWrites ? [] : ['--agent', 'build']),
       ...(sessionId ? ['--session', sessionId] : []),
       '--', prompt
     ]
@@ -125,7 +126,12 @@ async function executeLocalAgent (
     } catch {
       permission = {}
     }
-    if (!request.allowWorkspaceWrites) permission = { '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow', list: 'allow' }
+    if (!request.allowWorkspaceWrites) {
+      permission = {
+        '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow', list: 'allow',
+        edit: 'deny', bash: 'deny', task: 'deny'
+      }
+    }
     if (request.contextDirectory) {
       const external = permission.external_directory
       permission.external_directory = {
@@ -134,6 +140,21 @@ async function executeLocalAgent (
       }
     }
     env.OPENCODE_PERMISSION = JSON.stringify(permission)
+    if (!request.allowWorkspaceWrites) {
+      // Agent-specific rules take precedence over global permissions. Scope
+      // the same restrictions to this child, including resumed sessions.
+      let config
+      try {
+        config = JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}')
+      } catch {
+        throw new Error('Invalid OPENCODE_CONFIG_CONTENT. Expected a JSON object.')
+      }
+      if (!config || typeof config !== 'object' || Array.isArray(config)) {
+        throw new Error('Invalid OPENCODE_CONFIG_CONTENT. Expected a JSON object.')
+      }
+      config.agent = { ...config.agent, build: { ...config.agent?.build, permission } }
+      env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config)
+    }
   }
   const child = spawn(profile.executablePath, command.args, {
     cwd: workspaceRoot,

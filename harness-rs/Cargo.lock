@@ -3743,6 +3743,7 @@ dependencies = [
  "chrono",
  "futures",
  "image",
+ "libc",
  "regex",
  "reqwest",
  "rquickjs",

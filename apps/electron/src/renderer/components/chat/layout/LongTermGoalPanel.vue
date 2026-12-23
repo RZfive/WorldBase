@@ -4,6 +4,7 @@ import { useElementSize } from '@vueuse/core'
 import BotHistoryDialog from './BotHistoryDialog.vue'
 import { describeBotRequest } from '../panel/bot-request'
 import BotRunReport from './BotRunReport.vue'
+import { botRunSummary } from '../panel/bot-report'
 import BotMemoryDialog, { type LongTermGoalMemoryCompactionProgress } from './BotMemoryDialog.vue'
 import BotMissionRail from './BotMissionRail.vue'
 import BotActivityFeed from './BotActivityFeed.vue'
@@ -56,6 +57,7 @@ const emit = defineEmits<{
   (e: 'update:creationSettings', settings: BotCreationOptions): void
   (e: 'runNow', goalId: string): void
   (e: 'pause', goal: LongTermGoalDefinition): void
+  (e: 'stopStream', kind: 'reply' | 'memory'): void
   (e: 'resume', goal: LongTermGoalDefinition): void
   (e: 'archive', goal: LongTermGoalDefinition): void
   (e: 'delete-goal', goal: LongTermGoalDefinition): void
@@ -228,8 +230,8 @@ const runs = computed(() => {
   const live = liveRun.value
   return live ? [live, ...persisted.filter(run => run.id !== live.id)] : persisted
 })
-const running = computed(() => Boolean(props.goal && isBotRunning(props.goal)) ||
-  liveRun.value?.status === 'running' || liveRun.value?.status === 'reviewing')
+const running = computed(() => props.goal?.status === 'active' && (isBotRunning(props.goal) ||
+  liveRun.value?.status === 'running' || liveRun.value?.status === 'reviewing'))
 const runnable = computed(() => Boolean(props.goal && canRunBot(props.goal) && !running.value && !pendingEdits.value && !props.loading && !props.streamingReplan))
 const memories = computed(() => props.snapshot?.memories?.filter(item => item.goalId === props.goal?.id) || [])
 const memoryStats = computed(() => props.goal ? props.snapshot?.memoryStats?.[props.goal.id] : undefined)
@@ -237,7 +239,7 @@ const conversations = computed(() => (props.snapshot?.conversations || []).filte
 // Capture the boundary on entry so a background run never pushes a conversation out from under the reader.
 const lastRunOnOpen = ref('')
 const recentRun = computed(() => runs.value.find(run => !reviews.value.some(review => review.runId === run.id)))
-const recentProgress = computed(() => recentRun.value?.error || recentRun.value?.progressSummary || props.goal?.progressSummary)
+const recentProgress = computed(() => botRunSummary(recentRun.value) || props.goal?.progressSummary)
 // Keep whole exchanges together. A long break starts a new thread on screen only.
 const focusedTurns = computed(() => {
   const turns = conversations.value
@@ -369,7 +371,8 @@ async function resolveCapabilityRequest (request: CapabilityRequest, decision: '
 }
 
 const fresh = computed(() => !props.goal && !props.streamingCreate && !props.createConversationHistory?.length && !props.pendingCreationConfirm)
-const busy = computed(() => props.goal ? !!props.streamingAdjust || !!props.streamingReplan : !!props.streamingCreate || !!props.confirmingCreation)
+const streaming = computed(() => props.goal ? !!props.streamingAdjust || !!props.streamingReplan : !!props.streamingCreate)
+const busy = computed(() => streaming.value || (!props.goal && !!props.confirmingCreation))
 const phase = computed(() => [...new Set([props.goal?.currentPhase, props.goal?.todayFocus].filter(Boolean))].join(' · '))
 const statusTone = computed(() => {
   if (props.goal?.status !== 'active') return props.goal?.status
@@ -898,13 +901,13 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
           <div v-if="!activeDialog" ref="attention" class="attention-float">
             <slot name="attention" />
           </div>
-          <BotComposer ref="composer" :key="goal?.id" :draft-key="goal?.id" :busy="busy || loading" :saving="!!pendingEdits" :creating="fresh"
+          <BotComposer ref="composer" :key="goal?.id" :draft-key="goal?.id" :busy="busy || loading" :streaming="streaming" :saving="!!pendingEdits" :creating="fresh"
             :model-picker="composerModelPicker" :auth-mode="normalizeAuthMode(settingsValue.authMode)"
             @select-provider-model="changeModel($event.providerId, $event.model)"
             @update:reasoning-strength="setComposerStrength"
             @update:temperature="updateComposerSettings({ temperature: normalizeTemperatureSetting($event) ?? null })"
             @update:auth-mode="updateComposerSettings({ authMode: $event })"
-            @send="sendDialogMessage" />
+            @stop="emit('stopStream', 'reply')" @send="sendDialogMessage" />
           <div v-if="fresh" class="samples">
             <UiButton v-for="sample in promptSamples" :key="sample.id" variant="ghost" size="sm" type="button" @click="useSample(sample.id)">
               <UiIcon :name="sample.icon" />{{ t('chatUi.botDesk.' + sample.id) }}
@@ -937,6 +940,8 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
         :run="activeRun"
         :review="activeReview"
         :bot-title="goal.title"
+        :can-pause="running"
+        @pause="emit('pause', goal)"
         @open-link="emit('open-link', $event)"
         @open-file-path="emit('open-file-path', $event)"
         @close="closeDialog"
@@ -952,6 +957,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
         :stats="memoryStats"
         :compaction="activeMemoryCompaction"
         @compact="emit('compactMemory', goal.id)"
+        @stop="emit('stopStream', 'memory')"
         @delete="emit('deleteMemory', goal.id, $event)"
         @close="closeDialog"
       >

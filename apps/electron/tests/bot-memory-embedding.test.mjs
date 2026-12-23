@@ -299,3 +299,15 @@ test('BotMemoryVectorStore prunes by valid ids and fingerprint, deletes goals, a
   fs.writeFileSync(file, JSON.stringify({ version: 1, goals: 'broken' }))
   assert.deepEqual(store.getGoal('bot-c', 'fp-2'), {})
 })
+
+test('stopping a Bot cancels pending embedding requests and prevents subsequent batches', async () => {
+  const controller = new AbortController()
+  let requests = 0
+  const pending = embedBotMemoryTexts(baseConfig, Array(65).fill('entry'), 'document', async (_url, { signal }) => {
+    requests++
+    controller.abort(new Error('cancel memory preparation'))
+    signal.throwIfAborted()
+  }, controller.signal)
+  await assert.rejects(pending, /cancel memory preparation/)
+  assert.equal(requests, 1)
+})

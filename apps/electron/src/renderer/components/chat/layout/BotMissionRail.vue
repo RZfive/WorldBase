@@ -213,6 +213,7 @@ const tools = computed(() => {
   const { goal } = props
   const groups = []
   const interaction = [
+    goal.status === 'active' && t('chatUi.bot.shell'),
     goal.browserUseEnabled !== false && t('chatUi.bot.browser'),
     goal.computerUseEnabled && t('chatUi.computerUseLabel')
   ].filter(Boolean)

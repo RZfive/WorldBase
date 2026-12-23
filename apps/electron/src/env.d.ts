@@ -1666,6 +1666,7 @@ interface ElectronAPI {
   runLongTermGoalNow: (goalId: string) => Promise<ScheduledTaskRunReport>
   compactLongTermGoalMemory: (goalId: string, streamId?: string) => Promise<LongTermGoalSnapshot>
   sendLongTermGoalMessage: (goalId: string, content: string, images?: string[]) => Promise<LongTermGoalMessageResult>
+  stopLongTermGoalStream: (streamId: string) => Promise<boolean>
   streamLongTermGoalMessage: (goalId: string, content: string, streamId: string, images?: string[]) => Promise<LongTermGoalMessageResult>
   streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => Promise<LongTermGoalMessageResult>
   applyLongTermGoalChangeSet: (changeSetId: string, approvedRequestIds?: string[]) => Promise<LongTermGoalChangeSet>
@@ -1692,6 +1693,7 @@ interface ElectronAPI {
   listBotAskUserRequests: () => Promise<BotAskUserPendingRequest[]>
   answerBotAskUserRequest: (requestId: string, answers: BotAskUserAnswer[]) => Promise<{ ok: boolean; error?: string }>
   onBotAskUserRequest: (callback: (request: BotAskUserPendingRequest) => void) => () => void
+  onBotAskUserRequestsChanged: (callback: (requests: BotAskUserPendingRequest[]) => void) => () => void
   onBotAskUserCancelled: (callback: (payload: { requestId: string }) => void) => () => void
 
   // Skills

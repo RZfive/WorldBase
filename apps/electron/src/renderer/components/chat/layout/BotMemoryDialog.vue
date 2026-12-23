@@ -24,7 +24,7 @@ const props = defineProps<{
   stats?: BotMemoryStats
   compaction?: LongTermGoalMemoryCompactionProgress | null
 }>()
-const emit = defineEmits<{ close: []; compact: []; delete: [memoryId: string] }>()
+const emit = defineEmits<{ close: []; compact: []; stop: []; delete: [memoryId: string] }>()
 const { t, locale } = useI18n()
 const id = useId()
 const search = ref('')
@@ -220,8 +220,11 @@ function deleteMemory (memoryId: string) {
             <slot />
             <footer>
               <p>{{ t('chatUi.botMemory.automatic') }}</p>
-              <UiButton type="button" size="sm" variant="outline" :title="t('chatUi.botMemory.manual')" :disabled="compacting || !memories.length" @click="compact">
-                <UiIcon :name="compacting ? 'refresh' : 'wand'" />{{ t(compacting ? 'chatUi.goalMemoryCompacting' : 'chatUi.compactGoalMemory') }}
+              <UiButton v-if="compacting" type="button" size="sm" variant="outline" @click="emit('stop')">
+                {{ t('chatUi.stopGenerating') }}
+              </UiButton>
+              <UiButton v-else type="button" size="sm" variant="outline" :title="t('chatUi.botMemory.manual')" :disabled="!memories.length" @click="compact">
+                <UiIcon name="wand" />{{ t('chatUi.compactGoalMemory') }}
               </UiButton>
             </footer>
           </section>

@@ -14,6 +14,7 @@ import { RustHarnessClient } from '../electron/main-process/rust-harness-client.
 import { RustHarnessEngine } from '../src/main/ai-harness/rust-harness-engine.ts'
 import { LocalAgentRegistry } from '../src/main/local-agents/registry.ts'
 import { createBotCapabilities } from '../src/main/long-term-goals/bot-capabilities.ts'
+import { ensureBotWorkspace } from '../src/main/long-term-goals/bot-workspace-fs.ts'
 import { LongTermGoalService } from '../src/main/long-term-goals/long-term-goal-service.ts'
 import { ScheduledTaskService } from '../src/main/scheduler/scheduled-task-service.ts'
 import { LongTermGoalStore } from '../src/main/settings/long-term-goal-store.ts'
@@ -23,20 +24,25 @@ const agentId = 'local_cli_codex'
 const cliResponse = 'Compare the fixture with a direct local read.'
 const evidence = 'Read 3928 in fixture'
 const content = 'Expected fixture content 3928'
+// Both commands are outside the automatic safe-command list. With strict
+// approval the synthetic user must receive this exact request.
+const command = process.platform === 'win32' ? 'more sample.txt' : 'awk 1 sample.txt'
 
-function simulateProviders (file) {
+function simulateProviders () {
+  const finish = ['finish_task', { task_summary: 'Observed 3928', final_response: 'Finished verification', status: 'completed' }]
   const calls = [
     ['discover_local_agents', {}],
     ['run_local_agent', { agentId, task: 'Describe how to verify a number in a file.' }],
-    ['local_read_file', { file_path: file }],
+    ['run_shell_command', { command }],
     ['long_term_goal_record_run_result', {
       progressSummary: 'Confirmed 3928', gapToGoal: 'Complete', nextPlan: [], goalReached: true,
-      evidence: [evidence], verificationTool: 'local_read_file', notificationLevel: 'silent'
+      evidence: [evidence], verificationTool: 'run_shell_command', notificationLevel: 'silent'
     }],
-    ['finish_task', { task_summary: 'Observed 3928', final_response: 'Finished verification', status: 'completed' }]
+    finish
   ]
   const chat = []
   const cli = []
+  const reviews = []
   const errors = []
   const server = http.createServer(async (request, response) => {
     try {
@@ -66,9 +72,18 @@ function simulateProviders (file) {
       })
       if (!body.tools) {
         // Ancillary requests such as checkpoint generation do not advance the tool script.
-        chunk({ role: 'assistant', content: 'Routine check' }, 'stop')
+        const candidate = body.messages.find(message => message.role === 'user')?.content
+        if (typeof candidate === 'string' && candidate.includes('"userIntents"')) {
+          const review = JSON.parse(candidate)
+          assert.equal(review.tool, 'run_shell_command')
+          assert.equal(review.arguments.command, command)
+          reviews.push(review)
+          chunk({ role: 'assistant', content: 'APPROVE' }, 'stop')
+        } else {
+          chunk({ role: 'assistant', content: 'Routine check' }, 'stop')
+        }
       } else {
-        const [name, args] = calls[chat.length] || calls.at(-1)
+        const [name, args] = calls.shift() || finish
         chat.push(body)
         assert.ok(body.tools.some(tool => tool.function.name === name), 'Missing tool ' + name)
         chunk({
@@ -85,25 +100,22 @@ function simulateProviders (file) {
       response.end()
     }
   })
-  return { server, chat, cli, errors }
+  return { server, chat, cli, errors, calls, finish, reviews }
 }
 
-test('native Bot calls Codex, routes strict approval to its workspace and saves verified completion', {
+test('native Bot uses Codex and shell in its workspace, honors approvals and stops active commands', {
   skip: process.env.WORLDBASE_BOT_NATIVE_SMOKE !== '1',
   timeout: 60_000
 }, async t => {
   const originalEnv = process.env
   assert.ok(originalEnv.WORLDBASE_RUST_HARNESS, 'Set WORLDBASE_RUST_HARNESS to a built worldbase-app-server')
   fs.accessSync(originalEnv.WORLDBASE_RUST_HARNESS, fs.constants.X_OK)
-  // Rust truncates permission summaries at 80 bytes. Use a short unique path
-  // so the callback can approve one exact file without granting a directory.
   const temp = process.platform === 'darwin' ? '/private/tmp' : os.tmpdir()
   const root = fs.realpathSync(fs.mkdtempSync(path.join(temp, 'wb-bot-')))
   const workspace = path.join(root, 'work')
   const home = path.join(root, 'home')
   const userDataPath = path.join(root, 'data')
-  const file = path.join(workspace, 'sample.txt')
-  const { server, chat, cli, errors } = simulateProviders(file)
+  const { server, chat, cli, errors, calls, finish, reviews } = simulateProviders()
   let client, scheduler, service, goal
   t.after(() => {
     scheduler?.dispose()
@@ -114,7 +126,6 @@ test('native Bot calls Codex, routes strict approval to its workspace and saves 
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
   })
   for (const folder of [home, userDataPath, workspace]) fs.mkdirSync(folder)
-  fs.writeFileSync(file, content)
   process.env = {
     HOME: home, CODEX_HOME: home, USERPROFILE: home, PATH: originalEnv.PATH, TMPDIR: root,
     NO_PROXY: 'localhost,127.0.0.1', LANG: 'en_US.UTF-8',
@@ -142,8 +153,13 @@ test('native Bot calls Codex, routes strict approval to its workspace and saves 
     onEvent () {},
     onPermissionRequest (request) {
       approvals.push(request)
-      return request.toolName === 'local_read_file' && request.conversationId === 'bot:' + goal.id &&
-        request.argsSummary === 'file_path=' + JSON.stringify(file)
+      if (request.reviewStatus === 'reviewing') {
+        return new Promise(resolve => request.onStatus(status => {
+          if (status.approved !== undefined || status.reviewStatus === 'manual') resolve(false)
+        }))
+      }
+      return request.toolName === 'run_shell_command' && request.conversationId === 'bot:' + goal.id &&
+        request.argsSummary === 'command=' + JSON.stringify(command)
     }
   })
   const aiEngine = new RustHarnessEngine({ client, services: {} })
@@ -167,6 +183,8 @@ test('native Bot calls Codex, routes strict approval to its workspace and saves 
     computerUseEnabled: true, completionPolicy: 'until_verified', successCriteria: 'Read fixture 3928',
     schedule: { kind: 'interval', everyMinutes: 180 }
   })
+  const directory = ensureBotWorkspace(userDataPath, goal.id)
+  fs.writeFileSync(path.join(directory, 'sample.txt'), content)
   const report = service.runGoalNow(goal.id)
   const deadline = Date.now() + 40_000
   while (!scheduler.getReport(report.id)?.finishedAt && !errors.length && Date.now() < deadline) await delay(100)
@@ -175,19 +193,79 @@ test('native Bot calls Codex, routes strict approval to its workspace and saves 
   assert.equal(finished?.status, 'completed', finished?.error)
   assert.equal(approvals.length, 1)
   assert.equal(approvals[0].conversationId, 'bot:' + goal.id)
-  assert.equal(approvals[0].toolName, 'local_read_file')
+  assert.equal(approvals[0].toolName, 'run_shell_command')
   assert.equal(cli.length, 1)
   assert.ok(JSON.stringify(cli[0]).includes('Describe how to verify a number'))
-  for (const name of ['computer_observe', 'open_workspace_tab', 'run_local_agent', 'long_term_goal_record_run_result']) {
+  for (const name of ['computer_observe', 'open_workspace_tab', 'run_local_agent', 'long_term_goal_record_run_result', 'run_shell_command', 'get_command_status']) {
     assert.ok(chat[0].tools.some(tool => tool.function.name === name), name)
   }
-  for (const name of ['ask_user', 'schedule_create', 'schedule_delete', 'list_scheduled_tasks']) {
+  for (const name of ['schedule_create', 'schedule_delete', 'list_scheduled_tasks']) {
     assert.ok(!chat[0].tools.some(tool => tool.function.name === name), name)
   }
   assert.ok(JSON.stringify(chat[2]).includes(cliResponse))
-  assert.ok(JSON.stringify(chat[3]).includes(content))
+  assert.ok(chat[3].messages.some(message => message.role === 'tool' && message.content.includes(content)))
   service.reconcileScheduledReports(scheduler.listAllReports())
   const stored = new LongTermGoalStore(userDataPath).getSnapshot().goals[0]
   assert.equal(stored.status, 'completed')
   assert.deepEqual(stored.lastEvidence, [evidence])
+
+  // A direct message to another saved Bot uses its own workspace and
+  // approval mode, with no delegated Agents configured.
+  const direct = service.saveGoal({
+    title: 'Check on demand', objective: 'Verify a file', authMode: 'auto',
+    schedule: { kind: 'interval', everyMinutes: 180 }
+  })
+  const directContent = 'Different Bot fixture 3928'
+  const directRoot = ensureBotWorkspace(userDataPath, direct.id)
+  fs.writeFileSync(path.join(directRoot, 'sample.txt'), directContent)
+  calls.push(['run_shell_command', { command }], finish)
+  const reply = await service.appendGoalMessage(direct.id, 'Run the command to inspect sample.txt now.')
+  if (errors.length) throw errors[0]
+  assert.ok(reply.assistantTurn.toolRuns.some(run => run.name === 'run_shell_command' && run.status === 'completed'))
+  assert.ok(!chat.at(-1).tools.some(tool => tool.function.name === 'run_local_agent'))
+  assert.ok(chat.at(-1).messages.some(message => message.role === 'tool' && message.content.includes(directContent)))
+  assert.equal(approvals.length, 1)
+
+  const marker = path.join(directRoot, 'child.pid')
+  const longCommand = `node -e "require('fs').writeFileSync('child.pid',String(process.pid));setTimeout(()=>{},30000)" && echo done`
+  calls.push(['run_shell_command', { command: longCommand }])
+  const controller = new AbortController()
+  const before = chat.length
+  const stopped = assert.rejects(
+    service.appendGoalMessage(direct.id, 'Start the long command now', undefined, undefined, controller.signal),
+    /stop this message/
+  )
+  const startedBy = Date.now() + 8_000
+  while (!fs.statSync(marker, { throwIfNoEntry: false })?.size && !errors.length && Date.now() < startedBy) await delay(25)
+  controller.abort(new Error('stop this message'))
+  await stopped
+  if (errors.length) throw errors[0]
+  const childPid = Number(fs.readFileSync(marker))
+  assert.ok(childPid > 1)
+  const exitBy = Date.now() + 5_000
+  while (Date.now() < exitBy) {
+    try { process.kill(childPid, 0) } catch { break }
+    await delay(25)
+  }
+  assert.throws(() => process.kill(childPid, 0), { code: 'ESRCH' })
+  assert.equal(chat.length, before + 1)
+
+  // A fresh turn must work after the interruption. Review receives only
+  // the new user instruction, without the previous execution or the plan.
+  service.saveGoal({ ...direct, authMode: 'review' })
+  const intent = 'Use the local command to read sample.txt and report the result.'
+  calls.push(['run_shell_command', { command }], finish)
+  await service.appendGoalMessage(direct.id, intent)
+  if (errors.length) throw errors[0]
+  assert.equal(reviews.length, 1)
+  assert.deepEqual(reviews[0].userIntents, [intent])
+  assert.equal(reviews[0].arguments.workspace_root, directRoot)
+  assert.ok(chat.at(-1).messages.some(message => message.role === 'tool' && message.content.includes(directContent)))
+
+  service.saveGoal({ ...direct, authMode: 'auto' })
+  const beforeFailures = chat.length
+  for (let i = 0; i < 6; i++) calls.push(['run_shell_command', { command: 'node -e "process.exit(37)"' }])
+  await assert.rejects(service.appendGoalMessage(direct.id, 'Check the failing CLI.'), /已停止.*run_shell_command/)
+  if (errors.length) throw errors[0]
+  assert.equal(chat.length - beforeFailures, 3)
 })

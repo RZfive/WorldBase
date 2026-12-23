@@ -718,6 +718,7 @@ impl FixCommandExecutor for ManagedCommandExecutor<'_> {
             Some(self.services.projects.clone()),
             policy,
             Some(&spill_dir),
+            self.services.abort.clone(),
         )
         .await?;
 

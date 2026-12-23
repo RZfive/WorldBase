@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { layoutReportText, reportContent } from '../src/renderer/components/chat/panel/bot-report.ts'
+import { BOT_RUN_CANCELLED } from '../src/shared/long-term-goal-types.ts'
 import { loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 
 const metadata = '<!-- LONG_TERM_GOAL_RUN_METADATA\n{"progressSummary":"internal"}\n-->'
@@ -68,6 +69,19 @@ test('the layout never splits long Markdown lists, inline code, links or fenced 
 
 const Panel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/LongTermGoalPanel.vue', import.meta.url))
 const Report = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/BotRunReport.vue', import.meta.url))
+
+test('a paused run shows a stopped result while genuine tool errors still display as failures', t => {
+  const run = { id: 'latest', goalId: 'a', status: 'failed', error: BOT_RUN_CANCELLED, progressSummary: '执行已取消' }
+  const { state, props } = rendererFixture(t).mount(Report, { run, botTitle: 'Demo' })
+  assert.equal(state.live, false)
+  assert.equal(state.stopped, true)
+  assert.equal(state.failed, false)
+  assert.equal(state.content, run.progressSummary)
+  props.run = { ...run, error: 'command failed' }
+  assert.equal(state.stopped, false)
+  assert.equal(state.failed, true)
+  assert.equal(state.content, 'command failed')
+})
 
 test('a historical report shows only the matching Bot review and deduplicates notes against the result and each other', t => {
   const fixture = rendererFixture(t)

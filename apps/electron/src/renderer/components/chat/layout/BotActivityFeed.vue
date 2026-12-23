@@ -6,6 +6,7 @@ import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiInput from '../../ui/input/Input.vue'
 import { botAgentName, useBotActionLabel } from '../panel/bot-display'
+import { botRunStopped, botRunSummary } from '../panel/bot-report'
 import type { LongTermGoalDefinition, LongTermGoalRun, LongTermGoalDailyReview } from '../../../../shared/long-term-goal-types'
 
 const props = defineProps<{
@@ -22,6 +23,7 @@ const query = ref('')
 const moreSteps = ref(false)
 const now = useNow({ scheduler: cb => useIntervalFn(cb, 30_000) })
 const current = computed(() => props.runs[0])
+const stopped = computed(() => botRunStopped(current.value))
 const live = computed(() => props.running && (current.value?.status === 'running' || current.value?.status === 'reviewing'))
 const reviewIds = computed(() => new Set(props.reviews.map(item => item.runId)))
 const steps = computed(() => current.value?.toolRuns ?? [])
@@ -35,7 +37,7 @@ const summary = computed(() => {
     return stage || run.progressSummary || t('chatUi.longTermGoalRunningNow')
   }
   if (props.running) return t('chatUi.botDesk.starting')
-  if (run?.status === 'failed') return run.error || run.progressSummary || t('chatUi.executionFailed')
+  if (run?.status === 'failed') return botRunSummary(run) || phase(run)
   if (!run) return props.goal.progressSummary || t('chatUi.botDesk.firstRun')
   return run.progressSummary || props.goal.progressSummary || t('chatUi.executionCompleted')
 })
@@ -72,6 +74,7 @@ function duration (run: LongTermGoalRun) {
 
 function phase (run?: LongTermGoalRun) {
   if (!run) return t('chatUi.botDesk.ready')
+  if (botRunStopped(run)) return t('chatUi.toolStageStopped')
   if (run.status === 'reviewing' || reviewIds.value.has(run.id)) return t('chatUi.dailyReview')
   if (run.status === 'running') return t('chatUi.longTermGoalRunning')
   if (run.status === 'failed') return t('chatUi.executionFailed')
@@ -81,9 +84,9 @@ function phase (run?: LongTermGoalRun) {
 
 <template>
   <section class="feed">
-    <div class="event primary" :class="running ? 'running' : current?.status">
+    <div class="event primary" :class="running ? 'running' : stopped ? 'stopped' : current?.status">
       <div class="node">
-        <UiIcon :name="running ? 'refresh' : current?.status === 'failed' ? 'alert' : current ? 'check' : 'clock'" />
+        <UiIcon :name="running ? 'refresh' : stopped ? 'pause' : current?.status === 'failed' ? 'alert' : current ? 'check' : 'clock'" />
       </div>
       <div class="event-content">
         <div class="line">
@@ -91,7 +94,7 @@ function phase (run?: LongTermGoalRun) {
           <time v-if="current && (!running || live)" :datetime="current.startedAt">{{ formatTime(current.startedAt) }}</time>
           <span v-if="current?.finishedAt && !running">{{ duration(current) }}</span>
         </div>
-        <p class="summary" :class="{ error: current?.status === 'failed' && !running }">{{ summary }}</p>
+        <p class="summary" :class="{ error: current?.status === 'failed' && !running && !stopped }">{{ summary }}</p>
         <div v-if="current && (!running || live)" class="trace">
           <UiButton v-if="steps.length > 4" size="xs" type="button" variant="ghost" :aria-expanded="moreSteps" @click="moreSteps = !moreSteps">
             {{ moreSteps ? t('chatUi.botRail.less') : t('chatUi.botDesk.steps', { count: steps.length - 4 }) }}
@@ -125,8 +128,8 @@ function phase (run?: LongTermGoalRun) {
         </div>
       </div>
       <p v-if="!previous.length" class="no-matches">{{ t('chatUi.bot.preferences.noMatches') }}</p>
-      <div v-for="run in previous.slice(0, limit)" :key="run.id" class="event past" :class="run.status">
-        <div class="node"><UiIcon :name="run.status === 'failed' ? 'x' : reviewIds.has(run.id) ? 'book' : 'check'" /></div>
+      <div v-for="run in previous.slice(0, limit)" :key="run.id" class="event past" :class="botRunStopped(run) ? 'stopped' : run.status">
+        <div class="node"><UiIcon :name="botRunStopped(run) ? 'pause' : run.status === 'failed' ? 'x' : reviewIds.has(run.id) ? 'book' : 'check'" /></div>
         <UiButton variant="ghost" size="row" class="open-event" type="button" @click="emit('report', run.id)">
           <span class="event-content">
             <span class="line">
@@ -135,7 +138,7 @@ function phase (run?: LongTermGoalRun) {
               <span>{{ duration(run) }}</span>
               <span v-if="run.toolRuns?.length">{{ t('chatUi.botDesk.tools', { count: run.toolRuns.length }) }}</span>
             </span>
-            <span class="snippet">{{ run.error || run.progressSummary || phase(run) }}</span>
+            <span class="snippet">{{ botRunSummary(run) || phase(run) }}</span>
           </span>
           <UiIcon name="chevron-right" />
         </UiButton>

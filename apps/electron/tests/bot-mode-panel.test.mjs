@@ -49,6 +49,24 @@ test('a live run never replaces an opened prior result', async t => {
   assert.equal(state.activeRun.resultText, 'current')
 })
 
+test('a Bot composer exposes stop for a reply, draft or replan but not for committing settings or launching a run', t => {
+  const { state, props } = rendererFixture(t).mount(Panel, { goal, saveSettings, snapshot: null, loading: true })
+  assert.equal(state.streaming, false)
+  props.streamingAdjust = { message: {}, userContent: 'run' }
+  assert.equal(state.streaming, true)
+  props.streamingAdjust = null
+  props.streamingReplan = { goalId: 'a', message: {} }
+  assert.equal(state.streaming, true)
+  props.goal = null
+  props.streamingReplan = null
+  props.streamingCreate = { message: {}, userContent: 'create' }
+  assert.equal(state.streaming, true)
+  props.streamingCreate = null
+  props.confirmingCreation = true
+  assert.equal(state.streaming, false)
+  assert.equal(state.busy, true)
+})
+
 test('a blocked Bot requires an explicit decision before submitting', async t => {
   const fixture = rendererFixture(t)
   const answers = []

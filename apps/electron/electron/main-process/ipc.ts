@@ -47,7 +47,8 @@ import type { ImageLibraryData, ImageLibraryEntry, ImageLibraryFolderCard, Image
 import type { ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStudioTask } from '../../src/shared/image-studio-types.js'
 import type { ScheduledTaskDefinition } from '../../src/main/settings/scheduled-task-store.js'
 import type { UsageRecord, UsageSummary } from '../../src/main/settings/usage-store.js'
-import type { BotCreationOptions, LongTermGoalSaveInput, LongTermGoalStreamEvent } from '../../src/shared/long-term-goal-types.js'
+import { BotStreams } from './bot-streams.js'
+import type { BotCreationOptions, LongTermGoalSaveInput } from '../../src/shared/long-term-goal-types.js'
 import type { BotTriggerInput } from '../../src/shared/bot-trigger-types.js'
 import { botAskUserBroker } from '../../src/main/long-term-goals/bot-ask-user-broker.js'
 import type { MCPServerConfig } from '../../src/main/settings/settings-store.js'
@@ -5326,52 +5327,29 @@ export function setupIPC (): void {
     return longTermGoalService!.runGoalNow(goalId)
   })
 
-  ipcMain.handle('longTermGoals:compactMemory', async (event: IpcMainInvokeEvent, goalId: string, streamId?: string) => {
-    const sender = event.sender
-    const channel = streamId ? `longTermGoals:stream-event:${streamId}` : null
-    const onEvent = channel
-      ? (goalStreamEvent: LongTermGoalStreamEvent) => {
-          if (sender.isDestroyed()) return
-          try {
-            sender.send(channel, goalStreamEvent)
-          } catch (sendErr) {
-            console.error('[longTermGoals:compactMemory] Failed to forward stream event:', sendErr)
-          }
-        }
-      : undefined
-    return await longTermGoalService!.compactGoalMemoryWithAI(goalId, onEvent)
+  const botStreams = new BotStreams()
+  ipcMain.handle('longTermGoals:stopStream', (event: IpcMainInvokeEvent, streamId: string) => {
+    return botStreams.stop(event.sender, streamId)
   })
 
-  ipcMain.handle('longTermGoals:message', async (_event: IpcMainInvokeEvent, goalId: string, content: string, images?: string[]) => {
-    return longTermGoalService!.appendGoalMessage(goalId, content, undefined, images)
+  ipcMain.handle('longTermGoals:compactMemory', (event: IpcMainInvokeEvent, goalId: string, streamId?: string) => {
+    return botStreams.run(event.sender, streamId, (onEvent, signal) =>
+      longTermGoalService.compactGoalMemoryWithAI(goalId, onEvent, signal))
   })
 
-  ipcMain.handle('longTermGoals:streamMessage', async (event: IpcMainInvokeEvent, goalId: string, content: string, streamId: string, images?: string[]) => {
-    const sender = event.sender
-    const channel = `longTermGoals:stream-event:${streamId}`
-    const onEvent = (goalStreamEvent: LongTermGoalStreamEvent) => {
-      if (sender.isDestroyed()) return
-      try {
-        sender.send(channel, goalStreamEvent)
-      } catch (sendErr) {
-        console.error('[longTermGoals:streamMessage] Failed to forward stream event:', sendErr)
-      }
-    }
-    return await longTermGoalService!.appendGoalMessage(goalId, content, onEvent, images)
+  ipcMain.handle('longTermGoals:message', (event: IpcMainInvokeEvent, goalId: string, content: string, images?: string[]) => {
+    return botStreams.run(event.sender, undefined, (onEvent, signal) =>
+      longTermGoalService.appendGoalMessage(goalId, content, onEvent, images, signal))
   })
 
-  ipcMain.handle('longTermGoals:streamCreate', async (event: IpcMainInvokeEvent, content: string, options: BotCreationOptions | undefined, streamId: string) => {
-    const sender = event.sender
-    const channel = `longTermGoals:stream-event:${streamId}`
-    const onEvent = (goalStreamEvent: LongTermGoalStreamEvent) => {
-      if (sender.isDestroyed()) return
-      try {
-        sender.send(channel, goalStreamEvent)
-      } catch (sendErr) {
-        console.error('[longTermGoals:streamCreate] Failed to forward stream event:', sendErr)
-      }
-    }
-    return await longTermGoalService!.createGoalViaConversation(content, options, onEvent)
+  ipcMain.handle('longTermGoals:streamMessage', (event: IpcMainInvokeEvent, goalId: string, content: string, streamId: string, images?: string[]) => {
+    return botStreams.run(event.sender, streamId, (onEvent, signal) =>
+      longTermGoalService.appendGoalMessage(goalId, content, onEvent, images, signal))
+  })
+
+  ipcMain.handle('longTermGoals:streamCreate', (event: IpcMainInvokeEvent, content: string, options: BotCreationOptions | undefined, streamId: string) => {
+    return botStreams.run(event.sender, streamId, (onEvent, signal) =>
+      longTermGoalService.createGoalViaConversation(content, options, onEvent, signal))
   })
 
   ipcMain.handle('longTermGoals:applyChangeSet', async (_event: IpcMainInvokeEvent, changeSetId: string, approvedRequestIds?: string[]) => {
@@ -5392,19 +5370,8 @@ export function setupIPC (): void {
   })
 
   ipcMain.handle('longTermGoals:answerIntervention', async (event: IpcMainInvokeEvent, goalId: string, interventionId: string, answers: Array<{ questionId: string; selectedOption?: string | null; customAnswer?: string | null }>, streamId?: string) => {
-    const sender = event.sender
-    const channel = streamId ? `longTermGoals:stream-event:${streamId}` : null
-    const onEvent = channel
-      ? (goalStreamEvent: LongTermGoalStreamEvent) => {
-          if (sender.isDestroyed()) return
-          try {
-            sender.send(channel, goalStreamEvent)
-          } catch (sendErr) {
-            console.error('[longTermGoals:answerIntervention] Failed to forward stream event:', sendErr)
-          }
-        }
-      : undefined
-    return longTermGoalService!.answerIntervention(goalId, interventionId, answers, onEvent)
+    return botStreams.run(event.sender, streamId, (onEvent, signal) =>
+      longTermGoalService.answerIntervention(goalId, interventionId, answers, onEvent, signal))
   })
 
   // --- Bot file workspaces ---

@@ -335,6 +335,7 @@ impl VerificationExecutor for ProjectCommandExecutor<'_> {
             Some(self.services.projects.clone()),
             policy,
             Some(&spill_dir),
+            self.services.abort.clone(),
         )
         .await?;
 

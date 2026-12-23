@@ -1872,7 +1872,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     getNotificationPreference: () => mainState.settingsStore?.getAIExecutionPreferences().notifyOnTaskComplete ?? true,
     resolveTaskPrompt: (task) => mainState.longTermGoalService?.resolveScheduledTaskPrompt(task),
     resolveTaskOptions: (task, signal) => mainState.longTermGoalService?.resolveScheduledTaskOptions(task, signal),
-    prepareTask: task => mainState.longTermGoalService?.prepareScheduledTask(task),
+    prepareTask: (task, signal) => mainState.longTermGoalService?.prepareScheduledTask(task, signal),
     resolveTaskGroup: task => mainState.longTermGoalService?.listGoals()
       .find(goal => goal.scheduleTaskId === task.id || goal.reviewScheduleTaskId === task.id)?.id,
     resolveBotForNotification: goalId => mainState.longTermGoalService?.getGoal(goalId),

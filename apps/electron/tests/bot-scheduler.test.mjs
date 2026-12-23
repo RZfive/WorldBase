@@ -329,3 +329,30 @@ test('importing history cannot interrupt a running Bot or erase its future deadl
   assert.equal(service.getReport(report.id).status, 'completed')
   assert.equal(task().nextRunAt, at(1000))
 })
+
+test('pause during a stuck preparation releases the group and suppresses late startup', async t => {
+  const wait = Promise.withResolvers()
+  let signal
+  const { service, calls, tick } = fixture(t, {
+    prepareTask: (_task, runSignal) => {
+      if (signal) return
+      signal = runSignal
+      return wait.promise
+    }
+  })
+  service.retireNodeLoop()
+  service.saveTask(job())
+  service.saveTask(job(reviewId))
+  const report = service.runNow(taskId)
+  await tick(1)
+  service.cancelTask(taskId)
+  await tick(1)
+  assert.ok(signal.aborted)
+  service.runNow(reviewId)
+  await tick(1)
+  wait.resolve()
+  await tick(1)
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].messages[0].content, /review/)
+  assert.equal(service.getReport(report.id).error, BOT_RUN_CANCELLED)
+})

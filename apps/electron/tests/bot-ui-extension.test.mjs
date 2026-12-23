@@ -508,7 +508,7 @@ test('Bot rail loads recent handoffs for the goal and summarizes new capabilitie
 
   const extensionGroup = state.tools.find(group => group.icon === 'folder-open')
   assert.ok(extensionGroup)
-  assert.match(extensionGroup.value, /本地 CLI 可写/)
+  assert.match(extensionGroup.value, /本地 Agent 可写/)
   assert.match(extensionGroup.value, /额外文件夹 × 1/)
   assert.match(extensionGroup.value, /验收检查 × 1/)
 
@@ -613,6 +613,98 @@ test('Bot ask-user dialog queues requests, validates answers and handles submiss
   assert.equal(cleanupCancelled, 1)
 })
 
+test('a Bot can be paused without answering and late responses cannot affect the next queued question', async t => {
+  const fixture = rendererFixture(t)
+  const initial = Promise.withResolvers()
+  const pausing = Promise.withResolvers()
+  const answering = Promise.withResolvers()
+  const requests = ['a', 'b'].map(id => ({
+    goalId: id, requestId: 'request-' + id, questions: [{ id: 'q', question: 'Continue?', options: ['Yes'] }]
+  }))
+  const actions = []
+  let ask, cancel
+  fixture.window.electronAPI = {
+    listBotAskUserRequests: () => initial.promise,
+    onBotAskUserRequest: callback => { ask = callback },
+    onBotAskUserCancelled: callback => { cancel = callback },
+    setLongTermGoalStatus: (id, status) => { actions.push([id, status]); return pausing.promise },
+    answerBotAskUserRequest: id => { actions.push([id, 'answer']); return answering.promise }
+  }
+  const { state } = fixture.mount(AskUser, {})
+  requests.forEach(ask)
+  assert.equal(state.canSubmit, false)
+  const pause = state.pause('request-a')
+  await state.pause('request-a')
+  assert.equal(state.busy, true)
+  assert.deepEqual(actions, [['a', 'paused']])
+  cancel({ requestId: 'request-a' })
+  assert.equal(state.current.requestId, 'request-b')
+  assert.equal(state.busy, false)
+  await state.pause('request-a')
+  state.pickOption('request-b', 'q', 'Yes')
+  const submit = state.submit()
+  await state.pause('request-b')
+  pausing.reject(new Error('Old request is no longer pending'))
+  await pause
+  initial.resolve(requests)
+  await flush()
+  assert.deepEqual(actions, [['a', 'paused'], ['request-b', 'answer']])
+  assert.equal(state.error, '')
+  assert.equal(state.busy, true)
+  assert.equal(state.requests.length, 1)
+  answering.resolve({ ok: true })
+  await submit
+  assert.equal(state.current, null)
+})
+
+test('another window answering a Bot releases the modal even when the initial list arrives late', async t => {
+  const fixture = rendererFixture(t)
+  const initial = Promise.withResolvers()
+  const [first, second] = ['a', 'b'].map(id => ({
+    goalId: id, requestId: id, questions: [{ id: 'q', question: 'Continue?', options: [] }]
+  }))
+  let sync
+  fixture.window.electronAPI = {
+    listBotAskUserRequests: () => initial.promise,
+    onBotAskUserRequestsChanged: callback => { sync = callback; return () => { sync = null } }
+  }
+  const { state, app } = fixture.mount(AskUser, {})
+  sync([first, second])
+  assert.equal(state.current.requestId, 'a')
+  state.updateCustom('a', 'q', 'draft')
+  sync([second])
+  initial.resolve([first, second])
+  await flush()
+  assert.equal(state.current.requestId, 'b')
+  assert.equal(state.customAnswer('a', 'q'), '')
+  assert.equal(state.requests.length, 1)
+  sync([])
+  assert.equal(state.current, null)
+  app.unmount()
+  assert.equal(sync, null)
+})
+
+test('a failed Bot pause keeps the draft answer, and successful retry releases the dialog', async t => {
+  const fixture = rendererFixture(t)
+  let attempt = 0
+  fixture.window.electronAPI = {
+    setLongTermGoalStatus: async () => {
+      if (++attempt === 1) throw new Error('offline')
+      return { id: 'a', status: 'paused' }
+    }
+  }
+  const { state } = fixture.mount(AskUser, {})
+  state.enqueue({ requestId: 'req', goalId: 'a', questions: [{ id: 'q', question: 'Instructions?', options: [] }] })
+  state.updateCustom('req', 'q', 'draft')
+  await state.pause('req')
+  assert.match(state.error, /offline/)
+  assert.equal(state.customAnswer('req', 'q'), 'draft')
+  assert.equal(state.canSubmit, true)
+  await state.pause('req')
+  assert.equal(state.current, null)
+  assert.equal(state.error, '')
+})
+
 test('Bot ask-user dialog degrades when the preload API is missing', async t => {
   const fixture = rendererFixture(t)
   fixture.window.electronAPI = {}
@@ -672,7 +764,8 @@ test('Bot ask-user dialog is mounted globally and new locale keys exist in both 
   const botKeys = [
     'capabilityRequestApprove', 'capabilityRequestReject', 'capabilityRequestFailed', 'capabilityRequestUnavailable',
     'askUserTitle', 'askUserGoal', 'askUserQueue', 'askUserCustom', 'askUserCustomPlaceholder',
-    'askUserSubmit', 'askUserSubmitting', 'askUserSubmitFailed', 'askUserUnavailable'
+    'askUserSubmit', 'askUserSubmitting', 'askUserSubmitFailed', 'askUserUnavailable',
+    'askUserPause', 'askUserPauseFailed', 'stopUnavailable', 'shell'
   ]
   const capabilityKinds = [
     'browser_use', 'computer_use', 'bind_project', 'enable_mcp_server', 'enable_skill',

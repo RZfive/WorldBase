@@ -1,6 +1,7 @@
 import { computed, reactive, ref, shallowReactive, shallowRef, watch, type Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
 import { botWorkspaceId } from '../../../../shared/bot-workspace.js'
+import { BOT_RUN_CANCELLED } from '../../../../shared/long-term-goal-types.js'
 import type { ConversationResult } from '../layout/conversation-activity'
 import type {
   BotCreationOptions,
@@ -8,7 +9,8 @@ import type {
   LongTermGoalDefinition,
   LongTermGoalMessageResult,
   LongTermGoalRun,
-  LongTermGoalSnapshot
+  LongTermGoalSnapshot,
+  LongTermGoalStreamEvent
 } from '../../../../shared/long-term-goal-types.js'
 import {
   appendFinalContentBlock,
@@ -31,7 +33,16 @@ import { chatSnapshot } from './chat-snapshot'
 import { getMessageTextContent } from './message-runtime'
 import type { ChatMessage, ChatMessageBlock, MessageContent, SidebarLongTermGoalItem, ToolRun, WebFetchResultEntry } from './types'
 
-type StreamingTurn = { userContent: string; message: ChatMessage; images?: string[] }
+type StreamingTurn = { streamId: string; userContent: string; message: ChatMessage; images?: string[] }
+
+// Electron wraps the original IPC error with the method name.
+function wasStopped (error: unknown): boolean {
+  return String(error).endsWith(BOT_RUN_CANCELLED)
+}
+
+function streamError (message: ChatMessage): string | undefined {
+  return message.blocks?.findLast(block => block.kind === 'error')?.message
+}
 
 interface BotCreationDraft {
   id: string
@@ -59,6 +70,7 @@ function newBotDraft (): BotCreationDraft {
 }
 
 interface LongTermGoalMemoryCompactionProgress {
+  streamId: string
   goalId: string
   status: 'running' | 'completed' | 'failed'
   stage: string
@@ -158,8 +170,10 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     }
   }))
   const streamingRun = ref<{ goalId: string; run: LongTermGoalRun } | null>(null)
-  const streamingReplan = ref<{ goalId: string; message: ChatMessage } | null>(null)
-  const memoryCompaction = ref<LongTermGoalMemoryCompactionProgress | null>(null)
+  const replans = shallowReactive(new Map<string, { streamId: string; goalId: string; message: ChatMessage }>())
+  const compactions = shallowReactive(new Map<string, LongTermGoalMemoryCompactionProgress>())
+  const streamingReplan = computed(() => replans.get(selectedLongTermGoalId.value || '') ?? null)
+  const memoryCompaction = computed(() => compactions.get(selectedLongTermGoalId.value || '') ?? null)
   const goalAutoOpenRunId = ref<string | null>(null)
 
   let listRequest = 0
@@ -196,8 +210,6 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     goalAutoOpenRunId.value = null
     streamingAdjust.value = goalId ? adjustments.get(goalId) ?? null : null
     streamingRun.value = null
-    streamingReplan.value = null
-    memoryCompaction.value = null
     if (goalId || !longTermGoalWorkspaceActive.value) creationDraft.value = null
   }, { flush: 'sync' })
 
@@ -216,7 +228,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     try {
       const goals = await window.electronAPI.listLongTermGoals()
       if (request !== listRequest || longTermGoals.value !== previous) return
-      longTermGoals.value = goals
+      longTermGoals.value = goals.map(goal => mergeGoalTitleState(goal))
       if (selectedLongTermGoalId.value && !longTermGoals.value.some(goal => goal.id === selectedLongTermGoalId.value)) {
         selectedLongTermGoalId.value = null
         longTermGoalSnapshot.value = null
@@ -300,7 +312,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
       speakerName: 'Bot',
       blocks: [createContentBlock('')]
     })
-    draft.stream = { userContent: normalizedSeed, message, ...(images.length ? { images } : {}) }
+    draft.stream = { streamId, userContent: normalizedSeed, message, ...(images.length ? { images } : {}) }
     const settings = chatSnapshot(options ?? draft.settings ?? {})
     delete settings.images
     delete settings.draftGoalId
@@ -313,17 +325,22 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     const result = await streamGoalConversation(message, streamId, () => window.electronAPI!.streamLongTermGoalCreate!(normalizedSeed, createOptions, streamId))
     if (!drafts.has(draft.id)) {
       // A discarded first turn may only now have received its host id.
-      if (result && !draft.goalId) await discardCreationDraft(draft, result.changeSet?.id || result.goal.id)
+      if (result && result !== 'stopped' && !draft.goalId) await discardCreationDraft(draft, result.changeSet?.id || result.goal.id)
       return
     }
     draft.stream = null
     draft.unread = creationDraft.value !== draft
     const userPayload = buildUserTurnPayload(normalizedSeed, images)
-    if (!result) {
+    if (result === 'stopped') {
+      draft.unread = false
+      draft.history.push({ role: 'user', ...userPayload }, { role: 'assistant', speakerName: 'Bot', content: t('chatUi.stoppedMessage') })
+      return
+    }
+    if (result) draft.goalId = result.goal.id
+    if (!result || streamError(message)) {
       draft.history.push({ role: 'user', ...userPayload }, message)
       return
     }
-    draft.goalId = result.goal.id
     if (result.proposal?.title) draft.title = result.proposal.title
 
     const finalContent = result.assistantTurn?.content || (typeof message.content === 'string' ? message.content : '')
@@ -415,7 +432,11 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
   }
 
   async function pauseLongTermGoal (goal: LongTermGoalDefinition): Promise<void> {
-    await setLongTermGoalStatus(goal, 'paused')
+    try {
+      await setLongTermGoalStatus(goal, 'paused')
+    } catch (error) {
+      if (selectedLongTermGoalId.value === goal.id) setBotError(error)
+    }
   }
 
   async function resumeLongTermGoal (goal: LongTermGoalDefinition): Promise<void> {
@@ -460,6 +481,10 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
       throw error
     }
     pendingGoalStatusOverrides.delete(goal.id)
+    if (saved.status !== 'active' && streamingRun.value?.goalId === goal.id) {
+      streamingRun.value = null
+      goalAutoOpenRunId.value = null
+    }
     longTermGoals.value = longTermGoals.value.map(item => item.id === saved.id ? mergeGoalTitleState(saved, item) : item)
     if (longTermGoalSnapshot.value?.goals.some(item => item.id === saved.id)) {
       longTermGoalSnapshot.value = {
@@ -477,6 +502,8 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     if (!window.electronAPI?.deleteLongTermGoal) return
     await window.electronAPI.deleteLongTermGoal(goalId)
     adjustments.delete(goalId)
+    replans.delete(goalId)
+    compactions.delete(goalId)
     replyIds.delete(goalId)
     replyErrors.delete(goalId)
     streamingConversationIds?.delete(botWorkspaceId(goalId))
@@ -503,7 +530,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
       await window.electronAPI.runLongTermGoalNow(goalId)
       await loadLongTermGoals()
       await loadLongTermGoalSnapshot(goalId)
-      if (selectedLongTermGoalId.value !== goalId) return
+      if (selectedLongTermGoalId.value !== goalId || !longTermGoals.value.some(item => item.id === goalId && item.status === 'active')) return
       const runningRun = longTermGoalSnapshot.value?.runs.find(run => run.goalId === goalId && run.status === 'running')
       if (runningRun) {
         if (!streamingRun.value) streamingRun.value = { goalId, run: runningRun }
@@ -520,20 +547,36 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     goalAutoOpenRunId.value = null
   }
 
-  async function streamGoalConversation<T = LongTermGoalMessageResult> (
+  const stoppingStreams = new Set<string>()
+  async function stopStream (streamId: string): Promise<void> {
+    if (stoppingStreams.has(streamId)) return
+    stoppingStreams.add(streamId)
+    try {
+      // Let the original request settle and release its listener and busy state.
+      if (!window.electronAPI?.stopLongTermGoalStream) throw new Error(t('chatUi.bot.stopUnavailable'))
+      await window.electronAPI.stopLongTermGoalStream(streamId)
+    } catch (error) {
+      const draft = creationDraft.value
+      if (draft?.stream?.streamId === streamId) draft.error = (error as Error).message
+      if (streamingAdjust.value?.streamId === streamId || streamingReplan.value?.streamId === streamId ||
+          memoryCompaction.value?.streamId === streamId) setBotError(error)
+    } finally {
+      stoppingStreams.delete(streamId)
+    }
+  }
+
+  async function stopLongTermGoalStream (kind: 'reply' | 'memory' = 'reply'): Promise<void> {
+    const stream = kind === 'memory' ? memoryCompaction.value : creationDraft.value?.stream ?? streamingAdjust.value ?? streamingReplan.value
+    if (stream) await stopStream(stream.streamId)
+  }
+
+  async function streamGoalConversation<T> (
     message: ChatMessage,
     streamId: string,
     invoke: () => Promise<T>
-  ): Promise<T | null> {
-    if (!window.electronAPI?.onLongTermGoalStreamEvent) {
-      try {
-        return await invoke()
-      } catch (error) {
-        setAssistantErrorState(message, (error as Error).message, getMessageTextContent)
-        return null
-      }
-    }
+  ): Promise<T | null | 'stopped'> {
     const toolRuns: ToolRun[] = []
+    const calls = new Map<string, ToolRun>()
     let thinkingAccum = ''
     let contentAccum = ''
     let pendingThinkingText = ''
@@ -576,18 +619,38 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
         flush()
       }, STREAM_RENDER_FLUSH_INTERVAL_MS)
     }
-    const ensureActiveToolRun = (name?: string) => {
-      const existing = findLastRunningToolRun(toolRuns, name) || findLastRunningToolRun(toolRuns)
-      if (existing) return existing
+    const startTool = (name?: string, callId?: string) => {
       const created = createToolRun(name || t('chatUi.toolStageRunning'))
       toolRuns.push(created)
-      syncToolRuns()
+      if (callId) calls.set(callId, created)
+      if (name) ensureBlocks(message).push(createToolBlock(created))
       return created
     }
 
-    const cleanup = window.electronAPI.onLongTermGoalStreamEvent(streamId, (event) => {
+    const finishTool = (tool: ToolRun, error?: string) => {
+      if (tool.status !== 'running') return
+      tool.status = error !== undefined ? 'failed' : 'completed'
+      if (error) tool.progress.push({ stage: t('chatUi.toolStageError'), detail: error })
+      tool.endedAt = Date.now()
+    }
+
+    const failStream = (error: string) => {
+      closeOpenThinkingBlocks(message)
+      for (const tool of toolRuns) finishTool(tool, error)
+      syncToolRuns()
+      setAssistantErrorState(message, error, getMessageTextContent)
+    }
+
+    const onEvent = (event: LongTermGoalStreamEvent) => {
       try {
-        if (event.type === 'thinking' && event.content) {
+        if (event.type === 'reset') {
+          // The provider discarded its partial text. Keep actual tool events.
+          clearTimer()
+          pendingThinkingText = pendingContentText = ''
+          thinkingAccum = contentAccum = ''
+          message.content = message.thinking = ''
+          message.blocks = ensureBlocks(message).filter(block => block.kind !== 'content' && block.kind !== 'thinking')
+        } else if (event.type === 'thinking' && event.content) {
           pendingThinkingText += event.content
           scheduleFlush()
         } else if (event.type === 'token' && event.content) {
@@ -595,22 +658,19 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
           scheduleFlush()
         } else if (event.type === 'tool_start' && event.name) {
           flush()
+          if (event.callId && calls.has(event.callId)) return
           hadToolSinceLastThinking = true
-          const toolRun = createToolRun(event.name)
-          toolRuns.push(toolRun)
-          ensureBlocks(message).push(createToolBlock(toolRun))
+          startTool(event.name, event.callId)
           syncToolRuns()
-        } else if (event.type === 'tool_end') {
+        } else if (event.type === 'tool_end' && event.name) {
           flush()
-          const toolRun = findLastRunningToolRun(toolRuns, event.name) || findLastRunningToolRun(toolRuns)
-          if (toolRun) {
-            toolRun.status = 'completed'
-            toolRun.endedAt = Date.now()
-            syncToolRuns()
-          }
+          // A missing start must not change a different concurrent call.
+          const tool = event.callId ? calls.get(event.callId) : findLastRunningToolRun(toolRuns, event.name)
+          finishTool(tool ?? startTool(event.name, event.callId), event.error)
+          syncToolRuns()
         } else if (event.type === 'progress' && event.stage) {
           flush()
-          const toolRun = ensureActiveToolRun()
+          const toolRun = findLastRunningToolRun(toolRuns, event.name) ?? startTool(event.name)
           toolRun.progress.push({ stage: event.stage, detail: event.detail })
           syncToolRuns()
         } else if (event.type === 'web_search_result' && event.query) {
@@ -622,12 +682,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
         } else if (event.type === 'done') {
           flush()
           closeOpenThinkingBlocks(message)
-          for (const toolRun of toolRuns) {
-            if (toolRun.status === 'running') {
-              toolRun.status = 'completed'
-              toolRun.endedAt = Date.now()
-            }
-          }
+          for (const tool of toolRuns) finishTool(tool)
           syncToolRuns()
           // service 在 done 里转发了剥离 JSON 元数据后的最终正文，直接覆盖流式累积的原始文本。
           if (event.message?.content) {
@@ -637,45 +692,41 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
           }
         } else if (event.type === 'error') {
           flush()
-          closeOpenThinkingBlocks(message)
-          const toolRun = findLastRunningToolRun(toolRuns)
-          if (toolRun) {
-            toolRun.status = 'failed'
-            toolRun.endedAt = Date.now()
-            toolRun.progress.push({ stage: t('chatUi.toolStageError'), detail: event.error })
-            syncToolRuns()
-          }
-          setAssistantErrorState(message, event.error || t('chatUi.streamFailedUnknown'), getMessageTextContent)
+          failStream(event.error || t('chatUi.streamFailedUnknown'))
         }
       } catch (err) {
         flush()
         console.error('[longTermGoal] stream event failed:', event, err)
       }
-    })
+    }
 
+    let cleanup: (() => void) | undefined
     try {
+      cleanup = window.electronAPI?.onLongTermGoalStreamEvent?.(streamId, onEvent)
       return await invoke()
     } catch (err) {
       flush()
-      setAssistantErrorState(message, (err as Error).message, getMessageTextContent)
+      if (wasStopped(err)) return 'stopped'
+      failStream((err as Error).message || t('chatUi.streamFailedUnknown'))
       return null
     } finally {
       flush()
-      cleanup()
+      cleanup?.()
     }
   }
 
   async function compactLongTermGoalMemory (goalId: string): Promise<void> {
-    if (!window.electronAPI?.compactLongTermGoalMemory) return
+    if (!window.electronAPI?.compactLongTermGoalMemory || compactions.get(goalId)?.status === 'running') return
     const streamId = generateId()
     let terminalEventReceived = false
-    memoryCompaction.value = {
+    compactions.set(goalId, {
+      streamId,
       goalId,
       status: 'running',
       stage: t('chatUi.goalMemoryCompactionPreparing'),
       detail: t('chatUi.goalMemoryCompactingDetail'),
       percent: 8
-    }
+    })
     const stageFloors: Record<string, number> = {
       '准备整理记忆': 12,
       'AI 分析记忆': 32,
@@ -688,34 +739,33 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
       '整理完成': 100
     }
     const updateRunningProgress = (stage?: string, detail?: string): void => {
-      if (selectedLongTermGoalId.value !== goalId) return
-      const current = memoryCompaction.value
-      const currentPercent = current?.goalId === goalId ? current.percent : 8
+      const current = compactions.get(goalId)
+      if (current?.streamId !== streamId || terminalEventReceived) return
       const nextPercent = Math.min(
         94,
-        Math.max(stage ? stageFloors[stage] || 0 : 0, currentPercent + 12)
+        Math.max(stage ? stageFloors[stage] || 0 : 0, current.percent + 12)
       )
-      memoryCompaction.value = {
-        goalId,
-        status: 'running',
-        stage: stage || current?.stage || t('chatUi.goalMemoryCompactionPreparing'),
-        detail: detail || current?.detail || t('chatUi.goalMemoryCompactingDetail'),
+      compactions.set(goalId, {
+        ...current,
+        stage: stage || current.stage,
+        detail: detail || current.detail,
         percent: nextPercent
-      }
+      })
     }
     const finishProgress = (status: LongTermGoalMemoryCompactionProgress['status'], error?: string): void => {
-      if (selectedLongTermGoalId.value !== goalId) return
+      if (compactions.get(goalId)?.streamId !== streamId) return
       terminalEventReceived = true
-      memoryCompaction.value = {
+      compactions.set(goalId, {
+        streamId,
         goalId,
         status,
         stage: status === 'failed' ? t('chatUi.goalMemoryCompactionFailed') : t('chatUi.goalMemoryCompactionDone'),
         detail: error || (status === 'failed' ? t('chatUi.streamFailedUnknown') : t('chatUi.goalMemoryCompactionDoneDetail')),
         error,
         percent: 100
-      }
+      })
     }
-    const unsubscribe = window.electronAPI.onLongTermGoalStreamEvent?.(streamId, (event) => {
+    const onEvent = (event: LongTermGoalStreamEvent) => {
       if (event.type === 'progress') {
         updateRunningProgress(event.stage, event.detail)
       } else if (event.type === 'done') {
@@ -723,23 +773,27 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
       } else if (event.type === 'error') {
         finishProgress('failed', event.error || t('chatUi.streamFailedUnknown'))
       }
-    })
+    }
+    let unsubscribe: (() => void) | undefined
     try {
+      unsubscribe = window.electronAPI.onLongTermGoalStreamEvent?.(streamId, onEvent)
       const snapshot = await window.electronAPI.compactLongTermGoalMemory(goalId, streamId)
       if (selectedLongTermGoalId.value === goalId) longTermGoalSnapshot.value = snapshot
       if (!terminalEventReceived) finishProgress('completed')
       await loadLongTermGoals()
       await loadLongTermGoalSnapshot(goalId)
     } catch (err) {
+      if (wasStopped(err)) {
+        if (compactions.get(goalId)?.streamId === streamId) compactions.delete(goalId)
+        return
+      }
       finishProgress('failed', (err as Error).message)
       console.error('[longTermGoal] memory compaction failed:', err)
     } finally {
       unsubscribe?.()
       window.setTimeout(() => {
-        const current = memoryCompaction.value
-        if (current?.goalId === goalId && current.status === 'completed') {
-          memoryCompaction.value = null
-        }
+        const current = compactions.get(goalId)
+        if (current?.streamId === streamId && current.status === 'completed') compactions.delete(goalId)
       }, 900)
     }
   }
@@ -763,7 +817,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
       speakerName: 'Bot',
       blocks: [createContentBlock('')]
     })
-    const adjustment = reactive({ userContent: content, message, ...(normalizedImages.length ? { images: normalizedImages } : {}) })
+    const adjustment = reactive({ streamId, userContent: content, message, ...(normalizedImages.length ? { images: normalizedImages } : {}) })
     adjustments.set(goalId, adjustment)
     replyIds.delete(goalId)
     replyErrors.delete(goalId)
@@ -773,27 +827,29 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
       botError.value = ''
       streamingAdjust.value = adjustment
     }
-    let result: LongTermGoalMessageResult | null = null
-    try {
-      result = await streamGoalConversation(message, streamId, () => normalizedImages.length
-        ? window.electronAPI!.streamLongTermGoalMessage!(goalId, content, streamId, normalizedImages)
-        : window.electronAPI!.streamLongTermGoalMessage!(goalId, content, streamId))
-    } catch (error) {
-      setAssistantErrorState(message, (error as Error).message, getMessageTextContent)
-    }
+    const result = await streamGoalConversation(message, streamId, () => normalizedImages.length
+      ? window.electronAPI!.streamLongTermGoalMessage!(goalId, content, streamId, normalizedImages)
+      : window.electronAPI!.streamLongTermGoalMessage!(goalId, content, streamId))
     if (adjustments.get(goalId) !== adjustment) return
     adjustments.delete(goalId)
     streamingConversationIds?.delete(id)
     if (streamingAdjust.value === adjustment) streamingAdjust.value = null
+    if (result === 'stopped') {
+      conversationResults?.set(id, { outcome: 'stopped', unread: false })
+      await loadLongTermGoalSnapshot(goalId)
+      return
+    }
     if (result) {
       longTermGoals.value = longTermGoals.value.map(item => item.id === result.goal.id ? mergeGoalTitleState(result.goal, item) : item)
       if (result.assistantTurn?.id) replyIds.set(goalId, result.assistantTurn.id)
-    } else {
-      const error = message.blocks?.findLast(block => block.kind === 'error')?.message || t('chatUi.streamFailedUnknown')
+    }
+    // A provider failure can still resolve the IPC with a persisted error turn.
+    const error = streamError(message) || (!result ? t('chatUi.streamFailedUnknown') : '')
+    if (error) {
       replyErrors.set(goalId, error)
       if (selectedLongTermGoalId.value === goalId) botError.value = error
     }
-    conversationResults?.set(id, { outcome: result ? 'completed' : 'failed', unread: true })
+    conversationResults?.set(id, { outcome: error ? 'failed' : 'completed', unread: true })
     await loadLongTermGoalSnapshot(goalId)
   }
 
@@ -844,6 +900,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
 
   async function discardCreationDraft (draft: BotCreationDraft, hostId = draft.pending?.changeSet.id || draft.goalId): Promise<void> {
     if (draft.confirming) return
+    if (draft.stream && drafts.has(draft.id)) void stopStream(draft.stream.streamId)
     if (hostId) {
       draft.confirming = true
       try {
@@ -874,7 +931,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
   }
 
   async function answerLongTermGoalIntervention (goalId: string, interventionId: string, answers: Array<{ questionId: string; selectedOption: string | null; customAnswer: string | null }>): Promise<void> {
-    if (!window.electronAPI?.answerLongTermGoalIntervention) return
+    if (!window.electronAPI?.answerLongTermGoalIntervention || replans.has(goalId)) return
     const streamId = generateId()
     const message = reactive<ChatMessage>({
       role: 'assistant',
@@ -882,57 +939,18 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
       speakerName: 'Bot',
       blocks: [createContentBlock('')]
     })
-    streamingReplan.value = { goalId, message }
-    const replan = streamingReplan.value
-
-    let thinkingAccum = ''
-    let contentAccum = ''
-    let pendingThinking = ''
-    let pendingContent = ''
-    let flushTimer: number | null = null
-    const flush = () => {
-      if (flushTimer != null) { window.clearTimeout(flushTimer); flushTimer = null }
-      if (pendingThinking) {
-        thinkingAccum += pendingThinking
-        message.thinking = thinkingAccum
-        ensureThinkingBlock(message).text = thinkingAccum
-        pendingThinking = ''
-      }
-      if (pendingContent) {
-        contentAccum += pendingContent
-        message.content = contentAccum
-        const block = ensureStreamingContentBlock(message)
-        const existing = typeof block.content === 'string' ? block.content : ''
-        block.content = existing + pendingContent
-        pendingContent = ''
-      }
-    }
-    const scheduleFlush = () => {
-      if (flushTimer != null) return
-      flushTimer = window.setTimeout(flush, STREAM_RENDER_FLUSH_INTERVAL_MS)
-    }
-    const unsubscribe = window.electronAPI.onLongTermGoalStreamEvent?.(streamId, (event) => {
-      if (event.type === 'thinking' && event.content) { pendingThinking += event.content; scheduleFlush() }
-      else if (event.type === 'token' && event.content) { pendingContent += event.content; scheduleFlush() }
-      else if (event.type === 'done') {
-        flush()
-        const finalContent = typeof event.message?.content === 'string' ? event.message.content : contentAccum
-        if (finalContent) {
-          message.content = finalContent
-          ensureStreamingContentBlock(message).content = finalContent
-        }
-      }
-    })
-
-    try {
-      const goal = await window.electronAPI.answerLongTermGoalIntervention(goalId, interventionId, answers, streamId)
-      flush()
+    replans.set(goalId, { streamId, goalId, message })
+    const goal = await streamGoalConversation(message, streamId, () =>
+      window.electronAPI!.answerLongTermGoalIntervention!(goalId, interventionId, answers, streamId))
+    if (replans.get(goalId)?.streamId !== streamId) return
+    replans.delete(goalId)
+    if (goal && goal !== 'stopped') {
       longTermGoals.value = longTermGoals.value.map(item => item.id === goal.id ? mergeGoalTitleState(goal, item) : item)
-      await loadLongTermGoalSnapshot(goalId)
-    } finally {
-      unsubscribe?.()
-      if (streamingReplan.value === replan) streamingReplan.value = null
     }
+    if (selectedLongTermGoalId.value === goalId && goal !== 'stopped') {
+      botError.value = streamError(message) || (!goal ? t('chatUi.streamFailedUnknown') : '')
+    }
+    await loadLongTermGoalSnapshot(goalId)
   }
 
   return {
@@ -961,6 +979,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     mergeGoalTitleState,
     openLongTermGoal,
     pauseLongTermGoal,
+    stopLongTermGoalStream,
     pendingCreationConfirm: computed(() => creationDraft.value?.pending ?? null),
     resetLongTermGoalCreation,
     reviseBotCreation,

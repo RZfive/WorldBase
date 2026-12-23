@@ -417,3 +417,26 @@ test('long progress, evidence, task and project history cannot expand the automa
     assert.ok(prompt.isWellFormed())
   }
 })
+
+test('stopping memory organization before the reply discards the proposed changes', async t => {
+  const ready = Promise.withResolvers()
+  const blocked = Promise.withResolvers()
+  const bot = manualFixture(t, async function * (messages, _progress, options) {
+    const [item] = JSON.parse(messages.at(-1).content.split('\n').at(-1))
+    await options.customTools[0].handler({ summary: 'update', memories: [
+      { ...item, content: 'uncommitted change', source_memory_ids: [item.id] }
+    ] })
+    ready.resolve(options.abortSignal)
+    await blocked.promise
+    yield { type: 'done' }
+  })
+  const before = bot.getSnapshot(goal.id).memories
+  const controller = new AbortController()
+  const result = bot.compactGoalMemoryWithAI(goal.id, undefined, controller.signal)
+  const signal = await ready.promise
+  controller.abort(new Error('stop compaction'))
+  await assert.rejects(result, /stop compaction/)
+  assert.equal(signal.aborted, true)
+  blocked.resolve()
+  assert.deepEqual(bot.getSnapshot(goal.id).memories, before)
+})

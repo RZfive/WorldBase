@@ -12,6 +12,7 @@ interface BotAskUserApi {
   listBotAskUserRequests?: () => Promise<BotAskUserPendingRequest[]>
   answerBotAskUserRequest?: (requestId: string, answers: BotAskUserAnswer[]) => Promise<{ ok: boolean; error?: string } | void>
   onBotAskUserRequest?: (callback: (request: BotAskUserPendingRequest) => void) => (() => void) | void
+  onBotAskUserRequestsChanged?: (callback: (requests: BotAskUserPendingRequest[]) => void) => (() => void) | void
   onBotAskUserCancelled?: (callback: (payload: { requestId: string }) => void) => (() => void) | void
 }
 
@@ -24,27 +25,35 @@ const { t } = useI18n()
 const requests = sharedChatPanelState.botAskUserRequests
 const drafts = reactive<Record<string, DraftAnswer>>({})
 const submitting = ref(false)
+const pausing = ref(false)
+const busy = computed(() => submitting.value || pausing.value)
 const error = ref('')
 const dialogRef = ref<HTMLElement | null>(null)
 
 let cleanupRequest: (() => void) | null = null
+let cleanupChanged: (() => void) | null = null
 let cleanupCancelled: (() => void) | null = null
 let alive = true
+let removedWhileLoading: Set<string> | null = null
 
 const current = computed<BotAskUserPendingRequest | null>(() => requests.value[0] || null)
 
 watch(() => current.value?.requestId, async requestId => {
+  // A cancellation event can advance the queue before the IPC settles.
+  submitting.value = pausing.value = false
+  error.value = ''
   if (!requestId) return
   await nextTick()
+  if (current.value?.requestId !== requestId) return
   const first = dialogRef.value?.querySelector<HTMLElement>(
     'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled])'
   )
   first?.focus()
-})
+}, { flush: 'sync' })
 
 const canSubmit = computed(() => {
   const request = current.value
-  if (!request || submitting.value) return false
+  if (!request || busy.value) return false
   return request.questions.every(question => {
     const draft = drafts[draftKey(request.requestId, question.id)]
     return Boolean(draft?.selectedOption) || Boolean(draft?.customAnswer.trim())
@@ -74,14 +83,14 @@ function customAnswer (requestId: string, questionId: string): string {
 }
 
 function pickOption (requestId: string, questionId: string, option: string): void {
-  if (submitting.value) return
+  if (busy.value) return
   const draft = ensureDraft(requestId, questionId)
   draft.selectedOption = option
   draft.customAnswer = ''
 }
 
 function updateCustom (requestId: string, questionId: string, value: string): void {
-  if (submitting.value) return
+  if (busy.value) return
   const draft = ensureDraft(requestId, questionId)
   draft.customAnswer = value
   if (value.trim().length > 0) draft.selectedOption = null
@@ -120,35 +129,56 @@ function enqueue (request: BotAskUserPendingRequest): void {
 
 function removeRequest (requestId: string): void {
   if (typeof requestId !== 'string' || !requestId) return
+  removedWhileLoading?.add(requestId)
   requests.value = requests.value.filter(item => item.requestId !== requestId)
   const prefix = `${requestId}:`
   for (const key of Object.keys(drafts)) {
     if (key.startsWith(prefix)) delete drafts[key]
   }
-  error.value = ''
 }
 
 async function load (): Promise<void> {
   const api = botApi()
   if (typeof api?.listBotAskUserRequests !== 'function') return
+  removedWhileLoading = new Set()
   try {
     const pending = await api.listBotAskUserRequests()
-    if (!alive || !Array.isArray(pending)) return
-    for (const request of pending) enqueue(request)
+    if (!alive || !removedWhileLoading || !Array.isArray(pending)) return
+    for (const request of pending) {
+      if (isRequest(request) && !removedWhileLoading.has(request.requestId)) enqueue(request)
+    }
   } catch {
     // The initial listing is best effort; live events still surface requests.
+  } finally {
+    removedWhileLoading = null
   }
 }
 
 onMounted(() => {
   const api = botApi()
-  if (typeof api?.onBotAskUserRequest === 'function') {
+  if (typeof api?.onBotAskUserRequestsChanged === 'function') {
+    try {
+      const cleanup = api.onBotAskUserRequestsChanged(pending => {
+        if (!alive || !Array.isArray(pending)) return
+        // Answers from other windows don't send a cancellation. The new
+        // snapshot also supersedes any in-flight initial list request.
+        removedWhileLoading = null
+        const ids = new Set(pending.filter(isRequest).map(request => request.requestId))
+        for (const request of requests.value) {
+          if (!ids.has(request.requestId)) removeRequest(request.requestId)
+        }
+        for (const request of pending) enqueue(request)
+      })
+      if (typeof cleanup === 'function') cleanupChanged = cleanup
+    } catch { /* ignore */ }
+  }
+  if (!cleanupChanged && typeof api?.onBotAskUserRequest === 'function') {
     try {
       const cleanup = api.onBotAskUserRequest(request => enqueue(request))
       if (typeof cleanup === 'function') cleanupRequest = cleanup
     } catch { /* ignore */ }
   }
-  if (typeof api?.onBotAskUserCancelled === 'function') {
+  if (!cleanupChanged && typeof api?.onBotAskUserCancelled === 'function') {
     try {
       const cleanup = api.onBotAskUserCancelled(payload => {
         if (payload && typeof payload.requestId === 'string') removeRequest(payload.requestId)
@@ -164,8 +194,13 @@ onBeforeUnmount(() => {
   requests.value = []
   const requestCleanup = cleanupRequest
   const cancelledCleanup = cleanupCancelled
+  const changedCleanup = cleanupChanged
   cleanupRequest = null
   cleanupCancelled = null
+  cleanupChanged = null
+  if (typeof changedCleanup === 'function') {
+    try { changedCleanup() } catch { /* ignore */ }
+  }
   if (typeof requestCleanup === 'function') {
     try { requestCleanup() } catch { /* ignore */ }
   }
@@ -173,6 +208,24 @@ onBeforeUnmount(() => {
     try { cancelledCleanup() } catch { /* ignore */ }
   }
 })
+
+async function pause (requestId: string): Promise<void> {
+  const request = current.value
+  if (!request?.goalId || request.requestId !== requestId || busy.value) return
+  pausing.value = true
+  error.value = ''
+  try {
+    if (!window.electronAPI?.setLongTermGoalStatus) throw new Error(t('chatUi.bot.stopUnavailable'))
+    await window.electronAPI.setLongTermGoalStatus(request.goalId, 'paused')
+    if (alive && current.value?.requestId === requestId) removeRequest(requestId)
+  } catch (cause) {
+    if (alive && current.value?.requestId === requestId) {
+      error.value = t('chatUi.bot.askUserPauseFailed', { error: cause instanceof Error ? cause.message : String(cause) })
+    }
+  } finally {
+    if (alive && current.value?.requestId === requestId) pausing.value = false
+  }
+}
 
 async function submit (): Promise<void> {
   const request = current.value
@@ -195,15 +248,17 @@ async function submit (): Promise<void> {
   error.value = ''
   try {
     const result = await api.answerBotAskUserRequest(request.requestId, answers)
+    if (!alive || current.value?.requestId !== request.requestId) return
     if (result && typeof result === 'object' && result.ok === false) {
       error.value = t('chatUi.bot.askUserSubmitFailed', { error: result.error || '' })
       return
     }
     removeRequest(request.requestId)
   } catch (cause) {
+    if (!alive || current.value?.requestId !== request.requestId) return
     error.value = t('chatUi.bot.askUserSubmitFailed', { error: cause instanceof Error ? cause.message : String(cause) })
   } finally {
-    submitting.value = false
+    if (alive && current.value?.requestId === request.requestId) submitting.value = false
   }
 }
 </script>
@@ -211,7 +266,7 @@ async function submit (): Promise<void> {
 <template>
   <UiPageTeleport v-if="current">
     <div class="bot-ask-backdrop">
-      <section ref="dialogRef" class="bot-ask-dialog" role="dialog" aria-modal="true" :aria-label="t('chatUi.bot.askUserTitle')">
+      <section :key="current.requestId" ref="dialogRef" class="bot-ask-dialog" role="dialog" aria-modal="true" :aria-label="t('chatUi.bot.askUserTitle')">
         <header>
           <div class="ask-head">
             <span class="ask-mark" aria-hidden="true"><UiIcon name="bot" /></span>
@@ -231,7 +286,7 @@ async function submit (): Promise<void> {
             <div v-if="question.options.length" class="options">
               <UiButton v-for="option in question.options" :key="option" type="button" variant="ghost" size="row"
                 class="option" :class="{ active: selectedOption(current.requestId, question.id) === option }"
-                :aria-pressed="selectedOption(current.requestId, question.id) === option" :disabled="submitting"
+                :aria-pressed="selectedOption(current.requestId, question.id) === option" :disabled="busy"
                 @click="pickOption(current.requestId, question.id, option)">
                 <span class="radio" aria-hidden="true"></span><span class="option-label">{{ option }}</span>
               </UiButton>
@@ -239,7 +294,7 @@ async function submit (): Promise<void> {
             <label class="custom">
               <small>{{ t('chatUi.bot.askUserCustom') }}</small>
               <UiInput as-child>
-                <input type="text" :value="customAnswer(current.requestId, question.id)" :disabled="submitting"
+                <input type="text" :value="customAnswer(current.requestId, question.id)" :disabled="busy"
                   :placeholder="t('chatUi.bot.askUserCustomPlaceholder')"
                   @input="updateCustom(current.requestId, question.id, ($event.target as HTMLInputElement).value)"
                   @keydown.enter.prevent="!$event.isComposing && submit()" />
@@ -249,6 +304,10 @@ async function submit (): Promise<void> {
         </div>
         <footer>
           <small v-if="error" role="alert">{{ error }}</small>
+          <UiButton v-if="current.goalId" type="button" variant="outline" size="sm" data-bot-pause :disabled="busy"
+            @click="$event.detail <= 1 && pause(current.requestId)">
+            <UiIcon name="pause" />{{ t('chatUi.bot.askUserPause') }}
+          </UiButton>
           <UiButton type="button" variant="default" size="sm" :disabled="!canSubmit" @click="submit">
             {{ t(submitting ? 'chatUi.bot.askUserSubmitting' : 'chatUi.bot.askUserSubmit') }}
           </UiButton>

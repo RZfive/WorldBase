@@ -13,6 +13,7 @@ import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiInput from '../../ui/input/Input.vue'
 import { useBotActionLabel } from '../panel/bot-display'
 import { botHistory, type BotHistoryEntry } from '../panel/bot-history'
+import { botRunStopped, botRunSummary } from '../panel/bot-report'
 
 const props = defineProps<{
   goal: LongTermGoalDefinition
@@ -90,6 +91,7 @@ function images (turn: LongTermGoalConversationTurn) {
 }
 function label (entry: BotHistoryEntry) {
   if (!entry.run) return t(entry.turns.length ? 'chatUi.botHistory.chat' : 'chatUi.botHistory.decisions')
+  if (botRunStopped(entry.run)) return t('chatUi.toolStageStopped')
   if (entry.run.status === 'failed') return t('chatUi.executionFailed')
   if (entry.review || entry.run.status === 'reviewing') return t('chatUi.dailyReview')
   return t(entry.run.status === 'running' ? 'chatUi.longTermGoalRunning' : 'chatUi.botReport.title')
@@ -103,7 +105,7 @@ function excerpt (entry: BotHistoryEntry) {
   const first = entry.turns[0]
   const summary = (scope.value === 'decisions' && decision ? decision.detail || decision.title : '') ||
     first?.content || (first?.images?.length ? t('chatUi.botHistory.attachment') : '') ||
-    run?.error || run?.progressSummary || run?.resultText || decision?.detail || decision?.title || label(entry)
+    botRunSummary(run) || run?.resultText || decision?.detail || decision?.title || label(entry)
   const query = needle.value
   if (!query) return { before: summary.slice(0, 180), match: '', after: '' }
   const tools = run?.toolRuns || entry.turns.flatMap(turn => turn.toolRuns || [])

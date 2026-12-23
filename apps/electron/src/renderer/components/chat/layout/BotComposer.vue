@@ -12,12 +12,14 @@ const props = defineProps<{
   draftKey?: string
   creating?: boolean
   busy?: boolean
+  streaming?: boolean
   saving?: boolean
   modelPicker?: InstanceType<typeof ChatInput>['$props']['modelPicker']
   authMode?: AIExecutionAuthMode
 }>()
 const emit = defineEmits<{
   send: [text: string, images?: string[]]
+  stop: []
   selectProviderModel: [selection: { providerId: string; model: string }]
   'update:reasoning-strength': [value: ReasoningChoice]
   'update:temperature': [value: number | null]
@@ -84,7 +86,7 @@ function send (): void {
   <ChatInput ref="editor" v-model="inputText" class="bot-composer" embedded attachments attachment-policy="bot"
     :placeholder="t(creating ? 'chatUi.botDesk.createPrompt' : 'chatUi.botDesk.askPrompt')"
     :input-label="t(creating ? 'chatUi.newLongTermGoal' : 'chatUi.quickAdjustGoal')"
-    :send-label="t('chatUi.botDesk.send')" :is-sending="busy" :send-disabled="picking || saving"
+    :send-label="t('chatUi.botDesk.send')" :is-loading="streaming" :is-sending="busy && !streaming" :send-disabled="picking || saving"
     :upload-feedback="uploadFeedback" :has-content="!!folders.length" :force-expanded="!!folders.length"
     :model-picker="modelPicker" :auth-mode="authMode ?? 'strict'" :auth-disabled="busy || saving"
     :auth-mode-hints="{ review: t('chatUi.bot.preferences.reviewAuthHint'), auto: t('chatUi.bot.preferences.autoAuthHint') }"
@@ -92,7 +94,7 @@ function send (): void {
     @update:reasoning-strength="emit('update:reasoning-strength', $event)"
     @update:temperature="emit('update:temperature', $event)"
     @update:auth-mode="emit('update:auth-mode', $event)"
-    @send="send">
+    @stop="emit('stop')" @send="send">
     <template #context>
       <div v-if="folders.length" class="folders">
         <UiButton v-for="path in folders" :key="path" type="button" size="xs" variant="secondary"

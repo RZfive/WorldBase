@@ -4,6 +4,8 @@ import type { BotAcceptanceCheck, BotAcceptanceRunResult } from './bot-acceptanc
 import type { BotCapabilityRequest } from './bot-capability-request-types.js'
 import type { BotExtraWorkspaceFolder } from './bot-workspace-extension-types.js'
 
+export const BOT_RUN_CANCELLED = 'Bot run cancelled'
+
 export type BotMemoryShareScope = 'agent' | 'project' | 'user'
 
 export type LongTermGoalStatus = 'active' | 'paused' | 'completed' | 'archived'
@@ -349,9 +351,10 @@ export interface LongTermGoalMessageResult {
 }
 
 export interface LongTermGoalStreamEvent {
-  type: 'thinking' | 'token' | 'tool_start' | 'tool_end' | 'progress' | 'web_search_result' | 'web_fetch_result' | 'done' | 'error'
+  type: 'thinking' | 'token' | 'reset' | 'tool_start' | 'tool_end' | 'progress' | 'web_search_result' | 'web_fetch_result' | 'done' | 'error'
   content?: string
   name?: string
+  callId?: string
   message?: { role?: string; content?: string }
   thinking?: string
   error?: string

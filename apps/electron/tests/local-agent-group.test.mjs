@@ -97,6 +97,59 @@ test('CLI model and effort overrides are used on fresh and resumed runs', () => 
   }
 })
 
+test('fresh and resumed local agents run normally with separate read-only tool restrictions', () => {
+  for (const session of [undefined, 'saved-session']) {
+    const claude = commandFor({ kind: 'claude' }, 'Read this', session, false, '/context').args
+    assert.equal(claude[claude.indexOf('--permission-mode') + 1], 'default')
+    assert.equal(claude[claude.indexOf('--tools') + 1], 'Read,Glob,Grep')
+    assert.ok(claude.includes('--strict-mcp-config'))
+    assert.equal(claude[claude.indexOf('--permission-prompts') + 1], 'none')
+    assert.equal(claude[claude.indexOf('--add-dir') + 1], '/context')
+    const open = commandFor({ kind: 'opencode' }, 'Read this', session, false).args
+    assert.equal(open[open.indexOf('--agent') + 1], 'build')
+    if (session) {
+      assert.equal(claude[claude.indexOf('--resume') + 1], session)
+      assert.equal(open[open.indexOf('--session') + 1], session)
+    }
+    const writable = commandFor({ kind: 'claude' }, 'Edit this', session, true).args
+    assert.equal(writable[writable.indexOf('--permission-mode') + 1], 'acceptEdits')
+    assert.ok(!writable.includes('--tools'))
+    assert.ok(!commandFor({ kind: 'opencode' }, 'Edit this', session, true).args.includes('--agent'))
+  }
+})
+
+test('OpenCode read-only runs restrict the normal agent without changing writable sessions or caller settings', async t => {
+  const original = process.env
+  const config = JSON.stringify({
+    model: 'local/model',
+    agent: { build: { temperature: 0.4, permission: { edit: 'allow', bash: 'allow' } }, reviewer: { mode: 'subagent' } }
+  })
+  process.env = { ...original, OPENCODE_CONFIG_CONTENT: config, OPENCODE_PERMISSION: '{"read":"allow"}' }
+  t.after(() => { process.env = original })
+  const { root, registry, writeCli } = createFixture(t)
+  writeCli('opencode', `
+printf '%s' "$OPENCODE_CONFIG_CONTENT" > active.json
+printf '%s' "$OPENCODE_PERMISSION" > permissions.json
+printf '%s\\n' '{"type":"text","part":{"text":"Done"}}'
+`)
+  const request = { groupId: 'review', agentId: 'local_cli_opencode', workspaceRoot: root, prompt: 'Check' }
+  await runLocalAgent({ ...request, allowWorkspaceWrites: false, contextDirectory: '/context' }, registry)
+  const active = JSON.parse(fs.readFileSync(path.join(root, 'active.json'), 'utf8'))
+  const permissions = JSON.parse(fs.readFileSync(path.join(root, 'permissions.json'), 'utf8'))
+  assert.deepEqual(active.agent.build.permission, permissions)
+  assert.equal(permissions['*'], 'deny')
+  for (const name of ['read', 'glob', 'grep', 'list']) assert.equal(permissions[name], 'allow')
+  for (const name of ['edit', 'bash', 'task']) assert.equal(permissions[name], 'deny')
+  assert.equal(permissions.external_directory['/context/*'], 'allow')
+  assert.equal(active.model, 'local/model')
+  assert.equal(active.agent.build.temperature, 0.4)
+  assert.equal(active.agent.reviewer.mode, 'subagent')
+  assert.equal(process.env.OPENCODE_CONFIG_CONTENT, config)
+  await runLocalAgent({ ...request, allowWorkspaceWrites: true }, registry)
+  assert.equal(fs.readFileSync(path.join(root, 'active.json'), 'utf8'), config)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'permissions.json'), 'utf8')), { read: 'allow' })
+})
+
 test('local Agent task continuity is stored per workspace and cleared with its session', context => {
   const { root, registry } = createFixture(context)
   const groupId = 'local-session-continuity'

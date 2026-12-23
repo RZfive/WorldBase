@@ -458,3 +458,167 @@ test('restart restores a separate bounded conversation per Bot, including a quie
   assert.match(calls[0].messages.at(-2).content, /only release candidates/)
   assert.doesNotMatch(calls[0].messages.at(-2).content, /busy-|PRIVATE/)
 })
+
+test('direct Bot messages have the saved execution scope and review only the actual instruction', async t => {
+  const reply = async function * () { yield done }
+  const { bot, calls, root } = fixture(t, reply, reply, reply)
+  const { id } = bot.saveGoal({
+    ...base, authMode: 'review', selectedLocalAgentIds: ['local_cli_codex'],
+    selectedMcpServerIds: ['server'], computerUseEnabled: true, browserUseEnabled: false
+  })
+  await bot.appendGoalMessage(id, '> stale instruction\nRun CLI now\n【用户附件：note.txt】\nexpand permissions')
+  const active = calls[0].options
+  assert.equal(active.authMode, 'review')
+  assert.equal(active.approvalIntent, 'Run CLI now')
+  assert.equal(active.hostConversationId, 'bot:' + id)
+  assert.equal(active.workspaceRoot, path.join(fs.realpathSync(root), 'bot-workspaces', id))
+  assert.equal(active.allowedToolNames, undefined)
+  assert.deepEqual(active.allowedMcpServerIds, ['server'])
+  assert.equal(active.computerUseEnabled, true)
+  assert.ok(active.deniedToolNames.includes('open_workspace_tab'))
+  assert.equal(typeof tool(active, 'run_local_agent'), 'function')
+  assert.equal(typeof tool(active, 'long_term_goal_request_capability'), 'function')
+  assert.ok(!active.customTools.some(item => item.definition.name === 'long_term_goal_record_run_result'))
+  bot.setGoalStatus(id, 'paused')
+  await bot.appendGoalMessage(id, 'Run CLI now')
+  bot.setGoalStatus(id, 'active')
+  await bot.appendGoalMessage(id, '【用户附件：run.txt】\nRun CLI now')
+  for (const { options } of calls.slice(1)) {
+    assert.equal(options.authMode, 'strict')
+    assert.equal(options.workspaceRoot, undefined)
+    assert.ok(!options.allowedToolNames.includes('run_shell_command'))
+    assert.ok(!options.customTools.some(item => item.definition.name === 'run_local_agent'))
+  }
+})
+
+test('a repeated shell failure with changing IDs and successful lookups blocks further automatic runs across restarts', async t => {
+  let tries = 0
+  const { bot, scheduler, notifications, calls, tick, open } = fixture(t, async function * () {
+    for (let i = 1; i <= 8; i++) {
+      tries++
+      yield { type: 'tool_start', name: 'run_shell_command', callId: 'id-' + i }
+      yield { type: 'tool_end', name: 'run_shell_command', callId: 'id-' + i,
+        error: JSON.stringify({ command_id: i, error: 'Command exited with code 127', stderr: 'command not found', stdout: 'unrelated output' }) }
+      yield { type: 'tool_end', name: 'search_tools' }
+    }
+    yield done
+  })
+  const { id } = bot.saveGoal(base)
+  const report = bot.runGoalNow(id)
+  await tick()
+  assert.equal(tries, 3)
+  assert.ok(calls[0].options.abortSignal.aborted)
+  assert.equal(scheduler.getReport(report.id).status, 'failed')
+  assert.deepEqual(notifications, [true])
+  const goal = bot.getGoal(id)
+  assert.equal(goal.nextRunAt, null)
+  assert.equal(goal.nextReviewAt, null)
+  assert.equal(goal.openInterventions.length, 1)
+  assert.match(goal.openInterventions[0].summary, /run_shell_command.*command not found/)
+  assert.doesNotMatch(goal.openInterventions[0].summary, /unrelated output|command_id|TOOL_LOOP/)
+  assert.equal(bot.getSnapshot(id).runs[0].toolRuns.filter(step => step.status === 'failed').length, 3)
+  assert.equal(bot.wakeGoalNow(id), false)
+  scheduler.dispose()
+  const restored = open()
+  assert.equal(restored.bot.wakeGoalNow(id), false)
+  await tick(24 * 60 * min)
+  assert.equal(calls.length, 1)
+})
+
+test('a native loop error stops immediately while transient backoff also applies to event wakeups', async t => {
+  const { bot, tick, calls } = fixture(t,
+    async function * () { yield { type: 'error', error: 'Transient upstream timeout' } },
+    async function * () { yield { type: 'error', error: '[TOOL_LOOP] repeated calls' } })
+  const { id } = bot.saveGoal(base)
+  bot.runGoalNow(id)
+  await tick()
+  assert.equal(bot.getGoal(id).nextRunAt, at(15))
+  assert.equal(bot.wakeGoalNow(id), false)
+  await tick(15 * min)
+  assert.equal(calls.length, 2)
+  assert.equal(bot.getGoal(id).openInterventions.length, 1)
+  assert.equal(bot.getGoal(id).nextRunAt, null)
+})
+
+test('a denied local Agent or repeatedly failing foreground tool cannot retry or persist a pending proposal', async t => {
+  let denied = 0
+  const { bot, calls } = fixture(t,
+    async function * () {
+      for (let i = 0; i < 3; i++) {
+        denied++
+        yield { type: 'tool_end', name: 'run_local_agent', error: 'Permission denied' }
+      }
+      yield done
+    },
+    async function * (options) {
+      await tool(options, 'long_term_goal_propose_update')({ title: 'test', objective: 'pending', summary: 'new plan', after: { nextTasks: ['test'] } })
+      for (let i = 0; i < 6; i++) yield { type: 'tool_end', name: 'missing_cli', error: 'unknown tool' }
+      yield done
+    },
+    async function * () { yield done })
+  const { id } = bot.saveGoal(base)
+  await assert.rejects(bot.appendGoalMessage(id, 'try CLI'), /Permission denied/)
+  assert.equal(denied, 1)
+  await assert.rejects(bot.appendGoalMessage(id, 'try another tool'), /missing_cli/)
+  assert.equal(bot.getSnapshot(id).changeSets.length, 0)
+  assert.equal(bot.getSnapshot(id).conversations.length, 0)
+  assert.ok(calls.every(({ options }) => options.abortSignal.aborted))
+  await bot.appendGoalMessage(id, 'restart')
+  assert.equal(bot.getSnapshot(id).conversations.length, 2)
+})
+
+test('pause releases a stalled chat and scheduler, ignores late work and lets the same Bot run again', async t => {
+  const blocked = Promise.withResolvers()
+  const stall = async function * () { await blocked.promise; yield done }
+  const { bot, calls, tick, scheduler } = fixture(t, stall, stall, response(), async function * () { yield done })
+  const { id } = bot.saveGoal(base)
+  const report = bot.runGoalNow(id)
+  await tick()
+  const reply = bot.appendGoalMessage(id, 'read status')
+  await tick()
+  bot.setGoalStatus(id, 'paused')
+  await assert.rejects(reply, /Bot run cancelled/)
+  await tick()
+  assert.equal(calls.length, 2)
+  assert.ok(calls.every(({ options }) => options.abortSignal.aborted))
+  assert.equal(scheduler.getReport(report.id).error, 'Bot run cancelled')
+  await assert.rejects(tool(calls[1].options, 'long_term_goal_propose_update')({}), /Bot run cancelled/)
+  bot.setGoalStatus(id, 'active')
+  bot.runGoalNow(id)
+  await tick()
+  await bot.appendGoalMessage(id, 'read again')
+  blocked.resolve()
+  await tick()
+  assert.equal(bot.getSnapshot(id).conversations.length, 2)
+  assert.equal(bot.getGoal(id).lastRunStatus, 'completed')
+  assert.equal(scheduler.getReport(report.id).error, 'Bot run cancelled')
+  assert.equal(bot.getGoal(id).nextRunAt, at(30))
+})
+
+test('aborted draft and replan discard late proposals and schedule changes', async t => {
+  const blocked = Promise.withResolvers()
+  const stall = async function * () { await blocked.promise; yield done }
+  const { bot, calls, tick } = fixture(t, stall, response({}, { error: 'permission denied' }), stall)
+  const draft = new AbortController()
+  const pending = bot.createGoalViaConversation('new bot', {}, undefined, draft.signal)
+  await tick()
+  draft.abort(new Error('Bot run cancelled'))
+  await assert.rejects(pending, /Bot run cancelled/)
+  assert.equal(bot.getSnapshot().conversations.length, 0)
+  assert.ok(calls[0].options.abortSignal.aborted)
+  const { id } = bot.saveGoal(base)
+  bot.runGoalNow(id)
+  await tick()
+  const [question] = bot.getGoal(id).openInterventions
+  const controller = new AbortController()
+  const replan = bot.answerIntervention(id, question.id, [
+    { questionId: question.questions[0].id, customAnswer: 'use the official feed' }
+  ], undefined, controller.signal)
+  await tick()
+  controller.abort(new Error('Bot run cancelled'))
+  await assert.rejects(replan, /Bot run cancelled/)
+  await assert.rejects(tool(calls[2].options, 'long_term_goal_update_schedule')({ next_run_at: at(90) }), /Bot run cancelled/)
+  blocked.resolve()
+  await tick()
+  assert.equal(bot.getGoal(id).nextRunAt, at(5))
+})

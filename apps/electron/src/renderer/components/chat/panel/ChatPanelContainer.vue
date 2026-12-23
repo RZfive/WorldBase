@@ -213,6 +213,7 @@ const {
   openAgentWorkspaceConversation,
   openGroupWorkspaceConversation,
   pauseLongTermGoal,
+  stopLongTermGoalStream,
   pendingFiles,
   pendingImages,
   planModeActive,
@@ -2800,6 +2801,7 @@ watch(
           @create="createLongTermGoal"
           @run-now="runLongTermGoalNow"
           @pause="pauseLongTermGoal"
+          @stop-stream="stopLongTermGoalStream"
           @resume="resumeLongTermGoal"
           @archive="archiveLongTermGoal"
           @delete-goal="deleteLongTermGoal"

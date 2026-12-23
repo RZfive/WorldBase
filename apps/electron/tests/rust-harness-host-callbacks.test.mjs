@@ -3250,6 +3250,66 @@ test('an aborted run reports the signal reason even when the stream ends aborted
   }, error => error === reason)
 })
 
+test('abort releases a stalled harness without waiting for a start or terminal frame', { timeout: 3000 }, async () => {
+  for (const stall of ['start', 'send', 'terminal']) {
+    const controller = new AbortController()
+    const reason = new Error('Bot stopped')
+    const stopped = []
+    const progress = []
+    let send
+    const client = {
+      ...createNativeToolClient(),
+      async start () {
+        if (stall === 'start') return await new Promise(() => {})
+      },
+      async stopSession (id) {
+        stopped.push(id)
+        throw new Error('Transport unavailable')
+      },
+      async chatStream (id, _conversation, _text, _options, onFrame) {
+        send = onFrame
+        if (stall === 'send') return await new Promise(() => {})
+        return { streamId: id }
+      }
+    }
+    const engine = new RustHarnessEngine({ client, services: createServices() })
+    const stream = engine.chatStream([{ role: 'user', content: 'run' }], stage => progress.push(stage), {
+      sessionId: stall, abortSignal: controller.signal
+    })
+    const next = stream.next()
+    await new Promise(resolve => setImmediate(resolve))
+    controller.abort(reason)
+    await assert.rejects(next, error => error === reason)
+    send?.({ kind: 'progress', stage: 'late' })
+    assert.deepEqual(progress, [])
+    assert.deepEqual(stopped, stall === 'start' ? [] : [stall])
+  }
+})
+
+test('failed Bot tools reach the scheduler as tool_end errors', async () => {
+  const errors = {
+    missing_cli: 'unknown tool: missing_cli',
+    run_local_agent: JSON.stringify({ error: 'CLI unavailable' }),
+    run_shell_command: JSON.stringify({ status: 'failed', exitCode: 127, error: 'Command exited with code 127' })
+  }
+  const client = {
+    ...createNativeToolClient(),
+    async chatStream (id, _conversation, _text, _options, onFrame) {
+      for (const [name, content] of Object.entries(errors)) {
+        onFrame({ kind: 'tool_result', name, content, isError: true })
+      }
+      onFrame({ kind: 'done' })
+      return { streamId: id }
+    }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const observed = {}
+  for await (const event of engine.chatStream([{ role: 'user', content: 'run' }])) {
+    if (event.type === 'tool_end') observed[event.name] = event.error
+  }
+  assert.deepEqual(observed, errors)
+})
+
 test('cancelled coding status keeps completed and blocked runs terminal', () => {
   const active = {
     phase: 'repair',

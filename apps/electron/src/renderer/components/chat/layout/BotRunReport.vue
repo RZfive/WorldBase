@@ -18,10 +18,10 @@ import { splitMarkdownWithMermaid } from '../mermaid'
 import { formatElapsedDuration } from '../message-utils'
 import { copyTextToClipboard, downloadDataUrlFile, downloadMarkdownFile, renderElementToPngDataUrl } from '../export-utils'
 import { botAgentName, useBotActionLabel } from '../panel/bot-display'
-import { layoutReportText, reportContent } from '../panel/bot-report'
+import { botRunStopped, layoutReportText, reportContent } from '../panel/bot-report'
 
-const props = defineProps<{ run: LongTermGoalRun; botTitle: string; review?: LongTermGoalDailyReview }>()
-const emit = defineEmits<{ close: []; openLink: [url: string]; openFilePath: [path: string] }>()
+const props = defineProps<{ run: LongTermGoalRun; botTitle: string; review?: LongTermGoalDailyReview; canPause?: boolean }>()
+const emit = defineEmits<{ close: []; pause: []; openLink: [url: string]; openFilePath: [path: string] }>()
 const { t, locale } = useI18n()
 const actionLabel = useBotActionLabel()
 const capture = ref<HTMLElement>()
@@ -42,9 +42,10 @@ watchPostEffect(() => {
   const reportId = visibleReceipt.value
   if (reportId) window.electronAPI?.desktopNotifications?.viewed({ kind: 'bot', id: props.run.goalId, reportId })
 })
-const failed = computed(() => props.run.status === 'failed')
+const stopped = computed(() => botRunStopped(props.run))
+const failed = computed(() => props.run.status === 'failed' && !stopped.value)
 const title = computed(() => t(props.review || props.run.status === 'reviewing' ? 'chatUi.botReport.review' : 'chatUi.botReport.title'))
-const state = computed(() => t(live.value ? 'chatUi.toolStageRunning' : failed.value ? 'chatUi.botReport.failure' : 'chatUi.longTermGoalCompleted'))
+const state = computed(() => t(stopped.value ? 'chatUi.toolStageStopped' : live.value ? 'chatUi.toolStageRunning' : failed.value ? 'chatUi.botReport.failure' : 'chatUi.longTermGoalCompleted'))
 const startTime = computed(() => {
   const date = new Date(props.run.startedAt)
   if (!Number.isFinite(+date)) return ''
@@ -169,13 +170,16 @@ async function exportResult (id: Action) {
       <template #title>{{ title }} · {{ botTitle }}</template>
       <div class="report-backdrop" @click.self="emit('close')">
         <UiDialogSurface>
-          <section class="bot-report" :class="{ live, failed }">
+          <section class="bot-report" :class="{ live, failed, stopped }">
             <header>
               <div class="heading">
                 <h2>{{ title }}</h2>
                 <span class="status" role="status">
-                  <UiIcon :name="live ? 'refresh' : failed ? 'alert' : 'check'" />{{ state }}
+                  <UiIcon :name="stopped ? 'pause' : live ? 'refresh' : failed ? 'alert' : 'check'" />{{ state }}
                 </span>
+                <UiButton v-if="live && canPause" type="button" variant="outline" size="xs" data-bot-pause @click="emit('pause')">
+                  <UiIcon name="pause" />{{ t('chatUi.pauseGoal') }}
+                </UiButton>
                 <UiButton type="button" variant="ghost" size="icon-sm" class="report-close"
                   :aria-label="t('common.close')" :title="t('common.close')" @click="emit('close')"><UiIcon name="x" /></UiButton>
               </div>
@@ -274,6 +278,7 @@ async function exportResult (id: Action) {
   display: flex; flex-direction: column; overflow: hidden;
 }
 .bot-report.live { --state-ink: var(--app-accent-strong); --state-fill: var(--app-accent-soft); }
+.bot-report.stopped { --state-ink: var(--app-text-muted); --state-fill: var(--app-panel-muted); }
 .bot-report.failed { --state-ink: var(--app-danger); --state-fill: color-mix(in srgb, var(--app-danger) 10%, transparent); }
 header { padding: 19px var(--inset) 17px; border-bottom: 1px solid var(--app-border); }
 .heading, .meta, .meta > *, .status, footer, summary, .note h3, .upcoming {

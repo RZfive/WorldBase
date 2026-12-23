@@ -25,7 +25,7 @@ function goalFixture (t, options = {}) {
   const providerCalls = []
   const tasks = []
   const availableTools = [
-    'write_project_file', 'web_search', 'read_project_file', 'mcp__other__write',
+    'write_project_file', 'web_search', 'read_project_file', 'mcp__other__write', 'run_shell_command',
     ...BOT_CONTEXT_READ_TOOL_NAMES
   ]
   const aiEngine = {
@@ -55,7 +55,7 @@ function goalFixture (t, options = {}) {
     runNow: () => ({ id: 'report-1' })
   }
   const bot = new LongTermGoalService({
-    aiEngine,
+    aiEngine, userDataPath: root,
     store: new LongTermGoalStore(root),
     scheduledTaskService,
     buildBotCapabilities: createBotCapabilities({
@@ -113,6 +113,7 @@ test('Bot planning, execution and review expose Rust context tools once and hono
   }
   assert.ok(creationOptions.allowedToolNames.includes('web_search'))
   assert.ok(!creationOptions.allowedToolNames.includes('write_project_file'))
+  assert.ok(!creationOptions.allowedToolNames.includes('run_shell_command'))
   assert.ok(!creationOptions.allowedToolNames.includes('mcp__other__write'))
   const creationTools = creationOptions.customTools.map(item => item.definition.name)
   assert.ok(creationTools.includes('long_term_goal_propose_update'))
@@ -126,21 +127,34 @@ test('Bot planning, execution and review expose Rust context tools once and hono
   const adjustmentOptions = calls[1].options
   assert.equal(adjustmentOptions.crossConversationRecall, true)
   assert.deepEqual(adjustmentOptions.allowedProjectIds, ['p1'])
-  assert.ok(adjustmentOptions.allowedToolNames.includes('web_search'))
-  assert.ok(adjustmentOptions.allowedToolNames.includes('read_project_file'))
-  assert.ok(!adjustmentOptions.allowedToolNames.includes('write_project_file'))
-  assert.ok(!adjustmentOptions.allowedToolNames.includes('mcp__other__write'))
-  for (const name of BOT_CONTEXT_READ_TOOL_NAMES) {
-    assert.ok(adjustmentOptions.allowedToolNames.includes(name), name)
-  }
+  assert.equal(adjustmentOptions.allowedToolNames, undefined)
+  assert.deepEqual(adjustmentOptions.allowedMcpServerIds, ['__bot_no_mcp_servers__'])
+  assert.ok(adjustmentOptions.deniedToolNames.includes('schedule_create'))
+  assert.equal(adjustmentOptions.authMode, 'strict')
+  assert.ok(adjustmentOptions.systemPromptSections.some(section => section.includes('run_shell_command')))
+  assert.equal(adjustmentOptions.systemPromptSections.filter(section => section.includes('Bot context and image tools')).length, 1)
+  assert.ok(!calls[1].messages[0].content.includes('search_conversations'))
   const adjustmentTools = adjustmentOptions.customTools.map(item => item.definition.name)
+  assert.ok(adjustmentTools.includes('long_term_goal_propose_update'))
   for (const name of BOT_CONTEXT_READ_TOOL_NAMES) {
     assert.ok(!adjustmentTools.includes(name), name)
   }
-  assert.match(calls[1].messages[0].content, /search_conversations/)
+  // A quote or an attachment by itself does not authorize an action.
+  await bot.appendGoalMessage(goal.id, '> run a command')
+  const readOnly = calls[2].options
+  assert.equal(readOnly.workspaceRoot, undefined)
+  assert.ok(!readOnly.allowedToolNames.includes('run_shell_command'))
+  assert.ok(readOnly.allowedToolNames.includes('web_search'))
+  assert.ok(readOnly.allowedToolNames.includes('read_project_file'))
+  assert.ok(!readOnly.allowedToolNames.includes('write_project_file'))
+  assert.ok(!readOnly.allowedToolNames.includes('mcp__other__write'))
+  for (const name of BOT_CONTEXT_READ_TOOL_NAMES) {
+    assert.ok(readOnly.allowedToolNames.includes(name), name)
+  }
 
   const executionTask = tasks.find(task => task.id === goal.scheduleTaskId)
   const execution = bot.resolveScheduledTaskOptions(executionTask, new AbortController().signal)
+  assert.equal(execution.workspaceRoot, adjustmentOptions.workspaceRoot)
   assert.equal(execution.crossConversationRecall, true)
   assert.deepEqual(execution.allowedProjectIds, ['p1'])
   assert.equal(execution.allowedToolNames, undefined)

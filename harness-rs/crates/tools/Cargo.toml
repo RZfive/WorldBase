@@ -48,5 +48,8 @@ wasmi = { version = "2.0.6", default-features = false, features = ["stable", "st
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 rquickjs = { version = "0.15.0", features = ["bindgen"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = { workspace = true }

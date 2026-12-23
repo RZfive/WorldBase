@@ -2,7 +2,7 @@ import { isSubagentProgress, subagentRoot } from '../../shared/subagents.js'
 import { generatedMediaKind } from '../../shared/generated-media.js'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { USER_ABORT_MESSAGE } from './abort-utils.js'
+import { USER_ABORT_MESSAGE, waitWithAbort } from './abort-utils.js'
 import { isComputerTool } from './computer-use-presentation.js'
 import { toolRunEventFromFrame } from './tool-run-summary.js'
 import type { ChatContentPart, ChatMessage, MessageContent, ToolDefinition } from './contracts.js'
@@ -128,7 +128,7 @@ export class RustHarnessEngine implements AIHarness {
   }
 
   async *chatStream (messages: ChatMessage[], onProgress?: ProgressCallback, options?: AIRequestOptions): AsyncGenerator<StreamEvent> {
-    await this.start()
+    await waitWithAbort(options?.abortSignal, () => this.start())
     if (options?.abortSignal?.aborted) {
       throw abortError(options.abortSignal)
     }
@@ -413,8 +413,17 @@ export class RustHarnessEngine implements AIHarness {
       const event = frameToStreamEvent(frame, assistantContent)
       if (event) emit(event)
     }
-    const onAbort = () => {
+    const stopSession = () => {
       void this.client.stopSession(sessionId).catch(() => {})
+    }
+    const onAbort = () => {
+      // A stalled transport may never acknowledge chat.abort or deliver done.
+      // Release this iterator now and let the client drain the native session.
+      if (!terminal) stopSession()
+      terminal = true
+      queue.length = 0
+      wake?.()
+      wake = null
     }
     options?.abortSignal?.addEventListener('abort', onAbort, { once: true })
 
@@ -469,7 +478,8 @@ export class RustHarnessEngine implements AIHarness {
       if (options?.abortSignal?.aborted) {
         throw abortError(options.abortSignal)
       }
-      await this.client.chatStream(sessionId, conversationId, textFromContent(pending.content), chatOptions, onFrame)
+      await waitWithAbort(options?.abortSignal, () =>
+        this.client.chatStream(sessionId, conversationId, textFromContent(pending.content), chatOptions, onFrame))
       started = true
 
       while (!terminal || queue.length > 0) {
@@ -488,7 +498,7 @@ export class RustHarnessEngine implements AIHarness {
       if (options?.abortSignal?.aborted) throw abortError(options.abortSignal)
       if (streamWasAborted) throw new Error(USER_ABORT_MESSAGE)
       if (streamError) throw streamError
-      await nativeSideEffects
+      await waitWithAbort(options?.abortSignal, () => nativeSideEffects)
       if (providerCallId) {
         options?.aiLogger?.logProviderCallSuccess(providerCallId, {
           message: { role: 'assistant', content: assistantContent }
@@ -508,7 +518,7 @@ export class RustHarnessEngine implements AIHarness {
       terminal = true
       queue.length = 0
       pendingProjectIds.clear()
-      if (abandoned) onAbort()
+      if (abandoned) stopSession()
     }
   }
 

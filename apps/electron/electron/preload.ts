@@ -1011,6 +1011,7 @@ export interface ElectronAPI {
   runLongTermGoalNow: (goalId: string) => Promise<ScheduledTaskRunReport>
   compactLongTermGoalMemory: (goalId: string, streamId?: string) => Promise<LongTermGoalSnapshot>
   sendLongTermGoalMessage: (goalId: string, content: string, images?: string[]) => Promise<LongTermGoalMessageResult>
+  stopLongTermGoalStream: (streamId: string) => Promise<boolean>
   streamLongTermGoalMessage: (goalId: string, content: string, streamId: string, images?: string[]) => Promise<LongTermGoalMessageResult>
   streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => Promise<LongTermGoalMessageResult>
   applyLongTermGoalChangeSet: (changeSetId: string, approvedRequestIds?: string[]) => Promise<LongTermGoalChangeSet>
@@ -1037,6 +1038,7 @@ export interface ElectronAPI {
   listBotAskUserRequests: () => Promise<BotAskUserPendingRequest[]>
   answerBotAskUserRequest: (requestId: string, answers: BotAskUserAnswer[]) => Promise<{ ok: boolean; error?: string }>
   onBotAskUserRequest: (callback: (request: BotAskUserPendingRequest) => void) => () => void
+  onBotAskUserRequestsChanged: (callback: (requests: BotAskUserPendingRequest[]) => void) => () => void
   onBotAskUserCancelled: (callback: (payload: { requestId: string }) => void) => () => void
 
   // Skills
@@ -1606,6 +1608,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   runLongTermGoalNow: (goalId: string) => ipcRenderer.invoke('longTermGoals:runNow', goalId),
   compactLongTermGoalMemory: (goalId: string, streamId?: string) => ipcRenderer.invoke('longTermGoals:compactMemory', goalId, streamId),
   sendLongTermGoalMessage: (goalId: string, content: string, images?: string[]) => ipcRenderer.invoke('longTermGoals:message', goalId, content, images),
+  stopLongTermGoalStream: (streamId: string) => ipcRenderer.invoke('longTermGoals:stopStream', streamId),
   streamLongTermGoalMessage: (goalId: string, content: string, streamId: string, images?: string[]) => ipcRenderer.invoke('longTermGoals:streamMessage', goalId, content, streamId, images),
   streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => ipcRenderer.invoke('longTermGoals:streamCreate', content, options, streamId),
   applyLongTermGoalChangeSet: (changeSetId: string, approvedRequestIds?: string[]) => ipcRenderer.invoke('longTermGoals:applyChangeSet', changeSetId, approvedRequestIds),
@@ -1666,6 +1669,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const handler = (_e: Electron.IpcRendererEvent, request: BotAskUserPendingRequest) => callback(request)
     ipcRenderer.on('botAskUser:request', handler)
     return () => { ipcRenderer.removeListener('botAskUser:request', handler) }
+  },
+  onBotAskUserRequestsChanged: (callback: (requests: BotAskUserPendingRequest[]) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, requests: BotAskUserPendingRequest[]) => callback(requests)
+    ipcRenderer.on('botAskUser:changed', handler)
+    return () => { ipcRenderer.removeListener('botAskUser:changed', handler) }
   },
   onBotAskUserCancelled: (callback: (payload: { requestId: string }) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, payload: { requestId: string }) => callback(payload)

@@ -1,9 +1,18 @@
-import type { LongTermGoalRun } from '../../../../shared/long-term-goal-types'
+import { BOT_RUN_CANCELLED, type LongTermGoalRun } from '../../../../shared/long-term-goal-types.js'
+
+// The scheduler persists both cancellations and errors as failed reports.
+export function botRunStopped (run?: LongTermGoalRun): boolean {
+  return run?.status === 'failed' && run.error === BOT_RUN_CANCELLED
+}
+
+export function botRunSummary (run?: LongTermGoalRun): string | undefined {
+  return botRunStopped(run) ? run?.progressSummary : run?.error?.trim() || run?.progressSummary
+}
 
 /** Keep the original Markdown for copying and export, without the scheduler payload. */
 export function reportContent (run: LongTermGoalRun): string {
   return run.resultText?.replace(/<!--\s*LONG_TERM_GOAL_RUN_METADATA\b[\s\S]*?(?:-->|$)/gi, '').trim() ||
-    run.error?.trim() || run.progressSummary?.trim() || ''
+    botRunSummary(run)?.trim() || ''
 }
 
 /** Older reports sometimes contain a single dense Chinese paragraph. Only

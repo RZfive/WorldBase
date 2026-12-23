@@ -27,6 +27,14 @@ test('Bot rail orders pending work and hides automatic wake times for paused and
   assert.deepEqual(state.scheduleRows, [])
 })
 
+test('the built-in shell is visible for active Bots without selecting local CLI agents', t => {
+  const active = { ...goal, browserUseEnabled: false, selectedLocalAgentIds: [] }
+  const { state, props } = rendererFixture(t).mount(Rail, { goal: active, runs: [] })
+  assert.deepEqual(state.tools.map(tool => tool.value), ['内置 Shell'])
+  props.goal = { ...active, status: 'paused' }
+  assert.deepEqual(state.tools, [])
+})
+
 test('Bot rail attributes accepted evidence to the matching verified run only and resets on goal switch', async t => {
   const run = { id: 'verified', goalId: goal.id, status: 'completed', verificationTool: 'read_file', evidence: ['result.txt'] }
   const { state, props } = rendererFixture(t).mount(Rail, {

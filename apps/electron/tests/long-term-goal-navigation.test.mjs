@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { reactive, ref } from 'vue'
+import { BOT_RUN_CANCELLED } from '../src/shared/long-term-goal-types.ts'
 import { createLongTermGoalState } from '../src/renderer/components/chat/panel/long-term-goal-state.ts'
 import { useConversationReadState } from '../src/renderer/components/chat/panel/conversation-results.ts'
 import { ensureSharedChatPanelLifecycleBindings } from '../src/renderer/components/chat/panel/lifecycle-bindings.ts'
@@ -42,6 +43,156 @@ function goalFixture (t, api) {
   })
   return { ...options, ...state, readingLatest }
 }
+
+function cancellableBotFixture (t) {
+  const calls = new Map()
+  const listeners = new Map()
+  const stops = []
+  function start (name, streamId) {
+    const deferred = Promise.withResolvers()
+    calls.set(name, { ...deferred, streamId })
+    return deferred.promise
+  }
+  const goals = goalFixture(t, {
+    streamLongTermGoalMessage: (id, _, streamId) => start(id, streamId),
+    streamLongTermGoalCreate: (seed, _, streamId) => start(seed, streamId),
+    compactLongTermGoalMemory: (_, streamId) => start('memory', streamId),
+    answerLongTermGoalIntervention: (_goal, _id, _answers, streamId) => start('replan', streamId),
+    onLongTermGoalStreamEvent (streamId, handler) {
+      listeners.set(streamId, handler)
+      return () => listeners.delete(streamId)
+    },
+    async stopLongTermGoalStream (streamId) {
+      stops.push(streamId)
+      const call = [...calls.values()].find(item => item.streamId === streamId)
+      assert.ok(call)
+      call.reject(new Error('Error invoking remote method: Error: ' + BOT_RUN_CANCELLED))
+      return true
+    }
+  })
+  return { goals, calls, listeners, stops }
+}
+
+test('stopping a Bot reply targets the visible stream, unregisters its events and allows an immediate new message', async t => {
+  const { goals, calls, listeners, stops } = cancellableBotFixture(t)
+  await goals.openLongTermGoal('a')
+  const first = goals.sendLongTermGoalMessage('a', 'Run CLI')
+  const id = calls.get('a').streamId
+  listeners.get(id)({ type: 'tool_start', name: 'run_shell_command' })
+  listeners.get(id)({ type: 'tool_end', name: 'run_shell_command', error: 'command failed' })
+  const tool = goals.streamingAdjust.value.message.toolRuns[0]
+  assert.equal(tool.status, 'failed')
+  assert.equal(tool.progress.at(-1).detail, 'command failed')
+  await goals.openLongTermGoal('b')
+  const second = goals.sendLongTermGoalMessage('b', 'Other')
+  await goals.openLongTermGoal('a')
+  assert.deepEqual(stops, [])
+  await Promise.all([goals.stopLongTermGoalStream('reply'), goals.stopLongTermGoalStream('reply'), first])
+  assert.deepEqual(stops, [id])
+  assert.deepEqual([...listeners.keys()], [calls.get('b').streamId])
+  assert.equal(goals.streamingAdjust.value, null)
+  assert.deepEqual([...goals.streamingConversationIds], ['bot:b'])
+  assert.deepEqual(goals.conversationResults.get('bot:a'), { outcome: 'stopped', unread: false })
+  assert.equal(goals.botError.value, '')
+  const retry = goals.sendLongTermGoalMessage('a', 'New question')
+  assert.notEqual(calls.get('a').streamId, id)
+  calls.get('a').resolve({ goal: { id: 'a' }, assistantTurn: { id: 'new' } })
+  calls.get('b').resolve({ goal: { id: 'b' }, assistantTurn: { id: 'other' } })
+  await Promise.all([retry, second])
+  assert.equal(listeners.size, 0)
+  assert.equal(goals.streamingConversationIds.size, 0)
+})
+
+test('a stopped Bot draft keeps user input without a failed badge, and deleting another active draft cancels only its own stream', async t => {
+  const { goals, calls, listeners, stops } = cancellableBotFixture(t)
+  goals.startLongTermGoalCreation()
+  const first = goals.createLongTermGoal('first')
+  const firstId = goals.creationDraft.value.id
+  goals.startLongTermGoalCreation()
+  const next = goals.createLongTermGoal('second')
+  await goals.deleteLongTermGoal(firstId)
+  await first
+  assert.equal(goals.streamingCreate.value.userContent, 'second')
+  await goals.stopLongTermGoalStream('reply')
+  await next
+  assert.deepEqual(stops, [calls.get('first').streamId, calls.get('second').streamId])
+  assert.equal(goals.streamingCreate.value, null)
+  assert.equal(goals.draftSidebarItems.value.length, 1)
+  assert.equal(goals.draftSidebarItems.value[0].outcome, undefined)
+  assert.deepEqual(goals.createConversationHistory.value.map(row => row.content), ['second', 'chatUi.stoppedMessage'])
+  assert.equal(listeners.size, 0)
+})
+
+test('parallel CLI tools and out-of-order tool results stay distinct, including a persisted error response', async t => {
+  const { goals, calls, listeners } = cancellableBotFixture(t)
+  await goals.openLongTermGoal('a')
+  const reply = goals.sendLongTermGoalMessage('a', 'Check both')
+  const send = listeners.get(calls.get('a').streamId)
+  send({ type: 'token', content: 'Stale text' })
+  send({ type: 'tool_start', name: 'run_shell_command', callId: 'first' })
+  send({ type: 'token', content: 'Unflushed text' })
+  send({ type: 'reset' })
+  send({ type: 'tool_start', name: 'run_shell_command', callId: 'second' })
+  send({ type: 'tool_end', name: 'run_shell_command', callId: 'first', error: 'command failed' })
+  send({ type: 'tool_end', name: 'get_command_status', error: 'unavailable' })
+  const message = goals.streamingAdjust.value.message
+  assert.equal(message.content, '')
+  assert.deepEqual(message.blocks.map(block => block.kind), ['tool', 'tool', 'tool'])
+  assert.deepEqual(message.toolRuns.map(tool => [tool.name, tool.status]), [
+    ['run_shell_command', 'failed'], ['run_shell_command', 'running'], ['get_command_status', 'failed']
+  ])
+  send({ type: 'error', error: 'Provider failed' })
+  calls.get('a').resolve({ goal: { id: 'a' }, assistantTurn: { id: 'error', content: 'Provider failed' } })
+  await reply
+  assert.equal(message.toolRuns[1].status, 'failed')
+  assert.equal(goals.conversationResults.get('bot:a').outcome, 'failed')
+  assert.equal(goals.botError.value, 'Provider failed')
+})
+
+test('a replan and memory compaction remain separately stoppable after returning to a Bot', async t => {
+  const { goals, calls, listeners, stops } = cancellableBotFixture(t)
+  await goals.openLongTermGoal('a')
+  const decision = goals.answerLongTermGoalIntervention('a', 'question', [])
+  const memory = goals.compactLongTermGoalMemory('a')
+  await goals.openLongTermGoal('b')
+  await goals.stopLongTermGoalStream('reply')
+  await goals.stopLongTermGoalStream('memory')
+  assert.deepEqual(stops, [])
+  await goals.openLongTermGoal('a')
+  assert.equal(goals.streamingReplan.value.goalId, 'a')
+  assert.equal(goals.memoryCompaction.value.status, 'running')
+  await goals.stopLongTermGoalStream('memory')
+  await memory
+  assert.equal(goals.memoryCompaction.value, null)
+  assert.equal(goals.streamingReplan.value.goalId, 'a')
+  await goals.stopLongTermGoalStream('reply')
+  await decision
+  assert.equal(goals.streamingReplan.value, null)
+  assert.deepEqual(stops, [calls.get('memory').streamId, calls.get('replan').streamId])
+  assert.equal(listeners.size, 0)
+  assert.equal(goals.botError.value, '')
+})
+
+test('pausing while manual startup is still resolving prevents a stale progress event from reopening the report', async t => {
+  const start = Promise.withResolvers()
+  const goal = { id: 'a', status: 'active', openInterventions: [] }
+  const run = { id: 'job', goalId: 'a', status: 'running' }
+  const goals = goalFixture(t, {
+    runLongTermGoalNow: () => start.promise,
+    setLongTermGoalStatus: async (id, status) => ({ ...goal, id, status }),
+    getLongTermGoalSnapshot: async id => ({ ...snapshot(id), runs: [run] })
+  })
+  goals.longTermGoals.value = [goal]
+  await goals.openLongTermGoal('a')
+  const starting = goals.runLongTermGoalNow('a')
+  goals.streamingRun.value = { goalId: 'a', run }
+  await goals.pauseLongTermGoal(goal)
+  start.resolve()
+  await starting
+  assert.equal(goals.streamingRun.value, null)
+  assert.equal(goals.goalAutoOpenRunId.value, null)
+  assert.equal(goals.longTermGoals.value[0].status, 'paused')
+})
 
 test('Bot replies survive navigation, stay scoped to one desk and wait for the matching snapshot', async t => {
   const first = Promise.withResolvers()

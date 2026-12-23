@@ -49,7 +49,8 @@ export async function embedBotMemoryTexts (
   config: MemoryEmbeddingRuntimeConfig,
   texts: string[],
   kind: 'query' | 'document',
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<number[][]> {
   if (texts.length === 0) return []
   const url = getEmbeddingsUrl(config.baseUrl)
@@ -64,6 +65,8 @@ export async function embedBotMemoryTexts (
   const results: number[][] = []
   let dimension: number | null = null
   for (let start = 0; start < inputs.length; start += BATCH_SIZE) {
+    signal?.throwIfAborted()
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     const batch = inputs.slice(start, start + BATCH_SIZE)
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`
@@ -71,7 +74,7 @@ export async function embedBotMemoryTexts (
       method: 'POST',
       headers,
       body: JSON.stringify({ model: config.modelId, input: batch }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout
     })
     const ok = typeof response.ok === 'boolean'
       ? response.ok

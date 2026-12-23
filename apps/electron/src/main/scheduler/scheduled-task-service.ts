@@ -3,7 +3,9 @@ import crypto from 'node:crypto'
 import { type BrowserWindow } from 'electron'
 import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
 import type { AIConfigInput, AIExecutionEngine, AIRequestOptions, ProgressEvent } from '../ai-harness/types.js'
-import type { LongTermGoalDefinition } from '../../shared/long-term-goal-types.js'
+import { waitWithAbort } from '../ai-harness/abort-utils.js'
+import { BotRun, toolErrorSummary } from '../long-term-goals/bot-run.js'
+import { BOT_RUN_CANCELLED, type LongTermGoalDefinition } from '../../shared/long-term-goal-types.js'
 import { t } from '../i18n/main-i18n.js'
 import { focusMainWindow, isNotificationSupported, showAppNotification } from '../notifications.js'
 import type { SkillStore } from '../settings/skill-store.js'
@@ -27,7 +29,7 @@ interface ScheduledTaskServiceOptions {
   resolveTaskPrompt?: (task: ScheduledTaskDefinition) => string | undefined | Promise<string | undefined>
   resolveTaskOptions?: (task: ScheduledTaskDefinition, signal: AbortSignal) => AIRequestOptions | undefined | Promise<AIRequestOptions | undefined>
   /** Optional async preparation before prompt/options resolution (e.g. Bot semantic memory recall). */
-  prepareTask?: (task: ScheduledTaskDefinition) => void | Promise<void>
+  prepareTask?: (task: ScheduledTaskDefinition, signal: AbortSignal) => void | Promise<void>
   /** The execution and review of a Bot must serialize even though their schedule IDs differ. */
   resolveTaskGroup?: (task: ScheduledTaskDefinition) => string | undefined
   resolveBotForNotification?: (groupId: string) => LongTermGoalDefinition | null | undefined
@@ -51,7 +53,7 @@ interface ScheduledTaskListOptions {
 
 const MAX_REPORT_HISTORY = 200
 const REPORT_SUMMARY_MAX_LENGTH = 180
-export const BOT_RUN_CANCELLED = 'Bot run cancelled'
+export { BOT_RUN_CANCELLED }
 export const BOT_RUN_INTERRUPTED = 'Bot run interrupted'
 
 /** Keep in sync with worldbase_scheduler::is_bot_task, including older migrated titles. */
@@ -838,6 +840,8 @@ export class ScheduledTaskService {
     const controller = new AbortController()
     const { signal } = controller
     const isBot = isBotTask(task)
+    const run = isBot ? new BotRun(signal) : undefined
+    const executionSignal = run?.signal ?? signal
     this.clearTaskTimer(taskId)
     this.runningTasks.set(taskId, { controller, group, reportId })
     this.updateTask(taskId, (currentTask) => ({
@@ -857,7 +861,7 @@ export class ScheduledTaskService {
       toolName?: string,
       toolFailed?: boolean
     ) => {
-      if (signal.aborted || this.runningTasks.get(taskId)?.reportId !== reportId) return
+      if (executionSignal.aborted || this.runningTasks.get(taskId)?.reportId !== reportId) return
       const entry: ScheduledTaskProgressEntry = {
         at: new Date().toISOString(),
         stage,
@@ -958,24 +962,23 @@ export class ScheduledTaskService {
         .map(skillId => this.options.skillStore?.getPromptContent(skillId) || '')
         .filter(Boolean)
 
-      if (this.options.prepareTask) await this.options.prepareTask(task)
-      signal.throwIfAborted()
-      const resolvedPrompt = await this.options.resolveTaskPrompt?.(task)
-      const taskOptions = await this.options.resolveTaskOptions?.(task, signal)
+      if (this.options.prepareTask) await waitWithAbort(executionSignal, () => this.options.prepareTask?.(task, executionSignal))
+      const resolvedPrompt = await waitWithAbort(executionSignal, () => this.options.resolveTaskPrompt?.(task))
+      const taskOptions = await waitWithAbort(executionSignal, () => this.options.resolveTaskOptions?.(task, executionSignal))
       // Never replay a saved Bot prompt if its owner disappeared. It may
       // describe an outdated objective and would lack the Bot's tool policy.
       if (isBot && ((this.options.resolveTaskPrompt && !resolvedPrompt) ||
           (this.options.resolveTaskOptions && !taskOptions))) {
         throw new Error('Bot context unavailable')
       }
-      const aiEngine = await this.getAiEngine()
+      const aiEngine = await waitWithAbort(executionSignal, () => this.getAiEngine())
       signal.throwIfAborted()
       // Only the live goal's execution options can opt a Bot into managed
       // approval. A saved scheduler tool policy cannot grant Bot permissions.
       const authMode = isBot
         ? normalizeAuthMode(taskOptions?.approvalIntent === undefined ? undefined : taskOptions.authMode)
         : taskOptions?.authMode || 'auto'
-      for await (const event of aiEngine.chatStream([
+      const events = aiEngine.chatStream([
         { role: 'user', content: resolvedPrompt || task.prompt }
       ], onProgress, {
         providerConfig: this.options.resolveProviderConfig?.(task),
@@ -988,9 +991,10 @@ export class ScheduledTaskService {
         ...taskOptions,
         authMode,
         getAuthMode: isBot ? undefined : taskOptions?.getAuthMode,
-        abortSignal: signal,
+        abortSignal: executionSignal,
         autoApprovePermissions: !isBot && task.toolPolicy === 'autoApprove'
-      })) {
+      })
+      for await (const event of run ? run.stream(events) : events) {
         signal.throwIfAborted()
         if (event.type === 'error') throw new Error(event.error || t('mainDialog.scheduledTaskFailedSummary'))
         if (event.type === 'thinking' && event.content) {
@@ -1017,7 +1021,8 @@ export class ScheduledTaskService {
           }
           appendProgress(
             t(event.error !== undefined ? 'mainDialog.scheduledTaskFailedSummary' : 'mainDialog.scheduledTaskToolEndStage'),
-            event.error || event.name, 'tool_end', event.name, event.error !== undefined
+            (isBot && event.error ? toolErrorSummary(event.error) : event.error) || event.name,
+            'tool_end', event.name, event.error !== undefined
           )
         }
         if (event.type === 'done') {

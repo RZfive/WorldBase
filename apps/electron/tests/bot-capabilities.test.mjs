@@ -8,6 +8,7 @@ import { RustHarnessEngine } from '../src/main/ai-harness/rust-harness-engine.ts
 import { LocalAgentRegistry } from '../src/main/local-agents/registry.ts'
 import { runLocalAgent } from '../src/main/local-agents/runtime.ts'
 import { createBotCapabilities } from '../src/main/long-term-goals/bot-capabilities.ts'
+import { ensureBotWorkspace } from '../src/main/long-term-goals/bot-workspace-fs.ts'
 import { botWorkspaceId, isBotWorkspaceId } from '../src/shared/bot-workspace.ts'
 import { createScopedWorkspaces } from '../src/renderer/components/workspace/scoped-workspaces.ts'
 import { createBotPageViewer } from '../src/renderer/components/workspace/bot-pages.ts'
@@ -74,14 +75,32 @@ test('legacy goals get strict browser tools, no implicit desktop or local CLI gr
   assert.ok(!locked.deniedToolNames.includes('fetch_webpage'))
 })
 
+test('native shell is independent of Agent delegation and follows the selected approval mode', () => {
+  const build = createBotCapabilities({ userDataPath: os.tmpdir(), webPolicy })
+  for (const authMode of ['strict', 'review', 'auto']) {
+    const options = build({ id: 'shell', authMode, browserUseEnabled: false })
+    assert.equal(options.authMode, authMode)
+    assert.deepEqual(options.customTools, [])
+    for (const name of ['run_shell_command', 'get_command_status']) {
+      assert.ok(options.systemPromptSections.some(section => section.includes(name)))
+      assert.ok(!options.deniedToolNames.includes(name))
+    }
+  }
+})
+
 test('CLI subprocess runs only approved IDs read-only, reuses a session within one run and isolates Bots', posixOnly, async t => {
   const { root, bin, registry, build } = cliFixture(t, `
 /bin/cat > prompt.txt
+if [ "$(/usr/bin/basename "$PWD")" = "research" ]; then
+  [ "$(/bin/cat evidence.txt)" = "Evidence from the Bot workspace" ] || exit 21
+fi
 printf '%s\\n' "$@" >> args.txt
 printf '{"type":"thread.started","thread_id":"%s"}\\n' "$(/usr/bin/basename "$PWD")"
 echo '{"type":"item.completed","item":{"type":"command_execution","command":"review checks"}}'
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"Draft ready"}}'
 `)
+  const first = ensureBotWorkspace(root, goal.id)
+  fs.writeFileSync(path.join(first, 'evidence.txt'), 'Evidence from the Bot workspace')
   const { customTools } = build(goal)
   const discovered = await tool(customTools, 'discover_local_agents')({})
   assert.deepEqual(discovered, { agents: [{ agentId, name: 'Codex CLI', version: 'test CLI' }] })
@@ -92,8 +111,8 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"Draft read
   const result = await run({ agentId, task: 'Review evidence', workspaceRoot: root, allowWorkspaceWrites: true }, (stage, detail) => events.push({ stage, detail }))
   assert.deepEqual(result, { agentId, text: 'Draft ready' })
   assert.ok(events.some(row => row.stage === agentId && row.detail.includes('review checks')))
-  const workspaceBase = path.join(root, 'room-workspaces')
-  const first = path.join(workspaceBase, fs.readdirSync(workspaceBase)[0])
+  const workspaceBase = path.join(root, 'bot-workspaces')
+  assert.equal(fs.existsSync(path.join(root, 'room-workspaces')), false)
   const session = registry.getSession(botWorkspaceId(goal.id), agentId, first)
   assert.equal(session.sessionId, path.basename(first))
   assert.equal(registry.getSession(goal.id, agentId, first), null)
@@ -105,6 +124,16 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"Draft read
   await tool(build({ ...goal, id: '../other' }).customTools, 'run_local_agent')({ agentId, task: 'Other' })
   assert.equal(fs.readdirSync(workspaceBase).length, 2)
   assert.equal(fs.existsSync(path.join(bin, 'claude.probed')), false)
+})
+
+test('Agent delegation rechecks the managed Bot directory before each assignment', posixOnly, async t => {
+  const { root, build } = cliFixture(t, 'echo unexpected > invoked')
+  const run = tool(build(goal).customTools, 'run_local_agent')
+  const redirected = path.join(root, 'bot-workspaces', goal.id)
+  fs.mkdirSync(path.dirname(redirected))
+  fs.symlinkSync(root, redirected)
+  await assert.rejects(run({ agentId, task: 'Read the file' }), /resolves outside/)
+  assert.equal(fs.existsSync(path.join(root, 'invoked')), false)
 })
 
 test('localAgentWriteEnabled controls CLI sandbox write access and prompt wording', posixOnly, async t => {
@@ -120,7 +149,7 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
   assert.ok(writable.systemPromptSections.some(section => section.includes('allowed to write only inside this Bot')))
   assert.ok(writable.customTools.find(item => item.definition.name === 'run_local_agent').definition.description.includes('writable working directory'))
   await tool(writable.customTools, 'run_local_agent')({ agentId, task: 'Write assignment' })
-  const base = path.join(root, 'room-workspaces')
+  const base = path.join(root, 'bot-workspaces')
   const snapshots = fs.readdirSync(base).map(name => {
     const dir = path.join(base, name)
     return {
@@ -173,7 +202,7 @@ test('Bot runs start fresh in the same CLI directory after a restart, without ch
   const { root, registry, build } = sessionFixture(t)
   const run = tool(build(goal).customTools, 'run_local_agent')
   assert.equal((await run({ agentId, task: 'obsolete context' })).text, 'new')
-  const workspaceBase = path.join(root, 'room-workspaces')
+  const workspaceBase = path.join(root, 'bot-workspaces')
   const cwd = path.join(workspaceBase, fs.readdirSync(workspaceBase)[0])
   const old = registry.getSession(botWorkspaceId(goal.id), agentId, cwd)
   const room = { groupId: goal.id, agentId, workspaceRoot: cwd, allowWorkspaceWrites: false, prompt: 'room' }

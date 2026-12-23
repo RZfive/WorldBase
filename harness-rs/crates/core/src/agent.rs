@@ -2454,6 +2454,19 @@ mod tests {
         context: ChatRunContext,
         provider_id: Option<String>,
     ) -> Vec<EventKind> {
+        let events = collect_protocol_chat(hub, conversation_id, context, provider_id).await;
+        if let Some(EventKind::Error { message }) = events.last() {
+            panic!("protocol test run failed: {message}");
+        }
+        events
+    }
+
+    async fn collect_protocol_chat(
+        hub: Arc<Hub>,
+        conversation_id: &str,
+        context: ChatRunContext,
+        provider_id: Option<String>,
+    ) -> Vec<EventKind> {
         let mut receiver = hub.event_tx.subscribe();
         let run = start_chat(
             hub.clone(),
@@ -2478,9 +2491,6 @@ mod tests {
                 }
                 let terminal =
                     matches!(frame.kind, EventKind::Done { .. } | EventKind::Error { .. });
-                if let EventKind::Error { message } = &frame.kind {
-                    panic!("protocol test run failed: {message}");
-                }
                 events.push(frame.kind);
                 if terminal {
                     break;
@@ -3026,6 +3036,60 @@ mod tests {
             is_error,
             images: vec![],
         }
+    }
+
+    #[tokio::test]
+    async fn repeated_tool_errors_stop_even_when_every_call_id_changes() {
+        let mut turns: Vec<_> = (0..MAX_DUPLICATE_ITERATIONS)
+            .map(|i| tool_turn(&format!("call-{i}"), "missing_cli", json!({"task":"test"})))
+            .collect();
+        turns.push(finish_turn());
+        let (hub, provider, workspace, id) = protocol_test_hub(turns);
+        let events = collect_protocol_chat(hub.clone(), &id, ChatRunContext::default(), None).await;
+        assert_eq!(provider.requests().len(), MAX_DUPLICATE_ITERATIONS);
+        let results = tool_result_order(&events);
+        assert_eq!(results.len(), MAX_DUPLICATE_ITERATIONS);
+        assert!(results.iter().all(|(_, failed)| *failed));
+        assert!(matches!(events.last(), Some(EventKind::Error { message })
+            if message.starts_with("[TOOL_LOOP]") && message.contains("missing_cli")));
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
+    fn tool_loop_matches_failures_without_masking_changed_evidence_or_live_polls() {
+        let fingerprint = |id: &str, name: &str, args, result: serde_json::Value, failed| {
+            tool_iteration_fingerprint(
+                &[(id.into(), name.into(), args)],
+                &[tool_execution(id, name, &result.to_string(), failed)],
+            )
+        };
+        let shell = |id: &str, command: &str, stderr: &str| {
+            fingerprint(
+                id,
+                "run_shell_command",
+                json!({ "command": command }),
+                json!({ "command_id": id, "pid": id, "started_at": id, "exitCode": 127, "stderr": stderr }),
+                true,
+            )
+        };
+        let failed = shell("1", "cli", "missing");
+        assert!(failed.is_some());
+        assert_eq!(failed, shell("2", "cli", "missing"));
+        assert_ne!(failed, shell("3", "cli", "different"));
+        assert_ne!(failed, shell("4", "cli --help", "missing"));
+
+        let poll = |status| {
+            fingerprint(
+                "1",
+                "get_command_status",
+                json!({ "command_id": "task" }),
+                json!({ "status": status }),
+                false,
+            )
+        };
+        assert!(poll("running").is_none());
+        assert!(poll("completed").is_some());
     }
 
     #[test]
@@ -8843,6 +8907,61 @@ struct RunToolExecution {
     images: Vec<String>,
 }
 
+// IDs correlate a request with its reply, but change on every provider turn.
+// Only compare the ordered operations and observations the model can act on.
+fn tool_iteration_fingerprint(
+    calls: &[(String, String, serde_json::Value)],
+    results: &[RunToolExecution],
+) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    if results.len() != calls.len() || results.is_empty() {
+        return None;
+    }
+    let mut fingerprint = DefaultHasher::new();
+    let mut only_polling = true;
+    for ((_, name, input), result) in calls.iter().zip(results) {
+        // Background work can legitimately take several unchanged status polls.
+        only_polling &= !result.is_error
+            && matches!(
+                name.as_str(),
+                "get_command_status"
+                    | "get_workspace_command_status"
+                    | "get_project_command_status"
+                    | "get_task_status"
+            )
+            && serde_json::from_str::<serde_json::Value>(&result.content)
+                .is_ok_and(|value| matches!(value["status"].as_str(), Some("running" | "queued")));
+        (name, input, result.is_error, &result.images).hash(&mut fingerprint);
+        if result.is_error
+            && matches!(
+                name.as_str(),
+                "run_shell_command" | "run_workspace_command" | "run_project_command"
+            )
+        {
+            // The shell assigns a fresh process and receipt to each attempt.
+            // Keep the actual command, exit code, diagnostics and both streams.
+            if let Ok(serde_json::Value::Object(mut receipt)) =
+                serde_json::from_str(&result.content)
+            {
+                for key in [
+                    "command_id",
+                    "pid",
+                    "created_at",
+                    "started_at",
+                    "completed_at",
+                ] {
+                    receipt.remove(key);
+                }
+                serde_json::Value::Object(receipt).hash(&mut fingerprint);
+                continue;
+            }
+        }
+        result.content.hash(&mut fingerprint);
+    }
+    (!only_polling).then(|| fingerprint.finish())
+}
+
 fn queues_room_handoff(execution: &RunToolExecution) -> bool {
     if execution.is_error
         || !matches!(
@@ -9682,7 +9801,7 @@ async fn run_chat_inner(
 
     // Every `break` below emits a terminal frame and assigns `result`.
     let result: std::result::Result<String, anyhow::Error>;
-    let mut last_iteration_fingerprint: Option<String> = None;
+    let mut last_iteration_fingerprint = None;
     let mut duplicate_iterations = 0usize;
     let mut path_correction: Option<[LlmMessage; 2]> = None;
     let mut finish_task_state = FinishTaskState::default();
@@ -11168,7 +11287,9 @@ async fn run_chat_inner(
 
         // Published results and LLM tool-result blocks always use the original
         // assistant turn order, even when dependency planning reordered writes.
-        for execution in into_call_order(executions) {
+        let executions = into_call_order(executions);
+        let fingerprint = tool_iteration_fingerprint(&iteration_calls, &executions);
+        for execution in executions {
             publish(
                 &hub,
                 &channel,
@@ -11319,21 +11440,19 @@ async fn run_chat_inner(
             break;
         }
 
-        // Match Electron's loop detector: identical tool calls with identical
-        // results for several consecutive turns indicate an agent loop rather
-        // than useful progress.  Hashing is unnecessary here because the
-        // serialized payload is bounded by the provider/tool result limits.
-        let fingerprint =
-            serde_json::to_string(&(iteration_calls, &tool_results_for_llm)).unwrap_or_default();
-        if last_iteration_fingerprint.as_deref() == Some(fingerprint.as_str()) {
+        if fingerprint.is_some() && last_iteration_fingerprint == fingerprint {
             duplicate_iterations += 1;
         } else {
-            last_iteration_fingerprint = Some(fingerprint);
-            duplicate_iterations = 1;
+            last_iteration_fingerprint = fingerprint;
+            duplicate_iterations = usize::from(fingerprint.is_some());
         }
-        if duplicate_iterations >= MAX_DUPLICATE_ITERATIONS && steering.try_finish() {
+        if duplicate_iterations >= MAX_DUPLICATE_ITERATIONS
+            && !abort.is_cancelled()
+            && steering.try_finish()
+        {
+            let tool = take_chars(&iteration_calls[0].1, 100);
             let message = format!(
-                "agent repeated the same tool calls and results for {duplicate_iterations} consecutive iterations"
+                "[TOOL_LOOP] 工具调用和结果连续 {duplicate_iterations} 轮未变化，已停止本轮执行（{tool}）。"
             );
             publish(
                 &hub,
