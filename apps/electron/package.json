@@ -1,7 +1,7 @@
 {
   "name": "the-world",
   "productName": "WorldBase",
-  "version": "1.7.23",
+  "version": "1.7.24",
   "description": "AI-powered project generator and manager",
   "license": "Apache-2.0",
   "repository": {
