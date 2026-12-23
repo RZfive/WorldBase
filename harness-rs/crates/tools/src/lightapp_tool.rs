@@ -258,10 +258,6 @@ impl ApplicationCapabilityProvider for LightAppProvider {
         _: &CallContext,
         services: &ToolServices,
     ) -> Result<CapabilityResult> {
-        ensure!(
-            !services.plan_mode_active() || !capability.side_effects,
-            "action blocked in plan mode"
-        );
         let result = invoke(
             &services.store,
             &self.id,

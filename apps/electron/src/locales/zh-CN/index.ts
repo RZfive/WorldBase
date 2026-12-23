@@ -1486,8 +1486,6 @@ const zhCN = {
       readTerminal: '查看终端',
       writeTerminal: '操作终端',
       selectMode: '选择工作模式',
-      enterPlan: '进入计划模式',
-      exitPlan: '退出计划模式',
       updateTodo: '更新待办',
       readTodo: '查看待办',
       findTools: '查找工具',
@@ -1700,7 +1698,6 @@ const zhCN = {
       denied: '本次操作未获批准。',
       uncertain: '操作可能已部分执行。请先查看屏幕，确认结果后再继续。',
       x11Required: '当前需要 X11 桌面环境，暂不支持 Wayland。',
-      planMode: '请先退出规划模式，再使用电脑操作。',
       failed: '未能完成电脑操作。请检查系统权限和屏幕状态。'
     },
     botActions: {
@@ -3805,8 +3802,6 @@ const zhCN = {
       weComBotWebhookLabel: '群机器人 Webhook',
       toolDescriptionRunSkill: '执行一个预定义的 Skill。Skills 包含领域专家知识和工作流程，能帮助你更好地完成特定类型的任务。',
       toolDescriptionListSkills: '列出所有可用的 Skills 及其描述和参数信息。',
-      toolDescriptionEnterPlanMode: '进入规划模式。在此模式下只能读取和搜索代码，制定修改计划。',
-      toolDescriptionExitPlanMode: '退出规划模式，开始按计划执行修改。',
       toolDescriptionAskUser: '当必须由用户做决定时，向用户集中提出一个或多个澄清问题。',
       toolDescriptionGenerateImage: '批量文生图任务，会加入绘制工作台任务队列并按并发设置执行。',
       toolDescriptionEditImage: '批量图片编辑任务，会加入绘制工作台任务队列并按并发设置执行。',

@@ -50,7 +50,6 @@ test('legacy goals get strict browser tools, no implicit desktop or local CLI gr
   assert.equal(defaults.authMode, 'strict')
   assert.equal(defaults.computerUseEnabled, false)
   assert.equal(defaults.inheritActiveSkills, false)
-  assert.equal(defaults.planModeActive, false)
   assert.equal(defaults.codingMode, false)
   const workspaceSection = defaults.systemPromptSections.find(section => section.includes('## Bot workspace'))
   assert.ok(workspaceSection)
@@ -345,7 +344,6 @@ test('Rust adapter receives Bot capabilities, routes its tabs and reads through 
         assert.equal(options.authMode, 'strict')
         assert.equal(options.autoApprovePermissions, false)
         assert.equal(options.computerUseEnabled, true)
-        assert.equal(options.planModeActive, false)
         assert.equal(options.crossConversationRecall, true)
         assert.deepEqual(options.allowedProjectIds, [])
         assert.deepEqual(options.activeSkillContents, ['Bot skill'])
@@ -376,7 +374,6 @@ test('Rust adapter receives Bot capabilities, routes its tabs and reads through 
     }
   })
   engine.setActiveSkills(['Foreign chat skill'])
-  engine.setPlanMode(true)
   const build = createBotCapabilities({ registry: {}, userDataPath: os.tmpdir(), webPolicy })
   await engine.chat([{ role: 'user', content: 'Check' }], {
     ...build({ ...goal, computerUseEnabled: true }),

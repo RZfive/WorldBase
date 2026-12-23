@@ -69,7 +69,6 @@ async function streamResult (
     providerConfig: { ...provider, enableThinking: false },
     abortSignal: signal,
     authMode: 'strict',
-    planModeActive: false,
     codingMode: false,
     persistentReasoning: false,
     workspaceRoot: null,

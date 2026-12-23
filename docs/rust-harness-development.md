@@ -48,7 +48,6 @@ impl Tool for ExampleTool {
 ### 工具必须同时检查
 
 - **权限**：默认策略、参数敏感规则和宿主确认是否一致；`electronNative` 不是安全标记。
-- **Plan 模式**：mutation 工具必须加入 Rust 的 Plan guard；若经过 Electron host，还要保持 Electron 侧防线一致。
 - **取消**：长任务和 host request 必须监听 `ToolServices.abort`，停止后不能继续写入或再次启动进程。
 - **能力过滤**：`domain`、握手 capabilities、移动白名单和 MCP allow-list 都要覆盖。
 - **结果大小**：大文本/二进制走既有分页、artifact 或 tool-result storage，不直接塞入事件帧。

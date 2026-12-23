@@ -27,7 +27,7 @@ use worldbase_coding::{
 };
 use worldbase_protocol::event::{EventFrame, EventKind, StreamChannel};
 use worldbase_protocol::types::{
-    Capabilities, CapabilityAvailability, CapabilityRisk, ChatContentPart, ChatMessage,
+    Capabilities, CapabilityAvailability, ChatContentPart, ChatMessage,
     ChatRunContext, ImageUrl as ProtocolImageUrl, Role, SubagentMode, ToolCallRecord,
     ToolDescriptor, ToolResultRecord, ToolVisibility,
 };
@@ -1717,7 +1717,7 @@ fn static_system_prompt_sections(
     if let Some(section) = local_app_capabilities_prompt(&tools) {
         sections.push(section);
     }
-    if tools.has("select_work_mode") && !context.coding_mode && !context.plan_mode_active {
+    if tools.has("select_work_mode") && !context.coding_mode {
         sections.push(work_mode_selection_prompt());
     }
     if tools.has("read_active_terminal") {
@@ -2145,22 +2145,7 @@ fn system_prompt(
         ));
     }
 
-    if context.plan_mode_active {
-        let tools = PromptToolContext { tools: llm_tools };
-        let exit_rule = if tools.has("exit_plan_mode") {
-            " When the plan is ready, call `exit_plan_mode` with its required summary and steps."
-        } else {
-            " Return the completed plan without attempting a mutation."
-        };
-        sections.push(format!(
-            "## Plan mode active\n- Inspect only. Write and execution tools may be temporarily hidden during planning.{exit_rule} After approval and exit, use the restored tools or discover the actions you need. Do not direct the user to create a project manually."
-        ));
-    }
-
-    if context.coding_mode
-        && !context.plan_mode_active
-        && llm_tools.iter().any(|tool| tool.name == "coding_verify")
-    {
+    if context.coding_mode && llm_tools.iter().any(|tool| tool.name == "coding_verify") {
         sections.push(coding_mode_prompt());
         if let Some(root) = coding_workspace_root(hub, context) {
             match detect_profile(&root) {
@@ -4776,16 +4761,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn computer_use_requires_opt_in_on_each_chat_run_and_respects_plan_mode() {
+    async fn computer_use_requires_opt_in_on_each_chat_run() {
         let (hub, provider, workspace, id) = protocol_test_hub(vec![finish_turn(); 3]);
-        let cases = [(true, false), (false, false), (true, true)];
-        for (computer_use_enabled, plan_mode_active) in cases {
+        for computer_use_enabled in [true, false, true] {
             run_protocol_chat_with_context(
                 hub.clone(),
                 &id,
                 ChatRunContext {
                     computer_use_enabled,
-                    plan_mode_active,
                     ..Default::default()
                 },
             )
@@ -4796,7 +4779,7 @@ mod tests {
         for name in ["computer_observe", "computer_action"] {
             assert!(has_tool(&requests[0], name));
             assert!(!has_tool(&requests[1], name));
-            assert!(!has_tool(&requests[2], name));
+            assert!(has_tool(&requests[2], name));
         }
         drop(hub);
         std::fs::remove_dir_all(workspace).unwrap();
@@ -4953,14 +4936,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_exit_and_mode_changes_update_guidance_without_synthetic_history() {
+    async fn work_mode_changes_update_guidance_without_synthetic_history() {
         let (hub, provider, workspace, id) = protocol_test_hub(vec![
-            tool_turn("plan", "enter_plan_mode", json!({"goal":"inspect"})),
-            tool_turn(
-                "exit",
-                "exit_plan_mode",
-                json!({"plan_summary":"ok","steps":[{"title":"inspect"}]}),
-            ),
             tool_turn("document", "select_work_mode", json!({"mode":"document"})),
             tool_turn("code", "select_work_mode", json!({"mode":"coding"})),
             finish_turn(),
@@ -4975,21 +4952,19 @@ mod tests {
         )
         .await;
         let r = provider.requests();
-        assert_eq!(r.len(), 5);
+        assert_eq!(r.len(), 3);
+        for request in &r {
+            assert!(!has_tool(request, "enter_plan_mode"));
+            assert!(!has_tool(request, "exit_plan_mode"));
+            assert!(has_tool(request, "write_workspace_file"));
+        }
         assert!(has_tool(&r[0], "read_workspace_file"));
-        assert!(has_tool(&r[0], "write_workspace_file"));
         assert!(!has_tool(&r[0], "create_project"));
-        assert!(has_tool(&r[1], "exit_plan_mode"));
-        assert!(!has_tool(&r[1], "write_workspace_file"));
-        assert!(r[1].system.contains("## Plan mode active"));
-        assert!(has_tool(&r[2], "write_workspace_file"));
-        assert_eq!(r[2].system, r[0].system);
-        assert_eq!(json!(r[2].tools), json!(r[0].tools));
-        assert!(!has_tool(&r[2], "doc_draft"));
-        assert!(has_tool(&r[3], "doc_draft"));
-        assert!(has_tool(&r[4], "coding_verify"));
-        assert_eq!(r[4].system.matches("## Coding mode").count(), 1);
-        assert!(r[4]
+        assert!(!has_tool(&r[0], "doc_draft"));
+        assert!(has_tool(&r[1], "doc_draft"));
+        assert!(has_tool(&r[2], "coding_verify"));
+        assert_eq!(r[2].system.matches("## Coding mode").count(), 1);
+        assert!(r[2]
             .messages
             .iter()
             .all(|m| !m.text_view().contains("## Coding mode")));
@@ -7066,41 +7041,6 @@ mod tests {
     }
 
     #[test]
-    fn manage_plugins_plan_mode_blocks_execution_and_mutations_only() {
-        for action in ["list", "get", "validate"] {
-            let input = serde_json::json!({ "action": action });
-            assert!(
-                !blocked_by_plan_mode(true, "manage_plugins", &input),
-                "{action} should be allowed in plan mode"
-            );
-        }
-        for action in ["save", "delete", "set_enabled", "set_config", "test"] {
-            let input = serde_json::json!({ "action": action });
-            assert!(
-                blocked_by_plan_mode(true, "manage_plugins", &input),
-                "{action} should be blocked in plan mode"
-            );
-        }
-        // Missing or unknown actions are treated conservatively while planning.
-        assert!(blocked_by_plan_mode(
-            true,
-            "manage_plugins",
-            &serde_json::json!({})
-        ));
-        assert!(blocked_by_plan_mode(
-            true,
-            "manage_plugins",
-            &serde_json::json!({ "action": "unknown" })
-        ));
-        // Inactive plan mode never blocks.
-        assert!(!blocked_by_plan_mode(
-            false,
-            "manage_plugins",
-            &serde_json::json!({ "action": "save" })
-        ));
-    }
-
-    #[test]
     fn manage_plugins_policy_falls_back_to_ask_for_execution_and_mutations() {
         let temp = tempfile::tempdir().unwrap();
         let store = worldbase_memory::Store::open(&temp.path().join("app.sqlite")).unwrap();
@@ -7521,30 +7461,14 @@ fn tool_allowed_in_catalog(name: &str, policy: &RunToolPolicy) -> bool {
     name == "search_tools" || tool_allowed_for_run(name, policy)
 }
 
-fn capability_writes(risk: Option<CapabilityRisk>) -> bool {
-    risk.is_some_and(|risk| risk != CapabilityRisk::Read)
-}
-
 fn tools_meta_from_snapshot(
     snapshot: &crate::application::RunCatalogSnapshot,
-    services: &worldbase_tools::ToolServices,
     previous: &[LlmTool],
 ) -> Vec<LlmTool> {
-    // Planning changes the model projection only. The live execution guard
-    // still enforces the restriction for a stale or batched tool call.
-    let planning = services.plan_mode_active();
     let mut tools = Vec::with_capacity(snapshot.entries.len() + 1);
     let mut resident = 0;
     for entry in &snapshot.entries {
         let tool = &entry.descriptor;
-        let visible = match tool.name.as_str() {
-            "enter_plan_mode" => !planning,
-            "exit_plan_mode" => planning,
-            name => services.is_tool_allowed_in_plan_mode(name),
-        };
-        if !visible || (planning && capability_writes(tool.risk)) {
-            continue;
-        }
         if entry.visibility == ToolVisibility::AlwaysOn {
             resident += 1;
         }
@@ -9124,21 +9048,6 @@ fn scaffold_tool_project_id(
     }
 }
 
-/// Plan mode blocks configuration mutations while allowing read-only
-/// inspection through the same tools.
-fn blocked_by_plan_mode(plan_mode_active: bool, name: &str, input: &serde_json::Value) -> bool {
-    plan_mode_active
-        && ((name == "calibrate_models" && input["action"] != "inspect")
-            || (name == "manage_providers" && input["action"] != "list")
-            // `manage_plugins` mutates plugin files/state and `test` executes
-            // plugin Lua (offline and live). Only pure reads pass planning.
-            || (name == "manage_plugins"
-                && !matches!(
-                    input["action"].as_str(),
-                    Some("list" | "get" | "validate")
-                )))
-}
-
 async fn execute_tool_for_run(
     hub: &Arc<Hub>,
     services: &worldbase_tools::ToolServices,
@@ -9170,13 +9079,6 @@ async fn execute_tool_for_run(
         ))
     } else if let Some(error) = tool_input_errors.get(&call_id) {
         Err(anyhow::anyhow!(error.clone()))
-    } else if !services.is_tool_allowed_in_plan_mode(&name)
-        || (services.plan_mode_active() && capability_writes(tool.and_then(|tool| tool.risk())))
-        || blocked_by_plan_mode(services.plan_mode_active(), &name, &input)
-    {
-        Err(anyhow::anyhow!(
-            "当前处于规划模式，不允许执行写入操作 ({name})。请先退出规划模式。"
-        ))
     } else if let Some(tool) = tool {
         let mut request = &input;
         let mut elevated;
@@ -9518,13 +9420,6 @@ async fn run_chat_inner(
     services.cross_conversation_recall = context.cross_conversation_recall;
     services.allowed_project_ids = context.allowed_project_ids.clone();
     services.set_current_stream(&stream_id);
-    if context.plan_mode_active {
-        // The desktop UI may enter plan mode before this stream begins. Keep
-        // the authoritative guard inside Rust rather than relying on a prompt
-        // or an initial tool allow-list that an already-issued schema can
-        // outlive.
-        let _ = services.enter_plan_mode("Electron activated plan mode");
-    }
     // MCP server configuration comes from Electron, but discovery and the
     // resulting call path are native to this Rust run. Dynamic names follow
     // Electron's historic mcp__... format so saved allow lists still apply.
@@ -9716,7 +9611,7 @@ async fn run_chat_inner(
     let mut tools_meta = if isolated_text {
         Vec::new()
     } else {
-        tools_meta_from_snapshot(&initial_snapshot, &services, &[])
+        tools_meta_from_snapshot(&initial_snapshot, &[])
     };
     let memory_query_vector = resolve_memory_query_vector(&hub, &context).await;
     let recalled_memory =
@@ -9954,24 +9849,11 @@ async fn run_chat_inner(
         // directly. Either way the next request must use the new snapshot.
         catalog.refresh_from_registry();
         let turn_snapshot = catalog.snapshot();
-        let planning = services.plan_mode_active();
-        if !isolated_text
-            && (turn_snapshot.version != last_catalog_version
-                || scene_changed
-                || context.plan_mode_active != planning)
-        {
-            let plan_changed = context.plan_mode_active != planning;
-            context.plan_mode_active = planning;
-            let previous = if plan_changed {
-                &[][..]
-            } else {
-                tools_meta.as_slice()
-            };
-            let next = tools_meta_from_snapshot(&turn_snapshot, &services, previous);
+        if !isolated_text && (turn_snapshot.version != last_catalog_version || scene_changed) {
+            let next = tools_meta_from_snapshot(&turn_snapshot, &tools_meta);
             // A registry version bump can leave the active working set unchanged.
             // Reuse the exact prompt and avoid re-running project detection.
             if scene_changed
-                || plan_changed
                 || active_skills != turn_snapshot.active_skill_instructions
                 || next
                     .iter()

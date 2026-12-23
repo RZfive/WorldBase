@@ -127,11 +127,6 @@ async fn execute_edit(
     services: &ToolServices,
     before_write: impl FnOnce(),
 ) -> Result<Value> {
-    anyhow::ensure!(
-        !services.plan_mode_active(),
-        "coding_edit is disabled while plan mode is active"
-    );
-
     let workspace = resolve_coding_workspace(&input, services)?;
     let file_path = require_str(&input, "file_path")?.trim().to_string();
     anyhow::ensure!(!file_path.is_empty(), "file_path must not be empty");
@@ -297,7 +292,6 @@ mod tests {
             target_project_id: None,
             created_project_id: Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: Arc::new(std::sync::Mutex::new(None)),
             todo_items: Arc::new(std::sync::Mutex::new(Vec::new())),
             read_files: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             visible_tool_catalog: None,

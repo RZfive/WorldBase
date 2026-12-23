@@ -127,10 +127,6 @@ class _ChatTabState extends ConsumerState<ChatTab> {
     // Never attach files from another draft or steer an unrelated running chat.
     _newLocal(focus: false);
     _draft.input.text = '$request\n\n请按上面的需求创建一个可直接在手机上使用的轻应用，保存到工具库。';
-    if (ref.read(chatSwitchesProvider).planMode) {
-      setState(() => _draft.error = '计划模式下无法创建小工具。关闭计划模式后即可发送。');
-      return;
-    }
     _send();
   }
 

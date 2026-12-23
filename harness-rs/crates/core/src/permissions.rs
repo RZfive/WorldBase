@@ -20,7 +20,7 @@ enum SafetyLevel {
 
 /// Outcome of the capability-risk gate that runs before the ordinary tool
 /// policy. `Proceed` means the risk adds no constraint and the existing
-/// command/path/plan logic decides.
+/// command and path checks decide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RiskGate {
     Proceed,

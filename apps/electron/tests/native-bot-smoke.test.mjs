@@ -199,7 +199,7 @@ test('native Bot uses Codex and shell in its workspace, honors approvals and sto
   for (const name of ['computer_observe', 'open_workspace_tab', 'run_local_agent', 'long_term_goal_record_run_result', 'run_shell_command', 'get_command_status']) {
     assert.ok(chat[0].tools.some(tool => tool.function.name === name), name)
   }
-  for (const name of ['schedule_create', 'schedule_delete', 'list_scheduled_tasks']) {
+  for (const name of ['schedule_create', 'schedule_delete', 'list_scheduled_tasks', 'enter_plan_mode', 'exit_plan_mode']) {
     assert.ok(!chat[0].tools.some(tool => tool.function.name === name), name)
   }
   assert.ok(JSON.stringify(chat[2]).includes(cliResponse))

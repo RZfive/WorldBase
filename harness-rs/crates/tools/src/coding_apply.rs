@@ -134,11 +134,6 @@ async fn execute_apply(
     services: &ToolServices,
     mut before_batch: impl FnMut(usize, &[PathBuf]),
 ) -> Result<Value> {
-    anyhow::ensure!(
-        !services.plan_mode_active(),
-        "coding_apply is disabled while plan mode is active"
-    );
-
     let workspace = resolve_coding_workspace(&input, services)?;
     let edits = input
         .get("edits")
@@ -486,7 +481,6 @@ mod tests {
             target_project_id: None,
             created_project_id: Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: Arc::new(std::sync::Mutex::new(None)),
             todo_items: Arc::new(std::sync::Mutex::new(Vec::new())),
             read_files: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             visible_tool_catalog: None,
@@ -879,33 +873,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(oversized.to_string().contains("at most 32 edits"));
-    }
-
-    #[tokio::test]
-    async fn plan_mode_rejects_before_validation() {
-        let temp = tempfile::tempdir().unwrap();
-        let (services, project) = services(temp.path());
-        std::fs::write(
-            project.join("src/app.ts"),
-            "export function app(): number {\n  return 1;\n}\n",
-        )
-        .unwrap();
-        assert!(services.enter_plan_mode("plan first"));
-        assert!(!services.is_tool_allowed_in_plan_mode("coding_apply"));
-
-        let error = run(
-            json!({
-                "project_id": "alpha",
-                "edits": [replace_edit("src/app.ts", "app", "function app(): number {\n  return 2;\n}")]
-            }),
-            &services,
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("disabled while plan mode"));
-        assert!(std::fs::read_to_string(project.join("src/app.ts"))
-            .unwrap()
-            .contains("return 1"));
     }
 
     #[tokio::test]

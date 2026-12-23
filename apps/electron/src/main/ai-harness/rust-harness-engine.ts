@@ -30,50 +30,17 @@ import type {
   StreamEvent
 } from './types.js'
 
-// Rust owns the model/tool loop and the two intrinsic plan-mode controls.
-// Electron remains the execution authority for its public domain tools so
-// Rust mode keeps the exact Node behavior: project backups/lifecycle,
-// command allowlists and background polling, Office I/O, scheduler/UI stores,
-// page automation, generic MCP calls, and all other host-owned state. Rust
-// still owns dynamic MCP discovery/execution and its per-run allow-list.
-const RUST_INTRINSIC_EXECUTION_TOOL_NAMES = new Set([
-  'enter_plan_mode',
-  'exit_plan_mode'
-])
-
-function shouldExecuteInElectronHost (name: string, descriptor?: { electronNative?: boolean }): boolean {
-  return !RUST_INTRINSIC_EXECUTION_TOOL_NAMES.has(name) && descriptor?.electronNative !== true
-}
-
 export interface RustHarnessEngineOptions {
   client: RustHarnessClient
   services: ElectronToolRegistryServices
   /** Notify Electron views after a Rust-native domain mutation completes. */
   onNativeToolResult?: (name: string, result: unknown, context: AIRequestOptions) => void | Promise<void>
-  /**
-   * Fired when the model ends plan mode through the native exit_plan_mode
-   * tool. The engine flag is cleared either way; the shell uses this to sync
-   * the renderer toggle so the next turn does not silently re-enter planning.
-   */
-  onPlanModeChanged?: (active: boolean) => void
   onContextLimit?: (request: AIConfigInput, tokens: number) => Promise<void>
 }
 
 /**
- * A successful native `exit_plan_mode` result marks plan mode as durably over.
- * The failure shape (`success: false`) is the "was not planning" no-op and
- * must not clear the flag.
- */
-export function planModeExitedAfterNativeResult (name: string, result: unknown): boolean {
-  if (name !== 'exit_plan_mode') return false
-  if (!result || typeof result !== 'object') return false
-  const record = result as Record<string, unknown>
-  return record.planning === false && record.success !== false
-}
-
-/**
  * Electron-facing facade for the Rust harness. Rust owns the provider, agent
- * loop, plan state, and dynamic MCP discovery. Public Electron domain tools
+ * loop and dynamic MCP discovery. Public Electron domain tools
  * execute through the existing Node handlers so selecting Rust does not fork
  * project, command, document, scheduler, or UI-store behavior.
  */
@@ -83,12 +50,10 @@ export class RustHarnessEngine implements AIHarness {
   private readonly electronTools: ElectronToolRegistry
   private readonly onNativeToolResult?: RustHarnessEngineOptions['onNativeToolResult']
   private readonly onContextLimit?: RustHarnessEngineOptions['onContextLimit']
-  private readonly onPlanModeChanged?: RustHarnessEngineOptions['onPlanModeChanged']
   private baseConfig: AIConfigInput = {}
   private activeSkillContents: string[] = []
   private activeMcpSkillIds: string[] = []
   private defaultTargetProjectId: string | null = null
-  private planModeDefault = false
   private customModelPricing: Record<string, { inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion?: number }> = {}
   private budgetLimit: number | null = null
 
@@ -97,7 +62,6 @@ export class RustHarnessEngine implements AIHarness {
     this.services = options.services
     this.onNativeToolResult = options.onNativeToolResult
     this.onContextLimit = options.onContextLimit
-    this.onPlanModeChanged = options.onPlanModeChanged
     this.electronTools = new ElectronToolRegistry({
       services: options.services,
       getNativeToolDefinitions: () => this.client.getAvailableTools()
@@ -177,10 +141,7 @@ export class RustHarnessEngine implements AIHarness {
     if (requestedAllowedToolNames.length > 0 && allowedToolNames.length === 0) {
       allowedToolNames.push('__electron_policy_denied_all_tools__')
     }
-    // Rust applies and restores the live planning scope. Keep the host policy
-    // independent so exiting plan mode also clears its prompt in this run.
     const deniedToolNames = mergeStrings(options?.deniedToolNames)
-    const planModeActive = options?.planModeActive ?? this.planModeDefault
     const priorMessages = pendingIndex >= 0 ? messages.slice(0, pendingIndex) : messages.slice(0, -1)
     const historySystemPromptSections = priorMessages
       .filter(message => message.role === 'system' || message.role === 'developer')
@@ -465,7 +426,6 @@ export class RustHarnessEngine implements AIHarness {
         reasoningEffort: effectiveConfig.reasoningEffort,
         persistentReasoning: options?.persistentReasoning,
         temperature: effectiveConfig.temperature,
-        planModeActive,
         budgetLimit: this.budgetLimit,
         computerUseEnabled: options?.computerUseEnabled === true,
         crossConversationRecall: options?.crossConversationRecall === true,
@@ -526,21 +486,17 @@ export class RustHarnessEngine implements AIHarness {
     // Rust remains the execution authority for the loop. Host-only tools are
     // intentionally replaced with Electron's exact public definitions so the
     // catalog shown to the renderer matches the handler that will run.
-    const rustDescriptors = this.client.getAvailableTools()
-    const rustByName = new Map(rustDescriptors.map(tool => [tool.name, tool]))
-    const tools = rustDescriptors
-      .map(tool => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.inputSchema,
-      electronNative: tool.electronNative === true
-      }))
-    const byName = new Map<string, ToolDefinition>(tools.map(tool => [tool.name, tool]))
+    const byName = new Map<string, ToolDefinition>()
+    for (const tool of this.client.getAvailableTools()) {
+      byName.set(tool.name, {
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.inputSchema,
+        electronNative: tool.electronNative === true
+      })
+    }
     for (const tool of this.electronTools.getToolDefinitions()) {
-      const rustDescriptor = rustByName.get(tool.name)
-      if (shouldExecuteInElectronHost(tool.name, rustDescriptor) || !byName.has(tool.name)) {
-        byName.set(tool.name, tool)
-      }
+      if (!byName.get(tool.name)?.electronNative) byName.set(tool.name, tool)
     }
     return Array.from(byName.values())
   }
@@ -556,14 +512,6 @@ export class RustHarnessEngine implements AIHarness {
 
   configure (config: AIConfigInput): void {
     this.baseConfig = { ...this.baseConfig, ...config }
-  }
-
-  setPlanMode (active: boolean): void {
-    this.planModeDefault = active
-  }
-
-  getPlanMode (): boolean {
-    return this.planModeDefault
   }
 
   setCustomModelPricing (pricing: Record<string, { inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion?: number }>): void {
@@ -582,8 +530,7 @@ export class RustHarnessEngine implements AIHarness {
       .map(tool => tool.name.trim())
       .filter(Boolean))
     // Frozen Electron host tools deliberately override same-name compatibility
-    // implementations. Explicit `electronNative` tools, intrinsic plan
-    // controls, and dynamically discovered MCP tools stay in app-server.
+    // implementations. Rust keeps native and dynamically discovered MCP tools.
     const hostFallbacks = this.createElectronHostToolRegistrations(options)
     const registered: RustCustomToolRegistration[] = [
       ...hostFallbacks,
@@ -608,13 +555,10 @@ export class RustHarnessEngine implements AIHarness {
    * cannot leak from one member to another.
    */
   createElectronHostToolRegistrations (options: AIRequestOptions = {}): RustCustomToolRegistration[] {
-    const rustByName = new Map(this.client.getAvailableTools().map(tool => [tool.name, tool]))
+    // The registry excludes Rust-native descriptors. Dynamic MCP tools
+    // can appear after initialization, so also exclude them by namespace.
     return this.electronTools.createRegistrations(options)
-      .filter(tool => shouldExecuteInElectronHost(tool.definition.name, rustByName.get(tool.definition.name)) &&
-        // Dynamic MCP tools are discovered and executed natively after Rust
-        // receives the run's MCP allow-list. They are absent from the static
-        // initialize catalog, so name-based exclusion alone is insufficient.
-        !tool.definition.name.startsWith('mcp__'))
+      .filter(tool => !tool.definition.name.startsWith('mcp__'))
   }
 
   private nativeToolNames (): Set<string> {
@@ -633,13 +577,6 @@ export class RustHarnessEngine implements AIHarness {
     const name = stringValue(frame.name)
     if (!name || frame.isError === true) return
     const result = parseToolResult(frame.content)
-    if (!context.sideChat && planModeExitedAfterNativeResult(name, result)) {
-      // Plan mode ends with the model's own exit_plan_mode, not only with the
-      // UI toggle. Clear the run default so later turns keep mutating tools
-      // unblocked, and let the shell update the toggle it renders.
-      this.setPlanMode(false)
-      this.onPlanModeChanged?.(false)
-    }
     // Rust image tools persist to the Rust-owned gallery. The Electron shell
     // only broadcasts the resulting UI invalidation through onNativeToolResult.
     await this.onNativeToolResult?.(name, result, context)

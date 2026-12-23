@@ -29,6 +29,6 @@ void main() {
     expect(container.read(chatSwitchesProvider).reasoningStrength, 'low');
     expect(container.read(chatSwitchesProvider).temperature, 0);
     expect(container.read(chatSwitchesProvider).reviewApprovals, isTrue);
-    expect(container.read(chatSwitchesProvider).planMode, isFalse);
+    expect(container.read(chatSwitchesProvider).budgetLimit, 1);
   });
 }

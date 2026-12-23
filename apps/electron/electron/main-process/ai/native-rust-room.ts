@@ -75,7 +75,7 @@ const sessions = new Map<string, ActiveNativeRoom>()
 const activeRoomIds = new Set<string>()
 const updatingRoomContextIds = new Set<string>()
 const retiredRoomTools = [
-  'enter_plan_mode', 'exit_plan_mode', 'read_board', 'update_board', 'reply_to_user',
+  'read_board', 'update_board', 'reply_to_user',
   'message_agent', 'spawn_subagents', 'spawn_subagentstasks'
 ]
 
@@ -422,7 +422,6 @@ async function runRoomTurn (input: NativeRoomInput): Promise<RoomMemberMessage[]
   const runContext: RustChatOptions = {
     ...input.context,
     authMode: currentAuthMode(),
-    planModeActive: false,
     activeSkillContents: [],
     memoryScopes,
     allowedToolNames: [],

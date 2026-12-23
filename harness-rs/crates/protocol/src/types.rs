@@ -406,11 +406,6 @@ pub struct ChatRunContext {
     pub persistent_reasoning: Option<bool>,
     #[serde(default)]
     pub temperature: Option<f32>,
-    /// Electron can enable plan mode before a run starts. Rust owns the
-    /// execution-time guard so stale tool schemas and MCP calls cannot bypass
-    /// the plan restriction.
-    #[serde(default)]
-    pub plan_mode_active: bool,
     /// Enables the Rust-owned coding verification gate for this run. The
     /// coding policy and project profiles remain in `worldbase-coding`; this
     /// flag only selects the run mode and is intentionally optional for old

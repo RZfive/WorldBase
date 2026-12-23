@@ -116,8 +116,6 @@ const documentFileWatcher = new DocumentFileWatcher()
 const AGENT_WORKSPACE_TOOL_DESCRIPTION_KEYS: Record<string, string> = {
   run_skill: 'settings.agentWorkspace.toolDescriptionRunSkill',
   list_skills: 'settings.agentWorkspace.toolDescriptionListSkills',
-  enter_plan_mode: 'settings.agentWorkspace.toolDescriptionEnterPlanMode',
-  exit_plan_mode: 'settings.agentWorkspace.toolDescriptionExitPlanMode',
   ask_user: 'settings.agentWorkspace.toolDescriptionAskUser',
   generate_image: 'settings.agentWorkspace.toolDescriptionGenerateImage',
   edit_image: 'settings.agentWorkspace.toolDescriptionEditImage',
@@ -2200,7 +2198,6 @@ export function setupIPC (): void {
               ...(providerConfigEnabled ? [providerConfigTool(runtimeContext.providerConfig, abortController.signal, publishCalibratedProviders)] : [])
             ]
           } : {}),
-          ...(sideChat ? { planModeActive: false } : {}),
           agentId: runtimeContext.agent?.id || agentId,
           conversationId,
           hostConversationId: conversationId,
@@ -5092,12 +5089,6 @@ export function setupIPC (): void {
 
   ipcMain.handle('settings:savePinnedDockApps', async (_event: IpcMainInvokeEvent, apps: PinnedDockApp[]) => {
     settingsStore!.savePinnedDockApps(apps)
-    return { success: true }
-  })
-
-  // --- Plan Mode ---
-  ipcMain.handle('ai:setPlanMode', async (_event: IpcMainInvokeEvent, active: boolean) => {
-    mainState.rustHarnessEngine?.setPlanMode(active)
     return { success: true }
   })
 

@@ -26,7 +26,6 @@ interface ChatProviderStateOptions {
   selectedGroupId: Ref<string>
   selectedChannelBindingId: Ref<string>
   syncingProviderOptions: Ref<boolean>
-  planModeActive: Ref<boolean>
   activeStreamSessionIds: Map<string, string>
   agentsById: ComputedRef<Map<string, AgentDefinition>>
   providersById: ComputedRef<Map<string, ProviderOption>>
@@ -50,7 +49,6 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
     selectedGroupId,
     selectedChannelBindingId,
     syncingProviderOptions,
-    planModeActive,
     activeStreamSessionIds,
     agentsById,
     providersById,
@@ -262,16 +260,6 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
     await saveActiveConversationMeta()
   }
 
-  async function togglePlanMode (): Promise<void> {
-    planModeActive.value = !planModeActive.value
-    if (!window.electronAPI?.setPlanMode) return
-    try {
-      await window.electronAPI.setPlanMode(planModeActive.value)
-    } catch {
-      /* ignore */
-    }
-  }
-
   return {
     activeModelReasoning,
     persistentReasoning,
@@ -288,7 +276,6 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
     loadProviders,
     providerDefaultTemperature,
     selectConversationProvider,
-    syncProviderSelectionForAgent,
-    togglePlanMode
+    syncProviderSelectionForAgent
   }
 }

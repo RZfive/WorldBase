@@ -101,7 +101,7 @@ export class DesktopQuickSession {
         // This runs in Rust's isolated, host-history mode. The only durable
         // history is the same conversation store the full window reads.
         sideChat: true, conversationId: state.id, providerConfig: provider, abortSignal: signal,
-        targetProjectId: null, codingMode: false, planModeActive: false, computerUseEnabled: false,
+        targetProjectId: null, codingMode: false, computerUseEnabled: false,
         authMode: 'strict', inheritActiveSkills: false, allowedMcpServerIds: [], memoryQuery: '',
         allowedToolNames: ['__quick_ask_no_tools__'],
         systemPromptSections: ['You are in WorldBase quick chat. Answer concisely in the user’s language. This is a text-only conversation. No tools, project or desktop access are available.']

@@ -2949,7 +2949,6 @@ mod command_status_tests {
             target_project_id: None,
             created_project_id: Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: Arc::new(Mutex::new(None)),
             todo_items: Arc::new(Mutex::new(Vec::new())),
             read_files: Arc::new(Mutex::new(std::collections::HashSet::new())),
             visible_tool_catalog: None,
@@ -3649,7 +3648,6 @@ mod local_file_tests {
             target_project_id: None,
             created_project_id: Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: Arc::new(Mutex::new(None)),
             todo_items: Arc::new(Mutex::new(Vec::new())),
             read_files: Arc::new(Mutex::new(std::collections::HashSet::new())),
             visible_tool_catalog: None,
@@ -4722,7 +4720,6 @@ mod project_analysis_tests {
             target_project_id: None,
             created_project_id: Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: Arc::new(Mutex::new(None)),
             todo_items: Arc::new(Mutex::new(Vec::new())),
             read_files: Arc::new(Mutex::new(std::collections::HashSet::new())),
             visible_tool_catalog: None,
@@ -5351,80 +5348,7 @@ impl Tool for ManageWorkspaceTabsTool {
 }
 
 // -------------------------------------------------------------------------
-// Plan, todo, skills, MCP and Agent Workspace
-
-pub struct EnterPlanModeTool;
-#[async_trait]
-impl Tool for EnterPlanModeTool {
-    fn name(&self) -> &str {
-        "enter_plan_mode"
-    }
-    fn description(&self) -> &str {
-        "Enter planning mode for a multi-step task."
-    }
-    fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"goal":{"type":"string"}},"required":["goal"]})
-    }
-
-    fn electron_native(&self) -> bool {
-        true
-    }
-    async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        let goal = require_str(&input, "goal")?;
-        if !services.enter_plan_mode(goal) {
-            return Ok(json!({
-                "success": false,
-                "planning": true,
-                "message": "已经处于规划模式中。请先退出当前规划模式再重新进入。"
-            }));
-        }
-        Ok(json!({
-            "success": true,
-            "planning": true,
-            "goal": goal,
-            "message": format!("已进入规划模式。目标: {goal}")
-        }))
-    }
-}
-
-pub struct ExitPlanModeTool;
-#[async_trait]
-impl Tool for ExitPlanModeTool {
-    fn name(&self) -> &str {
-        "exit_plan_mode"
-    }
-    fn description(&self) -> &str {
-        "Exit planning mode and begin execution."
-    }
-    fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"plan_summary":{"type":"string"},"steps":{"type":"array","items":{"type":"object"}}},"required":["plan_summary","steps"]})
-    }
-
-    fn electron_native(&self) -> bool {
-        true
-    }
-    async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        let summary = require_str(&input, "plan_summary")?;
-        let steps = input
-            .get("steps")
-            .and_then(Value::as_array)
-            .ok_or_else(|| anyhow::anyhow!("steps must be an array"))?;
-        anyhow::ensure!(!steps.is_empty(), "steps must contain at least one entry");
-        if !services.exit_plan_mode() {
-            return Ok(json!({
-                "success": false,
-                "planning": false,
-                "message": "当前不在规划模式中。"
-            }));
-        }
-        Ok(json!({
-            "success": true,
-            "planning": false,
-            "plan_summary": summary,
-            "steps": steps
-        }))
-    }
-}
+// Todo, skills, MCP and Agent Workspace
 
 pub struct ManageTodoListTool;
 #[async_trait]
@@ -5525,7 +5449,6 @@ mod todo_tests {
             target_project_id: None,
             created_project_id: Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: Arc::new(Mutex::new(None)),
             todo_items: Arc::new(Mutex::new(Vec::new())),
             read_files: Arc::new(Mutex::new(std::collections::HashSet::new())),
             visible_tool_catalog: None,
@@ -6979,7 +6902,6 @@ mod mcp_install_tests {
             target_project_id: None,
             created_project_id: Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: Arc::new(Mutex::new(None)),
             todo_items: Arc::new(Mutex::new(Vec::new())),
             read_files: Arc::new(Mutex::new(std::collections::HashSet::new())),
             visible_tool_catalog: None,
@@ -7112,7 +7034,8 @@ async fn agent_workspace_skill_catalog(services: &ToolServices) -> Result<Vec<Va
     // Native skills use their unique YAML name as their durable identifier.
     // Expose that identity explicitly so the catalog and create validation use
     // the same contract as Electron's `{ id, name, description }` entries.
-    let mut catalog: Vec<Value> = skills.iter()
+    let mut catalog: Vec<Value> = skills
+        .iter()
         .map(|skill| {
             json!({
                 "id": skill.name,
@@ -7563,7 +7486,6 @@ mod agent_workspace_tests {
             target_project_id: None,
             created_project_id: Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: Arc::new(Mutex::new(None)),
             todo_items: Arc::new(Mutex::new(Vec::new())),
             read_files: Arc::new(Mutex::new(std::collections::HashSet::new())),
             visible_tool_catalog: None,
@@ -8429,7 +8351,6 @@ impl Tool for SpawnSubagentsTool {
             .run_parallel(crate::SubagentRunRequest {
                 parent_stream_id,
                 call_id: call_id.into(),
-                plan_mode_active: services.plan_mode_active(),
                 tasks,
             })
             .await?;
@@ -9684,7 +9605,6 @@ mod workspace_native_parity_tests {
             target_project_id: None,
             created_project_id: Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: Arc::new(Mutex::new(None)),
             todo_items: Arc::new(Mutex::new(Vec::new())),
             read_files: Arc::new(Mutex::new(std::collections::HashSet::new())),
             visible_tool_catalog: None,

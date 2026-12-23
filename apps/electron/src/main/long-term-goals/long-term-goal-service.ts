@@ -213,7 +213,6 @@ function botPlanningOptions (goal: LongTermGoalDefinition): AIRequestOptions {
     inheritActiveSkills: false,
     computerUseEnabled: false,
     codingMode: false,
-    planModeActive: false,
     crossConversationRecall: true,
     allowedProjectIds: [...targetProjectIds]
   }

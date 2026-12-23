@@ -326,7 +326,6 @@ class ChatSwitches {
     this.enableThinking = false,
     this.reasoningStrength = 'max',
     this.temperature,
-    this.planMode = false,
     this.reviewApprovals = false,
     this.budgetLimit,
   });
@@ -334,9 +333,6 @@ class ChatSwitches {
   final bool enableThinking;
   final String reasoningStrength;
   final double? temperature;
-
-  /// 计划模式：Rust 侧拦截变更类工具（不隐藏工具目录）。
-  final bool planMode;
 
   /// 本机单聊的下一轮交给 Rust Harness 通过当前模型审批。
   final bool reviewApprovals;
@@ -348,14 +344,12 @@ class ChatSwitches {
     bool? enableThinking,
     String? reasoningStrength,
     double? temperature,
-    bool? planMode,
     bool? reviewApprovals,
     double? budgetLimit,
   }) => ChatSwitches(
     enableThinking: enableThinking ?? this.enableThinking,
     reasoningStrength: reasoningStrength ?? this.reasoningStrength,
     temperature: temperature ?? this.temperature,
-    planMode: planMode ?? this.planMode,
     reviewApprovals: reviewApprovals ?? this.reviewApprovals,
     budgetLimit: budgetLimit ?? this.budgetLimit,
   );
@@ -364,7 +358,6 @@ class ChatSwitches {
     enableThinking: enableThinking,
     reasoningStrength: reasoningStrength,
     temperature: value.clamp(0, 2).toDouble(),
-    planMode: planMode,
     reviewApprovals: reviewApprovals,
     budgetLimit: budgetLimit,
   );
@@ -385,8 +378,6 @@ class ChatSwitchesNotifier extends Notifier<ChatSwitches> {
 
   void setTemperature(double value) => state = state.withTemperature(value);
 
-  void setPlanMode(bool value) => state = state.copyWith(planMode: value);
-
   void setReviewApprovals(bool value) =>
       state = state.copyWith(reviewApprovals: value);
 
@@ -394,7 +385,6 @@ class ChatSwitchesNotifier extends Notifier<ChatSwitches> {
     enableThinking: state.enableThinking,
     reasoningStrength: state.reasoningStrength,
     temperature: state.temperature,
-    planMode: state.planMode,
     reviewApprovals: state.reviewApprovals,
     budgetLimit: value != null && value > 0 ? value : null,
   );
@@ -1020,7 +1010,6 @@ class ChatController extends Notifier<List<UiMessage>> {
         reasoningEffort: switches.reasoningStrength,
         temperature: switches.temperature,
         contentParts: contentParts,
-        planModeActive: switches.planMode,
         // Attachment summaries and contents are context, never user intent.
         approvalIntent: switches.reviewApprovals && !conversation.isGroup
             ? normalized

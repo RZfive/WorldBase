@@ -10,7 +10,7 @@
 > **实施状态（v2）**：P0-1～P0-4 与 P1-1～P1-5 已全部落地（P2 除外）。
 > - Rust：`worldbase_docs::ops`（`apply_ops` 手术式编辑：docx/pptx 文本替换、插删段落、插图、增删页，media 字节保留 + 写后完整性自检）；`parse` 输出 `paragraphItems`/`images`/`imageCount`；`stage_document_draft` 产出 `changes`（ops 精确推导 / patience-diff 推导）与 `dataLossRisk`；`doc_draft` 支持 `ops`/`summary` 入参与 `notified` 返回；`ensure_document_write_allowed` 直写守卫接入 `doc_write`/`local_write_file`/`write_file`/`edit_file`。
 > - Electron：`document-file-watcher.ts`（引用计数 + 去抖 + 轮询兜底）+ `document:watchFile`/`unwatchFile`/`workspace:documentFileChanged`；`office-write-guard.ts` 拦截 `local_write_file` 与三个项目文本工具；pptx/docx 解析器补图片占位节点与 `pptxSlideParagraphIndex`；草稿横幅变更清单/高亮、dataLossRisk 二次确认、窗口聚焦补拉草稿、磁盘过期提示条。
-> - 测试：Rust docs 14 + tools 126 全过；electron 新增 `test:document-editing`（7 项）+ 既有回归全过；工具契约快照已再生（进入 Rust 原生所有权后为 65 项：enter/exit_plan_mode 为 Rust 内在控制，generate/edit_image 为 `electron_native`，均不再出现在 Electron 宿主契约中）。
+> - 测试：Rust docs 14 + tools 126 全过；electron 新增 `test:document-editing`（7 项）+ 既有回归全过；工具契约快照已再生（进入 Rust 原生所有权后为 65 项：generate/edit_image 为 `electron_native`，不再出现在 Electron 宿主契约中）。
 >
 > **v2.1 补充（2026-10-12 下午，针对"PPT 修改后仍无预览/无横幅"反馈）**：
 > - 通知丢失自愈：聊天流结束（`isLoading` true→false）时，ChatPanelContainer 对所有已打开文档页按路径调用 `doc.draft.get` 补拉待决草稿（`getDocumentTabFilePath` 改为导出），不再单纯依赖 `document.draftStaged` 推送。

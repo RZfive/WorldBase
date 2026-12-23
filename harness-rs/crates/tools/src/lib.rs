@@ -41,9 +41,9 @@ pub mod memory_tools;
 pub mod plugin_tools;
 pub mod project_tools;
 pub mod recall_context;
+pub mod remote_skills;
 pub mod schedule_tools;
 pub mod search_tools;
-pub mod remote_skills;
 pub mod skill_tools;
 pub mod subagent;
 pub mod todo;
@@ -62,16 +62,16 @@ pub use command::ExecuteCommandTool;
 pub use compat_tools::{
     AnalyzeProjectDataTool, CallProjectApiTool, ClearProjectBuildFlagTool, CreateAgentGroupTool,
     CreateAgentTool, CreateScheduledTaskTool, DocumentListTool, DocumentReadTool, EditImageTool,
-    EnterPlanModeTool, ExitPlanModeTool, FillCurrentPageFormTool, FinalizeProjectTool,
-    GenerateImageTool, GetCommandStatusTool, GetProjectCommandStatusTool, GetProjectLogsTool,
-    GetTaskStatusTool, GetWorkspaceCommandStatusTool, GlobSearchTool, GrepSearchTool,
-    InstallMcpServerTool, InstallSkillTool, ListAgentWorkspaceCatalogTool, ListScheduledTasksTool,
-    LocalCommandTool, LocalReadFileTool, LocalWriteFileTool, ManageTodoListTool,
-    ManageWorkspaceTabsTool, OpenProjectAppTool, OpenWorkspaceTabTool, QueryProjectDatabaseTool,
-    RebuildProjectTool, RunProjectCommandTool, SaveCurrentPageAsDocumentTool, SpawnSubagentsTool,
-    StartAsyncTaskTool, WorkspaceCommandTool, WorkspaceDeleteFileTool, WorkspaceEditFileTool,
-    WorkspaceGlobTool, WorkspaceGrepTool, WorkspaceListFilesTool, WorkspacePatchFileTool,
-    WorkspaceReadFileTool, WorkspaceShellCommandTool, WorkspaceWriteFileTool,
+    FillCurrentPageFormTool, FinalizeProjectTool, GenerateImageTool, GetCommandStatusTool,
+    GetProjectCommandStatusTool, GetProjectLogsTool, GetTaskStatusTool,
+    GetWorkspaceCommandStatusTool, GlobSearchTool, GrepSearchTool, InstallMcpServerTool,
+    InstallSkillTool, ListAgentWorkspaceCatalogTool, ListScheduledTasksTool, LocalCommandTool,
+    LocalReadFileTool, LocalWriteFileTool, ManageTodoListTool, ManageWorkspaceTabsTool,
+    OpenProjectAppTool, OpenWorkspaceTabTool, QueryProjectDatabaseTool, RebuildProjectTool,
+    RunProjectCommandTool, SaveCurrentPageAsDocumentTool, SpawnSubagentsTool, StartAsyncTaskTool,
+    WorkspaceCommandTool, WorkspaceDeleteFileTool, WorkspaceEditFileTool, WorkspaceGlobTool,
+    WorkspaceGrepTool, WorkspaceListFilesTool, WorkspacePatchFileTool, WorkspaceReadFileTool,
+    WorkspaceShellCommandTool, WorkspaceWriteFileTool,
 };
 pub use computer_use::{ComputerActionTool, ComputerObserveTool};
 pub use conversation_tools::SearchConversationsTool;
@@ -141,9 +141,6 @@ pub struct ToolServices {
     /// `None` permits every configured MCP server. Electron normalizes empty
     /// selections to the same unrestricted policy before constructing this.
     pub allowed_mcp_server_ids: Option<Arc<HashSet<String>>>,
-    /// Plan state belongs to one agent run. Keeping it here avoids one
-    /// conversation's planning mode affecting another concurrent stream.
-    pub plan_goal: Arc<std::sync::Mutex<Option<String>>>,
     /// The TypeScript harness keeps todo items in the agent instance rather
     /// than on disk. Mirror that per-run lifetime here.
     pub todo_items: Arc<std::sync::Mutex<Vec<Value>>>,
@@ -203,28 +200,6 @@ impl ToolServices {
         self.read_files.lock().unwrap().contains(path)
     }
 
-    pub fn enter_plan_mode(&self, goal: &str) -> bool {
-        let mut current = self.plan_goal.lock().unwrap();
-        if current.is_some() {
-            return false;
-        }
-        *current = Some(goal.to_string());
-        true
-    }
-
-    pub fn exit_plan_mode(&self) -> bool {
-        let mut current = self.plan_goal.lock().unwrap();
-        if current.is_none() {
-            return false;
-        }
-        *current = None;
-        true
-    }
-
-    pub fn plan_mode_active(&self) -> bool {
-        self.plan_goal.lock().unwrap().is_some()
-    }
-
     pub fn is_mcp_server_allowed(&self, server_id: &str) -> bool {
         self.allowed_mcp_server_ids
             .as_ref()
@@ -236,55 +211,6 @@ impl ToolServices {
         self.allowed_mcp_server_ids
             .as_ref()
             .map(|allowed| allowed.iter().cloned().collect())
-    }
-
-    /// Keep the Electron plan-mode contract at the execution boundary. The
-    /// model may still have an older tool list from before it entered planning
-    /// mode, so hiding tools from a later prompt is not sufficient.
-    pub fn is_tool_allowed_in_plan_mode(&self, tool_name: &str) -> bool {
-        if !self.plan_mode_active() {
-            return true;
-        }
-        if tool_name == "mcp_call" || tool_name.starts_with("mcp__") {
-            return false;
-        }
-        !matches!(
-            tool_name,
-            "create_project"
-                | "create_lightweight_app"
-                | "write_project_file"
-                | "patch_project_file"
-                | "delete_project_file"
-                | "coding_edit"
-                | "coding_apply"
-                | "coding_fix_dependencies"
-                | "write_workspace_file"
-                | "edit_workspace_file"
-                | "patch_workspace_file"
-                | "delete_workspace_file"
-                | "run_shell_command"
-                | "install_dependencies"
-                | "install_skill"
-                | "install_mcp_server"
-                | "rebuild_project"
-                | "start_project_server"
-                | "restart_project_server"
-                | "clear_project_build_flag"
-                // Rust-only legacy names are not visible in Electron's TS
-                // agent, but must not bypass its plan-mode guarantees.
-                | "write_file"
-                | "edit_file"
-                | "delete_file"
-                | "patch_file"
-                | "execute_command"
-                | "project_dev_start"
-                | "project_dev_stop"
-                | "project_dev_restart"
-                | "computer_observe"
-                | "computer_action"
-                | "generate_video"
-                | "generate_audio"
-        )
     }
 
     pub fn workspace_path(&self, rel: &str) -> PathBuf {
@@ -602,8 +528,6 @@ fn mobile_tool_supported(name: &str) -> bool {
                 | "interact_current_page"
                 | "fill_current_page_form"
                 | "save_current_page_as_document"
-                | "enter_plan_mode"
-                | "exit_plan_mode"
                 | "manage_todo_list"
                 | "install_skill"
                 | "list_agent_workspace_catalog"
@@ -799,8 +723,6 @@ pub fn builtin_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(OpenProjectAppTool),
         Arc::new(OpenWorkspaceTabTool),
         Arc::new(ManageWorkspaceTabsTool),
-        Arc::new(EnterPlanModeTool),
-        Arc::new(ExitPlanModeTool),
         Arc::new(ManageTodoListTool),
         Arc::new(InstallSkillTool),
         Arc::new(InstallMcpServerTool),
@@ -1013,8 +935,6 @@ mod tests {
         let electron_tools = [
             "ask_user",
             "edit_image",
-            "enter_plan_mode",
-            "exit_plan_mode",
             "fill_current_page_form",
             "generate_image",
             "interact_current_page",
@@ -1196,8 +1116,6 @@ mod tests {
             "doc_write",
             "edit_file",
             "edit_image",
-            "enter_plan_mode",
-            "exit_plan_mode",
             "fetch_webpage",
             "fill_current_page_form",
             "generate_image",
@@ -1376,7 +1294,7 @@ mod tests {
     #[test]
     fn electron_native_metadata_survives_tool_wrappers() {
         let inner: Arc<dyn Tool> = Arc::new(ElectronVisibilityTestTool {
-            name: "wrapped_native_feature",
+            name: "ask_user",
             electron_native: true,
         });
         let alias = AliasTool::new("wrapped_native_alias", inner.clone(), json!({}));
@@ -1387,15 +1305,11 @@ mod tests {
         assert!(alias.electron_native());
         assert!(mobile.electron_native());
 
-        // `electron_contract::apply` wraps canonical tools. Plan controls are
-        // Rust-owned, so this also proves the contract wrapper forwards the
-        // ownership marker into the initialize descriptor.
-        let plan_control = builtin_tools()
-            .into_iter()
-            .find(|tool| tool.name() == "enter_plan_mode")
-            .expect("enter_plan_mode tool");
-        assert!(plan_control.electron_native());
-        assert!(plan_control.descriptor().electron_native);
+        // The contract wrapper must preserve native ownership in the handshake.
+        assert!(electron_contract::contains(inner.name()));
+        let wrapped = electron_contract::apply(vec![inner]);
+        assert!(wrapped[0].electron_native());
+        assert!(wrapped[0].descriptor().electron_native);
     }
 
     #[test]
@@ -1414,7 +1328,6 @@ mod tests {
             target_project_id: None,
             created_project_id: Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: std::sync::Arc::new(std::sync::Mutex::new(None)),
             todo_items: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             read_files: std::sync::Arc::new(
                 std::sync::Mutex::new(std::collections::HashSet::new()),
@@ -1447,71 +1360,5 @@ mod tests {
         assert!(services
             .ensure_workspace_path(&services.workspace_path("new/file.txt"))
             .is_ok());
-    }
-
-    #[test]
-    fn plan_mode_is_scoped_to_one_run_and_blocks_mutations() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("workspace");
-        std::fs::create_dir_all(&root).unwrap();
-        let store =
-            std::sync::Arc::new(worldbase_memory::Store::open(&root.join("db.sqlite")).unwrap());
-        let services = ToolServices {
-            host: std::sync::Arc::new(HostBridge::new()),
-            current_stream: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
-            abort: None,
-            workspace: root.clone(),
-            folder_workspace: None,
-            target_project_id: None,
-            created_project_id: Arc::new(std::sync::Mutex::new(None)),
-            allowed_mcp_server_ids: None,
-            plan_goal: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            todo_items: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-            read_files: std::sync::Arc::new(
-                std::sync::Mutex::new(std::collections::HashSet::new()),
-            ),
-            visible_tool_catalog: None,
-            catalog_runtime: None,
-            conversation_id: None,
-            cross_conversation_recall: false,
-            allowed_project_ids: None,
-            store,
-            memory_queue: None,
-            memory_scopes: Vec::new(),
-            skills: std::sync::Arc::new(worldbase_skills::SkillRegistry::new(vec![])),
-            scheduler: std::sync::Arc::new(worldbase_scheduler::Scheduler::new(
-                std::sync::Arc::new(
-                    worldbase_memory::Store::open(&root.join("sched.sqlite")).unwrap(),
-                ),
-            )),
-            mcp: std::sync::Arc::new(worldbase_mcp_client::McpManager::default()),
-            projects: std::sync::Arc::new(worldbase_project_runtime::ProjectRuntime::new(
-                root.join("projects"),
-            )),
-            group_collaboration: None,
-            subagent_runtime: None,
-            plugins: None,
-        };
-
-        assert!(services.enter_plan_mode("inspect before editing"));
-        assert!(services.plan_mode_active());
-        assert!(services.is_tool_allowed_in_plan_mode("read_project_file"));
-        assert!(!services.is_tool_allowed_in_plan_mode("coding_edit"));
-        assert!(!services.is_tool_allowed_in_plan_mode("write_project_file"));
-        assert!(!services.is_tool_allowed_in_plan_mode("write_file"));
-        assert!(!services.is_tool_allowed_in_plan_mode("computer_observe"));
-        assert!(!services.is_tool_allowed_in_plan_mode("computer_action"));
-        assert!(!services.is_tool_allowed_in_plan_mode("mcp_call"));
-        assert!(!services.is_tool_allowed_in_plan_mode("mcp__server__mutate"));
-
-        let mut separate_run = services.clone();
-        separate_run.plan_goal = std::sync::Arc::new(std::sync::Mutex::new(None));
-        separate_run.todo_items = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        assert!(!separate_run.plan_mode_active());
-        assert!(separate_run.is_tool_allowed_in_plan_mode("write_project_file"));
-
-        assert!(services.exit_plan_mode());
-        assert!(!services.plan_mode_active());
-        assert!(services.is_tool_allowed_in_plan_mode("write_project_file"));
     }
 }

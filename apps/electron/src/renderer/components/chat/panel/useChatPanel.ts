@@ -73,7 +73,6 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     selectedGroupId,
     selectedChannelBindingId,
     showSkillPicker,
-    planModeActive,
     computerUseEnabled,
     computerUsePermissionGranted,
     activeComputerUseConversationId,
@@ -282,8 +281,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     loadProviders,
     providerDefaultTemperature,
     selectConversationProvider,
-    syncProviderSelectionForAgent,
-    togglePlanMode
+    syncProviderSelectionForAgent
   } = createChatProviderState({
     conversations,
     currentConversationId,
@@ -299,7 +297,6 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     selectedGroupId,
     selectedChannelBindingId,
     syncingProviderOptions,
-    planModeActive,
     activeStreamSessionIds,
     agentsById,
     providersById,
@@ -889,7 +886,6 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     stopLongTermGoalStream,
     pendingFiles,
     pendingImages,
-    planModeActive,
     computerUseEnabled,
     computerUsePermissionGranted,
     computerPermissionDialogOpen,
@@ -940,7 +936,6 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     startEditUserMessage: startEditMessage,
     stopCurrentStream,
     retryLastUserMessage,
-    togglePlanMode,
     toggleComputerUse,
     toggleSkill,
     clearSkills,

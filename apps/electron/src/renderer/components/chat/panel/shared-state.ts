@@ -81,7 +81,6 @@ export const sharedChatPanelState = {
   selectedGroupId: ref(''),
   selectedChannelBindingId: ref(''),
   showSkillPicker: ref(false),
-  planModeActive: ref(false),
   computerUseEnabled: ref(false),
   activeComputerUseConversationId: ref<string | null>(null),
   computerUsePermissionGranted: computed(() => {

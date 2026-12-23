@@ -49,7 +49,6 @@ export async function streamCanvasAgent (
     providerConfig: input.providerConfig,
     abortSignal: signal,
     codingMode: false,
-    planModeActive: false,
     targetProjectId: null,
     workspaceRoot: input.workspaceRoot,
     authMode: input.authMode ?? 'strict',

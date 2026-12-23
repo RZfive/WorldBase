@@ -23,7 +23,7 @@
 |------|----------|------|
 | 会话 UI | `apps/electron/src/renderer/components/chat/ChatPanel.vue` 已支持会话、项目上下文、技能选择、流式执行 | 没有 Agent 配置、群协作、记忆查看入口 |
 | 会话存档 | `apps/electron/src/main/settings/ai-log-store.ts` 已保存 conversation/session/provider/tool 日志 | 没有“长期记忆蒸馏”和结构化召回 |
-| Agent 内核 | `apps/electron/src/main/ai-engine/agent/agent-core.ts` 已支持上下文压缩、计划模式、技能注入、成本追踪 | 没有 Agent Profile、多 Agent 编排、共享任务板 |
+| Agent 内核 | `apps/electron/src/main/ai-engine/agent/agent-core.ts` 已支持上下文压缩、技能注入、成本追踪 | 没有 Agent Profile、多 Agent 编排、共享任务板 |
 | Skills | `apps/electron/src/main/ai-engine/agent/skill-engine.ts` 已支持技能解析、注册、执行 | 技能还没有成为 Agent 的长期能力画像 |
 | 权限 | `apps/electron/src/main/ai-engine/agent/permissions/permission-engine.ts` 已有多层权限链 | 没有针对 IM 来源和群组代理身份的额外策略 |
 

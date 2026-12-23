@@ -166,7 +166,6 @@ impl CoreSubagentRuntime {
         call_id: &str,
         index: usize,
         task: SubagentTaskRequest,
-        planning: bool,
     ) -> SubagentTaskResult {
         let mut progress = SubagentProgress {
             task_id: format!(
@@ -201,7 +200,7 @@ impl CoreSubagentRuntime {
         );
         self.update(call_id, &progress).await;
         let result = self
-            .run_task_inner(call_id, task, planning, &mut progress, &mut guard)
+            .run_task_inner(call_id, task, &mut progress, &mut guard)
             .await;
         progress.tool = None;
         progress.tool_summary = None;
@@ -256,7 +255,6 @@ impl CoreSubagentRuntime {
         &self,
         call_id: &str,
         task: SubagentTaskRequest,
-        planning: bool,
         progress: &mut SubagentProgress,
         guard: &mut ChildGuard<'_>,
     ) -> Result<String> {
@@ -268,14 +266,9 @@ impl CoreSubagentRuntime {
         };
         let child_depth = self.nesting_depth + 1;
         let mut context = self.context.clone();
-        // Prefer parallel work on the root only. Planning can have changed
-        // since creation of the runtime; a child cannot end its parent's plan.
+        // Prefer parallel work on the root only.
         if let Some(options) = &mut context.subagents {
             options.mode = SubagentMode::Auto;
-        }
-        context.plan_mode_active = planning;
-        if planning {
-            context.denied_tool_names.push("exit_plan_mode".into());
         }
         // User decisions and desktop configuration belong to the main agent.
         // Remove both native tools and host overrides, including discovery.
@@ -574,7 +567,7 @@ impl SubagentRuntime for CoreSubagentRuntime {
             "subagents are disabled"
         );
         let results = join_all(request.tasks.into_iter().enumerate().map(|(index, task)| {
-            self.run_task(&request.call_id, index, task, request.plan_mode_active)
+            self.run_task(&request.call_id, index, task)
         }))
         .await;
         Ok(SubagentRunResponse { results })
@@ -1273,7 +1266,6 @@ mod tests {
         let response = runtime
             .run_parallel(SubagentRunRequest {
                 call_id: "batch-1".into(),
-                plan_mode_active: false,
                 parent_stream_id: "parent-stream".into(),
                 tasks: vec![
                     SubagentTaskRequest {
@@ -1395,7 +1387,6 @@ mod tests {
             runtime
                 .run_parallel(SubagentRunRequest {
                     call_id: "batch-1".into(),
-                    plan_mode_active: false,
                     parent_stream_id: "cancel-parent".into(),
                     tasks: vec![SubagentTaskRequest {
                         description: "blocked child".into(),
@@ -1484,7 +1475,6 @@ mod tests {
         let response = runtime
             .run_parallel(SubagentRunRequest {
                 call_id: "batch-1".into(),
-                plan_mode_active: false,
                 parent_stream_id: "parent-stream".into(),
                 tasks: vec![SubagentTaskRequest {
                     description: "plugins".into(),

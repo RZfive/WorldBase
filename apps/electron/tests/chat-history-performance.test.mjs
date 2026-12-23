@@ -40,7 +40,7 @@ function chatFixture (t, api = {}) {
     activeProviderId: ref('a'), selectedModel: ref('a1'), reasoningStrength: ref('high'),
     conversationPersistentReasoning: ref(null),
     conversationTemperature: ref(null), selectedAgentId: ref(''), selectedGroupId: ref(''), selectedChannelBindingId: ref(''),
-    selectedLongTermGoalId: ref(null), syncingProviderOptions: ref(false), planModeActive: ref(false),
+    selectedLongTermGoalId: ref(null), syncingProviderOptions: ref(false),
     activeStreamSessionIds: new Map(), backgroundStreamMessages: new Map(), streamingConversationIds: new Set(),
     conversationTargets: new Map(), pendingImages: ref([]), pendingFiles: ref([]), uploadFeedback: ref(''),
     agentsById: computed(() => new Map()), shouldUseConversationProviderOverride: computed(() => true),

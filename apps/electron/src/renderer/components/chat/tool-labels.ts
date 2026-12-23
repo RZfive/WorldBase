@@ -34,8 +34,6 @@ register('other', 'toolActions.commandStatus', 'get_project_command_status', 'ge
 register('other', 'toolActions.readTerminal', 'read_active_terminal')
 register('other', 'toolActions.writeTerminal', 'write_active_terminal')
 register('other', 'toolActions.selectMode', 'select_work_mode')
-register('other', 'toolActions.enterPlan', 'enter_plan_mode')
-register('other', 'toolActions.exitPlan', 'exit_plan_mode')
 register('other', 'toolActions.updateTodo', 'manage_todo_list', 'todo_write', 'todowrite')
 register('other', 'toolActions.readTodo', 'todo_read', 'todoread')
 register('other', 'toolActions.findTools', 'search_tools')

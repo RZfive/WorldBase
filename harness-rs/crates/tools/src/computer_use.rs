@@ -353,10 +353,6 @@ impl Tool for ComputerActionTool {
         action.validate()?;
         let _guard = DESKTOP_LOCK.lock().await;
         let stream = active(services)?;
-        ensure!(
-            !services.plan_mode_active(),
-            "computer_action is blocked in plan mode"
-        );
         let observation = state()
             .lock()
             .unwrap()

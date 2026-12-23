@@ -28,7 +28,6 @@ pub struct SubagentRunRequest {
     pub parent_stream_id: String,
     /// The originating tool call, independent of same-named siblings.
     pub call_id: String,
-    pub plan_mode_active: bool,
     pub tasks: Vec<SubagentTaskRequest>,
 }
 

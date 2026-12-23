@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
-import { RustHarnessEngine, codingEventsForGenericFileResult, codingEventsForToolResult, planModeExitedAfterNativeResult, shouldActivateCodingMode, webToolResultEvents, fileWritePreviewEvents } from '../src/main/ai-harness/rust-harness-engine.ts'
+import { RustHarnessEngine, codingEventsForGenericFileResult, codingEventsForToolResult, shouldActivateCodingMode, webToolResultEvents, fileWritePreviewEvents } from '../src/main/ai-harness/rust-harness-engine.ts'
 import { toRendererStreamEvent } from '../electron/main-process/ai/stream-event-contract.ts'
 import { codingStatusForCancelledRun } from '../src/shared/coding-status-types.ts'
 import {
@@ -166,13 +166,9 @@ test('Rust ask_user host contract retains legacy single payload and response ali
 function createNativeToolClient (domainTools = []) {
   return {
     async start () {},
-    getAvailableTools: () => [
-      { name: 'enter_plan_mode', description: 'Enter plan mode', inputSchema: { type: 'object' } },
-      { name: 'exit_plan_mode', description: 'Exit plan mode', inputSchema: { type: 'object' } },
-      ...domainTools.map(tool => typeof tool === 'string'
-        ? { name: tool, description: `Rust ${tool}`, inputSchema: { type: 'object' } }
-        : tool)
-    ]
+    getAvailableTools: () => domainTools.map(tool => typeof tool === 'string'
+      ? { name: tool, description: `Rust ${tool}`, inputSchema: { type: 'object' } }
+      : tool)
   }
 }
 
@@ -366,7 +362,7 @@ test('Rust-native image tools no longer register a Node Studio fallback', async 
   }
 })
 
-test('Rust-advertised Electron domain tools use Node overrides while plan controls stay native', async () => {
+test('Rust-advertised Electron domain tools use Node overrides', async () => {
   const services = createServices({
     mcpService: {
       async executeServerTool () { return {} }
@@ -390,12 +386,9 @@ test('Rust-advertised Electron domain tools use Node overrides while plan contro
     const registration = getTool(registrations, name)
     assert.equal(registration.domain, 'electron_host_override', `${name} must use the exact Electron handler`)
   }
-  for (const name of ['enter_plan_mode', 'exit_plan_mode']) {
-    assert.equal(registrations.some(tool => tool.definition.name === name), false, `${name} must remain Rust-native`)
-  }
 })
 
-test('canonical Node catalog excludes Rust-intrinsic plan controls and Rust-native image tools', () => {
+test('canonical Node catalog excludes Rust-native image tools', () => {
   const registry = new ElectronToolRegistry({
     services: createServices(),
     getNativeToolDefinitions: () => []
@@ -403,10 +396,7 @@ test('canonical Node catalog excludes Rust-intrinsic plan controls and Rust-nati
   const definitions = registry.getToolDefinitions()
   const registrations = registry.createRegistrations({})
 
-  // enter/exit_plan_mode are Rust-intrinsic and generate/edit_image are
-  // Rust-native (`electron_native`): the model-facing schemas come from the
-  // Rust catalog and no Node handler may exist for them.
-  for (const name of ['enter_plan_mode', 'exit_plan_mode', 'generate_image', 'edit_image']) {
+  for (const name of ['generate_image', 'edit_image']) {
     assert.equal(definitions.some(tool => tool.name === name), false, `${name} must be owned by Rust, not the Node catalog`)
     assert.equal(registrations.some(tool => tool.definition.name === name), false, `${name} must not register a Node handler`)
   }
@@ -504,12 +494,8 @@ test('all canonical Electron tools have an explicit execution owner', async () =
   const canonicalNames = catalog.map(tool => tool.name).sort()
   assert.equal(canonicalNames.length, 8)
   assert.equal(new Set(canonicalNames).size, 8)
-  // Rust-intrinsic plan controls and Rust-native image/workspace/project-file
-  // tools never appear in the Node canonical catalog; Rust advertises and
-  // executes them itself.
+  // Rust advertises and executes native tools without a Node handler.
   for (const name of [
-    'enter_plan_mode',
-    'exit_plan_mode',
     'generate_image',
     'edit_image',
     'list_workspace_files',
@@ -741,7 +727,7 @@ test('native Rust dynamic MCP results notify the Electron bridge', async () => {
   ])
 })
 
-test('Rust controls the live plan scope and receives page state separately', async () => {
+test('Rust receives page state without reviving an obsolete tool restriction', async () => {
   const captured = []
   const client = {
     ...createNativeToolClient(),
@@ -754,61 +740,16 @@ test('Rust controls the live plan scope and receives page state separately', asy
     }
   }
   const engine = new RustHarnessEngine({ client, services: createServices() })
-  engine.setPlanMode(true)
-
   const activeSurface = { page: JSON.stringify({ title: 'Plan reference' }) }
   for await (const _event of engine.chatStream([
     { role: 'user', content: '先规划再建项目' }
-  ], undefined, { activeSurface })) {}
+  ], undefined, { activeSurface, planModeActive: true })) {}
 
   assert.equal(captured.length, 1)
-  // A static deny-list or prompt here would survive exit_plan_mode.
   assert.deepEqual(captured[0].options.deniedToolNames, [])
-  assert.equal(captured[0].options.planModeActive, true)
+  assert.equal(Object.hasOwn(captured[0].options, 'planModeActive'), false)
   assert.deepEqual(captured[0].options.systemPromptSections, [])
   assert.deepEqual(captured[0].options.activeSurface, activeSurface)
-})
-
-test('native exit_plan_mode result clears the engine plan default and notifies the shell', async () => {
-  const events = []
-  const client = {
-    ...createNativeToolClient(),
-    async start () {},
-    async chatStream (_sessionId, _conversationId, _text, _options, onFrame) {
-      onFrame({
-        kind: 'tool_result',
-        name: 'exit_plan_mode',
-        content: '{"success":true,"planning":false,"plan_summary":"7 步方案","steps":[]}'
-      })
-      onFrame({ kind: 'assistant_message', content: '开始执行' })
-      onFrame({ kind: 'done' })
-      return { streamId: 'plan-exit-stream' }
-    }
-  }
-  const engine = new RustHarnessEngine({
-    client,
-    services: createServices(),
-    onPlanModeChanged: (active) => events.push(active)
-  })
-  engine.setPlanMode(true)
-
-  for await (const _event of engine.chatStream([
-    { role: 'user', content: '按计划执行' }
-  ])) {}
-
-  assert.equal(engine.getPlanMode(), false)
-  assert.deepEqual(events, [false])
-})
-
-test('planModeExitedAfterNativeResult only accepts successful exits', () => {
-  assert.equal(planModeExitedAfterNativeResult('exit_plan_mode', { success: true, planning: false }), true)
-  assert.equal(
-    planModeExitedAfterNativeResult('exit_plan_mode', { success: false, planning: false, message: '当前不在规划模式中。' }),
-    false
-  )
-  assert.equal(planModeExitedAfterNativeResult('enter_plan_mode', { planning: true }), false)
-  assert.equal(planModeExitedAfterNativeResult('exit_plan_mode', null), false)
-  assert.equal(planModeExitedAfterNativeResult('exit_plan_mode', 'not-an-object'), false)
 })
 
 test('Rust Studio client replays image events published before its RPC response is mapped', async () => {

@@ -241,7 +241,7 @@ sequenceDiagram
 | `harness-rs/crates/core/` | dispatcher 接入同一文档服务，Hub 管理后台任务、事件、视图上下文 |
 | `harness-rs/crates/tools/` | 原生 Canvas tools、节点动作发现及 `generate_image`、`edit_image`、`generate_video` 的编排入口 |
 
-现有 `ToolServices` 已携带 Store、会话 ID、当前流及多个运行时上下文，可增加可选的画布服务与运行上下文。`Hub::services_for_run` 负责构造可信运行环境。普通聊天和已有移动端生图继续使用兼容协议。画布中的 Agent 同时遵循现有工具白名单与 plan mode 约束。参考当前实现。[ToolServices](../../../harness-rs/crates/tools/src/lib.rs#L112) · [ChatRunContext](../../../harness-rs/crates/protocol/src/types.rs#L297) · [Hub 服务构造](../../../harness-rs/crates/core/src/hub.rs#L548) · [工具执行](../../../harness-rs/crates/core/src/agent.rs#L7751)
+现有 `ToolServices` 已携带 Store、会话 ID、当前流及多个运行时上下文，可增加可选的画布服务与运行上下文。`Hub::services_for_run` 负责构造可信运行环境。普通聊天和已有移动端生图继续使用兼容协议。画布中的 Agent 同时遵循现有工具白名单与审批策略。参考当前实现。[ToolServices](../../../harness-rs/crates/tools/src/lib.rs#L112) · [ChatRunContext](../../../harness-rs/crates/protocol/src/types.rs#L297) · [Hub 服务构造](../../../harness-rs/crates/core/src/hub.rs#L548) · [工具执行](../../../harness-rs/crates/core/src/agent.rs#L7751)
 
 ## 8. 性能预算与验收
 

@@ -10,7 +10,7 @@ WorldBase 支持用 Lua 5.4 编写通用插件。第一版（`luaApiVersion: 1`�
 |---|---|
 | `harness-rs/crates/plugins` (`worldbase-plugins`) | manifest / 配置校验、`$WORLDBASE_HOME/plugins/<id>/` 读写、沙箱 Lua 宿主与专用工作线程、`PluginRegistry`、日志、离线测试 |
 | `harness-rs/crates/providers` (`lua_provider.rs` 等) | `LuaChatProvider: Provider`；`plugin:<id>` 协议识别；带插件的协议探测与远程模型目录 |
-| `harness-rs/crates/core`、`crates/tools`、`crates/protocol` | `plugin.*` RPC、`manage_plugins` 内置工具、权限摘要 / plan 模式 / 子 agent 防护、供应商构建时注入插件配置 |
+| `harness-rs/crates/core`、`crates/tools`、`crates/protocol` | `plugin.*` RPC、`manage_plugins` 内置工具、权限摘要与子 agent 防护、供应商构建时注入插件配置 |
 | `apps/electron/electron` | 插件 IPC（`plugins:*` → `plugin.*`）、`plugins:changed` 广播、`PLUGIN_AUTHORING_PROMPT` 注入、`manage_providers` 支持 `plugin:<id>`、协议规范化 |
 | `apps/electron/src/renderer` | 设置 → 智能 →「插件」页 `PluginManager.vue`；`ProviderPanel.vue` 的插件协议选项；聊天输入框插件 tag 与跳转 |
 
@@ -105,7 +105,7 @@ Rust 内置工具（`electron_native`，桌面端正常对话可见），让对�
 - `list`、`get`（含 manifest、全部源码、配置）、`validate`、`save`、`delete`、`set_enabled`、`set_config`、`test`（offline / live）。
 - `list`/`save` 返回摘要时隐藏 `config`；`get` 返回配置供修改时参考。
 - 权限确认时的摘要只显示动作、插件元信息、文件路径与大小，敏感配置字段脱敏，绝不显示 Lua 源码全文。
-- Plan 模式阻挡 `save`/`delete`/`set_enabled`/`set_config`/`test`；在默认 `allow` 策略下这些动作会降级为 `ask`；子 agent 不提供该工具；非插件作者对话（侧边聊天、群聊、IM 频道等）在 Electron 侧用 `deniedToolNames` 兜底拒绝。
+- 在默认 `allow` 策略下，`save`、`delete`、`set_enabled`、`set_config`、`test` 需要审批（`ask`）。子 Agent 无法调用该工具。Electron 还会通过 `deniedToolNames` 在侧边聊天、群聊和 IM 频道等未启用插件编写的对话中禁用该工具。
 
 生成插件并接入供应商的典型流程（`PLUGIN_AUTHORING_PROMPT` 会告诉 Agent）：查看/编写源码 → `validate` → `save` → 用 `manage_providers` 把某个供应商的 `apiProtocol` 设为 `plugin:<id>`（或提示用户到设置 → 模型服务里选择插件协议）→ `test` 离线/在线验证。
 

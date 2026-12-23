@@ -939,10 +939,6 @@ export interface ElectronAPI {
   queryTable: (projectId: string, tableName: string, page: number, pageSize: number) => Promise<{ rows: Record<string, unknown>[]; total: number }>
   getTableSchema: (projectId: string) => Promise<unknown[] | null>
 
-  // Plan Mode
-  setPlanMode: (active: boolean) => Promise<{ success: boolean }>
-  onPlanModeChanged: (callback: (active: boolean) => void) => () => void
-
   // Cost Settings
   getCostSettings: () => Promise<CostSettings>
   saveCostSettings: (settings: CostSettings) => Promise<{ success: boolean }>
@@ -1679,14 +1675,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const handler = (_e: Electron.IpcRendererEvent, payload: { requestId: string }) => callback(payload)
     ipcRenderer.on('botAskUser:cancelled', handler)
     return () => { ipcRenderer.removeListener('botAskUser:cancelled', handler) }
-  },
-
-  // Plan Mode
-  setPlanMode: (active: boolean) => ipcRenderer.invoke('ai:setPlanMode', active),
-  onPlanModeChanged: (callback: (active: boolean) => void) => {
-    const handler = (_e: Electron.IpcRendererEvent, active: boolean) => callback(active)
-    ipcRenderer.on('ai:planModeChanged', handler)
-    return () => { ipcRenderer.removeListener('ai:planModeChanged', handler) }
   },
 
   // Cost Settings

@@ -18,7 +18,6 @@
 | **上下文管理** | 自动压缩 + 侧链转录 + 大输出持久化 | 自动压缩 (16 轮触发) | ⚠️ 中 |
 | **多 Agent** | Coordinator 模式 + 子 Agent 隔离 (worktree/remote) | 无 | 🔴 缺失 |
 | **Skills 系统** | Markdown + YAML 前言 + 参数替换 + 分叉执行 | 基础 Skill Store (文件注入到 prompt) | 🔴 缺失 |
-| **Plan 模式** | 进入/退出 plan 模式，只读规划不执行 | 无 | 🔴 缺失 |
 | **MCP 协议** | 完整 MCP 客户端 (Resources + Tools + Prompts) | 无 | 🔴 缺失 |
 | **LSP 集成** | 诊断信息 + 符号查找注入到 Agent | 无 | 🔴 缺失 |
 | **成本追踪** | 按模型精细计费 + 预算强制 | 无 | ⚠️ 中 |
@@ -54,7 +53,6 @@
 | **P0** | 增强权限系统 | 🔴高 | 中 | ✅ 已实现 | 安全基础，当前白名单太简陋，阻碍更多工具开放 |
 | **P0** | Glob/Grep 代码搜索工具 | 🔴高 | 低 | ✅ 已实现 | Agent 理解项目全貌的关键能力，现有 search 太弱 |
 | **P0** | 工具结果存储增强 | 🔴高 | 低 | ✅ 已实现 | 大文件/大输出场景下 Agent 能力断崖式下降 |
-| **P1** | Plan 模式 | 🔴高 | 中 | ✅ 已实现 | 复杂任务需要"先想再做"，减少返工 |
 | **P1** | Skills 系统增强 | 🔴高 | 中 | ✅ 已实现 | 用户可定制 Agent 行为，提高生成质量 |
 | **P1** | 迭代安全机制 | 高 | 低 | ✅ 已实现 | 指纹去重 + 死循环检测，防止 Agent 空转浪费 token |
 | **P1** | 成本追踪 | 高 | 低 | ✅ 已实现 | 用户需要了解 AI 调用成本 |
@@ -101,14 +99,14 @@
 │  │  │  ┌─ 现有工具 ─────┐  ┌─ 新增工具 ──────────────────────┐   │  │   │
 │  │  │  │ read_project    │  │ glob_search          (P0)       │   │  │   │
 │  │  │  │ write_project   │  │ grep_search          (P0)       │   │  │   │
-│  │  │  │ patch_project   │  │ enter_plan_mode      (P1)       │   │  │   │
-│  │  │  │ call_api        │  │ exit_plan_mode       (P1)       │   │  │   │
-│  │  │  │ query_db        │  │ run_skill            (P1)       │   │  │   │
-│  │  │  │ run_command     │  │ manage_todo          (P1)       │   │  │   │
-│  │  │  │ analyze_data    │  │ spawn_agent          (P2)       │   │  │   │
-│  │  │  │ create_project  │  │ git_status           (P2)       │   │  │   │
-│  │  │  │ start_server    │  │ git_diff             (P2)       │   │  │   │
-│  │  │  │ ...             │  │ git_commit           (P2)       │   │  │   │
+│  │  │  │ patch_project   │  │ run_skill            (P1)       │   │  │   │
+│  │  │  │ call_api        │  │ manage_todo          (P1)       │   │  │   │
+│  │  │  │ query_db        │  │ spawn_agent          (P2)       │   │  │   │
+│  │  │  │ run_command     │  │ git_status           (P2)       │   │  │   │
+│  │  │  │ analyze_data    │  │ git_diff             (P2)       │   │  │   │
+│  │  │  │ create_project  │  │ git_commit           (P2)       │   │  │   │
+│  │  │  │ start_server    │  │                                 │   │  │   │
+│  │  │  │ ...             │  │                                 │   │  │   │
 │  │  │  └─────────────────┘  └─────────────────────────────────┘   │  │   │
 │  │  │                                                              │  │   │
 │  │  │  ┌─ Tool Execution Engine ──────────────────────────────┐   │  │   │
@@ -347,86 +345,7 @@ class ToolResultStorage {
 
 ---
 
-### 3.5 P1: Plan 模式
-
-**借鉴**: Claude Code 的 `EnterPlanModeTool` / `ExitPlanModeV2Tool`
-
-让 Agent 在复杂任务中先规划、再执行，减少错误和返工。
-
-```typescript
-// apps/electron/src/main/ai-engine/agent/plan-mode.ts
-
-interface PlanStep {
-  id: string
-  description: string
-  tools: string[]           // 计划使用的工具
-  dependencies: string[]     // 依赖的其他步骤 id
-  status: 'pending' | 'in-progress' | 'completed' | 'failed'
-}
-
-interface Plan {
-  id: string
-  goal: string
-  steps: PlanStep[]
-  createdAt: number
-}
-
-/**
- * Plan 模式核心:
- * 
- * 1. Agent 调用 enter_plan_mode → 切换到只读模式
- * 2. 在 Plan 模式下, 写入类工具被禁用, Agent 只能:
- *    - 读取文件
- *    - 搜索代码
- *    - 拟定计划 (通过 update_plan 工具)
- * 3. Agent 调用 exit_plan_mode → 切换到执行模式, 按计划逐步执行
- * 4. 用户可以在计划阶段审核并修改计划
- */
-
-// 工具定义
-const enterPlanModeTool: ToolDefinition = {
-  name: 'enter_plan_mode',
-  description: '进入规划模式。在此模式下你只能读取和搜索代码，制定修改计划。计划确认后才能开始执行修改。当任务涉及多个文件或复杂逻辑时应先进入规划模式。',
-  parameters: {
-    type: 'object',
-    properties: {
-      goal: { type: 'string', description: '本次规划的目标描述' }
-    },
-    required: ['goal']
-  }
-}
-
-const exitPlanModeTool: ToolDefinition = {
-  name: 'exit_plan_mode',
-  description: '退出规划模式，开始按计划执行修改。',
-  parameters: {
-    type: 'object', 
-    properties: {
-      plan_summary: { type: 'string', description: '计划摘要' },
-      steps: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            description: { type: 'string' },
-            files: { type: 'array', items: { type: 'string' } }
-          }
-        }
-      }
-    },
-    required: ['plan_summary', 'steps']
-  }
-}
-```
-
-Plan 模式在 UI 层的展现：
-- 进入 Plan 模式时展示 "📋 规划中..." 状态 badge
-- 计划步骤渲染为可折叠的检查列表
-- 用户可以编辑/删除/重排步骤后确认执行
-
----
-
-### 3.6 P1: Skills 系统增强
+### 3.5 P1: Skills 系统增强
 
 **借鉴**: Claude Code 的 `.claude/skills/` markdown + YAML frontmatter 机制
 
@@ -528,7 +447,7 @@ const runSkillTool: ToolDefinition = {
 
 ---
 
-### 3.7 P1: 迭代安全机制增强
+### 3.6 P1: 迭代安全机制增强
 
 **借鉴**: Claude Code 的迭代指纹去重和循环检测
 
@@ -590,7 +509,7 @@ class LoopDetector {
 
 ---
 
-### 3.8 P1: 成本追踪
+### 3.7 P1: 成本追踪
 
 **借鉴**: Claude Code 的 `cost-tracker.ts`
 
@@ -648,7 +567,7 @@ UI 展示: 在聊天面板底部显示 token 消耗和预估成本。
 
 ---
 
-### 3.9 P2: 多 Agent 协调
+### 3.8 P2: 多 Agent 协调
 
 **借鉴**: Claude Code 的 Coordinator/Worker 模式
 
@@ -698,7 +617,7 @@ class Coordinator {
   
   /** Worker 可用的工具集 (排除规划类工具) */
   private getWorkerTools(requested: string[]): RegisteredTool[] {
-    const WORKER_DISALLOWED = ['enter_plan_mode', 'spawn_agent', 'create_project']
+    const WORKER_DISALLOWED = ['spawn_agent', 'create_project']
     return this.allTools.filter(t => 
       requested.includes(t.name) && !WORKER_DISALLOWED.includes(t.name)
     )
@@ -754,7 +673,7 @@ const spawnAgentTool: ToolDefinition = {
 
 ---
 
-### 3.10 P2: Git 深度集成
+### 3.9 P2: Git 深度集成
 
 **借鉴**: Claude Code 的 git 状态注入和 commit 归因
 
@@ -800,7 +719,7 @@ const gitCommitTool = {
 
 ---
 
-### 3.11 P2: Hook 系统
+### 3.10 P2: Hook 系统
 
 **借鉴**: Claude Code 的 pre/post sampling hooks
 
@@ -876,7 +795,6 @@ Week 2-3:
 
 ```
 Week 4-5:
-├── Plan 模式 (enter/exit + UI 展现)
 ├── LoopDetector 迭代安全机制
 └── CostTracker 成本追踪 + UI 展现
 
@@ -983,7 +901,6 @@ Claude Code 根据 feature flag 按需加载工具。WorldBase 可以简化实�
 // apps/electron/src/main/ai-engine/agent/tools/index.ts
 
 interface ToolRegistryOptions {
-  enablePlanMode?: boolean
   enableSkills?: boolean
   enableCoordinator?: boolean
   enableGit?: boolean
@@ -1000,7 +917,6 @@ function registerAllTools(options: ToolRegistryOptions): RegisteredTool[] {
     toolAnalyzeData(),
     
     // 条件加载
-    ...(options.enablePlanMode ? [toolEnterPlanMode(), toolExitPlanMode()] : []),
     ...(options.enableSkills ? [toolRunSkill()] : []),
     ...(options.enableCoordinator ? [toolSpawnAgent()] : []),
     ...(options.enableGit ? [toolGitStatus(), toolGitDiff(), toolGitCommit()] : []),
@@ -1038,6 +954,6 @@ WorldBase 不应照搬 Claude Code 的全部设计。以下是需要注意的差
 
 WorldBase 当前的 Agent 系统在 **项目管理** 和 **全栈生成** 方面有独特优势（统一数据层、运行时管理、项目隔离），但在 **代码理解**、**安全控制**、**智能规划**、**可扩展性** 方面存在明显差距。
 
-通过借鉴 Claude Code 的关键设计模式 — 特别是 **代码搜索工具**、**多层权限引擎**、**Plan 模式**、**Skill 分叉执行**、**循环检测** — 可以显著提升 WorldBase Agent 的代码生成质量和安全性，同时保持项目管理场景的特色优势。
+通过借鉴 Claude Code 的关键设计模式 — 特别是 **代码搜索工具**、**多层权限引擎**、**Skill 分叉执行**、**循环检测** — 可以显著提升 WorldBase Agent 的代码生成质量和安全性，同时保持项目管理场景的特色优势。
 
 核心原则: **不做通用 coding agent，做最强的项目管理 AI**。

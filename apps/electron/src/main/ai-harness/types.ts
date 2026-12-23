@@ -32,7 +32,6 @@ export type StreamEvent =
   | { type: 'coding_status'; status: CodingStatus }
   | { type: 'coding_diff'; diff: CodingDiffState }
   | { type: 'reset' }
-  | { type: 'plan_mode'; active: boolean; plan?: { goal: string; summary: string; steps: Array<{ description: string; files?: string[] }>; createdAt: number } }
   | { type: 'cost_update'; totalCost: number; inputTokens: number; outputTokens: number }
   | { type: 'done'; message: ChatMessage; thinking?: string }
   | { type: 'error'; error: string }
@@ -78,7 +77,6 @@ export interface AIRequestOptions {
   additionalWorkspaceRoots?: string[]
   /** Enable the Rust coding verification gate for this run. */
   codingMode?: boolean
-  planModeActive?: boolean
   persistentReasoning?: boolean
   providerConfig?: AIConfigInput
   abortSignal?: AbortSignal
@@ -141,8 +139,6 @@ export interface AIHarness extends AIExecutionEngine {
   setTargetProjectId (projectId: string | null): void
   setActiveSkills (contents: string[]): void
   configure (config: AIConfigInput): void
-  setPlanMode (active: boolean): void
-  getPlanMode (): boolean
   setCustomModelPricing (pricing: Record<string, { inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion?: number }>): void
   setBudgetLimit(limit: number | null): void
 }

@@ -680,8 +680,8 @@ fn real_symbol_engine_class() {
 fn real_symbol_engine_functions() {
     let parsed = parse_repo(REAL_ENGINE);
     for (name, exported) in [
-        ("shouldExecuteInElectronHost", false),
-        ("planModeExitedAfterNativeResult", true),
+        ("frameToStreamEvent", false),
+        ("shouldActivateCodingMode", true),
         ("webToolResultEvents", true),
         ("fileWritePreviewEvents", true),
     ] {

@@ -409,7 +409,6 @@ mod tests {
             target_project_id: None,
             created_project_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: std::sync::Arc::new(std::sync::Mutex::new(None)),
             todo_items: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             read_files: std::sync::Arc::new(
                 std::sync::Mutex::new(std::collections::HashSet::new()),

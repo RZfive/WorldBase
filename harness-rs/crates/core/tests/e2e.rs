@@ -4183,212 +4183,6 @@ async fn aborting_builtin_host_tools_releases_ask_user_and_page_requests() {
 }
 
 #[tokio::test]
-async fn plan_mode_blocks_mutating_tool_calls_in_the_same_run() {
-    let script = vec![
-        MockTurn {
-            text: "我先制定计划。".into(),
-            tool_calls: vec![(
-                "plan-1".into(),
-                "enter_plan_mode".into(),
-                serde_json::json!({ "goal": "先检查再修改" }),
-            )],
-            stream_in_chunks: true,
-        },
-        MockTurn {
-            text: "现在尝试写入。".into(),
-            tool_calls: vec![(
-                "write-1".into(),
-                "write_project_file".into(),
-                serde_json::json!({
-                    "project_id": "blocked-project",
-                    "file_path": "src/app.ts",
-                    "content": "export const changed = true"
-                }),
-            )],
-            stream_in_chunks: true,
-        },
-        MockTurn {
-            text: "规划完成，退出规划模式。".into(),
-            tool_calls: vec![(
-                "plan-exit-1".into(),
-                "exit_plan_mode".into(),
-                serde_json::json!({
-                    "plan_summary": "直接写入目标文件",
-                    "steps": [{ "title": "写入 src/app.ts" }]
-                }),
-            )],
-            stream_in_chunks: true,
-        },
-        MockTurn {
-            text: "退出规划模式后重试同一个写入。".into(),
-            tool_calls: vec![(
-                "write-2".into(),
-                "write_project_file".into(),
-                serde_json::json!({
-                    "project_id": "blocked-project",
-                    "file_path": "src/app.ts",
-                    "content": "export const changed = true"
-                }),
-            )],
-            stream_in_chunks: true,
-        },
-        MockTurn {
-            text: "规划阶段已完成。".into(),
-            tool_calls: vec![],
-            stream_in_chunks: true,
-        },
-    ];
-    let hub = test_hub(script).await;
-    let ctx = ConnectionContext::new(Capabilities::desktop());
-    let mut events = hub.event_tx.subscribe();
-    let conv = dispatch(
-        &hub,
-        &ctx,
-        method::CONVERSATION_CREATE,
-        serde_json::json!({ "title": "Plan mode" }),
-    )
-    .await
-    .unwrap();
-    let sent = dispatch(
-        &hub,
-        &ctx,
-        method::CHAT_SEND,
-        serde_json::json!({ "conversationId": conv["id"], "text": "先规划后修改" }),
-    )
-    .await
-    .unwrap();
-    let stream_id = sent["streamId"].as_str().unwrap().to_string();
-
-    let mut blocked_content = None;
-    let mut write_after_exit_ok = false;
-    loop {
-        let frame = events.recv().await.unwrap();
-        if frame.stream_id != stream_id {
-            continue;
-        }
-        match &frame.kind {
-            EventKind::PermissionRequest {
-                request_id,
-                tool_name,
-                ..
-            } if tool_name == "write_project_file" => {
-                // The post-exit write reaches the normal permission layer; the
-                // e2e host must grant it like the desktop shell would.
-                let response = dispatch(
-                    &hub,
-                    &ctx,
-                    method::CHAT_RESPOND,
-                    serde_json::json!({ "requestId": request_id, "allow": true }),
-                )
-                .await
-                .unwrap();
-                assert_eq!(response["delivered"], true);
-            }
-            EventKind::ToolResult {
-                name,
-                call_id,
-                content,
-                is_error,
-            } if name == "write_project_file" => {
-                if call_id == "write-1" {
-                    assert!(*is_error, "plan-mode write must be rejected");
-                    blocked_content = Some(content.clone());
-                } else if call_id == "write-2" {
-                    assert!(
-                        !*is_error,
-                        "the same write must succeed once plan mode has been exited"
-                    );
-                    write_after_exit_ok = true;
-                }
-            }
-            EventKind::Done { .. } | EventKind::Error { .. } => break,
-            _ => {}
-        }
-    }
-
-    assert!(blocked_content
-        .as_deref()
-        .unwrap_or_default()
-        .contains("规划模式"));
-    assert!(write_after_exit_ok, "post-exit write must have run");
-    assert!(hub.workspace.join("blocked-project/src/app.ts").exists());
-}
-
-#[tokio::test]
-async fn initial_plan_mode_blocks_mutating_tool_calls() {
-    let script = vec![
-        MockTurn {
-            text: "Attempting a write from an already planned run.".into(),
-            tool_calls: vec![(
-                "write-from-initial-plan".into(),
-                "write_project_file".into(),
-                serde_json::json!({
-                    "project_id": "initial-plan-project",
-                    "file_path": "src/app.ts",
-                    "content": "export const blocked = true"
-                }),
-            )],
-            stream_in_chunks: false,
-        },
-        MockTurn {
-            text: "The write was correctly rejected while planning.".into(),
-            tool_calls: vec![],
-            stream_in_chunks: false,
-        },
-    ];
-    let hub = test_hub(script).await;
-    let ctx = ConnectionContext::new(Capabilities::desktop());
-    let mut events = hub.event_tx.subscribe();
-    let conv = dispatch(
-        &hub,
-        &ctx,
-        method::CONVERSATION_CREATE,
-        serde_json::json!({"title": "Initial plan mode"}),
-    )
-    .await
-    .unwrap();
-    let sent = dispatch(
-        &hub,
-        &ctx,
-        method::CHAT_SEND,
-        serde_json::json!({
-            "conversationId": conv["id"],
-            "text": "Do not write yet.",
-            "planModeActive": true
-        }),
-    )
-    .await
-    .unwrap();
-    let stream_id = sent["streamId"].as_str().unwrap().to_string();
-
-    let mut blocked = false;
-    loop {
-        let frame = events.recv().await.unwrap();
-        if frame.stream_id != stream_id {
-            continue;
-        }
-        match &frame.kind {
-            EventKind::ToolResult {
-                name,
-                content,
-                is_error,
-                ..
-            } if name == "write_project_file" => {
-                blocked = *is_error && content.contains("规划模式");
-            }
-            EventKind::Done { .. } | EventKind::Error { .. } => break,
-            _ => {}
-        }
-    }
-
-    assert!(blocked, "initial plan mode must reject writes");
-    assert!(!hub
-        .workspace
-        .join("initial-plan-project/src/app.ts")
-        .exists());
-}
-
-#[tokio::test]
 async fn priced_usage_is_emitted_and_budget_stops_the_next_iteration() {
     let hub = test_hub(vec![]).await;
     hub.store
@@ -4755,6 +4549,28 @@ async fn authoritative_conversation_sync_replaces_branches_and_allows_empty_rese
     assert!(hub.store.list_messages(conv_id, 100).unwrap().is_empty());
 }
 
+#[test]
+fn legacy_client_flag_does_not_change_coding_or_approval_settings() {
+    use worldbase_protocol::types::{AuthMode, ChatSendParams};
+
+    let request: ChatSendParams = serde_json::from_value(serde_json::json!({
+        "conversationId": "legacy",
+        "text": "Fix the project",
+        "planModeActive": true,
+        "codingMode": true,
+        "authMode": "auto",
+        "deniedToolNames": ["write_file"]
+    }))
+    .unwrap();
+    assert!(request.context.coding_mode);
+    assert_eq!(request.context.auth_mode, Some(AuthMode::Auto));
+    assert_eq!(request.context.denied_tool_names, ["write_file"]);
+    assert!(serde_json::to_value(request)
+        .unwrap()
+        .get("planModeActive")
+        .is_none());
+}
+
 #[tokio::test]
 async fn tool_list_respects_capability_filter() {
     let hub = test_hub(vec![]).await;
@@ -4773,6 +4589,8 @@ async fn tool_list_respects_capability_filter() {
     // The merged shell executor replaced the legacy command tools.
     assert!(names.contains(&"run_shell_command"));
     assert!(names.contains(&"get_command_status"));
+    assert!(!names.contains(&"enter_plan_mode"));
+    assert!(!names.contains(&"exit_plan_mode"));
 
     let filtered = dispatch(&hub, &mobile, method::TOOL_LIST, serde_json::json!({}))
         .await

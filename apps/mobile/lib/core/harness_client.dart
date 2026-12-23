@@ -74,7 +74,6 @@ Map<String, dynamic> buildChatSendParams({
   double? temperature,
   bool? webSearch,
   List<Map<String, dynamic>> contentParts = const [],
-  bool planModeActive = false,
   String? approvalIntent,
   double? budgetLimit,
   List<Map<String, String>> memoryScopes = const [],
@@ -94,11 +93,6 @@ Map<String, dynamic> buildChatSendParams({
       'reasoningEffort': reasoningEffort.trim(),
     if (temperature != null) 'temperature': temperature.clamp(0, 2),
     if (contentParts.isNotEmpty) 'contentParts': contentParts,
-    // 运行上下文（对齐 Rust ChatRunContext / Electron chat.send 组装）：
-    // 计划模式由 Rust 拦截变更类工具；预算上限每次 provider 调用后检查；
-    // 本机对话只传用户原文，由 Rust 决定记忆范围。一次性调用默认不启用记忆。
-    // allowedToolNames 为空时采用 Harness 的默认工具策略。
-    'planModeActive': planModeActive,
     // Empty intent is intentional for an attachment-only message. Null means
     // the user did not opt in to model review for this turn.
     if (approvalIntent != null) ...{
@@ -106,8 +100,10 @@ Map<String, dynamic> buildChatSendParams({
       'approvalIntent': approvalIntent,
     },
     'budgetLimit': ?budgetLimit,
+    // 本机对话只传用户原文，由 Rust 决定记忆范围。一次性调用默认不启用记忆。
     if (localMemoryText == null) 'memoryScopes': memoryScopes,
     'localMemoryText': ?localMemoryText,
+    // allowedToolNames 为空时采用 Harness 的默认工具策略。
     if (allowedToolNames.isNotEmpty) 'allowedToolNames': allowedToolNames,
   };
   final sections = <String>[
@@ -2527,7 +2523,6 @@ class HarnessClient {
     double? temperature,
     bool? webSearch,
     List<Map<String, dynamic>> contentParts = const [],
-    bool planModeActive = false,
     String? approvalIntent,
     double? budgetLimit,
     List<Map<String, String>> memoryScopes = const [],
@@ -2545,7 +2540,6 @@ class HarnessClient {
       temperature: temperature,
       webSearch: webSearch,
       contentParts: contentParts,
-      planModeActive: planModeActive,
       approvalIntent: approvalIntent,
       budgetLimit: budgetLimit,
       memoryScopes: memoryScopes,

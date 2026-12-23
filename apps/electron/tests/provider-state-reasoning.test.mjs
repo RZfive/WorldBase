@@ -35,7 +35,6 @@ function providerFixture (t, { providers, providersConfig }) {
     selectedAgentId: ref(''),
     selectedChannelBindingId: ref(''),
     syncingProviderOptions: ref(false),
-    planModeActive: ref(false),
     activeStreamSessionIds: new Map(),
     agentsById: computed(() => new Map()),
     providersById: computed(() => new Map(providers.map(provider => [provider.id, provider]))),

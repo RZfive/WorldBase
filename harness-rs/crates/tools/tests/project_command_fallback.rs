@@ -42,7 +42,6 @@ impl Fixture {
             target_project_id: target_project_id.map(ToOwned::to_owned),
             created_project_id: Arc::new(Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: Arc::new(Mutex::new(None)),
             todo_items: Arc::new(Mutex::new(Vec::new())),
             read_files: Arc::new(Mutex::new(std::collections::HashSet::new())),
             visible_tool_catalog: None,
@@ -241,15 +240,9 @@ async fn project_fallback_keeps_project_command_policy() {
 }
 
 #[test]
-fn command_permission_and_plan_mode_behavior_is_unchanged() {
+fn native_commands_require_approval() {
     assert_eq!(WorkspaceCommandTool.permission(), "ask");
     assert_eq!(WorkspaceShellCommandTool.permission(), "ask");
     assert!(WorkspaceCommandTool.electron_native());
     assert!(WorkspaceShellCommandTool.electron_native());
-
-    let fixture = Fixture::new(Some("alpha"), false);
-    assert!(fixture.services.enter_plan_mode("review"));
-    assert!(!fixture
-        .services
-        .is_tool_allowed_in_plan_mode(WorkspaceShellCommandTool.name()));
 }

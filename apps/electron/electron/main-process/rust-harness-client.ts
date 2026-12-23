@@ -303,8 +303,6 @@ export interface RustChatOptions {
   persistentReasoning?: boolean
   reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
   temperature?: number
-  /** Initialize Rust's per-run plan guard before the first provider call. */
-  planModeActive?: boolean
   /** Stop before the next model-loop iteration once this run reaches the cap. */
   budgetLimit?: number | null
   /** Resolved Agent Workspace memory scopes owned by the Rust store. */
@@ -1178,7 +1176,6 @@ export class RustHarnessClient {
         ...(reasoningEffort ? { reasoningEffort } : {}),
         ...(options?.persistentReasoning !== undefined ? { persistentReasoning: options.persistentReasoning } : {}),
         temperature: normalizeTemperature(options?.temperature),
-        planModeActive: options?.planModeActive === true,
         budgetLimit: normalizeBudgetLimit(options?.budgetLimit),
         memoryScopes: Array.isArray(options?.memoryScopes) ? options.memoryScopes : [],
         memoryQuery: normalizeOptionalString(options?.memoryQuery ?? text),
@@ -2617,7 +2614,6 @@ function nativeGroupContext (options?: RustChatOptions, additionalTools: RustCus
     ...(enableThinking !== undefined ? { enableThinking } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
     temperature: normalizeTemperature(options?.temperature),
-    planModeActive: options?.planModeActive === true,
     budgetLimit: normalizeBudgetLimit(options?.budgetLimit),
     memoryScopes: Array.isArray(options?.memoryScopes) ? options.memoryScopes : [],
     memoryQuery: normalizeOptionalString(options?.memoryQuery),

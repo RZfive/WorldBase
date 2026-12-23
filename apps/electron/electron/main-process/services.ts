@@ -1763,12 +1763,6 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     client: mainState.rustHarness,
     services: aiEngineServices,
     onContextLimit: (request, tokens) => recordContextLimit(request, tokens, publishCalibratedProviders),
-    // The model ends plan mode via the native exit_plan_mode tool; mirror that
-    // into the renderer toggle so the next turn does not re-enter planning and
-    // the toggle the user sees stays truthful.
-    onPlanModeChanged: (active) => {
-      broadcastToAppWindows('ai:planModeChanged', active)
-    },
     onNativeToolResult: async (name, result, context) => {
       if (name === 'create_scheduled_task') {
         void refreshRustScheduledTasks()

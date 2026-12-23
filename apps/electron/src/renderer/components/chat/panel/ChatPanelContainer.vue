@@ -216,7 +216,6 @@ const {
   stopLongTermGoalStream,
   pendingFiles,
   pendingImages,
-  planModeActive,
   computerUseEnabled,
   computerUsePermissionGranted,
   computerPermissionDialogOpen,
@@ -304,7 +303,6 @@ const {
   showSkillPicker,
   stopCurrentStream,
   retryLastUserMessage,
-  togglePlanMode,
   toggleComputerUse,
   toggleSkill,
   clearSkills,
@@ -901,7 +899,6 @@ watch([workspaceVisible, () => workspaceLayout.value.width, navigationVersion], 
 const finalMessageViewportWidth = computed(() => Math.max(MIN_CHAT_MAIN_WIDTH,
   chatPanelWidth.value - messageWorkspaceWidth.value))
 const chatInputRef = ref<{ $el?: HTMLElement; insertMention?: (token: string) => void } | null>(null)
-let offPlanModeChanged: (() => void) | null = null
 
 onMounted(() => {
   // Project index feeds the sidebar's project grouping and the "open project"
@@ -909,19 +906,12 @@ onMounted(() => {
   // empty-state suggestions happen to render.
   void loadProjectIndex()
   window.addEventListener('keydown', onSidebarShortcut)
-  // Plan mode can also end from the model side (native exit_plan_mode); keep
-  // the toggle truthful so the next turn does not silently re-enter planning.
-  offPlanModeChanged = window.electronAPI?.onPlanModeChanged?.((active) => {
-    planModeActive.value = active
-  }) ?? null
 })
 
 onBeforeUnmount(() => {
   chatPanelObserver?.disconnect()
   if (messageWidthRestoreTimer) clearTimeout(messageWidthRestoreTimer)
   window.removeEventListener('keydown', onSidebarShortcut)
-  offPlanModeChanged?.()
-  offPlanModeChanged = null
   // The shell drops this component in pure-app view; stop advertising its
   // browser tab as the active automation page.
   emit('pageSurfaceChange', null)
@@ -1445,7 +1435,6 @@ function focusComposer (): void {
 async function applySuggestionScene (suggestion: WorkSuggestion): Promise<void> {
   const scene = suggestion.scene
   if (!scene) return
-  if (scene.planMode && !planModeActive.value) await togglePlanMode()
   if (scene.computerUse && !computerUseEnabled.value) await toggleComputerUse()
   if (scene.authMode && currentAuthMode.value !== scene.authMode) await handleAuthModeChange(scene.authMode)
   if (scene.skillIds?.length) {

@@ -1488,8 +1488,6 @@ const enUS: MessageSchema = {
       readTerminal: 'Read terminal',
       writeTerminal: 'Use terminal',
       selectMode: 'Select work mode',
-      enterPlan: 'Enter plan mode',
-      exitPlan: 'Exit plan mode',
       updateTodo: 'Update tasks',
       readTodo: 'Review tasks',
       findTools: 'Find tools',
@@ -1702,7 +1700,6 @@ const enUS: MessageSchema = {
       denied: 'This action was not approved.',
       uncertain: 'The action may have partially completed. Check the screen before continuing.',
       x11Required: 'Desktop control requires X11. Wayland is unsupported.',
-      planMode: 'Exit plan mode before using desktop control.',
       failed: 'Desktop control failed. Check system permissions and the current display.'
     },
     botActions: {
@@ -3808,8 +3805,6 @@ const enUS: MessageSchema = {
       weComBotWebhookLabel: 'Group Bot Webhook',
       toolDescriptionRunSkill: 'Run a predefined Skill with domain knowledge and workflow instructions for specialized tasks.',
       toolDescriptionListSkills: 'List all available Skills with their descriptions and argument information.',
-      toolDescriptionEnterPlanMode: 'Enter plan mode, where the Agent can only read and search code while drafting a change plan.',
-      toolDescriptionExitPlanMode: 'Exit plan mode and begin executing the confirmed plan.',
       toolDescriptionAskUser: 'Ask the user one or more bundled clarification questions when a user decision is required.',
       toolDescriptionGenerateImage: 'Create batch text-to-image jobs and add them to the image workbench task queue.',
       toolDescriptionEditImage: 'Create batch image-editing jobs and add them to the image workbench task queue.',

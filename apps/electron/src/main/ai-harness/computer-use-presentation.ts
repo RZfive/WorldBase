@@ -61,7 +61,6 @@ function failureMessage (error: string): string {
   if (/权限被拒绝|permission denied/i.test(error)) return t('chatUi.computerTools.denied')
   if (/input outcome may be partial|outcome may be unknown/.test(error)) return t('chatUi.computerTools.uncertain')
   if (/Wayland|no X11 desktop/.test(error)) return t('chatUi.computerTools.x11Required')
-  if (/规划模式|plan mode/.test(error)) return t('chatUi.computerTools.planMode')
   if (/cancelled|aborted|user updated the request|run is stopped/.test(error)) return t('chatUi.toolStageStopped')
   return t('chatUi.computerTools.failed')
 }

@@ -1450,7 +1450,7 @@ async fn tool_call(
     let name = non_empty_string_alias(&params, &["name", "tool", "toolName", "tool_name"])?
         .ok_or_else(|| params_err("missing name"))?;
     // Direct calls (including application.invoke) resolve native tools from
-    // platform capabilities, outside the chat's opt-in and live plan guards.
+    // platform capabilities, outside the chat's opt-in checks.
     if worldbase_tools::computer_use::is_computer_tool(name) {
         return Err(application_error(
             error_code::CAPABILITY_NOT_ACTIVE,

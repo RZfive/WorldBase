@@ -96,10 +96,6 @@ impl Tool for CodingFixDependenciesTool {
     }
 
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        if !services.is_tool_allowed_in_plan_mode(self.name()) {
-            anyhow::bail!("coding_fix_dependencies is not available in plan mode");
-        }
-
         let workspace = resolve_coding_workspace(&input, services)?;
         let root = workspace.root.clone();
         let manifest = load_manifest(&root).await?;
@@ -780,7 +776,6 @@ mod tests {
             target_project_id: None,
             created_project_id: Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: Arc::new(std::sync::Mutex::new(None)),
             todo_items: Arc::new(std::sync::Mutex::new(Vec::new())),
             read_files: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             visible_tool_catalog: None,
@@ -911,28 +906,6 @@ mod tests {
         assert_eq!(result["outcomes"][0]["cancelled"], true);
         assert_eq!(result["outcomes"][0]["timedOut"], false);
         assert_eq!(result["outcomes"][0]["reason"], "cancelled");
-    }
-
-    #[tokio::test]
-    async fn plan_mode_rejects_the_tool() {
-        let temp = tempfile::tempdir().unwrap();
-        let (services, project) = services(temp.path());
-        write_manifest(&project, "pnpm@9.0.0");
-        assert!(services.enter_plan_mode("inspect"));
-
-        let error = CodingFixDependenciesTool
-            .execute(
-                json!({
-                    "project_id": "alpha",
-                    "issues": [dependency_issue("pnpm add left-pad")],
-                    "dry_run": true
-                }),
-                &services,
-            )
-            .await
-            .unwrap_err();
-
-        assert!(error.to_string().contains("plan mode"));
     }
 
     #[test]

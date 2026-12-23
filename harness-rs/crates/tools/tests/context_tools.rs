@@ -45,7 +45,6 @@ impl Fixture {
             target_project_id: None,
             created_project_id: Arc::new(Mutex::new(None)),
             allowed_mcp_server_ids: None,
-            plan_goal: Arc::new(Mutex::new(None)),
             todo_items: Arc::new(Mutex::new(Vec::new())),
             read_files: Arc::new(Mutex::new(HashSet::new())),
             visible_tool_catalog: None,

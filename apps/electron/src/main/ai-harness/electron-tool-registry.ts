@@ -11,8 +11,6 @@ import type {
 } from './types.js'
 import type { ToolDefinition } from './contracts.js'
 
-const INTRINSIC_RUST_TOOL_NAMES = new Set(['enter_plan_mode', 'exit_plan_mode'])
-
 export interface ElectronToolRegistryServices extends Omit<ToolServices, 'workspaceRoot' | 'setRunWorkspaceRoot'> {
   getMainWindow?: () => BrowserWindow | null
   updateRunWorkspaceRoot?: (target: { sessionId?: string; conversationId?: string }, rootPath: string) => Promise<boolean>
@@ -50,7 +48,7 @@ interface AgentShim {
 
 /**
  * Reuses Electron's domain handlers while keeping provider calls, tool-loop
- * control, cancellation, and plan-mode enforcement in Rust. Every descriptor
+ * control and cancellation in Rust. Every descriptor
  * emitted here is explicitly marked as an Electron host override by the
  * facade, so a Rust builtin cannot be shadowed accidentally by an MCP tool.
  */
@@ -178,7 +176,7 @@ export class ElectronToolRegistry {
     if (includeHandlers) {
       for (const definition of this.getNativeToolDefinitions()) {
         const name = definition?.name?.trim()
-        if (!name || INTRINSIC_RUST_TOOL_NAMES.has(name) || name.startsWith('mcp__') || definition.electronNative === true) continue
+        if (!name || name.startsWith('mcp__') || definition.electronNative === true) continue
         if (registered.has(name)) continue
         registered.set(name, {
           definition,
@@ -196,9 +194,7 @@ export class ElectronToolRegistry {
         .map(definition => definition.name)
     )
     for (const [name, tool] of registered) {
-      // These controls stay native so Rust's per-run plan state remains the
-      // final authority before any Electron mutation is dispatched.
-      if (includeHandlers && (INTRINSIC_RUST_TOOL_NAMES.has(name) || rustNativeNames.has(name))) continue
+      if (includeHandlers && rustNativeNames.has(name)) continue
       result.push({
         definition: tool.definition,
         handler: includeHandlers

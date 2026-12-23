@@ -14,6 +14,7 @@ void main() {
     );
     expect(disabled['enableThinking'], isFalse);
     expect(disabled, isNot(contains('reasoningEffort')));
+    expect(disabled, isNot(contains('planModeActive')));
 
     final enabled = buildChatSendParams(
       conversationId: 'conversation',
@@ -59,15 +60,13 @@ void main() {
     final orphanHigh = String.fromCharCode(0xD800);
     final orphanLow = String.fromCharCode(0xDFFF);
     final emoji = String.fromCharCodes([0xD83D, 0xDE00]);
-    final sanitized =
-        sanitizeJsonForTransport({
-              'key$orphanHigh': [
-                'before$orphanLow-after',
-                emoji,
-                {'nested': orphanHigh},
-              ],
-            })
-            as Map;
+    final sanitized = sanitizeJsonForTransport({
+      'key$orphanHigh': [
+        'before$orphanLow-after',
+        emoji,
+        {'nested': orphanHigh},
+      ],
+    }) as Map;
 
     expect(sanitized.containsKey('key\uFFFD'), isTrue);
     final values = sanitized['key\uFFFD'] as List;

@@ -11,7 +11,7 @@ import { runLocalAgent } from '../local-agents/runtime.js'
 
 export type BotCapabilities = Required<Pick<AIRequestOptions,
   'customTools' | 'systemPromptSections' | 'hostConversationId' | 'deniedToolNames' |
-  'inheritActiveSkills' | 'planModeActive' | 'codingMode' | 'authMode' | 'computerUseEnabled' |
+  'inheritActiveSkills' | 'codingMode' | 'authMode' | 'computerUseEnabled' |
   'crossConversationRecall' | 'allowedProjectIds' | 'additionalWorkspaceRoots'
 >> & {
   memoryScopes: MemorySearchScope[]
@@ -204,7 +204,6 @@ export function createBotCapabilities ({ registry, userDataPath, webPolicy, reso
       customTools,
       authMode: normalizeAuthMode(goal.authMode),
       inheritActiveSkills: false,
-      planModeActive: false,
       codingMode: false,
       computerUseEnabled,
       crossConversationRecall: true,

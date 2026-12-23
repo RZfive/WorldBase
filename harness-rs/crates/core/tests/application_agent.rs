@@ -837,7 +837,6 @@ async fn lightapp_writes_follow_live_chat_approval_and_explicit_restrictions() {
         ("auto", "tool_ask"),
         ("auto", "tool_deny"),
         ("auto", "rule_ask"),
-        ("auto", "plan"),
     ] {
         let ctx = setup(vec![]);
         let hub = &ctx.hub;
@@ -879,7 +878,6 @@ async fn lightapp_writes_follow_live_chat_approval_and_explicit_restrictions() {
                 .set_setting("permissionRules", &json!([{"tool":tool,"decision":"ask"}]))
                 .unwrap();
         }
-        let planning = restriction == "plan";
         let must_ask = mode != "auto" || restriction.ends_with("_ask");
         let deleted = mode != "review" && matches!(restriction, "direct" | "searched");
         let mut turns = vec![];
@@ -898,7 +896,7 @@ async fn lightapp_writes_follow_live_chat_approval_and_explicit_restrictions() {
         let mut events = hub.event_tx.subscribe();
         let params = json!({
             "conversationId":ctx.conversation_id, "text":"Delete the translation",
-            "authMode":mode, "planModeActive":planning
+            "authMode":mode
         });
         let run = rpc(method::CHAT_SEND, params).await.unwrap();
         let stream = run["streamId"].as_str().unwrap();
@@ -936,9 +934,7 @@ async fn lightapp_writes_follow_live_chat_approval_and_explicit_restrictions() {
                         ..
                     } if name == tool => {
                         assert_eq!(is_error, !deleted, "{content}");
-                        if planning {
-                            assert!(content.contains("规划模式"), "{content}");
-                        } else if is_error {
+                        if is_error {
                             assert!(content.contains("权限被拒绝"), "{content}");
                         }
                     }
@@ -950,10 +946,7 @@ async fn lightapp_writes_follow_live_chat_approval_and_explicit_restrictions() {
         })
         .await
         .unwrap();
-        assert_eq!(
-            ctx.provider.requests()[1].tool_names.contains(&tool),
-            !planning
-        );
+        assert!(ctx.provider.requests()[1].tool_names.contains(&tool));
         assert_eq!(prompted, must_ask);
         assert_eq!(state(), if deleted { json!({}) } else { original });
     }

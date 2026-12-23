@@ -43,7 +43,7 @@ export async function chooseRepair<T extends Repair> (reason: string, candidates
         apiProtocol: provider.apiProtocol || provider.detectedApiProtocol,
         enableThinking: false, reasoningEffort: 'none'
       },
-      sideChat: true, codingMode: false, planModeActive: false, persistentReasoning: false,
+      sideChat: true, codingMode: false, persistentReasoning: false,
       targetProjectId: null, workspaceRoot: null, memoryScopes: [], memoryQuery: '', inheritActiveSkills: false,
       allowedToolNames: ['__repair_no_tools__'], allowedMcpServerIds: [], abortSignal: timeout,
       systemPromptSections: [
