@@ -271,6 +271,35 @@ impl RunToolCatalog {
         Ok(activated)
     }
 
+    /// A chat may reuse an exact light-app action name from an earlier turn.
+    /// Resolve it from the live registry, never from a matching host tool or
+    /// an arbitrary app manifest. Execution still goes through permissions.
+    pub fn activate_lightapp_calls<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+        let mut names: HashSet<_> = names
+            .into_iter()
+            .filter(|name| name.starts_with("app__"))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        self.refresh_from_registry();
+        {
+            let state = self.state.read().unwrap();
+            names.retain(|name| !state.active.contains_key(*name));
+            if names.is_empty() {
+                return;
+            }
+            for entry in self.base.iter().chain(&state.extra_base) {
+                names.remove(entry.descriptor.name.as_str());
+            }
+        }
+        let entries = names
+            .into_iter()
+            .filter_map(|name| self.app_entry(name, Some("lightapp")))
+            .collect();
+        self.commit_activation(entries, Vec::new());
+    }
+
     pub fn catalog_version(&self) -> u64 {
         self.state.read().unwrap().version
     }
@@ -316,14 +345,17 @@ impl RunToolCatalog {
         }) {
             return Some(entry.clone());
         }
-        self.app_entry(name)
+        self.app_entry(name, None)
     }
 
-    fn app_entry(&self, name: &str) -> Option<CatalogEntry> {
+    fn app_entry(&self, name: &str, required_source: Option<&str>) -> Option<CatalogEntry> {
         if !(self.policy_allowed)(name) {
             return None;
         }
         let (app, capability, provider) = self.registry.find_capability(name)?;
+        if required_source.is_some_and(|source| app.source_id != source) {
+            return None;
+        }
         if !app.enabled || capability.availability != CapabilityAvailability::Available {
             return None;
         }
@@ -511,7 +543,7 @@ impl ToolCatalogRuntime for RunToolCatalog {
             candidates.push(hit.candidate());
             match hit {
                 SearchHit::App { candidate, .. } => {
-                    if let Some(entry) = self.app_entry(&candidate.tool_name) {
+                    if let Some(entry) = self.app_entry(&candidate.tool_name, None) {
                         activated.push(name);
                         entries.push(entry);
                     }

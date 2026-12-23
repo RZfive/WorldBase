@@ -327,6 +327,58 @@ async fn activate_accepts_registry_capabilities() {
     assert_eq!(catalog.active_tool_names(), vec![tool_name.to_string()]);
 }
 
+#[test]
+fn exact_lightapp_calls_respect_registry_source_run_policy_and_visibility() {
+    let (_dir, registry) = registry();
+    let mut names = Vec::new();
+    for (id, platform) in [
+        ("local", "desktop"),
+        ("blocked", "desktop"),
+        ("mobile", "mobile"),
+        ("impostor", "desktop"),
+        ("collision", "desktop"),
+    ] {
+        let app_id = format!("worldbase.lightapp.{id}");
+        let name = format!("app__wb_{id}__translate");
+        let mut app = app_record(&app_id, "translate", &name, id, &[], &[platform]);
+        app.runtime_kind = RuntimeKind::Plugin;
+        if id != "impostor" {
+            app.source_id = "lightapp".into();
+        }
+        registry.register(app, Arc::new(EchoProvider)).unwrap();
+        names.push(name);
+    }
+    let host = base_entry(
+        "app__wb_collision__translate",
+        ToolVisibility::Discoverable,
+        None,
+        &[],
+        "Host tool",
+    );
+    let catalog = RunToolCatalog::new_with_policy(
+        "stream".into(),
+        "token".into(),
+        registry.clone(),
+        vec![host],
+        Vec::new(),
+        Capabilities::desktop(),
+        Arc::new(|name| name != "app__wb_blocked__translate"),
+        Default::default(),
+    );
+    catalog.activate_lightapp_calls(["translate", "app__wb_local__trans"]);
+    assert!(catalog.active_tool_names().is_empty());
+    for _ in 0..2 {
+        catalog.activate_lightapp_calls(names.iter().map(String::as_str));
+        assert_eq!(catalog.active_tool_names(), ["app__wb_local__translate"]);
+        assert_eq!(catalog.catalog_version(), 2);
+    }
+    registry
+        .set_enabled("worldbase.lightapp.local", false)
+        .unwrap();
+    catalog.activate_lightapp_calls(names.iter().map(String::as_str));
+    assert!(catalog.snapshot().entries.is_empty());
+}
+
 #[tokio::test]
 async fn activate_is_atomic_and_idempotent() {
     let (_dir, registry) = registry();

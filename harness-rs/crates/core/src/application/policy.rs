@@ -11,6 +11,19 @@ pub fn effective_policy(
     capability_id: &str,
     grants: &[ApplicationGrant],
 ) -> &'static str {
+    match matching_grant(app_id, capability_id, grants) {
+        Some("deny") => "deny",
+        Some("ask") => "ask",
+        _ => risk.default_permission(),
+    }
+}
+
+/// Keep an explicit "ask" distinct from the default prompt for a write.
+pub(crate) fn matching_grant<'a>(
+    app_id: &str,
+    capability_id: &str,
+    grants: &'a [ApplicationGrant],
+) -> Option<&'a str> {
     let now = chrono::Utc::now();
     let grant = grants.iter().find(|grant| {
         grant.app_id == app_id
@@ -24,16 +37,7 @@ pub fn effective_policy(
                 .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
                 .is_none_or(|expires_at| expires_at > now)
     });
-    if let Some(grant) = grant {
-        match grant.mode.as_str() {
-            "deny" => return "deny",
-            "ask" => return "ask",
-            "allow" if risk == CapabilityRisk::Read => return "allow",
-            "allow" => return risk.default_permission(),
-            _ => {}
-        }
-    }
-    risk.default_permission()
+    grant.map(|grant| grant.mode.as_str())
 }
 
 pub fn capability_pattern_matches(pattern: &str, capability_id: &str) -> bool {
@@ -53,12 +57,9 @@ pub fn capability_pattern_matches(pattern: &str, capability_id: &str) -> bool {
     pattern == capability_id
 }
 
-/// Destructive/external operations are never auto-approved in unattended
-/// runs. Interactive hosts still get the normal confirmation flow.
+/// Default confirmation requirement before the permission engine checks the
+/// application's source, explicit grants and the run's approval mode.
 pub fn risk_requires_confirmation(risk: CapabilityRisk, _auto_approve: bool) -> bool {
-    // Writes are only auto-approved through an explicit, unexpired grant
-    // resolved by `effective_policy`; the unattended flag alone must never
-    // silence a write confirmation.
     risk != CapabilityRisk::Read
 }
 

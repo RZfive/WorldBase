@@ -1218,12 +1218,10 @@ struct RunCallState {
 struct AppCallIdentity {
     app_id: String,
     capability_id: String,
-    risk: CapabilityRisk,
 }
 
 struct ResolvedTool {
     tool: Arc<dyn worldbase_tools::Tool>,
-    risk: Option<CapabilityRisk>,
     app_call: Option<AppCallIdentity>,
 }
 
@@ -1322,7 +1320,6 @@ async fn resolve_run_tool(
             ));
         }
         return Ok(ResolvedTool {
-            risk: tool.risk(),
             tool,
             app_call: None,
         });
@@ -1355,18 +1352,15 @@ async fn resolve_run_tool(
                 format!("capability is not active in this run: {name}"),
             ));
         }
-        let risk = capability.risk;
         let app_call = AppCallIdentity {
             app_id: app.app_id.clone(),
             capability_id: capability.capability_id.clone(),
-            risk,
         };
         let tool: Arc<dyn worldbase_tools::Tool> = Arc::new(worldbase_tools::CapabilityTool::new(
             provider, app, capability,
         ));
         return Ok(ResolvedTool {
             tool,
-            risk: Some(risk),
             app_call: Some(app_call),
         });
     }
@@ -1376,7 +1370,6 @@ async fn resolve_run_tool(
             worldbase_tools::dynamic_mcp_tools(hub.mcp.list_tools_for(allowed.as_ref()).await);
         if let Some(tool) = dynamic.into_iter().find(|tool| tool.name() == name) {
             return Ok(ResolvedTool {
-                risk: tool.risk(),
                 tool,
                 app_call: None,
             });
@@ -1385,34 +1378,13 @@ async fn resolve_run_tool(
     Err(ErrorObject::invalid_params(format!("unknown tool: {name}")))
 }
 
-fn tool_policy_for(
-    hub: &Hub,
-    name: &str,
-    tool: &dyn worldbase_tools::Tool,
-    app_call: Option<&AppCallIdentity>,
-) -> String {
+fn tool_policy_for(hub: &Hub, name: &str, tool: &dyn worldbase_tools::Tool) -> String {
     let configured = hub
         .store
         .get_setting("permissions")
         .ok()
         .flatten()
         .and_then(|p| p.get(name).and_then(|v| v.as_str()).map(String::from));
-    if let Some(app_call) = app_call {
-        let grants = hub
-            .application_registry
-            .list_grants(Some(&app_call.app_id))
-            .unwrap_or_default();
-        let policy = crate::application::policy::effective_policy(
-            app_call.risk,
-            &app_call.app_id,
-            &app_call.capability_id,
-            &grants,
-        );
-        if policy == "deny" || configured.as_deref() == Some("deny") {
-            return "deny".into();
-        }
-        return configured.unwrap_or_else(|| policy.to_string());
-    }
     configured.unwrap_or_else(|| tool.permission().to_string())
 }
 
@@ -1519,12 +1491,7 @@ async fn tool_call(
             })?;
             let state = run_call_state_for_token(hub, token, catalog.clone())?;
             let resolved = resolve_run_tool(hub, name, &state, &catalog).await?;
-            let policy = tool_policy_for(
-                hub,
-                name,
-                resolved.tool.as_ref(),
-                resolved.app_call.as_ref(),
-            );
+            let policy = tool_policy_for(hub, name, resolved.tool.as_ref());
             (
                 resolved,
                 policy,
@@ -1554,11 +1521,10 @@ async fn tool_call(
                 ));
             }
             let resolved = ResolvedTool {
-                risk: tool.risk(),
                 tool,
                 app_call: None,
             };
-            let policy = tool_policy_for(hub, name, resolved.tool.as_ref(), None);
+            let policy = tool_policy_for(hub, name, resolved.tool.as_ref());
             let mut services = hub.services();
             services.visible_tool_catalog = Some(Arc::new(worldbase_tools::descriptors(&tools)));
             services.set_current_stream("tool-call");
@@ -1584,7 +1550,7 @@ async fn tool_call(
         interactive,
         auto_approve,
         abort.as_ref(),
-        resolved.risk,
+        resolved.tool.risk(),
     )
     .await;
     if !allowed {

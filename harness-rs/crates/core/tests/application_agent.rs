@@ -768,6 +768,198 @@ async fn builtin_application_capabilities_are_searchable() {
 }
 
 #[tokio::test]
+async fn first_lightapp_call_resolves_the_exact_action_without_search_or_retry() {
+    let ctx = setup(vec![]);
+    let source = json!({
+        "name":"Translations",
+        "actions":[
+            {
+                "name":"translate", "description":"Look up a translation",
+                "code":"return input.text === 'translation' ? '翻译' : null;"
+            },
+            {"name":"translate_all", "description":"Look up all translations", "code":"return [];"}
+        ]
+    });
+    let app = worldbase_tools::lightapp_tool::save(&ctx.hub.store, source)
+        .await
+        .unwrap();
+    ctx.hub.application_registry.sync_light_apps().unwrap();
+    let tool = format!("app__wb_{}__translate", app.id);
+    ctx.provider.turns.lock().unwrap().extend([
+        assistant_with_tool(&tool, json!({"text":"translation"})),
+        assistant_with_tool(
+            "finish_task",
+            json!({"task_summary":"翻译","status":"completed"}),
+        ),
+    ]);
+    let mut events = ctx.hub.event_tx.subscribe();
+    let run = start(&ctx);
+    wait_for_run_end(&ctx.hub, &run.stream_id).await;
+
+    let requests = ctx.provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[0].tool_names.contains(&tool));
+    assert!(requests[1].tool_names.contains(&tool));
+    assert!(!requests[1].tool_names.contains(&format!("{tool}_all")));
+    let mut results = Vec::new();
+    while let Ok(frame) = events.try_recv() {
+        if let worldbase_protocol::event::EventKind::ToolResult {
+            name,
+            content,
+            is_error,
+            ..
+        } = frame.kind
+        {
+            assert!(!is_error, "{content}");
+            results.push((
+                name,
+                serde_json::from_str::<Value>(&content).unwrap()["data"].clone(),
+            ));
+        }
+    }
+    assert_eq!(results, [(tool, json!("翻译"))]);
+}
+
+#[tokio::test]
+async fn lightapp_writes_follow_live_chat_approval_and_explicit_restrictions() {
+    use worldbase_core::dispatcher::{dispatch, ConnectionContext};
+    use worldbase_core::permissions::respond;
+    use worldbase_protocol::{event::EventKind, method};
+    use worldbase_tools::lightapp_tool;
+
+    for (mode, restriction) in [
+        ("auto", "direct"),
+        ("auto", "searched"),
+        ("strict", "direct"),
+        ("review", "direct"),
+        ("auto", "grant_ask"),
+        ("auto", "grant_deny"),
+        ("auto", "tool_ask"),
+        ("auto", "tool_deny"),
+        ("auto", "rule_ask"),
+        ("auto", "plan"),
+    ] {
+        let ctx = setup(vec![]);
+        let hub = &ctx.hub;
+        let connection = ConnectionContext::new(Capabilities {
+            platform: "electron".into(),
+            ..Capabilities::desktop()
+        });
+        let rpc = |method, params| dispatch(hub, &connection, method, params);
+        let source = json!({
+            "name":"Translations", "actions":[{
+                "name":"delete_translation", "description":"Delete a translation",
+                "mutates":true, "code":"delete state.translation; return true;"
+            }]
+        });
+        let app = lightapp_tool::save(&hub.store, source).await.unwrap();
+        hub.application_registry.sync_light_apps().unwrap();
+        let app_id = app.catalog_id();
+        let tool = hub.application_registry.capabilities_for(&app_id)[0]
+            .tool_name
+            .clone();
+        let original = json!({"translation":"hello"});
+        hub.store
+            .commit_lightapp_state(&app.id, &app.version, 0, &original)
+            .unwrap();
+        let state = || hub.store.lightapp_state(&app.id, &app.version).unwrap().0;
+        if let Some(grant) = restriction.strip_prefix("grant_") {
+            let params = json!({
+                "appId":app_id, "capabilityPattern":"delete_translation", "mode":grant
+            });
+            rpc(method::APPLICATION_GRANTS_SAVE, params).await.unwrap();
+        }
+        if let Some(rule) = restriction.strip_prefix("tool_") {
+            hub.store
+                .set_setting("permissions", &json!({(tool.clone()):rule}))
+                .unwrap();
+        }
+        if restriction == "rule_ask" {
+            hub.store
+                .set_setting("permissionRules", &json!([{"tool":tool,"decision":"ask"}]))
+                .unwrap();
+        }
+        let planning = restriction == "plan";
+        let must_ask = mode != "auto" || restriction.ends_with("_ask");
+        let deleted = mode != "review" && matches!(restriction, "direct" | "searched");
+        let mut turns = vec![];
+        if restriction == "searched" {
+            turns.push(assistant_with_tool(
+                "search_tools",
+                json!({"source":"app", "query":tool}),
+            ));
+        }
+        turns.push(assistant_with_tool(&tool, json!({})));
+        turns.push(assistant_with_tool(
+            "finish_task",
+            json!({"task_summary":"done","status":"completed"}),
+        ));
+        ctx.provider.turns.lock().unwrap().extend(turns);
+        let mut events = hub.event_tx.subscribe();
+        let params = json!({
+            "conversationId":ctx.conversation_id, "text":"Delete the translation",
+            "authMode":mode, "planModeActive":planning
+        });
+        let run = rpc(method::CHAT_SEND, params).await.unwrap();
+        let stream = run["streamId"].as_str().unwrap();
+        let mut prompted = false;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let frame = events.recv().await.unwrap();
+                if frame.stream_id != stream {
+                    continue;
+                }
+                match frame.kind {
+                    EventKind::PermissionRequest {
+                        request_id,
+                        tool_name,
+                        managed,
+                        ..
+                    } => {
+                        assert!(managed && !prompted);
+                        assert_eq!(tool_name, tool);
+                        assert_eq!(state(), original);
+                        prompted = true;
+                        if mode == "strict" {
+                            let params = json!({"streamId":stream, "authMode":"auto"});
+                            let result = rpc(method::CHAT_SET_AUTH_MODE, params).await.unwrap();
+                            assert_eq!(result["updated"], true);
+                        } else {
+                            assert!(must_ask, "unexpected Auto prompt for {restriction}");
+                            assert!(respond(hub, &request_id, false));
+                        }
+                    }
+                    EventKind::ToolResult {
+                        name,
+                        content,
+                        is_error,
+                        ..
+                    } if name == tool => {
+                        assert_eq!(is_error, !deleted, "{content}");
+                        if planning {
+                            assert!(content.contains("规划模式"), "{content}");
+                        } else if is_error {
+                            assert!(content.contains("权限被拒绝"), "{content}");
+                        }
+                    }
+                    EventKind::Error { message } => panic!("{message}"),
+                    EventKind::Done { .. } => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            ctx.provider.requests()[1].tool_names.contains(&tool),
+            !planning
+        );
+        assert_eq!(prompted, must_ask);
+        assert_eq!(state(), if deleted { json!({}) } else { original });
+    }
+}
+
+#[tokio::test]
 async fn lightapp_created_in_run_is_discoverable_before_the_next_user_message() {
     let ctx = setup(vec![
         assistant_with_tool(

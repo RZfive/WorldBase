@@ -27,9 +27,9 @@ use worldbase_coding::{
 };
 use worldbase_protocol::event::{EventFrame, EventKind, StreamChannel};
 use worldbase_protocol::types::{
-    Capabilities, CapabilityAvailability, ChatContentPart, ChatMessage, ChatRunContext,
-    ImageUrl as ProtocolImageUrl, Role, SubagentMode, ToolCallRecord, ToolDescriptor,
-    ToolResultRecord, ToolVisibility,
+    Capabilities, CapabilityAvailability, CapabilityRisk, ChatContentPart, ChatMessage,
+    ChatRunContext, ImageUrl as ProtocolImageUrl, Role, SubagentMode, ToolCallRecord,
+    ToolDescriptor, ToolResultRecord, ToolVisibility,
 };
 use worldbase_providers::{
     openai_responses::PersistentReasoningRejected, ChatOptions, ContentBlock, LlmMessage, LlmRole,
@@ -7457,6 +7457,10 @@ fn tool_allowed_in_catalog(name: &str, policy: &RunToolPolicy) -> bool {
     name == "search_tools" || tool_allowed_for_run(name, policy)
 }
 
+fn capability_writes(risk: Option<CapabilityRisk>) -> bool {
+    risk.is_some_and(|risk| risk != CapabilityRisk::Read)
+}
+
 fn tools_meta_from_snapshot(
     snapshot: &crate::application::RunCatalogSnapshot,
     services: &worldbase_tools::ToolServices,
@@ -7474,7 +7478,7 @@ fn tools_meta_from_snapshot(
             "exit_plan_mode" => planning,
             name => services.is_tool_allowed_in_plan_mode(name),
         };
-        if !visible {
+        if !visible || (planning && capability_writes(tool.risk)) {
             continue;
         }
         if entry.visibility == ToolVisibility::AlwaysOn {
@@ -8380,28 +8384,6 @@ fn schedule_calls_for_run(
 /// A write batch must run serially when any member could ask the host for
 /// permission. `auto_approve` disables prompts for unattended runs, so the
 /// batch may stay parallel there.
-fn effective_tool_policy(
-    hub: &Hub,
-    tool: Option<&Arc<dyn worldbase_tools::Tool>>,
-    name: &str,
-    input: &serde_json::Value,
-) -> String {
-    if let Some((app, capability, _)) = hub.application_registry.find_capability(name) {
-        let grants = hub
-            .application_registry
-            .list_grants(Some(&app.app_id))
-            .unwrap_or_default();
-        return crate::application::policy::effective_policy(
-            capability.risk,
-            &app.app_id,
-            &capability.capability_id,
-            &grants,
-        )
-        .to_string();
-    }
-    worldbase_policy_for(hub.store.as_ref(), tool, name, input)
-}
-
 fn write_call_requires_interactive_permission(
     hub: &Hub,
     tools: &[Arc<dyn worldbase_tools::Tool>],
@@ -8415,7 +8397,7 @@ fn write_call_requires_interactive_permission(
         return true;
     }
     let tool = tools.iter().find(|tool| tool.name() == call.name);
-    let policy = effective_tool_policy(hub, tool, &call.name, &call.input);
+    let policy = worldbase_policy_for(&hub.store, tool, &call.name, &call.input);
     !matches!(policy.as_str(), "allow" | "deny")
 }
 
@@ -9070,19 +9052,19 @@ async fn execute_tool_for_run(
     } else if let Some(error) = tool_input_errors.get(&call_id) {
         Err(anyhow::anyhow!(error.clone()))
     } else if !services.is_tool_allowed_in_plan_mode(&name)
+        || (services.plan_mode_active() && capability_writes(tool.and_then(|tool| tool.risk())))
         || blocked_by_plan_mode(services.plan_mode_active(), &name, &input)
     {
         Err(anyhow::anyhow!(
             "当前处于规划模式，不允许执行写入操作 ({name})。请先退出规划模式。"
         ))
-    } else {
+    } else if let Some(tool) = tool {
         let mut request = &input;
         let mut elevated;
         loop {
-            let policy = effective_tool_policy(hub, tool, &name, request);
+            let policy = worldbase_policy_for(&hub.store, Some(tool), &name, request);
             let approved_root =
                 crate::permissions::approved_root_for_tool(services, &name, request);
-            let risk = tool.and_then(|tool| tool.risk());
             let allowed = crate::permissions::check_with_risk(
                 hub,
                 stream_id,
@@ -9093,7 +9075,7 @@ async fn execute_tool_for_run(
                 interactive,
                 auto_approve,
                 Some(abort),
-                risk,
+                tool.risk(),
             )
             .await;
             if abort.is_cancelled() {
@@ -9117,9 +9099,6 @@ async fn execute_tool_for_run(
                 }
                 break Err(anyhow::anyhow!("权限被拒绝：{name}"));
             }
-            let Some(tool) = tool else {
-                break Err(anyhow::anyhow!("unknown tool: {name}"));
-            };
             let result = tokio::select! {
                 biased;
                 _ = abort.cancelled() => Err(anyhow::anyhow!("tool execution aborted: {name}")),
@@ -9144,6 +9123,8 @@ async fn execute_tool_for_run(
             }
             break result;
         }
+    } else {
+        Err(anyhow::anyhow!("unknown tool: {name}"))
     };
 
     let scaffold_project_id = scaffold_tool_project_id(&name, &input, &exec_result);
@@ -9388,8 +9369,8 @@ async fn run_chat_inner(
     if group_collaboration.is_some() {
         catalog_tools.extend(worldbase_tools::group_collaboration_tools());
     }
-    // `search_tools` is the only path to discoverable capabilities. Keep it in
-    // the catalog even if platform filtering or an agent policy would drop it.
+    // Keep discovery available even if platform filtering or an agent policy
+    // would drop search_tools. Direct light-app calls require an exact name.
     if !catalog_tools
         .iter()
         .any(|tool| tool.name() == "search_tools")
@@ -11036,6 +11017,7 @@ async fn run_chat_inner(
         let iteration_calls = tool_uses.clone();
         let mut tool_results_for_llm = Vec::new();
         deferred.activate_calls(&catalog, &tool_uses);
+        catalog.activate_lightapp_calls(tool_uses.iter().map(|(_, name, _)| name.as_str()));
         if catalog.catalog_version() != turn_snapshot.version {
             turn_tools = executable_snapshot_tools(&catalog.snapshot(), &tool_policy);
         }

@@ -107,7 +107,9 @@ Agent 用 `create_lightweight_app` 提交完整定义。以下 JSON 可保存成
 
 数值计算可用 `wasm` 替代 `code`，字段为 `base64`、`export` 和按参数顺序排列的输入字段 `args`。仅接受无导入、无启动函数的模块，最多 128 KiB 二进制、4 MiB 线性内存、16 个数值参数和一个有限数值返回值。没有 WASI 和状态写入。示例见 [Rust 集成测试](../harness-rs/crates/core/tests/application_rpc.rs)。
 
-Agent 可以在创建应用的同一轮中使用 `search_tools` 查找动作。用 `source: "app"`、`appId: "worldbase.lightapp.<id>"` 和 `query: "recordTake"` 精确查找，按返回的工具名与输入格式调用。应用的启停、授权和审计在「设置 → 应用」中管理。
+Agent 可以在创建应用的同一轮中使用 `search_tools` 查找动作。用 `source: "app"`、`appId: "worldbase.lightapp.<id>"` 和 `query: "recordTake"` 精确查找，按返回的工具名与输入格式调用。如果 Agent 已经知道轻应用动作的完整工具名，新一轮对话也可以直接调用。系统会重新检查应用是否启用、当前会话能否使用该动作，以及参数是否符合当前版本的要求。
+
+桌面对话选择「自动执行」时，Agent 可以直接执行修改轻应用本地数据的动作，包括删除应用内的记录。「手动确认」和「帮我审批」会请你确认这类写入。要让某个动作始终询问或禁止执行，可在「设置 → 应用」中为它设置 `ask` 或 `deny`。这些设置优先于对话的自动执行模式。
 
 ## 给动作加一个视图
 

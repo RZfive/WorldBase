@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 use worldbase_protocol::event::EventKind;
-use worldbase_protocol::types::{CapabilityRisk, PermissionRequest};
+use worldbase_protocol::types::{CapabilityAvailability, CapabilityRisk, PermissionRequest};
 
 pub(crate) mod windows_elevation;
 
@@ -26,15 +26,15 @@ enum RiskGate {
     Proceed,
     Allow,
     Ask,
+    Session,
     Deny,
 }
 
 fn risk_gate(risk: CapabilityRisk, auto_approve: bool, interactive: bool) -> RiskGate {
     match risk {
         CapabilityRisk::Read => RiskGate::Proceed,
-        // Reversible writes may be pre-authorized by an unattended task's
-        // saved tool policy, but an explicit confirmation is required
-        // otherwise.
+        // A saved task policy may authorize reversible writes. Interactive
+        // light-app actions can also use the session mode (see application_gate).
         CapabilityRisk::WriteReversible => {
             if auto_approve {
                 RiskGate::Allow
@@ -55,6 +55,62 @@ fn risk_gate(risk: CapabilityRisk, auto_approve: bool, interactive: bool) -> Ris
             }
         }
     }
+}
+
+/// Resolve the same grants for chat and direct tool calls. Only registered
+/// light-app actions run inside the isolated per-app state runtime. Neither
+/// the tool name nor a manifest's self-declared risk establishes that fact.
+fn application_gate(
+    hub: &Hub,
+    name: &str,
+    risk: CapabilityRisk,
+    rule: Option<&str>,
+    auto_approve: bool,
+    interactive: bool,
+) -> RiskGate {
+    let gate = risk_gate(risk, auto_approve, interactive);
+    let Some((app, capability, _)) = hub.application_registry.find_capability(name) else {
+        return if name.starts_with("app__") {
+            RiskGate::Deny
+        } else {
+            gate
+        };
+    };
+    if !app.enabled
+        || capability.availability != CapabilityAvailability::Available
+        || capability.risk != risk
+    {
+        return RiskGate::Deny;
+    }
+    let Ok(grants) = hub.application_registry.list_grants(Some(&app.app_id)) else {
+        return RiskGate::Deny;
+    };
+    let grant =
+        crate::application::policy::matching_grant(&app.app_id, &capability.capability_id, &grants);
+    if grant == Some("deny") {
+        return RiskGate::Deny;
+    }
+    let lightapp_write = app.source_id == "lightapp" && risk == CapabilityRisk::WriteReversible;
+    if grant == Some("ask")
+        || (lightapp_write
+            && (rule == Some("ask")
+                || hub
+                    .store
+                    .get_setting("permissions")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|map| map[name] == "ask")))
+    {
+        return if interactive {
+            RiskGate::Ask
+        } else {
+            RiskGate::Deny
+        };
+    }
+    if lightapp_write && gate == RiskGate::Ask {
+        return RiskGate::Session;
+    }
+    gate
 }
 
 #[derive(Debug, Deserialize)]
@@ -202,9 +258,19 @@ pub async fn check_with_risk(
         .await;
     }
     if let Some(risk) = risk {
-        match risk_gate(risk, auto_approve, interactive) {
+        match application_gate(
+            hub,
+            tool_name,
+            risk,
+            configured.as_deref(),
+            auto_approve,
+            interactive,
+        ) {
             RiskGate::Allow => return true,
             RiskGate::Deny => return false,
+            RiskGate::Session => {
+                return ask_host(hub, stream_id, tool_name, args, abort, AskPolicy::Standard).await
+            }
             RiskGate::Ask => {
                 return ask_host(hub, stream_id, tool_name, args, abort, AskPolicy::HumanOnly).await
             }
@@ -1208,7 +1274,7 @@ fn reviewable_arguments(tool_name: &str, args: &Value, root: &Path) -> bool {
 }
 
 enum AskPolicy {
-    // The application's capability contract requires a person even in Auto.
+    // An explicit grant or high-risk operation requires a person even in Auto.
     HumanOnly,
     WindowsElevation(String),
     McpSkill(String),
