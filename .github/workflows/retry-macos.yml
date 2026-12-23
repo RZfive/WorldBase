@@ -1,0 +1,65 @@
+name: Retry macOS runner allocation
+
+# Mac 未接单时无法在打包步骤里重试。由默认分支上的独立工作流处理，不检出发布代码。
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'failure'
+    concurrency: retry-release-mac-${{ github.event.workflow_run.id }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Requeue only an unassigned macOS release job
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const run = context.payload.workflow_run
+            if (!/^v\d+\.\d+\.\d+$/.test(run.head_branch)) return
+
+            const repo = context.repo
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+              ...repo, run_id: run.id, attempt_number: run.run_attempt
+            })
+            const mac = jobs.find(job => job.name === 'build / build-mac-arm')
+            if (!mac || !['cancelled', 'failure'].includes(mac.conclusion) ||
+                mac.runner_id || mac.runner_name || mac.steps?.length !== 0 ||
+                jobs.some(job => job !== mac && !['success', 'skipped'].includes(job.conclusion))) {
+              return core.info('No isolated macOS runner allocation failure.')
+            }
+
+            // GitHub 将未接单的 job 标为 cancelled。只凭这个状态重试会覆盖人工取消。
+            const { data: notes } = await github.rest.checks.listAnnotations({
+              ...repo, check_run_id: mac.check_run_url.split('/').pop()
+            })
+            if (!notes.some(note => note.annotation_level === 'failure' &&
+                /not acquired by Runner of type hosted/i.test(note.message))) {
+              return core.info('GitHub did not report a hosted runner acquisition failure.')
+            }
+
+            // 排队期间可能重打了同名 tag，或有人已手动重跑。
+            const { data: latest } = await github.rest.actions.getWorkflowRun({ ...repo, run_id: run.id })
+            if (latest.path !== '.github/workflows/release.yml' || latest.run_attempt !== run.run_attempt ||
+                latest.status !== 'completed' || latest.conclusion !== 'failure') {
+              return core.info('Skipping stale or unrelated release attempt.')
+            }
+            const { data: tag } = await github.rest.repos.getCommit({ ...repo, ref: `tags/${run.head_branch}` })
+            if (tag.sha !== run.head_sha) return core.info('Release tag moved. Skipping stale retry.')
+
+            // 每次未分配到机器约等 15 分钟，48 次约 12 小时，给手动重跑留余量。
+            const maxAttempts = 48
+            if (run.run_attempt >= maxAttempts) {
+              return core.warning(`Release ${run.id} reached the ${maxAttempts}-attempt limit.`)
+            }
+            await github.rest.actions.reRunJobForWorkflowRun({ ...repo, job_id: mac.id })
+            core.notice(`Requeued ${run.head_branch} macOS job for attempt ${run.run_attempt + 1}/${maxAttempts}.`)
