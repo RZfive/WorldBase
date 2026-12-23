@@ -29,6 +29,7 @@ import { isOfficeFile } from '../../src/main/document-workbench/office-utils.js'
 import { probeEmbeddingModel } from '../../src/main/settings/embedding-probe.js'
 import { getHotRoot } from '../../src/main/app-update/hot-payload-store.js'
 import { StorageManager } from '../../src/main/settings/storage-management.js'
+import { createAppDatabase } from '../../src/main/settings/app-database.js'
 import { loadWorkbookPage } from '../../src/main/document-workbench/workbook-client.js'
 import { parseDocument, isSupportedDocument } from '../../src/main/document-workbench/document-parser.js'
 import type { CreateSelectionPayload } from '../../src/main/document-workbench/document-types.js'
@@ -4336,6 +4337,23 @@ export function setupIPC (): void {
       throw new Error('Storage management is only available in the main window')
     }
   }
+  const appDatabase = createAppDatabase(dataPath)
+  ipcMain.handle('appDatabase:overview', event => {
+    checkStorageSender(event)
+    return appDatabase.overview()
+  })
+  ipcMain.handle('appDatabase:page', (event, table: string, page: number, pageSize: number) => {
+    checkStorageSender(event)
+    return appDatabase.page(table, page, pageSize)
+  })
+  ipcMain.handle('appDatabase:record', (event, table: string, rowId: number) => {
+    checkStorageSender(event)
+    return appDatabase.record(table, rowId)
+  })
+  ipcMain.handle('appDatabase:lightApp', (event, id: string) => {
+    checkStorageSender(event)
+    return appDatabase.lightApp(id)
+  })
   ipcMain.handle('storage:getUsage', event => {
     checkStorageSender(event)
     return storage.getUsage()

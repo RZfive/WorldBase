@@ -6,6 +6,9 @@ import { JsonAdapter } from './adapters/json-adapter.js'
 import { SchemaRegistry } from './schema-registry.js'
 import { DataAnalyzer } from './data-analyzer.js'
 import { normalizeProjectMeta } from '../project-fs/project-meta.js'
+import type { DatabaseInfo } from '../../shared/database-viewer.js'
+
+export type { DatabaseInfo } from '../../shared/database-viewer.js'
 
 interface DataConfig {
   database: string
@@ -55,15 +58,6 @@ interface ReadRecordsOptions {
 
 interface SaveRecordsOptions {
   mode?: 'insert' | 'upsert'
-}
-
-export interface DatabaseInfo {
-  projectId: string
-  projectName: string
-  database: string
-  dbPath: string
-  fullPath: string
-  tables: Array<{ name: string; rowCount: number; columns: Array<{ name: string; type: string; primaryKey: boolean }> }>
 }
 
 /**

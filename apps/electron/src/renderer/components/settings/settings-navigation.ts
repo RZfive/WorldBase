@@ -45,15 +45,15 @@ export const settingsGroups = [
     key: 'data', icon: 'folder',
     pages: [
       { id: 'usage', label: 'settings.nav.usage', icon: 'table', terms: '用量统计 账单 花费 费用 消耗 成本 调用 命中率 token usage cost billing statistics' },
-      { id: 'storage', label: 'settings.nav.storage', icon: 'folder', terms: '存储管理 磁盘空间 占空间 清理空间 释放空间 本地数据 占用 清缓存 清理缓存 应用卸载 卸载应用 删除对话 storage disk space clear cache uninstall conversations' }
+      { id: 'storage', label: 'settings.nav.storage', icon: 'folder', terms: '存储管理 磁盘空间 占空间 清理空间 释放空间 本地数据 占用 清缓存 清理缓存 应用卸载 卸载应用 删除对话 storage disk space clear cache uninstall conversations' },
+      { id: 'database', label: 'settings.nav.database', icon: 'database', terms: '数据设置 数据库管理 数据库总览 本机数据表 项目库 轻应用数据 源码 表结构 database app.sqlite lightapps lightapp_bundles light apps project table schema' }
     ]
   },
   {
     key: 'system', icon: 'wrench',
     pages: [
       { id: 'logs', label: 'settings.nav.logs', icon: 'document', terms: '日志中心 调试 报错 错误 请求 工具调用 ai logs debugging errors requests' },
-      { id: 'processes', label: 'settings.nav.processes', icon: 'laptop', terms: '进程管理 内存 端口 停止 后台 cpu process memory port' },
-      { id: 'database', label: 'settings.nav.database', icon: 'database', terms: '数据设置 数据库总览 项目 表结构 database sqlite table schema' }
+      { id: 'processes', label: 'settings.nav.processes', icon: 'laptop', terms: '进程管理 内存 端口 停止 后台 cpu process memory port' }
     ]
   }
 ] as const satisfies ReadonlyArray<{ key: string; icon: UiIconName; pages: readonly SettingPage[] }>

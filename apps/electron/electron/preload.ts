@@ -934,7 +934,8 @@ export interface ElectronAPI {
   // Data
   queryData: (projectId: string, sql: string) => Promise<Record<string, unknown>>
   getDataSummary: (projectId: string) => Promise<Record<string, unknown>>
-  listAllDatabases: () => Promise<Array<Record<string, unknown>>>
+  appDatabase: import('../src/shared/database-viewer.js').AppDatabaseAPI
+  listAllDatabases: () => Promise<import('../src/shared/database-viewer.js').DatabaseInfo[]>
   queryTable: (projectId: string, tableName: string, page: number, pageSize: number) => Promise<{ rows: Record<string, unknown>[]; total: number }>
   getTableSchema: (projectId: string) => Promise<unknown[] | null>
 
@@ -1510,6 +1511,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Data
   queryData: (projectId: string, sql: string) => ipcRenderer.invoke('data:query', projectId, sql),
   getDataSummary: (projectId: string) => ipcRenderer.invoke('data:summary', projectId),
+  appDatabase: {
+    overview: () => ipcRenderer.invoke('appDatabase:overview'),
+    page: (table, page, pageSize) => ipcRenderer.invoke('appDatabase:page', table, page, pageSize),
+    record: (table, rowId) => ipcRenderer.invoke('appDatabase:record', table, rowId),
+    lightApp: id => ipcRenderer.invoke('appDatabase:lightApp', id)
+  },
   listAllDatabases: () => ipcRenderer.invoke('data:listAll'),
   queryTable: (projectId: string, tableName: string, page: number, pageSize: number) => ipcRenderer.invoke('data:queryTable', projectId, tableName, page, pageSize),
   getTableSchema: (projectId: string) => ipcRenderer.invoke('data:getSchema', projectId),

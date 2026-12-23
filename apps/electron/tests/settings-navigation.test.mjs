@@ -35,6 +35,7 @@ test('search understands tasks, words from either locale, and deep links into ge
   for (const [query, target] of Object.entries({
     画图: 'providers', 换模型: 'providers', 生视频: 'providers', apikey: 'providers', 'API key': 'providers',
     账单: 'usage', 清理空间: 'storage', 'clear cache': 'storage', 检查更新: 'general-about', 关于和更新: 'general-about', 'check for updates': 'general-about', 报错: 'logs',
+    数据库管理: 'database', 轻应用数据: 'database', 'app.sqlite': 'database', lightapp_bundles: 'database',
     调大字体: 'general-font', 'font size': 'general-font', 字太小: 'general-font', 切换语言: 'general-language',
     我想画图: 'providers', 图生视频: 'providers', 'ai model': 'providers', 如何切换到深色模式: 'general-appearance',
     子智能体: 'general-execution', 并行上限: 'general-execution', 'Subagents': 'general-execution',

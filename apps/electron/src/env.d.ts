@@ -1595,7 +1595,8 @@ interface ElectronAPI {
   // Data
   queryData: (projectId: string, sql: string) => Promise<Record<string, unknown>>
   getDataSummary: (projectId: string) => Promise<Record<string, unknown>>
-  listAllDatabases: () => Promise<Array<Record<string, unknown>>>
+  appDatabase: import('./shared/database-viewer.js').AppDatabaseAPI
+  listAllDatabases: () => Promise<import('./shared/database-viewer.js').DatabaseInfo[]>
   queryTable: (projectId: string, tableName: string, page: number, pageSize: number) => Promise<{ rows: Record<string, unknown>[]; total: number }>
   getTableSchema: (projectId: string) => Promise<unknown[] | null>
 
