@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { persistentSkillOptions, skillLabel } from '../../../../shared/skill-types'
 import UiPageTeleport from '../../ui/PageTeleport.vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { openWorkspaceFileKey } from '../../workspace/workspace-file'
+import type { BotProject } from '../panel/bot-workspace'
 import { useI18n } from 'vue-i18n'
 import { computerUsePermissions } from '../../../utils/computer-use-permissions'
 import ComputerUsePermissionDialog from '../../ComputerUsePermissionDialog.vue'
@@ -34,6 +36,7 @@ import type {
 
 const props = defineProps<{
   value: Partial<LongTermGoalDefinition>
+  projects?: BotProject[]
   running?: boolean
   providers?: BotModelProvider[]
   activeProviderId?: string
@@ -145,6 +148,13 @@ const failed = ref<Partial<Record<ListKey, boolean>>>({})
 const providerConfigs = ref<BotModelProvider[]>([])
 const goalId = computed(() => typeof props.value?.id === 'string' ? props.value.id.trim() : '')
 const workspace = ref<BotWorkspaceInfo | null>(null)
+const fileHost = inject(openWorkspaceFileKey, null)
+const collapsed = ref(new Set<string>())
+function selectWorkspaceEntry (entry: WorkspaceEntry) {
+  if (entry.type === 'file') return fileHost?.follow(entry.path, { exact: true })
+  if (collapsed.value.has(entry.path)) collapsed.value.delete(entry.path)
+  else collapsed.value.add(entry.path)
+}
 const workspaceLoading = ref(false)
 const workspaceFailed = ref(false)
 const workspaceBusy = ref(false)
@@ -157,7 +167,7 @@ const workspaceRows = computed<Array<{ entry: WorkspaceEntry; depth: number }>>(
   const walk = (entries: WorkspaceEntry[] | undefined, depth: number): void => {
     for (const entry of entries || []) {
       rows.push({ entry, depth })
-      if (entry.type === 'directory') walk(entry.children, depth + 1)
+      if (entry.type === 'directory' && !collapsed.value.has(entry.path)) walk(entry.children, depth + 1)
     }
   }
   walk(workspace.value?.entries, 0)
@@ -276,7 +286,8 @@ async function readList (key: ListKey): Promise<Entry[]> {
     case 'targetProjectIds':
       return (await api.listProjects()).filter(item => item.id).map(item => ({
         id: String(item.id), name: String(item.name || item.id),
-        description: item.name && item.name !== item.id ? String(item.id) : undefined
+        description: props.projects?.find(project => project.id === item.id)?.rootPath ||
+          (item.name && item.name !== item.id ? String(item.id) : undefined)
       }))
     case 'selectedSkillIds':
       return persistentSkillOptions(await api.listSkills()).map(skill => ({
@@ -441,6 +452,7 @@ watch(page, next => {
 watch(goalId, () => {
   workspaceRequest += 1
   workspace.value = null
+  collapsed.value.clear()
   workspaceLoading.value = false
   workspaceFailed.value = false
   workspaceBusy.value = false
@@ -847,9 +859,13 @@ async function commit (): Promise<void> {
                       </div>
                       <ul v-else class="workspace-files" :aria-label="t(preferences + 'workspaceFiles')">
                         <li v-for="row in workspaceRows" :key="row.entry.path" :style="{ paddingLeft: `${8 + row.depth * 16}px` }">
-                          <UiIcon :name="row.entry.type === 'directory' ? 'folder' : 'file'" />
-                          <span class="name" :title="row.entry.path">{{ row.entry.name }}</span>
-                          <small v-if="row.entry.type === 'file'">{{ formatFileSize(row.entry.size) }}</small>
+                          <UiButton variant="ghost" type="button" size="row" :title="row.entry.path"
+                            :aria-expanded="row.entry.type === 'directory' ? !collapsed.has(row.entry.path) : undefined"
+                            @click="selectWorkspaceEntry(row.entry)" @contextmenu.prevent="fileHost?.follow(row.entry.path, { menu: true, exact: true })">
+                            <UiIcon :name="row.entry.type === 'file' ? 'file' : collapsed.has(row.entry.path) ? 'folder' : 'folder-open'" />
+                            <span class="name">{{ row.entry.name }}</span>
+                            <small v-if="row.entry.type === 'file'">{{ formatFileSize(row.entry.size) }}</small>
+                          </UiButton>
                         </li>
                       </ul>
                       <small v-if="workspace?.truncated">{{ t(preferences + 'workspaceTruncated', { count: workspace.totalEntries }) }}</small>
@@ -1080,6 +1096,7 @@ strong { font-weight: 500; }
   border-radius: var(--ui-radius-control);
 }
 .workspace-files li:hover { background: var(--app-panel-subtle); }
+.workspace-files li button { min-width: 0; width: 100%; padding: 2px; }
 .workspace-files .name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .workspace-files small { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .filters { padding: 14px var(--inset) 10px; border-bottom: 1px solid var(--app-border); }

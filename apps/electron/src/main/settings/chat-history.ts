@@ -1,3 +1,4 @@
+import type { ToolRunDetails } from '../../shared/tool-run-details.js'
 import type { SubagentTask } from '../../shared/subagents.js'
 import type { GeneratedMedia } from '../../shared/generated-media.js'
 import type { ConversationStorageDetails } from '../../shared/storage-management.js'
@@ -24,7 +25,7 @@ export interface TodoItem {
   status: TodoStatus
 }
 
-export interface ToolRun {
+export interface ToolRun extends ToolRunDetails {
   subagents?: SubagentTask[]
   media?: GeneratedMedia[]
   id: string

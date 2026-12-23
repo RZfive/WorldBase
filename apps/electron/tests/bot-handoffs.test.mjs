@@ -366,6 +366,22 @@ test('claimPending claims delivered unclaimed records for the target Bot', async
   assert.equal(reloaded.handoffs.find(record => record.id === r1.id).claimedByRunKey, 'run-1')
 })
 
+test('an expired slot releases only its own deliveries and preserves them across restarts', async t => {
+  const h = createHarness(t)
+  const first = await h.service.sendHandoff(localHandoff('g1', 'g2', 'one'))
+  h.service.claimPending('g2', 'expired')
+  await h.service.sendHandoff(localHandoff('g1', 'g2', 'two'))
+  h.service.claimPending('g2', 'live')
+  await h.service.sendHandoff(localHandoff('g1', 'g3', 'three'))
+  h.service.claimPending('g3', 'expired')
+  h.service.releaseClaimed('g2', 'expired')
+  const saved = new BotHandoffStore(h.filePath).getSnapshot().handoffs
+  assert.equal(saved.length, 3)
+  assert.ok(saved.every(record => record.status === 'delivered'))
+  assert.deepEqual(saved.filter(record => !record.claimedByRunKey).map(record => record.id), [first.id])
+  assert.deepEqual(h.service.claimPending('g2', 'next').map(record => record.id), [first.id])
+})
+
 test('completing a claimed request returns a response and wakes the source Bot', async t => {
   const h = createHarness(t)
   const request = await h.service.sendHandoff(localHandoff('g1', 'g2', 'do work', { context: 'details' }))

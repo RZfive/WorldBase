@@ -73,6 +73,7 @@ function fixture (t, steps, options = {}) {
   scheduler = new ScheduledTaskService({
     store: new ScheduledTaskStore(root),
     aiEngine,
+    resolveAiEngine: options.resolveAiEngine,
     resolveTaskGroup: () => 'fixture',
     prepareTask: task => bot.prepareScheduledTask(task),
     resolveTaskPrompt: task => bot.resolveScheduledTaskPrompt(task),
@@ -301,6 +302,64 @@ test('triggers and local handoffs are injected, claimed, completed and cleaned u
   assert.equal(bot.deleteGoal(helperId), true)
   assert.ok(triggerDeletes.includes(helperId))
   assert.ok(cancelledGoals.includes(helperId))
+})
+
+test('a file change merged during a run survives its acknowledgement and reaches the following run', async t => {
+  let trigger
+  const { bot, triggers, run, runOf } = fixture(t, [
+    async function * (options, messages) {
+      assert.match(messages[0].content, /notes\/one\.md/)
+      triggers.ingestFileChange(trigger.id, ['notes/two.md'])
+      await tool(options, 'long_term_goal_record_run_result')(result())
+      yield { type: 'done', message: { role: 'assistant', content: 'First' } }
+    },
+    async function * (options, messages) {
+      assert.match(messages[0].content, /notes\/two\.md/)
+      await tool(options, 'long_term_goal_record_run_result')(result())
+      yield { type: 'done', message: { role: 'assistant', content: 'Second' } }
+    }
+  ])
+  const goal = bot.saveGoal(goalBase)
+  trigger = triggers.save({ goalId: goal.id, kind: 'file_changed', path: 'notes', cooldownMinutes: 0 })
+  triggers.ingestFileChange(trigger.id, ['notes/one.md'])
+  const first = triggers.pendingEvents(goal.id)[0]
+  assert.deepEqual(runOf(goal, await run(goal.id)).triggerEventIds, [first.id])
+  const pending = triggers.pendingEvents(goal.id)
+  assert.equal(pending.length, 1)
+  assert.notEqual(pending[0].id, first.id)
+  assert.deepEqual(runOf(goal, await run(goal.id)).triggerEventIds, [pending[0].id])
+  assert.deepEqual(triggers.pendingEvents(goal.id), [])
+})
+
+test('a fixed slot expiring after prompt preparation releases handoffs and leaves trigger events pending', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  const actions = []
+  const handoffFeed = {
+    claimPending (goalId, key) {
+      actions.push(['claim', goalId, key])
+      return [{ id: 'handoff', kind: 'request', task: 'Check', status: 'delivered', fromGoalId: 'helper',
+        toGoalId: goalId, target: { kind: 'local-bot', goalId }, hop: 1, claimedByRunKey: key }]
+    },
+    releaseClaimed: (goalId, key) => actions.push(['release', goalId, key]),
+    completeClaimed: () => actions.push(['complete'])
+  }
+  const triggerFeed = {
+    pendingEvents: goalId => [{ id: 'new', goalId, kind: 'file_changed', summary: 'File changed' }],
+    ackEvents: () => actions.push(['ack'])
+  }
+  const { bot, scheduler, tick, calls } = fixture(t, [], {
+    resolveAiEngine: async () => { await hold }, serviceOptions: { handoffFeed, triggerFeed }
+  })
+  const { id, scheduleTaskId } = bot.saveGoal({ ...goalBase, fixedSchedule: true })
+  await tick(30 * 60_000)
+  await tick(60_001)
+  assert.equal(scheduler.listAllReports()[0].missedFixedSlot, true)
+  assert.equal(bot.getGoal(id).nextRunAt, new Date(now + 60 * 60_000).toISOString())
+  assert.deepEqual(actions, [['claim', id, scheduleTaskId], ['release', id, scheduleTaskId]])
+  release()
+  await tick()
+  assert.equal(calls.length, 0)
 })
 
 test('pausing a run with claimed handoff and pending trigger does not acknowledge the trigger and fails the handoff', async t => {

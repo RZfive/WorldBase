@@ -3,7 +3,7 @@ import test from 'node:test'
 import { createI18n } from 'vue-i18n'
 import './register-ts-hooks.mjs'
 import { messages } from '../src/locales/index.ts'
-import { describeTool, getToolCategory } from '../src/renderer/components/chat/tool-labels.ts'
+import { describeResult, describeTool, getToolCategory, toolRunStatus } from '../src/renderer/components/chat/tool-labels.ts'
 import { buildToolRunSummary } from '../src/main/ai-harness/tool-run-summary.ts'
 
 const zh = createI18n({ legacy: false, locale: 'zh-CN', messages }).global.t
@@ -44,6 +44,17 @@ test('MCP strips only the session suffix and unknown tools keep meaningful label
   assert.equal(describeTool({ name: 'some_future_tool' }, zh).action, 'Some future tool')
   assert.equal(describeTool({ name: '生成图片 · my_asset' }, en).action, '生成图片 · my_asset')
   assert.equal(describeTool({ name: 'constructor' }, en).action, 'constructor')
+})
+
+test('status checks show the command instead of an opaque ID and distinguish stopped calls', () => {
+  const run = { name: 'get_command_status', summary: 'cmd-1', status: 'completed', progress: [], command: { id: 'cmd-1', text: 'pnpm test' } }
+  assert.deepEqual(describeTool(run, zh), { action: '查看命令状态', target: 'pnpm test', category: 'run' })
+  assert.equal(toolRunStatus({ ...run, status: 'failed', command: { state: 'cancelled' } }), 'neutral')
+  for (const stage of ['Stopped', '已停止']) assert.equal(toolRunStatus({ ...run, progress: [{ stage }] }), 'neutral')
+  assert.equal(toolRunStatus({ ...run, command: { state: 'timed_out' } }), 'failed')
+  assert.equal(describeResult({ kind: 'matches', count: 1 }, en), '1 match')
+  assert.equal(describeResult({ kind: 'matches', count: 0 }, en), '0 matches')
+  assert.equal(describeResult({ kind: 'lines', start: 0, end: 0 }, zh), '0 行')
 })
 
 test('computer actions keep a settled screenshot warning with the action summary', () => {

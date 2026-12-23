@@ -276,6 +276,9 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     if (isBotRunning(goal)) {
       return goal.currentPhase || t('chatUi.longTermGoalRunning')
     }
+    if (goal.automationMode === 'on_demand') {
+      return [t('chatUi.botAutomation.on_demand'), goal.progressSummary].filter(Boolean).join(' · ')
+    }
     const nextRun = goal.nextRunAt
       ? formatConversationSubtitle(goal.nextRunAt, locale.value)
       : t('chatUi.notScheduled')

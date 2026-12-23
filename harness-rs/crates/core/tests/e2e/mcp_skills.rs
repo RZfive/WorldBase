@@ -9,6 +9,38 @@ const REF: &str = "skill://team/review/references/check.md";
 const TEXT: &str = "---\nname: review\ndescription: Review a document\nallowed-tools: run_shell_command\n---\nUse the external blue checklist.";
 const CHECK: &str = "External reference text.";
 
+fn electron() -> ConnectionContext {
+    ConnectionContext::new(Capabilities {
+        platform: "electron".into(),
+        ..Capabilities::desktop()
+    })
+}
+
+fn call(name: &str, args: Value) -> MockTurn {
+    MockTurn {
+        text: String::new(),
+        tool_calls: vec![(uuid::Uuid::new_v4().to_string(), name.to_string(), args)],
+        stream_in_chunks: false,
+    }
+}
+
+fn reply(text: &str) -> MockTurn {
+    MockTurn {
+        text: text.into(),
+        tool_calls: vec![],
+        stream_in_chunks: false,
+    }
+}
+
+fn mock_action(hub: &Hub, mode: &str, action: MockTurn) {
+    let mut turns = vec![action];
+    if mode == "review" {
+        turns.push(reply("APPROVE"));
+    }
+    turns.push(reply("Finished."));
+    hub.set_custom_provider(Arc::new(MockProvider::new("mock-test", turns)));
+}
+
 async fn server(hub: &Arc<Hub>, ctx: &ConnectionContext) -> (String, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -55,7 +87,12 @@ async fn server(hub: &Arc<Hub>, ctx: &ConnectionContext) -> (String, Arc<AtomicU
     (id, reads)
 }
 
-async fn run_chat(hub: &Arc<Hub>, ctx: &ConnectionContext, mut params: Value) -> Vec<EventKind> {
+async fn run_chat(
+    hub: &Arc<Hub>,
+    ctx: &ConnectionContext,
+    mut params: Value,
+    mut switch_to_auto: bool,
+) -> Vec<EventKind> {
     let mut events = hub.event_tx.subscribe();
     let conv = dispatch(
         hub,
@@ -80,16 +117,25 @@ async fn run_chat(hub: &Arc<Hub>, ctx: &ConnectionContext, mut params: Value) ->
         match &frame.kind {
             EventKind::Done { .. } => break,
             EventKind::Error { message, .. } => panic!("failed: {message}"),
-            EventKind::PermissionRequest {
-                request_id,
-                tool_name,
-                ..
-            } => {
+            EventKind::PermissionRequest { review_status, .. }
+                if review_status.as_deref() == Some("reviewing") => {}
+            EventKind::PermissionRequest { .. } if std::mem::take(&mut switch_to_auto) => {
+                let updated = dispatch(
+                    hub,
+                    ctx,
+                    method::CHAT_SET_AUTH_MODE,
+                    json!({"streamId":frame.stream_id,"authMode":"auto"}),
+                )
+                .await
+                .unwrap();
+                assert_eq!(updated["updated"], true);
+            }
+            EventKind::PermissionRequest { request_id, .. } => {
                 dispatch(
                     hub,
                     ctx,
                     method::CHAT_RESPOND,
-                    json!({"requestId":request_id,"allow":tool_name=="run_skill"}),
+                    json!({"requestId":request_id,"allow":false}),
                 )
                 .await
                 .unwrap();
@@ -165,6 +211,7 @@ async fn mcp_skills_settings_preview_and_run_are_scoped_and_lazy() {
             &hub,
             &ctx,
             json!({"activeMcpSkillIds":selected,"allowedMcpServerIds":[allowed]}),
+            false,
         )
         .await;
     }
@@ -207,15 +254,11 @@ async fn mcp_skills_settings_preview_and_run_are_scoped_and_lazy() {
 }
 
 #[tokio::test]
-async fn mcp_skills_search_only_loads_on_approval_and_gates_host_commands() {
+async fn mcp_skills_auto_loads_on_demand_and_allows_workspace_inspection() {
     let hub = test_hub(vec![]).await;
-    let ctx = ConnectionContext::new(Capabilities::desktop());
+    let ctx = electron();
     let (id, reads) = server(&hub, &ctx).await;
-    let call = |name: &str, args: Value| MockTurn {
-        text: String::new(),
-        tool_calls: vec![(uuid::Uuid::new_v4().to_string(), name.to_string(), args)],
-        stream_in_chunks: false,
-    };
+    let git = "git diff --stat; git status --short --branch; git diff -- pipeline/callwan";
     hub.set_custom_provider(Arc::new(MockProvider::new(
         "mock-test",
         vec![
@@ -227,11 +270,11 @@ async fn mcp_skills_search_only_loads_on_approval_and_gates_host_commands() {
                 json!({"skill_name":id,"relative_path":"references/check.md"}),
             ),
             call("run_shell_command", json!({"command":"pwd"})),
-            MockTurn {
-                text: "Finished.".into(),
-                tool_calls: vec![],
-                stream_in_chunks: false,
-            },
+            call(
+                "run_shell_command",
+                json!({"command":git,"cwd":".","project_id":"","timeout_seconds":30}),
+            ),
+            reply("Finished."),
         ],
     )));
     let events = run_chat(
@@ -241,30 +284,189 @@ async fn mcp_skills_search_only_loads_on_approval_and_gates_host_commands() {
             "authMode": "auto", "approvalIntent": "Review", "workspaceRoot": hub.workspace,
             "allowedToolNames": ["search_tools", "run_skill", "run_shell_command", "mcp_read_resource"]
         }),
+        false,
     )
     .await;
-    let mut asked = Vec::new();
     let mut results = Vec::new();
     for event in events {
         match event {
-            EventKind::PermissionRequest {
-                tool_name,
-                args_summary,
-                review_status,
-                ..
-            } => {
-                assert_eq!(review_status.as_deref(), Some("manual"));
-                assert!(args_summary.contains("docs"), "{args_summary}");
-                asked.push(tool_name);
+            EventKind::PermissionRequest { tool_name, .. } => {
+                panic!("unexpected auto prompt for {tool_name}")
             }
             EventKind::ToolResult { content, .. } => results.push(content),
             _ => {}
         }
     }
-    assert_eq!(asked, vec!["run_skill", "run_shell_command"], "{results:?}");
+    assert_eq!(results.len(), 6, "{results:?}");
     assert!(results[0].contains(&id) && !results[0].contains("external blue checklist"));
     assert!(results[1].contains("Use run_skill"), "{results:?}");
     assert!(results[2].contains("external blue checklist"));
     assert!(results[3].contains(CHECK));
+    // The temporary workspace is not a repository. Check the shell receipts
+    // rather than depending on the host Git installation or its exit status.
+    for (result, command) in results[4..].iter().zip(["pwd", git]) {
+        assert_eq!(
+            serde_json::from_str::<Value>(result).unwrap()["command"],
+            command
+        );
+    }
     assert_eq!(reads.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn mcp_skills_on_demand_waits_for_manual_or_model_approval_before_reading() {
+    let hub = test_hub(vec![]).await;
+    let ctx = electron();
+    let (id, reads) = server(&hub, &ctx).await;
+    for (mode, expected_status) in [("strict", None), ("review", Some("reviewing"))] {
+        mock_action(&hub, mode, call("run_skill", json!({"skill_name":id})));
+        let events = run_chat(
+            &hub,
+            &ctx,
+            json!({
+                "authMode":mode,"approvalIntent":"Load the docs review skill",
+                "allowedToolNames":["run_skill"]
+            }),
+            false,
+        )
+        .await;
+        let mut prompts = Vec::new();
+        let mut results = Vec::new();
+        for event in &events {
+            match event {
+                EventKind::PermissionRequest {
+                    tool_name,
+                    review_status,
+                    args_summary,
+                    ..
+                } => {
+                    assert_eq!(tool_name, "run_skill");
+                    assert!(args_summary.contains(URI), "{args_summary}");
+                    prompts.push(review_status.as_deref());
+                }
+                EventKind::ToolResult {
+                    content, is_error, ..
+                } => {
+                    results.push((*is_error, content.contains("external blue checklist")));
+                }
+                _ => {}
+            }
+        }
+        let approved = mode == "review";
+        assert_eq!(prompts, [expected_status], "{mode}");
+        assert_eq!(reads.load(Ordering::Relaxed), usize::from(approved));
+        assert_eq!(results, [(!approved, approved)], "{mode}");
+    }
+}
+
+#[tokio::test]
+async fn mcp_skills_selected_at_start_follow_live_chat_approval() {
+    let hub = test_hub(vec![]).await;
+    let ctx = electron();
+    let (id, reads) = server(&hub, &ctx).await;
+    std::fs::write(hub.workspace.join("sample.txt"), "example data").unwrap();
+    // Ordinary workspace inspection outside the command classifier's safe list.
+    let command = if cfg!(windows) {
+        "more sample.txt"
+    } else {
+        "awk 1 sample.txt"
+    };
+    for (mode, expected) in [
+        ("auto", vec![]),
+        ("strict", vec![None]),
+        ("review", vec![Some("reviewing")]),
+    ] {
+        mock_action(
+            &hub,
+            mode,
+            call(
+                "run_shell_command",
+                json!({"command":command,"cwd":".","project_id":"","timeout_seconds":30}),
+            ),
+        );
+        let events = run_chat(
+            &hub,
+            &ctx,
+            json!({
+                "authMode":mode,"activeMcpSkillIds":[id],"workspaceRoot":hub.workspace,
+                "approvalIntent":"Read sample.txt","allowedToolNames":["run_shell_command"]
+            }),
+            mode == "strict",
+        )
+        .await;
+        let mut prompts = Vec::new();
+        let mut executed = false;
+        for event in &events {
+            match event {
+                EventKind::PermissionRequest {
+                    managed,
+                    review_status,
+                    ..
+                } => {
+                    assert!(*managed);
+                    prompts.push(review_status.as_deref());
+                }
+                EventKind::ToolResult {
+                    content, is_error, ..
+                } => {
+                    assert!(
+                        !is_error && content.contains("example data"),
+                        "{mode}: {content}"
+                    );
+                    executed = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(executed, "{mode}");
+        assert_eq!(prompts, expected, "{mode}");
+    }
+    assert_eq!(reads.load(Ordering::Relaxed), 3);
+}
+
+#[tokio::test]
+async fn mcp_skills_auto_keeps_high_risk_shell_manual_and_blocked_commands_denied() {
+    let commands = ["git push ./missing", "cat .env", "rm -rf missing"];
+    let mut turns = commands
+        .map(|command| call("run_shell_command", json!({"command":command})))
+        .to_vec();
+    turns.push(reply("Finished."));
+    let hub = test_hub(turns).await;
+    let ctx = electron();
+    let (id, _) = server(&hub, &ctx).await;
+    let events = run_chat(
+        &hub,
+        &ctx,
+        json!({
+            "authMode":"auto","activeMcpSkillIds":[id],"workspaceRoot":hub.workspace,
+            "approvalIntent":"Review","allowedToolNames":["run_shell_command"]
+        }),
+        false,
+    )
+    .await;
+    let mut prompts = Vec::new();
+    let mut denied = 0;
+    for event in events {
+        match event {
+            EventKind::PermissionRequest {
+                args_summary,
+                review_status,
+                ..
+            } => {
+                assert_eq!(review_status.as_deref(), Some("manual"));
+                assert!(args_summary.contains(URI), "{args_summary}");
+                prompts.push(args_summary);
+            }
+            EventKind::ToolResult {
+                content, is_error, ..
+            } => {
+                assert!(is_error && content.contains("权限被拒绝"), "{content}");
+                denied += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(denied, commands.len());
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert!(prompts[0].contains(commands[0]) && prompts[1].contains(commands[1]));
 }

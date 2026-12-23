@@ -78,6 +78,22 @@ test('exact wins and ambiguous, deleted, traversing or foreign links cannot redi
   }
 })
 
+test('exact Bot outputs never fall back to a same-named project file or a different recorded write', async t => {
+  const { dir, primary, other, name, relative, exact, resolve } = await fixture(t)
+  const second = path.join(other, relative)
+  await fs.writeFile(second, 'unrelated file')
+  const hints = { additionalRoots: [other], writtenPaths: [second] }
+  assert.equal((await resolve(relative, { ...hints, exact: true })).filePath, exact)
+  await fs.unlink(exact)
+  assert.equal((await resolve(relative, hints)).filePath, second)
+  assert.deepEqual(await resolve(relative, { ...hints, exact: true }), { kind: 'missing', filePath: exact })
+  assert.deepEqual(await resolve(name, { ...hints, exact: true }), { kind: 'missing', filePath: path.join(primary, name) })
+  const archive = path.join(dir, 'previous-run', relative)
+  assert.equal((await resolve(archive, hints)).filePath, second)
+  assert.deepEqual(await resolve(archive, { ...hints, exact: true }), { kind: 'missing', filePath: archive })
+  await assert.rejects(resolve('../outside.pdf', { exact: true }), /outside the workspace/)
+})
+
 test('archive preview reads only a limited index and tolerates an unreadable archive', async t => {
   const { primary, resolve } = await fixture(t)
   const zip = new JSZip()

@@ -3,6 +3,8 @@ import { onBeforeUnmount, ref, shallowRef, useId, watchPostEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createMarkdownView, type MarkdownDiagram, type MarkdownHtmlPreview } from '../markdown'
 import { preloadMermaid } from '../mermaid'
+import { decorateFileMentions } from './file-mentions'
+import { botFileMentions } from '../panel/bot-file-links'
 import { setCodeCopyState } from '../markdown-code-controls'
 import { copyTextToClipboard } from '../export-utils'
 import { stabilizeMarkdownImages } from '../media/image-stability'
@@ -16,6 +18,7 @@ const props = withDefaults(defineProps<{
   streaming?: boolean
   diagrams?: boolean
   interactiveHtml?: boolean
+  botFileLinks?: boolean
 }>(), { interactiveHtml: true })
 const emit = defineEmits<{ (e: 'diagrams', diagrams: MarkdownDiagram[]): void }>()
 const { t } = useI18n()
@@ -42,6 +45,7 @@ watchPostEffect(() => {
     diagrams: props.diagrams,
     htmlPreviews: props.interactiveHtml !== false,
     onFragment (root) {
+      if (props.botFileLinks) decorateFileMentions(root, botFileMentions)
       if (props.diagrams && props.streaming && root.querySelector('.md-diagram-pending')) preloadMermaid()
       if (root.getElementsByTagName('img').length) stabilizeMarkdownImages(root)
     }
@@ -56,6 +60,12 @@ watchPostEffect(() => {
 
 const resetTimers = new Set<ReturnType<typeof setTimeout>>()
 const scrollTimers = new Map<HTMLElement, ReturnType<typeof setTimeout>>()
+function activateFileLink (event: KeyboardEvent): void {
+  if (!(event.target instanceof HTMLAnchorElement) || !event.target.hasAttribute('data-file-path')) return
+  event.preventDefault()
+  event.target.click()
+}
+
 function handleScroll(event: Event): void {
   const target = event.target
   if (!(target instanceof HTMLElement) || !target.matches('pre, .markdown-table-scroll')) return
@@ -94,7 +104,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="body" class="markdown-body chat-markdown" v-bind="$attrs" @click="handleClick" @scroll.capture.passive="handleScroll" />
+  <div ref="body" class="markdown-body chat-markdown" v-bind="$attrs" @click="handleClick" @keydown.enter="activateFileLink" @scroll.capture.passive="handleScroll" />
   <!-- The parser supplies the actual position, even inside a list or quote.
        Vue keeps the same interactive preview instance as the answer grows. -->
   <Teleport v-for="(preview, index) in htmlPreviews" :key="index" :to="preview.target">

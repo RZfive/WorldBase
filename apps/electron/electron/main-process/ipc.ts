@@ -48,7 +48,7 @@ import type { ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStud
 import type { ScheduledTaskDefinition } from '../../src/main/settings/scheduled-task-store.js'
 import type { UsageRecord, UsageSummary } from '../../src/main/settings/usage-store.js'
 import { BotStreams } from './bot-streams.js'
-import type { BotCreationOptions, LongTermGoalSaveInput } from '../../src/shared/long-term-goal-types.js'
+import type { BotCreationOptions, BotLaunchOptions, LongTermGoalSaveInput } from '../../src/shared/long-term-goal-types.js'
 import type { BotTriggerInput } from '../../src/shared/bot-trigger-types.js'
 import { botAskUserBroker } from '../../src/main/long-term-goals/bot-ask-user-broker.js'
 import type { MCPServerConfig } from '../../src/main/settings/settings-store.js'
@@ -5351,8 +5351,8 @@ export function setupIPC (): void {
     return longTermGoalService!.cancelChangeSet(changeSetId)
   })
 
-  ipcMain.handle('longTermGoals:applyCreation', async (_event: IpcMainInvokeEvent, changeSetId: string, approvedRequestIds?: string[]) => {
-    return longTermGoalService!.applyGoalCreation(changeSetId, approvedRequestIds)
+  ipcMain.handle('longTermGoals:applyCreation', async (_event: IpcMainInvokeEvent, changeSetId: string, approvedRequestIds?: string[], launch?: BotLaunchOptions) => {
+    return longTermGoalService!.applyGoalCreation(changeSetId, approvedRequestIds, launch)
   })
 
   ipcMain.handle('longTermGoals:cancelCreation', async (_event: IpcMainInvokeEvent, changeSetId: string) => {
@@ -5373,6 +5373,11 @@ export function setupIPC (): void {
     }
     return id
   }
+
+  // Following a link should not enumerate the Bot's entire file tree.
+  ipcMain.handle('botWorkspace:root', (_event: IpcMainInvokeEvent, goalId: unknown) => {
+    return ensureBotWorkspace(dataPath, requireBotGoalId(goalId))
+  })
 
   ipcMain.handle('botWorkspace:info', async (_event: IpcMainInvokeEvent, goalId: unknown) => {
     return await listBotWorkspace(dataPath, requireBotGoalId(goalId))

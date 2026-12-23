@@ -7,6 +7,11 @@ import BotRunReport from './BotRunReport.vue'
 import { botRunSummary } from '../panel/bot-report'
 import BotMemoryDialog, { type LongTermGoalMemoryCompactionProgress } from './BotMemoryDialog.vue'
 import BotMissionRail from './BotMissionRail.vue'
+import BotMetricProgress from './BotMetricProgress.vue'
+import BotWorkspace from './BotWorkspace.vue'
+import BotFileText from './BotFileText.vue'
+import BotOutputFiles from './BotOutputFiles.vue'
+import { useBotWorkspace } from '../panel/bot-workspace'
 import BotActivityFeed from './BotActivityFeed.vue'
 import BotComposer from './BotComposer.vue'
 import MessageList from '../messages/MessageList.vue'
@@ -19,15 +24,18 @@ import BotSettingsDialog from './BotSettingsDialog.vue'
 import { botModelTuning, botSettings, canRunBot, isBotRunning, type BotModelProvider, type BotSettings } from '../panel/bot-settings'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
-import { computed, nextTick, ref, watch } from 'vue'
+import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GoalConversationDialog from './GoalConversationDialog.vue'
 import GoalCreationConfirmCard from './GoalCreationConfirmCard.vue'
 import { normalizeAuthMode } from '../../../../shared/conversation-metadata'
 import { normalizeReasoningEffortLevel, normalizeTemperatureSetting } from '../../../../shared/reasoning-effort'
 import type { ChatMessage, ChatMessageBlock } from '../types'
-import type { BotCreationOptions, LongTermGoalConversationTurn, LongTermGoalDailyReview, LongTermGoalMessageResult } from '../../../../shared/long-term-goal-types'
+import type { BotCreationOptions, BotLaunchOptions, LongTermGoalConversationTurn, LongTermGoalDailyReview, LongTermGoalMessageResult } from '../../../../shared/long-term-goal-types'
 
+const BotFilePreview = defineAsyncComponent(() => import('./BotFilePreview.vue'))
+const BotAutomation = defineAsyncComponent(() => import('./BotAutomation.vue'))
 const props = defineProps<{
   goal: LongTermGoalDefinition | null
   snapshot: LongTermGoalSnapshot | null
@@ -67,7 +75,7 @@ const emit = defineEmits<{
   (e: 'deleteMemory', goalId: string, memoryId: string): void
   (e: 'applyChangeSet', changeSetId: string, approvedRequestIds: string[]): void
   (e: 'cancelChangeSet', changeSetId: string): void
-  (e: 'confirmCreation', changeSetId: string, approvedRequestIds: string[]): void
+  (e: 'confirmCreation', changeSetId: string, approvedRequestIds: string[], launch?: BotLaunchOptions): void
   (e: 'cancelCreation', changeSetId: string): void
   (e: 'resetCreation'): void
   (e: 'answerIntervention', goalId: string, interventionId: string, answers: Array<{ questionId: string; selectedOption: string | null; customAnswer: string | null }>): void
@@ -87,12 +95,19 @@ const attention = ref<HTMLElement>()
 const { height: attentionHeight } = useElementSize(attention)
 const compact = computed(() => width.value < 820)
 const detailsOpen = ref(false)
-const detailsVisible = computed(() => compact.value ? detailsOpen.value : !detailsOpen.value)
+const workspaceOpen = ref(false)
+const detailsVisible = computed(() => !workspaceOpen.value && (compact.value ? detailsOpen.value : !detailsOpen.value))
+const drawerOpen = computed(() => compact.value && (detailsVisible.value || workspaceOpen.value))
 const menuOpen = ref(false)
 const rail = ref<HTMLElement>()
 const titleField = ref<HTMLInputElement>()
 const composer = ref<InstanceType<typeof BotComposer>>()
-const view = ref<'activity' | 'chat'>('chat')
+const view = ref<'activity' | 'chat' | 'automation'>('chat')
+const automationLoaded = ref(false)
+function automate () {
+  automationLoaded.value = true
+  view.value = 'automation'
+}
 const showDraftHistory = ref(false)
 const earlierReport = ref<{ run: LongTermGoalRun; review?: LongTermGoalDailyReview } | null>(null)
 const activityViewport = ref<HTMLElement>()
@@ -102,13 +117,17 @@ const { height: contentHeight } = useElementSize(contentViewport)
 const { pages, openPages } = useBotPages(() => props.goal?.id ?? '')
 const filePreview = { active: false, filePath: '', lineCount: 0, added: 0, removed: 0 }
 const promptSamples = [
+  { icon: 'message', id: 'account' },
+  { icon: 'target', id: 'growth' },
+  { icon: 'timer', id: 'quant' },
   { icon: 'globe', id: 'watch' },
   { icon: 'folder-open', id: 'folder' },
   { icon: 'document', id: 'brief' }
 ]
 watch(compact, () => { detailsOpen.value = false })
 function toggleDetails () {
-  detailsOpen.value = !detailsOpen.value
+  detailsOpen.value = workspaceOpen.value ? compact.value : !detailsOpen.value
+  workspaceOpen.value = false
   if (compact.value) {
     void nextTick(() => {
       if (detailsOpen.value) rail.value?.focus()
@@ -116,12 +135,46 @@ function toggleDetails () {
     })
   }
 }
-function useSample (id: string) {
-  composer.value?.focus(t('chatUi.botDesk.' + id + 'Seed'))
+function toggleWorkspace () {
+  workspaceOpen.value = !workspaceOpen.value
+  if (compact.value) detailsOpen.value = false
+  void nextTick(() => {
+    if (workspaceOpen.value) rail.value?.focus()
+    else root.value?.querySelector<HTMLElement>('[data-bot-workspace]')?.focus()
+  })
+}
+function closeDrawer () {
+  if (!drawerOpen.value || preview.value || activeDialog.value || settingsOpen.value) return
+  if (workspaceOpen.value) toggleWorkspace()
+  else toggleDetails()
+}
+const starterProjects = ref<string[]>([])
+const starter = ref('')
+async function useSample (id: string) {
+  const seed = (key: string) => sampleLabel(key + 'Seed')
+  composer.value?.focus(seed(id), starter.value ? seed(starter.value) : undefined)
+  starter.value = id
+  starterProjects.value = []
   if (id === 'folder') void composer.value?.pickFolder()
+  if (id === 'brief') {
+    const items = await window.electronAPI?.listProjects?.().catch(() => [])
+    if (fresh.value && starter.value === id) {
+      starterProjects.value = (items || []).filter(item => item.id).map(item => String(item.name || item.id))
+    }
+  }
 }
 
-const historyScope = ref<'all' | 'chat' | 'decisions'>('all')
+const historyScope = ref<'all' | 'chat' | 'decisions' | 'runs'>('all')
+function sampleLabel (key: string) {
+  return t((/^(account|growth|quant)/.test(key) ? 'chatUi.botAutomation.' : 'chatUi.botDesk.') + key)
+}
+function pickStarterProject (event: Event) {
+  const name = (event.target as HTMLSelectElement).value
+  if (!name) return
+  composer.value?.focus(t('chatUi.botAutomation.useProject', { name }))
+  starterProjects.value = []
+}
+
 function openHistory (scope: typeof historyScope.value) {
   historyScope.value = scope
   activeDialog.value = 'history'
@@ -145,7 +198,7 @@ const activeInterventionId = ref<string | null>(null)
 const settingsOpen = ref(false)
 const messageListRef = ref<{ readingLatest: boolean; scrollToBottom: () => void } | null>(null)
 const readingLatest = computed(() => view.value === 'chat' && !activeDialog.value && !settingsOpen.value
-  && !(compact.value && detailsOpen.value) && (Boolean(props.error) || messageListRef.value?.readingLatest === true))
+  && !drawerOpen.value && !preview.value && (Boolean(props.error) || messageListRef.value?.readingLatest === true))
 
 function showLatest () {
   talk()
@@ -286,6 +339,8 @@ watch([activeInterventionId, selectedIntervention], ([id, selected]) => {
 })
 const activeRun = computed(() => runs.value.find(item => item.id === activeRunId.value) ||
   (earlierReport.value?.run.id === activeRunId.value ? earlierReport.value.run : null))
+const { projects, preview, follow, dismissPreview } = useBotWorkspace(() => props.goal, messageId =>
+  messageId ? conversations.value.find(turn => turn.id === messageId)?.outputFiles : activeRun.value?.outputFiles)
 const activeReview = computed(() => reviews.value.find(review => review.runId === activeRun.value?.id) || earlierReport.value?.review)
 watch(activeRun, run => {
   if (!run && activeDialog.value === 'run') closeDialog()
@@ -373,6 +428,23 @@ async function resolveCapabilityRequest (request: CapabilityRequest, decision: '
 const fresh = computed(() => !props.goal && !props.streamingCreate && !props.createConversationHistory?.length && !props.pendingCreationConfirm)
 const streaming = computed(() => props.goal ? !!props.streamingAdjust || !!props.streamingReplan : !!props.streamingCreate)
 const busy = computed(() => streaming.value || (!props.goal && !!props.confirmingCreation))
+const creationPrompt = computed(() => {
+  if (props.goal) return undefined
+  if (fresh.value) return t('chatUi.botDesk.createPrompt')
+  return t(props.pendingCreationConfirm ? 'chatUi.botDesk.revisePrompt' : 'chatUi.botDesk.clarifyPrompt')
+})
+const canRequestPlan = computed(() => {
+  if (props.goal || busy.value || props.loading || props.pendingCreationConfirm) return false
+  const last = props.createConversationHistory?.at(-1)
+  return last?.role === 'assistant' && last.blocks?.some(block => block.kind === 'content') &&
+    !last.blocks.some(block => block.kind === 'error')
+})
+
+function requestCreationPlan () {
+  if (!canRequestPlan.value) return
+  showDraftHistory.value = false
+  emit('create', t('chatUi.botDesk.requestPlan'), { ...creationOptions(), requestProposal: true })
+}
 const phase = computed(() => [...new Set([props.goal?.currentPhase, props.goal?.todayFocus].filter(Boolean))].join(' · '))
 const statusTone = computed(() => {
   if (props.goal?.status !== 'active') return props.goal?.status
@@ -396,8 +468,12 @@ watch(
     capabilityError.value = ''
     closeDialog()
     detailsOpen.value = false
+    workspaceOpen.value = false
     menuOpen.value = false
     view.value = 'chat'
+    starter.value = ''
+    starterProjects.value = []
+    automationLoaded.value = false
     lastRunOnOpen.value = props.hasUnreadReply ? '' : props.goal?.lastRunAt || ''
     showDraftHistory.value = false
   },
@@ -443,6 +519,8 @@ function formatTime (value?: string | null): string {
   return date.toLocaleString(locale.value)
 }
 
+const resumeLabel = computed(() => t(props.goal?.status === 'paused' ? 'chatUi.resumeGoal' : 'chatUi.botAutomation.reenable'))
+
 function statusLabel (goal: LongTermGoalDefinition): string {
   if (goal.status === 'paused') return t('chatUi.longTermGoalPaused')
   if (goal.status === 'completed') return t('chatUi.longTermGoalCompleted')
@@ -450,6 +528,7 @@ function statusLabel (goal: LongTermGoalDefinition): string {
   if (openInterventions.value.length) return t('chatUi.longTermGoalNeedsInput')
   if (running.value || props.loading) return t('chatUi.longTermGoalRunning')
   if (goal.lastRunStatus === 'failed') return t('chatUi.executionFailed')
+  if (goal.automationMode === 'on_demand') return t('chatUi.botAutomation.on_demand')
   return goal.nextRunAt ? t('chatUi.longTermGoalReady') : t('chatUi.longTermGoalActive')
 }
 
@@ -540,7 +619,7 @@ function asConversationTurnMessage (turn: LongTermGoalConversationTurn): ChatMes
   const { id, content } = turn
   const speakerName = props.goal?.title || 'Bot'
   return memoizeMessage(`turn:${id}`, JSON.stringify([speakerName, content]), () => ({
-    role: 'assistant', content, speakerName,
+    id, role: 'assistant', content, speakerName,
     blocks: [{ id: `goal_turn_content_${id}`, kind: 'content', content }]
   }))
 }
@@ -712,8 +791,8 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
 </script>
 
 <template>
-  <section ref="root" class="bot-desk" @keydown.esc="compact && detailsOpen && toggleDetails()">
-    <header class="desk-bar" :inert="compact && detailsOpen">
+  <section ref="root" class="bot-desk" @keydown.esc="closeDrawer">
+    <header class="desk-bar" :inert="drawerOpen">
       <div class="bot-badge" aria-hidden="true"><UiIcon name="bot" /></div>
       <UiInput v-if="editingTitle && goal" as-child>
         <input ref="titleField" v-model="titleDraft" class="rename" :aria-label="t('chatUi.editGoalTitle')"
@@ -743,8 +822,8 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
             :aria-label="t('chatUi.pauseGoal')" :title="t('chatUi.pauseGoal')" @click="emit('pause', goal)">
             <UiIcon name="pause" />
           </UiButton>
-          <UiButton v-else type="button" size="sm" data-bot-resume :aria-label="t('chatUi.resumeGoal')" :title="t('chatUi.resumeGoal')" @click="emit('resume', goal)">
-            <UiIcon name="play" /><span>{{ t('chatUi.resumeGoal') }}</span>
+          <UiButton v-else type="button" size="sm" data-bot-resume :aria-label="resumeLabel" :title="resumeLabel" @click="emit('resume', goal)">
+            <UiIcon name="play" /><span>{{ resumeLabel }}</span>
           </UiButton>
         </template>
         <UiButton type="button" size="icon-sm" variant="ghost" data-bot-settings :disabled="!!pendingEdits || (!goal && busy)"
@@ -767,6 +846,10 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
             </UiPopoverContent>
           </UiPopover>
           <span class="separator"></span>
+          <UiButton type="button" size="sm" :variant="workspaceOpen ? 'secondary' : 'ghost'" data-bot-workspace :aria-expanded="workspaceOpen"
+            :title="t('chatUi.bot.preferences.workspace')" :aria-label="t('chatUi.bot.preferences.workspace')" @click="toggleWorkspace">
+            <UiIcon name="folder-open" /><span>{{ t('chatUi.bot.preferences.workspace') }}</span>
+          </UiButton>
           <UiButton type="button" size="icon-sm" variant="ghost" data-bot-details :aria-expanded="detailsVisible"
             :aria-label="t('chatUi.botDesk.details')" :title="t('chatUi.botDesk.details')" @click="toggleDetails">
             <UiIcon name="panel-right" />
@@ -776,7 +859,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
     </header>
 
     <div class="desk-body" :class="{ fresh }">
-      <main :key="goal?.id || 'create'" :inert="compact && detailsOpen"
+      <main :key="goal?.id || 'create'" :inert="drawerOpen"
         :style="{ '--bot-attention-inset': attentionHeight + 'px', '--bot-content-height': contentHeight + 'px' }">
         <template v-if="goal">
           <div class="nav">
@@ -787,12 +870,15 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
             <UiButton size="inline" variant="ghost" data-bot-activity :aria-pressed="view === 'activity'" @click="view = 'activity'">
               <UiIcon name="list-tree" />{{ t('chatUi.botDesk.activity') }}
             </UiButton>
+            <UiButton size="inline" variant="ghost" data-bot-automation :aria-pressed="view === 'automation'" @click="automate">
+              <UiIcon name="calendar" />{{ t('chatUi.botAutomation.title') }}
+            </UiButton>
             <UiButton size="inline" variant="ghost" data-bot-history @click="openHistory('all')">
               <UiIcon name="clock" />{{ t('chatUi.botHistory.title') }}
             </UiButton>
-            <span v-if="goal.status === 'active' && !openInterventions.length && goal.nextRunAt && !running" class="wake" :title="formatTime(goal.nextRunAt)">
+            <UiButton v-if="goal.status === 'active' && !openInterventions.length && goal.nextRunAt && !running && view !== 'automation'" variant="ghost" size="inline" class="wake" :title="formatTime(goal.nextRunAt)" @click="automate">
               {{ t('chatUi.botDesk.wake', { time: wakeTime(goal.nextRunAt) }) }}
-            </span>
+            </UiButton>
           </div>
           <div v-if="openInterventions.length || streamingReplan" class="decisions">
             <p v-if="streamingReplan" role="status">{{ t('chatUi.botDesk.replanning') }}</p>
@@ -803,18 +889,31 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
               </UiButton>
             </template>
           </div>
+          <BotMetricProgress v-if="view === 'chat' && goal.metricTarget" class="column" :target="goal.metricTarget"
+            :reading="goal.lastMetricReading" :runs="runs" :target-changed-at="goal.targetChangedAt" compact @details="view = 'activity'" />
           <div v-if="view === 'chat'" class="focus-line column">
             <UiButton size="inline" variant="ghost" class="focus-text" :title="focusText" @click="view = 'activity'">
               <UiIcon name="target" /><b>{{ t('chatUi.botDesk.focus') }}</b><span>{{ focusText }}</span>
             </UiButton>
-            <UiButton v-if="conversations.length > focusedTurns.length" size="inline" variant="ghost" class="earlier" @click="openHistory('chat')">
+            <UiButton v-if="recentRun && (adjustMessages.length || pendingCount)" size="inline" variant="ghost" class="earlier" data-bot-recent @click="openRun(recentRun.id)">
+              {{ t('chatUi.botAutomation.lastReport') }}<UiIcon name="chevron-right" />
+            </UiButton>
+            <UiButton v-else-if="conversations.length > focusedTurns.length" size="inline" variant="ghost" class="earlier" @click="openHistory('chat')">
               {{ t('chatUi.botDesk.earlier') }}<UiIcon name="chevron-right" />
             </UiButton>
           </div>
           <UiButton v-else-if="pendingCount" variant="secondary" size="sm" class="column pending-link" @click="talk">
             <UiIcon name="bell" />{{ t('chatUi.botDesk.pendingSettings', { count: pendingCount }) }}<UiIcon name="chevron-right" />
           </UiButton>
+          <div v-if="goal.lastRunStatus === 'failed' && goal.status === 'active' && !running && view === 'chat' && recentRun?.status === 'failed'" class="failure run-failure column">
+            <UiIcon name="alert" />{{ t('chatUi.botAutomation.failure') }}
+            <UiButton size="xs" type="button" variant="link" @click="openRun(recentRun.id)">{{ t('chatUi.botAutomation.inspect') }}</UiButton>
+            <UiButton size="xs" type="button" variant="secondary" :disabled="!runnable" @click="emit('runNow', goal.id)">{{ t('chatUi.botAutomation.retry') }}</UiButton>
+          </div>
         </template>
+        <div v-if="goal && automationLoaded" v-show="view === 'automation'" class="activity-scroll">
+          <BotAutomation class="column" :key="goal.id" :goal="goal" :busy="running || busy || !!pendingEdits || !!loading" :save="saveSettings" />
+        </div>
         <div v-if="goal" v-show="view === 'activity'" ref="activityViewport" class="activity-scroll">
           <div class="column">
             <section class="mission">
@@ -823,6 +922,8 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
                 <span v-if="phase">{{ phase }}</span>
               </div>
               <h2>{{ goal.objective }}</h2>
+              <BotMetricProgress v-if="goal.metricTarget" :target="goal.metricTarget" :reading="goal.lastMetricReading"
+                :runs="runs" :target-changed-at="goal.targetChangedAt" @report="openRun" @edit="automate" />
             </section>
             <BotActivityFeed :goal="goal" :runs="runs" :reviews="reviews" :running="running || !!loading" @report="openRun" />
           </div>
@@ -839,8 +940,15 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
         <div v-else-if="!goal || view === 'chat'" ref="chatViewport" class="chat">
           <MessageList v-if="!goal || adjustMessages.length || pendingCount" ref="messageListRef" :messages="goal ? adjustMessages : createMessages"
             :file-preview="filePreview" :is-loading="busy" assistant-icon="svg:bot" :assistant-name="goal?.title || 'Bot'"
-            @open-link="emit('open-link', $event)" @open-file-path="emit('open-file-path', $event)">
+            @open-link="emit('open-link', $event)" @open-file-path="follow">
             <template #followup>
+              <BotOutputFiles v-if="goal && !busy && focusedTurns[0]?.role === 'assistant' && focusedTurns[0].outputFiles?.length" :source="focusedTurns[0]" />
+              <div v-if="canRequestPlan" class="followup draft-guide">
+                <span>{{ t('chatUi.botDesk.draftHint') }}</span>
+                <UiButton size="sm" type="button" variant="secondary" data-bot-draft-plan @click="requestCreationPlan">
+                  <UiIcon name="clipboard" />{{ t('chatUi.botDesk.draftPlan') }}
+                </UiButton>
+              </div>
               <div v-if="pendingCreationConfirm || (!busy && (pendingCount || latestDecision))" class="followup">
                 <template v-if="goal && !busy">
                   <UiButton v-if="latestDecision" size="xs" variant="ghost" class="decision-log" @click="openHistory('decisions')">
@@ -875,7 +983,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
                 <GoalCreationConfirmCard v-if="!goal && pendingCreationConfirm" :key="pendingCreationConfirm.changeSet.id"
                   :busy="confirmingCreation" :change="pendingCreationConfirm.changeSet" :requests="pendingCreationConfirm.requests"
                   :settings="createSettings" :proposal="pendingCreationConfirm.proposal"
-                  @confirm="emit('confirmCreation', pendingCreationConfirm!.changeSet.id, $event)"
+                  @confirm="(ids, launch) => emit('confirmCreation', pendingCreationConfirm!.changeSet.id, ids, launch)"
                   @cancel="emit('cancelCreation', pendingCreationConfirm!.changeSet.id)"
                   @adjust="emit('reviseCreation'); composer?.focus()" />
               </div>
@@ -885,11 +993,19 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
             <div><UiIcon name="bot" /><strong>{{ t('chatUi.botDesk.progress') }}</strong>
               <time v-if="goal.lastRunAt" :datetime="goal.lastRunAt">{{ wakeTime(goal.lastRunAt) }}</time>
             </div>
-            <p>{{ recentProgress }}</p>
+            <p><BotFileText :text="recentProgress" :outputs="recentRun?.outputFiles" /></p>
+            <BotOutputFiles v-if="recentRun" :source="recentRun" :run="recentRun" />
             <UiButton v-if="recentRun" size="sm" variant="secondary" @click="openRun(recentRun.id)">
               {{ t('chatUi.botDesk.report') }}<UiIcon name="arrow-up-right" />
             </UiButton>
           </section>
+          <div v-else-if="goal.status === 'active' && !running && !runs.length" class="empty-chat column ready">
+            <UiIcon name="check" />
+            <h2>{{ t('chatUi.botAutomation.created') }}</h2>
+            <p>{{ t('chatUi.botAutomation.readyHint') }}</p>
+            <UiButton type="button" size="sm" :disabled="!runnable" @click="emit('runNow', goal.id)"><UiIcon name="play" />{{ t('chatUi.runNow') }}</UiButton>
+            <UiButton type="button" size="sm" variant="secondary" @click="automate">{{ t('chatUi.botAutomation.title') }}</UiButton>
+          </div>
           <div v-else class="empty-chat column">
             <UiIcon name="message" />
             <h2>{{ t('chatUi.quickAdjustGoal') }}</h2>
@@ -897,33 +1013,48 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
           </div>
         </div>
         <div v-if="error || capabilityError || composerError" class="failure column" role="alert">{{ error || capabilityError || composerError }}</div>
-        <div class="compose-area column">
+        <div class="compose-area column" :class="{ 'automation-footer': view === 'automation' }">
           <div v-if="!activeDialog" ref="attention" class="attention-float">
             <slot name="attention" />
           </div>
-          <BotComposer ref="composer" :key="goal?.id" :draft-key="goal?.id" :busy="busy || loading" :streaming="streaming" :saving="!!pendingEdits" :creating="fresh"
+          <BotComposer v-show="view !== 'automation' || streaming" ref="composer" :key="goal?.id" :draft-key="goal?.id" :busy="busy || loading" :streaming="streaming" :saving="!!pendingEdits" :creation-prompt="creationPrompt"
             :model-picker="composerModelPicker" :auth-mode="normalizeAuthMode(settingsValue.authMode)"
             @select-provider-model="changeModel($event.providerId, $event.model)"
             @update:reasoning-strength="setComposerStrength"
             @update:temperature="updateComposerSettings({ temperature: normalizeTemperatureSetting($event) ?? null })"
             @update:auth-mode="updateComposerSettings({ authMode: $event })"
             @stop="emit('stopStream', 'reply')" @send="sendDialogMessage" />
-          <div v-if="fresh" class="samples">
-            <UiButton v-for="sample in promptSamples" :key="sample.id" variant="ghost" size="sm" type="button" @click="useSample(sample.id)">
-              <UiIcon :name="sample.icon" />{{ t('chatUi.botDesk.' + sample.id) }}
+          <div v-if="fresh && starterProjects.length" class="starter-project">
+            <UiNativeSelect as-child>
+              <select :aria-label="t('chatUi.botAutomation.chooseProject')" @change="pickStarterProject">
+                <option value="">{{ t('chatUi.botAutomation.chooseProject') }}</option>
+                <option v-for="(name, i) in starterProjects" :key="i" :value="name">{{ name }}</option>
+              </select>
+            </UiNativeSelect>
+            {{ t('chatUi.botAutomation.projectNote') }}
+          </div>
+          <div v-if="fresh" class="samples" role="group" :aria-label="t('chatUi.botAutomation.starters')">
+            <UiButton v-for="sample in promptSamples" :key="sample.id" variant="ghost" size="row" type="button" :data-bot-sample="sample.id" @click="useSample(sample.id)">
+              <UiIcon :name="sample.icon" /><span>{{ sampleLabel(sample.id) }}
+                <small>{{ t('chatUi.botAutomation.' + sample.id + 'Detail') }}</small>
+              </span>
             </UiButton>
           </div>
           <p v-if="fresh" class="runtime"><span v-if="enabledTools">{{ enabledTools }} · </span>{{ t(createSettings.keepAppOpen ? 'chatUi.bot.runningInTray' : 'chatUi.bot.runtimeHint') }}</p>
         </div>
       </main>
 
-      <div v-if="goal && compact && detailsOpen" class="scrim" aria-hidden="true" @click="toggleDetails"></div>
-      <aside v-if="goal && detailsVisible" ref="rail" :key="goal.id" :class="{ drawer: compact }" tabindex="-1" :aria-label="t('chatUi.botDesk.details')">
+      <div v-if="goal && drawerOpen" class="scrim" aria-hidden="true" @click="closeDrawer"></div>
+      <aside v-if="goal && workspaceOpen" ref="rail" :key="'files-' + goal.id" class="files" :class="{ drawer: compact }" tabindex="-1" :aria-label="t('chatUi.bot.preferences.workspace')">
+        <BotWorkspace :goal="goal" :projects="projects" :runs="runs" :turns="conversations"
+          @report="openRun" @open-link="emit('open-link', $event)" @history="openHistory('runs')" @close="toggleWorkspace" />
+      </aside>
+      <aside v-else-if="goal && detailsVisible" ref="rail" :key="goal.id" :class="{ drawer: compact }" tabindex="-1" :aria-label="t('chatUi.botDesk.details')">
         <div v-if="compact" class="drawer-head">
           <strong>{{ t('chatUi.botDesk.details') }}</strong>
           <UiButton size="icon-sm" variant="ghost" :aria-label="t('common.close')" @click="toggleDetails"><UiIcon name="x" /></UiButton>
         </div>
-        <BotMissionRail :goal="goal" :runs="runs" :review="latestReview" :providers="providers" :active-provider-id="currentProviderId"
+        <BotMissionRail :goal="goal" :projects="projects" @open-link="emit('open-link', $event)" :runs="runs" :review="latestReview" :providers="providers" :active-provider-id="currentProviderId"
           :selected-model="currentModelId" @report="openRun" @select-model="changeModel" @adjust="talk" @settings="settingsOpen = true" @memory="activeDialog = 'memory'" />
         <p class="runtime">{{ t(goal.keepAppOpen && goal.status === 'active' ? 'chatUi.bot.runningInTray' : 'chatUi.bot.runtimeHint') }}</p>
       </aside>
@@ -943,7 +1074,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
         :can-pause="running"
         @pause="emit('pause', goal)"
         @open-link="emit('open-link', $event)"
-        @open-file-path="emit('open-file-path', $event)"
+        @open-file-path="follow"
         @close="closeDialog"
       >
         <slot name="attention" />
@@ -996,8 +1127,10 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
       </GoalConversationDialog>
     </template>
     <BotSettingsDialog v-if="settingsOpen" :value="settingsValue" :running="running"
+      :projects="projects"
       :providers="providers" :active-provider-id="currentProviderId" :selected-model="currentModelId"
       :save="saveBotSettings" @close="settingsOpen = false" />
+    <BotFilePreview v-if="preview" :preview="preview" @close="dismissPreview" @follow="follow" />
   </section>
 </template>
 
@@ -1022,6 +1155,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
 .bot-badge { flex: none; font-size: 19px; width: 30px; height: 30px; border-radius: 10px; }
 .desk-actions { margin-left: auto; gap: 3px; flex: none; }
 .desk-actions .run { margin-right: 4px; }
+[data-bot-workspace][aria-expanded="true"] { color: var(--app-accent-strong); background: var(--app-accent-soft); }
 .separator { width: 1px; margin: 0 6px; height: 18px; background: var(--app-border); }
 .status, .wake { color: var(--app-text-muted); gap: 7px; font-size: 12px; white-space: nowrap; }
 .status { margin-left: -7px; }
@@ -1035,9 +1169,12 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
 .bot-menu button { color: var(--app-text-soft); }
 .bot-menu .delete { margin-top: 4px; }
 .desk-body { display: flex; flex: 1; min-height: 0; position: relative; }
+.desk-body > main { isolation: isolate; }
 main { flex: 1; display: flex; flex-direction: column; min-width: 0; --gutter: clamp(20px, 4cqw, 48px); container: work / inline-size; }
 aside { flex: 0 0 clamp(270px, 29cqw, 316px); min-width: 0; overflow: auto; border-left: 1px solid var(--app-border); background: color-mix(in srgb, var(--app-panel-muted) 35%, var(--app-chat-canvas)); outline: none; }
 aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-index: 4; background: var(--app-chat-canvas); box-shadow: var(--app-shadow); }
+aside.files { flex-basis: clamp(308px, 35cqw, 420px); overflow: hidden; }
+aside.files.drawer { width: min(388px, 96%); }
 .drawer-head { position: sticky; top: 0; justify-content: space-between; padding: 8px 12px 8px 18px; border-bottom: 1px solid var(--app-border); z-index: 1; background: var(--app-chat-canvas); }
 .scrim { position: absolute; inset: 0; z-index: 3; background: rgb(7 13 24 / 24%); }
 .column, .nav, .decisions { width: min(calc(100% - var(--gutter) * 2), 780px); margin-inline: auto; }
@@ -1045,7 +1182,9 @@ aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-
 .nav button { align-self: stretch; gap: 6px; color: var(--app-text-muted); position: relative; background: transparent; font-weight: 500; }
 .nav button:hover, .nav button[aria-pressed="true"] { color: var(--app-text-strong); }
 .nav button[aria-pressed="true"]::after { position: absolute; height: 2px; content: ''; background: var(--app-accent-strong); bottom: -1px; left: 0; right: 0; border-radius: 2px; }
-.wake { margin-left: auto; }
+.wake { margin-left: auto; font-size: 12px; min-width: 0; overflow: hidden; }
+.ready > button { margin: 14px 4px; }
+.ready > svg { color: var(--app-accent-strong); }
 .activity-scroll, .chat { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; isolation: isolate; }
 .activity-scroll > .column { padding-bottom: var(--bot-attention-inset); }
 .mission { padding: 26px 0 21px; border-bottom: 1px solid var(--app-border); }
@@ -1063,6 +1202,8 @@ aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-
 .chat :deep(.message-list-shell) { min-width: 0; --chat-message-track-max: 780px; }
 .chat :deep(.message-item.with-leading-gap) { padding-top: 4px; }
 .followup { width: min(100%, 780px); margin: 6px auto 0; }
+.draft-guide { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; color: var(--app-text-muted); font-size: 12px; }
+.draft-guide button { color: var(--app-accent-strong); }
 .chat :deep(.chat-messages) { flex: 1; min-height: 0; min-width: 0; }
 .empty-chat, .welcome { text-align: center; margin-block: auto; color: var(--app-text-muted); text-wrap: balance; }
 .empty-chat svg { font-size: 26px; }
@@ -1098,6 +1239,8 @@ aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-
 .decision small { display: block; color: var(--app-text-soft); margin-top: 4px; }
 .decision b { font-size: 12px; font-weight: 500; }
 .failure { background: color-mix(in srgb, var(--app-danger) 8%, transparent); }
+.run-failure { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-block: 0 8px; font-size: 13px; padding: 8px 12px; }
+.run-failure > button:first-of-type { margin-left: auto; }
 .compose-area { position: relative; padding: 10px 0 20px; flex: none; }
 .attention-float {
   position: absolute;
@@ -1117,8 +1260,23 @@ aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-
 .welcome-mark { width: 52px; height: 52px; font-size: 32px; border-radius: 17px; margin: auto; }
 .fresh .column { max-width: 680px; }
 .fresh .compose-area { margin-bottom: auto; }
-.samples { justify-content: center; flex-wrap: wrap; gap: 7px; margin-top: 18px; }
-.samples button { border: 1px solid var(--app-border); border-radius: 18px; }
+.compose-area.automation-footer { padding: 0; }
+.samples { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 20px; }
+.samples button { height: 100%; padding: 13px 12px; gap: 10px; border: 1px solid var(--app-border); border-radius: 12px; text-align: left; justify-content: flex-start; white-space: normal; color: var(--app-text-strong); font-weight: 550; }
+.samples button:hover { background: var(--app-accent-soft); }
+.samples svg { color: var(--app-accent-strong); }
+.samples small { margin-top: 4px; display: block; font-size: 12px; color: var(--app-text-muted); font-weight: 400; }
+.starter-project { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; color: var(--app-text-muted); font-size: 12px; }
+.starter-project :deep([data-native-select-trigger]) { width: auto; font-size: 13px; max-width: 100%; }
+@container work (max-width: 580px) {
+  .samples { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .samples button { padding: 9px 12px; }
+  .samples small { display: inline; margin-left: 8px; }
+  .nav .wake { display: none; }
+}
+@container work (max-width: 460px) {
+  .nav button svg { display: none; }
+}
 .goal-decision-panel { padding: 18px; display: grid; gap: 14px; overflow-wrap: anywhere; }
 .goal-decision-panel h3 { font-size: 16px; font-weight: 600; }
 .goal-decision-panel p, .goal-question small { color: var(--app-text-muted); }

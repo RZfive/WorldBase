@@ -33,6 +33,7 @@ export interface BotTriggerServiceOptions {
 }
 
 interface UrlTimerState {
+  goalId: string
   initial: ReturnType<typeof setTimeout> | null
   interval: ReturnType<typeof setInterval> | null
 }
@@ -340,7 +341,8 @@ export class BotTriggerService {
   private disposed = false
   private localChanges = false
   private readonly urlTimers = new Map<string, UrlTimerState>()
-  private readonly urlChecks = new Map<string, Promise<void>>()
+  private readonly urlChecks = new Map<string, { goalId: string; controller: AbortController; task: Promise<void> }>()
+  private readonly issuedEvents = new WeakSet<BotTriggerEvent>()
   private readonly fileWatchers = new Map<string, FileWatcherState>()
   private retryTimer: ReturnType<typeof setInterval> | null = null
   private webhookServer: http.Server | null = null
@@ -368,6 +370,7 @@ export class BotTriggerService {
     this.disposed = true
     this.started = false
     this.clearUrlTimers()
+    for (const id of this.urlChecks.keys()) this.cancelUrlCheck(id)
     this.clearFileWatchers()
     if (this.retryTimer) {
       clearInterval(this.retryTimer)
@@ -454,6 +457,7 @@ export class BotTriggerService {
     const index = this.snapshot.triggers.findIndex(trigger => trigger.id === nextTrigger.id)
     const existing = this.snapshot.triggers[index]
     if (existing) {
+      this.cancelUrlCheck(existing.id)
       this.snapshot.triggers[index] = nextTrigger
     } else {
       this.snapshot.triggers.push(nextTrigger)
@@ -483,6 +487,7 @@ export class BotTriggerService {
     if (index === -1) return false
     const trigger = this.snapshot.triggers[index]
     if (goalId !== undefined && trigger.goalId !== goalId) return false
+    this.cancelUrlCheck(trigger.id)
     this.snapshot.triggers.splice(index, 1)
     delete this.snapshot.runtime[trigger.id]
     this.rebuildFileWatchers()
@@ -496,6 +501,7 @@ export class BotTriggerService {
     const removedIds = new Set(
       this.snapshot.triggers.filter(trigger => trigger.goalId === goalId).map(trigger => trigger.id)
     )
+    for (const id of removedIds) this.cancelUrlCheck(id)
     const hadEvents = this.snapshot.events.some(event => event.goalId === goalId)
     const runtimeKeys = Object.keys(this.snapshot.runtime).filter(key => {
       if (removedIds.has(key)) return true
@@ -548,20 +554,33 @@ export class BotTriggerService {
   }
 
   checkUrlTrigger (triggerId: string): Promise<void> {
-    const inFlight = this.urlChecks.get(triggerId)
-    if (inFlight) return inFlight
     const trigger = this.snapshot.triggers.find(item => item.id === triggerId)
-    if (!trigger || trigger.kind !== 'url_changed') return Promise.resolve()
-    let task: Promise<void>
-    task = this.runUrlCheck(trigger).finally(() => {
-      if (this.urlChecks.get(triggerId) === task) this.urlChecks.delete(triggerId)
+    if (!trigger || trigger.kind !== 'url_changed' || !this.canCheckUrl(trigger)) {
+      this.cancelUrlCheck(triggerId)
+      return Promise.resolve()
+    }
+    const inFlight = this.urlChecks.get(triggerId)
+    if (inFlight) return inFlight.task
+    const controller = new AbortController()
+    const task = this.runUrlCheck(trigger, controller.signal).finally(() => {
+      if (this.urlChecks.get(triggerId)?.controller === controller) this.urlChecks.delete(triggerId)
     })
-    this.urlChecks.set(triggerId, task)
+    this.urlChecks.set(triggerId, { goalId: trigger.goalId, controller, task })
     return task
   }
 
-  pendingEvents (goalId: string): BotTriggerEvent[] {
-    return clone(this.snapshot.events.filter(event => event.goalId === goalId))
+  private cancelUrlCheck (triggerId: string): void {
+    const check = this.urlChecks.get(triggerId)
+    this.urlChecks.delete(triggerId)
+    check?.controller.abort()
+  }
+
+  pendingEvents (goalId: string, options?: { forExecution: boolean }): BotTriggerEvent[] {
+    const events = this.snapshot.events.filter(event => event.goalId === goalId)
+    if (options?.forExecution) {
+      for (const event of events) this.issuedEvents.add(event)
+    }
+    return clone(events)
   }
 
   ackEvents (goalId: string, ids: string[]): void {
@@ -657,33 +676,18 @@ export class BotTriggerService {
     const existingIndex = this.snapshot.events.findIndex(
       event => event.goalId === trigger.goalId && event.triggerId === trigger.id
     )
-    let event: BotTriggerEvent
-    if (existingIndex !== -1) {
-      const previousEvent = this.snapshot.events[existingIndex]
-      event = {
-        id: previousEvent.id,
-        goalId: trigger.goalId,
-        triggerId: trigger.id,
-        kind: data.kind,
-        title: data.title,
-        summary: data.summary,
-        ...(data.payload !== undefined ? { payload: data.payload } : {}),
-        occurredAt: nowIso
-      }
-      this.snapshot.events[existingIndex] = event
-    } else {
-      event = {
-        id: crypto.randomUUID(),
-        goalId: trigger.goalId,
-        triggerId: trigger.id,
-        kind: data.kind,
-        title: data.title,
-        summary: data.summary,
-        ...(data.payload !== undefined ? { payload: data.payload } : {}),
-        occurredAt: nowIso
-      }
-      this.snapshot.events.push(event)
+    const previous = this.snapshot.events[existingIndex]
+    // Coalesce until the event is included in a prompt. From then on its
+    // ID belongs to that run's acknowledgement, even within the same ms.
+    const event: BotTriggerEvent = {
+      id: previous && !this.issuedEvents.has(previous) ? previous.id : crypto.randomUUID(),
+      goalId: trigger.goalId,
+      triggerId: trigger.id,
+      ...data,
+      occurredAt: nowIso
     }
+    if (previous) this.snapshot.events[existingIndex] = event
+    else this.snapshot.events.push(event)
     const goalEvents = this.snapshot.events.filter(item => item.goalId === trigger.goalId)
     if (goalEvents.length > MAX_EVENTS_PER_GOAL) {
       const dropped = new Set(
@@ -711,38 +715,35 @@ export class BotTriggerService {
     return true
   }
 
-  private async runUrlCheck (trigger: BotUrlTrigger): Promise<void> {
+  private async runUrlCheck (trigger: BotUrlTrigger, signal: AbortSignal): Promise<void> {
     try {
       const fetchFn = this.options.fetchImpl ?? fetch
       const response = await fetchFn(trigger.url, {
         method: 'GET',
-        signal: AbortSignal.timeout(URL_FETCH_TIMEOUT_MS)
+        signal: AbortSignal.any([signal, AbortSignal.timeout(URL_FETCH_TIMEOUT_MS)])
       })
-      if (!response.ok) {
+      if (!response.ok || signal.aborted || !this.canCheckUrl(trigger)) {
         try {
           await (response.body as unknown as { cancel?: () => Promise<void> } | null)?.cancel?.()
         } catch {
           // Ignore cancellation errors on error responses.
         }
-        throw new Error(`HTTP ${response.status}`)
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        return
       }
       const text = await readResponseTextLimited(response, MAX_URL_RESPONSE_BYTES)
+      if (signal.aborted || !this.canCheckUrl(trigger)) return
       const content = this.extractUrlContent(trigger, text)
-      if (this.disposed || !this.triggerStillMatches(trigger)) return
       this.applyUrlCheckSuccess(trigger, content)
     } catch (error) {
-      if (this.disposed || !this.triggerStillMatches(trigger)) return
+      if (signal.aborted || !this.canCheckUrl(trigger)) return
       this.applyUrlCheckFailure(trigger.id, errorMessage(error))
     }
   }
 
-  private triggerStillMatches (trigger: BotUrlTrigger): boolean {
-    const current = this.snapshot.triggers.find(item => item.id === trigger.id)
-    if (!current || current.kind !== 'url_changed') return false
-    return current.url === trigger.url &&
-      current.condition === trigger.condition &&
-      (current.pattern ?? '') === (trigger.pattern ?? '') &&
-      (current.selector ?? '') === (trigger.selector ?? '')
+  private canCheckUrl (trigger: BotUrlTrigger): boolean {
+    return !this.disposed && trigger.enabled && this.snapshot.triggers.includes(trigger) &&
+      this.listGoalDefinitions().some(goal => goal.id === trigger.goalId && goal.status === 'active')
   }
 
   private extractUrlContent (trigger: BotUrlTrigger, text: string): string {
@@ -834,21 +835,33 @@ export class BotTriggerService {
     return root
   }
 
-  private clearUrlTimers (): void {
-    for (const state of this.urlTimers.values()) {
+  private clearUrlTimers (active?: Set<string>): void {
+    for (const [id, state] of this.urlTimers) {
+      if (active?.has(state.goalId)) continue
       if (state.initial) clearTimeout(state.initial)
       if (state.interval) clearInterval(state.interval)
+      this.urlTimers.delete(id)
     }
-    this.urlTimers.clear()
   }
 
   private rebuildUrlTimers (): void {
     this.clearUrlTimers()
+    this.syncGoalStates(this.listGoalDefinitions())
+  }
+
+  /** Preserve the last successful baseline across pauses. Only newly active
+   * goals need an initial check, regardless of how often state is published. */
+  syncGoalStates (goals: LongTermGoalDefinition[]): void {
+    const active = new Set(goals.filter(goal => goal.status === 'active').map(goal => goal.id))
+    this.clearUrlTimers(active)
+    for (const [id, check] of this.urlChecks) {
+      if (!active.has(check.goalId)) this.cancelUrlCheck(id)
+    }
     if (this.disposed || !this.started) return
     if (this.options.backgroundLoops === false) return
     for (const trigger of this.snapshot.triggers) {
-      if (trigger.kind !== 'url_changed' || !trigger.enabled) continue
-      const state: UrlTimerState = { initial: null, interval: null }
+      if (trigger.kind !== 'url_changed' || !trigger.enabled || !active.has(trigger.goalId) || this.urlTimers.has(trigger.id)) continue
+      const state: UrlTimerState = { goalId: trigger.goalId, initial: null, interval: null }
       const initialTimer = setTimeout(() => {
         state.initial = null
         if (this.disposed) return

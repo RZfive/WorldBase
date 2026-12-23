@@ -1851,6 +1851,8 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
   })
 
   let reconcileQueued = false
+  const resolveBotProjectRoot = (id: string) =>
+    mainState.customProjectStore?.get(id)?.rootPath || mainState.projectFS?._resolveProjectPath(id)
   mainState.scheduledTaskService = new ScheduledTaskService({
     store: mainState.scheduledTaskStore,
     aiEngine: mainState.rustHarnessEngine!,
@@ -1870,6 +1872,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     resolveTaskGroup: task => mainState.longTermGoalService?.listGoals()
       .find(goal => goal.scheduleTaskId === task.id || goal.reviewScheduleTaskId === task.id)?.id,
     resolveBotForNotification: goalId => mainState.longTermGoalService?.getGoal(goalId),
+    resolveBotProjectRoot,
     shouldNotifyReport: (report) => mainState.longTermGoalService?.shouldNotifyScheduledReport(report),
     onTasksChanged: (tasks: ScheduledTaskDefinition[]) => {
       broadcastToAppWindows('scheduler:tasksChanged', JSON.parse(JSON.stringify(tasks)))
@@ -1938,6 +1941,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
 
   mainState.longTermGoalService = new LongTermGoalService({
     store: mainState.longTermGoalStore,
+    resolveBotProjectRoot,
     userDataPath,
     buildBotCapabilities: createBotCapabilities({
       registry: mainState.localAgentRegistry,
@@ -1973,6 +1977,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     triggerFeed: mainState.botTriggerService,
     handoffFeed: {
       claimPending: (goalId, runKey) => mainState.botHandoffService?.claimPending(goalId, runKey) || [],
+      releaseClaimed: (goalId, runKey) => mainState.botHandoffService?.releaseClaimed(goalId, runKey),
       completeClaimed: (goalId, runKey, outcome) => mainState.botHandoffService?.completeClaimed(goalId, runKey, outcome) || [],
       sendHandoff: async input => {
         if (!mainState.botHandoffService) throw new Error('Bot handoff service is not initialized.')
@@ -1985,6 +1990,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     },
     resolveProviderConfig: (providerId, modelId, reasoningEffort, temperature) => resolveProviderConfig(providerId || undefined, modelId || undefined, reasoningEffort, temperature),
     onGoalsChanged: (goals) => {
+      mainState.botTriggerService?.syncGoalStates(goals)
       mainState.desktop?.refresh()
       broadcastToAppWindows('longTermGoals:goalsChanged', goals)
     },

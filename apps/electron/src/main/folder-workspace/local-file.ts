@@ -59,6 +59,7 @@ export async function resolveLocalFile (request: LocalFileRequest, projectsDir: 
   }
   // Never substitute a different project for a deleted known output or
   // redirect a link relative to a document to an unrelated sibling.
+  if (request.exact) return target
   const virtual = sandbox || source.startsWith('/mnt/data/')
   if ((base && relative) || (!relative && !virtual &&
       (roots.some(root => inside(root, exact)) || inside(projectsDir, exact)))) return target

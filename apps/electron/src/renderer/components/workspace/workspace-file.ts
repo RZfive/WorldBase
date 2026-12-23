@@ -3,6 +3,8 @@ import { localFileHref } from '../../../shared/local-file-link.js'
 
 export interface FileLinkOptions {
   menu?: boolean
+  messageId?: string
+  exact?: boolean
   relativeTo?: string
   writtenPaths?: string[]
   fromDiff?: boolean

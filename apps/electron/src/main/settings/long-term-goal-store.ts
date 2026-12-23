@@ -1,7 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { BotHistoryStore } from './bot-history-store.js'
+import { normalizeBotOutputs } from '../long-term-goals/bot-run-files.js'
 import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
+import { normalizeBotMetricTarget } from '../../shared/bot-metric.js'
+import { normalizeBotMetricReading } from '../long-term-goals/bot-metric-observations.js'
 import { normalizeReasoningEffortLevel, normalizeTemperatureSetting } from '../../shared/reasoning-effort.js'
 import { normalizeBotAcceptanceChecks } from '../long-term-goals/bot-acceptance.js'
 import { normalizeBotCapabilityRequest } from '../long-term-goals/bot-capability-requests.js'
@@ -274,6 +277,10 @@ function normalizeGoal (value: unknown): LongTermGoalDefinition | null {
   if (!id || !title || !objective || !schedule) return null
   const createdAt = normalizeIsoDate(record.createdAt) || new Date().toISOString()
   const notificationPolicy = record.notificationPolicy === 'normal' ? 'normal' : 'minimal'
+  const automationMode = record.automationMode === 'on_demand' ? 'on_demand' : 'scheduled'
+  const metricTarget = normalizeBotMetricTarget(record.metricTarget)
+  const reading = metricTarget && normalizeBotMetricReading(record.lastMetricReading, metricTarget)
+  const measuredAt = reading && normalizeIsoDate((record.lastMetricReading as Record<string, unknown>).measuredAt)
   return {
     id,
     title,
@@ -282,6 +289,8 @@ function normalizeGoal (value: unknown): LongTermGoalDefinition | null {
     providerId: normalizeString(record.providerId) || null,
     modelId: normalizeString(record.modelId) || null,
     schedule,
+    automationMode,
+    fixedSchedule: record.fixedSchedule === true,
     scheduleTaskId: normalizeString(record.scheduleTaskId) || null,
     reviewScheduleTaskId: normalizeString(record.reviewScheduleTaskId) || null,
     dailyReviewTimeOfDay: normalizeTimeOfDay(record.dailyReviewTimeOfDay) || '21:30',
@@ -291,6 +300,8 @@ function normalizeGoal (value: unknown): LongTermGoalDefinition | null {
     browserUseEnabled: record.browserUseEnabled !== false,
     computerUseEnabled: record.computerUseEnabled === true,
     completionPolicy: record.completionPolicy === 'until_verified' ? 'until_verified' : 'continuous',
+    metricTarget,
+    lastMetricReading: reading && measuredAt ? { ...reading, measuredAt } : undefined,
     successCriteria: normalizeString(record.successCriteria) || undefined,
     reasoningEffort: normalizeReasoningEffortLevel(record.reasoningEffort),
     temperature: normalizeTemperatureSetting(record.temperature),
@@ -309,15 +320,15 @@ function normalizeGoal (value: unknown): LongTermGoalDefinition | null {
     progressSummary: normalizeString(record.progressSummary) || undefined,
     gapSummary: normalizeString(record.gapSummary) || undefined,
     todayFocus: normalizeString(record.todayFocus) || undefined,
-    nextRunAt: normalizeIsoDate(record.nextRunAt),
-    nextReviewAt: normalizeIsoDate(record.nextReviewAt),
+    nextRunAt: automationMode === 'scheduled' ? normalizeIsoDate(record.nextRunAt) : null,
+    nextReviewAt: automationMode === 'scheduled' && record.fixedSchedule !== true ? normalizeIsoDate(record.nextReviewAt) : null,
     lastRunAt: normalizeIsoDate(record.lastRunAt),
     lastReviewAt: normalizeIsoDate(record.lastReviewAt),
     lastRunStatus: record.lastRunStatus ? normalizeRunStatus(record.lastRunStatus) : null,
     nextTasks: Array.isArray(record.nextTasks)
       ? record.nextTasks.map(normalizeNextTask).filter((item): item is LongTermGoalNextTask => Boolean(item)).slice(0, 30)
       : [],
-    upcomingSchedule: Array.isArray(record.upcomingSchedule)
+    upcomingSchedule: automationMode === 'scheduled' && Array.isArray(record.upcomingSchedule)
       ? record.upcomingSchedule.map(normalizeScheduleSlot).filter((item): item is LongTermGoalScheduleSlot => Boolean(item)).slice(0, 40)
       : [],
     openInterventions: Array.isArray(record.openInterventions)
@@ -477,12 +488,18 @@ function normalizeRun (value: unknown): LongTermGoalRun | null {
   const startedAt = normalizeIsoDate(record.startedAt)
   if (!id || !goalId || !startedAt) return null
   const createdAt = normalizeIsoDate(record.createdAt) || startedAt
+  const metricTarget = normalizeBotMetricTarget(record.metricTarget) || undefined
+  const metricReading = metricTarget && normalizeBotMetricReading(record.metricReading, metricTarget)
+  const verificationTool = normalizeString(record.verificationTool) || undefined
   return {
     id,
     goalId,
     scheduledReportId: normalizeString(record.scheduledReportId) || null,
+    ...normalizeBotOutputs(record),
     evidence: normalizeStringArray(record.evidence).slice(0, 8),
-    verificationTool: normalizeString(record.verificationTool) || undefined,
+    verificationTool,
+    metricTarget,
+    metricReading: metricReading?.verificationTool === verificationTool && record.status === 'completed' ? metricReading : undefined,
     status: normalizeRunStatus(record.status),
     startedAt,
     finishedAt: normalizeIsoDate(record.finishedAt),
@@ -521,6 +538,7 @@ function normalizeConversationTurn (value: unknown): LongTermGoalConversationTur
     id,
     goalId,
     role: record.role === 'assistant' ? 'assistant' : 'user',
+    ...normalizeBotOutputs(record),
     content,
     ...(images.length ? { images } : {}),
     thinking: normalizeString(record.thinking) || undefined,

@@ -136,6 +136,8 @@ type DocumentEditSourceState = import('./shared/document-edit-types.js').Documen
 type DocumentRewriteRequest = import('./main/document-edit/document-writing-service.js').DocumentRewriteRequest
 type DocumentRewriteResult = import('./main/document-edit/document-writing-service.js').DocumentRewriteResult
 type BotCreationOptions = import('./shared/long-term-goal-types.js').BotCreationOptions
+type BotLaunchOptions = import('./shared/long-term-goal-types.js').BotLaunchOptions
+type BotCreationResult = import('./shared/long-term-goal-types.js').BotCreationResult
 type LongTermGoalDefinition = import('./shared/long-term-goal-types.js').LongTermGoalDefinition
 type LongTermGoalSaveInput = import('./shared/long-term-goal-types.js').LongTermGoalSaveInput
 type LongTermGoalSnapshot = import('./shared/long-term-goal-types.js').LongTermGoalSnapshot
@@ -242,7 +244,8 @@ declare module '*.vue' {
   export default component
 }
 
-interface StreamEvent {
+type ToolRunDetails = import('./shared/tool-run-details.js').ToolRunDetails
+interface StreamEvent extends ToolRunDetails {
   type: 'token' | 'thinking' | 'steered' | 'subagent_update' | 'tool_start' | 'tool_end' | 'progress' | 'todo_update' | 'file_preview_start' | 'file_preview_end' | 'room_message' | 'room_member_status' | 'group_session_state' | 'group_progress' | 'group_user_injection' | 'group_peer_message' | 'web_search_result' | 'web_fetch_result' | 'coding_status' | 'coding_diff' | 'reset' | 'done' | 'error' | 'stopped'
   content?: string
   name?: string
@@ -1669,7 +1672,7 @@ interface ElectronAPI {
   streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => Promise<LongTermGoalMessageResult>
   applyLongTermGoalChangeSet: (changeSetId: string, approvedRequestIds?: string[]) => Promise<LongTermGoalChangeSet>
   cancelLongTermGoalChangeSet: (changeSetId: string) => Promise<LongTermGoalChangeSet>
-  applyLongTermGoalCreation: (changeSetId: string, approvedRequestIds?: string[]) => Promise<LongTermGoalDefinition>
+  applyLongTermGoalCreation: (changeSetId: string, approvedRequestIds?: string[], launch?: BotLaunchOptions) => Promise<BotCreationResult>
   cancelLongTermGoalCreation: (changeSetId: string) => Promise<boolean>
   answerLongTermGoalIntervention: (goalId: string, interventionId: string, answers: Array<{ questionId: string; selectedOption?: string | null; customAnswer?: string | null }>, streamId?: string) => Promise<LongTermGoalDefinition>
   onLongTermGoalsChanged: (callback: (goals: LongTermGoalDefinition[]) => void) => () => void
@@ -1677,6 +1680,7 @@ interface ElectronAPI {
   onLongTermGoalInterventionRequested: (callback: (intervention: LongTermGoalIntervention) => void) => () => void
   onLongTermGoalStreamEvent: (streamId: string, callback: (event: LongTermGoalStreamEvent) => void) => () => void
   onLongTermGoalRunProgress: (callback: (payload: { goalId: string; run: LongTermGoalRun }) => void) => () => void
+  getBotWorkspaceRoot: (goalId: string) => Promise<string>
   getBotWorkspaceInfo: (goalId: string) => Promise<BotWorkspaceInfo>
   pickBotWorkspaceFiles: (goalId: string) => Promise<BotWorkspaceImportResult>
   openBotWorkspaceFolder: (goalId: string) => Promise<BotWorkspaceOpenResult>

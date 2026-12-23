@@ -12,6 +12,9 @@ import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import MarkdownBody from '../blocks/MarkdownBody.vue'
+import BotFileText from './BotFileText.vue'
+import BotOutputFiles from './BotOutputFiles.vue'
+import BotMetricProgress from './BotMetricProgress.vue'
 import MermaidDiagram from '../media/MermaidDiagram.vue'
 import MermaidPreviewDialog from '../media/MermaidPreviewDialog.vue'
 import { splitMarkdownWithMermaid } from '../mermaid'
@@ -106,7 +109,7 @@ function followLink (event: MouseEvent) {
   event.preventDefault()
   const href = anchor.getAttribute('href')?.trim() || ''
   if (path && fileHost) {
-    void fileHost.follow(path, { menu: true })
+    void fileHost.follow(path, { menu: event.type === 'contextmenu' })
     return
   } else if (path) emit('openFilePath', path)
   else if (/^https?:\/\//i.test(href)) {
@@ -192,17 +195,19 @@ async function exportResult (id: Action) {
               </div>
             </header>
             <div ref="scroller" class="scroll">
+              <BotMetricProgress v-if="run.metricTarget && !live" :target="run.metricTarget" :reading="run.metricReading" />
+              <BotOutputFiles :source="run" :run="run" />
               <article ref="capture" @click="followLink" @contextmenu="followLink">
-                <p v-if="prose.lead" class="lead">{{ prose.lead }}</p>
+                <p v-if="prose.lead" class="lead"><BotFileText :text="prose.lead" /></p>
                 <template v-for="(segment, index) in segments" :key="index">
                   <MermaidDiagram v-if="segment.type === 'mermaid'" :code="segment.text" previewable @open-preview="diagram = { code: segment.text }" />
-                  <MarkdownBody v-else :text="segment.text" />
+                  <MarkdownBody v-else :text="segment.text" bot-file-links />
                 </template>
                 <p v-if="!content" class="empty">{{ live ? t('chatUi.longTermGoalRunningNow') : t('chatUi.botReport.empty') }}</p>
-                <p v-if="prose.next" class="upcoming"><UiIcon name="clock" /><span>{{ prose.next }}</span></p>
+                <p v-if="prose.next" class="upcoming"><UiIcon name="clock" /><BotFileText :text="prose.next" /></p>
                 <div v-for="note in notes" :key="note.key" class="note">
                   <h3><UiIcon :name="note.icon" />{{ t('chatUi.botReport.' + note.key) }}</h3>
-                  <p v-for="line in note.values" :key="line">{{ line }}</p>
+                  <p v-for="line in note.values" :key="line"><BotFileText :text="line!" /></p>
                 </div>
               </article>
               <section v-if="hasTrace" v-show="expanded" :id="traceId" ref="trace" class="trace">
@@ -216,13 +221,13 @@ async function exportResult (id: Action) {
                     </summary>
                     <div class="step-info">
                       <code v-if="!tool.progress?.length || actionLabel(tool.name) !== tool.name">{{ tool.name }}</code>
-                      <p v-for="(step, index) in tool.progress" :key="index">{{ [botAgentName(step.stage), step.detail !== tool.name && step.detail].filter(Boolean).join(' · ') }}</p>
+                      <p v-for="(step, index) in tool.progress" :key="index"><BotFileText :text="[botAgentName(step.stage), step.detail !== tool.name && step.detail].filter(Boolean).join(' · ')" /></p>
                     </div>
                   </details>
                   <details v-if="progress.length">
                     <summary><UiIcon name="clipboard" />{{ t('chatUi.botReport.details') }}<UiIcon name="chevron-right" class="arrow" /></summary>
                     <div class="step-info">
-                      <p v-for="(step, i) in progress" :key="i">{{ [step.stage, step.detail].filter(Boolean).join(' · ') }}</p>
+                      <p v-for="(step, i) in progress" :key="i"><BotFileText :text="[step.stage, step.detail].filter(Boolean).join(' · ')" /></p>
                     </div>
                   </details>
                   <details v-if="run.thinkingText?.trim()">

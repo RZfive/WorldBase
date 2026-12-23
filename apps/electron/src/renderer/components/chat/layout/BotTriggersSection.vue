@@ -6,6 +6,7 @@ import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiInput from '../../ui/input/Input.vue'
 import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
 import UiSwitch from '../../ui/switch/Switch.vue'
+import type { BotWorkspaceInfo } from '../../../../shared/bot-workspace'
 import type {
   BotTrigger,
   BotTriggerInput,
@@ -36,6 +37,33 @@ const unavailable = ref(false)
 const error = ref('')
 const busy = ref<Record<string, boolean>>({})
 const formError = ref('')
+
+const showForm = ref(false)
+const advanced = ref(false)
+const paths = ref<string[]>([])
+const loadingPaths = ref(false)
+async function selectWorkspacePath () {
+  if (loadingPaths.value) return
+  loadingPaths.value = true
+  try {
+    const info = await window.electronAPI?.getBotWorkspaceInfo(props.goalId)
+    if (!alive || info?.goalId !== props.goalId) return
+    const available: string[] = []
+    function collect (entries: BotWorkspaceInfo['entries']) {
+      for (const entry of entries) {
+        available.push(entry.path)
+        if (entry.children) collect(entry.children)
+      }
+    }
+    collect(info.entries)
+    paths.value = available
+    formError.value = paths.value.length ? '' : t('chatUi.botHistory.emptyFiles')
+  } catch {
+    formError.value = t(preferences + 'workspaceLoadFailed')
+  } finally {
+    loadingPaths.value = false
+  }
+}
 
 const kind = ref<BotTriggerKind>('file_changed')
 const title = ref('')
@@ -191,6 +219,7 @@ async function runAction (key: string, action: () => Promise<unknown>): Promise<
 }
 
 function resetForm (): void {
+  formError.value = ''
   title.value = ''
   filePath.value = ''
   filePattern.value = ''
@@ -208,6 +237,7 @@ async function saveNew (): Promise<void> {
   if (typeof client?.saveBotTrigger !== 'function') return
   const cooldown = parseNumber(cooldownMinutes.value)
   if (cooldown === null) {
+    advanced.value = true
     formError.value = t(preferences + 'triggerInvalidNumber')
     return
   }
@@ -238,16 +268,19 @@ async function saveNew (): Promise<void> {
     }
     const interval = parseNumber(intervalMinutes.value)
     if (interval === null) {
+      advanced.value = true
       formError.value = t(preferences + 'triggerInvalidNumber')
       return
     }
     const pattern = urlPattern.value.trim()
     if (condition.value !== 'changed' && !pattern) {
+      advanced.value = true
       formError.value = t(preferences + 'triggerPatternRequired')
       return
     }
     if (pattern) {
       try { new RegExp(pattern) } catch {
+        advanced.value = true
         formError.value = t(preferences + 'triggerInvalidPattern')
         return
       }
@@ -265,7 +298,12 @@ async function saveNew (): Promise<void> {
     if (result && typeof result === 'object') applySnapshot(result)
     else await load()
   })
-  if (saved) resetForm()
+  if (saved) {
+    resetForm()
+    showForm.value = false
+    advanced.value = false
+    paths.value = []
+  } else if (error.value) advanced.value = true
 }
 
 function triggerInputFor (trigger: BotTrigger, enabled: boolean): BotTriggerInput {
@@ -330,7 +368,8 @@ async function copyText (text: string, key: string): Promise<void> {
 
 <template>
   <div class="triggers">
-    <p class="hint">{{ t(preferences + 'triggersHint') }}</p>
+    <p class="hint">{{ t('chatUi.botAutomation.eventHint') }}</p>
+    <small v-if="snapshot?.events.length">{{ t('chatUi.botAutomation.pendingEvents', { count: snapshot.events.length }) }}</small>
     <small v-if="unavailable" role="status">{{ t(preferences + 'triggerUnavailable') }}</small>
     <template v-else>
       <small v-if="snapshot?.webhookError" class="warning" role="alert">{{ t(preferences + 'triggerWebhookError', { error: snapshot.webhookError }) }}</small>
@@ -365,7 +404,7 @@ async function copyText (text: string, key: string): Promise<void> {
             </div>
             <div class="webhook-line">
               <small>{{ t(preferences + 'triggerWebhookToken') }}</small>
-              <code :title="webhookToken(trigger)">{{ webhookToken(trigger) }}</code>
+              <code>••••••••</code>
               <UiButton type="button" size="xs" variant="ghost" @click="copyText(webhookToken(trigger), 'token:' + trigger.id)">
                 {{ copiedKey === 'token:' + trigger.id ? t(preferences + 'triggerCopied') : t(preferences + 'triggerCopy') }}
               </UiButton>
@@ -380,74 +419,89 @@ async function copyText (text: string, key: string): Promise<void> {
       </ul>
 
       <section class="trigger-form">
-        <h3>{{ t(preferences + 'triggerAdd') }}</h3>
-        <div class="form-grid">
-          <label class="field">
-            <small>{{ t(preferences + 'triggerKind') }}</small>
-            <UiNativeSelect as-child>
-              <select :value="kind" :disabled="!!busy.new" :aria-label="t(preferences + 'triggerKind')"
-                @change="setKind(($event.target as HTMLSelectElement).value)">
-                <option value="file_changed">{{ t(preferences + 'triggerKind_file_changed') }}</option>
-                <option value="url_changed">{{ t(preferences + 'triggerKind_url_changed') }}</option>
-                <option value="webhook">{{ t(preferences + 'triggerKind_webhook') }}</option>
-              </select>
-            </UiNativeSelect>
-          </label>
-          <label class="field">
-            <small>{{ t(preferences + 'triggerTitle') }}</small>
-            <UiInput as-child><input v-model="title" type="text" :disabled="!!busy.new"></UiInput>
-          </label>
-
-          <template v-if="kind === 'file_changed'">
-            <label class="field wide">
-              <small>{{ t(preferences + 'triggerPath') }}</small>
-              <UiInput as-child><input v-model="filePath" type="text" placeholder="notes/todo.md" :disabled="!!busy.new"></UiInput>
-            </label>
-            <label class="field wide">
-              <small>{{ t(preferences + 'triggerPattern') }}</small>
-              <UiInput as-child><input v-model="filePattern" type="text" placeholder="\.md$" :disabled="!!busy.new"></UiInput>
-            </label>
-          </template>
-
-          <template v-else-if="kind === 'url_changed'">
-            <label class="field wide">
-              <small>{{ t(preferences + 'triggerUrl') }}</small>
-              <UiInput as-child><input v-model="url" type="url" placeholder="https://example.com/feed" :disabled="!!busy.new"></UiInput>
-            </label>
-            <label class="field">
-              <small>{{ t(preferences + 'triggerInterval') }}</small>
-              <UiInput as-child><input v-model="intervalMinutes" type="number" min="1" max="1440" :disabled="!!busy.new"></UiInput>
-            </label>
-            <label class="field">
-              <small>{{ t(preferences + 'triggerCondition') }}</small>
-              <UiNativeSelect as-child>
-                <select :value="condition" :disabled="!!busy.new"
-                  @change="setCondition(($event.target as HTMLSelectElement).value)">
-                  <option value="changed">{{ t(preferences + 'triggerCondition_changed') }}</option>
-                  <option value="match">{{ t(preferences + 'triggerCondition_match') }}</option>
-                  <option value="not_match">{{ t(preferences + 'triggerCondition_not_match') }}</option>
+        <div class="kinds" role="group" :aria-label="t(preferences + 'triggerKind')">
+          <UiButton v-for="key in (['file_changed', 'url_changed', 'webhook'] as const)" :key="key" variant="outline"
+            type="button" size="sm" :disabled="!!busy.new" :aria-pressed="showForm && key === kind" :data-trigger-kind="key"
+            @click="setKind(key); showForm = true; formError = ''">
+            <UiIcon :name="showForm && key === kind ? 'check' : 'plus'" />{{ kindLabel(key) }}
+          </UiButton>
+        </div>
+        <template v-if="showForm">
+          <div class="form-grid">
+            <template v-if="kind === 'file_changed'">
+              <label class="field wide">
+                <small>{{ t(preferences + 'triggerPath') }}</small>
+                <UiInput as-child><input v-model="filePath" type="text" placeholder="notes/todo.md" :disabled="!!busy.new"></UiInput>
+              </label>
+              <UiButton v-if="!paths.length" type="button" size="xs" variant="link" :disabled="loadingPaths" @click="selectWorkspacePath">
+                {{ t('chatUi.botAutomation.pathChoice') }}
+              </UiButton>
+              <UiNativeSelect v-else as-child>
+                <select :value="filePath" :aria-label="t('chatUi.botAutomation.pathChoice')" @change="filePath = ($event.target as HTMLSelectElement).value">
+                  <option value="">{{ t('chatUi.botAutomation.pathChoice') }}</option>
+                  <option v-for="path in paths" :key="path" :value="path">{{ path }}</option>
                 </select>
               </UiNativeSelect>
-            </label>
-            <label class="field">
-              <small>{{ t(preferences + 'triggerPattern') }}</small>
-              <UiInput as-child><input v-model="urlPattern" type="text" :disabled="!!busy.new"></UiInput>
-            </label>
-            <label class="field">
-              <small>{{ t(preferences + 'triggerSelector') }}</small>
-              <UiInput as-child><input v-model="selector" type="text" placeholder="data.items[0].version" :disabled="!!busy.new"></UiInput>
-            </label>
-          </template>
+            </template>
 
-          <label class="field">
-            <small>{{ t(preferences + 'triggerCooldown') }}</small>
-            <UiInput as-child><input v-model="cooldownMinutes" type="number" min="0" max="1440" :disabled="!!busy.new"></UiInput>
-          </label>
-        </div>
-        <small v-if="formError" role="alert">{{ formError }}</small>
-        <div class="form-actions">
-          <UiButton type="button" size="sm" :disabled="!!busy.new" @click="saveNew">{{ t(preferences + 'triggerAdd') }}</UiButton>
-        </div>
+            <template v-else-if="kind === 'url_changed'">
+              <label class="field wide">
+                <small>{{ t(preferences + 'triggerUrl') }}</small>
+                <UiInput as-child><input v-model="url" type="url" placeholder="https://example.com/feed" :disabled="!!busy.new"></UiInput>
+              </label>
+              <label class="field">
+                <small>{{ t(preferences + 'triggerInterval') }}</small>
+                <UiInput as-child><input v-model="intervalMinutes" type="number" min="1" max="1440" :disabled="!!busy.new"></UiInput>
+              </label>
+            </template>
+          </div>
+          <details :open="advanced" @toggle="advanced = ($event.target as HTMLDetailsElement).open">
+            <summary>{{ t('chatUi.botAutomation.advanced') }}</summary>
+            <div class="form-grid">
+              <label class="field">
+                <small>{{ t(preferences + 'triggerTitle') }}</small>
+                <UiInput as-child><input v-model="title" type="text" :disabled="!!busy.new"></UiInput>
+              </label>
+
+              <label class="field">
+                <small>{{ t(preferences + 'triggerCooldown') }}</small>
+                <UiInput as-child><input v-model="cooldownMinutes" type="number" min="0" max="1440" :disabled="!!busy.new"></UiInput>
+              </label>
+              <template v-if="kind === 'file_changed'">
+                <label class="field wide">
+                  <small>{{ t(preferences + 'triggerPattern') }}</small>
+                  <UiInput as-child><input v-model="filePattern" type="text" placeholder="\.md$" :disabled="!!busy.new"></UiInput>
+                </label>
+              </template>
+              <template v-else-if="kind === 'url_changed'">
+                <label class="field">
+                  <small>{{ t(preferences + 'triggerCondition') }}</small>
+                  <UiNativeSelect as-child>
+                    <select :value="condition" :disabled="!!busy.new"
+                      @change="setCondition(($event.target as HTMLSelectElement).value)">
+                      <option value="changed">{{ t(preferences + 'triggerCondition_changed') }}</option>
+                      <option value="match">{{ t(preferences + 'triggerCondition_match') }}</option>
+                      <option value="not_match">{{ t(preferences + 'triggerCondition_not_match') }}</option>
+                    </select>
+                  </UiNativeSelect>
+                </label>
+                <label class="field">
+                  <small>{{ t(preferences + 'triggerPattern') }}</small>
+                  <UiInput as-child><input v-model="urlPattern" type="text" :disabled="!!busy.new"></UiInput>
+                </label>
+                <label class="field">
+                  <small>{{ t(preferences + 'triggerSelector') }}</small>
+                  <UiInput as-child><input v-model="selector" type="text" placeholder="data.items[0].version" :disabled="!!busy.new"></UiInput>
+                </label>
+              </template>
+            </div>
+          </details>
+          <small v-if="formError" role="alert">{{ formError }}</small>
+          <div class="form-actions">
+            <UiButton type="button" size="sm" variant="ghost" :disabled="!!busy.new" @click="resetForm(); showForm = false">{{ t('common.cancel') }}</UiButton>
+            <UiButton type="button" size="sm" :disabled="!!busy.new" @click="saveNew">{{ t(preferences + 'triggerAdd') }}</UiButton>
+          </div>
+        </template>
       </section>
     </template>
   </div>
@@ -489,7 +543,9 @@ small[role="alert"] { color: var(--app-danger); }
 }
 .trigger-meta { display: grid; gap: 2px; }
 .trigger-form { display: grid; gap: 8px; margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--app-border); }
-.trigger-form h3 { margin: 0; @apply text-ui-body; font-weight: 600; }
+.kinds { display: flex; flex-wrap: wrap; gap: 8px; }
+.kinds button[aria-pressed="true"] { background: var(--app-accent-soft); color: var(--app-accent-strong); }
+summary { margin: 4px 0 10px; cursor: pointer; color: var(--app-text-muted); font-size: 12px; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
 .field { display: grid; gap: 4px; min-width: 0; }
 .field.wide { grid-column: 1 / -1; }

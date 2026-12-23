@@ -613,7 +613,8 @@ fn split_command_segments(command: &str) -> Result<Vec<String>> {
     Ok(scan_command_segments(command)?.0)
 }
 
-fn tokenize_command(command: &str) -> Result<Vec<String>> {
+/// Tokenize one shell segment for permission checks and execution validation.
+pub fn tokenize_command(command: &str) -> Result<Vec<String>> {
     // This mirrors the Electron tokenizer closely enough for command policy:
     // quoted words stay together and their outer quotes are removed. Shell
     // execution still receives the original command string unchanged.

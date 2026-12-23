@@ -29,6 +29,7 @@ const props = defineProps<{
   tabId?: string
   fileName: string
   markdownSource: string
+  readOnly?: boolean
   selections: DocumentSelectionDTO[]
 }>()
 
@@ -47,9 +48,9 @@ const format = kind === 'md' ? 'Markdown' : kind.toUpperCase()
 const original = editableText(props.markdownSource)
 const saved = ref(original)
 const draftKey = props.tabId || props.artifactId
-const body = ref(readTextDraft(draftKey, props.markdownSource) ?? original)
+const body = ref(props.readOnly ? original : readTextDraft(draftKey, props.markdownSource) ?? original)
 const dirty = computed(() => body.value !== saved.value)
-const view = ref<'read' | 'edit' | 'split'>(kind === 'txt' || dirty.value || !body.value ? 'edit' : 'read')
+const view = ref<'read' | 'edit' | 'split'>(!props.readOnly && (kind === 'txt' || dirty.value || !body.value) ? 'edit' : 'read')
 const editing = computed(() => view.value !== 'read')
 let visitedEditor = editing.value
 watch(editing, active => { if (active) visitedEditor = true })
@@ -161,7 +162,7 @@ function keydown (event: KeyboardEvent) {
   const key = event.key.toLowerCase()
   const modifier = event.ctrlKey || event.metaKey
   if (modifier && key === 'f') toggleFind(true)
-  else if (modifier && key === 's') void saveCopy()
+  else if (modifier && key === 's' && !props.readOnly) void saveCopy()
   else if (findOpen.value && (event.key === 'F3' || (modifier && key === 'g'))) move(event.shiftKey ? -1 : 1)
   else if (findOpen.value && key === 'escape') toggleFind(false)
   else return
@@ -178,6 +179,7 @@ function submitFind (event: KeyboardEvent) {
 // A preview selection may span Markdown syntax or match multiple source lines.
 // Only offer an in-place replacement when the exact source span is unambiguous.
 async function editSelection (text: string): Promise<HTMLTextAreaElement | null> {
+  if (props.readOnly) return null
   const previous = visitedEditor ? editor.value : undefined
   const start = text ? body.value.indexOf(text) : previous?.selectionStart ?? body.value.length
   const end = text ? start + text.length : previous?.selectionEnd ?? start
@@ -215,7 +217,7 @@ function handleLink (event: MouseEvent) {
 <template>
   <div ref="root" class="document-markdown-preview" :style="{ '--reader-size': font + 'px' }" @keydown="keydown">
     <div class="text-tools">
-      <div class="modes">
+      <div v-if="!readOnly" class="modes">
         <UiButton variant="ghost" size="xs" :aria-pressed="view === 'read'" @click="changeView('read')">
           <BookOpen />{{ t('chatUi.textDocPreview') }}
         </UiButton>
@@ -227,7 +229,7 @@ function handleLink (event: MouseEvent) {
         </UiButton>
       </div>
       <span class="flex-1" />
-      <UiButton v-if="kind === 'txt' || kind === 'md'" variant="ghost" size="xs" class="ai-writing"
+      <UiButton v-if="!readOnly && (kind === 'txt' || kind === 'md')" variant="ghost" size="xs" class="ai-writing"
         :title="t('chatUi.docWriting')" :aria-label="t('chatUi.docWriting')" @mousedown.prevent @click="startWriting">
         <Sparkles /><span>{{ t('chatUi.docWriting') }}</span>
       </UiButton>
@@ -238,7 +240,7 @@ function handleLink (event: MouseEvent) {
       <UiButton variant="ghost" size="icon-xs" :title="t('chatUi.textDocCopy')" :aria-label="t('chatUi.textDocCopy')" @click="copySource">
         <Check v-if="copied" /><Copy v-else />
       </UiButton>
-      <UiButton variant="default" size="xs" :disabled="busy" :aria-label="t('chatUi.textDocSave')"
+      <UiButton v-if="!readOnly" variant="default" size="xs" :disabled="busy" :aria-label="t('chatUi.textDocSave')"
         :title="t('chatUi.textDocSave')" @click="saveCopy">
         <Save /><span class="save-label">{{ t('chatUi.textDocSave') }}</span>
       </UiButton>

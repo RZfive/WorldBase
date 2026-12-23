@@ -193,3 +193,38 @@ export async function verifyChatMemory ({ call, evaluate, waitFor }) {
     assert.ok(growth <= tolerance, `Retained ${key} grew by ${growth} across 90 history replacements`)
   }
 }
+
+// Exercise the actual disclosure, including pointer hit targets at phone widths.
+export async function verifyCommandDetails ({ call, evaluate, waitFor, clickElement, capturePolish }) {
+  await evaluate("window.__businessTest.polish('report-output'); window.__businessTest.commandActivity()")
+  const root = "document.querySelector('[data-message-id=command-activity]')"
+  const group = `${root}?.querySelector('.tool-group')`
+  const header = `${group}?.querySelector(':scope > .execution-summary')`
+  const poll = `${group}.querySelector('.tool-group-action-row:last-child .tool-run')`
+  await waitFor(`${header}?.getAttribute('aria-expanded') === 'false'`)
+  await clickElement(header)
+  await waitFor(`${poll}?.textContent.includes('查看命令状态')`)
+  const body = await evaluate(`${group}.innerText`)
+  for (const label of ['第 1–48 行', '3 个匹配', '已转后台', '已完成', '退出码: 0', '28 毫秒']) assert.ok(body.includes(label), label)
+  assert.ok(!body.includes('18 files'))
+  await clickElement(`${poll}.querySelector('.execution-summary')`)
+  await waitFor(`${poll}.querySelector('.command-stdout')`)
+  const details = await evaluate(`${poll}.querySelector('.command-details').innerText`)
+  for (const value of ['node scripts/check-output.js', '/workspace/dashboard', 'command-9ad1f880', '18 files', 'Warning: <layout />']) assert.ok(details.includes(value), value)
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+  for (const width of [840, 325]) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height: width < 400 ? 870 : 760, deviceScaleFactor: 1, mobile: false })
+    await capturePolish?.('command-' + width)
+    const overflow = await evaluate(`Array.from(${group}.querySelectorAll('.execution-summary, .command-details, .tool-run-details, .run-status'))
+      .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => [el.className, el.scrollWidth, el.clientWidth])`)
+    assert.deepEqual(overflow, [], 'command UI fits at ' + width + 'px')
+  }
+  await evaluate("window.__savedWriteText = navigator.clipboard.writeText; navigator.clipboard.writeText = async text => {window.__commandCopy = text}")
+  await clickElement(`${poll}.querySelector('.command-copy')`)
+  await waitFor("window.__commandCopy?.includes('\\nnode scripts/check-output.js')")
+  await evaluate('navigator.clipboard.writeText = window.__savedWriteText')
+  await call('Emulation.clearDeviceMetricsOverride')
+  await clickElement(header)
+  await waitFor(`!${group}.querySelector('.command-details')`)
+  console.log('Command details: group hints, background execution, status receipt, copy and narrow layout passed')
+}

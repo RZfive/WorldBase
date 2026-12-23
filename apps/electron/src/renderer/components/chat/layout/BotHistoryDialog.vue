@@ -14,11 +14,13 @@ import UiInput from '../../ui/input/Input.vue'
 import { useBotActionLabel } from '../panel/bot-display'
 import { botHistory, type BotHistoryEntry } from '../panel/bot-history'
 import { botRunStopped, botRunSummary } from '../panel/bot-report'
+import BotFileText from './BotFileText.vue'
+import BotOutputFiles from './BotOutputFiles.vue'
 
 const props = defineProps<{
   goal: LongTermGoalDefinition
   snapshot: LongTermGoalSnapshot | null
-  initialScope?: 'all' | 'chat' | 'decisions'
+  initialScope?: 'all' | 'chat' | 'decisions' | 'runs'
 }>()
 const emit = defineEmits<{
   close: []
@@ -112,6 +114,7 @@ function excerpt (entry: BotHistoryEntry) {
   const fields = [
     summary, label(entry), entry.at, time(entry.at),
     ...entry.turns.flatMap(turn => [turn.content, turn.createdAt, time(turn.createdAt), turn.thinking]),
+    ...[run, ...entry.turns].flatMap(source => source?.outputFiles?.map(file => file.path) || []),
     ...entry.decisions.flatMap(item => [item.title, item.detail, item.at, time(item.at), item.status && t('chatUi.botHistory.' + item.status)]),
     run?.startedAt, run?.progressSummary, run?.error, run?.resultText, run?.gapToGoal, ...(run?.evidence || []),
     ...tools.flatMap(step => [step.name, actionLabel(step.name), ...(step.progress || []).flatMap(item => [item.stage, item.detail])])
@@ -193,6 +196,7 @@ function quote (turn: LongTermGoalConversationTurn) {
                   <span class="summary">
                     <span class="meta">
                       <strong>{{ label(entry) }}</strong>
+                      <span v-if="entry.run?.outputFiles?.length" class="badge">{{ t('chatUi.botHistory.fileCount', { count: entry.run.outputFiles.length }) }}</span>
                       <span v-if="entry.decisions.length === 1 && entry.decisions[0].status" :class="entry.decisions[0].status">
                         {{ t('chatUi.botHistory.' + entry.decisions[0].status) }}
                       </span>
@@ -214,7 +218,8 @@ function quote (turn: LongTermGoalConversationTurn) {
                         {{ t('chatUi.botHistory.quote') }}
                       </UiButton>
                     </div>
-                    <p v-if="turn.content">{{ turn.content }}</p>
+                    <p v-if="turn.content"><BotFileText :text="turn.content" :outputs="turn.outputFiles" /></p>
+                    <BotOutputFiles v-if="turn.outputFiles?.length" :source="turn" />
                     <img v-for="(url, index) in images(turn)" :key="index" :src="url" loading="lazy" :alt="t('chatUi.botHistory.attachment')">
                     <details v-if="turn.thinking">
                       <summary>{{ t('chatUi.thinkingProcess') }}</summary>
@@ -225,7 +230,7 @@ function quote (turn: LongTermGoalConversationTurn) {
                       <div v-for="step in turn.toolRuns" :key="step.id" class="step">
                         <UiIcon :name="step.status === 'failed' ? 'error' : step.status === 'running' ? 'clock' : 'check'" />
                         <strong :title="step.name">{{ actionLabel(step.name) }}</strong>
-                        <p v-for="(item, i) in step.progress" :key="i">{{ [item.stage, item.detail].filter(Boolean).join(' · ') }}</p>
+                        <p v-for="(item, i) in step.progress" :key="i"><BotFileText :text="[item.stage, item.detail].filter(Boolean).join(' · ')" /></p>
                       </div>
                     </details>
                   </div>

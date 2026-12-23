@@ -579,6 +579,122 @@ test('inactive goals drop events and canWake false suppresses onWake', t => {
   assert.equal(service.pendingEvents('g1').length, 0)
 })
 
+test('only an event delivered to a run rotates its ID when a newer notification is merged, even at the same timestamp', t => {
+  const { service, store } = createService(t)
+  const trigger = service.save({ goalId: 'g1', kind: 'file_changed', path: 'notes', cooldownMinutes: 0 })
+  const send = () => service.ingestFileChange(trigger.id, ['notes/daily.md'])
+  send()
+  const initial = service.pendingEvents('g1')[0]
+  send()
+  const claimed = service.pendingEvents('g1', { forExecution: true })[0]
+  assert.equal(initial.id, claimed.id)
+  send()
+  const latest = service.pendingEvents('g1')[0]
+  assert.equal(latest.occurredAt, claimed.occurredAt)
+  assert.notEqual(latest.id, claimed.id)
+  service.ackEvents('g1', [claimed.id])
+  assert.deepEqual(service.pendingEvents('g1'), [latest])
+  assert.deepEqual(store.getSnapshot().events, [latest])
+  service.ackEvents('g1', [latest.id])
+  assert.deepEqual(store.getSnapshot().events, [])
+})
+
+test('paused, completed, removed and disabled URL checks neither fetch nor alter the last successful baseline', async t => {
+  const { service, state, goals, store } = createService(t)
+  const trigger = service.save({ goalId: 'g1', kind: 'url_changed', url: 'https://example.com/feed' })
+  await service.checkUrlTrigger(trigger.id)
+  const baseline = service.getSnapshot().runtime[trigger.id]
+  state.now += 60_000
+  state.fetcher = async () => new Response('new')
+  for (const status of ['paused', 'completed', 'archived']) {
+    goals[0].status = status
+    await service.checkUrlTrigger(trigger.id)
+  }
+  const goal = goals.pop()
+  await service.checkUrlTrigger(trigger.id)
+  goals.push({ ...goal, status: 'active' })
+  service.save({ ...trigger, enabled: false })
+  await service.checkUrlTrigger(trigger.id)
+  assert.equal(state.fetchCalls.length, 1)
+  assert.deepEqual(store.getSnapshot().runtime[trigger.id], baseline)
+  assert.equal(state.wakes.length, 0)
+  service.save({ ...trigger, enabled: true })
+  await service.checkUrlTrigger(trigger.id)
+  assert.deepEqual(service.pendingEvents('g1').map(event => event.payload), ['new'])
+})
+
+test('late successes and failures cannot change URL state across pauses, reactivation or trigger edits', async t => {
+  const { service, goals, state } = createService(t)
+  const trigger = service.save({ goalId: 'g1', kind: 'url_changed', url: 'https://example.com/feed' })
+  await service.checkUrlTrigger(trigger.id)
+  const baseline = service.getSnapshot().runtime[trigger.id]
+  const stale = Promise.withResolvers()
+  state.fetcher = () => stale.promise
+  const first = service.checkUrlTrigger(trigger.id)
+  goals[0].status = 'paused'
+  service.syncGoalStates(goals)
+  assert.equal(state.fetchCalls.at(-1).init.signal.aborted, true)
+  goals[0].status = 'active'
+  service.syncGoalStates(goals)
+  const fresh = Promise.withResolvers()
+  state.fetcher = () => fresh.promise
+  const second = service.checkUrlTrigger(trigger.id)
+  assert.notEqual(first, second)
+  stale.resolve(new Response('ignored'))
+  await first
+  assert.equal(service.checkUrlTrigger(trigger.id), second)
+  assert.deepEqual(service.getSnapshot().runtime[trigger.id], baseline)
+  goals[0].status = 'completed'
+  fresh.reject(new Error('late fetch failure'))
+  await second
+  assert.deepEqual(service.getSnapshot().runtime[trigger.id], baseline)
+  goals[0].status = 'active'
+  const edit = Promise.withResolvers()
+  state.fetcher = () => edit.promise
+  const third = service.checkUrlTrigger(trigger.id)
+  service.save({ ...trigger, enabled: false })
+  assert.equal(state.fetchCalls.at(-1).init.signal.aborted, true)
+  edit.resolve(new Response('ignored'))
+  await third
+  assert.deepEqual(service.getSnapshot().runtime[trigger.id], baseline)
+  assert.equal(state.wakes.length, 0)
+})
+
+test('a paused Bot loaded from disk keeps its URL baseline and resumes exactly one periodic check', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const tick = async ms => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)) }
+  const original = createService(t)
+  const trigger = original.service.save({ goalId: 'g1', kind: 'url_changed', url: 'https://example.com/feed', intervalMinutes: 1 })
+  await original.service.checkUrlTrigger(trigger.id)
+  original.service.dispose()
+  const { service, state, goals } = createService(t, {
+    storePath: original.storePath, backgroundLoops: true, canWake: () => false,
+    goals: [{ id: 'g1', status: 'paused' }], fetchImpl: async () => new Response('changed')
+  })
+  service.start()
+  await tick(65_000)
+  assert.equal(state.fetchCalls.length, 0)
+  goals[0].status = 'active'
+  service.syncGoalStates(goals)
+  await tick(1_000)
+  service.syncGoalStates(goals)
+  await tick(1_000)
+  assert.equal(state.fetchCalls.length, 1)
+  assert.deepEqual(service.pendingEvents('g1').map(event => event.payload), ['changed'])
+  await tick(60_000)
+  assert.equal(state.fetchCalls.length, 2)
+  goals[0].status = 'completed'
+  service.syncGoalStates(goals)
+  await tick(120_000)
+  assert.equal(state.fetchCalls.length, 2)
+  service.dispose()
+  goals[0].status = 'active'
+  service.syncGoalStates(goals)
+  await service.checkUrlTrigger(trigger.id)
+  await tick(65_000)
+  assert.equal(state.fetchCalls.length, 2)
+})
+
 test('url changed condition records a fingerprint first and fires once on change', async t => {
   const { service, state } = createService(t)
   let body = 'version-1'
@@ -1230,15 +1346,9 @@ test('file trigger watcher reacts to a real workspace file change', { timeout: 1
   service.start()
   await new Promise(resolve => setTimeout(resolve, 300))
   fs.writeFileSync(path.join(workspaceRoot, 'notes', 'hello.md'), 'hi')
-  const events = await waitFor(() => {
-    const pending = service.pendingEvents('g1')
-    return pending.length > 0 ? pending : null
-  }, 8000)
-  assert.ok(events.some(event => {
-    try {
-      return JSON.parse(event.payload).includes('notes/hello.md')
-    } catch {
-      return false
-    }
-  }), JSON.stringify(events))
+  // macOS can deliver a queued parent-directory notification before the
+  // file event. Wait for the actual file rather than the first nonempty batch.
+  const event = await waitFor(() => service.pendingEvents('g1').find(item =>
+    JSON.parse(item.payload).includes('notes/hello.md')), 10_000)
+  assert.equal(event.kind, 'file_changed')
 })

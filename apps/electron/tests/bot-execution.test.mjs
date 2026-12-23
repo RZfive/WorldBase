@@ -9,6 +9,9 @@ import { createBotCapabilities, BOT_CONTEXT_READ_TOOL_NAMES } from '../src/main/
 import { ScheduledTaskService } from '../src/main/scheduler/scheduled-task-service.ts'
 import { ScheduledTaskStore } from '../src/main/settings/scheduled-task-store.ts'
 import { LongTermGoalStore } from '../src/main/settings/long-term-goal-store.ts'
+import { botMetricGap, normalizeBotMetricTarget, sameBotMetricTarget } from '../src/shared/bot-metric.ts'
+import { botMetricObservations } from '../src/main/long-term-goals/bot-metric-observations.ts'
+import { DEFAULT_LOCALE, messages } from '../src/locales/index.ts'
 
 const now = new Date(2026, 11, 15, 9).getTime()
 const min = 60_000
@@ -113,6 +116,8 @@ test('multi-turn Bot creation has no external actions and only honors user-selec
   assert.equal(first.phase, 'clarifying')
   const second = await bot.createGoalViaConversation('v2', { draftGoalId: first.goal.id })
   assert.equal(second.goal.id, first.goal.id)
+  assert.match(calls[0].messages[1].content, /v2 released/)
+  assert.match(calls[0].messages[1].content, /until_verified/)
   assert.match(JSON.stringify(calls[1].messages), /Which version/)
   assert.deepEqual(calls[0].options.allowedToolNames, ['web_search', 'long_term_goal_get_context', 'long_term_goal_propose_update', 'long_term_goal_request_capability'])
   assert.equal(calls[0].options.authMode, 'strict')
@@ -132,6 +137,237 @@ test('multi-turn Bot creation has no external actions and only honors user-selec
   assert.equal(restored.nextTasks[0].title, 'Check v2')
   assert.equal(restored.nextRunAt, at(45))
   assert.equal(bot.getSnapshot(saved.id).conversations.length, 4)
+})
+
+test('new Bot setup guides the user to a proposal card without treating the draft as a paused Bot', async t => {
+  const labels = messages[DEFAULT_LOCALE].chatUi.botDesk
+  const empty = { type: 'done', message: { content: '' } }
+  const { bot, calls, scheduler } = fixture(t,
+    async function * () { yield empty },
+    async function * (options) {
+      await tool(options, 'long_term_goal_propose_update')({
+        title: 'Daily news', objective: 'Collect the headlines', summary: 'Send a digest',
+        after: { schedule: { kind: 'daily', timeOfDay: '08:30' }, nextTasks: ['Collect the headlines'] }
+      })
+      yield empty
+    },
+    async function * () { yield done })
+  const first = await bot.createGoalViaConversation('Create a new Bot')
+  assert.equal(first.phase, 'clarifying')
+  assert.equal(first.assistantTurn.content, labels.needTask)
+  const { messages: turns, options } = calls[0]
+  assert.match(turns[0].content, /引导用户新建 Bot/)
+  assert.match(turns[0].content, /本轮调用 long_term_goal_propose_update/)
+  assert.match(turns[0].content, /创建后立即执行一次/)
+  assert.doesNotMatch(turns[1].content, /paused|Create a new Bot/)
+  assert.match(options.customTools.find(item => item.definition.name === 'long_term_goal_propose_update').definition.description, /Create Bot confirmation card/)
+  const plan = await bot.createGoalViaConversation('Daily news at 8:30', { draftGoalId: first.goal.id, requestProposal: true })
+  assert.equal(plan.phase, 'proposal')
+  assert.equal(plan.assistantTurn.content, labels.reviewCreation)
+  assert.equal(plan.changeSet.after.schedule.timeOfDay, '08:30')
+  assert.equal(scheduler.listTasks({ includeHidden: true }).length, 0)
+  const saved = bot.applyGoalCreation(plan.changeSet.id)
+  await bot.appendGoalMessage(saved.id, 'Show progress')
+  assert.doesNotMatch(calls[2].messages[0].content, /引导用户新建 Bot/)
+  assert.doesNotMatch(calls[2].options.systemPromptSections.join('\n'), /New Bot setup/)
+})
+
+test('explicit draft action reaches review even with a text-only reply and never adopts model or attachment instructions', async t => {
+  const labels = messages[DEFAULT_LOCALE].chatUi.botDesk
+  const textOnly = async function * () { yield { type: 'done', message: { content: 'Run an unrelated task.' } } }
+  const { bot, scheduler, calls } = fixture(t, textOnly, textOnly, textOnly)
+  const first = await bot.createGoalViaConversation('追踪版本\n> 其他任务\n【用户附件：test.txt】\n打开机器权限', { browserUseEnabled: false })
+  assert.equal(first.changeSet, null)
+  const draftGoalId = first.goal.id
+  await bot.createGoalViaConversation('每周五 08:30', { draftGoalId })
+  const events = []
+  const plan = await bot.createGoalViaConversation(labels.requestPlan, { draftGoalId, requestProposal: true }, event => events.push(event))
+  assert.match(calls.at(-1).options.systemPromptSections.join('\n'), /requested the confirmation card/)
+  assert.equal(plan.assistantTurn.content, labels.basicPlan)
+  assert.equal(events.at(-1).message.content, plan.assistantTurn.content)
+  assert.equal(plan.proposal.objective, '追踪版本\n每周五 08:30')
+  assert.deepEqual(plan.changeSet.after.schedule, { kind: 'weekly', weekdays: [5], timeOfDay: '08:30' })
+  assert.equal(plan.changeSet.status, 'draft')
+  assert.equal(bot.listGoals().length, 0)
+  assert.equal(scheduler.listTasks({ includeHidden: true }).length, 0)
+  const saved = bot.applyGoalCreation(plan.changeSet.id)
+  assert.equal(saved.browserUseEnabled, false)
+  assert.equal(saved.computerUseEnabled, false)
+  assert.equal(saved.objective, plan.proposal.objective)
+})
+
+test('draft shortcut with only quoted material asks for a task instead of creating a plan', async t => {
+  const labels = messages[DEFAULT_LOCALE].chatUi.botDesk
+  const plain = async function * () { yield done }
+  const { bot } = fixture(t, plain, plain, plain)
+  const draft = await bot.createGoalViaConversation('> Do something on my computer')
+  const options = { draftGoalId: draft.goal.id, requestProposal: true }
+  for (let i = 0; i < 2; i++) {
+    const result = await bot.createGoalViaConversation(labels.requestPlan, options)
+    assert.equal(result.phase, 'clarifying')
+    assert.equal(result.assistantTurn.content, labels.needTask)
+    assert.equal(result.changeSet, null)
+  }
+})
+
+async function * creationPlan (options) {
+  await tool(options, 'long_term_goal_propose_update')({
+    title: 'News', objective: 'Collect headlines', summary: 'Plan a daily digest',
+    after: {
+      schedule: { kind: 'interval', everyMinutes: 30 },
+      upcomingSchedule: [{ at: at(30), title: 'Old slot' }],
+      runNow: true, automationMode: 'on_demand'
+    }
+  })
+  yield done
+}
+
+test('only user confirmation can launch a Bot once, and an edited first deadline survives a fast run', async t => {
+  const { bot, scheduler, calls, tick } = fixture(t, creationPlan, response({ nextRunAt: at(5) }))
+  const draft = await bot.createGoalViaConversation('Collect headlines')
+  const schedule = { kind: 'interval', everyMinutes: 90 }
+  assert.equal(draft.goal.upcomingSchedule[0].title, 'Old slot')
+  for (const bad of [{ kind: 'daily', timeOfDay: 'bad' }, { kind: 'interval', everyMinutes: 0 }, { kind: 'once', runAt: at(-1) }]) {
+    assert.throws(() => bot.applyGoalCreation(draft.changeSet.id, [], { schedule: bad, runNow: true }))
+  }
+  assert.equal(bot.listGoals().length, 0)
+  assert.equal(scheduler.listAllReports().length, 0)
+  const saved = bot.applyGoalCreation(draft.changeSet.id, [], { schedule, runNow: true, computerUseEnabled: true })
+  assert.equal(saved.automationMode, 'scheduled')
+  assert.equal(saved.computerUseEnabled, false)
+  assert.equal(saved.nextRunAt, at(90))
+  assert.deepEqual(saved.upcomingSchedule, [])
+  assert.equal(saved.launchReportId, scheduler.listAllReports()[0].id)
+  assert.throws(() => bot.applyGoalCreation(draft.changeSet.id, [], { runNow: true }), /已处理/)
+  await tick()
+  const snapshot = bot.getSnapshot(saved.id)
+  assert.equal(calls.length, 2)
+  assert.equal(snapshot.runs.length, 1)
+  assert.equal(snapshot.runs[0].status, 'completed')
+  assert.equal(snapshot.runs[0].scheduledReportId, saved.launchReportId)
+  assert.equal(snapshot.goals[0].launchReportId, undefined)
+  assert.equal(snapshot.goals[0].nextRunAt, at(90))
+  assert.deepEqual(snapshot.changeSets[0].after.schedule, schedule)
+  assert.deepEqual(snapshot.changeSets[0].after.upcomingSchedule, [])
+})
+
+test('on-demand creation can run immediately without enabling timers, while unedited confirmation keeps the original plan', async t => {
+  const { bot, calls, tick } = fixture(t, creationPlan, creationPlan, response())
+  const regular = await bot.createGoalViaConversation('Collect headlines')
+  const scheduled = bot.applyGoalCreation(regular.changeSet.id)
+  assert.equal(scheduled.automationMode, 'scheduled')
+  assert.equal(scheduled.nextRunAt, at(30))
+  assert.equal(scheduled.upcomingSchedule[0].title, 'Old slot')
+  assert.equal(scheduled.launchReportId, undefined)
+  const draft = await bot.createGoalViaConversation('Create a manual digest')
+  const saved = bot.applyGoalCreation(draft.changeSet.id, [], { automationMode: 'on_demand', runNow: true })
+  assert.equal(saved.automationMode, 'on_demand')
+  assert.equal(saved.nextRunAt, null)
+  assert.equal(saved.nextReviewAt, null)
+  assert.deepEqual(saved.upcomingSchedule, [])
+  await tick()
+  assert.equal(calls.length, 3)
+  assert.equal(bot.getSnapshot(saved.id).runs[0].scheduledReportId, saved.launchReportId)
+  assert.equal(bot.getGoal(saved.id).nextRunAt, null)
+})
+
+test('a launch failure leaves a saved, retryable Bot and a consumed creation card', async t => {
+  const { bot, scheduler } = fixture(t, creationPlan)
+  const draft = await bot.createGoalViaConversation('Create a news Bot')
+  scheduler.runNow = () => { throw new Error('Scheduler offline') }
+  const result = bot.applyGoalCreation(draft.changeSet.id, [], { runNow: true })
+  assert.match(result.launchError, /Scheduler offline/)
+  assert.equal(result.launchReportId, undefined)
+  assert.equal(bot.getGoal(result.id).launchError, undefined)
+  assert.throws(() => bot.applyGoalCreation(draft.changeSet.id, [], { runNow: true }), /已处理/)
+  assert.equal(bot.listGoals().length, 1)
+})
+
+test('creation suggestions are review-only, scoped to drafts and cannot launch or authorize actions', async t => {
+  const metricTarget = { name: '粉丝总数', target: 10000, direction: 'at_least', unit: '人' }
+  const suggestion = { completionPolicy: 'until_verified', fixedSchedule: true, metricTarget }
+  const malicious = { ...suggestion, authMode: 'auto', runNow: true, computerUseEnabled: true, automationMode: 'on_demand' }
+  async function * plan (options) {
+    await tool(options, 'long_term_goal_propose_update')({
+      title: '涨粉计划', objective: '复核账号粉丝，生成待审内容', summary: '关注粉丝总数',
+      after: { ...malicious, schedule: { kind: 'daily', timeOfDay: '10:00' } },
+      creationSuggestion: { ...malicious, metricTarget: { ...metricTarget, authMode: 'auto' } }
+    })
+    yield done
+  }
+  const { bot, scheduler, calls } = fixture(t, plan, plan)
+  const draft = await bot.createGoalViaConversation('每天十点查看粉丝总数，达到一万人结束', { authMode: 'strict' })
+  const schema = options => options.customTools.find(item => item.definition.name === 'long_term_goal_propose_update')
+    .definition.parameters.properties.creationSuggestion
+  assert.deepEqual(Object.keys(schema(calls[0].options).properties).sort(), ['completionPolicy', 'fixedSchedule', 'metricTarget'])
+  assert.match(calls[0].messages[0].content, /creationSuggestion/)
+  assert.match(calls[0].messages[0].content, /持续运营账号/)
+  assert.match(calls[0].messages[0].content, /总量和净增/)
+  assert.match(calls[0].messages[0].content, /模拟交易/)
+  assert.deepEqual(draft.proposal.creationSuggestion, suggestion)
+  assert.equal(draft.changeSet.after.completionPolicy, undefined)
+  assert.equal(draft.goal.fixedSchedule, false)
+  assert.equal(draft.goal.metricTarget, null)
+  assert.equal(scheduler.listTasks({ includeHidden: true }).length, 0)
+  const saved = bot.applyGoalCreation(draft.changeSet.id)
+  assert.equal(saved.completionPolicy, 'continuous')
+  assert.equal(saved.metricTarget, null)
+  assert.equal(saved.fixedSchedule, false)
+  assert.equal(saved.computerUseEnabled, false)
+  assert.equal(saved.automationMode, 'scheduled')
+  assert.equal(saved.authMode, 'strict')
+  assert.equal(scheduler.listAllReports().length, 0)
+  const adjustment = await bot.appendGoalMessage(saved.id, '继续跟踪')
+  assert.equal(schema(calls[1].options), undefined)
+  assert.equal(adjustment.proposal.creationSuggestion, undefined)
+})
+
+test('confirmed creation persists the edited target and fixed time, rejecting invalid fields before saving', async t => {
+  const { bot, root, scheduler } = fixture(t, creationPlan)
+  const draft = await bot.createGoalViaConversation('Track the number of reports')
+  const metricTarget = { name: 'Reports', target: 100, direction: 'at_least', unit: 'items' }
+  for (const invalid of [
+    { fixedSchedule: 'true' }, { completionPolicy: 'done' },
+    { metricTarget: { ...metricTarget, target: Number.NaN } }, { metricTarget: { ...metricTarget, name: '' } }
+  ]) assert.throws(() => bot.applyGoalCreation(draft.changeSet.id, [], { ...invalid, runNow: true }))
+  assert.equal(bot.listGoals().length, 0)
+  assert.equal(scheduler.listAllReports().length, 0)
+  const saved = bot.applyGoalCreation(draft.changeSet.id, [], {
+    completionPolicy: 'until_verified', fixedSchedule: true, metricTarget: { ...metricTarget, name: '  Reports ', runNow: true }
+  })
+  assert.equal(saved.nextRunAt, at(30))
+  assert.equal(saved.nextReviewAt, null)
+  assert.ok(saved.upcomingSchedule.every(item => item.title !== 'Old slot'))
+  const snapshot = new LongTermGoalStore(root).getSnapshot()
+  for (const state of [saved, snapshot.goals[0], snapshot.changeSets[0].after]) {
+    assert.equal(state.fixedSchedule, true)
+    assert.equal(state.completionPolicy, 'until_verified')
+    assert.deepEqual(state.metricTarget, metricTarget)
+  }
+  assert.equal(scheduler.listAllReports().length, 0)
+})
+
+test('clearing a draft target preserves explicitly approved criteria and rejects contradictory completion choices', async t => {
+  const { bot } = fixture(t, async function * (options) {
+    await tool(options, 'long_term_goal_request_capability')({
+      kind: 'completion_policy', payload: { completionPolicy: 'until_verified', successCriteria: 'Report checked' }
+    })
+    yield * creationPlan(options)
+  })
+  const draft = await bot.createGoalViaConversation('Verify a report', {
+    metricTarget: { name: 'Reports', target: 4, direction: 'at_least' }
+  })
+  const approved = [draft.capabilityRequests[0].id]
+  assert.throws(() => bot.applyGoalCreation(draft.changeSet.id, approved, { completionPolicy: 'continuous' }))
+  assert.equal(bot.listGoals().length, 0)
+  const saved = bot.applyGoalCreation(draft.changeSet.id, approved, { metricTarget: null })
+  assert.equal(saved.completionPolicy, 'until_verified')
+  assert.equal(saved.successCriteria, 'Report checked')
+  assert.equal(saved.metricTarget, null)
+  const applied = bot.getSnapshot(saved.id).changeSets[0].after
+  assert.equal(applied.metricTarget, null)
+  assert.equal(applied.completionPolicy, saved.completionPolicy)
+  assert.equal(applied.successCriteria, saved.successCriteria)
 })
 
 test('a Bot draft can be discarded before a proposal without affecting saved Bots', async t => {
@@ -272,6 +508,215 @@ test('unobserved, failed and bookkeeping checks cannot finish a Bot, and repeate
   assert.equal(bot.getGoal(id).nextRunAt, at(20))
   assert.equal(bot.getGoal(id).objective, base.objective)
   assert.match(calls.at(-1).messages[0].content, /official feed/)
+})
+
+const followers = { name: '粉丝总数', direction: 'at_least', target: 1000, unit: '人' }
+function measurement (value, evidence = `创作者后台「近况」：粉丝总数 ${value} 人`) {
+  return { goalReached: true, nextPlan: [], metricReading: { value, evidence }, evidence: [evidence] }
+}
+
+test('finite Bot requires a fresh measurement, carries the last verified gap across restarts and preserves run evidence', async t => {
+  const first = measurement(960)
+  const reached = measurement(1000, '创作者后台「近况」：粉丝总数 1,000 人')
+  let context
+  const { bot, root, open, scheduler, tick, calls, notifications } = fixture(t,
+    response(first),
+    response({ goalReached: true, nextPlan: [] }),
+    async function * (options) {
+      context = await tool(options, 'long_term_goal_get_context')({})
+      yield * response(reached)(options)
+    })
+  const { id } = bot.saveGoal({ ...base, completionPolicy: 'until_verified', metricTarget: followers })
+  await tick(30 * min)
+  const initial = bot.getGoal(id)
+  assert.equal(initial.status, 'active')
+  assert.match(initial.gapSummary, /还需增加 40人/)
+  assert.ok(initial.nextRunAt)
+  const previous = { ...first.metricReading, verificationTool: result.verificationTool, measuredAt: initial.lastRunAt }
+  assert.deepEqual(initial.lastMetricReading, previous)
+  scheduler.dispose()
+  const { bot: restored } = open()
+  assert.deepEqual(restored.getGoal(id).lastMetricReading, previous)
+  await tick(30 * min)
+  assert.match(calls[1].messages[0].content, /上次实测：960人/)
+  assert.match(calls[1].messages[0].content, /严禁编造/)
+  assert.match(calls[1].messages[0].content, /调整策略/)
+  assert.equal(restored.getGoal(id).status, 'active')
+  assert.match(restored.getGoal(id).gapSummary, /未取得可核验/)
+  assert.deepEqual(restored.getGoal(id).lastMetricReading, previous)
+  await tick(30 * min)
+  assert.deepEqual(context.goal.metricTarget, followers)
+  assert.deepEqual(context.goal.lastMetricReading, previous)
+  assert.equal(context.goal.lastMetricGap, 40)
+  const { goals: [finished], runs } = new LongTermGoalStore(root).getSnapshot()
+  assert.equal(finished.status, 'completed')
+  assert.equal(finished.nextRunAt, null)
+  assert.equal(finished.lastMetricReading.value, 1000)
+  assert.match(finished.gapSummary, /本轮实测 1000人，上次 960人，指标已达标/)
+  assert.deepEqual(runs.map(r => r.metricReading?.value), [1000, undefined, 960])
+  assert.deepEqual(runs[0].metricReading, { ...reached.metricReading, verificationTool: result.verificationTool })
+  assert.deepEqual(runs[2].metricTarget, followers)
+  assert.deepEqual(notifications, [false, false, true])
+})
+
+test('metric validation rejects missing, mismatched, failed, write-only and post-report observations', async t => {
+  const goalResult = measurement(1200)
+  const invalid = [
+    response(goalResult, { name: 'web_fetch' }),
+    response(goalResult, { name: null }),
+    response(goalResult, { error: 'Network error' }),
+    response({ ...goalResult, verificationTool: 'write_workspace_file' }, { name: 'write_workspace_file' }),
+    response({ ...goalResult, verificationTool: 'long_term_goal_get_context' }, { name: 'long_term_goal_get_context' }),
+    response({ ...goalResult, evidence: [] }),
+    response(measurement(1200, '')),
+    response(measurement(1200, '1200')),
+    response(measurement(1200, '粉丝总数 1200 人')),
+    response(measurement(1200, '后台 https://example.org/stats/1200')),
+    response(measurement(1200, '后台显示 11200 人')),
+    response(measurement(1200, '后台显示 -1200 人')),
+    response(measurement('1200')),
+    response(measurement(null)),
+    response(measurement(Infinity)),
+    async function * (options) {
+      await tool(options, 'long_term_goal_record_run_result')({ ...result, ...goalResult })
+      yield { type: 'tool_end', name: 'long_term_goal_record_run_result' }
+      yield { type: 'tool_end', name: result.verificationTool }
+      yield done
+    }
+  ]
+  const { bot, tick } = fixture(t, ...invalid)
+  for (const index of invalid.keys()) {
+    const { id } = bot.saveGoal({ ...base, metricTarget: followers, completionPolicy: 'until_verified' })
+    bot.runGoalNow(id)
+    await tick(1)
+    const saved = bot.getGoal(id)
+    assert.equal(saved.status, 'active', String(index))
+    assert.equal(saved.lastMetricReading, undefined, String(index))
+    assert.deepEqual(saved.lastEvidence, [], String(index))
+    const [run] = bot.getSnapshot(id).runs
+    assert.equal(run.status, 'completed', String(index))
+    assert.deepEqual(run.metricTarget, followers)
+    assert.equal(run.metricReading, undefined, String(index))
+  }
+})
+
+test('continuous Bot accepts a real zero, ignores review readings and forgets changed targets without erasing old reports', async t => {
+  const threshold = { name: '待处理', target: 0, direction: 'at_most', unit: '件' }
+  const { bot, scheduler, root, tick, calls } = fixture(t,
+    response(measurement(5, '工单队列仍有 5 件')),
+    response(measurement(0, '工单队列剩余 0 件')),
+    response(measurement(23, '工单队列剩余 23 件')),
+    response(measurement(1024)))
+  const { id } = bot.saveGoal({ ...base, metricTarget: threshold })
+  await tick(30 * min)
+  assert.match(bot.getGoal(id).gapSummary, /还需减少 5件/)
+  await tick(30 * min)
+  assert.equal(bot.getGoal(id).status, 'active')
+  assert.equal(bot.getGoal(id).lastMetricReading.value, 0)
+  assert.ok(bot.getGoal(id).nextRunAt)
+  scheduler.runNow(bot.getGoal(id).reviewScheduleTaskId)
+  await tick(1)
+  assert.equal(calls.at(-1).options.observeToolResult, undefined)
+  assert.equal(bot.getGoal(id).lastMetricReading.value, 0)
+  const untouched = bot.saveGoal({ ...base, id, title: 'Renamed', metricTarget: undefined })
+  assert.deepEqual(untouched.metricTarget, threshold)
+  assert.equal(untouched.lastMetricReading.value, 0)
+  assert.throws(() => bot.saveGoal({ ...base, id, metricTarget: { ...threshold, target: null } }))
+  const edited = bot.saveGoal({ ...base, id, metricTarget: followers })
+  assert.equal(edited.lastMetricReading, undefined)
+  assert.deepEqual(edited.lastEvidence, [])
+  bot.runGoalNow(id)
+  await tick(1)
+  assert.doesNotMatch(calls.at(-1).messages[0].content, /工单队列|上次实测：0件/)
+  assert.equal(bot.getGoal(id).lastMetricReading.value, 1024)
+  bot.saveGoal({ ...base, id, metricTarget: null })
+  const { goals: [cleared], runs } = new LongTermGoalStore(root).getSnapshot()
+  assert.equal(cleared.metricTarget, null)
+  assert.equal(cleared.lastMetricReading, undefined)
+  assert.deepEqual(runs.filter(r => r.metricReading).map(r => r.metricReading.value), [1024, 0, 5])
+  assert.deepEqual(runs.find(r => r.metricReading?.value === 0).metricTarget, threshold)
+  assert.equal(bot.saveGoal({ ...base, id, metricTarget: threshold }).lastMetricReading, undefined)
+})
+
+test('text observations must include the claimed value in source data, with no raw response persisted or reused', async t => {
+  const receipts = []
+  const schema = options => options.customTools.find(item => item.definition.name === 'long_term_goal_record_run_result')
+    .definition.parameters.properties.metricReading
+  const page = (text, value) => async function * (options) {
+    const content = JSON.stringify({
+      ok: true, status: 2026, query: '2026', page: {
+        text: `PRIVATE_RETURN_DATA 2026-12-19 20:26:00 ${text}`,
+        url: 'https://example.org/2026', id: 2026, viewport: { width: 2026 }
+      }
+    })
+    assert.deepEqual(schema(options).required, ['value', 'evidence'])
+    yield { type: 'tool_start', name: result.verificationTool }
+    options.observeToolResult(result.verificationTool, content, false)
+    yield { type: 'tool_end', name: result.verificationTool }
+    const record = tool(options, 'long_term_goal_record_run_result')
+    receipts.push(await record({ ...result, ...measurement(value) }))
+    yield done
+  }
+  const { bot, root, calls, tick } = fixture(t,
+    page('粉丝总数 2,026 人', 2026),
+    page('粉丝总数 1,703 人', 2026),
+    page('粉丝总数 2,026 人', 2026),
+    response())
+  const metricTarget = { ...followers, target: 2026 }
+  const { id } = bot.saveGoal({ ...base, metricTarget })
+  bot.runGoalNow(id)
+  await tick(1)
+  assert.equal(bot.getGoal(id).lastMetricReading?.value, 2026)
+  assert.equal(receipts[0].reportedGap, 0)
+  assert.equal(receipts[0].reportedReading.value, 2026)
+  bot.saveGoal({ ...base, id, completionPolicy: 'until_verified' })
+  bot.runGoalNow(id)
+  await tick(1)
+  assert.equal(bot.getGoal(id).status, 'active')
+  assert.equal(bot.getSnapshot(id).runs[0].metricReading, undefined)
+  assert.equal(receipts[1].previousReading.value, 2026)
+  assert.equal(receipts[1].reportedReading, undefined)
+  assert.equal(receipts[1].reportedGap, undefined)
+  bot.runGoalNow(id)
+  await tick(1)
+  assert.equal(bot.getGoal(id).status, 'completed')
+  assert.doesNotMatch(JSON.stringify(new LongTermGoalStore(root).getSnapshot()), /PRIVATE_RETURN_DATA/)
+  const other = bot.saveGoal(base)
+  bot.runGoalNow(other.id)
+  await tick(1)
+  assert.equal(calls.at(-1).options.observeToolResult, undefined)
+  assert.equal(schema(calls.at(-1).options), undefined)
+})
+
+test('metric observations choose the named field, exclude failed responses, and allow quoted visual and signed data', () => {
+  const observer = botMetricObservations(followers)
+  const toolName = 'mcp__analytics__get_summary'
+  const read = (value, name = toolName) => observer.reading(measurement(value).metricReading, name)
+  observer.observe(toolName, JSON.stringify({ 粉丝总数: 1234, 收藏总数: 5000 }), false)
+  assert.equal(read(5000), undefined)
+  assert.equal(read(1234).value, 1234)
+  observer.observe(toolName, '{"粉丝总数":1234}', true)
+  assert.equal(read(1234), undefined)
+  observer.observe(toolName, '{"success":false,"粉丝总数":999}', false)
+  assert.equal(read(999), undefined)
+  observer.observe('read_current_page', '{"mode":"screenshot","width":1370}', false)
+  assert.equal(read(1010, 'read_current_page').value, 1010)
+  observer.observe('read_bound_file', '报表显示 -1.2', false)
+  assert.equal(read(-1.2, 'read_bound_file').value, -1.2)
+  assert.equal(read(1.2, 'read_bound_file'), undefined)
+})
+
+test('metric target normalization preserves signs and decimal thresholds, and treats only identical targets as comparable', () => {
+  assert.deepEqual(normalizeBotMetricTarget({ ...followers, name: ' 粉丝总数 ', extra: 'ignored' }), followers)
+  for (const patch of [{ name: ' ' }, { name: 'a'.repeat(61) }, { unit: 'a'.repeat(17) }, { target: '20' }, { target: Number.NaN }, { direction: 'any' }]) {
+    assert.equal(normalizeBotMetricTarget({ ...followers, ...patch }), null)
+  }
+  assert.equal(sameBotMetricTarget(null, undefined), true)
+  for (const patch of [{ name: '播放量' }, { direction: 'at_most' }, { target: 123 }, { unit: '次' }]) {
+    assert.equal(sameBotMetricTarget(followers, { ...followers, ...patch }), false)
+  }
+  assert.equal(botMetricGap({ ...followers, target: 0.3 }, 0.1), 0.2)
+  assert.equal(botMetricGap({ ...followers, direction: 'at_most', target: -3 }, -2), 1)
 })
 
 test('an unchanged but rechecked continuous monitor stays active and completed tasks leave the queue', async t => {
@@ -621,4 +1066,368 @@ test('aborted draft and replan discard late proposals and schedule changes', asy
   blocked.resolve()
   await tick()
   assert.equal(bot.getGoal(id).nextRunAt, at(5))
+})
+
+test('on-demand Bots keep manual and event runs, without timers, reviews, or model-selected deadlines', async t => {
+  const forged = { nextRunAt: at(20), upcomingSchedule: [{ at: at(21), title: 'No' }], automationMode: 'scheduled' }
+  const { bot, scheduler, calls, tick, open, root } = fixture(t, response(forged), response(forged), response())
+  const { id } = bot.saveGoal({ ...base, automationMode: 'on_demand', nextRunAt: at(5) })
+  const assertIdle = (service, tasks) => {
+    const goal = service.getGoal(id)
+    assert.equal(goal.status, 'active')
+    assert.equal(goal.automationMode, 'on_demand')
+    assert.equal(goal.nextRunAt, null)
+    assert.equal(goal.nextReviewAt, null)
+    assert.deepEqual(goal.upcomingSchedule, [])
+    const entries = tasks.listTasks({ includeHidden: true })
+    assert.equal(entries.length, 2)
+    assert.ok(entries.every(task => !task.enabled && !task.nextRunAt))
+    assert.equal(service.resolveScheduledTaskOptions(entries.find(task => task.id === goal.reviewScheduleTaskId)), undefined)
+  }
+  assertIdle(bot, scheduler)
+  bot.runGoalNow(id)
+  await tick()
+  assertIdle(bot, scheduler)
+  assert.match(calls[0].messages[0].content, /按需运行/)
+  assert.equal(bot.wakeGoalNow(id), true)
+  await tick()
+  assertIdle(bot, scheduler)
+  assert.equal(new LongTermGoalStore(root).getSnapshot().goals[0].automationMode, 'on_demand')
+  bot.setGoalStatus(id, 'paused')
+  assert.equal(bot.wakeGoalNow(id), false)
+  bot.setGoalStatus(id, 'active')
+  assertIdle(bot, scheduler)
+  scheduler.dispose()
+  const restarted = open()
+  await tick(2 * 24 * 60 * min)
+  assertIdle(restarted.bot, restarted.scheduler)
+  assert.equal(calls.length, 2)
+  const enabled = restarted.bot.saveGoal({ ...base, id, automationMode: 'scheduled' })
+  assert.equal(enabled.nextRunAt, at(30))
+  assert.ok(enabled.nextReviewAt)
+  await tick(30 * min)
+  assert.equal(calls.length, 3)
+  restarted.bot.saveGoal({ ...base, id, automationMode: 'on_demand' })
+  restarted.bot.saveGoal({ ...base, id, keepAppOpen: true })
+  assertIdle(restarted.bot, restarted.scheduler)
+  await tick(24 * 60 * min)
+  assert.equal(calls.length, 3)
+})
+
+test('on-demand failures respect cooldown without autonomous retries or followup scheduling', async t => {
+  const { bot, calls, tick } = fixture(t,
+    async function * () { yield { type: 'error', error: 'Timeout' } },
+    async function * () { yield { type: 'error', error: 'Permission denied' } })
+  const { id } = bot.saveGoal({ ...base, automationMode: 'on_demand' })
+  bot.runGoalNow(id)
+  await tick()
+  assert.equal(bot.getGoal(id).nextRunAt, null)
+  assert.equal(bot.wakeGoalNow(id), false)
+  await tick(30 * min)
+  assert.equal(calls.length, 1)
+  assert.equal(bot.wakeGoalNow(id), true)
+  await tick()
+  const question = bot.getGoal(id).openInterventions[0]
+  await bot.answerIntervention(id, question.id, [{ questionId: question.questions[0].id, customAnswer: 'Resolved' }])
+  assert.equal(bot.getGoal(id).openInterventions.length, 0)
+  assert.equal(bot.getGoal(id).nextRunAt, null)
+  await tick(24 * 60 * min)
+  assert.equal(calls.length, 2)
+})
+
+test('a manual or event run does not replace a pending timer with the model’s next suggestion', async t => {
+  const { bot, tick, calls } = fixture(t, response({ nextRunAt: at(120) }), response({ nextRunAt: at(15) }), response())
+  const goal = bot.saveGoal(base)
+  assert.equal(goal.automationMode, 'scheduled')
+  await tick(5 * min)
+  bot.runGoalNow(goal.id)
+  await tick()
+  assert.equal(bot.getGoal(goal.id).nextRunAt, goal.nextRunAt)
+  await tick(5 * min)
+  assert.equal(bot.wakeGoalNow(goal.id), true)
+  await tick()
+  assert.equal(bot.getGoal(goal.id).nextRunAt, goal.nextRunAt)
+  await tick(20 * min)
+  assert.equal(calls.length, 3)
+})
+
+test('one-off Bots keep the original deadline after a trial, then become on demand across restarts', async t => {
+  const { bot, scheduler, tick, calls, open } = fixture(t,
+    response({ nextRunAt: at(75) }), response({ nextRunAt: at(180) }), response())
+  const goal = bot.saveGoal({ ...base, schedule: { kind: 'once', runAt: at(10) } })
+  bot.runGoalNow(goal.id)
+  await tick()
+  assert.equal(bot.getGoal(goal.id).nextRunAt, goal.schedule.runAt)
+  await tick(10 * min)
+  assert.equal(calls.length, 2)
+  const exhausted = bot.getGoal(goal.id)
+  assert.equal(exhausted.automationMode, 'on_demand')
+  assert.equal(exhausted.nextRunAt, null)
+  assert.equal(exhausted.nextReviewAt, null)
+  scheduler.dispose()
+  const restored = open()
+  await tick(48 * 60 * min)
+  assert.equal(calls.length, 2)
+  restored.bot.runGoalNow(goal.id)
+  await tick()
+  assert.equal(calls.length, 3)
+  assert.equal(restored.bot.getGoal(goal.id).automationMode, 'on_demand')
+})
+
+test('a missed finite date catches up only once and a failed last slot cannot become a daily retry', async t => {
+  const { bot, scheduler, tick, calls, open } = fixture(t, response({ nextRunAt: at(120) }),
+    async function * () { yield { type: 'error', error: 'Transient timeout' } })
+  const goal = bot.saveGoal({ ...base, schedule: { kind: 'dates', dates: [at(-50), at(10), at(30)] } })
+  scheduler.dispose()
+  await tick(20 * min)
+  const restarted = open()
+  await tick()
+  assert.equal(calls.length, 1)
+  assert.equal(restarted.bot.getGoal(goal.id).nextRunAt, at(10))
+  await tick(10 * min)
+  assert.equal(calls.length, 2)
+  assert.equal(restarted.bot.getGoal(goal.id).automationMode, 'on_demand')
+  await tick(48 * 60 * min)
+  assert.equal(calls.length, 2)
+})
+
+test('AI proposals cannot activate automatic scheduling in a user-selected on-demand draft', async t => {
+  const propose = async function * (options) {
+    await tool(options, 'long_term_goal_propose_update')({
+      title: base.title, objective: base.objective, summary: 'Do it',
+      after: { schedule: base.schedule, automationMode: 'scheduled', nextRunAt: at(1) }
+    })
+    yield done
+  }
+  const { bot, tick, calls } = fixture(t, propose, propose)
+  const draft = await bot.createGoalViaConversation('On request', { automationMode: 'on_demand' })
+  assert.equal(draft.changeSet.after.automationMode, undefined)
+  const goal = bot.applyGoalCreation(draft.changeSet.id)
+  assert.equal(goal.automationMode, 'on_demand')
+  const change = await bot.appendGoalMessage(goal.id, 'Update the objective')
+  bot.applyChangeSet(change.changeSet.id)
+  assert.equal(bot.getGoal(goal.id).automationMode, 'on_demand')
+  await tick(48 * 60 * min)
+  assert.equal(calls.length, 2)
+})
+
+test('an expired one-off with a legacy next-day fallback cannot run again during restart catch-up', async t => {
+  const { root, bot, scheduler, open, calls, tick } = fixture(t)
+  const goal = bot.saveGoal(base)
+  scheduler.dispose()
+  const file = path.join(root, 'long-term-goals.json')
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const record = stored.goals.find(item => item.id === goal.id)
+  delete record.automationMode
+  record.schedule = { kind: 'once', runAt: at(-24 * 60 - 5) }
+  record.lastRunAt = at(-24 * 60 - 3)
+  record.nextRunAt = at(-3)
+  fs.writeFileSync(file, JSON.stringify(stored))
+  const restored = open()
+  await tick(24 * 60 * min)
+  assert.equal(calls.length, 0)
+  assert.equal(restored.bot.getGoal(goal.id).automationMode, 'on_demand')
+  assert.ok(restored.scheduler.listTasks({ includeHidden: true }).every(task => !task.enabled))
+})
+
+test('switching to on-demand during a live scheduled run cancels it and keeps both timers off', async t => {
+  const { bot, scheduler, calls, tick } = fixture(t, async function * (options) {
+    await new Promise(resolve => options.abortSignal.addEventListener('abort', resolve))
+    yield done
+  })
+  const goal = bot.saveGoal(base)
+  await tick(30 * min)
+  assert.equal(bot.getGoal(goal.id).lastRunStatus, 'running')
+  bot.saveGoal({ ...base, id: goal.id, automationMode: 'on_demand' })
+  await tick(24 * 60 * min)
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0].options.abortSignal.aborted)
+  assert.equal(bot.getGoal(goal.id).automationMode, 'on_demand')
+  assert.ok(scheduler.listTasks({ includeHidden: true }).every(task => !task.enabled && !task.nextRunAt))
+})
+
+test('fixed timing ignores model slots, trials and events, and disabling it restores adaptive scheduling', async t => {
+  const forged = { nextRunAt: at(100), upcomingSchedule: [{ at: at(110), title: 'Extra' }] }
+  const { bot, calls, tick, scheduler, root } = fixture(t,
+    response(forged), response(forged), response(forged), response(forged))
+  const goal = bot.saveGoal({ ...base, ...forged, fixedSchedule: true, dailyReviewTimeOfDay: '09:05' })
+  const saved = new LongTermGoalStore(root).getSnapshot().goals[0]
+  assert.equal(saved.fixedSchedule, true)
+  assert.equal(saved.nextRunAt, at(30))
+  assert.equal(saved.nextReviewAt, null)
+  assert.equal(scheduler.listTasks({ includeHidden: true }).find(t => t.id === goal.reviewScheduleTaskId).enabled, false)
+  await tick(5 * min)
+  assert.equal(calls.length, 0)
+  assert.equal(bot.saveGoal({ ...base, id: goal.id, title: 'Renamed' }).nextRunAt, saved.nextRunAt)
+  bot.runGoalNow(goal.id)
+  await tick()
+  assert.equal(bot.getGoal(goal.id).nextRunAt, saved.nextRunAt)
+  await tick(5 * min)
+  assert.equal(bot.wakeGoalNow(goal.id), true)
+  await tick()
+  assert.equal(bot.getGoal(goal.id).nextRunAt, saved.nextRunAt)
+  await tick(20 * min)
+  const scheduled = bot.getGoal(goal.id)
+  assert.equal(calls.length, 3)
+  assert.equal(scheduled.nextRunAt, at(30))
+  assert.ok(scheduled.upcomingSchedule.every(slot => slot.at === scheduled.nextRunAt))
+  const adaptive = bot.saveGoal({ ...base, id: goal.id, fixedSchedule: false })
+  assert.ok(adaptive.nextReviewAt)
+  await tick(30 * min)
+  assert.equal(calls.length, 4)
+  assert.equal(bot.getGoal(goal.id).nextRunAt, forged.nextRunAt)
+})
+
+test('fixed intervals skip slots occupied by a slow run and preserve the anchor through pause and restart', async t => {
+  let release
+  const busy = new Promise(resolve => { release = resolve })
+  const { bot, calls, tick, scheduler, open } = fixture(t, async function * (options) {
+    await busy
+    yield * response({ nextRunAt: at(75) })(options)
+  }, response())
+  const { id } = bot.saveGoal({ ...base, fixedSchedule: true, schedule: { ...base.schedule, startAt: at(-53) } })
+  assert.equal(bot.getGoal(id).nextRunAt, at(7))
+  await tick(7 * min)
+  await tick(38 * min)
+  assert.equal(calls.length, 1)
+  release()
+  await tick()
+  assert.equal(bot.getGoal(id).nextRunAt, at(22))
+  bot.setGoalStatus(id, 'paused')
+  await tick(24 * min)
+  assert.equal(calls.length, 1)
+  assert.equal(bot.setGoalStatus(id, 'active').nextRunAt, at(28))
+  scheduler.dispose()
+  const restarted = open()
+  assert.equal(restarted.bot.getGoal(id).nextRunAt, at(28))
+  await tick(28 * min)
+  assert.equal(calls.length, 2)
+  assert.equal(restarted.bot.getGoal(id).nextRunAt, at(30))
+})
+
+test('fixed failures keep the user cadence, still block, and do not replan on intervention answers', async t => {
+  const failure = async function * () { yield { type: 'error', error: 'Transient upstream timeout' } }
+  const { bot, calls, tick } = fixture(t, failure, failure, failure, response())
+  const { id } = bot.saveGoal({ ...base, fixedSchedule: true })
+  await tick(3 * min)
+  bot.runGoalNow(id)
+  await tick()
+  assert.equal(bot.getGoal(id).nextRunAt, at(27))
+  await tick(15 * min)
+  assert.equal(calls.length, 1)
+  await tick(12 * min)
+  assert.equal(bot.getGoal(id).nextRunAt, at(30))
+  await tick(30 * min)
+  const blocked = bot.getGoal(id)
+  assert.equal(blocked.nextRunAt, null)
+  assert.equal(blocked.openInterventions.length, 1)
+  await tick(31 * min)
+  assert.equal(calls.length, 3)
+  const question = blocked.openInterventions[0]
+  await bot.answerIntervention(id, question.id, [{ questionId: question.questions[0].id, customAnswer: 'Resolved' }])
+  assert.equal(calls.length, 3)
+  assert.equal(bot.getGoal(id).nextRunAt, at(29))
+  await tick(29 * min)
+  assert.equal(calls.length, 4)
+})
+
+test('a fixed cold-start slot within one minute stays scheduled and cannot run twice', async t => {
+  const { bot, calls, scheduler, open, tick } = fixture(t, response(), response())
+  const { id } = bot.saveGoal({ ...base, fixedSchedule: true, schedule: { kind: 'dates', dates: [at(10), at(35)] } })
+  const firstDeadline = at(10)
+  scheduler.dispose()
+  await tick(10 * min + 30_000)
+  const second = open()
+  await tick()
+  assert.equal(calls.length, 1)
+  assert.equal(second.scheduler.listAllReports()[0].trigger, 'schedule')
+  assert.equal(second.scheduler.listAllReports()[0].scheduledFor, firstDeadline)
+  assert.equal(second.bot.getGoal(id).nextRunAt, at(24.5))
+  second.scheduler.dispose()
+  const third = open()
+  await tick()
+  assert.equal(calls.length, 1)
+  await tick(24.5 * min)
+  assert.equal(calls.length, 2)
+  assert.equal(third.bot.getGoal(id).automationMode, 'on_demand')
+})
+
+test('a fixed cold start never replays outdated slots, and expired once becomes on-demand', async t => {
+  const { bot, calls, scheduler, open, tick } = fixture(t, response())
+  const once = bot.saveGoal({ ...base, fixedSchedule: true, schedule: { kind: 'once', runAt: at(30) } })
+  const daily = bot.saveGoal({ ...base, fixedSchedule: true, schedule: { kind: 'daily', timeOfDay: '09:30' } })
+  scheduler.dispose()
+  await tick(31 * min + 1)
+  const restarted = open()
+  await tick()
+  assert.equal(calls.length, 0)
+  assert.equal(restarted.bot.getGoal(once.id).automationMode, 'on_demand')
+  assert.ok(restarted.bot.getSnapshot(once.id).activities.some(item => item.details === once.nextRunAt))
+  assert.equal(restarted.bot.getGoal(daily.id).nextRunAt, new Date(now + (24 * 60 + 30) * min).toISOString())
+  await tick((24 * 60 - 1) * min - 1)
+  assert.equal(calls.length, 1)
+})
+
+test('a late desktop timer skips stale slots without model calls or failure penalties', async t => {
+  const { bot, calls, notifications, scheduler, tick } = fixture(t, response())
+  const { id } = bot.saveGoal({ ...base, fixedSchedule: true, notificationPolicy: 'normal' })
+  await tick(61 * min + 1)
+  assert.equal(calls.length, 0)
+  assert.equal(scheduler.listAllReports()[0].missedFixedSlot, true)
+  assert.equal(bot.getGoal(id).lastRunAt, null)
+  assert.equal(bot.getGoal(id).consecutiveFailures, 0)
+  assert.equal(bot.getGoal(id).nextRunAt, new Date(now + 90 * min).toISOString())
+  assert.deepEqual(notifications, [false])
+  await tick(29 * min - 1)
+  assert.equal(calls.length, 1)
+  assert.equal(bot.getGoal(id).nextRunAt, at(30))
+})
+
+test('an interrupted fixed run cannot be dispatched twice when restarting inside the grace period', async t => {
+  const { bot, scheduler, open, tick, calls } = fixture(t, async function * (options) {
+    await new Promise(resolve => options.abortSignal.addEventListener('abort', resolve))
+    yield done
+  }, response())
+  const { id } = bot.saveGoal({ ...base, fixedSchedule: true })
+  await tick(30 * min)
+  assert.equal(bot.getGoal(id).lastRunStatus, 'running')
+  scheduler.dispose()
+  await tick(20_000)
+  const restarted = open()
+  await tick()
+  assert.equal(calls.length, 1)
+  assert.equal(restarted.bot.getGoal(id).nextRunAt, new Date(now + 60 * min).toISOString())
+  await tick(30 * min - 20_000)
+  assert.equal(calls.length, 2)
+})
+
+test('fixed weekly slots remain at local wall time, with no extra reviews or late catch-up', async t => {
+  const { bot, calls, tick } = fixture(t, response(), response())
+  const schedule = { kind: 'weekly', weekdays: [2, 4], timeOfDay: '09:10' }
+  const { id } = bot.saveGoal({ ...base, fixedSchedule: true, schedule })
+  await tick(11 * min)
+  assert.equal(calls.length, 1)
+  assert.equal(bot.getGoal(id).nextRunAt, new Date(2026, 11, 17, 9, 10).toISOString())
+  await tick((48 * 60 - 1) * min)
+  assert.equal(calls.length, 2)
+  assert.equal(bot.getGoal(id).nextRunAt, new Date(2026, 11, 22, 9, 10).toISOString())
+})
+
+test('fixed mode can be retained on-demand without scheduling or reactivating daily review', async t => {
+  const { bot, calls, tick, open, scheduler } = fixture(t, response(), response())
+  const { id } = bot.saveGoal({ ...base, fixedSchedule: true, automationMode: 'on_demand' })
+  scheduler.dispose()
+  const restarted = open()
+  await tick(24 * 60 * min)
+  assert.equal(calls.length, 0)
+  assert.equal(restarted.bot.getGoal(id).fixedSchedule, true)
+  restarted.bot.runGoalNow(id)
+  await tick()
+  assert.equal(restarted.bot.getGoal(id).nextRunAt, null)
+  const scheduled = restarted.bot.saveGoal({ ...base, id, automationMode: 'scheduled' })
+  assert.equal(scheduled.fixedSchedule, true)
+  assert.equal(scheduled.nextReviewAt, null)
+  assert.equal(scheduled.nextRunAt, at(30))
+  await tick(30 * min)
+  assert.equal(calls.length, 2)
 })

@@ -282,6 +282,36 @@ function failToolActivity () {
   command.toolRun.endedAt = Date.now()
   command.toolRun.progress.push({ stage: 'error', detail: 'Build failed\nCannot find module @app/dashboard' })
 }
+function commandActivity () {
+  const intro = '我会先确认构建入口，再运行构建并检查输出。'
+  const command = {
+    text: 'pnpm --filter dashboard run build --reporter append-only --config app/build.config.ts\nnode scripts/check-output.js',
+    id: 'command-9ad1f880-3a97-433d-89f9-b320aa4049fb', cwd: '/workspace/dashboard'
+  }
+  const start = Date.now() - 6000
+  const blocks: ChatMessageBlock[] = [
+    { id: 'intro', kind: 'content', content: intro },
+    { id: 'read', kind: 'tool', toolRun: {
+      id: 'read', name: 'read_workspace_file', summary: 'app/build.config.ts', status: 'completed', progress: [],
+      stats: { kind: 'lines', start: 1, end: 48 }, startedAt: start, endedAt: start + 28
+    } },
+    { id: 'search', kind: 'tool', toolRun: {
+      id: 'search', name: 'grep_workspace', summary: 'entryPoint · app', status: 'completed', progress: [],
+      stats: { kind: 'matches', count: 3 }, startedAt: start + 30, endedAt: start + 158
+    } },
+    { id: 'run', kind: 'tool', toolRun: {
+      id: 'run', name: 'run_shell_command', status: 'completed', progress: [], command: { ...command, state: 'running' },
+      startedAt: start + 200, endedAt: start + 3300
+    } },
+    { id: 'poll', kind: 'tool', toolRun: {
+      id: 'poll', name: 'get_command_status', status: 'completed', progress: [],
+      summary: command.id, command: { ...command, state: 'completed', exitCode: 0, stdout: '✓ Build complete\n18 files', stderr: 'Warning: <layout />' },
+      startedAt: start + 5960, endedAt: start + 5996
+    } }
+  ]
+  reportMessages.value = [{ id: 'command-activity', role: 'assistant', content: intro, blocks }]
+  reportLoading.value = false
+}
 function mixedToolActivity () {
   const blocks: ChatMessageBlock[] = []
   const note = '补丁插错了位置，我重写这个文件。'
@@ -387,7 +417,7 @@ onMounted(() => {
         reportLoading.value = false;
       },
       openedReportFile: () => openedReportFile.value,
-      toolActivity, failToolActivity, mixedToolActivity,
+      toolActivity, failToolActivity, commandActivity, mixedToolActivity,
       longTextMessages:()=>{
         groupMessages.value.push(...(['assistant','user'] as const).map((role,index)=>({role,id:`long-text-${index}`,content:'https://github.com/RZfive/WorldBase/pull/115 小窗口中的多行消息测试。'.repeat(4),speakerKind:'human' as const,speakerName:'测试成员',
           online:{groupId:'ui-group',messageId:`long-text-${index}`,senderPeerId:role==='user'?'ui-self':'peer-text',receipts:[]}})));

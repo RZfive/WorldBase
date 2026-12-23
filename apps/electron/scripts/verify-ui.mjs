@@ -6,7 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
-import { verifyChatMarkdown, verifyLongHistory, verifyChatMemory, verifyFileOutput } from "./verify-chat-markdown.mjs";
+import { verifyCommandDetails, verifyChatMarkdown, verifyLongHistory, verifyChatMemory, verifyFileOutput } from "./verify-chat-markdown.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const require = createRequire(import.meta.url);
@@ -227,6 +227,18 @@ browserTests: try {
       clickCount: 1,
     });
   };
+  const capturePolish = async name => {
+    if (!process.argv.includes('--screenshots')) return;
+    await pause(220);
+    const shot = await call('Page.captureScreenshot', { format: 'png' });
+    await fs.writeFile('/tmp/worldbase-polish-' + name + '.png', Buffer.from(shot.data, 'base64'));
+  };
+  if (process.argv.includes('--tool-activity')) {
+    await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
+    await waitFor('Boolean(window.__businessTest)');
+    await verifyCommandDetails({ call, evaluate, waitFor, clickElement, capturePolish });
+    break browserTests;
+  }
   const hoverElement = async (expression, scroll = true) => {
     const point = await evaluate(
       `(() => { const element = (${expression}); ${scroll ? "element.scrollIntoView({ block: 'center' });" : ''} const rect = element.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } })()`,
@@ -1737,7 +1749,6 @@ browserTests: try {
   assert.equal(await evaluate('window.__businessTest.events().send'),1);
   const searchGeometry=await evaluate(`(() => {const root=document.querySelector('.polish-components [data-slot=search-field]'),input=root.querySelector('input'),a=root.getBoundingClientRect(),b=input.getBoundingClientRect(),s=getComputedStyle(input);return {height:a.height,within:b.top>=a.top&&b.bottom<=a.bottom,background:s.backgroundColor,border:s.borderTopWidth}})()`);
   assert.deepEqual(searchGeometry,{height:36,within:true,background:'rgba(0, 0, 0, 0)',border:'0px'});
-  const capturePolish=async name=>{if(process.argv.includes('--screenshots')){await pause(220);const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile(`/tmp/worldbase-polish-${name}.png`,Buffer.from(shot.data,'base64'))}};
   await capturePolish('composer-and-groups');
   assert.ok(await evaluate("document.querySelector('.skills-pill[data-variant=ghost]').textContent.includes('技能')"));
   await clickElement("document.querySelector('.skills-pill')", false);
@@ -3583,6 +3594,7 @@ browserTests: try {
   await clickElement(activityHeader);
   await waitFor(`${activityHeader}.getAttribute('aria-expanded') === 'false'`);
   console.log('Tool activity: blank gaps, live failures, manual disclosure, failure filter and file links passed');
+  await verifyCommandDetails({ call, evaluate, waitFor, clickElement, capturePolish });
   await evaluate("document.documentElement.dataset.theme = 'light'; window.__businessTest.mixedToolActivity()");
   const mixed = "document.querySelector('[data-message-id=mixed-activity] .message-flow')";
   const firstGroup = `${mixed}.querySelector('.tool-group')`;
@@ -3726,7 +3738,7 @@ browserTests: try {
   await hoverElement("document.querySelector('.conversation-title')", false);
   await waitFor(`(() => {
     const style = getComputedStyle(document.querySelector('.conversation-title'), '::before');
-    return style.opacity === '1' && style.boxShadow !== 'none' && style.backdropFilter.includes('blur');
+    return style.opacity === '0.65' && style.boxShadow !== 'none' && style.backdropFilter.includes('blur');
   })()`);
   await clickElement("document.querySelector('.conversation-title')");
   await waitFor("document.querySelector('.conversation-actions')?.closest('.conversation-menu').getAnimations().length === 0");

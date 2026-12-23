@@ -146,15 +146,21 @@ async fn bound_tool_result(
     if total_chars <= TOOL_RESULT_INLINE_THRESHOLD_CHARS {
         return serialized;
     }
-    if total_chars <= TOOL_RESULT_PERSIST_THRESHOLD_CHARS {
-        return truncate_tool_result(&serialized, tool_name);
-    }
-
-    let Some(storage_dir) = storage_dir else {
-        return truncate_tool_result(&serialized, tool_name);
+    let saved = match storage_dir {
+        Some(dir) if total_chars > TOOL_RESULT_PERSIST_THRESHOLD_CHARS => {
+            Some(persist_tool_result(&serialized, tool_name, call_id, dir).await)
+        }
+        _ => None,
     };
-    match persist_tool_result(&serialized, tool_name, call_id, storage_dir).await {
-        Ok(path) => {
+    if let Some(Err(error)) = &saved {
+        tracing::warn!(%error, tool = tool_name, "failed to persist oversized tool result");
+    }
+    if let Some(receipt) = compact_command_result(&serialized, tool_name, saved.as_ref()) {
+        return receipt;
+    }
+    match saved {
+        None => truncate_tool_result(&serialized, tool_name),
+        Some(Ok(path)) => {
             let preview = take_chars(&serialized, TOOL_RESULT_PREVIEW_CHARS);
             let line_count = serialized.bytes().filter(|byte| *byte == b'\n').count() + 1;
             format!(
@@ -162,14 +168,78 @@ async fn bound_tool_result(
                 path.display()
             )
         }
-        Err(error) => {
-            tracing::warn!(%error, tool = tool_name, "failed to persist oversized tool result");
-            format!(
-                "{}\n\n[Tool result persistence failed: {error}]",
-                truncate_tool_result(&serialized, tool_name)
-            )
-        }
+        Some(Err(error)) => format!(
+            "{}\n\n[Tool result persistence failed: {error}]",
+            truncate_tool_result(&serialized, tool_name)
+        ),
     }
+}
+
+/// A command's status, exit code and ID must remain machine-readable when
+/// stdout or stderr overflows. Truncating the serialized JSON breaks both
+/// the transcript and subsequent background command checks.
+fn compact_command_result(
+    serialized: &str,
+    tool_name: &str,
+    saved: Option<&std::io::Result<std::path::PathBuf>>,
+) -> Option<String> {
+    if !matches!(
+        tool_name,
+        "run_shell_command"
+            | "run_workspace_command"
+            | "run_project_command"
+            | "local_run_command"
+            | "execute_command"
+            | "get_command_status"
+            | "get_workspace_command_status"
+            | "get_project_command_status"
+    ) {
+        return None;
+    }
+    let mut record: serde_json::Value = serde_json::from_str(serialized).ok()?;
+    if !record.is_object() {
+        return None;
+    }
+    record["outputTruncated"] = json!(true);
+    match saved {
+        Some(Ok(path)) => record["resultFile"] = json!(path.display().to_string()),
+        Some(Err(error)) => record["resultFileError"] = json!(error.to_string()),
+        None => {}
+    }
+    // Budget against the encoded result: even a short stream can expand
+    // considerably when quotes, newlines or control characters are escaped.
+    let mut limit = if matches!(saved, Some(Ok(_))) {
+        TOOL_RESULT_PREVIEW_CHARS
+    } else {
+        TOOL_RESULT_INLINE_THRESHOLD_CHARS * 2 / 3
+    };
+    while limit >= 64 {
+        let mut changed = false;
+        for field in ["stdout", "stderr", "stdoutTail", "stderrTail"] {
+            let Some(serde_json::Value::String(text)) = record.get_mut(field) else {
+                continue;
+            };
+            if text.chars().count() > limit {
+                let start = take_chars(text, limit * 2 / 3);
+                let end = take_last_chars(text, limit / 3);
+                *text = format!("{start}\n…[TRUNCATED]…\n{end}");
+                changed = true;
+            }
+        }
+        if changed {
+            let encoded = record.to_string();
+            if encoded.chars().count() <= TOOL_RESULT_INLINE_THRESHOLD_CHARS {
+                return Some(encoded);
+            }
+        }
+        limit /= 2;
+    }
+    // A large inline script may itself exceed the budget. Keep its original
+    // tool_call rather than returning an executable-looking partial command.
+    record.as_object_mut()?.remove("command")?;
+    record["commandTruncated"] = json!(true);
+    let encoded = record.to_string();
+    (encoded.chars().count() <= TOOL_RESULT_INLINE_THRESHOLD_CHARS).then_some(encoded)
 }
 
 fn truncate_tool_result(serialized: &str, tool_name: &str) -> String {
@@ -1721,7 +1791,7 @@ fn static_system_prompt_sections(
         sections.push(work_mode_selection_prompt());
     }
     if tools.has("read_active_terminal") {
-        sections.push("## Shared terminal\nInspect the conversation terminal before interacting. Use it only for explicit terminal requests or interactive programs. Prefer scoped file and shell tools for non-interactive work. Wait with empty input and wait_ms, never filler keys. Avoid destructive commands.".into());
+        sections.push("## Shared terminal\nInspect the conversation terminal before interacting. Use it only for explicit terminal requests or interactive programs. Prefer scoped file and shell tools for non-interactive work. Never type a masked path. Check the actual directory with pwd in an idle shell and use relative paths. A successful write confirms input only, so check the output for command errors. Wait with empty input and wait_ms, never filler keys. Avoid destructive commands.".into());
     }
     if tools.has("memory_search") {
         if context.memory_scopes.is_empty() {
@@ -2111,6 +2181,11 @@ struct SystemPromptBuild {
     dynamic_tail: Option<String>,
 }
 
+const TOOL_PROGRESS_PROMPT: &str = "## Progress during tool work\n\
+    - Before the first tool call, write one or two short sentences of visible assistant text explaining the goal and your first action. For longer tasks, outline the main steps.\n\
+    - Before each new major step or change of plan, briefly connect the relevant finding to what you will do next and why. Group related calls under one update. Avoid filler, private reasoning and per-command narration.\n\
+    - Make the call in the same turn after the update unless confirmation is required. Skip updates for direct answers, unattended tasks, strict output formats such as JSON only, or when the user requests silence or just the result.";
+
 fn system_prompt(
     hub: &Hub,
     agent: Option<&worldbase_protocol::types::AgentDefinition>,
@@ -2118,6 +2193,7 @@ fn system_prompt(
     llm_tools: &[LlmTool],
     memory_sections: &[String],
     discovered_skills: &[String],
+    user_facing: bool,
 ) -> SystemPromptBuild {
     let mut sections = Vec::new();
     if let Some(agent) = agent.filter(|agent| !agent.system_prompt.trim().is_empty()) {
@@ -2133,6 +2209,13 @@ fn system_prompt(
         context,
         llm_tools,
     ));
+    if user_facing
+        && llm_tools
+            .iter()
+            .any(|tool| tool.name != FINISH_TASK_TOOL_NAME)
+    {
+        sections.push(TOOL_PROGRESS_PROMPT.into());
+    }
 
     if let Some(project_id) = context
         .target_project_id
@@ -4973,6 +5056,63 @@ mod tests {
     }
 
     #[test]
+    fn tool_progress_is_only_requested_for_user_facing_executable_tools() {
+        let hub = memory_prompt_test_hub();
+        let context = ChatRunContext::default();
+        let guidance = |tools: &[LlmTool], user_facing| {
+            system_prompt(&hub, None, &context, tools, &[], &[], user_facing)
+                .full
+                .contains(TOOL_PROGRESS_PROMPT)
+        };
+        let tools = [prompt_tool("run_shell_command", "Run a command")];
+        assert!(guidance(&tools, true));
+        assert!(!guidance(&tools, false));
+        assert!(!guidance(&[], true));
+        assert!(!guidance(&[finish_task_tool_definition()], true));
+    }
+
+    #[tokio::test]
+    async fn tool_progress_reaches_chat_before_each_step_across_discovery() {
+        let first = "我会先查找连接管理工具，再核对已配置的服务。";
+        let next = "已找到列表工具，接下来核对有哪些服务可用。";
+        let (hub, provider, workspace, id) = protocol_test_hub(vec![
+            protocol_assistant(
+                first,
+                vec![protocol_tool_call(
+                    "find",
+                    "search_tools",
+                    json!({"query":"mcp_list_servers","source":"builtin"}),
+                )],
+            ),
+            protocol_assistant(
+                next,
+                vec![protocol_tool_call("list", "mcp_list_servers", json!({}))],
+            ),
+            finish_turn(),
+        ]);
+        let events = run_protocol_chat(hub.clone(), &id).await;
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 3);
+        for request in requests {
+            assert_eq!(request.system.matches(TOOL_PROGRESS_PROMPT).count(), 1);
+        }
+        let steps = events
+            .iter()
+            .filter_map(|event| match event {
+                EventKind::AssistantMessage { content, .. } => Some(content.as_str()),
+                EventKind::ToolCall { call_id, .. } => Some(call_id.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            steps.starts_with(&[first, "find", next, "list"]),
+            "{steps:?}"
+        );
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
     fn live_metadata_and_skills_have_one_exact_tail_outside_the_shared_prefix() {
         let hub = memory_prompt_test_hub();
         let tools = [prompt_tool("read_current_page", "Read the tab")];
@@ -5001,6 +5141,7 @@ mod tests {
                 &tools,
                 &["memory".into()],
                 &["Follow the style guide.".into(), "Skill B".into()],
+                true,
             );
             let tail = build.dynamic_tail.unwrap();
             assert!(tail.contains(title) && tail.contains("Skill B") && tail.contains("memory"));
@@ -6298,6 +6439,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disabled_redaction_rejects_masked_terminal_input_and_avoids_replaying_echoes() {
+        let command = "cd /Users/test/[redacted] && pwd";
+        let (hub, provider, workspace, conversation_id) = protocol_test_hub(vec![
+            tool_turn("bad-cd", "write_active_terminal", json!({"text": command})),
+            tool_turn("read", "read_file", json!({"path": "notes.txt"})),
+            finish_turn(),
+        ]);
+        hub.store
+            .set_setting(worldbase_privacy::SETTING, &json!(false))
+            .unwrap();
+        // A PTY acknowledges the write even when cd failed. The next read
+        // includes the same line again, mixed with unrelated, useful output.
+        let snapshot = json!({"cwd":"/Users/test", "text":format!(
+            "$ {command}\ncd: no such file or directory: /Users/test/[redacted]\nkeep this output"
+        )});
+        for row in [
+            json!({"role":"assistant","content":"","toolCalls":[
+                {"id":"write","name":"write_active_terminal","args":{"text": command}},
+                {"id":"screen","name":"read_active_terminal","args":{}}
+            ]}),
+            json!({"role":"user","content":"","toolResults":[
+                {"toolCallId":"write","name":"write_active_terminal","content":json!({"ok":true,"output":snapshot}).to_string(),"isError":false},
+                {"toolCallId":"screen","name":"read_active_terminal","content":snapshot.to_string(),"isError":false}
+            ]}),
+        ] {
+            hub.store
+                .append_message(&conversation_id, &serde_json::from_value(row).unwrap())
+                .unwrap();
+        }
+        let events = run_protocol_chat(hub.clone(), &conversation_id).await;
+        let requests = provider.requests();
+        let first = serde_json::to_string(&requests[0].messages).unwrap();
+        assert!(first.contains("keep this output") && first.contains("/Users/test"));
+        assert!(!first.contains("[redacted]"));
+        assert!(!events.iter().any(|event| matches!(
+            event, EventKind::ToolCall { call_id, .. } if call_id == "bad-cd"
+        )));
+        assert_eq!(tool_result_order(&events), vec![("read".into(), false)]);
+        assert!(matches!(
+            requests[1].messages.last().unwrap().content.as_slice(),
+            [ContentBlock::ToolResult {tool_use_id, content, is_error: true}]
+                if tool_use_id == "bad-cd" && content.contains("pwd")
+        ));
+        let stored = hub.store.list_messages(&conversation_id, 20).unwrap();
+        assert_eq!(stored[0].tool_calls[0].args["text"], command);
+        assert!(stored[1].tool_results[1].content.contains("[redacted]"));
+        assert!(!serde_json::to_string(&stored).unwrap().contains("bad-cd"));
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
     async fn non_coding_mode_keeps_the_existing_tool_loop() {
         let (hub, provider, workspace, conversation_id) = protocol_test_hub(vec![
             protocol_assistant(
@@ -6992,6 +7185,79 @@ mod tests {
         server.await.unwrap();
         drop(hub);
         std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
+    async fn tool_results_keep_command_status_and_streams_when_truncated() {
+        let payload = json!({
+            "command": "pnpm test", "command_id": "command-42",
+            "status": "failed", "exitCode": 17, "error": "test failed",
+            "stdout": format!("first{}last", "界\n\"".repeat(10_000)),
+            "stderr": format!("warning{}error", "\x1b".repeat(5_000)),
+            "stdoutFile": "/logs/output.log", "stdoutTail": "end of file"
+        });
+        let (text, failed, _) =
+            process_tool_result(Ok(payload), "run_shell_command", "cmd", None).await;
+        assert!(failed);
+        assert!(text.chars().count() <= TOOL_RESULT_INLINE_THRESHOLD_CHARS);
+        let receipt: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(receipt["status"], "failed");
+        assert_eq!(receipt["exitCode"], 17);
+        assert_eq!(receipt["error"], "test failed");
+        assert_eq!(receipt["command"], "pnpm test");
+        assert_eq!(receipt["outputTruncated"], true);
+        assert_eq!(receipt["stdoutFile"], "/logs/output.log");
+        assert_eq!(receipt["stdoutTail"], "end of file");
+        for (field, start, end) in [("stdout", "first", "last"), ("stderr", "warning", "error")] {
+            let output = receipt[field].as_str().unwrap();
+            assert!(output.starts_with(start) && output.ends_with(end));
+            assert_eq!(output.matches("[TRUNCATED]").count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_results_keep_exit_code_when_script_alone_exceeds_inline_budget() {
+        let payload = json!({
+            "command": "x".repeat(TOOL_RESULT_INLINE_THRESHOLD_CHARS),
+            "command_id": "script", "status": "completed", "exitCode": 0, "stdout": "done"
+        });
+        let (text, failed, _) =
+            process_tool_result(Ok(payload), "run_shell_command", "script", None).await;
+        assert!(!failed);
+        let receipt: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(receipt["exitCode"], 0);
+        assert_eq!(receipt["stdout"], "done");
+        assert!(receipt.get("command").is_none());
+        assert_eq!(receipt["commandTruncated"], true);
+    }
+
+    #[tokio::test]
+    async fn tool_results_keep_background_command_id_and_original_persisted_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = json!({
+            "command_id": "command-bg", "status": "running", "timedOut": true,
+            "background": true, "stdout": "x".repeat(TOOL_RESULT_PERSIST_THRESHOLD_CHARS),
+            "stderr": "ready"
+        })
+        .to_string();
+        for storage in [None, Some(dir.path())] {
+            let text =
+                bound_tool_result(payload.clone(), "get_command_status", "poll", storage).await;
+            assert!(text.chars().count() <= TOOL_RESULT_INLINE_THRESHOLD_CHARS);
+            let receipt: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(receipt["command_id"], "command-bg");
+            assert_eq!(receipt["status"], "running");
+            assert_eq!(receipt["background"], true);
+            assert_eq!(receipt["stderr"], "ready");
+            assert_eq!(receipt["outputTruncated"], true);
+            if storage.is_some() {
+                let path = receipt["resultFile"].as_str().unwrap();
+                assert_eq!(std::fs::read_to_string(path).unwrap(), payload);
+            } else {
+                assert!(receipt.get("resultFile").is_none());
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+            }
+        }
     }
 
     #[tokio::test]
@@ -9616,6 +9882,9 @@ async fn run_chat_inner(
     let memory_query_vector = resolve_memory_query_vector(&hub, &context).await;
     let recalled_memory =
         memory_prompt_sections(&hub, &context, memory_query_vector.as_ref()).await;
+    // Permission interactivity is independent of who reads the assistant's text.
+    let user_facing =
+        scheduled_output.is_none() && group_collaboration.is_none() && subagent_nesting_depth == 0;
     let mut prompt = if isolated_text {
         // Keep even the host environment and normal conversation formatting
         // rules out of a generated app's task (which may require raw JSON).
@@ -9631,6 +9900,7 @@ async fn run_chat_inner(
             &tools_meta,
             &recalled_memory,
             &initial_snapshot.active_skill_instructions,
+            user_facing,
         )
     };
     let mut active_skills = initial_snapshot.active_skill_instructions.clone();
@@ -9868,6 +10138,7 @@ async fn run_chat_inner(
                     &next,
                     &recalled_memory,
                     &active_skills,
+                    user_facing,
                 );
             }
             tools_meta = next;
@@ -11267,6 +11538,14 @@ async fn run_chat_inner(
 
         // 工具结果作为 user 消息进历史（Anthropic 语义），并落库
         let mut next_provider_tool_results = tool_results_for_llm.clone();
+        // A fresh read can echo a masked command left in the PTY by an older
+        // client. Apply the replay filter to the model copy before the next turn.
+        if let Some(assistant) = llm_messages.last_mut() {
+            crate::privacy::prepare_path_history(
+                &mut assistant.content,
+                &mut next_provider_tool_results,
+            );
+        }
         next_provider_tool_results.extend(deferred_finish_results(&deferred_finish_ids));
         llm_messages.push(LlmMessage {
             role: LlmRole::User,

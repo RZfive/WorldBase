@@ -9,6 +9,7 @@ const props = withDefaults(defineProps<{
   icon?: string
   meta?: string
   detail?: string
+  hint?: string
   filePath?: string
   pathDetail?: boolean
   status?: 'running' | 'completed' | 'failed' | 'neutral'
@@ -42,11 +43,12 @@ watch(() => props.status, (status, previousStatus) => {
   <section class="execution-disclosure" :class="[props.status, { expanded }]">
     <UiButton variant="ghost" size="row"
       class="execution-summary"
+      :class="{ 'with-hint': hint }"
       :as="filePath ? 'div' : 'button'"
       :type="filePath ? undefined : 'button'"
       :disabled="!$slots.default"
       :aria-expanded="$slots.default && !filePath ? expanded : undefined"
-      :title="[title, detail, meta].filter(Boolean).join(' · ')"
+      :title="[title, detail, meta, hint].filter(Boolean).join(' · ')"
       @click="toggleExpanded"
     >
       <!-- A workspace file has two independent keyboard targets. The toggle
@@ -73,6 +75,7 @@ watch(() => props.status, (status, previousStatus) => {
         <span v-if="meta" class="execution-meta">{{ meta }}</span>
       </slot>
       <UiIcon v-if="$slots.default" name="chevron-right" class="execution-chevron" />
+      <span v-if="hint" class="execution-hint">{{ hint }}</span>
     </UiButton>
     <slot name="actions" />
 
@@ -113,6 +116,25 @@ watch(() => props.status, (status, previousStatus) => {
 .execution-summary:disabled { cursor: default; opacity: 1; }
 .execution-summary:hover:not(:disabled),
 .execution-summary:focus-visible { color: var(--app-text-strong); }
+
+.execution-summary.with-hint {
+  display: grid;
+  grid-template-columns: auto fit-content(44%) minmax(0, 1fr) auto auto;
+  row-gap: 2px;
+}
+.execution-hint {
+  grid-area: 2 / 2 / 3 / -2;
+  font-size: var(--text-ui-caption);
+  font-weight: 400;
+  line-height: 1.5;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--app-text-muted);
+}
+.with-hint > .execution-title { max-width: 100%; }
+.with-hint > .execution-file-link { justify-self: start; max-width: 100%; }
+.with-hint > .execution-chevron { grid-column: -2; }
 
 .execution-dot {
   width: 6px;

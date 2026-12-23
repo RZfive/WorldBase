@@ -1,3 +1,4 @@
+import type { ToolRunDetails } from './tool-run-details.js'
 import type { AIExecutionAuthMode } from './conversation-metadata.js'
 import type { ReasoningEffortLevel } from './reasoning-effort.js'
 import type { BotAcceptanceCheck, BotAcceptanceRunResult } from './bot-acceptance-types.js'
@@ -5,6 +6,8 @@ import type { BotCapabilityRequest } from './bot-capability-request-types.js'
 import type { BotExtraWorkspaceFolder } from './bot-workspace-extension-types.js'
 
 export const BOT_RUN_CANCELLED = 'Bot run cancelled'
+/** Desktop timers may wake late. Check again immediately before dispatch. */
+export const BOT_FIXED_SCHEDULE_GRACE_MS = 60_000
 
 export type BotMemoryShareScope = 'agent' | 'project' | 'user'
 
@@ -111,7 +114,24 @@ export interface LongTermGoalIntervention {
   resolvedAt?: string | null
 }
 
+export interface BotMetricTarget {
+  name: string
+  target: number
+  unit?: string
+  direction: 'at_least' | 'at_most'
+}
+
+export interface BotMetricReading {
+  value: number
+  evidence: string
+  verificationTool: string
+}
+
 export interface BotSettings {
+  /** On demand keeps the saved schedule inactive, including daily reviews. */
+  automationMode?: 'scheduled' | 'on_demand'
+  /** Use only user-selected time slots, without adaptive retries or reviews. */
+  fixedSchedule?: boolean
   authMode?: AIExecutionAuthMode
   keepAppOpen?: boolean
   selectedLocalAgentIds?: string[]
@@ -119,6 +139,8 @@ export interface BotSettings {
   computerUseEnabled?: boolean
   successCriteria?: string
   completionPolicy?: 'continuous' | 'until_verified'
+  /** Omit to retain a saved target, pass null to remove it. */
+  metricTarget?: BotMetricTarget | null
   /** Optional per-Bot provider/model selection. Unset follows the active provider/model. */
   providerId?: string | null
   modelId?: string | null
@@ -137,6 +159,8 @@ export interface BotSettings {
 
 export interface BotCreationOptions extends BotSettings {
   draftGoalId?: string
+  /** This turn only. Ask for a reviewable draft, never save or schedule it. */
+  requestProposal?: boolean
   providerId?: string | null
   modelId?: string | null
   selectedMcpServerIds?: string[]
@@ -146,8 +170,26 @@ export interface BotCreationOptions extends BotSettings {
   images?: string[]
 }
 
+/** Editable defaults for the confirmation card. Never applied from the model's plan. */
+export type BotCreationSuggestion = Pick<BotSettings, 'completionPolicy' | 'metricTarget' | 'fixedSchedule'>
+
+/** Only user choices made on the creation card. Model proposals cannot opt in to a run. */
+export interface BotLaunchOptions extends BotCreationSuggestion {
+  runNow?: boolean
+  automationMode?: 'scheduled' | 'on_demand'
+  schedule?: LongTermGoalSchedule
+}
+
+/** Launch feedback travels back to the requesting window, never into Bot settings. */
+export interface BotCreationResult extends LongTermGoalDefinition {
+  launchReportId?: string
+  launchError?: string
+}
+
 export interface LongTermGoalDefinition extends BotSettings {
   lastEvidence?: string[]
+  /** Most recent verified measurement for the current target, even after a missed check. */
+  lastMetricReading?: BotMetricReading & { measuredAt: string }
   stalledRuns?: number
   consecutiveFailures?: number
   id: string
@@ -251,12 +293,30 @@ export interface LongTermGoalRunToolRun {
   }>
 }
 
-export interface LongTermGoalRun {
+export interface BotOutputFile {
+  /** Relative to the Bot's managed workspace, or absolute for authorized external writes. */
+  path: string
+  size: number
+  mtimeMs: number
+  /** Bounded local history copy. It can expire independently of the report. */
+  snapshotPath?: string
+}
+
+export interface BotRunOutputs {
+  /** Absent on historical records that predate file tracking. */
+  outputFiles?: BotOutputFile[]
+  outputFilesTruncated?: boolean
+}
+
+export interface LongTermGoalRun extends BotRunOutputs {
   id: string
   goalId: string
   scheduledReportId?: string | null
   evidence?: string[]
   verificationTool?: string
+  /** Preserve the threshold used for this run even after the user changes the target. */
+  metricTarget?: BotMetricTarget
+  metricReading?: BotMetricReading
   status: LongTermGoalRunStatus
   startedAt: string
   finishedAt?: string | null
@@ -274,7 +334,7 @@ export interface LongTermGoalRun {
   updatedAt: string
 }
 
-export interface LongTermGoalConversationTurn {
+export interface LongTermGoalConversationTurn extends BotRunOutputs {
   id: string
   goalId: string
   role: 'user' | 'assistant'
@@ -346,11 +406,14 @@ export interface LongTermGoalMessageResult {
     summary: string
     before: Partial<LongTermGoalDefinition>
     after: Partial<LongTermGoalDefinition>
+    creationSuggestion?: BotCreationSuggestion
     questions: Array<{ id: string; question: string; options: string[]; reason?: string }>
   } | null
 }
 
-export interface LongTermGoalStreamEvent {
+export interface LongTermGoalStreamEvent extends ToolRunDetails {
+  summary?: string
+  filePath?: string
   type: 'thinking' | 'token' | 'reset' | 'tool_start' | 'tool_end' | 'progress' | 'web_search_result' | 'web_fetch_result' | 'done' | 'error'
   content?: string
   name?: string

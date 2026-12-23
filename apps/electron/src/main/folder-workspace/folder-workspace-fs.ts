@@ -254,7 +254,7 @@ export async function resolveAdditionalWorkspaceRoots (primary: string | null, r
   return normalizeAdditionalRoots(primary, checked.flatMap(result => result.status === 'fulfilled' ? [result.value] : []))
 }
 
-export async function listFolderWorkspaceFiles (rootPath: string): Promise<FolderWorkspaceListResult> {
+export async function listFolderWorkspaceFiles (rootPath: string, options?: { includeBuildOutputs?: boolean }): Promise<FolderWorkspaceListResult> {
   const resolvedRoot = await assertFolderWorkspaceRoot(rootPath)
   let totalEntries = 0
   let truncated = false
@@ -282,7 +282,8 @@ export async function listFolderWorkspaceFiles (rootPath: string): Promise<Folde
       if (entry.name.startsWith('.') && entry.name !== '.env' && entry.name !== '.gitignore') {
         if (entry.isDirectory()) continue
       }
-      if (entry.isDirectory() && IGNORED_DIRS.has(entry.name)) continue
+      if (entry.isDirectory() && IGNORED_DIRS.has(entry.name) &&
+        !(options?.includeBuildOutputs && ['dist', 'build', '.output', 'coverage'].includes(entry.name))) continue
 
       totalEntries += 1
       if (totalEntries > MAX_TREE_ENTRIES) {

@@ -1,7 +1,8 @@
 import { waitWithAbort } from '../ai-harness/abort-utils.js'
-import type { StreamEvent } from '../ai-harness/types.js'
-import { BOT_RUN_CANCELLED } from '../../shared/long-term-goal-types.js'
+import type { AIRequestOptions, StreamEvent } from '../ai-harness/types.js'
+import { BOT_RUN_CANCELLED, type BotRunOutputs } from '../../shared/long-term-goal-types.js'
 import { botNeedsDecision } from './bot-progress.js'
+import { BotRunFiles, type BotProjectRoot } from './bot-run-files.js'
 
 // A discovery or bookkeeping call between failures must not buy another
 // attempt at the same broken tool. Successful use of that tool clears it.
@@ -32,6 +33,8 @@ export function toolErrorSummary (error: string): string {
  * a failure and ask the user what to do, unlike an explicit user pause. */
 export class BotRun {
   private readonly controller = new AbortController()
+  private readonly files = new BotRunFiles()
+  outputs: BotRunOutputs = {}
   readonly signal: AbortSignal
 
   constructor (parent?: AbortSignal) {
@@ -40,6 +43,11 @@ export class BotRun {
 
   cancel (): void {
     this.controller.abort(new Error(BOT_RUN_CANCELLED))
+  }
+
+  async trackFiles (options: AIRequestOptions, projectRoot?: BotProjectRoot): Promise<void> {
+    await this.files.start(options, this.signal, projectRoot).catch(() => {})
+    this.signal.throwIfAborted()
   }
 
   private fail (reason: string): never {
@@ -59,6 +67,7 @@ export class BotRun {
         const step = await waitWithAbort(this.signal, () => events.next())
         if (step.done) return
         const event = step.value
+        this.files.record(event)
         // Record the terminal failure in activity/history before stopping.
         yield event
         this.signal.throwIfAborted()
@@ -85,6 +94,7 @@ export class BotRun {
         }
       }
     } finally {
+      this.outputs = await this.files.finish(this.signal).catch(() => ({ outputFiles: [], outputFilesTruncated: true }))
       if (this.signal.aborted) void events.return(undefined).catch(() => {})
       else await waitWithAbort(this.signal, () => events.return(undefined))
     }

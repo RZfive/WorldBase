@@ -16,7 +16,7 @@ import UiTextarea from '../../ui/textarea/Textarea.vue'
 import PdfThumbnail from './PdfThumbnail.vue'
 import { usePdfEdits } from './use-pdf-edits'
 
-const props = defineProps<{ artifactId: string; pdfBytes: Uint8Array; selections: unknown[] }>()
+const props = defineProps<{ artifactId: string; pdfBytes: Uint8Array; selections: unknown[]; readOnly?: boolean }>()
 const emit = defineEmits<{
   (e: 'dirty', value: boolean): void
   (e: 'openCopy', path: string): void
@@ -162,7 +162,7 @@ function keydown (event: KeyboardEvent) {
     else if (rail.value) rail.value = false
     else return
   } else if (event.ctrlKey || event.metaKey) {
-    if (key === 's') void save()
+    if (key === 's' && !props.readOnly) void save()
     else if (key === 'f') showFind(true)
     else if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return
     else if (typing.value) return
@@ -236,19 +236,21 @@ onBeforeUnmount(() => {
     <header class="pdf-row pdf-bar">
       <UiButton variant="ghost" size="icon-xs" :aria-pressed="rail" :aria-label="t('chatUi.pdfPages')" :title="t('chatUi.pdfPages')" :disabled="!count" @click="rail = !rail"><PanelLeft /></UiButton>
       <UiButton variant="ghost" size="icon-xs" :aria-pressed="finding" :aria-label="t('chatUi.pdfFind')" :title="t('chatUi.pdfFind')" :disabled="!count" @click="showFind(!finding)"><Search /></UiButton>
-      <i />
-      <UiButton v-for="item in tools" :key="item.id" variant="ghost" size="xs" :data-tool="item.id"
-        :aria-label="t('chatUi.' + item.name)" :title="t('chatUi.' + item.name)" :aria-pressed="item.id === tool"
-        :disabled="!count || saving || typing" @click="item.id === tool ? choose('select') : item.id === 'image' ? pickImage() : choose(item.id)">
-        <component :is="item.icon" /><span>{{ t('chatUi.' + item.name) }}</span>
-      </UiButton>
-      <UiButton variant="ghost" size="icon-xs" :title="t('chatUi.pdfRotate')" :aria-label="t('chatUi.pdfRotate')" :disabled="!count || saving || typing" @click="rotate(page)"><RotateCw /></UiButton>
-      <i />
-      <UiButton variant="ghost" size="icon-xs" :title="t('chatUi.docUndo')" :aria-label="t('chatUi.docUndo')" :disabled="!at || saving || typing" @click="step(-1)"><Undo2 /></UiButton>
-      <UiButton variant="ghost" size="icon-xs" :title="t('chatUi.docRedo')" :aria-label="t('chatUi.docRedo')" :disabled="!canRedo || saving || typing" @click="step(1)"><Redo2 /></UiButton>
-      <UiButton class="pdf-save" size="xs" :title="t('chatUi.pdfSave')" :aria-label="t('chatUi.pdfSave')" :disabled="(!at && !typing) || saving" @click="save">
-        <Save /><span>{{ t('chatUi.pdfSave') }}</span>
-      </UiButton>
+      <template v-if="!readOnly">
+        <i />
+        <UiButton v-for="item in tools" :key="item.id" variant="ghost" size="xs" :data-tool="item.id"
+          :aria-label="t('chatUi.' + item.name)" :title="t('chatUi.' + item.name)" :aria-pressed="item.id === tool"
+          :disabled="!count || saving || typing" @click="item.id === tool ? choose('select') : item.id === 'image' ? pickImage() : choose(item.id)">
+          <component :is="item.icon" /><span>{{ t('chatUi.' + item.name) }}</span>
+        </UiButton>
+        <UiButton variant="ghost" size="icon-xs" :title="t('chatUi.pdfRotate')" :aria-label="t('chatUi.pdfRotate')" :disabled="!count || saving || typing" @click="rotate(page)"><RotateCw /></UiButton>
+        <i />
+        <UiButton variant="ghost" size="icon-xs" :title="t('chatUi.docUndo')" :aria-label="t('chatUi.docUndo')" :disabled="!at || saving || typing" @click="step(-1)"><Undo2 /></UiButton>
+        <UiButton variant="ghost" size="icon-xs" :title="t('chatUi.docRedo')" :aria-label="t('chatUi.docRedo')" :disabled="!canRedo || saving || typing" @click="step(1)"><Redo2 /></UiButton>
+        <UiButton class="pdf-save" size="xs" :title="t('chatUi.pdfSave')" :aria-label="t('chatUi.pdfSave')" :disabled="(!at && !typing) || saving" @click="save">
+          <Save /><span>{{ t('chatUi.pdfSave') }}</span>
+        </UiButton>
+      </template>
     </header>
     <div v-if="finding" class="pdf-row pdf-setting">
       <UiInput as-child class="h-7 min-w-0 flex-1">
@@ -277,7 +279,7 @@ onBeforeUnmount(() => {
       <UiButton variant="ghost" size="icon-xs" :aria-label="t('chatUi.officeCancel')" @click="choose('select')"><X /></UiButton>
       <span v-if="covering || image" class="w-full" :class="{ caution: covering }">{{ t(covering ? 'chatUi.pdfCoverWarning' : 'chatUi.pdfClick') }}</span>
     </div>
-    <div v-else-if="span" class="pdf-row pdf-setting selection-actions" @mousedown.prevent>
+    <div v-else-if="span && !readOnly" class="pdf-row pdf-setting selection-actions" @mousedown.prevent>
       <UiButton variant="ghost" size="xs" @click="writeSelection"><Sparkles />{{ t('chatUi.docWriting') }}</UiButton>
       <UiButton variant="ghost" size="xs" @click="useSelection(false)"><Copy />{{ t('chatUi.docCopy') }}</UiButton>
       <UiButton variant="ghost" size="xs" @click="useSelection(true)"><Quote />{{ t('chatUi.docQuote') }}</UiButton>

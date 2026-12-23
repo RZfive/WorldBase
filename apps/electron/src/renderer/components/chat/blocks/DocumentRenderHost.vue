@@ -15,6 +15,7 @@ interface RenderAssetPayload {
 
 const props = defineProps<{
   artifact: DocumentArtifactDTO
+  readOnly?: boolean
   tabId: string
   selections: DocumentSelectionDTO[]
 }>()
@@ -125,6 +126,7 @@ watch(() => `${props.artifact.id}:${props.artifact.render?.generatedAt || ''}`, 
     <div v-else-if="renderAsset && props.artifact.render?.kind === 'pdf'" class="render-surface">
       <DocumentPdfPreview
         :key="`${props.artifact.id}:${props.artifact.render?.generatedAt || ''}:pdf`"
+        :read-only="readOnly"
         :pdf-bytes="renderAsset.bytes"
         :artifact-id="props.artifact.id"
         @dirty="emit('dirty', $event)"
@@ -146,6 +148,7 @@ watch(() => `${props.artifact.id}:${props.artifact.render?.generatedAt || ''}`, 
         ref="textPreview"
         :tab-id="props.tabId"
         :key="`${props.artifact.id}:${props.artifact.render?.generatedAt || ''}:markdown`"
+        :read-only="readOnly"
         :markdown-source="markdownSource"
         :file-path="props.artifact.ephemeral ? undefined : props.artifact.filePath"
         :artifact-id="props.artifact.id"

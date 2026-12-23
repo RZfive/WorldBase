@@ -19,6 +19,17 @@ function tempDir (t, prefix = 'bot-workspace-test-') {
   return root
 }
 
+test('Bot workspace shows build deliverables without exposing dependency caches', async t => {
+  const root = tempDir(t)
+  const workspace = ensureBotWorkspace(root, 'demo')
+  for (const dir of ['dist', 'build', 'node_modules']) {
+    fs.mkdirSync(path.join(workspace, dir))
+    fs.writeFileSync(path.join(workspace, dir, 'result.txt'), 'ok')
+  }
+  const info = await listBotWorkspace(root, 'demo')
+  assert.deepEqual(info.entries.map(entry => entry.children[0].path).sort(), ['build/result.txt', 'dist/result.txt'])
+})
+
 test('Bot workspace paths stay inside a deterministic managed folder', t => {
   const root = tempDir(t)
   assert.equal(botWorkspaceFolderName('goal_abc-123'), 'goal_abc-123')

@@ -36,6 +36,7 @@ import {
 } from './plugin-task-state'
 import {
   appendFinalContentBlock,
+  applyToolDetails,
   createAttachmentBlock,
   createContentBlock,
   createFilePreviewBlock,
@@ -860,8 +861,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               flushPendingStreamText()
               confirmedContent = contentAccum
               closeOpenThinkingBlocks(assistantMessage)
-              const toolRun = createToolRun(event.name, event.filePath)
-              if (event.summary) toolRun.summary = event.summary
+              const toolRun = createToolRun(event.name)
+              applyToolDetails(toolRun, event, toolRuns)
               if (event.callId) runningCalls.set(event.callId, toolRun)
               toolRuns.push(toolRun)
               ensureBlocks(assistantMessage).push(createToolBlock(toolRun))
@@ -889,10 +890,11 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               if (event.callId) runningCalls.delete(event.callId)
               if (activeToolRun) {
                 settleSubagents(activeToolRun)
+                applyToolDetails(activeToolRun, event, toolRuns)
                 if (event.media?.length) activeToolRun.media = event.media
-                if (event.error) {
+                if (event.error !== undefined) {
                   activeToolRun.status = 'failed'
-                  activeToolRun.progress.push({ stage: 'error', detail: event.error })
+                  activeToolRun.progress.push({ stage: 'error', detail: event.command?.error || event.error })
                 } else {
                   activeToolRun.status = 'completed'
                   if (event.detail) activeToolRun.progress.push({ stage: t('chatUi.toolStatusCompleted'), detail: event.detail })

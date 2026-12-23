@@ -1,3 +1,4 @@
+import type { ToolRunDetails } from '../src/shared/tool-run-details.js'
 import type { SubagentAction, SubagentTask, SubagentProgress } from '../src/shared/subagents.js'
 import type { ProjectOpenTarget } from '../src/shared/project-open-targets.js'
 import type { SkillInfo, SkillImportResult } from '../src/shared/skill-types.js'
@@ -45,7 +46,7 @@ import { CREATIVE_CANVAS_AUDIO_CHANNELS } from '../src/shared/creative-canvas-au
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioJob, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../src/shared/creative-canvas-audio.js'
 import type { UsageRecord, UsageSummary } from '../src/main/settings/usage-store.js'
 import type { ActiveCodeViewContext, FolderWorkspaceBinding, ConversationFolderWorkspaceState, FolderWorkspaceChangeEvent, FolderWorkspaceListResult, FolderWorkspacePickResult, FolderWorkspaceReadResult } from '../src/shared/folder-workspace-types.js'
-import type { BotCreationOptions, LongTermGoalChangeSet, LongTermGoalDefinition, LongTermGoalIntervention, LongTermGoalMessageResult, LongTermGoalRun, LongTermGoalSaveInput, LongTermGoalSnapshot, LongTermGoalStreamEvent } from '../src/shared/long-term-goal-types.js'
+import type { BotCreationOptions, BotCreationResult, BotLaunchOptions, LongTermGoalChangeSet, LongTermGoalDefinition, LongTermGoalIntervention, LongTermGoalMessageResult, LongTermGoalRun, LongTermGoalSaveInput, LongTermGoalSnapshot, LongTermGoalStreamEvent } from '../src/shared/long-term-goal-types.js'
 import type { BotWorkspaceImportResult, BotWorkspaceInfo, BotWorkspaceOpenResult } from '../src/shared/bot-workspace.js'
 import type { BotHandoffRecord } from '../src/shared/bot-handoff-types.js'
 import type { BotTriggerInput, BotTriggerSnapshot } from '../src/shared/bot-trigger-types.js'
@@ -113,7 +114,7 @@ interface AISettings {
   model: string
 }
 
-interface StreamEvent {
+interface StreamEvent extends ToolRunDetails {
   type: 'token' | 'thinking' | 'steered' | 'subagent_update' | 'tool_start' | 'tool_end' | 'progress' | 'todo_update' | 'file_preview_start' | 'file_preview_end' | 'room_message' | 'room_member_status' | 'group_session_state' | 'group_progress' | 'group_user_injection' | 'group_peer_message' | 'web_search_result' | 'web_fetch_result' | 'coding_status' | 'coding_diff' | 'reset' | 'done' | 'error' | 'stopped'
   content?: string
   name?: string
@@ -1012,7 +1013,7 @@ export interface ElectronAPI {
   streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => Promise<LongTermGoalMessageResult>
   applyLongTermGoalChangeSet: (changeSetId: string, approvedRequestIds?: string[]) => Promise<LongTermGoalChangeSet>
   cancelLongTermGoalChangeSet: (changeSetId: string) => Promise<LongTermGoalChangeSet>
-  applyLongTermGoalCreation: (changeSetId: string, approvedRequestIds?: string[]) => Promise<LongTermGoalDefinition>
+  applyLongTermGoalCreation: (changeSetId: string, approvedRequestIds?: string[], launch?: BotLaunchOptions) => Promise<BotCreationResult>
   cancelLongTermGoalCreation: (changeSetId: string) => Promise<boolean>
   answerLongTermGoalIntervention: (goalId: string, interventionId: string, answers: Array<{ questionId: string; selectedOption?: string | null; customAnswer?: string | null }>, streamId?: string) => Promise<LongTermGoalDefinition>
   onLongTermGoalsChanged: (callback: (goals: LongTermGoalDefinition[]) => void) => () => void
@@ -1020,6 +1021,7 @@ export interface ElectronAPI {
   onLongTermGoalInterventionRequested: (callback: (intervention: LongTermGoalIntervention) => void) => () => void
   onLongTermGoalStreamEvent: (streamId: string, callback: (event: LongTermGoalStreamEvent) => void) => () => void
   onLongTermGoalRunProgress: (callback: (payload: { goalId: string; run: LongTermGoalRun }) => void) => () => void
+  getBotWorkspaceRoot: (goalId: string) => Promise<string>
   getBotWorkspaceInfo: (goalId: string) => Promise<BotWorkspaceInfo>
   pickBotWorkspaceFiles: (goalId: string) => Promise<BotWorkspaceImportResult>
   openBotWorkspaceFolder: (goalId: string) => Promise<BotWorkspaceOpenResult>
@@ -1609,7 +1611,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => ipcRenderer.invoke('longTermGoals:streamCreate', content, options, streamId),
   applyLongTermGoalChangeSet: (changeSetId: string, approvedRequestIds?: string[]) => ipcRenderer.invoke('longTermGoals:applyChangeSet', changeSetId, approvedRequestIds),
   cancelLongTermGoalChangeSet: (changeSetId: string) => ipcRenderer.invoke('longTermGoals:cancelChangeSet', changeSetId),
-  applyLongTermGoalCreation: (changeSetId: string, approvedRequestIds?: string[]) => ipcRenderer.invoke('longTermGoals:applyCreation', changeSetId, approvedRequestIds),
+  applyLongTermGoalCreation: (changeSetId: string, approvedRequestIds?: string[], launch?: BotLaunchOptions) => ipcRenderer.invoke('longTermGoals:applyCreation', changeSetId, approvedRequestIds, launch),
   cancelLongTermGoalCreation: (changeSetId: string) => ipcRenderer.invoke('longTermGoals:cancelCreation', changeSetId),
   answerLongTermGoalIntervention: (goalId: string, interventionId: string, answers: Array<{ questionId: string; selectedOption?: string | null; customAnswer?: string | null }>, streamId?: string) => ipcRenderer.invoke('longTermGoals:answerIntervention', goalId, interventionId, answers, streamId),
   onLongTermGoalsChanged: (callback: (goals: LongTermGoalDefinition[]) => void) => {
@@ -1638,6 +1640,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('longTermGoals:runProgress', handler)
     return () => { ipcRenderer.removeListener('longTermGoals:runProgress', handler) }
   },
+  getBotWorkspaceRoot: goalId => ipcRenderer.invoke('botWorkspace:root', goalId),
   getBotWorkspaceInfo: (goalId: string) => ipcRenderer.invoke('botWorkspace:info', goalId),
   pickBotWorkspaceFiles: (goalId: string) => ipcRenderer.invoke('botWorkspace:pickFiles', goalId),
   openBotWorkspaceFolder: (goalId: string) => ipcRenderer.invoke('botWorkspace:openFolder', goalId),

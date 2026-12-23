@@ -9,6 +9,7 @@
  * 编译失败会让使用该词条的组件整块渲染不出来（主进程的 `t()` 会把它还原成 `@`）。
  */
 import botHistory from './bot-history'
+import botAutomation from './bot-automation'
 import { studioUiZhCN } from '@worldbase/creative-canvas/messages'
 
 const zhCN = {
@@ -1725,6 +1726,7 @@ const zhCN = {
       finish_task: '结束本轮执行'
     },
     botHistory,
+    botAutomation,
     botDesk: {
       enable: '启用',
       disable: '停用',
@@ -1747,9 +1749,23 @@ const zhCN = {
       report: "查看完整报告",
       past: "此前执行",
       search: "搜索执行记录",
-      createTitle: "想把什么事交给我？",
-      createIntro: "说说你想要的结果。我会安排好执行时间、触发条件和工作区，等你确认再开始。",
-      createPrompt: "比如，帮我盯着这个网页，价格有变就记下来，降价时提醒我…",
+      createTitle: "想让 Bot 持续帮你实现什么目标？",
+      createIntro: "告诉我想要的结果。我会和你定好行动、时间和验收方式，等你确认后再创建。",
+      createPrompt: "比如，每天复盘我的账号，调整选题，直到粉丝达到 1 万…",
+      clarifyPrompt: "补充任务要求、执行时间或希望收到的结果…",
+      revisePrompt: "想调整方案？直接告诉我需要改什么…",
+      draftHint: "Bot 尚未创建。可以继续补充，或先生成方案。",
+      draftPlan: "生成创建方案",
+      requestPlan: "请根据前面的需求，生成一份可供我确认的新 Bot 创建方案。",
+      needTask: "你希望新 Bot 完成什么任务？比如每天整理一份新闻摘要，或跟踪网页变化。告诉我想要的结果，我来拟定方案。",
+      basicPlan: "我按你的原话拟了一份草稿。请核对目标和时间，合适就点击「确认创建 Bot」。",
+      reviewCreation: "请核对下方方案，合适就点击「确认创建 Bot」。需要修改的地方可以直接告诉我。",
+      runOnCreate: "创建后立即执行一次",
+      createAndRun: "创建并立即执行",
+      invalidLaunchSchedule: "执行时间无效，请修改后再创建 Bot。",
+      invalidLaunchGoal: "请检查目标模式和指标，确保与勾选的设置一致。",
+      policyApproval: "勾选后会同步上方的目标模式。改选其他模式将取消这项申请。",
+      launchFailed: "Bot 已创建，首次执行未能启动。可点击「立即执行」重试。{error}",
       askPrompt: "问我进展，或直接说想改什么…",
       chatIntro: "想换个时间、跟踪网页变化，或让我用某个文件夹？直接告诉我就好。",
       send: "发送",
@@ -2188,6 +2204,23 @@ const zhCN = {
     codeSelectionReady: '已选择 {range}',
     insertCodeSelectionTag: '添加到聊天框',
     refresh: '刷新',
+    toolResult: {
+      lines: '第 {start}–{end} 行',
+      entries: '{count} 个目录项',
+      matches: '{count} 个匹配',
+      replacements: '替换了 {count} 处',
+      patches: '应用了 {count} 个补丁',
+      bytes: '写入 {count} 字节',
+      milliseconds: '{count} 毫秒'
+    },
+    commandDetails: {
+      command: '命令', copy: '复制命令', copyFailed: '复制失败，请手动选择命令',
+      cwd: '工作目录', id: '命令 ID', stdout: '标准输出', stderr: '标准错误',
+      background: '已转后台', stillRunning: '查询时运行中', timeout: '已超时',
+      noOutput: '无输出', exitCodeOnly: '此命令仅记录退出码',
+      partial: '仅显示部分输出', partialCommand: '命令已截断', resultFile: '完整记录',
+      stdoutFile: '标准输出文件', stderrFile: '标准错误文件'
+    },
     toolStatusCompleted: '已完成',
     toolStatusFailed: '失败',
     toolStatusRunning: '执行中',

@@ -1,5 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import type { BotRunOutputs } from '../../shared/long-term-goal-types.js'
+import { normalizeBotOutputs } from '../long-term-goals/bot-run-files.js'
 
 export type ScheduledTaskStatus = 'idle' | 'running' | 'retrying' | 'completed' | 'failed'
 export type ScheduledTaskRunStatus = 'running' | 'retrying' | 'completed' | 'failed'
@@ -64,6 +66,8 @@ export interface ScheduledTaskDefinition {
   title: string
   enabled: boolean
   hidden?: boolean
+  /** Hidden Bot task whose deadline must be checked at dispatch. */
+  fixedSchedule?: boolean
   createdBy: 'manual' | 'ai'
   prompt: string
   schedule: ScheduledTaskSchedule
@@ -82,13 +86,14 @@ export interface ScheduledTaskDefinition {
   lastReportId?: string | null
 }
 
-export interface ScheduledTaskRunReport {
+export interface ScheduledTaskRunReport extends BotRunOutputs {
   id: string
   taskId: string
   taskTitle: string
   trigger: ScheduledTaskTrigger
   status: ScheduledTaskRunStatus
   scheduledFor?: string | null
+  missedFixedSlot?: boolean
   startedAt: string
   finishedAt?: string | null
   attempt: number
@@ -273,6 +278,7 @@ function normalizeTask (value: unknown): ScheduledTaskDefinition | null {
     title,
     enabled: record.enabled !== false,
     hidden: record.hidden === true,
+    fixedSchedule: record.fixedSchedule === true || undefined,
     createdBy: record.createdBy === 'ai' ? 'ai' : 'manual',
     prompt,
     schedule,
@@ -342,6 +348,7 @@ function normalizeReport (value: unknown): ScheduledTaskRunReport | null {
     trigger: record.trigger === 'manual' ? 'manual' : 'schedule',
     status,
     scheduledFor: normalizeIsoDate(record.scheduledFor),
+    missedFixedSlot: record.missedFixedSlot === true || undefined,
     startedAt,
     finishedAt: normalizeIsoDate(record.finishedAt),
     attempt: Number.isFinite(Number(record.attempt)) && Number(record.attempt) > 0
@@ -351,6 +358,7 @@ function normalizeReport (value: unknown): ScheduledTaskRunReport | null {
     summary,
     resultText: normalizeString(record.resultText) || undefined,
     outputText: normalizeString(record.outputText) || undefined,
+    ...normalizeBotOutputs(record),
     thinkingText: normalizeString(record.thinkingText) || undefined,
     error: normalizeString(record.error) || undefined,
     progress: Array.isArray(record.progress)

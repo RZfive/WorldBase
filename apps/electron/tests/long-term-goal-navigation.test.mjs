@@ -369,6 +369,59 @@ test('confirming a goal only opens it while the same creation is still active', 
   assert.deepEqual(goals.longTermGoalSnapshot.value, snapshot('new'))
 })
 
+test('creation opens the exact first report after a fast run without a second start request', async t => {
+  const calls = []
+  const saved = { id: 'saved', status: 'active', openInterventions: [] }
+  const goals = goalFixture(t, {
+    streamLongTermGoalCreate: async id => ({ goal: { id }, changeSet: { id }, proposal: { title: id } }),
+    applyLongTermGoalCreation: async (...args) => {
+      calls.push(structuredClone(args))
+      return { ...saved, launchReportId: 'manual' }
+    },
+    runLongTermGoalNow: async () => { calls.push('duplicate') },
+    getLongTermGoalSnapshot: async id => ({
+      ...snapshot(id), goals: [saved],
+      runs: [
+        { id: 'other', goalId: id, status: 'running', scheduledReportId: 'timer' },
+        { id: 'first', goalId: id, status: 'completed', scheduledReportId: 'manual' }
+      ]
+    })
+  })
+  goals.startLongTermGoalCreation()
+  await goals.createLongTermGoal('plan')
+  const launch = reactive({ runNow: true, automationMode: 'scheduled', schedule: { kind: 'weekly', weekdays: [1, 3], timeOfDay: '09:00' } })
+  const started = goals.applyLongTermGoalCreation('plan', ['approved'], launch)
+  await goals.applyLongTermGoalCreation('plan', ['approved'], launch)
+  await started
+  assert.deepEqual(calls, [['plan', ['approved'], launch]])
+  assert.equal(goals.selectedLongTermGoalId.value, 'saved')
+  assert.equal(goals.goalAutoOpenRunId.value, 'first')
+  assert.equal(goals.longTermGoals.value.find(goal => goal.id === 'saved').launchReportId, undefined)
+})
+
+test('launch errors belong to the saved Bot and background confirmations never hijack another desk', async t => {
+  const hold = Promise.withResolvers()
+  const goals = goalFixture(t, {
+    streamLongTermGoalCreate: async id => ({ goal: { id }, changeSet: { id }, proposal: { title: id } }),
+    applyLongTermGoalCreation: async id => id === 'one' ? { id: 'saved', launchError: 'Busy' } : hold.promise
+  })
+  goals.startLongTermGoalCreation()
+  await goals.createLongTermGoal('one')
+  await goals.applyLongTermGoalCreation('one', [], { runNow: true })
+  assert.equal(goals.selectedLongTermGoalId.value, 'saved')
+  assert.equal(goals.botError.value, 'Busy')
+  assert.equal(goals.pendingCreationConfirm.value, null)
+  goals.startLongTermGoalCreation()
+  await goals.createLongTermGoal('two')
+  const joining = goals.applyLongTermGoalCreation('two', [], { runNow: true })
+  await goals.openLongTermGoal('b')
+  hold.resolve({ id: 'second', launchReportId: 'background' })
+  await joining
+  assert.equal(goals.selectedLongTermGoalId.value, 'b')
+  assert.equal(goals.goalAutoOpenRunId.value, null)
+  assert.equal(goals.botError.value, '')
+})
+
 test('a proposal finishing after a new draft starts stays with the original draft', async t => {
   const first = Promise.withResolvers()
   const second = Promise.withResolvers()
@@ -533,6 +586,24 @@ test('Bot creation keeps the same draft through revisions and starts fresh for a
   await goals.createLongTermGoal('unrelated')
   assert.equal(requests[2].options.draftGoalId, undefined)
   assert.equal(requests[2].options.selectedLocalAgentIds, undefined)
+})
+
+test('requesting a creation preview applies to only one turn of the owning draft', async t => {
+  const calls = []
+  const goals = goalFixture(t, {
+    streamLongTermGoalCreate: async (content, options) => {
+      calls.push(structuredClone(options))
+      return { goal: { id: 'draft' }, assistantTurn: { content: 'Reply' } }
+    }
+  })
+  goals.startLongTermGoalCreation()
+  await goals.createLongTermGoal('Make a news Bot')
+  await goals.createLongTermGoal('Draft it', { requestProposal: true, browserUseEnabled: false })
+  await goals.createLongTermGoal('Actually, let’s discuss the options')
+  assert.equal(calls[1].draftGoalId, 'draft')
+  assert.equal(calls[1].requestProposal, true)
+  assert.equal(calls[2].requestProposal, undefined)
+  assert.equal(calls[2].browserUseEnabled, false)
 })
 
 test('editing Bot settings sends a cloneable patch without stale runtime fields', async t => {

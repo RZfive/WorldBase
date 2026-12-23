@@ -7,48 +7,111 @@ use futures::{stream, StreamExt};
 use serde_json::Value;
 use std::sync::Arc;
 use worldbase_memory::Store;
-use worldbase_privacy::{Redactor, ReplyBuffer, Restorer};
+use worldbase_privacy::{has_masked_command_path, Redactor, ReplyBuffer, Restorer};
 use worldbase_providers::{
     ChatOptions, ChunkStream, ContentBlock, LlmMessage, LlmTool, Provider, StreamChunk,
 };
 
 const PLACEHOLDER_GUIDANCE: &str = "Copy each [WB_…] placeholder from this request verbatim, \
 including brackets, case and digits, in replies and local file paths (root_path, file_path, cwd). \
-The client restores these locally. Never guess, shorten, or substitute [redacted]. \
+The client restores these locally. Never guess, shorten, or replace them with generic masks. \
 Use cwd and relative paths instead of embedding placeholders in shell commands.\n\n";
 
 const UNRESOLVED_PATH: &str = "This path contains an invalid placeholder. Do not reuse it. \
-Use a relative path in the selected folder, or copy the exact path verbatim from the current \
-request or a successful directory listing. If unavailable, ask the user to select the folder.";
+Use relative paths in the selected folder or a verified cwd for run_shell_command. \
+In an idle terminal, check pwd before using relative paths. Never put placeholders in commands. \
+Copy paths verbatim from the current request or a successful directory listing. \
+If unavailable, ask the user to select the folder.";
+
+fn masked_command(name: &str, input: &Value) -> bool {
+    let masked = |value: &Value| value.as_str().is_some_and(has_masked_command_path);
+    match crate::permissions::canonical_tool_name(name) {
+        "write_active_terminal" => masked(&input["text"]),
+        "run_shell_command" => {
+            masked(&input["command"])
+                || masked(&input["program"])
+                || input["args"]
+                    .as_array()
+                    .is_some_and(|args| args.iter().any(masked))
+        }
+        _ => false,
+    }
+}
+
+// Reading the PTY or polling a previous write can bring back an old command
+// and its error. Preserve the real cwd and unrelated lines of the snapshot.
+fn omit_masked_terminal_lines(content: &mut String) {
+    if !content.contains('[') && !content.contains("WB_") {
+        return;
+    }
+    fn clean(text: &mut String) -> bool {
+        if !has_masked_command_path(text) {
+            return false;
+        }
+        *text = text
+            .split_inclusive('\n')
+            .map(|line| {
+                if has_masked_command_path(line) {
+                    "[Terminal line omitted: invalid path placeholder]\n"
+                } else {
+                    line
+                }
+            })
+            .collect();
+        true
+    }
+    if let Ok(mut snapshot) = serde_json::from_str::<Value>(content) {
+        let mut changed = false;
+        for field in ["/text", "/output/text"] {
+            if let Some(Value::String(text)) = snapshot.pointer_mut(field) {
+                changed |= clean(text);
+            }
+        }
+        if changed {
+            *content = snapshot.to_string();
+        }
+    } else {
+        clean(content);
+    }
+}
 
 /// Older clients could persist calls that passed a generic mask to the filesystem.
 /// Keep each call/result pair for protocol continuity without teaching the model
 /// to reuse the failed path on 'continue'. Only touch the provider's history copy.
 pub(crate) fn prepare_path_history(calls: &mut [ContentBlock], results: &mut [ContentBlock]) {
-    let mut failures = results
+    let mut replies = results
         .iter_mut()
         .filter_map(|block| match block {
             ContentBlock::ToolResult {
                 tool_use_id,
                 content,
-                is_error: true,
-            } => Some((tool_use_id.trim(), content)),
+                is_error,
+            } => Some((tool_use_id.trim(), (content, is_error))),
             _ => None,
         })
         .collect::<std::collections::HashMap<_, _>>();
-    if failures.is_empty() {
-        return;
-    }
     let empty = Restorer::default();
     for block in calls {
         if let ContentBlock::ToolUse {
             id, name, input, ..
         } = block
         {
-            if let Some(error) = failures.remove(id.trim()) {
-                if !restore_tool(&empty, name, input) {
+            if let Some((content, is_error)) = replies.remove(id.trim()) {
+                // A successful PTY write says nothing about the shell's exit status.
+                let invalid = if *is_error {
+                    !restore_tool(&empty, name, input)
+                } else {
+                    masked_command(name, input)
+                };
+                if invalid {
                     *input = serde_json::json!({});
-                    *error = UNRESOLVED_PATH.into();
+                    *content = UNRESOLVED_PATH.into();
+                    *is_error = true;
+                } else if matches!(
+                    name.as_str(),
+                    "read_active_terminal" | "write_active_terminal"
+                ) {
+                    omit_masked_terminal_lines(content);
                 }
             }
         }
@@ -83,6 +146,57 @@ pub(crate) fn path_correction(message: &LlmMessage) -> Option<LlmMessage> {
 struct GuardedProvider {
     store: Arc<Store>,
     inner: Arc<dyn Provider>,
+}
+
+// Report the first text field containing the literal marker, without keeping
+// a copy of the prompt. Its presence alone does not prove the model copied it.
+fn literal_mask_location(
+    system: Option<&str>,
+    tail: Option<&str>,
+    messages: &[LlmMessage],
+) -> &'static str {
+    fn marked(text: &str) -> bool {
+        text.contains("[redacted]")
+    }
+    fn marked_arg(value: &Value) -> bool {
+        match value {
+            Value::String(s) => marked(s),
+            Value::Array(items) => items.iter().any(marked_arg),
+            Value::Object(items) => items.values().any(marked_arg),
+            _ => false,
+        }
+    }
+    if system.is_some_and(marked) || tail.is_some_and(marked) {
+        return "system";
+    }
+    for message in messages {
+        for block in &message.content {
+            match block {
+                ContentBlock::ToolResult { content, .. } if marked(content) => {
+                    return "tool_result"
+                }
+                ContentBlock::ToolUse {
+                    input, raw_input, ..
+                } if marked_arg(input) || raw_input.as_deref().is_some_and(marked) => {
+                    return "tool_args"
+                }
+                ContentBlock::Text { text } if marked(text) => {
+                    return match message.role {
+                        worldbase_providers::LlmRole::User => "user",
+                        worldbase_providers::LlmRole::Assistant => "assistant",
+                    }
+                }
+                ContentBlock::OpenAiReasoning { text }
+                | ContentBlock::Thinking { thinking: text, .. }
+                    if marked(text) =>
+                {
+                    return "reasoning"
+                }
+                _ => {}
+            }
+        }
+    }
+    "none"
 }
 
 impl Hub {
@@ -140,11 +254,16 @@ impl Provider for GuardedProvider {
                 .to_mut()
                 .insert_str(0, PLACEHOLDER_GUIDANCE);
         }
+        let prior_mask = literal_mask_location(
+            system.as_deref(),
+            options.dynamic_system_suffix.as_deref(),
+            &messages,
+        );
         let stream = self
             .inner
             .chat_stream(system.as_deref(), messages, tools, max_tokens, options)
             .await?;
-        Ok(restore_response(stream, restore))
+        Ok(restore_response(stream, restore, prior_mask))
     }
 }
 
@@ -208,7 +327,10 @@ fn restore_tool(restore: &Restorer, name: &str, input: &mut Value) -> bool {
             _ => true,
         }
     }
-    let fields: &[&str] = match name {
+    if masked_command(name, input) {
+        return false;
+    }
+    let fields: &[&str] = match crate::permissions::canonical_tool_name(name) {
         "finish_task" | "ask_user" => {
             display(restore, input);
             return true;
@@ -246,11 +368,7 @@ fn restore_tool(restore: &Restorer, name: &str, input: &mut Value) -> bool {
         | "grep_workspace"
         | "glob_search"
         | "grep_search" => &["dir_path"],
-        "run_shell_command"
-        | "run_workspace_command"
-        | "run_project_command"
-        | "execute_command"
-        | "local_run_command" => &["cwd"],
+        "run_shell_command" => &["cwd"],
         "coding_project" => &["file_path", "dir_path"],
         "coding_verify" => &["changed_files", "files"],
         "coding_apply" => {
@@ -270,7 +388,14 @@ fn restore_tool(restore: &Restorer, name: &str, input: &mut Value) -> bool {
         .all(|key| input.get_mut(*key).is_none_or(|v| path(restore, v)))
 }
 
-fn restore_completed(restore: &Restorer, assistant: &mut LlmMessage) {
+fn restore_completed(
+    restore: Option<&Restorer>,
+    assistant: &mut LlmMessage,
+    prior_mask: &'static str,
+) {
+    let empty = Restorer::default();
+    let local_substitutions = restore.is_some();
+    let restore = restore.unwrap_or(&empty);
     for block in &mut assistant.content {
         match block {
             ContentBlock::Text { text } | ContentBlock::OpenAiReasoning { text } => {
@@ -285,6 +410,7 @@ fn restore_completed(restore: &Restorer, assistant: &mut LlmMessage) {
             } if input_error.is_none() => {
                 if !restore_tool(restore, name, input) {
                     // Never publish a partial expansion or forward it to a host.
+                    tracing::warn!(tool = %name, local_substitutions, prior_mask, "blocked unresolved path in provider tool call");
                     *input = serde_json::json!({});
                     *input_error = Some(UNRESOLVED_PATH.into());
                 }
@@ -295,14 +421,17 @@ fn restore_completed(restore: &Restorer, assistant: &mut LlmMessage) {
     }
 }
 
-fn restore_response(stream: ChunkStream, restore: Option<Restorer>) -> ChunkStream {
+fn restore_response(
+    stream: ChunkStream,
+    restore: Option<Restorer>,
+    prior_mask: &'static str,
+) -> ChunkStream {
     let Some(restore) = restore else {
         // Even a relay with no client-side substitutions can emit a generic mask.
-        let empty = Restorer::default();
         return stream
             .map(move |mut chunk| {
                 if let Ok(StreamChunk::Completed { assistant, .. }) = &mut chunk {
-                    restore_completed(&empty, assistant);
+                    restore_completed(None, assistant, prior_mask);
                 }
                 chunk
             })
@@ -334,7 +463,7 @@ fn restore_response(stream: ChunkStream, restore: Option<Restorer>) -> ChunkStre
                         output.push(Ok(StreamChunk::TextDelta(text)));
                     }
                     if let Ok(StreamChunk::Completed { assistant, .. }) = &mut end {
-                        restore_completed(&restore, assistant);
+                        restore_completed(Some(&restore), assistant, prior_mask);
                     }
                     output.push(end);
                 }
@@ -479,6 +608,84 @@ mod tests {
     }
 
     #[test]
+    fn mask_diagnostic_identifies_the_context_field_without_returning_its_value() {
+        let command = "cd /Users/test/[redacted]";
+        let msg = LlmMessage::text(LlmRole::User, command);
+        assert_eq!(literal_mask_location(None, None, &[]), "none");
+        assert_eq!(literal_mask_location(None, Some(command), &[]), "system");
+        assert_eq!(literal_mask_location(None, None, &[msg]), "user");
+        let call = LlmMessage {
+            role: LlmRole::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "old".into(),
+                name: "execute_command".into(),
+                input: json!({"args":["-c",command]}),
+                raw_input: None,
+                input_error: None,
+            }],
+        };
+        assert_eq!(literal_mask_location(None, None, &[call]), "tool_args");
+    }
+
+    #[test]
+    fn command_text_never_expands_aliases_even_when_cwd_can_be_restored() {
+        let path = "/Users/13800138000/repo";
+        let mut alias = path.to_owned();
+        let mut mask = Redactor::for_chat();
+        assert!(mask.mask(&mut alias));
+        let restore = mask.into_restorer().unwrap();
+        let mut safe = json!({"cwd":alias, "command":"pwd && ls ./src"});
+        assert!(restore_tool(&restore, "run_shell_command", &mut safe));
+        assert_eq!(safe, json!({"cwd":path, "command":"pwd && ls ./src"}));
+        for (name, mut input) in [
+            (
+                "write_active_terminal",
+                json!({"execute":false, "text":format!("cd {alias}")}),
+            ),
+            (
+                "run_shell_command",
+                json!({"cwd":alias, "command":format!("cat {alias}/notes")}),
+            ),
+            (
+                "run_workspace_command",
+                json!({"command":"cd /tmp/[redacted]"}),
+            ),
+            (
+                "run_project_command",
+                json!({"command":"cat ./[REDACTED_email]"}),
+            ),
+            ("local_run_command", json!({"command":"cd [redacted]"})),
+            (
+                "execute_command",
+                json!({"program":"sh","args":["-c", "cd /tmp/[redacted]"]}),
+            ),
+        ] {
+            let original = input.clone();
+            assert!(!restore_tool(&restore, name, &mut input), "{name}");
+            assert_eq!(input, original);
+        }
+        for mut poll in [json!({}), json!({"text":""}), json!({"text":null})] {
+            assert!(restore_tool(&restore, "write_active_terminal", &mut poll));
+        }
+    }
+
+    #[test]
+    fn polling_omits_only_masked_echo_lines_from_the_provider_copy() {
+        let mut content = json!({"ok":true,"output":{
+            "cwd":"/Users/test",
+            "text":"pwd\n/Users/test\ncd /Users/test/[redacted]\nToken: [redacted]\nmore output"
+        }})
+        .to_string();
+        omit_masked_terminal_lines(&mut content);
+        let output = &serde_json::from_str::<Value>(&content).unwrap()["output"];
+        assert_eq!(output["cwd"], "/Users/test");
+        let text = output["text"].as_str().unwrap();
+        assert!(!text.contains("cd /Users/test"));
+        assert!(text.starts_with("pwd\n/Users/test\n"));
+        assert!(text.ends_with("Token: [redacted]\nmore output"));
+    }
+
+    #[test]
     fn only_local_paths_and_display_text_are_restored_before_dispatch() {
         let original = "/Users/me@example.org/project";
         let mut path = original.to_string();
@@ -518,7 +725,7 @@ mod tests {
                 input_error: None,
             });
         }
-        restore_completed(&mask.into_restorer().unwrap(), &mut assistant);
+        restore_completed(mask.into_restorer().as_ref(), &mut assistant, "none");
         let calls = assistant.tool_uses();
         assert_eq!(calls[0].2["root_path"], original);
         assert_eq!(calls[0].2["active_file_path"], format!("{original}/test"));
@@ -564,7 +771,7 @@ mod tests {
             }),
         ])
         .boxed();
-        let mut stream = restore_response(stream, mask.into_restorer());
+        let mut stream = restore_response(stream, mask.into_restorer(), "none");
         assert!(
             matches!(stream.next().await.unwrap().unwrap(), StreamChunk::TextDelta(text) if text == "hello@example.org")
         );

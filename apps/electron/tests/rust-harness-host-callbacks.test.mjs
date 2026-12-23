@@ -2325,6 +2325,58 @@ test('Rust reasoning fallback reaches Electron as progress without altering the 
   assert.equal(events.at(-1).message.content, 'OK')
 })
 
+test('Rust tool introductions arrive once before each batch with or without streaming', async () => {
+  const client = {
+    ...createNativeToolClient(),
+    async chatStream (id, _conversation, _text, _options, onFrame) {
+      const call = callId => onFrame({ kind: 'tool_call', name: 'read_file', callId })
+      onFrame({ kind: 'assistant_message', content: '先核对两个文件。' })
+      call('first')
+      call('parallel')
+      onFrame({ kind: 'delta', text: '再查配置。' })
+      onFrame({ kind: 'assistant_message', content: '再查配置。' })
+      call('streamed')
+      onFrame({ kind: 'delta', text: '最后' })
+      onFrame({ kind: 'assistant_message', content: '最后核对结果。' })
+      call('partial')
+      onFrame({ kind: 'assistant_message', content: '核对完成。' })
+      onFrame({ kind: 'done' })
+      return { streamId: id }
+    }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const events = []
+  for await (const event of engine.chatStream([{ role: 'user', content: '核对文件' }])) events.push(event)
+  assert.deepEqual(events.map(event => event.content ?? event.callId ?? event.type), [
+    '先核对两个文件。', 'first', 'parallel', '再查配置。', 'streamed', '最后', '核对结果。', 'partial', 'done'
+  ])
+  assert.equal(events.at(-1).message.content, '核对完成。')
+})
+
+test('Rust tool introductions cannot leak across retries, steering or into a delta-only answer', async () => {
+  const client = {
+    ...createNativeToolClient(),
+    async chatStream (id, _conversation, _text, _options, onFrame) {
+      for (const kind of ['reset', 'steered']) {
+        onFrame({ kind: 'assistant_message', content: 'discarded' })
+        onFrame({ kind, content: 'correction' })
+        onFrame({ kind: 'tool_call', name: 'read_file', callId: kind })
+      }
+      onFrame({ kind: 'assistant_message', content: '先查文件。' })
+      onFrame({ kind: 'tool_call', name: 'read_file', callId: 'read' })
+      onFrame({ kind: 'reset' })
+      onFrame({ kind: 'delta', text: '完成。' })
+      onFrame({ kind: 'done' })
+      return { streamId: id }
+    }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const events = []
+  for await (const event of engine.chatStream([{ role: 'user', content: 'retry' }])) events.push(event)
+  assert.deepEqual(events.filter(e => e.type === 'token').map(e => e.content), ['先查文件。', '完成。'])
+  assert.equal(events.at(-1).message.content, '完成。')
+})
+
 test('Rust facade forwards reset frames as the Node stream reset event', async () => {
   const client = {
     ...createNativeToolClient(),
@@ -2902,11 +2954,13 @@ test('image handoff wakes the native queue while chat receives only the local re
   })
 })
 
-test('the full Windows elevation prompt stays out of permission progress', async () => {
+test('literal commands and the full Windows elevation prompt stay out of permission progress', async () => {
   const client = {
     ...createNativeToolClient(),
     async chatStream (_sessionId, _conversationId, _text, _options, onFrame) {
       onFrame({ kind: 'permission_request', toolName: 'run_shell_command', windowsElevation: true, argsSummary: 'PRIVATE_COMMAND' })
+      onFrame({ kind: 'permission_request', toolName: 'run_shell_command', argsSummary: 'PRIVATE_COMMAND' })
+      onFrame({ kind: 'permission_request', toolName: 'get_command_status', argsSummary: 'PRIVATE_COMMAND' })
       onFrame({ kind: 'done', stopReason: 'completed' })
       return { streamId: 'elevation' }
     }
@@ -3225,6 +3279,29 @@ test('abort releases a stalled harness without waiting for a start or terminal f
     assert.deepEqual(progress, [])
     assert.deepEqual(stopped, stall === 'start' ? [] : [stall])
   }
+})
+
+test('execution observers see tool frames only inside their own host request', async () => {
+  const name = 'read_current_page'
+  const content = '{"page":{"text":"PRIVATE_OBSERVATION 777"}}'
+  const client = {
+    ...createNativeToolClient(),
+    async chatStream (id, _conversation, _text, options, onFrame) {
+      assert.equal(options.observeToolResult, undefined)
+      onFrame({ kind: 'tool_result', name, content })
+      onFrame({ kind: 'tool_result', name, content: 'timeout', isError: true })
+      onFrame({ kind: 'done' })
+      return { streamId: id }
+    }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const observed = []
+  const events = []
+  for (const options of [{ observeToolResult: (...args) => observed.push(args) }, {}]) {
+    for await (const event of engine.chatStream([{ role: 'user', content: 'check' }], undefined, options)) events.push(event)
+  }
+  assert.deepEqual(observed, [[name, content, false], [name, 'timeout', true]])
+  assert.doesNotMatch(JSON.stringify(events), /PRIVATE_OBSERVATION/)
 })
 
 test('failed Bot tools reach the scheduler as tool_end errors', async () => {
@@ -3830,6 +3907,7 @@ test('native app server delegates through the Electron stream and only the paren
 }, async t => {
   const { createServer } = await import('node:http')
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-subagent-'))
+  const intro = '我会先分派记录任务，再核对写入结果。'
   const calls = []
   const questions = []
   const controller = new AbortController()
@@ -3850,7 +3928,8 @@ test('native app server delegates through the Electron stream and only the paren
     const { messages, tools = [] } = JSON.parse(body)
     const user = messages.find(m => m.role === 'user')?.content
     const hasTool = messages.some(m => m.role === 'tool')
-    calls.push({ user, hasTool, names: tools.map(tool => tool.function.name) })
+    const hasProgress = messages.some(m => m.role === 'system' && m.content.includes('## Progress during tool work'))
+    calls.push({ user, hasTool, hasProgress, names: tools.map(tool => tool.function.name) })
     const invoke = (id, name, args) => ({
       tool_calls: [{ index: 0, type: 'function', id, function: { name, arguments: JSON.stringify(args) } }]
     })
@@ -3867,6 +3946,7 @@ test('native app server delegates through the Electron stream and only the paren
         { description: 'Interrupt', prompt: 'wait for stop' },
         { description: 'Write note', prompt: 'write a note' }
       ] })
+      delta.content = intro
     } else if (user === 'write a note' && !hasTool) {
       delta = invoke('write-note', 'doc_write', { path: 'notes.md', kind: 'markdown', content: 'reviewed' })
     } else {
@@ -3904,6 +3984,8 @@ test('native app server delegates through the Electron stream and only the paren
   }
   const children = events.filter(e => e.type === 'subagent_update')
   assert.ok(calls[0].names.includes('spawn_subagents'))
+  assert.equal(calls[0].hasProgress, true)
+  assert.equal(calls.find(call => call.user === 'write a note').hasProgress, false)
   assert.ok(stopped)
   assert.ok(children.every(e => e.callId === 'batch' && Number.isInteger(e.seq)))
   assert.ok(!calls.find(call => call.user === 'write a note').names.includes('ask_user'))
@@ -3915,7 +3997,8 @@ test('native app server delegates through the Electron stream and only the paren
     ['cancelled', undefined], ['completed', '## 任务小结\n\nconfirmed']
   ])
   assert.deepEqual(questions, [])
-  assert.deepEqual(events.filter(e => e.type === 'token').map(e => e.content), ['## 任务小结\n\nsynthesis'])
+  assert.deepEqual(events.filter(e => e.type === 'token' || e.type === 'tool_start')
+    .map(e => e.content ?? e.name), [intro, 'spawn_subagents', '## 任务小结\n\nsynthesis'])
   assert.equal(events.at(-1).message.content, '## 任务小结\n\nsynthesis')
   assert.equal(client.subagents.size, 0)
 })

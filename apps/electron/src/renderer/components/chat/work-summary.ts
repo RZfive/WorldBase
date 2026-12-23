@@ -1,6 +1,6 @@
 import type { WorkBurstBlock, WorkBurstEntry } from './message-segments'
 import type { WorkGroupToolCounts } from './message-utils'
-import { getToolCategory, type ToolCategory } from './tool-labels'
+import { getToolCategory, toolRunStatus, type ToolCategory } from './tool-labels'
 
 type FileResult = Extract<WorkBurstBlock, { kind: 'file_preview' }>
 type WorkStep = Exclude<WorkBurstBlock, FileResult>
@@ -25,6 +25,7 @@ export function summarizeWork (entries: WorkBurstEntry[]) {
   let latest: WorkStep | undefined
   let startedAt: number | undefined
   let endedAt: number | undefined
+  let stopped = 0
 
   for (const [index, { block, blockIndex }] of entries.entries()) {
     // A preview is a result, not another invocation. Keep the latest version
@@ -46,9 +47,10 @@ export function summarizeWork (entries: WorkBurstEntry[]) {
     if (hasWebResult(block, entries[index + 1]?.block)) continue
     visible.push(entry)
     latest = block
-    const status = block.kind === 'tool' ? block.toolRun.status
+    const status = block.kind === 'tool' ? toolRunStatus(block.toolRun)
       : block.kind === 'web_fetch' && !block.result.ok ? 'failed' : 'completed'
-    counts[status]++
+    if (status === 'neutral') stopped++
+    else counts[status]++
     if (status === 'failed') failures.push(entry)
     if (status === 'running') current = block
     const category = block.kind === 'tool' ? getToolCategory(block.toolRun.name) : 'web'
@@ -57,6 +59,6 @@ export function summarizeWork (entries: WorkBurstEntry[]) {
 
   return {
     visible, failures, files: [...files.values()], counts, categories, current, latest, startedAt, endedAt,
-    total: counts.running + counts.failed + counts.completed
+    stopped, total: counts.running + counts.failed + counts.completed + stopped
   }
 }

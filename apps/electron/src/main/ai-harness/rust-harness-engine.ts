@@ -1,5 +1,6 @@
 import { isSubagentProgress, subagentRoot } from '../../shared/subagents.js'
 import { generatedMediaKind } from '../../shared/generated-media.js'
+import { commandTools, commandStatusTools } from '../../shared/tool-run-details.js'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { USER_ABORT_MESSAGE, waitWithAbort } from './abort-utils.js'
@@ -166,6 +167,7 @@ export class RustHarnessEngine implements AIHarness {
     // deltas emitted by the failed attempt must not leak into the next turn.
     let checkpointAssistantText = ''
     let checkpointAssistantContent: MessageContent = ''
+    let pendingToolText = ''
     let streamError: Error | null = null
     let streamWasAborted = false
     let nativeSideEffects = Promise.resolve()
@@ -200,16 +202,25 @@ export class RustHarnessEngine implements AIHarness {
         }
         return
       }
-      if (frame.kind === 'steered') {
-        // Retries and the final answer now belong to the next assistant bubble.
+      if (frame.kind === 'steered' || frame.kind === 'tool_call') {
+        // Some providers only return a completed message. Once a tool follows,
+        // publish any unstreamed text before the first call in its batch.
+        if (frame.kind === 'tool_call' && pendingToolText.trim()) {
+          emit({ type: 'token', content: pendingToolText })
+        }
+        pendingToolText = ''
+        // A retry or a delta-only final answer belongs to the next turn.
         assistantText = checkpointAssistantText = ''
         assistantContent = checkpointAssistantContent = ''
       }
       if (frame.kind === 'delta' && typeof frame.text === 'string') {
+        pendingToolText = ''
         assistantText += frame.text
         assistantContent = assistantText
       }
       if (frame.kind === 'assistant_message' && typeof frame.content === 'string') {
+        const streamed = assistantText.slice(checkpointAssistantText.length)
+        pendingToolText = frame.content.startsWith(streamed) ? frame.content.slice(streamed.length) : ''
         assistantText = frame.content
         const parts = normalizeAssistantParts(frame.parts)
         assistantContent = parts.length > 0 ? parts : assistantText
@@ -217,6 +228,7 @@ export class RustHarnessEngine implements AIHarness {
         checkpointAssistantContent = assistantContent
       }
       if (frame.kind === 'reset') {
+        pendingToolText = ''
         assistantText = checkpointAssistantText
         assistantContent = checkpointAssistantContent
       }
@@ -247,6 +259,7 @@ export class RustHarnessEngine implements AIHarness {
           emit({ type: 'coding_status', status: codingStatus })
         }
       }
+      if (frame.kind === 'tool_result') options?.observeToolResult?.(stringValue(frame.name), frame.content, frame.isError === true)
       const resultId = frame.kind === 'tool_result' && typeof frame.call_id === 'string' ? frame.call_id : undefined
       const projectId = resultId !== undefined ? pendingProjectIds.get(resultId) : undefined
       if (resultId !== undefined) pendingProjectIds.delete(resultId)
@@ -1165,6 +1178,7 @@ function frameToStreamEvent (frame: RustEventFrame, assistantContent: MessageCon
     case 'permission_request':
       // The authorization card already records the safe action title in the
       // active tool's progress. Older app-servers also send literal input here.
+      if (commandTools.includes(stringValue(frame.toolName).toLowerCase()) || commandStatusTools.includes(stringValue(frame.toolName))) return null
       if (frame.windowsElevation === true || isComputerTool(frame.toolName) || generatedMediaKind(stringValue(frame.toolName))) return null
       return {
         type: 'progress',

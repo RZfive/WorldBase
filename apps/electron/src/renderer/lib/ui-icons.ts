@@ -1,7 +1,7 @@
 import { superellipseIcon } from './superellipse-icon'
 import type { FunctionalComponent } from 'vue'
 import {
-  Ellipsis, PanelRight, Pause, ArrowUp, ListTree,
+  Ellipsis, PanelRight, Pause, ArrowUp, ListTree, Plus,
   ArrowDownToLine, ArrowUpFromLine, ArrowUpRight, ArrowLeft, ArrowRight, X, Bell, BookOpen, Bot, Box,
   Brain, Brush, CalendarClock, Cat, Check, ChevronRight, CircleAlert,
   CircleCheck, CircleHelp, CircleUserRound, CircleX, ClipboardList, Clock,
@@ -26,7 +26,7 @@ const BASE_UI_ICONS = {
   globe: Globe, hammer: Hammer, headphones: Headphones, hourglass: Hourglass, image: Image, info: Info,
   laptop: Laptop, layers: Layers, link: Link2, message: MessageSquare, 'message-plus': MessageSquarePlus, moon: Moon,
   package: Package, palette: Palette, paperclip: Paperclip, paw: PawPrint,
-  pencil: Pencil, pin: Pin, play: Play, plug: Plug, puzzle: Puzzle,
+  pencil: Pencil, pin: Pin, play: Play, plug: Plug, plus: Plus, puzzle: Puzzle,
   redo: Redo2, refresh: RefreshCw, rocket: Rocket, scissors: Scissors, search: Search,
   settings: Settings, shield: Shield, skull: Skull, smile: Smile,
   sparkles: Sparkles, stop: Square, sun: Sun, table: Table, target: Target,

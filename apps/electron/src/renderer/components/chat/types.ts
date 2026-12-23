@@ -1,3 +1,4 @@
+import type { ToolRunDetails } from '../../../shared/tool-run-details.js'
 import type { SubagentTask } from '../../../shared/subagents.js'
 import type { GeneratedMedia } from '../../../shared/generated-media.js'
 import type { AgentGroupDirectReply, AgentGroupProgressSnapshot, AgentGroupTranscript, AgentGroupUserInjection, AgentSidechatSession, AuthRequestPayload, RoomReplyStatus, SharedBoardSnapshot } from '../../../shared/agent-workspace-types.js'
@@ -24,7 +25,7 @@ export interface TodoItem {
   status: TodoStatus
 }
 
-export interface ToolRun {
+export interface ToolRun extends ToolRunDetails {
   subagents?: SubagentTask[]
   media?: GeneratedMedia[]
   id: string

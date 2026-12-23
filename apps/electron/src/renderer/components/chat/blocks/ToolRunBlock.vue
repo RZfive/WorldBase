@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { commandStatusTools } from '../../../../shared/tool-run-details.js'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import type { ChatMessageBlock } from '../types'
-import { describeTool } from '../tool-labels'
+import { describeResult, describeTool, toolRunStatus } from '../tool-labels'
 import { translateProgressEntry } from '../progress-i18n'
+import CommandDetails from './CommandDetails.vue'
 import ExecutionDisclosure from './ExecutionDisclosure.vue'
 import { useWorkElapsed } from './useWorkElapsed'
 
 const props = defineProps<{
   block: Extract<ChatMessageBlock, { kind: 'tool' }>
   stopped?: boolean
+  grouped?: boolean
 }>()
 const expanded = defineModel<boolean>('expanded', { default: false })
 const emit = defineEmits<{
@@ -21,17 +24,50 @@ const { t } = useI18n()
 const run = computed(() => props.block.toolRun)
 const label = computed(() => describeTool(run.value, t))
 const icons = { read: 'document', edit: 'pencil', run: 'code', search: 'search', web: 'globe', other: 'wrench' }
-const status = computed(() => props.stopped && run.value.status === 'running' ? 'neutral' : run.value.status)
+const command = computed(() => run.value.command)
+const status = computed(() => {
+  const state = toolRunStatus(run.value)
+  if ((props.stopped && state === 'running') || command.value?.state === 'running') return 'neutral'
+  return state
+})
 const elapsed = useWorkElapsed(() => ({
   startedAt: run.value.startedAt, endedAt: run.value.endedAt, running: status.value === 'running'
 }))
 const statusLabel = computed(() => {
+  if (command.value?.state === 'running') {
+    return t(commandStatusTools.includes(run.value.name) ? 'chatUi.commandDetails.stillRunning' : 'chatUi.commandDetails.background')
+  }
+  if (command.value?.state === 'timed_out') return t('chatUi.commandDetails.timeout')
   switch (status.value) {
     case 'running': return t('chatUi.toolStatusRunning')
     case 'completed': return t('chatUi.toolStatusCompleted')
     case 'failed': return t('chatUi.toolStatusFailed')
     default: return t('chatUi.toolStageStopped')
   }
+})
+const duration = computed(() => {
+  const { startedAt, endedAt } = run.value
+  if (startedAt != null && endedAt != null && endedAt > startedAt && endedAt - startedAt < 1000) {
+    return t('chatUi.toolResult.milliseconds', { count: endedAt - startedAt })
+  }
+  return elapsed.value
+})
+const result = computed(() => describeResult(run.value.stats, t))
+const hint = computed(() => {
+  if (!props.grouped || expanded.value) return ''
+  const cmd = command.value
+  const last = run.value.progress.at(-1)
+  if (cmd) {
+    const exit = cmd.exitCode == null ? '' : t('chatUi.progressDetailExitCode', { code: cmd.exitCode })
+    const diagnostic = status.value === 'failed' && (cmd.stderr?.trim().split('\n', 1)[0] || cmd.error || last?.detail)
+    return [exit, diagnostic || cmd.cwd].filter(Boolean).join(' · ').slice(0, 200)
+  }
+  if (result.value) return result.value
+  if (!last || last.stage === 'permission') return ''
+  const { stage, detail } = translateProgressEntry(last, t)
+  const text = detail || stage
+  if (!text || text.startsWith('{') || text === statusLabel.value || label.value.target.includes(text) || label.value.action === text) return ''
+  return text.slice(0, 180).replace(/\s+/g, ' ')
 })
 
 // Older runs may only have a display summary. Never open a truncated path,
@@ -62,15 +98,16 @@ const history = computed(() => failure.value ? steps.value.slice(0, -1) : steps.
     :title="label.action"
     :icon="status === 'failed' ? 'alert' : icons[label.category]"
     :detail="label.target"
+    :hint="hint"
     :path-detail="label.category === 'read' || label.category === 'edit'"
     :file-path="openableFilePath"
     :status="status"
     @open-file-path="emit('openFilePath', $event)"
   >
     <template #meta>
-      <span class="run-state" :class="status">
-        <span :class="{ 'sr-only': status === 'completed' }">{{ statusLabel }}</span>
-        <span v-if="elapsed" class="run-duration">{{ elapsed }}</span>
+      <span class="run-state" :class="status" :title="statusLabel">
+        <span class="run-status">{{ statusLabel }}</span>
+        <span v-if="duration" class="run-duration">{{ duration }}</span>
       </span>
     </template>
     <div class="tool-run-details">
@@ -78,9 +115,11 @@ const history = computed(() => failure.value ? steps.value.slice(0, -1) : steps.
         <strong><UiIconText :text="failure.stage" /></strong>
         <div v-if="failure.detail" class="tool-output">{{ failure.detail }}</div>
       </div>
-      <div class="tool-identity">
+      <CommandDetails v-if="command" :command="command" />
+      <div v-else class="tool-identity">
         <code>{{ run.name }}</code>
         <span v-if="label.target" class="tool-target">{{ label.target }}</span>
+        <span v-if="result">{{ result }}</span>
       </div>
       <div v-for="(step, index) in history" :key="index" class="tool-step">
         <UiIconText :text="step.stage" />
@@ -95,25 +134,30 @@ const history = computed(() => failure.value ? steps.value.slice(0, -1) : steps.
 
 .tool-run { container-type: inline-size; }
 .run-state {
+  grid-column: 4;
   flex: none;
+  min-width: 0;
+  max-width: 48cqi;
   margin-left: auto;
   display: inline-flex;
   gap: 8px;
   white-space: nowrap;
   font-size: var(--text-ui-caption);
 }
+.run-status { overflow: hidden; text-overflow: ellipsis; }
 .run-state.running { color: var(--app-accent-strong); }
 .run-state.failed { color: var(--app-danger); font-weight: 500; }
 .run-duration { color: var(--app-text-muted); font-weight: 400; }
 .tool-run.tool-group .run-state { margin-left: 0; }
-.tool-run.tool-group .run-state.completed:has(.run-duration) { margin-left: 3px; }
-@container (max-width: 300px) {
+@container (max-width: 380px) {
   .run-duration { display: none; }
-  .tool-run > :deep(.execution-summary > .execution-title) { max-width: min(65%, 100% - 100px); }
+  .tool-run > :deep(.execution-summary) { column-gap: 5px; padding-inline: 4px; }
+  .tool-run > :deep(.execution-summary:not(.with-hint) > .execution-title) { max-width: 38%; }
 }
 
 .tool-run-details {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   max-height: min(48vh, 360px);
   overflow: auto;

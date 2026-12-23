@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { botSettings } from '../src/renderer/components/chat/panel/bot-settings.ts'
+import { DEFAULT_LOCALE, messages } from '../src/locales/index.ts'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 
 const Panel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/LongTermGoalPanel.vue', import.meta.url))
@@ -101,6 +102,40 @@ test('Bot creation forwards selected capabilities, including an explicitly disab
   const resumed = fixture.mount(Panel, { ...props, creationSettings, createConversationHistory: [{ role: 'user', content: 'Track releases' }] })
   resumed.state.sendDialogMessage('Check daily')
   assert.deepEqual(messages[1], ['Check daily', messages[0][1]])
+})
+
+test('Bot setup keeps creation guidance through clarification and review and offers a plan only on completed draft replies', t => {
+  const labels = messages[DEFAULT_LOCALE].chatUi.botDesk
+  const sends = []
+  const { props, state } = rendererFixture(t).mount(Panel, {
+    goal: null, snapshot: null, saveSettings, creationSettings: { browserUseEnabled: false },
+    onCreate: (...args) => sends.push(structuredClone(args))
+  })
+  assert.equal(state.creationPrompt, labels.createPrompt)
+  state.requestCreationPlan()
+  const reply = { role: 'assistant', content: 'What time?', blocks: [{ kind: 'content', content: 'What time?' }] }
+  props.createConversationHistory = [{ role: 'user', content: 'Daily brief' }, reply]
+  assert.equal(state.creationPrompt, labels.clarifyPrompt)
+  assert.equal(state.canRequestPlan, true)
+  props.streamingCreate = { message: {}, userContent: 'Update' }
+  state.requestCreationPlan()
+  props.streamingCreate = null
+  state.requestCreationPlan()
+  assert.equal(sends.length, 1)
+  assert.equal(sends[0][0], labels.requestPlan)
+  assert.equal(sends[0][1].requestProposal, true)
+  assert.equal(sends[0][1].browserUseEnabled, false)
+  props.pendingCreationConfirm = { changeSet: { id: 'proposal' } }
+  assert.equal(state.creationPrompt, labels.revisePrompt)
+  state.requestCreationPlan()
+  props.pendingCreationConfirm = null
+  props.createConversationHistory = [{ ...reply, blocks: [...reply.blocks, { kind: 'error' }] }]
+  state.requestCreationPlan()
+  props.createConversationHistory = [reply]
+  props.goal = goal
+  assert.equal(state.creationPrompt, undefined)
+  state.requestCreationPlan()
+  assert.equal(sends.length, 1)
 })
 
 const Feed = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/BotActivityFeed.vue', import.meta.url))
@@ -248,6 +283,111 @@ test('choosing a folder prepares a removable path, never saves settings or sends
 })
 
 const Confirmation = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/GoalCreationConfirmCard.vue', import.meta.url))
+test('creation card validates edited timing, separates run-now from approvals and resets choices on revision', async t => {
+  const schedule = { kind: 'daily', timeOfDay: '08:15' }
+  const change = { id: 'p', goalId: 'draft', sourceTurnId: 'answer', after: {
+    schedule, upcomingSchedule: [{ title: 'Old slot', at: '2027-12-01T08:15:00Z' }]
+  } }
+  const events = []
+  const { state, props } = rendererFixture(t).mount(Confirmation, {
+    change, proposal: { title: 'News' },
+    requests: [{ id: 'rule', goalId: 'draft', source: 'conversation', sourceTurnId: 'answer', status: 'pending' }],
+    onConfirm: (...args) => events.push(JSON.parse(JSON.stringify(args)))
+  })
+  state.confirm()
+  assert.deepEqual(events, [[[]]])
+  assert.equal(state.details.length, 1)
+  state.setSchedule({ schedule: { kind: 'weekly', weekdays: [5], timeOfDay: '17:35' }, automationMode: 'scheduled' })
+  assert.equal(state.details.length, 0)
+  state.runNow = true
+  assert.equal(state.confirmLabel, messages[DEFAULT_LOCALE].chatUi.botDesk.createAndRun)
+  state.scheduleValid = false
+  state.confirm()
+  assert.equal(events.length, 1)
+  state.scheduleValid = true
+  state.confirm()
+  assert.deepEqual(events.at(-1), [[], { schedule: { kind: 'weekly', weekdays: [5], timeOfDay: '17:35' }, automationMode: 'scheduled', runNow: true }])
+  state.setSchedule({ schedule, automationMode: 'scheduled' })
+  assert.equal(state.details.length, 1)
+  state.toggleAll()
+  state.confirm()
+  assert.deepEqual(events.at(-1), [['rule'], { runNow: true }])
+  state.setSchedule({ schedule, automationMode: 'on_demand' })
+  state.confirm()
+  assert.equal(events.at(-1)[1].automationMode, 'on_demand')
+  props.change = { ...change, id: 'next' }
+  await flush()
+  state.confirm()
+  assert.deepEqual(events.at(-1), [[]])
+})
+
+test('creation card previews only goal and time suggestions, validates edits and keeps immediate runs opt-in', async t => {
+  const schedule = { kind: 'weekly', weekdays: [2], timeOfDay: '09:15' }
+  const change = { id: 'p', goalId: 'draft', after: { schedule } }
+  const metricTarget = { name: 'Followers', target: 10000, direction: 'at_least' }
+  const suggestion = { metricTarget, completionPolicy: 'until_verified', fixedSchedule: true }
+  const events = []
+  const { state, props } = rendererFixture(t).mount(Confirmation, {
+    change, proposal: { creationSuggestion: { ...suggestion, authMode: 'auto', runNow: true } },
+    onConfirm: (...args) => events.push(JSON.parse(JSON.stringify(args)))
+  })
+  assert.equal(state.completionPolicy, 'until_verified')
+  assert.equal(state.fixedSchedule, true)
+  assert.equal(state.runNow, false)
+  assert.deepEqual(state.metricTarget, metricTarget)
+  state.confirm()
+  assert.deepEqual(events, [[[], suggestion]])
+  state.goalValid = false
+  state.confirm()
+  assert.equal(events.length, 1)
+  state.goalValid = true
+  state.setGoal({ completionPolicy: 'continuous', metricTarget: null })
+  state.setSchedule({ schedule, automationMode: 'scheduled', fixedSchedule: false })
+  state.confirm()
+  assert.deepEqual(events.at(-1), [[]])
+  state.runNow = true
+  state.setSchedule({ schedule, automationMode: 'scheduled', fixedSchedule: true })
+  assert.equal(state.runNow, false)
+  state.confirm()
+  assert.deepEqual(events.at(-1), [[], { fixedSchedule: true }])
+  state.setSchedule({ schedule, automationMode: 'on_demand', fixedSchedule: true })
+  state.confirm()
+  assert.deepEqual(events.at(-1), [[], { automationMode: 'on_demand' }])
+  props.change = { ...change, id: 'next' }
+  await flush()
+  state.confirm()
+  assert.deepEqual(events.at(-1), [[], suggestion])
+})
+
+test('a checked policy request drives the displayed mode and is unchecked when the user changes it', t => {
+  const change = { id: 'p', goalId: 'draft', sourceTurnId: 'answer', after: {} }
+  const request = { id: 'policy', goalId: 'draft', source: 'conversation', sourceTurnId: 'answer', status: 'pending',
+    kind: 'completion_policy', payload: { completionPolicy: 'until_verified', successCriteria: 'Verified' } }
+  const metricTarget = { name: 'Followers', target: 10000, direction: 'at_least' }
+  const events = []
+  const { state } = rendererFixture(t).mount(Confirmation, {
+    change, requests: [request], settings: { metricTarget }, proposal: { creationSuggestion: { completionPolicy: 'until_verified' } },
+    onConfirm: (...args) => events.push(JSON.parse(JSON.stringify(args)))
+  })
+  assert.equal(state.completionPolicy, 'continuous')
+  state.confirm()
+  assert.deepEqual(events.at(-1), [[]])
+  state.toggleAll()
+  assert.equal(state.completionPolicy, 'until_verified')
+  assert.equal(state.criteria, 'Verified')
+  state.setGoal({ completionPolicy: 'until_verified', metricTarget: null })
+  state.confirm()
+  assert.deepEqual(events.at(-1), [['policy'], { metricTarget: null }])
+  state.toggleAll()
+  assert.equal(state.completionPolicy, 'continuous')
+  assert.equal(state.criteria, undefined)
+  state.toggleAll()
+  state.setGoal({ completionPolicy: 'continuous', metricTarget })
+  assert.deepEqual(state.approved, [])
+  state.confirm()
+  assert.deepEqual(events.at(-1), [[]])
+})
+
 test('the plan only approves explicitly selected settings belonging to the displayed turn', async t => {
   const change = { id: 'p', goalId: 'a', sourceTurnId: 'answer', after: { schedule: { kind: 'daily', timeOfDay: '08:15' } } }
   const request = { goalId: 'a', source: 'conversation', sourceTurnId: 'answer', status: 'pending', kind: 'trigger',

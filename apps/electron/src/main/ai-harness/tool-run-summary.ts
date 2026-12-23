@@ -1,6 +1,7 @@
 import type { RustEventFrame } from '../../../electron/main-process/rust-harness-client.js'
 import { computerActionSummary, computerToolOutcome, isComputerTool } from './computer-use-presentation.js'
 import { generatedMediaResult } from './generated-media-result.js'
+import { commandForCall, commandResult, resultStats } from './tool-run-details.js'
 import type { StreamEvent } from './types.js'
 
 /**
@@ -36,10 +37,6 @@ function filePathSummary (args: Record<string, unknown>): string {
   const path = argString(args, 'file_path')
   const startLine = typeof args.start_line === 'number' ? Math.trunc(args.start_line) : 0
   return path && startLine > 0 ? `${path}:${startLine}` : path
-}
-
-function commandSummary (args: Record<string, unknown>): string {
-  return clamp(argString(args, 'command'))
 }
 
 /**
@@ -88,15 +85,49 @@ function interactTarget (args: Record<string, unknown>): string {
 export function buildToolRunSummary (name: string, args: unknown): string {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return ''
   const a = args as Record<string, unknown>
+  const command = commandForCall(name, a)
+  if (command) return clamp(command.text || command.id || '')
 
   switch (name) {
+    case 'create_agent':
+    case 'create_agent_group':
+    case 'create_project':
     case 'create_lightweight_app':
       return clamp(argString(a, 'name'))
+    case 'search_tools':
+      return clamp(argString(a, 'query') || argString(a, 'task'))
+    case 'skill_run':
+    case 'run_skill':
+      return joinParts([argString(a, 'skill_name') || argString(a, 'name'), argString(a, 'relative_path')])
+    case 'install_skill':
+      return clamp(argString(a, 'name') || argString(a, 'file_path'))
+    case 'mcp_call':
+      return joinParts([argString(a, 'server'), argString(a, 'tool')])
+    case 'mcp_list_resources':
+    case 'mcp_list_prompts':
+    case 'mcp_read_resource':
+      return clamp(argString(a, 'server_id'))
+    case 'mcp_get_prompt':
+      return joinParts([argString(a, 'server_id'), argString(a, 'name')])
+    case 'manage_todo_list':
+    case 'todo_write': {
+      const items = name === 'manage_todo_list' ? a.items : a.todos
+      if (!Array.isArray(items) || !items.length) return ''
+      const done = items.filter(item => typeof item?.status === 'string' && /^(completed?|done|finished)$/.test(item.status.trim()))
+      return `${done.length}/${items.length}`
+    }
+    case 'create_scheduled_task':
+      return clamp(argString(a, 'title') || argString(a, 'schedule_kind'))
+    case 'start_async_task':
+      return joinParts([argString(a, 'task'), argString(a, 'project_id')])
+    case 'get_task_status':
+      return clamp(argString(a, 'task_id'))
     case 'computer_action':
       return computerActionSummary(a)
     case 'grep_search':
     case 'grep_workspace':
       return patternSummary(a, true)
+    case 'glob_search':
     case 'glob_workspace':
       return patternSummary(a, false)
     case 'read_workspace_file':
@@ -105,23 +136,36 @@ export function buildToolRunSummary (name: string, args: unknown): string {
     case 'edit_workspace_file':
     case 'edit_project_file':
       return joinParts([argString(a, 'file_path'), a.replace_all === true ? 'replace_all' : ''])
+    case 'patch_workspace_file':
     case 'patch_project_file': {
       const patchCount = Array.isArray(a.patches) ? a.patches.length : 0
       return joinParts([argString(a, 'file_path'), patchCount > 0 ? `${patchCount} patches` : ''])
     }
+    case 'delete_project_file':
+    case 'delete_workspace_file':
     case 'write_project_file':
     case 'write_workspace_file':
       return clamp(argString(a, 'file_path'))
     case 'list_project_files':
     case 'list_workspace_files':
       return clamp(argString(a, 'dir_path'))
-    case 'run_workspace_command':
-    case 'run_shell_command':
-    case 'run_project_command':
-    case 'local_run_command':
-      return commandSummary(a)
     case 'write_active_terminal':
       return clamp(argString(a, 'text'))
+    case 'web_search':
+      return clamp(argString(a, 'query'))
+    case 'web_fetch':
+      // Keep only the host. Both credentials and access tokens can be in URLs.
+      return clamp(URL.parse(argString(a, 'url'))?.host || '')
+    case 'open_workspace_tab': {
+      const kind = argString(a, 'kind')
+      if (kind === 'document') return clamp(argString(a, 'file_path') || argString(a, 'title') || kind)
+      if (kind === 'folder') return clamp(argString(a, 'root_path') || kind)
+      if (kind === 'project') return clamp(argString(a, 'project_id') || kind)
+      if (kind === 'browser') return clamp(URL.parse(argString(a, 'url'))?.host || kind)
+      return clamp(kind)
+    }
+    case 'manage_workspace_tabs':
+      return joinParts([argString(a, 'action'), argString(a, 'tab_id') || argString(a, 'kind')])
     case 'fetch_webpage': {
       const urls = Array.isArray(a.urls) ? a.urls.filter((url): url is string => typeof url === 'string') : []
       if (urls.length === 0) return ''
@@ -140,9 +184,7 @@ export function buildToolRunSummary (name: string, args: unknown): string {
     case 'call_project_api':
       return joinParts([argString(a, 'method'), argString(a, 'path')])
     default:
-      // mcp__* rows clean up their display name in the renderer; the tools
-      // deliberately left bare (rebuild_project, open_workspace_tab, todo,
-      // memory, page/terminal reads) have no meaningful arguments.
+      // Never fall back to serializing arbitrary arguments (MCP, memory, etc.).
       return ''
   }
 }
@@ -167,16 +209,22 @@ export function toolRunEventFromFrame (frame: RustEventFrame): Extract<StreamEve
     }
     const receipt = generatedMediaResult(name, frame.content, frame.isError === true)
     if (receipt) return { type: 'tool_end', name, ...(callId ? { callId } : {}), ...receipt }
+    const result = commandResult(name, frame.content, frame.isError === true)
+    if (result) return { type: 'tool_end', name, ...(callId ? { callId } : {}), ...result }
+    const stats = !frame.isError && resultStats(name, frame.content)
+    if (stats) return { type: 'tool_end', name, ...(callId ? { callId } : {}), stats }
     const error = frame.isError === true ? (typeof frame.content === 'string' ? frame.content : 'tool failed') : undefined
     return { type: 'tool_end', name, ...(callId ? { callId } : {}), ...(error !== undefined ? { error } : {}) }
   }
-  const summary = buildToolRunSummary(name, frame.args)
+  const command = commandForCall(name, frame.args)
+  const summary = command ? clamp(command.text || command.id || '') : buildToolRunSummary(name, frame.args)
   const filePath = filePathForToolRun(name, frame.args)
   return {
     type: 'tool_start',
     name,
     ...(callId ? { callId } : {}),
     ...(summary ? { summary } : {}),
+    ...(command ? { command } : {}),
     ...(filePath ? { filePath } : {})
   }
 }

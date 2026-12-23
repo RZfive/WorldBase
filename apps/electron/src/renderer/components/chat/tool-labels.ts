@@ -1,4 +1,5 @@
 import type { MessageSchema } from '../../../locales/schema'
+import { commandStatusTools, commandTools, type ToolResultStats } from '../../../shared/tool-run-details.js'
 import { getToolRunDisplayName } from './message-utils'
 import type { ToolRun } from './types'
 
@@ -28,9 +29,8 @@ register('edit', 'toolVerbEdit', 'edit_project_file', 'edit_workspace_file', 'ed
   'patch_project_file', 'patch_workspace_file', 'patch_file', 'apply_patch')
 register('edit', 'toolVerbWrite', 'write_project_file', 'write_workspace_file', 'local_write_file', 'write_file', 'write')
 register('edit', 'toolActions.deleteFile', 'delete_project_file', 'delete_workspace_file', 'delete_file')
-register('run', 'toolActions.runCommand', 'run_shell_command', 'run_workspace_command', 'run_project_command',
-  'local_run_command', 'execute_command', 'shell', 'bash')
-register('other', 'toolActions.commandStatus', 'get_project_command_status', 'get_workspace_command_status', 'get_command_status')
+register('run', 'toolActions.runCommand', ...commandTools)
+register('run', 'toolActions.commandStatus', ...commandStatusTools)
 register('other', 'toolActions.readTerminal', 'read_active_terminal')
 register('other', 'toolActions.writeTerminal', 'write_active_terminal')
 register('other', 'toolActions.selectMode', 'select_work_mode')
@@ -45,7 +45,7 @@ register('other', 'toolActions.recall', 'recall_context')
 register('other', 'toolActions.searchTranscript', 'search_transcript')
 register('other', 'toolActions.readTranscript', 'read_transcript_range')
 register('other', 'toolActions.listSkills', 'skill_list')
-register('other', 'toolActions.runSkill', 'skill_run')
+register('other', 'toolActions.runSkill', 'skill_run', 'run_skill')
 register('other', 'toolActions.installSkill', 'install_skill')
 register('other', 'toolActions.startTask', 'start_async_task')
 register('other', 'toolActions.taskStatus', 'get_task_status')
@@ -111,6 +111,22 @@ export function getToolCategory (name: string): ToolCategory {
   return actions.get(name.trim().toLowerCase())?.category ?? 'other'
 }
 
+export function toolRunStatus (run: ToolRun) {
+  const state = run.command?.state
+  // Older snapshots settled stopped calls as completed, with a final progress marker.
+  if (state === 'cancelled' || (run.status === 'completed' && ['Stopped', '已停止'].includes(run.progress?.at(-1)?.stage || ''))) return 'neutral'
+  if (state === 'failed' || state === 'timed_out') return 'failed'
+  return run.status
+}
+
+export function describeResult (stats: ToolResultStats | undefined, t: Translate): string {
+  if (!stats) return ''
+  const description = stats.kind === 'lines'
+    ? stats.end ? t('chatUi.toolResult.lines', { start: stats.start, end: stats.end }) : t('chatUi.lineCount', { count: 0 })
+    : t('chatUi.toolResult.' + stats.kind, { count: stats.count })
+  return stats.truncated ? description + ' · ' + t('chatUi.contentTruncated') : description
+}
+
 function readableName (name: string): string {
   // Canvas and third-party tools may already supply a localized display label.
   if (!/^[a-z0-9]+(?:_[a-z0-9]+)+$/i.test(name)) return name
@@ -123,6 +139,10 @@ export function describeTool (run: ToolRun, t: Translate): ToolDescription {
   const known = actions.get(key)
   const path = run.filePath?.trim() || ''
   let target = run.summary?.trim() || path
+  if (run.command?.text) {
+    const preview = run.command.text.replace(/\s+/g, ' ').trim()
+    target = preview.length > 120 ? preview.slice(0, 119) + '…' : preview
+  } else if (run.command?.id) target = run.command.id
   if (path && target.endsWith('…') && path.startsWith(target.slice(0, -1))) target = path
 
   if (name === 'computer_observe' || name === 'computer_action') {

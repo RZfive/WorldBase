@@ -94,6 +94,33 @@ static PATH_MASK: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
+/// Shell text is executable, so even a valid request alias must never be
+/// interpolated here. Look for a masked path component or a bare directory
+/// operand, while allowing literal markers in e.g. a log search.
+pub fn has_masked_command_path(text: &str) -> bool {
+    if !PATH_MASK.is_match(text) {
+        return false;
+    }
+    let mut directory_operand = false;
+    for word in text
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>' | '=')
+        })
+        .map(|word| word.trim_matches(['"', '\'']))
+        .filter(|word| !word.is_empty())
+    {
+        if (directory_operand || word.contains(['/', '\\'])) && PATH_MASK.is_match(word) {
+            return true;
+        }
+        directory_operand = (directory_operand
+            && (word.starts_with('-') || word.eq_ignore_ascii_case("/d")))
+            || ["cd", "chdir", "pushd", "set-location"]
+                .iter()
+                .any(|cmd| word.eq_ignore_ascii_case(cmd));
+    }
+    false
+}
+
 fn in_path(text: &str, start: usize, end: usize) -> bool {
     // The match can be part of a filename, e.g. /reports/run-13800138000.txt.
     // Bound the lookback for large tool outputs with many adjacent matches.
@@ -659,6 +686,34 @@ mod tests {
                 .into_restorer()
                 .unwrap()
                 .restore_path(&mut format!("/local/{tag}")));
+        }
+    }
+
+    #[test]
+    fn masked_command_paths_are_distinct_from_literal_markers() {
+        for command in [
+            "cd /Users/test/[redacted] && python3 - <<'PY'\nprint(1)\nPY",
+            "cd -- '[REDACTED]'",
+            "cd /Users/test/\"[redacted]\"",
+            "pwd; pushd [redacted]",
+            "cat '[REDACTED_email]/report.csv'",
+            r#"Set-Location -LiteralPath 'C:\Users\Jane Doe\[redacted]'"#,
+            r#"cd /D "[redacted]""#,
+            "open('/Users/test/报告-[WB_phone_0123456789abcdef_0].txt')",
+            "ls ./[WB_phone_broken]",
+        ] {
+            assert!(has_masked_command_path(command), "{command}");
+        }
+        for command in [
+            "",
+            "cd '/Users/test/my project' && pwd",
+            "cat src/[slug]/page.tsx",
+            "rg -F '[redacted]' /tmp/log",
+            "/bin/echo '[redacted]'",
+            "printf '%s' 'token=[REDACTED_token]'",
+            "ls ./[a-z]*",
+        ] {
+            assert!(!has_masked_command_path(command), "{command}");
         }
     }
 

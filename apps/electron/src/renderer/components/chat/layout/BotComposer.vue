@@ -10,7 +10,7 @@ import { buildUploadedFilesPrompt } from '../panel/attachment-utils'
 
 const props = defineProps<{
   draftKey?: string
-  creating?: boolean
+  creationPrompt?: string
   busy?: boolean
   streaming?: boolean
   saving?: boolean
@@ -35,8 +35,11 @@ const inputText = ref(props.draftKey && drafts?.get(props.draftKey) || '')
 if (props.draftKey) drafts?.delete(props.draftKey)
 const uploadFeedback = ref('')
 
-function focus (seed?: string) {
-  if (seed) inputText.value = [inputText.value.trim(), seed].filter(Boolean).join('\n')
+function focus (seed?: string, previousSample?: string) {
+  if (seed && !inputText.value.includes(seed)) {
+    const text = inputText.value.trim()
+    inputText.value = text === previousSample ? seed : [text, seed].filter(Boolean).join('\n')
+  }
   editor.value?.focus()
 }
 const folders = ref<string[]>([])
@@ -84,8 +87,8 @@ function send (): void {
 
 <template>
   <ChatInput ref="editor" v-model="inputText" class="bot-composer" embedded attachments attachment-policy="bot"
-    :placeholder="t(creating ? 'chatUi.botDesk.createPrompt' : 'chatUi.botDesk.askPrompt')"
-    :input-label="t(creating ? 'chatUi.newLongTermGoal' : 'chatUi.quickAdjustGoal')"
+    :placeholder="creationPrompt || t('chatUi.botDesk.askPrompt')"
+    :input-label="t(creationPrompt ? 'chatUi.newLongTermGoal' : 'chatUi.quickAdjustGoal')"
     :send-label="t('chatUi.botDesk.send')" :is-loading="streaming" :is-sending="busy && !streaming" :send-disabled="picking || saving"
     :upload-feedback="uploadFeedback" :has-content="!!folders.length" :force-expanded="!!folders.length"
     :model-picker="modelPicker" :auth-mode="authMode ?? 'strict'" :auth-disabled="busy || saving"

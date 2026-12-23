@@ -1,7 +1,7 @@
 import { isBinaryOutput, localFileHref } from '../../../../shared/local-file-link.js'
 import { classifyWorkFile } from '../../../../shared/work-file-kind.js'
 
-interface FileMention {
+export interface FileMention {
   start: number
   end: number
   path: string
@@ -10,7 +10,7 @@ interface FileMention {
 // Only start at a word boundary, never in the middle of a URL. Scan up to
 // the first complete extension, allowing spaces in absolute paths. A second
 // path ("/tmp and /tmp/report.pdf") can start before the first scan ends.
-const pathStart = /(?<![^\s([{"'“‘《【（「『，。；：、:])(?:file:\/{1,3}|sandbox:\/|[a-z]:[\\/]|(?:~|\.{1,2})[\\/]|\/(?!\/)|[\p{L}\p{N}_-]+[\\/])(?!\s)/giu
+const pathStart = /(?<![^\s([{"'“‘《【（「『，。；：、:])(?:file:\/(?:\/(?:localhost)?\/(?:[a-z]:\/)?)?|sandbox:\/|[a-z]:[\\/]|(?:~|\.{1,2})[\\/]|\/(?!\/)|[\p{L}\p{N}_-]+[\\/])(?!\s)/giu
 const pathEnd = /(?:(?!\s[\\/])[^\r\n\t<>:"|?*，。；：、]){1,2048}?\.[a-z0-9]{1,12}(?=$|[\s)\]}"'”’》】）」』，。；：、,;:!?]|\.(?!\w)|#L\d)/iy
 
 function key (text: string): string {
@@ -42,7 +42,8 @@ function recognizedFile (name: string): boolean {
 export function fileMentions (
   text: string,
   aliases: ReadonlyMap<string, string | null>,
-  inlineCode = false
+  inlineCode = false,
+  allowRelativeSpaces = false
 ): FileMention[] {
   if (!aliases.size && !text.includes('.')) return []
   const found: FileMention[] = []
@@ -64,7 +65,7 @@ export function fileMentions (
 
   // Bare names without a recorded write need an explicit inline-code span.
   const bare = text.trim()
-  if (inlineCode && /^[\p{L}\p{M}\p{N}_.() -]+$/u.test(bare) && !aliases.has(key(bare)) && recognizedFile(bare)) {
+  if (inlineCode && /^[\p{L}\p{M}\p{N}_.()#%+ -]+$/u.test(bare) && !aliases.has(key(bare)) && recognizedFile(bare)) {
     const start = text.indexOf(bare)
     found.push({ start, end: start + bare.length, path: bare })
   }
@@ -74,7 +75,7 @@ export function fileMentions (
     const raw = text.slice(match.index, pathEnd.lastIndex)
     if (aliases.has(key(raw))) continue
     const relative = !/^(?:(?:file|sandbox):|[a-z]:[\\/]|(?:~|\.{1,2})?[\\/])/i.test(raw)
-    if (relative && ((!inlineCode && /\s/.test(raw)) || !recognizedFile(raw))) continue
+    if (relative && ((!inlineCode && !allowRelativeSpaces && /\s/.test(raw)) || !recognizedFile(raw))) continue
     // Only URI forms carry escaping. A raw path may literally contain '%20'.
     const path = /^(?:file|sandbox):/i.test(raw) ? localFileHref(raw) : raw
     if (path) found.push({ start: match.index, end: pathEnd.lastIndex, path })
@@ -87,4 +88,50 @@ export function fileMentions (
     lastEnd = match.end
     return true
   })
+}
+
+// Only decorate sanitized Markdown. Delegate clicks to the surrounding
+// message list or report so no generated path becomes a navigable URL.
+export function decorateFileMentions (
+  root: HTMLElement,
+  find: (text: string, inlineCode: boolean) => FileMention[]
+): void {
+  const doc = root.ownerDocument
+  for (const anchor of root.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+    const path = localFileHref(anchor.getAttribute('href') || '')
+    if (path && !anchor.title.includes(path)) anchor.title = anchor.title ? path + ' · ' + anchor.title : path
+  }
+  // Reject entire subtrees, especially large syntax-highlighted code blocks.
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode (node) {
+      if (node instanceof Element) {
+        return node.matches('a, button, pre, .markdown-code-block, .chat-annotation-mark, .markdown-mermaid, .markdown-html-preview, .katex, .message-selection-quote, [data-file-path], script, style')
+          ? NodeFilter.FILTER_REJECT
+          : NodeFilter.FILTER_SKIP
+      }
+      return NodeFilter.FILTER_ACCEPT
+    }
+  })
+  const nodes: Text[] = []
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text)
+  for (const node of nodes) {
+    const mentions = find(node.data, !!node.parentElement?.closest('code'))
+    if (!mentions.length) continue
+    const fragment = doc.createDocumentFragment()
+    let cursor = 0
+    for (const { start, end, path } of mentions) {
+      fragment.append(node.data.slice(cursor, start))
+      const anchor = doc.createElement('a')
+      anchor.className = 'chat-file-link'
+      anchor.dataset.filePath = path
+      anchor.title = path
+      anchor.setAttribute('role', 'link')
+      anchor.tabIndex = 0
+      anchor.textContent = node.data.slice(start, end)
+      fragment.append(anchor)
+      cursor = end
+    }
+    fragment.append(node.data.slice(cursor))
+    node.replaceWith(fragment)
+  }
 }

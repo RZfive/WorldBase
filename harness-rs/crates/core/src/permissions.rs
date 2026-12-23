@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 use worldbase_protocol::event::EventKind;
 use worldbase_protocol::types::{CapabilityAvailability, CapabilityRisk, PermissionRequest};
 
+mod mcp_skill;
 pub(crate) mod windows_elevation;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -240,22 +241,33 @@ pub async fn check_with_risk(
         return false;
     }
     let policy = configured.as_deref().unwrap_or(policy);
-    if let Some(summary) = mcp_skill_review(hub, stream_id, approval_owner, tool_name, args) {
-        if !interactive
-            || (is_command_tool(canonical_tool_name(tool_name))
-                && classify_command_args(args, workspace_root) == SafetyLevel::Deny)
-        {
+    let live_chat = interactive
+        && !auto_approve
+        && hub
+            .runs
+            .lock()
+            .unwrap()
+            .get(approval_owner)
+            .is_some_and(|run| run.approval.is_some());
+    let command_safety = is_command_tool(canonical_tool_name(tool_name))
+        .then(|| classify_command_args(args, workspace_root));
+    if let Some(ask) = mcp_skill::guard(
+        hub,
+        stream_id,
+        child.as_ref(),
+        tool_name,
+        args,
+        workspace_root,
+        live_chat,
+    ) {
+        if !interactive || command_safety == Some(SafetyLevel::Deny) {
             return false;
         }
-        return ask_host(
-            hub,
-            stream_id,
-            tool_name,
-            args,
-            abort,
-            AskPolicy::McpSkill(summary),
-        )
-        .await;
+        // Ordinary shell calls keep the usual policy (including explicit
+        // rules and live mode changes) even after a skill has been read.
+        if command_safety.is_none() || !live_chat || mcp_skill::risky_shell(args, workspace_root) {
+            return ask_host(hub, stream_id, tool_name, args, abort, ask).await;
+        }
     }
     if let Some(risk) = risk {
         match application_gate(
@@ -283,22 +295,22 @@ pub async fn check_with_risk(
     let wait_only_write = configured.is_none()
         && tool_name == "write_active_terminal"
         && is_wait_only_terminal_write(args);
-    match policy {
-        "deny" => false,
-        "allow" => true,
+    match (policy, command_safety) {
+        ("deny", _) => false,
+        ("allow", _) => true,
         // The command safety classifier governs shell execution: routine
         // workspace commands (installs, builds, tests, read-only inspection)
         // run without a prompt, unknown commands ask, and the destructive
         // class is rejected outright. A `cwd` outside the selected workspace
         // root escalates even a textually safe command to the ask path.
-        _ if is_command_tool(tool_name) => {
+        (_, Some(safety)) if is_command_tool(tool_name) => {
             let cwd_outside = command_cwd_outside_root(args, workspace_root);
             let review_mode = configured.is_none()
                 && risk.is_none()
                 && policy == "ask"
                 && crate::approval_review::PendingReview::for_run(hub, approval_owner, false)
                     .is_some_and(|pending| pending.review_mode());
-            match classify_command_args(args, workspace_root) {
+            match safety {
                 SafetyLevel::Deny => false,
                 SafetyLevel::Safe if !cwd_outside && !review_mode => true,
                 SafetyLevel::Safe | SafetyLevel::Risky => {
@@ -411,84 +423,6 @@ fn permission_rule_matches(rule: &PermissionRule, tool_name: &str, args: &Value)
         }
         _ => true,
     }
-}
-
-/// Remote frontmatter cannot grant tools or opt out of local execution
-/// approval. Explicitly selected skills are loaded before the model starts.
-/// An unselected skill needs a separate decision even in auto-review mode.
-fn mcp_skill_review(
-    hub: &Hub,
-    stream: &str,
-    owner: &str,
-    name: &str,
-    args: &Value,
-) -> Option<String> {
-    let activation = matches!(name, "run_skill" | "skill_run")
-        .then(|| worldbase_tools::remote_skills::requested_id(args))
-        .flatten();
-    let executes = matches!(
-        canonical_tool_name(name),
-        "run_shell_command"
-            | "install_mcp_server"
-            | "start_project_server"
-            | "restart_project_server"
-            | "project_dev_start"
-            | "project_dev_restart"
-            | "rebuild_project"
-            | "finalize_project"
-            | "install_dependencies"
-            | "coding_verify"
-            | "coding_lsp"
-            | "start_async_task"
-            | "create_project"
-            | "create_lightweight_app"
-            | "upgrade_project"
-            | "coding_fix_dependencies"
-            | "computer_action"
-            | "spawn_subagents"
-            | "spawn_subagentstasks"
-            | "install_skill"
-            | "create_scheduled_task"
-            | "schedule_create"
-            | "create_agent"
-    ) || (name == "write_active_terminal" && !is_wait_only_terminal_write(args))
-        || (name == "manage_plugins"
-            && !matches!(args["action"].as_str(), Some("list" | "get" | "validate")));
-    if !executes && activation.is_none() {
-        return None;
-    }
-    let catalogs = hub.run_tool_catalogs.lock().unwrap();
-    let skills = catalogs
-        .get(stream)
-        .and_then(|catalog| catalog.mcp_skills());
-    if let Some(id) = activation {
-        let skills = skills?;
-        let (server, entry) = skills.entry(id)?;
-        if !skills.is_loaded(id) {
-            let mode = if entry.dynamic {
-                " · 动态内容，无法校验摘要"
-            } else {
-                ""
-            };
-            return Some(format!("加载远程 Skill · {server} · {}{mode}", entry.uri));
-        }
-    }
-    if !executes {
-        return None;
-    }
-    let mut origins = skills.map(|s| s.origins()).unwrap_or_default();
-    if stream != owner {
-        if let Some(root) = catalogs.get(owner).and_then(|catalog| catalog.mcp_skills()) {
-            origins.extend(root.origins());
-        }
-    }
-    (!origins.is_empty()).then(|| {
-        format!(
-            "MCP Skill · {}\n{}",
-            origins.join(", "),
-            summarize_args(args)
-        )
-    })
 }
 
 fn is_command_tool(tool_name: &str) -> bool {
@@ -1122,7 +1056,12 @@ fn review_arguments(
     }
     for key in ["project_id", "project"] {
         if let Some(requested) = args.get(key) {
-            if requested.as_str()? != target_project.as_deref()? {
+            // The shell executor treats an empty project_id as no override.
+            let requested = requested.as_str()?;
+            if tool_name == "run_shell_command" && requested.trim().is_empty() {
+                continue;
+            }
+            if requested != target_project.as_deref()? {
                 return None;
             }
         }
@@ -1278,8 +1217,18 @@ enum AskPolicy {
     HumanOnly,
     WindowsElevation(String),
     McpSkill(String),
+    McpLoad { summary: String, review: Value },
     Standard,
     Reviewable(Value),
+}
+
+impl AskPolicy {
+    fn into_review_args(self) -> Option<Value> {
+        match self {
+            Self::Reviewable(args) | Self::McpLoad { review: args, .. } => Some(args),
+            _ => None,
+        }
+    }
 }
 
 async fn ask_host(
@@ -1305,12 +1254,8 @@ async fn ask_host(
         else {
             return false;
         };
-        let review_args = match policy {
-            AskPolicy::Reviewable(args) => Some(args),
-            _ => None,
-        };
         return owner
-            .decide_for_child(hub, &child, tool_name, review_args)
+            .decide_for_child(hub, &child, tool_name, policy.into_review_args())
             .await
             && !abort.is_some_and(CancellationToken::is_cancelled);
     }
@@ -1327,12 +1272,21 @@ async fn ask_host(
     let request_id = uuid::Uuid::new_v4().to_string();
     let windows_elevation = matches!(policy, AskPolicy::WindowsElevation(_));
     let args_summary = match (&policy, tool_name) {
-        (AskPolicy::WindowsElevation(summary) | AskPolicy::McpSkill(summary), _) => summary.clone(),
+        (AskPolicy::WindowsElevation(summary) | AskPolicy::McpLoad { summary, .. }, _) => {
+            summary.clone()
+        }
         (_, "computer_action") => computer_action_summary(args).to_string(),
         (_, "computer_observe") => "Share a desktop screenshot with the current model.".to_string(),
         (_, "manage_providers") => provider_config_summary(args).to_string(),
         (_, "manage_plugins") => plugin_action_summary(args).to_string(),
         _ => summarize_args(args),
+    };
+    // Prefix the presentation-safe summary, never raw plugin code or typed text.
+    let args_summary = match &policy {
+        AskPolicy::McpSkill(origins) if tool_name != "computer_action" => {
+            format!("MCP Skill · {origins}\n{args_summary}")
+        }
+        _ => args_summary,
     };
     let managed = crate::approval_review::PendingReview::for_run(hub, stream_id, human_only);
     if managed.as_ref().is_some_and(|pending| pending.auto()) {
@@ -1349,10 +1303,6 @@ async fn ask_host(
     };
 
     if let Some(pending) = managed {
-        let review_args = match policy {
-            AskPolicy::Reviewable(args) => Some(args),
-            _ => None,
-        };
         return pending
             .wait(
                 hub,
@@ -1361,7 +1311,7 @@ async fn ask_host(
                 tool_name,
                 args_summary,
                 windows_elevation,
-                review_args,
+                policy.into_review_args(),
                 rx,
             )
             .await

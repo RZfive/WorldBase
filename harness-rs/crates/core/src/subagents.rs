@@ -29,6 +29,7 @@ pub(crate) struct ChildControl {
     slots: Arc<Semaphore>,
     // Set only by the spawning runtime, never derived from an incoming ID.
     pub(crate) approval_root: String,
+    pub(crate) parent_stream_id: String,
     reviews: watch::Sender<usize>,
     blocked: Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -566,9 +567,13 @@ impl SubagentRuntime for CoreSubagentRuntime {
             self.context.subagents.unwrap_or_default().mode != SubagentMode::Off,
             "subagents are disabled"
         );
-        let results = join_all(request.tasks.into_iter().enumerate().map(|(index, task)| {
-            self.run_task(&request.call_id, index, task)
-        }))
+        let results = join_all(
+            request
+                .tasks
+                .into_iter()
+                .enumerate()
+                .map(|(index, task)| self.run_task(&request.call_id, index, task)),
+        )
         .await;
         Ok(SubagentRunResponse { results })
     }
@@ -606,6 +611,7 @@ impl<'a> ChildGuard<'a> {
                 abort: abort.clone(),
                 slots,
                 approval_root,
+                parent_stream_id: parent_stream_id.to_owned(),
                 reviews: tx,
                 blocked: blocked.clone(),
             },

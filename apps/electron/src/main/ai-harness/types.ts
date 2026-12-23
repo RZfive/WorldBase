@@ -1,4 +1,5 @@
 import type { SubagentOptions, SubagentProgress } from '../../shared/subagents.js'
+import type { ToolRunDetails } from '../../shared/tool-run-details.js'
 import type { GeneratedMedia } from '../../shared/generated-media.js'
 import type { AILogSessionLogger } from '../settings/ai-log-store.js'
 import type { AIExecutionAuthMode } from '../settings/settings-store.js'
@@ -26,8 +27,8 @@ export type StreamEvent =
   | { type: 'steered'; content: string }
   | { type: 'token'; content: string }
   | { type: 'thinking'; content: string }
-  | { type: 'tool_start'; name: string; callId?: string; summary?: string; filePath?: string }
-  | { type: 'tool_end'; name: string; callId?: string; error?: string; detail?: string; media?: GeneratedMedia[] }
+  | ({ type: 'tool_start'; name: string; callId?: string; summary?: string; filePath?: string } & ToolRunDetails)
+  | ({ type: 'tool_end'; name: string; callId?: string; error?: string; detail?: string; media?: GeneratedMedia[] } & ToolRunDetails)
   | ProgressEvent
   | { type: 'coding_status'; status: CodingStatus }
   | { type: 'coding_diff'; diff: CodingDiffState }
@@ -110,6 +111,8 @@ export interface AIRequestOptions {
   /** Per-request embedding config for Rust-side semantic recall. */
   memoryEmbedding?: MemoryEmbeddingRuntimeConfig
   customTools?: CustomToolRegistration[]
+  /** Host-only observer for this run. Never forward result bodies to the renderer or logs. */
+  observeToolResult?: (name: string, content: unknown, failed: boolean) => void
   /** Internal nesting depth for Electron-hosted subagent runs. */
   subagentNestingDepth?: number
   /** Explicit per-run opt-in for OS-level Computer Use tools. */

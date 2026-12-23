@@ -5,7 +5,8 @@ import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
 import type { AIConfigInput, AIExecutionEngine, AIRequestOptions, ProgressEvent } from '../ai-harness/types.js'
 import { waitWithAbort } from '../ai-harness/abort-utils.js'
 import { BotRun, toolErrorSummary } from '../long-term-goals/bot-run.js'
-import { BOT_RUN_CANCELLED, type LongTermGoalDefinition } from '../../shared/long-term-goal-types.js'
+import type { BotProjectRoot } from '../long-term-goals/bot-run-files.js'
+import { BOT_FIXED_SCHEDULE_GRACE_MS, BOT_RUN_CANCELLED, type LongTermGoalDefinition } from '../../shared/long-term-goal-types.js'
 import { t } from '../i18n/main-i18n.js'
 import { focusMainWindow, isNotificationSupported, showAppNotification } from '../notifications.js'
 import type { SkillStore } from '../settings/skill-store.js'
@@ -33,6 +34,7 @@ interface ScheduledTaskServiceOptions {
   /** The execution and review of a Bot must serialize even though their schedule IDs differ. */
   resolveTaskGroup?: (task: ScheduledTaskDefinition) => string | undefined
   resolveBotForNotification?: (groupId: string) => LongTermGoalDefinition | null | undefined
+  resolveBotProjectRoot?: BotProjectRoot
   shouldNotifyReport?: (report: ScheduledTaskRunReport) => boolean | undefined
   onTasksChanged?: (tasks: ScheduledTaskDefinition[]) => void
   onReportsChanged?: (reports: ScheduledTaskRunReport[]) => void
@@ -365,6 +367,7 @@ export class ScheduledTaskService {
       title: normalizeString(input.title),
       enabled: input.enabled !== false,
       hidden: input.hidden === true || isBotTask({ ...input, id }),
+      fixedSchedule: input.fixedSchedule === true || undefined,
       createdBy: input.createdBy === 'ai' ? 'ai' : 'manual',
       prompt: normalizeString(input.prompt),
       schedule: input.schedule,
@@ -457,7 +460,8 @@ export class ScheduledTaskService {
   private resolvePersistedTask (task: ScheduledTaskDefinition): ScheduledTaskDefinition {
     if (this.runningTasks.has(task.id)) return task
     if (!task.enabled && isBotTask(task)) return { ...task, nextRunAt: null, retryScheduledAt: null }
-    let nextRunAt = task.nextRunAt || this.computeInitialNextRun(task)
+    let nextRunAt = task.fixedSchedule && isBotTask(task)
+      ? this.computeInitialNextRun(task) : task.nextRunAt || this.computeInitialNextRun(task)
     if (nextRunAt && isFixedLocalTimeSchedule(task.schedule.kind) && Date.parse(nextRunAt) <= Date.now()) {
       nextRunAt = this.computeInitialNextRun(task)
     }
@@ -486,7 +490,7 @@ export class ScheduledTaskService {
     existing?: ScheduledTaskDefinition,
     shouldRecomputeNextRun = false
   ): ScheduledTaskDefinition {
-    const nextRunAt = shouldRecomputeNextRun
+    const nextRunAt = shouldRecomputeNextRun || (task.fixedSchedule && isBotTask(task))
       ? this.computeInitialNextRun({
           ...task,
           lastRunAt: existing?.lastRunAt || task.lastRunAt || null
@@ -919,12 +923,12 @@ export class ScheduledTaskService {
     let resultText = ''
     let thinkingText = ''
     let lastThinkingUpdate: number | undefined
-    const finish = (status: 'completed' | 'failed', error?: string) => {
+    const finish = (status: 'completed' | 'failed', error?: string, missedFixedSlot = false) => {
       const finishedAt = new Date().toISOString()
       // Consume the occurrence before publishing the terminal report. Any
       // plan supplied by reconciliation then supersedes this default.
       this.updateTask(taskId, current => {
-        const nextRunAt = context.consumeSchedule
+        const nextRunAt = isBot && !current.enabled ? null : context.consumeSchedule
           ? this.computeNextRunAfterExecution(current, context.scheduledFor || finishedAt)
           : current.nextRunAt || this.computeInitialNextRun(current)
         return {
@@ -932,7 +936,7 @@ export class ScheduledTaskService {
           enabled: current.enabled && (!context.consumeSchedule || keepsEnabledAfterRun(current.schedule.kind) || Boolean(nextRunAt)),
           nextRunAt,
           retryScheduledAt: null,
-          lastRunAt: finishedAt,
+          lastRunAt: missedFixedSlot ? current.lastRunAt : finishedAt,
           lastStatus: status,
           lastReportId: reportId
         }
@@ -940,12 +944,14 @@ export class ScheduledTaskService {
       if (signal.aborted) return
       const report = this.updateReport(reportId, current => {
         current.status = status
+        if (missedFixedSlot) current.missedFixedSlot = true
         current.finishedAt = finishedAt
         current.error = error
         current.retryScheduledAt = null
         current.summary = buildSummary(error || resultText, t('mainDialog.scheduledTaskCompletedSummary'))
         current.resultText = resultText
         current.thinkingText = thinkingText || undefined
+        if (run) Object.assign(current, run.outputs)
       })
       if (signal.aborted || !report) return
       try {
@@ -956,13 +962,35 @@ export class ScheduledTaskService {
       }
     }
 
+    // A sleep/wake or slow engine startup can span one or more deadlines.
+    // Leave an auditable report, but never send a stale slot to the model.
+    const fixedAt = isBot && task.fixedSchedule && context.trigger === 'schedule'
+      ? Date.parse(context.scheduledFor || '') : null
+    let startupTimer: ReturnType<typeof setTimeout> | undefined
+    const skipMissedSlot = (): boolean => {
+      if (fixedAt === null) return false
+      const delay = Date.now() - fixedAt
+      if (delay >= 0 && delay <= BOT_FIXED_SCHEDULE_GRACE_MS) return false
+      finish('failed', '错过固定执行时间，已跳过本轮。', true)
+      return true
+    }
     try {
       signal.throwIfAborted()
+      if (skipMissedSlot()) return
+      // A stuck engine startup must release the group before the next slot.
+      // This limit applies only before dispatch, never to a live model run.
+      if (fixedAt !== null) {
+        const expires = fixedAt + BOT_FIXED_SCHEDULE_GRACE_MS
+        startupTimer = setTimeout(() => {
+          if (Date.now() > expires) run?.cancel()
+        }, Math.max(0, expires - Date.now() + 1))
+      }
       const activeSkillContents = task.selectedSkillIds
         .map(skillId => this.options.skillStore?.getPromptContent(skillId) || '')
         .filter(Boolean)
 
       if (this.options.prepareTask) await waitWithAbort(executionSignal, () => this.options.prepareTask?.(task, executionSignal))
+      if (skipMissedSlot()) return
       const resolvedPrompt = await waitWithAbort(executionSignal, () => this.options.resolveTaskPrompt?.(task))
       const taskOptions = await waitWithAbort(executionSignal, () => this.options.resolveTaskOptions?.(task, executionSignal))
       // Never replay a saved Bot prompt if its owner disappeared. It may
@@ -978,6 +1006,10 @@ export class ScheduledTaskService {
       const authMode = isBot
         ? normalizeAuthMode(taskOptions?.approvalIntent === undefined ? undefined : taskOptions.authMode)
         : taskOptions?.authMode || 'auto'
+      if (run && taskOptions?.workspaceRoot) await run.trackFiles(taskOptions, this.options.resolveBotProjectRoot)
+      if (skipMissedSlot()) return
+      clearTimeout(startupTimer)
+      startupTimer = undefined
       const events = aiEngine.chatStream([
         { role: 'user', content: resolvedPrompt || task.prompt }
       ], onProgress, {
@@ -1038,6 +1070,7 @@ export class ScheduledTaskService {
       finish('completed')
     } catch (error) {
       if (signal.aborted) return
+      if (startupTimer && skipMissedSlot()) return
       const errorMessage = (error instanceof Error ? error.message : String(error)) || t('mainDialog.scheduledTaskFailedSummary')
       const taskForRetry = this.tasks.find(item => item.id === taskId)
       if (!taskForRetry) return
@@ -1071,7 +1104,18 @@ export class ScheduledTaskService {
         finish('failed', errorMessage)
       }
     } finally {
+      clearTimeout(startupTimer)
       if (this.runningTasks.get(taskId)?.reportId === reportId) {
+        // Cancellation publishes a terminal report immediately. The final
+        // inventory arrives when the aborted stream relinquishes its lock.
+        if (signal.aborted && run?.outputs.outputFiles?.length &&
+            this.reports.some(item => item.id === reportId && item.error === BOT_RUN_CANCELLED)) {
+          try {
+            this.updateReport(reportId, current => Object.assign(current, run.outputs))
+          } catch (error) {
+            console.warn('[scheduled-task-service] Failed to save interrupted Bot outputs:', error)
+          }
+        }
         this.runningTasks.delete(taskId)
         const latestTask = this.tasks.find(item => item.id === taskId)
         if (!latestTask || latestTask.retryScheduledAt) {

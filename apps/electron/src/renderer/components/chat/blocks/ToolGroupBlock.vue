@@ -43,7 +43,7 @@ const single = computed(() => {
 const live = computed(() => Boolean(props.messageStreaming && props.entries.length))
 const status = computed(() => {
   if (live.value) return 'running'
-  if (props.roomStatus === 'stopped' || summary.value.counts.running) return 'neutral'
+  if (props.roomStatus === 'stopped' || summary.value.counts.running || summary.value.stopped) return 'neutral'
   return deriveWorkGroupStatus(summary.value.counts)
 })
 const elapsed = useWorkElapsed(() => ({
@@ -179,6 +179,7 @@ function toggleFilter (next: Filter) {
           <WebFetchBlock v-else-if="block.kind === 'web_fetch'" v-model:expanded="expandedSteps[block.id]" :block="block" />
           <div v-else class="tool-group-action-row">
             <ToolRunBlock
+              grouped
               v-model:expanded="expandedSteps[block.id]"
               :block="block"
               :stopped="!messageStreaming"

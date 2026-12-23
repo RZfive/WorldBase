@@ -425,6 +425,57 @@ test('a direct member shows status and replies in the same row', async context =
   assert.equal(fixture.saves.length, 2)
 })
 
+test('follow-up prompts omit masked terminal paths while keeping the local transcript and user text', async context => {
+  const chat = createStreamFixture(context, '')
+  const first = await chat.send()
+  const name = 'write_active_terminal'
+  const detail = 'write_active_terminal: text="cd /Users/test/[redacted] && pwd"'
+  first.emit({ type: 'tool_start', name })
+  first.emit({ type: 'progress', stage: 'permission', detail })
+  first.emit({ type: 'progress', stage: 'output', detail: 'Token: [redacted]' })
+  first.emit({ type: 'tool_end', name })
+  first.emit({ type: 'done', message: { role: 'assistant', content: 'Finished' } })
+  first.resolve()
+  await first.finished
+
+  const draft = 'Why was /Users/test/[redacted] used?'
+  const second = await chat.sendDraft(draft)
+  const summary = second.outgoing.find(message => message.role === 'system').content
+  assert.match(summary, /permission \| output: Token: \[redacted\]/)
+  assert.doesNotMatch(summary, /\/Users\/test\//)
+  assert.equal(second.outgoing.at(-1).content, draft)
+  assert.equal(chat.messages.value[1].toolRuns[0].progress[0].detail, detail)
+  assert.equal(chat.saves.at(-1)[1].toolRuns[0].progress[0].detail, detail)
+  second.resolve()
+  await second.finished
+})
+
+test('command progress omits masked path details only, including old command names and Windows paths', () => {
+  const toolRuns = [
+    ['run_shell_command', 'cd "/Users/test/[REDACTED_phone]"'],
+    ['run_workspace_command', 'cd [redacted]/repo'],
+    ['run_project_command', 'cd [redacted]'],
+    ['local_run_command', 'cd C:\\Users\\test\\[redacted]'],
+    ['execute_command', 'cwd="/repo/[WB_phone_0123456789abcdef_0]"'],
+    ['bash', 'ls /repo/[WB_phone_broken]'],
+    ['shell', 'cat /repo/[REDACTED]/file'],
+    ['read_active_terminal', 'cd /Users/test/[redacted]']
+  ].map(([name, detail]) => ({
+    name, status: 'failed', progress: [
+      { stage: 'error', detail },
+      { stage: 'kept', detail: 'cd /repo/[slug] && echo "[redacted]"' }
+    ]
+  }))
+  const outgoing = buildOutgoingChatMessages([
+    { role: 'assistant', content: '', toolRuns },
+    { role: 'user', content: 'continue' }
+  ])
+  const summary = outgoing.find(message => message.role === 'system').content
+  for (const tool of toolRuns) {
+    assert.ok(summary.includes(tool.name + ' [失败] -> error | kept: cd /repo/[slug] && echo "[redacted]"'))
+  }
+})
+
 test('a mounted tool row receives progress and failure before the next message block', async context => {
   const fixture = createStreamFixture(context, '')
   const stream = await fixture.send()
@@ -439,6 +490,51 @@ test('a mounted tool row receives progress and failure before the next message b
   stream.emit({ type: 'done', message: { role: 'assistant', content: '已检查' } })
   stream.resolve()
   await stream.finished
+})
+
+test('step introductions precede their tools and concurrent command receipts stay on their own saved rows', async context => {
+  const fixture = createStreamFixture(context, '')
+  const stream = await fixture.send()
+  const message = fixture.messages.value[1]
+  const send = frame => stream.emit(toolRunEventFromFrame(frame))
+  const long = 'pnpm test --filter ' + 'dashboard-'.repeat(9) + '\necho private-command-suffix'
+  const shell = { name: 'run_shell_command', call_id: 'start' }
+  const other = { name: 'run_shell_command', callId: 'parallel' }
+  const poll = { name: 'get_command_status', call_id: 'check' }
+  const intro = '我会先跑测试，再核对构建结果。'
+  const next = '测试仍在后台运行，我来检查输出。'
+  stream.emit({ type: 'token', content: intro })
+  send({ ...shell, kind: 'tool_call', args: { command: long, cwd: 'src' } })
+  send({ ...other, kind: 'tool_call', args: { command: 'pnpm build' } })
+  const [text, first, second] = message.blocks
+  assert.equal(text.content, intro)
+  assert.equal(first.toolRun.command.text, long)
+  assert.equal(first.toolRun.status, 'running')
+  send({ ...other, kind: 'tool_result', content: { exitCode: 2, stderr: 'private-build-output' } })
+  send({ ...shell, kind: 'tool_result', content: { command_id: 'job', status: 'running', timedOut: true, background: true } })
+  assert.equal(first.toolRun.command.state, 'running')
+  assert.equal(first.toolRun.command.cwd, 'src')
+  assert.equal(second.toolRun.command.exitCode, 2)
+  assert.equal(second.toolRun.status, 'failed')
+  assert.equal(second.toolRun.progress.at(-1).detail, 'Command exited with code 2')
+  stream.emit({ type: 'token', content: next })
+  send({ ...poll, kind: 'tool_call', args: { command_id: 'job' } })
+  assert.equal(message.blocks.at(-1).toolRun.command.text, long)
+  assert.equal(message.blocks.at(-1).toolRun.command.state, undefined)
+  send({ ...poll, kind: 'tool_result', content: { command_id: 'job', exitCode: 0, status: 'completed', stdout: 'private-test-output' } })
+  stream.emit({ type: 'done', message: { role: 'assistant', content: '测试通过，构建失败。' } })
+  stream.resolve()
+  await stream.finished
+  const saved = fixture.saves.at(-1)[1]
+  const segments = buildRenderSegments(saved.blocks)
+  assert.deepEqual(segments.map(s => s.type === 'group' ? summarizeWork(s.groupEntries).total : s.block.content),
+    [intro, 2, next, 1, '测试通过，构建失败。'])
+  assert.equal(summarizeWork(segments[1].groupEntries).failures[0].block.toolRun.command.stderr, 'private-build-output')
+  assert.equal(segments[3].block.toolRun.command.stdout, 'private-test-output')
+  assert.equal(segments[3].block.toolRun.command.exitCode, 0)
+  assert.equal(segments[3].block.toolRun.command.text, long)
+  assert.doesNotMatch(JSON.stringify(saved.toolRuns), /private-/)
+  assert.doesNotMatch(JSON.stringify(buildOutgoingChatMessages([saved, { role: 'user', content: '继续' }])), /private-/)
 })
 
 test('direct media tools retain results on the correct live and saved rows even without a text reply', async context => {

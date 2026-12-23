@@ -197,6 +197,37 @@ test('listings show the directory and stay bare at the root', () => {
   assert.equal(buildToolRunSummary('list_workspace_files', {}), '')
 })
 
+test('discovery, skill and task rows identify the target without copying private inputs', () => {
+  for (const [name, args, expected] of [
+    ['search_tools', { task: 'private', query: 'image   editing' }, 'image editing'],
+    ['search_tools', { task: 'find a calendar' }, 'find a calendar'],
+    ['skill_run', { skill_name: 'data', relative_path: 'references/guide.md', arguments: { key: 'private' } }, 'data · references/guide.md'],
+    ['skill_run', { name: 'csv' }, 'csv'],
+    ['install_skill', { name: 'reports', content: 'private' }, 'reports'],
+    ['mcp_call', { server: 'docs', tool: 'find', arguments: { query: 'private' } }, 'docs · find'],
+    ['mcp_read_resource', { server_id: 'docs', uri: 'private' }, 'docs'],
+    ['manage_todo_list', { items: [{ title: 'private', status: 'completed' }, { status: 'in-progress' }] }, '1/2'],
+    ['todo_write', { todos: [{ content: 'private', status: 'done' }] }, '1/1'],
+    ['create_scheduled_task', { title: 'Daily report', prompt: 'private' }, 'Daily report'],
+    ['get_task_status', { task_id: 'studio-queue-1' }, 'studio-queue-1'],
+    ['create_agent', { name: 'Reviewer', system_prompt: 'private' }, 'Reviewer']
+  ]) {
+    assert.deepEqual(toolRunEventFromFrame({ kind: 'tool_call', name, args }), { type: 'tool_start', name, summary: expected })
+  }
+  assert.equal(buildToolRunSummary('search_tools', { query: 'x'.repeat(300) }).length, 72)
+})
+
+test('file and workspace targets omit patch bodies, document text and browser credentials', () => {
+  assert.equal(buildToolRunSummary('glob_search', { pattern: '*.vue', dir_path: 'src' }), '*.vue · src')
+  assert.equal(buildToolRunSummary('delete_project_file', { file_path: 'old.ts' }), 'old.ts')
+  assert.equal(buildToolRunSummary('patch_workspace_file', { file_path: 'a.ts', patches: [{ content: 'private' }, {}] }), 'a.ts · 2 patches')
+  assert.equal(buildToolRunSummary('open_workspace_tab', { kind: 'document', title: 'Report', markdown: 'private' }), 'Report')
+  const url = 'https://user:private@example.com/private?key=private#private'
+  assert.equal(buildToolRunSummary('open_workspace_tab', { kind: 'browser', url }), 'example.com')
+  assert.equal(buildToolRunSummary('web_fetch', { url }), 'example.com')
+  assert.equal(buildToolRunSummary('web_fetch', { url: 'invalid' }), '')
+})
+
 test('command tools show the command text, truncated', () => {
   assert.equal(buildToolRunSummary('run_workspace_command', { command: 'pnpm test' }), 'pnpm test')
   assert.equal(buildToolRunSummary('run_shell_command', { command: "git add -A && git commit -m 'msg'" }), "git add -A && git commit -m 'msg'")
@@ -206,6 +237,139 @@ test('command tools show the command text, truncated', () => {
   assert.ok(summary.length <= 72, `summary too long: ${summary.length}`)
   assert.ok(summary.endsWith('…'))
   assert.ok(summary.startsWith('node -e'))
+})
+
+test('command events keep the invocation separate from the compact title and accept argv tools', () => {
+  const command = 'pnpm test\n' + 'echo foo '.repeat(9) + '&& echo done'
+  for (const name of ['run_shell_command', 'run_project_command', 'run_workspace_command', 'local_run_command', 'execute_command', 'shell', 'bash']) {
+    const start = toolRunEventFromFrame({ kind: 'tool_call', name, call_id: 'c1', args: { command, cwd: 'app', env: { OTHER: 'private' } } })
+    assert.deepEqual(start, {
+      type: 'tool_start', name, callId: 'c1', summary: buildToolRunSummary(name, { command }),
+      command: { text: command, cwd: 'app' }
+    })
+    assert.match(start.summary, /^pnpm test echo .*…$/)
+    const end = toolRunEventFromFrame({ kind: 'tool_result', name, callId: 'c1', content: { exit_code: 0, stdout: 'done\n', other: 'private' } })
+    assert.deepEqual(end, { type: 'tool_end', name, callId: 'c1', command: { exitCode: 0, state: 'completed', stdout: 'done\n' } })
+  }
+  const args = { program: 'node', args: ['run script.js', '', '--dry-run'] }
+  const argv = toolRunEventFromFrame({ kind: 'tool_call', name: 'execute_command', args })
+  assert.equal(argv.command.text, 'node "run script.js" "" --dry-run')
+  assert.equal(toolRunEventFromFrame({ kind: 'tool_call', name: 'run_shell_command', args: null }).command, undefined)
+})
+
+test('command status events distinguish foreground timeout from the actual process outcome', () => {
+  const running = { command_id: 'cmd-1', command: 'pnpm build', cwd: '/app', status: 'running', timedOut: true, background: true, stdout: 'Compiling' }
+  const started = toolRunEventFromFrame({ kind: 'tool_result', name: 'run_shell_command', content: JSON.stringify(running) })
+  assert.equal(started.command.state, 'running')
+  assert.equal(started.error, undefined)
+  for (const name of ['get_command_status', 'get_workspace_command_status', 'get_project_command_status']) {
+    for (const args of [{ command_id: 'cmd-1' }, { commandId: 'cmd-1' }]) {
+      const start = toolRunEventFromFrame({ kind: 'tool_call', name, args: { ...args, command: 'private', cwd: 'private' } })
+      assert.deepEqual(start, { type: 'tool_start', name, summary: 'cmd-1', command: { id: 'cmd-1' } })
+    }
+    const content = JSON.stringify({ ...running, background: false, status: 'completed', exitCode: 0, stdout: 'Done', stderr: 'Warning' })
+    const end = toolRunEventFromFrame({ kind: 'tool_result', name, call_id: 'poll', content })
+    assert.deepEqual(end, {
+      type: 'tool_end', name, callId: 'poll',
+      command: { id: 'cmd-1', text: 'pnpm build', cwd: '/app', state: 'completed', exitCode: 0, stdout: 'Done', stderr: 'Warning' }
+    })
+  }
+  const admin = toolRunEventFromFrame({ kind: 'tool_result', name: 'get_command_status', content: { commandId: 'cmd-2', exitCode: 0, outputCapture: 'exit_code_only' } })
+  assert.deepEqual(admin.command, { id: 'cmd-2', state: 'completed', exitCode: 0, exitCodeOnly: true })
+})
+
+test('nonzero exits, cancellations and timeouts survive transport success without duplicating raw output in the error', () => {
+  for (const [fields, state] of [
+    [{ exitCode: 2 }, 'failed'],
+    [{ status: 'failed', error: 'spawn failed' }, 'failed'],
+    [{ status: 'cancelled', exitCode: -1 }, 'cancelled'],
+    [{ status: 'stopped' }, 'cancelled'],
+    [{ timedOut: true, exitCode: -1 }, 'timed_out'],
+    [{ status: 'timeout' }, 'timed_out']
+  ]) {
+    const content = { ...fields, command: 'false', stdout: 'private', stderr: 'diagnostic' + ' '.repeat(300) + 'private' }
+    const end = toolRunEventFromFrame({ kind: 'tool_result', name: 'get_command_status', isError: false, content })
+    assert.equal(end.command.state, state)
+    assert.equal(end.command.exitCode, fields.exitCode)
+    assert.equal(end.command.stderr, content.stderr)
+    assert.match(end.error, /diagnostic/)
+    assert.doesNotMatch(end.error, /private/)
+  }
+  const missing = toolRunEventFromFrame({ kind: 'tool_result', name: 'get_command_status', isError: true, content: 'Command not found: cmd-2' })
+  assert.match(missing.error, /cmd-2/)
+})
+
+test('long or malformed command receipts use bounded previews and identify missing output', () => {
+  const name = 'run_shell_command'
+  const start = toolRunEventFromFrame({ kind: 'tool_call', name, args: { command: 'echo ' + 'x'.repeat(20_000) } })
+  assert.equal(start.command.textTruncated, true)
+  assert.ok(start.command.text.length <= 16_384)
+  const files = { stdoutFile: '/logs/out', stderrFile: '/logs/err', resultFile: '/logs/result' }
+  const content = { ...files, stdout: 'begin' + 'x'.repeat(9999), stdoutTail: 'end', stderr: 'short', stderrTail: 'ort', exitCode: 0 }
+  const end = toolRunEventFromFrame({ kind: 'tool_result', name, content: JSON.stringify(content) })
+  assert.equal(end.command.outputTruncated, true)
+  assert.match(end.command.stdout, /^begin.*\n…\nend$/)
+  assert.ok(end.command.stdout.length < 8200)
+  assert.equal(end.command.stderr, 'short')
+  for (const [key, path] of Object.entries(files)) assert.equal(end.command[key], path)
+  for (const content of ['{"private":"incomplete', '[Tool result persisted to private]']) {
+    const malformed = toolRunEventFromFrame({ kind: 'tool_result', name, content, isError: true })
+    assert.ok(malformed.error)
+    assert.equal(malformed.command.outputTruncated, true)
+    assert.doesNotMatch(JSON.stringify(malformed), /private/)
+  }
+})
+
+test('credentials stay out of command titles, output previews and error diagnostics', () => {
+  const name = 'run_shell_command'
+  for (const command of [
+    'curl -H "Authorization: Bearer private" https://user:private@example.com',
+    'curl -H "Authorization: Token private" https://example.com',
+    'curl -H "Cookie: session=private; auth=private" https://example.com',
+    'curl -u user:private https://example.com',
+    'curl --user=user:private https://example.com',
+    'curl --user "user:private" https://example.com',
+    'DATABASE_URL=postgres://user:private@localhost/app npm test',
+    'npm config set //registry.npmjs.org/:_authToken=private',
+    "API_TOKEN=private node run.js --password 'private string' --api-key=private",
+    'echo sk-private01234567890abcdef'
+  ]) {
+    const start = toolRunEventFromFrame({ kind: 'tool_call', name, args: { command } })
+    const content = { command, stdout: '\x1b[31m' + command + '\x1b[0m', stderr: command, error: command }
+    const end = toolRunEventFromFrame({ kind: 'tool_result', name, content: JSON.stringify(content), isError: true })
+    assert.match(start.command.text, /\[redacted\]/)
+    assert.doesNotMatch(JSON.stringify([start, end]), /private|\\u001b/i)
+  }
+})
+
+test('only relevant numeric file and search statistics reach tool events', () => {
+  for (const [name, fields, stats] of [
+    ['read_workspace_file', { start_line: 2, end_line: 8 }, { kind: 'lines', start: 2, end: 8 }],
+    ['read_project_file', { start_line: 0, end_line: 0 }, { kind: 'lines', start: 0, end: 0 }],
+    ['list_project_files', { total_entries: 12 }, { kind: 'entries', count: 12 }],
+    ['list_workspace_files', { totalEntries: 4 }, { kind: 'entries', count: 4 }],
+    ['write_project_file', { bytes_written: 27 }, { kind: 'bytes', count: 27 }],
+    ['write_project_file', { after_content: '你好' }, { kind: 'bytes', count: 6 }],
+    ['edit_workspace_file', { replacements: 2 }, { kind: 'replacements', count: 2 }],
+    ['patch_project_file', { patches_applied: 3 }, { kind: 'patches', count: 3 }],
+    ['glob_search', { total_matches: 0 }, { kind: 'matches', count: 0 }],
+    ['grep_workspace', { total_matches: 11, truncated: true }, { kind: 'matches', count: 11, truncated: true }]
+  ]) {
+    const content = JSON.stringify({ ...fields, content: 'private', matches: ['private'], patches: ['private'], command: 'private' })
+    assert.deepEqual(toolRunEventFromFrame({ kind: 'tool_result', name, content }), { type: 'tool_end', name, stats })
+  }
+  for (const [name, content, isError] of [
+    ['mcp_call', { total_matches: 1, bytes_written: 5 }],
+    ['read_workspace_file', { start_line: 8, end_line: 1 }],
+    ['grep_search', { total_matches: -1 }],
+    ['grep_workspace', { total_matches: '42' }],
+    ['glob_workspace', { total_matches: 0.5 }],
+    ['write_workspace_file', { bytes_written: Number.MAX_SAFE_INTEGER + 1 }],
+    ['list_project_files', '{"total_entries":3'],
+    ['edit_project_file', { replacements: 1 }, true]
+  ]) {
+    assert.equal(toolRunEventFromFrame({ kind: 'tool_result', name, content, isError }).stats, undefined)
+  }
 })
 
 test('write_active_terminal previews the typed text and stays bare while polling', () => {

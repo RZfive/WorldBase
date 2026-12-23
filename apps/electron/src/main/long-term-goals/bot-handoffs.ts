@@ -332,6 +332,23 @@ export class BotHandoffService {
     return pending.map(cloneRecord)
   }
 
+  /** A fixed slot expired during preparation, before any model dispatch. */
+  releaseClaimed (goalId: string, runKey: string): void {
+    const id = trimString(goalId)
+    const key = trimString(runKey)
+    if (!id || !key) return
+    const claimed = this.records.filter(record =>
+      record.toGoalId === id && record.status === 'delivered' && record.claimedByRunKey === key
+    )
+    if (!claimed.length) return
+    const timestamp = this.nowIso()
+    for (const record of claimed) {
+      record.claimedByRunKey = null
+      record.updatedAt = timestamp
+    }
+    this.commit()
+  }
+
   completeClaimed (goalId: string, runKey: string, outcome: { success: boolean; summary: string; runId?: string }): BotHandoffRecord[] {
     const id = trimString(goalId)
     if (!id) throw new Error('Handoff goalId is required')

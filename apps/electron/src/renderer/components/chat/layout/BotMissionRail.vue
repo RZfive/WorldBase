@@ -8,6 +8,9 @@ import { botAgentName, useBotActionLabel } from '../panel/bot-display'
 import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import ProviderModelDropdown from './ProviderModelDropdown.vue'
+import BotProjects from './BotProjects.vue'
+import BotFileText from './BotFileText.vue'
+import type { BotProject } from '../panel/bot-workspace'
 
 interface ProviderItem {
   id: string
@@ -18,6 +21,7 @@ interface ProviderItem {
 
 const props = defineProps<{
   goal: LongTermGoalDefinition
+  projects?: BotProject[]
   runs: LongTermGoalRun[]
   review?: LongTermGoalDailyReview | null
   providers?: ProviderItem[]
@@ -26,6 +30,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   settings: []
+  openLink: [url: string]
   memory: []
   report: [id: string]
   adjust: []
@@ -136,7 +141,7 @@ watch(() => props.goal.id, () => {
 })
 
 const closed = computed(() => ['completed', 'archived'].includes(props.goal.status))
-const scheduled = computed(() => props.goal.status === 'active' &&
+const scheduled = computed(() => props.goal.status === 'active' && props.goal.automationMode !== 'on_demand' &&
   !props.goal.openInterventions.some(item => item.status === 'open'))
 const steps = computed(() => props.goal.nextTasks.filter(item => item.status === 'todo' || item.status === 'running'))
 const now = useNow({ scheduler: callback => useIntervalFn(callback, 30_000) })
@@ -220,8 +225,7 @@ const tools = computed(() => {
   const local = (goal.selectedLocalAgentIds || []).map(botAgentName)
   const resources = [
     goal.selectedMcpServerIds?.length && t('chatUi.botRail.mcpCount', { count: goal.selectedMcpServerIds.length }),
-    goal.selectedSkillIds?.length && t('chatUi.bot.skillsCount', { count: goal.selectedSkillIds.length }),
-    goal.targetProjectIds?.length && t('chatUi.bot.projectsCount', { count: goal.targetProjectIds.length })
+    goal.selectedSkillIds?.length && t('chatUi.bot.skillsCount', { count: goal.selectedSkillIds.length })
   ].filter(Boolean)
   if (interaction.length) groups.push({ icon: goal.browserUseEnabled !== false ? 'globe' : 'laptop', value: interaction.join(' · ') })
   if (local.length) groups.push({ icon: 'code', value: local.join(' · ') })
@@ -239,6 +243,7 @@ const tools = computed(() => {
 
 <template>
   <div class="mission-rail">
+    <BotProjects v-if="projects?.length" :projects="projects" @open-link="emit('openLink', $event)" />
     <section v-if="!closed">
       <div class="section-heading">
         <h3>{{ t('chatUi.botRail.plan') }}</h3>
@@ -251,7 +256,7 @@ const tools = computed(() => {
           {{ step.title }}
         </li>
       </ol>
-      <p v-else-if="!upcoming.length" class="muted">{{ t('chatUi.longTermGoalNextPending') }}</p>
+      <p v-else-if="!upcoming.length" class="muted">{{ goal.todayFocus || t('chatUi.longTermGoalNextPending') }}</p>
       <UiButton v-if="steps.length > 3" type="button" variant="link" size="inline" class="more"
         :aria-expanded="showAllSteps" @click="showAllSteps = !showAllSteps">
         {{ showAllSteps ? t('chatUi.botRail.less') : t('chatUi.botRail.more', { count: steps.length - 3 }) }}
@@ -283,10 +288,11 @@ const tools = computed(() => {
         <h3>{{ t('chatUi.bot.criteria') }}</h3>
         <span class="muted">{{ t(goal.completionPolicy === 'until_verified' ? 'chatUi.bot.until_verified' : 'chatUi.bot.continuous') }}</span>
       </div>
-      <p>{{ goal.successCriteria?.trim() || t('chatUi.botRail.byObjective') }}</p>
+      <p v-if="goal.metricTarget">{{ goal.metricTarget.name }} {{ goal.metricTarget.direction === 'at_least' ? '≥' : '≤' }} {{ goal.metricTarget.target.toLocaleString(locale) }}{{ goal.metricTarget.unit }}</p>
+      <p v-if="goal.successCriteria?.trim() || !goal.metricTarget">{{ goal.successCriteria?.trim() || t('chatUi.botRail.byObjective') }}</p>
       <div v-if="evidence.length" class="evidence">
         <h4><UiIcon name="success" />{{ t('chatUi.bot.evidence') }}</h4>
-        <p v-for="(line, index) in showAllEvidence ? evidence : evidence.slice(0, 1)" :key="index">{{ line }}</p>
+        <p v-for="(line, index) in showAllEvidence ? evidence : evidence.slice(0, 1)" :key="index"><BotFileText :text="line" :outputs="verifiedRun?.outputFiles" /></p>
         <UiButton v-if="evidence.length > 1" type="button" variant="link" size="inline" class="more"
           :aria-expanded="showAllEvidence" @click="showAllEvidence = !showAllEvidence">
           {{ showAllEvidence ? t('chatUi.botRail.less') : t('chatUi.botRail.more', { count: evidence.length - 1 }) }}
@@ -296,6 +302,7 @@ const tools = computed(() => {
           <span>{{ source }}</span><UiIcon name="arrow-up-right" />
         </UiButton>
       </div>
+      <p v-else-if="goal.lastMetricReading" class="muted"><BotFileText :text="goal.lastMetricReading.evidence" /></p>
       <p v-else class="muted empty-evidence">{{ t('chatUi.botRail.noEvidence') }}</p>
     </section>
 

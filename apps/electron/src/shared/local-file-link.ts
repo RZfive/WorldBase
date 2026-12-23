@@ -8,6 +8,8 @@ export interface LocalFileRequest {
   rootName?: string
   additionalRoots?: string[]
   writtenPaths?: string[]
+  /** Recorded outputs have an exact location. Never substitute another file. */
+  exact?: boolean
   /** Local links inside a Markdown document start in its own directory. */
   relativeTo?: string
   includeArchive?: boolean

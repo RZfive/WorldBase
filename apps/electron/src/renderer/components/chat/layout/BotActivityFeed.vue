@@ -5,6 +5,8 @@ import { useIntervalFn, useNow } from '@vueuse/core'
 import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiInput from '../../ui/input/Input.vue'
+import BotFileText from './BotFileText.vue'
+import BotOutputFiles from './BotOutputFiles.vue'
 import { botAgentName, useBotActionLabel } from '../panel/bot-display'
 import { botRunStopped, botRunSummary } from '../panel/bot-report'
 import type { LongTermGoalDefinition, LongTermGoalRun, LongTermGoalDailyReview } from '../../../../shared/long-term-goal-types'
@@ -47,7 +49,8 @@ const previous = computed(() => {
   if (!search) return list
   return list.filter(run => [
     run.progressSummary, run.error, run.gapToGoal, formatTime(run.startedAt), run.startedAt,
-    run.resultText, ...(run.evidence ?? []), ...(run.toolRuns ?? []).flatMap(step => [step.name, actionLabel(step.name)])
+    run.resultText, ...(run.evidence ?? []), ...(run.outputFiles ?? []).map(file => file.path),
+    ...(run.toolRuns ?? []).flatMap(step => [step.name, actionLabel(step.name)])
   ].some(value => value?.toLocaleLowerCase().includes(search)))
 })
 
@@ -94,7 +97,8 @@ function phase (run?: LongTermGoalRun) {
           <time v-if="current && (!running || live)" :datetime="current.startedAt">{{ formatTime(current.startedAt) }}</time>
           <span v-if="current?.finishedAt && !running">{{ duration(current) }}</span>
         </div>
-        <p class="summary" :class="{ error: current?.status === 'failed' && !running && !stopped }">{{ summary }}</p>
+        <p class="summary" :class="{ error: current?.status === 'failed' && !running && !stopped }"><BotFileText :text="summary" :outputs="current?.outputFiles" /></p>
+        <BotOutputFiles v-if="current && !running" :source="current" :run="current" />
         <div v-if="current && (!running || live)" class="trace">
           <UiButton v-if="steps.length > 4" size="xs" type="button" variant="ghost" :aria-expanded="moreSteps" @click="moreSteps = !moreSteps">
             {{ moreSteps ? t('chatUi.botRail.less') : t('chatUi.botDesk.steps', { count: steps.length - 4 }) }}
@@ -107,7 +111,7 @@ function phase (run?: LongTermGoalRun) {
               <UiIcon name="chevron-right" class="caret" />
             </summary>
             <p v-if="!step.progress?.length">{{ t(step.status === 'completed' ? 'chatUi.executionCompleted' : step.status === 'failed' ? 'chatUi.executionFailed' : 'chatUi.longTermGoalRunning') }}</p>
-            <p v-for="(item, index) in step.progress" :key="index">{{ [item.stage, item.detail].filter(Boolean).join(' · ') }}</p>
+            <p v-for="(item, index) in step.progress" :key="index"><BotFileText :text="[item.stage, item.detail].filter(Boolean).join(' · ')" /></p>
           </details>
         </div>
         <p v-if="goal.gapSummary && goal.status !== 'completed' && goal.status !== 'archived'" class="gap">
@@ -136,6 +140,7 @@ function phase (run?: LongTermGoalRun) {
               <time :datetime="run.startedAt">{{ formatTime(run.startedAt) }}</time>
               <span v-if="reviewIds.has(run.id) || run.status === 'failed'">{{ phase(run) }}</span>
               <span>{{ duration(run) }}</span>
+              <span v-if="run.outputFiles?.length">{{ t('chatUi.botHistory.fileCount', { count: run.outputFiles.length }) }}</span>
               <span v-if="run.toolRuns?.length">{{ t('chatUi.botDesk.tools', { count: run.toolRuns.length }) }}</span>
             </span>
             <span class="snippet">{{ botRunSummary(run) || phase(run) }}</span>

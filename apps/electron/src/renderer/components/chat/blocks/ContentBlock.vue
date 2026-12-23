@@ -10,8 +10,8 @@ import UiButton from '../../ui/button/Button.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { renderMarkdown } from '../markdown'
-import { localFileHref } from '../../../../shared/local-file-link.js'
-import { fileMentions, writtenFileAliases } from './file-mentions'
+import { decorateFileMentions, fileMentions, writtenFileAliases } from './file-mentions'
+import { botFileMentions } from '../panel/bot-file-links'
 import { getContentParts, hasRenderableContent, collapseWhitespace } from '../message-utils'
 import {
   buildAssistantExportBaseName,
@@ -574,36 +574,12 @@ function removeActiveAnnotation (): void {
 // in the final answer without any preceding file_preview block.
 const writtenFilePaths = inject<Ref<string[]>>('chatWrittenFilePaths', ref([]))
 const aliases = computed(() => writtenFileAliases(writtenFilePaths.value))
+const botFileLinks = inject('botFileLinks', false)
 const mayHaveFileLinks = computed(() => props.role === 'assistant' && !props.isStreamingBlock && (
-  writtenFilePaths.value.length > 0 || contentParts.value.some(part => part.text && /[\\/`[<]/.test(part.text))
+  writtenFilePaths.value.length > 0 || contentParts.value.some(part => part.text && (
+    /[\\/`[<]/.test(part.text) || (botFileLinks && part.text.includes('.'))
+  ))
 ))
-
-function linkifyFilePathsInNode (node: Text): void {
-  const accepted = fileMentions(node.data, aliases.value, !!node.parentElement?.closest('code'))
-  // Wrap right-to-left so earlier offsets stay valid while ranges are cut out.
-  for (let index = accepted.length - 1; index >= 0; index--) {
-    const { start, end, path } = accepted[index]
-    const anchor = document.createElement('a')
-    anchor.className = 'chat-file-link'
-    anchor.dataset.filePath = path
-    anchor.title = path
-    anchor.setAttribute('role', 'link')
-    anchor.tabIndex = 0
-    const range = document.createRange()
-    try {
-      range.setStart(node, start)
-      range.setEnd(node, end)
-      anchor.appendChild(range.extractContents())
-      range.insertNode(anchor)
-    } catch { /* stale node after an earlier wrap — skip this match */ }
-  }
-}
-
-function activateFileLink (event: KeyboardEvent): void {
-  if (!(event.target instanceof HTMLAnchorElement) || !event.target.hasAttribute('data-file-path')) return
-  event.preventDefault()
-  event.target.click()
-}
 
 function unwrapChatFileLinks (root: HTMLElement): void {
   for (const anchor of Array.from(root.querySelectorAll('a.chat-file-link[data-file-path]'))) {
@@ -620,24 +596,11 @@ function applyFileLinks (): void {
   if (!root) return
   unwrapChatFileLinks(root)
   if (!mayHaveFileLinks.value) return
-  for (const anchor of root.querySelectorAll<HTMLAnchorElement>('.markdown-body a[href]')) {
-    const path = localFileHref(anchor.getAttribute('href') || '')
-    if (path && !anchor.title.includes(path)) anchor.title = anchor.title ? path + ' · ' + anchor.title : path
+  for (const body of root.querySelectorAll<HTMLElement>('.markdown-body')) {
+    decorateFileMentions(body, (text, inlineCode) => botFileLinks
+      ? botFileMentions(text, inlineCode, aliases.value)
+      : fileMentions(text, aliases.value, inlineCode))
   }
-  // Reject entire subtrees, especially large syntax-highlighted code blocks.
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-    acceptNode (node) {
-      if (node instanceof Element) {
-        return node.matches('a, button, pre, .markdown-code-block, .chat-annotation-mark, .markdown-mermaid, .markdown-html-preview, .katex, .message-selection-quote, [data-file-path], script, style')
-          ? NodeFilter.FILTER_REJECT
-          : NodeFilter.FILTER_SKIP
-      }
-      return node.parentElement?.closest('.markdown-body') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
-    }
-  })
-  const nodes: Text[] = []
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text)
-  for (const node of nodes) linkifyFilePathsInNode(node)
 }
 
 let decorated = false
@@ -689,7 +652,6 @@ onBeforeUnmount(() => {
     @mouseover="handleAnnotationMouseOver"
     @mouseout="handleAnnotationMouseLeave"
     @click="handleAnnotationClick"
-    @keydown.enter="activateFileLink"
   >
     <template v-if="hasRenderableContent(props.block.content)">
       <div class="message-content-body">

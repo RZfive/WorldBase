@@ -36,6 +36,27 @@ const CONTEXT_PROGRESS_MAX_ITEMS = 5
 const CONTEXT_TOOL_MAX_ITEMS = 20
 const CONTEXT_PREVIEW_MAX_ITEMS = 8
 
+const COMMAND_PROGRESS_TOOLS = new Set([
+  'write_active_terminal', 'read_active_terminal', 'run_shell_command', 'run_workspace_command',
+  'run_project_command', 'local_run_command', 'execute_command', 'bash', 'shell',
+  'get_command_status', 'get_workspace_command_status', 'get_project_command_status'
+])
+const PATH_MASK = /\[(?:WB_(?:[a-z]+_|\.|…)|REDACTED(?:\]|_))|\bWB_[a-z]+_[0-9a-f]{16}_\d+/i
+
+// Legacy permission and error details can teach the next turn to reuse a
+// masked command. Keep unrelated log markers and the original UI entry intact.
+function hasMaskedCommandPath (detail: string): boolean {
+  if (!PATH_MASK.test(detail)) return false
+  let directoryOperand = false
+  for (const token of detail.split(/[\s`=;|&:()<>]+/)) {
+    if (!token) continue
+    if ((directoryOperand || /[/\\]/.test(token)) && PATH_MASK.test(token)) return true
+    directoryOperand = (directoryOperand && /^(?:-|\/d$)/i.test(token)) ||
+      /^["']?(?:cd|cwd|chdir|pushd|Set-Location)["']?$/i.test(token)
+  }
+  return false
+}
+
 function isStoppedStage (stage: string, stoppedStage = DEFAULT_STOP_COPY.stage): boolean {
   return stage === stoppedStage || stage === DEFAULT_STOP_COPY.stage || stage === LEGACY_STOPPED_STAGE
 }
@@ -260,7 +281,10 @@ function buildAssistantExecutionSummary (latestAssistant: ChatMessage, options: 
       const recentProgress = toolRun.progress
         .slice(-CONTEXT_PROGRESS_MAX_ITEMS)
         .filter(step => step.stage !== 'permission' || !/^computer_(?:action|observe):/.test(step.detail || ''))
-        .map(step => step.detail ? `${step.stage}: ${step.detail}` : step.stage)
+        .map(step => {
+          if (!step.detail || (COMMAND_PROGRESS_TOOLS.has(toolRun.name) && hasMaskedCommandPath(step.detail))) return step.stage
+          return `${step.stage}: ${step.detail}`
+        })
       lines.push(`- ${toolRun.name} [${statusLabel}]${recentProgress.length > 0 ? ` -> ${recentProgress.join(' | ')}` : ''}`)
     }
   }

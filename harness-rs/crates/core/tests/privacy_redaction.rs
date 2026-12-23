@@ -283,6 +283,41 @@ async fn workspace_path_is_restored_locally_then_masked_again_on_replay() {
 }
 
 #[tokio::test]
+async fn disabled_redaction_sends_plain_root_but_rejects_masked_terminal_reply() {
+    const ROOT: &str = "/Users/test/13800138000";
+    let (_temp, hub, listener) = relay("openai-chat").await;
+    hub.store
+        .set_setting(worldbase_privacy::SETTING, &json!(false))
+        .unwrap();
+    let (provider, _, _) = hub.provider_by_ids(Some("relay"), None).unwrap();
+    let (request, assistant) = exchange(
+        provider.as_ref(),
+        &listener,
+        "chat/completions",
+        ROOT,
+        vec![LlmMessage::text(LlmRole::User, "inspect the terminal")],
+        |_| {
+            let args = json!({"text":"cd /Users/test/[redacted] && pwd","execute":true});
+            let call = json!({
+                "index": 0, "id": "call_terminal",
+                "function": {"name": "write_active_terminal", "arguments": args.to_string()}
+            });
+            let event = json!({"choices": [{"delta": {"tool_calls": [call]}}]});
+            format!("data: {event}\n\ndata: [DONE]\n\n")
+        },
+    )
+    .await;
+    assert_eq!(request["messages"][0]["content"], ROOT);
+    assert!(!request.to_string().contains("[redacted]"));
+    assert_eq!(hub.store.recent_redactions(), json!([]));
+    assert!(matches!(
+        &assistant.content[0],
+        ContentBlock::ToolUse { input, input_error: Some(reason), .. }
+            if input == &json!({}) && reason.contains("placeholder")
+    ));
+}
+
+#[tokio::test]
 async fn openai_chat_redacts_only_when_enabled() {
     check_protocol("openai-chat", "chat/completions", CHAT_OK).await;
 }

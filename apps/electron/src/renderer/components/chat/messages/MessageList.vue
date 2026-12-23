@@ -332,8 +332,9 @@ function closeMermaidPreview (): void {
 
 const fileHost = inject(openWorkspaceFileKey, null)
 
-function followFile (filePath: string): void {
-  if (fileHost && !props.readonly) void fileHost.follow(filePath, { writtenPaths: writtenFilePaths.value })
+function followFile (filePath: string, target?: Element, menu = false): void {
+  const messageId = target?.closest<HTMLElement>('[data-message-id]')?.dataset.messageId
+  if (fileHost && !props.readonly) void fileHost.follow(filePath, { menu, messageId, writtenPaths: writtenFilePaths.value })
   else emit('openFilePath', filePath)
 }
 
@@ -345,7 +346,7 @@ function handleMessageLinkClick (event: MouseEvent): void {
     // The entire file affordance is independent of its parent tool disclosure.
     event.preventDefault()
     event.stopPropagation()
-    followFile(path)
+    followFile(path, target)
     return
   }
   const link = target.closest('.markdown-body a[href], a[data-chat-external]')
@@ -386,7 +387,7 @@ function handleSelectionContextMenu (event: MouseEvent): void {
     event.preventDefault()
     hideSelectionCopyMenu()
     hideSelectionToolbar()
-    void fileHost.follow(filePath, { menu: true, writtenPaths: writtenFilePaths.value })
+    followFile(filePath, event.target as Element, true)
     return
   }
   const selectedText = getChatSelectionText()

@@ -7,6 +7,7 @@
  * down the render of every component that uses it.
  */
 import botHistory from './bot-history'
+import botAutomation from './bot-automation'
 import { studioUiEnUS } from '@worldbase/creative-canvas/messages'
 
 import type { MessageSchema } from '../schema'
@@ -1727,6 +1728,7 @@ const enUS: MessageSchema = {
       finish_task: 'Finish this run'
     },
     botHistory,
+    botAutomation,
     botDesk: {
       enable: 'Enable',
       disable: 'Disable',
@@ -1749,9 +1751,23 @@ const enUS: MessageSchema = {
       report: "View full report",
       past: "Earlier runs",
       search: "Search runs",
-      createTitle: "What can I take care of for you?",
-      createIntro: "Tell me what you need. I’ll plan the timing, triggers and workspace for you to review before I start.",
-      createPrompt: "For example, track this page for price changes and let me know when the price drops…",
+      createTitle: "What should your Bot work toward?",
+      createIntro: "Tell me your goal. We’ll agree on steps, timing and how to measure progress before you confirm creation.",
+      createPrompt: "For example, review my channel daily and adjust topics until I reach 10,000 followers…",
+      clarifyPrompt: "Add details about the task, timing or result you want…",
+      revisePrompt: "Want to change the plan? Tell me what to adjust…",
+      draftHint: "This Bot is still a draft. Add more details or preview a plan.",
+      draftPlan: "Draft a plan",
+      requestPlan: "Use what we’ve discussed to draft a new Bot for me to review.",
+      needTask: "What should your new Bot do? For example, it could prepare a daily news digest or watch a page for changes. Tell me the result you want and I’ll draft a plan.",
+      basicPlan: "I’ve used your own words for the task. Check the goal and suggested schedule, then click “Create Bot” or tell me what to change.",
+      reviewCreation: "Review the plan below, then click “Create Bot” or tell me what to change.",
+      runOnCreate: "Run once immediately after creation",
+      createAndRun: "Create and run now",
+      invalidLaunchSchedule: "Choose a valid schedule before creating this Bot.",
+      invalidLaunchGoal: "Check the goal mode and metric against the settings you selected.",
+      policyApproval: "Selecting this request updates the goal mode above. Changing that mode clears this request.",
+      launchFailed: "The Bot was created, but its first run could not start. Click “Run now” to retry. {error}",
       askPrompt: "Ask about progress or tell me what to change…",
       chatIntro: "Tell me if you’d like a different schedule, a page to watch or a folder to work with.",
       send: "Send",
@@ -2190,6 +2206,23 @@ const enUS: MessageSchema = {
     codeSelectionReady: 'Selected {range}',
     insertCodeSelectionTag: 'Add to chat',
     refresh: 'Refresh',
+    toolResult: {
+      lines: 'Lines {start}–{end}',
+      entries: '{count} entry | {count} entries',
+      matches: '{count} match | {count} matches',
+      replacements: '{count} replacement | {count} replacements',
+      patches: '{count} patch applied | {count} patches applied',
+      bytes: '{count} byte written | {count} bytes written',
+      milliseconds: '{count} ms'
+    },
+    commandDetails: {
+      command: 'Command', copy: 'Copy command', copyFailed: 'Copy failed. Select the command to copy it.',
+      cwd: 'Working directory', id: 'Command ID', stdout: 'Standard output', stderr: 'Standard error',
+      background: 'Sent to background', stillRunning: 'Running when checked', timeout: 'Timed out',
+      noOutput: 'No output', exitCodeOnly: 'Only the exit code was captured',
+      partial: 'Showing partial output', partialCommand: 'Command truncated', resultFile: 'Full record',
+      stdoutFile: 'Standard output file', stderrFile: 'Standard error file'
+    },
     toolStatusCompleted: 'Completed',
     toolStatusFailed: 'Failed',
     toolStatusRunning: 'Running',

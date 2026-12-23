@@ -61,7 +61,7 @@ export function ensureBotWorkspace (userDataPath: string, goalId: string): strin
 export async function listBotWorkspace (userDataPath: string, goalId: string): Promise<BotWorkspaceInfo> {
   const id = requireGoalId(goalId)
   const rootPath = ensureBotWorkspace(userDataPath, id)
-  const listed = await listFolderWorkspaceFiles(rootPath)
+  const listed = await listFolderWorkspaceFiles(rootPath, { includeBuildOutputs: true })
   return {
     goalId: id,
     rootPath: listed.rootPath,

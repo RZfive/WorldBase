@@ -5,6 +5,7 @@ import { BOT_RUN_CANCELLED } from '../../../../shared/long-term-goal-types.js'
 import type { ConversationResult } from '../layout/conversation-activity'
 import type {
   BotCreationOptions,
+  BotLaunchOptions,
   LongTermGoalChangeSet,
   LongTermGoalDefinition,
   LongTermGoalMessageResult,
@@ -14,6 +15,7 @@ import type {
 } from '../../../../shared/long-term-goal-types.js'
 import {
   appendFinalContentBlock,
+  applyToolDetails,
   createContentBlock,
   createToolBlock,
   createToolRun,
@@ -316,12 +318,14 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     const settings = chatSnapshot(options ?? draft.settings ?? {})
     delete settings.images
     delete settings.draftGoalId
+    delete settings.requestProposal
     settings.providerId ||= activeProviderId.value || null
     settings.modelId ||= selectedModel.value || null
     draft.settings = settings
     drafts.set(draft.id, draft)
     const createOptions = { ...settings, draftGoalId: draft.goalId }
     if (images.length) createOptions.images = images
+    if (draft.goalId && options?.requestProposal) createOptions.requestProposal = true
     const result = await streamGoalConversation(message, streamId, () => window.electronAPI!.streamLongTermGoalCreate!(normalizedSeed, createOptions, streamId))
     if (!drafts.has(draft.id)) {
       // A discarded first turn may only now have received its host id.
@@ -660,13 +664,15 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
           flush()
           if (event.callId && calls.has(event.callId)) return
           hadToolSinceLastThinking = true
-          startTool(event.name, event.callId)
+          applyToolDetails(startTool(event.name, event.callId), event, toolRuns)
           syncToolRuns()
         } else if (event.type === 'tool_end' && event.name) {
           flush()
           // A missing start must not change a different concurrent call.
-          const tool = event.callId ? calls.get(event.callId) : findLastRunningToolRun(toolRuns, event.name)
-          finishTool(tool ?? startTool(event.name, event.callId), event.error)
+          const tool = (event.callId ? calls.get(event.callId) : findLastRunningToolRun(toolRuns, event.name)) ??
+            startTool(event.name, event.callId)
+          applyToolDetails(tool, event, toolRuns)
+          finishTool(tool, event.command?.error || event.error)
           syncToolRuns()
         } else if (event.type === 'progress' && event.stage) {
           flush()
@@ -876,20 +882,26 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     await loadLongTermGoalSnapshot(change.goalId)
   }
 
-  async function applyLongTermGoalCreation (changeSetId: string, approvedRequestIds: string[] = []): Promise<void> {
+  async function applyLongTermGoalCreation (changeSetId: string, approvedRequestIds: string[] = [], launch?: BotLaunchOptions): Promise<void> {
     const draft = creationDraft.value
     if (!window.electronAPI?.applyLongTermGoalCreation || !draft || draft.confirming || draft.stream) return
     if (draft.pending?.changeSet.id !== changeSetId) return
     draft.confirming = true
     draft.error = ''
     try {
-      const savedGoal = await window.electronAPI.applyLongTermGoalCreation(changeSetId, [...approvedRequestIds])
+      const { launchReportId, launchError, ...savedGoal } = launch
+        ? await window.electronAPI.applyLongTermGoalCreation(changeSetId, [...approvedRequestIds], chatSnapshot(launch))
+        : await window.electronAPI.applyLongTermGoalCreation(changeSetId, [...approvedRequestIds])
       await loadLongTermGoals()
       if (!longTermGoals.value.some(goal => goal.id === savedGoal.id)) {
         longTermGoals.value = [savedGoal, ...longTermGoals.value]
       }
       drafts.delete(draft.id)
-      if (creationDraft.value === draft && longTermGoalWorkspaceActive.value) await openLongTermGoal(savedGoal.id)
+      draft.pending = null
+      if (creationDraft.value === draft && longTermGoalWorkspaceActive.value) {
+        await openLongTermGoal(savedGoal.id, launchReportId)
+        if (launchError && selectedLongTermGoalId.value === savedGoal.id) botError.value = launchError
+      }
     } catch (error) {
       draft.error = error instanceof Error ? error.message : String(error)
       draft.unread = creationDraft.value !== draft
