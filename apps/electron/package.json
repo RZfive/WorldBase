@@ -79,7 +79,7 @@
     "test:document-editing": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/document-file-watcher.test.mjs tests/document-pdf-edits.test.mjs tests/document-text-workbench.test.mjs tests/document-office-edits.test.mjs tests/document-word-preview.test.mjs tests/document-excel-upload.test.mjs tests/document-html-preview.test.mjs tests/document-workbook-pager.test.mjs tests/document-large-workbook.test.mjs tests/document-import-limits.test.mjs",
     "test:skills": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/skill-*.test.mjs",
     "test:mcp-settings": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/mcp-settings-toggle.test.mjs",
-    "test:daily-suggestions": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/daily-suggestions.test.mjs",
+    "test:daily-suggestions": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/daily-suggestions.test.mjs tests/probe-daily-suggestions.test.mjs tests/daily-suggestions-panel.test.mjs",
     "test:provider-templates": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/provider-templates.test.mjs",
     "test:provider-panel": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/provider-panel.test.mjs",
     "test:im-gateway": "node scripts/im-gateway-smoke.mjs",

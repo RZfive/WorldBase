@@ -126,9 +126,35 @@ test('normalizeLlmSuggestion drops types outside the allow-list and unknown proj
   assert.equal(ok.layer, 'daily')
   assert.equal(ok.source, 'llm')
   assert.equal(ok.fresh, true)
-  assert.deepEqual(ok.scene, { planMode: true })
-  const withProject = normalizeLlmSuggestion(llmItem('new-idea', 2, { scene: { targetProjectId: 'proj-1' } }), allowed, projects, now)
-  assert.equal(withProject.scene.targetProjectId, 'proj-1')
+  assert.equal(ok.scene, undefined)
+  const withProject = normalizeLlmSuggestion(llmItem('new-idea', 2, {
+    scene: { targetProjectId: 'proj-1', computerUse: true, skillIds: ['unknown'], authMode: 'strict' }
+  }), allowed, projects, now)
+  assert.deepEqual(withProject.scene, { targetProjectId: 'proj-1', computerUse: true, authMode: 'strict' })
+})
+
+test('old cached recommendations cannot replay a retired scene or display removed static content', t => {
+  const dir = tempDir(t)
+  const file = path.join(dir, 'daily-suggestions.json')
+  const date = '2026-09-19'
+  const base = { layer: 'daily', type: 'feature-tip', title: 'Old', prompt: 'Old', source: 'llm', sendMode: 'send' }
+  const items = [
+    { ...base, id: 'static:plan-first:feature-tip', source: 'static', featureTag: 'plan-mode' },
+    { ...base, id: 'old', scene: { planMode: true, authMode: 'auto', computerUse: true } },
+    { ...base, id: 'static:auto-mode-batch-fix:automation', source: 'static', featureTag: 'plan-mode', scene: { authMode: 'auto' } },
+    { ...base, id: 'current', scene: { planMode: false, targetProjectId: 'proj-1', computerUse: true, skillIds: ['x'] } }
+  ]
+  fs.writeFileSync(file, JSON.stringify({ batches: [{ date, status: 'ok', items }] }))
+  const store = new DailySuggestionStore(dir)
+  const batch = store.getBatch(date)
+  assert.deepEqual(batch.items.map(item => item.id), ['static:auto-mode-batch-fix:automation', 'current'])
+  const [auto, current] = batch.items
+  assert.equal(auto.featureTag, 'project')
+  assert.equal(auto.sendMode, 'fill')
+  assert.deepEqual(auto.scene, { authMode: 'auto' })
+  assert.deepEqual(current.scene, { targetProjectId: 'proj-1', computerUse: true, skillIds: ['x'] })
+  store.saveBatch(batch)
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /planMode|plan-mode|plan-first/)
 })
 
 test('weekly theme rotates by ISO week and explore items lead with the theme', () => {
@@ -140,6 +166,13 @@ test('weekly theme rotates by ISO week and explore items lead with the theme', (
   assert.deepEqual(explore.items.slice(0, theme.itemIds.length).map(item => item.id), theme.itemIds.map(id => `static:${id}`))
   assert.ok(explore.items.every(item => item.source === 'static' && item.layer === 'explore'))
   assert.ok(explore.items.every(item => item.title.startsWith('chatUi.suggestions.static.')))
+  assert.doesNotMatch(JSON.stringify(explore.items), /planMode|plan-mode|plan-first/)
+  for (const catalog of [zhCN, enUS]) {
+    for (const item of explore.items) {
+      assert.ok(catalog.chatUi.suggestions.static[item.id.split(':')[1]]?.prompt)
+      assert.ok(catalog.chatUi.suggestions.features[item.featureTag])
+    }
+  }
 })
 
 test('disabled feature shows only the explore pool and never calls the model', async t => {
@@ -167,6 +200,7 @@ test('generation is constrained to selected types, capped per type, and topped u
   const prompt = calls[0].messages[0].content
   assert.match(prompt, /"new-idea"/)
   assert.match(prompt, /"feature-tip"/)
+  assert.doesNotMatch(prompt, /plan[ _-]?mode/i)
   assert.doesNotMatch(prompt, /"automation":/)
   assert.match(prompt, /proj-1 \| Demo \| web \| running on port 3000/)
   assert.match(prompt, /Fix login bug/)
@@ -363,7 +397,7 @@ test('the seed draw is stable per day, avoids the 30-day history, and relaxes wh
 
 test('normalizeKnowledgeSuggestion enforces the source allow-list, needs interests for "interest", and ignores scenes', () => {
   const now = new Date('2026-09-19T10:00:00')
-  const base = { title: 'Why is the sky blue?', description: 'hook', prompt: 'tell me', discipline: 'physics', scene: { planMode: true } }
+  const base = { title: 'Why is the sky blue?', description: 'hook', prompt: 'tell me', discipline: 'physics', scene: { computerUse: true } }
   const prefs = { enabled: true, sources: ['random', 'cross-discipline', 'interest'], interests: [], profession: '', countPerSource: 1 }
 
   assert.equal(normalizeKnowledgeSuggestion({ ...base, source: 'work-domain' }, prefs, now, 'en-US'), null, 'not selected')

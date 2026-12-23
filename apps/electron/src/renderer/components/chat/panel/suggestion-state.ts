@@ -77,14 +77,30 @@ export async function shuffleKnowledgeSuggestion (): Promise<void> {
   }
 }
 
-/** Swap one knowledge card (any source) for the next pool entry. Unlimited. */
-export async function refreshKnowledgeSuggestionCard (suggestionId: string): Promise<void> {
-  if (!window.electronAPI?.refreshKnowledgeSuggestionCard || knowledgeShuffling.value) return
+/** Pool card ids include the date, so compare the seed across day boundaries. */
+function knowledgeCardKey (item: WorkSuggestion): string {
+  return item.knowledge?.seedId ?? item.id
+}
+
+/** Swap one knowledge card. An exhausted pool can return the original card. */
+export async function refreshKnowledgeSuggestionCard (suggestionId: string): Promise<'swapped' | 'unchanged' | 'failed'> {
+  if (!window.electronAPI?.refreshKnowledgeSuggestionCard || knowledgeShuffling.value) return 'failed'
+  // The change subscription can receive the new snapshot before the IPC reply.
+  const before = dailySuggestionSnapshot.value?.knowledge ?? []
+  const target = before.find(item => item.id === suggestionId)
+  if (!target?.knowledge) return 'failed'
+  const source = target.knowledge.source
   knowledgeShuffling.value = true
   try {
-    dailySuggestionSnapshot.value = await window.electronAPI.refreshKnowledgeSuggestionCard(suggestionId)
+    const snapshot = await window.electronAPI.refreshKnowledgeSuggestionCard(suggestionId)
+    dailySuggestionSnapshot.value = snapshot
+    const after = snapshot.knowledge.filter(item => item.knowledge?.source === source)
+    if (after.some(item => knowledgeCardKey(item) === knowledgeCardKey(target))) return 'unchanged'
+    const previous = new Set(before.map(knowledgeCardKey))
+    return after.some(item => !previous.has(knowledgeCardKey(item))) ? 'swapped' : 'unchanged'
   } catch {
     await loadDailySuggestions(true)
+    return 'failed'
   } finally {
     knowledgeShuffling.value = false
   }

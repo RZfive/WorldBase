@@ -8,6 +8,7 @@ import {
   isKnowledgeSource,
   isSuggestionType,
   normalizeDailySuggestionPreferences,
+  normalizeSuggestionScene,
   type DailySuggestionBatch,
   type DailySuggestionBatchStatus,
   type DailySuggestionPreferences,
@@ -15,7 +16,6 @@ import {
   type KnowledgePoolState,
   type KnowledgePreferences,
   type KnowledgeSource,
-  type SuggestionScene,
   type SuggestionType,
   type WorkSuggestion
 } from '../../shared/daily-suggestion-types.js'
@@ -95,8 +95,7 @@ const STALE_BATCH_MAX_AGE_DAYS = 3
  * topped up from the model in batches so refreshing never runs dry: a top-up
  * runs when a pool has been 80% consumed, when it has few entries left
  * outside the reuse window, or at least weekly. A failed attempt backs off
- * until the next day (or until a refresh drains a pool again) so a broken
- * provider does not retry on every check.
+ * until the next day so a broken provider does not retry on every check.
  */
 export const KNOWLEDGE_REPLENISH_BATCH = 12
 export const KNOWLEDGE_REPLENISH_MIN_UNSEEN = 12
@@ -112,7 +111,7 @@ const TYPE_INSTRUCTIONS: Record<SuggestionType, string> = {
   'improve-project': 'Propose a specific improvement to one of the listed projects (name it). The prompt must reference that project by name and describe the change to make.',
   'learn-question': 'Ask a reflective or technical question that helps the user think about their recent work, then have the prompt ask the assistant to explore that question together with the user.',
   automation: 'Suggest something recurring or long-running that the user could hand to a scheduled task, a long-term goal, or an agent group. The prompt must ask the assistant to set that automation up.',
-  'feature-tip': 'Teach one product capability the user seems not to have used yet (plan mode, computer use, skills, MCP servers, scheduled tasks, long-term goals, agent groups, document workspace, folder workspace, web search). The prompt must exercise that capability.',
+  'feature-tip': 'Teach one product capability the user seems not to have used yet (computer use, skills, MCP servers, scheduled tasks, long-term goals, agent groups, document workspace, folder workspace, web search). The prompt must exercise that capability.',
   'data-insight': 'Suggest a data question worth answering about one of the listed projects (name it). The prompt must ask the assistant to inspect that project\'s data and report findings.'
 }
 
@@ -181,17 +180,6 @@ export function extractJsonArray (text: string): unknown[] | null {
   return null
 }
 
-function normalizeScene (value: unknown, projectIds: Set<string>): SuggestionScene | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const raw = value as Record<string, unknown>
-  const scene: SuggestionScene = {}
-  if (typeof raw.targetProjectId === 'string' && projectIds.has(raw.targetProjectId)) scene.targetProjectId = raw.targetProjectId
-  if (raw.planMode === true) scene.planMode = true
-  if (raw.computerUse === true) scene.computerUse = true
-  if (raw.authMode === 'strict' || raw.authMode === 'auto') scene.authMode = raw.authMode
-  return Object.keys(scene).length > 0 ? scene : undefined
-}
-
 /**
  * Validate one model-emitted item. Anything outside the user's selected types
  * is dropped, so the model cannot widen the scope the user agreed to.
@@ -218,7 +206,7 @@ export function normalizeLlmSuggestion (
     title,
     description: description || undefined,
     prompt,
-    scene: normalizeScene(raw.scene, projectIds),
+    scene: normalizeSuggestionScene(raw.scene, projectIds),
     sendMode: 'fill',
     source: 'llm',
     generatedAt: now.toISOString(),
@@ -452,6 +440,9 @@ export class DailySuggestionService {
     const dismissed = this.options.store.getDismissedIds()
     const explore = buildExploreSuggestions(now)
     const batch = this.ensureKnowledgeBatchFromPool(preferences, now)
+    // A fallback displays the source batch but reports today's failed attempt.
+    const today = formatLocalDate(now)
+    const generation = batch && batch.date !== today ? this.options.store.getBatch(today) ?? batch : batch
     const knowledge: WorkSuggestion[] = []
     if (preferences.knowledge.enabled) {
       if (preferences.knowledge.sources.includes('random')) {
@@ -472,15 +463,15 @@ export class DailySuggestionService {
       daily: preferences.enabled && batch ? batch.items.filter(item => item.layer === 'daily' && !dismissed.has(item.id)) : [],
       explore: explore.items.filter(item => !dismissed.has(item.id)),
       knowledge,
-      knowledgePool: this.knowledgePoolState(formatLocalDate(now)),
+      knowledgePool: this.knowledgePoolState(today),
       weekTheme: explore.theme,
-      lastGeneration: batch
+      lastGeneration: generation
         ? {
-            date: batch.date,
-            at: batch.generatedAt,
-            status: batch.status,
-            error: batch.error,
-            manualRefreshCount: batch.manualRefreshCount
+            date: generation.date,
+            at: generation.generatedAt,
+            status: generation.status,
+            error: generation.error,
+            manualRefreshCount: generation.manualRefreshCount
           }
         : null,
       generating: this.generating !== null,
@@ -503,13 +494,12 @@ export class DailySuggestionService {
     if (!preferences.knowledge.enabled) return batch
 
     const today = formatLocalDate(now)
-    const todays = this.options.store.getBatch(today)
-    if (!todays || todays.status === 'failed') return batch
+    if (!batch || batch.date !== today || batch.status === 'failed') return batch
 
     const sources = this.selectedKnowledgeLlmSources(preferences)
     if (sources.length === 0) return batch
 
-    const existingKnowledge = todays.items.filter(item => item.layer === 'knowledge')
+    const existingKnowledge = batch.items.filter(item => item.layer === 'knowledge')
     const counts = new Map<KnowledgeSource, number>()
     for (const item of existingKnowledge) {
       const source = item.knowledge?.source
@@ -519,17 +509,8 @@ export class DailySuggestionService {
     const missing = sources.filter(source => (counts.get(source) || 0) < preferences.knowledge.countPerSource)
     if (missing.length === 0) return batch
 
-    const excluded = new Set(this.options.store.getDismissedIds())
-    for (const item of existingKnowledge) {
-      if (item.knowledge?.seedId) excluded.add(item.id)
-    }
+    const excluded = this.excludedKnowledgeCards(existingKnowledge)
     const cursor = this.options.store.getKnowledgeCardCursor()
-    const cards = this.knowledgeCardPool()
-    if (cards.length === 0) return batch
-
-    const salt = this.options.store.getKnowledgeSalt()
-    const history = this.options.store.getKnowledgeSeedHistory()
-    const excludedCardIds = new Set([...excluded].map(toCardId))
     const wantedCounts = new Map(missing.map(source => [
       source,
       preferences.knowledge.countPerSource - (counts.get(source) || 0)
@@ -537,11 +518,8 @@ export class DailySuggestionService {
     const drawn = this.drawPoolKnowledgeItems(preferences, now, excluded, cursor, wantedCounts)
     if (drawn.length === 0) return batch
 
-    this.options.store.saveBatch({ ...todays, items: [...todays.items, ...drawn] })
-    const drawnIds = drawn
-      .map(item => item.knowledge?.seedId)
-      .filter((id): id is string => !!id)
-    this.options.store.recordKnowledgeShown(today, drawnIds)
+    this.options.store.saveBatch({ ...batch, items: [...batch.items, ...drawn] })
+    this.recordPoolDraw(today, drawn, { advanceCursor: false })
     return this.options.store.getBatch(today) || batch
   }
 
@@ -620,53 +598,71 @@ export class DailySuggestionService {
   async refreshKnowledgeCard (suggestionId: string): Promise<DailySuggestionSnapshot> {
     const now = this.now()
     const today = formatLocalDate(now)
-    const preferences = this.options.store.getPreferences()
+    let preferences = this.options.store.getPreferences()
     if (!preferences.knowledge.enabled) throw new Error('KNOWLEDGE_RANDOM_DISABLED')
-    const item = this.findSuggestion(suggestionId)
-    if (!item || item.layer !== 'knowledge' || !item.knowledge) throw new Error('KNOWLEDGE_CARD_NOT_FOUND')
-    if (item.knowledge.source === 'random') return this.shuffleKnowledge()
-    const excludedCardIds = new Set<string>([...this.options.store.getDismissedIds()].map(toCardId))
-    if (item.knowledge.seedId) excludedCardIds.add(item.knowledge.seedId)
-    let replacement = this.drawSinglePoolCard(preferences, item.knowledge.source, now, excludedCardIds)
-    if (!replacement) {
-      // This source's slice of the pool is drained: write the next batch, then try once more.
-      await this.replenishKnowledgePool()
-      this.options.store.bumpKnowledgeCardCursor()
-      replacement = this.drawSinglePoolCard(preferences, item.knowledge.source, now, excludedCardIds)
+    if (suggestionId.startsWith(KNOWLEDGE_STATIC_ID_PREFIX)) {
+      if (this.findSuggestion(suggestionId)?.id !== suggestionId) throw new Error('KNOWLEDGE_CARD_NOT_FOUND')
+      return this.shuffleKnowledge()
     }
-    if (!replacement) throw new Error('KNOWLEDGE_POOL_EXHAUSTED')
-    this.options.store.recordKnowledgeShown(today, [replacement.id])
-    this.options.store.bumpKnowledgeCardCursor()
-    const nextItem = buildKnowledgeCardSuggestion(replacement, now)
-    // The card may be displayed from the most recent successful batch when
-    // today's generation is missing or failed. Locate the actual source row,
-    // rather than creating a new today-only batch that drops the other cards.
-    const matchesCard = (existing: WorkSuggestion): boolean =>
-      existing.id === item.id || (
-        existing.layer === 'knowledge' &&
-        existing.knowledge?.source === item.knowledge?.source &&
-        existing.knowledge?.seedId === item.knowledge?.seedId
+
+    // Locate the exact row the UI displayed. Its date can differ from both
+    // today and the date embedded in a replacement card's id.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const batch = this.resolveDisplayBatch(preferences, now)
+      const item = batch?.items.find(entry => entry.layer === 'knowledge' && entry.id === suggestionId)
+      const source = item?.knowledge?.source
+      if (!batch || !source || source === 'random' || this.options.store.getDismissedIds().has(suggestionId)) {
+        if (attempt > 0) return this.getSnapshot()
+        throw new Error('KNOWLEDGE_CARD_NOT_FOUND')
+      }
+      const [replacement] = this.drawPoolKnowledgeItems(
+        preferences, now, this.excludedKnowledgeCards(batch.items, suggestionId),
+        this.options.store.getKnowledgeCardCursor(), new Map([[source, 1]])
       )
-    const batch = this.options.store.getBatches().find(candidate =>
-      candidate.status !== 'failed' && candidate.items.some(matchesCard)
-    ) || this.options.store.getBatches().find(candidate => candidate.items.some(matchesCard))
-    const batchItems = batch?.items || []
-    this.options.store.saveBatch({
-      date: batch?.date || today,
-      status: batch?.status || 'ok',
-      items: batchItems.some(matchesCard)
-        ? batchItems.map(existing => matchesCard(existing) ? nextItem : existing)
-        : [...batchItems, nextItem],
-      generatedAt: batch?.generatedAt || now.toISOString(),
-      error: batch?.error,
-      manualRefreshCount: batch?.manualRefreshCount || 0,
-      providerId: batch?.providerId,
-      modelId: batch?.modelId
-    })
-    const snapshot = this.getSnapshot()
-    this.options.onChanged?.(snapshot)
-    void this.maybeReplenishKnowledgePool()
-    return snapshot
+      if (!replacement) {
+        // Never relax exclusions for cards on screen. A failed top-up backs
+        // off for the day. Re-read the batch after awaiting a shared top-up.
+        if (attempt > 0) return this.getSnapshot()
+        await this.maybeReplenishKnowledgePool(true)
+        preferences = this.options.store.getPreferences()
+        if (this.disposed || !preferences.knowledge.enabled || formatLocalDate(this.now()) !== today) return this.getSnapshot()
+        continue
+      }
+      this.options.store.saveBatch({
+        ...batch,
+        items: batch.items.map(entry => entry.id === suggestionId ? replacement : entry)
+      })
+      this.recordPoolDraw(today, [replacement])
+      const snapshot = this.getSnapshot()
+      this.options.onChanged?.(snapshot)
+      if (attempt === 0) void this.maybeReplenishKnowledgePool()
+      return snapshot
+    }
+    return this.getSnapshot()
+  }
+
+  private excludedKnowledgeCards (items: WorkSuggestion[] = [], replacingId?: string): Set<string> {
+    const excluded = new Set([...this.options.store.getDismissedIds()].map(toCardId))
+    const titles = new Set<string>()
+    for (const item of items) {
+      if (item.layer !== 'knowledge' || !item.knowledge) continue
+      if (item.knowledge.seedId) excluded.add(item.knowledge.seedId)
+      // A direct model card can also be banked under a separate pool id.
+      else if (item.id !== replacingId) titles.add(item.knowledge.source + '|' + titleKey(item.title))
+    }
+    if (titles.size) {
+      for (const card of this.knowledgeCardPool()) {
+        if (titles.has(card.source + '|' + titleKey(card.copy.title))) excluded.add(card.id)
+      }
+    }
+    return excluded
+  }
+
+  private recordPoolDraw (today: string, items: WorkSuggestion[], { advanceCursor } = { advanceCursor: true }): void {
+    const ids = items.map(item => item.knowledge?.seedId).filter((id): id is string => !!id)
+    if (!ids.length) return
+    this.options.store.recordKnowledgeShown(today, ids)
+    if (advanceCursor) this.options.store.bumpKnowledgeCardCursor()
   }
 
   /** Today's random seed, drawing and pinning one on the first call of the day. */
@@ -729,7 +725,7 @@ export class DailySuggestionService {
   private drawPoolKnowledgeItems (
     preferences: DailySuggestionPreferences,
     now: Date,
-    excludeSuggestionIds: ReadonlySet<string>,
+    excludedCardIds: ReadonlySet<string>,
     cursor: number,
     sourceCounts?: ReadonlyMap<KnowledgeSource, number>
   ): WorkSuggestion[] {
@@ -739,10 +735,9 @@ export class DailySuggestionService {
     const today = formatLocalDate(now)
     const salt = this.options.store.getKnowledgeSalt()
     const history = this.options.store.getKnowledgeSeedHistory()
-    const excludedCardIds = new Set([...excludeSuggestionIds].map(toCardId))
     const drawn: WorkSuggestion[] = []
     for (const source of sources) {
-      const wanted = sourceCounts?.get(source) ?? preferences.knowledge.countPerSource
+      const wanted = sourceCounts ? sourceCounts.get(source) ?? 0 : preferences.knowledge.countPerSource
       if (wanted <= 0) continue
       const candidates = drawableKnowledgeCards(cards, source, today, history, excludedCardIds)
       const start = hashString(`${today}|${salt}|${source}|${cursor}`)
@@ -753,31 +748,12 @@ export class DailySuggestionService {
     return drawn
   }
 
-  /** One replacement card for a single-card refresh. */
-  private drawSinglePoolCard (
-    preferences: DailySuggestionPreferences,
-    source: Exclude<KnowledgeSource, 'random'>,
-    now: Date,
-    excludedCardIds: ReadonlySet<string>
-  ): GeneratedKnowledgeCard | null {
-    const cards = this.knowledgeCardPool()
-    if (cards.length === 0) return null
-    const today = formatLocalDate(now)
-    const salt = this.options.store.getKnowledgeSalt()
-    const history = this.options.store.getKnowledgeSeedHistory()
-    const candidates = drawableKnowledgeCards(cards, source, today, history, excludedCardIds)
-    if (candidates.length === 0) return null
-    const cursor = this.options.store.getKnowledgeCardCursor()
-    const start = hashString(`${today}|${salt}|${source}|${cursor}`)
-    return pickRotated(candidates, start, 1)[0]
-  }
-
   /**
    * Top a pool up when it is drained (80% consumed), running low, or stale.
    * Silent on every precondition (pool unused, no provider, backed off today)
    * so callers can fire it from any check without guarding.
    */
-  private async maybeReplenishKnowledgePool (): Promise<void> {
+  private async maybeReplenishKnowledgePool (sourceExhausted = false): Promise<void> {
     if (this.disposed) return
     const preferences = this.options.store.getPreferences()
     const randomOn = knowledgeUsesRandomPool(preferences)
@@ -787,8 +763,8 @@ export class DailySuggestionService {
     const replenish = this.options.store.getKnowledgeReplenish()
     const stale = !replenish.lastSuccessAt || daysBetween(formatLocalDate(new Date(replenish.lastSuccessAt)), today) >= KNOWLEDGE_REPLENISH_INTERVAL_DAYS
     const history = this.options.store.getKnowledgeSeedHistory()
-    let drained = false
-    let due = false
+    let drained = sourceExhausted
+    let due = sourceExhausted
     if (randomOn) {
       const pool = this.knowledgePool()
       const unseen = countUnseenSeeds(pool, today, history)
@@ -1042,13 +1018,11 @@ export class DailySuggestionService {
     const today = formatLocalDate(now)
     const batches = this.options.store.getBatches()
     const todays = batches.find(batch => batch.date === today)
-    if (todays && todays.status !== 'failed') return todays
-    const lastGood = batches.find(batch => batch.status !== 'failed' && daysBetween(batch.date, today) <= STALE_BATCH_MAX_AGE_DAYS)
-    if (lastGood) {
-      // Surface today's failure while keeping yesterday's items visible.
-      return todays ? { ...lastGood, status: 'failed', error: todays.error, manualRefreshCount: todays.manualRefreshCount, date: today, generatedAt: todays.generatedAt } : lastGood
-    }
-    return todays || null
+    // An unsuccessful retry can still hold the user's latest hand. Prefer
+    // those exact rows over yesterday's pre-swap copies.
+    if (todays && (todays.status !== 'failed' || todays.items.length > 0)) return todays
+    return batches.find(batch => batch.status !== 'failed' && daysBetween(batch.date, today) <= STALE_BATCH_MAX_AGE_DAYS)
+      ?? todays ?? null
   }
 
   private reschedule (): void {
@@ -1121,9 +1095,6 @@ export class DailySuggestionService {
     const today = formatLocalDate(now)
     const preferences = this.options.store.getPreferences()
     const todays = this.options.store.getBatch(today)
-    // Keep using the hand currently shown in the empty state when today has
-    // not produced a successful batch yet.
-    const previous = this.resolveDisplayBatch(preferences, now)
     const manualRefreshCount = (todays?.manualRefreshCount || 0) + (context.manual && todays ? 1 : 0)
     const wantDaily = preferences.enabled
     const wantKnowledge = knowledgeNeedsModel(preferences)
@@ -1134,7 +1105,7 @@ export class DailySuggestionService {
       const batch: DailySuggestionBatch = {
         date: today,
         status: 'failed',
-        items: previous?.items || [],
+        items: this.resolveDisplayBatch(preferences, now)?.items || [],
         generatedAt: now.toISOString(),
         error: 'PROVIDER_MISSING',
         manualRefreshCount,
@@ -1197,8 +1168,20 @@ export class DailySuggestionService {
     const dailyLlmCount = dailyItems.filter(item => item.source === 'llm').length
     const dailyFailed = wantDaily && dailyLlmCount === 0
     const knowledgeFailed = wantKnowledge && knowledgeItems.length === 0
+    // The user can swap a card while the model request is in flight.
+    const previous = this.resolveDisplayBatch(preferences, now)
     const previousDaily = (previous?.items || []).filter(item => item.layer === 'daily')
     const previousKnowledge = (previous?.items || []).filter(item => item.layer === 'knowledge')
+
+    // A failed daily retry should not rotate an already displayed local
+    // hand. Still allow the first draw of the day, newly enabled sources,
+    // successful knowledge completions and knowledge-only refreshes.
+    const poolOnly = knowledgeItems.length > 0 && knowledgeItems.every(item => item.knowledge?.seedId)
+    const sources = this.selectedKnowledgeLlmSources(preferences)
+    const count = preferences.knowledge.countPerSource
+    const hasCurrentHand = previous?.date === today && previousKnowledge.length === count * sources.length &&
+      sources.every(source => previousKnowledge.filter(item => item.knowledge?.source === source).length === count)
+    const keepKnowledge = knowledgeFailed || (dailyFailed && poolOnly && hasCurrentHand)
 
     let status: DailySuggestionBatchStatus
     if ((wantDaily ? dailyFailed : true) && (wantKnowledge ? knowledgeFailed : true)) status = 'failed'
@@ -1210,7 +1193,7 @@ export class DailySuggestionService {
       status,
       items: [
         ...(dailyFailed ? previousDaily : dailyItems),
-        ...(knowledgeFailed ? previousKnowledge : knowledgeItems)
+        ...(keepKnowledge ? previousKnowledge : knowledgeItems)
       ],
       generatedAt: now.toISOString(),
       error: dailyResult.error || knowledgeResult.error,
@@ -1219,6 +1202,7 @@ export class DailySuggestionService {
       modelId: providerConfig.model || preferences.modelId
     }
     this.options.store.saveBatch(batch)
+    if (!keepKnowledge) this.recordPoolDraw(today, knowledgeItems)
     return batch
   }
 
@@ -1240,8 +1224,9 @@ export class DailySuggestionService {
     const wanted = sources.length * preferences.knowledge.countPerSource
     if (wanted === 0) return { items: [], error: undefined, attempted: false }
     const locale = this.options.getLocale()
-    const excluded = new Set(this.options.store.getDismissedIds())
-    const cursor = this.options.store.bumpKnowledgeCardCursor()
+    const excluded = this.excludedKnowledgeCards()
+    // Preview the next draw. Commit its history only if this batch wins.
+    const cursor = this.options.store.getKnowledgeCardCursor() + 1
     const poolItems = this.drawPoolKnowledgeItems(preferences, now, excluded, cursor)
     let llmItems: WorkSuggestion[] = []
     let error: string | undefined
@@ -1272,11 +1257,6 @@ export class DailySuggestionService {
       perSource.set(source, count + 1)
       merged.push(item)
     }
-    const drawnIds = merged
-      .filter(item => item.id.startsWith(KNOWLEDGE_CARD_ID_PREFIX))
-      .map(item => item.knowledge?.seedId)
-      .filter((id): id is string => !!id)
-    this.options.store.recordKnowledgeShown(today, drawnIds)
     return { items: merged, error, attempted: poolItems.length < wanted }
   }
 
@@ -1404,8 +1384,8 @@ export class DailySuggestionService {
     lines.push('')
     lines.push('## Output format')
     lines.push('Reply with a JSON array only, no prose, no code fence. Each element:')
-    lines.push('{"type": "<one of the types above>", "title": "<= 20 words, imperative, specific", "description": "one sentence on why it is worth doing", "prompt": "the full message the user would send to the assistant to start this work; concrete and self-contained", "scene": {"targetProjectId": "<a project id from the list, only when the item is about that project>", "planMode": true|false, "computerUse": true|false}}')
-    lines.push('Rules: reference projects by their listed id in scene.targetProjectId and by name in text; set planMode true for multi-step code changes; set computerUse true only when the task needs to operate desktop apps; never invent projects, tools or data that are not in the context; avoid repeating the same idea across types.')
+    lines.push('{"type": "<one of the types above>", "title": "<= 20 words, imperative, specific", "description": "one sentence on why it is worth doing", "prompt": "the full message the user would send to the assistant to start this work; concrete and self-contained", "scene": {"targetProjectId": "<a project id from the list, only when the item is about that project>", "computerUse": true|false}}')
+    lines.push('Reference projects by their listed id in scene.targetProjectId and by name in text. Set computerUse true only when the task needs to operate desktop apps. Never invent projects, tools or data that are not in the context. Avoid repeating the same idea across types.')
     return lines.join('\n')
   }
 

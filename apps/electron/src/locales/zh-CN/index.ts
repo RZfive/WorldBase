@@ -1266,7 +1266,6 @@ const zhCN = {
       dismiss: '不感兴趣',
       sceneWillEnable: '点击后将：{items}',
       sceneProject: '选中项目 {name}',
-      scenePlanMode: '开启计划模式',
       sceneComputerUse: '开启电脑使用',
       sceneAutoMode: '切换为自动授权',
       sceneStrictMode: '切换为严格授权',
@@ -1345,11 +1344,10 @@ const zhCN = {
         'improve-project': { label: '现有项目改进', description: '为你的某个项目提出具体的改进点，直接指向那个项目。', uses: '项目名称、类型与运行状态' },
         'learn-question': { label: '思考题', description: '围绕你最近的工作提出一个值得深入思考的问题。', uses: '近期会话标题（脱敏）' },
         automation: { label: '自动化建议', description: '把重复性工作交给自动化任务、Bot 或 Agent 群组。', uses: '自动化任务与 Bot 使用情况' },
-        'feature-tip': { label: '产品能力提示', description: '带你试用一个还没用过的能力，如计划模式、电脑使用、MCP。', uses: '各能力的使用记录' },
+        'feature-tip': { label: '产品能力提示', description: '带你试用一个还没用过的能力，如电脑使用、技能或 MCP。', uses: '各能力的使用记录' },
         'data-insight': { label: '数据分析角度', description: '为带数据库的项目提出一个值得回答的数据问题。', uses: '项目是否包含数据库' }
       },
       features: {
-        'plan-mode': '计划模式',
         'computer-use': '电脑使用',
         skills: 'Skills',
         mcp: 'MCP',
@@ -1364,7 +1362,7 @@ const zhCN = {
         'image-studio': '图像工作室'
       },
       static: {
-        'plan-first': { title: '先出方案再动手改代码', description: '计划模式会先给出步骤和涉及文件，确认后再执行。', prompt: '我想对当前项目做一次结构性改动。请先用计划模式列出实施步骤、涉及的文件和潜在风险，等我确认后再开始修改。' },
+        'project-map': { title: '梳理项目结构', description: '从入口文件出发，了解主要模块如何协作。', prompt: '请阅读当前项目的代码，标出入口文件和主要模块，选一个典型操作说明请求如何在模块间传递。请附上相关文件路径，保持项目文件不变。' },
         'new-web-app': { title: '创建一个新的 Web 应用', description: '从需求描述直接生成可运行的前后端项目。', prompt: '帮我创建一个新的 Web 应用项目：一个可以记录每日待办并按标签筛选的工具。需要前后端和本地数据库，创建完成后直接运行起来。' },
         'debug-running-api': { title: '排查运行中项目的接口问题', description: '直接调用正在运行的项目接口，定位报错。', prompt: '我的项目正在运行，请调用它的主要 API 接口做一轮冒烟测试，找出返回异常或响应过慢的接口并给出修复建议。' },
         'folder-workspace': { title: '打开本地文件夹一起改代码', description: '把任意本地目录作为工作区，边看边改。', prompt: '我想把一个本地代码目录作为工作区来一起修改。请告诉我怎么打开文件夹工作区，然后帮我梳理这个项目的结构并指出最需要重构的部分。' },
@@ -3152,6 +3150,8 @@ const zhCN = {
         todayMeta: '{count} 张',
         todayHint: '每张都可以「换一个」，不限次数；题库用到八成时会自动补充下一批。',
         cardRefreshed: '已换一张',
+        cardUnchanged: '该来源暂无其他可换的卡片',
+        cardRefreshFailed: '换卡失败，请稍后再试',
         poolTitle: '知识题库',
         poolSize: '随机知识：内置 {builtin} 条，模型补充 {generated} 条，其中 {unseen} 条近 30 天没出现过',
         cardPoolSize: '知识卡片：题库共 {cards} 条，其中 {unseen} 条可立即换出',

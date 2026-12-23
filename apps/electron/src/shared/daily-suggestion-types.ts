@@ -97,7 +97,6 @@ export const SUGGESTION_TYPES: readonly SuggestionType[] = [
 ] as const
 
 export type SuggestionFeatureTag =
-  | 'plan-mode'
   | 'computer-use'
   | 'skills'
   | 'mcp'
@@ -141,10 +140,26 @@ export interface DailySuggestionPreferences {
 
 export interface SuggestionScene {
   targetProjectId?: string
-  planMode?: boolean
   computerUse?: boolean
   authMode?: 'strict' | 'auto'
   skillIds?: string[]
+}
+
+/** Model replies may only select a listed project. Saved cards may also carry selected skills. */
+export function normalizeSuggestionScene (value: unknown, projectIds?: ReadonlySet<string>): SuggestionScene | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  const scene: SuggestionScene = {}
+  if (typeof raw.targetProjectId === 'string' && raw.targetProjectId && (!projectIds || projectIds.has(raw.targetProjectId))) {
+    scene.targetProjectId = raw.targetProjectId
+  }
+  if (raw.computerUse === true) scene.computerUse = true
+  if (raw.authMode === 'strict' || raw.authMode === 'auto') scene.authMode = raw.authMode
+  if (!projectIds && Array.isArray(raw.skillIds)) {
+    const ids = raw.skillIds.filter((id): id is string => typeof id === 'string' && !!id.trim())
+    if (ids.length) scene.skillIds = ids
+  }
+  return Object.keys(scene).length > 0 ? scene : undefined
 }
 
 export interface WorkSuggestion {

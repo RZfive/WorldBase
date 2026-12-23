@@ -1267,7 +1267,6 @@ const enUS: MessageSchema = {
       dismiss: 'Not interested',
       sceneWillEnable: 'On click: {items}',
       sceneProject: 'target project {name}',
-      scenePlanMode: 'enable plan mode',
       sceneComputerUse: 'enable computer use',
       sceneAutoMode: 'switch to auto approval',
       sceneStrictMode: 'switch to strict approval',
@@ -1346,11 +1345,10 @@ const enUS: MessageSchema = {
         'improve-project': { label: 'Improve a project', description: 'Concrete improvements aimed at one of your existing projects.', uses: 'project names, types and run state' },
         'learn-question': { label: 'Questions to think about', description: 'A reflective question drawn from your recent work.', uses: 'recent conversation titles (anonymized)' },
         automation: { label: 'Automation tips', description: 'Hand repetitive work to automations, Bots or agent groups.', uses: 'automation and Bot usage' },
-        'feature-tip': { label: 'Feature tips', description: 'Try a capability you have not used yet, such as plan mode, computer use or MCP.', uses: 'feature usage history' },
+        'feature-tip': { label: 'Feature tips', description: 'Try a capability you have not used yet, such as computer use, skills or MCP.', uses: 'feature usage history' },
         'data-insight': { label: 'Data insights', description: 'A data question worth answering for a project that has a database.', uses: 'whether a project has a database' }
       },
       features: {
-        'plan-mode': 'Plan mode',
         'computer-use': 'Computer use',
         skills: 'Skills',
         mcp: 'MCP',
@@ -1365,7 +1363,7 @@ const enUS: MessageSchema = {
         'image-studio': 'Image studio'
       },
       static: {
-        'plan-first': { title: 'Plan before touching the code', description: 'Plan mode lists steps and files first, then waits for your go-ahead.', prompt: 'I want to make a structural change to the current project. Use plan mode to list the implementation steps, the files involved and the risks, and wait for my confirmation before editing anything.' },
+        'project-map': { title: 'Map the project structure', description: 'Follow the entry point to see how the main modules work together.', prompt: 'Read the current project and identify its entry point and main modules. Trace a typical request through them and include the relevant file paths. Leave the project files unchanged.' },
         'new-web-app': { title: 'Create a new web app', description: 'Turn a requirement into a runnable full-stack project.', prompt: 'Create a new web app project: a tool that records daily to-dos and filters them by tag. It needs a frontend, a backend and a local database. Run it once it is created.' },
         'debug-running-api': { title: 'Troubleshoot a running project\'s API', description: 'Call the live endpoints directly and locate the failures.', prompt: 'My project is running. Call its main API endpoints as a smoke test, find any that return errors or respond slowly, and suggest fixes.' },
         'folder-workspace': { title: 'Open a local folder and edit together', description: 'Use any local directory as a workspace and edit while you read.', prompt: 'I want to use a local code directory as a workspace. Tell me how to open the folder workspace, then map out the project structure and point out the parts that most need refactoring.' },
@@ -3155,6 +3153,8 @@ const enUS: MessageSchema = {
         todayMeta: '{count} card(s)',
         todayHint: 'Every card can be swapped for the next pool entry, unlimited; the next batch is generated automatically once 80% of the pool has been shown.',
         cardRefreshed: 'Card swapped',
+        cardUnchanged: 'No other cards are available from this source right now.',
+        cardRefreshFailed: 'Couldn’t swap this card. Try again later.',
         poolTitle: 'Knowledge pool',
         poolSize: 'Random: {builtin} built-in, {generated} added by the model, {unseen} not shown in the last 30 days',
         cardPoolSize: 'Knowledge cards: {cards} in the pool, {unseen} immediately drawable',

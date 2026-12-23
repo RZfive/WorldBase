@@ -4,6 +4,7 @@ import crypto from 'node:crypto'
 import {
   isKnowledgeSource,
   normalizeDailySuggestionPreferences,
+  normalizeSuggestionScene,
   type DailySuggestionBatch,
   type DailySuggestionPreferences,
   type KnowledgeSource,
@@ -18,6 +19,7 @@ import {
   type GeneratedKnowledgeSeed,
   type KnowledgeSeedHistoryEntry
 } from '../suggestions/knowledge-seeds.js'
+import { staticSuggestionForId } from '../suggestions/static-suggestions.js'
 
 export interface KnowledgeReplenishState {
   /** ISO time of the last successful top-up, empty when none. */
@@ -84,9 +86,10 @@ function normalizeSuggestion (value: unknown): WorkSuggestion | null {
   const source = raw.source === 'llm' || raw.source === 'static' ? raw.source : null
   const type = normalizeString(raw.type)
   if (!id || !title || !prompt || !layer || !source || !type) return null
-  const scene = raw.scene && typeof raw.scene === 'object' && !Array.isArray(raw.scene)
-    ? raw.scene as WorkSuggestion['scene']
-    : undefined
+  // Never replay an old preview-only prompt as an executable instruction.
+  if (raw.scene && typeof raw.scene === 'object' && 'planMode' in raw.scene && raw.scene.planMode === true) return null
+  const definition = source === 'static' && layer !== 'knowledge' ? staticSuggestionForId(id) : undefined
+  if (source === 'static' && layer !== 'knowledge' && !definition) return null
   const rawKnowledge = raw.knowledge && typeof raw.knowledge === 'object' && !Array.isArray(raw.knowledge)
     ? raw.knowledge as Record<string, unknown>
     : null
@@ -105,10 +108,10 @@ function normalizeSuggestion (value: unknown): WorkSuggestion | null {
     title,
     description: normalizeString(raw.description) || undefined,
     prompt,
-    scene,
-    sendMode: raw.sendMode === 'send' ? 'send' : 'fill',
+    scene: layer === 'knowledge' ? undefined : definition ? definition.scene : normalizeSuggestionScene(raw.scene),
+    sendMode: definition?.sendMode ?? (raw.sendMode === 'send' ? 'send' : 'fill'),
     source,
-    featureTag: normalizeString(raw.featureTag) as WorkSuggestion['featureTag'] || undefined,
+    featureTag: definition?.featureTag,
     knowledge,
     generatedAt: normalizeString(raw.generatedAt) || new Date(0).toISOString(),
     validUntil: normalizeString(raw.validUntil) || new Date(0).toISOString(),
@@ -123,9 +126,20 @@ function normalizeBatch (value: unknown): DailySuggestionBatch | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
   const status = raw.status === 'ok' || raw.status === 'partial' || raw.status === 'failed' ? raw.status : null
   if (!status) return null
-  const items = Array.isArray(raw.items)
-    ? raw.items.map(normalizeSuggestion).filter((item): item is WorkSuggestion => item !== null)
-    : []
+  // A previous swap could store the same pool card twice, sometimes with
+  // different date prefixes. Keep one slot and let the service refill gaps.
+  const items: WorkSuggestion[] = []
+  const seen = new Set<string>()
+  for (const entry of Array.isArray(raw.items) ? raw.items : []) {
+    const item = normalizeSuggestion(entry)
+    if (!item) continue
+    if (item.layer === 'knowledge') {
+      const key = item.knowledge?.seedId ?? item.id
+      if (seen.has(key)) continue
+      seen.add(key)
+    }
+    items.push(item)
+  }
   const manualRefreshCount = typeof raw.manualRefreshCount === 'number' && Number.isFinite(raw.manualRefreshCount)
     ? Math.max(0, Math.floor(raw.manualRefreshCount))
     : 0

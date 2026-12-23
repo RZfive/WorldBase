@@ -437,8 +437,14 @@ function knowledgeCardSourceLabel(item: WorkSuggestion): string {
 
 /** Swap one knowledge card for the next pool entry; unlimited. */
 async function refreshCard(item: WorkSuggestion): Promise<void> {
-  await refreshKnowledgeSuggestionCard(item.id);
-  setFeedback(t("settings.dailySuggestions.knowledge.cardRefreshed"));
+  const result = await refreshKnowledgeSuggestionCard(item.id);
+  if (result === "swapped") {
+    setFeedback(t("settings.dailySuggestions.knowledge.cardRefreshed"));
+  } else if (result === "unchanged") {
+    setFeedback(t("settings.dailySuggestions.knowledge.cardUnchanged"));
+  } else {
+    setFeedback(t("settings.dailySuggestions.knowledge.cardRefreshFailed"));
+  }
 }
 
 async function replenishPool(): Promise<void> {

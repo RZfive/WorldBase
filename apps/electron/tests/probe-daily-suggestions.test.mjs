@@ -21,7 +21,7 @@ function fakeEngine (reply) {
     engine: {
       async chat (messages, options) {
         calls.push({ messages, options })
-        const content = typeof reply === 'function' ? reply(calls.length, messages[0].content) : reply
+        const content = typeof reply === 'function' ? await reply(calls.length, messages[0].content) : reply
         if (content instanceof Error) throw content
         return { role: 'assistant', content }
       },
@@ -63,163 +63,243 @@ function cards (ids, source = 'work-domain') {
   }))
 }
 
-// PROBE A: same-day swap when the source pool is exhausted (both cards already
-// drawn into today's batch). Does the replacement duplicate a carried item?
-test('PROBE A: exhausted pool swap duplicates the other in-batch card', async t => {
+function ids (items) {
+  return items.map(item => item.id)
+}
+
+function workCards (snapshot) {
+  return snapshot.knowledge.filter(item => item.knowledge?.source === 'work-domain')
+}
+
+const dailyReply = JSON.stringify([llmItem('new-idea', 1), llmItem('new-idea', 2)])
+const preferences = {
+  enabled: true, types: ['new-idea'], countPerType: 2,
+  knowledge: { enabled: true, sources: ['random', 'work-domain'], interests: [], profession: '', countPerSource: 1 }
+}
+
+function fixture (t, { reply = dailyReply, pool = ['kc-a', 'kc-b', 'kc-c'], ...options } = {}) {
   let clock = new Date('2026-09-19T10:00:00')
-  const { service, store, calls } = createService(t, {
-    reply: () => { throw new Error('must not be called') },
-    preferences: { enabled: false, knowledge: { enabled: true, sources: ['random', 'work-domain'], interests: [], profession: '', countPerSource: 2 } },
-    now: () => clock
+  const fixture = createService(t, { reply, preferences, now: () => clock, ...options })
+  fixture.store.appendKnowledgeCards(cards(pool))
+  return {
+    ...fixture,
+    tomorrow (time = '10:00') {
+      clock = new Date('2026-09-20T' + time + ':00')
+      fixture.store.setKnowledgeReplenish({ lastAttemptDate: formatLocalDate(clock) })
+    }
+  }
+}
+
+for (const stale of [false, true]) {
+  test((stale ? 'B: stale batch' : 'A: today') + ' keeps both cards when the entire pool is on screen', async t => {
+    const { service, store, calls, tomorrow } = fixture(t, {
+      pool: ['kc-a', 'kc-b'],
+      preferences: { ...preferences, enabled: stale, knowledge: { ...preferences.knowledge, countPerSource: 2 } }
+    })
+    const first = await service.generateNow()
+    if (stale) tomorrow()
+    const before = service.getSnapshot()
+    assert.equal(workCards(before).length, 2)
+    const cursor = store.getKnowledgeCardCursor()
+    const history = store.getKnowledgeSeedHistory()
+    const next = await service.refreshKnowledgeCard(workCards(before)[0].id)
+    const seedIds = workCards(next).map(item => item.knowledge.seedId)
+    assert.equal(new Set(seedIds).size, 2, 'never reuse the other displayed card')
+    assert.deepEqual(ids(workCards(next)), ids(workCards(first)))
+    assert.deepEqual(store.getKnowledgeSeedHistory(), history)
+    assert.equal(store.getKnowledgeCardCursor(), cursor)
+    assert.equal(calls.length, stale ? 1 : 0, 'do not retry a failed top-up today')
+    if (stale) assert.equal(store.getBatch('2026-09-20'), null)
   })
-  store.appendKnowledgeCards(cards(['kc-a', 'kc-b']))
-  const hand = await service.generateNow()
-  const workCards = hand.knowledge.filter(i => i.knowledge?.source === 'work-domain')
-  assert.equal(workCards.length, 2, 'both pool cards drawn')
-  const next = await service.refreshKnowledgeCard(workCards[0].id)
-  const after = next.knowledge.filter(i => i.knowledge?.source === 'work-domain')
-  console.log('PROBE A result:', JSON.stringify(after.map(c => ({ id: c.id, seed: c.knowledge.seedId, title: c.title })), null, 0))
-  const seedIds = after.map(c => c.knowledge.seedId)
-  assert.equal(new Set(seedIds).size, seedIds.length, 'no duplicated card after swap')
+}
+
+test('C: a failed stale-day generation carries daily picks exactly once', async t => {
+  const { service, tomorrow } = fixture(t, {
+    pool: [],
+    reply: call => call === 1 ? dailyReply : new Error('boom')
+  })
+  const first = await service.generateNow()
+  tomorrow()
+  const next = await service.generateNow()
+  assert.equal(next.lastGeneration.status, 'failed')
+  assert.deepEqual(ids(next.daily), ids(first.daily))
+  assert.equal(next.daily.length, 2)
+  assert.equal(new Set(ids([...next.daily, ...next.knowledge])).size, next.daily.length + next.knowledge.length)
 })
 
-// PROBE B: stale fallback day, pool exhausted within the reuse window. The
-// replacement may be a card already carried in the displayed batch.
-test('PROBE B: stale-day swap can show the same card twice', async t => {
-  let clock = new Date('2026-09-19T10:00:00')
-  const { service, store, calls } = createService(t, {
-    reply: () => { throw new Error('must not be called') },
-    preferences: { enabled: true, types: ['new-idea'], knowledge: { enabled: true, sources: ['random', 'work-domain'], interests: [], profession: '', countPerSource: 2 } },
-    now: () => clock
+test('D: a retry preserves a manual swap, including when the provider later disappears', async t => {
+  const providerConfig = { apiKey: 'k', baseUrl: 'u', model: 'm', providerId: 'p' }
+  const { service, store, tomorrow } = fixture(t, {
+    providerConfig,
+    reply: call => call === 1 ? dailyReply : new Error('boom')
   })
-  store.appendKnowledgeCards(cards(['kc-a', 'kc-b']))
-  const dayOne = await service.generateNow()
-  assert.equal(dayOne.knowledge.filter(i => i.knowledge?.source === 'work-domain').length, 2)
-  clock = new Date('2026-09-20T10:00:00')
-  store.setKnowledgeReplenish({ lastAttemptDate: '2026-09-20' })
+  const first = await service.generateNow()
+  tomorrow()
+  const partial = await service.generateNow()
+  assert.equal(partial.lastGeneration.status, 'partial')
+  const swapped = await service.refreshKnowledgeCard(workCards(partial)[0].id)
+  assert.notDeepEqual(ids(workCards(swapped)), ids(workCards(partial)))
+  const retried = await service.generateNow()
+  assert.deepEqual(ids(retried.knowledge), ids(swapped.knowledge))
+  assert.deepEqual(ids(retried.daily), ids(first.daily))
+  providerConfig.model = ''
+  const failed = await service.generateNow()
+  assert.equal(failed.lastGeneration.status, 'failed')
+  assert.equal(failed.lastGeneration.error, 'PROVIDER_MISSING')
+  assert.deepEqual(ids(failed.knowledge), ids(swapped.knowledge))
+  const changed = await service.refreshKnowledgeCard(workCards(failed)[0].id)
+  assert.notDeepEqual(ids(workCards(changed)), ids(workCards(failed)))
+  assert.equal(changed.lastGeneration.status, 'failed')
+  assert.deepEqual(ids(workCards(changed)), ids(store.getBatch('2026-09-20').items.filter(item => item.layer === 'knowledge')))
+  assert.deepEqual(ids(workCards(first)), ids(store.getBatch('2026-09-19').items.filter(item => item.layer === 'knowledge')))
+})
+
+test('E: dismissing a real daily pick survives a single-card swap on a stale day', async t => {
+  const { service, calls, tomorrow } = fixture(t)
+  const first = await service.generateNow()
+  assert.equal(first.daily.length, 2, 'the first day must produce daily picks to dismiss')
+  tomorrow()
   const fallback = service.getSnapshot()
-  const displayed = fallback.knowledge.filter(i => i.knowledge?.source === 'work-domain')
-  console.log('PROBE B fallback display:', JSON.stringify(displayed.map(c => c.id)))
-  const next = await service.refreshKnowledgeCard(displayed[0].id)
-  const after = next.knowledge.filter(i => i.knowledge?.source === 'work-domain')
-  console.log('PROBE B result:', JSON.stringify(after.map(c => ({ id: c.id, seed: c.knowledge.seedId, title: c.title })), null, 0))
-  const seeds = after.map(c => c.knowledge.seedId)
-  console.log('PROBE B duplicated seeds?', new Set(seeds).size !== seeds.length)
+  assert.deepEqual(ids(fallback.daily), ids(first.daily))
+  const [dismissed, kept] = fallback.daily
+  service.dismiss(dismissed.id)
+  const [card] = workCards(fallback)
+  const next = await service.refreshKnowledgeCard(card.id)
+  assert.notEqual(workCards(next)[0].knowledge.seedId, card.knowledge.seedId)
+  assert.deepEqual(ids(next.daily), [kept.id])
+  assert.deepEqual(ids(service.getSnapshot().daily), [kept.id])
+  assert.equal(calls.length, 1)
 })
 
-// PROBE C: failed regeneration on a stale day must not double-carry.
-test('PROBE C: failed regen on stale day has unique items', async t => {
-  let clock = new Date('2026-09-19T10:00:00')
-  const { service, store, calls } = createService(t, {
-    reply: (call) => (call <= 1 ? JSON.stringify([llmItem('new-idea', 1), llmItem('new-idea', 2)]) : new Error('boom')),
-    preferences: { enabled: true, types: ['new-idea'], countPerType: 2, knowledge: { enabled: true, sources: ['random', 'work-domain'], interests: [], profession: '', countPerSource: 1 } },
-    now: () => clock
+test('F: swapping yesterday’s card does not consume today’s scheduled generation', async t => {
+  const { service, store, calls, tomorrow } = fixture(t, {
+    preferences: { ...preferences, trigger: { kind: 'time', timeOfDay: '22:00' } }
   })
-  await service.generateNow()
-  clock = new Date('2026-09-20T10:00:00')
-  store.setKnowledgeReplenish({ lastAttemptDate: '2026-09-20' })
-  await service.generateNow().catch(() => {})
-  const snap = service.getSnapshot()
-  const allIds = [...snap.daily.map(i => i.id), ...snap.knowledge.map(i => i.id)]
-  console.log('PROBE C ids:', JSON.stringify(allIds))
-  assert.equal(new Set(allIds).size, allIds.length, 'no duplicated ids')
-  console.log('PROBE C daily count:', snap.daily.length, 'status:', snap.lastGeneration.status)
+  const first = await service.generateNow()
+  tomorrow('09:00')
+  const swapped = await service.refreshKnowledgeCard(workCards(first)[0].id)
+  assert.deepEqual(swapped.lastGeneration, first.lastGeneration)
+  assert.equal(store.getBatch('2026-09-20'), null)
+  assert.equal(calls.length, 1)
+  tomorrow('22:05')
+  await service.runIfDue('schedule')
+  await service.runIfDue('schedule')
+  assert.equal(calls.length, 2)
+  const scheduled = service.getSnapshot()
+  assert.equal(scheduled.lastGeneration.date, '2026-09-20')
+  assert.equal(scheduled.lastGeneration.status, 'ok')
+  assert.notDeepEqual(ids(scheduled.daily), ids(first.daily))
 })
 
-// PROBE D: swap on a failed-today day, then a second failed regeneration.
-// Does the display keep or lose the swapped card?
-test('PROBE D: swap then failed regen on a failed-today day', async t => {
-  let clock = new Date('2026-09-19T10:00:00')
-  const { service, store, calls } = createService(t, {
-    reply: (call) => (call <= 1 ? JSON.stringify([llmItem('new-idea', 1), llmItem('new-idea', 2)]) : new Error('boom')),
-    preferences: { enabled: true, types: ['new-idea'], countPerType: 2, knowledge: { enabled: true, sources: ['random', 'work-domain'], interests: [], profession: '', countPerSource: 1 } },
-    now: () => clock
+test('G: repeated failed daily retries keep cards, history and cursor stable until recovery', async t => {
+  const { service, store, tomorrow } = fixture(t, {
+    reply: call => call === 1 || call === 5 ? dailyReply : new Error('boom')
   })
-  store.appendKnowledgeCards(cards(['kc-a', 'kc-b', 'kc-c']))
-  await service.generateNow()
-  clock = new Date('2026-09-20T10:00:00')
-  store.setKnowledgeReplenish({ lastAttemptDate: '2026-09-20' })
-  await service.generateNow().catch(() => {}) // fails: daily boom, knowledge from pool
-  const afterFail = service.getSnapshot()
-  console.log('PROBE D after first fail:', afterFail.lastGeneration.status, JSON.stringify(afterFail.knowledge.map(i => i.id)))
-  const workCard = afterFail.knowledge.find(i => i.knowledge?.source === 'work-domain')
-  const swapped = await service.refreshKnowledgeCard(workCard.id)
-  const afterSwap = swapped.knowledge.filter(i => i.knowledge?.source === 'work-domain')
-  console.log('PROBE D after swap:', JSON.stringify(afterSwap.map(i => ({ id: i.id, seed: i.knowledge.seedId }))))
-  await service.generateNow().catch(() => {}) // fails again
-  const afterFail2 = service.getSnapshot()
-  const work2 = afterFail2.knowledge.filter(i => i.knowledge?.source === 'work-domain')
-  console.log('PROBE D after second fail:', afterFail2.lastGeneration.status, JSON.stringify(work2.map(i => ({ id: i.id, seed: i.knowledge.seedId }))))
-  console.log('PROBE D daily survives?', afterFail2.daily.length, JSON.stringify(afterFail2.daily.map(i => i.title)))
+  const first = await service.generateNow()
+  tomorrow()
+  const previous = await service.generateNow()
+  assert.equal(previous.lastGeneration.status, 'partial')
+  assert.deepEqual(ids(previous.daily), ids(first.daily))
+  const cursor = store.getKnowledgeCardCursor()
+  const history = store.getKnowledgeSeedHistory()
+  for (let count = 1; count <= 2; count++) {
+    const next = await service.generateNow()
+    assert.deepEqual(ids(next.daily), ids(previous.daily))
+    assert.deepEqual(ids(next.knowledge), ids(previous.knowledge))
+    assert.equal(next.lastGeneration.manualRefreshCount, count)
+    assert.equal(next.lastGeneration.error, 'boom')
+    assert.deepEqual(store.getKnowledgeSeedHistory(), history)
+    assert.equal(store.getKnowledgeCardCursor(), cursor)
+  }
+  const recovered = await service.generateNow()
+  assert.equal(recovered.lastGeneration.status, 'ok')
+  assert.notDeepEqual(ids(workCards(recovered)), ids(workCards(previous)))
 })
 
-// PROBE E: dismissed items stay dismissed across a stale-day swap.
-test('PROBE E: dismissed card not resurrected by stale-day swap', async t => {
-  let clock = new Date('2026-09-19T10:00:00')
-  const { service, store, calls } = createService(t, {
-    reply: () => { throw new Error('must not be called') },
-    preferences: { enabled: true, types: ['new-idea'], knowledge: { enabled: true, sources: ['random', 'work-domain'], interests: [], profession: '', countPerSource: 1 } },
-    now: () => clock
+test('saved duplicates from earlier swaps are repaired by seed, even when their dates differ', async t => {
+  const { service, store } = fixture(t, {
+    preferences: { ...preferences, enabled: false, knowledge: { ...preferences.knowledge, countPerSource: 2 } }
   })
-  store.appendKnowledgeCards(cards(['kc-a', 'kc-b', 'kc-c', 'kc-d']))
-  const dayOne = await service.generateNow()
-  clock = new Date('2026-09-20T10:00:00')
-  store.setKnowledgeReplenish({ lastAttemptDate: '2026-09-20' })
-  const fallback = service.getSnapshot()
-  const dailyItem = fallback.daily[0]
-  service.dismiss(dailyItem.id)
-  const workCard = fallback.knowledge.find(i => i.knowledge?.source === 'work-domain')
-  const next = await service.refreshKnowledgeCard(workCard.id)
-  console.log('PROBE E daily after dismiss+swap:', next.daily.length, next.daily.map(i => i.title))
-  assert.ok(!next.daily.some(i => i.id === dailyItem.id), 'dismissed daily item stays hidden')
+  const first = await service.generateNow()
+  const [card] = workCards(first)
+  const batch = store.getBatch(first.lastGeneration.date)
+  store.saveBatch({ ...batch, items: [card, { ...card, id: card.id.replace('09-19', '09-18') }] })
+  const repaired = workCards(service.getSnapshot())
+  assert.equal(repaired.length, 2)
+  assert.equal(new Set(repaired.map(item => item.knowledge.seedId)).size, 2)
+  assert.deepEqual(ids(workCards(service.getSnapshot())), ids(repaired))
 })
 
-// PROBE F: swap on a missing-today day creates today's batch with status ok.
-// Does the scheduled generation still run later that day?
-test('PROBE F: swap on missing-today day suppresses scheduled runIfDue', async t => {
-  let clock = new Date('2026-09-19T10:00:00')
-  const { service, store, calls } = createService(t, {
-    reply: () => { throw new Error('must not be called') },
-    preferences: { enabled: true, types: ['new-idea'], trigger: { kind: 'time', timeOfDay: '22:00' }, knowledge: { enabled: true, sources: ['random', 'work-domain'], interests: [], profession: '', countPerSource: 1 } },
-    now: () => clock
+test('backfilling a missing source never adds extra cards to another source', async t => {
+  const { service, store } = fixture(t, {
+    reply: '[]',
+    preferences: { ...preferences, enabled: false, knowledge: { ...preferences.knowledge, sources: ['work-domain', 'cross-discipline'] } }
   })
-  store.appendKnowledgeCards(cards(['kc-a', 'kc-b', 'kc-c']))
-  const dayOne = await service.generateNow()
-  clock = new Date('2026-09-20T09:00:00')
-  store.setKnowledgeReplenish({ lastAttemptDate: '2026-09-20' })
-  const fallback = service.getSnapshot()
-  assert.equal(fallback.lastGeneration.date, '2026-09-19', 'no batch for today yet')
-  const workCard = fallback.knowledge.find(i => i.knowledge?.source === 'work-domain')
-  await service.refreshKnowledgeCard(workCard.id)
-  const afterSwap = service.getSnapshot()
-  console.log('PROBE F after swap: status', afterSwap.lastGeneration.status, 'date', afterSwap.lastGeneration.date, 'manualRefresh', afterSwap.lastGeneration.manualRefreshCount)
-  // Now the scheduled time passes; runIfDue('schedule') checks getBatch(today).
-  clock = new Date('2026-09-20T22:05:00')
-  store.setKnowledgeReplenish({ lastAttemptDate: '2026-09-20' })
-  await service['runIfDue']('schedule')
-  const afterSchedule = service.getSnapshot()
-  console.log('PROBE F after scheduled run: status', afterSchedule.lastGeneration.status, 'date', afterSchedule.lastGeneration.date, 'model calls', calls.length)
-  console.log('PROBE F daily titles:', JSON.stringify(afterSchedule.daily.map(i => i.title)))
+  const first = await service.generateNow()
+  assert.equal(workCards(first).length, 1)
+  store.appendKnowledgeCards(cards(['kc-other-a', 'kc-other-b'], 'cross-discipline'))
+  const next = service.getSnapshot()
+  assert.deepEqual(ids(workCards(next)), ids(workCards(first)))
+  assert.equal(next.knowledge.length, 2)
+  const swapped = await service.refreshKnowledgeCard(workCards(next)[0].id)
+  assert.notDeepEqual(ids(workCards(swapped)), ids(workCards(first)))
+  assert.deepEqual(swapped.knowledge.filter(item => item.knowledge.source === 'cross-discipline'),
+    next.knowledge.filter(item => item.knowledge.source === 'cross-discipline'))
 })
 
-// PROBE G: two failed regens in a row on a stale missing-today day — carried items stable?
-test('PROBE G: repeated failed regens keep items stable', async t => {
-  let clock = new Date('2026-09-19T10:00:00')
-  const { service, store, calls } = createService(t, {
-    reply: (call) => (call <= 1 ? JSON.stringify([llmItem('new-idea', 1)]) : new Error('boom')),
-    preferences: { enabled: true, types: ['new-idea'], countPerType: 1, knowledge: { enabled: true, sources: ['random', 'work-domain'], interests: [], profession: '', countPerSource: 1 } },
-    now: () => clock
+test('a shared top-up replaces a card once without overwriting a newer swap', async t => {
+  const { service, store, calls } = fixture(t, {
+    preferences: { ...preferences, enabled: false, knowledge: { ...preferences.knowledge, sources: ['work-domain'], countPerSource: 2 } },
+    pool: ['kc-a', 'kc-b'],
+    reply: JSON.stringify([{ source: 'work-domain', title: '为什么星星会闪烁？', description: '星光', prompt: '聊聊大气湍流。' }])
   })
-  store.appendKnowledgeCards(cards(['kc-a', 'kc-b', 'kc-c']))
-  await service.generateNow()
-  clock = new Date('2026-09-20T10:00:00')
-  store.setKnowledgeReplenish({ lastAttemptDate: '2026-09-20' })
-  await service.generateNow().catch(() => {})
-  const s1 = service.getSnapshot()
-  await service.generateNow().catch(() => {})
-  const s2 = service.getSnapshot()
-  console.log('PROBE G run1:', JSON.stringify([...s1.daily.map(i => i.id), ...s1.knowledge.map(i => i.id)]))
-  console.log('PROBE G run2:', JSON.stringify([...s2.daily.map(i => i.id), ...s2.knowledge.map(i => i.id)]))
-  assert.deepEqual(s2.daily.map(i => i.id), s1.daily.map(i => i.id))
-  assert.deepEqual(s2.knowledge.map(i => i.id), s1.knowledge.map(i => i.id))
+  const first = await service.generateNow()
+  store.setKnowledgeReplenish({ lastAttemptDate: '', lastError: '' })
+  const [target, sibling] = workCards(first)
+  const cursor = store.getKnowledgeCardCursor()
+  await Promise.all([service.refreshKnowledgeCard(target.id), service.refreshKnowledgeCard(target.id)])
+  const after = workCards(service.getSnapshot())
+  assert.equal(calls.length, 1)
+  assert.equal(after.length, 2)
+  assert.equal(after[1].id, sibling.id)
+  assert.equal(after[0].title, '为什么星星会闪烁？')
+  assert.equal(store.getKnowledgeCardCursor(), cursor + 1)
+  await assert.rejects(service.refreshKnowledgeCard(target.id), /KNOWLEDGE_CARD_NOT_FOUND/)
+})
+
+test('an exhausted reuse window can draw older cards off screen but never a dismissed sibling', async t => {
+  const { service, store } = fixture(t, {
+    preferences: { ...preferences, enabled: false, knowledge: { ...preferences.knowledge, countPerSource: 2 } }
+  })
+  const first = await service.generateNow()
+  const [target, sibling] = workCards(first)
+  service.dismiss(sibling.id)
+  store.recordKnowledgeShown(first.lastGeneration.date, ['kc-a', 'kc-b', 'kc-c'])
+  const next = workCards(await service.refreshKnowledgeCard(target.id))
+  assert.equal(next.length, 1)
+  assert.ok(![target.id, sibling.id].includes(next[0].id))
+})
+
+test('a late failed generation cannot undo a swap or dismissal made while it was running', async t => {
+  const started = Promise.withResolvers()
+  const completion = Promise.withResolvers()
+  const { service, store } = fixture(t, {
+    reply: call => {
+      if (call === 1) return dailyReply
+      started.resolve()
+      return completion.promise
+    }
+  })
+  const original = await service.generateNow()
+  const pending = service.generateNow()
+  await started.promise
+  service.dismiss(original.daily[0].id)
+  const swapped = await service.refreshKnowledgeCard(workCards(original)[0].id)
+  const history = store.getKnowledgeSeedHistory()
+  completion.resolve(new Error('late failure'))
+  const after = await pending
+  assert.equal(after.lastGeneration.error, 'late failure')
+  assert.deepEqual(ids(after.knowledge), ids(swapped.knowledge))
+  assert.deepEqual(ids(after.daily), [original.daily[1].id])
+  assert.deepEqual(store.getKnowledgeSeedHistory(), history)
 })

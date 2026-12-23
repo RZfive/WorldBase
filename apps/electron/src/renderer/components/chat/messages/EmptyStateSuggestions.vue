@@ -224,7 +224,6 @@ function sceneSummary (item: WorkSuggestion): string {
   if (!scene) return ''
   const parts: string[] = []
   if (scene.targetProjectId) parts.push(t('chatUi.suggestions.sceneProject', { name: projectName(scene.targetProjectId) || '' }))
-  if (scene.planMode) parts.push(t('chatUi.suggestions.scenePlanMode'))
   if (scene.computerUse) parts.push(t('chatUi.suggestions.sceneComputerUse'))
   if (scene.authMode === 'auto') parts.push(t('chatUi.suggestions.sceneAutoMode'))
   if (scene.authMode === 'strict') parts.push(t('chatUi.suggestions.sceneStrictMode'))

@@ -45,7 +45,7 @@
 | 现有测试 | 结果与原始 HEAD 复核 |
 | --- | --- |
 | [conversation-grouping.test.mjs](tests/conversation-grouping.test.mjs) | 两项失败，在原始 HEAD 复现 |
-| [probe-daily-suggestions.test.mjs](tests/probe-daily-suggestions.test.mjs) | PROBE A / E / G 三项失败，在原始 HEAD 复现 |
+| [probe-daily-suggestions.test.mjs](tests/probe-daily-suggestions.test.mjs) | 原始 HEAD 可复现 A、E、G 三项失败。2026-12-23 已修复换卡重复、失败重试覆盖现有卡片的问题，并补齐关闭推荐用例的首日数据。这组测试已纳入 `pnpm test:daily-suggestions`。 |
 | [tool-run-summary.test.mjs](tests/tool-run-summary.test.mjs) | bare arguments 用例失败，在原始 HEAD 复现 |
 | [workspace-tab-control.test.mjs](tests/workspace-tab-control.test.mjs) | 内置 coding 注册的源码匹配失败，在原始 HEAD 复现 |
 | [user-question-cancel.test.mjs](tests/user-question-cancel.test.mjs) | 等待用户回答的用例无法完成；全量扫描超时，原始 HEAD 同样未完成 |

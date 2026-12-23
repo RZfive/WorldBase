@@ -15,14 +15,14 @@ export interface StaticSuggestionDefinition {
 }
 
 export const STATIC_SUGGESTIONS: readonly StaticSuggestionDefinition[] = [
-  { id: 'plan-first', featureTag: 'plan-mode', scene: { planMode: true }, sendMode: 'fill', fallbackFor: ['improve-project', 'feature-tip'] },
+  { id: 'project-map', featureTag: 'project', sendMode: 'fill', fallbackFor: ['improve-project', 'feature-tip'] },
   { id: 'new-web-app', featureTag: 'project', sendMode: 'fill', fallbackFor: ['new-idea'] },
   { id: 'debug-running-api', featureTag: 'project', sendMode: 'fill', fallbackFor: ['improve-project'] },
   { id: 'folder-workspace', featureTag: 'folder-workspace', sendMode: 'fill', fallbackFor: ['feature-tip'] },
   { id: 'schedule-daily-report', featureTag: 'scheduled-tasks', sendMode: 'fill', fallbackFor: ['automation'] },
   { id: 'long-term-goal', featureTag: 'long-term-goals', sendMode: 'fill', fallbackFor: ['automation', 'learn-question'] },
   { id: 'agent-group-review', featureTag: 'agent-groups', sendMode: 'fill', fallbackFor: ['automation', 'feature-tip'] },
-  { id: 'auto-mode-batch-fix', featureTag: 'plan-mode', scene: { authMode: 'auto' }, sendMode: 'fill', fallbackFor: ['improve-project', 'automation'] },
+  { id: 'auto-mode-batch-fix', featureTag: 'project', scene: { authMode: 'auto' }, sendMode: 'fill', fallbackFor: ['improve-project', 'automation'] },
   { id: 'document-workspace', featureTag: 'document-workspace', sendMode: 'fill', fallbackFor: ['feature-tip', 'learn-question'] },
   { id: 'web-research', featureTag: 'web-search', sendMode: 'fill', fallbackFor: ['learn-question', 'new-idea'] },
   { id: 'analyze-project-data', featureTag: 'data-analysis', sendMode: 'fill', fallbackFor: ['data-insight'] },
@@ -35,13 +35,18 @@ export const STATIC_SUGGESTIONS: readonly StaticSuggestionDefinition[] = [
 
 /** Weekly themes. The renderer localizes `chatUi.suggestions.themes.<id>`. */
 export const WEEKLY_THEMES: ReadonlyArray<{ id: string; itemIds: string[] }> = [
-  { id: 'build', itemIds: ['new-web-app', 'plan-first', 'folder-workspace', 'debug-running-api'] },
+  { id: 'build', itemIds: ['new-web-app', 'project-map', 'folder-workspace', 'debug-running-api'] },
   { id: 'automation', itemIds: ['schedule-daily-report', 'long-term-goal', 'agent-group-review', 'auto-mode-batch-fix'] },
   { id: 'knowledge', itemIds: ['document-workspace', 'web-research', 'analyze-project-data', 'skills-intro'] },
   { id: 'extend', itemIds: ['mcp-connect', 'computer-use-screenshot', 'image-studio', 'data-growth-trend'] }
 ]
 
 const STATIC_BY_ID = new Map(STATIC_SUGGESTIONS.map(item => [item.id, item]))
+
+/** Both the weekly cards and daily fallbacks use static:<id>[:<type>]. */
+export function staticSuggestionForId (id: string): StaticSuggestionDefinition | undefined {
+  return id.startsWith('static:') ? STATIC_BY_ID.get(id.split(':')[1]) : undefined
+}
 
 /** ISO-8601 week number, so the theme flips on Monday everywhere. */
 export function isoWeekNumber (date: Date): number {
