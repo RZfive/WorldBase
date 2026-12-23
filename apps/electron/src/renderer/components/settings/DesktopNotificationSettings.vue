@@ -10,14 +10,15 @@ const api = window.electronAPI?.desktopNotifications
 const { locale } = useI18n()
 const label = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 const prefs = shallowRef<DesktopPreferences>()
-const mac = ref(false)
-const canOpenSettings = ref(false)
+const platform = ref<DesktopSnapshot['platform']>()
+const mac = computed(() => platform.value === 'darwin')
+const canOpenSettings = computed(() => mac.value || platform.value === 'win32')
 const saving = ref(false)
 const recording = ref(false)
 const error = ref('')
 const now = ref(Date.now())
 const paused = computed(() => (prefs.value?.quietUntil ?? 0) > now.value)
-const options = computed(() => [
+const options = computed(() => ([
   {
     key: 'badge',
     name: label('应用图标显示通知数', 'Show the app badge'),
@@ -25,13 +26,15 @@ const options = computed(() => [
   },
   {
     key: 'tray',
-    name: mac.value ? label('在菜单栏显示 WorldBase', 'Show WorldBase in the menu bar') : label('在系统托盘显示 WorldBase', 'Show WorldBase in the system tray'),
-    hint: label('点击图标查看动态或发起快速对话。', 'Click the icon to check activity or start a quick chat.')
+    name: mac.value ? label('在菜单栏显示 WorldBase', 'Show WorldBase in the menu bar') : label('始终在系统托盘显示 WorldBase', 'Always show WorldBase in the system tray'),
+    hint: mac.value
+      ? label('点击图标查看动态或发起快速对话。右键点击菜单栏或 Dock 图标可退出。', 'Click for activity or quick chat. Right-click the menu bar or Dock icon to quit.')
+      : label('点击图标打开小窗，右键可退出。关闭主窗口后会临时显示托盘图标。', 'Click to open the panel or right-click to quit. Closing the main window shows the icon even when this is off.')
   },
   {
     key: 'background',
-    name: label('关闭窗口后继续运行', 'Keep running when the window closes'),
-    hint: label('退出 WorldBase 时停止后台任务。Bot 自己的后台设置仍然有效。', 'Quit WorldBase to stop background work. Individual Bot settings still apply.')
+    name: mac.value ? label('关闭主窗口时收至菜单栏', 'Hide in the menu bar on close') : label('关闭主窗口时收至托盘', 'Hide in the system tray on close'),
+    hint: label('默认最小化，任务会继续运行。活跃 Bot 也可单独开启此项。', 'By default, the window minimizes and tasks keep running. Active Bots can also enable this option.')
   },
   { key: 'notifyWaiting', name: label('等待我确认或回答时提醒', 'Notify me when my input is needed') },
   { key: 'notifyFailure', name: label('任务失败时提醒', 'Notify me when a task fails') },
@@ -40,14 +43,13 @@ const options = computed(() => [
     name: label('在系统通知中显示标题', 'Show titles in system notifications'),
     hint: label('开启后，对话或任务名称可能出现在锁屏上。', 'Conversation and task names may appear on your lock screen.')
   }
-] as const)
+] as const).filter(entry => entry.key !== 'background' || platform.value !== 'linux'))
 
 let unsubscribe: (() => void) | undefined
 let expiry: ReturnType<typeof setTimeout> | undefined
 function update (snapshot: DesktopSnapshot) {
   prefs.value = snapshot.preferences
-  mac.value = snapshot.platform === 'darwin'
-  canOpenSettings.value = mac.value || snapshot.platform === 'win32'
+  platform.value = snapshot.platform
   now.value = Date.now()
   clearTimeout(expiry)
   if (paused.value) expiry = setTimeout(() => { now.value = Date.now() }, snapshot.preferences.quietUntil - now.value + 1)

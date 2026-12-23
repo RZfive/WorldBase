@@ -43,6 +43,8 @@ function fixture (t, platform = 'darwin') {
   const powerMonitor = new EventEmitter()
   const display = { id: 1, workArea: { x: 0, y: 22, width: 1024, height: 700 } }
   const dock = { setMenu (menu) { this.menu = menu }, setBadge (count) { this.badge = count } }
+  const mainState = {}
+  const quit = t.mock.fn()
   class Window extends EventEmitter {
     constructor (options) {
       super()
@@ -54,12 +56,21 @@ function fixture (t, platform = 'darwin') {
       })
     }
     isVisible () { return this.shown }
-    isDestroyed () { return this.closed }
+    isDestroyed () { return Boolean(this.closed) }
+    close () {
+      let prevented = false
+      this.emit('close', { preventDefault () { prevented = true } })
+      if (!prevented) this.destroy()
+    }
     destroy () { this.closed = true; this.emit('closed') }
     hide () { this.shown = false; this.emit('hide') }
     show () { this.shown = true; this.emit('show') }
     focus () { this.emit('focus') }
-    minimize () { this.minimized = true }
+    isFullScreen () { return Boolean(this.fullScreen) }
+    setFullScreen (value) { this.fullScreen = value }
+    isMinimized () { return Boolean(this.minimized) }
+    minimize () { this.minimized = true; this.emit('minimize') }
+    restore () { this.minimized = false; this.emit('restore') }
     setOverlayIcon (image, label) { this.overlay = { image, label } }
     setMenu () {}
     setVisibleOnAllWorkspaces () {}
@@ -68,15 +79,20 @@ function fixture (t, platform = 'darwin') {
   }
   const main = new Window()
   const mocks = {
-    ...layout, app: { dock, setBadgeCount (value) { dock.badge = value } }, powerMonitor,
+    ...layout, mainState, app: { dock, quit, setBadgeCount (value) { dock.badge = value } }, powerMonitor,
     desktopIcon: () => ({ crop: rect => rect }), trayIcon: value => value, releaseBotTray () {},
-    focusMainWindow: win => win.show(), Menu: { buildFromTemplate: items => items },
+    focusMainWindow (win) {
+      if (win.isMinimized()) win.restore()
+      win.show()
+    },
+    Menu: { buildFromTemplate: items => items },
     BrowserWindow: Window,
     Tray: class extends EventEmitter {
       constructor () { super(); icons.add(this) }
       destroy () { icons.delete(this) }
       isDestroyed () { return !icons.has(this) }
       setContextMenu (menu) { this.menu = menu }
+      popUpContextMenu (menu) { this.menu = menu }
       setToolTip (text) { this.tip = text }
       setImage () {}
       setIgnoreDoubleClickEvents () {}
@@ -97,6 +113,7 @@ function fixture (t, platform = 'darwin') {
   }
   const mod = {}
   new Function('require', 'module', 'process', code)(id => id.startsWith('node:') ? require(id) : mocks, mod, { platform, env: {} })
+  mod.exports.installMainWindowCloseHandler(main)
   const native = new mod.exports.DesktopNative({
     getMainWindow: () => main, onVisible: (...args) => visibility.push(args)
   })
@@ -106,27 +123,100 @@ function fixture (t, platform = 'darwin') {
     preferences: { badge: true, tray: true, background: false, quietUntil: 0, ...preferences }
   })
   update()
-  return { native, main, dock, powerMonitor, update, shortcuts, visibility, icons, close: mod.exports.closeToDesktopTray }
+  return { native, main, dock, powerMonitor, update, shortcuts, visibility, icons, mainState, quit, mocks }
 }
 
+for (const platform of ['darwin', 'win32', 'linux']) {
+  test(platform + ' keeps the main window alive until an explicit quit finishes cleanup', t => {
+    const { main, icons, quit, mainState, native } = fixture(t, platform)
+    const [tray] = icons
+    main.close()
+    main.close()
+    assert.equal(main.isMinimized(), true)
+    assert.equal(main.isDestroyed(), false)
+    assert.equal(quit.mock.callCount(), 0)
+    if (platform === 'darwin') tray.emit('right-click')
+    tray.menu.find(item => item.label === 'Open WorldBase').click()
+    assert.equal(main.isMinimized(), false)
+    assert.equal(main.isVisible(), true)
+    main.close()
+    assert.equal(icons.size, 1)
+    tray.menu.find(item => item.label === 'Quit WorldBase').click()
+    assert.equal(quit.mock.callCount(), 1)
+    mainState.isQuitCleanupRunning = true
+    native.dispose()
+    main.close()
+    assert.equal(main.isDestroyed(), false)
+    mainState.isQuitCleanupRunning = false
+    mainState.hasFinishedQuitCleanup = true
+    main.close()
+    assert.equal(main.isDestroyed(), true)
+  })
+
+  test(platform + ' keeps a quit option with the persistent icon disabled', t => {
+    const { main, icons, update, dock } = fixture(t, platform)
+    update({ tray: false })
+    assert.equal(icons.size, 0)
+    main.close()
+    assert.equal(main.isMinimized(), true)
+    if (platform === 'darwin') {
+      assert.equal(icons.size, 0)
+      assert.ok(dock.menu.length)
+    } else {
+      assert.equal(icons.size, 1)
+      assert.ok([...icons][0].menu.some(item => item.label === 'Quit WorldBase'))
+    }
+    main.restore()
+    assert.equal(icons.size, 0)
+  })
+}
+
+test('macOS leaves full screen once before minimizing, even without the desktop service', t => {
+  const { main, native } = fixture(t)
+  native.dispose()
+  main.fullScreen = true
+  main.close()
+  main.close()
+  assert.equal(main.fullScreen, false)
+  assert.equal(main.listenerCount('leave-full-screen'), 1)
+  assert.equal(main.isMinimized(), false)
+  main.emit('leave-full-screen')
+  assert.equal(main.isMinimized(), true)
+  assert.equal(main.isDestroyed(), false)
+})
+
+test('a failed tray never strands a hidden window or turns close into quit', t => {
+  const { main, update, quit, mocks } = fixture(t, 'win32')
+  update({ tray: false, background: true })
+  t.mock.method(console, 'warn', () => {})
+  mocks.Tray = class { constructor () { throw new Error('no tray') } }
+  main.close()
+  assert.equal(main.isMinimized(), true)
+  assert.equal(main.isVisible(), true)
+  assert.equal(quit.mock.callCount(), 0)
+})
+
 test('Bot background mode borrows a single tray and releases only temporary icons', t => {
-  const { main, dock, close, update, native, icons } = fixture(t)
+  const { main, dock, mainState, update, native, icons } = fixture(t)
   assert.equal(dock.badge, '99+')
-  assert.equal(close(main, false), false)
-  assert.equal(close(main, true), true)
+  mainState.longTermGoalService = { shouldKeepAppOpen: () => true }
+  main.close()
   assert.equal(main.shown, false)
+  assert.equal(main.isMinimized(), false)
   assert.equal(icons.size, 1)
   main.show()
   assert.equal(icons.size, 1)
   update({ tray: false, badge: false })
   assert.equal(icons.size, 0)
   assert.equal(dock.badge, '')
-  assert.equal(close(main, true), true)
+  main.close()
   assert.equal(icons.size, 1)
   main.show()
   assert.equal(icons.size, 0)
+  mainState.longTermGoalService = null
   update({ background: true })
-  assert.equal(close(main, false), true)
+  main.close()
+  assert.equal(main.shown, false)
   update({ tray: false, background: true })
   assert.equal(main.shown, true)
   assert.equal(icons.size, 0)
@@ -181,7 +271,7 @@ test('Windows restores an accessible overlay, Linux retains a taskbar entry', t 
   assert.equal(win.main.overlay.image, null)
   const linux = fixture(t, 'linux')
   linux.update({ background: true })
-  assert.equal(linux.close(linux.main, false), true)
+  linux.main.close()
   assert.equal(linux.main.minimized, true)
   assert.equal(linux.dock.badge, 127)
 })

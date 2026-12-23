@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { PROJECT_PACKAGE_EXTENSION } from '../../src/main/project-fs/project-package-service.js'
 import { LAN_SERVER_PORT } from '../../src/main/constants.js'
 import { t } from '../../src/main/i18n/main-i18n.js'
-import { closeToDesktopTray } from './desktop-native.js'
+import { installMainWindowCloseHandler } from './desktop-native.js'
 import type { PageAutomationRendererRequest, PageAutomationRendererResult } from '../../src/shared/page-automation-types.js'
 import type { WorkspaceTabControlRequest, WorkspaceTabControlResult } from '../../src/shared/workspace-control-types.js'
 import { forwardProjectRuntimeLog } from './project-runtime-log-routing.js'
@@ -628,17 +628,7 @@ export function createWindow (show = true): { window: BrowserWindow; loaded: Pro
     ? mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL)
     : mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'))
 
-  mainState.mainWindow.on('close', (event) => {
-    if (mainState.hasFinishedQuitCleanup) return
-    if (mainState.isClosingMainWindow || mainState.isQuitCleanupRunning) {
-      event.preventDefault()
-      return
-    }
-    event.preventDefault()
-    if (closeToDesktopTray(mainWindow, mainState.longTermGoalService?.shouldKeepAppOpen() ?? false)) return
-    mainState.isClosingMainWindow = true
-    app.quit()
-  })
+  installMainWindowCloseHandler(mainWindow)
 
   mainState.mainWindow.on('closed', () => {
     stopWindowWidthAnimation(mainState.mainWindow)

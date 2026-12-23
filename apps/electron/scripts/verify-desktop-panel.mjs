@@ -21,13 +21,13 @@ const stubs = new Map([
   ['./ai/selected-execution-engine.js', 'import { mainState } from "./state.js"; export const startSelectedRustHarness = () => mainState.rustHarnessEngine'],
   ['../../src/main/i18n/main-i18n.js', 'import { mainState } from "./state.js"; export const getMainLocale = () => mainState.locale || "en-US"; export const t = key => key'],
   ['../../src/main/notifications.js', `
-    export function focusMainWindow(win) { win.show(); win.focus() }
+    export { focusMainWindow } from "./src/main/notifications.ts"
     export function showAppNotification() { throw new Error("Unexpected OS notification") }
   `]
 ])
 
 // Embedded by esbuild in the temporary Electron entry, never in the app.
-async function exercise (DesktopService, closeToDesktopTray, mainState) {
+async function exercise (DesktopService, installMainWindowCloseHandler, mainState) {
   const assert = require('node:assert/strict')
   const path = require('node:path')
   const { setTimeout: pause } = require('node:timers/promises')
@@ -35,9 +35,10 @@ async function exercise (DesktopService, closeToDesktopTray, mainState) {
   app.setPath('userData', path.resolve(__dirname, '../../profile'))
   await app.whenReady()
   const main = mainState.mainWindow = new BrowserWindow({
-    show: false, width: 320, height: 200, title: 'WorldBase smoke test',
+    show: false, frame: false, width: 320, height: 200, title: 'WorldBase smoke test',
     webPreferences: { preload: path.join(__dirname, 'host.js'), sandbox: true }
   })
+  installMainWindowCloseHandler(main)
   await main.loadURL('data:text/html,<title>WorldBase smoke test</title>')
   const settings = { desktopNotifications: { badge: false, tray: true } }
   mainState.settingsStore = {
@@ -166,13 +167,26 @@ async function exercise (DesktopService, closeToDesktopTray, mainState) {
     await check('document.querySelector(\'button[aria-label="Open in main window"]\').click()')
     await eventually('main-window handoff', () => opened && !service.panelVisible && main.isVisible())
     assert.deepEqual(opened, { kind: 'conversation', id: saved[1].id, refresh: true })
-    assert.equal(closeToDesktopTray(main, false), false)
-    assert.equal(closeToDesktopTray(main, true), true)
+    const originalContents = main.webContents
+    main.close()
+    await eventually('close minimizes the main window', () => main.isMinimized())
+    assert.equal(main.isDestroyed(), false)
     assert.equal(native.tray, tray)
-    main.show()
+    native.trayMenu.getMenuItemById('open-main').click()
+    const restored = () => main.isVisible() && !main.isMinimized() && (process.platform !== 'darwin' || main.isFocused())
+    await eventually('tray restores the main window', restored)
+    assert.equal(main.webContents, originalContents)
+    mainState.longTermGoalService = { shouldKeepAppOpen: () => true }
+    main.close()
+    await eventually('Bot mode backgrounds the main window', () => process.platform === 'linux' ? main.isMinimized() : !main.isVisible())
+    native.trayMenu.getMenuItemById('open-main').click()
+    await eventually('tray restores the Bot window', restored)
+    mainState.longTermGoalService = null
     assert.equal(native.tray, tray)
     if (process.env.WORLDBASE_DESKTOP_PREVIEW) {
-      // Optional local UI review. Render only synthetic activities.
+      // Let the native restore finish before clicking the icon again. A late
+      // focus event on the main window would dismiss the preview panel.
+      if (process.platform === 'darwin') await pause(300)
       service.releaseChat(saved[1].id)
       mainState.locale = 'zh-CN'
       const now = Date.now()
@@ -193,16 +207,25 @@ async function exercise (DesktopService, closeToDesktopTray, mainState) {
       await fs.writeFile(process.env.WORLDBASE_DESKTOP_PREVIEW, image.toPNG(), { flag: 'wx' })
       console.log('Panel preview', process.env.WORLDBASE_DESKTOP_PREVIEW)
     }
+    const quit = new Promise(resolve => app.once('before-quit', event => {
+      event.preventDefault()
+      resolve()
+    }))
+    native.trayMenu.getMenuItemById('quit').click()
+    await quit
     service.dispose()
     assert.equal(tray.isDestroyed(), true)
     assert.equal(native.panel, null)
-    console.log('Desktop panel passed: isolated preload, native tray, keyboard, streaming, background completion, read receipt, follow-up and conversation handoff.')
+    mainState.hasFinishedQuitCleanup = true
+    main.close()
+    await eventually('explicit quit releases the main window', () => main.isDestroyed())
+    console.log('Desktop panel passed: isolated preload, native tray, keyboard, streaming, background completion, read receipt, conversation handoff, close, restore and quit.')
   } finally {
     app.removeListener('activate', watchReopen)
     app.removeListener('did-become-active', watchActive)
     finish()
     service.dispose()
-    main.destroy()
+    if (!main.isDestroyed()) main.destroy()
   }
 }
 
@@ -224,11 +247,11 @@ try {
       resolveDir: root,
       contents: `
         import { DesktopService } from './electron/main-process/desktop-service.ts'
-        import { closeToDesktopTray } from './electron/main-process/desktop-native.ts'
+        import { installMainWindowCloseHandler } from './electron/main-process/desktop-native.ts'
         import { mainState } from './state.js'
         const { app } = require('electron')
         const timeout = setTimeout(() => { console.error('Desktop smoke timed out'); app.exit(1) }, 45000)
-        ;(${exercise.toString()})(DesktopService, closeToDesktopTray, mainState)
+        ;(${exercise.toString()})(DesktopService, installMainWindowCloseHandler, mainState)
           .then(() => app.exit(0), error => { console.error(error); app.exit(1) })
       `
     },
@@ -240,7 +263,7 @@ try {
       name: 'offline-fixture',
       setup (plugin) {
         plugin.onResolve({ filter: /.*/ }, ({ path }) => stubs.has(path) ? { path, namespace: 'offline' } : undefined)
-        plugin.onLoad({ filter: /.*/, namespace: 'offline' }, ({ path }) => ({ contents: stubs.get(path) }))
+        plugin.onLoad({ filter: /.*/, namespace: 'offline' }, ({ path }) => ({ contents: stubs.get(path), resolveDir: root }))
       }
     }]
   })

@@ -6,6 +6,7 @@ import { STUDIO_IMAGE_SCHEME } from '../src/main/settings/image-library-store.js
 import { APP_DISPLAY_NAME } from './main-process/constants.js'
 import { mainState } from './main-process/state.js'
 import { DesktopService } from './main-process/desktop-service.js'
+import { minimizeOnClose } from './main-process/desktop-native.js'
 import { initializeServices, warmDesktopServices, scheduleConversationCatalogSave } from './main-process/services.js'
 import { setupIPC } from './main-process/ipc.js'
 import { startSelectedRustHarness } from './main-process/ai/selected-execution-engine.js'
@@ -95,6 +96,14 @@ function startDesktop (): void {
 
 async function bootDesktop (): Promise<void> {
   const splash = startupWindow = showStartupWindow()
+  let startMinimized = false
+  splash.on('close', event => {
+    if (mainState.hasFinishedQuitCleanup) return
+    event.preventDefault()
+    startMinimized = true
+    minimizeOnClose(splash)
+  })
+  splash.on('restore', () => { startMinimized = false })
   splash.once('closed', () => {
     startupWindow = undefined
     if (!desktopReady && !mainState.hasFinishedQuitCleanup) app.quit()
@@ -134,7 +143,12 @@ async function bootDesktop (): Promise<void> {
   mainState.desktop?.start()
   await withStartupDeadline('Main window', 20_000, () => loaded)
   desktopReady = true
-  window.show()
+  if (startMinimized || splash.isMinimized()) {
+    if (process.platform !== 'darwin') window.showInactive()
+    window.minimize()
+  } else {
+    window.show()
+  }
   markRendererReady()
   splash.destroy()
 
@@ -274,7 +288,7 @@ app.on('before-quit', (event) => {
   mainState.desktop?.dispose()
   mainState.desktop = null
   // Partial startup has no renderer writes to drain. Do not block quitting
-  // behind RPCs or a stalled migration when closing the startup window.
+  // behind RPCs or a stalled migration when quitting during startup.
   if (!desktopReady) {
     mainState.hasFinishedQuitCleanup = true
     mainState.rustHarness?.dispose()

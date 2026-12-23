@@ -127,7 +127,6 @@ export const mainState = {
   mcpService: null as MCPService | null,
   terminalManager: null as TerminalManager | null,
   localAgentRegistry: null as LocalAgentRegistry | null,
-  isClosingMainWindow: false,
   isQuitCleanupRunning: false,
   hasFinishedQuitCleanup: false
 }

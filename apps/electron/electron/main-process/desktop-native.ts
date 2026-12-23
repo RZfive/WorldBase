@@ -8,6 +8,7 @@ import { focusMainWindow } from '../../src/main/notifications.js'
 import type { DesktopSnapshot, DesktopTarget } from '../../src/shared/desktop-notifications.js'
 import { desktopIcon, keepBotWindowInTray, releaseBotTray, trayIcon } from './bot-background.js'
 import { desktopBadge, desktopPanelBounds, desktopPanelHeight } from './desktop-native-layout.js'
+import { mainState } from './state.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const mac = process.platform === 'darwin'
@@ -22,12 +23,37 @@ interface DesktopNativeOptions {
 
 let desktop: DesktopNative | undefined
 
-/** Called only for the main window's close button, after the explicit quit guard. */
-export function closeToDesktopTray (win: BrowserWindow, keepBot: boolean): boolean {
-  if (desktop) return desktop.backgroundWindow(win, keepBot)
-  if (!keepBot) return false
-  if (win.isVisible()) keepBotWindowInTray(win)
-  return true
+export function minimizeOnClose (win: BrowserWindow): void {
+  // On macOS a visible window can lose focus without completing the Dock
+  // animation. Ordering it out first also lets AppKit minimize it immediately.
+  if (mac) win.hide()
+  win.minimize()
+}
+
+/** Only an explicit quit may close the main window, after before-quit has drained writes. */
+export function installMainWindowCloseHandler (win: BrowserWindow): void {
+  let leavingFullScreen = false
+  const minimizeOrHide = () => {
+    leavingFullScreen = false
+    if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup || win.isDestroyed()) return
+    const keepBot = mainState.longTermGoalService?.shouldKeepAppOpen() ?? false
+    if (desktop) desktop.backgroundWindow(win, keepBot)
+    else if (keepBot && process.platform !== 'linux') keepBotWindowInTray(win)
+    else minimizeOnClose(win)
+  }
+  win.on('close', event => {
+    if (mainState.hasFinishedQuitCleanup) return
+    event.preventDefault()
+    if (mainState.isQuitCleanupRunning || leavingFullScreen || win.isMinimized() || !win.isVisible()) return
+    // AppKit cannot minimize a window while it occupies a full-screen Space.
+    if (mac && win.isFullScreen()) {
+      leavingFullScreen = true
+      win.once('leave-full-screen', minimizeOrHide)
+      win.setFullScreen(false)
+    } else {
+      minimizeOrHide()
+    }
+  })
 }
 
 export class DesktopNative {
@@ -100,8 +126,10 @@ export class DesktopNative {
     const main = this.options.getMainWindow()
     if (main !== this.main) {
       this.main?.removeListener('show', this.restored)
+      this.main?.removeListener('restore', this.restored)
       this.main = main
       this.main?.on('show', this.restored)
+      this.main?.on('restore', this.restored)
       this.badgeKey = ''
       this.background = false
     }
@@ -196,20 +224,20 @@ export class DesktopNative {
         { label: summary, enabled: false },
         ...commands,
         { type: 'separator' },
-        { label: zh ? '打开 WorldBase' : 'Open WorldBase', click: () => this.openMain() },
+        { id: 'open-main', label: zh ? '打开 WorldBase' : 'Open WorldBase', click: () => this.openMain() },
         {
           label: quiet ? (zh ? '恢复提醒' : 'Resume notifications') : (zh ? '暂停提醒 1 小时' : 'Pause notifications for 1 hour'),
           click: this.options.onToggleQuiet
         },
         { label: zh ? '通知设置…' : 'Notification settings…', click: () => { this.hide(); this.options.onSettings() } },
         { type: 'separator' },
-        { label: zh ? '退出 WorldBase' : 'Quit WorldBase', click: () => app.quit() }
+        { id: 'quit', label: zh ? '退出 WorldBase' : 'Quit WorldBase', click: () => app.quit() }
       ])
       if (!mac) this.tray.setContextMenu(this.trayMenu)
       this.menuKey = key
     } catch (error) {
       this.destroyTray()
-      if (this.background && !this.main?.isVisible()) this.openMain()
+      if (this.background && this.main && !this.main.isVisible() && !this.main.isMinimized()) this.openMain()
       console.warn('[desktop] System tray unavailable', error)
     }
   }
@@ -219,24 +247,18 @@ export class DesktopNative {
     focusMainWindow(this.options.getMainWindow())
   }
 
-  backgroundWindow (win: BrowserWindow, keepBot: boolean): boolean {
-    if (!keepBot && !this.state?.preferences.background) return false
-    if (!win.isVisible()) return true
+  backgroundWindow (win: BrowserWindow, keepBot: boolean): void {
     this.hide()
     // Linux desktop shells may accept a status item without ever showing it.
-    if (process.platform === 'linux') {
-      win.minimize()
-      return true
+    const hideToTray = process.platform !== 'linux' && (keepBot || this.state?.preferences.background)
+    // macOS already has Quit in the Dock. Elsewhere keep a temporary tray
+    // menu until restore, even if the persistent icon was turned off.
+    if (hideToTray || !mac) {
+      this.background = true
+      this.syncTray()
     }
-    this.background = true
-    this.syncTray()
-    if (!this.tray || this.tray.isDestroyed()) {
-      this.background = false
-      win.minimize()
-    } else {
-      win.hide()
-    }
-    return true
+    if (hideToTray && this.tray && !this.tray.isDestroyed()) win.hide()
+    else minimizeOnClose(win)
   }
 
   private reposition = () => {
@@ -384,6 +406,7 @@ export class DesktopNative {
     this.disposed = true
     if (desktop === this) desktop = undefined
     this.main?.removeListener('show', this.restored)
+    this.main?.removeListener('restore', this.restored)
     powerMonitor.removeListener('lock-screen', this.lock)
     powerMonitor.removeListener('unlock-screen', this.unlock)
     powerMonitor.removeListener('suspend', this.dismiss)

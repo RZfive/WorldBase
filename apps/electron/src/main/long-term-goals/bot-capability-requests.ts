@@ -30,7 +30,7 @@ const KIND_TITLES: Record<BotCapabilityRequestKind, string> = {
   workspace_write: '工作区写入',
   extra_folder: '绑定额外文件夹',
   trigger: '事件触发器',
-  keep_app_open: '关闭窗口后继续运行',
+  keep_app_open: '关闭主窗口时收至菜单栏或托盘',
   memory_scopes: '共享记忆范围',
   acceptance_check: '添加验收检查',
   other: '其他'

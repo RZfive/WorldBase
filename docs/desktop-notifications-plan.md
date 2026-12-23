@@ -5,7 +5,8 @@
 ## 当前实现与使用方式
 
 - 打开 WorldBase 后，默认显示 macOS 菜单栏或 Windows 托盘图标及应用角标。左键打开小窗，右键打开快捷菜单。macOS 也可以右键点 Dock 里的 WorldBase。小窗按待处理、未读、进行中分组，点条目进入对应位置，按 Esc 收起。
-- 在「设置 → 通用设置 → 任务与权限」里可开关角标、常驻图标、关窗后台运行、待处理及失败提醒，设置全局快捷键、暂停一小时或发送测试通知。任务完成和群提醒沿用原有配置。系统通知默认隐藏标题和正文。关闭窗口后继续运行默认关闭，仍尊重每个 Bot 的后台规则。明确退出会停止后台处理。
+- 点击主窗口的关闭按钮，WorldBase 默认最小化到 Dock 或任务栏，任务继续运行。点击应用图标恢复原窗口。要停止后台处理，在 macOS 右键点击 Dock 或菜单栏图标，在 Windows 和 Linux 右键点击系统托盘图标，选择「退出」。
+- 在「设置 → 通用设置 → 任务与权限」里可开关角标、常驻图标、待处理及失败提醒，设置全局快捷键、暂停一小时或发送测试通知。macOS 和 Windows 可选择关窗时收至菜单栏或托盘。任务完成和群提醒沿用原有配置。系统通知默认隐藏标题和正文。
 - 在底部输入文字，Enter 发送，Shift+Enter 换行。收起后仍继续生成，点「继续快速对话」即可查看。默认使用独立的纯文本会话，不带入项目和工具权限。回复保存后可以在主窗口继续，生成过程中留在小窗查看。模型失败可编辑原问题重试，存储失败仅重试本地写入，退出前应先保存。
 - 自动化按任务保留最新未读报告，关联 Bot 归到同一个 Bot。图片和视频共用一个绘制队列入口，产生新结果时计一处未读。需实际查看匹配的报告或队列才会清除。多个结果在 1.2 秒内合并成一条通知，同一个群的 @ 在 10 秒内合并。
 
@@ -87,8 +88,8 @@ pnpm --dir apps/electron run test:desktop-panel
 | 设置 | 建议初始值 | 行为 |
 | --- | --- | --- |
 | 应用图标显示数量 | 系统允许时开启 | 无权限时保留站内数量，按需引导前往系统设置。禁用时立即清角标 |
-| 在菜单栏或托盘显示 WorldBase | 首次后台任务时提供一次开启入口，由用户选择 | 开启后应用运行期间一直存在，恢复主窗口也不销毁。未开启可从应用内或 Dock 菜单进入 |
-| 关闭窗口后继续运行 | 默认关闭，保留已有 Bot 例外 | 开启时保证有可用的恢复和退出入口。若托盘不可用则最小化，防止窗口消失后无法找回 |
+| 在菜单栏或托盘显示 WorldBase | 开启 | 关闭常驻图标后，Windows 和 Linux 在关闭主窗口时临时显示托盘图标，恢复窗口后移除。macOS 可从 Dock 退出 |
+| 关闭主窗口时收至菜单栏或托盘 | 关闭，默认最小化 | macOS 和 Windows 在此项开启或活跃 Bot 启用对应选项时隐藏主窗口。托盘不可用时最小化。Linux 始终保留任务栏入口 |
 | 系统横幅 | 延续原任务与群设置 | 可单独控制等待处理、群提醒、任务完成及失败。提供测试通知和系统设置入口 |
 | 快速对话快捷键 | 未绑定 | 用户自选，设置内可清除。无需授予屏幕录制或辅助功能权限即可使用图标入口 |
 
@@ -100,7 +101,7 @@ pnpm --dir apps/electron run test:desktop-panel
 | --- | --- |
 | [侧栏状态](../apps/electron/src/renderer/components/chat/panel/sidebar-state.ts)、[活动分类](../apps/electron/src/renderer/components/chat/layout/conversation-activity.ts)、[未读结果](../apps/electron/src/renderer/components/chat/panel/conversation-results.ts) | 沿用可见性判定与结果记录。现有分类把运行中放在未读前，且[群 @ 标记](../apps/electron/src/renderer/components/chat/panel/online-group-catalog.ts)单列。抽出统一的按目标聚合逻辑，避免直接相加或用当前选中项推断已读 |
 | [桌面通知](../apps/electron/src/main/notifications.ts)、[普通 AI 结果](../apps/electron/electron/main-process/ai/agent-context.ts)、[群与 Bot](../apps/electron/electron/main-process/services.ts)、[调度报告](../apps/electron/src/main/scheduler/scheduled-task-service.ts) | 复用通知对象保活和主窗唤起，集中处理脱敏、静默、去重和投递失败回收。普通 AI 目前只唤起窗口，需要带目标 ID。复用 [App.vue](../apps/electron/src/App.vue) 的群和报告跳转，等主界面就绪再定位 |
-| [临时 Bot 托盘](../apps/electron/electron/main-process/bot-background.ts)、[关窗策略](../apps/electron/electron/main-process/windows.ts)、[退出清理](../apps/electron/electron/main.ts) | 升级为一个应用级托盘，常驻偏好和活跃 Bot 共用实例。保留失败时最小化策略，显式退出优先。应用内 [DockBar](../apps/electron/src/renderer/components/app/DockBar.vue) 只消费按模块分配的状态 |
+| [临时 Bot 托盘](../apps/electron/electron/main-process/bot-background.ts)、[关窗策略](../apps/electron/electron/main-process/desktop-native.ts)、[退出清理](../apps/electron/electron/main.ts) | 升级为一个应用级托盘，常驻偏好和活跃 Bot 共用实例。保留失败时最小化策略，显式退出优先。应用内 [DockBar](../apps/electron/src/renderer/components/app/DockBar.vue) 只消费按模块分配的状态 |
 | [快捷问答与流式 IPC](../apps/electron/electron/main-process/ipc.ts)、[对话发送](../apps/electron/src/renderer/components/chat/panel/message-sender.ts) | 现有 ai:quickAsk 面向选区，单轮无工具。ai:chatStream 的发送窗口销毁会中断执行。抽取接受独立上下文的发送入口，由持续存活的主聊天服务持有流和历史。小窗只发起意图、订阅自己的会话，按发送 ID 防重复 |
 | [桌面任务元数据](../apps/electron/electron/main-process/task-link.ts)、[已有任务聚合逻辑](../harness-rs/crates/core/src/lan/tasks.rs)、[调度报告结构](../apps/electron/src/main/settings/scheduled-task-store.ts) | 复用过滤子任务和 Bot 关联调度的规则，通过本地服务读取，无需开启设备共享。独立调度缺已读字段，后续按任务记录最后已读运行 ID。接入时以现有历史为基线 |
 
