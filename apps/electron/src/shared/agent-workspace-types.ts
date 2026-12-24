@@ -303,6 +303,7 @@ export interface SharedBoard {
 
 export interface MemoryEntry {
   id: string
+  origin?: 'manual' | 'automatic' | 'tool' | 'legacy'
   scopeType: AgentMemoryScope
   scopeId: string
   memoryType: MemoryType
@@ -323,6 +324,8 @@ export interface MemoryEntry {
   updatedAt: string
   /** Lifecycle gate: only `active` entries participate in recall. */
   status?: MemoryEntryStatus
+  /** Derived by the catalog. An unresolved placeholder prevents recall. */
+  needsRepair?: boolean
   /** Privacy hint; `sensitive` entries stay out of cross-scope recall. */
   sensitivity?: MemorySensitivity
   /** How many conversations/user confirmations back this entry. */

@@ -4,10 +4,28 @@ import './register-ts-hooks.mjs'
 import {
   chunkMemoryEntriesForAiCompaction,
   extractJsonObjectCandidate,
+  memoryCompactionDiagnostic,
   parseMemoryCompactionPlan,
   serializeMemoryEntryForAi
 } from '../electron/main-process/ai/memory-compaction-plan.ts'
 import { MEMORY_AI_COMPACTION_CHUNK_SIZE } from '../electron/main-process/constants.ts'
+import { RustHarnessClient } from '../electron/main-process/rust-harness-client.ts'
+
+test('compaction lists require a filter acknowledgement, ordinary memory lists remain compatible', async () => {
+  const client = new RustHarnessClient({ workspace: process.cwd(), dataDir: process.cwd(), onEvent: () => {} })
+  const calls = []
+  client.call = async (method, params) => {
+    calls.push([method, params])
+    return { entries: [{ id: 'protected' }] }
+  }
+  assert.deepEqual(await client.listMemory(), [{ id: 'protected' }])
+  assert.equal(Object.hasOwn(calls[0][1], 'forCompaction'), false)
+  await assert.rejects(client.listMemory({ forCompaction: true, limit: 50000 }), /did not confirm/)
+  assert.equal(calls[1][0], 'memory.list')
+  assert.equal(calls[1][1].forCompaction, true)
+  client.call = async () => ({ forCompaction: true, entries: [{ id: 'eligible' }] })
+  assert.deepEqual(await client.listMemory({ forCompaction: true }), [{ id: 'eligible' }])
+})
 
 function makeEntry (id, overrides = {}) {
   return {
@@ -68,23 +86,38 @@ test('parseMemoryCompactionPlan drops unknown ids and dedupes', () => {
   assert.equal(plan.updates?.length, 0)
 })
 
-test('parseMemoryCompactionPlan reports a model-output preview instead of a raw JSON syntax error', () => {
+test('compaction diagnostics exclude model output, parser causes and upstream request details', () => {
   const entries = [makeEntry('a')]
-  // Conversational reply with no JSON at all.
-  assert.throws(
-    () => parseMemoryCompactionPlan('你好，我是 WorldBase AI 助手，有什么可以帮忙？', entries),
-    (error) => error.message.includes('你好，我是 WorldBase AI 助手')
-  )
-  // Truncated JSON: must not leak a SyntaxError message.
-  assert.throws(
-    () => parseMemoryCompactionPlan('{"deleteIds":["a"', entries),
-    (error) => error.message.includes('{"deleteIds":["a"')
-  )
-  // Empty output still produces a readable message.
-  assert.throws(
-    () => parseMemoryCompactionPlan('', entries),
-    (error) => error.message.length > 0 && !error.message.includes('Unexpected token')
-  )
+  for (const raw of ['private output', '{"private":["a"', '{"private": invalid}', '']) {
+    assert.throws(
+      () => parseMemoryCompactionPlan(raw, entries),
+      error => {
+        assert.equal(error.cause, undefined)
+        assert.ok(error.message.length > 0)
+        assert.doesNotMatch(error.message, /private|Unexpected token|preview/)
+        assert.equal(memoryCompactionDiagnostic(error), error.message)
+        return true
+      }
+    )
+  }
+  assert.doesNotMatch(memoryCompactionDiagnostic(new Error('private upstream error')), /private/)
+})
+
+test('oversized proposals are rejected in full before truncation can split a sensitive field', () => {
+  const entries = [makeEntry('a'), makeEntry('b')]
+  const oversized = length => 'x'.repeat(length - 5) + 'alice@example.org'
+  for (const patch of [
+    { title: oversized(80) }, { summary: oversized(420) }, { details: oversized(1200) },
+    { tags: [oversized(40)] }, { tags: Array.from({ length: 13 }, (_, i) => 'tag-' + i) }
+  ]) {
+    for (const plan of [{ updates: [{ id: 'a', ...patch }] }, { mergeGroups: [{ ids: ['a', 'b'], ...patch }] }]) {
+      assert.throws(() => parseMemoryCompactionPlan(JSON.stringify(plan), entries), error => {
+        assert.equal(memoryCompactionDiagnostic(error), error.message)
+        assert.doesNotMatch(error.message, /alice|example|xxx/)
+        return true
+      })
+    }
+  }
 })
 
 test('chunkMemoryEntriesForAiCompaction caps batches at the configured chunk size', () => {

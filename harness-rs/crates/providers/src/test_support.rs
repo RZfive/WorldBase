@@ -170,6 +170,66 @@ async fn reply(socket: &mut TcpStream, status: &str, data: &str) {
 }
 
 #[tokio::test]
+async fn opencode_billing_is_counted_once_in_each_protocols_final_usage_event() {
+    use serde_json::json;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let providers = relay_providers(format!("http://{}/v1", listener.local_addr().unwrap()));
+    let server = tokio::spawn(async move {
+        let billing = json!({
+            "billing_source": "go",
+            "tokens": {
+                "input": 128, "output": 20, "reasoning": 12,
+                "cache_read": 8192, "cache_write_5m": 512, "cache_write_1h": 256
+            }
+        });
+        for events in [
+            vec![
+                json!({"choices":[{"delta":{}, "finish_reason":"stop"}],"usage":null}),
+                json!({"choices":[],"usage":{"prompt_tokens":128,"completion_tokens":20,"opencode":billing}}),
+            ],
+            vec![
+                json!({"type":"response.completed","response":{"status":"completed","usage":{
+                    "input_tokens":9088,"input_tokens_details":{"cached_tokens":8192},
+                    "output_tokens":20,"opencode":billing
+                }}}),
+            ],
+            vec![
+                json!({"type":"message_start","message":{"usage":{"input_tokens":128,"cache_read_input_tokens":8192}}}),
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20,"opencode":billing}}),
+                json!({"type":"message_stop"}),
+            ],
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (headers, body) = read_request(&mut socket).await;
+            let mut data: String = events
+                .iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect();
+            if headers.starts_with("POST /v1/chat/completions ") {
+                let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(body["stream_options"]["include_usage"], true);
+                data.push_str("data: [DONE]\n\n");
+            }
+            reply(&mut socket, "200 OK", &data).await;
+        }
+    });
+    for provider in providers {
+        let mut stream = relay_stream(provider.as_ref(), Some("conversation-a")).await;
+        let StreamChunk::Completed { usage, .. } = stream.next().await.unwrap().unwrap() else {
+            panic!("expected completed request");
+        };
+        assert_eq!(usage.input_tokens, 128);
+        assert_eq!(usage.output_tokens, 20);
+        assert_eq!(usage.cache_read_tokens, 8192);
+        assert_eq!(usage.cache_creation_tokens, 768);
+        assert!(!usage.input_includes_cache_read);
+        assert_eq!(usage.total_input_tokens(), 9088);
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn relay_separates_identical_prompts_and_anonymous_calls_but_keeps_retries() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let providers = relay_providers(format!("http://{}/v1", listener.local_addr().unwrap()));

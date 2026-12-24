@@ -712,18 +712,17 @@ impl Hub {
             + usage.output_tokens as f64 / 1_000_000.0 * pout
             + usage.cache_read_tokens as f64 / 1_000_000.0 * pcache
             + usage.cache_creation_tokens as f64 / 1_000_000.0 * pin;
+        let total_input = usage.total_input_tokens();
         let _ = self.store.record_usage(
             conversation_id,
             entry.map(|e| e.id.as_str()),
             model,
-            usage.input_tokens,
+            total_input,
             usage.output_tokens,
+            usage.cache_read_tokens,
             cost,
         );
-        (
-            cost,
-            input + usage.cache_read_tokens + usage.cache_creation_tokens,
-        )
+        (cost, total_input)
     }
 
     /// 模型单价（每 1M tokens）：输入、输出、缓存读取，按 entry 内模型匹配。
@@ -1066,6 +1065,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn usage_summary_counts_inclusive_and_separate_cache_tokens_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&temp.path().join("app.sqlite")).unwrap());
+        let hub =
+            Hub::new_with_plugins_root(temp.path().to_owned(), store, temp.path().join("plugins"))
+                .unwrap();
+        for (inclusive, input, created) in [(true, 100, 0), (false, 10, 20)] {
+            let usage = worldbase_providers::TokenUsage {
+                input_tokens: input,
+                output_tokens: 7,
+                cache_read_tokens: 70,
+                cache_creation_tokens: created,
+                input_includes_cache_read: inclusive,
+            };
+            let (_, total) = hub.record_model_usage(None, None, "test", &usage);
+            assert_eq!(total, 100);
+        }
+        let summary = hub.store.usage_summary(1).unwrap();
+        assert_eq!(summary.total_input_tokens, 200);
+        assert_eq!(summary.total_output_tokens, 14);
+        assert_eq!(summary.cache.cache_read_tokens, 140);
+        assert_eq!(summary.cache.cache_tracked_input_tokens, 200);
+    }
+
+    #[test]
     fn missing_bound_relay_never_falls_back_to_another_provider() {
         let temp = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(&temp.path().join("app.sqlite")).unwrap());
@@ -1193,7 +1217,9 @@ mod tests {
                 .unwrap();
         let subscribed = hub.register_stream("subscribed");
         let mut rx = subscribed.tx.subscribe();
-        let delta = || EventKind::Delta { text: "x".repeat(65_536) };
+        let delta = || EventKind::Delta {
+            text: "x".repeat(65_536),
+        };
         hub.emit("subscribed", delta()).await;
         for i in 0..20 {
             hub.emit(&format!("idle-{i}"), delta()).await;

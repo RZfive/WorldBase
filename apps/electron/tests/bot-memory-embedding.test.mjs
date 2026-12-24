@@ -5,11 +5,14 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {
-  botMemoryContentHash,
   botMemoryEmbeddingFingerprint,
   cosineSimilarity,
-  embedBotMemoryTexts
+  embedBotMemoryTexts as embedBatch,
+  prepareBotMemoryInputs
 } from '../src/main/long-term-goals/bot-memory-embedding.ts'
+import { searchExactBotMemory } from '../src/main/long-term-goals/bot-memory.ts'
+import { probeEmbeddingModel } from '../src/main/settings/embedding-probe.ts'
+import { RustHarnessClient } from '../electron/main-process/rust-harness-client.ts'
 import { BotMemoryVectorStore } from '../src/main/long-term-goals/bot-memory-vector-store.ts'
 
 const baseConfig = {
@@ -24,6 +27,16 @@ const baseConfig = {
   documentPrefix: 'passage: '
 }
 
+const plainInputs = async texts => ({ texts, protected: texts.map(() => false) })
+async function embedProtected (config, texts, kind, prepare, request, signal) {
+  const result = await embedBatch(config, texts.map(text => ({ text, kind })), prepare, request, signal)
+  return result.map(item => item.vector)
+}
+
+async function embedBotMemoryTexts (config, texts, kind, request, signal) {
+  return embedProtected(config, texts, kind, plainInputs, request, signal)
+}
+
 function jsonResponse (body, status = 200) {
   return {
     ok: status >= 200 && status < 300,
@@ -33,8 +46,78 @@ function jsonResponse (body, status = 200) {
   }
 }
 
+test('native Rust filtering protects Bot vectors with chat redaction off and keeps local inspection out of history', {
+  skip: !process.env.WORLDBASE_RUST_HARNESS,
+  timeout: 30_000
+}, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-embedding-privacy-'))
+  const client = new RustHarnessClient({ workspace: root, dataDir: root, onEvent () {} })
+  t.after(() => {
+    client.dispose()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+  const prepare = (texts, inspectOnly) =>
+    client.call('memory.prepareEmbedding', { texts, inspectOnly, includeIdentities: inspectOnly })
+  const sent = []
+  const request = async (_url, init) => {
+    const { input } = JSON.parse(init.body)
+    sent.push(...input)
+    return jsonResponse({ data: input.map(() => ({ embedding: [1, 0, 0] })) })
+  }
+  assert.equal((await client.getPrivacyRedaction()).enabled, false)
+  const config = { ...baseConfig, documentPrefix: 'prefix@example.org ' }
+  const text = '项目联系人 alice@example.org password=not-a-real-password'
+  await embedProtected(config, [text], 'document', prepare, request)
+  assert.equal(sent.length, 1)
+  assert.match(sent[0], /项目联系人/)
+  assert.doesNotMatch(sent[0], /@|alice|prefix|not-a-real-password/)
+  await client.savePrivacyRedaction(true)
+  const checked = await prepareBotMemoryInputs(prepare, [text], true)
+  assert.deepEqual(checked.identityGroups, [[1]])
+  assert.deepEqual(checked.protected, [true])
+  const entries = ['alice@EXAMPLE.ORG', 'Alice@example.org', '+86 138-0013-8000', '13800138001'].map((content, index) =>
+    ({ goalId: 'a', kind: 'decision', title: '通知', id: String(index), content }))
+  const email = await searchExactBotMemory(entries, 'a', [], '联系 alice@example.org', prepare)
+  assert.equal(email.length, 1)
+  assert.match(email[0], /alice@EXAMPLE.ORG/)
+  const phone = await searchExactBotMemory(entries, 'a', [], '联系 13800138000', prepare)
+  assert.equal(phone.length, 1)
+  assert.match(phone[0], /138-0013-8000/)
+  assert.deepEqual(await client.listPrivacyRedactions(), [])
+  await embedProtected(config, [text], 'document', prepare, request)
+  assert.equal(sent[1], sent[0])
+  assert.ok((await client.listPrivacyRedactions()).length > 0)
+  const baseEntry = { scopeType: 'agent', scopeId: 'test', memoryType: 'knowledge', pinned: false }
+  for (const extra of [
+    { title: 'public', summary: 'Refresh the checklist every Monday.' },
+    { title: 'private', summary: 'Send updates to someone@example.org.' },
+    { title: 'pinned', summary: 'Keep this note unchanged.', pinned: true },
+    { title: 'user', summary: 'I prefer short answers.', scopeType: 'user' }
+  ]) await client.saveMemory({ ...baseEntry, ...extra })
+  assert.equal((await client.listMemory()).length, 4)
+  assert.deepEqual((await client.listMemory({ forCompaction: true })).map(item => item.title), ['public'])
+  // Across batch boundaries, even when the label is cached and redaction history is off.
+  await client.savePrivacyRedaction(false)
+  const secret = 'standalone-value-unique-to-this-test'
+  const docs = Array.from({ length: 34 }, (_, i) => ({
+    kind: 'document', text: i === 0 ? 'password=' + secret : 'public text ' + i
+  }))
+  const cached = await embedBatch(baseConfig, docs, prepare, request)
+  docs[0].cached = cached[0]
+  docs[33].text = 'unlabeled ' + secret
+  await embedBatch(baseConfig, docs, prepare, request)
+  assert.ok(sent.some(text => text.includes('unlabeled')))
+  assert.ok(sent.every(text => !text.includes(secret)))
+  const count = sent.length
+  assert.deepEqual(await embedBatch(baseConfig, [{ kind: 'query', text: secret }, ...docs], prepare, request), [])
+  assert.equal(sent.length, count)
+})
+
 test('botMemoryEmbeddingFingerprint is stable and changes with embedding fields', () => {
   const base = botMemoryEmbeddingFingerprint(baseConfig)
+  const { providerId, modelId, dimensions, queryPrefix, documentPrefix, distance, normalized } = baseConfig
+  const legacy = JSON.stringify({ providerId, modelId, dimensions, queryPrefix, documentPrefix, distance, normalized })
+  assert.notEqual(base, createHash('sha256').update(legacy).digest('hex'))
   assert.match(base, /^[0-9a-f]{64}$/)
   assert.equal(botMemoryEmbeddingFingerprint({ ...baseConfig }), base)
   assert.equal(botMemoryEmbeddingFingerprint({ ...baseConfig, apiKey: 'another', baseUrl: 'http://other/v1' }), base)
@@ -51,12 +134,27 @@ test('botMemoryEmbeddingFingerprint is stable and changes with embedding fields'
   }
 })
 
-test('botMemoryContentHash hashes title and content with a newline separator', () => {
-  const entry = { title: '标题', content: '内容\n第二行' }
-  const expected = createHash('sha256').update('标题\n内容\n第二行').digest('hex')
-  assert.equal(botMemoryContentHash(entry), expected)
-  assert.notEqual(botMemoryContentHash({ ...entry, content: '不同' }), expected)
-  assert.notEqual(botMemoryContentHash({ title: '标题2', content: entry.content }), expected)
+test('cached vectors depend on the masked input and are restored in the original order', async () => {
+  const text = '标题\n内容\n第二行'
+  const entry = { kind: 'document', text }
+  let requests = 0
+  const request = async (_url, init) => {
+    requests++
+    const { input } = JSON.parse(init.body)
+    return jsonResponse({ data: input.map(() => ({ embedding: [1, requests] })) })
+  }
+  const [cached] = await embedBatch(baseConfig, [entry], plainInputs, request)
+  assert.equal(cached.hash, createHash('sha256').update('passage: ' + text).digest('hex'))
+  const next = await embedBatch(baseConfig, [
+    { ...entry, text: 'changed', cached }, { ...entry, cached }
+  ], plainInputs, request)
+  assert.deepEqual(next[0].vector, [1, 2])
+  assert.equal(next[1], cached)
+  const [masked] = await embedBatch(baseConfig, [{ ...entry, cached }], async () => ({
+    protected: [true], texts: ['passage: [REDACTED]']
+  }), request)
+  assert.notEqual(masked.hash, cached.hash)
+  assert.deepEqual(masked.vector, [1, 3])
 })
 
 test('cosineSimilarity handles edge cases and clamps to [-1, 1]', () => {
@@ -99,7 +197,7 @@ test('embedBotMemoryTexts posts OpenAI-compatible requests with query prefix, tr
   assert.equal(body.input[0], 'query: hello')
   assert.equal(body.input[1], 'query:  ')
   assert.equal(body.input[2], 'query:  ')
-  assert.equal(body.input[3], 'query: ' + 'a'.repeat(8000))
+  assert.equal(body.input[3], 'query: ' + 'a'.repeat(8000 - baseConfig.queryPrefix.length))
   assert.equal(result.length, 4)
   assert.deepEqual(result[0], [1, 0, 0.5])
   assert.deepEqual(result[3], [1, 3, 0.5])
@@ -155,23 +253,112 @@ test('embedBotMemoryTexts returns no vectors and makes no request for empty inpu
   assert.equal(called, 0)
 })
 
-test('embedBotMemoryTexts surfaces HTTP errors with a bounded body snippet and passes through network errors', async () => {
+test('embedding failures never echo provider, network or malformed JSON text', async () => {
   const body = 'BODY'.repeat(60) + 'TAIL_MARKER'
   const errorFetch = async () => ({ ok: false, status: 503, text: async () => body, json: async () => ({}) })
   await assert.rejects(
     embedBotMemoryTexts(baseConfig, ['x'], 'query', errorFetch),
     error => {
-      assert.match(error.message, /^embedding request failed: HTTP 503/)
-      assert.ok(error.message.includes('BODY'.repeat(40)))
-      assert.ok(!error.message.includes('TAIL_MARKER'))
+      assert.equal(error.message, 'embedding request failed: HTTP 503')
       return true
     }
   )
   const networkError = new Error('connect ECONNREFUSED')
   await assert.rejects(
     embedBotMemoryTexts(baseConfig, ['x'], 'query', async () => { throw networkError }),
-    err => err === networkError
+    err => err.message === 'embedding request failed'
   )
+  await assert.rejects(
+    embedBotMemoryTexts(baseConfig, ['x'], 'query', async () => ({ ok: true, json: async () => JSON.parse('private') })),
+    err => err.message === 'invalid embedding response'
+  )
+})
+
+test('the privacy RPC receives complete prefixed batches before clipping, and only masked documents leave', async () => {
+  const raw = 'x'.repeat(7977) + ' alice@example.org'
+  const prepared = []
+  const sent = []
+  const config = { ...baseConfig, documentPrefix: 'bob@example.org ' }
+  const prepare = async (texts, includeIdentities) => {
+    assert.equal(includeIdentities, false)
+    prepared.push(texts)
+    return { texts: texts.map(value => value.replace(/\w+@example\.org/g, '[EMAIL]')), protected: texts.map(() => true) }
+  }
+  const request = async (_url, init) => {
+    const { input } = JSON.parse(init.body)
+    sent.push(...input)
+    return jsonResponse({ data: input.map(() => ({ embedding: [0, 1, 2] })) })
+  }
+  const vectors = await embedProtected(config, Array(34).fill(raw), 'document', prepare, request)
+  assert.deepEqual(prepared.map(items => items.length), [34])
+  assert.equal(prepared[0][0], config.documentPrefix + raw)
+  assert.ok(sent.every(text => text === '[EMAIL] ' + 'x'.repeat(7977) + ' [EMAIL]'))
+  assert.equal(vectors.length, 34)
+})
+
+test('missing or invalid local protection cannot fall through to fetch or reveal RPC inputs', async () => {
+  let sent = 0
+  for (const prepare of [
+    undefined, async () => { throw new Error('secret input') }, async () => ({}),
+    async texts => ({ texts, protected: [] }), async texts => ({ texts, protected: [true] }),
+    async () => ({ texts: ['other'], protected: [false] })
+  ]) {
+    await assert.rejects(
+      embedProtected(baseConfig, ['secret input'], 'query', prepare, async () => { sent++ }),
+      error => /protection/.test(error.message) && !error.message.includes('secret input')
+    )
+  }
+  await assert.rejects(prepareBotMemoryInputs(plain => ({ texts: plain, protected: [false] }), ['q'], true))
+  await assert.rejects(prepareBotMemoryInputs(() => ({
+    texts: ['[EMAIL]'], protected: [true], identityGroups: [['invented']]
+  }), ['q'], true))
+  assert.equal(sent, 0)
+})
+
+test('protected queries never use a vector or confuse contacts with matching domains or partial names', async () => {
+  const query = '查一下 alice@example.org 的记录'
+  const prepare = async (texts, inspectOnly) => {
+    return {
+      texts: texts.map(() => '[EMAIL]'),
+      protected: texts.map(() => true),
+      ...(inspectOnly ? { identityGroups: texts.map(value =>
+        (value.match(/\w+@example\.org/g) || []).map(id => id === 'alice@example.org' ? 1 : 2)) } : {})
+    }
+  }
+  const request = async () => assert.fail('unexpected network')
+  assert.deepEqual(await embedProtected(baseConfig, [query], 'query', prepare, request), [])
+  const entries = ['bob', 'malice', 'alice@example.org bob', 'alice'].map((name, i) => ({
+    goalId: 'a', kind: 'decision', title: '通知', id: String(i), content: '联系 ' + name + '@example.org'
+  }))
+  const found = await searchExactBotMemory(entries, 'a', [], query, prepare)
+  assert.equal(found.length, 1)
+  assert.match(found[0], /联系 alice@example.org/)
+  assert.deepEqual(await searchExactBotMemory(entries, 'a', ['3'], query, prepare), [])
+  assert.deepEqual(await searchExactBotMemory(entries, 'b', [], query, prepare), [])
+  const token = await prepareBotMemoryInputs(prepare, ['token=private-value'], true)
+  assert.deepEqual(token.identityGroups, [[]])
+  assert.deepEqual(await searchExactBotMemory(entries, 'a', [], 'token=private-value', prepare), [])
+})
+
+test('embedding probe only sends a constant input and allowlisted diagnostics', async t => {
+  const config = { ...baseConfig, queryPrefix: 'private@example.org', documentPrefix: 'secret' }
+  let reply
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), { model: config.modelId, input: ['query: dimension probe'] })
+    return reply()
+  })
+  for (const [code, status, expected] of [
+    ['InvalidSubscription', 403, 'HTTP 403 InvalidSubscription'],
+    ['invalid_api_key', 401, 'HTTP 401 invalid_api_key'],
+    ['extra private@example.org', 400, 'HTTP 400']
+  ]) {
+    reply = () => jsonResponse({ error: { code, message: 'private@example.org' } }, status)
+    assert.equal((await probeEmbeddingModel(config)).error, expected)
+  }
+  reply = () => { throw new Error('failed to connect with sensitive key') }
+  assert.equal((await probeEmbeddingModel(config)).error, 'Embedding probe failed')
+  reply = () => jsonResponse({ data: [{ embedding: [1, 2] }] })
+  assert.equal((await probeEmbeddingModel(config)).dimensions, 2)
 })
 
 test('embedBotMemoryTexts rejects malformed payloads, invalid vectors and inconsistent dimensions', async () => {

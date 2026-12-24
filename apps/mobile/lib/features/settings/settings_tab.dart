@@ -5,18 +5,21 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/glass.dart';
 import '../../core/ios_ui.dart';
-import '../../core/memory_compaction.dart';
 import '../../core/providers.dart';
 import '../../core/workbench.dart';
 import '../../core/markdown_renderer.dart';
 import '../common/model_picker.dart';
 import '../chat/group_page.dart';
+import 'agent_memory_access.dart';
 import 'application_catalog_page.dart';
 import 'daily_suggestions_page.dart';
+import 'memory_workspace.dart';
 import 'provider_editor.dart';
 import 'redaction_section.dart';
+import 'usage_page.dart';
 
 export 'provider_editor.dart' show showProviderEditor;
+export 'usage_page.dart' show UsagePage;
 
 /// 我的 Tab：设置层级与 Electron 桌面端一致（降级项除外）：
 /// 模型供应商 / 用量统计 / MCP 服务 / 技能 / Agent 工作区 / 定时任务 / 通用与关于。
@@ -251,24 +254,23 @@ class _AgentWorkspacePageState extends ConsumerState<AgentWorkspacePage> {
             child: switch (_tab) {
               0 => ListView(children: const [_AgentsCard()]),
               1 => ListView(children: const [_AgentGroupsCard()]),
-              _ => ListView(children: const [_MemoryCard()]),
+              _ => MemoryWorkspace(
+                client: HarnessClient.instance,
+                scopeNames: {
+                  for (final agent
+                      in ref.watch(agentsProvider).value ??
+                          const <AgentDefinition>[])
+                    ('agent', agent.id): agent.name,
+                  for (final group
+                      in ref.watch(agentGroupsProvider).value ??
+                          const <AgentGroupDefinition>[])
+                    ('group', group.id): group.name,
+                },
+              ),
             },
           ),
         ],
       ),
-    );
-  }
-}
-
-/// 用量子页。
-class UsagePage extends StatelessWidget {
-  const UsagePage({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return SettingsSubPage(
-      title: '用量统计',
-      child: ListView(children: const [_UsageCard()]),
     );
   }
 }
@@ -620,6 +622,7 @@ class _AgentsCardState extends ConsumerState<_AgentsCard> {
   Future<void> _editAgent(AgentDefinition? existing) async {
     final p = DawnPalette.of(context);
     final providers = ref.read(providersProvider).value;
+    final memory = AgentMemoryAccessDraft(existing);
     String? selectedModel = existing?.modelId;
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final iconCtrl = TextEditingController(
@@ -694,6 +697,8 @@ class _AgentsCardState extends ConsumerState<_AgentsCard> {
                     ),
                   ),
                 ),
+                const SizedBox(height: 10),
+                AgentMemoryAccess(draft: memory),
                 const SizedBox(height: 14),
                 SizedBox(
                   width: double.infinity,
@@ -725,17 +730,8 @@ class _AgentsCardState extends ConsumerState<_AgentsCard> {
                             skillIds: existing?.skillIds ?? const [],
                             allowedTools: existing?.allowedTools ?? const [],
                             deniedTools: existing?.deniedTools ?? const [],
-                            memoryScopes:
-                                existing?.memoryScopes ??
-                                const ['user', 'agent', 'project'],
-                            memoryWritePolicy:
-                                existing?.memoryWritePolicy ??
-                                const {
-                                  'allowUserTraits': true,
-                                  'allowAgentSkills': true,
-                                  'allowSteps': true,
-                                  'allowKnowledge': true,
-                                },
+                            memoryScopes: memory.scopes.toList(),
+                            memoryWritePolicy: memory.policy,
                             autoReplyPolicy:
                                 existing?.autoReplyPolicy ??
                                 const {
@@ -903,506 +899,6 @@ class _AgentGroupsCard extends ConsumerWidget {
   }
 }
 
-// ================= 记忆（工作台，对齐桌面 MemorySettingsPanel） =================
-
-class _MemoryCard extends ConsumerStatefulWidget {
-  const _MemoryCard();
-
-  @override
-  ConsumerState<_MemoryCard> createState() => _MemoryCardState();
-}
-
-class _MemoryCardState extends ConsumerState<_MemoryCard> {
-  final _queryCtrl = TextEditingController();
-  List<WorkspaceMemoryEntry>? _entries;
-  String _indexSummary = '';
-  bool _memoryFailed = false;
-  bool _compacting = false;
-  String _compactProgress = '';
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-    _resumeCompaction();
-  }
-
-  Future<void> _resumeCompaction() async {
-    try {
-      final status = await HarnessClient.instance.memoryCompactionStatus();
-      final id = status['id'];
-      if (mounted &&
-          !_compacting &&
-          id is String &&
-          status['status'] == 'running') {
-        await _observeCompaction(id: id);
-      }
-    } catch (_) {
-      // The memory list remains usable even while the local service reconnects.
-    }
-  }
-
-  @override
-  void dispose() {
-    _queryCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    try {
-      final entries = await HarnessClient.instance.listWorkspaceMemories(
-        query: _queryCtrl.text.trim().isEmpty ? null : _queryCtrl.text.trim(),
-      );
-      if (mounted) {
-        setState(() {
-          _entries = entries;
-          _memoryFailed = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _memoryFailed = true);
-    }
-    try {
-      final status = await HarnessClient.instance.memoryIndexStatus();
-      if (mounted) {
-        setState(() => _indexSummary = _describeIndexStatus(status));
-      }
-    } catch (_) {}
-  }
-
-  String _describeIndexStatus(Map<String, dynamic> status) {
-    final state = status['state']?.toString() ?? '';
-    if (state == 'disabled') return '向量召回未启用 · FTS5 全文检索可用';
-    final docs = status['documents'];
-    final total = docs is Map ? docs['total'] : null;
-    final indexed = docs is Map ? docs['indexed'] : null;
-    final label = switch (state) {
-      'ready' => '就绪',
-      'indexing' => '索引中',
-      'waiting' => '排队中',
-      'empty' => '待索引',
-      'failed' => '失败',
-      _ => state,
-    };
-    if (indexed is num && total is num) {
-      return '向量召回$label · 已索引 ${indexed.toInt()}/${total.toInt()}';
-    }
-    return '向量召回$label';
-  }
-
-  String _memoryTypeLabel(String type) => switch (type) {
-    'user_trait' => '特征',
-    'agent_skill' => '技能',
-    'step' => '步骤',
-    'knowledge' => '知识',
-    _ => type,
-  };
-
-  Future<void> _runCompaction() async {
-    if (_compacting) return;
-    final target = ref.read(chatTargetProvider);
-    final confirmed = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('AI 整理记忆'),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: Text(
-            '将分批发送记忆给 ${target.label}，可能产生费用。'
-            '模型会合并、改写或删除重复和无效内容，结果自动保存。个人记忆和置顶内容不会发送。',
-            style: const TextStyle(fontSize: 13),
-          ),
-        ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('开始整理'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted || _compacting) return;
-    await _observeCompaction(target: target);
-  }
-
-  Future<void> _observeCompaction({String? id, ChatTarget? target}) async {
-    setState(() {
-      _compacting = true;
-      _compactProgress = '正在扫描记忆…';
-    });
-    final client = HarnessClient.instance;
-    try {
-      final task =
-          id ??
-          await client.startMemoryCompaction(
-            providerId: target?.providerId,
-            model: target?.model,
-          );
-      await for (final update in observeMemoryCompaction(
-        task,
-        read: client.memoryCompactionStatus,
-        isVisible: () => mounted,
-      )) {
-        if (!mounted) return;
-        setState(() => _compactProgress = update.label);
-        if (update.result != null) {
-          await _load();
-          if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-            _showCompactResult(update.result!);
-          }
-        }
-      }
-    } catch (error) {
-      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-        await showCupertinoDialog<void>(
-          context: context,
-          builder: (ctx) => CupertinoAlertDialog(
-            title: const Text('整理未完成'),
-            content: Text(
-              error is CompactionFailure
-                  ? error.message
-                  : '请稍后重新打开记忆查看进度。手机不会自动重试。',
-            ),
-            actions: [
-              CupertinoDialogAction(
-                isDefaultAction: true,
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('好'),
-              ),
-            ],
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _compacting = false;
-          _compactProgress = '';
-        });
-      }
-    }
-  }
-
-  void _showCompactResult(Map<String, dynamic> result) {
-    int readInt(String key) => (result[key] as num?)?.toInt() ?? 0;
-    showCupertinoDialog<void>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('整理完成'),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: Text(
-            '扫描 ${readInt('scanned')} 条 · 删除 '
-            '${readInt('removedUseless')} 条 · '
-            '合并 ${readInt('merged')} 条 · 更新 ${readInt('updated')} 条',
-            style: const TextStyle(fontSize: 13),
-          ),
-        ),
-        actions: [
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('好'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = DawnPalette.of(context);
-    return IosSection(
-      header: '长期记忆',
-      footer: _indexSummary.isEmpty ? '对话产生的长期记忆保存在这台设备上。' : _indexSummary,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: CupertinoSearchTextField(
-                  controller: _queryCtrl,
-                  placeholder: '关键词检索',
-                  onSubmitted: (_) => _load(),
-                ),
-              ),
-              const SizedBox(width: 8),
-              CupertinoButton(
-                padding: const EdgeInsets.all(6),
-                onPressed: () => _editEntry(context, null),
-                minimumSize: Size(0, 0),
-                child: const Icon(
-                  CupertinoIcons.add_circled,
-                  size: 22,
-                  color: iosBlue,
-                ),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _compacting
-                      ? (_compactProgress.isEmpty ? '整理中…' : _compactProgress)
-                      : '用 AI 合并重复、改写松散、清理碎片记忆',
-                  style: TextStyle(fontSize: 12, color: p.ink2),
-                ),
-              ),
-              CupertinoButton(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                minimumSize: const Size(0, 0),
-                onPressed: _compacting ? null : _runCompaction,
-                child: _compacting
-                    ? const CupertinoActivityIndicator(radius: 8)
-                    : const Text('AI 整理', style: TextStyle(fontSize: 13)),
-              ),
-            ],
-          ),
-        ),
-        if (_memoryFailed)
-          IosRow(
-            icon: CupertinoIcons.arrow_clockwise,
-            iconColor: p.indigo,
-            title: '无法读取记忆，点按重试',
-            onTap: _load,
-          )
-        else if (_entries == null)
-          const Padding(
-            padding: EdgeInsets.all(16),
-            child: CupertinoActivityIndicator(),
-          )
-        else if (_entries!.isEmpty)
-          IosRow(
-            icon: CupertinoIcons.sparkles,
-            iconColor: p.ink2,
-            title: _queryCtrl.text.trim().isEmpty ? '暂无记忆' : '无匹配记忆',
-          )
-        else
-          for (final entry in _entries!)
-            IosRow(
-              icon: entry.pinned ? CupertinoIcons.pin_fill : CupertinoIcons.pin,
-              iconColor: entry.pinned ? iosOrange : p.ink2,
-              title: entry.title,
-              subtitle:
-                  '[${_memoryTypeLabel(entry.memoryType)}] ${entry.summary}',
-              onTap: () => _showActions(context, entry),
-            ),
-      ],
-    );
-  }
-
-  void _showActions(BuildContext context, WorkspaceMemoryEntry entry) {
-    showCupertinoModalPopup<void>(
-      context: context,
-      builder: (ctx) => CupertinoActionSheet(
-        title: Text(entry.title),
-        message: Text(entry.summary),
-        actions: [
-          CupertinoActionSheetAction(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              try {
-                await HarnessClient.instance.pinWorkspaceMemory(
-                  entry.id,
-                  !entry.pinned,
-                );
-                await _load();
-              } catch (_) {}
-            },
-            child: Text(entry.pinned ? '取消置顶' : '置顶'),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _editEntry(context, entry);
-            },
-            child: const Text('编辑'),
-          ),
-          CupertinoActionSheetAction(
-            isDestructiveAction: true,
-            onPressed: () async {
-              Navigator.pop(ctx);
-              try {
-                await HarnessClient.instance.deleteWorkspaceMemory(entry.id);
-                await _load();
-              } catch (_) {}
-            },
-            child: const Text('删除'),
-          ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('取消'),
-        ),
-      ),
-    );
-  }
-
-  Widget _memoryField(
-    TextEditingController controller,
-    String label,
-    DawnPalette p, {
-    int maxLines = 1,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: TextStyle(fontSize: 13, color: p.ink2)),
-        const SizedBox(height: 5),
-        CupertinoTextField(
-          controller: controller,
-          maxLines: maxLines,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: p.cardBg,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: p.separator),
-          ),
-          style: TextStyle(fontSize: 14, color: p.ink),
-        ),
-      ],
-    );
-  }
-
-  Future<void> _editEntry(
-    BuildContext context,
-    WorkspaceMemoryEntry? existing,
-  ) async {
-    final titleCtrl = TextEditingController(text: existing?.title ?? '');
-    final summaryCtrl = TextEditingController(text: existing?.summary ?? '');
-    final detailsCtrl = TextEditingController(text: existing?.details ?? '');
-    final tagsCtrl = TextEditingController(
-      text: existing?.tags.join(', ') ?? '',
-    );
-    var saving = false;
-    String? error;
-
-    await showWorkbenchForm<void>(
-      context: context,
-      builder: (ctx) {
-        final p = DawnPalette.of(context);
-        return WorkbenchSheet(
-          title: existing == null ? '新建记忆' : '编辑记忆',
-          shrink: true,
-          child: StatefulBuilder(
-            builder: (ctx, setSheet) => SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _memoryField(titleCtrl, '标题（必填）', p),
-                  const SizedBox(height: 10),
-                  _memoryField(summaryCtrl, '摘要（必填）', p, maxLines: 3),
-                  const SizedBox(height: 10),
-                  _memoryField(detailsCtrl, '详情（可选）', p, maxLines: 4),
-                  const SizedBox(height: 10),
-                  _memoryField(tagsCtrl, '标签（逗号分隔，可选）', p),
-                  if (error != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      error!,
-                      style: const TextStyle(fontSize: 13, color: iosRed),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: CupertinoButton(
-                          onPressed: saving ? null : () => Navigator.pop(ctx),
-                          child: const Text('取消'),
-                        ),
-                      ),
-                      Expanded(
-                        child: CupertinoButton.filled(
-                          onPressed: saving
-                              ? null
-                              : () async {
-                                  final title = titleCtrl.text.trim();
-                                  final summary = summaryCtrl.text.trim();
-                                  if (title.isEmpty || summary.isEmpty) {
-                                    setSheet(() => error = '标题和摘要不能为空');
-                                    return;
-                                  }
-                                  setSheet(() {
-                                    saving = true;
-                                    error = null;
-                                  });
-                                  try {
-                                    final tags = tagsCtrl.text
-                                        .split(RegExp(r'[,，]'))
-                                        .map((tag) => tag.trim())
-                                        .where((tag) => tag.isNotEmpty)
-                                        .toSet()
-                                        .toList();
-                                    await HarnessClient.instance
-                                        .saveWorkspaceMemory(
-                                          WorkspaceMemoryEntry(
-                                            id: existing?.id ?? '',
-                                            // 编辑时保留原有作用域与类型；新建
-                                            // 落在桌面端同一 user:local-user 域。
-                                            scopeType:
-                                                existing?.scopeType ?? 'user',
-                                            scopeId:
-                                                existing?.scopeId ??
-                                                'local-user',
-                                            memoryType:
-                                                existing?.memoryType ??
-                                                'knowledge',
-                                            title: title,
-                                            summary: summary,
-                                            details: detailsCtrl.text.trim(),
-                                            tags: tags,
-                                            importance:
-                                                existing?.importance ?? 0.5,
-                                            confidence:
-                                                existing?.confidence ?? 0.5,
-                                            pinned: existing?.pinned ?? false,
-                                          ),
-                                        );
-                                    if (ctx.mounted) Navigator.pop(ctx);
-                                    await _load();
-                                  } catch (e) {
-                                    if (ctx.mounted) {
-                                      setSheet(() {
-                                        saving = false;
-                                        error = '$e';
-                                      });
-                                    }
-                                  }
-                                },
-                          child: Text(existing == null ? '创建' : '保存'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-    titleCtrl.dispose();
-    summaryCtrl.dispose();
-    detailsCtrl.dispose();
-    tagsCtrl.dispose();
-  }
-}
-
 // ================= MCP =================
 
 class _McpCard extends ConsumerStatefulWidget {
@@ -1532,205 +1028,6 @@ class _AdvancedCardState extends ConsumerState<_AdvancedCard> {
                   ref.read(conversationsProvider.notifier).refresh();
                 },
         ),
-      ],
-    );
-  }
-}
-
-// ================= 用量统计 =================
-
-class _UsageCard extends ConsumerStatefulWidget {
-  const _UsageCard();
-
-  @override
-  ConsumerState<_UsageCard> createState() => _UsageCardState();
-}
-
-class _UsageCardState extends ConsumerState<_UsageCard> {
-  UsageSummary? _summary;
-  bool _expanded = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  bool _failed = false;
-  Future<void> _load() async {
-    try {
-      final summary = await HarnessClient.instance.usageSummary(days: 30);
-      if (mounted) {
-        setState(() {
-          _summary = summary;
-          _failed = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _failed = true);
-    }
-  }
-
-  String _fmtTokens(int n) {
-    if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
-    if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
-    return '$n';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_failed) return _LoadFailure(onRetry: _load);
-    final s = _summary;
-    final p = DawnPalette.of(context);
-    return IosSection(
-      header: '用量（近 30 天）',
-      footer: '费用根据模型设置中的每百万 Token 单价估算。',
-      children: [
-        if (s == null)
-          const Padding(
-            padding: EdgeInsets.all(16),
-            child: CupertinoActivityIndicator(),
-          )
-        else ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-            child: Row(
-              children: [
-                _statBlock('成本', s.totalCost.toStringAsFixed(4), iosBlue),
-                const SizedBox(width: 12),
-                _statBlock(
-                  '输入 tokens',
-                  _fmtTokens(s.totalInputTokens),
-                  iosGreen,
-                ),
-                const SizedBox(width: 12),
-                _statBlock(
-                  '输出 tokens',
-                  _fmtTokens(s.totalOutputTokens),
-                  iosOrange,
-                ),
-              ],
-            ),
-          ),
-          if (s.daily.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: SizedBox(height: 64, child: _DailyBars(daily: s.daily)),
-            ),
-          CupertinoButton(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            onPressed: () => setState(() => _expanded = !_expanded),
-            minimumSize: Size(0, 0),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                _expanded ? '收起按模型明细 ▲' : '按模型明细 ▼',
-                style: const TextStyle(fontSize: 13, color: iosBlue),
-              ),
-            ),
-          ),
-          if (_expanded)
-            for (final m in s.byModel)
-              IosRow(
-                icon: CupertinoIcons.chart_bar_fill,
-                iconColor: iosIndigo,
-                title: m['model']?.toString() ?? '',
-                subtitle:
-                    '输入 ${_fmtTokens((m['inputTokens'] as num?)?.toInt() ?? 0)} · 输出 ${_fmtTokens((m['outputTokens'] as num?)?.toInt() ?? 0)}',
-                trailing: Text(
-                  '¥${((m['cost'] as num?)?.toDouble() ?? 0).toStringAsFixed(4)}',
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-          if (s.byModel.isEmpty && _expanded)
-            IosRow(
-              icon: CupertinoIcons.chart_bar,
-              iconColor: p.ink2,
-              title: '暂无用量记录',
-            ),
-        ],
-      ],
-    );
-  }
-
-  Widget _statBlock(String label, String value, Color color) {
-    final p = DawnPalette.of(context);
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(label, style: TextStyle(fontSize: 11, color: p.ink2)),
-            const SizedBox(height: 2),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                color: color,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 每日用量柱状图（纯自绘，无三方依赖）。
-class _DailyBars extends StatelessWidget {
-  const _DailyBars({required this.daily});
-
-  final List<Map<String, dynamic>> daily;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = DawnPalette.of(context);
-    final days = daily.reversed.take(14).toList();
-    final maxCost = days
-        .map((d) => (d['cost'] as num?)?.toDouble() ?? 0)
-        .fold(0.0000001, (a, b) => a > b ? a : b);
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        for (final d in days)
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  FractionallySizedBox(
-                    widthFactor: 1,
-                    child: Container(
-                      height:
-                          54 *
-                          (((d['cost'] as num?)?.toDouble() ?? 0) / maxCost)
-                              .clamp(0.04, 1.0),
-                      decoration: BoxDecoration(
-                        color: iosBlue.withValues(alpha: 0.75),
-                        borderRadius: BorderRadius.circular(3),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    (d['day'] as String).substring(5),
-                    style: TextStyle(fontSize: 8, color: p.ink2),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-          ),
       ],
     );
   }

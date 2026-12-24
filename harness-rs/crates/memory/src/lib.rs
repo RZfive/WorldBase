@@ -23,6 +23,7 @@ mod embedding;
 mod embedding_service;
 mod embedding_store;
 mod ingest;
+mod lifecycle;
 mod lightapps;
 mod privacy;
 mod room_store;
@@ -32,8 +33,17 @@ mod vector;
 pub use compaction::MemoryCompactionJob;
 pub use compaction_metrics::CompactionMetricRecord;
 pub use context_store::StoredCompactionCheckpoint;
-pub use ingest::model_memory_details;
-pub use search::{is_personal_memory_query, merge_memory_recall, personal_profile_category_terms};
+pub use ingest::{memory_needs_repair, model_memory_details};
+
+/// Keep explicit tool saves and post-turn ingestion on the same opt-out rule.
+pub fn memory_write_opt_out(text: &str) -> bool {
+    ingest::storage_opt_out(text)
+}
+
+pub use search::{
+    filter_current_corrections, is_personal_memory_query, merge_memory_recall,
+    personal_profile_category_terms, IdentityQuery,
+};
 pub use transcript_store::TranscriptHit;
 
 pub use embedding::{
@@ -75,42 +85,6 @@ const MAX_STUDIO_TASKS: usize = 200;
 
 fn now_ts() -> String {
     worldbase_protocol::event::now_rfc3339()
-}
-
-/// UTC 日期回退 n 天（YYYY-MM-DD）。
-fn shift_days_back(day: &str, n: i64) -> Option<String> {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
-    // 用 ts 差值近似：直接减 n*86400 后取当天日期不可靠，改为字符串日期解析
-    let _ = secs;
-    let parts: Vec<i64> = day.split('-').filter_map(|p| p.parse().ok()).collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    let (mut y, mut m, mut d) = (parts[0], parts[1], parts[2]);
-    d -= n;
-    while d < 1 {
-        m -= 1;
-        if m < 1 {
-            m = 12;
-            y -= 1;
-        }
-        let dim = match m {
-            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-            4 | 6 | 9 | 11 => 30,
-            _ => {
-                if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
-                    29
-                } else {
-                    28
-                }
-            }
-        };
-        d += dim;
-    }
-    Some(format!("{y:04}-{m:02}-{d:02}"))
 }
 
 fn role_to_str(r: Role) -> &'static str {
@@ -308,6 +282,10 @@ impl Store {
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS conversation_redaction_keys (
+                conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                secret BLOB NOT NULL CHECK (length(secret) = 16)
+            );
             CREATE TABLE IF NOT EXISTS messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -467,6 +445,7 @@ impl Store {
         // 增量列迁移（幂等：忽略 duplicate column 错误）
         {
             let alters = [
+                "ALTER TABLE usage ADD COLUMN cache_read_tokens INTEGER",
                 "ALTER TABLE conversations ADD COLUMN forked_from_conversation_id TEXT",
                 "ALTER TABLE conversations ADD COLUMN forked_from_message_id INTEGER",
                 "ALTER TABLE conversations ADD COLUMN fork_depth INTEGER NOT NULL DEFAULT 0",
@@ -564,6 +543,8 @@ impl Store {
         // same `agent-memory/memory.sqlite`, so the schema (and the FTS and
         // vector projections built on it) must stay byte-compatible.
         Self::migrate_shared_memory_schema(&memory_conn)?;
+        embedding_store::compact_embedding_history(&memory_conn)?;
+        lifecycle::identify_legacy_entries(&memory_conn)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -588,11 +569,15 @@ impl Store {
             "ALTER TABLE memory_entries ADD COLUMN last_confirmed_at TEXT",
             "ALTER TABLE memory_entries ADD COLUMN expires_at TEXT",
             "ALTER TABLE memory_entries ADD COLUMN source_text TEXT",
+            "ALTER TABLE memory_entries ADD COLUMN origin TEXT NOT NULL DEFAULT 'legacy'",
+            "ALTER TABLE memory_entries ADD COLUMN fact_key TEXT",
         ] {
             let _ = conn.execute(statement, []);
         }
         conn.execute_batch(
             r#"
+            CREATE INDEX IF NOT EXISTS idx_memory_facts
+                ON memory_entries(scope_type, scope_id, fact_key);
             CREATE TABLE IF NOT EXISTS memory_events (
                 id TEXT PRIMARY KEY,
                 entry_id TEXT,
@@ -1919,7 +1904,12 @@ impl Store {
         self.list_messages_before(conversation_id, limit, i64::MAX)
     }
 
-    pub fn list_messages_before(&self, conversation_id: &str, limit: u32, before_id: i64) -> Result<Vec<ChatMessage>> {
+    pub fn list_messages_before(
+        &self,
+        conversation_id: &str,
+        limit: u32,
+        before_id: i64,
+    ) -> Result<Vec<ChatMessage>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT * FROM (
@@ -1930,9 +1920,15 @@ impl Store {
              )
              ORDER BY id ASC",
         )?;
-        let rows = stmt.query_map(params![conversation_id, limit, before_id], Self::row_to_message)?;
+        let rows = stmt.query_map(
+            params![conversation_id, limit, before_id],
+            Self::row_to_message,
+        )?;
         let mut repair = ToolIdRepair::default();
-        Ok(rows.filter_map(|r| r.ok()).map(|row| repair.repair(row)).collect())
+        Ok(rows
+            .filter_map(|r| r.ok())
+            .map(|row| repair.repair(row))
+            .collect())
     }
 
     // ---------- long-term memory (FTS5) ----------
@@ -2047,7 +2043,7 @@ impl Store {
         } else {
             entry.created_at = entry.created_at.trim().to_string();
         }
-        entry.updated_at = now_ts();
+        entry.updated_at = vector::now_iso();
         entry
     }
 
@@ -2064,6 +2060,13 @@ impl Store {
                 .unwrap_or_default()
         };
         Ok(WorkspaceMemoryEntry {
+            lifecycle: worldbase_protocol::types::MemoryLifecycle {
+                status: row.get("status")?,
+                origin: row.get("origin")?,
+                evidence_count: row.get("evidence_count")?,
+                last_confirmed_at: row.get("last_confirmed_at")?,
+                expires_at: row.get("expires_at")?,
+            },
             id: row.get("id")?,
             scope_type: row.get("scope_type")?,
             scope_id: row.get("scope_id")?,
@@ -2099,23 +2102,23 @@ impl Store {
         }
     }
 
-    pub fn save_workspace_memory(
-        &self,
-        entry: &WorkspaceMemoryEntry,
-    ) -> Result<WorkspaceMemoryEntry> {
-        let normalized = Self::normalize_workspace_memory(entry.clone());
+    fn write_workspace_memory(
+        tx: &rusqlite::Transaction<'_>,
+        normalized: &WorkspaceMemoryEntry,
+        fact_key: Option<&str>,
+    ) -> Result<()> {
         let tags_json = serde_json::to_string(&normalized.tags)?;
         let source_ids_json = serde_json::to_string(&normalized.source_message_ids)?;
-        let mut conn = self.memory_conn.lock().unwrap();
-        let tx = conn.transaction()?;
         tx.execute(
             "INSERT INTO memory_entries (
                 id, scope_type, scope_id, memory_type, title, summary, details,
                 tags_json, source_conversation_id, source_session_id,
                 source_message_ids_json, importance, confidence, pinned,
-                last_used_at, created_at, updated_at, source_text
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                last_used_at, created_at, updated_at, source_text, origin, fact_key, evidence_count, last_confirmed_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
             ON CONFLICT(id) DO UPDATE SET
+                origin = excluded.origin, fact_key = excluded.fact_key,
+                evidence_count = excluded.evidence_count, last_confirmed_at = excluded.last_confirmed_at,
                 scope_type = excluded.scope_type,
                 scope_id = excluded.scope_id,
                 memory_type = excluded.memory_type,
@@ -2151,6 +2154,10 @@ impl Store {
                 normalized.created_at,
                 normalized.updated_at,
                 normalized.source_text,
+                normalized.lifecycle.origin,
+                fact_key,
+                normalized.lifecycle.evidence_count,
+                normalized.lifecycle.last_confirmed_at,
             ],
         )?;
         // This FTS table is intentionally contentless/manual, matching the
@@ -2173,17 +2180,16 @@ impl Store {
         // Embedding document + job enqueue share this exact transaction so a
         // crash can never leave the main record and its retrieval projection
         // inconsistent (design §10.1). The vector write itself stays async.
-        let embedding_text = Self::memory_embedding_text(&normalized);
+        let embedding_text = Self::memory_embedding_text(normalized);
         Self::sync_embedding_document_in_tx(
-            &tx,
+            tx,
             embedding_store::EMBEDDING_SOURCE_MEMORY,
             &normalized.id,
             &normalized.scope_type,
             &normalized.scope_id,
             &embedding_text,
         )?;
-        tx.commit()?;
-        Ok(normalized)
+        Ok(())
     }
 
     pub fn list_workspace_memories(&self, limit: u32) -> Result<Vec<WorkspaceMemoryEntry>> {
@@ -2200,8 +2206,11 @@ impl Store {
         }
         let conn = self.memory_conn.lock().unwrap();
         let changed = conn.execute(
-            "UPDATE memory_entries SET pinned = ?1, updated_at = ?2 WHERE id = ?3",
-            params![if pinned { 1i64 } else { 0i64 }, now_ts(), id],
+            "UPDATE memory_entries SET pinned = ?1,
+                updated_at = CASE WHEN julianday(updated_at) >= julianday(?2)
+                    THEN strftime('%Y-%m-%dT%H:%M:%fZ',updated_at,'+0.001 seconds')
+                    ELSE ?2 END WHERE id = ?3",
+            params![if pinned { 1i64 } else { 0i64 }, vector::now_iso(), id],
         )?;
         Ok(changed > 0)
     }
@@ -2211,38 +2220,27 @@ impl Store {
         if id.is_empty() {
             return Ok(false);
         }
-        let document = self.get_embedding_document(embedding_store::EMBEDDING_SOURCE_MEMORY, id)?;
         let mut conn = self.memory_conn.lock().unwrap();
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM memory_entries_fts WHERE id = ?1", params![id])?;
-        let changed = tx.execute("DELETE FROM memory_entries WHERE id = ?1", params![id])?;
-        if changed > 0 {
-            // §10.3: the main record disappears immediately; the derived
-            // vector follows right after (deletion failures leave a
-            // tombstone so forgotten memory cannot resurface).
-            let _ = tx.execute(
-                "DELETE FROM embedding_jobs WHERE document_id = ?1",
-                params![embedding_store::document_id_for(
-                    embedding_store::EMBEDDING_SOURCE_MEMORY,
-                    id
-                )],
-            )?;
-            let _ = tx.execute(
-                "DELETE FROM embedding_documents WHERE id = ?1",
-                params![embedding_store::document_id_for(
-                    embedding_store::EMBEDDING_SOURCE_MEMORY,
-                    id
-                )],
-            )?;
-        }
+        let changed = Self::remove_memory_in_tx(&tx, id)?;
         tx.commit()?;
         drop(conn);
-        if changed > 0 {
+        if changed {
             self.record_memory_event("forget", Some(id), "{}");
-            if let Some(document) = document {
-                self.delete_document_vectors(&document.id);
-            }
+            self.delete_document_vectors(&embedding_store::document_id_for(
+                embedding_store::EMBEDDING_SOURCE_MEMORY,
+                id,
+            ));
         }
+        Ok(changed)
+    }
+
+    fn remove_memory_in_tx(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<bool> {
+        tx.execute("DELETE FROM memory_entries_fts WHERE id = ?1", params![id])?;
+        let changed = tx.execute("DELETE FROM memory_entries WHERE id = ?1", params![id])?;
+        let doc = embedding_store::document_id_for(embedding_store::EMBEDDING_SOURCE_MEMORY, id);
+        tx.execute("DELETE FROM embedding_jobs WHERE document_id = ?1", [&doc])?;
+        tx.execute("DELETE FROM embedding_documents WHERE id = ?1", [&doc])?;
         Ok(changed > 0)
     }
 
@@ -2297,7 +2295,10 @@ impl Store {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let tool_names = input
+        if user_messages.iter().any(|msg| ingest::storage_opt_out(msg)) {
+            return Ok(Vec::new());
+        }
+        let mut tool_names = input
             .get("toolNames")
             .and_then(serde_json::Value::as_array)
             .map(|items| {
@@ -2338,9 +2339,9 @@ impl Store {
             if title.is_empty() || summary.is_empty() {
                 return;
             }
-            let seed = format!("{scope_type}|{scope_id}|{memory_type}|{title}|{summary}");
             candidates.push(WorkspaceMemoryEntry {
-                id: stable_memory_id(&seed),
+                lifecycle: Default::default(),
+                id: String::new(),
                 scope_type,
                 scope_id,
                 memory_type: memory_type.to_string(),
@@ -2364,7 +2365,7 @@ impl Store {
                 source_session_id: source_session_id.clone(),
                 source_message_ids: Vec::new(),
                 source_text: match memory_type {
-                    "user_trait" => details.clone(),
+                    "user_trait" | "knowledge" => details.clone(),
                     // Skills and steps are inferred from configuration/tool
                     // execution, not quoted assertions made by the user.
                     _ => None,
@@ -2378,52 +2379,59 @@ impl Store {
             });
         };
 
-        if allow("allowUserTraits") {
+        let local_source = !scopes
+            .iter()
+            .any(|(kind, _)| matches!(kind.as_str(), "group" | "channel"))
+            && !source_session_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("im_"));
+        if let Some((_, user_id)) = user_scope.as_ref().filter(|_| allow("allowUserTraits")) {
+            let can_revoke = local_source
+                && !user_id.starts_with("im-")
+                && scopes.iter().filter(|(kind, _)| kind == "user").count() == 1;
+            let mut preferences = Vec::new();
             for message in &user_messages {
-                for (fact, evidence) in ingest::explicit_preferences(message) {
+                for change in ingest::preference_changes(message) {
+                    match change {
+                        ingest::PreferenceChange::Record(fact, evidence) => {
+                            preferences.push((fact, evidence));
+                        }
+                        ingest::PreferenceChange::Revoke(fact) if can_revoke => {
+                            // A correction in the same turn also cancels its
+                            // earlier draft before any evidence is persisted.
+                            preferences.retain(|(pending, _)| pending != &fact);
+                            self.revoke_communication_preference(user_id, &fact)?;
+                        }
+                        ingest::PreferenceChange::Revoke(_) => {}
+                    }
+                }
+            }
+            for (fact, evidence) in preferences {
+                push_entry(
+                    user_scope.clone(),
+                    "user_trait",
+                    fact.chars().take(60).collect(),
+                    fact,
+                    Some(evidence.to_owned()),
+                    vec!["preference".into(), "user-stated".into()],
+                    0.85,
+                    0.95,
+                );
+            }
+        }
+        // A project convention cannot fall back to the shared user scope.
+        if allow("allowKnowledge") && project_scope.is_some() && local_source {
+            for message in &user_messages {
+                if let Some(evidence) = ingest::project_convention(message) {
                     push_entry(
-                        user_scope.clone(),
-                        "user_trait",
-                        fact.chars().take(60).collect(),
-                        fact,
+                        project_scope.clone(),
+                        "knowledge",
+                        "项目约定".into(),
+                        evidence.to_owned(),
                         Some(evidence.to_owned()),
-                        vec!["preference".into(), "user-stated".into()],
+                        vec!["project".into(), "user-stated".into()],
                         0.85,
                         0.95,
-                    );
-                }
-                // These rules infer a preference from keywords. They do not
-                // locate a verbatim user statement that is safe to share.
-                if regex::Regex::new(
-                    r"(?i)(以后|今后|默认|始终)[^。.!！？?\r\n]{0,12}(中文|Chinese)",
-                )
-                .unwrap()
-                .is_match(message)
-                {
-                    push_entry(
-                        user_scope.clone(),
-                        "user_trait",
-                        "偏好使用中文".into(),
-                        "用户偏好默认使用中文沟通和输出。".into(),
-                        None,
-                        vec!["language".into(), "preference".into()],
-                        0.85,
-                        0.85,
-                    );
-                }
-                if regex::Regex::new(r"(?i)(先[^。.!！？?\r\n]*方案[^。.!！？?\r\n]*再[^。.!！？?\r\n]*(写|改)代码|先规划后执行|先出方案)")
-                    .unwrap()
-                    .is_match(message)
-                {
-                    push_entry(
-                        user_scope.clone(),
-                        "user_trait",
-                        "偏好先方案后执行".into(),
-                        "用户偏好先看方案或规划，再进入实现。".into(),
-                        None,
-                        vec!["workflow".into(), "planning".into()],
-                        0.85,
-                        0.85,
                     );
                 }
             }
@@ -2458,13 +2466,21 @@ impl Store {
                 );
             }
         }
-        if allow("allowSteps") && tool_names.len() >= 2 {
+        tool_names.retain(|name| {
+            name.len() <= 96
+                && !name.starts_with("memory_")
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+        });
+        tool_names.dedup();
+        if allow("allowSteps") && (2..=16).contains(&tool_names.len()) {
             push_entry(
                 project_scope.clone().or(agent_scope.clone()),
                 "step",
                 "常用执行链路".into(),
                 format!(
-                    "近期高频执行顺序: {}",
+                    "已完成的工具顺序: {}",
                     tool_names
                         .iter()
                         .map(String::as_str)
@@ -2477,22 +2493,10 @@ impl Store {
                 0.7,
             );
         }
-        // Design §12 M0: assistant replies no longer feed automatic
-        // `knowledge` extraction. Signal-word rules saved model restatements
-        // and generic advice as durable "facts". Explicit user preferences,
-        // manual saves and `memory_add` remain the write paths; project
-        // knowledge needs an explicit user request or a verified task result
-        // before automatic extraction returns. `allowKnowledge` deliberately
-        // does not mean "every technical sentence the assistant writes is a
-        // fact".
-        let mut saved = Vec::new();
-        let mut seen = HashSet::new();
-        for entry in candidates {
-            if seen.insert(entry.id.clone()) {
-                saved.push(self.save_workspace_memory(&entry)?);
-            }
-        }
-        Ok(saved)
+        // Never derive knowledge from the assistant's answer.
+        // A correction during a run wins over its initial draft. A repeated
+        // statement in one run counts as just one observation.
+        self.save_observations(candidates)
     }
 
     pub fn memory_compaction_status(&self) -> MemoryCompactionStatus {
@@ -2500,12 +2504,12 @@ impl Store {
     }
 
     /// Execution-layer guard for the AI compaction entry (design §12 M2).
-    /// User-scope facts and pinned entries are never deleted, merged or
+    /// Personal, pinned and sensitive entries are never deleted, merged or
     /// rewritten by a model-generated plan; this is the write-side boundary
     /// behind any input filtering. It must not intercept manual deletes or
     /// explicit forgetting, which go through `delete_workspace_memory`.
     pub fn protected_from_model_compaction(entry: &WorkspaceMemoryEntry) -> bool {
-        entry.scope_type == "user" || entry.pinned
+        entry.scope_type == "user" || entry.pinned || compaction::sensitive_entry(entry)
     }
 
     fn remove_workspace_memory_for_compaction(
@@ -2521,9 +2525,25 @@ impl Store {
         if Self::protected_from_model_compaction(entry) || deleted_ids.contains(id) {
             return Ok(false);
         }
-        if !self.delete_workspace_memory(id)? {
-            return Ok(false);
-        }
+        // An editor may have changed or pinned this record after preflight.
+        // Compare and remove under the same SQLite write lock.
+        let mut conn = self.memory_conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let unchanged: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memory_entries
+             WHERE id = ?1 AND updated_at = ?2 AND pinned = 0 AND scope_type <> 'user')",
+            params![id, entry.updated_at],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(unchanged, "memory changed while planning");
+        Self::remove_memory_in_tx(&tx, id)?;
+        tx.commit()?;
+        drop(conn);
+        self.record_memory_event("forget", Some(id), "{}");
+        self.delete_document_vectors(&embedding_store::document_id_for(
+            embedding_store::EMBEDDING_SOURCE_MEMORY,
+            id,
+        ));
         deleted_ids.insert(id.to_string());
         by_id.remove(id);
         *deleted += 1;
@@ -2551,16 +2571,27 @@ impl Store {
                 .into_iter()
                 .map(|entry| (entry.id.clone(), entry))
                 .collect();
+            // Validate every patch before the first delete or merge.
+            self.preflight_compaction(plan, &by_id)?;
             if let Some(snapshot) = snapshot {
                 // A phone may leave the editor open while a long model call
                 // runs. Reject stale plans before applying even the first edit.
                 let original: HashMap<_, _> = snapshot.iter().map(|e| (&e.id, e)).collect();
-                for id in plan.delete_ids.iter()
+                for id in plan
+                    .delete_ids
+                    .iter()
                     .chain(plan.merge_groups.iter().flat_map(|g| &g.ids))
                     .chain(plan.updates.iter().map(|u| &u.id))
                 {
-                    let unchanged = original.get(id).zip(by_id.get(id))
-                        .is_some_and(|(before, current)| *before == current);
+                    let unchanged =
+                        original
+                            .get(id)
+                            .zip(by_id.get(id))
+                            .is_some_and(|(before, current)| {
+                                let mut before = (*before).clone();
+                                before.last_used_at.clone_from(&current.last_used_at);
+                                before == *current
+                            });
                     anyhow::ensure!(unchanged, "memory changed while planning");
                 }
             }
@@ -2656,7 +2687,7 @@ impl Store {
                     .iter()
                     .map(|entry| entry.confidence)
                     .fold(merged_entry.confidence, f64::max);
-                let saved = self.save_workspace_memory(&merged_entry)?;
+                let saved = self.save_compacted_memory(&merged_entry)?;
                 by_id.insert(saved.id.clone(), saved.clone());
                 updated += 1;
                 let mut merged_ids = Vec::new();
@@ -2731,7 +2762,7 @@ impl Store {
                 if next.title.is_empty() || next.summary.is_empty() {
                     continue;
                 }
-                let saved = self.save_workspace_memory(&next)?;
+                let saved = self.save_compacted_memory(&next)?;
                 by_id.insert(saved.id.clone(), saved);
                 updated += 1;
             }
@@ -3482,6 +3513,7 @@ impl Store {
 
     // ---------- 用量统计 ----------
 
+    /// input_tokens is the full prompt, including cache reads and writes.
     pub fn record_usage(
         &self,
         conversation_id: Option<&str>,
@@ -3489,87 +3521,81 @@ impl Store {
         model: &str,
         input_tokens: u64,
         output_tokens: u64,
+        cache_read_tokens: u64,
         cost: f64,
     ) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO usage (ts, conversation_id, provider_id, model, input_tokens, output_tokens, cost)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![now_ts(), conversation_id, provider_id, model, input_tokens as i64, output_tokens as i64, cost],
+            "INSERT INTO usage (ts, conversation_id, provider_id, model, input_tokens,
+                                output_tokens, cache_read_tokens, cost)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                now_ts(),
+                conversation_id,
+                provider_id,
+                model,
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                cost
+            ],
         )?;
         Ok(())
     }
 
     pub fn usage_summary(&self, days: u32) -> Result<worldbase_protocol::types::UsageSummary> {
+        use worldbase_protocol::types::{DailyUsage, ModelUsage, UsageSummary};
+
         let conn = self.conn.lock().unwrap();
-        let mut daily: std::collections::BTreeMap<String, (u64, u64, f64)> = Default::default();
-        let mut by_model: std::collections::BTreeMap<String, (u64, u64, f64)> = Default::default();
-        let mut total = (0u64, 0u64, 0f64);
+        let mut daily = BTreeMap::<String, DailyUsage>::new();
+        let mut by_model = BTreeMap::<String, ModelUsage>::new();
+        let mut summary = UsageSummary::default();
+        // Include today in the requested calendar window. Keep the bounds in
+        // UTC like usage.ts so the range scan can use idx_usage_ts.
+        let since = (days > 0).then(|| format!("-{} days", days - 1));
         let mut stmt = conn.prepare(
-            "SELECT ts, model, input_tokens, output_tokens, cost FROM usage ORDER BY ts DESC",
+            "SELECT date(ts, 'localtime') AS day, model, SUM(input_tokens), SUM(output_tokens),
+                    SUM(cost), COALESCE(SUM(cache_read_tokens), 0),
+                    SUM(CASE WHEN cache_read_tokens IS NOT NULL THEN input_tokens ELSE 0 END)
+             FROM usage
+             WHERE ts >= COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ', 'now', 'localtime', 'start of day', ?1, 'utc'), '')
+               AND ts < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', 'localtime', 'start of day', '+1 day', 'utc')
+             GROUP BY day, model",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, f64>(4)?,
-            ))
-        })?;
-        let cutoff = {
-            // 最近 days 天（粗粒度按 UTC 日期）
-            let now = worldbase_protocol::event::now_rfc3339();
-            let day = &now[..10.min(now.len())];
-            day.to_string()
-        };
-        for r in rows.filter_map(|r| r.ok()) {
-            let (ts, model, inp, out, cost) = r;
-            let day = &ts[..10.min(ts.len())];
-            // 只统计 cutoff 起近似窗口（days 天）——按字典序近似比较
-            if days > 0 {
-                let Some(cut_date) = shift_days_back(&cutoff, days as i64) else {
-                    continue;
-                };
-                if day < cut_date.as_str() {
-                    continue;
-                }
+        let mut rows = stmt.query([since])?;
+        while let Some(row) = rows.next()? {
+            let day: String = row.get(0)?;
+            let model: String = row.get(1)?;
+            let input: u64 = row.get(2)?;
+            let output: u64 = row.get(3)?;
+            let cost: f64 = row.get(4)?;
+            let read: u64 = row.get(5)?;
+            let tracked: u64 = row.get(6)?;
+            let d = daily.entry(day.clone()).or_insert_with(|| DailyUsage {
+                day,
+                ..Default::default()
+            });
+            let m = by_model.entry(model.clone()).or_insert_with(|| ModelUsage {
+                model,
+                ..Default::default()
+            });
+            d.input_tokens += input;
+            d.output_tokens += output;
+            d.cost += cost;
+            m.input_tokens += input;
+            m.output_tokens += output;
+            m.cost += cost;
+            summary.total_input_tokens += input;
+            summary.total_output_tokens += output;
+            summary.total_cost += cost;
+            for cache in [&mut summary.cache, &mut d.cache, &mut m.cache] {
+                cache.cache_read_tokens += read;
+                cache.cache_tracked_input_tokens += tracked;
             }
-            let e = daily.entry(day.to_string()).or_insert((0, 0, 0.0));
-            e.0 += inp as u64;
-            e.1 += out as u64;
-            e.2 += cost;
-            let m = by_model.entry(model).or_insert((0, 0, 0.0));
-            m.0 += inp as u64;
-            m.1 += out as u64;
-            m.2 += cost;
-            total.0 += inp as u64;
-            total.1 += out as u64;
-            total.2 += cost;
         }
-        Ok(worldbase_protocol::types::UsageSummary {
-            daily: daily
-                .into_iter()
-                .map(|(day, (i, o, c))| worldbase_protocol::types::DailyUsage {
-                    day,
-                    input_tokens: i,
-                    output_tokens: o,
-                    cost: c,
-                })
-                .collect(),
-            by_model: by_model
-                .into_iter()
-                .map(|(model, (i, o, c))| worldbase_protocol::types::ModelUsage {
-                    model,
-                    input_tokens: i,
-                    output_tokens: o,
-                    cost: c,
-                })
-                .collect(),
-            total_cost: total.2,
-            total_input_tokens: total.0,
-            total_output_tokens: total.1,
-        })
+        summary.daily = daily.into_values().collect();
+        summary.by_model = by_model.into_values().collect();
+        Ok(summary)
     }
 
     // ---------- schedules ----------
@@ -3732,6 +3758,7 @@ mod tests {
 
     fn workspace_entry(id: &str, title: &str, summary: &str) -> WorkspaceMemoryEntry {
         WorkspaceMemoryEntry {
+            lifecycle: Default::default(),
             id: id.into(),
             scope_type: "user".into(),
             scope_id: "local-user".into(),
@@ -3756,6 +3783,43 @@ mod tests {
     fn temp_store() -> Store {
         let dir = std::env::temp_dir().join(format!("worldbase-test-{}", uuid::Uuid::new_v4()));
         Store::open(&dir.join("app.sqlite")).unwrap()
+    }
+
+    #[test]
+    fn usage_summary_migrates_legacy_rows_and_limits_local_calendar_days() {
+        let dir = std::env::temp_dir().join(format!("worldbase-usage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE usage (id INTEGER PRIMARY KEY, ts TEXT NOT NULL, conversation_id TEXT,
+                    provider_id TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cost REAL);
+                 INSERT INTO usage (ts, model, input_tokens, output_tokens, cost)
+                 VALUES (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 'a', 500, 10, 2),
+                        (strftime('%Y-%m-%dT%H:%M:%SZ', 'now', 'localtime', 'start of day', '-6 days', 'utc'), 'b', 20, 1, 1),
+                        (strftime('%Y-%m-%dT%H:%M:%SZ', 'now', 'localtime', 'start of day', '-6 days', 'utc', '-1 second'), 'b', 30, 1, 1);",
+            )
+            .unwrap();
+        let store = Store::open(&path).unwrap();
+        store
+            .record_usage(None, None, "a", 100, 5, 70, 0.5)
+            .unwrap();
+        store.record_usage(None, None, "a", 25, 5, 0, 0.5).unwrap();
+        let today = store.usage_summary(1).unwrap();
+        assert_eq!(today.total_input_tokens, 625);
+        assert_eq!(today.total_output_tokens, 20);
+        assert_eq!(today.total_cost, 3.0);
+        let week = serde_json::to_value(store.usage_summary(7).unwrap()).unwrap();
+        assert_eq!(week["totalInputTokens"], 645);
+        assert_eq!(week["cacheReadTokens"], 70);
+        assert_eq!(week["cacheTrackedInputTokens"], 125);
+        assert_eq!(week["daily"][1]["cacheReadTokens"], 70);
+        assert_eq!(week["byModel"][0]["cacheTrackedInputTokens"], 125);
+        assert_eq!(week["byModel"][1]["cacheTrackedInputTokens"], 0);
+        assert_eq!(store.usage_summary(0).unwrap().total_input_tokens, 675);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

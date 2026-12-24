@@ -45,12 +45,10 @@ pub(crate) fn start(
     Ok(id)
 }
 
-fn batches(entries: &[Entry]) -> Vec<Vec<&Entry>> {
+fn batches<'a>(store: &Store, entries: &'a mut Vec<Entry>) -> Vec<Vec<&'a Entry>> {
+    store.retain_compaction_candidates(entries);
     let mut groups = BTreeMap::new();
-    for entry in entries
-        .iter()
-        .filter(|e| !Store::protected_from_model_compaction(e))
-    {
+    for entry in entries.iter() {
         groups
             .entry((&entry.scope_type, &entry.scope_id, &entry.memory_type))
             .or_insert_with(Vec::new)
@@ -112,7 +110,7 @@ fn clean_fields(
     }
 }
 
-fn parse(text: &str, batch: &[&Entry]) -> Result<MemoryCompactionPlan> {
+fn parse(store: &Store, text: &str, batch: &[&Entry]) -> Result<MemoryCompactionPlan> {
     ensure!(text.len() <= 512 * 1024, "oversized response");
     let text = regex::Regex::new("(?is)<think>.*?</think>")?.replace_all(text, "");
     ensure!(
@@ -130,6 +128,7 @@ fn parse(text: &str, batch: &[&Entry]) -> Result<MemoryCompactionPlan> {
         "missing plan fields"
     );
     let mut plan: MemoryCompactionPlan = serde_json::from_value(value)?;
+    store.validate_compaction_output(&plan)?;
     let allowed: HashSet<_> = batch.iter().map(|e| e.id.as_str()).collect();
     let filter = |ids: &mut Vec<String>| {
         let mut seen = HashSet::new();
@@ -182,6 +181,10 @@ async fn request(
             8192,
             ChatOptions {
                 temperature: Some(0.1),
+                // Chat restores echoed aliases as display text. A planning
+                // response will instead be parsed as JSON and persisted.
+                // Abort if any field would still need redaction at the wire.
+                require_unmodified_input: true,
                 ..Default::default()
             },
         )
@@ -202,7 +205,7 @@ async fn request(
                     ),
                 "incomplete response"
             );
-            return parse(&assistant.text_view(), batch);
+            return parse(&hub.store, &assistant.text_view(), batch);
         }
     }
     bail!("incomplete stream")
@@ -214,11 +217,12 @@ async fn run(
     provider: &dyn Provider,
     entry: Option<&ProviderEntry>,
 ) -> Result<()> {
-    let entries = hub.store.list_workspace_memories(50_000)?;
-    let batches = batches(&entries);
+    let mut entries = hub.store.list_workspace_memories(50_000)?;
+    let scanned = entries.len();
+    let batches = batches(&hub.store, &mut entries);
     let mut plan = MemoryCompactionPlan::default();
     for (index, batch) in batches.iter().enumerate() {
-        job.progress(entries.len(), index, batches.len());
+        job.progress(scanned, index, batches.len());
         let attempt = || {
             tokio::time::timeout(
                 Duration::from_secs(180),
@@ -233,7 +237,7 @@ async fn run(
         plan.merge_groups.extend(result.merge_groups);
         plan.updates.extend(result.updates);
     }
-    job.progress(entries.len(), batches.len(), batches.len());
+    job.progress(scanned, batches.len(), batches.len());
     job.apply(&plan, &entries)?;
     Ok(())
 }

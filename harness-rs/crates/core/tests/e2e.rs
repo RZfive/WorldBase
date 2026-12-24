@@ -6367,5 +6367,99 @@ async fn memory_index_control_plane_reports_real_state_and_accepts_explicit_disa
     );
 }
 
+#[tokio::test]
+async fn memory_embedding_preparation_and_compaction_preview_via_dispatcher() {
+    use serde_json::json;
+    let hub = test_hub(vec![]).await;
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    hub.store
+        .set_setting(worldbase_privacy::SETTING, &json!(true))
+        .unwrap();
+
+    let texts = json!(["person@example.org", "password=private-test", "safe"]);
+    let preview = dispatch(
+        &hub,
+        &ctx,
+        method::MEMORY_PREPARE_EMBEDDING,
+        json!({"texts": texts, "includeIdentities": true, "inspectOnly": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["protected"], json!([true, true, false]));
+    assert_eq!(preview["identityGroups"], json!([[1], [], []]));
+    assert!(!preview.to_string().contains("person@example.org"));
+    let groups = dispatch(
+        &hub,
+        &ctx,
+        method::MEMORY_PREPARE_EMBEDDING,
+        json!({
+            "texts":["+86 138-0013-8000", "a@EXAMPLE.org 13800138000 a@example.org",
+                "b@example.org", "password=abc@example.org", "[REDACTED_email] a@example.org"],
+            "includeIdentities": true, "inspectOnly": true
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(groups["identityGroups"], json!([[1], [2, 1], [3], [], []]));
+    assert_eq!(hub.store.recent_redactions(), json!([]));
+    let prepared = dispatch(
+        &hub,
+        &ctx,
+        method::MEMORY_PREPARE_EMBEDDING,
+        json!({"texts": texts}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(prepared["texts"], preview["texts"]);
+    assert_eq!(prepared["texts"][0], "[REDACTED_email]");
+    assert!(!prepared.to_string().contains("private-test"));
+    assert!(prepared.get("identities").is_none());
+    assert!(prepared.get("identityGroups").is_none());
+    assert_eq!(hub.store.recent_redactions().as_array().unwrap().len(), 2);
+    for invalid in [json!({"texts":[null]}), json!({"texts": vec!["ok"; 258]})] {
+        let error = dispatch(&hub, &ctx, method::MEMORY_PREPARE_EMBEDDING, invalid)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, INVALID_PARAMS);
+    }
+    for (id, summary, pinned) in [
+        ("contact", "Contact person@example.org", false),
+        ("damaged", "Contact [REDACTED_email]", false),
+        ("pin", "Keep my original note", true),
+        ("safe", "Team meetings on Fridays", false),
+    ] {
+        dispatch(
+            &hub,
+            &ctx,
+            method::MEMORY_SAVE,
+            json!({"entry":{
+                "id":id, "scopeType":"project", "scopeId":"local-project", "memoryType":"knowledge",
+                "title":"Plan", "summary":summary, "pinned":pinned
+            }}),
+        )
+        .await
+        .unwrap();
+    }
+    let listed = dispatch(&hub, &ctx, method::MEMORY_LIST, json!({}))
+        .await
+        .unwrap();
+    let entries = listed["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4);
+    for row in entries {
+        assert_eq!(row["needsRepair"] == true, row["id"] == "damaged");
+    }
+    let safe = dispatch(
+        &hub,
+        &ctx,
+        method::MEMORY_LIST,
+        json!({"forCompaction":true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(safe["forCompaction"], true);
+    assert_eq!(safe["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(safe["entries"][0]["id"], "safe");
+}
+
 #[path = "e2e/mcp_skills.rs"]
 mod mcp_skills;

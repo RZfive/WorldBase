@@ -985,14 +985,27 @@ pub struct UsageEntry {
     pub model: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: Option<u64>,
     /// 成本（与单价同币种）。
     pub cost: f64,
+}
+
+/// Older databases did not record cache reads. Their inputs contribute to
+/// total usage but cannot contribute to either side of the cache ratio.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CacheUsage {
+    pub cache_read_tokens: u64,
+    pub cache_tracked_input_tokens: u64,
 }
 
 /// 用量汇总（对齐桌面 UsagePanel：按日 + 按模型）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummary {
+    #[serde(flatten, default)]
+    pub cache: CacheUsage,
     pub daily: Vec<DailyUsage>,
     pub by_model: Vec<ModelUsage>,
     pub total_cost: f64,
@@ -1000,18 +1013,22 @@ pub struct UsageSummary {
     pub total_output_tokens: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyUsage {
+    #[serde(flatten, default)]
+    pub cache: CacheUsage,
     pub day: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cost: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelUsage {
+    #[serde(flatten, default)]
+    pub cache: CacheUsage,
     pub model: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -1194,6 +1211,9 @@ pub struct MemoryEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceMemoryEntry {
+    /// Read-only metadata managed by the local store. Omitted by older clients.
+    #[serde(flatten, default)]
+    pub lifecycle: MemoryLifecycle,
     #[serde(default)]
     pub id: String,
     #[serde(default = "default_memory_scope_type")]
@@ -1231,6 +1251,18 @@ pub struct WorkspaceMemoryEntry {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MemoryLifecycle {
+    pub origin: String,
+    pub status: String,
+    pub evidence_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_confirmed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
 }
 
 fn default_memory_scope_type() -> String {

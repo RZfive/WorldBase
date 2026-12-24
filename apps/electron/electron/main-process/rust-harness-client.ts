@@ -1466,13 +1466,18 @@ export class RustHarnessClient {
     return await this.request('memory.indexStatus', {}) as unknown as MemoryIndexStatus
   }
 
-  async listMemory (options: { query?: string; scopes?: MemorySearchScope[]; memoryTypes?: MemoryType[]; limit?: number } = {}): Promise<MemoryEntry[]> {
-    const result = await this.call<{ entries?: unknown[] }>('memory.list', {
+  async listMemory (options: { query?: string; scopes?: MemorySearchScope[]; memoryTypes?: MemoryType[]; limit?: number; forCompaction?: boolean } = {}): Promise<MemoryEntry[]> {
+    const result = await this.call<{ entries?: unknown[]; forCompaction?: boolean }>('memory.list', {
       query: options.query,
       scopes: options.scopes,
       memoryTypes: options.memoryTypes,
-      limit: options.limit
+      limit: options.limit,
+      ...(options.forCompaction ? { forCompaction: true } : {})
     })
+    // Older engines ignore unknown options and would return the entire library.
+    if (options.forCompaction && (result?.forCompaction !== true || !Array.isArray(result.entries))) {
+      throw new Error('The memory engine did not confirm compaction filtering. Please update the app.')
+    }
     return Array.isArray(result?.entries) ? result.entries as MemoryEntry[] : []
   }
 

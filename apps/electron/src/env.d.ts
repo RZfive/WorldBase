@@ -568,6 +568,7 @@ interface MemorySearchScope {
 
 interface MemoryEntry {
   id: string
+  origin?: 'manual' | 'automatic' | 'tool' | 'legacy'
   scopeType: AgentMemoryScope
   scopeId: string
   memoryType: MemoryType

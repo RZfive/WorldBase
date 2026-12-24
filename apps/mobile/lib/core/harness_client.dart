@@ -1160,12 +1160,16 @@ class UsageSummary {
     required this.totalCost,
     required this.totalInputTokens,
     required this.totalOutputTokens,
+    this.cacheReadTokens = 0,
+    this.cacheTrackedInputTokens = 0,
   });
   final List<Map<String, dynamic>> daily;
   final List<Map<String, dynamic>> byModel;
   final double totalCost;
   final int totalInputTokens;
   final int totalOutputTokens;
+  final int cacheReadTokens;
+  final int cacheTrackedInputTokens;
 
   static UsageSummary fromJson(Map<String, dynamic> j) => UsageSummary(
     daily:
@@ -1178,6 +1182,9 @@ class UsageSummary {
             ?.map((e) => (e as Map).cast<String, dynamic>())
             .toList() ??
         [],
+    cacheReadTokens: (j['cacheReadTokens'] as num?)?.toInt() ?? 0,
+    cacheTrackedInputTokens:
+        (j['cacheTrackedInputTokens'] as num?)?.toInt() ?? 0,
     totalCost: (j['totalCost'] as num?)?.toDouble() ?? 0,
     totalInputTokens: (j['totalInputTokens'] as num?)?.toInt() ?? 0,
     totalOutputTokens: (j['totalOutputTokens'] as num?)?.toInt() ?? 0,
@@ -1538,7 +1545,7 @@ class ScheduleEntry {
 /// Agent 工作区记忆条目（对齐 protocol::WorkspaceMemoryEntry，camelCase）。
 /// 手动新建时桌面端默认落在 `user:local-user` 作用域，这里保持一致。
 class WorkspaceMemoryEntry {
-  WorkspaceMemoryEntry({
+  const WorkspaceMemoryEntry({
     this.id = '',
     this.scopeType = 'user',
     this.scopeId = 'local-user',
@@ -1546,10 +1553,20 @@ class WorkspaceMemoryEntry {
     required this.title,
     required this.summary,
     this.details,
+    this.sourceText,
+    this.sourceConversationId,
+    this.sourceSessionId,
+    this.sourceMessageIds = const [],
     this.tags = const [],
     this.importance = 0.5,
     this.confidence = 0.5,
     this.pinned = false,
+    this.status = 'active',
+    this.needsRepair = false,
+    this.origin,
+    this.evidenceCount,
+    this.lastConfirmedAt,
+    this.expiresAt,
     this.lastUsedAt,
     this.createdAt = '',
     this.updatedAt = '',
@@ -1562,10 +1579,20 @@ class WorkspaceMemoryEntry {
   final String title;
   final String summary;
   final String? details;
+  final String? sourceText;
+  final String? sourceConversationId;
+  final String? sourceSessionId;
+  final List<String> sourceMessageIds;
   final List<String> tags;
   final double importance;
   final double confidence;
   final bool pinned;
+  final String status;
+  final bool needsRepair;
+  final String? origin;
+  final int? evidenceCount;
+  final String? lastConfirmedAt;
+  final String? expiresAt;
   final String? lastUsedAt;
   final String createdAt;
   final String updatedAt;
@@ -1580,10 +1607,22 @@ class WorkspaceMemoryEntry {
       title: j['title'] as String? ?? '',
       summary: j['summary'] as String? ?? '',
       details: j['details'] as String?,
+      sourceText: j['sourceText'] as String?,
+      sourceConversationId: j['sourceConversationId'] as String?,
+      sourceSessionId: j['sourceSessionId'] as String?,
+      sourceMessageIds:
+          (j['sourceMessageIds'] as List?)?.whereType<String>().toList() ??
+          const [],
       tags: (j['tags'] as List?)?.whereType<String>().toList() ?? const [],
       importance: (j['importance'] as num?)?.toDouble() ?? 0.5,
       confidence: (j['confidence'] as num?)?.toDouble() ?? 0.5,
       pinned: j['pinned'] as bool? ?? false,
+      status: j['status'] as String? ?? 'active',
+      needsRepair: j['needsRepair'] == true,
+      origin: j['origin'] as String?,
+      evidenceCount: (j['evidenceCount'] as num?)?.toInt(),
+      lastConfirmedAt: j['lastConfirmedAt'] as String?,
+      expiresAt: j['expiresAt'] as String?,
       lastUsedAt: j['lastUsedAt'] as String?,
       createdAt: j['createdAt'] as String? ?? '',
       updatedAt: j['updatedAt'] as String? ?? '',
@@ -1598,10 +1637,18 @@ class WorkspaceMemoryEntry {
     'title': title,
     'summary': summary,
     if (details != null && details!.trim().isNotEmpty) 'details': details,
+    'sourceText': ?sourceText,
+    'sourceConversationId': ?sourceConversationId,
+    'sourceSessionId': ?sourceSessionId,
+    if (sourceMessageIds.isNotEmpty) 'sourceMessageIds': sourceMessageIds,
     'tags': tags,
     'importance': importance,
     'confidence': confidence,
     'pinned': pinned,
+    // Origin, lifecycle and evidence counts are owned by the local engine.
+    'lastUsedAt': ?lastUsedAt,
+    if (createdAt.isNotEmpty) 'createdAt': createdAt,
+    if (updatedAt.isNotEmpty) 'updatedAt': updatedAt,
   };
 }
 

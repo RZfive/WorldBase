@@ -3626,8 +3626,10 @@ name = "worldbase-privacy"
 version = "1.7.27"
 dependencies = [
  "aho-corasick",
+ "hmac",
  "regex",
  "serde_json",
+ "sha2",
  "uuid",
 ]
 

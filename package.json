@@ -26,6 +26,7 @@
     "electron:test": "pnpm --dir apps/electron test:group-rust-routing && pnpm --dir apps/electron test:im-rust-group-routing && pnpm --dir apps/electron test:online-groups && pnpm --dir apps/electron test:lan-bridge && pnpm --dir apps/electron test:rust-project-log-routing && pnpm --dir apps/electron test:provider-models && pnpm --dir apps/electron test:message-branching && pnpm --dir apps/electron test:rust-harness-host-callbacks && pnpm --dir apps/electron test:harness-tool-contracts && pnpm --dir apps/electron test:application-panel && pnpm --dir apps/electron test:page-automation && pnpm --dir apps/electron test:renderer-navigation && pnpm --dir apps/electron test:computer-use-permissions && pnpm --dir apps/electron test:folder-workspace && pnpm --dir apps/electron test:document-image && pnpm --dir apps/electron test:document-memory && pnpm --dir apps/electron test:document-editing",
     "electron:test:im-gateway": "pnpm --dir apps/electron test:im-gateway",
     "harness:build": "cargo build --manifest-path harness-rs/Cargo.toml --release",
+    "test:memory-bench": "node scripts/benchmark-memory.mjs",
     "harness:test": "cargo test --manifest-path harness-rs/Cargo.toml",
     "harness:cli": "cargo run --manifest-path harness-rs/Cargo.toml --bin worldbase --",
     "dev:macos": "bash scripts/dev_macos.sh",

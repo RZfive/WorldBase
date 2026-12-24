@@ -5,7 +5,42 @@ import { getEmbeddingsUrl } from '../settings/embedding-probe.js'
 const MAX_INPUT_CHARS = 8000
 const BATCH_SIZE = 32
 const REQUEST_TIMEOUT_MS = 20000
-const ERROR_BODY_LIMIT = 200
+
+export type PrepareBotMemoryEmbedding = (texts: string[], inspectOnly: boolean) => Promise<unknown>
+export class EmbeddingProtectionError extends Error {}
+interface EmbeddingBatch {
+  texts: string[]
+  protected: boolean[]
+  identityGroups?: number[][]
+}
+
+/** The desktop host must have a working local privacy RPC before it can send anything. */
+export async function prepareBotMemoryInputs (
+  prepare: PrepareBotMemoryEmbedding,
+  inputs: string[],
+  inspectOnly: boolean
+): Promise<EmbeddingBatch> {
+  let result: Partial<EmbeddingBatch> | null
+  try {
+    result = await prepare(inputs, inspectOnly) as Partial<EmbeddingBatch> | null
+  } catch {
+    throw new EmbeddingProtectionError('embedding protection unavailable')
+  }
+  const { texts, protected: flags, identityGroups } = result ?? {}
+  if (!Array.isArray(texts) || !Array.isArray(flags) ||
+    inputs.length !== texts.length || inputs.length !== flags.length ||
+    (inspectOnly && (!Array.isArray(identityGroups) || identityGroups.length !== inputs.length)) ||
+    inputs.some((input, index) => {
+      if (typeof texts[index] !== 'string' || typeof flags[index] !== 'boolean') return true
+      if (flags[index] !== (texts[index] !== input) && !(flags[index] && texts[index] === '[REDACTED]')) return true
+      const ids = identityGroups?.[index]
+      return inspectOnly && (!Array.isArray(ids) ||
+        ids.some(id => !flags[index] || !Number.isSafeInteger(id) || id < 1))
+    })) {
+    throw new EmbeddingProtectionError('invalid embedding protection response')
+  }
+  return { texts, protected: flags, identityGroups }
+}
 
 /**
  * Stable fingerprint of the embedding model space. Credentials and baseUrl
@@ -14,6 +49,7 @@ const ERROR_BODY_LIMIT = 200
  */
 export function botMemoryEmbeddingFingerprint (config: MemoryEmbeddingRuntimeConfig): string {
   const stable = JSON.stringify({
+    preprocessing: 'rust-masked-v1',
     providerId: config.providerId ?? '',
     modelId: config.modelId ?? '',
     dimensions: config.dimensions ?? null,
@@ -25,9 +61,10 @@ export function botMemoryEmbeddingFingerprint (config: MemoryEmbeddingRuntimeCon
   return createHash('sha256').update(stable).digest('hex')
 }
 
-export function botMemoryContentHash (entry: { title: string; content: string }): string {
-  return createHash('sha256').update(entry.title + '\n' + entry.content).digest('hex')
-}
+type CachedVector = { hash: string; vector: number[] }
+type BotEmbeddingInput =
+  | { kind: 'query'; text: string }
+  | { kind: 'document'; text: string; cached?: CachedVector }
 
 function hasIntegerIndex (item: unknown): boolean {
   if (!item || typeof item !== 'object') return false
@@ -47,27 +84,37 @@ function validVector (value: unknown): value is number[] {
 
 export async function embedBotMemoryTexts (
   config: MemoryEmbeddingRuntimeConfig,
-  texts: string[],
-  kind: 'query' | 'document',
+  inputs: BotEmbeddingInput[],
+  prepare: PrepareBotMemoryEmbedding,
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal
-): Promise<number[][]> {
-  if (texts.length === 0) return []
+): Promise<CachedVector[]> {
+  if (inputs.length === 0) return []
   const url = getEmbeddingsUrl(config.baseUrl)
   if (!url) throw new Error('embedding provider base url is empty')
-  const prefix = (kind === 'query' ? config.queryPrefix : config.documentPrefix) || ''
-  const inputs = texts.map(text => {
-    let value = typeof text === 'string' ? text.trim() : ''
-    if (value.length > MAX_INPUT_CHARS) value = value.slice(0, MAX_INPUT_CHARS)
-    if (!value) value = ' '
-    return prefix + value
+  signal?.throwIfAborted()
+  // Scan the entire goal together, including cached notes. A labeled secret
+  // in one note can recur unlabeled in the query or another HTTP batch.
+  const raw = inputs.map(({ kind, text }) =>
+    ((kind === 'query' ? config.queryPrefix : config.documentPrefix) || '') + (text.trim() || ' '))
+  const safe = await prepareBotMemoryInputs(prepare, raw, false)
+  signal?.throwIfAborted()
+  if (inputs.some((item, i) => item.kind === 'query' && safe.protected[i])) return []
+  const pending: { index: number; text: string }[] = []
+  const results = safe.texts.map((text, index): CachedVector => {
+    // Cache by the exact outbound copy: changes in masking must invalidate it.
+    const clipped = Array.from(text).slice(0, MAX_INPUT_CHARS).join('')
+    const hash = createHash('sha256').update(clipped).digest('hex')
+    const input = inputs[index]
+    if (input.kind === 'document' && input.cached?.hash === hash && validVector(input.cached.vector)) return input.cached
+    pending.push({ index, text: clipped })
+    return { hash, vector: [] }
   })
-  const results: number[][] = []
   let dimension: number | null = null
-  for (let start = 0; start < inputs.length; start += BATCH_SIZE) {
+  for (let start = 0; start < pending.length; start += BATCH_SIZE) {
     signal?.throwIfAborted()
+    const batch = pending.slice(start, start + BATCH_SIZE).map(item => item.text)
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-    const batch = inputs.slice(start, start + BATCH_SIZE)
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`
     const response = await fetchImpl(url, {
@@ -75,21 +122,19 @@ export async function embedBotMemoryTexts (
       headers,
       body: JSON.stringify({ model: config.modelId, input: batch }),
       signal: signal ? AbortSignal.any([timeout, signal]) : timeout
+    }).catch(() => {
+      signal?.throwIfAborted()
+      throw new Error('embedding request failed')
     })
     const ok = typeof response.ok === 'boolean'
       ? response.ok
       : typeof response.status === 'number' && response.status >= 200 && response.status < 300
     if (!ok) {
-      let body = ''
-      try {
-        body = typeof response.text === 'function' ? await response.text() : ''
-      } catch {
-        body = ''
-      }
-      const snippet = body.slice(0, ERROR_BODY_LIMIT)
-      throw new Error(`embedding request failed: HTTP ${response.status}${snippet ? `: ${snippet}` : ''}`)
+      throw new Error(`embedding request failed: HTTP ${response.status}`)
     }
-    const payload = await response.json() as { data?: unknown }
+    const payload = await response.json().catch(() => {
+      throw new Error('invalid embedding response')
+    }) as { data?: unknown }
     if (!payload || typeof payload !== 'object' || !Array.isArray(payload.data)) {
       throw new Error('embedding response missing data array')
     }
@@ -113,7 +158,7 @@ export async function embedBotMemoryTexts (
         seen.add(index)
       }
     }
-    for (const item of ordered) {
+    for (const [offset, item] of ordered.entries()) {
       const embedding = item?.embedding
       if (!validVector(embedding)) {
         throw new Error('embedding response contains an invalid vector')
@@ -122,7 +167,7 @@ export async function embedBotMemoryTexts (
       else if (embedding.length !== dimension) {
         throw new Error('embedding response has inconsistent dimensions')
       }
-      results.push([...embedding])
+      results[pending[start + offset].index].vector = [...embedding]
     }
   }
   return results

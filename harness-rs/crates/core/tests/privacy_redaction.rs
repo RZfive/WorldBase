@@ -81,9 +81,30 @@ async fn exchange(
     messages: Vec<LlmMessage>,
     reply: impl FnOnce(&Value) -> String,
 ) -> (Value, LlmMessage) {
+    exchange_with_options(
+        provider,
+        listener,
+        path,
+        system,
+        messages,
+        reply,
+        ChatOptions::default(),
+    )
+    .await
+}
+
+async fn exchange_with_options(
+    provider: &dyn Provider,
+    listener: &TcpListener,
+    path: &str,
+    system: &str,
+    messages: Vec<LlmMessage>,
+    reply: impl FnOnce(&Value) -> String,
+    options: ChatOptions,
+) -> (Value, LlmMessage) {
     let send = async {
         let chunks = provider
-            .chat_stream(Some(system), messages, vec![], 64, ChatOptions::default())
+            .chat_stream(Some(system), messages, vec![], 64, options)
             .await
             .unwrap()
             .try_collect::<Vec<_>>()
@@ -342,4 +363,187 @@ async fn anthropic_redacts_only_when_enabled() {
          data: {\"type\":\"message_stop\"}\n\n",
     )
     .await;
+}
+
+#[tokio::test]
+async fn conversation_preserves_the_redacted_wire_prefix_but_never_reuses_restore_permissions() {
+    let (_temp, hub, listener) = relay("openai-chat").await;
+    hub.store
+        .set_setting(worldbase_privacy::SETTING, &json!(true))
+        .unwrap();
+    let (provider, _, _) = hub.provider_by_ids(Some("relay"), None).unwrap();
+    for id in ["a", "b"] {
+        hub.store.ensure_conversation(id, "fixture", None).unwrap();
+    }
+    let options = |id: &str| ChatOptions {
+        session_id: Some(id.into()),
+        ..Default::default()
+    };
+    let mut history = vec![LlmMessage::text(LlmRole::User, "/tmp/13800138000/work")];
+    let system = format!(
+        "Account demo@example.com\n{}",
+        "stable instructions ".repeat(2000)
+    );
+    let (first, reply) = exchange_with_options(
+        provider.as_ref(),
+        &listener,
+        "chat/completions",
+        &system,
+        history.clone(),
+        |_| CHAT_OK.into(),
+        options("a"),
+    )
+    .await;
+    let alias = first["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(alias.contains("[WB_phone_"));
+    history.push(reply);
+    history.push(LlmMessage::text(
+        LlmRole::User,
+        "continue with another@example.com",
+    ));
+    let (continued, _) = exchange_with_options(
+        provider.as_ref(),
+        &listener,
+        "chat/completions",
+        &system,
+        history.clone(),
+        |_| CHAT_OK.into(),
+        options("a"),
+    )
+    .await;
+    assert_eq!(
+        first["messages"].as_array().unwrap(),
+        &continued["messages"].as_array().unwrap()[..2]
+    );
+    for secret in ["demo@example.com", "13800138000", "another@example.com"] {
+        assert!(!continued.to_string().contains(secret));
+    }
+    // The exact same path slot now contains another value. Echoing the old
+    // tag cannot yield the new path or carry a previous path grant forward.
+    for current in ["/tmp/13912345678/work", "Call 13800138000"] {
+        let (_, reply) = exchange_with_options(provider.as_ref(), &listener, "chat/completions",
+            &system, vec![LlmMessage::text(LlmRole::User, current)], |_| {
+                let call = json!({"index":0, "id":"call_2", "function":{"name":"read_workspace_file",
+                    "arguments":json!({"file_path":alias}).to_string()}});
+                let event = json!({"choices":[{"delta":{"tool_calls":[call]}}]});
+                format!("data: {event}\n\ndata: [DONE]\n\n")
+            }, options("a")).await;
+        assert!(matches!(
+            &reply.content[0],
+            ContentBlock::ToolUse {
+                input_error: Some(_),
+                ..
+            }
+        ));
+    }
+    let (new_run, _, _) = hub.provider_by_ids(Some("relay"), None).unwrap();
+    hub.store.clear_redactions();
+    for id in ["a", "b"] {
+        let (next, _) = exchange_with_options(
+            new_run.as_ref(),
+            &listener,
+            "chat/completions",
+            &system,
+            history.clone(),
+            |_| CHAT_OK.into(),
+            options(id),
+        )
+        .await;
+        assert_eq!(next["messages"][1]["content"] == alias, id == "a");
+    }
+}
+
+#[tokio::test]
+async fn memory_search_restores_only_current_contact_and_redacts_the_result_again() {
+    use worldbase_tools::{MemorySearchTool, Tool};
+    let (_tmp, hub, listener) = relay("openai-chat").await;
+    hub.store
+        .set_setting(worldbase_privacy::SETTING, &json!(true))
+        .unwrap();
+    for (id, contact) in [("A", "alice@example.org"), ("B", "bob@example.org")] {
+        hub.store
+            .save_workspace_memory(
+                &serde_json::from_value(json!({
+                    "id": id,"scopeType":"user","scopeId":"local-user","title":"handoff",
+                    "summary":format!("send to {contact}")
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let (provider, _, _) = hub.provider_by_ids(Some("relay"), None).unwrap();
+    let call = |tag: &str| {
+        let item = json!({"index":0,"id":"lookup","function":{"name":"memory_search",
+            "arguments":json!({"query":tag}).to_string()}});
+        let event = json!({"choices":[{"delta":{"tool_calls":[item]}}]});
+        format!("data: {event}\n\ndata: [DONE]\n\n")
+    };
+    let mut messages = vec![LlmMessage::text(LlmRole::User, "bob@example.org")];
+    let (wire, assistant) = exchange(
+        provider.as_ref(),
+        &listener,
+        "chat/completions",
+        "search",
+        messages.clone(),
+        |body| call(body["messages"][1]["content"].as_str().unwrap()),
+    )
+    .await;
+    let alias = wire["messages"][1]["content"].as_str().unwrap();
+    assert!(alias.starts_with("[WB_email_"));
+    assert!(!wire.to_string().contains("bob@example.org"));
+    let input = assistant.tool_uses()[0].2.clone();
+    assert_eq!(input["query"], "bob@example.org");
+    let result = MemorySearchTool
+        .execute(input, &hub.services())
+        .await
+        .unwrap();
+    assert_eq!(result["semantic_state"], "local_exact");
+    assert_eq!(result["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(result["hits"][0]["id"], "B");
+    assert_eq!(
+        result["hits"][0]["matched_query_identifiers"],
+        json!(["bob@example.org"])
+    );
+    messages.push(assistant);
+    messages.push(LlmMessage {
+        role: LlmRole::User,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: "lookup".into(),
+            content: result.to_string(),
+            is_error: false,
+        }],
+    });
+    let (second, answer) = exchange(
+        provider.as_ref(),
+        &listener,
+        "chat/completions",
+        "search",
+        messages,
+        |body| {
+            let tag = body["messages"][1]["content"].as_str().unwrap();
+            let event = json!({"choices":[{"delta":{"content":tag}}]});
+            format!("data: {event}\n\ndata: [DONE]\n\n")
+        },
+    )
+    .await;
+    assert!(!second.to_string().contains("@example.org"));
+    assert_eq!(answer.text_view(), "bob@example.org");
+    // The old request cannot grant access to an unrelated new lookup.
+    for invalid in [alias, "[REDACTED_email]", "[WB_email_broken]"] {
+        let (_, assistant) = exchange(
+            provider.as_ref(),
+            &listener,
+            "chat/completions",
+            "search",
+            vec![LlmMessage::text(LlmRole::User, "alice@example.org")],
+            |_| call(invalid),
+        )
+        .await;
+        assert!(matches!(&assistant.content[0], ContentBlock::ToolUse {
+            input_error:Some(_), input, ..
+        } if input==&json!({})));
+    }
 }

@@ -1,5 +1,3 @@
-import type { EmbeddingDistanceMetric } from '../../shared/agent-workspace-types.js'
-
 export interface EmbeddingProbeResult {
   ok: boolean
   dimensions?: number
@@ -11,9 +9,6 @@ export interface EmbeddingProbeInput {
   baseUrl: string
   apiKey: string
   modelId: string
-  distance?: EmbeddingDistanceMetric
-  queryPrefix?: string
-  documentPrefix?: string
 }
 
 /**
@@ -40,7 +35,8 @@ export async function probeEmbeddingModel (input: EmbeddingProbeInput): Promise<
   if (!url) {
     return { ok: false, error: 'provider base url is empty' }
   }
-  const text = `${input.queryPrefix || 'query: '}dimension probe`
+  // The probe tests connectivity and dimensions only. A configured prefix
+  // can contain private text and must never enter this direct request.
   const startedAt = Date.now()
   try {
     const response = await fetch(url, {
@@ -49,14 +45,18 @@ export async function probeEmbeddingModel (input: EmbeddingProbeInput): Promise<
         'Content-Type': 'application/json',
         ...(input.apiKey ? { Authorization: `Bearer ${input.apiKey}` } : {})
       },
-      body: JSON.stringify({ model: input.modelId, input: [text] })
+      body: JSON.stringify({ model: input.modelId, input: ['query: dimension probe'] }),
+      signal: AbortSignal.timeout(20000)
     })
     if (!response.ok) {
+      // Providers can echo credentials or request text in the error message.
       const body = await response.text().catch(() => '')
+      const diagnostic = ['InvalidSubscription', 'InvalidApiKey', 'InvalidAuthentication', 'invalid_api_key', 'insufficient_quota']
+        .find(name => new RegExp(`\\b${name}\\b`, 'i').test(body))
       return {
         ok: false,
         latencyMs: Date.now() - startedAt,
-        error: `HTTP ${response.status}: ${body.slice(0, 200)}`
+        error: `HTTP ${response.status}${diagnostic ? ' ' + diagnostic : ''}`
       }
     }
     const payload = await response.json() as { data?: Array<{ embedding?: unknown }> }
@@ -73,7 +73,7 @@ export async function probeEmbeddingModel (input: EmbeddingProbeInput): Promise<
     return {
       ok: false,
       latencyMs: Date.now() - startedAt,
-      error: error instanceof Error ? error.message : String(error)
+      error: error instanceof Error && error.name === 'TimeoutError' ? 'Request timed out' : 'Embedding probe failed'
     }
   }
 }

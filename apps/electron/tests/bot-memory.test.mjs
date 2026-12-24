@@ -84,7 +84,7 @@ test('an old method re-enters the prompt when it becomes relevant, without copyi
   assert.doesNotMatch(after.context, /STALE|evidence-v1/)
 })
 
-function manualFixture (t, chatStream) {
+function manualFixture (t, chatStream, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-memory-manual-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const store = new LongTermGoalStore(root)
@@ -93,6 +93,10 @@ function manualFixture (t, chatStream) {
   store.saveSnapshot({ ...store.getSnapshot(), goals: [{ ...goal, status: 'active' }], memories: records })
   const bot = new LongTermGoalService({
     store, aiEngine: { chatStream, getAvailableTools: () => [] },
+    prepareMemoryEmbedding: async texts => ({
+      texts, protected: texts.map(() => false), identityGroups: texts.map(() => [])
+    }),
+    ...options,
     scheduledTaskService: { listAllReports: () => [], listTasks: () => [], saveTaskWhenIdle: task => task },
     buildBotCapabilities: () => ({})
   })
@@ -438,5 +442,45 @@ test('stopping memory organization before the reply discards the proposed change
   await assert.rejects(result, /stop compaction/)
   assert.equal(signal.aborted, true)
   blocked.resolve()
+  assert.deepEqual(bot.getSnapshot(goal.id).memories, before)
+})
+
+test('chat aliases cannot replace real notes or become keyword or automatic context hits', () => {
+  const valid = note('valid', 'plan', '真实联系人')
+  const broken = note('invalid', 'plan', '错误联系人 [WB_email_1234567890abcdef_2]')
+  const entries = [valid]
+  remember(entries, broken)
+  assert.deepEqual(entries, [valid])
+  assert.deepEqual(searchMemory([broken], goal.id, [], '联系人'), [])
+  assert.deepEqual(searchMemory([valid], goal.id, [], '联系人 [REDACTED_email]'), [])
+  const view = curateMemory(goal, [broken], now)
+  assert.equal(view.memories.length, 1)
+  assert.equal(view.context, '')
+})
+
+test('organization skips private input and rejects a masked rewrite before replacing its source', async t => {
+  let submitted = false
+  const bot = manualFixture(t, async function * (messages, _progress, options) {
+    const batch = JSON.parse(messages.at(-1).content.split('\n').at(-1))
+    assert.ok(batch.length && !batch.some(item => item.id === 'm20'))
+    submitted = true
+    await options.customTools[0].handler({ memories: [{
+      kind: 'skill', title: '发布', content: '联系 [REDACTED_email]', source_memory_ids: [batch[0].id]
+    }] })
+    yield { type: 'done' }
+  }, {
+    prepareMemoryEmbedding: async (texts, inspectOnly) => {
+      assert.equal(inspectOnly, true)
+      const flags = texts.map(text => text.includes('"id":"m20"') || text.includes('[REDACTED_email]'))
+      return {
+        texts: texts.map((text, i) => flags[i] ? '[REDACTED]' : text),
+        protected: flags, identityGroups: texts.map(() => [])
+      }
+    }
+  })
+  const before = bot.getSnapshot(goal.id).memories
+  assert.ok(before.some(item => item.id === 'm20'))
+  await assert.rejects(bot.compactGoalMemoryWithAI(goal.id), /记忆整理结果无效/)
+  assert.equal(submitted, true)
   assert.deepEqual(bot.getSnapshot(goal.id).memories, before)
 })

@@ -2,8 +2,11 @@
 //! source, not a gate: unicode61 does not split unspaced Chinese, so bounded
 //! CJK n-grams also search literal substrings. Ranking happens before LIMIT.
 
+mod identity;
+mod ranking;
 use super::Store;
 use anyhow::Result;
+pub use identity::IdentityQuery;
 use rusqlite::params_from_iter;
 use std::collections::HashSet;
 use worldbase_protocol::types::{WorkspaceMemoryEntry, WorkspaceMemorySearchOptions};
@@ -78,6 +81,88 @@ fn search_terms(query: &str) -> Vec<String> {
                 | "is"
                 | "are"
                 | "remember"
+                | "and"
+                | "or"
+                | "of"
+                | "for"
+                | "from"
+                | "to"
+                | "your"
+                | "we"
+                | "our"
+                | "an"
+                | "in"
+                | "on"
+                | "with"
+                | "by"
+                | "as"
+                | "at"
+                | "that"
+                | "this"
+                | "when"
+                | "where"
+                | "why"
+                | "how"
+                | "who"
+                | "was"
+                | "were"
+                | "it"
+                | "have"
+                | "had"
+                | "has"
+                | "would"
+                | "could"
+                | "can"
+                | "should"
+                | "be"
+                | "please"
+                | "help"
+                | "tell"
+                | "about"
+                | "some"
+                | "there"
+                | "any"
+                | "s"
+                | "t"
+                | "ve"
+                | "m"
+                | "am"
+                | "been"
+                | "get"
+                | "give"
+                | "their"
+                | "they"
+                | "her"
+                | "his"
+                | "he"
+                | "she"
+                | "him"
+                | "them"
+                | "than"
+                | "then"
+                | "many"
+                | "much"
+                | "different"
+                | "total"
+                | "times"
+                | "all"
+                | "likely"
+                | "will"
+                | "may"
+                | "might"
+                | "being"
+                | "during"
+                | "after"
+                | "before"
+                | "between"
+                | "into"
+                | "ago"
+                | "past"
+                | "last"
+                | "first"
+                | "recently"
+                | "currently"
+                | "mentioned"
         ) {
             add(run.clone());
         }
@@ -149,6 +234,16 @@ pub fn personal_profile_category_terms(query: &str) -> Option<&'static [&'static
                 "点菜",
                 "点餐",
                 "做饭",
+                "推荐晚餐",
+                "推荐早餐",
+                "推荐午餐",
+                "推荐菜",
+                "推荐餐厅",
+                "dietary",
+                "for dinner",
+                "for lunch",
+                "allergic",
+                "food preferences",
             ],
             &[
                 "饮食",
@@ -164,7 +259,20 @@ pub fn personal_profile_category_terms(query: &str) -> Option<&'static [&'static
                 "不吃",
                 "不喝",
                 "不能吃",
+                "不喜欢吃",
+                "不喜欢喝",
+                "讨厌吃",
+                "讨厌喝",
+                "diet",
+                "food",
+                "allerg",
+                "vegetarian",
+                "vegan",
             ],
+        ),
+        (
+            &["怎么称呼我", "我叫什么", "叫我什么", "my name", "call me"],
+            &["希望被称为", "称呼", "姓名", "name"],
         ),
         // Preferred conversation language.
         (
@@ -204,7 +312,7 @@ impl Store {
         &self,
         options: &WorkspaceMemorySearchOptions,
     ) -> Result<Vec<WorkspaceMemoryEntry>> {
-        self.search_workspace_memories_inner(options, false)
+        self.search_workspace_memories_inner(options, false, &IdentityQuery::default())
     }
 
     /// Chat and tools must apply lifecycle gates, not just the catalog filters.
@@ -215,17 +323,45 @@ impl Store {
         if options.scopes.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(self
-            .search_workspace_memories_inner(options, true)?
+        let limit = options.limit.unwrap_or(20).clamp(1, 50_000);
+        let query: String = options
+            .query
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(MAX_QUERY_CHARS)
+            .collect();
+        // Extract identifiers from the full query, before the lexical limit
+        // can split an address or omit the contact at the end of a message.
+        let identity = IdentityQuery::new(options.query.as_deref().unwrap_or(""));
+        if identity.blocked() {
+            return Ok(Vec::new());
+        }
+        let mut candidates = options.clone();
+        candidates.limit = Some(if identity.local_only() {
+            50_000
+        } else {
+            limit.max(128)
+        });
+        let mut hits: Vec<_> = self
+            .search_workspace_memories_inner(&candidates, true, &identity)?
             .into_iter()
             .filter_map(super::ingest::for_recall)
-            .collect())
+            .filter(|entry| identity.matches(entry))
+            .collect();
+        if !query.is_empty() {
+            ranking::rerank(self, &mut hits, &query, identity.local_only())?;
+        }
+        hits.truncate(limit as usize);
+        Ok(hits)
     }
 
     fn search_workspace_memories_inner(
         &self,
         options: &WorkspaceMemorySearchOptions,
         recall: bool,
+        identity: &IdentityQuery,
     ) -> Result<Vec<WorkspaceMemoryEntry>> {
         let limit = options.limit.unwrap_or(20).clamp(1, 50_000);
         let query: String = options
@@ -288,7 +424,9 @@ impl Store {
         let mut rank = Vec::new();
         let mut matches = Vec::new();
         let mut fts_filter = None;
-        if !query.is_empty() {
+        if identity.local_only() {
+            filters.push(identity.prefilter(&mut bind));
+        } else if !query.is_empty() {
             let mut needles = vec![(query.clone(), 2)];
             needles.extend(
                 terms
@@ -320,7 +458,17 @@ impl Store {
             if !terms.is_empty() {
                 let expression = terms
                     .iter()
-                    .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+                    .map(|term| {
+                        let root = ranking::stem(term);
+                        if recall
+                            && root.len() >= 3
+                            && root.bytes().all(|b| b.is_ascii_alphabetic())
+                        {
+                            format!("\"{root}\"*")
+                        } else {
+                            format!("\"{}\"", term.replace('"', "\"\""))
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(" OR ");
                 // MATCH takes the actual FTS table name, not its SQL alias.
@@ -360,7 +508,7 @@ impl Store {
             } else {
                 ""
             };
-            sql.push_str(&format!(" ORDER BY {user_priority}relevance DESC, e.pinned DESC, e.importance DESC, e.confidence DESC, COALESCE(e.last_used_at, e.updated_at) DESC, e.id LIMIT {limit}"));
+            sql.push_str(&format!(" ORDER BY {user_priority}relevance DESC, e.pinned DESC, MIN(e.evidence_count, 5) DESC, e.importance DESC, e.confidence DESC, COALESCE(e.last_used_at, e.updated_at) DESC, e.id LIMIT {limit}"));
             let conn = self.memory_conn.lock().unwrap();
             let mut stmt = conn.prepare(&sql)?;
             let count = if !use_fts && fts_filter.is_some() {
@@ -401,6 +549,34 @@ impl Store {
         pinned_only: bool,
         limit: u32,
     ) -> Result<Vec<WorkspaceMemoryEntry>> {
+        self.read_user_facts(scopes, category_terms, pinned_only, false, limit)
+    }
+
+    /// Only verified communication defaults may travel across unrelated tasks.
+    pub fn recall_communication_preferences(
+        &self,
+        scopes: &[worldbase_protocol::types::MemorySearchScopeEntry],
+    ) -> Result<Vec<WorkspaceMemoryEntry>> {
+        let rows = self.read_user_facts(scopes, &[], false, true, 12)?;
+        let mut keys = HashSet::new();
+        Ok(rows
+            .into_iter()
+            .filter(|entry| {
+                super::ingest::resident_preference(&entry.summary)
+                    && keys.insert(super::ingest::preference_key(&entry.summary))
+            })
+            .take(3)
+            .collect())
+    }
+
+    fn read_user_facts(
+        &self,
+        scopes: &[worldbase_protocol::types::MemorySearchScopeEntry],
+        category_terms: &[&str],
+        pinned_only: bool,
+        communication: bool,
+        limit: u32,
+    ) -> Result<Vec<WorkspaceMemoryEntry>> {
         let limit = limit.clamp(1, 100);
         let scope_ids: Vec<&str> = scopes
             .iter()
@@ -431,6 +607,13 @@ impl Store {
         if pinned_only {
             clauses.push("e.pinned = 1".into());
         }
+        if communication {
+            clauses.push(
+                "e.fact_key LIKE 'communication:%' AND e.memory_type='user_trait'
+                AND ((e.origin = 'automatic' AND e.source_text IS NOT NULL) OR e.origin='manual')"
+                    .into(),
+            );
+        }
         let terms: Vec<&str> = category_terms
             .iter()
             .map(|term| term.trim())
@@ -454,7 +637,7 @@ impl Store {
         }
         let sql = format!(
             "SELECT e.* FROM memory_entries e WHERE {} \
-             ORDER BY e.pinned DESC, e.importance DESC, \
+             ORDER BY e.pinned DESC, MIN(e.evidence_count, 5) DESC, e.importance DESC, \
              COALESCE(e.last_used_at, e.updated_at) DESC, e.id LIMIT {limit}",
             clauses.join(" AND ")
         );
@@ -481,6 +664,15 @@ pub fn merge_memory_recall(
     semantic: Vec<WorkspaceMemoryEntry>,
     limit: usize,
 ) -> Vec<WorkspaceMemoryEntry> {
+    let identity = IdentityQuery::new(query);
+    if identity.local_only() {
+        // Masked vector ties must never override an exact local lookup.
+        return lexical
+            .into_iter()
+            .filter(|e| identity.matches(e))
+            .take(limit)
+            .collect();
+    }
     let mut candidates: std::collections::HashMap<String, (WorkspaceMemoryEntry, f64)> =
         std::collections::HashMap::new();
     for (entries, weight) in [(lexical, 1.1), (semantic, 1.0)] {
@@ -505,4 +697,39 @@ pub fn merge_memory_recall(
         .take(limit)
         .map(|(entry, _)| entry)
         .collect()
+}
+
+/// Suppress a conflicting default immediately, before this turn is persisted.
+pub fn filter_current_corrections(query: &str, entries: &mut Vec<WorkspaceMemoryEntry>) {
+    use super::ingest::{can_revoke, preference_changes, preference_key, PreferenceChange};
+    let mut corrections = std::collections::HashMap::new();
+    let mut revoked = HashSet::new();
+    for change in preference_changes(query) {
+        match change {
+            PreferenceChange::Record(fact, _) => {
+                if let Some(key) = preference_key(&fact) {
+                    revoked.remove(&fact);
+                    corrections.insert(key, fact);
+                }
+            }
+            PreferenceChange::Revoke(fact) => {
+                corrections.retain(|_, pending| pending != &fact);
+                revoked.insert(fact);
+            }
+        }
+    }
+    if corrections.is_empty() && revoked.is_empty() {
+        return;
+    }
+    entries.retain(|e| {
+        if e.scope_type != "user" {
+            return true;
+        }
+        if revoked.contains(&e.summary) && can_revoke(e) {
+            return false;
+        }
+        preference_key(&e.summary)
+            .and_then(|key| corrections.get(&key))
+            .map_or(true, |current| current == &e.summary)
+    });
 }

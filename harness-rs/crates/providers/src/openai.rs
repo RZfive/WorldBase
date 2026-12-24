@@ -1,6 +1,7 @@
 //! OpenAI Chat Completions 流式 provider（含 tool_calls，支持 OpenAI 兼容端点）。
 
 use super::sse::SseParser;
+use super::usage::UsageAccumulator;
 use super::{
     ChatOptions, ChunkStream, ContentBlock, LlmMessage, LlmRole, LlmTool, Provider, StreamChunk,
     TokenUsage,
@@ -67,23 +68,9 @@ fn should_fallback_from_responses(message: &str) -> bool {
 }
 
 fn response_usage(value: &Value) -> TokenUsage {
-    let usage = &value["usage"];
-    TokenUsage {
-        input_tokens: usage["input_tokens"]
-            .as_u64()
-            .or_else(|| usage["prompt_tokens"].as_u64())
-            .unwrap_or(0),
-        output_tokens: usage["output_tokens"]
-            .as_u64()
-            .or_else(|| usage["completion_tokens"].as_u64())
-            .unwrap_or(0),
-        cache_read_tokens: usage["input_tokens_details"]["cached_tokens"]
-            .as_u64()
-            .or_else(|| usage["prompt_tokens_details"]["cached_tokens"].as_u64())
-            .unwrap_or(0),
-        cache_creation_tokens: 0,
-        input_includes_cache_read: true,
-    }
+    let mut usage = UsageAccumulator::openai();
+    usage.observe_openai(&value["usage"]);
+    usage.finish()
 }
 
 fn image_url_from_part(part: &Value) -> Option<String> {
@@ -1770,9 +1757,7 @@ struct ChatCompletionsState {
     text: String,
     reasoning: Option<String>,
     tool_calls: BTreeMap<usize, (String, String, String)>, // index → (id, name, args_acc)
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
+    usage: UsageAccumulator,
     finished: bool,
     queue: std::collections::VecDeque<Result<StreamChunk>>,
 }
@@ -1781,6 +1766,7 @@ impl ChatCompletionsState {
     fn new(replay_reasoning: bool) -> Self {
         Self {
             reasoning: replay_reasoning.then(String::new),
+            usage: UsageAccumulator::openai(),
             ..Self::default()
         }
     }
@@ -1830,13 +1816,7 @@ impl ChatCompletionsState {
                 role: LlmRole::Assistant,
                 content: blocks,
             },
-            usage: super::TokenUsage {
-                input_tokens: self.input_tokens,
-                output_tokens: self.output_tokens,
-                cache_read_tokens: self.cache_read_tokens,
-                cache_creation_tokens: 0,
-                input_includes_cache_read: true,
-            },
+            usage: self.usage.finish(),
         }));
         self.finished = true;
     }
@@ -1868,14 +1848,8 @@ impl ChatCompletionsState {
             self.finished = true;
             return;
         }
-        if let Some(u) = payload.get("usage") {
-            self.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(self.input_tokens);
-            self.output_tokens = u["completion_tokens"]
-                .as_u64()
-                .unwrap_or(self.output_tokens);
-            self.cache_read_tokens = u["prompt_tokens_details"]["cached_tokens"]
-                .as_u64()
-                .unwrap_or(self.cache_read_tokens);
+        if let Some(usage) = payload.get("usage").filter(|u| u.is_object()) {
+            self.usage.observe_openai(usage);
         }
         // A usage-only chunk with empty choices can follow the final delta.
         let choice = &payload["choices"][0];

@@ -5,13 +5,13 @@ use super::embedding::{
     EmbeddingProvider, FakeEmbeddingProvider, OpenAIEmbeddingProvider, EMBEDDING_PREPROCESS_VERSION,
 };
 use super::embedding_store::{
-    embedding_config_fingerprint, EmbeddingGenerationPatch, EmbeddingGenerationRow, EmbeddingJobRow,
+    embedding_config_fingerprint, EmbeddingGenerationRow, EmbeddingJobRow,
 };
 use super::vector::{VectorIndex, VectorUpsertItem};
 use super::Store;
 use anyhow::{anyhow, Result};
 use std::sync::Arc;
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{watch, Mutex, Notify, RwLock};
 use worldbase_protocol::types::MemoryEmbeddingRuntimeConfig;
 
 // A claim controls queue throughput, not the provider's HTTP input limit.
@@ -21,9 +21,19 @@ const DEFAULT_MAX_ATTEMPTS: i64 = 5;
 const RETRY_BASE_DELAY_MS: u64 = 30_000;
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
+#[derive(Debug)]
+struct ObsoleteEmbeddingRequest;
+
+impl std::fmt::Display for ObsoleteEmbeddingRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("embedding configuration or queued documents changed")
+    }
+}
+impl std::error::Error for ObsoleteEmbeddingRequest {}
+
 pub struct MemoryEmbeddingQueue {
     store: Arc<Store>,
-    config: RwLock<Option<MemoryEmbeddingRuntimeConfig>>,
+    config: watch::Sender<Option<MemoryEmbeddingRuntimeConfig>>,
     last_error: RwLock<Option<String>>,
     notify: Notify,
     running: Mutex<bool>,
@@ -34,7 +44,7 @@ impl MemoryEmbeddingQueue {
     pub fn new(store: Arc<Store>) -> Arc<Self> {
         Arc::new(Self {
             store,
-            config: RwLock::new(None),
+            config: watch::Sender::new(None),
             last_error: RwLock::new(None),
             notify: Notify::new(),
             running: Mutex::new(false),
@@ -45,16 +55,24 @@ impl MemoryEmbeddingQueue {
     /// None disables new network work. This is also used when a host clears
     /// the setting; merely omitting the next chat's config would not stop a queue.
     pub async fn set_config(&self, config: Option<MemoryEmbeddingRuntimeConfig>) {
-        let mut current = self.config.write().await;
-        if *current != config {
+        if self.config.send_if_modified(|current| {
+            if *current == config {
+                return false;
+            }
             *current = config;
+            true
+        }) {
             *self.last_error.write().await = None;
         }
         self.notify.notify_one();
     }
 
     pub async fn config(&self) -> Option<MemoryEmbeddingRuntimeConfig> {
-        self.config.read().await.clone()
+        self.config.borrow().clone()
+    }
+
+    pub async fn is_current_config(&self, config: &MemoryEmbeddingRuntimeConfig) -> bool {
+        self.config.borrow().as_ref() == Some(config)
     }
 
     pub async fn start(self: &Arc<Self>) {
@@ -80,9 +98,22 @@ impl MemoryEmbeddingQueue {
         &self,
         config: &MemoryEmbeddingRuntimeConfig,
     ) -> Arc<dyn EmbeddingProvider> {
+        self.provider_for_batch(config, Vec::new())
+    }
+
+    fn provider_for_batch(
+        &self,
+        config: &MemoryEmbeddingRuntimeConfig,
+        claims: Vec<(EmbeddingJobRow, String)>,
+    ) -> Arc<dyn EmbeddingProvider> {
         if std::env::var("WORLDBASE_FAKE_EMBEDDING").ok().as_deref() == Some("1") {
             return Arc::new(FakeEmbeddingProvider::new(config.dimensions.unwrap_or(64)));
         }
+        // A watch receiver remembers every intervening config change, even
+        // when a provider was disabled and re-enabled with identical values.
+        let registration = self.config.subscribe();
+        let registered = registration.borrow().as_ref() == Some(config);
+        let store = self.store.clone();
         Arc::new(
             OpenAIEmbeddingProvider::new(
                 &config.provider_id,
@@ -95,7 +126,15 @@ impl MemoryEmbeddingQueue {
                 config.query_prefix.as_deref(),
                 config.document_prefix.as_deref(),
             )
-            .with_privacy_store(self.store.clone()),
+            .with_runtime(self.store.clone(), move || {
+                if !registered
+                    || !store.embedding_claims_current(&claims)?
+                    || registration.has_changed().unwrap_or(true)
+                {
+                    return Err(ObsoleteEmbeddingRequest.into());
+                }
+                Ok(())
+            }),
         )
     }
 
@@ -153,13 +192,7 @@ impl MemoryEmbeddingQueue {
             .iter()
             .filter(|job| !by_id.contains_key(&job.document_id))
         {
-            self.store.update_embedding_job_status(
-                job.id,
-                "canceled",
-                job.attempts,
-                None,
-                Some("memory was deleted or changed"),
-            )?;
+            self.store.release_embedding_claim(job, "canceled")?;
         }
         if pending.is_empty() {
             return Ok(jobs.len());
@@ -168,81 +201,79 @@ impl MemoryEmbeddingQueue {
             .iter()
             .map(|(_, document)| document.embedding_text.clone())
             .collect::<Vec<_>>();
-        let vectors = self.provider_for(config).embed_documents(&texts).await;
+        let claims = pending
+            .iter()
+            .map(|(job, document)| ((*job).clone(), document.content_hash.clone()))
+            .collect();
+        let vectors = self
+            .provider_for_batch(config, claims)
+            .embed_documents(&texts)
+            .await;
         // A model switch/disable during the API call must not activate or
         // write old-space vectors as if they belonged to the current setting.
-        if self.config().await.as_ref() != Some(config) {
-            for (job, _) in &pending {
-                self.store.update_embedding_job_status(
-                    job.id,
-                    "queued",
-                    job.attempts,
-                    None,
-                    None,
-                )?;
-            }
-            return Ok(0);
-        }
-        let vectors = match vectors {
-            Ok(vectors) => vectors,
-            Err(error) => {
+        {
+            let current = self.config.borrow();
+            if current.as_ref() != Some(config)
+                || matches!(&vectors, Err(e) if e.is::<ObsoleteEmbeddingRequest>())
+            {
                 for (job, _) in &pending {
-                    self.fail_job(job, &error.to_string())?;
+                    self.store.release_embedding_claim(job, "queued")?;
                 }
-                self.store
-                    .refresh_embedding_generation_totals(&generation.id)?;
-                return Ok(pending.len());
+                return Ok(0);
             }
-        };
-        let index = (|| -> Result<VectorIndex> {
-            let mut index = VectorIndex::open(&self.store.memory_database_file())?;
-            index.ensure_generation(
-                &generation.id,
-                generation.dimensions as u32,
-                &generation.distance_metric,
-            )?;
-            Ok(index)
-        })();
-        let index = match index {
-            Ok(index) => index,
-            Err(error) => {
-                for (job, _) in &pending {
-                    self.fail_job(job, &error.to_string())?;
-                }
-                self.store
-                    .refresh_embedding_generation_totals(&generation.id)?;
-                return Ok(pending.len());
-            }
-        };
-        for (position, (job, document)) in pending.iter().enumerate() {
-            let Some(vector) = vectors.get(position).filter(|vector| {
-                vector.len() == generation.dimensions as usize
-                    && vector.iter().all(|v| v.is_finite())
-            }) else {
-                self.fail_job(
-                    job,
-                    "embedding dimensions/values do not match the generation",
-                )?;
-                continue;
-            };
-            let result = index.upsert(
-                &generation.id,
-                &VectorUpsertItem {
-                    document_id: &document.id,
-                    scope_key: &format!("{}:{}", document.scope_type, document.scope_id),
-                    document_kind: &document.source_type,
-                    vector,
-                },
-                &document.content_hash,
-            );
-            match result {
-                Ok(()) => {
-                    if !self.store.complete_embedding_job(job, document)? {
-                        index
-                            .delete_documents(&generation.id, std::slice::from_ref(&document.id))?;
+            let vectors = match vectors {
+                Ok(vectors) => vectors,
+                Err(error) => {
+                    for (job, _) in &pending {
+                        self.fail_job(job, &error.to_string())?;
                     }
+                    self.store
+                        .refresh_embedding_generation_totals(&generation.id)?;
+                    return Ok(pending.len());
                 }
-                Err(error) => self.fail_job(job, &error.to_string())?,
+            };
+            let mut index = match VectorIndex::open(&self.store.memory_database_file()) {
+                Ok(index) => index,
+                Err(error) => {
+                    for (job, _) in &pending {
+                        self.fail_job(job, &error.to_string())?;
+                    }
+                    self.store
+                        .refresh_embedding_generation_totals(&generation.id)?;
+                    return Ok(pending.len());
+                }
+            };
+            for (position, (job, document)) in pending.iter().enumerate() {
+                let Some(vector) = vectors.get(position).filter(|vector| {
+                    vector.len() == generation.dimensions as usize
+                        && vector.iter().all(|v| v.is_finite())
+                }) else {
+                    self.fail_job(
+                        job,
+                        "embedding dimensions/values do not match the generation",
+                    )?;
+                    continue;
+                };
+                let result = self.store.commit_embedding_result(job, document, || {
+                    index.ensure_generation(
+                        &generation.id,
+                        generation.dimensions as u32,
+                        &generation.distance_metric,
+                    )?;
+                    index.upsert(
+                        &generation.id,
+                        &VectorUpsertItem {
+                            document_id: &document.id,
+                            scope_key: &format!("{}:{}", document.scope_type, document.scope_id),
+                            document_kind: &document.source_type,
+                            vector,
+                        },
+                        &document.content_hash,
+                    )
+                });
+                if let Err(error) = result {
+                    self.fail_job(job, &error.to_string())?;
+                }
             }
         }
         *self.last_error.write().await = None;
@@ -256,42 +287,14 @@ impl MemoryEmbeddingQueue {
         let Ok(Some(generation)) = self.store.get_embedding_generation(generation_id) else {
             return;
         };
-        let Some(config) = self.config().await else {
-            return;
-        };
-        if !generation.matches_config(&config)
-            || generation.status != "building"
-            || generation.total_documents <= 0
-            || generation.indexed_documents < generation.total_documents
-            || generation.failed_documents > 0
+        let current = self.config.borrow();
+        if generation.status == "building"
+            && current
+                .as_ref()
+                .is_some_and(|c| generation.matches_config(c))
         {
-            return;
-        }
-        let previous = self.store.active_embedding_generation().ok().flatten();
-        if self
-            .store
-            .update_embedding_generation(
-                generation_id,
-                &EmbeddingGenerationPatch {
-                    status: Some("active".into()),
-                    activated_at: Some(super::vector::now_iso()),
-                    ..Default::default()
-                },
-            )
-            .is_err()
-        {
-            return;
-        }
-        if let Some(previous) = previous.filter(|previous| previous.id != generation_id) {
-            let _ = self.store.update_embedding_generation(
-                &previous.id,
-                &EmbeddingGenerationPatch {
-                    status: Some("retired".into()),
-                    ..Default::default()
-                },
-            );
-            if let Ok(mut index) = VectorIndex::open(&self.store.memory_database_file()) {
-                index.drop_generation(&previous.id);
+            if let Err(error) = self.store.promote_ready_generation(generation_id) {
+                tracing::warn!(%error, "memory index promotion deferred");
             }
         }
     }
@@ -302,7 +305,11 @@ impl MemoryEmbeddingQueue {
     ) -> Result<EmbeddingGenerationRow> {
         if let Some(target) = self.store.target_embedding_generation()? {
             if target.matches_config(config)
-                && (target.status != "active" || self.store.open_vector_index().is_some())
+                && ((target.status == "building" && target.indexed_documents == 0)
+                    || self
+                        .store
+                        .open_vector_index()
+                        .is_some_and(|index| index.has_generation(&target.id).unwrap_or(false)))
             {
                 return Ok(target);
             }
@@ -337,8 +344,11 @@ impl MemoryEmbeddingQueue {
             activated_at: None,
             config_fingerprint: embedding_config_fingerprint(config, dimensions),
         };
+        let current = self.config.borrow();
+        if current.as_ref() != Some(config) {
+            return Err(anyhow!("embedding configuration changed"));
+        }
         self.store.insert_embedding_generation(&generation)?;
-        self.store.cancel_other_embedding_jobs(&generation.id)?;
         Ok(generation)
     }
 

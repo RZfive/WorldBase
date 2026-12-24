@@ -37,6 +37,7 @@ pub mod sse;
 mod test_support;
 mod tool_input;
 mod urls;
+mod usage;
 
 pub use anthropic::AnthropicProvider;
 pub use api_protocol::{plugin_id_from_protocol, plugin_protocol_id, ApiProtocol};
@@ -288,9 +289,24 @@ pub struct TokenUsage {
     pub cache_read_tokens: u64,
     #[serde(default)]
     pub cache_creation_tokens: u64,
-    /// OpenAI input includes cache reads; Anthropic reports them separately.
+    /// Native OpenAI input includes cache reads. Anthropic and OpenCode's
+    /// billing breakdown report cache reads and writes separately.
     #[serde(default)]
     pub input_includes_cache_read: bool,
+}
+
+impl TokenUsage {
+    /// Full prompt size, including cached reads and writes exactly once.
+    pub fn total_input_tokens(&self) -> u64 {
+        let uncached = if self.input_includes_cache_read {
+            self.input_tokens.saturating_sub(self.cache_read_tokens)
+        } else {
+            self.input_tokens
+        };
+        uncached
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_creation_tokens)
+    }
 }
 
 /// 流式输出块。provider 内部累积，`Completed` 携带完整助手消息与用量。

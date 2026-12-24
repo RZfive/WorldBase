@@ -57,15 +57,18 @@ test('privacy setting survives a native harness restart', {
   await client.savePrivacyRedaction(true)
   await client.call('settings.set', { key: 'provider', value: { kind: 'mock', model: 'echo' } })
   const prompt = 'me@example.org password=test-password'
-  let reply = ''
-  await new Promise((resolve, reject) => {
-    client.chatStream('privacy-stream', 'privacy-chat', prompt, {}, frame => {
-      if (frame.kind === 'delta') reply += frame.text
-      if (frame.kind === 'error') reject(new Error(frame.message))
-      if (frame.kind === 'done') resolve()
-    }).catch(reject)
-  })
-  assert.ok(reply.includes(prompt))
+  const send = async (active, stream, conversation) => {
+    let reply = ''
+    await new Promise((resolve, reject) => {
+      active.chatStream(stream, conversation, prompt, {}, frame => {
+        if (frame.kind === 'delta') reply += frame.text
+        if (frame.kind === 'error') reject(new Error(frame.message))
+        if (frame.kind === 'done') resolve()
+      }).catch(reject)
+    })
+    assert.ok(reply.includes(prompt))
+  }
+  await send(client, 'privacy-stream', 'privacy-chat')
   const recent = await client.listPrivacyRedactions()
   assert.ok(!JSON.stringify(recent).includes('test-password'))
   const hit = recent.find(row => row.field === 'password')
@@ -75,6 +78,16 @@ test('privacy setting survives a native harness restart', {
   assert.deepEqual(await reopened.getPrivacyRedaction(), { ...initial, enabled: true })
   assert.deepEqual(await reopened.listPrivacyRedactions(), [])
   await assert.rejects(reopened.revealPrivacyRedaction(hit.id))
+  await send(reopened, 'privacy-next', 'privacy-chat')
+  const passwordAlias = async () => {
+    const row = (await reopened.listPrivacyRedactions()).find(item => item.field === 'password' && item.source === 'chat')
+    assert.ok(row?.replacement.startsWith('[WB_password_'))
+    return row.replacement
+  }
+  assert.equal(await passwordAlias(), hit.replacement)
+  await reopened.clearPrivacyRedactions()
+  await send(reopened, 'privacy-new', 'other-chat')
+  assert.notEqual(await passwordAlias(), hit.replacement)
   await reopened.savePrivacyRedaction(false)
   assert.deepEqual(await reopened.getPrivacyRedaction(), initial)
 })

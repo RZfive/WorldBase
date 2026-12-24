@@ -49,6 +49,7 @@ pub const MEMORY_PIN: &str = "memory.pin";
 pub const MEMORY_COMPACT: &str = "memory.compact";
 pub const MEMORY_COMPACT_WITH_MODEL: &str = "memory.compactWithModel";
 pub const MEMORY_COMPACT_STATUS: &str = "memory.compactStatus";
+pub const MEMORY_PREPARE_EMBEDDING: &str = "memory.prepareEmbedding";
 pub const MEMORY_CONFIGURE_EMBEDDING: &str = "memory.configureEmbedding";
 pub const MEMORY_INDEX_STATUS: &str = "memory.indexStatus";
 
@@ -398,6 +399,7 @@ pub const ALL_METHODS: &[&str] = &[
     MEMORY_DELETE,
     MEMORY_INGEST,
     MEMORY_LIST,
+    MEMORY_PREPARE_EMBEDDING,
     MEMORY_SAVE,
     MEMORY_PIN,
     MEMORY_COMPACT,

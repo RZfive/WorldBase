@@ -233,6 +233,20 @@ browserTests: try {
     const shot = await call('Page.captureScreenshot', { format: 'png' });
     await fs.writeFile('/tmp/worldbase-polish-' + name + '.png', Buffer.from(shot.data, 'base64'));
   };
+  if (process.argv.includes('--usage-settings')) {
+    const { verifyUsageSettings } = await import('../tests/ui/usage-settings.mjs');
+    await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
+    await waitFor('Boolean(window.__businessTest)');
+    await verifyUsageSettings({ call, evaluate, waitFor, clickElement, capturePolish });
+    break browserTests;
+  }
+  if (process.argv.includes('--memory-settings')) {
+    const { verifyMemorySettings } = await import('../tests/ui/memory-settings.mjs');
+    await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
+    await waitFor('Boolean(window.__businessTest)');
+    await verifyMemorySettings({ call, evaluate, waitFor, clickElement, capturePolish });
+    break browserTests;
+  }
   if (process.argv.includes('--tool-activity')) {
     await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
     await waitFor('Boolean(window.__businessTest)');

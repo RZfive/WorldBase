@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use serde_json::json;
 
 /// 当前文本预处理契约；变更必须建立新 generation（design §7.5）。
-pub const EMBEDDING_PREPROCESS_VERSION: &str = "pp-v1";
+pub const EMBEDDING_PREPROCESS_VERSION: &str = "pp-v2-typed-redaction";
 
 // Queue claims are not API batches. Some compatible embedding endpoints accept
 // only ten inputs per HTTP request, regardless of their per-text token limit.
@@ -18,42 +18,67 @@ const DEFAULT_REQUEST_BATCH_SIZE: usize = 10;
 #[derive(Debug)]
 struct EmbeddingHttpError {
     status: reqwest::StatusCode,
-    body: String,
+    diagnostic: Option<&'static str>,
+    smaller_batch_size: Option<usize>,
 }
 
 impl std::fmt::Display for EmbeddingHttpError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "embedding request failed ({}): {}",
-            self.status,
-            self.body.chars().take(300).collect::<String>()
-        )
+        write!(formatter, "embedding request failed ({})", self.status)?;
+        if let Some(diagnostic) = self.diagnostic {
+            write!(formatter, ": {diagnostic}")?;
+        }
+        Ok(())
     }
 }
 
 impl std::error::Error for EmbeddingHttpError {}
 
 impl EmbeddingHttpError {
-    fn smaller_batch_size(&self, attempted: usize) -> Option<usize> {
+    fn from_response(status: reqwest::StatusCode, body: &str, attempted: usize) -> Self {
+        // A gateway can echo its entire request in *any* error field, even
+        // the error code. Only static diagnostics may reach the queue or UI.
+        let payload = serde_json::from_str::<serde_json::Value>(body).ok();
+        let message = payload
+            .as_ref()
+            .and_then(|value| value.pointer("/error/message"))
+            .and_then(|value| value.as_str())
+            .unwrap_or(body);
+        let diagnostic = [
+            "InvalidSubscription",
+            "InvalidApiKey",
+            "InvalidParameter",
+            "ModelNotFound",
+            "insufficient_quota",
+            "invalid API key",
+            "rate limit exceeded",
+            "invalid model",
+            "input token limit exceeded",
+            "input limit exceeded",
+            "internal server error",
+        ]
+        .into_iter()
+        .find(|code| body.contains(code));
+        Self {
+            status,
+            diagnostic,
+            smaller_batch_size: Self::batch_limit(status, message, attempted),
+        }
+    }
+
+    fn batch_limit(status: reqwest::StatusCode, message: &str, attempted: usize) -> Option<usize> {
         if attempted <= 1 {
             return None;
         }
-        if self.status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+        if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
             return Some(attempted / 2);
         }
-        if self.status != reqwest::StatusCode::BAD_REQUEST {
+        if status != reqwest::StatusCode::BAD_REQUEST {
             return None;
         }
         // Only adapt to an explicit *input count* limit. Token/context limits,
         // invalid models, authentication failures and rate limits must keep
         // their original error instead of multiplying billable requests.
-        let payload = serde_json::from_str::<serde_json::Value>(&self.body).ok();
-        let message = payload
-            .as_ref()
-            .and_then(|value| value.pointer("/error/message"))
-            .and_then(|value| value.as_str())
-            .unwrap_or(&self.body);
         static LIMIT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         let captures = LIMIT
             .get_or_init(|| {
@@ -211,6 +236,7 @@ pub struct OpenAIEmbeddingProvider {
     pub query_prefix: Option<String>,
     pub document_prefix: Option<String>,
     privacy_store: Option<std::sync::Arc<super::Store>>,
+    request_guard: Option<Box<dyn Fn() -> Result<()> + Send + Sync>>,
     client: reqwest::Client,
 }
 
@@ -237,7 +263,9 @@ impl OpenAIEmbeddingProvider {
             query_prefix: query_prefix.map(str::to_string),
             document_prefix: document_prefix.map(str::to_string),
             privacy_store: None,
+            request_guard: None,
             client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .timeout(std::time::Duration::from_secs(30))
                 .build()
@@ -245,21 +273,37 @@ impl OpenAIEmbeddingProvider {
         }
     }
 
-    pub(crate) fn with_privacy_store(mut self, store: std::sync::Arc<super::Store>) -> Self {
+    pub(super) fn with_runtime(
+        mut self,
+        store: std::sync::Arc<super::Store>,
+        guard: impl Fn() -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
         self.privacy_store = Some(store);
+        self.request_guard = Some(Box::new(guard));
         self
     }
 
-    async fn request_embeddings(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
+    async fn request_embeddings(&self, mut inputs: Vec<String>) -> Result<Vec<Vec<f32>>> {
+        // Protect the entire prefixed request before splitting it. A secret
+        // may be labeled in the last batch and repeated in the first. Keep
+        // only the protected copy for retries, regardless of chat settings.
+        if let Some(store) = &self.privacy_store {
+            store.protect_embedding_inputs(&mut inputs)?;
+        } else {
+            super::privacy::mask_embedding_batch(&mut inputs, Vec::new())?;
+        }
         let mut vectors = Vec::with_capacity(inputs.len());
         let mut offset = 0;
         let mut batch_size = DEFAULT_REQUEST_BATCH_SIZE;
         while offset < inputs.len() {
             let count = batch_size.min(inputs.len() - offset);
-            match self
+            let result = self
                 .request_embedding_batch(&inputs[offset..offset + count])
-                .await
-            {
+                .await;
+            if let Some(guard) = &self.request_guard {
+                guard()?;
+            }
+            match result {
                 Ok(batch) => {
                     // Each response uses request-local indices; append only
                     // after validating/sorting that batch against its inputs.
@@ -269,7 +313,7 @@ impl OpenAIEmbeddingProvider {
                 Err(error) => {
                     let smaller = error
                         .downcast_ref::<EmbeddingHttpError>()
-                        .and_then(|error| error.smaller_batch_size(count));
+                        .and_then(|error| error.smaller_batch_size);
                     let Some(smaller) = smaller else {
                         return Err(error);
                     };
@@ -292,14 +336,9 @@ impl OpenAIEmbeddingProvider {
         if url.is_empty() {
             return Err(anyhow!("embedding base url is empty"));
         }
-        // Both query and document prefixes are included here. Recheck for
-        // every batch, including a retry after the endpoint lowered its limit.
-        let mut body = json!({ "model": self.model_id, "input": inputs });
-        if let Some(store) = &self.privacy_store {
-            store.redact_outbound("embedding", |mask| {
-                mask.json(&mut body["input"]);
-                Ok(())
-            })?;
+        let body = json!({ "model": self.model_id, "input": inputs });
+        if let Some(guard) = &self.request_guard {
+            guard()?;
         }
         let response = self
             .client
@@ -308,15 +347,17 @@ impl OpenAIEmbeddingProvider {
             .json(&body)
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .context("embedding request failed")?;
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            return Err(EmbeddingHttpError { status, body }.into());
+            return Err(EmbeddingHttpError::from_response(status, &body, inputs.len()).into());
         }
         let payload: serde_json::Value = response
             .json()
             .await
+            .map_err(reqwest::Error::without_url)
             .context("embedding response is not JSON")?;
         let data = payload
             .get("data")
@@ -387,7 +428,7 @@ impl EmbeddingProvider for OpenAIEmbeddingProvider {
 
     async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
         let inputs = vec![apply_prefix(text, self.query_prefix.as_deref())];
-        self.request_embeddings(&inputs)
+        self.request_embeddings(inputs)
             .await?
             .into_iter()
             .next()
@@ -402,8 +443,7 @@ impl EmbeddingProvider for OpenAIEmbeddingProvider {
             .iter()
             .map(|text| apply_prefix(text, self.document_prefix.as_deref()))
             .collect();
-        let vectors = self.request_embeddings(&inputs).await?;
-        Ok(vectors)
+        self.request_embeddings(inputs).await
     }
 }
 

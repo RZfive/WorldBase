@@ -1956,6 +1956,8 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     skillStore: mainState.skillStore!,
     projectFS: mainState.projectFS!,
     resolveMemoryEmbedding: () => resolveMemoryEmbeddingRuntimeConfig(),
+    prepareMemoryEmbedding: (texts, inspectOnly) =>
+      mainState.rustHarness!.call('memory.prepareEmbedding', { texts, inspectOnly, includeIdentities: inspectOnly }),
     settingCatalog: {
       project: async () => {
         const result = await mainState.rustHarness!.call<Record<string, unknown>>('project.list', {})

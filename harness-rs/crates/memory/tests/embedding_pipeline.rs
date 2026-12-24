@@ -21,6 +21,7 @@ fn temp_dir() -> std::path::PathBuf {
 
 fn workspace_entry(id: &str, title: &str, summary: &str) -> WorkspaceMemoryEntry {
     WorkspaceMemoryEntry {
+        lifecycle: Default::default(),
         id: id.to_string(),
         scope_type: "user".into(),
         scope_id: "local-user".into(),

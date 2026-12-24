@@ -10,7 +10,7 @@ import { resolveProviderConfig } from './agent-context.js'
 import { startSelectedRustHarness } from './selected-execution-engine.js'
 import { t } from '../../../src/main/i18n/main-i18n.js'
 import {
-  buildModelOutputPreview,
+  memoryCompactionDiagnostic,
   chunkMemoryEntriesForAiCompaction,
   mergeMemoryCompactionPlans,
   parseMemoryCompactionPlan,
@@ -18,7 +18,6 @@ import {
 } from './memory-compaction-plan.js'
 
 export {
-  buildModelOutputPreview,
   chunkMemoryEntriesForAiCompaction,
   extractJsonObjectCandidate,
   mergeMemoryCompactionPlans,
@@ -75,6 +74,7 @@ function buildMemoryCompactionMessages (entries: MemoryEntry[], index: number, t
         '合并标准：同一 scope 且同一 type 下语义重复或高度近似的记忆。跨 scope 或跨 type 不要合并。',
         '置顶 pinned=true 的记忆受保护：不得放入 deleteIds，也不要合并或改写它们。',
         'updates 用来改写仍有价值但表达松散的记忆，让 title/summary 更短、更准确，不得改变原意。',
+        'title 最多 80 个字符，summary 最多 420 个字符，details 最多 1200 个字符，tags 最多 12 个且每个不超过 40 个字符。',
         '输出严格 JSON，不要 Markdown，不要解释。格式：',
         '{"deleteIds":["id"],"mergeGroups":[{"ids":["id1","id2"],"targetId":"id1","title":"短标题","summary":"合并后的完整事实","details":"可选详情","tags":["tag"]}],"updates":[{"id":"id","title":"短标题","summary":"整理后的事实","details":"可选详情","tags":["tag"],"importance":0.8,"confidence":0.8}]}'
       ].join('\n')
@@ -121,8 +121,8 @@ async function requestMemoryCompactionPlanChunkWithEngine (engine: AIExecutionEn
 async function withSingleRetry (request: () => Promise<MemoryCompactionPlan>, index: number, total: number): Promise<MemoryCompactionPlan> {
   try {
     return await request()
-  } catch (firstError) {
-    console.warn(`[memory-compaction] Batch ${index + 1}/${total} failed once, retrying:`, firstError instanceof Error ? firstError.message : firstError)
+  } catch {
+    console.warn(`[memory-compaction] Batch ${index + 1}/${total} failed once, retrying.`)
     return await request()
   }
 }
@@ -186,12 +186,8 @@ export async function runMemoryCompactionWithStatus (selection?: MemoryCompactio
     const rustHarness = await startSelectedRustHarness()
     const rustClient = rustHarness ? mainState.rustHarness : null
     if (!rustClient) throw new Error('Rust harness is required for memory compaction.')
-    const entries = await rustClient.listMemory({ limit: 50000 })
-    // Design §12 M2: user-scope facts never enter the AI compaction input;
-    // the Rust write-side guard is the boundary, this only reduces risk.
-    // Manual deletes and explicit forgetting use separate entry points and
-    // stay unaffected.
-    const planEntries = entries.filter(entry => entry.scopeType !== 'user')
+    // The Rust store owns both eligibility for model input and the write guard.
+    const entries = await rustClient.listMemory({ limit: 50000, forCompaction: true })
     // The plan builder may still use the Rust harness as its analysis-model
     // backend; that is a chat-model role and independent of memory ownership.
     const analysisEngine = await startSelectedRustHarness()
@@ -205,7 +201,7 @@ export async function runMemoryCompactionWithStatus (selection?: MemoryCompactio
       completedChunks: 0
     })
 
-    const plan = await buildMemoryCompactionPlanWithAi(planEntries, analysisEngine, selection, (progress) => {
+    const plan = await buildMemoryCompactionPlanWithAi(entries, analysisEngine, selection, (progress) => {
       updateMemoryCompactionStatus({
         id: taskId,
         status: 'running',
@@ -242,7 +238,7 @@ export async function runMemoryCompactionWithStatus (selection?: MemoryCompactio
     })
     return result
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = memoryCompactionDiagnostic(error)
     updateMemoryCompactionStatus({
       id: taskId,
       status: 'failed',
@@ -251,7 +247,7 @@ export async function runMemoryCompactionWithStatus (selection?: MemoryCompactio
       finishedAt: new Date().toISOString(),
       error: message
     })
-    throw error
+    throw new Error(message)
   } finally {
     mainState.activeMemoryCompactionPromise = null
   }

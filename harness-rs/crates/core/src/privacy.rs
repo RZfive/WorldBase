@@ -14,8 +14,11 @@ use worldbase_providers::{
 
 const PLACEHOLDER_GUIDANCE: &str = "Copy each [WB_…] placeholder from this request verbatim, \
 including brackets, case and digits, in replies and local file paths (root_path, file_path, cwd). \
+For local memory_search.query, copy contact placeholders from this request exactly. \
 The client restores these locally. Never guess, shorten, or replace them with generic masks. \
 Use cwd and relative paths instead of embedding placeholders in shell commands.\n\n";
+
+const UNRESOLVED_MEMORY: &str = "This memory identifier cannot be verified. Use an exact contact placeholder from this request or ask for clarification. Do not guess or browse other records.";
 
 const UNRESOLVED_PATH: &str = "This path contains an invalid placeholder. Do not reuse it. \
 Use relative paths in the selected folder or a verified cwd for run_shell_command. \
@@ -146,6 +149,8 @@ pub(crate) fn path_correction(message: &LlmMessage) -> Option<LlmMessage> {
 struct GuardedProvider {
     store: Arc<Store>,
     inner: Arc<dyn Provider>,
+    // Fallback for temporary sessions without a conversation in the store.
+    redaction_key: uuid::Uuid,
 }
 
 // Report the first text field containing the literal marker, without keeping
@@ -204,6 +209,7 @@ impl Hub {
         Arc::new(GuardedProvider {
             store: self.store.clone(),
             inner,
+            redaction_key: uuid::Uuid::new_v4(),
         })
     }
 }
@@ -227,26 +233,28 @@ impl Provider for GuardedProvider {
     ) -> Result<ChunkStream> {
         // A long-running agent can reuse a provider across multiple tool turns.
         let mut system = system.map(std::borrow::Cow::Borrowed);
-        let restore = self.store.redact_outbound("chat", |mask| {
-            if let Some(system) = &mut system {
-                mask.mask(system.to_mut());
-            }
-            if let Some(tail) = &mut options.dynamic_system_suffix {
-                mask.mask(tail);
-            }
-            for message in &mut messages {
-                redact_message(mask, message);
-            }
-            for tool in &mut tools {
-                mask.mask(&mut tool.description);
-                mask.schema(&mut tool.input_schema);
-            }
-            ensure!(
-                !options.require_unmodified_input || !mask.changed(),
-                "Redacted evidence requires manual approval"
-            );
-            Ok(())
-        })?;
+        let restore =
+            self.store
+                .redact_chat(&self.redaction_key, options.session_id.as_deref(), |mask| {
+                    if let Some(system) = &mut system {
+                        mask.mask(system.to_mut());
+                    }
+                    if let Some(tail) = &mut options.dynamic_system_suffix {
+                        mask.mask(tail);
+                    }
+                    for message in &mut messages {
+                        redact_message(mask, message);
+                    }
+                    for tool in &mut tools {
+                        mask.mask(&mut tool.description);
+                        mask.schema(&mut tool.input_schema);
+                    }
+                    ensure!(
+                        !options.require_unmodified_input || !mask.changed(),
+                        "Redacted evidence requires manual approval"
+                    );
+                    Ok(())
+                })?;
         if restore.is_some() {
             // Leave the dynamic suffix at the end for providers that cache the prefix.
             system
@@ -328,6 +336,12 @@ fn restore_tool(restore: &Restorer, name: &str, input: &mut Value) -> bool {
             Value::Array(items) => items.iter_mut().all(|item| path(restore, item)),
             _ => true,
         }
+    }
+    if name == "memory_search" {
+        return match input.get_mut("query") {
+            Some(Value::String(query)) => restore.restore_memory_query(query),
+            _ => false,
+        };
     }
     if masked_command(name, input) {
         return false;
@@ -412,9 +426,16 @@ fn restore_completed(
             } if input_error.is_none() => {
                 if !restore_tool(restore, name, input) {
                     // Never publish a partial expansion or forward it to a host.
-                    tracing::warn!(tool = %name, local_substitutions, prior_mask, "blocked unresolved path in provider tool call");
+                    tracing::warn!(tool = %name, local_substitutions, prior_mask, "blocked unresolved placeholder in provider tool call");
                     *input = serde_json::json!({});
-                    *input_error = Some(UNRESOLVED_PATH.into());
+                    *input_error = Some(
+                        if name == "memory_search" {
+                            UNRESOLVED_MEMORY
+                        } else {
+                            UNRESOLVED_PATH
+                        }
+                        .into(),
+                    );
                 }
             }
             // Signed thoughts, malformed calls, protocol IDs and URLs stay opaque.
@@ -627,6 +648,31 @@ mod tests {
             }],
         };
         assert_eq!(literal_mask_location(None, None, &[call]), "tool_args");
+    }
+
+    #[test]
+    fn memory_search_has_no_authority_to_expand_credentials_or_modify_external_tools() {
+        let mut mask = Redactor::for_chat();
+        let mut value = "password=private-test-value".to_owned();
+        let mut email = "a@example.org".to_owned();
+        mask.mask(&mut value);
+        mask.mask(&mut email);
+        let restore = mask.into_restorer().unwrap();
+        for query in [
+            value,
+            format!("https://example.org/{}", email),
+            format!("{} [REDACTED_phone]", email),
+            format!("prefix{}", email),
+        ] {
+            let mut input = json!({"query":query});
+            assert!(!restore_tool(&restore, "memory_search", &mut input));
+            assert_eq!(input["query"], query);
+        }
+        for name in ["memory_add", "mcp_call", "mcp__other__memory_search"] {
+            let mut input = json!({"query":email,"content":email});
+            assert!(restore_tool(&restore, name, &mut input));
+            assert_eq!(input, json!({"query":email,"content":email}));
+        }
     }
 
     #[test]

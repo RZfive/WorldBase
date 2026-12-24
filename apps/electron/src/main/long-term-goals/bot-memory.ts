@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type {
   BotMemoryStats, LongTermGoalDefinition as Goal, LongTermGoalMemoryEntry as Memory
 } from '../../shared/long-term-goal-types.js'
-import { cosineSimilarity } from './bot-memory-embedding.js'
+import { cosineSimilarity, prepareBotMemoryInputs, type PrepareBotMemoryEmbedding } from './bot-memory-embedding.js'
 
 export const MEMORY_LIMITS = {
   entries: 256,
@@ -42,6 +42,13 @@ const weight: Record<Memory['kind'], number> = {
 const labels: Record<Memory['kind'], string> = {
   decision: '历史决定', skill: '方法', artifact: '产物', achievement: '成果', blocker: '曾遇阻',
   plan: '计划', progress_summary: '进展', daily_review: '复盘', execution_brief: '', goal_profile: ''
+}
+
+// Synchronous fallback for offline reads. Keep this grammar aligned with
+// worldbase_privacy::has_unresolved_mask. Never revive an old chat alias.
+const unresolvedMask = /\[(?:WB_(?:[a-z]+(?:_|\])|\.|…)|REDACTED(?:\]|_))|\bWB_[a-z]+_[0-9a-f]{16}_\d+/i
+function hasBrokenReference (entry: Memory): boolean {
+  return unresolvedMask.test(entry.title) || unresolvedMask.test(entry.content)
 }
 
 function compact (text: string): string {
@@ -121,6 +128,7 @@ const MERGE_MIN_AGE_MS = 7 * 86400000
 const MERGE_EXCLUDED_KINDS = new Set<Memory['kind']>(['decision', 'skill', 'achievement', 'artifact'])
 
 export function remember (entries: Memory[], input: Memory): void {
+  if (hasBrokenReference(input)) return
   const next = canonical(input)
   const slot = sameSlot(next)
   const index = entries.findIndex(item => item.goalId === next.goalId && item.kind === next.kind &&
@@ -222,7 +230,7 @@ export function curateMemory (goal: Goal, entries: Memory[], now = Date.now(), o
     ...(goal.lastEvidence || []), ...goal.nextTasks.map(task => task.title)].map(value => compact(value || '')))
   const selectedIds: string[] = []
   let context = ''
-  for (const item of diversify(memories.filter(entry => !live.has(compact(entry.content))))) {
+  for (const item of diversify(memories.filter(entry => !hasBrokenReference(entry) && !live.has(compact(entry.content))))) {
     const candidate = context ? context + '\n' + line(item) : line(item)
     if (Buffer.byteLength(candidate) > MEMORY_LIMITS.context) continue
     selectedIds.push(item.id)
@@ -238,9 +246,41 @@ export function curateMemory (goal: Goal, entries: Memory[], now = Date.now(), o
   }
 }
 
+/** A masked contact has no unique vector. Match original values locally, never a shared domain or token. */
+export async function searchExactBotMemory (
+  entries: Memory[], goalId: string, selected: string[], query: string,
+  prepare?: PrepareBotMemoryEmbedding
+): Promise<string[] | undefined> {
+  if (unresolvedMask.test(query)) return []
+  const candidates = entries.filter(entry => !hasBrokenReference(entry) && entry.goalId === goalId && !selected.includes(entry.id) &&
+    entry.kind !== 'goal_profile' && entry.kind !== 'execution_brief')
+  // Group numbers are local to this single Rust inspection. The original
+  // query has no model prefix, so the prefix can never be a lookup target.
+  const texts = [query, ...candidates.map(entry => entry.title + '\n' + entry.content)]
+  const checked = prepare ? await prepareBotMemoryInputs(prepare, texts, true) : undefined
+  if (checked && !checked.protected[0]) return undefined
+  const groups = checked?.identityGroups
+  const wanted = new Set(groups?.[0])
+  if (wanted.size > 32 || !query.trim()) return []
+  const matches: string[] = []
+  for (const [index, entry] of candidates.entries()) {
+    const found = groups?.[index + 1] ?? []
+    if (!wanted.size) {
+      // No confirmed identifiers (including credentials or legacy aliases).
+      // If the privacy engine is unavailable, require an exact field match.
+      if (found.length || !(prepare ? texts[index + 1].includes(query) : entry.title === query || entry.content === query)) continue
+    } else if (!found.length || found.some(id => !wanted.has(id))) continue
+    matches.push(clipBytes(line(entry), 512))
+    if (matches.length === 3) break
+  }
+  return matches
+}
+
 export function searchMemory (
   entries: Memory[], goalId: string, selected: string[], text: string, options?: MemorySearchOptions
 ): string[] {
+  if (unresolvedMask.test(text)) return []
+  entries = entries.filter(entry => !hasBrokenReference(entry))
   const semantic = semanticContext(options)
   const query = terms(clipBytes(text, 256))
   if (!semantic) {
@@ -267,7 +307,7 @@ export function searchMemory (
 }
 
 export function organizationBatch (entries: Memory[]): Memory[] {
-  return fitEntries(entries.filter(item => item.kind !== 'decision')
+  return fitEntries(entries.filter(item => item.kind !== 'decision' && !hasBrokenReference(item))
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt)), MEMORY_LIMITS.organization)
 }
 

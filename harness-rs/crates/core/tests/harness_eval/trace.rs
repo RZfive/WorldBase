@@ -97,7 +97,7 @@ pub fn chunk(trace: &Trace, index: usize, chunk: &StreamChunk, fixtures: &[&str]
     };
     let mut rows = trace.lock().unwrap();
     let row = &mut rows[index];
-    row["input"] = json!(usage.input_tokens);
+    row["input"] = json!(usage.total_input_tokens());
     row["output"] = json!(usage.output_tokens);
     row["cached_input"] = json!(usage.cache_read_tokens);
     let mut actions = Vec::new();

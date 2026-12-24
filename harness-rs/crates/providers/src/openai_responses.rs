@@ -8,9 +8,10 @@
 //!   `response.function_call_arguments.delta`、`response.completed` 等
 
 use super::sse::SseParser;
+use super::usage::UsageAccumulator;
 use super::{
     ChatOptions, ChunkStream, ContentBlock, LlmMessage, LlmRole, LlmTool, OpenAiMessagePhase,
-    Provider, StreamChunk, TokenUsage,
+    Provider, StreamChunk,
 };
 use anyhow::{bail, Context, Result};
 #[cfg(test)]
@@ -769,9 +770,7 @@ impl Provider for OpenAIResponsesProvider {
             parser: SseParser,
             messages: ResponseMessages,
             tool_calls: Vec<CallAcc>,
-            input_tokens: u64,
-            output_tokens: u64,
-            cache_read_tokens: u64,
+            usage: UsageAccumulator,
             stop_reason: String,
             finished: bool,
             queue: VecDeque<Result<StreamChunk>>,
@@ -827,13 +826,7 @@ impl Provider for OpenAIResponsesProvider {
                         role: LlmRole::Assistant,
                         content: blocks,
                     },
-                    usage: TokenUsage {
-                        input_tokens: self.input_tokens,
-                        output_tokens: self.output_tokens,
-                        cache_read_tokens: self.cache_read_tokens,
-                        cache_creation_tokens: 0,
-                        input_includes_cache_read: true,
-                    },
+                    usage: self.usage.finish(),
                 }));
                 self.finished = true;
             }
@@ -954,21 +947,7 @@ impl Provider for OpenAIResponsesProvider {
                         } else {
                             None
                         };
-                        if let Some(usage) = response["usage"].as_object() {
-                            self.input_tokens = usage
-                                .get("input_tokens")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(self.input_tokens);
-                            self.output_tokens = usage
-                                .get("output_tokens")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(self.output_tokens);
-                            self.cache_read_tokens = usage
-                                .get("input_tokens_details")
-                                .and_then(|details| details.get("cached_tokens"))
-                                .and_then(Value::as_u64)
-                                .unwrap_or(self.cache_read_tokens);
-                        }
+                        self.usage.observe_openai(&response["usage"]);
                         if event == "response.incomplete" {
                             self.stop_reason =
                                 match response["incomplete_details"]["reason"].as_str() {
@@ -1013,9 +992,7 @@ impl Provider for OpenAIResponsesProvider {
             parser: SseParser::new(),
             messages: ResponseMessages::default(),
             tool_calls: Vec::new(),
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_read_tokens: 0,
+            usage: UsageAccumulator::openai(),
             stop_reason: String::new(),
             finished: false,
             queue: VecDeque::new(),

@@ -188,6 +188,7 @@ pub async fn dispatch(
             Ok(json!({ "id": id }))
         }
         MEMORY_COMPACT_STATUS => memory_compact_status(hub),
+        MEMORY_PREPARE_EMBEDDING => memory_prepare_embedding(hub, params),
         MEMORY_CONFIGURE_EMBEDDING => memory_configure_embedding(hub, params).await,
         MEMORY_INDEX_STATUS => hub.memory_queue.index_status().await.map_err(internal),
 
@@ -2069,17 +2070,69 @@ fn memory_delete(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     }
 }
 
+/// Trusted desktop host only. Never return the redaction map or known secrets.
+fn memory_prepare_embedding(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let raw = params
+        .get("texts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| params_err("texts must be an array of strings"))?;
+    // One local pass over the bounded Bot corpus and its query. Remote
+    // providers still receive smaller batches after protection.
+    if raw.len() > 257
+        || raw
+            .iter()
+            .map(|v| v.as_str().map_or(0, str::len))
+            .sum::<usize>()
+            > 4 * 1024 * 1024
+    {
+        return Err(params_err("embedding batch too large"));
+    }
+    let mut texts = raw
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| params_err("invalid embedding input"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let inspect = params.get("inspectOnly") == Some(&Value::Bool(true));
+    let protected = if inspect {
+        hub.store.inspect_embedding_inputs(&mut texts)
+    } else {
+        hub.store.protect_embedding_inputs(&mut texts)
+    }
+    .map_err(internal)?;
+    let mut result = json!({ "texts": texts, "protected": protected });
+    if inspect && params.get("includeIdentities") == Some(&Value::Bool(true)) {
+        result["identityGroups"] = json!(worldbase_memory::IdentityQuery::group_batch(
+            raw.iter().filter_map(Value::as_str)
+        ));
+    }
+    Ok(result)
+}
+
 fn memory_list(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     if !params.is_object() {
         return Err(params_err("memory.list params must be an object"));
     }
+    let compact = params.get("forCompaction") == Some(&Value::Bool(true));
     let options: WorkspaceMemorySearchOptions =
         serde_json::from_value(params).map_err(|error| params_err(error.to_string()))?;
-    let entries = hub
+    let mut entries = hub
         .store
         .search_workspace_memories(&options)
         .map_err(internal)?;
-    Ok(json!({ "entries": entries }))
+    if compact {
+        hub.store.retain_compaction_candidates(&mut entries);
+        return Ok(json!({ "entries": entries, "forCompaction": true }));
+    }
+    let mut catalog = json!({ "entries": entries });
+    for (index, entry) in entries.iter().enumerate() {
+        if worldbase_memory::memory_needs_repair(entry) {
+            catalog["entries"][index]["needsRepair"] = Value::Bool(true);
+        }
+    }
+    Ok(catalog)
 }
 
 fn memory_save(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
@@ -2102,7 +2155,12 @@ fn memory_save(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     if entry.summary.trim().is_empty() {
         return Err(params_err("memory summary is required"));
     }
-    let saved = hub.store.save_workspace_memory(&entry).map_err(internal)?;
+    let expected = (!entry.id.trim().is_empty() && !entry.updated_at.is_empty())
+        .then_some(entry.updated_at.as_str());
+    let saved = hub
+        .store
+        .edit_workspace_memory(&entry, expected)
+        .map_err(internal)?;
     Ok(json!({ "entry": saved }))
 }
 

@@ -1,6 +1,7 @@
 //! Anthropic Messages API 流式 provider。
 
 use super::sse::SseParser;
+use super::usage::UsageAccumulator;
 use super::{
     ChatOptions, ChunkStream, ContentBlock, LlmMessage, LlmRole, LlmTool, Provider, StreamChunk,
 };
@@ -406,10 +407,7 @@ struct StreamState {
     blocks: BTreeMap<usize, BlockAcc>,
     queue: VecDeque<Result<StreamChunk>>,
     stop_reason: String,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
-    cache_creation_tokens: u64,
+    usage: UsageAccumulator,
     finished: bool,
 }
 
@@ -503,13 +501,7 @@ impl StreamState {
                 role: LlmRole::Assistant,
                 content,
             },
-            usage: super::TokenUsage {
-                input_tokens: self.input_tokens,
-                output_tokens: self.output_tokens,
-                cache_read_tokens: self.cache_read_tokens,
-                cache_creation_tokens: self.cache_creation_tokens,
-                input_includes_cache_read: false,
-            },
+            usage: self.usage.finish(),
         }));
         self.finished = true;
     }
@@ -613,43 +605,13 @@ impl StreamState {
                 }
             }
             "message_start" => {
-                self.input_tokens = payload["message"]["usage"]["input_tokens"]
-                    .as_u64()
-                    .unwrap_or(0);
-                self.cache_read_tokens = payload["message"]["usage"]["cache_read_input_tokens"]
-                    .as_u64()
-                    .unwrap_or(0);
-                self.cache_creation_tokens = payload["message"]["usage"]
-                    ["cache_creation_input_tokens"]
-                    .as_u64()
-                    .unwrap_or(0);
+                self.usage.observe_anthropic(&payload["message"]["usage"]);
             }
             "message_delta" => {
                 if let Some(reason) = payload["delta"]["stop_reason"].as_str() {
                     self.stop_reason = reason.to_string();
                 }
-                self.output_tokens = payload["usage"]["output_tokens"]
-                    .as_u64()
-                    .unwrap_or(self.output_tokens);
-                // Anthropic-compatible relays (e.g. Zhipu bigmodel) tokenize the
-                // prompt lazily: message_start reports zeros and the real input
-                // and cache token counts only arrive in the final message_delta.
-                // The >0 guard keeps a zero delta from clobbering message_start.
-                if let Some(input) = payload["usage"]["input_tokens"].as_u64().filter(|v| *v > 0) {
-                    self.input_tokens = input;
-                }
-                if let Some(cache_read) = payload["usage"]["cache_read_input_tokens"]
-                    .as_u64()
-                    .filter(|v| *v > 0)
-                {
-                    self.cache_read_tokens = cache_read;
-                }
-                if let Some(cache_creation) = payload["usage"]["cache_creation_input_tokens"]
-                    .as_u64()
-                    .filter(|v| *v > 0)
-                {
-                    self.cache_creation_tokens = cache_creation;
-                }
+                self.usage.observe_anthropic(&payload["usage"]);
             }
             "message_stop" => {
                 self.finish();
@@ -714,10 +676,7 @@ impl Provider for AnthropicProvider {
             blocks: BTreeMap::new(),
             queue: VecDeque::new(),
             stop_reason: "end_turn".into(),
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_read_tokens: 0,
-            cache_creation_tokens: 0,
+            usage: UsageAccumulator::default(),
             finished: false,
         };
 

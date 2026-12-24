@@ -54,14 +54,15 @@ impl Tool for MemoryAddTool {
         true
     }
     fn description(&self) -> &str {
-        "把值得长期记住的信息写入用户的共享记忆库（跨对话保留，之后可用 memory_search 检索）。适合记录用户明确表达的偏好、项目约定、重要事实；琐碎或临时内容不要写入。"
+        "保存用户明确要求长期记录的事实。个人偏好选 user，项目约定必须选 project，助手专属规则选 agent。没有对应权限时不要改存其他范围。不要保存临时要求、推测、敏感信息或工具输出。"
     }
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
                 "content": { "type": "string", "description": "要记住的完整事实，一句话说清" },
-                "tags": { "type": "array", "items": { "type": "string" } }
+                "tags": { "type": "array", "items": { "type": "string" } },
+                "scope": { "type": "string", "enum":["user","project","agent"],"description":"默认 user。项目约定用 project，助手专属规则用 agent。" }
             },
             "required": ["content"]
         })
@@ -73,39 +74,55 @@ impl Tool for MemoryAddTool {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| anyhow::anyhow!("missing required string parameter: content"))?
             .to_string();
-        // Use the run's resolved user scope so writes land in the same scope
-        // that this agent is allowed to read. Falling back to local-user here
-        // would make memories silently invisible when the host uses another
-        // local account ID.
-        let user_scope = services
+        // The model may select a scope kind, never supply another user's ID.
+        let kind = match input.get("scope") {
+            None => "user",
+            Some(value) => value
+                .as_str()
+                .filter(|kind| matches!(*kind, "user" | "agent" | "project"))
+                .ok_or_else(|| anyhow::anyhow!("invalid memory scope"))?,
+        };
+        if kind != "user" {
+            anyhow::ensure!(
+                !services.memory_scopes.iter().any(|scope| matches!(
+                    scope.scope_type.as_str(),
+                    "channel" | "group"
+                ) || (scope.scope_type == "user"
+                    && scope.scope_id.starts_with("im-"))),
+                "shared channel runs cannot save private project or agent notes"
+            );
+        }
+        let mut authorized = services
             .memory_scopes
             .iter()
-            .find(|scope| scope.scope_type == "user" && !scope.scope_id.trim().is_empty())
-            .ok_or_else(|| anyhow::anyhow!("user memory scope is not enabled for this run"))?;
+            .filter(|scope| scope.scope_type == kind && !scope.scope_id.trim().is_empty());
+        let scope = authorized
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("{kind} memory scope is not enabled for this run"))?;
+        anyhow::ensure!(authorized.next().is_none(), "ambiguous memory scope");
         let now = worldbase_protocol::event::now_rfc3339();
         let stream_id = services.current_stream.lock().unwrap().clone();
-        let saved = services
-            .store
-            .save_workspace_memory(&WorkspaceMemoryEntry {
-                id: String::new(),
-                scope_type: user_scope.scope_type.clone(),
-                scope_id: user_scope.scope_id.clone(),
-                memory_type: "knowledge".into(),
-                title: derive_memory_title(&content),
-                summary: content,
-                details: None,
-                tags: parse_tags(&input),
-                source_conversation_id: services.conversation_id.clone(),
-                source_session_id: Some(stream_id),
-                source_message_ids: Vec::new(),
-                source_text: None,
-                importance: 0.5,
-                confidence: 0.5,
-                pinned: false,
-                last_used_at: None,
-                created_at: now.clone(),
-                updated_at: now,
-            })?;
+        let saved = services.store.save_tool_memory(&WorkspaceMemoryEntry {
+            lifecycle: Default::default(),
+            id: String::new(),
+            scope_type: scope.scope_type.clone(),
+            scope_id: scope.scope_id.clone(),
+            memory_type: "knowledge".into(),
+            title: derive_memory_title(&content),
+            summary: content,
+            details: None,
+            tags: parse_tags(&input),
+            source_conversation_id: services.conversation_id.clone(),
+            source_session_id: Some(stream_id),
+            source_message_ids: Vec::new(),
+            source_text: None,
+            importance: 0.5,
+            confidence: 0.5,
+            pinned: false,
+            last_used_at: None,
+            created_at: now.clone(),
+            updated_at: now,
+        })?;
         Ok(json!({ "id": saved.id, "stored": true }))
     }
 }
@@ -121,7 +138,7 @@ impl Tool for MemorySearchTool {
         true
     }
     fn description(&self) -> &str {
-        "从应用内共享记忆库检索用户偏好、项目知识和历史对话中保存的事实；不依赖 MCP 记忆服务器。当用户问“你还记得什么 / 还记得吗 / 我的偏好是什么”，或回答需要过往信息而上下文中没有时，应主动调用本工具。若关键词无命中，可传空 query 浏览当前授权范围内的重要记忆；工具会在关键词无命中时自动尝试此回退。"
+        "从应用内共享记忆库检索用户偏好、项目知识和历史对话中保存的事实；不依赖 MCP 记忆服务器。当用户问“你还记得什么 / 还记得吗 / 我的偏好是什么”，或回答需要过往信息而上下文中没有时，应主动调用本工具。无相关证据时请明确说明未知。仅用户要求浏览时传空 query。"
     }
     fn input_schema(&self) -> Value {
         json!({
@@ -134,7 +151,10 @@ impl Tool for MemorySearchTool {
         })
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        let query = input["query"].as_str().unwrap_or("").trim();
+        let query = input["query"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("missing required string parameter: query"))?
+            .trim();
         let limit = input["limit"]
             .as_u64()
             .unwrap_or(DEFAULT_SEARCH_LIMIT)
@@ -156,6 +176,11 @@ impl Tool for MemorySearchTool {
                 "message": "No memory scopes are enabled for this run. This is a scope policy, not a missing MCP memory server."
             }));
         }
+        let identity = worldbase_memory::IdentityQuery::new(query);
+        anyhow::ensure!(
+            !identity.blocked(),
+            "Unresolved memory identifier. Ask for clarification instead of guessing or browsing."
+        );
         let mut merged =
             services
                 .store
@@ -171,7 +196,9 @@ impl Tool for MemorySearchTool {
         let keyword_hits = merged.len();
         let mut semantic_hits = 0;
         let mut semantic_state = "disabled";
-        if !query.is_empty() {
+        if identity.local_only() {
+            semantic_state = "local_exact";
+        } else if !query.is_empty() {
             if let Some(queue) = &services.memory_queue {
                 if let Some(config) = queue.config().await {
                     semantic_state = "index_not_ready";
@@ -184,17 +211,21 @@ impl Tool for MemorySearchTool {
                             .iter()
                             .map(|scope| format!("{}:{}", scope.scope_type, scope.scope_id))
                             .collect::<Vec<_>>();
-                        match services
-                            .store
-                            .recall_semantic_entries(
-                                &*queue.provider_for(&config),
-                                &generation.id,
-                                query,
-                                &scope_keys,
-                                limit as usize,
-                            )
+                        match queue
+                            .provider_for(&config)
+                            .embed_query(query)
                             .await
-                        {
+                            .and_then(|vector| {
+                                services.store.recall_prompt_entries_with_vector(
+                                    &generation.id,
+                                    &vector,
+                                    &scope_keys,
+                                    limit as usize,
+                                )
+                            }) {
+                            Ok(_) if !queue.is_current_config(&config).await => {
+                                semantic_state = "index_not_ready";
+                            }
                             Ok(semantic) => {
                                 semantic_state = "searched";
                                 semantic_hits = semantic.len();
@@ -215,27 +246,12 @@ impl Tool for MemorySearchTool {
             }
         }
 
-        // Chinese and other unspaced queries often do not overlap the FTS
-        // tokenizer's terms even when useful memories exist. If exact keyword
-        // and semantic recall both miss, return a small, scope-filtered set of
-        // recent/high-importance memories for the model to inspect rather than
-        // letting it conclude that no memory store is configured.
+        // A miss must not send unrelated personal facts to the provider.
+        // Explicit browsing remains available with an empty query.
         let search_mode = if query.is_empty() {
             "browse"
         } else if merged.is_empty() {
-            merged = services
-                .store
-                .recall_workspace_memories(&WorkspaceMemorySearchOptions {
-                    query: None,
-                    scopes: scopes.clone(),
-                    memory_types: Vec::new(),
-                    limit: Some(limit),
-                })?;
-            if merged.is_empty() {
-                "no_hits"
-            } else {
-                "browse_fallback"
-            }
+            "no_hits"
         } else if semantic_hits > 0 && keyword_hits > 0 {
             "hybrid"
         } else if semantic_hits > 0 {
@@ -245,24 +261,38 @@ impl Tool for MemorySearchTool {
         };
         merged.truncate(limit as usize);
 
+        let mut hits = Vec::new();
+        let mut used = Vec::new();
+        let mut remaining = 24 * 1024;
+        for entry in &merged {
+            let mut hit = json!({
+                "id": entry.id, "type": entry.memory_type,
+                "scope": format!("{}/{}",entry.scope_type,entry.scope_id),
+                "title": entry.title, "summary": entry.summary, "details": entry.details,
+                "source_text": entry.source_text, "source_conversation_id": entry.source_conversation_id,
+                "tags": entry.tags, "pinned": entry.pinned, "updated_at":entry.updated_at,
+                "origin":entry.lifecycle.origin,
+            });
+            if identity.local_only() {
+                hit["matched_query_identifiers"] = json!(identity.matched_terms(entry));
+            }
+            let bytes = serde_json::to_vec(&hit)?.len() + 1;
+            if bytes > remaining {
+                continue;
+            }
+            remaining -= bytes;
+            hits.push(hit);
+            used.push(entry.id.clone());
+        }
+        let _ = services.store.mark_memory_used(&used);
         Ok(json!({
             "search_mode": search_mode,
             "semantic_state": semantic_state,
             "keyword_hits": keyword_hits,
             "semantic_hits": semantic_hits,
             "message": "Search results are evidence, not a complete inventory. No hits does not prove that a user preference does not exist.",
-            "hits": merged.iter().map(|entry| json!({
-                "id": entry.id,
-                "type": entry.memory_type,
-                "scope": format!("{}/{}", entry.scope_type, entry.scope_id),
-                "title": entry.title,
-                "summary": entry.summary,
-                "details": entry.details,
-                "source_text": entry.source_text,
-                "source_conversation_id": entry.source_conversation_id,
-                "tags": entry.tags,
-                "pinned": entry.pinned,
-            })).collect::<Vec<_>>()
+            "truncated": hits.len() < merged.len(),
+            "hits": hits
         }))
     }
 }
@@ -323,6 +353,7 @@ mod tests {
 
     fn entry_fixture() -> WorkspaceMemoryEntry {
         WorkspaceMemoryEntry {
+            lifecycle: Default::default(),
             id: String::new(),
             scope_type: "user".into(),
             scope_id: "local-user".into(),
@@ -434,6 +465,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory_add_can_target_only_an_authorized_unambiguous_project() {
+        let store = std::sync::Arc::new(
+            worldbase_memory::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        );
+        let mut services = tool_services(
+            store.clone(),
+            vec![worldbase_protocol::types::MemorySearchScopeEntry {
+                scope_type: "user".into(),
+                scope_id: "local-user".into(),
+            }],
+        );
+        let input = json!({"scope":"project","content":"Use pnpm"});
+        assert!(MemoryAddTool
+            .execute(input.clone(), &services)
+            .await
+            .is_err());
+        let project = worldbase_protocol::types::MemorySearchScopeEntry {
+            scope_type: "project".into(),
+            scope_id: "first".into(),
+        };
+        services.memory_scopes.push(project.clone());
+        let result = MemoryAddTool
+            .execute(input.clone(), &services)
+            .await
+            .unwrap();
+        let saved = store
+            .get_workspace_memory(result["id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.scope_id, "first");
+        services
+            .memory_scopes
+            .push(worldbase_protocol::types::MemorySearchScopeEntry {
+                scope_id: "second".into(),
+                ..project
+            });
+        assert!(MemoryAddTool.execute(input, &services).await.is_err());
+        assert_eq!(store.list_workspace_memories(10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn memory_search_never_returns_another_turn_alongside_a_shared_preference() {
         let workspace = std::env::temp_dir().join(format!("wb-memory-{}", uuid::Uuid::new_v4()));
         let store = std::sync::Arc::new(
@@ -452,7 +524,20 @@ mod tests {
             }],
         );
         services.conversation_id = Some("b".into());
-        for query in ["深色", "", "unknown"] {
+        for input in [
+            json!({}),
+            json!({"query":null}),
+            json!({"query":"[REDACTED_email]"}),
+        ] {
+            assert!(MemorySearchTool.execute(input, &services).await.is_err());
+        }
+        let missed = MemorySearchTool
+            .execute(json!({"query":"unknown"}), &services)
+            .await
+            .unwrap();
+        assert_eq!(missed["search_mode"], "no_hits");
+        assert_eq!(missed["hits"], json!([]));
+        for query in ["深色", ""] {
             let result = MemorySearchTool
                 .execute(json!({ "query": query }), &services)
                 .await

@@ -604,6 +604,9 @@ test('semantic memory recall feeds execution prompts, get_context and vectors pe
     documentPrefix: 'doc: '
   }
   const embeddedInputs = []
+  let activeConfig = embeddingConfig
+  let privacyUnavailable = false
+  let disableDuringPreparation = false
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(String(url), 'http://embed.test/v1/embeddings')
     const body = JSON.parse(init.body)
@@ -624,8 +627,8 @@ test('semantic memory recall feeds execution prompts, get_context and vectors pe
   })
 
   const memoryUpdates = [
-    { kind: 'decision', title: '渠道选择', content: '仅从官方源头获取信息', importance: 0.2 },
-    { kind: 'decision', title: '邮件模板', content: '周报发送给团队', importance: 0.2 },
+    { kind: 'decision', title: '渠道选择', content: '仅从官方源头获取信息 alice@example.org', importance: 0.2 },
+    { kind: 'decision', title: '邮件模板', content: '周报发送给团队 bob@example.org', importance: 0.2 },
     ...Array.from({ length: 10 }, (_, index) => ({
       kind: 'decision',
       title: `资料条目 ${index}`,
@@ -650,6 +653,25 @@ test('semantic memory recall feeds execution prompts, get_context and vectors pe
       const context = await tool(options, 'long_term_goal_get_context')({ memory_query: '最近需要参考什么资料？' })
       assert.equal(context.kind, 'long_term_goal_memory_matches')
       contextMatches = context.memoryMatches
+      const requestsBefore = embeddedInputs.length
+      const recall = memory_query => tool(options, 'long_term_goal_get_context')({ memory_query })
+      const exact = await recall('周报发送 alice@example.org')
+      assert.equal(exact.memoryMatches.length, 1)
+      assert.match(exact.memoryMatches[0], /官方源头/)
+      activeConfig = undefined
+      assert.deepEqual(await recall('周报发送 alice@example.org'), exact)
+      activeConfig = { ...embeddingConfig, queryPrefix: 'alice@example.org ' }
+      const withPrefix = await recall('周报发送')
+      assert.equal(withPrefix.memoryMatches.length, 1)
+      assert.match(withPrefix.memoryMatches[0], /周报发送/)
+      activeConfig = embeddingConfig
+      privacyUnavailable = true
+      assert.deepEqual(await recall('周报发送'), withPrefix)
+      assert.deepEqual((await recall('周报发送 alice@example.org')).memoryMatches, [])
+      privacyUnavailable = false
+      disableDuringPreparation = true
+      assert.deepEqual(await recall('周报发送'), withPrefix)
+      assert.equal(embeddedInputs.length, requestsBefore)
       await tool(options, 'long_term_goal_record_run_result')(result({
         progressSummary: 'Used recalled note',
         evidence: ['official-source'],
@@ -659,7 +681,17 @@ test('semantic memory recall feeds execution prompts, get_context and vectors pe
     }
   ], {
     serviceOptions: {
-      resolveMemoryEmbedding: () => embeddingConfig
+      resolveMemoryEmbedding: () => activeConfig,
+      prepareMemoryEmbedding: async (texts, inspectOnly) => {
+        if (privacyUnavailable) throw new Error('private error')
+        if (!inspectOnly && disableDuringPreparation) activeConfig = undefined
+        return {
+          texts: texts.map(text => text.replace(/\w+@example\.org/g, '[EMAIL]')),
+          protected: texts.map(text => text.includes('@example.org')),
+          ...(inspectOnly ? { identityGroups: texts.map(text =>
+            (text.match(/\w+@example\.org/g) || []).map(id => id === 'alice@example.org' ? 1 : 2)) } : {})
+        }
+      }
     }
   })
   const goal = bot.saveGoal({ ...goalBase, title: '交付节奏', objective: '保持交付节奏' })
@@ -668,8 +700,11 @@ test('semantic memory recall feeds execution prompts, get_context and vectors pe
   assert.equal(embeddedInputs.length, 0)
   await run(goal.id)
   assert.ok(embeddedInputs.length >= 2)
-  assert.ok(embeddedInputs.some(batch => batch.length === 12 && batch.every(text => text.startsWith('doc: '))))
+  assert.ok(embeddedInputs.some(batch => batch.length === 13 && batch[0].startsWith('query: ') &&
+    batch.slice(1).every(text => text.startsWith('doc: '))))
   assert.ok(embeddedInputs.some(batch => batch.length === 1 && batch[0].startsWith('query: ')))
+  assert.ok(embeddedInputs.flat().every(text => !text.includes('@example.org')))
+  assert.equal(embeddedInputs.flat().filter(text => text.includes('[EMAIL]')).length, 2)
   assert.ok(contextMatches.some(item => item.includes('官方源头')))
   assert.ok(!contextMatches.some(item => item.includes('周报发送')))
   const stored = JSON.parse(fs.readFileSync(vectorStorePath, 'utf8'))

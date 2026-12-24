@@ -4,9 +4,10 @@
 pub mod history;
 
 use aho_corasick::{AhoCorasick, MatchKind};
-
+use hmac::{Hmac, Mac};
 use regex::{Captures, Regex};
 use serde_json::Value;
+use sha2::Sha256;
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
 pub const SETTING: &str = "privacy.redactionEnabled";
@@ -90,9 +91,63 @@ static TAG: LazyLock<Regex> = LazyLock::new(|| {
 // Also recognize generic masks supplied by a relay and damaged/old chat tags.
 // They have no trustworthy inverse and must never become filesystem targets.
 static PATH_MASK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\[(?:WB_(?:[a-z]+_|\.|…)|REDACTED(?:\]|_))|\bWB_[a-z]+_[0-9a-f]{16}_\d+")
-        .unwrap()
+    Regex::new(
+        r"(?i)\[(?:WB_(?:[a-z]+(?:_|\])|\.|…)|REDACTED(?:\]|_))|\bWB_[a-z]+_[0-9a-f]{16}_\d+",
+    )
+    .unwrap()
 });
+
+/// Generic masks, malformed aliases, or request tags that are still present
+/// after authorized restoration cannot identify a durable fact.
+pub fn has_unresolved_mask(text: &str) -> bool {
+    PATH_MASK.is_match(text)
+}
+
+/// Do not split a recognizable value before the chat redactor gets to see
+/// it. A fragment can leak information and cannot be resolved as a contact.
+pub fn memory_excerpt(text: &str, limit: usize) -> String {
+    let Some((cut, _)) = text.char_indices().nth(limit) else {
+        return text.to_owned();
+    };
+    let end = PATTERN
+        .find_iter(text)
+        .take_while(|m| m.start() < cut)
+        .find(|m| m.end() > cut)
+        .map_or(cut, |m| m.start());
+    format!("{}…", &text[..end])
+}
+
+#[test]
+fn memory_excerpt_avoids_partial_secrets_and_contacts() {
+    for field in ["a+ops@example.org", "+86 138-0013-8000", "password=private"] {
+        let original = format!("联系 {field} 后续");
+        for n in 1..field.len() {
+            assert_eq!(memory_excerpt(&original, 3 + n), "联系 …");
+        }
+        assert_eq!(
+            memory_excerpt(&original, 3 + field.len()),
+            format!("联系 {field}…")
+        );
+        assert_eq!(memory_excerpt(&original, 99), original);
+    }
+}
+
+/// Return only literal contact/identity fields present in this text. Do
+/// not make credentials, session keys, or the redaction history searchable.
+pub fn memory_identifiers(text: &str) -> Vec<String> {
+    if !text.contains('@') && text.bytes().filter(u8::is_ascii_digit).take(11).count() < 11 {
+        return Vec::new();
+    }
+    let mut mask = Redactor::default();
+    mask.mask(&mut text.to_owned());
+    let mut ids = mask
+        .hits()
+        .filter(|(field, _, _)| matches!(*field, "phone" | "email" | "idCard" | "bankCard"))
+        .map(|(_, value, _)| value.to_owned())
+        .collect::<Vec<_>>();
+    ids.reverse();
+    ids
+}
 
 /// Shell text is executable, so even a valid request alias must never be
 /// interpolated here. Look for a masked path component or a bare directory
@@ -160,15 +215,25 @@ struct Alias {
 #[derive(Default)]
 pub struct Redactor {
     substitutions: usize,
-    nonce: Option<String>,
+    chat_key: Option<Hmac<Sha256>>,
     secrets: Option<Secrets>,
     aliases: HashMap<String, Alias>,
 }
 
 impl Redactor {
     pub fn for_chat() -> Self {
+        Self::for_session(&uuid::Uuid::new_v4(), "")
+    }
+
+    // Only the local session key is stable. Derive tags from the actual
+    // value, not its position: a changed/compacted history must never cause a
+    // tag from an earlier request to expand to a different secret.
+    pub fn for_session(session_key: &uuid::Uuid, session: &str) -> Self {
+        let mut key = Hmac::<Sha256>::new_from_slice(session_key.as_bytes()).expect("HMAC key");
+        key.update(&(session.len() as u64).to_be_bytes());
+        key.update(session.as_bytes());
         Self {
-            nonce: Some(uuid::Uuid::new_v4().simple().to_string()),
+            chat_key: Some(key),
             ..Default::default()
         }
     }
@@ -187,8 +252,19 @@ impl Redactor {
                 order,
                 path,
                 field: field.to_string(),
-                tag: match &self.nonce {
-                    Some(nonce) => format!("[WB_{field}_{}_{order}]", &nonce[..16]),
+                tag: match &self.chat_key {
+                    Some(key) => {
+                        let mut mac = key.clone();
+                        mac.update(field.as_bytes());
+                        mac.update(&[0]);
+                        mac.update(value.as_bytes());
+                        let digest = mac.finalize().into_bytes();
+                        // Preserve the hex + decimal grammar used by both
+                        // clients, including their invalid-path guards.
+                        let prefix = u64::from_be_bytes(digest[..8].try_into().unwrap());
+                        let suffix = u32::from_be_bytes(digest[8..12].try_into().unwrap());
+                        format!("[WB_{field}_{prefix:016x}_{suffix}]")
+                    }
                     None => format!("[REDACTED_{field}]"),
                 },
             })
@@ -205,7 +281,7 @@ impl Redactor {
     }
 
     pub fn into_restorer(self) -> Option<Restorer> {
-        if self.nonce.is_none() || self.aliases.is_empty() {
+        if self.chat_key.is_none() || self.aliases.is_empty() {
             return None;
         }
         Some(Restorer(
@@ -492,6 +568,42 @@ impl Location {
 }
 
 impl Restorer {
+    /// Only the built-in, scoped memory search can resolve contacts locally.
+    /// No generic mask, credential, previous request tag or partial expansion
+    /// can become a lookup. Never guess the inverse of a redacted embedding.
+    pub fn restore_memory_query(&self, query: &mut String) -> bool {
+        if !has_unresolved_mask(query) {
+            return true;
+        }
+        let mut expected = Vec::new();
+        for tag in TAG.find_iter(query) {
+            let name = tag.as_str();
+            if !["[WB_email_", "[WB_phone_", "[WB_idCard_", "[WB_bankCard_"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                return false;
+            }
+            let Some(replacement) = self.0.get(name) else {
+                return false;
+            };
+            expected.push(replacement.value.as_str());
+        }
+        let restored = self.restore(query);
+        if expected.is_empty() || has_unresolved_mask(&restored) {
+            return false;
+        }
+        let ids = memory_identifiers(&restored);
+        if !expected
+            .iter()
+            .all(|value| ids.iter().any(|id| id == value))
+        {
+            return false;
+        }
+        *query = restored;
+        true
+    }
+
     /// Only replay aliases seen in path context. A token from a password
     /// assignment alone must not be usable as a model-chosen filename.
     pub fn restore_path(&self, path: &mut String) -> bool {

@@ -48,6 +48,7 @@ const content = ref<HTMLElement>()
 const nav = ref<InstanceType<typeof SettingsNavigation>>()
 const editor = ref<InstanceType<typeof AgentWorkspacePanel>>()
 const providers = ref<InstanceType<typeof ProviderPanel>>()
+const memory = ref<InstanceType<typeof MemorySettingsPanel>>()
 const mcp = ref<InstanceType<typeof MCPSettingsPanel>>()
 const initialServerId = ref('')
 const initialSkillId = ref('')
@@ -73,7 +74,7 @@ const editorSection = computed(() => {
 })
 
 function navigate ({ id, section }: SettingsDestination, fromSearch = false) {
-  if (id !== activeCategoryId.value && (editor.value?.canLeave() === false || providers.value?.canLeave() === false || mcp.value?.canLeave() === false)) return
+  if (id !== activeCategoryId.value && (editor.value?.canLeave() === false || providers.value?.canLeave() === false || mcp.value?.canLeave() === false || memory.value?.canLeave() === false)) return
   if (id !== 'skills') initialSkillId.value = ''
   if (id !== 'mcp') initialServerId.value = ''
   activeCategoryId.value = id
@@ -155,7 +156,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
       <SkillManager v-else-if="activeCategoryId === 'skills'" :initial-skill-id="initialSkillId"
         @open-mcp="id => { initialServerId = id; navigate({ id: 'mcp' }) }" />
       <PluginManager v-else-if="activeCategoryId === 'plugins'" @author-plugin="emit('authorPlugin', $event)" />
-      <MemorySettingsPanel v-else-if="activeCategoryId === 'memory'" />
+      <MemorySettingsPanel v-else-if="activeCategoryId === 'memory'" ref="memory" @navigate="id => navigate({ id })" />
       <AgentWorkspacePanel
         v-else-if="editorSection"
         :key="editorSection"

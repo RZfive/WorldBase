@@ -118,7 +118,10 @@ impl Store {
                 checkpoint.ledger_json,
                 checkpoint.first_kept_message_id,
                 checkpoint.last_summarized_message_id,
-                checkpoint.history_version,
+                // This is an opaque 64-bit history digest, not a counter.
+                // SQLite INTEGER is signed. Preserve all bits on both sides
+                // of the boundary and keep existing positive rows unchanged.
+                checkpoint.history_version as i64,
                 checkpoint.model_slug,
                 checkpoint.prompt_hash,
                 checkpoint.tool_catalog_version,
@@ -248,7 +251,7 @@ impl Store {
             ledger_json: row.get("ledger_json")?,
             first_kept_message_id: row.get("first_kept_message_id")?,
             last_summarized_message_id: row.get("last_summarized_message_id")?,
-            history_version: row.get("history_version")?,
+            history_version: row.get::<_, i64>("history_version")? as u64,
             model_slug: row.get("model_slug")?,
             prompt_hash: row.get("prompt_hash")?,
             tool_catalog_version: row.get("tool_catalog_version")?,
@@ -382,6 +385,40 @@ mod tests {
             })
             .unwrap();
         assert_eq!(row_count, 1);
+    }
+
+    #[test]
+    fn checkpoint_round_trips_full_width_history_hashes_as_sqlite_integers() {
+        let store = temp_store();
+        let conversation = store.create_conversation("history hash", None).unwrap();
+        let mut saved = checkpoint("history", &conversation.id, "2026-12-24T00:00:00Z");
+        for (digest, signed) in [
+            (42, 42),
+            (i64::MAX as u64, i64::MAX),
+            (1 << 63, i64::MIN),
+            (u64::MAX, -1),
+        ] {
+            saved.history_version = digest;
+            store.save_compaction_checkpoint(&saved).unwrap();
+            let stored: i64 = store
+                .conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT history_version FROM compaction_checkpoints WHERE id = ?1",
+                    [&saved.id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(stored, signed);
+            assert_eq!(
+                store
+                    .latest_compaction_checkpoint(&conversation.id)
+                    .unwrap()
+                    .unwrap(),
+                saved
+            );
+        }
     }
 
     #[test]

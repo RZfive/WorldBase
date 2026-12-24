@@ -1,839 +1,333 @@
 <script setup lang="ts">
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { fullInput, summarizeUsage, usageDates, usageTimeline, usageTotals, type UsageRecord } from '../../../shared/usage-stats'
+import { compactTokens, inputParts, rateLabel } from './usage-display'
+import UsageHeatmap from './UsageHeatmap.vue'
+import UsageTrend from './UsageTrend.vue'
+import UsageBreakdown from './UsageBreakdown.vue'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiButton from '../ui/button/Button.vue'
+import UiCheckbox from '../ui/checkbox/Checkbox.vue'
 import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
-import { cacheHitRate as calculateCacheHitRate, totalInputTokens } from '../../../main/settings/usage-store'
-
-/** 模型行 = 后端 UsageSummary.models 元素 + 前端补算的 cacheHitRate。 */
-interface ModelRow {
-  model: string
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheCreationTokens: number
-  uncachedInputTokens: number
-  callCount: number
-  cacheHitRate: number
-}
-interface ProviderGroup {
-  providerId: string
-  providerName: string
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheCreationTokens: number
-  uncachedInputTokens: number
-  callCount: number
-  cacheHitRate: number
-  models: ModelRow[]
-}
-/** 单时段用量（用于用量趋势折线图）。 */
-interface DailyRecord {
-  date: string
-  hourBucket: number
-  providerId: string
-  providerName: string
-  model: string
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheCreationTokens: number
-  inputIncludesCacheRead?: boolean
-  knownUncachedInputTokens?: number
-  callCount: number
-}
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle
+} from '../ui/alert-dialog'
 
 const { t, locale } = useI18n()
-
-const summaries = ref<ProviderGroup[]>([])
-const daily = ref<DailyRecord[]>([])
+const records = shallowRef<UsageRecord[]>([])
+const now = ref(new Date())
 const loading = ref(false)
 const error = ref('')
-const expandedProviders = ref<Set<string>>(new Set())
+const confirming = ref(false)
+const days = ref(7)
+const focusedDay = ref('')
+const selected = ref<string[]>([])
+const model = ref('')
 
-type RangePreset = 'today' | '7' | '30' | '90' | 'all'
-const rangePreset = ref<RangePreset>('7')
-
-/** 展示粒度：今天按小时、7 天按两小时桶、30/90/全部按天，避免点过密。 */
-const chartGranularity = computed<'hour' | 'twoHour' | 'day'>(() => {
-  if (rangePreset.value === 'today') return 'hour'
-  if (rangePreset.value === '7') return 'twoHour'
-  return 'day'
+// Use one snapshot. A call arriving between two IPC reads must never cause
+// different totals in the chart, headline and provider rows.
+const providers = computed(() => summarizeUsage(records.value))
+const providerLabel = computed(() => {
+  if (!selected.value.length) return t('settings.usage.allProviders')
+  if (selected.value.length === 1) return providers.value.find(p => p.providerId === selected.value[0])?.providerName
+  return t('settings.usage.selectedProviders', { count: selected.value.length })
 })
+const allowed = computed(() => providers.value.filter(p => !selected.value.length || selected.value.includes(p.providerId)))
+const models = computed(() => [...new Set(allowed.value.flatMap(p => p.models.map(m => m.model)))].sort())
+const dates = computed(() => focusedDay.value ? [focusedDay.value] : usageDates(now.value, days.value))
+watch(models, names => {
+  if (!names.includes(model.value)) model.value = ''
+})
+const matching = computed(() => {
+  const ids = new Set(allowed.value.map(p => p.providerId))
+  return records.value.filter(r => ids.has(r.providerId) && (!model.value || model.value === r.model))
+})
+const heatmap = computed(() => usageTimeline(matching.value, usageDates(now.value, 90)))
+const filtered = computed(() => {
+  const period = new Set(dates.value)
+  return matching.value.filter(r => period.has(r.date))
+})
+const totals = computed(() => usageTotals(filtered.value))
+const input = computed(() => fullInput(totals.value))
+const periodLabel = computed(() => {
+  const format = new Intl.DateTimeFormat(locale.value, { month: 'short', day: 'numeric' })
+  const range = dates.value
+  return format.formatRange(new Date(range[0] + 'T12:00:00'), new Date(range[range.length - 1] + 'T12:00:00'))
+})
+const metrics = computed(() => [
+  ['totalInput', input.value], ['totalOutput', totals.value.outputTokens], ['calls', totals.value.callCount]
+] as const)
+const timeline = computed(() => usageTimeline(filtered.value, dates.value))
+const summaries = computed(() => summarizeUsage(filtered.value))
 
-/** 图表筛选：选中的供应商 id 集合，空集合=全部。 */
-const chartSelectedProviders = ref<Set<string>>(new Set())
-
-function rangeFrom (): string | undefined {
-  if (rangePreset.value === 'all') return undefined
-  if (rangePreset.value === 'today') return formatDateKey(new Date())
-  const days = Number(rangePreset.value)
-  const d = new Date(Date.now() - (days - 1) * 24 * 60 * 60 * 1000)
-  return formatDateKey(d)
-}
-function rangeTo (): string | undefined {
-  return undefined
-}
-function formatDateKey (d: Date): string {
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
-}
-/** 用量趋势图点标签：小时/两小时桶粒度显示 M/D HH:00；按天粒度显示 M/D。 */
-function chartPointLabel (point: { date: string; hourBucket: number }): string {
-  const d = new Date(point.date + 'T00:00:00')
-  const base = `${d.getMonth() + 1}/${d.getDate()}`
-  if (chartGranularity.value === 'day') return base
-  return `${base} ${String(point.hourBucket).padStart(2, '0')}:00`
+function setDays (value: number) {
+  days.value = value
+  focusedDay.value = ''
 }
 
-async function loadUsage () {
+function resetFilters () {
+  selected.value = []
+  model.value = ''
+  focusedDay.value = ''
+}
+
+async function load (clear = false) {
+  if (loading.value) return
   loading.value = true
   error.value = ''
   try {
-    const [summaryRaw, dailyRaw] = await Promise.all([
-      window.electronAPI?.getUsageSummary?.(rangeFrom(), rangeTo()),
-      window.electronAPI?.getUsageDaily?.(rangeFrom(), rangeTo())
-    ])
-    summaries.value = (summaryRaw ?? []).map(normalizeSummary)
-    daily.value = dailyRaw ?? []
+    const api = window.electronAPI
+    if (!api) throw new Error(t('settings.usage.unavailable'))
+    if (clear) {
+      await api.clearUsage()
+      records.value = []
+      resetFilters()
+    }
+    const clock = new Date()
+    const range = usageDates(clock, 90)
+    records.value = await api.getUsageDaily(range[0], range.at(-1))
+    now.value = clock
+    selected.value = selected.value.filter(id => providers.value.some(p => p.providerId === id))
+    if (!range.includes(focusedDay.value)) focusedDay.value = ''
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
-    summaries.value = []
-    daily.value = []
   } finally {
     loading.value = false
   }
 }
 
-function normalizeSummary (s: UsageSummary): ProviderGroup {
-  return {
-    providerId: s.providerId,
-    providerName: s.providerName,
-    inputTokens: s.inputTokens,
-    outputTokens: s.outputTokens,
-    cacheReadTokens: s.cacheReadTokens,
-    cacheCreationTokens: s.cacheCreationTokens,
-    uncachedInputTokens: s.uncachedInputTokens,
-    callCount: s.callCount,
-    cacheHitRate: calculateCacheHitRate(s.uncachedInputTokens, s.cacheReadTokens, s.cacheCreationTokens),
-    models: s.models.map<ModelRow>(m => ({
-      model: m.model,
-      inputTokens: m.inputTokens,
-      outputTokens: m.outputTokens,
-      cacheReadTokens: m.cacheReadTokens,
-      cacheCreationTokens: m.cacheCreationTokens,
-      uncachedInputTokens: m.uncachedInputTokens,
-      callCount: m.callCount,
-      cacheHitRate: calculateCacheHitRate(m.uncachedInputTokens, m.cacheReadTokens, m.cacheCreationTokens)
-    }))
-  }
-}
-
-function toggleProvider (providerId: string) {
-  const next = new Set(expandedProviders.value)
-  if (next.has(providerId)) next.delete(providerId)
-  else next.add(providerId)
-  expandedProviders.value = next
-}
-
-/** 图表供应商多选切换。 */
-function toggleChartProvider (providerId: string) {
-  const next = new Set(chartSelectedProviders.value)
-  if (next.has(providerId)) next.delete(providerId)
-  else next.add(providerId)
-  chartSelectedProviders.value = next
-}
-function selectAllChartProviders () {
-  chartSelectedProviders.value = new Set()
-}
-
-function fmtTokens (n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(n)
-}
-function fmtPercent (rate: number): string {
-  return `${(rate * 100).toFixed(1)}%`
-}
-
-const totals = computed(() => {
-  const acc = { input: 0, uncachedInput: 0, output: 0, cacheRead: 0, cacheCreation: 0, calls: 0 }
-  for (const s of summaries.value) {
-    acc.input += s.inputTokens
-    acc.uncachedInput += s.uncachedInputTokens
-    acc.output += s.outputTokens
-    acc.cacheRead += s.cacheReadTokens
-    acc.cacheCreation += s.cacheCreationTokens
-    acc.calls += s.callCount
-  }
-  return { ...acc, cacheHitRate: calculateCacheHitRate(acc.uncachedInput, acc.cacheRead, acc.cacheCreation) }
-})
-
-const rangeLabel = computed(() => {
-  if (rangePreset.value === 'all') return t('settings.usage.rangeAll')
-  if (rangePreset.value === 'today') return t('settings.usage.rangeToday')
-  return t('settings.usage.rangeDays', { days: rangePreset.value })
-})
-
-/** 图表筛选后生效的 daily 记录（供应商未选=全部）。 */
-const filteredDaily = computed(() => {
-  if (chartSelectedProviders.value.size === 0) return daily.value
-  return daily.value.filter(r => chartSelectedProviders.value.has(r.providerId))
-})
-
-/** 按展示粒度聚合的多系列数据（输入/输出/缓存同图，不同色）。今天按小时，7 天按两小时桶，大范围按天。 */
-const dailyChartData = computed(() => {
-  const granularity = chartGranularity.value
-  const byBucket = new Map<string, { date: string; hourBucket: number; input: number; uncachedInput: number; output: number; cache: number; cacheCreation: number }>()
-  for (const r of filteredDaily.value) {
-    // hour: 直接用记录小时(0-23)；twoHour: 聚合到 0/2/.../22；day: 不分小时。
-    const hour = granularity === 'hour'
-      ? r.hourBucket
-      : granularity === 'twoHour'
-        ? Math.floor(r.hourBucket / 2) * 2
-        : 0
-    const key = granularity === 'day' ? r.date : `${r.date}#${hour}`
-    let bucket = byBucket.get(key)
-    if (!bucket) {
-      bucket = { date: r.date, hourBucket: hour, input: 0, uncachedInput: 0, output: 0, cache: 0, cacheCreation: 0 }
-      byBucket.set(key, bucket)
-    }
-    bucket.input += r.inputTokens
-    bucket.uncachedInput += r.knownUncachedInputTokens ?? (r.inputIncludesCacheRead === true
-      ? Math.max(0, r.inputTokens - r.cacheReadTokens)
-      : r.inputIncludesCacheRead === false
-        ? r.inputTokens
-        : totalInputTokens(r.inputTokens, r.cacheReadTokens) - r.cacheReadTokens)
-    bucket.output += r.outputTokens
-    bucket.cache += r.cacheReadTokens
-    bucket.cacheCreation += r.cacheCreationTokens
-  }
-  return [...byBucket.values()]
-    .sort((a, b) => a.date.localeCompare(b.date) || a.hourBucket - b.hourBucket)
-})
-
-/** 缓存率对比图数据（按供应商，筛选后）。 */
-const cacheRateChartData = computed(() => {
-  return summaries.value
-    .filter(s => chartSelectedProviders.value.size === 0 || chartSelectedProviders.value.has(s.providerId))
-    .map(s => ({
-      providerId: s.providerId,
-      providerName: s.providerName,
-      cacheHitRate: s.cacheHitRate,
-      cacheReadTokens: s.cacheReadTokens,
-      totalInputTokens: s.uncachedInputTokens + s.cacheReadTokens + s.cacheCreationTokens
-    }))
-    .sort((a, b) => b.cacheHitRate - a.cacheHitRate)
-})
-
-/** 多系列折线图：输入/输出/缓存三条线同图不同色。高度固定，宽度自适应容器。 */
-const LINE_CHART = { height: 220, pad: { l: 44, r: 16, t: 16, b: 28 } }
-/** 图表最小宽度：容器更窄时保持 480，由 meet 缩放兜底，避免轴文字挤压。 */
-const CHART_MIN_WIDTH = 480
-
-// ResizeObserver 测量图表卡片的内容宽度，viewBox 与 CSS 像素 1:1 映射：
-// 窗口拉宽时只加宽绘图区，坐标轴/文字字号不变（不做等比例缩放）。
-const chartCardRef = ref<HTMLElement | null>(null)
-const chartWidth = ref(720)
-let chartResizeObserver: ResizeObserver | null = null
-const lineChartWidth = computed(() => Math.max(CHART_MIN_WIDTH, chartWidth.value))
-const lineChartInnerW = computed(() => lineChartWidth.value - LINE_CHART.pad.l - LINE_CHART.pad.r)
-const lineChartInnerH = computed(() => LINE_CHART.height - LINE_CHART.pad.t - LINE_CHART.pad.b)
-
-interface LineSeries {
-  key: 'input' | 'output' | 'cache'
-  label: string
-  color: string
-  /** 每个数据点对应的 y 值序列（与 dailyChartData 同序）。 */
-  values: number[]
-}
-
-/** 三条系列的配置（颜色 + 标签 + 取值）。 */
-const lineSeries = computed<LineSeries[]>(() => {
-  const data = dailyChartData.value
-  return [
-    { key: 'input', label: t('settings.usage.colInput'), color: 'var(--app-accent, #4f7cff)', values: data.map(d => d.input) },
-    { key: 'output', label: t('settings.usage.colOutput'), color: 'var(--app-success, #2faa5e)', values: data.map(d => d.output) },
-    { key: 'cache', label: t('settings.usage.colCacheRead'), color: '#f59e0b', values: data.map(d => d.cache) }
-  ]
-})
-
-const lineChartMax = computed(() => {
-  const all = lineSeries.value.flatMap(s => s.values)
-  const max = Math.max(1, ...all)
-  const mag = Math.pow(10, Math.floor(Math.log10(max)))
-  return Math.max(mag, Math.ceil(max / mag) * mag)
-})
-/** 数据点 X 坐标（点数=1 时居中，否则均分）。 */
-function pointX (index: number): number {
-  const n = dailyChartData.value.length
-  if (n <= 1) return LINE_CHART.pad.l + lineChartInnerW.value / 2
-  return LINE_CHART.pad.l + (lineChartInnerW.value * index) / (n - 1)
-}
-function pointY (value: number): number {
-  return LINE_CHART.pad.t + lineChartInnerH.value * (1 - value / lineChartMax.value)
-}
-/** 平滑折线 path（Catmull-Rom → cubic bezier），单点时退化为空。 */
-function buildSmoothPath (values: number[]): string {
-  const n = values.length
-  if (n < 2) return ''
-  const pts = values.map((v, i) => ({ x: pointX(i), y: pointY(v) }))
-  let path = `M ${pts[0].x} ${pts[0].y}`
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[i - 1] || pts[i]
-    const p1 = pts[i]
-    const p2 = pts[i + 1]
-    const p3 = pts[i + 2] || p2
-    // 张力系数 0.16，曲线平滑但不过度。
-    const c1x = p1.x + (p2.x - p0.x) * 0.16
-    const c1y = p1.y + (p2.y - p0.y) * 0.16
-    const c2x = p2.x - (p3.x - p1.x) * 0.16
-    const c2y = p2.y - (p3.y - p1.y) * 0.16
-    path += ` C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`
-  }
-  return path
-}
-/** 各系列的平滑 path（按 key 索引，模板里按 key 取用）。 */
-const linePaths = computed(() => {
-  const map: Record<string, string> = {}
-  for (const s of lineSeries.value) {
-    map[s.key] = buildSmoothPath(s.values)
-  }
-  return map
-})
-/** X 轴标签：点数多时间隔显示，避免拥挤；上限随图表宽度增加。 */
-function shouldShowPointLabel (index: number): boolean {
-  const n = dailyChartData.value.length
-  const maxLabels = Math.max(8, Math.floor(lineChartInnerW.value / 80))
-  if (n <= maxLabels) return true
-  const step = Math.ceil(n / maxLabels)
-  if (index === n - 1) return true
-  return index % step === 0 && n - 1 - index >= step
-}
-/** X 轴标签 x 坐标：首/末点换锚点方向，避免文字溢出画布被裁剪。 */
-function xAxisLabelX (index: number): number {
-  const x = pointX(index)
-  if (index === 0) return Math.max(4, x - 8)
-  if (index === dailyChartData.value.length - 1) return Math.min(lineChartWidth.value - 4, x + 8)
-  return x
-}
-
-/** 悬浮十字准线 + 信息框：鼠标在图上移动时吸附到最近数据点，显示竖直虚线与各系列数值。 */
-const hoverIndex = ref<number | null>(null)
-
-function onChartMouseMove (event: MouseEvent): void {
-  const svg = event.currentTarget as SVGSVGElement
-  const rect = svg.getBoundingClientRect()
-  if (rect.width === 0 || rect.height === 0) return
-  const n = dailyChartData.value.length
-  if (n === 0) { hoverIndex.value = null; return }
-  // viewBox 宽度经 ResizeObserver 与元素 CSS 宽度保持 1:1；这里仍按 meet
-  // 缩放换算，兜底首帧/容器极窄时的瞬时不同步。
-  const scale = Math.min(rect.width / lineChartWidth.value, rect.height / LINE_CHART.height)
-  const offsetX = (rect.width - lineChartWidth.value * scale) / 2
-  const viewBoxX = (event.clientX - rect.left - offsetX) / scale
-  let idx: number
-  if (n <= 1) idx = 0
-  else idx = Math.round(((viewBoxX - LINE_CHART.pad.l) / lineChartInnerW.value) * (n - 1))
-  hoverIndex.value = Math.max(0, Math.min(n - 1, idx))
-}
-function onChartMouseLeave (): void {
-  hoverIndex.value = null
-}
-
-/** 浮动信息框数据：最近点的 x 坐标、标签、各系列取值 + 该点缓存率。 */
-const tooltipRows = computed(() => {
-  const i = hoverIndex.value
-  if (i === null) return null
-  const point = dailyChartData.value[i]
-  if (!point) return null
-  return {
-    x: pointX(i),
-    label: chartPointLabel(point),
-    rows: lineSeries.value.map(s => ({ label: s.label, color: s.color, value: s.values[i] })),
-    cacheHitRate: calculateCacheHitRate(point.uncachedInput, point.cache, point.cacheCreation)
-  }
-})
-
-/** 信息框位置/尺寸：宽度固定，x 在边界内夹紧避免溢出。 */
-const TOOLTIP = { w: 158, padV: 7, headerH: 16, rowH: 15 }
-const tooltipBox = computed(() => {
-  const data = tooltipRows.value
-  if (!data) return null
-  // rows 为三条系列，外加底部一行缓存率汇总。
-  const h = TOOLTIP.padV * 2 + TOOLTIP.headerH + (data.rows.length + 1) * TOOLTIP.rowH
-  let x = data.x - TOOLTIP.w / 2
-  const minX = LINE_CHART.pad.l + 2
-  const maxX = lineChartWidth.value - LINE_CHART.pad.r - TOOLTIP.w - 2
-  x = Math.max(minX, Math.min(maxX, x))
-  // px = 真实数据点 x（十字准线/高亮点用），x = 信息框左上角（已夹紧防溢出）。
-  return { x, y: LINE_CHART.pad.t + 4, w: TOOLTIP.w, h, px: data.x, label: data.label, rows: data.rows, cacheHitRate: data.cacheHitRate }
-})
-
-/** 缓存率横向条形图常量。宽度复用折线图的自适应宽度；轨道满格 = 100%。 */
-const RATE_CHART = { barH: 24, gap: 10, pad: { l: 130, r: 56, t: 8, b: 8 } }
-const rateChartWidth = lineChartWidth
-const rateChartInnerW = computed(() => rateChartWidth.value - RATE_CHART.pad.l - RATE_CHART.pad.r)
-const ratePadTop = computed(() => RATE_CHART.pad.t)
-const rateChartHeight = computed(() =>
-  Math.max(ratePadTop.value + RATE_CHART.pad.b + 40,
-    ratePadTop.value + RATE_CHART.pad.b + cacheRateChartData.value.length * (RATE_CHART.barH + RATE_CHART.gap))
-)
-function rateBarY (index: number): number {
-  return ratePadTop.value + index * (RATE_CHART.barH + RATE_CHART.gap)
-}
-function rateBarW (rate: number): number {
-  return rateChartInnerW.value * rate
-}
-
-const providerFilterLabel = computed(() => {
-  if (chartSelectedProviders.value.size === 0) return t('settings.usage.filterAll')
-  return `${chartSelectedProviders.value.size} / ${summaries.value.length}`
-})
-
-async function clearAll () {
-  if (!window.confirm(t('settings.usage.clearConfirm'))) return
-  try {
-    await window.electronAPI?.clearUsage?.()
-    await loadUsage()
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
-  }
-}
-
-// 切换时间范围时重置图表筛选并重新加载。
-watch(rangePreset, () => {
-  chartSelectedProviders.value = new Set()
-  void loadUsage()
-})
-
-// 图表卡片在 loading/empty 态会卸载重建，用 watch 挂回观察。
-watch(chartCardRef, (el) => {
-  if (!chartResizeObserver) return
-  chartResizeObserver.disconnect()
-  if (el) chartResizeObserver.observe(el)
-})
-
-onMounted(() => {
-  chartResizeObserver = new ResizeObserver((entries) => {
-    const width = entries[0]?.contentRect.width ?? 0
-    if (width > 0) chartWidth.value = Math.round(width)
-  })
-  if (chartCardRef.value) chartResizeObserver.observe(chartCardRef.value)
-  void loadUsage()
-})
-
-onBeforeUnmount(() => {
-  chartResizeObserver?.disconnect()
-  chartResizeObserver = null
-})
+onMounted(() => load())
 </script>
 
 <template>
-  <section class="usage-panel">
-    <header class="usage-head">
-      <div>
-        <h3 class="usage-title">{{ $t('settings.usage.title') }}</h3>
-        <p class="usage-desc">{{ $t('settings.usage.description') }}</p>
-      </div>
-      <div class="usage-actions">
-        <UiNativeSelect as-child><select v-model="rangePreset" class="usage-select">
-          <option value="today">{{ $t('settings.usage.rangeToday') }}</option>
-          <option value="7">{{ $t('settings.usage.range7') }}</option>
-          <option value="30">{{ $t('settings.usage.range30') }}</option>
-          <option value="90">{{ $t('settings.usage.range90') }}</option>
-          <option value="all">{{ $t('settings.usage.rangeAll') }}</option>
-        </select></UiNativeSelect>
-        <UiButton variant="secondary" size="sm" class="usage-btn" :disabled="loading" @click="loadUsage">↻ {{ $t('settings.usage.refresh') }}</UiButton>
-        <UiButton variant="destructive" size="sm" class="usage-btn usage-btn-danger" @click="clearAll">{{ $t('settings.usage.clear') }}</UiButton>
-      </div>
-    </header>
-
-    <div v-if="error" class="usage-error">{{ error }}</div>
-
-    <div v-if="loading" class="usage-empty">{{ $t('settings.usage.loading') }}</div>
-
-    <div v-else-if="summaries.length === 0" class="usage-empty">{{ $t('settings.usage.empty') }}</div>
-
-    <template v-else>
-      <!-- Totals summary card -->
-      <div class="usage-totals">
-        <div class="totals-item"><span class="totals-label">{{ $t('settings.usage.totalCalls') }}</span><span class="totals-value">{{ totals.calls.toLocaleString(locale) }}</span></div>
-        <div class="totals-item"><span class="totals-label">{{ $t('settings.usage.totalInput') }}</span><span class="totals-value">{{ fmtTokens(totals.input) }}</span></div>
-        <div class="totals-item"><span class="totals-label">{{ $t('settings.usage.totalOutput') }}</span><span class="totals-value">{{ fmtTokens(totals.output) }}</span></div>
-        <div class="totals-item"><span class="totals-label">{{ $t('settings.usage.totalCacheRead') }}</span><span class="totals-value">{{ fmtTokens(totals.cacheRead) }}</span></div>
-        <div class="totals-item totals-highlight"><span class="totals-label">{{ $t('settings.usage.cacheHitRate') }}</span><span class="totals-value">{{ fmtPercent(totals.cacheHitRate) }}</span></div>
-      </div>
-
-      <!-- Charts section -->
-      <div class="chart-section">
-        <div class="chart-toolbar">
-          <div class="chart-filter-group">
-            <span class="chart-filter-label">{{ $t('settings.usage.chartFilterProvider') }}</span>
-            <UiButton variant="ghost" size="row"
-              class="chart-chip"
-              :class="{ active: chartSelectedProviders.size === 0 }"
-              @click="selectAllChartProviders"
-            >{{ $t('settings.usage.filterAll') }}</UiButton>
-            <UiButton variant="ghost" size="row"
-              v-for="s in summaries"
-              :key="s.providerId"
-              class="chart-chip"
-              :class="{ active: chartSelectedProviders.has(s.providerId) }"
-              @click="toggleChartProvider(s.providerId)"
-            >{{ s.providerName }}</UiButton>
-            <span class="chart-filter-count">{{ providerFilterLabel }}</span>
-          </div>
+  <section class="usage-panel" :aria-busy="loading">
+    <div class="usage-content">
+      <header class="row">
+        <h2>{{ t('settings.usage.title') }}</h2>
+        <div class="ranges" role="group" :aria-label="t('settings.usage.period')">
+          <UiButton v-for="value in [1, 7, 30, 90]" :key="value" size="xs"
+            :variant="!focusedDay && days === value ? 'card' : 'ghost'" :aria-pressed="!focusedDay && days === value"
+            :data-days="value" @click="setDays(value)">
+            {{ value === 1 ? t('settings.usage.today') : t('settings.usage.days', { days: value }) }}
+          </UiButton>
         </div>
+      </header>
 
-        <!-- Daily usage line chart (multi-series: input / output / cache) -->
-        <div ref="chartCardRef" class="chart-card">
-          <div class="chart-card-head">
-            <h4 class="chart-title">{{ $t('settings.usage.chartDaily') }}</h4>
-            <!-- Legend doubles as series key — color swatch + label per series. -->
-            <div class="chart-legend">
-              <span v-for="s in lineSeries" :key="s.key" class="legend-item">
-                <span class="legend-swatch" :style="{ background: s.color }"></span>
-                <span class="legend-label">{{ s.label }}</span>
-              </span>
+      <div class="filters">
+        <Popover>
+          <PopoverTrigger as-child>
+            <UiButton variant="secondary" size="sm" class="provider-filter" :title="providerLabel">
+              <UiIcon name="layers" /><span class="truncate">{{ providerLabel }}</span>
+              <UiIcon name="chevron-right" class="rotate-90" />
+            </UiButton>
+          </PopoverTrigger>
+          <PopoverContent class="usage-provider-list max-h-80 overflow-y-auto p-2" align="start">
+            <UiButton size="row" variant="ghost" class="w-full" @click="selected = []">
+              {{ t('settings.usage.allProviders') }}
+              <UiIcon v-if="!selected.length" name="check" class="ml-auto" />
+            </UiButton>
+            <label v-for="p in providers" :key="p.providerId" class="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 hover:bg-ui-field">
+              <UiCheckbox as-child>
+                <input v-model="selected" type="checkbox" :value="p.providerId" />
+              </UiCheckbox>
+              <span class="truncate" :title="p.providerName">{{ p.providerName }}</span>
+            </label>
+          </PopoverContent>
+        </Popover>
+        <UiNativeSelect as-child>
+          <select v-model="model" class="model-filter" :aria-label="t('settings.usage.modelFilter')">
+            <option value="">{{ t('settings.usage.allModels') }}</option>
+            <option v-for="name in models" :key="name" :value="name">{{ name }}</option>
+          </select>
+        </UiNativeSelect>
+        <UiButton v-if="selected.length || model" class="reset" size="xs" variant="ghost"
+          @click="resetFilters">{{ t('settings.usage.reset') }}</UiButton>
+        <UiButton class="refresh" variant="ghost" size="icon-sm" :disabled="loading" @click="load()"
+          :title="t('settings.usage.refresh')" :aria-label="t('settings.usage.refresh')">
+          <UiIcon name="refresh" :class="{ 'motion-safe:animate-spin': loading }" />
+        </UiButton>
+      </div>
+
+      <div v-if="error" class="feedback error" role="alert">
+        <UiIcon name="alert" />{{ error }}
+        <UiButton size="sm" variant="secondary" @click="load()">{{ t('settings.usage.retry') }}</UiButton>
+      </div>
+      <div v-if="!records.length && loading" class="feedback" role="status">{{ t('settings.usage.loading') }}</div>
+      <div v-else-if="!records.length && !error" class="feedback empty" role="status">
+        <UiIcon name="calendar" />
+        <p>{{ t('settings.usage.empty') }}</p>
+      </div>
+
+      <div v-if="records.length" class="top">
+        <section class="overview">
+          <div class="row period">
+            <UiButton v-if="focusedDay" variant="ghost" size="xs" class="usage-back" @click="focusedDay = ''">
+              <UiIcon name="arrow-left" />{{ t('settings.usage.back', { date: periodLabel }) }}
+            </UiButton>
+            <span v-else><UiIcon name="calendar" />{{ periodLabel }}</span>
+            <b :title="(input + totals.outputTokens).toLocaleString(locale)">
+              {{ compactTokens(input + totals.outputTokens) }} Tokens
+            </b>
+          </div>
+          <div class="metrics">
+            <div class="metric rate">
+              <div>
+                <div class="label">
+                  {{ t('settings.usage.cacheHitRate') }}
+                  <Popover>
+                    <PopoverTrigger as-child>
+                      <UiButton size="icon-xs" variant="ghost" class="explain" :aria-label="t('settings.usage.explain')">
+                        <UiIcon name="info" />
+                      </UiButton>
+                    </PopoverTrigger>
+                    <PopoverContent class="text-ui-caption leading-relaxed" align="start">
+                      {{ t('settings.usage.cacheRateHint') }}
+                    </PopoverContent>
+                  </Popover>
+                </div>
+                <strong>{{ rateLabel(totals) }}</strong>
+              </div>
+              <svg aria-hidden="true" viewBox="0 0 40 40">
+                <circle cx="20" cy="20" r="17" stroke="var(--ui-field)" />
+                <circle v-if="totals.cacheReadTokens" cx="20" cy="20" r="17" pathLength="100"
+                  stroke="var(--read)" :stroke-dasharray="(totals.cacheHitRate * 100) + ' 100'" transform="rotate(-90 20 20)" />
+              </svg>
+            </div>
+            <div v-for="[label, n] in metrics"
+              :key="label" class="metric">
+              <div class="label">{{ t('settings.usage.' + label) }}</div>
+              <strong :title="n.toLocaleString(locale)">{{ label === 'calls' ? n.toLocaleString(locale) : compactTokens(n) }}</strong>
             </div>
           </div>
-          <div v-if="dailyChartData.length === 0" class="chart-empty">{{ $t('settings.usage.chartEmpty') }}</div>
-          <svg v-else class="line-chart" :viewBox="`0 0 ${lineChartWidth} ${LINE_CHART.height}`" preserveAspectRatio="xMidYMid meet" role="img" :aria-label="$t('settings.usage.chartDaily')" @mousemove="onChartMouseMove" @mouseleave="onChartMouseLeave">
-            <!-- Y axis gridlines -->
-            <line v-for="i in 4" :key="`grid-${i}`" :x1="LINE_CHART.pad.l" :x2="lineChartWidth - LINE_CHART.pad.r" :y1="LINE_CHART.pad.t + (lineChartInnerH * i) / 4" :y2="LINE_CHART.pad.t + (lineChartInnerH * i) / 4" class="chart-grid" />
-            <!-- Y axis labels（顶部=最大值，与 pointY 的 1-value/max 映射一致） -->
-            <text v-for="i in 5" :key="`ylabel-${i}`" :x="LINE_CHART.pad.l - 6" :y="LINE_CHART.pad.t + (lineChartInnerH * (i - 1)) / 4 + 4" class="chart-axis-label" text-anchor="end">{{ fmtTokens(lineChartMax * (5 - i) / 4) }}</text>
-            <!-- One smooth line per series, colored by series.color -->
-            <path
-              v-for="s in lineSeries"
-              :key="`line-${s.key}`"
-              :d="linePaths[s.key]"
-              class="chart-line"
-              :style="{ stroke: s.color }"
-              fill="none"
-            />
-            <!-- Data points per series -->
-            <template v-for="s in lineSeries" :key="`pts-${s.key}`">
-              <circle
-                v-for="(v, i) in s.values"
-                :key="`pt-${s.key}-${i}`"
-                :cx="pointX(i)"
-                :cy="pointY(v)"
-                r="2.5"
-                class="chart-point"
-                :style="{ fill: s.color }"
-              />
-            </template>
-            <!-- Crosshair + emphasized points at hovered index -->
-            <template v-if="tooltipBox">
-              <line :x1="tooltipBox.px" :x2="tooltipBox.px" :y1="LINE_CHART.pad.t" :y2="LINE_CHART.height - LINE_CHART.pad.b" class="chart-crosshair" />
-              <circle
-                v-for="(row, ri) in tooltipBox.rows"
-                :key="`hpt-${ri}`"
-                :cx="tooltipBox.px"
-                :cy="pointY(row.value)"
-                r="4"
-                class="chart-point-hover"
-                :style="{ fill: row.color }"
-              />
-              <!-- Floating info box -->
-              <g class="chart-tooltip" :transform="`translate(${tooltipBox.x}, ${tooltipBox.y})`">
-                <rect :width="tooltipBox.w" :height="tooltipBox.h" rx="6" class="tooltip-bg" />
-                <text :x="10" :y="TOOLTIP.padV + 11" class="tooltip-header">{{ tooltipBox.label }}</text>
-                <template v-for="(row, ri) in tooltipBox.rows" :key="`trow-${ri}`">
-                  <rect :x="10" :y="TOOLTIP.padV + TOOLTIP.headerH + ri * TOOLTIP.rowH + 3" width="8" height="8" rx="1.5" :style="{ fill: row.color }" />
-                  <text :x="24" :y="TOOLTIP.padV + TOOLTIP.headerH + ri * TOOLTIP.rowH + 11" class="tooltip-row">{{ row.label }}: {{ fmtTokens(row.value) }}</text>
-                </template>
-                <!-- Cache hit rate summary row at the bottom of the tooltip. -->
-                <text :x="10" :y="TOOLTIP.padV + TOOLTIP.headerH + tooltipBox.rows.length * TOOLTIP.rowH + 11" class="tooltip-row tooltip-rate">{{ $t('settings.usage.cacheHitRate') }}: {{ fmtPercent(tooltipBox.cacheHitRate) }}</text>
-              </g>
-            </template>
-            <!-- X axis date labels (shared, derived from first series) -->
-            <text v-for="(d, i) in dailyChartData" :key="`xlabel-${d.date}-${d.hourBucket}`" v-show="shouldShowPointLabel(i)" :x="xAxisLabelX(i)" :y="LINE_CHART.height - LINE_CHART.pad.b + 14" class="chart-axis-label" :text-anchor="i === 0 ? 'start' : i === dailyChartData.length - 1 ? 'end' : 'middle'">{{ chartPointLabel(d) }}</text>
-            <!-- Transparent overlay on top to catch mousemove across the whole chart area. -->
-            <rect x="0" y="0" :width="lineChartWidth" :height="LINE_CHART.height" class="chart-hit-overlay" />
-          </svg>
-          <p class="chart-range-label">{{ rangeLabel }}</p>
-        </div>
-
-        <!-- Cache hit rate chart -->
-        <div class="chart-card">
-          <h4 class="chart-title">{{ $t('settings.usage.chartCacheRate') }}</h4>
-          <div v-if="cacheRateChartData.length === 0" class="chart-empty">{{ $t('settings.usage.chartEmpty') }}</div>
-          <svg v-else class="rate-chart" :viewBox="`0 0 ${rateChartWidth} ${rateChartHeight}`" preserveAspectRatio="xMidYMid meet" role="img" :aria-label="$t('settings.usage.chartCacheRate')">
-            <!-- Track background (full track = 100%) -->
-            <rect
-              v-for="(d, i) in cacheRateChartData" :key="`track-${d.providerId}`"
-              :x="RATE_CHART.pad.l" :y="rateBarY(i)"
-              :width="rateChartInnerW" :height="RATE_CHART.barH"
-              class="rate-track" rx="4"
-            />
-            <!-- Rate bar -->
-            <rect
-              v-for="(d, i) in cacheRateChartData" :key="`rate-${d.providerId}`"
-              :x="RATE_CHART.pad.l" :y="rateBarY(i)"
-              :width="rateBarW(d.cacheHitRate)" :height="RATE_CHART.barH"
-              class="rate-bar" :class="{ 'rate-low': d.cacheHitRate < 0.1 }" rx="4"
-            >
-              <title>{{ d.providerName }} · {{ fmtPercent(d.cacheHitRate) }} ({{ fmtTokens(d.cacheReadTokens) }}/{{ fmtTokens(d.totalInputTokens) }})</title>
-            </rect>
-            <!-- Provider name labels -->
-            <text
-              v-for="(d, i) in cacheRateChartData" :key="`label-${d.providerId}`"
-              :x="RATE_CHART.pad.l - 8" :y="rateBarY(i) + RATE_CHART.barH / 2 + 4"
-              class="rate-label" text-anchor="end"
-            >{{ d.providerName }}</text>
-            <!-- Rate % labels -->
-            <text
-              v-for="(d, i) in cacheRateChartData" :key="`pct-${d.providerId}`"
-              :x="RATE_CHART.pad.l + rateBarW(d.cacheHitRate) + 6" :y="rateBarY(i) + RATE_CHART.barH / 2 + 4"
-              class="rate-pct" :class="{ 'pct-low': d.cacheHitRate < 0.05 }"
-            >{{ fmtPercent(d.cacheHitRate) }}</text>
-          </svg>
-          <p class="chart-hint">{{ $t('settings.usage.cacheRateHint') }}</p>
-        </div>
-      </div>
-
-      <!-- Grouped table -->
-      <p class="usage-range-label">{{ rangeLabel }}</p>
-      <div class="usage-table">
-        <div class="usage-row usage-row-header">
-          <span class="col-provider">{{ $t('settings.usage.colProvider') }}</span>
-          <span class="col-num">{{ $t('settings.usage.colCalls') }}</span>
-          <span class="col-num">{{ $t('settings.usage.colInput') }}</span>
-          <span class="col-num">{{ $t('settings.usage.colOutput') }}</span>
-          <span class="col-num">{{ $t('settings.usage.colCacheRead') }}</span>
-          <span class="col-num">{{ $t('settings.usage.colCacheRate') }}</span>
-        </div>
-
-        <template v-for="group in summaries" :key="group.providerId">
-          <div
-            class="usage-row usage-row-provider"
-            :class="{ expanded: expandedProviders.has(group.providerId) }"
-            @click="toggleProvider(group.providerId)"
-          >
-            <span class="col-provider">
-              <span class="provider-chevron" :class="{ expanded: expandedProviders.has(group.providerId) }"><UiIcon name="play" /></span>
-              <span class="provider-name">{{ group.providerName }}</span>
-              <span class="provider-model-count">{{ $t('settings.usage.modelCount', { count: group.models.length }) }}</span>
-            </span>
-            <span class="col-num">{{ group.callCount.toLocaleString(locale) }}</span>
-            <span class="col-num">{{ fmtTokens(group.inputTokens) }}</span>
-            <span class="col-num">{{ fmtTokens(group.outputTokens) }}</span>
-            <span class="col-num">{{ fmtTokens(group.cacheReadTokens) }}</span>
-            <span class="col-num col-rate" :class="{ 'rate-good': group.cacheHitRate > 0 }">{{ fmtPercent(group.cacheHitRate) }}</span>
+          <div class="input-track" aria-hidden="true">
+            <i v-for="part in inputParts" :key="part" :class="part" :style="{ flexGrow: totals[part] }" />
           </div>
-
-          <template v-if="expandedProviders.has(group.providerId)">
-            <div
-              v-for="m in group.models"
-              :key="`${group.providerId}:${m.model}`"
-              class="usage-row usage-row-model"
-            >
-              <span class="col-provider col-model-name">
-                <span class="model-bullet">·</span>
-                <span :title="m.model">{{ m.model }}</span>
-              </span>
-              <span class="col-num">{{ m.callCount.toLocaleString(locale) }}</span>
-              <span class="col-num">{{ fmtTokens(m.inputTokens) }}</span>
-              <span class="col-num">{{ fmtTokens(m.outputTokens) }}</span>
-              <span class="col-num">{{ fmtTokens(m.cacheReadTokens) }}</span>
-              <span class="col-num col-rate" :class="{ 'rate-good': m.cacheHitRate > 0 }">{{ fmtPercent(m.cacheHitRate) }}</span>
+          <div class="input-legend">
+            <div v-for="part in inputParts" :key="part" :title="totals[part].toLocaleString(locale)">
+              <i :class="part" />{{ t('settings.usage.' + part) }}
+              <b>{{ compactTokens(totals[part]) }}</b>
             </div>
-          </template>
-        </template>
+          </div>
+        </section>
+
+        <UsageHeatmap :points="heatmap" :selected="focusedDay" @day="focusedDay = $event" />
       </div>
-    </template>
+
+      <template v-if="filtered.length">
+        <UsageTrend :points="timeline" :hourly="dates.length === 1" @day="focusedDay = $event" />
+        <UsageBreakdown :groups="summaries" />
+      </template>
+
+      <div v-else-if="records.length" class="feedback">
+        {{ t('settings.usage.noMatch') }}
+        <UiButton variant="secondary" size="sm" @click="resetFilters(); setDays(90)">{{ t('settings.usage.showAll') }}</UiButton>
+      </div>
+
+      <footer class="row">
+        <p>{{ t('settings.usage.retention') }}</p>
+        <UiButton v-if="records.length" variant="ghost" size="xs" class="clear" :disabled="loading" @click="confirming = true">
+          <UiIcon name="trash" />{{ t('settings.usage.clear') }}
+        </UiButton>
+      </footer>
+      <AlertDialog v-model:open="confirming">
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{{ t('settings.usage.clearTitle') }}</AlertDialogTitle>
+            <AlertDialogDescription>{{ t('settings.usage.clearConfirm') }}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{{ t('common.cancel') }}</AlertDialogCancel>
+            <AlertDialogAction class="clear-confirm bg-destructive text-white" @click="load(true)">
+              {{ t('settings.usage.clear') }}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
   </section>
 </template>
 
 <style scoped>
 @reference '../../../tailwind.css';
-
 .usage-panel {
-  /* Mirrors CostSettingsPanel: height:100% + overflow-y:auto is the verified
-     scroll pattern inside .cat-content. box-sizing ensures padding doesn't
-     inflate past the 100% height. */
-  box-sizing: border-box;
-  height: 100%;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: 20px 24px;
-  overflow-y: auto;
-  @apply text-foreground;
+  --read: #209b87;
+  --new: #6886d9;
+  --write: #ac85d4;
+  --out: #df9e49;
+  @apply h-full overflow-auto text-left text-ui-body text-ui-ink;
+  font-variant-numeric: tabular-nums;
 }
-
-/* Flex column children default to flex-shrink:1 + min-height:auto, which makes
-   them refuse to shrink and prevents the container from scrolling even when
-   content overflows (the chart cards + table get clipped by .cat-content's
-   overflow:hidden instead). Pin shrink to 0 so each child keeps its natural
-   height and the container scrolls as a whole. */
-.usage-panel > * { flex-shrink: 0; }
-
-.usage-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.usage-title { margin: 0; @apply text-ui-title font-semibold text-(--app-text-strong); }
-.usage-desc { margin: 4px 0 0; @apply text-muted-foreground text-ui-caption; }
-
-.usage-actions { display: flex; gap: 8px; flex-shrink: 0; }
-.usage-select, .usage-btn {
-  @apply cursor-pointer;
+.usage-content { @apply mx-auto grid max-w-[1000px] grid-cols-1 gap-5 p-6; }
+.row { @apply flex flex-wrap items-center justify-between gap-2; }
+h2 { @apply m-0 text-ui-title font-semibold text-(--app-text-strong); }
+.ranges { @apply flex gap-0.5 rounded-[var(--ui-radius-control)] bg-ui-field p-1; }
+.ranges button[aria-pressed=true] { @apply border-transparent text-ui-ink shadow-sm; }
+.filters { @apply flex flex-wrap items-center gap-2; }
+.filters :deep([data-native-select-trigger]), .provider-filter { @apply h-8 w-auto max-w-[38%] min-w-0 gap-2 text-ui-caption; }
+.filters :deep([data-native-select-trigger]) { @apply max-w-[42%]; }
+.provider-filter { @apply justify-between; }
+.refresh { margin-left: auto; }
+.usage-back { @apply -ml-1 h-5 w-fit px-1 text-ui-accent; }
+.feedback { @apply flex flex-wrap items-center justify-center gap-3 rounded-[var(--ui-radius-card)] bg-ui-surface p-8 text-ui-muted; }
+.empty { @apply min-h-64 flex-col text-center; }
+.empty > svg { font-size: 26px; }
+.error { @apply p-4 text-(--app-danger); overflow-wrap: anywhere; }
+.top { @apply grid gap-4; grid-template-columns: minmax(0, 1fr) 300px; }
+.overview { @apply grid content-center rounded-[var(--ui-radius-card)] bg-ui-surface p-5; }
+.period { @apply mb-5 text-ui-caption text-ui-muted; }
+.period span { @apply flex items-center gap-1.5; }
+.period b { @apply font-medium text-ui-ink; }
+.metrics { @apply grid; grid-template-columns: 1.25fr 1fr 1fr .85fr; }
+.metric { @apply min-w-0 px-3; }
+.metric + .metric { border-left: 1px solid var(--ui-stroke); }
+.metric:last-child { padding-right: 0; }
+.rate { @apply flex items-center justify-between gap-2 pl-0; }
+.label { @apply flex h-5 items-center whitespace-nowrap gap-1 text-ui-caption text-ui-muted; }
+.explain { @apply size-5; }
+.metric strong { @apply mt-1 block text-[23px] font-semibold leading-8 tracking-tight; }
+.rate > svg { width: 30px; fill: none; stroke-width: 4; }
+.input-track { @apply mt-5 flex h-2 overflow-hidden rounded-full bg-ui-field; }
+.input-legend { @apply mt-3 flex flex-wrap gap-x-4 gap-y-2 text-ui-caption text-ui-muted; }
+.input-legend div { @apply flex items-center gap-1.5; }
+.input-legend i { @apply size-2 rounded-full; }
+.input-legend b { @apply font-medium text-ui-ink; }
+.cacheReadTokens { background: var(--read); }
+.uncachedInputTokens { background: var(--new); }
+.cacheCreationTokens { background: var(--write); }
+footer { @apply text-ui-caption text-ui-muted; }
+footer p { @apply m-0; }
+.clear:hover { color: var(--app-danger); }
+@container settings-content (max-width: 952px) {
+  .period { @apply mb-3; }
+  .metrics { @apply grid-cols-2 gap-y-3; }
+  .metric:nth-child(odd) { border: 0; padding-left: 0; }
+  .input-track { @apply mt-3; }
+  .input-legend { @apply mt-2 gap-x-3 gap-y-1; }
 }
-/* select 用更实的输入框背景 + 主题强调色 focus，与 .pp-select 一致；原 .usage-panel-muted
-   几乎全透明(rgba 0.04)，在深色下看起来"没填色"。option 显式着色让弹出层跟随主题。 */
-.usage-select option {
-  @apply [background:var(--app-panel-strong)] text-foreground;
+@container settings-content (max-width: 785px) {
+  .metric { padding-inline: 12px; }
+  .metric:first-child { padding-left: 0; }
+  .metric strong { font-size: 22px; }
+  .rate > svg { display: none; }
 }
-.usage-btn:disabled { opacity: 0.5; @apply cursor-default; }
-
-.usage-error, .usage-empty {
-  padding: 24px 12px;
-  @apply text-center text-muted-foreground text-ui-caption;
+@container settings-content (max-width: 730px) {
+  .top { grid-template-columns: minmax(0, 1fr); }
+  .top :deep(.calendar) { width: min(100%, 320px); justify-self: center; }
 }
-.usage-error { @apply text-(--app-danger); }
-
-.usage-totals {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-  gap: 10px;
+@container settings-content (max-width: 590px) {
+  .usage-content { @apply gap-4 p-4; }
+  .overview { @apply p-4; }
+  .metrics { @apply grid-cols-2 gap-y-4; }
+  .metric:nth-child(odd) { border: 0; padding-left: 0; }
+  .input-legend { @apply gap-x-3; }
+  .filters :deep([data-native-select-trigger]), .provider-filter { max-width: calc((100% - 48px) / 2); }
+  .reset { order: 1; }
 }
-.totals-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px 14px;
-  border: 1px solid var(--app-border);
-  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)];
-}
-.totals-highlight { border-color: var(--app-accent-glow, var(--app-accent)); background: var(--app-accent-soft, var(--app-panel-muted)); }
-.totals-label { @apply text-ui-caption text-muted-foreground; }
-.totals-value { @apply text-ui-section font-semibold text-(--app-text-strong); }
-
-/* ── Charts ── */
-.chart-section { display: flex; flex-direction: column; gap: 14px; }
-
-.chart-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--app-border);
-  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)];
-}
-.chart-filter-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.chart-filter-label { @apply text-ui-caption text-muted-foreground; margin-right: 2px; }
-.chart-chip {
-  padding: 4px 10px;
-  @apply cursor-pointer;
-  transition: all 0.12s ease;
-}
-.chart-chip:hover { @apply text-foreground; }
-.chart-chip.active { @apply text-[#fff]; }
-.chart-filter-count { margin-left: 6px; @apply text-ui-caption text-(--app-text-faint); }
-
-.chart-card {
-  padding: 14px 16px;
-  border: 1px solid var(--app-border);
-  @apply rounded-md [background:var(--app-panel)];
-}
-.chart-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-.chart-title { margin: 0; @apply text-ui-caption font-semibold text-(--app-text-strong); }
-.chart-legend { display: flex; flex-wrap: wrap; gap: 10px; }
-.legend-item { display: flex; align-items: center; gap: 5px; @apply text-ui-caption text-(--app-text-soft); }
-.legend-swatch { width: 12px; height: 3px; @apply rounded-[var(--ui-radius-xs)]; flex-shrink: 0; }
-.legend-label { @apply whitespace-nowrap; }
-
-.line-chart, .rate-chart { width: 100%; height: auto; display: block; }
-/* 高度不再封顶：max-height 会在内容超过上限时触发 meet 等比缩放（文字变小、
-   两侧留白），与"拉宽只加宽绘图区、字号不变"的目标冲突。折线图高度恒 220，
-   viewBox 宽度由 ResizeObserver 保持与元素等宽，坐标轴文字始终 1:1 渲染。 */
-.line-chart { height: 220px; }
-
-.chart-grid { stroke: var(--app-border); stroke-width: 1; stroke-dasharray: 2 3; opacity: 0.6; }
-.chart-axis-label { @apply text-ui-caption; fill: var(--app-text-faint); }
-/* stroke/fill come from inline style (per-series color); base sets geometry only. */
-.chart-line { stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
-.chart-point { stroke: var(--app-panel, #fff); stroke-width: 1.5; transition: r 0.12s ease; }
-
-/* Transparent full-area hit target so mousemove fires even over empty chart regions. */
-.chart-hit-overlay { fill: transparent; pointer-events: all; }
-
-/* Hover crosshair + floating info box (pointer-events:none so they never swallow mouse). */
-.chart-crosshair { stroke: var(--app-text-muted); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.65; pointer-events: none; }
-.chart-point-hover { stroke: var(--app-panel-strong); stroke-width: 2; pointer-events: none; }
-.chart-tooltip { pointer-events: none; }
-.tooltip-bg { fill: var(--app-panel-strong); stroke: var(--app-border-strong); stroke-width: 1; }
-.tooltip-header { @apply text-ui-caption font-semibold; fill: var(--app-text-strong); }
-.tooltip-row { @apply text-ui-caption; fill: var(--app-text-soft); }
-.tooltip-rate { @apply font-semibold; fill: var(--app-success, #2faa5e); }
-
-.rate-track { fill: var(--app-panel-subtle); }
-.rate-bar { fill: var(--app-success, #2faa5e); transition: fill 0.12s ease; }
-.rate-bar.rate-low { fill: var(--app-text-faint, #9aa3b2); }
-.rate-label { @apply text-ui-caption; fill: var(--app-text-soft); }
-.rate-pct { @apply text-ui-caption font-semibold; fill: var(--app-success, #2faa5e); }
-.rate-pct.pct-low { fill: var(--app-text-muted); }
-.chart-empty { padding: 28px 12px; @apply text-center text-muted-foreground text-ui-caption; }
-.chart-range-label, .chart-hint { margin: 6px 0 0; @apply text-ui-caption text-(--app-text-faint); }
-
-.usage-range-label { margin: 0; @apply text-muted-foreground text-ui-caption; }
-
-.usage-table { border: 1px solid var(--app-border); @apply rounded-[var(--ui-radius-control)]; overflow-x: auto; }
-.usage-row {
-  display: grid;
-  min-width: 600px;
-  grid-template-columns: minmax(0, 2fr) repeat(5, minmax(0, 1fr));
-  gap: 8px;
-  padding: 9px 12px;
-  align-items: center;
-  @apply text-ui-caption;
-}
-.usage-row-header {
-  @apply [background:var(--app-panel-muted)] text-muted-foreground font-semibold text-ui-caption;
-}
-.usage-row-provider {
-  border-top: 1px solid var(--app-border);
-  @apply cursor-pointer font-medium;
-}
-.usage-row-provider:hover { @apply [background:var(--app-panel-muted)]; }
-.usage-row-provider.expanded { @apply [background:var(--app-panel-muted)]; }
-.usage-row-model {
-  border-top: 1px solid var(--app-border);
-  padding-left: 32px;
-  @apply text-(--app-text-soft) text-ui-caption;
-}
-
-.col-provider { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.provider-chevron {
-  @apply text-ui-caption text-(--app-text-faint);
-  transition: transform 140ms ease;
-  flex-shrink: 0;
-}
-.provider-chevron.expanded { transform: rotate(90deg); }
-.provider-name { overflow: hidden; @apply text-ellipsis whitespace-nowrap; }
-.provider-model-count {
-  margin-left: 4px;
-  @apply text-ui-caption text-(--app-text-faint);
-  flex-shrink: 0;
-}
-.col-model-name { @apply text-muted-foreground; overflow: hidden; @apply text-ellipsis whitespace-nowrap; }
-.model-bullet { @apply text-(--app-text-faint); }
-
-.col-num { @apply text-right; font-variant-numeric: tabular-nums; }
-.col-rate { @apply font-medium; }
-.rate-good { @apply text-(--app-success); }
-
-@container settings-content (max-width: 720px) {
-  .usage-panel { padding-inline: 18px; }
-  .usage-head { flex-direction: column; }
-  .usage-row { grid-template-columns: minmax(0, 1.6fr) repeat(5, minmax(0, 1fr)); @apply text-ui-caption; }
-  .line-chart { height: 180px; }
+@container settings-content (max-width: 400px) {
+  .ranges { @apply w-full; }
+  .ranges button { @apply flex-1 px-1; }
 }
 </style>

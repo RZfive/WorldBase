@@ -1,0 +1,412 @@
+{
+  "questions": 500,
+  "dataset": "LongMemEval-S cleaned",
+  "excludedIncompleteEvidence": 0,
+  "chunks": 41968,
+  "answerable": {
+    "n": 470,
+    "hit1": {
+      "before": 0.755319,
+      "after": 0.895745,
+      "improved": 73,
+      "regressed": 7
+    },
+    "hit5": {
+      "before": 0.887234,
+      "after": 0.980851,
+      "improved": 45,
+      "regressed": 1
+    },
+    "recall5": {
+      "before": 0.804929,
+      "after": 0.942411,
+      "improved": 108,
+      "regressed": 5
+    },
+    "all5": {
+      "before": 0.717021,
+      "after": 0.882979,
+      "improved": 80,
+      "regressed": 2
+    },
+    "hit10": {
+      "before": 0.944681,
+      "after": 0.993617,
+      "improved": 23,
+      "regressed": 0
+    },
+    "all10": {
+      "before": 0.825532,
+      "after": 0.93617,
+      "improved": 56,
+      "regressed": 4
+    },
+    "ndcg5": {
+      "before": 0.760842,
+      "after": 0.9213,
+      "improved": 181,
+      "regressed": 10
+    },
+    "ndcg10": {
+      "before": 0.793591,
+      "after": 0.931609,
+      "improved": 188,
+      "regressed": 11
+    },
+    "mrr10": {
+      "before": 0.813419,
+      "after": 0.930804,
+      "improved": 103,
+      "regressed": 11
+    }
+  },
+  "byType": {
+    "single-session-user": {
+      "n": 64,
+      "hit1": {
+        "before": 0.734375,
+        "after": 0.953125,
+        "improved": 14,
+        "regressed": 0
+      },
+      "hit5": {
+        "before": 0.90625,
+        "after": 1,
+        "improved": 6,
+        "regressed": 0
+      },
+      "recall5": {
+        "before": 0.90625,
+        "after": 1,
+        "improved": 6,
+        "regressed": 0
+      },
+      "all5": {
+        "before": 0.90625,
+        "after": 1,
+        "improved": 6,
+        "regressed": 0
+      },
+      "hit10": {
+        "before": 0.96875,
+        "after": 1,
+        "improved": 2,
+        "regressed": 0
+      },
+      "all10": {
+        "before": 0.96875,
+        "after": 1,
+        "improved": 2,
+        "regressed": 0
+      },
+      "ndcg5": {
+        "before": 0.863346,
+        "after": 0.994233,
+        "improved": 12,
+        "regressed": 0
+      },
+      "ndcg10": {
+        "before": 0.885704,
+        "after": 0.994233,
+        "improved": 12,
+        "regressed": 0
+      },
+      "mrr10": {
+        "before": 0.808222,
+        "after": 0.973958,
+        "improved": 17,
+        "regressed": 0
+      }
+    },
+    "multi-session": {
+      "n": 121,
+      "hit1": {
+        "before": 0.801653,
+        "after": 0.942149,
+        "improved": 19,
+        "regressed": 2
+      },
+      "hit5": {
+        "before": 0.933884,
+        "after": 0.991736,
+        "improved": 8,
+        "regressed": 1
+      },
+      "recall5": {
+        "before": 0.736088,
+        "after": 0.919559,
+        "improved": 49,
+        "regressed": 3
+      },
+      "all5": {
+        "before": 0.53719,
+        "after": 0.793388,
+        "improved": 32,
+        "regressed": 1
+      },
+      "hit10": {
+        "before": 0.966942,
+        "after": 1,
+        "improved": 4,
+        "regressed": 0
+      },
+      "all10": {
+        "before": 0.669421,
+        "after": 0.892562,
+        "improved": 28,
+        "regressed": 1
+      },
+      "ndcg5": {
+        "before": 0.68894,
+        "after": 0.908356,
+        "improved": 74,
+        "regressed": 5
+      },
+      "ndcg10": {
+        "before": 0.73129,
+        "after": 0.924366,
+        "improved": 76,
+        "regressed": 4
+      },
+      "mrr10": {
+        "before": 0.851745,
+        "after": 0.963728,
+        "improved": 22,
+        "regressed": 3
+      }
+    },
+    "single-session-preference": {
+      "n": 30,
+      "hit1": {
+        "before": 0.2,
+        "after": 0.466667,
+        "improved": 8,
+        "regressed": 0
+      },
+      "hit5": {
+        "before": 0.4,
+        "after": 0.866667,
+        "improved": 14,
+        "regressed": 0
+      },
+      "recall5": {
+        "before": 0.4,
+        "after": 0.866667,
+        "improved": 14,
+        "regressed": 0
+      },
+      "all5": {
+        "before": 0.4,
+        "after": 0.866667,
+        "improved": 14,
+        "regressed": 0
+      },
+      "hit10": {
+        "before": 0.666667,
+        "after": 0.933333,
+        "improved": 8,
+        "regressed": 0
+      },
+      "all10": {
+        "before": 0.666667,
+        "after": 0.933333,
+        "improved": 8,
+        "regressed": 0
+      },
+      "ndcg5": {
+        "before": 0.346426,
+        "after": 0.738488,
+        "improved": 16,
+        "regressed": 0
+      },
+      "ndcg10": {
+        "before": 0.436471,
+        "after": 0.764278,
+        "improved": 18,
+        "regressed": 0
+      },
+      "mrr10": {
+        "before": 0.309246,
+        "after": 0.616667,
+        "improved": 20,
+        "regressed": 0
+      }
+    },
+    "temporal-reasoning": {
+      "n": 127,
+      "hit1": {
+        "before": 0.732283,
+        "after": 0.834646,
+        "improved": 18,
+        "regressed": 5
+      },
+      "hit5": {
+        "before": 0.874016,
+        "after": 0.968504,
+        "improved": 12,
+        "regressed": 0
+      },
+      "recall5": {
+        "before": 0.765748,
+        "after": 0.89895,
+        "improved": 32,
+        "regressed": 2
+      },
+      "all5": {
+        "before": 0.637795,
+        "after": 0.80315,
+        "improved": 22,
+        "regressed": 1
+      },
+      "hit10": {
+        "before": 0.937008,
+        "after": 0.992126,
+        "improved": 7,
+        "regressed": 0
+      },
+      "all10": {
+        "before": 0.779528,
+        "after": 0.889764,
+        "improved": 17,
+        "regressed": 3
+      },
+      "ndcg5": {
+        "before": 0.720573,
+        "after": 0.8734,
+        "improved": 55,
+        "regressed": 3
+      },
+      "ndcg10": {
+        "before": 0.758229,
+        "after": 0.890205,
+        "improved": 58,
+        "regressed": 5
+      },
+      "mrr10": {
+        "before": 0.7996,
+        "after": 0.891339,
+        "improved": 28,
+        "regressed": 8
+      }
+    },
+    "knowledge-update": {
+      "n": 72,
+      "hit1": {
+        "before": 0.944444,
+        "after": 1,
+        "improved": 4,
+        "regressed": 0
+      },
+      "hit5": {
+        "before": 0.972222,
+        "after": 1,
+        "improved": 2,
+        "regressed": 0
+      },
+      "recall5": {
+        "before": 0.958333,
+        "after": 0.993056,
+        "improved": 4,
+        "regressed": 0
+      },
+      "all5": {
+        "before": 0.944444,
+        "after": 0.986111,
+        "improved": 3,
+        "regressed": 0
+      },
+      "hit10": {
+        "before": 0.986111,
+        "after": 1,
+        "improved": 1,
+        "regressed": 0
+      },
+      "all10": {
+        "before": 0.986111,
+        "after": 0.986111,
+        "improved": 0,
+        "regressed": 0
+      },
+      "ndcg5": {
+        "before": 0.91737,
+        "after": 0.982804,
+        "improved": 16,
+        "regressed": 2
+      },
+      "ndcg10": {
+        "before": 0.927036,
+        "after": 0.982804,
+        "improved": 16,
+        "regressed": 2
+      },
+      "mrr10": {
+        "before": 0.956481,
+        "after": 1,
+        "improved": 4,
+        "regressed": 0
+      }
+    },
+    "single-session-assistant": {
+      "n": 56,
+      "hit1": {
+        "before": 0.785714,
+        "after": 0.964286,
+        "improved": 10,
+        "regressed": 0
+      },
+      "hit5": {
+        "before": 0.946429,
+        "after": 1,
+        "improved": 3,
+        "regressed": 0
+      },
+      "recall5": {
+        "before": 0.946429,
+        "after": 1,
+        "improved": 3,
+        "regressed": 0
+      },
+      "all5": {
+        "before": 0.946429,
+        "after": 1,
+        "improved": 3,
+        "regressed": 0
+      },
+      "hit10": {
+        "before": 0.982143,
+        "after": 1,
+        "improved": 1,
+        "regressed": 0
+      },
+      "all10": {
+        "before": 0.982143,
+        "after": 1,
+        "improved": 1,
+        "regressed": 0
+      },
+      "ndcg5": {
+        "before": 0.911138,
+        "after": 0.993409,
+        "improved": 8,
+        "regressed": 0
+      },
+      "ndcg10": {
+        "before": 0.922874,
+        "after": 0.993409,
+        "improved": 8,
+        "regressed": 0
+      },
+      "mrr10": {
+        "before": 0.854039,
+        "after": 0.979167,
+        "improved": 12,
+        "regressed": 0
+      }
+    }
+  },
+  "abstentions": {
+    "n": 30,
+    "emptyBefore": 0,
+    "emptyAfter": 0
+  }
+}

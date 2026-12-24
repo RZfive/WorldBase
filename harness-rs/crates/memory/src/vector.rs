@@ -6,7 +6,7 @@
 //! （design §10.3）。
 
 use anyhow::{anyhow, Context as _, Result};
-use rusqlite::{params, params_from_iter, Connection, OpenFlags};
+use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtension};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
@@ -48,6 +48,7 @@ pub struct VectorKnnQuery<'a> {
 pub struct VectorKnnHit {
     pub document_id: String,
     pub distance: f32,
+    pub(crate) content_hash: String,
 }
 
 pub struct DeleteOutcome {
@@ -97,7 +98,7 @@ impl VectorIndex {
         &self.path
     }
 
-    fn table_name(generation_id: &str) -> String {
+    pub(super) fn table_name(generation_id: &str) -> String {
         let sanitized: String = generation_id
             .chars()
             .map(|c| {
@@ -111,6 +112,15 @@ impl VectorIndex {
         format!("vec_documents_{sanitized}")
     }
 
+    pub(super) fn has_generation(&self, generation_id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master
+             WHERE name=?1 COLLATE NOCASE AND sql LIKE 'CREATE VIRTUAL TABLE%')",
+            [Self::table_name(generation_id)],
+            |r| r.get(0),
+        )?)
+    }
+
     /// 确保 generation 对应的 vec0 虚表与映射表存在。维度/距离与
     /// generation 指纹一一对应，不允许混用向量空间（design §6.5）。
     pub fn ensure_generation(
@@ -122,6 +132,10 @@ impl VectorIndex {
         if self.ready_generations.iter().any(|id| id == generation_id) {
             return Ok(());
         }
+        anyhow::ensure!(
+            matches!(distance_metric, "cosine" | "l2" | "l1"),
+            "unsupported distance metric"
+        );
         let table = Self::table_name(generation_id);
         self.conn
             .execute_batch(&format!(
@@ -155,6 +169,7 @@ impl VectorIndex {
         content_hash: &str,
     ) -> Result<()> {
         let table = Self::table_name(generation_id);
+        let tx = self.conn.unchecked_transaction()?;
         self.delete_row(generation_id, item.document_id)?;
         self.conn.execute(
             &format!(
@@ -195,6 +210,7 @@ impl VectorIndex {
                 now_iso()
             ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -241,20 +257,27 @@ impl VectorIndex {
         let mut statement = self.conn.prepare(&sql)?;
         let rows = statement.query_map(
             params_from_iter(values.iter().map(|value| value.as_ref())),
-            |row| {
-                Ok(VectorKnnHit {
-                    document_id: row.get::<_, String>(0)?,
-                    distance: row.get::<_, f64>(1)? as f32,
-                })
-            },
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)? as f32)),
+        )?;
+        // Look up the hash in the same read snapshot as KNN. An older hit
+        // cannot join to a newer fact if another writer commits during recall.
+        let mut mapping = self.conn.prepare(
+            "SELECT content_hash FROM vector_row_map
+             WHERE document_id = ?1 AND generation_id = ?2 AND deleted_at IS NULL",
         )?;
         let mut hits = Vec::new();
         for row in rows {
-            let hit = row?;
-            if self.has_tombstone(&hit.document_id, generation_id) {
-                continue;
+            let (document_id, distance) = row?;
+            if let Some(content_hash) = mapping
+                .query_row(params![document_id, generation_id], |row| row.get(0))
+                .optional()?
+            {
+                hits.push(VectorKnnHit {
+                    document_id,
+                    distance,
+                    content_hash,
+                });
             }
-            hits.push(hit);
         }
         Ok(hits)
     }
@@ -265,6 +288,14 @@ impl VectorIndex {
         generation_id: &str,
         document_ids: &[String],
     ) -> Result<DeleteOutcome> {
+        // A build can fail before its first vector table is created. There
+        // is no row to hide, and writing a tombstone here would leak rows.
+        if !self.has_generation(generation_id)? {
+            return Ok(DeleteOutcome {
+                deleted: 0,
+                tombstoned: 0,
+            });
+        }
         let mut deleted = 0u32;
         let mut tombstoned = 0u32;
         for document_id in document_ids {
@@ -286,12 +317,31 @@ impl VectorIndex {
 
     /// generation 切换完成后彻底删除其派生行（design §9.3）。
     pub fn drop_generation(&mut self, generation_id: &str) {
+        if let Err(error) = self.try_drop_generation(generation_id) {
+            tracing::warn!(%error, "vector generation cleanup failed");
+        }
+    }
+
+    pub(super) fn try_drop_generation(&mut self, generation_id: &str) -> Result<()> {
         let table = Self::table_name(generation_id);
-        let _ = self.conn.execute_batch(&format!(
-            "DROP TABLE IF EXISTS {table};
-             DELETE FROM vector_row_map WHERE generation_id = '{generation_id}';"
-        ));
+        let exists = self.has_generation(generation_id)?;
+        let tx = self.conn.transaction()?;
+        if exists {
+            tx.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
+        }
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='vector_row_map')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            tx.execute(
+                "DELETE FROM vector_row_map WHERE generation_id=?1",
+                [generation_id],
+            )?;
+        }
+        tx.commit()?;
         self.ready_generations.retain(|id| id != generation_id);
+        Ok(())
     }
 
     fn delete_row(&self, generation_id: &str, document_id: &str) -> Result<bool> {
@@ -332,18 +382,6 @@ impl VectorIndex {
             "#,
             params![document_id, generation_id, now, now],
         );
-    }
-
-    fn has_tombstone(&self, document_id: &str, generation_id: &str) -> bool {
-        self.conn
-            .query_row(
-                "SELECT deleted_at FROM vector_row_map WHERE document_id = ?1 AND generation_id = ?2",
-                params![document_id, generation_id],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .ok()
-            .flatten()
-            .is_some()
     }
 }
 

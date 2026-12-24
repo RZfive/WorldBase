@@ -2244,7 +2244,7 @@ export function setupIPC (): void {
         const stream = rustHarness.chatStream(messages, undefined, requestOptions)
         for await (const streamEvent of stream) {
           if (streamEvent.type === 'steered') userMessages.push(streamEvent.content)
-          if (streamEvent.type === 'tool_start' && streamEvent.name) {
+          if (streamEvent.type === 'tool_end' && streamEvent.error === undefined && streamEvent.name) {
             executedToolNames.push(streamEvent.name)
           }
 
@@ -2984,7 +2984,8 @@ export function setupIPC (): void {
       pinned: entry.pinned ?? true,
       lastUsedAt: entry.lastUsedAt,
       createdAt: entry.createdAt || new Date().toISOString(),
-      updatedAt: entry.updatedAt || new Date().toISOString()
+      // Only edits carry the exact revision the editor loaded.
+      updatedAt: entry.id ? entry.updatedAt || '' : ''
     }
     const rustClient = await selectedRustProjectClient()
     if (!rustClient) throw new Error('Rust harness is required for memory access.')
@@ -4543,10 +4544,7 @@ export function setupIPC (): void {
     const probe = await probeEmbeddingModel({
       baseUrl: provider.baseUrl,
       apiKey: provider.apiKey,
-      modelId: model.id,
-      distance: model.distance,
-      queryPrefix: model.queryPrefix,
-      documentPrefix: model.documentPrefix
+      modelId: model.id
     })
     return probe
   })

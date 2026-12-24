@@ -1,5 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import {
+  dateKeyFromMs, summarizeUsage, uncachedInputTokens, type UsageRecord, type UsageSummary
+} from '../../shared/usage-stats.js'
+export { cacheHitRate, totalInputTokens, type UsageRecord, type UsageSummary } from '../../shared/usage-stats.js'
 
 /**
  * UsageStore — 持久化的 token 用量统计
@@ -7,30 +11,13 @@ import path from 'node:path'
  * 按 (date, hourBucket, providerId, model) 聚合记录每次 provider 调用消耗的真实 token
  * （取自 provider 返回的 usage 字段），用于设置页「用量统计」表格与时段折线图。hourBucket
  * 为 0-23 的小时桶（本地时区），同键累加避免单次调用膨胀文件；展示层再按范围聚合到
- * 小时/两小时/天。自动只保留最近 MAX_RETENTION_DAYS 天的数据。
+ * 小时/天。自动只保留最近 MAX_RETENTION_DAYS 天的数据。
  *
  * 防崩溃：参照 scheduled-task-store / studio-task-store，逐字段 normalize，损坏
  * 文件不会让启动崩溃（这是历史上 long-term-goal 踩过的坑）。
  */
 
 const MAX_RETENTION_DAYS = 90
-
-export interface UsageRecord {
-  date: string          // YYYY-MM-DD (本地时区)
-  hourBucket: number    // 小时桶 0-23 (本地时区)
-  providerId: string
-  providerName: string  // 快照，provider 改名后历史仍可读
-  model: string
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheCreationTokens: number
-  /** 原始供应商 input 是否已包含缓存读取；旧记录无此字段时兼容推断。 */
-  inputIncludesCacheRead?: boolean
-  /** 已明确协议口径的记录所对应的未缓存输入，用于跨协议精确汇总。 */
-  knownUncachedInputTokens?: number
-  callCount: number
-}
 
 export interface UsageRecordInput {
   providerId: string
@@ -39,48 +26,6 @@ export interface UsageRecordInput {
   timestampMs?: number
   /** 原始 usage 对象（OpenAI / Anthropic 风格均可，统一解析）。 */
   usage: Record<string, unknown> | null | undefined
-}
-
-export interface UsageSummary {
-  providerId: string
-  providerName: string
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheCreationTokens: number
-  uncachedInputTokens: number
-  callCount: number
-  /** 缓存命中占总输入 token 的比例 (0..1)，输入列保留供应商原始口径。 */
-  cacheHitRate: number
-  models: Array<{
-    model: string
-    inputTokens: number
-    outputTokens: number
-    cacheReadTokens: number
-    cacheCreationTokens: number
-    uncachedInputTokens: number
-    callCount: number
-    cacheHitRate: number
-  }>
-}
-
-/** 旧记录未保存协议口径时的兼容推断；新记录以 inputIncludesCacheRead 为准。 */
-export function totalInputTokens (inputTokens: number, cacheReadTokens: number, cacheCreationTokens = 0): number {
-  return cacheReadTokens > inputTokens
-    ? inputTokens + cacheReadTokens + cacheCreationTokens
-    : inputTokens
-}
-
-export function cacheHitRate (uncachedInputTokens: number, cacheReadTokens: number, cacheCreationTokens = 0): number {
-  const total = uncachedInputTokens + cacheReadTokens + cacheCreationTokens
-  return total > 0 ? cacheReadTokens / total : 0
-}
-
-function uncachedInputTokens (record: Pick<UsageRecord, 'inputTokens' | 'cacheReadTokens' | 'inputIncludesCacheRead' | 'knownUncachedInputTokens'>): number {
-  if (record.knownUncachedInputTokens !== undefined) return record.knownUncachedInputTokens
-  if (record.inputIncludesCacheRead === true) return Math.max(0, record.inputTokens - record.cacheReadTokens)
-  if (record.inputIncludesCacheRead === false) return record.inputTokens
-  return totalInputTokens(record.inputTokens, record.cacheReadTokens) - record.cacheReadTokens
 }
 
 /** OpenAI 风格 usage 字段。 */
@@ -105,19 +50,36 @@ function parseUsage (usage: Record<string, unknown> | null | undefined): ParsedU
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
   }
 
+  // Direct usage callbacks may carry the same billing breakdown as the
+  // Rust adapter. Never add it to native counters or mix partial schemas.
+  const billing = usage.opencode as { tokens?: Record<string, unknown> } | undefined
+  const tokens = billing?.tokens
+  if (tokens && ['input', 'output', 'cache_read', 'cache_write_5m', 'cache_write_1h']
+    .every(key => Number.isSafeInteger(tokens[key]) && Number(tokens[key]) >= 0)) {
+    const billed = {
+      inputTokens: num(tokens.input),
+      outputTokens: num(tokens.output),
+      cacheReadTokens: num(tokens.cache_read),
+      cacheCreationTokens: num(tokens.cache_write_5m) + num(tokens.cache_write_1h),
+      inputIncludesCacheRead: false
+    }
+    if (billed.inputTokens || billed.outputTokens || billed.cacheReadTokens || billed.cacheCreationTokens) return billed
+  }
+
   const inputTokens = num(usage.prompt_tokens) || num(usage.input_tokens)
   const outputTokens = num(usage.completion_tokens) || num(usage.output_tokens)
 
   // OpenAI: prompt_tokens_details.cached_tokens
-  const promptDetails = (usage.input_tokens_details ?? usage.prompt_tokens_details) as Record<string, unknown> | undefined
-  const openaiCacheRead = promptDetails ? num(promptDetails.cached_tokens) : 0
+  const details = usage.input_tokens_details as Record<string, unknown> | undefined
+  const promptDetails = usage.prompt_tokens_details as Record<string, unknown> | undefined
+  const openaiCacheRead = num(details?.cached_tokens ?? promptDetails?.cached_tokens ?? usage.prompt_cache_hit_tokens)
 
   // Anthropic: cache_read_input_tokens / cache_creation_input_tokens
   const anthropicCacheRead = num(usage.cache_read_input_tokens)
   const anthropicCacheCreation = num(usage.cache_creation_input_tokens)
   const inputIncludesCacheRead = typeof usage.input_includes_cache_read === 'boolean'
     ? usage.input_includes_cache_read
-    : usage.prompt_tokens_details || usage.input_tokens_details
+    : usage.prompt_tokens_details || usage.input_tokens_details || usage.prompt_cache_hit_tokens !== undefined
       ? true
       : usage.cache_read_input_tokens !== undefined || usage.cache_creation_input_tokens !== undefined
         ? false
@@ -169,14 +131,6 @@ function normalizeRecord (value: unknown): UsageRecord | null {
     knownUncachedInputTokens: typeof record.knownUncachedInputTokens === 'number' ? num(record.knownUncachedInputTokens) : undefined,
     callCount: num(record.callCount) || 1
   }
-}
-
-function dateKeyFromMs (ms: number): string {
-  const d = new Date(ms)
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
 }
 
 /** 把 ms 映射到 0-23 的小时桶（本地时区，与 dateKeyFromMs 同源）。 */
@@ -248,11 +202,7 @@ export class UsageStore {
     const existing = records.find(r =>
       r.date === date && r.hourBucket === hourBucket && r.providerId === input.providerId && r.model === input.model
     )
-    const incomingUncachedInputTokens = parsed.inputIncludesCacheRead === true
-      ? Math.max(0, parsed.inputTokens - parsed.cacheReadTokens)
-      : parsed.inputIncludesCacheRead === false
-        ? parsed.inputTokens
-        : totalInputTokens(parsed.inputTokens, parsed.cacheReadTokens, parsed.cacheCreationTokens) - parsed.cacheReadTokens
+    const incomingUncachedInputTokens = uncachedInputTokens(parsed)
     if (existing) {
       const previousUncachedInputTokens = uncachedInputTokens(existing)
       existing.inputTokens += parsed.inputTokens
@@ -293,51 +243,7 @@ export class UsageStore {
 
   /** 按供应商聚合（含模型明细），用于表格分组展示。 */
   getSummary (from?: string, to?: string): UsageSummary[] {
-    const daily = this.getDaily(from, to)
-    const byProvider = new Map<string, UsageSummary>()
-    for (const r of daily) {
-      let summary = byProvider.get(r.providerId)
-      if (!summary) {
-        summary = {
-          providerId: r.providerId,
-          providerName: r.providerName,
-          inputTokens: 0,
-          outputTokens: 0,
-          cacheReadTokens: 0,
-          cacheCreationTokens: 0,
-          uncachedInputTokens: 0,
-          callCount: 0,
-          cacheHitRate: 0,
-          models: []
-        }
-        byProvider.set(r.providerId, summary)
-      }
-      summary.inputTokens += r.inputTokens
-      summary.outputTokens += r.outputTokens
-      summary.cacheReadTokens += r.cacheReadTokens
-      summary.cacheCreationTokens += r.cacheCreationTokens
-      summary.uncachedInputTokens += uncachedInputTokens(r)
-      summary.callCount += r.callCount
-
-      let model = summary.models.find(m => m.model === r.model)
-      if (!model) {
-        model = { model: r.model, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, uncachedInputTokens: 0, callCount: 0, cacheHitRate: 0 }
-        summary.models.push(model)
-      }
-      model.inputTokens += r.inputTokens
-      model.outputTokens += r.outputTokens
-      model.cacheReadTokens += r.cacheReadTokens
-      model.cacheCreationTokens += r.cacheCreationTokens
-      model.uncachedInputTokens += uncachedInputTokens(r)
-      model.callCount += r.callCount
-    }
-    for (const summary of byProvider.values()) {
-      summary.cacheHitRate = cacheHitRate(summary.uncachedInputTokens, summary.cacheReadTokens, summary.cacheCreationTokens)
-      for (const model of summary.models) {
-        model.cacheHitRate = cacheHitRate(model.uncachedInputTokens, model.cacheReadTokens, model.cacheCreationTokens)
-      }
-    }
-    return [...byProvider.values()].sort((a, b) => a.providerName.localeCompare(b.providerName, 'zh-CN'))
+    return summarizeUsage(this.getDaily(from, to))
   }
 
   /** 清理早于 beforeDate 的记录；不传则清空全部。 */

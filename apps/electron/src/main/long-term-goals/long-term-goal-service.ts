@@ -1,5 +1,6 @@
 import { pinnedMcpSkillIds } from '../../shared/skill-types.js'
 import crypto from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
 import type { AIConfigInput, CustomToolRegistration } from '../ai-host/engine-contracts.js'
 import type { AIExecutionEngine, AIRequestOptions } from '../ai-harness/types.js'
@@ -11,8 +12,8 @@ import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
 import { normalizeReasoningEffortLevel, normalizeTemperatureSetting, type ReasoningEffortLevel } from '../../shared/reasoning-effort.js'
 import { BOT_CONTEXT_READ_TOOL_NAMES, botContextPromptSection, type BotCapabilities } from './bot-capabilities.js'
 import { botWorkspaceRoot, ensureBotWorkspace } from './bot-workspace-fs.js'
-import { autoCompactMemory, clipBytes, curateMemory, isTransient, MEMORY_LIMITS, organizationBatch, remember, searchMemory } from './bot-memory.js'
-import { botMemoryContentHash, botMemoryEmbeddingFingerprint, embedBotMemoryTexts } from './bot-memory-embedding.js'
+import { autoCompactMemory, clipBytes, curateMemory, isTransient, MEMORY_LIMITS, organizationBatch, remember, searchExactBotMemory, searchMemory } from './bot-memory.js'
+import { botMemoryEmbeddingFingerprint, embedBotMemoryTexts, EmbeddingProtectionError, prepareBotMemoryInputs, type PrepareBotMemoryEmbedding } from './bot-memory-embedding.js'
 import { BotMemoryVectorStore } from './bot-memory-vector-store.js'
 import { assessBotProgress, botMayRun, botNeedsDecision } from './bot-progress.js'
 import { botAcceptancePromptSection, normalizeBotAcceptanceChecks, runBotAcceptanceChecks } from './bot-acceptance.js'
@@ -109,6 +110,7 @@ interface LongTermGoalServiceOptions {
   triggerFeed?: BotTriggerFeed
   handoffFeed?: BotHandoffFeed
   resolveMemoryEmbedding?: () => MemoryEmbeddingRuntimeConfig | undefined
+  prepareMemoryEmbedding?: PrepareBotMemoryEmbedding
   memoryVectorStore?: BotMemoryVectorStore
   runAcceptanceChecks?: typeof runBotAcceptanceChecks
   resolveProviderConfig?: (providerId?: string | null, modelId?: string | null, reasoningEffort?: ReasoningEffortLevel, temperature?: number) => AIConfigInput | undefined
@@ -298,8 +300,9 @@ function normalizeGoalMemoryCompactionPlan (value: Record<string, unknown>): Goa
     const record = item as Record<string, unknown>
     const kind = normalizeMemoryKind(record.kind)
     if (kind === 'execution_brief' || kind === 'goal_profile' || kind === 'decision' || kind !== record.kind) continue
-    const title = clipBytes(normalizeString(record.title), 180)
-    const content = clipBytes(normalizeString(record.content), 1536)
+    const title = normalizeString(record.title)
+    const content = normalizeString(record.content)
+    if (Buffer.byteLength(title) > 180 || Buffer.byteLength(content) > 1536) return null
     if (!title || !content) continue
     const key = JSON.stringify([kind, title, content])
     if (seen.has(key)) continue
@@ -2136,41 +2139,13 @@ export class LongTermGoalService {
       goal.objective,
       goal.todayFocus || '',
       ...goal.nextTasks.filter(item => item.status === 'todo' || item.status === 'running').slice(0, 6).map(item => item.title)
-    ].filter(Boolean).join('\n').slice(0, 2000)
+    ].filter(Boolean).join('\n')
     if (!query) return
-    const entries = this.snapshot.memories.filter(item => item.goalId === goal.id)
-    if (entries.length === 0) return
-    const selected = this.memoryStats.get(goal.id)?.selectedIds || []
-    const config = this.resolveMemoryEmbeddingConfig()
-    if (!config) {
-      const matches = searchMemory(entries, goal.id, selected, query)
-      if (matches.length > 0) this.preparedMemoryRecall.set(task.id, matches)
-      return
-    }
     try {
-      const vectors = await this.ensureMemoryVectors(goal.id, entries, config, signal)
-      if (!vectors || signal?.aborted) return
-      const embedded = await embedBotMemoryTexts(config, [query], 'query', fetch, signal)
-      if (signal?.aborted) return
-      const queryVector = embedded[0]
-      if (!queryVector?.length) {
-        const matches = searchMemory(entries, goal.id, selected, query)
-        if (matches.length > 0) this.preparedMemoryRecall.set(task.id, matches)
-        return
-      }
-      const matches = searchMemory(entries, goal.id, selected, query, {
-        queryVector,
-        vectorFor: entry => vectors[entry.id]?.vector ?? null
-      })
-      if (matches.length > 0) this.preparedMemoryRecall.set(task.id, matches)
-      else this.preparedMemoryRecall.delete(task.id)
-    } catch (error) {
-      if (signal?.aborted) return
-      console.warn('[long-term-goal-service] Semantic memory recall failed, falling back to keywords:', (error as Error).message)
-      try {
-        const matches = searchMemory(entries, goal.id, selected, query)
-        if (matches.length > 0) this.preparedMemoryRecall.set(task.id, matches)
-      } catch {}
+      const matches = await this.searchGoalMemory(goal, query, signal)
+      if (!signal?.aborted && matches.length) this.preparedMemoryRecall.set(task.id, matches)
+    } catch {
+      if (!signal?.aborted) console.warn('[long-term-goal-service] Scheduled memory recall unavailable.')
     }
   }
 
@@ -2849,7 +2824,20 @@ export class LongTermGoalService {
   ): Promise<LongTermGoalSnapshot> {
     const goal = this.getGoalOrThrow(goalId)
     const original = this.snapshot.memories.filter(item => item.goalId === goalId)
-    const editableMemories = organizationBatch(original)
+    const inspect = async (texts: string[]) => {
+      if (!this.options.prepareMemoryEmbedding) throw new Error('本机记忆保护不可用，未更改原记录。')
+      const result = await waitWithAbort(run.signal, () =>
+        prepareBotMemoryInputs(this.options.prepareMemoryEmbedding!, texts, true))
+      run.signal.throwIfAborted()
+      return result.protected
+    }
+    // Include the entire goal in the local scan so a credential labeled in
+    // a protected decision cannot escape as an unlabeled copy in another note.
+    const excluded = original.length ? await inspect([
+      ...original.map(item => JSON.stringify(item)),
+      JSON.stringify([goal.objective, goal.successCriteria])
+    ]) : []
+    const editableMemories = organizationBatch(original.filter((_, index) => !excluded[index]))
     onEvent?.({
       type: 'progress',
       stage: '准备整理记忆',
@@ -2915,8 +2903,9 @@ export class LongTermGoalService {
       },
       handler: async (args, onProgress) => {
         run.signal.throwIfAborted()
+        compactionState.plan = null
         const plan = normalizeGoalMemoryCompactionPlan(args)
-        if (!plan) {
+        if (!plan || (await inspect([JSON.stringify(args)])).some(Boolean)) {
           throw new Error('记忆整理结果无效。请提交有效的来源编号和合并内容。')
         }
         compactionState.plan = plan
@@ -2941,7 +2930,7 @@ export class LongTermGoalService {
         detail: '正在判断可删除、合并和保留的记忆条目。'
       })
       const aiEngine = await waitWithAbort(run.signal, () => this.getAiEngine())
-      for await (const event of run.stream(aiEngine.chatStream(this.buildMemoryCompactionMessages(goal, editableMemories), undefined, {
+      for await (const event of run.stream(aiEngine.chatStream(this.buildMemoryCompactionMessages(goal, editableMemories, !!excluded[original.length]), undefined, {
         providerConfig: goalProviderConfig(goal, this.options.resolveProviderConfig, { reasoningEffort: 'high', temperature: 0.2 }),
         ...botPlanningOptions(goal),
         abortSignal: run.signal,
@@ -4186,7 +4175,8 @@ export class LongTermGoalService {
 
   private buildMemoryCompactionMessages (
     goal: LongTermGoalDefinition,
-    memories: LongTermGoalMemoryEntry[]
+    memories: LongTermGoalMemoryEntry[],
+    omitGoal: boolean
   ): ChatMessage[] {
     return [
       {
@@ -4202,8 +4192,10 @@ export class LongTermGoalService {
       {
         role: 'user',
         content: [
-          `目标：${clipBytes(goal.objective, 2048)}`,
-          `验收标准：${clipBytes(goal.successCriteria || '', 1024)}`,
+          ...(omitGoal ? [] : [
+            `目标：${clipBytes(goal.objective, 2048)}`,
+            `验收标准：${clipBytes(goal.successCriteria || '', 1024)}`
+          ]),
           '## 本批待整理记忆',
           JSON.stringify(memories)
         ].join('\n')
@@ -4562,8 +4554,8 @@ export class LongTermGoalService {
   private resolveMemoryEmbeddingConfig (): MemoryEmbeddingRuntimeConfig | undefined {
     try {
       return this.options.resolveMemoryEmbedding?.()
-    } catch (error) {
-      console.warn('[long-term-goal-service] resolveMemoryEmbedding failed:', (error as Error).message)
+    } catch {
+      console.warn('[long-term-goal-service] Memory embedding configuration unavailable.')
       return undefined
     }
   }
@@ -4571,35 +4563,30 @@ export class LongTermGoalService {
   private async ensureMemoryVectors (
     goalId: string,
     entries: LongTermGoalMemoryEntry[],
+    query: string,
     config: MemoryEmbeddingRuntimeConfig,
+    prepare: PrepareBotMemoryEmbedding,
     signal?: AbortSignal
-  ): Promise<Record<string, { hash: string; vector: number[] }>> {
+  ): Promise<{ queryVector: number[]; vectorFor: (entry: LongTermGoalMemoryEntry) => number[] | null } | undefined> {
     const fingerprint = botMemoryEmbeddingFingerprint(config)
     const stored = this.memoryVectorStore.getGoal(goalId, fingerprint)
-    const next: Record<string, { hash: string; vector: number[] }> = {}
-    const missing: Array<{ id: string; hash: string; text: string }> = []
-    for (const entry of entries) {
-      if (entry.kind === 'goal_profile' || entry.kind === 'execution_brief') continue
-      const hash = botMemoryContentHash({ title: entry.title, content: entry.content })
-      const existing = stored[entry.id]
-      if (existing && existing.hash === hash && Array.isArray(existing.vector) && existing.vector.length > 0) {
-        next[entry.id] = { hash, vector: existing.vector }
-      } else {
-        missing.push({ id: entry.id, hash, text: `${entry.title}\n${entry.content}`.slice(0, 8000) })
+    const docs = entries.filter(entry => entry.kind !== 'goal_profile' && entry.kind !== 'execution_brief')
+    const [queryResult, ...vectors] = await embedBotMemoryTexts(config, [
+      { kind: 'query', text: query },
+      ...docs.map(entry => ({ kind: 'document' as const, text: `${entry.title}\n${entry.content}`, cached: stored[entry.id] }))
+    ], prepare, (url, init) => {
+      // Recheck after awaiting the local scan and before each network batch.
+      if (!isDeepStrictEqual(config, this.resolveMemoryEmbeddingConfig())) {
+        throw new EmbeddingProtectionError('embedding setting changed')
       }
-    }
-    if (missing.length > 0) {
-      const embedded = await embedBotMemoryTexts(config, missing.map(item => item.text), 'document', fetch, signal)
-      for (let index = 0; index < missing.length; index += 1) {
-        const item = missing[index]
-        const vector = embedded[index]
-        if (Array.isArray(vector) && vector.length > 0) next[item.id] = { hash: item.hash, vector }
-      }
-    }
+      return fetch(url, init)
+    }, signal)
     signal?.throwIfAborted()
+    if (!queryResult) return undefined
+    const next = Object.fromEntries(docs.map((entry, index) => [entry.id, vectors[index]]))
     this.memoryVectorStore.setGoal(goalId, fingerprint, next)
     this.memoryVectorStore.prune(goalId, Object.keys(next), fingerprint)
-    return next
+    return { queryVector: queryResult.vector, vectorFor: entry => next[entry.id]?.vector ?? null }
   }
 
   private async searchGoalMemory (goal: LongTermGoalDefinition, query: string, signal?: AbortSignal): Promise<string[]> {
@@ -4607,19 +4594,29 @@ export class LongTermGoalService {
     const selected = this.memoryStats.get(goal.id)?.selectedIds || []
     const keyword = (): string[] => searchMemory(entries, goal.id, selected, query)
     const config = this.resolveMemoryEmbeddingConfig()
-    if (!config || entries.length === 0) return keyword()
+    if (entries.length === 0) return []
+    const prepare: PrepareBotMemoryEmbedding = async (texts, inspectOnly) => {
+      const result = await this.options.prepareMemoryEmbedding?.(texts, inspectOnly)
+      signal?.throwIfAborted()
+      return result
+    }
     try {
-      const vectors = await this.ensureMemoryVectors(goal.id, entries, config, signal)
-      const embedded = await embedBotMemoryTexts(config, [query], 'query', fetch, signal)
-      const queryVector = embedded[0]
-      if (!queryVector?.length) return keyword()
-      return searchMemory(entries, goal.id, selected, query, {
-        queryVector,
-        vectorFor: entry => vectors[entry.id]?.vector ?? null
-      })
+      // Inspect the unprefixed query locally, even with semantic recall off.
+      // A generic placeholder cannot distinguish contacts with the same type.
+      const exact = await searchExactBotMemory(entries, goal.id, selected, query, prepare)
+      if (exact !== undefined) return exact
+      if (!config) return keyword()
+      const vectors = await this.ensureMemoryVectors(goal.id, entries, query, config, prepare, signal)
+      return searchMemory(entries, goal.id, selected, query, vectors)
     } catch (error) {
       signal?.throwIfAborted()
-      console.warn('[long-term-goal-service] Semantic memory search failed, using keywords:', (error as Error).message)
+      if (error instanceof EmbeddingProtectionError) {
+        // Older engines cannot confirm identities. Keep plain keyword recall,
+        // but don't match contacts by shared fragments on this local fallback.
+        if (!query.includes('@') && query.replace(/\D/g, '').length < 11) return keyword()
+        return (await searchExactBotMemory(entries, goal.id, selected, query)) ?? []
+      }
+      console.warn('[long-term-goal-service] Semantic memory search unavailable, using keywords.')
       return keyword()
     }
   }

@@ -8,7 +8,9 @@
 use super::vector::now_iso;
 use super::Store;
 use anyhow::{anyhow, Result};
-use rusqlite::{params, params_from_iter, Transaction};
+use rusqlite::{
+    params, params_from_iter, Connection, OptionalExtension, Transaction, TransactionBehavior,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -73,7 +75,9 @@ impl EmbeddingGenerationRow {
         &self,
         config: &worldbase_protocol::types::MemoryEmbeddingRuntimeConfig,
     ) -> bool {
-        self.config_fingerprint == embedding_config_fingerprint(config, self.dimensions as u32)
+        self.preprocess_version == super::EMBEDDING_PREPROCESS_VERSION
+            && self.config_fingerprint
+                == embedding_config_fingerprint(config, self.dimensions as u32)
     }
 }
 
@@ -119,6 +123,40 @@ pub(crate) fn document_id_for(source_type: &str, source_id: &str) -> String {
     format!("{source_type}:{source_id}")
 }
 
+// Retain a short audit trail, not a copy of the lifetime write stream.
+// rowid is insertion order, independent of wall-clock changes.
+const TRIM_EVENTS: &str = "DELETE FROM memory_events WHERE rowid <=
+    (SELECT rowid FROM memory_events ORDER BY rowid DESC LIMIT 1 OFFSET 2048)";
+
+fn current_target(conn: &Connection) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM embedding_generations WHERE status IN ('building','active')
+         ORDER BY (status='building') DESC, created_at DESC, rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Upgrade queues created before jobs were coalesced. Keep the newest job
+/// per document for the current target; failed jobs still need explicit retry.
+pub(super) fn compact_embedding_history(conn: &Connection) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(TRIM_EVENTS, [])?;
+    tx.execute(
+        "DELETE FROM embedding_jobs WHERE id NOT IN (
+            SELECT MAX(j.id) FROM embedding_jobs j
+            JOIN embedding_documents d ON d.id=j.document_id
+            WHERE j.generation_id=?1 GROUP BY j.document_id
+        )",
+        [current_target(&tx)?],
+    )?;
+    tx.commit()?;
+    Store::prune_retired_generations(conn);
+    Ok(())
+}
+
 impl Store {
     pub(crate) fn memory_embedding_text(
         entry: &worldbase_protocol::types::WorkspaceMemoryEntry,
@@ -159,6 +197,8 @@ impl Store {
         document_prefix: Option<&str>,
     ) -> String {
         let prefix = document_prefix.unwrap_or("passage: ");
+        let safe_title = super::ingest::model_memory_title(title, summary);
+        let title = safe_title.as_deref().unwrap_or(title);
         let parts: Vec<String> = [title, summary, details.unwrap_or(""), &tags.join(" ")]
             .iter()
             .map(|part| part.trim())
@@ -170,7 +210,11 @@ impl Store {
             .map(|part| part.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect::<Vec<_>>()
             .join("。");
-        format!("{prefix}{body}")
+        let text = format!("{prefix}{body}");
+        if worldbase_privacy::has_unresolved_mask(&text) {
+            return "[REDACTED]".into();
+        }
+        text
     }
 
     /// 当前写入目标 generation：优先 building（重建中），否则 active。
@@ -219,39 +263,29 @@ impl Store {
                     ))
                 },
             )
-            .ok();
+            .optional()?;
 
-        let generation: Option<String> = conn
-            .query_row(
-                "SELECT id FROM embedding_generations WHERE status = 'building'
-                 ORDER BY created_at DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .ok()
-            .or_else(|| {
-                conn.query_row(
-                    "SELECT id FROM embedding_generations WHERE status = 'active'
-                     ORDER BY created_at DESC LIMIT 1",
-                    [],
-                    |row| row.get(0),
-                )
-                .ok()
-            });
-
-        if let Some((_, existing_hash, active_generation, status, old_scope_type, old_scope_id)) =
-            &existing
-        {
-            if *existing_hash == hash
-                && status == "indexed"
-                && old_scope_type == scope_type
-                && old_scope_id == scope_id
-                && generation
-                    .as_deref()
-                    .map(|target| Some(target) == active_generation.as_deref())
-                    .unwrap_or(false)
-            {
-                return Ok(EmbeddingSyncOutcome::AlreadyIndexed);
+        let generation = current_target(conn)?;
+        if let Some((id, old_hash, active, status, old_type, old_id)) = &existing {
+            if old_hash == &hash && old_type == scope_type && old_id == scope_id {
+                let Some(target) = generation.as_deref() else {
+                    return Ok(EmbeddingSyncOutcome::StoredWithoutGeneration);
+                };
+                if status == "indexed" && active.as_deref() == Some(target) {
+                    return Ok(EmbeddingSyncOutcome::AlreadyIndexed);
+                }
+                // Reaffirming a fact must not duplicate a request, restart
+                // backoff or unstick a permanently failed provider.
+                let pending: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM embedding_jobs
+                     WHERE document_id=?1 AND generation_id=?2
+                     AND status IN ('queued','running','retry','failed'))",
+                    params![id, target],
+                    |r| r.get(0),
+                )?;
+                if pending {
+                    return Ok(EmbeddingSyncOutcome::Queued);
+                }
             }
         }
 
@@ -293,6 +327,12 @@ impl Store {
             ],
         )?;
 
+        // Replacing a projection also invalidates any in-flight claim.
+        // AUTOINCREMENT assigns the replacement a fresh, non-reusable ID.
+        conn.execute(
+            "DELETE FROM embedding_jobs WHERE document_id=?1",
+            [&document_id],
+        )?;
         match generation {
             Some(generation_id) => {
                 conn.execute(
@@ -311,17 +351,46 @@ impl Store {
     pub fn record_memory_event(&self, event_type: &str, entry_id: Option<&str>, detail_json: &str) {
         let sequence = SYNC_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let id = format!("evt_{}{:x}", now_iso(), sequence);
-        let _ = self.memory_conn.lock().unwrap().execute(
-            "INSERT INTO memory_events (id, entry_id, event_type, detail_json, created_at)
+        let mut conn = self.memory_conn.lock().unwrap();
+        let Ok(tx) = conn.transaction() else { return };
+        let detail = if detail_json.len() <= 4096 {
+            detail_json
+        } else {
+            "{}"
+        };
+        if tx
+            .execute(
+                "INSERT INTO memory_events (id, entry_id, event_type, detail_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, entry_id, event_type, detail_json, now_iso()],
-        );
+                params![id, entry_id, event_type, detail, now_iso()],
+            )
+            .is_ok()
+            && tx.execute(TRIM_EVENTS, []).is_ok()
+        {
+            let _ = tx.commit();
+        }
     }
 
     // ---------- generation CRUD ----------
 
     pub fn insert_embedding_generation(&self, generation: &EmbeddingGenerationRow) -> Result<()> {
-        self.memory_conn.lock().unwrap().execute(
+        let mut conn = self.memory_conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if generation.status == "building" {
+            tx.execute(
+                "UPDATE embedding_generations SET status='retired' WHERE status='building'",
+                [],
+            )?;
+            // Jobs and failures belong to one vector space. The previous
+            // active index remains readable until the new build is complete.
+            tx.execute("DELETE FROM embedding_jobs", [])?;
+            tx.execute(
+                "UPDATE embedding_documents SET status='queued', retry_count=0, last_error=NULL
+                        WHERE status='failed' OR last_error IS NOT NULL",
+                [],
+            )?;
+        }
+        tx.execute(
             r#"
             INSERT INTO embedding_generations (
                 id, provider_id, model_id, model_revision, dimensions, distance_metric,
@@ -345,6 +414,92 @@ impl Store {
                 generation.config_fingerprint,
             ],
         )?;
+        tx.commit()?;
+        Self::prune_retired_generations(&conn);
+        Ok(())
+    }
+
+    /// Promote only a complete, still-current build. A stale worker cannot
+    /// retire the replacement or switch back after a model change.
+    pub(super) fn promote_ready_generation(&self, id: &str) -> Result<()> {
+        let mut conn = self.memory_conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if current_target(&tx)?.as_deref() != Some(id) {
+            return Ok(());
+        }
+        let promoted = tx.execute(
+            "UPDATE embedding_generations SET status='active', activated_at=?2,
+             total_documents=(SELECT COUNT(*) FROM embedding_documents WHERE source_type='memory'),
+             indexed_documents=(SELECT COUNT(*) FROM embedding_documents WHERE source_type='memory'), failed_documents=0
+             WHERE id=?1 AND status='building' AND EXISTS(SELECT 1 FROM embedding_documents WHERE source_type='memory')
+               AND NOT EXISTS (SELECT 1 FROM embedding_documents
+                   WHERE source_type='memory' AND (status!='indexed' OR active_generation_id IS NOT ?1))",
+            params![id, now_iso()],
+        )?;
+        if promoted == 0 {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE embedding_generations SET status='retired'
+                    WHERE status='active' AND id!=?1",
+            [id],
+        )?;
+        tx.commit()?;
+        Self::prune_retired_generations(&conn);
+        Ok(())
+    }
+
+    // Cleanup also covers a partially built generation abandoned by a second
+    // model switch. Keep two metadata rows for diagnostics. Failed drops leave
+    // metadata intact so a later switch can retry without losing ownership.
+    fn prune_retired_generations(conn: &Connection) {
+        if let Err(error) = Self::try_prune_retired_generations(conn) {
+            tracing::warn!(%error, "retired memory index cleanup deferred");
+        }
+    }
+
+    fn try_prune_retired_generations(conn: &Connection) -> Result<()> {
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        let retired = {
+            let mut stmt =
+                tx.prepare("SELECT id FROM embedding_generations WHERE status='retired'")?;
+            let ids = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            ids
+        };
+        if retired.is_empty() {
+            return Ok(());
+        }
+        let path = std::path::Path::new(conn.path().unwrap_or_default());
+        if !path.as_os_str().is_empty() && super::vector::vector_database_path(path).exists() {
+            let mut index = super::vector::VectorIndex::open(path)?;
+            // Older builds sanitized generation IDs before creating tables.
+            // Never drop a retired ID's table if a live ID maps to that name.
+            let mut stmt =
+                tx.prepare("SELECT id FROM embedding_generations WHERE status!='retired'")?;
+            let live_tables = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .map(|id| {
+                    id.map(|id| super::vector::VectorIndex::table_name(&id).to_ascii_lowercase())
+                })
+                .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+            for id in &retired {
+                if !live_tables
+                    .contains(&super::vector::VectorIndex::table_name(id).to_ascii_lowercase())
+                {
+                    index.try_drop_generation(id)?;
+                }
+            }
+        }
+        tx.execute(
+            "DELETE FROM embedding_jobs WHERE generation_id IN
+            (SELECT id FROM embedding_generations WHERE status='retired')",
+            [],
+        )?;
+        tx.execute("DELETE FROM embedding_generations WHERE status='retired' AND rowid NOT IN
+            (SELECT rowid FROM embedding_generations WHERE status='retired' ORDER BY rowid DESC LIMIT 2)", [])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -410,17 +565,19 @@ impl Store {
     /// 后台任务结束后重算 generation 进度计数。
     pub fn refresh_embedding_generation_totals(&self, generation_id: &str) -> Result<()> {
         let conn = self.memory_conn.lock().unwrap();
-        let total: i64 = conn.query_row("SELECT COUNT(*) FROM embedding_documents", [], |row| {
-            row.get(0)
-        })?;
+        let total: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM embedding_documents WHERE source_type='memory'",
+            [],
+            |row| row.get(0),
+        )?;
         let indexed: i64 = conn.query_row(
             "SELECT COUNT(*) FROM embedding_documents
-             WHERE status = 'indexed' AND active_generation_id = ?1",
+             WHERE source_type='memory' AND status = 'indexed' AND active_generation_id = ?1",
             params![generation_id],
             |row| row.get(0),
         )?;
         let failed: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM embedding_documents WHERE status = 'failed'",
+            "SELECT COUNT(*) FROM embedding_documents WHERE source_type='memory' AND status = 'failed'",
             [],
             |row| row.get(0),
         )?;
@@ -492,7 +649,10 @@ impl Store {
                 let Some(entry) = self.get_workspace_memory(&document.source_id)? else {
                     continue;
                 };
-                if entry.scope_type != document.scope_type || entry.scope_id != document.scope_id {
+                if entry.lifecycle.status != "active"
+                    || entry.scope_type != document.scope_type
+                    || entry.scope_id != document.scope_id
+                {
                     continue;
                 }
                 let text = Self::memory_embedding_text(&entry);
@@ -516,6 +676,9 @@ impl Store {
                     document.embedding_text = text;
                     document.content_hash = hash;
                 }
+            } else {
+                // A projection alone is not authority to export its contents.
+                continue;
             }
             prepared.push(document);
         }
@@ -579,14 +742,18 @@ impl Store {
     ) -> Result<Vec<EmbeddingJobRow>> {
         let mut conn = self.memory_conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if current_target(&tx)?.as_deref() != Some(generation_id) {
+            return Ok(Vec::new());
+        }
         let now = now_iso();
         // Recover claims abandoned by a crashed worker. The provider timeout
         // is 30s, shorter than this lease; another live batch is not stolen.
         tx.execute("UPDATE embedding_jobs SET status = 'retry' WHERE generation_id = ?1 AND status = 'running' AND julianday(updated_at) < julianday(?2, '-2 minutes')", params![generation_id, now])?;
         let mut statement = tx.prepare(
-            "SELECT * FROM embedding_jobs
-             WHERE generation_id = ?3 AND status IN ('queued', 'retry') AND (next_retry_at IS NULL OR next_retry_at <= ?1)
-             ORDER BY id ASC LIMIT ?2",
+            "SELECT j.* FROM embedding_jobs j JOIN embedding_documents d ON d.id=j.document_id
+             WHERE d.source_type='memory' AND j.generation_id = ?3 AND j.status IN ('queued', 'retry')
+               AND (j.next_retry_at IS NULL OR j.next_retry_at <= ?1)
+             ORDER BY j.id ASC LIMIT ?2",
         )?;
         let rows = statement
             .query_map(params![now, limit, generation_id], row_to_job)?
@@ -603,6 +770,7 @@ impl Store {
             .into_iter()
             .map(|mut job| {
                 job.status = "running".into();
+                job.updated_at = now.clone();
                 job
             })
             .collect())
@@ -647,48 +815,25 @@ impl Store {
     pub fn backfill_embedding_jobs(&self, generation_id: &str) -> Result<u32> {
         let mut conn = self.memory_conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let documents: Vec<(String, String)> = {
-            let mut statement = tx.prepare("SELECT id, status FROM embedding_documents")?;
-            let rows = statement
-                .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
-        };
-        let now = now_iso();
-        let mut enqueued = 0u32;
-        for (document_id, status) in &documents {
-            if status == "indexed" {
-                let active: Option<String> = tx
-                    .query_row(
-                        "SELECT active_generation_id FROM embedding_documents WHERE id = ?1",
-                        params![document_id],
-                        |row| row.get(0),
-                    )
-                    .ok()
-                    .flatten();
-                if active.as_deref() == Some(generation_id) {
-                    continue;
-                }
-            }
-            let pending: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM embedding_jobs
-                 WHERE document_id = ?1 AND generation_id = ?2
-                   AND status IN ('queued', 'running', 'retry', 'failed')",
-                params![document_id, generation_id],
-                |row| row.get(0),
-            )?;
-            if pending == 0 {
-                tx.execute(
-                    "INSERT INTO embedding_jobs
-                        (document_id, generation_id, status, attempts, created_at, updated_at)
-                     VALUES (?1, ?2, 'queued', 0, ?3, ?3)",
-                    params![document_id, generation_id, now],
-                )?;
-                enqueued += 1;
-            }
+        if current_target(&tx)?.as_deref() != Some(generation_id) {
+            return Ok(0);
         }
+        tx.execute(
+            "DELETE FROM embedding_jobs WHERE generation_id=?1
+             AND (status='canceled' OR (status='succeeded' AND NOT EXISTS (
+                 SELECT 1 FROM embedding_documents d WHERE d.id=embedding_jobs.document_id
+                 AND d.status='indexed' AND d.active_generation_id=?1)))",
+            [generation_id],
+        )?;
+        let enqueued = tx.execute(
+            "INSERT INTO embedding_jobs
+                 (document_id, generation_id, status, attempts, created_at, updated_at)
+             SELECT d.id, ?1, 'queued', 0, ?2, ?2 FROM embedding_documents d
+             WHERE d.source_type='memory' AND (d.status!='indexed' OR d.active_generation_id IS NOT ?1)
+               AND NOT EXISTS (SELECT 1 FROM embedding_jobs j
+                   WHERE j.document_id=d.id AND j.generation_id=?1)",
+            params![generation_id, now_iso()],
+        )? as u32;
         tx.commit()?;
         Ok(enqueued)
     }
@@ -699,7 +844,8 @@ impl Store {
     ) -> Result<std::collections::HashMap<String, i64>> {
         let conn = self.memory_conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT status, COUNT(*) FROM embedding_jobs WHERE generation_id = ?1 GROUP BY status",
+            "SELECT j.status, COUNT(*) FROM embedding_jobs j JOIN embedding_documents d ON d.id=j.document_id
+                WHERE d.source_type='memory' AND j.generation_id = ?1 GROUP BY j.status",
         )?;
         let rows = stmt.query_map(params![generation_id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
@@ -713,10 +859,16 @@ impl Store {
     ) -> Result<(usize, usize, usize, Option<String>)> {
         let conn = self.memory_conn.lock().unwrap();
         let (total, indexed, failed) = conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(status = 'indexed' AND active_generation_id = ?1), 0), COALESCE(SUM(status = 'failed'), 0) FROM embedding_documents",
+            "SELECT COUNT(*), COALESCE(SUM(status = 'indexed' AND active_generation_id = ?1), 0),
+                COALESCE(SUM(status = 'failed' AND ?1 IS NOT NULL), 0) FROM embedding_documents WHERE source_type='memory'",
             params![generation_id], |row| Ok((row.get::<_, i64>(0)? as usize, row.get::<_, i64>(1)? as usize, row.get::<_, i64>(2)? as usize)),
         )?;
-        let error = conn.query_row("SELECT last_error FROM embedding_documents WHERE last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 1", [], |row| row.get::<_, String>(0)).ok();
+        // A legacy generation may have saved an echoed provider response.
+        // Do not surface that text while waiting for the protected rebuild.
+        let error = conn.query_row(
+            "SELECT d.last_error FROM embedding_documents d JOIN embedding_jobs j ON d.id=j.document_id
+              WHERE d.source_type='memory' AND j.generation_id=?1 AND d.last_error IS NOT NULL
+              ORDER BY d.updated_at DESC LIMIT 1", [generation_id], |row| row.get::<_, String>(0)).optional()?;
         Ok((total, indexed, failed, error))
     }
 
@@ -730,9 +882,87 @@ impl Store {
     }
 
     pub fn cancel_other_embedding_jobs(&self, generation_id: &str) -> Result<()> {
+        let mut conn = self.memory_conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if current_target(&tx)?.as_deref() != Some(generation_id) {
+            return Ok(());
+        }
+        tx.execute(
+            "DELETE FROM embedding_jobs WHERE generation_id!=?1",
+            [generation_id],
+        )?;
+        tx.execute(
+            "UPDATE embedding_generations SET status='retired' WHERE id!=?1 AND status='building'",
+            [generation_id],
+        )?;
+        tx.commit()?;
+        Self::prune_retired_generations(&conn);
+        Ok(())
+    }
+
+    fn owns_claim(tx: &Transaction<'_>, job: &EmbeddingJobRow) -> Result<bool> {
+        Ok(
+            current_target(tx)?.as_deref() == Some(job.generation_id.as_str())
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM embedding_jobs WHERE id=?1 AND document_id=?2
+                   AND generation_id=?3 AND status='running' AND updated_at=?4)",
+                    params![job.id, job.document_id, job.generation_id, job.updated_at],
+                    |row| row.get(0),
+                )?,
+        )
+    }
+
+    /// Before every HTTP subrequest, including adaptive retries, revalidate
+    /// the lease, the projection, and the live source in one read snapshot.
+    /// An edited, expired or forgotten document invalidates the batch.
+    pub(super) fn embedding_claims_current(
+        &self,
+        claims: &[(EmbeddingJobRow, String)],
+    ) -> Result<bool> {
+        let Some((first, _)) = claims.first() else {
+            return Ok(true); // query or health check
+        };
         let conn = self.memory_conn.lock().unwrap();
-        conn.execute("UPDATE embedding_jobs SET status = 'canceled', updated_at = ?2 WHERE generation_id != ?1 AND status IN ('queued', 'retry', 'running')", params![generation_id, now_iso()])?;
-        conn.execute("UPDATE embedding_generations SET status = 'retired' WHERE id != ?1 AND status = 'building'", params![generation_id])?;
+        let tx = conn.unchecked_transaction()?;
+        if current_target(&tx)?.as_deref() != Some(&first.generation_id) {
+            return Ok(false);
+        }
+        let mut stmt = tx.prepare(
+            "SELECT EXISTS(SELECT 1 FROM embedding_jobs j
+              JOIN embedding_documents d ON d.id=j.document_id AND d.source_type='memory'
+              JOIN memory_entries e ON e.id=d.source_id AND e.scope_type=d.scope_type AND e.scope_id=d.scope_id
+              WHERE j.id=?1 AND j.document_id=?2 AND j.generation_id=?3 AND j.status='running'
+                AND j.updated_at=?4 AND d.content_hash=?5 AND e.status='active'
+                AND (e.expires_at IS NULL OR julianday(e.expires_at)>julianday('now')))"
+        )?;
+        for (job, hash) in claims {
+            let valid: bool = stmt.query_row(
+                params![
+                    job.id,
+                    job.document_id,
+                    first.generation_id,
+                    job.updated_at,
+                    hash
+                ],
+                |row| row.get(0),
+            )?;
+            if !valid {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn release_embedding_claim(
+        &self,
+        job: &EmbeddingJobRow,
+        status: &str,
+    ) -> Result<()> {
+        self.memory_conn.lock().unwrap().execute(
+            "UPDATE embedding_jobs SET status=?2, updated_at=?3
+             WHERE id=?1 AND status='running' AND updated_at=?4",
+            params![job.id, status, now_iso(), job.updated_at],
+        )?;
         Ok(())
     }
 
@@ -741,12 +971,48 @@ impl Store {
         job: &EmbeddingJobRow,
         document: &EmbeddingDocumentRow,
     ) -> Result<bool> {
+        self.commit_embedding_result(job, document, || Ok(()))
+    }
+
+    /// Take the main database writer lease *before* touching the derived
+    /// index. Old HTTP responses can neither overwrite nor delete a newer
+    /// vector, even after a lease timeout, an edit-back or ID reuse.
+    pub(super) fn commit_embedding_result(
+        &self,
+        job: &EmbeddingJobRow,
+        document: &EmbeddingDocumentRow,
+        write_vector: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
         let mut conn = self.memory_conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        // An in-flight response must not resurrect a forgotten record or mark
-        // a concurrently edited document as indexed using a stale vector.
-        let updated = tx.execute("UPDATE embedding_documents SET status = 'indexed', active_generation_id = ?2, last_error = NULL, retry_count = 0, updated_at = ?3 WHERE id = ?1 AND content_hash = ?4 AND scope_type = ?5 AND scope_id = ?6", params![document.id, job.generation_id, now_iso(), document.content_hash, document.scope_type, document.scope_id])?;
-        tx.execute("UPDATE embedding_jobs SET status = ?2, attempts = attempts + 1, updated_at = ?3 WHERE id = ?1", params![job.id, if updated > 0 { "succeeded" } else { "canceled" }, now_iso()])?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if job.document_id != document.id || !Self::owns_claim(&tx, job)? {
+            return Ok(false);
+        }
+        let updated = tx.execute(
+            "UPDATE embedding_documents SET status='indexed', active_generation_id=?2,
+                last_error=NULL, retry_count=0, updated_at=?3
+             WHERE id=?1 AND content_hash=?4 AND scope_type=?5 AND scope_id=?6",
+            params![
+                document.id,
+                job.generation_id,
+                now_iso(),
+                document.content_hash,
+                document.scope_type,
+                document.scope_id
+            ],
+        )?;
+        if updated > 0 {
+            write_vector()?;
+        }
+        tx.execute(
+            "UPDATE embedding_jobs SET status=?2, attempts=attempts+1,
+            error_message=NULL, next_retry_at=NULL, updated_at=?3 WHERE id=?1",
+            params![
+                job.id,
+                if updated > 0 { "succeeded" } else { "canceled" },
+                now_iso()
+            ],
+        )?;
         tx.commit()?;
         Ok(updated > 0)
     }
@@ -759,9 +1025,34 @@ impl Store {
         retry_at: Option<&str>,
     ) -> Result<()> {
         let mut conn = self.memory_conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        tx.execute("UPDATE embedding_jobs SET status = ?2, attempts = ?3, next_retry_at = ?4, error_message = ?5, updated_at = ?6 WHERE id = ?1", params![job.id, if terminal { "failed" } else { "retry" }, job.attempts + 1, retry_at, error, now_iso()])?;
-        tx.execute("UPDATE embedding_documents SET status = ?2, retry_count = ?3, last_error = ?4, updated_at = ?5 WHERE id = ?1", params![job.document_id, if terminal { "failed" } else { "queued" }, job.attempts + 1, error, now_iso()])?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !Self::owns_claim(&tx, job)? {
+            return Ok(());
+        }
+        let error: String = error.chars().take(512).collect();
+        tx.execute(
+            "UPDATE embedding_jobs SET status=?2, attempts=?3, next_retry_at=?4,
+            error_message=?5, updated_at=?6 WHERE id=?1",
+            params![
+                job.id,
+                if terminal { "failed" } else { "retry" },
+                job.attempts + 1,
+                retry_at,
+                error,
+                now_iso()
+            ],
+        )?;
+        tx.execute(
+            "UPDATE embedding_documents SET status=?2, retry_count=?3, last_error=?4,
+            updated_at=?5 WHERE id=?1",
+            params![
+                job.document_id,
+                if terminal { "failed" } else { "queued" },
+                job.attempts + 1,
+                error,
+                now_iso()
+            ],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -771,8 +1062,32 @@ impl Store {
     pub fn backfill_embedding_documents(&self) -> Result<()> {
         let mut conn = self.memory_conn.lock().unwrap();
         let tx = conn.transaction()?;
+        // Upgrades may supersede a preference without deleting its source.
+        // Such rows remain available to the user, but must never be exported
+        // again during a new-model backfill or keep the queue spinning.
+        let stale = {
+            let mut stmt = tx.prepare(
+                "SELECT d.id FROM embedding_documents d
+                 WHERE d.source_type='memory' AND NOT EXISTS (
+                    SELECT 1 FROM memory_entries e WHERE e.id=d.source_id
+                    AND e.scope_type=d.scope_type AND e.scope_id=d.scope_id AND e.status='active'
+                    AND (e.expires_at IS NULL OR julianday(e.expires_at)>julianday('now')))",
+            )?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for id in &stale {
+            tx.execute("DELETE FROM embedding_jobs WHERE document_id=?1", [id])?;
+            tx.execute("DELETE FROM embedding_documents WHERE id=?1", [id])?;
+        }
         let missing = {
-            let mut stmt = tx.prepare("SELECT e.* FROM memory_entries e WHERE NOT EXISTS (SELECT 1 FROM embedding_documents d WHERE d.source_type = 'memory' AND d.source_id = e.id)")?;
+            let mut stmt = tx.prepare(
+                "SELECT e.* FROM memory_entries e WHERE e.status='active'
+                 AND (e.expires_at IS NULL OR julianday(e.expires_at)>julianday('now'))
+                 AND NOT EXISTS (SELECT 1 FROM embedding_documents d WHERE d.source_type = 'memory' AND d.source_id = e.id)"
+            )?;
             let rows = stmt
                 .query_map([], Self::row_to_workspace_memory)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -790,6 +1105,12 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        drop(conn);
+        if !stale.is_empty() {
+            if let Err(error) = self.delete_forgotten_vectors(&stale) {
+                tracing::warn!(%error, "stale vector cleanup failed");
+            }
+        }
         Ok(())
     }
 
@@ -811,20 +1132,37 @@ impl Store {
     /// 从所有 generation 的派生索引中删除一个文档的向量。失败时索引内部
     /// 会写墓碑，保证被遗忘的记忆不再被召回（design §10.3）。
     pub fn delete_document_vectors(&self, document_id: &str) {
+        if let Err(error) = self.delete_forgotten_vectors(&[document_id.to_owned()]) {
+            tracing::warn!(document_id, %error, "vector delete failed");
+        }
+    }
+
+    fn delete_forgotten_vectors(&self, document_ids: &[String]) -> Result<()> {
         let Some(index) = self.open_vector_index() else {
-            return;
+            return Ok(());
         };
-        let Ok(generations) = self.list_embedding_generations() else {
-            return;
-        };
-        for generation in &generations {
-            if let Err(error) = index.delete_documents(
-                &generation.id,
-                std::slice::from_ref(&document_id.to_string()),
-            ) {
-                tracing::warn!(document_id, %error, "vector delete failed");
+        let mut conn = self.memory_conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // A newer save may have recreated this document between the main
+        // deletion and asynchronous index cleanup. Never delete its new row.
+        let mut exists =
+            tx.prepare("SELECT EXISTS(SELECT 1 FROM embedding_documents WHERE id=?1)")?;
+        let mut ids = Vec::new();
+        for id in document_ids {
+            if !exists.query_row([id], |r| r.get::<_, bool>(0))? {
+                ids.push(id.clone());
             }
         }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut stmt = tx.prepare(
+            "SELECT id FROM embedding_generations WHERE status IN ('active','building')",
+        )?;
+        for id in stmt.query_map([], |row| row.get::<_, String>(0))? {
+            index.delete_documents(&id?, &ids)?;
+        }
+        Ok(())
     }
 
     /// 共享索引上的语义召回：query 向量 → 分区 KNN → 回读主库事实。
@@ -848,6 +1186,46 @@ impl Store {
         scope_keys: &[String],
         limit: usize,
     ) -> Result<Vec<worldbase_protocol::types::WorkspaceMemoryEntry>> {
+        self.recall_vector_entries(generation_id, vector, scope_keys, limit, None)
+    }
+
+    /// Top-k alone always returns a neighbor. Automatic prompt inclusion
+    /// additionally requires a positive similarity signal. Explicit browsing
+    /// by the user/tool keeps the full nearest-neighbor result.
+    pub fn recall_prompt_entries_with_vector(
+        &self,
+        generation_id: &str,
+        vector: &[f32],
+        scope_keys: &[String],
+        limit: usize,
+    ) -> Result<Vec<worldbase_protocol::types::WorkspaceMemoryEntry>> {
+        let Some(generation) = self.get_embedding_generation(generation_id)? else {
+            return Ok(Vec::new());
+        };
+        let norm_sq = vector.iter().map(|x| x * x).sum::<f32>();
+        if generation.status != "active" || !norm_sq.is_finite() || norm_sq <= 0.0 {
+            return Ok(Vec::new());
+        }
+        const MAX_COSINE_DISTANCE: f32 = 0.45;
+        let threshold = match generation.distance_metric.as_str() {
+            "cosine" => MAX_COSINE_DISTANCE,
+            // For unit vectors, Euclidean distance² = 2(1 - cosine similarity).
+            "l2" if generation.normalized && (norm_sq - 1.0).abs() < 0.01 => {
+                (2.0 * MAX_COSINE_DISTANCE).sqrt()
+            }
+            _ => return Ok(Vec::new()),
+        };
+        self.recall_vector_entries(generation_id, vector, scope_keys, limit, Some(threshold))
+    }
+
+    fn recall_vector_entries(
+        &self,
+        generation_id: &str,
+        vector: &[f32],
+        scope_keys: &[String],
+        limit: usize,
+        max_distance: Option<f32>,
+    ) -> Result<Vec<worldbase_protocol::types::WorkspaceMemoryEntry>> {
         let index = self
             .open_vector_index()
             .ok_or_else(|| anyhow!("vector index unavailable"))?;
@@ -862,33 +1240,34 @@ impl Store {
             },
         )?;
         let mut entries = Vec::new();
+        let conn = self.memory_conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT e.* FROM memory_entries e JOIN embedding_documents d
+                ON d.source_id = e.id AND d.source_type = 'memory'
+                AND d.scope_type = e.scope_type AND d.scope_id = e.scope_id
+             JOIN embedding_generations g ON g.id=d.active_generation_id
+                AND g.status='active' AND g.preprocess_version=?4
+             WHERE d.id = ?1 AND COALESCE(e.status, 'active') = 'active'
+                AND (e.expires_at IS NULL OR julianday(e.expires_at) > julianday('now'))
+                AND d.status = 'indexed' AND d.active_generation_id = ?2
+                AND d.content_hash = ?3",
+        )?;
         for hit in hits {
-            let Some(source_id) = hit
-                .document_id
-                .strip_prefix(&format!("{EMBEDDING_SOURCE_MEMORY}:"))
-            else {
-                continue;
-            };
-            // Governance gate: only active, non-expired entries participate
-            // in recall (design §6.1).
-            let recallable: Option<i64> = {
-                let conn = self.memory_conn.lock().unwrap();
-                conn.query_row(
-                    "SELECT 1 FROM memory_entries e JOIN embedding_documents d ON d.source_id = e.id AND d.source_type = 'memory'
-                     WHERE e.id = ?1
-                       AND COALESCE(e.status, 'active') = 'active'
-                       AND (e.expires_at IS NULL OR julianday(e.expires_at) > julianday(?2))
-                       AND d.status = 'indexed' AND d.active_generation_id = ?3",
-                    rusqlite::params![source_id, now_iso(), generation_id],
-                    |row| row.get(0),
-                )
-                .ok()
-            };
-            if recallable.is_none() {
+            if max_distance.is_some_and(|max| !hit.distance.is_finite() || hit.distance > max) {
                 continue;
             }
-            if let Some(entry) = self.get_workspace_memory(source_id)? {
-                // Scope may have changed since this vector was indexed.
+            if let Some(entry) = stmt
+                .query_row(
+                    params![
+                        hit.document_id,
+                        generation_id,
+                        hit.content_hash,
+                        super::EMBEDDING_PREPROCESS_VERSION
+                    ],
+                    Self::row_to_workspace_memory,
+                )
+                .optional()?
+            {
                 if scope_keys.contains(&format!("{}:{}", entry.scope_type, entry.scope_id)) {
                     entries.extend(super::ingest::for_recall(entry));
                 }

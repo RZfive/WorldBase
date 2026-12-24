@@ -39,9 +39,10 @@ export function sanitizeMemoryPlanIdList (value: unknown, allowedIds: Set<string
 
 export function sanitizeMemoryPlanText (value: unknown, maxChars: number): string | undefined {
   if (typeof value !== 'string') return undefined
-  const normalized = value.replace(/\s+/g, ' ').trim()
-  if (!normalized) return undefined
-  return normalized.length > maxChars ? normalized.slice(0, maxChars) : normalized
+  // Never trim off the identifying suffix of an address or part of a secret
+  // before the Rust store validates the proposed change.
+  if (Array.from(value).length > maxChars) throw new Error(t('mainDialog.memoryCompactionPlanTooLong'))
+  return value.trim() ? value : undefined
 }
 
 export function sanitizeMemoryPlanTags (value: unknown): string[] | undefined {
@@ -49,11 +50,11 @@ export function sanitizeMemoryPlanTags (value: unknown): string[] | undefined {
   const result: string[] = []
   const seen = new Set<string>()
   for (const item of value) {
-    const tag = typeof item === 'string' ? item.trim() : ''
+    const tag = sanitizeMemoryPlanText(item, 40)
     if (!tag || seen.has(tag)) continue
     seen.add(tag)
-    result.push(tag.slice(0, 40))
-    if (result.length >= 12) break
+    if (result.length >= 12) throw new Error(t('mainDialog.memoryCompactionPlanTooLong'))
+    result.push(tag)
   }
   return result
 }
@@ -63,11 +64,17 @@ export function sanitizeMemoryPlanNumber (value: unknown): number | undefined {
   return Math.min(1, Math.max(0, value))
 }
 
-/** One-line, length-capped snippet of the raw model output for error reporting. */
-export function buildModelOutputPreview (rawText: string): string {
-  const normalized = rawText.replace(/\s+/g, ' ').trim()
-  const preview = normalized.length > 160 ? `${normalized.slice(0, 160)}…` : normalized
-  return preview || t('mainDialog.memoryCompactionEmptyResponse')
+/** Only locally generated diagnostics may reach logs, status events or IPC. */
+export function memoryCompactionDiagnostic (error: unknown): string {
+  const known = [
+    t('mainDialog.memoryCompactionInvalidJsonPlan'),
+    t('mainDialog.memoryCompactionPlanTooLong'),
+    t('mainDialog.memoryCompactionEmptyResponse'),
+    t('mainDialog.memoryCompactionProviderIncomplete')
+  ]
+  return error instanceof Error && known.includes(error.message)
+    ? error.message
+    : t('mainDialog.memoryCompactionRequestFailed')
 }
 
 export function parseMemoryCompactionPlan (rawText: string, chunkEntries: MemoryEntry[]): MemoryCompactionPlan {
@@ -77,14 +84,15 @@ export function parseMemoryCompactionPlan (rawText: string, chunkEntries: Memory
   const withoutThinking = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
   const jsonCandidate = extractJsonObjectCandidate(withoutThinking)
   if (!jsonCandidate) {
-    throw new Error(t('mainDialog.memoryCompactionInvalidJsonPlan', { preview: buildModelOutputPreview(rawText) }))
+    throw new Error(withoutThinking ? t('mainDialog.memoryCompactionInvalidJsonPlan') : t('mainDialog.memoryCompactionEmptyResponse'))
   }
 
   let parsed: Record<string, unknown>
   try {
     parsed = JSON.parse(jsonCandidate) as Record<string, unknown>
-  } catch (error) {
-    throw new Error(t('mainDialog.memoryCompactionInvalidJsonPlan', { preview: buildModelOutputPreview(rawText) }), { cause: error })
+  } catch {
+    // JSON.parse may include raw memory in the original syntax error.
+    throw new Error(t('mainDialog.memoryCompactionInvalidJsonPlan'))
   }
   const deleteIds = sanitizeMemoryPlanIdList(parsed.deleteIds, allowedIds)
   const mergeGroups: NonNullable<MemoryCompactionPlan['mergeGroups']> = []
