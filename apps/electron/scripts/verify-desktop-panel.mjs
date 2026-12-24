@@ -73,6 +73,10 @@ async function exercise (DesktopService, installMainWindowCloseHandler, mainStat
   const watchActive = () => { activeCount++ }
   let opened
   let receipt
+  let composerBounds
+  ipcMain.on('desktop:resize', (event, _height, bounds) => {
+    if (event.sender === native.panel?.webContents && Array.isArray(bounds)) composerBounds = bounds
+  })
   ipcMain.on('desktop:read', (event, id) => {
     receipt = { id, focus: native.panel?.isFocused(), contents: event.sender.isFocused() }
   })
@@ -134,6 +138,19 @@ async function exercise (DesktopService, installMainWindowCloseHandler, mainStat
     assert.equal(await check('typeof window.desktopPanel?.send'), 'function')
     assert.equal(await check('typeof window.electronAPI'), 'undefined')
     assert.equal(await check('typeof window.require'), 'undefined')
+    if (await check('!!document.querySelector(".native-glass")')) {
+      const expected = await check(`(() => {
+        const rect = document.querySelector('.compose').getBoundingClientRect()
+        return [rect.left, innerHeight - rect.bottom, rect.width, rect.height]
+      })()`)
+      await eventually('native composer receives its on-screen bounds', () =>
+        composerBounds?.length === 4 && composerBounds.every((value, i) => Math.abs(value - expected[i]) < 0.5))
+      const [x, y, width, height] = composerBounds
+      const viewport = native.panel.getContentBounds()
+      assert.ok(width > 0 && height > 0 && x >= 0 && y >= 0 && x + width <= viewport.width && y + height <= viewport.height,
+        'Native composer bounds must fit inside the panel')
+      console.log('Native composer layout submitted', composerBounds)
+    }
     if (await check('!!document.querySelector(".mac-material")')) {
       const reduced = await check('matchMedia("(prefers-reduced-transparency: reduce)").matches')
       if (!reduced) await checkGlassReadability(service, check, eventually, mainState.settingsStore)
@@ -237,24 +254,38 @@ async function exercise (DesktopService, installMainWindowCloseHandler, mainStat
   }
 }
 async function captureGlassPreview (native, check, openFromTray, eventually) {
+  const assert = require('node:assert/strict')
   const fs = require('node:fs/promises')
   const path = require('node:path')
   const { setTimeout: pause } = require('node:timers/promises')
   await pause(300)
   await openFromTray()
   await eventually('empty material panel', () => check('!!document.querySelector(".mac-material .empty strong")'))
-  // capturePage omits AppKit. Approximate the outer glass over a split backdrop
-  // and leave the composer outline to the production CSS.
+  // capturePage omits both AppKit surfaces. These capture-only overrides must
+  // win over the scoped production styles, which intentionally paint neither.
   await native.panel.webContents.insertCSS(`
     body { background: linear-gradient(168deg, #e3c789, #d9c198 42%, #bdc9db 56%, #a9b8cb) !important; }
     html[data-theme='dark'] body { background: linear-gradient(168deg, #665335, #554937 42%, #303f53 56%, #202c3c) !important; }
-    .native-glass { box-shadow: inset 0 0 0 1px #ffffff42; }
+    .native-glass { box-shadow: inset 0 0 0 1px #ffffff42 !important; }
+    .native-glass .compose {
+      background-color: #ffffff21 !important;
+      box-shadow: inset 0 0 0 1px #ffffff99 !important;
+    }
   `)
   const output = process.env.WORLDBASE_DESKTOP_GLASS_PREVIEW
   const ext = path.extname(output)
   const dark = output.slice(0, output.length - ext.length) + '-dark' + ext
   for (const [theme, file] of [['light', output], ['dark', dark]]) {
     await check(`document.documentElement.dataset.theme = '${theme}'; true`)
+    const surfaces = await check(`[...document.querySelectorAll('.native-glass, .native-glass .compose')].map(element => {
+      const { boxShadow, backgroundColor } = getComputedStyle(element)
+      return { boxShadow, backgroundColor }
+    })`)
+    if (surfaces.length) {
+      assert.equal(surfaces.length, 2, 'The preview includes both simulated glass surfaces')
+      assert.ok(surfaces.every(({ boxShadow }) => /\binset\b/.test(boxShadow)), 'The preview must draw both glass outlines')
+      assert.notEqual(surfaces[1].backgroundColor, 'rgba(0, 0, 0, 0)', 'The preview must show the composer surface')
+    }
     await pause(120)
     const image = await native.panel.webContents.capturePage()
     await fs.writeFile(file, image.toPNG(), { flag: 'wx' })
@@ -267,21 +298,23 @@ async function checkGlassReadability (service, check, eventually, settingsStore)
   const readStyles = () => {
     const panel = document.querySelector('.mac-material')
     const compose = panel.querySelector('.compose')
-    const color = (selector, pseudo) => getComputedStyle(panel.querySelector(selector), pseudo).color
+    const style = (selector, pseudo) => getComputedStyle(panel.querySelector(selector), pseudo)
     const surface = element => {
-      const style = getComputedStyle(element)
-      return [style.backgroundColor, style.backgroundImage, style.boxShadow]
+      const css = getComputedStyle(element)
+      return [css.backgroundColor, css.backgroundImage, css.boxShadow, css.outlineStyle]
     }
-    const style = getComputedStyle(compose)
+    const ink = Object.fromEntries(Object.entries({
+      title: style('h1'), status: style('.empty strong'), caption: style('.empty > span:last-child'),
+      input: style('textarea'), placeholder: style('textarea', '::placeholder'),
+      hint: style('.compose .toolbar span'), toolbar: style('header button'), send: style('.send:disabled')
+    }).map(([name, css]) => [name, { color: css.color, shadow: css.textShadow }]))
     return {
       native: panel.classList.contains('native-glass'), surfaces: [surface(panel), surface(compose)],
-      composerEdge: [style.borderTopWidth, style.borderTopStyle, style.borderTopColor, style.borderTopLeftRadius],
+      composerBox: [compose.offsetWidth, compose.offsetHeight],
+      composerBorderWidths: ['Top', 'Right', 'Bottom', 'Left'].map(side => getComputedStyle(compose)[`border${side}Width`]),
       overlays: [panel, compose].flatMap(element => ['::before', '::after'].map(pseudo => getComputedStyle(element, pseudo).content)),
-      ink: {
-        title: color('h1'), caption: color('.empty > span:last-child'),
-        input: color('textarea'), placeholder: color('textarea', '::placeholder'),
-        hint: color('.compose .toolbar span'), toolbar: color('header button'), send: color('.send:disabled')
-      }
+      iconFilters: [...panel.querySelectorAll('svg')].map(icon => getComputedStyle(icon).filter),
+      ink
     }
   }
   const channels = color => color.match(/[\d.]+/g).map(Number)
@@ -296,21 +329,20 @@ async function checkGlassReadability (service, check, eventually, settingsStore)
       settingsStore.getThemePreference = () => theme
       service.refresh()
       await eventually(`panel follows ${theme} theme`, () => check(`document.documentElement.dataset.theme === '${theme}' && !!document.querySelector('.mac-material .empty strong')`))
-      const { native, surfaces, composerEdge, overlays, ink } = await check(`(${readStyles.toString()})()`)
+      const { native, surfaces, composerBox, composerBorderWidths, overlays, iconFilters, ink } = await check(`(${readStyles.toString()})()`)
       const bg = luminance([reference, reference, reference])
       assert.deepEqual(overlays, ['none', 'none', 'none', 'none'], 'No renderer overlays behind the glass text')
+      assert.ok(composerBox.every(size => size > 0), 'The input keeps its own layout box')
+      assert.ok(iconFilters.length && iconFilters.every(filter => filter === 'none'), 'Icons render without drop shadows')
       if (native) {
         for (const surface of surfaces) {
-          assert.deepEqual(surface, ['rgba(0, 0, 0, 0)', 'none', 'none'], 'AppKit owns the panel and composer fill')
+          assert.deepEqual(surface, ['rgba(0, 0, 0, 0)', 'none', 'none', 'none'], 'AppKit owns the panel and composer surfaces')
         }
-        const [width, line, color, radius] = composerEdge
-        assert.deepEqual([width, line, radius], ['1px', 'solid', '19px'], 'The input has a fine outline aligned with the AppKit radius')
-        const [r, g, b, alpha = 1] = channels(color)
-        const edge = luminance([r, g, b].map(c => c * alpha + reference * (1 - alpha)))
-        assert.ok(contrast(edge, bg) >= 2.5, `${theme} composer outline must stand out on the reference backdrop`)
+        assert.deepEqual(composerBorderWidths, ['0px', '0px', '0px', '0px'], 'The CSS composer must not draw a second edge over AppKit')
       }
       let minimum = Infinity
-      for (const [name, color] of Object.entries(ink)) {
+      for (const [name, { color, shadow }] of Object.entries(ink)) {
+        assert.equal(shadow, 'none', `${theme} ${name} must render without a text shadow`)
         assert.match(color, /^rgb\(/, `${theme} ${name} uses opaque foreground ink`)
         const fg = luminance(channels(color))
         assert.ok(theme === 'light' ? fg < bg : fg > bg, `${theme} ${name} (${color}) must follow the panel theme`)

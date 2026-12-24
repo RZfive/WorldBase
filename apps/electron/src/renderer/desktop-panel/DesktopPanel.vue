@@ -457,13 +457,11 @@ time, h2 span { @apply text-ui-caption tabular-nums; }
   /* Use opaque foreground colors rather than painting over the material. */
   --glass-ink: #0b1018;
   --glass-muted: #1c2634;
-  --glass-letter-edge: rgb(255 255 255 / 58%);
   --glass-tint: rgb(248 251 255 / 24%);
   --glass-fill: rgb(248 251 255 / 34%);
   --glass-rim: rgb(255 255 255 / 44%);
   --glass-shade: rgb(39 52 80 / 16%);
   --glass-control: rgb(255 255 255 / 18%);
-  --glass-composer-edge: rgb(16 22 31 / 56%);
   --glass-focus: #17427c;
   --glass-accent: #203b62;
   --glass-send: #294b87;
@@ -479,24 +477,17 @@ time, h2 span { @apply text-ui-caption tabular-nums; }
 .mac-material:where([data-theme='dark'] *) {
   --glass-ink: #fcfdff;
   --glass-muted: #edf2f9;
-  --glass-letter-edge: rgb(0 0 0 / 75%);
   --glass-tint: rgb(25 31 45 / 38%);
   --glass-fill: rgb(190 205 238 / 13%);
   --glass-rim: rgb(236 244 255 / 23%);
   --glass-shade: rgb(8 13 27 / 37%);
   --glass-control: rgb(221 231 255 / 10%);
-  --glass-composer-edge: rgb(246 247 250 / 52%);
   --glass-focus: #d2e5ff;
   --glass-accent: #dae8ff;
   --glass-send: #325995;
   --glass-danger: #ffdee2;
 }
 .native-glass { background: transparent; box-shadow: none; }
-/* Keep a fine edge on the glyphs, not a tint on the glass. */
-.mac-material { text-shadow: 0 1px 1px var(--glass-letter-edge); }
-.mac-material :deep(button svg), .mac-material .compose .toolbar > svg {
-  filter: drop-shadow(0 1px 1px var(--glass-letter-edge));
-}
 .mac-material header .toolbar { gap: 3px; padding: 0 1px; }
 .mac-material button[data-variant='ghost'] { color: var(--glass-muted); transition-property: background-color; }
 .mac-material header .toolbar button { border-radius: 50%; }
@@ -526,11 +517,9 @@ time, h2 span { @apply text-ui-caption tabular-nums; }
   background: linear-gradient(155deg, var(--glass-control), transparent 76%), var(--glass-control);
   box-shadow: inset 0 1px var(--glass-rim), inset 0 0 0 1px var(--glass-shade);
 }
-/* Keep the AppKit glass clear; mark only the input boundary. */
+/* AppKit draws the only visible composer edge; a CSS rim follows a different curve. */
 .native-glass .compose {
   background: transparent;
-  border: 1px solid var(--glass-composer-edge);
-  padding: 6px 7px 6px 9px;
   box-shadow: none;
 }
 .mac-material .compose :deep(textarea) {
@@ -540,7 +529,6 @@ time, h2 span { @apply text-ui-caption tabular-nums; }
   outline: none;
   caret-color: var(--glass-ink);
   color: var(--glass-ink);
-  text-shadow: inherit;
   transition: none;
   font-size: 14px;
   font-weight: 500;
@@ -548,7 +536,7 @@ time, h2 span { @apply text-ui-caption tabular-nums; }
 }
 /* Focus is local to the editor instead of tracing the full glass perimeter. */
 .mac-material .compose:has(textarea:focus-visible) .toolbar > svg { color: var(--glass-focus); }
-.mac-material .compose :deep(textarea::placeholder) { color: var(--glass-muted); opacity: 1; text-shadow: inherit; }
+.mac-material .compose :deep(textarea::placeholder) { color: var(--glass-muted); opacity: 1; }
 .mac-material .compose .toolbar { color: var(--glass-muted); gap: 5px; font-weight: 500; }
 .mac-material .compose .toolbar > svg { color: var(--glass-accent); }
 .mac-material .send {
@@ -570,8 +558,7 @@ time, h2 span { @apply text-ui-caption tabular-nums; }
   .mac-material .send { transition: none; }
 }
 @media (prefers-reduced-transparency: reduce) {
-  .mac-material { background: var(--ui-surface); text-shadow: none; }
-  .mac-material :deep(button svg), .mac-material .compose .toolbar > svg { filter: none; }
+  .mac-material { background: var(--ui-surface); }
   .mac-material .compose { background: var(--ui-field); }
   .mac-material .compose:has(textarea:focus-visible) { box-shadow: inset 0 -2px var(--glass-focus); }
 }
