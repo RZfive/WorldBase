@@ -3,6 +3,7 @@ import hljs from 'highlight.js'
 import katex from 'katex'
 import { Marked, Tokenizer, type Token } from 'marked'
 import { localFileHref } from '../../../shared/local-file-link.js'
+import { extractMarkdownImageGroups, type MarkdownImageGroup } from './media/image-gallery'
 
 // Only change Marked's delimiter mask. Offsets, escaped punctuation, code
 // spans, URLs and the actual text used for copying remain untouched.
@@ -686,6 +687,7 @@ export interface MarkdownHtmlPreview {
 export interface MarkdownViewResult {
   diagrams: MarkdownDiagram[]
   htmlPreviews: MarkdownHtmlPreview[]
+  imageGroups: MarkdownImageGroup[]
 }
 
 function renderTokens (
@@ -791,12 +793,10 @@ export function renderMarkdown (text: string, options: Pick<RenderMarkdownOption
   return renderMarkdownInternal(text, options)
 }
 
-interface StreamPrefix {
+interface StreamPrefix extends MarkdownViewResult {
   source: string
   lastNode: ChildNode
   settings: string
-  diagrams: MarkdownDiagram[]
-  htmlPreviews: MarkdownHtmlPreview[]
 }
 
 /**
@@ -810,20 +810,23 @@ export function createMarkdownView () {
   return function update (
     body: HTMLElement,
     text: string,
-    options: RenderMarkdownOptions & { diagrams: boolean; htmlPreviews?: boolean; onFragment: (root: HTMLElement) => void }
+    options: RenderMarkdownOptions & { diagrams: boolean; htmlPreviews?: boolean; groupImages?: boolean; onFragment: (root: HTMLElement) => void }
   ): MarkdownViewResult {
-    const settings = JSON.stringify([options.codeCopyLabel, options.mentionNames, options.diagrams, options.htmlPreviews])
+    const settings = JSON.stringify([options.codeCopyLabel, options.mentionNames, options.diagrams, options.htmlPreviews, options.groupImages])
     const canSplit = !text.includes(']:') && !text.includes('\r')
-    const reuse = canSplit && prefix && prefix.settings === settings &&
+    // On completion merge adjacent image paragraphs across the last stream boundary.
+    const reuse = canSplit && prefix && (options.streaming || !prefix.imageGroups.length) && prefix.settings === settings &&
       prefix.lastNode.parentNode === body && text.startsWith(prefix.source) ? prefix : undefined
     const start = reuse?.source.length || 0
     const prepared = prepareMarkdown(text.slice(start), options)
     const tokens = prepared.tokens
     const diagrams = reuse?.diagrams.slice() || []
     const htmlPreviews = reuse?.htmlPreviews.slice() || []
+    const imageGroups = reuse?.imageGroups.slice() || []
     const append = (blocks: Token[]) => {
       if (!blocks.length) return
       const root = renderTokens(blocks, prepared.options, options.diagrams ? diagrams : undefined, options.htmlPreviews ? htmlPreviews : undefined)
+      if (options.groupImages && root.getElementsByTagName('img').length) imageGroups.push(...extractMarkdownImageGroups(root))
       options.onFragment(root)
       while (root.firstChild) fragment.appendChild(root.firstChild)
     }
@@ -851,7 +854,7 @@ export function createMarkdownView () {
       }
       append(tokens.slice(0, split))
       const lastNode = fragment.lastChild || reuse?.lastNode
-      if (lastNode) prefix = { source: text.slice(0, end), lastNode, settings, diagrams: diagrams.slice(), htmlPreviews: htmlPreviews.slice() }
+      if (lastNode) prefix = { source: text.slice(0, end), lastNode, settings, diagrams: diagrams.slice(), htmlPreviews: htmlPreviews.slice(), imageGroups: imageGroups.slice() }
     }
     append(tokens.slice(split))
     if (reuse) {
@@ -860,6 +863,6 @@ export function createMarkdownView () {
     } else {
       body.replaceChildren(fragment)
     }
-    return { diagrams, htmlPreviews }
+    return { diagrams, htmlPreviews, imageGroups }
   }
 }

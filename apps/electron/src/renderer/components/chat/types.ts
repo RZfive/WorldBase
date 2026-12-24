@@ -223,8 +223,13 @@ export interface QuestionAnnotationNavigationEntry {
   status?: 'resolved' | 'ambiguous' | 'orphaned' | 'generating'
 }
 
-export interface GalleryImage {
+export interface ChatImage {
   url: string
+  title?: string
+  thumbnail?: string
+}
+
+export interface GalleryImage extends ChatImage {
   messageIndex: number
   blockIndex: number
   partIndex: number

@@ -14,6 +14,7 @@ const props = defineProps<{
   block: Extract<ChatMessageBlock, { kind: 'tool' }>
   stopped?: boolean
   grouped?: boolean
+  repeat?: number
 }>()
 const expanded = defineModel<boolean>('expanded', { default: false })
 const emit = defineEmits<{
@@ -95,8 +96,8 @@ const history = computed(() => failure.value ? steps.value.slice(0, -1) : steps.
   <ExecutionDisclosure
     v-model:expanded="expanded"
     class="tool-run"
-    :title="label.action"
-    :icon="status === 'failed' ? 'alert' : icons[label.category]"
+    :title="repeat ? label.action + ' ×' + repeat : label.action"
+    :icon="status === 'failed' ? 'alert' : run.name === 'view_image' || run.previewId ? 'image' : icons[label.category]"
     :detail="label.target"
     :hint="hint"
     :path-detail="label.category === 'read' || label.category === 'edit'"
@@ -107,7 +108,7 @@ const history = computed(() => failure.value ? steps.value.slice(0, -1) : steps.
     <template #meta>
       <span class="run-state" :class="status" :title="statusLabel">
         <span class="run-status">{{ statusLabel }}</span>
-        <span v-if="duration" class="run-duration">{{ duration }}</span>
+        <span v-if="duration && !repeat" class="run-duration">{{ duration }}</span>
       </span>
     </template>
     <div class="tool-run-details">

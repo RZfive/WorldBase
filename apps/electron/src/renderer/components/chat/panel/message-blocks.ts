@@ -40,6 +40,7 @@ export function applyToolDetails (run: ToolRun, event: ToolRunDetails & { summar
   if (event.summary) run.summary = event.summary
   if (event.filePath) run.filePath = event.filePath
   if (event.stats) run.stats = event.stats
+  if (event.previewId) run.previewId = event.previewId
   if (!event.command) return
   const { id } = event.command
   // Show the original command while polling, even if the lookup later fails.

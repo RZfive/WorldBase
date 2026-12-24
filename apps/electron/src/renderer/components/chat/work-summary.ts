@@ -4,7 +4,33 @@ import { getToolCategory, toolRunStatus, type ToolCategory } from './tool-labels
 
 type FileResult = Extract<WorkBurstBlock, { kind: 'file_preview' }>
 type WorkStep = Exclude<WorkBurstBlock, FileResult>
-type StepEntry = WorkBurstEntry & { block: WorkStep }
+type StepEntry = WorkBurstEntry & { block: WorkStep; repeat?: number }
+
+function imageConflict (step: StepEntry) {
+  if (step.block.kind !== 'tool') return
+  const run = step.block.toolRun
+  if (run.name !== 'view_image' || run.status !== 'failed' || run.progress.length !== 1) return
+  const [error] = run.progress
+  if (error.stage === 'error' && error.detail?.startsWith('Provide only one image source per call.')) {
+    return JSON.stringify([run.filePath, run.summary, error.detail])
+  }
+}
+
+/** Compact repeated validation failures in the disclosure only. Keep all
+ * attempts for the summary, timestamps, persistence and per-call actions. */
+export function foldImageRetries (steps: StepEntry[]): StepEntry[] {
+  const rows: StepEntry[] = []
+  let previous: string | undefined
+  for (const step of steps) {
+    const last = rows.at(-1)
+    const conflict = imageConflict(step)
+    if (last && conflict && previous === conflict && last.blockIndex + (last.repeat ?? 1) === step.blockIndex) {
+      rows[rows.length - 1] = { ...last, repeat: (last.repeat ?? 1) + 1 }
+    } else rows.push(step)
+    previous = conflict
+  }
+  return rows
+}
 
 // The native web tools emit both a bare call and a rich result. Omit the
 // redundant wrapper only when it carries no progress or failure of its own.

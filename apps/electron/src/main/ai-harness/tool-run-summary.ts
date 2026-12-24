@@ -2,6 +2,7 @@ import type { RustEventFrame } from '../../../electron/main-process/rust-harness
 import { computerActionSummary, computerToolOutcome, isComputerTool } from './computer-use-presentation.js'
 import { generatedMediaResult } from './generated-media-result.js'
 import { commandForCall, commandResult, resultStats } from './tool-run-details.js'
+import { isToolPreviewId } from '../../shared/tool-run-details.js'
 import type { StreamEvent } from './types.js'
 
 /**
@@ -89,6 +90,12 @@ export function buildToolRunSummary (name: string, args: unknown): string {
   if (command) return clamp(command.text || command.id || '')
 
   switch (name) {
+    case 'view_image': {
+      const file = argString(a, 'file_path') || argString(a, 'path')
+      if (file && !/^data:/i.test(file)) return clamp(file.split(/[\\/]/).pop() || '')
+      if (a.message_id && Number.isSafeInteger(a.image_index ?? 0)) return '#' + (Number(a.image_index ?? 0) + 1)
+      return ''
+    }
     case 'create_agent':
     case 'create_agent_group':
     case 'create_project':
@@ -194,6 +201,10 @@ export function toolRunEventFromFrame (frame: RustEventFrame): Extract<StreamEve
   const name = typeof frame.name === 'string' ? frame.name : 'tool'
   const callId = typeof frame.callId === 'string' ? frame.callId : typeof frame.call_id === 'string' ? frame.call_id : undefined
   if (frame.kind === 'tool_result') {
+    const previewId = frame.previewId ?? frame.preview_id
+    if (!frame.isError && (name === 'view_image' || name === 'read_current_page') && isToolPreviewId(previewId)) {
+      return { type: 'tool_end', name, ...(callId ? { callId } : {}), previewId }
+    }
     if (name === 'create_lightweight_app' && !frame.isError) {
       try {
         const receipt = typeof frame.content === 'string' ? JSON.parse(frame.content) : frame.content

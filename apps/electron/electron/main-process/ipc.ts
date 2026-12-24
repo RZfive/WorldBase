@@ -76,6 +76,7 @@ import { mainState, activeChatSessions, pendingPageAutomationRequests, pendingWo
 import { MAX_DOCUMENT_WORKBENCH_FILE_SIZE_BYTES, PAGE_SCREENSHOT_MAX_DIMENSION } from './constants.js'
 import { ChatAttachmentStaging } from './media/chat-attachment-staging.js'
 import { INLINE_CHAT_FILE_BYTES, type StageChatAttachmentRequest } from '../../src/shared/chat-attachments.js'
+import { isToolPreviewId } from '../../src/shared/tool-run-details.js'
 import { readUploadedAttachmentFromBuffer, readUploadedAttachmentFromPath, type UploadedAttachmentBufferPayload } from './media/attachments.js'
 import { ensureDocumentRenderPreview } from './media/document-preview.js'
 import { DocumentFileWatcher } from './document-file-watcher.js'
@@ -89,7 +90,7 @@ import { toRendererStreamEvent } from './ai/stream-event-contract.js'
 import { startSelectedRustHarness } from './ai/selected-execution-engine.js'
 import { onlineGroupIpcListeners } from './lan-bridge.js'
 import type { JsonRpcResult, PluginDetail, PluginSaveInput, PluginSummary, PluginTestInput, PluginTestResult } from './rust-harness-client.js'
-import { getConversationTitleFromMessages, getLastUserMessageText, getMessageText } from './chat-message-utils.js'
+import { canRecallOtherConversations, getConversationTitleFromMessages, getLastUserMessageText, getMessageText } from './chat-message-utils.js'
 import { clearNativeRoomContext, deleteNativeRoom, formatRoomReplies, hasNativeRustGroupSession, injectNativeRustGroup, isNativeRoomRunning, runNativeRoom } from './ai/native-rust-room.js'
 import type { RoomProgressEvent } from './ai/room-progress.js'
 import { requestRoomWorkspaceApproval } from './ai/room-workspace-approval.js'
@@ -139,6 +140,7 @@ const SIDE_CHAT_PROMPT = [
 ].join(' ')
 
 const OUTPUT_LINK_PROMPT = 'For files you deliver, verify they exist and link each one in Markdown using its actual path from the write result or command working directory. Use absolute local paths or paths relative to the selected workspace. Encode spaces, # and ? in link destinations. Never invent a home directory or sandbox path.'
+const VISUAL_CHECK_PROMPT = 'When verifying a visual change, show the relevant screenshot in chat if the tools are available. Use read_current_page in screenshot mode for the active page, or view_image with just file_path for each saved workspace screenshot. These tools display previews automatically. Do not repeat the same image or include base64 in your response.'
 
 interface FolderWorkspaceRootResolution {
   root: string | null
@@ -1954,6 +1956,7 @@ export function setupIPC (): void {
           if ('error' in event) safe.error = String(event.error || '')
           if ('stage' in event) safe.stage = String(event.stage || '')
           if ('detail' in event) safe.detail = String(event.detail || '')
+          if (isToolPreviewId(event.previewId)) safe.previewId = event.previewId
           if (Array.isArray(event.media)) safe.media = JSON.parse(JSON.stringify(event.media))
           if ('active' in event) safe.active = Boolean(event.active)
           if ('groupId' in event) safe.groupId = String(event.groupId || '')
@@ -2193,6 +2196,11 @@ export function setupIPC (): void {
         const pluginAuthoring = resolvePluginAuthoringAccess(runtimeContext, { sideChat, channelBindingId, groupId })
         const requestOptions = {
           sideChat,
+          crossConversationRecall: canRecallOtherConversations({
+            conversationId, sideChat, groupId, channelBindingId,
+            allowedToolNames: runtimeContext.allowedToolNames,
+            deniedToolNames: pluginAuthoring.deniedToolNames
+          }),
           subagents: executionPreferences.subagents,
           ...(calibrationEnabled || providerConfigEnabled ? {
             customTools: [
@@ -2224,6 +2232,7 @@ export function setupIPC (): void {
           systemPromptSections: [
             ...runtimeContext.systemPromptSections,
             OUTPUT_LINK_PROMPT,
+            ...(!sideChat && !channelBindingId && !groupId ? [VISUAL_CHECK_PROMPT] : []),
             ...(!channelBindingId && !groupId ? [MODEL_SETTINGS_STORAGE_PROMPT] : []),
             ...(calibrationEnabled ? [MODEL_CALIBRATION_PROMPT] : []),
             ...(providerConfigEnabled ? [PROVIDER_CONFIG_PROMPT] : []),

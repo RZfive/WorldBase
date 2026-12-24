@@ -134,6 +134,10 @@ async function exercise (DesktopService, installMainWindowCloseHandler, mainStat
     assert.equal(await check('typeof window.desktopPanel?.send'), 'function')
     assert.equal(await check('typeof window.electronAPI'), 'undefined')
     assert.equal(await check('typeof window.require'), 'undefined')
+    if (await check('!!document.querySelector(".mac-material")')) {
+      const reduced = await check('matchMedia("(prefers-reduced-transparency: reduce)").matches')
+      if (!reduced) await checkGlassReadability(service, check, eventually, mainState.settingsStore)
+    }
     await submit('First question')
     await eventually('incremental assistant text', () => check('document.querySelector(".assistant")?.textContent === "First token"'))
     assert.equal(saved.length, 0)
@@ -183,7 +187,11 @@ async function exercise (DesktopService, installMainWindowCloseHandler, mainStat
     await eventually('tray restores the Bot window', restored)
     mainState.longTermGoalService = null
     assert.equal(native.tray, tray)
-    if (process.env.WORLDBASE_DESKTOP_PREVIEW) {
+    if (process.env.WORLDBASE_DESKTOP_GLASS_PREVIEW) {
+      service.releaseChat(saved[1].id)
+      mainState.locale = 'zh-CN'
+      await captureGlassPreview(native, check, openFromTray, eventually)
+    } else if (process.env.WORLDBASE_DESKTOP_PREVIEW) {
       // Let the native restore finish before clicking the icon again. A late
       // focus event on the main window would dismiss the preview panel.
       if (process.platform === 'darwin') await pause(300)
@@ -228,6 +236,96 @@ async function exercise (DesktopService, installMainWindowCloseHandler, mainStat
     if (!main.isDestroyed()) main.destroy()
   }
 }
+async function captureGlassPreview (native, check, openFromTray, eventually) {
+  const fs = require('node:fs/promises')
+  const path = require('node:path')
+  const { setTimeout: pause } = require('node:timers/promises')
+  await pause(300)
+  await openFromTray()
+  await eventually('empty material panel', () => check('!!document.querySelector(".mac-material .empty strong")'))
+  // capturePage omits AppKit. Approximate the outer glass over a split backdrop
+  // and leave the composer outline to the production CSS.
+  await native.panel.webContents.insertCSS(`
+    body { background: linear-gradient(168deg, #e3c789, #d9c198 42%, #bdc9db 56%, #a9b8cb) !important; }
+    html[data-theme='dark'] body { background: linear-gradient(168deg, #665335, #554937 42%, #303f53 56%, #202c3c) !important; }
+    .native-glass { box-shadow: inset 0 0 0 1px #ffffff42; }
+  `)
+  const output = process.env.WORLDBASE_DESKTOP_GLASS_PREVIEW
+  const ext = path.extname(output)
+  const dark = output.slice(0, output.length - ext.length) + '-dark' + ext
+  for (const [theme, file] of [['light', output], ['dark', dark]]) {
+    await check(`document.documentElement.dataset.theme = '${theme}'; true`)
+    await pause(120)
+    const image = await native.panel.webContents.capturePage()
+    await fs.writeFile(file, image.toPNG(), { flag: 'wx' })
+    console.log('Renderer-only glass preview', file)
+  }
+}
+// Exercise computed styles, not CSS source, so broken Vue scoping is caught.
+async function checkGlassReadability (service, check, eventually, settingsStore) {
+  const assert = require('node:assert/strict')
+  const readStyles = () => {
+    const panel = document.querySelector('.mac-material')
+    const compose = panel.querySelector('.compose')
+    const color = (selector, pseudo) => getComputedStyle(panel.querySelector(selector), pseudo).color
+    const surface = element => {
+      const style = getComputedStyle(element)
+      return [style.backgroundColor, style.backgroundImage, style.boxShadow]
+    }
+    const style = getComputedStyle(compose)
+    return {
+      native: panel.classList.contains('native-glass'), surfaces: [surface(panel), surface(compose)],
+      composerEdge: [style.borderTopWidth, style.borderTopStyle, style.borderTopColor, style.borderTopLeftRadius],
+      overlays: [panel, compose].flatMap(element => ['::before', '::after'].map(pseudo => getComputedStyle(element, pseudo).content)),
+      ink: {
+        title: color('h1'), caption: color('.empty > span:last-child'),
+        input: color('textarea'), placeholder: color('textarea', '::placeholder'),
+        hint: color('.compose .toolbar span'), toolbar: color('header button'), send: color('.send:disabled')
+      }
+    }
+  }
+  const channels = color => color.match(/[\d.]+/g).map(Number)
+  const luminance = rgb => rgb.reduce((sum, c, i) => {
+    const s = c / 255
+    return sum + [0.2126, 0.7152, 0.0722][i] * (s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4)
+  }, 0)
+  const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+  const original = settingsStore.getThemePreference
+  try {
+    for (const [theme, reference] of [['light', 170], ['dark', 85]]) {
+      settingsStore.getThemePreference = () => theme
+      service.refresh()
+      await eventually(`panel follows ${theme} theme`, () => check(`document.documentElement.dataset.theme === '${theme}' && !!document.querySelector('.mac-material .empty strong')`))
+      const { native, surfaces, composerEdge, overlays, ink } = await check(`(${readStyles.toString()})()`)
+      const bg = luminance([reference, reference, reference])
+      assert.deepEqual(overlays, ['none', 'none', 'none', 'none'], 'No renderer overlays behind the glass text')
+      if (native) {
+        for (const surface of surfaces) {
+          assert.deepEqual(surface, ['rgba(0, 0, 0, 0)', 'none', 'none'], 'AppKit owns the panel and composer fill')
+        }
+        const [width, line, color, radius] = composerEdge
+        assert.deepEqual([width, line, radius], ['1px', 'solid', '19px'], 'The input has a fine outline aligned with the AppKit radius')
+        const [r, g, b, alpha = 1] = channels(color)
+        const edge = luminance([r, g, b].map(c => c * alpha + reference * (1 - alpha)))
+        assert.ok(contrast(edge, bg) >= 2.5, `${theme} composer outline must stand out on the reference backdrop`)
+      }
+      let minimum = Infinity
+      for (const [name, color] of Object.entries(ink)) {
+        assert.match(color, /^rgb\(/, `${theme} ${name} uses opaque foreground ink`)
+        const fg = luminance(channels(color))
+        assert.ok(theme === 'light' ? fg < bg : fg > bg, `${theme} ${name} (${color}) must follow the panel theme`)
+        const ratio = contrast(fg, bg)
+        minimum = Math.min(minimum, ratio)
+        assert.ok(ratio >= 4.5, `${theme} ${name} palette contrast: ${ratio.toFixed(2)}:1`)
+      }
+      // This checks the palette against a reference, not every possible wallpaper.
+      console.log(`Glass foreground: ${theme} theme, ${minimum.toFixed(2)}:1 minimum against reference rgb(${reference}, ${reference}, ${reference})`)
+    }
+  } finally {
+    settingsStore.getThemePreference = original
+    service.refresh()
+  }
+}
 
 const temp = await mkdtemp(path.join(tmpdir(), 'worldbase-desktop-smoke-'))
 try {
@@ -238,6 +336,9 @@ try {
   await mkdir(profile)
   await symlink(dist, path.join(temp, 'dist'), process.platform === 'win32' ? 'junction' : 'dir')
   await copyFile(preload, path.join(output, 'desktop-preload.js'))
+  const glass = path.join(path.dirname(preload), 'desktop-glass.node')
+  const hasGlassAddon = process.platform === 'darwin' && await access(glass).then(() => true, () => false)
+  if (hasGlassAddon) await copyFile(glass, path.join(output, 'desktop-glass.node'))
   await writeFile(path.join(output, 'host.js'), `
     const { ipcRenderer } = require('electron')
     ipcRenderer.on('desktop:open', (_, target) => ipcRenderer.send('test:opened', target))
@@ -250,6 +351,8 @@ try {
         import { installMainWindowCloseHandler } from './electron/main-process/desktop-native.ts'
         import { mainState } from './state.js'
         const { app } = require('electron')
+        ${captureGlassPreview.toString()}
+        ${checkGlassReadability.toString()}
         const timeout = setTimeout(() => { console.error('Desktop smoke timed out'); app.exit(1) }, 45000)
         ;(${exercise.toString()})(DesktopService, installMainWindowCloseHandler, mainState)
           .then(() => app.exit(0), error => { console.error(error); app.exit(1) })

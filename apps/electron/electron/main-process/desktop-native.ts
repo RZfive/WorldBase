@@ -3,6 +3,7 @@ import {
   type MenuItemConstructorOptions, type Rectangle
 } from 'electron'
 import path from 'node:path'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { focusMainWindow } from '../../src/main/notifications.js'
 import type { DesktopSnapshot, DesktopTarget } from '../../src/shared/desktop-notifications.js'
@@ -12,6 +13,24 @@ import { mainState } from './state.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const mac = process.platform === 'darwin'
+
+interface DesktopGlass {
+  install(handle: Buffer): boolean
+  layout(handle: Buffer, x: number, y: number, width: number, height: number): void
+}
+
+let glassAddon: DesktopGlass | null | undefined
+function loadDesktopGlass (): DesktopGlass | null {
+  if (glassAddon !== undefined) return glassAddon
+  glassAddon = null
+  if (!mac) return null
+  try {
+    glassAddon = createRequire(import.meta.url)(path.join(__dirname, 'desktop-glass.node')) as DesktopGlass
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') console.warn('[desktop] Liquid Glass unavailable', error)
+  }
+  return glassAddon
+}
 type Mode = 'tasks' | 'chat'
 interface DesktopNativeOptions {
   getMainWindow: () => BrowserWindow | null
@@ -66,6 +85,7 @@ export class DesktopNative {
   private shortcut = ''
   private popup: BrowserWindow | null = null
   private loaded = false
+  private hasGlass = false
   private mode: Mode = 'tasks'
   private requested = false
   private visible = false
@@ -282,11 +302,21 @@ export class DesktopNative {
     this.popup.setBounds(desktopPanelBounds(area, icon, this.heights[this.mode]), false)
   }
 
-  resize (height: number): void {
+  resize (height: number, composer?: unknown): void {
     const next = desktopPanelHeight(height)
-    if (this.heights[this.mode] === next) return
-    this.heights[this.mode] = next
-    this.applyBounds()
+    if (this.heights[this.mode] !== next) {
+      this.heights[this.mode] = next
+      this.applyBounds()
+    }
+    const panel = this.popup
+    if (!panel || !this.hasGlass || !glassAddon || !Array.isArray(composer) || composer.length !== 4) return
+    const [x, y, width, heightPx] = composer
+    if (![x, y, width, heightPx].every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)) return
+    const size = panel.getContentBounds()
+    // CSS and AppKit both use points here. Measuring from the lower edge
+    // keeps the native input anchored when the popup grows or shrinks.
+    if (!width || !heightPx || x + width > size.width || y + heightPx > size.height) return
+    glassAddon.layout(panel.getNativeWindowHandle(), x, y, width, heightPx)
   }
 
   show (mode: Mode): void {
@@ -320,7 +350,7 @@ export class DesktopNative {
       alwaysOnTop: true,
       skipTaskbar: true,
       hasShadow: true,
-      ...(mac ? { type: 'panel', transparent: true, vibrancy: 'popover' as const, visualEffectState: 'active' as const } : {}),
+      ...(mac ? { type: 'panel', transparent: true, visualEffectState: 'active' as const } : {}),
       webPreferences: {
         partition: 'worldbase-desktop-panel',
         preload: path.join(__dirname, 'desktop-preload.js'),
@@ -331,8 +361,15 @@ export class DesktopNative {
         navigateOnDragDrop: false
       }
     })
-    if (mac) panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
-    else panel.setMenu(null)
+    this.hasGlass = mac && (loadDesktopGlass()?.install(panel.getNativeWindowHandle()) ?? false)
+    const material = this.hasGlass ? 'glass' : mac ? 'vibrancy' : 'solid'
+    if (mac) {
+      // Liquid Glass draws its own edge and soft shadow. The AppKit window
+      // shadow follows a different curve and leaves a second rim at the corners.
+      if (this.hasGlass) panel.setHasShadow(false)
+      else panel.setVibrancy('popover')
+      panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
+    } else panel.setMenu(null)
     const contents = panel.webContents
     contents.session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
     contents.session.setPermissionCheckHandler(() => false)
@@ -361,13 +398,17 @@ export class DesktopNative {
     panel.on('closed', () => {
       this.popup = null
       this.loaded = false
+      this.hasGlass = false
       this.didHide()
     })
     contents.on('render-process-gone', () => panel.destroy())
     const dev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL
     try {
-      if (dev) await panel.loadURL(new URL('/desktop-panel.html', dev).href)
-      else await panel.loadFile(path.join(__dirname, '../../dist/desktop-panel.html'))
+      if (dev) {
+        const url = new URL('/desktop-panel.html', dev)
+        url.searchParams.set('material', material)
+        await panel.loadURL(url.href)
+      } else await panel.loadFile(path.join(__dirname, '../../dist/desktop-panel.html'), { query: { material } })
     } catch (error) {
       if (this.popup !== panel) return
       throw error

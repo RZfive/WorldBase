@@ -70,6 +70,22 @@ impl Provider for Assignments {
                     }),
                 )],
             ),
+            "recover" if first => (
+                "",
+                vec![(
+                    "batch".into(),
+                    "spawn_subagents".into(),
+                    json!({"tasks":[{"description":"find image","prompt":"missing image"}]}),
+                )],
+            ),
+            "missing image" => (
+                "repeated draft",
+                vec![(
+                    "image".into(),
+                    "view_image".into(),
+                    json!({"file_path":"missing.png"}),
+                )],
+            ),
             "elevate" if first => (
                 "",
                 vec![(
@@ -675,6 +691,12 @@ async fn run_delegation(
         .filter(|(_, s, _)| s.starts_with("Review a single"))
         .count();
     (states, hub.workspace.join("notes.md").is_file(), reviews)
+}
+
+#[tokio::test]
+async fn a_stalled_child_returns_a_blocker_instead_of_a_success() {
+    let (states, _, _) = run_delegation("recover", "auto", "find image", None, false).await;
+    assert_eq!(states.last(), Some(&SubagentStatus::Failed));
 }
 
 #[tokio::test]

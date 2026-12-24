@@ -73,6 +73,7 @@ function fixture (t, platform = 'darwin') {
     restore () { this.minimized = false; this.emit('restore') }
     setOverlayIcon (image, label) { this.overlay = { image, label } }
     setMenu () {}
+    setVibrancy (material) { this.material = material }
     setVisibleOnAllWorkspaces () {}
     setBounds (bounds) { this.bounds = bounds }
     async loadFile () {}

@@ -11,6 +11,7 @@
     "output": "release"
   },
   "asarUnpack": [
+    "dist-electron/electron/desktop-glass.node",
     "**/node_modules/sharp/**",
     "**/node_modules/@img/**",
     "**/node_modules/pnpm/**",

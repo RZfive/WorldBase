@@ -22,6 +22,7 @@ function register (category: ToolCategory, key: ActionKey, ...names: string[]): 
 }
 
 register('read', 'toolVerbRead', 'read_project_file', 'read_workspace_file', 'local_read_file', 'read_file', 'read')
+register('read', 'toolActions.viewImage', 'view_image')
 register('read', 'toolActions.listFiles', 'list_project_files', 'list_workspace_files', 'list_dir')
 register('search', 'toolVerbSearch', 'grep_search', 'grep_workspace', 'grep')
 register('search', 'toolActions.findFiles', 'glob_search', 'glob_workspace', 'glob')
@@ -42,6 +43,7 @@ register('other', 'toolActions.readMemory', 'memory_search')
 register('other', 'toolActions.addMemory', 'memory_add')
 register('other', 'toolActions.deleteMemory', 'memory_delete')
 register('other', 'toolActions.recall', 'recall_context')
+register('search', 'toolActions.searchConversations', 'search_conversations')
 register('other', 'toolActions.searchTranscript', 'search_transcript')
 register('other', 'toolActions.readTranscript', 'read_transcript_range')
 register('other', 'toolActions.listSkills', 'skill_list')
@@ -144,6 +146,10 @@ export function describeTool (run: ToolRun, t: Translate): ToolDescription {
     target = preview.length > 120 ? preview.slice(0, 119) + '…' : preview
   } else if (run.command?.id) target = run.command.id
   if (path && target.endsWith('…') && path.startsWith(target.slice(0, -1))) target = path
+
+  if (key === 'read_current_page' && (run.previewId || /^screenshot(?: · |$)/.test(target))) {
+    return { action: t('chatUi.screenshot'), target: target.replace(/^screenshot(?: · )?/, ''), category: 'web' }
+  }
 
   if (name === 'computer_observe' || name === 'computer_action') {
     // An action can succeed while its follow-up screenshot fails. Keep the

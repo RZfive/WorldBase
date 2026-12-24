@@ -73,7 +73,7 @@ export interface DesktopNotificationsAPI extends DesktopControls {
 export interface DesktopPanelAPI extends DesktopControls {
   onVisible(callback: (visible: boolean, mode: 'tasks' | 'chat') => void): () => void
   hide(): void
-  resize(height: number): void
+  resize(height: number, composer?: readonly [x: number, bottom: number, width: number, height: number]): void
   open(target: DesktopTarget): void
   send(text: string, conversationId?: string): Promise<void>
   retrySave(id: string, turnId: string): Promise<void>

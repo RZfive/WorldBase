@@ -157,8 +157,7 @@ pub struct ToolServices {
     /// Conversation that owns this tool call. Direct `tool.call` requests have
     /// no conversation and leave it unset.
     pub conversation_id: Option<String>,
-    /// Bot runs may search/read conversations beyond `conversation_id`.
-    /// Ordinary chats keep this false so transcript tools stay isolated.
+    /// This run may search and read other conversations in the visible catalog.
     pub cross_conversation_recall: bool,
     /// Managed project IDs bound to this run. `None` permits any existing
     /// project; `Some([])` denies project-scoped file access.

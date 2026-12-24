@@ -424,8 +424,8 @@ export class DesktopService {
       }
     })
     listen('desktop:hide', event => { if (panel(event)) this.native.hide() })
-    listen('desktop:resize', (event, height) => {
-      if (panel(event) && Number.isFinite(height)) this.native.resize(height)
+    listen('desktop:resize', (event, height, composer) => {
+      if (panel(event) && Number.isFinite(height)) this.native.resize(height, composer)
     })
     listen('desktop:open', (event, target) => {
       if (!panel(event) || !validTarget(target)) return

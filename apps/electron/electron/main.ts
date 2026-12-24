@@ -3,6 +3,8 @@ import { readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { STUDIO_IMAGE_SCHEME } from '../src/main/settings/image-library-store.js'
+import { readToolImagePreview } from '../src/main/settings/tool-image-preview.js'
+import { TOOL_PREVIEW_PREFIX } from '../src/shared/tool-run-details.js'
 import { APP_DISPLAY_NAME } from './main-process/constants.js'
 import { mainState } from './main-process/state.js'
 import { DesktopService } from './main-process/desktop-service.js'
@@ -187,6 +189,15 @@ async function registerDesktopIpc (): Promise<void> {
   // the cached response.
   protocol.handle(STUDIO_IMAGE_SCHEME, async (request) => {
     try {
+      if (request.url.startsWith(TOOL_PREVIEW_PREFIX)) {
+        const preview = await readToolImagePreview(app.getPath('userData'), request.url)
+        if (!preview) return new Response(null, { status: 404 })
+        return new Response(new Uint8Array(preview.buffer), { headers: {
+          'Content-Type': preview.mimeType,
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff'
+        } })
+      }
       const nativeImage = await readRustStudioImage(request.url)
       if (nativeImage) return nativeImage
       const filePath = await mainState.imageLibraryStore?.resolveImageRequest(request.url)

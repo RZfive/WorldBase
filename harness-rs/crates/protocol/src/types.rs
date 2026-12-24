@@ -262,7 +262,7 @@ pub struct ConversationSyncParams {
     #[serde(default)]
     pub authoritative: bool,
     /// Marks the conversation as part of the user-visible Electron catalog
-    /// so cross-conversation Bot search only sees real chats.
+    /// so cross-conversation search only sees real chats.
     #[serde(default)]
     pub listed: Option<bool>,
     /// Host catalog snapshots are flattened display text and must not replace
@@ -454,10 +454,13 @@ pub struct ChatRunContext {
     /// the parent exposed to the model.
     #[serde(default)]
     pub inherited_tool_names: Vec<String>,
-    /// Bot runs may search and read the user's other Electron conversations.
-    /// Ordinary desktop chats remain strictly scoped to their own transcript.
+    /// Host grant for this run to read other chats listed in the local catalog.
     #[serde(default)]
     pub cross_conversation_recall: bool,
+    /// Only an explicitly delegated run (e.g. a Bot) may pass an existing
+    /// recall grant to children. This flag cannot grant access on its own.
+    #[serde(default)]
+    pub inherit_cross_conversation_recall: bool,
     /// Project IDs bound to this run. `None` leaves project selection open to
     /// the existing project-existence checks; `Some([])` denies all managed
     /// projects.

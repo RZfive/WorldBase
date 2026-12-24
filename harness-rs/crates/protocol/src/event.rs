@@ -156,6 +156,9 @@ pub enum EventKind {
         name: String,
         content: String,
         is_error: bool,
+        /// Opaque local image cache ID for Electron. Never part of model history.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview_id: Option<String>,
     },
     /// 权限询问（宿主需以 chat.respond 应答）。
     PermissionRequest {

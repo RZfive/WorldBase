@@ -1,0 +1,221 @@
+use super::*;
+
+const NUDGE: &str = "[TOOL_LOOP_NUDGE]";
+
+#[tokio::test]
+async fn scheduled_runs_do_not_report_unresolved_paths_as_success() {
+    let turns = (0..6)
+        .map(|i| {
+            tool_turn(
+                &format!("bad-{i}"),
+                "read_file",
+                json!({"path":"[redacted]/file.txt"}),
+            )
+        })
+        .collect();
+    let (hub, _, workspace, _) = protocol_test_hub(turns);
+    let error = run_scheduled_task_with_context(
+        hub.clone(),
+        "stuck",
+        "check",
+        "read file",
+        None,
+        None,
+        ChatRunContext::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("文件位置"), "{error}");
+    drop(hub);
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[tokio::test]
+async fn a_persistent_image_loop_closes_with_one_visible_blocker_and_no_error() {
+    let turns = (0..10)
+        .map(|i| {
+            tool_turn(
+                &format!("image-{i}"),
+                "view_image",
+                json!({"file_path":"missing.png"}),
+            )
+        })
+        .collect();
+    let (hub, provider, workspace, id) = protocol_test_hub(turns);
+    let context = ChatRunContext {
+        workspace_root: Some(workspace.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let events = run_protocol_chat_with_context(hub.clone(), &id, context).await;
+    assert_eq!(
+        tool_result_order(&events),
+        vec![("image-0".into(), true), ("image-1".into(), true)]
+    );
+    let requests = provider.requests();
+    assert!(requests.len() < 10);
+    let last = requests
+        .last()
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .text_view();
+    assert!(last.contains("finish_task") && last.contains("blocked"));
+    assert!(
+        matches!(events.as_slice(), [.., EventKind::AssistantMessage { content, .. }, EventKind::Done { stop_reason }]
+        if content.contains("图片") && stop_reason == "blocked")
+    );
+    let stored = hub.store.list_messages(&id, 20).unwrap();
+    assert!(stored.last().unwrap().content.contains("图片"));
+    let visible = json!([events, stored]).to_string();
+    assert!(!visible.contains("TOOL_LOOP") && !visible.contains("image-2"));
+    drop(hub);
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[test]
+fn failed_page_receipts_ignore_timestamps_but_keep_new_http_evidence() {
+    let mut recovery = tool_recovery::ToolRecovery::default();
+    let fetch = |id| {
+        tool_turn(
+            id,
+            "fetch_webpage",
+            json!({"urls":["https://example.org/missing"]}),
+        )
+    };
+    for (id, status, stalled) in [
+        ("one", 404, false),
+        ("two", 404, true),
+        ("three", 503, false),
+    ] {
+        let receipt =
+            json!({"failure_count":1, "results":[{"ok":false, "status":status, "fetched_at":id}]});
+        recovery.observe(
+            &fetch(id).tool_uses(),
+            &[tool_execution(
+                id,
+                "fetch_webpage",
+                &receipt.to_string(),
+                false,
+            )],
+        );
+        assert!(recovery.nudge(&[]).unwrap().text_view().contains("URL"));
+        assert_eq!(recovery.repeats(&fetch("next")), stalled);
+    }
+}
+
+#[test]
+fn only_the_unchanged_batch_is_suppressed_and_live_polls_stay_available() {
+    let mut recovery = tool_recovery::ToolRecovery::default();
+    let read = |path| tool_turn("read", "read_file", json!({"path":path}));
+    let same = read("notes.txt");
+    for i in 1..=3 {
+        recovery.observe(
+            &same.tool_uses(),
+            &[tool_execution("read", "read_file", "same", false)],
+        );
+        assert_eq!(recovery.repeats(&same), i == 3);
+    }
+    assert!(recovery.nudge(&[]).unwrap().text_view().contains("Reuse"));
+    assert!(!recovery.repeats(&read("other.txt")));
+    let mut mixed = same.clone();
+    mixed
+        .content
+        .push(protocol_tool_call("list", "list_dir", json!({})));
+    assert!(!recovery.repeats(&mixed));
+    let poll = tool_turn("poll", "get_task_status", json!({"id":"job"}));
+    for _ in 0..8 {
+        recovery.observe(
+            &poll.tool_uses(),
+            &[tool_execution(
+                "poll",
+                "get_task_status",
+                r#"{"status":"queued"}"#,
+                false,
+            )],
+        );
+        assert!(!recovery.repeats(&poll) && recovery.nudge(&[]).is_none());
+    }
+}
+
+#[tokio::test]
+async fn missing_image_gets_one_private_path_hint_then_recovers_with_a_listing() {
+    let (hub, provider, workspace, id) = protocol_test_hub(vec![
+        tool_turn("miss", "view_image", json!({"file_path":"missing.png"})),
+        tool_turn("list", "list_workspace_files", json!({})),
+        tool_turn("found", "view_image", json!({"file_path":"actual.png"})),
+        finish_turn(),
+    ]);
+    image::DynamicImage::new_rgb8(1, 1)
+        .save(workspace.join("actual.png"))
+        .unwrap();
+    let context = ChatRunContext {
+        workspace_root: Some(workspace.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let events = run_protocol_chat_with_context(hub.clone(), &id, context).await;
+    assert_eq!(
+        tool_result_order(&events),
+        vec![
+            ("miss".into(), true),
+            ("list".into(), false),
+            ("found".into(), false)
+        ]
+    );
+    assert!(matches!(events.last(), Some(EventKind::Done { .. })));
+    let requests = provider.requests();
+    let hint = requests[1]
+        .messages
+        .iter()
+        .map(LlmMessage::text_view)
+        .find(|text| text.contains(NUDGE))
+        .expect("missing path recovery hint");
+    assert!(hint.contains("file_path"));
+    assert!(["list_workspace_files", "glob_workspace"]
+        .iter()
+        .any(|name| has_tool(&requests[1], name) && hint.contains(*name)));
+    assert!(json!(requests[2].messages)
+        .to_string()
+        .contains("actual.png"));
+    assert!(requests[3].messages.iter().flat_map(|m| &m.content).any(
+        |block| matches!(block, ContentBlock::ImageUrl { url } if url.starts_with("data:image/png;"))
+    ));
+    for request in &requests[2..] {
+        assert!(!json!(request.messages).to_string().contains(NUDGE));
+    }
+    let stored = hub.store.list_messages(&id, 20).unwrap();
+    assert!(!json!([events, stored]).to_string().contains(NUDGE));
+    drop(hub);
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[tokio::test]
+async fn consecutive_masked_paths_are_corrected_without_dispatch_or_history() {
+    let bad = |id| {
+        tool_turn(
+            id,
+            "read_file",
+            json!({"path":"/Users/[redacted]/notes.txt"}),
+        )
+    };
+    let (hub, provider, workspace, id) = protocol_test_hub(vec![
+        bad("masked-retry-1"),
+        bad("masked-retry-2"),
+        tool_turn("valid", "read_file", json!({"path":"notes.txt"})),
+        finish_turn(),
+    ]);
+    let events = run_protocol_chat(hub.clone(), &id).await;
+    assert_eq!(tool_result_order(&events), vec![("valid".into(), false)]);
+    assert!(matches!(events.last(), Some(EventKind::Done { .. })));
+    let requests = provider.requests();
+    assert!(json!(requests[2].messages).to_string().contains(NUDGE));
+    let last = json!(requests[3].messages).to_string();
+    assert!(last.contains("protocol fixture"));
+    let stored = hub.store.list_messages(&id, 20).unwrap();
+    let visible = json!([events, stored]).to_string();
+    for marker in ["masked-retry-", "[redacted]", NUDGE] {
+        assert!(!last.contains(marker) && !visible.contains(marker));
+    }
+    drop(hub);
+    std::fs::remove_dir_all(workspace).unwrap();
+}

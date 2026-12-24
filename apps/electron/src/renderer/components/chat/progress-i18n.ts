@@ -154,6 +154,11 @@ export function translateProgressText (text: string, t: ComposerTranslation): st
 }
 
 function translateProgressDetail (text: string, t: ComposerTranslation): string {
+  if (text.startsWith('Provide only one image source per call.')) return t('chatUi.imageSourceConflict')
+  if (text === 'reading another conversation is only available when cross-conversation recall is enabled' ||
+      text === 'search_conversations is only available to runs with cross-conversation recall' ||
+      text === 'Viewing images from another conversation requires cross-conversation recall.') return t('chatUi.recallUnavailable')
+
   const generateMatch = text.match(/^生成 ×(\d+)$/)
   if (generateMatch) return t('chatUi.progressDetailGenerateCount', { count: generateMatch[1] })
 

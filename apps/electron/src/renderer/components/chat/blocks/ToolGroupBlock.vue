@@ -6,7 +6,7 @@ import type { ToolRun } from '../types'
 import { deriveWorkGroupStatus } from '../message-utils'
 import type { WorkBurstEntry } from '../message-segments'
 import { describeTool } from '../tool-labels'
-import { summarizeWork } from '../work-summary'
+import { foldImageRetries, summarizeWork } from '../work-summary'
 import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import ExecutionDisclosure from './ExecutionDisclosure.vue'
@@ -16,6 +16,8 @@ import ToolRunBlock from './ToolRunBlock.vue'
 import WebSearchBlock from './WebSearchBlock.vue'
 import WebFetchBlock from './WebFetchBlock.vue'
 import { useWorkElapsed } from './useWorkElapsed'
+import ImageGallery from '../media/ImageGallery.vue'
+import { toolPreviewImage, type ImageSelection } from '../media/image-gallery'
 
 const props = defineProps<{
   entries: WorkBurstEntry[]
@@ -24,6 +26,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   (e: 'openFilePath', filePath: string): void
+  (e: 'openImageGroup', selection: ImageSelection): void
 }>()
 const slots = defineSlots<{
   'tool-action'?: (props: { run: ToolRun }) => unknown
@@ -31,6 +34,12 @@ const slots = defineSlots<{
 const { t } = useI18n()
 
 const summary = computed(() => summarizeWork(props.entries))
+// The image results stay available even with the activity log closed or filtered.
+const previews = computed(() => props.entries.flatMap(({ block }) => {
+  if (block.kind !== 'tool') return []
+  const image = toolPreviewImage(block.toolRun, t('chatUi.screenshot'))
+  return image ? [image] : []
+}))
 const single = computed(() => {
   const { visible, files } = summary.value
   if (!visible.length && files.length === 1) return files[0]
@@ -84,7 +93,8 @@ type Filter = 'files' | 'failures'
 const filter = ref<Filter>()
 const visibleEntries = computed(() => {
   if (filter.value === 'files') return []
-  return filter.value === 'failures' ? summary.value.failures : summary.value.visible
+  const steps = filter.value === 'failures' ? summary.value.failures : summary.value.visible
+  return slots['tool-action'] || summary.value.counts.failed < 2 ? steps : foldImageRetries(steps)
 })
 const visibleFiles = computed(() => filter.value === 'failures' ? [] : summary.value.files)
 const failureLabel = computed(() => filter.value === 'failures'
@@ -167,7 +177,7 @@ function toggleFilter (next: Filter) {
         <div v-if="visibleFiles.length" class="work-results">
           <FilePreviewBlock v-for="file in visibleFiles" :key="file.filePath" :block="file" />
         </div>
-        <template v-for="{ block } in visibleEntries" :key="block.id">
+        <template v-for="{ block, repeat } in visibleEntries" :key="block.id">
           <ThinkingBlock
             v-if="block.kind === 'thinking'"
             :block="block"
@@ -180,6 +190,7 @@ function toggleFilter (next: Filter) {
           <div v-else class="tool-group-action-row">
             <ToolRunBlock
               grouped
+              :repeat="repeat"
               v-model:expanded="expandedSteps[block.id]"
               :block="block"
               :stopped="!messageStreaming"
@@ -191,11 +202,14 @@ function toggleFilter (next: Filter) {
       </div>
     </template>
   </ExecutionDisclosure>
+  <ImageGallery v-if="previews.length" class="tool-previews" compact :images="previews"
+    @open="emit('openImageGroup', $event)" />
 </template>
 
 <style scoped>
 @reference '../../../../tailwind.css';
 
+.tool-previews { margin-top: -9px; }
 .tool-batch {
   container-type: inline-size;
   grid-template-columns: minmax(0, max-content) 1fr;

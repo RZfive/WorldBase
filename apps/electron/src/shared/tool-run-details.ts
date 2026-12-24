@@ -24,7 +24,15 @@ export type ToolResultStats =
 export type ToolRunDetails = {
   command?: CommandSnapshot
   stats?: ToolResultStats
+  /** Local tool-result cache key. Never a file path or inline image payload. */
+  previewId?: string
 }
+
+export function isToolPreviewId (id: unknown): id is string {
+  return typeof id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.(png|jpg|webp|gif)$/.test(id)
+}
+
+export const TOOL_PREVIEW_PREFIX = 'studio-img://preview/'
 
 export const commandTools = ['run_shell_command', 'run_workspace_command', 'run_project_command',
   'local_run_command', 'execute_command', 'shell', 'bash']

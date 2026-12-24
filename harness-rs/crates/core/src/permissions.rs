@@ -439,13 +439,20 @@ fn permission_rule_matches(rule: &PermissionRule, tool_name: &str, args: &Value)
     }
     match (rule.arg_pattern.as_deref(), rule.arg_field.as_deref()) {
         (Some(pattern), Some(field)) => {
-            let Some(value) = args.get(field) else {
-                return false;
+            let value = if tool_name == "view_image" && matches!(field, "file_path" | "path") {
+                let Ok(Some(path)) = worldbase_tools::view_image::image_file_path(args) else {
+                    return false;
+                };
+                path
+            } else {
+                let Some(value) = args.get(field) else {
+                    return false;
+                };
+                value
+                    .as_str()
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| value.to_string())
             };
-            let value = value
-                .as_str()
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| value.to_string());
             Regex::new(&format!("(?i:{pattern})"))
                 .map(|pattern| pattern.is_match(&value))
                 .unwrap_or(false)
@@ -2238,6 +2245,24 @@ mod tests {
             })),
             SafetyLevel::Safe
         );
+    }
+
+    #[test]
+    fn view_image_rules_apply_to_both_path_fields() {
+        for field in ["file_path", "path"] {
+            let rule = PermissionRule {
+                tool: "view_image".into(),
+                arg_pattern: Some(r"^private/".into()),
+                arg_field: Some(field.into()),
+                decision: "deny".into(),
+            };
+            for input in [
+                json!({ "file_path": "private/shot.png" }),
+                json!({ "file_path": null, "path": " private/shot.png " }),
+            ] {
+                assert!(permission_rule_matches(&rule, "view_image", &input));
+            }
+        }
     }
 
     #[test]

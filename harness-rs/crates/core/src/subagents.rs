@@ -436,6 +436,7 @@ impl CoreSubagentRuntime {
                     name,
                     content,
                     is_error,
+                    ..
                 } => {
                     tools.retain(|(id, _, _)| id != &tool_call_id);
                     progress.tool = tools.last().map(|(_, name, _)| name.clone());
@@ -523,6 +524,11 @@ impl CoreSubagentRuntime {
                     if stop_reason == "aborted" {
                         progress.status = SubagentStatus::Cancelled;
                         anyhow::bail!("subagent was cancelled");
+                    }
+                    if stop_reason == "blocked" && guard.blocked.lock().unwrap().is_empty() {
+                        // Preserve the actionable explanation for the parent.
+                        // Authorization handoffs still use the normal path below.
+                        anyhow::bail!(last_assistant_message);
                     }
                     anyhow::ensure!(
                         !matches!(

@@ -15,6 +15,7 @@ import MessageRow from './MessageRow.vue'
 import { SHORT_HISTORY_LIMIT, useMessageWindow } from './message-window'
 import { messageBubbleContext } from './message-bubble-context'
 import ImageLightbox from '../media/ImageLightbox.vue'
+import type { ImageSelection } from '../media/image-gallery'
 import MermaidPreviewDialog from '../media/MermaidPreviewDialog.vue'
 import QuestionOutline from './QuestionOutline.vue'
 
@@ -307,7 +308,21 @@ async function openLightbox (messageIndex: number, blockIndex: number, partIndex
   }
 }
 
-async function openAttachmentLightbox (imageUrl: string): Promise<void> {
+async function openAttachmentLightbox (image: string | ImageSelection): Promise<void> {
+  if (typeof image !== 'string') {
+    if (!image.images[image.index]) return
+    // Keep live tool and Markdown galleries in the order the user clicked,
+    // even as new screenshots arrive or the row leaves the virtual window.
+    gallerySnapshot.value = image.images.map((item, partIndex) => ({
+      ...item, messageIndex: -1, blockIndex: -1, partIndex
+    }))
+    const snapshot = gallerySnapshot.value
+    galleryActive.value = true
+    await nextTick()
+    if (gallerySnapshot.value === snapshot) lightboxRef.value?.open(-1, -1, image.index)
+    return
+  }
+  const imageUrl = image
   attachmentPreviewUrl.value = imageUrl
   galleryActive.value = true
   await nextTick()

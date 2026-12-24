@@ -127,14 +127,16 @@ export function stabilizeMarkdownImages (root: HTMLElement): void {
   stabilizeAll(root, true)
 }
 
-/** For a single image element with a CSS-defined width (image cards). */
+/** Multi-image grids have fixed ratios. Skip hashing and measuring their
+ * potentially large inline attachments until a card needs its own size. */
 export const vStableImage: Directive<HTMLImageElement> = {
-  mounted (el) {
-    stabilizeImage(el, false)
+  mounted (el, binding) {
+    if (binding?.value !== false) stabilizeImage(el, false)
   },
-  updated (el, _binding, vnode, previous) {
+  updated (el, binding, vnode, previous) {
+    if (binding.value === false) return
     // Streaming tokens update the row even if its multi-MiB image is unchanged.
-    if (previous && vnode.props?.src === previous.props?.src) return
+    if (binding.oldValue !== false && previous && vnode.props?.src === previous.props?.src) return
     stabilizeImage(el, false)
   }
 }

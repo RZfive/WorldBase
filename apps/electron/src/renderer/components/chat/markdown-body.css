@@ -19,7 +19,8 @@
 
 /* Mermaid measures its own HTML labels before insertion, and interactive HTML
    previews own their layout. Keep the Markdown styles on the card wrapper. */
-@scope (.markdown-body) to (.markdown-mermaid > *, .markdown-html-preview > *) {
+@scope (.markdown-body) to (.markdown-mermaid > *, .markdown-html-preview > *, .markdown-image-group > *) {
+  :scope .markdown-image-group { margin: .75em 0; }
   :scope :where(ul, ol, dl, blockquote, pre, figure, details) { margin: .8em 0; }
   :scope p { margin: .75em 0; }
   :scope strong { font-weight: 650; color: var(--app-text-strong); }

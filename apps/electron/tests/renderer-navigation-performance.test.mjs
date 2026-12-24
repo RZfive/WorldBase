@@ -370,8 +370,10 @@ test('an unchanged inline image does not reread base64 on each token and can dec
     style: {}, dataset: {}, complete: false, naturalWidth: 0, naturalHeight: 0,
     getAttribute: () => { reads++; return url }
   })
-  vStableImage.mounted(image)
   const vnode = { props: { src: url } }
+  vStableImage.mounted(image, { value: false })
+  assert.equal(reads, 0, 'fixed-size grids skip base64 measurement')
+  vStableImage.updated(image, { oldValue: false, value: true }, vnode, vnode)
   for (let i = 0; i < 1000; i++) vStableImage.updated(image, {}, vnode, vnode)
   assert.equal(reads, 1)
   Object.assign(image, { naturalWidth: 400, naturalHeight: 200 })

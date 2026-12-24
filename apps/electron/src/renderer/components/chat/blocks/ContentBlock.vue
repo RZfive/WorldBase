@@ -22,7 +22,8 @@ import {
   renderElementToPngDataUrl
 } from '../export-utils'
 import type { AnnotationAnchor, ChatContentPart, ChatMessageBlock, MessageAnnotation, MessageAnnotationLocator } from '../types'
-import { vStableImage } from '../media/image-stability'
+import ImageGallery from '../media/ImageGallery.vue'
+import { groupImageParts, type ImageSelection } from '../media/image-gallery'
 
 type ExportKind = 'md' | 'image' | 'copy'
 type ExportState = 'idle' | 'pending' | 'done' | 'error'
@@ -52,6 +53,8 @@ const contentParts = computed<Array<ChatContentPart & { quotes?: SentSelectionQu
   })
 })
 
+const displayParts = computed(() => groupImageParts(contentParts.value))
+const imagesOnly = computed(() => displayParts.value.length === 1 && !!displayParts.value[0].images)
 const emojiCount = computed(() => {
   if (props.role !== 'user') return 0
   const content = props.block.content
@@ -62,6 +65,7 @@ const emojiCount = computed(() => {
 
 const emit = defineEmits<{
   (e: 'openLightbox', messageIndex: number, blockIndex: number, partIndex: number): void
+  (e: 'openImageGroup', selection: ImageSelection): void
   (e: 'openMermaidPreview', code: string): void
   (e: 'removeAnnotation', annotationId: string): void
   (e: 'openAnnotationThread', payload: { annotationId: string; anchor: AnnotationAnchor }): void
@@ -648,7 +652,7 @@ onBeforeUnmount(() => {
     v-bind="props.role === 'user' ? {enter: props.animateEntrance, outgoing: props.bubbleOutgoing ?? true, messageKey: props.bubbleKey || `${props.messageIndex}:${props.blockIndex}`, emojiCount} : {}"
     class="message-output"
     :data-block-index="props.blockIndex"
-    :class="[props.role, { streaming: props.isStreamingBlock }]"
+    :class="[props.role, { streaming: props.isStreamingBlock, 'images-only': imagesOnly }]"
     @mouseover="handleAnnotationMouseOver"
     @mouseout="handleAnnotationMouseLeave"
     @click="handleAnnotationClick"
@@ -656,7 +660,7 @@ onBeforeUnmount(() => {
     <template v-if="hasRenderableContent(props.block.content)">
       <div class="message-content-body">
         <template
-          v-for="(part, partIndex) in contentParts"
+          v-for="{ part, partIndex, images } in displayParts"
           :key="`${props.block.id}-${partIndex}`"
         >
           <MessageSelectionQuote
@@ -670,17 +674,11 @@ onBeforeUnmount(() => {
             :streaming="props.isStreamingBlock"
             :mention-names="chatMentionNames"
             @open-preview="emit('openMermaidPreview', $event)"
+            @open-image-group="emit('openImageGroup', $event)"
           />
 
-          <UiButton variant="ghost" size="row"
-            v-else-if="part.type === 'image_url' && part.image_url?.url"
-            class="message-image-card"
-            type="button"
-            @click="emit('openLightbox', props.messageIndex, props.blockIndex, partIndex)"
-          >
-            <img :src="part.image_url.url" class="message-image" v-stable-image />
-            <span class="message-image-action">{{ $t('chatUi.viewLargeImage') }}</span>
-          </UiButton>
+          <ImageGallery v-else-if="images" :images="images"
+            @open="({ index }) => emit('openLightbox', props.messageIndex, props.blockIndex, images![index].partIndex)" />
         </template>
       </div>
 
@@ -795,34 +793,9 @@ onBeforeUnmount(() => {
   max-width: 100%;
 }
 
-.message-image-card {
-  display: inline-flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: flex-start;
-  max-width: min(420px, 100%);
-  padding: 8px;
-  cursor: zoom-in;
-  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
-}
-
-.message-image-card:hover {
-  transform: translateY(-1px);
-}
-
-.message-image {
-  display: block;
-  width: 100%;
-  max-width: 404px;
-  max-height: 404px;
-  object-fit: cover;
-  @apply rounded-md;
-  border: 1px solid var(--app-border-strong);
-  @apply [background:var(--app-panel-strong)];
-}
-
-.message-image-action {
-  @apply text-ui-caption text-muted-foreground;
+.message-bubble.message-output.user.images-only {
+  background: transparent;
+  padding: 0;
 }
 
 .message-export-bar {

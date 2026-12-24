@@ -1,5 +1,24 @@
 import type { MessageContent } from '../../src/main/ai-harness/contracts.js'
 import { t } from '../../src/main/i18n/main-i18n.js'
+import { isSideChatId } from '../../src/shared/conversation-metadata.js'
+import { isBotWorkspaceId } from '../../src/shared/bot-workspace.js'
+
+/** Only the local conversation stream opts in. Keep channel, room, temporary
+ * and internal requests isolated, including agents without catalog access. */
+export function canRecallOtherConversations (route: {
+  conversationId?: string
+  sideChat?: boolean
+  groupId?: string
+  channelBindingId?: string
+  allowedToolNames: string[]
+  deniedToolNames: string[]
+}): boolean {
+  const id = route.conversationId?.trim()
+  if (!id || route.sideChat || isSideChatId(id) || isBotWorkspaceId(id) ||
+      route.groupId || route.channelBindingId) return false
+  return !route.deniedToolNames.includes('search_conversations') &&
+    (!route.allowedToolNames.length || route.allowedToolNames.includes('search_conversations'))
+}
 
 export function getMessageText (content: MessageContent): string {
   if (typeof content === 'string') return content

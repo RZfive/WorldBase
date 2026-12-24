@@ -1,13 +1,71 @@
-//! Lifecycle maintenance for oversized tool results persisted by the harness.
+//! Local tool previews and lifecycle maintenance for persisted tool results.
 
+use base64::Engine;
+use image::ImageFormat;
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 /// Matches Electron's default retention period for persisted tool results.
 pub const DEFAULT_TOOL_RESULT_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+const MAX_PREVIEW_BYTES: usize = 10 * 1024 * 1024;
+const MAX_PREVIEW_PIXELS: u64 = 32_000_000;
+
+/// Keep the original bytes for zooming. Only the generated ID crosses the
+/// event bus. A malformed image or unavailable cache must not fail the tool.
+pub(crate) async fn persist_image_preview(storage_dir: &Path, url: &str) -> Option<String> {
+    let (header, data) = url.split_once(',')?;
+    if header.len() > 32 || data.len() > MAX_PREVIEW_BYTES.div_ceil(3) * 4 {
+        return None;
+    }
+    let (format, ext) = match header.to_ascii_lowercase().as_str() {
+        "data:image/png;base64" => (ImageFormat::Png, "png"),
+        "data:image/jpeg;base64" | "data:image/jpg;base64" => (ImageFormat::Jpeg, "jpg"),
+        "data:image/gif;base64" => (ImageFormat::Gif, "gif"),
+        "data:image/webp;base64" => (ImageFormat::WebP, "webp"),
+        _ => return None,
+    };
+    let dir = storage_dir.to_owned();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    if bytes.len() > MAX_PREVIEW_BYTES || image::guess_format(&bytes).ok()? != format {
+        return None;
+    }
+    tokio::task::spawn_blocking(move || {
+        let (w, h) = image::io::Reader::with_format(io::Cursor::new(&bytes), format)
+            .into_dimensions()
+            .ok()?;
+        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PREVIEW_PIXELS {
+            return None;
+        }
+        fs::create_dir_all(&dir).ok()?;
+        if !fs::symlink_metadata(&dir).ok()?.is_dir() {
+            return None;
+        }
+        let id = format!("{}.{ext}", uuid::Uuid::new_v4());
+        let path = dir.join(format!("preview_{id}"));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path).ok()?;
+        if file.write_all(&bytes).is_err() {
+            drop(file);
+            let _ = fs::remove_file(path);
+            return None;
+        }
+        Some(id)
+    })
+    .await
+    .ok()?
+}
 
 /// Remove harness-owned tool-result files whose modification time is older
 /// than 24 hours.
@@ -23,7 +81,7 @@ pub fn cleanup_expired_tool_results(storage_dir: &Path) -> io::Result<usize> {
 ///
 /// The cleanup is non-recursive and refuses a symlink as the storage root.
 /// Entries that are directories, symlinks, or do not match the filename
-/// emitted by `persist_tool_result` are retained.
+/// emitted by the harness are retained.
 pub fn cleanup_tool_results_older_than(storage_dir: &Path, max_age: Duration) -> io::Result<usize> {
     let root_metadata = match fs::symlink_metadata(storage_dir) {
         Ok(metadata) => metadata,
@@ -80,14 +138,19 @@ pub fn cleanup_tool_results_older_than(storage_dir: &Path, max_age: Duration) ->
     Ok(removed)
 }
 
-/// Current persisted names are
-/// `<safe-tool>_<safe-call-id>_<hyphenated-v4-uuid>.txt`. Both safe
-/// components contain one to 48 ASCII filename characters. UUID validation
-/// makes the ownership filter substantially narrower than a `.txt` glob.
+/// Own only `preview_<v4-uuid>.<image-extension>` and
+/// `<safe-tool>_<safe-call-id>_<v4-uuid>.txt`. Both safe components contain
+/// one to 48 ASCII filename characters.
 fn is_managed_tool_result_filename(filename: &OsStr) -> bool {
     let Some(filename) = filename.to_str() else {
         return false;
     };
+    if let Some((uuid, "png" | "jpg" | "gif" | "webp")) = filename
+        .strip_prefix("preview_")
+        .and_then(|id| id.rsplit_once('.'))
+    {
+        return is_canonical_v4_uuid(uuid);
+    }
     let Some(stem) = filename.strip_suffix(".txt") else {
         return false;
     };
@@ -163,6 +226,57 @@ mod tests {
             .unwrap();
     }
 
+    #[tokio::test]
+    async fn image_previews_keep_original_bytes_under_private_generated_names() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("tool-results");
+        for (format, mime, ext) in [
+            (ImageFormat::Png, "png", "png"),
+            (ImageFormat::Jpeg, "jpeg", "jpg"),
+            (ImageFormat::Gif, "gif", "gif"),
+            (ImageFormat::WebP, "webp", "webp"),
+        ] {
+            let mut bytes = Vec::new();
+            image::DynamicImage::new_rgb8(2, 1)
+                .write_to(&mut io::Cursor::new(&mut bytes), format)
+                .unwrap();
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let url = format!("DATA:IMAGE/{mime};BASE64,{encoded}");
+            let id = persist_image_preview(&dir, &url).await.unwrap();
+            assert!(is_canonical_v4_uuid(
+                id.strip_suffix(&format!(".{ext}")).unwrap()
+            ));
+            let path = dir.join(format!("preview_{id}"));
+            assert!(is_managed_tool_result_filename(path.file_name().unwrap()));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn image_previews_reject_spoofed_invalid_and_oversized_data() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("tool-results");
+        for value in [
+            "https://example.test/image.png",
+            "data:image/svg+xml;base64,PHN2Zz4=",
+            "data:image/png;base64,not-an-image",
+            "data:image/png;base64,/9j/AA==",
+            "data:image/png;base64,iVBORw0KGgo=",
+            &format!(
+                "data:image/png;base64,{}",
+                "A".repeat(MAX_PREVIEW_BYTES.div_ceil(3) * 4 + 1)
+            ),
+        ] {
+            assert!(persist_image_preview(&dir, value).await.is_none());
+        }
+        assert!(!dir.exists());
+    }
+
     #[test]
     fn removes_only_expired_managed_files() {
         let dir = test_dir();
@@ -171,6 +285,9 @@ mod tests {
 
         let old_managed = dir.join(format!("read_file_call_1_{OLD_UUID}.txt"));
         let fresh_managed = dir.join(format!("run_command_call_2_{FRESH_UUID}.txt"));
+        let old_preview = dir.join(format!("preview_{OLD_UUID}.png"));
+        let fresh_preview = dir.join(format!("preview_{FRESH_UUID}.jpg"));
+        let unrelated_preview = dir.join("preview_notes.png");
         let unrelated = dir.join("notes.txt");
         let managed_directory = dir.join(format!("read_file_call_3_{DIRECTORY_UUID}.txt"));
         let nested_managed = dir
@@ -178,14 +295,20 @@ mod tests {
             .join(format!("read_file_call_4_{DIRECTORY_UUID}.txt"));
 
         write_with_modified(&old_managed, "old", old_time);
+        write_with_modified(&old_preview, "old", old_time);
+        write_with_modified(&unrelated_preview, "keep", old_time);
+        fs::write(&fresh_preview, "fresh").unwrap();
         fs::write(&fresh_managed, "fresh").unwrap();
         write_with_modified(&unrelated, "keep", old_time);
         fs::create_dir(&managed_directory).unwrap();
         fs::create_dir(dir.join("unrelated-directory")).unwrap();
         write_with_modified(&nested_managed, "nested", old_time);
 
-        assert_eq!(cleanup_expired_tool_results(&dir).unwrap(), 1);
+        assert_eq!(cleanup_expired_tool_results(&dir).unwrap(), 2);
         assert!(!old_managed.exists());
+        assert!(!old_preview.exists());
+        assert!(fresh_preview.exists());
+        assert!(unrelated_preview.exists());
         assert!(fresh_managed.exists());
         assert!(unrelated.exists());
         assert!(managed_directory.is_dir());

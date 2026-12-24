@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { shallowRef } from 'vue'
 import type { MarkdownDiagram } from '../markdown'
+import type { ImageSelection } from '../media/image-gallery'
 import MarkdownBody from './MarkdownBody.vue'
 import MermaidDiagram from '../media/MermaidDiagram.vue'
 
 defineProps<{ text: string; streaming: boolean; mentionNames?: readonly string[] }>()
-const emit = defineEmits<{ (e: 'openPreview', code: string): void }>()
+const emit = defineEmits<{
+  (e: 'openPreview', code: string): void
+  (e: 'openImageGroup', selection: ImageSelection): void
+}>()
 const diagrams = shallowRef<MarkdownDiagram[]>([])
 </script>
 
@@ -17,6 +21,8 @@ const diagrams = shallowRef<MarkdownDiagram[]>([])
       :streaming="streaming"
       :mention-names="mentionNames"
       diagrams
+      group-images
+      @open-image-group="emit('openImageGroup', $event)"
       @diagrams="diagrams = $event"
     />
     <!-- The parser supplies the actual position, even inside a list or

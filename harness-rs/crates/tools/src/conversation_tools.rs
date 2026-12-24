@@ -1,4 +1,4 @@
-//! Cross-conversation recall for Bot runs.
+//! Cross-conversation recall for authorized local runs.
 //!
 //! Only conversations explicitly listed in Electron's catalog are searchable.
 //! Message matching reuses the durable transcript search owned by
@@ -104,7 +104,7 @@ impl Tool for SearchConversationsTool {
             "type": "object",
             "properties": {
                 "query": {
-                    "type": "string",
+                    "type": ["string", "null"],
                     "maxLength": 1000,
                     "description": "Keywords to match. All space-separated terms must appear. Omit or leave empty to list recent conversations."
                 },
@@ -133,10 +133,15 @@ impl Tool for SearchConversationsTool {
             bail!("search_conversations is only available to runs with cross-conversation recall");
         }
         let params = parse_search_params(&input)?;
-        let conversations = services
+        let mut conversations = services
             .store
             .list_catalog_conversations(MAX_CATALOG_CONVERSATIONS)
             .context("failed to list catalog conversations for search_conversations")?;
+        // The newest message in an ordinary chat is often the search request
+        // itself. It must not crowd the matching historical conversations out.
+        if let Some(current) = services.conversation_id.as_deref() {
+            conversations.retain(|conversation| conversation.id != current);
+        }
 
         if params.query.is_empty() {
             let truncated = conversations.len() > params.limit;

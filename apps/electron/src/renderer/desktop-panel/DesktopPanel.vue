@@ -12,6 +12,8 @@ import UiTextarea from '../components/ui/textarea/Textarea.vue'
 import { activitySections, activityTime } from './activity'
 
 const api = window.desktopPanel
+const material = new URLSearchParams(window.location?.search).get('material')
+const macMaterial = material === 'glass' || material === 'vibrancy'
 const snapshot = shallowRef<DesktopSnapshot>()
 const quick = computed(() => snapshot.value?.quick)
 const chinese = computed(() => snapshot.value?.locale !== 'en-US')
@@ -55,6 +57,7 @@ const header = ref<HTMLElement>()
 const scroller = ref<HTMLElement>()
 const content = ref<HTMLElement>()
 const footer = ref<HTMLElement>()
+const composer = ref<HTMLElement>()
 const editor = ref<HTMLTextAreaElement>()
 const visible = ref(false)
 const view = ref<'tasks' | 'new' | 'thread' | 'sending'>('tasks')
@@ -78,7 +81,7 @@ const prompt = computed(() => showThread.value ? label('继续追问…', 'Ask a
 let lastRead = ''
 let clock: ReturnType<typeof setInterval> | undefined
 let observer: ResizeObserver | undefined
-let lastHeight = 0
+let lastLayout = ''
 const unsubscribe: Array<() => void> = []
 
 // Use the natural height of the list, not the clipped viewport. Electron
@@ -88,9 +91,13 @@ function resize () {
   const height = view.value === 'tasks'
     ? Math.min(540, Math.max(216, panel.value.offsetHeight - scroller.value.offsetHeight + content.value.offsetHeight))
     : 480
-  if (lastHeight !== height) {
-    api.resize(height)
-    lastHeight = height
+  const rect = material === 'glass' && composer.value?.getBoundingClientRect()
+  const bounds = rect ? [rect.left, window.innerHeight - rect.bottom, rect.width, rect.height] as const : undefined
+  const key = [height, ...(bounds ?? [])].join(':')
+  if (lastLayout !== key) {
+    if (bounds) api.resize(height, bounds)
+    else api.resize(height)
+    lastLayout = key
   }
 }
 function atBottom () {
@@ -214,7 +221,7 @@ function onVisible (shown: boolean, mode: 'tasks' | 'chat') {
   }
   now.value = Date.now()
   clock = setInterval(() => { now.value = Date.now() }, 1000)
-  lastHeight = 0
+  lastLayout = ''
   navigate(mode === 'chat' ? (quick.value?.running || quick.value?.unsaved ? 'thread' : 'new') : 'tasks')
 }
 
@@ -225,7 +232,7 @@ onMounted(() => {
     applyThemePreference(snapshot.value?.theme ?? 'system')
   }))
   observer = new ResizeObserver(resize)
-  for (const el of [header.value, content.value, footer.value]) if (el) observer.observe(el)
+  for (const el of [header.value, content.value, footer.value, composer.value]) if (el) observer.observe(el)
   window.addEventListener('focus', readLatest)
   document.addEventListener('visibilitychange', readLatest)
   void load()
@@ -240,7 +247,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main ref="panel" class="panel" :class="{ transparent: snapshot?.platform === 'darwin' }">
+  <main ref="panel" class="panel" :class="{ 'mac-material': macMaterial, 'native-glass': material === 'glass' }">
     <header ref="header">
       <div class="toolbar">
         <template v-if="view === 'tasks'">
@@ -286,8 +293,13 @@ onBeforeUnmount(() => {
         <div v-else-if="!snapshot" class="empty" role="status">{{ label('正在同步…', 'Syncing…') }}</div>
         <template v-else-if="view === 'tasks'">
           <div v-if="!sections.length" class="empty" role="status">
-            <CheckCheck class="size-5" aria-hidden="true" />
-            {{ label('暂无待处理、未读或运行中的任务', 'No pending, unread or running tasks') }}
+            <span v-if="macMaterial" class="empty-medallion"><CheckCheck class="size-[19px]" aria-hidden="true" /></span>
+            <CheckCheck v-else class="size-5" aria-hidden="true" />
+            <template v-if="macMaterial">
+              <strong>{{ label('暂时没有新动态', 'You’re all caught up') }}</strong>
+              <span>{{ label('待处理、未读和进行中的任务会显示在这里', 'Pending, unread, and running tasks appear here') }}</span>
+            </template>
+            <template v-else>{{ label('暂无待处理、未读或运行中的任务', 'No pending, unread or running tasks') }}</template>
           </div>
           <section v-for="section in sections" :key="section.key">
             <h2>{{ groupNames[section.key] }} <span>{{ section.count }}</span></h2>
@@ -343,7 +355,7 @@ onBeforeUnmount(() => {
         </UiButton>
       </div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <div class="compose">
+      <div ref="composer" class="compose">
         <UiTextarea as-child>
           <textarea ref="editor" v-model="draft" rows="1" maxlength="8000" :disabled="sending" :placeholder="prompt"
             :aria-label="prompt" @keydown="editorKey" />
@@ -353,7 +365,7 @@ onBeforeUnmount(() => {
           <span v-if="quick?.unsaved">{{ label('保存后可继续发送', 'Save the chat to send more') }}</span>
           <span v-else-if="quick?.running && !showThread">{{ label('上一条快速对话正在回复', 'Waiting for your last quick chat') }}</span>
           <span v-else>{{ showThread ? label('继续对话', 'Follow-up') : label('新对话', 'New chat') }} · {{ label('默认助手', 'Default assistant') }}</span>
-          <UiButton type="button" :disabled="!canSend" size="icon-xs" class="rounded-full" :aria-label="label('发送', 'Send')" @click="send">
+        <UiButton type="button" :disabled="!canSend" size="icon-xs" class="send rounded-full" :aria-label="label('发送', 'Send')" @click="send">
             <ArrowUp class="size-4" aria-hidden="true" />
           </UiButton>
         </div>
@@ -371,8 +383,6 @@ onBeforeUnmount(() => {
   padding: 9px 10px 10px;
   user-select: none;
 }
-/* Only the macOS popover has a transparent native window behind it. */
-.panel.transparent { border-radius: var(--ui-radius-panel); }
 .toolbar, .links, .paused, .thinking { @apply flex items-center gap-1; }
 .toolbar h1 { @apply text-ui-section font-semibold grow; }
 .brand { margin: 0 4px; border-radius: var(--ui-radius-xs); }
@@ -442,4 +452,127 @@ time, h2 span { @apply text-ui-caption tabular-nums; }
 }
 .compose .toolbar { @apply pl-1 pt-1 text-ui-caption text-ui-muted; }
 .compose .toolbar span { @apply truncate grow; }
+
+.mac-material {
+  /* Use opaque foreground colors rather than painting over the material. */
+  --glass-ink: #0b1018;
+  --glass-muted: #1c2634;
+  --glass-letter-edge: rgb(255 255 255 / 58%);
+  --glass-tint: rgb(248 251 255 / 24%);
+  --glass-fill: rgb(248 251 255 / 34%);
+  --glass-rim: rgb(255 255 255 / 44%);
+  --glass-shade: rgb(39 52 80 / 16%);
+  --glass-control: rgb(255 255 255 / 18%);
+  --glass-composer-edge: rgb(16 22 31 / 56%);
+  --glass-focus: #17427c;
+  --glass-accent: #203b62;
+  --glass-send: #294b87;
+  --glass-danger: #601522;
+  padding: 12px;
+  /* Match the AppKit surface in desktop-glass.m. */
+  border-radius: 24px;
+  color: var(--glass-ink);
+  background: var(--glass-tint);
+  box-shadow: inset 0 1px var(--glass-rim), inset 0 0 0 1px var(--glass-shade);
+  overflow: hidden;
+}
+.mac-material:where([data-theme='dark'] *) {
+  --glass-ink: #fcfdff;
+  --glass-muted: #edf2f9;
+  --glass-letter-edge: rgb(0 0 0 / 75%);
+  --glass-tint: rgb(25 31 45 / 38%);
+  --glass-fill: rgb(190 205 238 / 13%);
+  --glass-rim: rgb(236 244 255 / 23%);
+  --glass-shade: rgb(8 13 27 / 37%);
+  --glass-control: rgb(221 231 255 / 10%);
+  --glass-composer-edge: rgb(246 247 250 / 52%);
+  --glass-focus: #d2e5ff;
+  --glass-accent: #dae8ff;
+  --glass-send: #325995;
+  --glass-danger: #ffdee2;
+}
+.native-glass { background: transparent; box-shadow: none; }
+/* Keep a fine edge on the glyphs, not a tint on the glass. */
+.mac-material { text-shadow: 0 1px 1px var(--glass-letter-edge); }
+.mac-material :deep(button svg), .mac-material .compose .toolbar > svg {
+  filter: drop-shadow(0 1px 1px var(--glass-letter-edge));
+}
+.mac-material header .toolbar { gap: 3px; padding: 0 1px; }
+.mac-material button[data-variant='ghost'] { color: var(--glass-muted); transition-property: background-color; }
+.mac-material header .toolbar button { border-radius: 50%; }
+.mac-material button[data-variant='ghost']:hover { color: var(--glass-ink); background: var(--glass-fill); }
+.mac-material .brand { margin: 0 4px 0 0; border-radius: 8px; }
+.mac-material h1 { font-size: 15px; font-weight: 650; letter-spacing: -.018em; }
+.mac-material .empty { min-height: 108px; gap: 3px; padding: 8px 3px; color: var(--glass-muted); line-height: 1.5; }
+.mac-material .empty.intro { min-height: 220px; }
+.mac-material .empty strong { color: var(--glass-ink); font-size: 14px; font-weight: 650; }
+.mac-material .empty-medallion {
+  display: grid;
+  place-items: center;
+  width: 33px;
+  height: 33px;
+  margin-bottom: 4px;
+  border-radius: 50%;
+  color: var(--glass-accent);
+  background: linear-gradient(155deg, var(--glass-rim), var(--glass-fill));
+  box-shadow: inset 0 0 0 1px var(--glass-rim);
+}
+.mac-material :is(h2, .paused, .thinking, .summary > span, .activity time) { color: var(--glass-muted); }
+.mac-material :is(.summary strong, .review) { color: var(--glass-ink); }
+.mac-material [role='alert'] { color: var(--glass-danger); }
+.mac-material .compose {
+  padding: 7px 8px 7px 10px;
+  border-radius: 19px;
+  background: linear-gradient(155deg, var(--glass-control), transparent 76%), var(--glass-control);
+  box-shadow: inset 0 1px var(--glass-rim), inset 0 0 0 1px var(--glass-shade);
+}
+/* Keep the AppKit glass clear; mark only the input boundary. */
+.native-glass .compose {
+  background: transparent;
+  border: 1px solid var(--glass-composer-edge);
+  padding: 6px 7px 6px 9px;
+  box-shadow: none;
+}
+.mac-material .compose :deep(textarea) {
+  appearance: none;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  caret-color: var(--glass-ink);
+  color: var(--glass-ink);
+  text-shadow: inherit;
+  transition: none;
+  font-size: 14px;
+  font-weight: 500;
+  padding: 4px;
+}
+/* Focus is local to the editor instead of tracing the full glass perimeter. */
+.mac-material .compose:has(textarea:focus-visible) .toolbar > svg { color: var(--glass-focus); }
+.mac-material .compose :deep(textarea::placeholder) { color: var(--glass-muted); opacity: 1; text-shadow: inherit; }
+.mac-material .compose .toolbar { color: var(--glass-muted); gap: 5px; font-weight: 500; }
+.mac-material .compose .toolbar > svg { color: var(--glass-accent); }
+.mac-material .send {
+  width: 29px;
+  height: 29px;
+  background: linear-gradient(160deg, rgb(255 255 255 / 12%), transparent 64%), var(--glass-send);
+  color: white;
+  box-shadow: inset 0 1px var(--glass-rim), 0 2px 5px var(--glass-shade);
+  transition: scale 160ms ease, box-shadow 160ms ease;
+}
+.mac-material .send:disabled {
+  opacity: 1;
+  color: var(--glass-muted);
+  background: var(--glass-control);
+  box-shadow: inset 0 1px var(--glass-control);
+}
+.mac-material .send:not(:disabled):active { scale: .92; }
+@media (prefers-reduced-motion: reduce) {
+  .mac-material .send { transition: none; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .mac-material { background: var(--ui-surface); text-shadow: none; }
+  .mac-material :deep(button svg), .mac-material .compose .toolbar > svg { filter: none; }
+  .mac-material .compose { background: var(--ui-field); }
+  .mac-material .compose:has(textarea:focus-visible) { box-shadow: inset 0 -2px var(--glass-focus); }
+}
 </style>

@@ -715,7 +715,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
             assistantMessage.content = event.message.content
             appendFinalContentBlock(assistantMessage, event.message.content)
           }
-          const hasReply = hasRenderableContent(assistantMessage) || toolRuns.some(run => run.media?.length || lightAppResult(run))
+          const hasReply = hasRenderableContent(assistantMessage) || toolRuns.some(run => run.previewId || run.media?.length || lightAppResult(run))
           if (hasReply) outcome = 'completed'
           if (isRoomMemberPending) assistantMessage.roomReplyStatus = hasReply ? 'completed' : 'failed'
           if (!hasReply) {

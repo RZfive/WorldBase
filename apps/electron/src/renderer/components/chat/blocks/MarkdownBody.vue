@@ -9,6 +9,8 @@ import { setCodeCopyState } from '../markdown-code-controls'
 import { copyTextToClipboard } from '../export-utils'
 import { stabilizeMarkdownImages } from '../media/image-stability'
 import HtmlPreviewCard from '../media/HtmlPreviewCard.vue'
+import ImageGallery from '../media/ImageGallery.vue'
+import type { ImageSelection, MarkdownImageGroup } from '../media/image-gallery'
 
 defineOptions({ inheritAttrs: false })
 
@@ -17,15 +19,20 @@ const props = withDefaults(defineProps<{
   mentionNames?: readonly string[]
   streaming?: boolean
   diagrams?: boolean
+  groupImages?: boolean
   interactiveHtml?: boolean
   botFileLinks?: boolean
 }>(), { interactiveHtml: true })
-const emit = defineEmits<{ (e: 'diagrams', diagrams: MarkdownDiagram[]): void }>()
+const emit = defineEmits<{
+  (e: 'diagrams', diagrams: MarkdownDiagram[]): void
+  (e: 'openImageGroup', selection: ImageSelection): void
+}>()
 const { t } = useI18n()
 const body = ref<HTMLElement>()
 const update = createMarkdownView()
 const footnotePrefix = useId() + '-'
 const htmlPreviews = shallowRef<MarkdownHtmlPreview[]>([])
+const imageGroups = shallowRef<MarkdownImageGroup[]>([])
 let renderedPreviews: MarkdownHtmlPreview[] = []
 let hasDiagrams = false
 
@@ -43,6 +50,7 @@ watchPostEffect(() => {
     footnotePrefix,
     streaming: props.streaming,
     diagrams: props.diagrams,
+    groupImages: props.groupImages,
     htmlPreviews: props.interactiveHtml !== false,
     onFragment (root) {
       if (props.botFileLinks) decorateFileMentions(root, botFileMentions)
@@ -50,6 +58,7 @@ watchPostEffect(() => {
       if (root.getElementsByTagName('img').length) stabilizeMarkdownImages(root)
     }
   })
+  if (result.imageGroups.length || imageGroups.value.length) imageGroups.value = result.imageGroups
   if (!sameHtmlPreviews(result.htmlPreviews)) {
     renderedPreviews = result.htmlPreviews
     htmlPreviews.value = result.htmlPreviews
@@ -105,6 +114,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="body" class="markdown-body chat-markdown" v-bind="$attrs" @click="handleClick" @keydown.enter="activateFileLink" @scroll.capture.passive="handleScroll" />
+  <Teleport v-for="(group, index) in imageGroups" :key="index" :to="group.target">
+    <ImageGallery :images="group.images" @open="emit('openImageGroup', $event)" />
+  </Teleport>
   <!-- The parser supplies the actual position, even inside a list or quote.
        Vue keeps the same interactive preview instance as the answer grows. -->
   <Teleport v-for="(preview, index) in htmlPreviews" :key="index" :to="preview.target">

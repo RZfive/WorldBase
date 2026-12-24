@@ -118,7 +118,7 @@ export interface AIRequestOptions {
   subagentNestingDepth?: number
   /** Explicit per-run opt-in for OS-level Computer Use tools. */
   computerUseEnabled?: boolean
-  /** Bot runs may search/read other Electron conversations via Rust tools. */
+  /** Per-run access to other conversations listed in the local catalog. */
   crossConversationRecall?: boolean
   /** Managed project ids bound to this run; an empty list denies projects. */
   allowedProjectIds?: string[]

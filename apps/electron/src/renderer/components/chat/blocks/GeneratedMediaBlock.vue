@@ -7,12 +7,13 @@ import { buildCreativeCanvasVideoAssetUrl } from '../../../../shared/creative-ca
 import { chatMediaKey } from '../../../plugins/chat-media'
 import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
-import { vStableImage } from '../media/image-stability'
+import ImageGallery from '../media/ImageGallery.vue'
+import type { ImageSelection } from '../media/image-gallery'
 import { describeTool } from '../tool-labels'
 import type { ToolRun } from '../types'
 
 const props = defineProps<{ run: ToolRun, streaming: boolean }>()
-const emit = defineEmits<{ openImage: [url: string] }>()
+const emit = defineEmits<{ openImage: [selection: ImageSelection] }>()
 const { t } = useI18n()
 const media = inject(chatMediaKey, null)
 const kind = computed(() => generatedMediaKind(props.run.name))
@@ -84,6 +85,10 @@ const rows = computed(() => (props.run.media ?? []).flatMap<DisplayRow>(receipt 
     return { src: '', status: item.status === 'success' ? 'error' : item.status, label }
   })
 }))
+const images = computed(() => kind.value === 'image'
+  ? rows.value.filter(row => row.src).map(row => ({ url: row.src, thumbnail: row.src.replace(/\/full$/, '/thumb') }))
+  : [])
+const otherRows = computed(() => kind.value === 'image' ? rows.value.filter(row => !row.src) : rows.value)
 </script>
 
 <template>
@@ -96,16 +101,12 @@ const rows = computed(() => (props.run.media ?? []).flatMap<DisplayRow>(receipt 
         {{ t('studioUi.taskQueue') }} <UiIcon name="arrow-up-right" />
       </UiButton>
     </div>
-    <div v-if="rows.length" class="media-results" :class="{ gallery: kind === 'image' && rows.length > 1 }">
-      <template v-for="(row, index) in rows" :key="row.src || index">
+    <div v-if="rows.length" class="media-results">
+      <ImageGallery v-if="images.length" :images="images" @open="emit('openImage', $event)" />
+      <template v-for="(row, index) in otherRows" :key="row.src || index">
         <span v-if="!row.src" role="status" class="media-status" :class="row.status">
           <UiIcon :name="row.status === 'error' ? 'alert' : 'clock'" /> {{ row.label }}
         </span>
-        <UiButton v-else-if="kind === 'image'" type="button" variant="ghost" size="inline" class="image-preview"
-          :aria-label="t('chatUi.viewLargeImage')" @click="emit('openImage', row.src)">
-          <img v-stable-image :src="row.src" :alt="t('studioUi.imageIndexTitle', { index: index + 1 })"
-            loading="lazy" @error="loadFailures.add(row.src)" />
-        </UiButton>
         <video v-else-if="kind === 'video'" :src="row.src" :aria-label="title" controls playsinline preload="metadata" @error="loadFailures.add(row.src)" />
         <audio v-else-if="kind === 'audio'" :src="row.src" :aria-label="title" controls preload="metadata" @error="loadFailures.add(row.src)" />
       </template>
@@ -131,8 +132,6 @@ const rows = computed(() => (props.run.media ?? []).flatMap<DisplayRow>(receipt 
 .media-status { padding: 6px 0; overflow-wrap: anywhere; }
 .media-status.error { color: var(--app-danger); white-space: pre-line; }
 .media-results { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 6px; }
-.media-results.gallery { grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); }
-.image-preview { overflow: hidden; cursor: zoom-in; }
-img, video, audio { display: block; max-width: 100%; width: 100%; }
-img, video { max-height: 400px; object-fit: contain; border-radius: var(--ui-radius-control); }
+video, audio { display: block; max-width: 100%; width: 100%; }
+video { max-height: 400px; object-fit: contain; border-radius: var(--ui-radius-control); }
 </style>

@@ -1709,7 +1709,7 @@ impl Store {
     }
 
     /// Conversations explicitly marked as part of the user-visible catalog.
-    /// Bot cross-conversation recall reads only these rows so internally
+    /// Cross-conversation recall reads only these rows so internally
     /// generated conversations (group members, scheduled runs, ...) stay out.
     pub fn list_catalog_conversations(&self, limit: u32) -> Result<Vec<ConversationMeta>> {
         let conn = self.conn.lock().unwrap();
@@ -1740,7 +1740,7 @@ impl Store {
     }
 
     /// Whether a conversation is part of the user-visible catalog that
-    /// cross-conversation Bot tools may read. Internal group conversations stay
+    /// cross-conversation tools may read. Internal group conversations stay
     /// excluded even if a catalog marker was set on the row.
     pub fn is_catalog_listed(&self, id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();

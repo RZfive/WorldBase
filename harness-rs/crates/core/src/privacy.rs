@@ -374,9 +374,9 @@ fn restore_tool(restore: &Restorer, name: &str, input: &mut Value) -> bool {
         | "delete_project_file"
         | "local_read_file"
         | "local_write_file"
-        | "view_image"
         | "coding_edit"
         | "coding_lsp" => &["file_path"],
+        "view_image" => &["file_path", "path"],
         "doc_draft" => &["file_path", "filePath"],
         "list_workspace_files"
         | "list_project_files"
@@ -760,6 +760,7 @@ mod tests {
             ),
             ("call_project_api", json!({"path":path})),
             ("mcp_call", json!({"arguments":{"file_path":path}})),
+            ("view_image", json!({"path":path, "file_path":null})),
             (
                 "read_workspace_file",
                 json!({"file_path":"/Users/[redacted]"}),
@@ -785,6 +786,7 @@ mod tests {
         assert_eq!(calls[3].2["final_response"], url);
         assert_eq!(calls[4].2["path"], path);
         assert_eq!(calls[5].2["arguments"]["file_path"], path);
+        assert_eq!(calls[6].2["path"], original);
         let Some(ContentBlock::ToolUse {
             input, input_error, ..
         }) = assistant.content.last()

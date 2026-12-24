@@ -9,6 +9,8 @@ import { onRendererGone } from '../src/main/renderer-lifetime.ts'
 import { DocumentFileWatcher } from '../electron/main-process/document-file-watcher.ts'
 import { activeSurfaceContext } from '../src/main/ai-harness/active-surface.ts'
 import { isSideChatId } from '../src/shared/conversation-metadata.ts'
+import { canRecallOtherConversations } from '../electron/main-process/chat-message-utils.ts'
+import { resolvePluginAuthoringAccess } from '../electron/main-process/ai/plugin-authoring.ts'
 
 // Run the real IPC registrations with isolated Electron services. Inspect the
 // private collections here without adding runtime debug APIs to the desktop app.
@@ -21,7 +23,7 @@ const { code } = await transform(await readFile(url, 'utf8') + `
 })
 const require = createRequire(import.meta.url)
 
-function fixture (startSelectedRustHarness, surface = activeSurfaceContext) {
+function fixture (startSelectedRustHarness, surface = activeSurfaceContext, overrides = {}) {
   const handlers = new Map()
   const guests = new Map()
   const network = {}
@@ -57,7 +59,8 @@ function fixture (startSelectedRustHarness, surface = activeSurfaceContext) {
     getConversationTitleFromMessages: () => 'Test',
     toRendererStreamEvent: event => event,
     onRendererGone, DocumentFileWatcher, startSelectedRustHarness, activeChatSessions,
-    USER_ABORT_MESSAGE: 'stopped', t: key => key, notifyAiTaskStatus () {}
+    USER_ABORT_MESSAGE: 'stopped', t: key => key, notifyAiTaskStatus () {},
+    ...overrides
   }
   const mod = {}
   new Function('require', 'module', code)(id => id.startsWith('node:') ? require(id) : stubs, mod)
@@ -103,6 +106,35 @@ test('chat IPC accepts a light app ID only on the main local channel', async () 
   }
   // Side chats skip workspace surface collection entirely.
   assert.deepEqual(surfaces, [{ lightAppId: 'app_1' }, undefined, undefined])
+})
+
+test('chat IPC opts only the permitted local stream into catalog recall', async () => {
+  const calls = []
+  const harness = {
+    chatStream (_messages, _progress, options) { calls.push(options); return [] }
+  }
+  const { handlers } = fixture(async () => harness, activeSurfaceContext, {
+    runWithAiRequestWindow: (_window, callback) => callback(),
+    canCalibrateModels: () => false,
+    canManageProviderConfig: () => false,
+    resolvePluginAuthoringAccess,
+    canRecallOtherConversations,
+    resolveAgentRuntimeContext: ({ agentId }) => ({
+      allowedToolNames: agentId === 'restricted' ? ['view_image'] : [],
+      deniedToolNames: agentId === 'denied' ? ['search_conversations'] : [],
+      systemPromptSections: []
+    })
+  })
+  const page = sender(1)
+  for (const route of ['direct', 'channel', 'side', 'restricted', 'denied', 'anonymous']) {
+    const id = route === 'side' ? 'side-chat-tab' : route === 'anonymous' ? undefined : 'local-chat'
+    const args = [[], 'session', id]
+    if (route === 'restricted' || route === 'denied') args[8] = route
+    if (route === 'channel') args[10] = 'external'
+    args[20] = route === 'side'
+    await handlers.get('ai:chatStream')({ sender: page }, ...args)
+    assert.equal(calls.shift()?.crossConversationRecall, route === 'direct', route)
+  }
 })
 
 test('concurrent streams share renderer listeners and stop on reload before sending a prompt', async () => {

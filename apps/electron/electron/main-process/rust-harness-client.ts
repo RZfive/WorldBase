@@ -9,6 +9,7 @@ import { resolveResourcesPath } from '../../src/main/app-update/hot-payload-stor
 import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import { resolveModelPricing, type ModelPricing } from '../../src/main/ai-harness/cost-tracker.js'
 import { normalizeAuthMode, type AIExecutionAuthMode } from '../../src/shared/conversation-metadata.js'
+import { isBotWorkspaceId } from '../../src/shared/bot-workspace.js'
 import { isSubagentProgress, subagentActive, subagentRoot, type SubagentAction, type SubagentOptions } from '../../src/shared/subagents.js'
 import { enabledGenerationProviders, languageModels, supportsGeneration } from '../../src/shared/generation-models.js'
 import { supportsPersistentReasoning } from '../../src/shared/reasoning-effort.js'
@@ -313,7 +314,7 @@ export interface RustChatOptions {
   memoryEmbedding?: MemoryEmbeddingRuntimeConfig
   /** Explicit per-run opt-in for OS-level Computer Use tools. */
   computerUseEnabled?: boolean
-  /** Bot runs may search/read other persisted Electron conversations. */
+  /** Per-run access to other conversations listed in the local catalog. */
   crossConversationRecall?: boolean
   /** Managed project ids bound to this run; empty denies all projects. */
   allowedProjectIds?: string[]
@@ -1182,6 +1183,7 @@ export class RustHarnessClient {
         ...(memoryEmbedding ? { memoryEmbedding } : {}),
         computerUseEnabled: options?.computerUseEnabled === true,
         crossConversationRecall: options?.crossConversationRecall === true,
+        inheritCrossConversationRecall: options?.crossConversationRecall === true && isBotWorkspaceId(options.hostConversationId),
         ...(options?.allowedProjectIds !== undefined ? { allowedProjectIds: options.allowedProjectIds } : {}),
         autoApprovePermissions: options?.autoApprovePermissions === true
       })
@@ -1559,7 +1561,7 @@ export class RustHarnessClient {
   }
 
   /** Mirror one Electron catalog conversation (real title, timestamp and
-   * images) into Rust so Bot cross-conversation tools can search it. */
+   * images) into Rust for authorized cross-conversation lookups. */
   async syncCatalogConversation (input: {
     id: string
     title: string
@@ -2625,6 +2627,7 @@ function nativeGroupContext (options?: RustChatOptions, additionalTools: RustCus
     ...(options?.memoryEmbedding ? { memoryEmbedding: options.memoryEmbedding } : {}),
     computerUseEnabled: options?.computerUseEnabled === true,
     crossConversationRecall: options?.crossConversationRecall === true,
+    inheritCrossConversationRecall: options?.crossConversationRecall === true && isBotWorkspaceId(options.hostConversationId),
     ...(options?.allowedProjectIds !== undefined ? { allowedProjectIds: options.allowedProjectIds } : {})
   }
 }

@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld('desktopPanel', {
     return () => { ipcRenderer.removeListener('desktop:visible', listener) }
   },
   hide: () => ipcRenderer.send('desktop:hide'),
-  resize: height => ipcRenderer.send('desktop:resize', height),
+  resize: (height, composer) => ipcRenderer.send('desktop:resize', height, composer),
   open: target => ipcRenderer.send('desktop:open', target),
   send: (text, id) => ipcRenderer.invoke('desktop:send', text, id),
   retrySave: (id, turnId) => ipcRenderer.invoke('desktop:retrySave', id, turnId),

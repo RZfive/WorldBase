@@ -1,4 +1,4 @@
-//! Rust-native image inspection for Bot runs.
+//! Rust-native image inspection for local runs.
 //!
 //! Sources: a chat conversation's image attachment, a managed project/local
 //! file, or the shared image-library mirror. A top-level `image_url` data URL
@@ -90,7 +90,7 @@ fn data_url(mime: &str, bytes: &[u8]) -> String {
 }
 
 fn optional_string(input: &Value, key: &str, max_chars: usize) -> Result<Option<String>> {
-    let Some(raw) = input.get(key) else {
+    let Some(raw) = input.get(key).filter(|value| !value.is_null()) else {
         return Ok(None);
     };
     let raw = raw
@@ -98,12 +98,22 @@ fn optional_string(input: &Value, key: &str, max_chars: usize) -> Result<Option<
         .ok_or_else(|| anyhow::anyhow!("{key} must be a string"))?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        bail!("{key} must not be empty");
+        return Ok(None);
     }
     if trimmed.chars().count() > max_chars {
         bail!("{key} exceeds the maximum length of {max_chars} characters");
     }
     Ok(Some(trimmed.to_string()))
+}
+
+/// Match permission rules and execute the tool against the same normalized path.
+pub fn image_file_path(input: &Value) -> Result<Option<String>> {
+    let file_path = optional_string(input, "file_path", MAX_PATH_CHARS)?;
+    let path = optional_string(input, "path", MAX_PATH_CHARS)?;
+    if file_path.is_some() && path.is_some() && file_path != path {
+        bail!("Provide only one image source per call. file_path and path refer to different files. Keep only file_path.");
+    }
+    Ok(file_path.or(path))
 }
 
 fn read_image_file(path: &Path) -> Result<Vec<u8>> {
@@ -162,27 +172,12 @@ fn view_library_image(services: &ToolServices, id: &str) -> Result<Value> {
 
 fn view_conversation_image(
     services: &ToolServices,
-    conversation_id: &str,
+    requested: Option<&str>,
     message_id: i64,
     image_index: usize,
 ) -> Result<Value> {
-    let current = services
-        .conversation_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if current != Some(conversation_id) {
-        if !services.cross_conversation_recall {
-            bail!("Viewing images from another conversation requires cross-conversation recall.");
-        }
-        anyhow::ensure!(
-            services
-                .store
-                .is_catalog_listed(conversation_id)
-                .context("failed to check conversation visibility")?,
-            "conversation is not part of the visible conversation catalog"
-        );
-    }
+    let (_, target) = crate::transcript_tools::resolve_conversation_target(services, requested)?;
+    let conversation_id = target.as_str();
     let messages = match services
         .store
         .read_message_range(conversation_id, message_id, 0, 0)
@@ -243,10 +238,24 @@ fn view_conversation_image(
     }))
 }
 
-fn accessible_absolute_image_path(services: &ToolServices, file_path: &str) -> Result<PathBuf> {
+fn accessible_image_path(services: &ToolServices, file_path: &str) -> Result<PathBuf> {
     let path = Path::new(file_path);
-    if !path.is_absolute() {
-        bail!("Use an absolute file_path, or provide project_id with a project-relative path.");
+    if path.is_relative() {
+        // Shell screenshots are commonly saved relative to the selected folder.
+        // Never fall back to the process cwd, another root or the projects directory.
+        let folder = services.folder_workspace.as_ref().context(
+            "Use an absolute file_path, or provide project_id with a project-relative path.",
+        )?;
+        let resolved = folder
+            .primary
+            .join(path)
+            .canonicalize()
+            .context("Image file not found.")?;
+        anyhow::ensure!(
+            resolved.starts_with(&folder.primary),
+            "The image file is outside the primary workspace."
+        );
+        return Ok(resolved);
     }
     let resolved = path
         .canonicalize()
@@ -300,19 +309,15 @@ fn view_file_image(
     file_path: &str,
     project_id: Option<&str>,
 ) -> Result<Value> {
-    let resolved: PathBuf;
-    let display_path: String;
-    if let Some(project_id) = project_id {
+    let resolved = if let Some(project_id) = project_id {
         crate::compat_tools::ensure_project_allowed(services, project_id)?;
-        resolved = services
+        services
             .projects
             .project_path(project_id, file_path)
-            .with_context(|| format!("failed to resolve project {project_id} path"))?;
-        display_path = resolved.display().to_string();
+            .with_context(|| format!("failed to resolve project {project_id} path"))?
     } else {
-        resolved = accessible_absolute_image_path(services, file_path)?;
-        display_path = file_path.to_string();
-    }
+        accessible_image_path(services, file_path)?
+    };
     let bytes = read_image_file(&resolved)?;
     let mime = sniff_image_mime(&bytes)
         .ok_or_else(|| anyhow::anyhow!("Only PNG, JPEG, GIF and WebP images are supported."))?;
@@ -324,7 +329,7 @@ fn view_file_image(
     Ok(json!({
         "source": if project_id.is_some() { "project" } else { "file" },
         "name": name,
-        "file_path": display_path,
+        "file_path": resolved.display().to_string(),
         "mime_type": mime,
         "bytes": bytes.len(),
         "image_url": data_url(mime, &bytes),
@@ -340,44 +345,52 @@ impl Tool for ViewImageTool {
     }
 
     fn description(&self) -> &str {
-        "View an image as a multimodal observation. Provide image_library_id, a conversation attachment (conversation_id + message_id + optional image_index), or file_path (absolute path, or a project-relative path with project_id). Supports PNG, JPEG, GIF and WebP up to 10 MB."
+        "View one image (PNG, JPEG, GIF or WebP, up to 10 MB). For a saved screenshot send only file_path, e.g. {\"file_path\":\"screenshots/home.png\"}. Add project_id only for a managed project-relative path. For an attachment use message_id (+ optional image_index), adding conversation_id for another chat. For a library image use only image_library_id. Omit unrelated fields or set them to null. Use separate calls for multiple images."
     }
 
     fn input_schema(&self) -> Value {
+        // Some providers require every property on the wire. Each source's
+        // fields must be nullable so the model can leave the others unused.
         json!({
             "type": "object",
             "properties": {
                 "image_library_id": {
-                    "type": "string",
+                    "type": ["string", "null"],
                     "minLength": 1,
                     "maxLength": 200,
-                    "description": "Image library item id."
+                    "description": "Image library item id only. Null for files and chat attachments."
                 },
                 "conversation_id": {
-                    "type": "string",
+                    "type": ["string", "null"],
                     "minLength": 1,
                     "maxLength": 200,
-                    "description": "Conversation id for a message image attachment."
+                    "description": "For another chat's attachment use its exact conversationId from search_conversations. Omit or set to null for this chat."
                 },
                 "message_id": {
-                    "type": "integer",
+                    "type": ["integer", "null"],
                     "minimum": 1,
                     "description": "Transcript message id containing the image attachment."
                 },
                 "image_index": {
-                    "type": "integer",
+                    "type": ["integer", "null"],
                     "minimum": 0,
-                    "default": 0,
-                    "description": "Zero-based image index within the message. Defaults to 0."
+                    "maximum": 10000,
+                    "description": "Zero-based attachment index, default 0. Null for files and library items."
                 },
                 "file_path": {
-                    "type": "string",
+                    "type": ["string", "null"],
                     "minLength": 1,
                     "maxLength": 4096,
-                    "description": "Absolute image path, or a path relative to project_id when project_id is provided."
+                    "description": "Path in a selected workspace (absolute or relative to the primary folder), or a managed project-relative path with project_id."
+                },
+                "path": {
+                    "type": ["string", "null"],
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "description": "Alias for file_path. Leave null when using file_path."
                 },
                 "project_id": {
-                    "type": "string",
+                    "type": ["string", "null"],
                     "minLength": 1,
                     "maxLength": 200,
                     "description": "Managed project id bound to this run when file_path is project-relative."
@@ -408,6 +421,7 @@ impl Tool for ViewImageTool {
                         | "message_id"
                         | "image_index"
                         | "file_path"
+                        | "path"
                         | "project_id"
                 ),
                 "unknown view_image parameter: {key}"
@@ -421,10 +435,14 @@ impl Tool for ViewImageTool {
                 let value = value
                     .as_i64()
                     .ok_or_else(|| anyhow::anyhow!("message_id must be a positive integer"))?;
-                if value <= 0 {
+                if value == 0 && conversation_id.is_none() {
+                    // Legacy clients sometimes fill unused numeric arguments with zero.
+                    None
+                } else if value <= 0 {
                     bail!("message_id must be a positive integer");
+                } else {
+                    Some(value)
                 }
-                Some(value)
             }
         };
         let image_index = match input.get("image_index") {
@@ -439,36 +457,36 @@ impl Tool for ViewImageTool {
                 value as usize
             }
         };
-        let file_path = optional_string(&input, "file_path", MAX_PATH_CHARS)?;
+        let file_path = image_file_path(&input)?;
         let project_id = optional_string(&input, "project_id", MAX_ID_CHARS)?;
 
         if project_id.is_some() && file_path.is_none() {
             bail!("project_id requires file_path");
         }
-        if conversation_id.is_some() || message_id.is_some() {
-            if conversation_id.is_none() || message_id.is_none() {
-                bail!("conversation_id and message_id must be provided together");
-            }
-        } else if input.get("image_index").is_some() {
-            bail!("image_index requires conversation_id and message_id");
+        if message_id.is_none() && (conversation_id.is_some() || image_index != 0) {
+            bail!("conversation_id and image_index require message_id");
         }
 
         let source_count = usize::from(library_id.is_some())
             + usize::from(file_path.is_some())
-            + usize::from(conversation_id.is_some());
+            + usize::from(message_id.is_some());
         if source_count == 0 {
-            bail!("Provide image_library_id, conversation_id + message_id, or file_path.");
+            bail!("Provide image_library_id, message_id for a chat attachment, or file_path.");
         }
         if source_count > 1 {
-            bail!("Provide only one image source per call.");
+            bail!("Provide only one image source per call. For screenshots use file_path, for library items use image_library_id, for chat attachments use conversation_id + message_id. Set unrelated fields to null.");
         }
 
         if let Some(id) = library_id.as_deref() {
             return view_library_image(services, id);
         }
-        if let (Some(conversation_id), Some(message_id)) = (conversation_id.as_deref(), message_id)
-        {
-            return view_conversation_image(services, conversation_id, message_id, image_index);
+        if let Some(message_id) = message_id {
+            return view_conversation_image(
+                services,
+                conversation_id.as_deref(),
+                message_id,
+                image_index,
+            );
         }
         view_file_image(
             services,

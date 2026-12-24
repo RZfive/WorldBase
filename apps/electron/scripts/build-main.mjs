@@ -3,6 +3,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import bytenode from 'bytenode'
+import { buildDesktopGlass } from './build-desktop-glass.mjs'
 
 const BYTECODE_FLAG = '--bytecode'
 const isBytecodeBuild = process.argv.includes(BYTECODE_FLAG)
@@ -20,6 +21,8 @@ await Promise.all([
   rm(mainBytecodePath, { force: true }),
   ...(isBytecodeBuild ? [rm(mainModulePath, { force: true })] : [])
 ])
+await buildDesktopGlass(outputDir)
+
 
 const bundleOutfile = isBytecodeBuild ? mainBytecodeSourcePath : mainModulePath
 

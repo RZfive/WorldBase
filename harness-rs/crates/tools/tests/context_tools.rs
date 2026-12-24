@@ -899,7 +899,10 @@ async fn transcript_tools_are_registered_once_with_bounded_object_schemas() {
                 assert_eq!(schema_property(schema, "limit")["type"], "integer");
                 assert_eq!(schema_property(schema, "limit")["minimum"], 1);
                 assert_eq!(schema_property(schema, "limit")["maximum"], 50);
-                assert_eq!(schema_property(schema, "toolName")["type"], "string");
+                assert_eq!(
+                    schema_property(schema, "toolName")["type"],
+                    json!(["string", "null"])
+                );
                 assert_eq!(schema_property(schema, "toolName")["minLength"], 1);
                 assert_eq!(schema_property(schema, "toolName")["maxLength"], 256);
                 let roles: HashSet<_> = schema_property(schema, "role")["enum"]
@@ -1057,7 +1060,7 @@ fn image_message(role: Role, text: &str, image_url: &str) -> ChatMessage {
 }
 
 #[tokio::test]
-async fn cross_conversation_tools_are_bot_gated() {
+async fn cross_conversation_tools_require_a_run_grant() {
     let mut fixture = Fixture::new();
     let own = fixture.conversation("own gated conversation");
     let other = fixture.conversation("other gated conversation");
@@ -1121,13 +1124,22 @@ async fn cross_conversation_tools_are_bot_gated() {
 }
 
 #[tokio::test]
-async fn bot_searches_and_reads_listed_conversations() {
+async fn authorized_run_searches_and_reads_only_other_listed_conversations() {
     let mut fixture = Fixture::new();
-    let own = fixture.conversation("own bot conversation");
+    let own = fixture.conversation("current chat");
     let other = fixture.conversation("Release plan");
     let hidden = fixture.conversation("Hidden scratch");
     fixture.scope_to(&own.id);
     fixture.services.cross_conversation_recall = true;
+    fixture.append(
+        &own.id,
+        &text_message(Role::User, "find other release notes"),
+    );
+    fixture
+        .services
+        .store
+        .update_conversation_metadata(&own.id, None, Some(true), None)
+        .unwrap();
     let user_id = fixture.append(
         &other.id,
         &text_message(Role::User, "WorldBase release notes ready for review"),
@@ -1248,6 +1260,14 @@ async fn bot_searches_and_reads_listed_conversations() {
     .await;
     assert_eq!(recall["conversationId"], other.id);
     assert_eq!(recall["hitCount"].as_u64(), Some(1));
+    let around = execute_ok(
+        &ReadTranscriptRangeTool,
+        recall["recommendedRange"].clone(),
+        &fixture.services,
+    )
+    .await;
+    assert_eq!(around["conversationId"], other.id);
+    assert_eq!(around["found"], true);
 
     let missing = execute_err(
         &SearchTranscriptTool,
@@ -1269,7 +1289,7 @@ async fn bot_searches_and_reads_listed_conversations() {
         .store
         .unlist_conversations_except(&[])
         .expect("unlist all catalog conversations");
-    assert_eq!(unlisted, 1);
+    assert_eq!(unlisted, 2);
     let after_prune = execute_ok(
         &SearchConversationsTool,
         json!({ "query": "release notes" }),
@@ -1290,6 +1310,120 @@ async fn bot_searches_and_reads_listed_conversations() {
 }
 
 #[tokio::test]
+async fn optional_conversation_id_defaults_to_the_current_chat() {
+    let mut fixture = Fixture::new();
+    let own = fixture.conversation("current chat");
+    fixture.scope_to(&own.id);
+    let id = fixture.append(
+        &own.id,
+        &image_message(Role::User, "marker", TINY_PNG_DATA_URL),
+    );
+    for (tool, input) in [
+        (
+            &ReadTranscriptRangeTool as &dyn Tool,
+            json!({"conversationId": null, "messageId": id}),
+        ),
+        (
+            &SearchTranscriptTool,
+            json!({"conversationId": null, "query": "marker", "role": null, "toolName": null}),
+        ),
+        (
+            &RecallContextTool,
+            json!({"conversationId": null, "query": "marker"}),
+        ),
+    ] {
+        worldbase_tools::application::validate_schema_value(&tool.input_schema(), &input, "$")
+            .unwrap();
+        let result = execute_ok(tool, input, &fixture.services).await;
+        assert_eq!(result["conversationId"], own.id);
+        assert!(result["found"] == true || result["hitCount"] == 1);
+    }
+    let viewed = execute_ok(&ViewImageTool, json!({"message_id": id}), &fixture.services).await;
+    assert_eq!(viewed["conversation_id"], own.id);
+    assert_eq!(viewed["image_url"], TINY_PNG_DATA_URL);
+}
+
+#[tokio::test]
+async fn view_image_accepts_non_applicable_fields_without_guessing_between_sources() {
+    use base64::Engine;
+
+    let mut fixture = Fixture::new();
+    let own = fixture.conversation("images");
+    fixture.scope_to(&own.id);
+    let message = fixture.append(
+        &own.id,
+        &image_message(Role::User, "attachment", TINY_PNG_DATA_URL),
+    );
+    let shot = fixture.services.workspace.join("shot.png");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(TINY_PNG_DATA_URL.split_once(',').unwrap().1)
+        .unwrap();
+    std::fs::write(&shot, bytes).unwrap();
+
+    // A provider that fills every schema field can still select a single source.
+    let schema = ViewImageTool.input_schema();
+    for (input, source) in [
+        (
+            json!({
+                "file_path": "shot.png", "path": null, "project_id": null, "image_library_id": null,
+                "conversation_id": null, "message_id": null, "image_index": null,
+            }),
+            "file",
+        ),
+        (
+            json!({
+                "file_path": null, "path": null, "project_id": null, "image_library_id": null,
+                "conversation_id": own.id, "message_id": message, "image_index": null,
+            }),
+            "conversation",
+        ),
+    ] {
+        worldbase_tools::application::validate_schema_value(&schema, &input, "$").unwrap();
+        let result = execute_ok(&ViewImageTool, input, &fixture.services).await;
+        assert_eq!(result["source"], source);
+        assert_eq!(result["image_url"], TINY_PNG_DATA_URL);
+    }
+    for input in [
+        json!({ "file_path": "shot.png" }),
+        json!({ "path": shot }),
+        json!({ "file_path": null, "path": "shot.png" }),
+        json!({ "file_path": shot, "path": shot }),
+        json!({ "file_path": shot, "image_index": 0 }),
+        json!({
+            "file_path": "shot.png", "project_id": " ", "image_library_id": "",
+            "conversation_id": "", "message_id": 0, "image_index": 0,
+        }),
+    ] {
+        let result = execute_ok(&ViewImageTool, input, &fixture.services).await;
+        assert_eq!(result["file_path"], shot.to_str().unwrap());
+        assert_eq!(result["image_url"], TINY_PNG_DATA_URL);
+    }
+
+    for input in [
+        json!({ "file_path": shot, "path": "different.png" }),
+        json!({ "path": shot, "image_library_id": "lib-1" }),
+        json!({ "file_path": shot, "conversation_id": own.id, "message_id": message }),
+        json!({ "image_library_id": "lib-1", "conversation_id": own.id, "message_id": message }),
+    ] {
+        let error = execute_err(&ViewImageTool, input, &fixture.services).await;
+        assert!(
+            error.starts_with("Provide only one image source per call."),
+            "{error}"
+        );
+        assert!(error.contains("file_path"), "{error}");
+    }
+    for input in [
+        json!({ "file_path": shot, "image_index": 1 }),
+        json!({ "file_path": shot, "message_id": message }),
+        json!({ "file_path": shot, "conversation_id": own.id, "message_id": 0 }),
+        json!({ "file_path": shot, "image_library_id": 1 }),
+        json!({ "file_path": shot, "extra": null }),
+    ] {
+        execute_err(&ViewImageTool, input, &fixture.services).await;
+    }
+}
+
+#[tokio::test]
 async fn view_image_reads_conversation_project_file_and_library_sources() {
     let mut fixture = Fixture::new();
     let own = fixture.conversation("own image conversation");
@@ -1306,7 +1440,12 @@ async fn view_image_reads_conversation_project_file_and_library_sources() {
     fixture
         .services
         .store
-        .update_conversation_metadata(&other.id, Some("other image conversation"), Some(true), None)
+        .update_conversation_metadata(
+            &other.id,
+            Some("other image conversation"),
+            Some(true),
+            None,
+        )
         .expect("list other image conversation");
     let unlisted = fixture.conversation("unlisted image conversation");
     let unlisted_image = fixture.append(
@@ -1400,10 +1539,12 @@ async fn view_image_reads_conversation_project_file_and_library_sources() {
     )
     .await;
     assert!(not_bound.contains("not bound"), "{not_bound}");
+    let mut without_folder = fixture.services.clone();
+    without_folder.folder_workspace = None;
     let relative = execute_err(
         &ViewImageTool,
         json!({ "file_path": "shot.png" }),
-        &fixture.services,
+        &without_folder,
     )
     .await;
     assert!(relative.contains("absolute"), "{relative}");
@@ -1441,7 +1582,20 @@ async fn view_image_reads_conversation_project_file_and_library_sources() {
         &fixture.services,
     )
     .await;
-    assert!(outside.contains("outside this run's workspace"), "{outside}");
+    assert!(
+        outside.contains("outside this run's workspace"),
+        "{outside}"
+    );
+    let escaped = execute_err(
+        &ViewImageTool,
+        json!({ "file_path": "../projects/p1/shot.png" }),
+        &fixture.services,
+    )
+    .await;
+    assert!(
+        escaped.contains("outside the primary workspace"),
+        "{escaped}"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
@@ -1453,7 +1607,20 @@ async fn view_image_reads_conversation_project_file_and_library_sources() {
             &fixture.services,
         )
         .await;
-        assert!(escaped.contains("outside this run's workspace"), "{escaped}");
+        assert!(
+            escaped.contains("outside this run's workspace"),
+            "{escaped}"
+        );
+        let escaped = execute_err(
+            &ViewImageTool,
+            json!({ "file_path": "linked.png" }),
+            &fixture.services,
+        )
+        .await;
+        assert!(
+            escaped.contains("outside the primary workspace"),
+            "{escaped}"
+        );
     }
 
     // Conversation image data URLs are validated rather than trusted.
@@ -1465,11 +1632,7 @@ async fn view_image_reads_conversation_project_file_and_library_sources() {
         .expect("list invalid image conversation");
     let invalid_message = fixture.append(
         &invalid_image.id,
-        &image_message(
-            Role::User,
-            "broken image",
-            "data:image/png;base64,aGVsbG8=",
-        ),
+        &image_message(Role::User, "broken image", "data:image/png;base64,aGVsbG8="),
     );
     let invalid = execute_err(
         &ViewImageTool,
@@ -1499,7 +1662,10 @@ async fn view_image_reads_conversation_project_file_and_library_sources() {
     .expect("write library record");
     let library_view = execute_ok(
         &ViewImageTool,
-        json!({ "image_library_id": "lib-1" }),
+        json!({
+            "image_library_id": "lib-1", "file_path": null, "project_id": null,
+            "conversation_id": null, "message_id": null, "image_index": 0,
+        }),
         &fixture.services,
     )
     .await;
@@ -1516,7 +1682,7 @@ async fn view_image_reads_conversation_project_file_and_library_sources() {
 }
 
 #[test]
-fn bot_context_tools_are_registered_once_and_electron_native_only() {
+fn desktop_context_tools_are_registered_once_and_electron_native_only() {
     let builtins = builtin_tools();
     for name in ["search_conversations", "view_image"] {
         let matches: Vec<_> = builtins.iter().filter(|tool| tool.name() == name).collect();
@@ -1544,6 +1710,7 @@ fn bot_context_tools_are_registered_once_and_electron_native_only() {
         "conversation_id",
         "message_id",
         "file_path",
+        "path",
         "project_id",
     ] {
         assert!(
@@ -1557,7 +1724,7 @@ fn bot_context_tools_are_registered_once_and_electron_native_only() {
     for hidden in ["search_conversations", "view_image"] {
         assert!(
             !mobile_names.contains(hidden),
-            "mobile must not advertise Bot-only Rust tool {hidden}"
+            "mobile must not advertise desktop-only Rust tool {hidden}"
         );
     }
     let electron_caps = Capabilities {

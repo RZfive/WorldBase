@@ -10,6 +10,7 @@ import { useI18n } from 'vue-i18n'
 import { buildMessageBlocks, getContentText, hasRenderableContent } from '../message-utils'
 import { buildRenderSegments, isMediaBlock, isSubagentBlock } from '../message-segments'
 import type { ChatMessage, ChatMessageBlock, FilePreviewState } from '../types'
+import type { ImageSelection } from '../media/image-gallery'
 import ThinkingBlock from '../blocks/ThinkingBlock.vue'
 import ToolGroupBlock from '../blocks/ToolGroupBlock.vue'
 import SubagentDelegationBlock from '../blocks/SubagentDelegationBlock.vue'
@@ -56,7 +57,7 @@ const emit = defineEmits<{
   (e: 'respondSudoPassword', requestId: string, password: string | null): void
   (e: 'toggleThinking', blockId: string): void
   (e: 'openLightbox', messageIndex: number, blockIndex: number, partIndex: number): void
-  (e: 'openAttachmentLightbox', imageUrl: string): void
+  (e: 'openAttachmentLightbox', image: string | ImageSelection): void
   (e: 'openMermaidPreview', code: string): void
   (e: 'requestEditMessage', messageId: string): void
   (e: 'forkMessage', messageId: string): void
@@ -234,6 +235,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
               :entries="segment.groupEntries"
               :message-streaming="isWorkStreaming && segmentIndex === lastGroupSegmentIndex"
               :room-status="roomReplyStatus"
+              @open-image-group="emit('openAttachmentLightbox', $event)"
               @open-file-path="filePath => emit('openFilePath', filePath)"
             />
 
@@ -344,6 +346,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                   :message-text="isHumanMessage ? messageText : ''"
                   :annotations="props.msg.annotations"
                   @open-lightbox="(mi, bi, pi) => emit('openLightbox', mi, bi, pi)"
+                  @open-image-group="emit('openAttachmentLightbox', $event)"
                   @open-mermaid-preview="(code) => emit('openMermaidPreview', code)"
                   @remove-annotation="(annotationId) => emit('removeAnnotation', annotationId)"
                   @open-annotation-thread="(payload) => emit('openAnnotationThread', payload)"

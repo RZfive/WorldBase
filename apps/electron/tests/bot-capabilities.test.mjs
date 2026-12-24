@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { nextTick } from 'vue'
+import { canRecallOtherConversations } from '../electron/main-process/chat-message-utils.ts'
 import { RustHarnessEngine } from '../src/main/ai-harness/rust-harness-engine.ts'
 import { LocalAgentRegistry } from '../src/main/local-agents/registry.ts'
 import { runLocalAgent } from '../src/main/local-agents/runtime.ts'
@@ -382,7 +383,30 @@ test('Rust adapter receives Bot capabilities, routes its tabs and reads through 
   })
 })
 
-test('ordinary chats do not inherit Bot cross-conversation recall or project bindings', async () => {
+test('catalog recall requires a direct local conversation and an agent allowed to search it', () => {
+  const eligible = overrides => canRecallOtherConversations({
+    conversationId: 'local-chat', allowedToolNames: [], deniedToolNames: [], ...overrides
+  })
+  const catalog = 'search_conversations'
+  assert.equal(eligible({}), true)
+  assert.equal(eligible({ allowedToolNames: [catalog], deniedToolNames: ['run_shell_command'] }), true)
+  for (const route of [
+    { conversationId: undefined },
+    { conversationId: '  ' },
+    { conversationId: 'side-chat-tab', sideChat: false },
+    { conversationId: '  side-chat-tab  ' },
+    { conversationId: 'bot:research' },
+    { conversationId: '  bot:research  ' },
+    { sideChat: true },
+    { groupId: 'room' },
+    { channelBindingId: 'external' },
+    { allowedToolNames: ['read_transcript_range', 'view_image'] },
+    { deniedToolNames: [catalog] },
+    { allowedToolNames: [catalog], deniedToolNames: [catalog] }
+  ]) assert.equal(eligible(route), false, JSON.stringify(route))
+})
+
+test('internal chat calls without a route do not inherit recall or Bot project bindings', async () => {
   let seen
   const engine = new RustHarnessEngine({
     services: { getMainWindow: () => null },

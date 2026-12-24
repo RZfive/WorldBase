@@ -1174,6 +1174,8 @@ test('Rust native group keeps its Electron session through child completion and 
 
   assert.equal(client.hasSession('electron-group-session'), true, 'child done must not release the group mapping')
   assert.equal(client.getNativeGroupId('electron-group-session'), 'native-group-1')
+  assert.equal(calls[1].params.context.crossConversationRecall, false)
+  assert.equal(calls[1].params.context.inheritCrossConversationRecall, false)
   assert.equal(events[0].streamId, 'native-group-1', 'child frames are routed to the parent group stream')
   assert.equal(events[1].kind, 'done')
 
@@ -2044,6 +2046,32 @@ test('Rust chat preserves provider thinking defaults and omits reasoning only wh
   assert.equal(captured[2].enableThinking, true)
   assert.equal(captured[2].persistentReasoning, false)
   assert.equal(captured[2].reasoningEffort, 'high')
+})
+
+test('chat.send keeps catalog recall on the requesting turn and allows only opted-in Bots to delegate it', async () => {
+  const client = new RustHarnessClient({ workspace: process.cwd(), dataDir: os.tmpdir(), onEvent () {} })
+  client.start = client.syncSettings = client.ensureConversation = client.syncConversationHistory = async () => {}
+  const requests = []
+  client.request = async (method, params) => {
+    assert.equal(method, 'chat.send')
+    requests.push(params)
+    const streamId = 'recall-' + requests.length
+    setImmediate(() => {
+      client.handleEvent({ streamId, kind: 'assistant_message', content: 'done', seq: 1 })
+      client.handleEvent({ streamId, kind: 'done', seq: 2 })
+    })
+    return { streamId }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const ask = options => engine.chat([{ role: 'user', content: 'Check previous messages' }], options)
+  await ask({ hostConversationId: 'bot:research', crossConversationRecall: true })
+  await ask({ hostConversationId: 'local-chat', conversationId: 'local-chat', crossConversationRecall: true })
+  await ask({ hostConversationId: 'bot:research', crossConversationRecall: false })
+  await ask({ hostConversationId: 'local-chat', conversationId: 'local-chat' })
+  await ask()
+  assert.deepEqual(requests.map(request => [request.crossConversationRecall, request.inheritCrossConversationRecall]), [
+    [true, true], [true, false], [false, false], [false, false], [false, false]
+  ])
 })
 
 test('Rust chat sends the selected directories only with the bound turn', async () => {
@@ -4059,6 +4087,69 @@ test('desktop-only child tools honor the main chat policy without ever opening a
   controller.abort()
   assert.equal((await registration.handler({})).handoff, true)
   assert.equal(invoked, 1)
+})
+
+test('native Electron chat recalls an attachment and streams local previews for both image sources', {
+  skip: !process.env.WORLDBASE_RUST_HARNESS, timeout: 25_000
+}, async t => {
+  const { createServer } = await import('node:http')
+  const { readToolImagePreview } = await import('../src/main/settings/tool-image-preview.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-chat-preview-'))
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const bytes = Buffer.from(png, 'base64')
+  await fs.writeFile(path.join(dir, 'shot.png'), bytes)
+  const requests = []
+  const calls = []
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    requests.push(JSON.parse(body))
+    const [name, args] = calls.shift() ?? ['finish_task', { task_summary: 'Reviewed' }]
+    const delta = { tool_calls: [{ index: 0, type: 'function', id: 'step-' + requests.length,
+      function: { name, arguments: JSON.stringify(args) } }] }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n')
+  })
+  await new Promise((resolve, reject) => server.on('error', reject).listen(0, '127.0.0.1', resolve))
+  const providers = {
+    activeProviderId: 'local', enabledProviderIds: ['local'],
+    providers: [{ id: 'local', name: 'Local', apiKey: 'local-test', apiProtocol: 'openai-chat',
+      baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', activeModel: 'fixture', models: ['fixture'] }]
+  }
+  const client = new RustHarnessClient({ workspace: dir, dataDir: dir, onEvent () {}, getProviders: () => providers,
+    onPermissionRequest: ({ toolName }) => ['search_conversations', 'recall_context', 'view_image'].includes(toolName) })
+  t.after(async () => {
+    client.dispose()
+    server.closeAllConnections()
+    server.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+  await client.syncCatalogConversation({ id: 'old', title: 'Review', messages: [{ role: 'user',
+    content: [{ type: 'text', text: 'baseline' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,' + png } }] }] })
+  const [message] = await client.listConversationMessages('old')
+  calls.push(['search_conversations', { query: 'baseline' }], ['recall_context', { conversationId: 'old', query: 'baseline' }],
+    ['view_image', { conversation_id: 'old', message_id: message.id, file_path: null }],
+    ['view_image', { file_path: 'shot.png', path: null, conversation_id: null, message_id: null, image_index: 0, image_library_id: null }])
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const results = []
+  for await (const event of engine.chatStream([{ role: 'user', content: 'Compare the earlier baseline and shot.png' }], undefined, {
+    sessionId: 'review', conversationId: 'chat', hostConversationId: 'chat', workspaceRoot: dir,
+    crossConversationRecall: true, providerConfig: { providerId: 'local', model: 'fixture' }
+  })) {
+    if (event.type === 'error') assert.fail(event.error)
+    if (event.type === 'tool_end') results.push(toRendererStreamEvent(event))
+  }
+  assert.deepEqual(results.filter(row => row.error), [])
+  const previews = results.filter(row => row.name === 'view_image')
+  assert.equal(previews.length, 2)
+  assert.notEqual(previews[0].previewId, previews[1].previewId)
+  const history = await client.listConversationMessages('chat')
+  for (const { previewId } of previews) {
+    const image = await readToolImagePreview(dir, 'studio-img://preview/' + previewId + '/full')
+    assert.deepEqual(image?.buffer, bytes)
+    assert.ok(!JSON.stringify([history, requests]).includes(previewId))
+  }
+  assert.ok(!JSON.stringify(results).includes(png))
 })
 
 test('native chat receipts match the image queue, stored gallery and host video and speech jobs', {

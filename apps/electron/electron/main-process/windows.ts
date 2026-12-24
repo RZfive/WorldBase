@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url'
 import { PROJECT_PACKAGE_EXTENSION } from '../../src/main/project-fs/project-package-service.js'
 import { LAN_SERVER_PORT } from '../../src/main/constants.js'
 import { t } from '../../src/main/i18n/main-i18n.js'
+import { readToolImagePreview } from '../../src/main/settings/tool-image-preview.js'
+import { TOOL_PREVIEW_PREFIX } from '../../src/shared/tool-run-details.js'
 import { installMainWindowCloseHandler } from './desktop-native.js'
 import type { PageAutomationRendererRequest, PageAutomationRendererResult } from '../../src/shared/page-automation-types.js'
 import type { WorkspaceTabControlRequest, WorkspaceTabControlResult } from '../../src/shared/workspace-control-types.js'
@@ -524,6 +526,11 @@ export function guessImageExtension (mimeType: string): string {
 }
 
 export async function resolveImageBuffer (imageUrl: string): Promise<{ buffer: Buffer; mimeType: string }> {
+  if (imageUrl.startsWith(TOOL_PREVIEW_PREFIX)) {
+    const preview = await readToolImagePreview(app.getPath('userData'), imageUrl)
+    if (!preview) throw new Error(t('chatUi.imagePreviewExpired'))
+    return preview
+  }
   if (imageUrl.startsWith('data:')) {
     const match = imageUrl.match(/^data:([^;]+);base64,(.+)$/)
     if (!match) {
