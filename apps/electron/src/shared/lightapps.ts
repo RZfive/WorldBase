@@ -1,3 +1,7 @@
+export function isLightAppId (value: unknown): value is string {
+  return typeof value === 'string' && /^[\w-]{1,64}$/.test(value)
+}
+
 export interface LightAppAction {
   name: string
   description: string

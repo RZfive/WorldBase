@@ -1889,7 +1889,7 @@ export function setupIPC (): void {
   })
 
   // AI chat streaming — pushes events to renderer via per-session channel
-  ipcMain.handle('ai:chatStream', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean) => {
+  ipcMain.handle('ai:chatStream', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string) => {
     if (sideChat) {
       // The tab ID is the authorization/UI route, never a saved conversation.
       if (!isSideChatId(conversationId)) throw new Error('Invalid side chat ID')
@@ -2108,7 +2108,9 @@ export function setupIPC (): void {
       const activeCode = activeCodeContext && additionalWorkspaceRoots.includes(activeCodeContext.rootPath)
         ? { ...activeCodeContext, filePath: path.join(activeCodeContext.rootPath, activeCodeContext.filePath) }
         : activeCodeContext?.rootPath === effectiveWorkspaceRoot ? activeCodeContext : undefined
-      const activeSurface = sideChat ? undefined : activeSurfaceContext(activePageContext, activeTerminalContext, activeCode)
+      const activeSurface = sideChat ? undefined : activeSurfaceContext(
+        activePageContext, activeTerminalContext, activeCode, groupId || channelBindingId ? undefined : activeLightAppId
+      )
       const rustHarness = await startSelectedRustHarness()
       const conversationTitle = getConversationTitleFromMessages(messages)
       const executedToolNames: string[] = []

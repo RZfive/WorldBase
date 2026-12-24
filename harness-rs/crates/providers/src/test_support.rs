@@ -319,6 +319,73 @@ mod request_repair {
     }
 
     #[tokio::test]
+    async fn parameter_repairs_do_not_restart_chat_transport_retries() {
+        const BUSY: (&str, &str) = ("503 Service Unavailable", "temporarily overloaded");
+        let (url, server) = scripted(vec![
+            BUSY,
+            (BAD, "max_tokens is required"),
+            BUSY,
+            BUSY,
+            (OK, CHAT),
+        ])
+        .await;
+        let provider = OpenAIProvider::new("key".into(), "retry-test".into(), Some(url));
+        let error = turn(&provider, 8192, true).await.unwrap_err();
+        assert!(crate::retry_exhausted(&error));
+        assert!(error.to_string().contains("temporarily overloaded"));
+        // The next independent request starts fresh and failed negotiation
+        // must not have committed a learned correction.
+        turn(&provider, 8192, true).await.unwrap();
+        let sent = server.await.unwrap();
+        assert_eq!(sent.len(), 5);
+        assert_eq!(sent[0], sent[1]);
+        assert_eq!(sent[2]["max_tokens"], 8192);
+        assert_eq!(sent[2], sent[3]);
+        assert!(sent[4].get("max_tokens").is_none());
+    }
+
+    #[tokio::test]
+    async fn chat_retries_a_rate_limit_but_stops_if_a_job_was_already_accepted() {
+        let (url, server) = scripted(vec![
+            ("429 Too Many Requests\r\nretry-after: 0", "try again"),
+            (
+                "503 Service Unavailable\r\nx-job-id: accepted",
+                "job unavailable",
+            ),
+            (OK, CHAT),
+        ])
+        .await;
+        let provider = OpenAIProvider::new("key".into(), "job-test".into(), Some(url));
+        let error = turn(&provider, 8192, false).await.unwrap_err();
+        assert!(crate::retry_exhausted(&error));
+        assert!(error.to_string().contains("job unavailable"));
+        turn(&provider, 8192, false).await.unwrap();
+        assert_eq!(server.await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn chat_header_timeout_stops_without_reposting_or_sleeping_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = OpenAIProvider::new(
+            "key".into(),
+            "slow".into(),
+            Some(format!("http://{}/v1", listener.local_addr().unwrap())),
+        );
+        let mut task = tokio::spawn(async move { turn(&provider, 8192, false).await });
+        let (mut first, _) = listener.accept().await.unwrap();
+        let _ = read_request(&mut first).await;
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(91)).await;
+        tokio::task::yield_now().await;
+        tokio::time::resume();
+        tokio::select! {
+            result = &mut task => assert!(crate::retry_exhausted(&result.unwrap().unwrap_err())),
+            _ = listener.accept() => panic!("retried the timed-out chat"),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => panic!("retry did not terminate"),
+        }
+    }
+
+    #[tokio::test]
     async fn changing_rejections_stop_at_the_retry_limit_without_poisoning_later_requests() {
         let (url, server) = scripted(vec![
             (BAD, "max_tokens is required"),
@@ -447,5 +514,33 @@ mod request_repair {
         for (index, body) in server.await.unwrap().iter().enumerate() {
             assert_eq!(body.get("temperature").is_none(), matches!(index, 1 | 3));
         }
+    }
+}
+
+// Some relays hold response headers until they have generated a reply. Advance
+// the virtual clock only after the server has actually accepted the POST.
+#[tokio::test]
+async fn buffered_chat_keeps_the_original_request_through_a_slow_first_response() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = crate::OpenAIProvider::new(
+        "test-key".into(),
+        "chat".into(),
+        Some(format!("http://{}/v1", listener.local_addr().unwrap())),
+    );
+    let mut task = tokio::spawn(async move {
+        let mut stream = relay_stream(&provider, None).await;
+        stream.next().await.unwrap().unwrap()
+    });
+    let (mut first, _) = listener.accept().await.unwrap();
+    let _ = read_request(&mut first).await;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(65)).await;
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+    reply(&mut first, "200 OK", "data: [DONE]\n\n").await;
+    tokio::select! {
+        result = &mut task => assert!(matches!(result.unwrap(), StreamChunk::Completed { .. })),
+        _ = listener.accept() => panic!("duplicated a chat POST already accepted by the server"),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => panic!("did not consume the original response"),
     }
 }

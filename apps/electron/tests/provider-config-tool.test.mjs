@@ -6,6 +6,7 @@ import test from 'node:test'
 import './register-ts-hooks.mjs'
 import { providerConfigTool, canManageProviderConfig, PROVIDER_CONFIG_PROMPT } from '../electron/main-process/ai/provider-config-tool.ts'
 import { PLUGIN_AUTHORING_PROMPT, canAuthorPlugins, resolvePluginAuthoringAccess, isPluginAuthoringSurface } from '../electron/main-process/ai/plugin-authoring.ts'
+import { MODEL_CALIBRATION_PROMPT } from '../electron/main-process/ai/model-calibration.ts'
 import { mainState } from '../electron/main-process/state.ts'
 import { SettingsStore, isPluginApiProtocol } from '../src/main/settings/settings-store.ts'
 import { messages } from '../src/locales/index.ts'
@@ -319,6 +320,19 @@ test('settings store preserves plugin:<id> protocols and rejects malformed ids',
   assert.equal(isPluginApiProtocol('plugin:demo-chat'), true)
   assert.equal(isPluginApiProtocol('plugin:Demo'), false)
   assert.equal(isPluginApiProtocol('openai-chat'), false)
+})
+
+test('desktop instructions preserve routing and permission rules without repeating the tool reference', () => {
+  assert.match(PLUGIN_AUTHORING_PROMPT, /\[\[plugin:<id>\|<label>\]\]/)
+  assert.match(PLUGIN_AUTHORING_PROMPT, /never .*shell\/file/i)
+  assert.match(PLUGIN_AUTHORING_PROMPT, /validate.*save.*offline.*live/is)
+  assert.doesNotMatch(PLUGIN_AUTHORING_PROMPT, /chat_build_request|chat_parse_event|luaApiVersion|configSchema/)
+  assert.match(PROVIDER_CONFIG_PROMPT, /manage_providers.*list/i)
+  assert.match(PROVIDER_CONFIG_PROMPT, /user approval/i)
+  assert.match(PROVIDER_CONFIG_PROMPT, /secrets/i)
+  assert.doesNotMatch(PROVIDER_CONFIG_PROMPT, /openai-chat|openai-responses/)
+  assert.match(MODEL_CALIBRATION_PROMPT, /calibrate_models.*inspect.*repair.*update/i)
+  assert.match(MODEL_CALIBRATION_PROMPT, /paid probes.*billed/i)
 })
 
 test('plugin authoring prompt and access helpers gate manage_plugins to local main chats', () => {

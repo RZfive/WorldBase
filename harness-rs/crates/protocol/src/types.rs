@@ -308,6 +308,9 @@ pub struct ActiveSurfaceContext {
     pub page: Option<String>,
     pub terminal: Option<String>,
     pub code: Option<String>,
+    /// Local id only. Resolving an action still requires the run catalog.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light_app_id: Option<String>,
 }
 
 /// Per-run handling of interactive permission prompts. A missing mode keeps

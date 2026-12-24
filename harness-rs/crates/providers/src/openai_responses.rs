@@ -9,15 +9,15 @@
 
 use super::sse::SseParser;
 use super::{
-    ChatOptions, ChunkStream, ContentBlock, LlmMessage, LlmRole, LlmTool, Provider, StreamChunk,
-    TokenUsage,
+    ChatOptions, ChunkStream, ContentBlock, LlmMessage, LlmRole, LlmTool, OpenAiMessagePhase,
+    Provider, StreamChunk, TokenUsage,
 };
 use anyhow::{bail, Context, Result};
 #[cfg(test)]
 use futures::stream::StreamExt;
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 mod background;
 #[cfg(test)]
@@ -92,9 +92,31 @@ fn to_wire_input(messages: &[LlmMessage], standalone: bool) -> Vec<Value> {
                 }
             }
             LlmRole::Assistant => {
-                let text = message.text_view();
-                if !text.is_empty() {
-                    input.push(json!({ "role": "assistant", "content": text }));
+                if message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::OpenAiMessagePhase { .. }))
+                {
+                    for (i, block) in message.content.iter().enumerate() {
+                        let ContentBlock::Text { text } = block else {
+                            continue;
+                        };
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let mut item = json!({ "role": "assistant", "content": text });
+                        if let Some(ContentBlock::OpenAiMessagePhase { phase }) =
+                            message.content.get(i + 1)
+                        {
+                            item["phase"] = json!(phase);
+                        }
+                        input.push(item);
+                    }
+                } else {
+                    let text = message.text_view();
+                    if !text.is_empty() {
+                        input.push(json!({ "role": "assistant", "content": text }));
+                    }
                 }
                 for block in &message.content {
                     if let ContentBlock::ToolUse {
@@ -426,8 +448,169 @@ impl OpenAIResponsesProvider {
     }
 }
 
+/// Keep per-message phase boundaries even when a single response contains
+/// both an update and an answer. The phase never comes from visible prose.
+#[derive(Default)]
+struct MessageAcc {
+    id: String,
+    index: Option<u64>,
+    text: String,
+    phase: Option<OpenAiMessagePhase>,
+    closed: bool,
+}
+
+impl MessageAcc {
+    fn matches(&self, id: &str, index: Option<u64>) -> bool {
+        if !id.is_empty() && !self.id.is_empty() {
+            self.id == id
+        } else {
+            index.is_some() && self.index == index
+        }
+    }
+
+    fn apply(&mut self, item: &Value, complete: bool) {
+        if item["role"].is_null() || item["role"] == "assistant" {
+            match item["phase"].as_str() {
+                Some("commentary") => self.phase = Some(OpenAiMessagePhase::Commentary),
+                Some("final_answer") => self.phase = Some(OpenAiMessagePhase::FinalAnswer),
+                _ => {}
+            }
+        }
+        // An added item can contain a preview which the deltas repeat.
+        if !complete {
+            return;
+        }
+        self.closed = true;
+        let Some(parts) = item["content"].as_array() else {
+            return;
+        };
+        let text: String = parts
+            .iter()
+            .filter(|part| matches!(part["type"].as_str(), Some("output_text" | "text")))
+            .filter_map(|part| part["text"].as_str())
+            .collect();
+        if text.len() > self.text.len() && text.starts_with(&self.text) {
+            self.text = text;
+        }
+    }
+}
+
+#[derive(Default)]
+struct ResponseMessages {
+    items: Vec<MessageAcc>,
+}
+
+impl ResponseMessages {
+    fn entry(&mut self, id: &str, index: Option<u64>, added: bool) -> &mut MessageAcc {
+        let position = self
+            .items
+            .iter()
+            .position(|msg| msg.matches(id, index))
+            .or_else(|| {
+                // A relay may omit identifiers on deltas or item.done.
+                let last = self.items.last()?;
+                (!added
+                    && !last.closed
+                    && (id.is_empty() || last.id.is_empty())
+                    && (index.is_none() || last.index.is_none()))
+                .then(|| self.items.len() - 1)
+            })
+            .unwrap_or_else(|| {
+                self.items.push(MessageAcc {
+                    id: id.to_owned(),
+                    index,
+                    ..Default::default()
+                });
+                self.items.len() - 1
+            });
+        let entry = &mut self.items[position];
+        if entry.id.is_empty() {
+            entry.id = id.to_owned();
+        }
+        entry.index = entry.index.or(index);
+        entry
+    }
+
+    fn complete(&mut self, output: &[Value]) {
+        let mut messages = Vec::new();
+        for (index, item) in output.iter().enumerate() {
+            if item["type"] != "message" {
+                continue;
+            }
+            let mut message = MessageAcc {
+                id: item["id"].as_str().unwrap_or_default().to_owned(),
+                index: Some(index as u64),
+                ..Default::default()
+            };
+            message.apply(item, true);
+            messages.push(message);
+        }
+        if messages.is_empty() {
+            return;
+        }
+        // Terminal items may supply either the phase or the text. For
+        // anonymous items require matching boundaries before reusing a phase.
+        let messages_len = messages.len();
+        for (i, message) in messages.iter_mut().enumerate() {
+            let position = self
+                .items
+                .iter()
+                .position(|m| m.matches(&message.id, message.index))
+                .or_else(|| {
+                    let prior = self.items.get(i)?;
+                    ((prior.id.is_empty() || message.id.is_empty())
+                        && prior.index.is_none()
+                        && self.items.len() == messages_len
+                        && (messages_len == 1
+                            || !message.text.is_empty() && prior.text == message.text))
+                        .then_some(i)
+                });
+            if let Some(pos) = position {
+                let prior = &mut self.items[pos];
+                message.phase = message.phase.or(prior.phase);
+                prior.phase = message.phase;
+            }
+        }
+        let streamed_bytes = self.items.iter().map(|msg| msg.text.len()).sum::<usize>();
+        if messages.iter().any(|msg| !msg.text.is_empty())
+            && messages
+                .iter()
+                .flat_map(|msg| msg.text.bytes())
+                .take(streamed_bytes)
+                .eq(self.items.iter().flat_map(|msg| msg.text.bytes()))
+        {
+            self.items = messages;
+        }
+    }
+
+    fn take_blocks(&mut self) -> Vec<ContentBlock> {
+        let mut messages = std::mem::take(&mut self.items);
+        messages.sort_by_key(|msg| msg.index.unwrap_or(u64::MAX));
+        let mut blocks = Vec::new();
+        if messages.iter().all(|msg| msg.phase.is_none()) {
+            let text: String = messages.into_iter().map(|msg| msg.text).collect();
+            if !text.is_empty() {
+                blocks.push(ContentBlock::Text { text });
+            }
+            return blocks;
+        }
+        for message in messages {
+            if message.text.is_empty() {
+                continue;
+            }
+            blocks.push(ContentBlock::Text { text: message.text });
+            if let Some(phase) = message.phase {
+                blocks.push(ContentBlock::OpenAiMessagePhase { phase });
+            }
+        }
+        blocks
+    }
+}
+
 #[derive(Default)]
 struct CallAcc {
+    item_id: String,
+    output_index: Option<u64>,
     call_id: String,
     name: String,
     args: String,
@@ -473,35 +656,62 @@ fn apply_complete_arguments(entry: &mut CallAcc, complete: &str) {
     }
 }
 
-/// Resolve an accumulator even when a compatible endpoint omits `item_id`
-/// from a terminal event.
+/// A call can be identified by different fields on different events. Never
+/// fold a second call into the first just because the relay omitted item IDs.
 fn tool_call_entry<'a>(
-    calls: &'a mut BTreeMap<String, CallAcc>,
+    calls: &'a mut Vec<CallAcc>,
     item_id: &str,
-    call_id: Option<&str>,
+    call_id: &str,
+    output_index: Option<u64>,
 ) -> &'a mut CallAcc {
     let item_id = item_id.trim();
-    // Prefer an existing accumulator with the same call_id even when the
-    // terminal event uses a different item id. Creating a second entry would
-    // execute the same tool call twice.
-    if let Some(call_id) = call_id.map(str::trim).filter(|value| !value.is_empty()) {
-        if item_id.is_empty() || !calls.contains_key(item_id) {
-            if let Some(key) = calls
-                .iter()
-                .find(|(_, acc)| acc.call_id == call_id)
-                .map(|(key, _)| key.clone())
-            {
-                return calls.get_mut(&key).expect("accumulator exists");
-            }
+    let call_id = call_id.trim();
+    let position = calls.iter().position(|acc| {
+        if !call_id.is_empty() && !acc.call_id.is_empty() {
+            return acc.call_id == call_id;
         }
+        if !item_id.is_empty() && !acc.item_id.is_empty() {
+            return acc.item_id == item_id;
+        }
+        if let (Some(index), Some(previous)) = (output_index, acc.output_index) {
+            return index == previous;
+        }
+        // Some relays omit every identifier from argument fragments.
+        calls.len() == 1 && item_id.is_empty() && call_id.is_empty() && output_index.is_none()
+    });
+    let index = position.unwrap_or_else(|| {
+        calls.push(CallAcc::default());
+        calls.len() - 1
+    });
+    let entry = &mut calls[index];
+    if entry.item_id.is_empty() {
+        entry.item_id = item_id.to_owned();
     }
-    if !item_id.is_empty() {
-        return calls.entry(item_id.to_string()).or_default();
+    if entry.call_id.is_empty() {
+        entry.call_id = call_id.to_owned();
     }
-    if calls.len() == 1 {
-        return calls.values_mut().next().expect("single accumulator");
+    entry.output_index = entry.output_index.or(output_index);
+    entry
+}
+
+fn apply_function_item(calls: &mut Vec<CallAcc>, item: &Value, output_index: Option<u64>) {
+    if item["type"] != "function_call" {
+        return;
     }
-    calls.entry(String::new()).or_default()
+    let entry = tool_call_entry(
+        calls,
+        item["id"].as_str().unwrap_or_default(),
+        item["call_id"].as_str().unwrap_or_default(),
+        output_index,
+    );
+    if entry.name.is_empty() {
+        entry
+            .name
+            .push_str(item["name"].as_str().unwrap_or_default());
+    }
+    if let Some(args) = function_arguments_string(&item["arguments"]) {
+        apply_complete_arguments(entry, &args);
+    }
 }
 
 #[async_trait::async_trait]
@@ -557,8 +767,8 @@ impl Provider for OpenAIResponsesProvider {
             identity: super::sse::ResponseIdentity,
             bytes: crate::http::ByteStream,
             parser: SseParser,
-            text: String,
-            tool_calls: BTreeMap<String, CallAcc>, // item_id → acc
+            messages: ResponseMessages,
+            tool_calls: Vec<CallAcc>,
             input_tokens: u64,
             output_tokens: u64,
             cache_read_tokens: u64,
@@ -570,12 +780,12 @@ impl Provider for OpenAIResponsesProvider {
 
         impl StreamState {
             fn finish(&mut self, response_id: Option<String>) {
-                let content = std::mem::take(&mut self.text);
-                let mut tool_blocks = Vec::new();
-                for (index, acc) in std::mem::take(&mut self.tool_calls)
-                    .into_values()
-                    .enumerate()
-                {
+                let mut blocks = self.messages.take_blocks();
+                // IDs are opaque. Stable sorting preserves first-seen order
+                // when a compatible endpoint omits all output positions.
+                let mut calls = std::mem::take(&mut self.tool_calls);
+                calls.sort_by_key(|call| call.output_index.unwrap_or(u64::MAX));
+                for (index, acc) in calls.into_iter().enumerate() {
                     // Streaming function calls always carry call_id, but a
                     // non-streaming-shaped replay without one still needs a
                     // stable id for the matching function_call_output.
@@ -596,7 +806,7 @@ impl Provider for OpenAIResponsesProvider {
                             Some(error.to_string()),
                         ),
                     };
-                    tool_blocks.push(ContentBlock::ToolUse {
+                    blocks.push(ContentBlock::ToolUse {
                         id,
                         name: acc.name,
                         input,
@@ -604,11 +814,6 @@ impl Provider for OpenAIResponsesProvider {
                         input_error,
                     });
                 }
-                let mut blocks = Vec::new();
-                if !content.is_empty() {
-                    blocks.push(ContentBlock::Text { text: content });
-                }
-                blocks.extend(tool_blocks);
                 if let Some(id) = response_id {
                     blocks.push(ContentBlock::OpenAiResponseId { id });
                 }
@@ -647,52 +852,9 @@ impl Provider for OpenAIResponsesProvider {
                 let Some(output) = response["output"].as_array() else {
                     return;
                 };
-                let mut completed_text = String::new();
-                for item in output {
-                    if item["type"] != "message" {
-                        continue;
-                    }
-                    let Some(parts) = item["content"].as_array() else {
-                        continue;
-                    };
-                    for part in parts {
-                        let kind = part["type"].as_str().unwrap_or_default();
-                        if kind != "output_text" && kind != "text" {
-                            continue;
-                        }
-                        if let Some(text) = part["text"].as_str() {
-                            completed_text.push_str(text);
-                        }
-                    }
-                }
-                if !completed_text.is_empty()
-                    && (self.text.is_empty()
-                        || (completed_text.starts_with(&self.text)
-                            && completed_text.len() > self.text.len()))
-                {
-                    self.text = completed_text;
-                }
-                for item in output {
-                    if item["type"] != "function_call" {
-                        continue;
-                    }
-                    let call_id = item["call_id"].as_str().unwrap_or_default();
-                    let entry = tool_call_entry(
-                        &mut self.tool_calls,
-                        item["id"].as_str().unwrap_or_default(),
-                        Some(call_id),
-                    );
-                    if entry.call_id.is_empty() && !call_id.is_empty() {
-                        entry.call_id = call_id.to_string();
-                    }
-                    if entry.name.is_empty() {
-                        entry
-                            .name
-                            .push_str(item["name"].as_str().unwrap_or_default());
-                    }
-                    if let Some(args) = function_arguments_string(&item["arguments"]) {
-                        apply_complete_arguments(entry, &args);
-                    }
+                self.messages.complete(output);
+                for (index, item) in output.iter().enumerate() {
+                    apply_function_item(&mut self.tool_calls, item, Some(index as u64));
                 }
             }
 
@@ -727,7 +889,14 @@ impl Provider for OpenAIResponsesProvider {
                 match event {
                     "response.output_text.delta" => {
                         if let Some(delta) = payload["delta"].as_str().filter(|d| !d.is_empty()) {
-                            self.text.push_str(delta);
+                            self.messages
+                                .entry(
+                                    payload["item_id"].as_str().unwrap_or_default(),
+                                    payload["output_index"].as_u64(),
+                                    false,
+                                )
+                                .text
+                                .push_str(delta);
                             self.queue
                                 .push_back(Ok(StreamChunk::TextDelta(delta.to_string())));
                         }
@@ -738,74 +907,36 @@ impl Provider for OpenAIResponsesProvider {
                                 .push_back(Ok(StreamChunk::ThinkingDelta(delta.to_string())));
                         }
                     }
-                    "response.output_item.added" => {
+                    "response.output_item.added" | "response.output_item.done" => {
                         let item = &payload["item"];
-                        if item["type"] == "function_call" {
-                            let call_id = item["call_id"].as_str().unwrap_or_default();
+                        let index = payload["output_index"].as_u64();
+                        if item["type"] == "message" {
+                            let message = self.messages.entry(
+                                item["id"].as_str().unwrap_or_default(),
+                                index,
+                                event == "response.output_item.added",
+                            );
+                            message.apply(item, event == "response.output_item.done");
+                        } else {
+                            apply_function_item(&mut self.tool_calls, item, index);
+                        }
+                    }
+                    "response.function_call_arguments.delta"
+                    | "response.function_call_arguments.done" => {
+                        let complete = function_arguments_string(&payload["arguments"]);
+                        let args = complete.as_deref().or_else(|| payload["delta"].as_str());
+                        if let Some(args) = args.filter(|args| !args.is_empty()) {
                             let entry = tool_call_entry(
                                 &mut self.tool_calls,
-                                item["id"].as_str().unwrap_or_default(),
-                                Some(call_id),
+                                payload["item_id"].as_str().unwrap_or_default(),
+                                payload["call_id"].as_str().unwrap_or_default(),
+                                payload["output_index"].as_u64(),
                             );
-                            if entry.call_id.is_empty() && !call_id.is_empty() {
-                                entry.call_id = call_id.to_string();
+                            if complete.is_some() {
+                                apply_complete_arguments(entry, args);
+                            } else if !entry.args_complete {
+                                entry.args.push_str(args);
                             }
-                            if entry.name.is_empty() {
-                                entry
-                                    .name
-                                    .push_str(item["name"].as_str().unwrap_or_default());
-                            }
-                            // Non-streaming-compatible endpoints may already
-                            // include the full arguments here.
-                            if let Some(args) = function_arguments_string(&item["arguments"]) {
-                                apply_complete_arguments(entry, &args);
-                            }
-                        }
-                    }
-                    "response.output_item.done" => {
-                        let item = &payload["item"];
-                        if item["type"] == "function_call" {
-                            let call_id = item["call_id"].as_str().unwrap_or_default();
-                            let entry = tool_call_entry(
-                                &mut self.tool_calls,
-                                item["id"].as_str().unwrap_or_default(),
-                                Some(call_id),
-                            );
-                            if entry.call_id.is_empty() && !call_id.is_empty() {
-                                entry.call_id = call_id.to_string();
-                            }
-                            if entry.name.is_empty() {
-                                entry
-                                    .name
-                                    .push_str(item["name"].as_str().unwrap_or_default());
-                            }
-                            // 无增量流，或增量只到达了一部分时，done 事件里的
-                            // 完整参数是最终权威值。
-                            if let Some(args) = function_arguments_string(&item["arguments"]) {
-                                apply_complete_arguments(entry, &args);
-                            }
-                        }
-                    }
-                    "response.function_call_arguments.delta" => {
-                        let item_id = payload["item_id"].as_str().unwrap_or_default();
-                        let call_id = payload["call_id"].as_str();
-                        if let Some(delta) =
-                            payload["delta"].as_str().filter(|delta| !delta.is_empty())
-                        {
-                            let entry = tool_call_entry(&mut self.tool_calls, item_id, call_id);
-                            if !entry.args_complete {
-                                entry.args.push_str(delta);
-                            }
-                        }
-                    }
-                    "response.function_call_arguments.done" => {
-                        // 标准 Responses 协议会用这个事件下发完整参数；
-                        // 只监听 delta 的适配器会在端点跳过 delta 时拿到空参数。
-                        let item_id = payload["item_id"].as_str().unwrap_or_default();
-                        let call_id = payload["call_id"].as_str();
-                        if let Some(args) = function_arguments_string(&payload["arguments"]) {
-                            let entry = tool_call_entry(&mut self.tool_calls, item_id, call_id);
-                            apply_complete_arguments(entry, &args);
                         }
                     }
                     "response.completed" | "response.incomplete" => {
@@ -839,13 +970,15 @@ impl Provider for OpenAIResponsesProvider {
                                 .unwrap_or(self.cache_read_tokens);
                         }
                         if event == "response.incomplete" {
-                            self.stop_reason = if response["incomplete_details"]["reason"]
-                                == "reasoning_deadline_exceeded"
-                            {
-                                "reasoning_deadline_exceeded".into()
-                            } else {
-                                "length".into()
-                            };
+                            self.stop_reason =
+                                match response["incomplete_details"]["reason"].as_str() {
+                                    Some("reasoning_deadline_exceeded") => {
+                                        "reasoning_deadline_exceeded"
+                                    }
+                                    Some("content_filter") => "content_filter",
+                                    _ => "length",
+                                }
+                                .into();
                         }
                         self.apply_completed_output(response);
                         if self.background.is_some() && event == "response.incomplete" {
@@ -878,8 +1011,8 @@ impl Provider for OpenAIResponsesProvider {
             identity: Default::default(),
             bytes: Box::pin(resp.bytes_stream()),
             parser: SseParser::new(),
-            text: String::new(),
-            tool_calls: BTreeMap::new(),
+            messages: ResponseMessages::default(),
+            tool_calls: Vec::new(),
             input_tokens: 0,
             output_tokens: 0,
             cache_read_tokens: 0,
@@ -920,7 +1053,10 @@ impl Provider for OpenAIResponsesProvider {
                     }
                     Ok(None) => {
                         // 兼容端点可能不发 terminal 事件直接关流。
-                        if !st.finished && (!st.text.is_empty() || !st.tool_calls.is_empty()) {
+                        if !st.finished
+                            && (st.messages.items.iter().any(|msg| !msg.text.is_empty())
+                                || !st.tool_calls.is_empty())
+                        {
                             st.finish(None);
                             continue;
                         }
@@ -1159,6 +1295,23 @@ mod tests {
         );
         // gpt-5 rejects custom temperature.
         assert!(body.get("temperature").is_none());
+    }
+
+    #[test]
+    fn gpt5_responses_keep_selected_effort_only_when_thinking_is_enabled() {
+        let provider = OpenAIResponsesProvider::new("key".into(), "gpt-5.3-codex".into(), None);
+        for effort in ["xhigh", "high", "medium", "low"] {
+            let mut options = ChatOptions {
+                enable_thinking: true,
+                reasoning_effort: Some(effort.into()),
+                ..ChatOptions::default()
+            };
+            let body = provider.request_body(None, &[], &[], &options);
+            assert_eq!(body["reasoning"], json!({"effort":effort}));
+            options.enable_thinking = false;
+            let disabled = provider.request_body(None, &[], &[], &options);
+            assert!(disabled.get("reasoning").is_none());
+        }
     }
 
     #[test]
@@ -1610,6 +1763,182 @@ mod tests {
         assert_eq!(usage.cache_read_tokens, 3);
         assert!(stream.next().await.is_none());
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn responses_phase_round_trips_each_message_in_a_tool_turn() {
+        let (assistant, _) = completion_from_events(&[(
+            "response.completed",
+            r#"{"response":{"output":[{"type":"message","phase":"commentary","content":[{"type":"output_text","text":"Checking."}]},{"type":"message","phase":"final_answer","content":[{"type":"output_text","text":"Ready."}]},{"type":"function_call","call_id":"a","name":"read_file","arguments":"{}"}]}}"#,
+        )]).await;
+        let history = [
+            LlmMessage::text(LlmRole::User, "work"),
+            assistant,
+            LlmMessage {
+                role: LlmRole::User,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "a".into(),
+                    content: "result".into(),
+                    is_error: false,
+                }],
+            },
+        ];
+        assert!(!history[1].is_openai_commentary());
+        assert_eq!(history[1].text_view(), "Checking.Ready.");
+        let input = to_wire_input(&history, true);
+        assert_eq!(
+            input[1],
+            json!({"role":"assistant","content":"Checking.","phase":"commentary"})
+        );
+        assert_eq!(
+            input[2],
+            json!({"role":"assistant","content":"Ready.","phase":"final_answer"})
+        );
+        assert_eq!(input[3]["call_id"], "a");
+        assert_eq!(input[4]["output"], "result");
+        for index in [0, 3, 4] {
+            assert!(input[index].get("phase").is_none());
+        }
+        assert!(!serde_json::to_string(&history).unwrap().contains("phase"));
+    }
+
+    #[tokio::test]
+    async fn responses_phase_survives_streamed_message_and_empty_completed_output() {
+        let (assistant, _) = completion_from_events(&[
+            ("response.output_item.added", r#"{"output_index":0,"item":{"type":"message","id":"msg_a","phase":"commentary","content":[{"type":"output_text","text":"Checking."}]}}"#),
+            ("response.output_text.delta", r#"{"output_index":0,"item_id":"msg_a","delta":"Checking."}"#),
+            ("response.output_item.done", r#"{"output_index":0,"item":{"type":"message","id":"msg_a","content":[{"type":"output_text","text":"Checking."}]}}"#),
+            ("response.completed", r#"{"response":{}}"#),
+        ]).await;
+        assert!(assistant.is_openai_commentary());
+        assert_eq!(assistant.text_view(), "Checking.");
+        let input = to_wire_input(&[assistant], false);
+        assert_eq!(
+            input,
+            [json!({"role":"assistant","content":"Checking.","phase":"commentary"})]
+        );
+    }
+
+    #[tokio::test]
+    async fn responses_phase_keeps_anonymous_message_boundaries() {
+        let (assistant, _) = completion_from_events(&[
+            ("response.output_item.done", r#"{"item":{"type":"message","phase":"commentary","content":[{"type":"output_text","text":"A"}]}}"#),
+            ("response.output_item.done", r#"{"item":{"type":"message","phase":"final_answer","content":[{"type":"output_text","text":"B"}]}}"#),
+            ("response.completed", r#"{"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"A"}]},{"type":"message","content":[{"type":"output_text","text":"B"}]}]}}"#),
+        ]).await;
+        let input = to_wire_input(&[assistant], false);
+        assert_eq!(
+            input,
+            [
+                json!({"role":"assistant","content":"A","phase":"commentary"}),
+                json!({"role":"assistant","content":"B","phase":"final_answer"}),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn responses_phase_is_never_inferred_or_copied_to_another_message() {
+        let (assistant, _) = completion_from_events(&[(
+            "response.completed",
+            r#"{"response":{"output":[{"type":"message","phase":"commentary","content":[{"type":"output_text","text":"A"}]},{"type":"message","phase":"bogus","content":[{"type":"output_text","text":"B"}]},{"type":"message","content":[{"type":"output_text","text":"C"}]}]}}"#,
+        )]).await;
+        assert!(!assistant.is_openai_commentary());
+        let input = to_wire_input(&[assistant], false);
+        assert_eq!(input[0]["phase"], "commentary");
+        for index in [1, 2] {
+            assert!(input[index].get("phase").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_calls_without_item_ids_keep_distinct_names_and_arguments() {
+        let (message, _) = completion_from_events(&[(
+            "response.completed",
+            r#"{"response":{"output":[{"type":"function_call","call_id":"z","name":"write_file","arguments":{"path":"a"}},{"type":"function_call","call_id":"a","name":"read_file","arguments":{"path":"b"}}]}}"#,
+        )]).await;
+        assert_eq!(
+            message.tool_uses(),
+            vec![
+                ("z".into(), "write_file".into(), json!({"path":"a"})),
+                ("a".into(), "read_file".into(), json!({"path":"b"})),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn responses_use_output_indices_not_item_ids_or_arrival_order() {
+        let (message, _) = completion_from_events(&[
+            ("response.output_item.added", r#"{"output_index":2,"item":{"type":"function_call","id":"fc_a","call_id":"second","name":"read_file"}}"#),
+            ("response.output_item.added", r#"{"output_index":1,"item":{"type":"function_call","id":"fc_z","call_id":"first","name":"write_file"}}"#),
+            ("response.function_call_arguments.done", r#"{"output_index":1,"arguments":{"path":"a"}}"#),
+            ("response.function_call_arguments.done", r#"{"output_index":2,"arguments":{"path":"b"}}"#),
+            ("response.completed", r#"{"response":{}}"#),
+        ]).await;
+        assert_eq!(
+            message.tool_uses(),
+            vec![
+                ("first".into(), "write_file".into(), json!({"path":"a"})),
+                ("second".into(), "read_file".into(), json!({"path":"b"})),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn responses_keep_final_output_order_without_repeating_streamed_calls() {
+        let (message, _) = completion_from_events(&[
+            ("response.output_item.added", r#"{"item":{"type":"function_call","id":"fc_a","call_id":"second","name":"read_file"}}"#),
+            ("response.completed", r#"{"response":{"output":[{"type":"function_call","id":"fc_z","call_id":"first","name":"write_file","arguments":{"path":"a"}},{"type":"function_call","id":"fc_changed","call_id":"second","name":"read_file","arguments":{"path":"b"}}]}}"#),
+        ]).await;
+        assert_eq!(
+            message.tool_uses(),
+            vec![
+                ("first".into(), "write_file".into(), json!({"path":"a"})),
+                ("second".into(), "read_file".into(), json!({"path":"b"})),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn incomplete_responses_preserve_content_filter_reason() {
+        let (_, reason) = completion_from_events(&[(
+            "response.incomplete",
+            r#"{"response":{"incomplete_details":{"reason":"content_filter"}}}"#,
+        )])
+        .await;
+        assert_eq!(reason, "content_filter");
+    }
+
+    async fn completion_from_events(
+        events: &'static [(&'static str, &'static str)],
+    ) -> (LlmMessage, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut socket).await;
+            write_sse(&mut socket, events).await;
+        });
+        let provider = OpenAIResponsesProvider::new(
+            "test-key".into(),
+            "compatible-model".into(),
+            Some(format!("http://{address}/v1")),
+        );
+        let mut stream = provider
+            .chat_stream(None, vec![], vec![], 8192, ChatOptions::default())
+            .await
+            .unwrap();
+        let result = loop {
+            if let StreamChunk::Completed {
+                assistant,
+                stop_reason,
+                ..
+            } = stream.next().await.unwrap().unwrap()
+            {
+                break (assistant, stop_reason);
+            }
+        };
+        server.await.unwrap();
+        result
     }
 
     #[tokio::test]

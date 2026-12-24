@@ -296,7 +296,9 @@ fn redact_message(mask: &mut Redactor, message: &mut LlmMessage) {
                     };
                 }
             }
-            ContentBlock::RedactedThinking { .. } | ContentBlock::OpenAiResponseId { .. } => {}
+            ContentBlock::RedactedThinking { .. }
+            | ContentBlock::OpenAiMessagePhase { .. }
+            | ContentBlock::OpenAiResponseId { .. } => {}
         }
         true
     });

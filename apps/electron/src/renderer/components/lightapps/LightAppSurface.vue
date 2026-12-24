@@ -28,6 +28,13 @@ const actionIndex = ref(0)
 const action = computed(() => definition.value?.actions?.[actionIndex.value])
 const output = ref('')
 const executing = ref(false)
+// A pending write may still commit after the user switches action or edits
+// its JSON. Invalidate the displayed result, not the request or its busy lock.
+let draftRevision = 0
+watch([actionIndex, inputText], () => {
+  ++draftRevision
+  output.value = ''
+}, { flush: 'sync' })
 const filePicker = ref<HTMLInputElement>()
 let port: MessagePort | undefined
 let sequence = 0
@@ -170,12 +177,14 @@ async function invoke () {
   const current = action.value
   if (!current || executing.value) return
   const token = sequence
+  const revision = draftRevision
   executing.value = true
+  output.value = ''
   try {
     const { result } = await api.invoke(props.appId, current.name, JSON.parse(inputText.value), definition.value?.version)
-    if (token === sequence) output.value = JSON.stringify(result, null, 2)
+    if (token === sequence && revision === draftRevision) output.value = JSON.stringify(result, null, 2)
   } catch (e) {
-    if (token === sequence) output.value = String(e)
+    if (token === sequence && revision === draftRevision) output.value = String(e)
   } finally { if (token === sequence) executing.value = false }
 }
 watch(() => props.appId, load)

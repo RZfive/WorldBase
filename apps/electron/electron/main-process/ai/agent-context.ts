@@ -4,7 +4,7 @@ import type { AIConfigInput } from '../../../src/main/ai-harness/types.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentMemoryScope, ChannelBinding, MemoryEmbeddingRuntimeConfig } from '../../../src/shared/agent-workspace-types.js'
 import { t } from '../../../src/main/i18n/main-i18n.js'
 import { runModelCalibration } from './model-calibration.js'
-import { clampReasoningEffort } from '../../../src/main/settings/provider-model-service.js'
+import { clampReasoningEffort, resolveModelStrength, type ReasoningCapabilityFields } from '../../../src/shared/reasoning-effort.js'
 import { mainState } from '../state.js'
 import { broadcastToAppWindows } from '../windows.js'
 import { getLastUserMessageText } from '../chat-message-utils.js'
@@ -152,7 +152,7 @@ export function applyActiveProviderToAiEngine (): AIProvidersConfig {
     imageGeneration: active?.activeModel ? active.modelCapabilities?.[active.activeModel]?.imageGeneration === true : false,
     imageEditing: active?.activeModel ? active.modelCapabilities?.[active.activeModel]?.imageEditing === true : false,
     enableThinking: active?.enableThinking ?? false,
-    reasoningEffort: active?.modelCapabilities?.[active.activeModel]?.reasoningEffort ?? 'medium',
+    reasoningEffort: resolveRequestEffort(active?.modelCapabilities?.[active.activeModel]),
     temperature: active?.temperature,
     contextWindow: active?.activeModel ? active.modelContextWindows?.[active.activeModel] : undefined
   }
@@ -179,19 +179,12 @@ export async function publishCalibratedProviders (config: AIProvidersConfig): Pr
   }
 }
 
-/**
- * Clamp domain for a model's reasoning effort: the user's multi-picked allowed
- * levels (settings UI) intersected with the gateway-declared set; absent picks
- * fall back to the declared set. An empty intersection falls back to declared
- * so requests never leave what the gateway accepts.
- */
-function effortClampDomain (caps?: { reasoningEfforts?: string[]; allowedReasoningEfforts?: string[] }): string[] | undefined {
-  const declared = caps?.reasoningEfforts
-  const allowed = caps?.allowedReasoningEfforts
-  if (!allowed?.length) return declared
-  if (!declared?.length) return allowed
-  const intersected = allowed.filter(level => declared.includes(level))
-  return intersected.length > 0 ? intersected : declared
+function resolveRequestEffort (caps?: ReasoningCapabilityFields, requested?: string) {
+  // Use the composer's model and gateway defaults only when no session or
+  // agent overrides them. Persistent reasoning has its own opt-in flag.
+  const { active, levels } = resolveModelStrength(caps, { current: 'medium' })
+  const effort = requested && requested !== 'persistent' ? clampReasoningEffort(requested, levels) : active
+  return effort as NonNullable<AIConfigInput['reasoningEffort']>
 }
 
 // Gateways may declare fixed effort names beyond the standard chat presets.
@@ -207,10 +200,6 @@ export function resolveProviderConfig (requestedProviderId?: string, requestedMo
   const resolvedModel = requestedModelId && models.includes(requestedModelId)
     ? requestedModelId
     : models.includes(provider.activeModel) ? provider.activeModel : models[0]
-  // Callers without an explicit session/agent strength fall back to the
-  // model's own configured default, then the system default.
-  const effectiveReasoningEffort = reasoningEffort ??
-    provider.modelCapabilities?.[resolvedModel]?.reasoningEffort ?? 'medium'
 
   return {
     apiKey: provider.apiKey,
@@ -223,10 +212,7 @@ export function resolveProviderConfig (requestedProviderId?: string, requestedMo
     imageGeneration: provider.modelCapabilities?.[resolvedModel]?.imageGeneration === true,
     imageEditing: provider.modelCapabilities?.[resolvedModel]?.imageEditing === true,
     enableThinking: provider.enableThinking ?? false,
-    reasoningEffort: clampReasoningEffort(
-      effectiveReasoningEffort,
-      effortClampDomain(provider.modelCapabilities?.[resolvedModel])
-    ) as NonNullable<AIConfigInput['reasoningEffort']>,
+    reasoningEffort: resolveRequestEffort(provider.modelCapabilities?.[resolvedModel], reasoningEffort),
     temperature: requestedTemperature ?? provider.temperature,
     contextWindow: provider.modelContextWindows?.[resolvedModel]
   }
@@ -259,7 +245,7 @@ export function resolveAgentRuntimeContext (input: {
   if (agentId && !agent) throw new Error(t('mainDialog.groupProgressAgentNotFound', { id: agentId }))
   if (input.groupId && !group) throw new Error(t('mainDialog.roomNotFound'))
   const effectiveTargetProjectId = input.requestedTargetProjectId ?? channelBinding?.targetProjectId ?? null
-  const effectiveReasoningStrength = input.requestedReasoningStrength || agent?.reasoningStrength || 'medium'
+  const effectiveReasoningStrength = input.requestedReasoningStrength || agent?.reasoningStrength
   const providerId = input.requestedProviderId || agent?.providerId
   const providerConfig = resolveProviderConfig(
     providerId,

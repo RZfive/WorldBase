@@ -510,7 +510,7 @@ fn render_source_message(output: &mut String, message: &LlmMessage) {
             | ContentBlock::OpenAiReasoning { .. } => {
                 output.push_str("[provider-private reasoning omitted]")
             }
-            ContentBlock::OpenAiResponseId { .. } => {}
+            ContentBlock::OpenAiMessagePhase { .. } | ContentBlock::OpenAiResponseId { .. } => {}
             ContentBlock::ToolUse {
                 id, name, input, ..
             } => {
@@ -739,9 +739,8 @@ pub fn heuristic_track_b_update(
             }
         }
     }
-    if let Some(dead_end) = negative_hypothesis(tool, content) {
-        update = update.with_dead_end(dead_end);
-    }
+    // A successful read can contain e.g. "not found" in a log, source
+    // file or test fixture. Only an actual error establishes a dead end.
     update
 }
 

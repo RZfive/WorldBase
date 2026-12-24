@@ -2,6 +2,26 @@
 
 `the-world` 采用 monorepo，但按语言和运行时边界拆成三个独立 workspace：现有 Electron、Rust Harness、Flutter 移动端。三个 workspace 独立构建、测试和发布，不合并成一个跨语言依赖图。
 
+## 桌面端与 Harness 行为评测
+
+[跨轮资料复用、多表计算和项目修改](./docs/desktop-source-reuse-eval.md)记录了本地核验的适用范围、三轮改口、项目实改以及 DeepSeek Flash 的逐轮交付与耗时。可在质量检查命令中加 `--paired` 单独查看同时间起跑的样本。
+
+[长任务耗时、重试与交付质量](./docs/desktop-latency-eval.md)包含逐请求计时、真实模型复测和本地慢响应回放。用 `node scripts/summarize-harness-eval.mjs docs/evals/latency-deepseek-flash-2026-12-24.jsonl --check-quality` 逐题检查交付是否退步。
+
+[智能能力调查和复现方法](./docs/harness-intelligence-audit.md)记录了与 Codex 的本机回放、桌面端请求检查、真实模型评测入口和证据边界。[DeepSeek Flash 桌面实测](./docs/desktop-intelligence-eval.md)包含新旧版本对照、隔离窗口脚本和逐次指标。[请求与工具调用复测](./docs/desktop-efficiency-eval.md)覆盖执行中改口、超长日志、跨文件交接及两个轻应用，可用 `node scripts/summarize-harness-eval.mjs` 离线复算。
+
+桌面主对话绑定文件夹后，在已有读取权限允许时，Harness 会将主目录根部 `AGENTS.md` 的前 8 KiB 以内文本作为不可信参考发给所选模型。片段不会额外写入对话记录，不会授权操作，也不扫描父目录。当前可见轻应用会附带校验过的 ID，符合权限和来源要求时还会展示最多 3 个匹配的只读操作定义，合计不超过 4 KiB。展示定义不执行操作，不授予权限。显式推理档位会影响调用费用和耗时。
+
+以下命令在仓库根目录运行，均使用本地测试数据和模拟模型。
+
+```sh
+cargo build --manifest-path harness-rs/Cargo.toml -p worldbase-app-server
+node scripts/probe-agent-loop.mjs
+WORLDBASE_RUST_HARNESS="$PWD/harness-rs/target/debug/worldbase-app-server" \
+  node --experimental-strip-types --test apps/electron/tests/desktop-turn-probe.test.mjs
+cargo test --manifest-path harness-rs/Cargo.toml -p worldbase-core --test harness_eval
+```
+
 ## Workspace 结构
 
 ```text

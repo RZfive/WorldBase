@@ -281,25 +281,36 @@ pub(crate) fn resolve_reasoning_effort(
             _ => None,
         };
     }
-    let normalized =
-        if is_openai_provider(base_url, model) && model.to_ascii_lowercase().starts_with("gpt-5") {
-            match effort {
-                // gpt-5 has no `none`; "off" is expressed by omitting the field.
-                "none" => return None,
-                "low" => "minimal",
-                "medium" => "low",
-                "high" => "medium",
-                "xhigh" | "max" | "ultra" => "high",
-                "minimal" => "minimal",
-                _ => return None,
-            }
-        } else {
-            match effort {
-                "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "ultra" => effort,
-                "max" => "high",
-                _ => return None,
-            }
-        };
+    let model = model.to_ascii_lowercase();
+    let normalized = if is_openai_provider(base_url, &model) && model.starts_with("gpt-5") {
+        // The host already clamps to the model's advertised levels. Keep the
+        // previous low default only for callers that supplied no selection.
+        // Match dated snapshots as well as the base model identifiers.
+        // Omitting "none" can enable reasoning on models such as GPT-5.5.
+        let alias = model
+            .split_once("-20")
+            .map_or(model.as_str(), |(name, _)| name);
+        let supports_none = matches!(
+            alias,
+            "gpt-5.1" | "gpt-5.2" | "gpt-5.4" | "gpt-5.4-mini" | "gpt-5.4-nano" | "gpt-5.5"
+        );
+        let legacy_ceiling =
+            matches!(alias.split('-').nth(1), Some("5" | "5.1")) && alias != "gpt-5.1-codex-max";
+        match options.reasoning_effort.as_deref() {
+            None => "low",
+            Some("none") if supports_none => "none",
+            Some("xhigh") if legacy_ceiling => "high",
+            Some("minimal" | "low" | "medium" | "high" | "xhigh") => effort,
+            Some("max" | "ultra") => "high",
+            _ => return None,
+        }
+    } else {
+        match effort {
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "ultra" => effort,
+            "max" => "high",
+            _ => return None,
+        }
+    };
     Some(normalized.to_string())
 }
 
@@ -399,6 +410,7 @@ impl OpenAIProvider {
                             ContentBlock::Thinking { .. }
                             | ContentBlock::RedactedThinking { .. }
                             | ContentBlock::OpenAiReasoning { .. }
+                            | ContentBlock::OpenAiMessagePhase { .. }
                             | ContentBlock::OpenAiResponseId { .. } => {}
                             ContentBlock::ToolResult { .. } => tool_results.push(b),
                             ContentBlock::ToolUse { .. } => {}
@@ -897,8 +909,76 @@ mod tests {
                 ..ChatOptions::default()
             },
         );
-        assert_eq!(enabled["reasoning_effort"], "medium");
+        assert_eq!(enabled["reasoning_effort"], "high");
         assert!(enabled.get("temperature").is_none());
+    }
+
+    #[test]
+    fn gpt5_chat_preserves_selected_effort_and_legacy_unspecified_default() {
+        for (model, selected, expected) in [
+            ("gpt-5.4", Some("low"), "low"),
+            ("gpt-5.4", Some("medium"), "medium"),
+            ("gpt-5.4-2026-03-05", Some("xhigh"), "xhigh"),
+            ("gpt-5.1", Some("xhigh"), "high"),
+            ("gpt-5.1-codex-max", Some("xhigh"), "xhigh"),
+            ("gpt-5", Some("minimal"), "minimal"),
+            ("gpt-5", Some("xhigh"), "high"),
+            ("gpt-5.4", None, "low"),
+        ] {
+            let provider = OpenAIProvider::new("key".into(), model.into(), None);
+            let options = ChatOptions {
+                enable_thinking: true,
+                reasoning_effort: selected.map(str::to_owned),
+                ..ChatOptions::default()
+            };
+            let body = provider.request_body(None, &[], &[], &options);
+            assert_eq!(body["reasoning_effort"], expected, "{model} {selected:?}");
+        }
+    }
+
+    #[test]
+    fn explicit_none_is_distinct_from_a_model_default() {
+        for (model, expected) in [
+            ("gpt-5.5-2026-04-23", Some("none")),
+            ("gpt-5.4", Some("none")),
+            ("gpt-5", None),
+            ("gpt-5.3-codex", None),
+        ] {
+            let provider = OpenAIProvider::new("key".into(), model.into(), None);
+            let mut options = ChatOptions {
+                enable_thinking: true,
+                reasoning_effort: Some("none".into()),
+                ..ChatOptions::default()
+            };
+            let body = provider.request_body(None, &[], &[], &options);
+            assert_eq!(body["reasoning_effort"].as_str(), expected, "{model}");
+            options.enable_thinking = false;
+            let disabled = provider.request_body(None, &[], &[], &options);
+            assert!(disabled.get("reasoning_effort").is_none());
+        }
+    }
+
+    #[test]
+    fn chat_preserves_finish_reason_across_usage_only_chunk() {
+        for reason in ["length", "content_filter", "tool_calls", "stop"] {
+            let mut state = ChatCompletionsState::default();
+            let events = format!(
+                "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"delta":{},"finish_reason":reason}]}),
+                json!({"choices":[],"usage":{"completion_tokens":42}}),
+            );
+            for event in SseParser::new().feed(events.as_bytes()).unwrap() {
+                state.on_event(&event);
+            }
+            let StreamChunk::Completed {
+                stop_reason, usage, ..
+            } = state.queue.pop_front().unwrap().unwrap()
+            else {
+                panic!("expected completion");
+            };
+            assert_eq!(stop_reason, reason);
+            assert_eq!(usage.output_tokens, 42);
+        }
     }
 
     #[test]
@@ -1626,7 +1706,10 @@ impl Provider for OpenAIProvider {
         )
         .await?;
 
-        let bytes: crate::http::ByteStream = Box::pin(resp.bytes_stream());
+        let bytes: crate::http::ByteStream = Box::pin(futures::StreamExt::inspect(
+            resp.bytes_stream(),
+            crate::latency::first_byte(),
+        ));
         let state = ChatCompletionsState::new(replays_reasoning_content(&self.model));
         let stream = futures::stream::unfold(
             (bytes, SseParser::new(), state),
@@ -1644,7 +1727,10 @@ impl Provider for OpenAIProvider {
                             return Some((Err(error), (bytes, parser, state)));
                         }
                         Ok(None) => {
-                            if !state.text.is_empty() || !state.tool_calls.is_empty() {
+                            if state.finish_reason.is_some()
+                                || !state.text.is_empty()
+                                || !state.tool_calls.is_empty()
+                            {
                                 state.finish();
                                 continue;
                             }
@@ -1680,6 +1766,7 @@ impl Provider for OpenAIProvider {
 #[derive(Default)]
 struct ChatCompletionsState {
     identity: super::sse::ResponseIdentity,
+    finish_reason: Option<String>,
     text: String,
     reasoning: Option<String>,
     tool_calls: BTreeMap<usize, (String, String, String)>, // index → (id, name, args_acc)
@@ -1738,7 +1825,7 @@ impl ChatCompletionsState {
         }
         blocks.extend(tool_blocks);
         self.queue.push_back(Ok(StreamChunk::Completed {
-            stop_reason: "stop".into(),
+            stop_reason: self.finish_reason.take().unwrap_or_else(|| "stop".into()),
             assistant: LlmMessage {
                 role: LlmRole::Assistant,
                 content: blocks,
@@ -1790,7 +1877,12 @@ impl ChatCompletionsState {
                 .as_u64()
                 .unwrap_or(self.cache_read_tokens);
         }
-        let delta = &payload["choices"][0]["delta"];
+        // A usage-only chunk with empty choices can follow the final delta.
+        let choice = &payload["choices"][0];
+        if let Some(reason) = choice["finish_reason"].as_str().filter(|s| !s.is_empty()) {
+            self.finish_reason = Some(reason.to_owned());
+        }
+        let delta = &choice["delta"];
         if let Some(t) = delta["content"].as_str() {
             if !t.is_empty() {
                 self.text.push_str(t);

@@ -157,6 +157,16 @@ test('live surface snapshots contain only bounded current data and the tool tab_
   })
 })
 
+test('a light app surface is a validated ID only and cannot override an embedded page or terminal', () => {
+  const surface = id => activeSurfaceContext(undefined, undefined, undefined, id)
+  for (const id of ['app_A-8', 'a'.repeat(64)]) assert.deepEqual(surface(id), { lightAppId: id })
+  for (const id of ['', 'a'.repeat(65), 'a/b', 'a\nb', ' a', 1, { appId: 'app' }]) assert.equal(surface(id), undefined)
+  const code = { filePath: 'background.ts' }
+  assert.deepEqual(activeSurfaceContext(undefined, undefined, code, 'app'), { lightAppId: 'app' })
+  assert.equal(activeSurfaceContext({ kind: 'browser' }, undefined, undefined, 'app').lightAppId, undefined)
+  assert.equal(activeSurfaceContext(undefined, { cwd: '/work' }, undefined, 'app').lightAppId, undefined)
+})
+
 test('chat and bot policies keep built-in page tools ahead of chrome/playwright MCP', async () => {
   const source = await readText(WINDOWS_PATH)
   const activePagePolicy = sliceBetween(await readText(AGENT_RS_PATH), 'fn web_tools_prompt', 'fn computer_use_prompt')

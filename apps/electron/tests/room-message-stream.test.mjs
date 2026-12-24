@@ -71,9 +71,11 @@ function createStreamFixture (context, groupId = 'room', surfaces = {}) {
   })
   const options = {
     t: key => key,
+    mainThread: surfaces.sideChat ? ref([]) : undefined,
+    isWorkspaceVisible: () => surfaces.visible !== false && workspaceStore.visible.value,
     getActivePageContext: () => surfaces.page ?? null,
     getActiveTerminalContext: () => surfaces.terminal ?? null,
-    getActiveCodeContext: () => null,
+    getActiveCodeContext: () => surfaces.code ?? null,
     messages,
     currentConversationId,
     targetProjectId: ref(null),
@@ -168,6 +170,104 @@ function openDocument (id) {
   workspaceStore.visible.value = true
 }
 
+test('the submitted visible document wins over the tab limit and late focus changes', async context => {
+  const chat = createStreamFixture(context, '')
+  context.after(resetWorkspaceState)
+  openDocument('report')
+  const background = Array.from({ length: 22 }, (_, i) => ({
+    id: 'tab-' + i, kind: 'document', state: { filePath: '/old-' + i + '.pdf' }
+  }))
+  workspaceStore.tabs.value.unshift(...background)
+  window.electronAPI.listDocuments = async () => [{ id: 'report-id', filePath: '/report.pdf', fileType: 'pdf', selectionCount: 0 }]
+  const permission = Promise.withResolvers()
+  chat.computerUseEnabled.value = true
+  chat.computer.verify = () => permission.promise
+  const pending = chat.sendDraft('总结这份文档')
+  workspaceStore.activeTabId.value = 'tab-0'
+  permission.resolve(true)
+  const turn = await pending
+  const prompt = turn.outgoing[0].content
+  assert.match(prompt, /\[active\] name: report\.pdf.*artifact_id: report-id/)
+  assert.equal(prompt.match(/^- .*artifact_id:/gm).length, 20)
+  assert.doesNotMatch(prompt, /\[active\] name: old-/)
+  assert.equal(workspaceStore.tabs.value[0].id, 'tab-0')
+  turn.resolve()
+  await turn.finished
+  workspaceStore.visible.value = false
+  const hidden = await chat.sendDraft('接着说')
+  const hiddenPrompt = hidden.outgoing.find(msg => msg.content.includes('Document workspace context')).content
+  assert.doesNotMatch(hiddenPrompt, /\[active\]/)
+  assert.match(hiddenPrompt, /No document tab is visible in the foreground/)
+  assert.doesNotMatch(hiddenPrompt, /before checking this context and the document tools/)
+  hidden.resolve()
+  await hidden.finished
+})
+
+function openLightApp (appId) {
+  workspaceStore.tabs.value = [
+    { id: 'background', kind: 'lightapp', state: { appId: 'hidden_app' } },
+    { id: 'front', kind: 'lightapp', title: 'private-title', state: {
+      appId, context: { filePath: 'private-path' }, state: 'private-state', html: 'private-source'
+    } }
+  ]
+  workspaceStore.activeTabId.value = 'front'
+  workspaceStore.visible.value = true
+}
+
+test('a direct turn binds just the active light app ID at submit, before asynchronous preparation', async context => {
+  const chat = createStreamFixture(context, '', { code: { filePath: 'private-code' } })
+  context.after(resetWorkspaceState)
+  openLightApp('translator_A-4')
+  const permission = Promise.withResolvers()
+  chat.computerUseEnabled.value = true
+  chat.computer.verify = () => permission.promise
+  const pending = chat.sendDraft('修改这个轻应用')
+  workspaceStore.activeTabId.value = 'background'
+  permission.resolve(true)
+  const turn = await pending
+  assert.deepEqual(turn.options.slice(17), ['修改这个轻应用', undefined, 'translator_A-4'])
+  assert.deepEqual(turn.outgoing, [{ role: 'user', content: '修改这个轻应用' }])
+  assert.doesNotMatch(JSON.stringify(turn.options), /hidden_app|private-/)
+  turn.resolve()
+  await turn.finished
+  assert.doesNotMatch(JSON.stringify(chat.saves), /translator_A-4|hidden_app|private-/)
+})
+
+test('hidden workspaces, other tabs and embedded pages do not supply a background light app or code selection', async context => {
+  const surfaces = { code: { filePath: 'selected.ts' } }
+  const chat = createStreamFixture(context, '', surfaces)
+  context.after(resetWorkspaceState)
+  openLightApp('active_app')
+  for (const mode of ['collapsed', 'hidden', 'browser', 'embedded', 'invalid', 'folder']) {
+    surfaces.visible = mode !== 'hidden'
+    surfaces.page = mode === 'embedded' ? { appId: 'embedded', title: 'foreground' } : null
+    workspaceStore.visible.value = mode !== 'collapsed'
+    workspaceStore.tabs.value[1].kind = ['browser', 'folder'].includes(mode) ? mode : 'lightapp'
+    workspaceStore.tabs.value[1].state.appId = mode === 'invalid' ? 'bad\nid' : 'active_app'
+    const turn = await chat.send()
+    assert.equal(turn.options[19], undefined, mode)
+    assert.deepEqual(turn.options[14], mode === 'folder' ? surfaces.code : undefined, mode)
+    assert.deepEqual(turn.options[9], surfaces.page ?? undefined, mode)
+    turn.resolve()
+    await turn.finished
+  }
+})
+
+for (const route of ['group', 'channel', 'side']) {
+  test(`${route} chats never receive the active light app`, async context => {
+    const chat = createStreamFixture(context, route === 'group' ? 'room' : '', { sideChat: route === 'side' })
+    context.after(resetWorkspaceState)
+    openLightApp('private-app')
+    if (route === 'channel') chat.options.selectedChannelBindingId.value = 'channel'
+    const turn = await chat.send()
+    assert.equal(turn.options[18], route === 'side' ? true : undefined)
+    assert.equal(turn.options[19], undefined)
+    assert.doesNotMatch(JSON.stringify([turn.options, turn.outgoing]), /private-app|private-title/)
+    turn.resolve()
+    await turn.finished
+  })
+}
+
 test('switching chats during document lookup keeps the original relay, assistant and tool context', async context => {
   const page = { appId: 'page-a', url: 'https://a.example' }
   const terminal = { sessionId: 'terminal-a', cwd: '/a' }
@@ -212,7 +312,9 @@ test('switching chats during document lookup keeps the original relay, assistant
   assert.equal(params[10], 0.1)
   assert.equal(params[13].sessionId, 'terminal-a')
   assert.equal(params[16], true)
-  assert.match(messages[0].content, /currently has a document tab open/)
+  // The foreground page/terminal takes precedence over a background document.
+  assert.match(messages[0].content, /bound from an earlier workspace state/)
+  assert.doesNotMatch(messages[0].content, /\[active\]/)
   assert.match(messages[0].content, /private-a\.pdf/)
   assert.equal(messages.at(-1).content, 'question-a')
   b.emit({ type: 'token', content: 'answer-b' })
@@ -246,9 +348,13 @@ test('a direct turn snapshots all workspace folders before navigation and retry 
   context.after(() => { resetWorkspaceState(); workspaceStore.folderAdditionalRoots.value = [] })
   applyFolderWorkspaceState({ rootPath: '/web', rootName: 'Web' })
   workspaceStore.folderAdditionalRoots.value = ['/api', '/shared']
+  const permission = Promise.withResolvers()
+  chat.computerUseEnabled.value = true
+  chat.computer.verify = () => permission.promise
   const sending = chat.send()
   applyFolderWorkspaceState({ rootPath: '/other', rootName: 'Other' })
   workspaceStore.folderAdditionalRoots.value = ['/unrelated']
+  permission.resolve(true)
   const first = await sending
   assert.deepEqual(first.options[11], { rootPath: '/web', additionalRoots: ['/api', '/shared'] })
   first.resolve()

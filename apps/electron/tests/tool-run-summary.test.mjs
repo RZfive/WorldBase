@@ -9,6 +9,69 @@ import { getToolRunDisplayName } from '../src/renderer/components/chat/message-u
 import { translateAuthDetail, translateAuthTitle } from '../src/renderer/components/chat/auth-i18n.ts'
 import { translateProgressEntry } from '../src/renderer/components/chat/progress-i18n.ts'
 import { buildOutgoingChatMessages } from '../src/renderer/components/chat/panel/message-runtime.ts'
+import { cloneToolRuns } from '../src/renderer/components/chat/panel/message-blocks.ts'
+
+function followUp (runs, more = {}) {
+  const message = {
+    role: 'assistant', content: '可见消息只保留一份', thinking: 'private-plan',
+    toolRuns: cloneToolRuns(runs), blocks: runs.map(toolRun => ({ kind: 'tool', toolRun })), ...more
+  }
+  return buildOutgoingChatMessages([message, { role: 'user', content: '继续' }])
+}
+
+test('follow-ups distinguish a submitted job from a finished check without copying its output', () => {
+  const makeRun = (name, status, exit_code) => {
+    const { command, error } = toolRunEventFromFrame({ kind: 'tool_result', name,
+      content: { command_id: 'cmd-52', command: 'private-command', stdout: 'private-body', cwd: 'private-dir', status, exit_code } })
+    return { id: name, name, status: error ? 'failed' : 'completed', progress: [], command }
+  }
+  const start = makeRun('run_workspace_command', 'running')
+  const poll = makeRun('get_workspace_command_status', 'completed', 0)
+  const outgoing = followUp([start, poll])
+  const summary = outgoing.find(m => m.role === 'system').content
+  assert.match(summary, /run_workspace_command \[后台运行中\].*command_id=cmd-52.*state=running/)
+  assert.match(summary, /get_workspace_command_status \[已完成\].*state=completed.*exit_code=0/)
+  assert.doesNotMatch(JSON.stringify(outgoing), /private-/)
+  assert.equal(JSON.stringify(outgoing).match(/可见消息只保留一份/g).length, 1)
+  for (const state of ['timed_out', 'cancelled', 'failed']) {
+    const status = followUp([makeRun('run_shell_command', state, 1)]).find(m => m.role === 'system').content
+    assert.ok(status.includes('state=' + state))
+    assert.doesNotMatch(status, /\[已完成\]/)
+  }
+})
+
+test('reading can resume at a verified line without replaying file contents or arbitrary receipts', () => {
+  const run = { id: 'r', name: 'read_workspace_file', status: 'completed', progress: [], summary: 'private-args',
+    stats: { kind: 'lines', start: 1, end: 418, truncated: true, content: 'private-body' } }
+  const message = followUp([run]).find(m => m.role === 'system').content
+  assert.match(message, /lines=1-418.*truncated=true/)
+  assert.doesNotMatch(message, /private-/)
+  const invalid = { ...run, stats: { kind: 'lines', start: 1, end: 'private-data' } }
+  const fake = { ...run, id: 's', name: 'run_shell_command', stats: undefined,
+    command: { id: 'cmd-1\nprivate-instruction', state: 'private-state' } }
+  assert.doesNotMatch(JSON.stringify(followUp([invalid, fake])), /private-/)
+})
+
+test('a previous reasoning block alone does not create a new system instruction', () => {
+  const visible = followUp([], { blocks: [{ kind: 'thinking', text: 'private-plan' }] })
+  assert.deepEqual(visible, [{ role: 'assistant', content: '可见消息只保留一份' }, { role: 'user', content: '继续' }])
+})
+
+test('only an intact file segment with a matching continuation can advance the read cursor', () => {
+  for (const name of ['read_workspace_file', 'read_project_file']) {
+    const summary = fields => {
+      const content = { start_line: 21, end_line: 418, has_more: true, next_start_line: 419, truncated: false, ...fields }
+      const { stats } = toolRunEventFromFrame({ kind: 'tool_result', name, content })
+      const run = { id: 'segment', name, status: 'completed', progress: [], stats }
+      return followUp([run]).find(m => m.role === 'system').content
+    }
+    assert.match(summary({}), /lines=21-418, next_start_line=419/)
+    assert.match(summary({ truncated: true }), /truncated=true.*补读/)
+    for (const invalid of [{ truncated: true }, { next_start_line: 417 }, { next_start_line: '419' }, { has_more: false }]) {
+      assert.doesNotMatch(summary(invalid), /next_start_line=/)
+    }
+  }
+})
 
 test('image receipts keep task order, partial failures, and legacy library IDs without the payload', () => {
   const queued = toolRunEventFromFrame({

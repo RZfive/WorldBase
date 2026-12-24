@@ -2125,20 +2125,30 @@ impl Tool for WorkspaceReadFileTool {
         "read_workspace_file"
     }
     fn description(&self) -> &str {
-        "Read a file from the selected folder workspace. Large files can be read in line-based segments via start_line / max_lines. Results are returned in cat -n format with absolute 1-based line numbers. Do not include line-number prefixes when editing."
+        "Read a selected workspace file with absolute 1-based line numbers. For a specific line N, set start_line=N and max_lines=1 or a small window. Continue with next_start_line when has_more is true. A truncated line is incomplete. Omit line-number prefixes when editing."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"start_line":{"type":"integer","description":"Start line number (1-based)."},"max_lines":{"type":"integer","description":"Maximum lines to read. Default 1000, maximum 2000."}},"required":["file_path"]})
+        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"start_line":{"type":"integer","minimum":1,"description":"First line to return, starting at 1."},"max_lines":{"type":"integer","minimum":1,"description":"Maximum lines to read. Default 1000 for large files, maximum 2000."}},"required":["file_path"]})
     }
     fn electron_native(&self) -> bool {
         true
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        const MAX_RETURN_CHARS: usize = 50_000;
-        const EDGE_RETURN_CHARS: usize = 25_000;
-        const DEFAULT_SEGMENT_LINES: usize = 1_000;
-        const MAX_SEGMENT_LINES: usize = 2_000;
-
+        const MAX_RETURN_BYTES: usize = 50_000;
+        // Leave room for metadata under the agent's 30,000-character inline
+        // limit. Count JSON escapes so a second truncation cannot break paging.
+        const CONTENT_BUDGET: usize = 30_000 - 512;
+        let positive = |name: &str, default: u64| -> Result<u64> {
+            let Some(value) = input.get(name) else {
+                return Ok(default);
+            };
+            value
+                .as_u64()
+                .or_else(|| value.as_str()?.trim().parse().ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| anyhow::anyhow!("{name} must be a positive integer."))
+        };
+        let start = positive("start_line", 1)?;
         let rel = normalize_workspace_path(require_str(&input, "file_path")?);
         anyhow::ensure!(!rel.is_empty(), "file_path is required");
         let (_, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
@@ -2148,119 +2158,170 @@ impl Tool for WorkspaceReadFileTool {
             !workspace_preview_extension_is_binary(&path),
             "Cannot preview binary file: {rel}"
         );
-        // Read at most the first 1 MiB, then refuse when the head looks binary.
-        let cap = metadata.len().min(WORKSPACE_PREVIEW_MAX_BYTES) as usize;
+        let size = metadata.len();
+        let default_max = if size > MAX_RETURN_BYTES as u64 {
+            1000
+        } else {
+            2000
+        };
+        let max_lines = positive("max_lines", default_max)?.min(2000);
+        let mut budget =
+            CONTENT_BUDGET.saturating_sub(serde_json::to_string(&rel)?.chars().count());
         let mut file = tokio::fs::File::open(&path).await?;
-        let mut buffer = vec![0u8; cap];
-        let mut read = 0usize;
-        while read < cap {
-            let chunk = file.read(&mut buffer[read..]).await?;
-            if chunk == 0 {
-                break;
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut line = Vec::new();
+        let mut content = String::new();
+        let mut truncated = false;
+        let mut line_too_long = false;
+        let mut page_full = false;
+        let mut offset = 0u64;
+        let mut seen = 0u64;
+        let mut end = 0u64;
+
+        // Scan from the beginning for absolute line numbers. Keep at most
+        // one bounded line, even when skipping a giant unterminated record.
+        // Never follow a growing log beyond its initial length.
+        while offset < size && (!page_full || size <= WORKSPACE_PREVIEW_MAX_BYTES) {
+            if services
+                .abort
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+            {
+                anyhow::bail!("Workspace file read cancelled.");
             }
-            read += chunk;
+            let n = (size - offset).min(buf.len() as u64) as usize;
+            file.read_exact(&mut buf[..n]).await?;
+            if offset == 0 {
+                anyhow::ensure!(
+                    !buf[..n.min(4096)].contains(&0),
+                    "Cannot preview binary file: {rel}"
+                );
+            }
+            for part in buf[..n].split_inclusive(|byte| *byte == b'\n') {
+                offset += part.len() as u64;
+                let raw = part.strip_suffix(b"\n").unwrap_or(part);
+                if !page_full && seen + 1 >= start {
+                    anyhow::ensure!(!raw.contains(&0), "Cannot preview binary file: {rel}");
+                    let take = raw.len().min(MAX_RETURN_BYTES - line.len());
+                    line.extend_from_slice(&raw[..take]);
+                    line_too_long |= take < raw.len();
+                }
+                if !part.ends_with(b"\n") && offset < size {
+                    continue;
+                }
+                seen += 1;
+                if page_full || seen < start {
+                    continue;
+                }
+                let numbered = format!("{seen:>6}\t{}", String::from_utf8_lossy(&line));
+                // The two JSON quotes also cover the escaped newline between rows.
+                let cost = serde_json::to_string(&numbered)?.chars().count();
+                if line_too_long
+                    || cost > budget
+                    || content.len() + numbered.len() + 1 > MAX_RETURN_BYTES
+                {
+                    if content.is_empty() {
+                        // A single oversized line cannot be paged by line number.
+                        // Even control characters use at most six JSON characters.
+                        content.extend(numbered.chars().take(budget.saturating_sub(64) / 6));
+                        content.push_str("...[line truncated]");
+                        end = seen;
+                        truncated = true;
+                    }
+                    page_full = true;
+                    continue;
+                }
+                if !content.is_empty() {
+                    content.push('\n');
+                }
+                content.push_str(&numbered);
+                budget -= cost;
+                end = seen;
+                line.clear();
+                page_full = end - start + 1 == max_lines;
+            }
         }
+
+        // Preserve exact totals for small files, but do not scan the remainder
+        // of a large log just to answer a narrow query.
+        let total_lines = (offset == size).then_some(seen);
         anyhow::ensure!(
-            !buffer[..read].iter().take(4096).any(|byte| *byte == 0),
-            "Cannot preview binary file: {rel}"
+            end != 0 || (size == 0 && input.get("start_line").is_none()),
+            "start_line {start} exceeds the {seen} lines in {rel}."
         );
-        let preview = String::from_utf8_lossy(&buffer[..read]).into_owned();
-        let preview_truncated = metadata.len() > WORKSPACE_PREVIEW_MAX_BYTES;
+        if size == 0 {
+            content = "(This file exists but is empty - 0 lines.)".into();
+        }
+        let has_more = offset < size || seen > end;
         services.mark_file_read(&path.canonicalize().unwrap_or(path.clone()));
-
-        let lines: Vec<&str> = if preview.is_empty() {
-            Vec::new()
-        } else {
-            preview.split('\n').collect()
-        };
-        if lines.is_empty() {
-            return Ok(json!({
-                "file_path": rel,
-                "content": "(This file exists but is empty - 0 lines.)",
-                "truncated": preview_truncated,
-                "total_chars": 0,
-                "total_lines": 0,
-                "start_line": 0,
-                "end_line": 0,
-                "has_more": false,
-                "next_start_line": Value::Null,
-            }));
-        }
-
-        let start = input
-            .get("start_line")
-            .and_then(Value::as_u64)
-            .filter(|value| *value > 0)
-            .unwrap_or(1) as usize;
-        let default_max = if preview.len() > MAX_RETURN_CHARS {
-            DEFAULT_SEGMENT_LINES
-        } else {
-            lines.len()
-        };
-        let max = input
-            .get("max_lines")
-            .and_then(Value::as_u64)
-            .filter(|value| *value > 0)
-            .map(|value| value as usize)
-            .unwrap_or(default_max)
-            .clamp(1, MAX_SEGMENT_LINES);
-        let from = (start - 1).min(lines.len() - 1);
-        let to = (from + max).min(lines.len());
-        let numbered_content = lines[from..to]
-            .iter()
-            .enumerate()
-            .map(|(i, line)| format!("{:>6}\t{}", from + i + 1, line))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let start_line_number = from + 1;
-        let end_line_number = to;
-        let has_more = to < lines.len() || preview_truncated;
-        let next_start_line = if has_more && to < lines.len() {
-            json!(to + 1)
-        } else {
-            Value::Null
-        };
-
-        if numbered_content.len() <= MAX_RETURN_CHARS {
-            return Ok(json!({
-                "file_path": rel,
-                "content": numbered_content,
-                "truncated": preview_truncated,
-                "total_chars": preview.len(),
-                "total_lines": lines.len(),
-                "start_line": start_line_number,
-                "end_line": end_line_number,
-                "has_more": has_more,
-                "next_start_line": next_start_line,
-            }));
-        }
-
-        let mut head_end = EDGE_RETURN_CHARS;
-        while head_end > 0 && !numbered_content.is_char_boundary(head_end) {
-            head_end -= 1;
-        }
-        let mut tail_start = numbered_content.len() - EDGE_RETURN_CHARS;
-        while tail_start < numbered_content.len() && !numbered_content.is_char_boundary(tail_start)
-        {
-            tail_start += 1;
-        }
-        let truncated_chars = numbered_content.len().saturating_sub(EDGE_RETURN_CHARS * 2);
         Ok(json!({
             "file_path": rel,
-            "content": format!(
-                "{}\n\n...[truncated {truncated_chars} characters within requested segment lines {start_line_number}-{end_line_number}; narrow the range with start_line / max_lines to read the middle]...\n\n{}",
-                &numbered_content[..head_end],
-                &numbered_content[tail_start..]
-            ),
-            "truncated": true,
-            "total_chars": preview.len(),
-            "total_lines": lines.len(),
-            "start_line": start_line_number,
-            "end_line": end_line_number,
+            "content": content,
+            "truncated": truncated,
+            "total_chars": size,
+            "total_lines": total_lines,
+            "start_line": if end == 0 { 0 } else { start },
+            "end_line": end,
             "has_more": has_more,
-            "next_start_line": next_start_line,
+            "next_start_line": has_more.then_some(end + 1),
         }))
     }
+}
+
+/// Compare only bytes already present in the diff. Never expose a concurrent
+/// writer's content or turn a failed post-write check into a retryable write error.
+async fn workspace_write_verified(root: &Path, path: &Path, result: &Value) -> bool {
+    let Some(expected) = result.get("after_content").and_then(Value::as_str) else {
+        return false;
+    };
+    workspace_bytes_match(root, path, expected).await
+}
+
+/// Compare an already authorized, bounded snapshot with the open file. No new
+/// contents are returned and this does not count as reading a target for edits.
+pub async fn workspace_bytes_match(root: &Path, path: &Path, expected: &str) -> bool {
+    if expected.len() > crate::work_file_guard::MAX_WRITE_DIFF_BYTES || expected.contains('\0') {
+        return false;
+    }
+    let Ok(meta) = tokio::fs::symlink_metadata(path).await else {
+        return false;
+    };
+    if !meta.is_file()
+        || meta.len() != expected.len() as u64
+        || !tokio::fs::canonicalize(path)
+            .await
+            .is_ok_and(|p| p.starts_with(root))
+    {
+        return false;
+    }
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    let Ok(file) = options.open(path).await else {
+        return false;
+    };
+    let Ok(opened) = file.metadata().await else {
+        return false;
+    };
+    if !opened.is_file() || opened.len() != meta.len() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.dev(), meta.ino()) != (opened.dev(), opened.ino()) {
+            return false;
+        }
+    }
+    let mut bytes = Vec::with_capacity(expected.len() + 1);
+    file.take(meta.len() + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .is_ok()
+        && bytes == expected.as_bytes()
 }
 
 pub struct WorkspaceWriteFileTool;
@@ -2270,10 +2331,10 @@ impl Tool for WorkspaceWriteFileTool {
         "write_workspace_file"
     }
     fn description(&self) -> &str {
-        "Create or rewrite a file in the selected folder workspace. Use targeted edit tools for small changes to existing files."
+        "Create or rewrite a workspace file. For a new file set create_only=true instead of reading it to test existence. Prefer targeted edits for existing files. On success, verified=true means disk bytes matched after_content. Check that content against the request and test code separately. If false, confirm the file before claiming success or retrying."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"content":{"type":"string","description":"Full file content"}},"required":["file_path","content"]})
+        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"content":{"type":"string","description":"Full file content"},"create_only":{"type":"boolean","description":"Fail without overwriting if the path already exists. Defaults to false."}},"required":["file_path","content"]})
     }
     fn permission(&self) -> &str {
         "allow"
@@ -2286,17 +2347,46 @@ impl Tool for WorkspaceWriteFileTool {
         let rel = normalize_workspace_path(require_str(&input, "file_path")?);
         anyhow::ensure!(!rel.is_empty(), "file_path is required");
         crate::work_file_guard::assert_direct_write_allowed(&rel)?;
-        let (_, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
-        let overwritten = path.is_file();
+        let create_only = match input.get("create_only") {
+            Some(Value::Bool(value)) => *value,
+            None => false,
+            _ => anyhow::bail!("create_only must be a boolean"),
+        };
+        let (root, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
+        let overwritten = !create_only && path.is_file();
         let before = if overwritten {
             tokio::fs::read_to_string(&path).await.ok()
         } else {
             None
         };
-        write_workspace_file_atomic(&path, &content).await?;
-        services.mark_file_read(&path.canonicalize().unwrap_or(path.clone()));
+        let content = if create_only {
+            let destination = path.clone();
+            tokio::task::spawn_blocking(move || -> Result<String> {
+                let parent = destination.parent().context("invalid workspace path")?;
+                std::fs::create_dir_all(parent)?;
+                let mut pending = tempfile::NamedTempFile::new_in(parent)?;
+                std::io::Write::write_all(&mut pending, content.as_bytes())?;
+                if let Err(error) = pending.persist_noclobber(destination) {
+                    if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                        anyhow::bail!("File already exists. No changes were made.");
+                    }
+                    return Err(error.error.into());
+                }
+                Ok(content)
+            })
+            .await??
+        } else {
+            write_workspace_file_atomic(&path, &content).await?;
+            content
+        };
+        if let Ok(tracked) = path.canonicalize() {
+            if tracked.starts_with(root) && !path.is_symlink() {
+                services.mark_file_read(&tracked);
+            }
+        }
         let mut result = json!({"success": true, "file_path": rel, "bytes_written": content.len(), "overwritten": overwritten});
         crate::work_file_guard::attach_write_diff(&mut result, &rel, before.as_deref(), &content);
+        result["verified"] = json!(workspace_write_verified(root, &path, &result).await);
         Ok(result)
     }
 }
@@ -2308,7 +2398,7 @@ impl Tool for WorkspaceEditFileTool {
         "edit_workspace_file"
     }
     fn description(&self) -> &str {
-        "Perform exact string replacements in a workspace file. This is preferred for targeted edits. You must read the file with read_workspace_file earlier in this session. old_string must match exactly and must not include line-number prefixes."
+        "For targeted edits, read the current file with read_workspace_file in this run first. Use a unique exact old_string without line numbers. One replacement can cover several changes on the same line. On success, verified=true means disk bytes matched after_content. Check that content against the request and test code separately. If false, confirm the file before claiming success or retrying."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"old_string":{"type":"string","description":"Exact text to replace. Must be unique unless replace_all is true."},"new_string":{"type":"string","description":"Replacement text."},"replace_all":{"type":"boolean","description":"Replace all occurrences instead of requiring a unique match."}},"required":["file_path","old_string","new_string"]})
@@ -2337,7 +2427,7 @@ impl Tool for WorkspaceEditFileTool {
             old != new,
             "old_string and new_string are identical - nothing to change."
         );
-        let (_, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
+        let (root, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
         let tracked_path = path.canonicalize().unwrap_or(path.clone());
         anyhow::ensure!(
             services.has_read_file(&tracked_path),
@@ -2368,6 +2458,7 @@ impl Tool for WorkspaceEditFileTool {
         services.mark_file_read(&tracked_path);
         let mut result = json!({"success": true, "file_path": rel, "replacements": if replace_all { occurrences } else { 1 }});
         crate::work_file_guard::attach_write_diff(&mut result, &rel, Some(&content), &updated);
+        result["verified"] = json!(workspace_write_verified(root, &path, &result).await);
         Ok(result)
     }
 }
@@ -9799,6 +9890,144 @@ mod workspace_native_parity_tests {
     }
 
     #[tokio::test]
+    async fn read_workspace_file_targets_lines_beyond_the_preview() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let path = temp.path().join("ws/dispatch.log");
+        let mut text = "skipped\n".repeat(140_000);
+        text.push_str("目标编号 ZP-629\nlast");
+        std::fs::write(&path, text).unwrap();
+        for (line, value, more) in [
+            (1, "skipped", true),
+            (140_001, "目标编号 ZP-629", true),
+            (140_002, "last", false),
+        ] {
+            let result = WorkspaceReadFileTool
+                .execute(
+                    json!({"file_path":"dispatch.log","start_line":line,"max_lines":1}),
+                    &service,
+                )
+                .await
+                .unwrap();
+            assert_eq!(result["content"], format!("{line:>6}\t{value}"));
+            assert_eq!(result["start_line"], line);
+            assert_eq!(result["end_line"], line);
+            assert_eq!(result["truncated"], false);
+            assert_eq!(result["has_more"], more);
+            assert_eq!(result["next_start_line"], json!(more.then_some(line + 1)));
+            assert_eq!(
+                result["total_lines"],
+                if line == 1 {
+                    json!(null)
+                } else {
+                    json!(140_002)
+                }
+            );
+        }
+        // The first byte of the target's multibyte character is the last
+        // byte in the first chunk. Neither the preceding nor next line leaks.
+        std::fs::write(&path, format!("{}\n界面\nnext", "X".repeat(65_534))).unwrap();
+        let result = WorkspaceReadFileTool
+            .execute(
+                json!({"file_path":"dispatch.log","start_line":"2","max_lines":"1"}),
+                &service,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["content"], "     2\t界面");
+        assert_eq!(result["total_lines"], 3);
+        assert_eq!(result["next_start_line"], 3);
+    }
+
+    #[tokio::test]
+    async fn read_workspace_file_rejects_invalid_or_missing_lines_without_unlocking_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let path = temp.path().join("ws/two.txt");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        for line in [
+            json!(3),
+            json!(u64::MAX),
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!("x"),
+        ] {
+            let error = WorkspaceReadFileTool
+                .execute(json!({"file_path":"two.txt","start_line":line}), &service)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("start_line"), "{error}");
+            assert!(!service.has_read_file(&path.canonicalize().unwrap()));
+        }
+    }
+
+    #[tokio::test]
+    async fn read_workspace_file_pages_without_gaps_or_broken_tool_json() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let line = "text\"\\\t".repeat(12);
+        std::fs::write(
+            temp.path().join("ws/data.txt"),
+            format!("{line}\n").repeat(900),
+        )
+        .unwrap();
+        let mut start = 1;
+        loop {
+            let page = WorkspaceReadFileTool
+                .execute(json!({"file_path":"data.txt","start_line":start}), &service)
+                .await
+                .unwrap();
+            assert!(page.to_string().chars().count() <= 30_000);
+            assert_eq!(page["truncated"], false);
+            let end = page["end_line"].as_u64().unwrap();
+            assert_eq!(
+                page["content"],
+                (start..=end)
+                    .map(|n| format!("{n:>6}\t{line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            if end == 900 {
+                assert_eq!(page["has_more"], false);
+                assert!(page["next_start_line"].is_null());
+                break;
+            }
+            assert!((start..900).contains(&end));
+            assert_eq!(page["has_more"], true);
+            start = page["next_start_line"].as_u64().unwrap();
+            assert_eq!(start, end + 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn read_workspace_file_bounds_giant_lines_and_keeps_the_binary_guard() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let path = temp.path().join("ws/huge.txt");
+        std::fs::write(&path, format!("{}\nneedle", "大".repeat(500_000))).unwrap();
+        let read = |line| {
+            WorkspaceReadFileTool.execute(
+                json!({"file_path":"huge.txt","start_line":line,"max_lines":1}),
+                &service,
+            )
+        };
+        assert_eq!(read(2).await.unwrap()["content"], "     2\tneedle");
+        let first = read(1).await.unwrap();
+        assert_eq!(first["truncated"], true);
+        assert_eq!(first["has_more"], true);
+        assert!(first.to_string().chars().count() <= 30_000);
+        assert!(!first["content"].as_str().unwrap().contains('\u{fffd}'));
+        std::fs::write(&path, "x".repeat(100_000)).unwrap();
+        let only = read(1).await.unwrap();
+        assert_eq!(only["truncated"], true);
+        assert_eq!(only["has_more"], false);
+        assert!(only["next_start_line"].is_null());
+        std::fs::write(&path, b"binary\0\nneedle").unwrap();
+        assert!(read(2).await.unwrap_err().to_string().contains("binary"));
+    }
+
+    #[tokio::test]
     async fn edit_workspace_file_enforces_read_first_and_electron_messages() {
         let temp = tempfile::tempdir().unwrap();
         let service = services(temp.path());
@@ -9923,6 +10152,125 @@ mod workspace_native_parity_tests {
     }
 
     #[tokio::test]
+    async fn workspace_create_only_preserves_existing_files_and_read_tracking() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let path = service.workspace.join("report.json");
+        std::fs::write(&path, "private").unwrap();
+        let original = std::fs::metadata(&path).unwrap();
+        for flag in [json!(true), json!("true"), json!(null)] {
+            let result = WorkspaceWriteFileTool
+                .execute(
+                    json!({"file_path":"report.json","content":"replacement","create_only":flag}),
+                    &service,
+                )
+                .await;
+            assert!(result.is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "private");
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions(),
+                original.permissions()
+            );
+            assert!(!service.has_read_file(&path.canonicalize().unwrap()));
+        }
+        assert_eq!(std::fs::read_dir(&service.workspace).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn workspace_create_only_allows_a_subsequent_multichange_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let created = WorkspaceWriteFileTool
+            .execute(
+                json!({"file_path":"out/data.json","content":"[1,2,3]","create_only":true}),
+                &service,
+            )
+            .await
+            .unwrap();
+        assert_eq!(created["overwritten"], false);
+        assert_eq!(created["before_content"], "");
+        assert_eq!(created["verified"], true);
+        let edited = WorkspaceEditFileTool
+            .execute(
+                json!({"file_path":"out/data.json","old_string":"1,2,3","new_string":"4,2,5"}),
+                &service,
+            )
+            .await
+            .unwrap();
+        assert_eq!(edited["replacements"], 1);
+        assert_eq!(edited["verified"], true);
+        assert_eq!(edited["after_content"], "[4,2,5]");
+        assert_eq!(
+            std::fs::read_to_string(service.workspace.join("out/data.json")).unwrap(),
+            "[4,2,5]"
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_create_only_publishes_one_complete_winner() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let write = |text: &str| {
+            WorkspaceWriteFileTool.execute(
+                json!({"file_path":"new.txt","content":text,"create_only":true}),
+                &service,
+            )
+        };
+        let (left, right) = tokio::join!(write("first"), write("second"));
+        assert_ne!(left.is_ok(), right.is_ok());
+        let winner = left.or(right).unwrap();
+        assert_eq!(winner["verified"], true);
+        assert_eq!(
+            winner["after_content"],
+            std::fs::read_to_string(service.workspace.join("new.txt")).unwrap()
+        );
+        assert_eq!(std::fs::read_dir(&service.workspace).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn workspace_verification_checks_bytes_and_rejects_replaced_paths() {
+        use super::workspace_write_verified;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("report.txt");
+        let diff = json!({"after_content":"甲\r\n"});
+        assert!(!workspace_write_verified(&root, &path, &diff).await);
+        std::fs::write(&path, "乙\r\n").unwrap();
+        assert!(!workspace_write_verified(&root, &path, &diff).await);
+        std::fs::write(&path, "甲\r\n").unwrap();
+        assert!(workspace_write_verified(&root, &path, &diff).await);
+        assert!(!workspace_write_verified(&root.join("other"), &path, &diff).await);
+        #[cfg(unix)]
+        {
+            let link = root.join("alias.txt");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(!workspace_write_verified(&root, &link, &diff).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_verification_is_limited_to_complete_text_diffs() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let limit = crate::work_file_guard::MAX_WRITE_DIFF_BYTES;
+        for (path, content, verified) in [
+            ("note.txt", "x".repeat(limit), true),
+            ("data.bin", "payload".into(), false),
+            ("binary.txt", "a\0b".into(), false),
+            ("large.txt", "x".repeat(limit + 1), false),
+            ("large.txt", "small now".into(), false),
+        ] {
+            let result = WorkspaceWriteFileTool
+                .execute(json!({"file_path":path,"content":content}), &service)
+                .await
+                .unwrap();
+            assert_eq!(result["success"], true);
+            assert_eq!(result["verified"], verified, "{path}");
+        }
+    }
+
+    #[tokio::test]
     async fn write_marks_read_and_reports_overwrite_state() {
         let temp = tempfile::tempdir().unwrap();
         let service = services(temp.path());
@@ -9944,6 +10292,7 @@ mod workspace_native_parity_tests {
             .await
             .unwrap();
         assert_eq!(updated["overwritten"], true);
+        assert_eq!(updated["verified"], true);
 
         // The write marks the file read, so an exact edit passes immediately.
         let edited = WorkspaceEditFileTool
@@ -10005,6 +10354,7 @@ mod workspace_native_parity_tests {
             .await
             .unwrap();
         assert_eq!(truncated["content_truncated"], true);
+        assert_eq!(truncated["verified"], false);
         assert!(truncated.get("before_content").is_none());
         assert!(truncated.get("after_content").is_none());
     }

@@ -7,6 +7,8 @@ import { transform } from 'esbuild'
 import './register-ts-hooks.mjs'
 import { onRendererGone } from '../src/main/renderer-lifetime.ts'
 import { DocumentFileWatcher } from '../electron/main-process/document-file-watcher.ts'
+import { activeSurfaceContext } from '../src/main/ai-harness/active-surface.ts'
+import { isSideChatId } from '../src/shared/conversation-metadata.ts'
 
 // Run the real IPC registrations with isolated Electron services. Inspect the
 // private collections here without adding runtime debug APIs to the desktop app.
@@ -19,7 +21,7 @@ const { code } = await transform(await readFile(url, 'utf8') + `
 })
 const require = createRequire(import.meta.url)
 
-function fixture (startSelectedRustHarness) {
+function fixture (startSelectedRustHarness, surface = activeSurfaceContext) {
   const handlers = new Map()
   const guests = new Map()
   const network = {}
@@ -37,6 +39,7 @@ function fixture (startSelectedRustHarness) {
     getHotRoot () {},
     onlineGroupIpcListeners: () => [],
     registerCreativeCanvasAgentIpc () {},
+    registerLightAppAgentIpc () {},
     registerComputerUsePermissionIpc () {},
     registerProjectOpenIpc () {},
     createComputerUsePermissionService: () => ({ initialize () {} }),
@@ -44,10 +47,13 @@ function fixture (startSelectedRustHarness) {
     ChatAttachmentStaging: class {},
     ProviderCatalogCredentialStore: class {},
     StorageManager: class {},
+    BotStreams: class {},
+    createAppDatabase: () => ({}),
     getSenderWindow: () => null,
     resolveAgentRuntimeContext: () => ({}),
     normalizeAuthMode: () => 'strict',
-    activeSurfaceContext () {},
+    activeSurfaceContext: surface,
+    isSideChatId,
     getConversationTitleFromMessages: () => 'Test',
     toRendererStreamEvent: event => event,
     onRendererGone, DocumentFileWatcher, startSelectedRustHarness, activeChatSessions,
@@ -78,6 +84,25 @@ test('failed chat startup releases the registered session and permits a retry wi
     assert.equal(activeChatSessions.size, 0)
     assert.deepEqual(page.eventNames(), [])
   }
+})
+
+test('chat IPC accepts a light app ID only on the main local channel', async () => {
+  const surfaces = []
+  const { handlers } = fixture(async () => { throw new Error('stop after capture') }, (...args) => {
+    surfaces.push(activeSurfaceContext(...args))
+    return surfaces.at(-1)
+  })
+  const page = sender(1)
+  for (const route of ['direct', 'group', 'channel', 'side']) {
+    const args = [[], 'session', route === 'side' ? 'side-chat-1' : 'conversation']
+    if (route === 'group') args[9] = 'group'
+    if (route === 'channel') args[10] = 'channel'
+    args[20] = route === 'side'
+    args[21] = 'app_1'
+    await assert.rejects(handlers.get('ai:chatStream')({ sender: page }, ...args), /stop after capture/)
+  }
+  // Side chats skip workspace surface collection entirely.
+  assert.deepEqual(surfaces, [{ lightAppId: 'app_1' }, undefined, undefined])
 })
 
 test('concurrent streams share renderer listeners and stop on reload before sending a prompt', async () => {

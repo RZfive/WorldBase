@@ -2278,6 +2278,26 @@ test('Rust facade promotes historical system and developer messages into run-sco
   ])
 })
 
+test('incomplete responses preserve streamed text without reporting completion', async () => {
+  for (const stopReason of ['length', 'max_tokens', 'content_filter', 'budget_exceeded', 'max_duration', 'reasoning_deadline_exceeded']) {
+    const client = {
+      ...createNativeToolClient(),
+      async chatStream (_sessionId, _conversationId, _text, _options, onFrame) {
+        onFrame({ kind: 'delta', text: 'partial' })
+        onFrame({ kind: 'done', stopReason })
+        return { streamId: 'interrupted' }
+      }
+    }
+    const engine = new RustHarnessEngine({ client, services: createServices() })
+    const events = []
+    await assert.rejects(async () => {
+      for await (const event of engine.chatStream([{ role: 'user', content: 'report' }])) events.push(event)
+    }, /未完成|incomplete/i)
+    assert.ok(events.some(event => event.type === 'token' && event.content === 'partial'))
+    assert.ok(!events.some(event => event.type === 'done'))
+  }
+})
+
 test('Rust facade preserves assistant image parts in the completed message', async () => {
   const parts = [
     { type: 'text', text: 'generated' },

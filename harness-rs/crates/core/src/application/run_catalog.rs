@@ -304,6 +304,114 @@ impl RunToolCatalog {
         self.state.read().unwrap().version
     }
 
+    /// Offer a small set of exact schemas without activating any capability.
+    /// The model may still discover the rest or target another application.
+    pub(crate) fn lightapp_read_previews(
+        &self,
+        id: &str,
+        query: &str,
+        allowed: impl Fn(&str) -> bool,
+    ) -> Vec<worldbase_providers::LlmTool> {
+        const MAX_READS: usize = 3;
+        const MAX_BYTES: usize = 4096;
+        let query = query.to_lowercase();
+        let Some((app, provider)) = self.registry.lightapp_for_preview(id, &query) else {
+            return Vec::new();
+        };
+        if !self.registry.app_visible(&app.app_id, &self.caps) {
+            return Vec::new();
+        }
+        let Ok(grants) = self.registry.list_grants(Some(&app.app_id)) else {
+            return Vec::new();
+        };
+        let mut reads: Vec<_> = {
+            let state = self.state.read().unwrap();
+            app.capabilities
+                .iter()
+                .filter(|cap| {
+                    let name = &cap.tool_name;
+                    local_lightapp_read(&app, cap, provider.as_ref())
+                        && (self.policy_allowed)(name)
+                        && allowed(name)
+                        && super::policy::effective_policy(
+                            cap.risk,
+                            &app.app_id,
+                            &cap.capability_id,
+                            &grants,
+                        ) == "allow"
+                        && !state.active.contains_key(name)
+                        && !self
+                            .base
+                            .iter()
+                            .chain(&state.extra_base)
+                            .any(|entry| entry.descriptor.name == *name)
+                })
+                .collect()
+        };
+        // Ranking only, never an authorization signal. Include adjacent
+        // characters for languages where words need not have spaces.
+        let words = tokenize_aliases(&query.chars().take(512).collect::<String>());
+        let pairs = words
+            .iter()
+            .filter(|word| !word.is_ascii())
+            .flat_map(|word| {
+                word.chars()
+                    .zip(word.chars().skip(1))
+                    .map(|(a, b)| format!("{a}{b}"))
+            })
+            .collect::<Vec<_>>();
+        let terms = words
+            .iter()
+            .chain(&pairs)
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        reads.sort_by_cached_key(|cap| {
+            std::cmp::Reverse(lexical_score(
+                &terms,
+                &cap.capability_id,
+                &[],
+                &cap.description,
+                &[],
+            ))
+        });
+        let mut remaining = MAX_BYTES;
+        reads
+            .into_iter()
+            .filter_map(|cap| {
+                let tool = worldbase_providers::LlmTool {
+                    name: cap.tool_name.clone(),
+                    description: cap.description.clone(),
+                    input_schema: cap.input_schema.clone(),
+                };
+                // Never truncate a schema: an oversized action stays discoverable.
+                remaining = remaining.checked_sub(serde_json::to_vec(&tool).ok()?.len())?;
+                Some(tool)
+            })
+            .take(MAX_READS)
+            .collect()
+    }
+
+    /// Only a live, registry-backed local action can close a lookup. A host
+    /// tool with a matching name or a different app's read risk is insufficient.
+    pub(crate) fn lightapp_read_id<'a>(&self, tool: &'a Arc<dyn Tool>) -> Option<&'a str> {
+        let app_id = tool.source()?.strip_prefix("app:")?;
+        let id = app_id.strip_prefix("worldbase.lightapp.")?;
+        if tool.risk() != Some(CapabilityRisk::Read) {
+            return None;
+        }
+        let (app, capability, provider) = self.registry.find_capability(tool.name())?;
+        if app.app_id != app_id || !local_lightapp_read(&app, &capability, provider.as_ref()) {
+            return None;
+        }
+        self.refresh_from_registry();
+        let state = self.state.read().unwrap();
+        let entry = state.active.get(tool.name())?;
+        (Arc::ptr_eq(tool, &entry.tool)
+            && entry.descriptor.app_id.as_deref() == Some(app_id)
+            && entry.descriptor.manifest_hash.as_ref() == Some(&app.manifest_hash))
+        .then_some(id)
+    }
+
     pub fn active_tool_names(&self) -> Vec<String> {
         self.refresh_from_registry();
         self.state.read().unwrap().active.keys().cloned().collect()
@@ -638,6 +746,21 @@ impl ToolCatalogRuntime for RunToolCatalog {
         }
         self.cache.lock().unwrap().clear();
     }
+}
+
+fn local_lightapp_read(
+    app: &ApplicationRecord,
+    capability: &CapabilityRecord,
+    provider: &dyn ApplicationCapabilityProvider,
+) -> bool {
+    app.source_id == "lightapp"
+        && app.enabled
+        && app.runtime_kind == worldbase_protocol::types::RuntimeKind::Plugin
+        && app.app_id.strip_prefix("worldbase.lightapp.") == Some(provider.provider_ref())
+        && capability.availability == CapabilityAvailability::Available
+        && capability.risk == CapabilityRisk::Read
+        && !capability.side_effects
+        && capability.permissions == ["state.read"]
 }
 
 fn build_app_entry(

@@ -1138,9 +1138,10 @@ fn document_backup_dir(workspace: &Path) -> PathBuf {
 }
 
 fn file_sha256(path: &Path) -> Result<String> {
-    let bytes =
-        std::fs::read(path).with_context(|| format!("read document source {}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)
+        .with_context(|| format!("read document source {}", path.display()))?;
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn normalize_draft_type(raw: &str) -> Option<&'static str> {
@@ -1471,6 +1472,7 @@ fn stage_draft(
     }
     let mut record = json!({
         "path": draft_path.to_string_lossy(),
+        "draftSha256": file_sha256(&draft_path)?,
         "manual": manual_sha.is_some(),
         "fileType": draft_extension,
         "sourceSha256": source_sha256,
@@ -2080,6 +2082,33 @@ fn checked_draft_artifact(
     Ok(artifact)
 }
 
+/// Validate the same snapshot we will atomically publish. A valid Office
+/// document can replace the preview at its original path between RPCs.
+fn verified_draft_copy(
+    draft: &Value,
+    path: &Path,
+    directory: &Path,
+) -> Result<(tempfile::NamedTempFile, Value)> {
+    // Keep the extension so parse_file selects the original document format.
+    let extension = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default();
+    let mut snapshot = tempfile::Builder::new()
+        .suffix(&format!(".{extension}"))
+        .tempfile_in(directory)?;
+    std::io::copy(&mut std::fs::File::open(path)?, &mut snapshot)?;
+    // Records created before draft fingerprints still support recovery.
+    if let Some(expected) = draft.get("draftSha256") {
+        anyhow::ensure!(
+            expected == &file_sha256(snapshot.path())?,
+            "draftConflict: 修改稿内容已变化，请重新生成并预览"
+        );
+    }
+    let parsed = worldbase_docs::parse_file(snapshot.path())?;
+    Ok((snapshot, parsed))
+}
+
 /// Overwrite the document source with its staged draft.  The original file is
 /// backed up first (newest 5 kept per artifact), the store record is re-parsed
 /// from the new bytes, and the render preview is invalidated so the workbench
@@ -2136,8 +2165,8 @@ pub fn apply_document_draft_checked(
         );
     }
 
-    // Validate the exact bytes being committed before replacing a user's file.
-    let parsed = worldbase_docs::parse_file(draft_path)?;
+    let (temporary, parsed) =
+        verified_draft_copy(&draft, draft_path, source.parent().unwrap_or(workspace))?;
     // Backup the original before the first overwrite of this draft generation.
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2155,25 +2184,16 @@ pub fn apply_document_draft_checked(
         .with_context(|| format!("backup document source {}", backup_path.display()))?;
     prune_document_backups(&backup_dir, 5)?;
 
-    // Atomic overwrite: copy the draft next to the source, then rename onto it.
-    let temporary = source.with_extension(format!(
-        "{}.{}.tmp",
-        source
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default(),
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::copy(draft_path, &temporary)
-        .with_context(|| format!("stage draft write {}", temporary.display()))?;
-    if file_sha256(&source).as_deref().ok() != Some(current_sha.as_str()) {
-        let _ = std::fs::remove_file(&temporary);
-        anyhow::bail!("draftSourceChanged: 保存过程中原文件发生变化，请另存为副本");
-    }
-    if let Err(error) = std::fs::rename(&temporary, &source) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error).with_context(|| format!("commit draft overwrite {}", source.display()));
-    }
+    temporary
+        .as_file()
+        .set_permissions(std::fs::metadata(&source)?.permissions())?;
+    anyhow::ensure!(
+        file_sha256(&source).as_deref().ok() == Some(current_sha.as_str()),
+        "draftSourceChanged: 保存过程中原文件发生变化，请另存为副本"
+    );
+    temporary
+        .persist(&source)
+        .with_context(|| format!("commit draft overwrite {}", source.display()))?;
 
     // The parsed draft now matches the committed bytes.
     let text = parsed
@@ -2252,9 +2272,11 @@ pub fn save_document_draft_as_checked(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create save-as directory {}", parent.display()))?;
     }
-    let parsed = worldbase_docs::parse_file(draft_path)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(target_path.parent().unwrap_or(workspace))?;
-    std::io::copy(&mut std::fs::File::open(draft_path)?, &mut temporary)?;
+    let (temporary, parsed) = verified_draft_copy(
+        &draft,
+        draft_path,
+        target_path.parent().unwrap_or(workspace),
+    )?;
     if no_clobber {
         temporary.persist_noclobber(target_path)
     } else {
@@ -3015,6 +3037,91 @@ mod tests {
         let stored = get_document(root.path(), &artifact.id).unwrap().unwrap();
         let stored_path = stored.draft.as_ref().unwrap()["path"].as_str().unwrap();
         assert_eq!(Path::new(stored_path), latest);
+    }
+
+    #[test]
+    fn draft_apply_rejects_a_valid_replacement_at_the_same_path() -> Result<()> {
+        use worldbase_docs::edit::{write_docx, DocBlock};
+
+        let root = tempfile::tempdir()?;
+        let workspace = root.path();
+        let source = workspace.join("contract.docx");
+        write_docx(&source, &[DocBlock::Paragraph("原件".into())])?;
+        let original = std::fs::read(&source)?;
+        let staged = stage_document_draft(
+            workspace,
+            None,
+            source.to_str(),
+            DraftContent::Docx(vec![DocBlock::Paragraph("已审稿".into())]),
+            None,
+        )?;
+        let id = staged["artifactId"].as_str().unwrap();
+        let path = staged["draftPath"].as_str().unwrap();
+        write_docx(Path::new(path), &[DocBlock::Paragraph("未审稿".into())])?;
+        let error = apply_document_draft_checked(
+            workspace,
+            id,
+            staged["sourceSha256"].as_str(),
+            Some(path),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("draftConflict"));
+        assert_eq!(std::fs::read(source)?, original);
+        assert!(!document_backup_dir(workspace).exists());
+        assert!(Path::new(path).exists());
+        assert!(get_document(workspace, id)?.unwrap().draft.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn draft_save_as_rejects_a_valid_replacement_and_allows_restage() -> Result<()> {
+        use worldbase_docs::edit::{write_xlsx, Sheet};
+        use worldbase_docs::ops::{CellValue, OfficeOp};
+
+        let root = tempfile::tempdir()?;
+        let workspace = root.path();
+        let source = workspace.join("source.xlsx");
+        let target = workspace.join("copy.xlsx");
+        let sheet = |name: &str| Sheet {
+            name: "报价".into(),
+            rows: vec![vec![name.to_string()]],
+        };
+        write_xlsx(&source, &[sheet("原件")])?;
+        write_xlsx(&target, &[sheet("已有文件")])?;
+        let original = std::fs::read(&source)?;
+        let untouched = std::fs::read(&target)?;
+        let sha = file_sha256(&source)?;
+        let stage = |value: &str, previous: Option<&str>| {
+            stage_office_edits_checked(
+                workspace,
+                source.to_str().unwrap(),
+                &sha,
+                vec![OfficeOp::XlsxSetCell {
+                    sheet: "报价".into(),
+                    address: "A1".into(),
+                    value: CellValue::Text(value.into()),
+                }],
+                previous,
+            )
+        };
+        let staged = stage("已审稿", None)?;
+        let id = staged["artifactId"].as_str().unwrap();
+        let path = staged["draftPath"].as_str().unwrap();
+        write_xlsx(Path::new(path), &[sheet("未审稿")])?;
+        let save = |path| save_document_draft_as_checked(workspace, id, &target, path, false);
+        let error = save(Some(path)).unwrap_err();
+        assert!(error.to_string().contains("draftConflict"));
+        assert_eq!(std::fs::read(&target)?, untouched);
+        assert_eq!(std::fs::read(&source)?, original);
+        let next = stage("二次改稿", Some(path))?;
+        assert!(save(Some(path)).is_err());
+        save(next["draftPath"].as_str())?;
+        assert_eq!(
+            worldbase_docs::parse_file(&target)?["sheets"][0]["rows"][0][0],
+            "二次改稿"
+        );
+        assert_eq!(std::fs::read(source)?, original);
+        Ok(())
     }
 
     #[test]

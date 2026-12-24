@@ -1,11 +1,16 @@
 import type { ActiveSurfaceContext } from './types.js'
+import { isLightAppId } from '../../shared/lightapps.js'
 import type { ActiveCodeViewContext } from '../../shared/folder-workspace-types.js'
 import type { ActivePageAutomationContext } from '../../shared/page-automation-types.js'
 import type { ActiveTerminalContext } from '../../shared/terminal-types.js'
 
 // Send only the live facts. The Rust catalog supplies tool guidance and
 // places these snapshots outside its stable prompt prefix.
-export function activeSurfaceContext (page?: ActivePageAutomationContext, terminal?: ActiveTerminalContext, code?: ActiveCodeViewContext): ActiveSurfaceContext | undefined {
+export function activeSurfaceContext (
+  page?: ActivePageAutomationContext, terminal?: ActiveTerminalContext,
+  code?: ActiveCodeViewContext, lightAppId?: string
+): ActiveSurfaceContext | undefined {
+  if (!page && !terminal && isLightAppId(lightAppId)) return { lightAppId }
   if (!page && !terminal && !code?.filePath) return undefined
   return {
     page: page ? JSON.stringify({

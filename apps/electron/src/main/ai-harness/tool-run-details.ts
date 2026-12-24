@@ -117,8 +117,14 @@ export function resultStats (name: string, content: unknown): ToolResultStats | 
   if (!data) return
   const truncated = data.truncated === true ? { truncated: true } : {}
   if (name.startsWith('read_')) {
-    const { start_line: start, end_line: end } = data
-    if (integer(start) && integer(end) && start >= 0 && end >= start) return { kind: 'lines', start, end, ...truncated }
+    const { start_line: start, end_line: end, next_start_line: next } = data
+    if (integer(start) && integer(end) && start >= 0 && end >= start) {
+      // The filesystem tools can skip the middle of a large segment even
+      // when next_start_line is present. That cursor cannot prove coverage.
+      const continuous = start > 0 && data.truncated === false && data.has_more === true &&
+        integer(next) && next === end + 1
+      return { kind: 'lines', start, end, ...truncated, ...(continuous ? { nextStartLine: next } : {}) }
+    }
     return
   }
   function measurement (kind: Exclude<ToolResultStats['kind'], 'lines'>, count: unknown): ToolResultStats | undefined {

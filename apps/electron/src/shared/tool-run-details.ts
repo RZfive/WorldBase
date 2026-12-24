@@ -18,7 +18,7 @@ export interface CommandSnapshot {
 }
 
 export type ToolResultStats =
-  | { kind: 'lines'; start: number; end: number; truncated?: boolean }
+  | { kind: 'lines'; start: number; end: number; truncated?: boolean; nextStartLine?: number }
   | { kind: 'entries' | 'matches' | 'replacements' | 'patches' | 'bytes'; count: number; truncated?: boolean }
 
 export type ToolRunDetails = {

@@ -2,7 +2,7 @@
 //! after an explicit HTTP rejection. Never replay an opened stream.
 
 use crate::{ApiProtocol, ChatOptions, ChunkStream, ContentBlock, StreamChunk};
-use anyhow::{bail, Result};
+use anyhow::Result;
 use futures::StreamExt;
 use reqwest::{RequestBuilder, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
@@ -536,8 +536,9 @@ pub(super) async fn send(
     for fix in cached {
         apply(fix, &mut body);
     }
+    let mut retries = crate::http::RetryBudget::chat();
     for attempt in 0..=MAX_CORRECTIONS {
-        let response = crate::http::send_with_retry(name, || request().json(&body)).await?;
+        let response = retries.send(name, || request().json(&body)).await?;
         let status = response.status();
         if status.is_success() {
             return Ok((response, learning));
@@ -561,17 +562,17 @@ pub(super) async fn send(
             }
         }
         let lower = text.to_ascii_lowercase();
+        let mut message = format!("{name} api error ({status}): {text}");
         if protocol == ApiProtocol::OpenAiResponses
             && (status == StatusCode::NOT_FOUND
                 || (lower.contains("not found") && lower.contains("responses")))
         {
-            bail!(
-                "{name} api error ({status}): {text}\n\
-                this endpoint does not support the Responses protocol; \
-                switch the provider protocol to OpenAI Chat Completions in settings"
+            message.push_str(
+                "\nthis endpoint does not support the Responses protocol; \
+                switch the provider protocol to OpenAI Chat Completions in settings",
             );
         }
-        bail!("{name} api error ({status}): {text}");
+        return Err(crate::http::RetryExhausted(message).into());
     }
     unreachable!("the last rejected request always returns its original error")
 }

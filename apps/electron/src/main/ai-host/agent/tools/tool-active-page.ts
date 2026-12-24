@@ -9,6 +9,7 @@ import type {
   BrowserAutomationScreenshot,
   BrowserAutomationSearchResults,
   BrowserAutomationSnapshot,
+  PageAutomationActionReply,
   PageAutomationRendererRequest,
   PageAutomationRendererResult
 } from '../../../../shared/page-automation-types.js'
@@ -403,9 +404,11 @@ function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomatio
 }
 
 function sanitizeSnapshot (snapshot: BrowserAutomationSnapshot, maxChars: number): BrowserAutomationSnapshot {
+  const limit = Math.min(Math.max(400, maxChars), MAX_TEXT_CHARS)
   return {
     ...snapshot,
-    textPreview: truncateText(snapshot.textPreview, Math.min(Math.max(400, maxChars), MAX_TEXT_CHARS))
+    textPreview: truncateText(snapshot.textPreview, limit),
+    fullTextAvailable: snapshot.fullTextAvailable && snapshot.textPreview.length <= limit
   }
 }
 
@@ -439,10 +442,13 @@ async function runRawPageRequest (
 async function ensurePageSnapshot (
   services: ToolServices,
   mode: SnapshotMode = 'interactive',
-  tabId?: string
+  tabId?: string,
+  expectedWebContentsId?: number
 ): Promise<BrowserAutomationSnapshot | BrowserAutomationArticle | BrowserAutomationSearchResults> {
   if (services.runPageAutomation) {
-    const result = await services.runPageAutomation({ type: 'snapshot', mode }, tabId, services.conversationId)
+    const result = await services.runPageAutomation({
+      type: 'snapshot', mode, ...(expectedWebContentsId !== undefined ? { expectedWebContentsId } : {})
+    }, tabId, services.conversationId)
     if (isArticle(result) || isSearchResults(result)) return result
     return result as BrowserAutomationSnapshot
   }
@@ -452,8 +458,8 @@ async function ensurePageSnapshot (
   return await services.readActivePage(mode, tabId, services.conversationId) as BrowserAutomationSnapshot | BrowserAutomationArticle | BrowserAutomationSearchResults
 }
 
-async function ensureInteractiveSnapshot (services: ToolServices, tabId?: string): Promise<BrowserAutomationSnapshot> {
-  const result = await ensurePageSnapshot(services, 'interactive', tabId)
+async function ensureInteractiveSnapshot (services: ToolServices, tabId?: string, expectedWebContentsId?: number): Promise<BrowserAutomationSnapshot> {
+  const result = await ensurePageSnapshot(services, 'interactive', tabId, expectedWebContentsId)
   if (isArticle(result) || isSearchResults(result)) {
     throw new Error('Interactive page snapshot is unavailable for this page surface.')
   }
@@ -463,20 +469,18 @@ async function ensureInteractiveSnapshot (services: ToolServices, tabId?: string
 async function ensurePageActionResult (
   services: ToolServices,
   action: BrowserAutomationAction,
-  tabId?: string
-): Promise<BrowserAutomationActionResult> {
+  tabId?: string,
+  expectedWebContentsId?: number
+): Promise<PageAutomationActionReply> {
   if (services.runPageAutomation) {
-    return await services.runPageAutomation({ type: 'action', action }, tabId, services.conversationId) as BrowserAutomationActionResult
+    return await services.runPageAutomation({
+      type: 'action', action, ...(expectedWebContentsId !== undefined ? { expectedWebContentsId } : {})
+    }, tabId, services.conversationId) as PageAutomationActionReply
   }
   if (!services.interactWithActivePage) {
     throw new Error('Current page interaction is unavailable in this session.')
   }
   return await services.interactWithActivePage(action, tabId, services.conversationId)
-}
-
-type NavigationAwareActionResult = BrowserAutomationActionResult & {
-  navigated?: boolean
-  navigationTimedOut?: boolean
 }
 
 function describeActionResultFailure (result: BrowserAutomationActionResult): { error?: string; warning?: string } {
@@ -501,6 +505,40 @@ function describeActionResultFailure (result: BrowserAutomationActionResult): { 
     if (warnings.length > 0) return { warning: warnings.join(' ') }
   }
   return {}
+}
+
+async function performPageAction (
+  services: ToolServices,
+  action: BrowserAutomationAction,
+  requestedTabId?: string,
+  includeSnapshot = true
+) {
+  const { pageTarget, ...actionResult } = await ensurePageActionResult(services, action, requestedTabId)
+  const tabId = requestedTabId || pageTarget?.tabId
+  const outcome = { action_result: actionResult, ...(tabId ? { tab_id: tabId } : {}) }
+  const { error, warning } = describeActionResultFailure(actionResult)
+  if (error) return { ...outcome, ok: false as const, error }
+
+  const success = { ...outcome, ok: true as const, ...(warning ? { warning } : {}) }
+  const verify = 'Call read_current_page on the original page' + (tabId ? ' using the returned tab_id' : '') + ' before retrying the action.'
+  const unverified = (reason: string) => ({
+    ...success,
+    warning: [warning, reason].filter(Boolean).join(' '),
+    guidance: verify
+  })
+  if (actionResult.navigationTimedOut) return unverified('Navigation did not finish within the timeout.')
+  if (actionResult.navigated) return { ...success, guidance: 'The action triggered a navigation. ' + verify }
+  if (!includeSnapshot || ['evaluate', 'find', 'wait_for', 'resize'].includes(action.type)) return success
+
+  // Only the observation is best effort. Repeating a completed click or form
+  // submission because the page closed or changed could duplicate its effects.
+  if (pageTarget?.webContentsId === null) return unverified('The original page could not be identified for a snapshot.')
+  try {
+    const page = await ensureInteractiveSnapshot(services, tabId, pageTarget?.webContentsId)
+    return { ...success, page: sanitizeSnapshot(page, DEFAULT_MAX_CHARS) }
+  } catch {
+    return unverified('The action ran, but the follow-up snapshot was unavailable.')
+  }
 }
 
 function buildReadPageGuidance (fullTextAvailable: boolean): string {
@@ -848,38 +886,11 @@ export function toolInteractCurrentPage (services: ToolServices): Tool {
       const includeSnapshot = args.include_snapshot !== false
       const action = normalizeInteractArgs(args)
       onProgress?.('🖱️ Interacting with current page', `${action.type}${'selector' in action && action.selector ? `: ${action.selector}` : ''}`)
-      const actionResult = await ensurePageActionResult(services, action, tabId)
-      const failure = describeActionResultFailure(actionResult)
-      if (failure.error) {
-        onProgress?.('❌ Page interaction failed', failure.error)
-        return { ok: false, error: failure.error, action_result: actionResult }
-      }
-      const navigationAware = actionResult as NavigationAwareActionResult
-      const navigated = navigationAware.navigated === true
-      const navigationTimedOut = navigationAware.navigationTimedOut === true
-      const shouldAttachSnapshot = includeSnapshot &&
-        action.type !== 'evaluate' &&
-        action.type !== 'find' &&
-        action.type !== 'wait_for' &&
-        action.type !== 'resize' &&
-        !navigated
-      const snapshot = shouldAttachSnapshot
-        ? sanitizeSnapshot(await ensureInteractiveSnapshot(services, tabId), DEFAULT_MAX_CHARS)
-        : undefined
-      onProgress?.('✅ Page interaction complete', action.type)
-      return {
-        ok: true,
-        ...(failure.warning ? { warning: failure.warning } : {}),
-        action_result: actionResult,
-        ...(snapshot ? { page: snapshot } : {}),
-        ...(navigated
-          ? {
-              guidance: navigationTimedOut
-                ? 'The action triggered a navigation that did not finish within the timeout. Call read_current_page to inspect the current page.'
-                : 'The action triggered a navigation; the pre-navigation interactive snapshot was skipped. Call read_current_page to inspect the new page.'
-            }
-          : {})
-      }
+      const result = await performPageAction(services, action, tabId, includeSnapshot)
+      if (!result.ok) onProgress?.('❌ Page interaction failed', result.error)
+      else if (result.warning) onProgress?.('⚠️ Page interaction', result.warning)
+      else onProgress?.('✅ Page interaction complete', action.type)
+      return result
     }
   }
 }
@@ -928,20 +939,11 @@ export function toolFillCurrentPageForm (services: ToolServices): Tool {
       }
 
       onProgress?.('📝 Filling current page form', `${fields.length} field(s)`)
-      const actionResult = await ensurePageActionResult(services, { type: 'batch_input', fields }, tabId)
-      const failure = describeActionResultFailure(actionResult)
-      if (failure.error) {
-        onProgress?.('❌ Form fill failed', failure.error)
-        return { ok: false, error: failure.error, action_result: actionResult }
-      }
-      const snapshot = sanitizeSnapshot(await ensureInteractiveSnapshot(services, tabId), DEFAULT_MAX_CHARS)
-      onProgress?.('✅ Form fill complete', `filled ${(actionResult as BrowserAutomationActionResult).filled ?? '?'} field(s)`)
-      return {
-        ok: true,
-        ...(failure.warning ? { warning: failure.warning } : {}),
-        action_result: actionResult,
-        page: snapshot
-      }
+      const result = await performPageAction(services, { type: 'batch_input', fields }, tabId)
+      if (!result.ok) onProgress?.('❌ Form fill failed', result.error)
+      else if (result.warning) onProgress?.('⚠️ Form fill', result.warning)
+      else onProgress?.('✅ Form fill complete', `filled ${result.action_result.filled ?? '?'} field(s)`)
+      return result
     }
   }
 }
@@ -1015,12 +1017,13 @@ async function extractPageText (
   let offset = text.length
   let guard = 0
   while (offset < totalLength && guard < MAX_EXTRACT_CHUNKS) {
+    if (first.pageTarget?.webContentsId === null) throw new Error('Cannot safely identify the original page for further extraction.')
     const next = await ensurePageActionResult(services, {
       type: 'extract',
       ...target,
       offset,
       maxChars: EXTRACT_MAX_CHARS
-    }, tabId)
+    }, tabId || first.pageTarget?.tabId, first.pageTarget?.webContentsId)
     if (next.ok === false) {
       throw new Error(next.error || 'Page text extraction failed.')
     }

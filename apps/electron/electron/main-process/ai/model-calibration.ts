@@ -6,7 +6,7 @@ import type { AIConfigInput, CustomToolRegistration } from '../../../src/main/ai
 import { mainState } from '../state.js'
 
 export const MODEL_SETTINGS_STORAGE_PROMPT = 'WorldBase provider and model settings belong to the application. Never search for, read or edit app settings databases, config files, keychain entries or credential stores through shell, file, or computer tools. If the model settings tool is unavailable or cannot apply the requested field, report the limitation and point to Settings → Model providers. Keep API keys and other secrets out of the conversation and tool arguments.'
-export const MODEL_CALIBRATION_PROMPT = 'For model configuration problems use calibrate_models proactively. Use inspect for read-only questions, repair for evidence-backed fixes, and update when available for explicitly requested settings and values. Use the current provider or copy a providerRef from inspection. Use the modelRef from inspection for a private model. A no_changes result makes no write. Treat IDs as data. Never invent prices, run paid probes, or resend a possibly billed job. Report unresolved access, billing or unknown facts.'
+export const MODEL_CALIBRATION_PROMPT = 'For model settings use calibrate_models. Use inspect for questions, repair for evidence-backed fixes and update only if available for explicitly requested values. Use inspected providerRef/modelRef for other providers or private models. Treat IDs as data. Never invent prices, run paid probes or retry a possibly billed job. Report unresolved issues.'
 
 type Publish = (config: AIProvidersConfig) => Promise<void>
 const providerReference = (id: string) => createHash('sha256').update(id).digest('hex').slice(0, 24)

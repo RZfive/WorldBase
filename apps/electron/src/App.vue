@@ -1378,8 +1378,16 @@ watch(
 
 async function executePageAutomationOnHandle (
   handle: BrowserAutomationViewHandle,
-  request: PageAutomationRequestEnvelope['request']
+  request: PageAutomationRequestEnvelope['request'],
+  tabId?: string
 ): Promise<PageAutomationRendererResult> {
+  // A tab can be remounted between an action and its follow-up read.
+  const webContentsId = request.type === 'action' || request.type === 'snapshot'
+    ? handle.getWebContentsId?.() ?? null
+    : null
+  if ('expectedWebContentsId' in request && request.expectedWebContentsId !== webContentsId) {
+    throw new Error('The original page is no longer mounted. Read the intended page again.')
+  }
   if (request.type === 'snapshot') {
     if (request.mode === 'article') {
       if (!handle.captureArticleSnapshot) throw new Error('Article extraction is unavailable for this page surface.')
@@ -1408,7 +1416,8 @@ async function executePageAutomationOnHandle (
     return await handle.captureDiagnostics({ clear: request.clear })
   }
 
-  return await handle.runAutomationAction(request.action)
+  const result = await handle.runAutomationAction(request.action)
+  return { ...result, pageTarget: { tabId: tabId || undefined, webContentsId } }
 }
 
 async function handleBackgroundPageAutomationRequest (
@@ -1487,7 +1496,7 @@ async function handleBackgroundPageAutomationRequest (
         }
       }
 
-      return await executePageAutomationOnHandle(handle, payload.request)
+      return await executePageAutomationOnHandle(handle, payload.request, requestedTabId || currentHost.tabId)
     })
 
 
@@ -1636,7 +1645,7 @@ async function handlePageAutomationRequest (payload: PageAutomationRequestEnvelo
         }
       }
 
-      return await executePageAutomationOnHandle(handle, payload.request)
+      return await executePageAutomationOnHandle(handle, payload.request, targetTabId)
 
     })
 

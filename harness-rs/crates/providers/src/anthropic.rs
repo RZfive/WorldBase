@@ -121,6 +121,7 @@ impl AnthropicProvider {
                 }
                 ContentBlock::Text { .. }
                 | ContentBlock::OpenAiReasoning { .. }
+                | ContentBlock::OpenAiMessagePhase { .. }
                 | ContentBlock::OpenAiResponseId { .. } => None,
                 ContentBlock::ImageUrl { url } => {
                     if let Some((media_type, data)) = url

@@ -30,6 +30,7 @@ import type { MessageAnnotationLocator, MessageAnnotationTurn } from '../types'
 
 interface UseChatPanelBindings {
   onContextConsumed: () => void
+  isWorkspaceVisible: () => boolean
   isReadingLatest: () => boolean
   isReadingBotLatest?: () => boolean
 }
@@ -604,6 +605,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
 
   const senderOptions: ChatMessageSenderOptions = {
     t,
+    isWorkspaceVisible: bindings.isWorkspaceVisible,
     getActivePageContext: () => props.activePageContext,
     getActiveTerminalContext: () => props.activeTerminalContext,
     getActiveCodeContext: () => buildActiveCodeViewContext(),

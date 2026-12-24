@@ -170,6 +170,7 @@ pub struct RunHandle {
 pub struct Hub {
     pub workspace: PathBuf,
     pub store: Arc<Store>,
+    pub(crate) read_origins: crate::agent::source_reuse::Origins,
     /// 共享记忆 embedding 队列（design §6.4）。配置由 chat 请求注入，
     /// 后台循环在此进程内消费共享的 `embedding_jobs` 表。
     pub memory_queue: Arc<worldbase_memory::MemoryEmbeddingQueue>,
@@ -308,6 +309,7 @@ impl Hub {
         let hub = Arc::new(Self {
             workspace: workspace.clone(),
             store,
+            read_origins: Default::default(),
             memory_queue,
             skills,
             plugins,

@@ -1,6 +1,7 @@
 import { applySubagentUpdate, settleSubagents } from '../subagent-progress'
 import { LIGHT_APP_ACTION, actionReferences } from '../../lightapps/action-ref'
 import { lightAppResult } from '../../lightapps/links'
+import { isLightAppId } from '../../../../shared/lightapps.js'
 import type { Ref } from 'vue'
 import type { ConversationOutcome, ConversationResult } from '../layout/conversation-activity'
 import type { ComposerTranslation } from 'vue-i18n'
@@ -72,6 +73,7 @@ import {
   buildCurrentFolderWorkspaceState,
   buildOutgoingMessagesWithDocumentWorkspaceContext,
   captureDocumentWorkspaceContext,
+  getActiveWorkspaceTab,
   workspaceStore
 } from '../../workspace/workspace-store'
 import { codingStatusForCancelledRun, type CodingDiffState, type CodingStatus } from '../../../../shared/coding-status-types.js'
@@ -98,6 +100,7 @@ export interface ChatMessageSenderOptions {
   /** Only temporary side chats prepend a live main thread. Never mutate the source. */
   mainThread?: Ref<ChatMessage[]>
   t: ComposerTranslation
+  isWorkspaceVisible?: () => boolean
   getActivePageContext: () => ChatPanelProps['activePageContext']
   getActiveTerminalContext: () => ChatPanelProps['activeTerminalContext']
   /** 当前代码查看上下文（文件 + 勾选行区间），随请求带给 AI。 */
@@ -250,10 +253,28 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
   // and approvals, but never write messages or coding checkpoints to disk.
   const doSaveConversation = mainThread ? async () => {} : options.saveConversation
 
-  function captureOutgoingMessages (turn: ChatMessage[]) {
+  // Snapshot before permissions or attachment reads can outlive a tab switch.
+  // The app's file context, data and source stay in its own tab.
+  function captureSurface () {
+    const page = getActivePageContext()
+    const terminal = getActiveTerminalContext()
+    const visible = options.isWorkspaceVisible?.() ?? workspaceStore.visible.value
+    const tab = !mainThread && !page && !terminal && visible ? getActiveWorkspaceTab() : null
+    const id = tab?.kind === 'lightapp' ? tab.state?.appId : undefined
+    return {
+      rootPath: buildCurrentFolderWorkspaceState()?.rootPath,
+      additionalRoots: [...workspaceStore.folderAdditionalRoots.value],
+      page: page ? { ...page } : undefined,
+      terminal: terminal ? { ...terminal } : undefined,
+      code: tab?.kind === 'folder' ? getActiveCodeContext() ?? undefined : undefined,
+      documents: mainThread ? undefined : captureDocumentWorkspaceContext(visible && !page && !terminal),
+      lightAppId: !selectedGroupId.value && !selectedChannelBindingId.value && isLightAppId(id) ? id : undefined
+    }
+  }
+
+  function captureOutgoingMessages (turn: ChatMessage[], documents: ReturnType<typeof captureSurface>['documents']) {
     if (!mainThread) {
-      const context = captureDocumentWorkspaceContext()
-      return () => buildOutgoingMessagesWithDocumentWorkspaceContext(turn, context)
+      return () => documents ? buildOutgoingMessagesWithDocumentWorkspaceContext(turn, documents) : buildOutgoingChatMessages(turn)
     }
     // A still-running main turn may end in an empty assistant placeholder.
     const messages = buildOutgoingChatMessages([...mainThread.value, ...turn])
@@ -344,6 +365,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     if (isSendBlocked()) return
     const previousMessages = messages.value
     const previousConversationId = currentConversationId.value
+    const surface = captureSurface()
     // Opt-in is captured at submit time. Later toggles cannot upgrade a pending turn.
     const useComputer = computerUseEnabled.value
     const draft = useComputer && !prepared
@@ -455,11 +477,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     currentConversationId.value = convId
     // Saving a replacement and resolving documents can both outlive navigation.
     // A background turn must keep the originating chat's route and surfaces.
-    const rootPath = buildCurrentFolderWorkspaceState()?.rootPath
-    const additionalRoots = [...workspaceStore.folderAdditionalRoots.value]
-    const activeCode = getActiveCodeContext()
-    const page = getActivePageContext()
-    const terminal = getActiveTerminalContext()
+    const { rootPath, additionalRoots } = surface
     const override = shouldUseConversationProviderOverride.value
     const groupId = selectedGroupId.value || undefined
     const run = {
@@ -470,9 +488,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       reasoningStrength: reasoningStrength.value,
       agentId: selectedAgentId.value || undefined,
       channelBindingId: selectedChannelBindingId.value || undefined,
-      page: page ? { ...page } : undefined,
       temperature: conversationTemperature.value ?? undefined,
-      terminal: terminal ? { ...terminal } : undefined,
       codingWorkspaceRoot: sendOptions?.codingWorkspaceRoot ?? undefined,
       persistentReasoning: override ? persistentReasoning.value : undefined
     }
@@ -737,7 +753,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     const firstSave = doSaveConversation(convId, submittedMessages)
 
     try {
-      const outgoingMessages = captureOutgoingMessages(submittedMessages)
+      const outgoingMessages = captureOutgoingMessages(submittedMessages, surface.documents)
       if (window.electronAPI) {
         const cleanup = window.electronAPI.onStreamEvent(sessionId, (event) => {
           if (!ownsStream()) return
@@ -941,6 +957,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
         const authMode = currentConversationId.value === convId
           ? currentAuthMode.value
           : backgroundStreamMessages.get(convId)?.authMode ?? run.authMode
+        const surfaceArgs: [sideChat?: boolean, activeLightAppId?: string] = mainThread
+          ? [true] : surface.lightAppId && !groupId && !run.channelBindingId ? [undefined, surface.lightAppId] : []
         const result = await window.electronAPI.chatStream(
           chatMessages,
           sessionId,
@@ -953,16 +971,16 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           run.agentId,
           groupId,
           run.channelBindingId,
-          run.page,
+          surface.page,
           run.temperature,
           rootPath && !groupId && additionalRoots.length ? { rootPath, additionalRoots } : rootPath,
           useComputer,
-          run.terminal,
-          activeCode ?? undefined,
+          surface.terminal,
+          surface.code,
           run.codingWorkspaceRoot,
           run.persistentReasoning,
           groupId ? undefined : approvalIntent,
-          ...(mainThread ? [true] as const : [])
+          ...surfaceArgs
         )
 
         if (!ownsStream()) return

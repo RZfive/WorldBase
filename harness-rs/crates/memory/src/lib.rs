@@ -44,13 +44,15 @@ pub use vector::VectorIndex;
 
 pub struct Store {
     conn: Mutex<Connection>,
+    /// The app database anchors tool results, image libraries and group data.
+    app_path: PathBuf,
     redactions: Mutex<worldbase_privacy::history::History>,
     /// Electron's Agent Workspace memory lives in its own database at
     /// `agent-memory/memory.sqlite`. Keep it separate from the legacy
     /// `memories` table used by the original memory tools so both contracts
     /// remain available during the backend migration.
     memory_conn: Mutex<Connection>,
-    /// 主库文件路径，用于按需打开共享的派生向量库 `memory-vector.sqlite`。
+    /// The shared vector index belongs beside the database opened by memory_conn.
     memory_path: PathBuf,
     memory_compaction_status: Mutex<MemoryCompactionStatus>,
     studio_task_activity: Mutex<VecDeque<(String, serde_json::Value)>>,
@@ -565,9 +567,10 @@ impl Store {
 
         Ok(Self {
             conn: Mutex::new(conn),
+            app_path: path.to_path_buf(),
             redactions: Mutex::default(),
             memory_conn: Mutex::new(memory_conn),
-            memory_path: path.to_path_buf(),
+            memory_path,
             memory_compaction_status: Mutex::new(empty_memory_compaction_status()),
             studio_task_activity: Mutex::default(),
         })
@@ -672,7 +675,7 @@ impl Store {
     /// 本库文件所在的数据目录，与 `default_dir()` 对应（生产环境两者一致），
     /// 供命令输出落盘等同目录工件复用。
     pub fn data_dir(&self) -> &Path {
-        self.memory_path.parent().unwrap_or_else(|| Path::new("."))
+        self.app_path.parent().unwrap_or_else(|| Path::new("."))
     }
 
     pub fn open_default() -> Result<Self> {
@@ -3753,6 +3756,27 @@ mod tests {
     fn temp_store() -> Store {
         let dir = std::env::temp_dir().join(format!("worldbase-test-{}", uuid::Uuid::new_v4()));
         Store::open(&dir.join("app.sqlite")).unwrap()
+    }
+
+    #[test]
+    fn app_data_and_shared_memory_use_distinct_database_roots() {
+        let root = std::env::temp_dir().join(format!("worldbase-paths-{}", uuid::Uuid::new_v4()));
+        let app = root.join("app.sqlite");
+        let memory = root.join("agent-memory").join("memory.sqlite");
+        let store = Store::open(&app).unwrap();
+        assert_eq!(store.data_dir(), root);
+        assert_eq!(store.memory_database_file(), memory);
+        // An old misplaced index must not shadow the shared one or be deleted.
+        drop(VectorIndex::open(&app).unwrap());
+        assert!(store.open_vector_index().is_none());
+        drop(VectorIndex::open(&memory).unwrap());
+        assert_eq!(
+            store.open_vector_index().unwrap().path(),
+            memory.with_file_name("memory-vector.sqlite")
+        );
+        assert!(root.join("memory-vector.sqlite").is_file());
+        drop(store);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

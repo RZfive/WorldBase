@@ -7,7 +7,7 @@ import { mainState } from '../state.js'
 import type { ProviderCatalogCredentialStore } from '../provider-catalog-credentials.js'
 import type { PluginSummary } from '../rust-harness-client.js'
 
-export const PROVIDER_CONFIG_PROMPT = 'For provider configuration changes use manage_providers. Call list first to get exact provider IDs, then add, update, delete or set_default. It can change credentials, endpoints, protocols, model lists, reasoning defaults and embedding models. apiProtocol may be "" (auto-detect), "openai-chat", "openai-responses", "anthropic", or "plugin:<id>" for an installed provider plugin (kind "provider" with capability "provider.chat"); check that the plugin exists and is enabled with manage_plugins list or the plugin list before assigning it (disabled plugins can be assigned but only work once enabled). Never invent or guess API keys or secrets; use only values the user explicitly supplied, and never repeat stored secrets in replies or tool results. Mutating actions require user approval.'
+export const PROVIDER_CONFIG_PROMPT = 'For provider settings use manage_providers. Call list first for exact IDs. Use only available actions. Changes require user approval. Check plugin:<id> in manage_plugins list or Settings before assigning it. It must be enabled to work. Never guess or repeat secrets. Use only credentials the user explicitly supplied.'
 
 type Publish = (config: AIProvidersConfig) => Promise<void>
 

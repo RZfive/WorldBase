@@ -94,6 +94,25 @@ pub(crate) fn chat_session_headers(
     Ok(headers)
 }
 
+// The chat transport owns retries until the first response. Mark terminal
+// failures explicitly so the outer stream loop cannot restart that budget.
+#[derive(Debug)]
+pub(crate) struct RetryExhausted(pub(crate) String);
+
+impl std::fmt::Display for RetryExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RetryExhausted {}
+
+/// The transport exhausted its retry budget, or replaying the request could
+/// duplicate already accepted work. Check the marker through anyhow contexts.
+pub fn retry_exhausted(error: &anyhow::Error) -> bool {
+    error.is::<RetryExhausted>()
+}
+
 pub(crate) async fn send_with_retry<F>(provider: &str, request: F) -> Result<Response>
 where
     F: FnMut() -> RequestBuilder,
@@ -104,64 +123,111 @@ where
 pub(crate) async fn send_with_retry_timeout<F>(
     provider: &str,
     request_timeout: Duration,
-    mut request: F,
+    request: F,
 ) -> Result<Response>
 where
     F: FnMut() -> RequestBuilder,
 {
-    send_fallible_with_retry_timeout(provider, request_timeout, || Ok(request())).await
+    RetryBudget {
+        remaining: MAX_ATTEMPTS - 1,
+        timeout: request_timeout,
+        streaming_chat: false,
+    }
+    .send(provider, request)
+    .await
 }
 
-pub(crate) async fn send_fallible_with_retry_timeout<F>(
-    provider: &str,
-    request_timeout: Duration,
-    mut request: F,
-) -> Result<Response>
-where
-    F: FnMut() -> Result<RequestBuilder>,
-{
-    for attempt in 1..=MAX_ATTEMPTS {
-        let request = request().with_context(|| format!("failed to build {provider} request"))?;
-        match tokio::time::timeout(request_timeout, request.send()).await {
-            Ok(Ok(response)) => {
-                if is_retryable_status(response.status()) && attempt < MAX_ATTEMPTS {
-                    let delay = retry_delay(attempt, &response);
-                    drop(response);
-                    tokio::time::sleep(delay).await;
-                    continue;
-                }
-                return Ok(response);
-            }
-            Ok(Err(error)) => {
-                if is_retryable_error(&error) && attempt < MAX_ATTEMPTS {
-                    tokio::time::sleep(backoff(attempt)).await;
-                    continue;
-                }
-                return Err(error).with_context(|| {
-                    format!("{provider} request failed after {attempt} attempt(s)")
-                });
-            }
-            Err(_) if attempt < MAX_ATTEMPTS => {
-                tokio::time::sleep(backoff(attempt)).await;
-            }
-            Err(_) => {
-                bail!(
-                    "{provider} request timed out waiting for response headers after {}s ({attempt} attempts)",
-                    request_timeout.as_secs()
-                );
-            }
+/// Keep one transient-failure budget across all parameter corrections for a
+/// single streaming chat request. Corrections still require an explicit 4xx.
+pub(crate) struct RetryBudget {
+    remaining: usize,
+    timeout: Duration,
+    streaming_chat: bool,
+}
+
+impl RetryBudget {
+    pub(crate) fn chat() -> Self {
+        Self {
+            remaining: MAX_ATTEMPTS - 1,
+            // Relays may buffer headers until the first token. Give that
+            // first read the same inactivity window as all later SSE reads.
+            // The client still applies the much shorter connect timeout.
+            timeout: STREAM_IDLE_TIMEOUT,
+            streaming_chat: true,
         }
     }
 
-    unreachable!("the bounded retry loop always returns on its final attempt")
+    pub(crate) async fn send(
+        &mut self,
+        provider: &str,
+        mut request: impl FnMut() -> RequestBuilder,
+    ) -> Result<Response> {
+        for attempt in 1..=MAX_ATTEMPTS {
+            let request = request();
+            let start = std::time::Instant::now();
+            let result = tokio::time::timeout(self.timeout, request.send()).await;
+            crate::latency::record(start, &result);
+            let delay = match result {
+                Ok(Ok(response)) => {
+                    if self.remaining == 0
+                        || !is_retryable_status(response.status())
+                        || (self.streaming_chat && submission_marker(response.headers()))
+                    {
+                        return Ok(response);
+                    }
+                    retry_delay(attempt, &response)
+                }
+                // A failed connection did not reach the model. A timeout
+                // waiting for headers after sending a chat POST is ambiguous:
+                // the model may already be generating a metered response.
+                Ok(Err(error))
+                    if self.remaining > 0
+                        && is_retryable_error(&error)
+                        && (!self.streaming_chat || !error.is_timeout() || error.is_connect()) =>
+                {
+                    backoff(attempt)
+                }
+                Ok(Err(error)) => {
+                    let message = format!("{provider} request failed after {attempt} attempt(s)");
+                    return if self.streaming_chat {
+                        Err(error).context(RetryExhausted(message))
+                    } else {
+                        Err(error).context(message)
+                    };
+                }
+                Err(_) if self.remaining > 0 && !self.streaming_chat => backoff(attempt),
+                Err(_) => {
+                    let message = format!(
+                        "{provider} request timed out waiting for response headers after {}s ({attempt} attempts)",
+                        self.timeout.as_secs_f64()
+                    );
+                    if self.streaming_chat {
+                        return Err(RetryExhausted(message).into());
+                    }
+                    bail!(message)
+                }
+            };
+            self.remaining -= 1;
+            tokio::time::sleep(delay).await;
+        }
+        unreachable!("the bounded retry loop always returns on its final attempt")
+    }
 }
 
 /// A rejection can coexist with an accepted job or metered operation.
 /// A trace ID alone (e.g. x-request-id) is not an asynchronous job ID.
 pub(crate) fn possible_submission(headers: &HeaderMap) -> bool {
+    headers.contains_key(RETRY_AFTER)
+        || headers.contains_key("retry_after")
+        || submission_marker(headers)
+}
+
+// Retry-After alone is a normal rate-limit signal for a 429 or 503. A job
+// identifier or billing marker must take precedence over that signal.
+fn submission_marker(headers: &HeaderMap) -> bool {
     headers.keys().any(|key| {
         let key = key.as_str().replace('_', "-");
-        matches!(key.as_str(), "location" | "retry-after")
+        key == "location"
             || [
                 "job-id",
                 "task-id",
@@ -199,14 +265,18 @@ async fn next_stream_chunk_with_timeout(
 ) -> Result<Option<Bytes>> {
     match tokio::time::timeout(idle_timeout, stream.next()).await {
         Ok(Some(Ok(chunk))) => Ok(Some(chunk)),
+        Ok(Some(Err(error))) if error.is_timeout() => {
+            Err(error).context(RetryExhausted(format!("{provider} stream read timed out")))
+        }
         Ok(Some(Err(error))) => {
             Err(error).with_context(|| format!("{provider} stream read failed"))
         }
         Ok(None) => Ok(None),
-        Err(_) => bail!(
+        Err(_) => Err(RetryExhausted(format!(
             "{provider} stream idle timed out after {}s",
             idle_timeout.as_secs_f64()
-        ),
+        ))
+        .into()),
     }
 }
 
@@ -361,5 +431,8 @@ mod tests {
             .unwrap_err();
 
         assert!(error.to_string().contains("stream idle timed out"));
+        assert!(retry_exhausted(&error.context("stream")));
+        // Interruptions other than an exhausted timeout stay recoverable.
+        assert!(!retry_exhausted(&anyhow::anyhow!("connection reset")));
     }
 }

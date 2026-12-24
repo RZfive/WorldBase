@@ -245,6 +245,27 @@ impl ApplicationRegistry {
         self.state.read().unwrap().apps.get(app_id).cloned()
     }
 
+    /// Avoid suggesting the selected tab when the request names a different
+    /// app. Do not route it ourselves — normal discovery handles that case.
+    pub(super) fn lightapp_for_preview(
+        &self,
+        id: &str,
+        query: &str,
+    ) -> Option<(ApplicationRecord, Arc<dyn ApplicationCapabilityProvider>)> {
+        let state = self.state.read().unwrap();
+        let app_id = format!("worldbase.lightapp.{id}");
+        let app = state.apps.get(&app_id)?;
+        if state.apps.values().any(|other| {
+            other.app_id != app_id
+                && other.source_id == "lightapp"
+                && (query.contains(&other.app_id.to_lowercase())
+                    || query.contains(&other.name.to_lowercase()))
+        }) {
+            return None;
+        }
+        Some((app.clone(), state.providers.get(&app_id)?.clone()))
+    }
+
     pub fn providers(&self) -> Vec<(String, Arc<dyn ApplicationCapabilityProvider>)> {
         self.state
             .read()

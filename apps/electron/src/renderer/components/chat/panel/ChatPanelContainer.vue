@@ -318,6 +318,7 @@ const {
   uploadFeedback,
   addAttachments
 } = useChatPanel(props, {
+  isWorkspaceVisible: () => props.visible !== false && workspaceVisible.value,
   isReadingLatest: () => pageInteractive.value && messageListRef.value?.readingLatest === true,
   isReadingBotLatest: () => pageInteractive.value && !!botPanelRef.value?.readingLatest,
   onContextConsumed: () => emit('contextConsumed')

@@ -387,7 +387,8 @@ fn normalized_tool_name(tool_name: Option<&str>) -> String {
 
 fn is_file_read_tool(tool_name: Option<&str>) -> bool {
     let name = normalized_tool_name(tool_name);
-    name.contains("read_file")
+    name == "read_workspace_file"
+        || name.contains("read_file")
         || name == "read"
         || name.contains("view_file")
         || name.contains("open_file")
@@ -606,6 +607,23 @@ mod tests {
         assert_eq!(result_content(&messages, "new-1"), newest_content);
         assert_eq!(report.results_compacted, 1);
         assert_eq!(report.results_preserved, 1);
+    }
+
+    #[test]
+    fn workspace_reads_keep_single_copy_and_compact_only_identical_results() {
+        let mut messages = vec![];
+        let full = "id,amount\nA,9\n".repeat(500);
+        for (id, body) in [
+            ("early", full.clone()),
+            ("latest", full.clone()),
+            ("updated", full.replace(",9", ",7")),
+        ] {
+            push_exchange(&mut messages, id, "read_workspace_file", body, false);
+        }
+        let report = microcompact(&mut messages, &options(128, 1), &TokenEstimator::new());
+        assert_eq!(report.duplicate_results_trimmed, 1);
+        assert_eq!(result_content(&messages, "latest"), full);
+        assert!(result_content(&messages, "updated").contains("A,7"));
     }
 
     #[test]

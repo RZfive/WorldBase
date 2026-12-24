@@ -63,6 +63,7 @@ export interface ActiveSurfaceContext {
   page?: string
   terminal?: string
   code?: string
+  lightAppId?: string
 }
 
 export interface AIRequestOptions {

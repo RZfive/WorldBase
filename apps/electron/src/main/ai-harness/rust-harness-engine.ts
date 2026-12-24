@@ -4,6 +4,7 @@ import { commandTools, commandStatusTools } from '../../shared/tool-run-details.
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { USER_ABORT_MESSAGE, waitWithAbort } from './abort-utils.js'
+import { t } from '../i18n/main-i18n.js'
 import { isComputerTool } from './computer-use-presentation.js'
 import { toolRunEventFromFrame } from './tool-run-summary.js'
 import type { ChatContentPart, ChatMessage, MessageContent, ToolDefinition } from './contracts.js'
@@ -371,6 +372,15 @@ export class RustHarnessEngine implements AIHarness {
       if (frame.kind === 'done') {
         streamWasAborted = frame.stopReason === 'aborted'
         terminal = true
+        // Done closes the transport even on an incomplete answer. Surface
+        // partial text, but keep these runs out of success logs and memory.
+        const incomplete = incompleteResponseMessage(frame.stopReason)
+        if (incomplete) {
+          streamError = new Error(incomplete)
+          wake?.()
+          wake = null
+          return
+        }
         // The IPC boundary already owns terminal rendering. Do not yield a
         // completed event and then throw an abort, or a failure event twice.
         if (streamWasAborted) {
@@ -1205,6 +1215,18 @@ function frameToStreamEvent (frame: RustEventFrame, assistantContent: MessageCon
       return { type: 'error', error: String(frame.message || 'Rust harness error') }
     default:
       return null
+  }
+}
+
+function incompleteResponseMessage (reason: unknown): string | undefined {
+  switch (reason) {
+    case 'length':
+    case 'max_tokens': return t('chatUi.incompleteOutputLimit')
+    case 'content_filter': return t('chatUi.incompleteFiltered')
+    case 'budget_exceeded': return t('chatUi.incompleteBudget')
+    case 'max_duration':
+    case 'reasoning_deadline_exceeded': return t('chatUi.incompleteTimeout')
+    default: return undefined
   }
 }
 

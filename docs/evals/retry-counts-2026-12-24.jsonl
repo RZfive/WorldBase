@@ -1,0 +1,6 @@
+{"side":"before","source":"local_http_chat_send","case":"503_then_success","posts":2}
+{"side":"before","source":"local_http_chat_send","case":"persistent_503","posts":9}
+{"side":"before","source":"local_http_chat_send","case":"503_with_job_id","posts":9}
+{"side":"after","source":"local_http_chat_send","case":"503_then_success","posts":2}
+{"side":"after","source":"local_http_chat_send","case":"persistent_503","posts":3}
+{"side":"after","source":"local_http_chat_send","case":"503_with_job_id","posts":1}

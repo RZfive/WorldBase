@@ -25,6 +25,7 @@ mod context_error;
 pub mod detect;
 pub mod entry;
 mod http;
+pub mod latency;
 pub mod lua_provider;
 pub mod mock;
 pub mod openai;
@@ -47,6 +48,7 @@ pub use entry::{
     create_provider_from_entry, create_provider_from_entry_with_config, generate_images,
     pixel_size, resolve_protocol, size_for, GeneratedImage, ImageParams,
 };
+pub use http::retry_exhausted;
 pub use lua_provider::LuaChatProvider;
 pub use mock::{MockProvider, MockTurn};
 pub use openai::OpenAIProvider;
@@ -57,6 +59,14 @@ pub use remote_models::{
     fetch_remote_catalog, fetch_remote_catalog_with_config, fetch_remote_models,
     parse_remote_models,
 };
+
+/// Only these two explicit phases can be replayed on Responses assistant items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenAiMessagePhase {
+    Commentary,
+    FinalAnswer,
+}
 
 /// 消息内容块（对齐 Anthropic content blocks / OpenAI tool 消息）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +98,11 @@ pub enum ContentBlock {
     OpenAiResponseId {
         id: String,
     },
+    /// In-memory metadata for the immediately preceding assistant text.
+    #[serde(skip_deserializing)]
+    OpenAiMessagePhase {
+        phase: OpenAiMessagePhase,
+    },
     ToolUse {
         id: String,
         name: String,
@@ -113,7 +128,21 @@ pub enum ContentBlock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmMessage {
     pub role: LlmRole,
+    #[serde(serialize_with = "serialize_message_content")]
     pub content: Vec<ContentBlock>,
+}
+
+// Generic serialization (including Lua provider requests) cannot transport
+// Responses-only phase metadata. Only the Responses adapter replays it.
+fn serialize_message_content<S: serde::Serializer>(
+    content: &[ContentBlock],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(
+        content
+            .iter()
+            .filter(|block| !matches!(block, ContentBlock::OpenAiMessagePhase { .. })),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,12 +160,66 @@ impl LlmMessage {
         }
     }
 
+    /// Only the last visible assistant message can signal an unfinished update.
+    pub fn is_openai_commentary(&self) -> bool {
+        if self.role != LlmRole::Assistant {
+            return false;
+        }
+        let Some(index) = self
+            .content
+            .iter()
+            .rposition(|block| matches!(block, ContentBlock::Text { text } if !text.is_empty()))
+        else {
+            return false;
+        };
+        matches!(
+            self.content.get(index + 1),
+            Some(ContentBlock::OpenAiMessagePhase {
+                phase: OpenAiMessagePhase::Commentary
+            })
+        )
+    }
+
+    /// Extract the final text only when the provider explicitly separated
+    /// progress and answer. Leave mixed legacy (unphased) responses intact.
+    pub fn openai_final_after_commentary(&self) -> Option<String> {
+        if self.role != LlmRole::Assistant
+            || !self.content.iter().any(|block| {
+                matches!(
+                    block,
+                    ContentBlock::OpenAiMessagePhase {
+                        phase: OpenAiMessagePhase::Commentary
+                    }
+                )
+            })
+        {
+            return None;
+        }
+        let mut answer = String::new();
+        for (i, block) in self.content.iter().enumerate() {
+            if let ContentBlock::Text { text } = block {
+                let ContentBlock::OpenAiMessagePhase { phase } = self.content.get(i + 1)? else {
+                    return None;
+                };
+                if *phase == OpenAiMessagePhase::FinalAnswer {
+                    answer.push_str(text);
+                }
+            }
+        }
+        (!answer.trim().is_empty()).then_some(answer)
+    }
+
     /// 提取纯文本视图。
     pub fn text_view(&self) -> String {
         let mut out = String::new();
+        // The Responses stream already contains all visible separators.
+        let phased = self
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::OpenAiMessagePhase { .. }));
         for block in &self.content {
             if let ContentBlock::Text { text } = block {
-                if !out.is_empty() {
+                if !out.is_empty() && !phased {
                     out.push('\n');
                 }
                 out.push_str(text);

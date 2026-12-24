@@ -18,7 +18,9 @@ register('data:text/javascript,' + encodeURIComponent(`
     return next(specifier, context)
   }
 `))
-const { refreshProviderReasoningMetadata } = await import('../electron/main-process/ai/agent-context.ts')
+const {
+  applyActiveProviderToAiEngine, refreshProviderReasoningMetadata, resolveAgentRuntimeContext, resolveProviderConfig
+} = await import('../electron/main-process/ai/agent-context.ts')
 const { events } = await import(windows)
 
 function config (model) {
@@ -74,6 +76,54 @@ function setupRefresh (t, fetchProviderCatalog, syncProviders) {
   mainState.rustHarness = { isAvailable: () => true, fetchProviderCatalog, syncProviders }
   return mainState.settingsStore
 }
+
+test('chat uses session, agent and selected model strengths in order before applying the allowed levels', t => {
+  const store = setupRefresh(t)
+  store.getMemoryEmbeddingSettings = () => undefined
+  const previous = mainState.agentStore
+  t.after(() => { mainState.agentStore = previous })
+  mainState.agentStore = { get: id => ({ id, name: id, systemPrompt: '', reasoningStrength: 'low' }) }
+  const settings = config('chat')
+  const provider = settings.providers[0]
+  provider.enableThinking = true
+  provider.models.push('other')
+  provider.modelCapabilities = {
+    chat: { reasoningEffort: 'high', defaultReasoningEffort: 'low' },
+    other: { reasoningEfforts: ['low', 'medium', 'high'], allowedReasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'low' }
+  }
+  store.saveProviders(settings)
+  const strength = options => resolveAgentRuntimeContext({ messages: [], ...options }).providerConfig.reasoningEffort
+  assert.equal(strength({}), 'high')
+  assert.equal(strength({ agentId: 'a' }), 'low')
+  assert.equal(strength({ agentId: 'a', requestedReasoningStrength: 'none' }), 'none')
+  assert.equal(strength({ requestedModelId: 'other' }), 'low')
+  assert.equal(strength({ requestedModelId: 'other', requestedReasoningStrength: 'medium' }), 'high')
+})
+
+test('engine and request defaults agree with the gateway without implicitly enabling thinking or persistence', t => {
+  const store = setupRefresh(t)
+  const previous = mainState.rustHarnessEngine
+  t.after(() => { mainState.rustHarnessEngine = previous })
+  let engine
+  mainState.rustHarnessEngine = { configure: config => { engine = config } }
+  const settings = config('chat')
+  settings.providers[0].enableThinking = false
+  for (const [capabilities, expected] of [
+    [{ reasoningEfforts: ['medium', 'xhigh'], defaultReasoningEffort: 'xhigh' }, 'xhigh'],
+    [{ reasoningEfforts: ['low', 'medium'], reasoningEffort: 'max', defaultReasoningEffort: 'low' }, 'low'],
+    [{ reasoningEfforts: ['custom'], defaultReasoningEffort: 'custom' }, 'custom'],
+    [{ reasoningEfforts: ['persistent', 'medium'], defaultReasoningEffort: 'persistent' }, 'medium'],
+    [{}, 'medium']
+  ]) {
+    settings.providers[0].modelCapabilities = { chat: capabilities }
+    store.saveProviders(settings)
+    applyActiveProviderToAiEngine()
+    for (const resolved of [engine, resolveProviderConfig()]) {
+      assert.equal(resolved.reasoningEffort, expected)
+      assert.equal(resolved.enableThinking, false)
+    }
+  }
+})
 
 test('a slow metadata refresh cannot restore a removed model or a disabled provider', async t => {
   const fetch = Promise.withResolvers()

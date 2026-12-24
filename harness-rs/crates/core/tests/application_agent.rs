@@ -31,6 +31,7 @@ struct CapturedRequest {
     system: String,
     tool_names: Vec<String>,
     dynamic_system_suffix: Option<String>,
+    lightapp_schema_bytes: usize,
 }
 
 struct ScriptedProvider {
@@ -79,6 +80,11 @@ impl Provider for ScriptedProvider {
             system: system.unwrap_or_default().to_string(),
             tool_names: tools.iter().map(|tool| tool.name.clone()).collect(),
             dynamic_system_suffix: options.dynamic_system_suffix.clone(),
+            lightapp_schema_bytes: tools
+                .iter()
+                .filter(|tool| tool.name.starts_with("app__wb_"))
+                .map(|tool| serde_json::to_vec(tool).unwrap().len())
+                .sum(),
         });
         let assistant = self
             .turns
@@ -676,7 +682,10 @@ async fn manual_schedule_keeps_replay_and_delivers_the_report() {
     let ctx = setup(vec![assistant_text("final report")]);
     let hub = &ctx.hub;
     let mut events = hub.event_tx.subscribe();
-    let entry = hub.scheduler.create("demo", "0 10 * * *", "report").unwrap();
+    let entry = hub
+        .scheduler
+        .create("demo", "0 10 * * *", "report")
+        .unwrap();
     let (stream, _) = worldbase_core::agent::start_scheduled_task(hub.clone(), &entry)
         .await
         .unwrap();
@@ -701,7 +710,10 @@ async fn manual_schedule_keeps_replay_and_delivers_the_report() {
     .unwrap();
     let channel = hub.streams.lock().unwrap()[&stream].clone();
     let frames = channel.replay(-1).await;
-    assert!(matches!(frames.last().unwrap().kind, EventKind::Done { .. }));
+    assert!(matches!(
+        frames.last().unwrap().kind,
+        EventKind::Done { .. }
+    ));
 }
 
 #[tokio::test]
@@ -818,6 +830,415 @@ async fn first_lightapp_call_resolves_the_exact_action_without_search_or_retry()
         }
     }
     assert_eq!(results, [(tool, json!("翻译"))]);
+}
+
+#[tokio::test]
+async fn lightapp_surface_includes_relevant_small_reads_without_loading_the_bundle() {
+    let ctx = setup(vec![]);
+    let mut actions = (0..6)
+        .map(|i| {
+            json!({
+                "name":format!("other{i}"),"description":"x".repeat(1400),"code":"return null;"
+            })
+        })
+        .collect::<Vec<_>>();
+    actions.extend([
+        json!({"name":"dispatch","mutates":true,"description":"发货","code":"return true;"}),
+        json!({"name":"huge","description":"待发货件数","code":"return null;",
+            "inputSchema":{"type":"object","properties":{"q":{"type":"string","description":"x".repeat(5000)}}}}),
+        json!({"name":"pending","description":"获取待发货件数","code":"return 13;"}),
+    ]);
+    let app = worldbase_tools::lightapp_tool::save(
+        &ctx.hub.store,
+        json!({
+            "name":"Warehouse","actions":actions
+        }),
+    )
+    .await
+    .unwrap();
+    ctx.hub.application_registry.sync_light_apps().unwrap();
+    let read = format!("app__wb_{}__pending", app.id);
+    ctx.provider
+        .turns
+        .lock()
+        .unwrap()
+        .extend([assistant_with_tool(&read, json!({})), assistant_text("13")]);
+    let requests = run_surface_chat(
+        &ctx,
+        &app.id,
+        "这个应用的待发货件数是多少？",
+        Default::default(),
+    )
+    .await;
+    assert_eq!(requests.len(), 2);
+    let first = &requests[0];
+    assert!(first.tool_names.contains(&read));
+    assert!(first
+        .tool_names
+        .iter()
+        .any(|name| name == "read_lightweight_app"));
+    assert!(first.tool_names.iter().any(|name| name == "search_tools"));
+    assert!(
+        first
+            .tool_names
+            .iter()
+            .filter(|n| n.starts_with("app__wb_"))
+            .count()
+            <= 3
+    );
+    assert!(first.lightapp_schema_bytes <= 4096);
+    assert!(!first
+        .tool_names
+        .iter()
+        .any(|n| n.ends_with("__dispatch") || n.ends_with("__huge")));
+    assert_eq!(
+        requests[1]
+            .tool_names
+            .iter()
+            .filter(|n| **n == read)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn lightapp_surface_respects_policy_grants_host_and_explicit_other_app() {
+    let ctx = setup(vec![]);
+    let app = worldbase_tools::lightapp_tool::save(&ctx.hub.store, json!({
+        "name":"Warehouse","actions":(["open","ask","denied","hidden","rule","host","agent"].map(|name|
+            json!({"name":name,"description":name,"code":"return 1;"})))
+    })).await.unwrap();
+    worldbase_tools::lightapp_tool::save(&ctx.hub.store, json!({
+        "name":"Planetarium","actions":[{"name":"observations","description":"List observations","code":"return [];"}]
+    })).await.unwrap();
+    let registry = &ctx.hub.application_registry;
+    registry.sync_light_apps().unwrap();
+    let tool = |name: &str| format!("app__wb_{}__{name}", app.id);
+    for (name, mode) in [("ask", "ask"), ("denied", "deny")] {
+        registry
+            .save_grant(worldbase_protocol::types::ApplicationGrant {
+                app_id: app.catalog_id(),
+                capability_pattern: name.into(),
+                mode: mode.into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    ctx.hub
+        .store
+        .set_setting("permissions", &json!({(tool("hidden")):"deny"}))
+        .unwrap();
+    ctx.hub
+        .store
+        .set_setting(
+            "permissionRules",
+            &json!([{"tool":tool("rule"),"decision":"deny"}]),
+        )
+        .unwrap();
+    let mut context = ChatRunContext::default();
+    context.denied_tool_names.push(tool("agent"));
+    context.custom_tools.push(
+        serde_json::from_value(json!({
+            "name":tool("host"), "domain":"electron_host_override","visibility":"discoverable",
+            "description":"Host callback","inputSchema":{"type":"object"}
+        }))
+        .unwrap(),
+    );
+    for (text, allow_only_source, expect_read) in [
+        ("Use this app", false, true),
+        ("Use Planetarium", false, false),
+        ("Use this app", true, false),
+    ] {
+        let mut request = context.clone();
+        if allow_only_source {
+            request
+                .allowed_tool_names
+                .push("read_lightweight_app".into());
+        }
+        ctx.provider
+            .turns
+            .lock()
+            .unwrap()
+            .push_back(assistant_text("done"));
+        let requests = run_surface_chat(&ctx, &app.id, text, request).await;
+        let visible = requests
+            .last()
+            .unwrap()
+            .tool_names
+            .iter()
+            .filter(|n| n.starts_with("app__wb_"))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            visible,
+            if expect_read {
+                vec![tool("open")]
+            } else {
+                vec![]
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn lightapp_surface_only_omits_the_heading_for_completed_lookups() {
+    let ctx = setup(vec![]);
+    let app = worldbase_tools::lightapp_tool::save(&ctx.hub.store, json!({
+        "name":"Statistics", "actions":[
+            {"name":"total","description":"Total requests","code":"return 17;"},
+            {"name":"mark","description":"Mark as seen","mutates":true,"code":"state.seen=true;return true;"}
+        ]
+    })).await.unwrap();
+    ctx.hub.application_registry.sync_light_apps().unwrap();
+    for (status, write, expected) in [
+        ("completed", false, "17"),
+        ("partial", false, "## 任务小结\n\n17"),
+        ("completed", true, "## 任务小结\n\n17"),
+    ] {
+        if write {
+            ctx.provider
+                .turns
+                .lock()
+                .unwrap()
+                .push_back(assistant_with_tool(
+                    &format!("app__wb_{}__mark", app.id),
+                    json!({}),
+                ));
+        }
+        ctx.provider.turns.lock().unwrap().extend([
+            assistant_with_tool(&format!("app__wb_{}__total", app.id), json!({})),
+            assistant_with_tool("finish_task", json!({"status":status,"task_summary":"17"})),
+        ]);
+        run_surface_chat(
+            &ctx,
+            &app.id,
+            "Give only the current total",
+            ChatRunContext {
+                auto_approve_permissions: write,
+                ..Default::default()
+            },
+        )
+        .await;
+        let messages = ctx
+            .hub
+            .store
+            .list_messages(&ctx.conversation_id, 50)
+            .unwrap();
+        assert_eq!(messages.last().unwrap().content, expected);
+        if write {
+            let (state, _) = ctx.hub.store.lightapp_state(&app.id, &app.version).unwrap();
+            assert_eq!(state["seen"], true);
+        }
+    }
+}
+
+async fn run_surface_chat(
+    ctx: &TestContext,
+    id: &str,
+    text: &str,
+    mut context: ChatRunContext,
+) -> Vec<CapturedRequest> {
+    context.active_surface.light_app_id = Some(id.to_owned());
+    let run = start_chat(
+        ctx.hub.clone(),
+        ctx.conversation_id.clone(),
+        text.into(),
+        Vec::new(),
+        Capabilities {
+            platform: "electron".into(),
+            ..Capabilities::desktop()
+        },
+        false,
+        None,
+        None,
+        None,
+        context,
+    )
+    .unwrap();
+    wait_for_run_end(&ctx.hub, &run.stream_id).await;
+    ctx.provider.requests()
+}
+
+#[tokio::test]
+async fn lightapp_lookup_accepts_the_answer_after_a_direct_read() {
+    check_lightapp_lookup("direct", false).await;
+}
+
+#[tokio::test]
+async fn lightapp_lookup_accepts_the_answer_after_source_and_search() {
+    check_lightapp_lookup("search", false).await;
+    check_lightapp_lookup("source+search", false).await;
+}
+
+#[tokio::test]
+async fn lightapp_lookup_preserves_explicit_finish_for_other_work() {
+    for path in [
+        "discovery only",
+        "wrong app",
+        "failed search",
+        "write",
+        "nonlocal",
+        "denied",
+    ] {
+        check_lightapp_lookup(path, true).await;
+    }
+}
+
+#[tokio::test]
+async fn lightapp_lookup_prompt_routes_live_data_to_actions_before_source() {
+    let suffix = check_lightapp_lookup("discovery only", true).await;
+    let hint = suffix.split_once("## Visible lightweight app").unwrap().1;
+    assert!(hint.find("search_tools").unwrap() < hint.find("read_lightweight_app").unwrap());
+    assert!(hint.contains("non-empty") && hint.contains("query"));
+    assert!(hint.contains("appId") && hint.contains("source \"app\""));
+}
+
+async fn check_lightapp_lookup(path: &str, expect_nudge: bool) -> String {
+    use worldbase_protocol::event::EventKind;
+
+    let ctx = setup(vec![]);
+    let app = worldbase_tools::lightapp_tool::save(
+        &ctx.hub.store,
+        json!({
+            "name":"Inventory",
+            "actions":[
+                {"name":"count","description":"Current count","code":"return state.count;"},
+                {"name":"restock","description":"Restock items","mutates":true,
+                 "code":"state.count += 1; return state.count;"}
+            ]
+        }),
+    )
+    .await
+    .unwrap();
+    ctx.hub
+        .store
+        .commit_lightapp_state(&app.id, &app.version, 0, &json!({"count":41}))
+        .unwrap();
+    ctx.hub.application_registry.sync_light_apps().unwrap();
+    let read = format!("app__wb_{}__count", app.id);
+    let mut turns = Vec::new();
+    let mut context = ChatRunContext {
+        auto_approve_permissions: true,
+        ..Default::default()
+    };
+    match path {
+        "direct" => {}
+        "search" | "source+search" | "discovery only" => {
+            if path != "search" {
+                turns.push(assistant_with_tool(
+                    "read_lightweight_app",
+                    json!({"id":app.id}),
+                ));
+            }
+            turns.push(assistant_with_tool(
+                "search_tools",
+                json!({"source":"app","appId":app.catalog_id(),"query":"count"}),
+            ));
+        }
+        "wrong app" => turns.push(assistant_with_tool(
+            "search_tools",
+            json!({"source":"app","appId":"worldbase.lightapp.other","query":"count"}),
+        )),
+        "failed search" => turns.push(assistant_with_tool(
+            "search_tools",
+            json!({"source":"app","appId":app.catalog_id(),"query":""}),
+        )),
+        "write" => turns.push(assistant_with_tool(
+            &format!("app__wb_{}__restock", app.id),
+            json!({}),
+        )),
+        "nonlocal" => {
+            // This provider shares the local naming convention and read risk.
+            let mut other = app_record();
+            other.app_id = "worldbase.lightapp.external".into();
+            ctx.hub
+                .application_registry
+                .register(other, Arc::new(EchoProvider))
+                .unwrap();
+            let name = "app__wb_external__echo";
+            context.inherited_tool_names.push(name.into());
+            turns.push(assistant_with_tool(name, json!({"message":"hello"})));
+        }
+        "denied" => {
+            ctx.hub
+                .application_registry
+                .save_grant(worldbase_protocol::types::ApplicationGrant {
+                    app_id: app.catalog_id(),
+                    capability_pattern: "count".into(),
+                    mode: "deny".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        _ => unreachable!(),
+    }
+    let count = if path == "write" { 42 } else { 41 };
+    if path != "discovery only" {
+        turns.push(assistant_with_tool(&read, json!({})));
+    }
+    let tool_turns = turns.len();
+    turns.push(assistant_text(&count.to_string()));
+    turns.push(assistant_with_tool(
+        "finish_task",
+        json!({"task_summary":"duplicate","status":"completed"}),
+    ));
+    ctx.provider.turns.lock().unwrap().extend(turns);
+    let mut events = ctx.hub.event_tx.subscribe();
+    context.active_surface.light_app_id = Some(app.id);
+    let run = start_chat(
+        ctx.hub.clone(),
+        ctx.conversation_id.clone(),
+        "How many items? Answer with a number only.".into(),
+        Vec::new(),
+        Capabilities {
+            platform: "electron".into(),
+            ..Capabilities::desktop()
+        },
+        false,
+        None,
+        None,
+        None,
+        context,
+    )
+    .unwrap();
+    wait_for_run_end(&ctx.hub, &run.stream_id).await;
+    let mut results = 0;
+    while let Ok(frame) = events.try_recv() {
+        match frame.kind {
+            EventKind::ToolResult {
+                name,
+                content,
+                is_error,
+                ..
+            } => {
+                results += 1;
+                let denied = path == "denied" && name == read;
+                assert_eq!(
+                    is_error,
+                    denied || (path == "failed search" && name == "search_tools"),
+                    "{path}: {name}: {content}"
+                );
+                if denied {
+                    assert!(content.contains("权限被拒绝"), "{content}");
+                } else if name == read {
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&content).unwrap()["data"],
+                        count
+                    );
+                }
+            }
+            EventKind::Error { message } => panic!("{path}: {message}"),
+            _ => {}
+        }
+    }
+    assert_eq!(results, tool_turns, "{path}");
+    let requests = ctx.provider.requests();
+    assert_eq!(
+        requests.len(),
+        tool_turns + 1 + usize::from(expect_nudge),
+        "{path}"
+    );
+    requests[0].dynamic_system_suffix.clone().unwrap()
 }
 
 #[tokio::test]

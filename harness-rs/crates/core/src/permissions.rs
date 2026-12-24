@@ -375,6 +375,35 @@ pub async fn check_with_risk(
     }
 }
 
+/// The selected app can suggest schemas, never approve a tool. Before any
+/// arguments exist, omit even conditional ask/deny rules from suggestions.
+/// Execution still uses check_with_risk with the actual arguments.
+pub(crate) fn lightapp_preview_policy(hub: &Hub) -> Option<impl Fn(&str) -> bool> {
+    let permissions = hub
+        .store
+        .get_setting("permissions")
+        .ok()?
+        .unwrap_or_default();
+    let configured = hub
+        .store
+        .get_setting("permissionRules")
+        .ok()?
+        .or_else(|| permissions.get("rules").cloned());
+    let rules = match configured {
+        Some(value) => serde_json::from_value::<Vec<PermissionRule>>(
+            value.get("rules").unwrap_or(&value).clone(),
+        )
+        .ok()?,
+        None => Vec::new(),
+    };
+    Some(move |name: &str| {
+        permissions.get(name).is_none_or(|value| value == "allow")
+            && !rules
+                .iter()
+                .any(|rule| (rule.tool == "*" || rule.tool == name) && rule.decision != "allow")
+    })
+}
+
 fn configured_rule_decision(hub: &Hub, tool_name: &str, args: &Value) -> Option<String> {
     let setting = hub
         .store
