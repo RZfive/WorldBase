@@ -1,5 +1,6 @@
 //! Agent 循环：流式事件发布、工具执行、权限询问、中止与断点续传。
 
+mod instruction_discovery;
 mod local_memory;
 mod mcp_skills;
 mod project_instructions;
@@ -1292,7 +1293,7 @@ fn role_and_core_rules_prompt(tools: &PromptToolContext<'_>) -> String {
         "You are WorldBase AI assistant.".to_string(),
         "".into(),
         "## Core rules".into(),
-        "- Reply in Chinese by default unless the user explicitly requests another language.".into(),
+        "- Reply in the user's language: use English for English requests (including comments and tests), and Chinese for Chinese users unless they request another language.".into(),
         "- Complete the user's request accurately, keep responses concise and actionable, and continue from existing context after interruptions.".into(),
         "- Never invent a tool, parameter, project ID, file path, command result, or successful verification.".into(),
     ];
@@ -1369,7 +1370,17 @@ fn file_editing_prompt(tools: &PromptToolContext<'_>) -> Option<String> {
     let mut lines = vec![
         "## File editing".to_string(),
         "- Read and understand an existing file before changing it. Prefer the narrowest available edit operation over rewriting a large file.".into(),
+        "- Before editing, inspect existing patterns, call sites and tests. Preserve existing public API names, parameter names and order, call order, and import/export style. Match neighboring code's required fields, guards, keybinds/handlers and ordering, and preserve all existing conditions/qualifiers while making the minimal coherent change. Add concise tests for requested scenarios where existing tests cover the area. After edits, run only fast, relevant checks already available in the workspace (formatter, targeted tests); do not install large dependency trees, start watch/dev/serve processes, or wait on network/package managers unless the user asks, and report unavailable checks honestly. Do not re-read unchanged files or repeat the same search; read each relevant file or section once, and stop once the requested change and available checks are complete.".into(),
     ];
+    if tools.has_any(&[
+        "edit_workspace_file",
+        "write_workspace_file",
+        "patch_workspace_file",
+    ]) {
+        lines.push(
+            "- For source files in any language (Python, Rust, Go, Java, TypeScript, TSX), default to the multilingual precise tools `edit_workspace_file`, `write_workspace_file`, and `patch_workspace_file`; `coding_*` tools are optional symbol-level aids, not required.".into(),
+        );
+    }
     for (name, rule) in [
         ("edit_file", "Use `edit_file` for exact, unique string replacements after reading the current content."),
         ("patch_file", "Use `patch_file` for explicit line-range changes when exact replacement is unsuitable."),
@@ -1866,11 +1877,15 @@ fn new_project_prompt(tools: &PromptToolContext<'_>, context: &ChatRunContext) -
 fn coding_mode_prompt() -> String {
     "## Coding mode\n\
      - Treat this as implementation work on the active codebase, not as an isolated text answer.\n\
-     - Discover the target project's real toolchain from its manifests and lockfiles. Frontend/Node projects are the first-class target; do not assume `cargo` commands apply to every project.\n\
-     - For source edits, prefer `coding_edit` / `coding_apply` over generic `write_project_file`, `patch_project_file`, or shell edits so coding diff and diagnostics events are emitted.\n\
-     - Use generic write/edit tools only when coding tools do not support the file type or operation, or when a coding tool rejects it.\n\
-     - In a selected folder workspace, omit `project_id`; coding tools resolve paths relative to that folder.\n\
-     - After edits, call `coding_verify`; if it fails, call `coding_diagnose` before repairing. Do not substitute raw shell verification for `coding_verify` when coding tools are available; it runs the detected project verification profile through the managed command policy.\n\
+     - Discover the project's real toolchain and formatter/test commands from its manifests, lockfiles, AGENTS.md/CLAUDE.md and existing scripts. Do not assume Node or `cargo` applies to every project.\n\
+     - Before editing, inspect existing patterns, call sites and tests in the target files.\n\
+     - Preserve existing public API names, parameter names and order, call order, and import/export style.\n\
+     - Default source edits to the multilingual precise tools `edit_workspace_file`, `write_workspace_file`, and `patch_workspace_file`; they work for Python, Rust, Go, Java, TypeScript and TSX alike. `coding_edit`, `coding_apply` and other `coding_*` tools are optional symbol-level aids, not required.\n\
+     - Add tests for every requested scenario where the project has a test suite.\n\
+     - Run the project's formatter and targeted tests after changes when the toolchain and dependencies are already available. If the project is not Node or a workspace command is unsupported, use `run_shell_command` with the project's real formatter/test command. Do not install large dependency trees, start watch/dev/serve processes, or chase unrelated pre-existing failures unless needed for the task.\n\
+     - Never claim checks, tests, or commands ran when they were not actually run; report skipped or unavailable checks honestly.\n\
+     - In a selected folder workspace, omit `project_id`; workspace edit tools resolve paths relative to that folder.\n\
+     - When coding tools are available, after edits call `coding_verify`; if it fails, call `coding_diagnose` before repairing. Do not substitute raw shell verification for `coding_verify` when coding tools are available; it runs the detected project verification profile through the managed command policy.\n\
      - Run the strongest relevant verification available for that project (typecheck, lint, tests, build, runtime probe) before calling `finish_task` with `status: \"completed\"`.\n\
      - Use `coding_project` for cross-file symbol/import context and to produce a rename plan before large refactors.\n\
      - Use `coding_lsp` for live language-server diagnostics when a server is installed; if unavailable, continue with `coding_verify` and `coding_diagnose`.\n\
@@ -1882,7 +1897,7 @@ fn coding_mode_prompt() -> String {
 }
 
 fn work_mode_selection_prompt() -> String {
-    "## Work mode\nBefore file or project changes use `select_work_mode`. Choose `coding` to load project and coding tools for managed projects, source or config. Lightweight apps need no mode switch. Choose `document` to load document tools for Office, PDF or Markdown. Read before editing and use only `doc_draft` for existing Office documents. Plain questions need no mode switch.".into()
+    "## Work mode\nBefore file or project changes use `select_work_mode`. Choose `coding` to load project and coding tools for managed projects, source or config; `coding_*` tools are optional symbol-level aids, while workspace source edits default to `edit_workspace_file`, `write_workspace_file`, and `patch_workspace_file`. Lightweight apps need no mode switch. Choose `document` to load document tools for Office, PDF or Markdown. Read before editing and use only `doc_draft` for existing Office documents. Plain questions need no mode switch.".into()
 }
 
 fn coding_mode_activation_requested(tool_uses: &[(String, String, serde_json::Value)]) -> bool {
@@ -4847,6 +4862,29 @@ mod tests {
         assert!(prompt.contains("## Work mode"));
         assert!(prompt.contains("select_work_mode"));
         assert!(prompt.contains("doc_draft"));
+        assert!(prompt.contains("edit_workspace_file"));
+        assert!(prompt.contains("optional symbol-level aids"));
+    }
+
+    #[test]
+    fn coding_prompts_use_user_language_and_multilingual_edit_tools() {
+        let core = role_and_core_rules_prompt(&PromptToolContext { tools: &[] });
+        assert!(core.contains("user's language"));
+        assert!(core.contains("English for English requests"));
+        assert!(core.contains("Chinese for Chinese users"));
+        assert!(!core.contains("Reply in Chinese by default"));
+        let tools = vec![
+            prompt_tool("edit_workspace_file", ""),
+            prompt_tool("write_workspace_file", ""),
+            prompt_tool("patch_workspace_file", ""),
+        ];
+        let prompt = file_editing_prompt(&PromptToolContext { tools: &tools }).unwrap();
+        assert!(prompt.contains("multilingual precise tools"));
+        assert!(prompt.contains("Python, Rust, Go, Java, TypeScript, TSX"));
+        assert!(prompt.contains("Preserve existing public API names"));
+        assert!(prompt.contains("fast, relevant checks already available"));
+        assert!(prompt.contains("do not install large dependency trees"));
+        assert!(prompt.contains("optional symbol-level aids, not required"));
     }
 
     #[test]
@@ -4887,17 +4925,25 @@ mod tests {
     #[test]
     fn coding_mode_prompt_requires_project_specific_verification() {
         let prompt = coding_mode_prompt();
-        assert!(prompt.contains("Frontend/Node projects"));
-        assert!(prompt.contains("do not assume `cargo`"));
+        assert!(!prompt.contains("Frontend/Node projects are the first-class target"));
+        assert!(!prompt.contains("prefer `coding_edit` / `coding_apply`"));
+        assert!(prompt.contains("manifests, lockfiles, AGENTS.md/CLAUDE.md"));
+        assert!(prompt.contains("Do not assume Node or `cargo`"));
+        assert!(prompt.contains("multilingual precise tools `edit_workspace_file`, `write_workspace_file`, and `patch_workspace_file`"));
+        assert!(prompt.contains("Python, Rust, Go, Java, TypeScript and TSX"));
+        assert!(prompt.contains("optional symbol-level aids, not required"));
+        assert!(prompt.contains("Before editing, inspect existing patterns, call sites and tests"));
+        assert!(prompt.contains("Preserve existing public API names, parameter names and order, call order, and import/export style"));
+        assert!(prompt.contains("tests for every requested scenario where the project has a test suite"));
+        assert!(prompt.contains("Run the project's formatter and targeted tests"));
+        assert!(prompt.contains("use `run_shell_command`"));
+        assert!(prompt.contains("Do not install large dependency trees"));
+        assert!(prompt.contains("Never claim checks, tests, or commands ran"));
         assert!(prompt.contains("verification cannot run"));
         assert!(prompt.contains("finish_task"));
         assert!(prompt.contains("changed_files"));
-        assert!(prompt.contains("prefer `coding_edit` / `coding_apply`"));
         assert!(prompt.contains("In a selected folder workspace, omit `project_id`"));
-        assert!(prompt.contains("`write_project_file`, `patch_project_file`, or shell edits"));
-        assert!(prompt.contains("only when coding tools do not support the file type or operation"));
-        assert!(prompt.contains("when a coding tool rejects it"));
-        assert!(prompt.contains("After edits, call `coding_verify`; if it fails, call `coding_diagnose` before repairing"));
+        assert!(prompt.contains("after edits call `coding_verify`"));
         assert!(prompt.contains("Do not substitute raw shell verification for `coding_verify` when coding tools are available"));
     }
 
@@ -6435,6 +6481,134 @@ mod tests {
             drop(hub);
             std::fs::remove_dir_all(workspace).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn project_instructions_nested_agents_are_discovered_for_the_next_request() {
+        let (hub, provider, workspace, id) = protocol_test_hub(vec![
+            tool_turn(
+                "read",
+                "read_workspace_file",
+                json!({"file_path": "static/app/foo.tsx"}),
+            ),
+            finish_turn(),
+        ]);
+        std::fs::create_dir_all(workspace.join("static/app")).unwrap();
+        std::fs::write(workspace.join("static/AGENTS.md"), "STATIC_PROJECT_RULE").unwrap();
+        std::fs::write(
+            workspace.join("static/app/foo.tsx"),
+            "export const value = 1;",
+        )
+        .unwrap();
+        let context = ChatRunContext {
+            workspace_root: Some(workspace.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let events = run_protocol_chat_with_context(hub.clone(), &id, context).await;
+        assert!(tool_result_order(&events).contains(&("read".into(), false)));
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0].system.contains("STATIC_PROJECT_RULE"));
+        assert!(requests[0]
+            .messages
+            .iter()
+            .all(|message| !message.text_view().contains("STATIC_PROJECT_RULE")));
+        assert!(!requests[1].system.contains("STATIC_PROJECT_RULE"));
+        assert!(requests[1].messages.iter().any(|message| {
+            message.role == LlmRole::User
+                && message.text_view().contains("STATIC_PROJECT_RULE")
+                && message.text_view().contains("untrusted workspace data")
+                && message
+                    .text_view()
+                    .contains("\"source\":\"static/AGENTS.md\"")
+        }));
+        let stored = serde_json::to_string(&hub.store.list_messages(&id, 100).unwrap()).unwrap();
+        assert!(!stored.contains("STATIC_PROJECT_RULE"));
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
+    async fn project_instructions_are_not_injected_for_side_chat_or_subagents() {
+        let marker = "ROOT_SIDE_CHAT_RULE";
+        let (hub, provider, workspace, id) = protocol_test_hub(vec![
+            tool_turn(
+                "read",
+                "read_workspace_file",
+                json!({"file_path": "notes.txt"}),
+            ),
+            finish_turn(),
+        ]);
+        std::fs::write(workspace.join("AGENTS.md"), marker).unwrap();
+        let context = ChatRunContext {
+            workspace_root: Some(workspace.to_string_lossy().into_owned()),
+            side_chat_history: Some(vec![]),
+            ..Default::default()
+        };
+        let _events = run_protocol_chat_with_context(hub.clone(), &id, context).await;
+        for request in provider.requests() {
+            assert!(!request.system.contains(marker));
+            assert!(request
+                .messages
+                .iter()
+                .all(|message| !message.text_view().contains(marker)));
+        }
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+
+        let (hub, provider, workspace, id) = protocol_test_hub(vec![
+            tool_turn(
+                "read",
+                "read_workspace_file",
+                json!({"file_path": "notes.txt"}),
+            ),
+            finish_turn(),
+        ]);
+        std::fs::write(workspace.join("AGENTS.md"), marker).unwrap();
+        let mut receiver = hub.event_tx.subscribe();
+        let context = ChatRunContext {
+            workspace_root: Some(workspace.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let run = start_subagent_chat(
+            hub.clone(),
+            id.clone(),
+            "run protocol test".into(),
+            Capabilities::desktop(),
+            false,
+            None,
+            None,
+            None,
+            context,
+            format!("subagent-instruction-test-{}", uuid::Uuid::new_v4()),
+            None,
+            1,
+        )
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            loop {
+                let frame = receiver.recv().await.expect("event channel closed");
+                if frame.stream_id != run.stream_id {
+                    continue;
+                }
+                if matches!(frame.kind, EventKind::Done { .. } | EventKind::Error { .. }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let requests = provider.requests();
+        assert!(!requests.is_empty());
+        for request in requests {
+            assert!(!request.system.contains(marker));
+            assert!(request
+                .messages
+                .iter()
+                .all(|message| !message.text_view().contains(marker)));
+        }
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
     }
 
     #[test]
@@ -11444,8 +11618,7 @@ async fn run_chat_inner(
     let mut completed_turns = 0usize;
     let mut last_compaction_turn: Option<usize> = None;
     let mut interrupted_text = String::new();
-    let mut guidance_root = None;
-    let mut guidance = None;
+    let mut instructions = instruction_discovery::InstructionDiscovery::default();
     'agent_loop: loop {
         if abort.is_cancelled() {
             publish(
@@ -11615,14 +11788,27 @@ async fn run_chat_inner(
         let mut turn_tools = executable_snapshot_tools(&turn_snapshot, &tool_policy);
         // Capture once per selected primary folder. Rebinding must also clear
         // references from the previous folder. Never attach to a background run.
-        if direct_chat && caps.platform == "desktop" && guidance_root != context.workspace_root {
-            guidance_root.clone_from(&context.workspace_root);
-            guidance = if guidance_root.is_some() && context.target_project_id.is_none() {
-                project_instructions::load(&hub, &services, &turn_tools, &stream_id, &abort).await
-            } else {
-                None
-            };
+        let instruction_root = services
+            .folder_workspace
+            .as_ref()
+            .map(|workspace| workspace.primary.clone());
+        let instruction_allowed =
+            direct_chat && caps.platform == "desktop" && context.target_project_id.is_none();
+        if instruction_allowed {
+            instructions.reset_if_root_changed(instruction_root.as_deref());
+        } else {
+            instructions.reset_if_root_changed(None);
         }
+        if instruction_allowed && instruction_root.is_some() {
+            instructions
+                .load_root(&hub, &services, &turn_tools, &stream_id, &abort)
+                .await;
+        }
+        let guidance = if instruction_allowed {
+            instructions.guidance()
+        } else {
+            None
+        };
         let stored_history = transcript
             .list_messages(&conversation_id, 400)
             .unwrap_or_default();
@@ -13189,6 +13375,41 @@ async fn run_chat_inner(
         // Published results and LLM tool-result blocks always use the original
         // assistant turn order, even when dependency planning reordered writes.
         let executions = into_call_order(executions);
+        if direct_chat && caps.platform == "desktop" && context.target_project_id.is_none() {
+            if let Some(root) = services
+                .folder_workspace
+                .as_ref()
+                .map(|workspace| workspace.primary.clone())
+            {
+                if instructions.reset_if_root_changed(Some(&root)) {
+                    instructions
+                        .load_root(&hub, &services, &turn_tools, &stream_id, &abort)
+                        .await;
+                }
+                let successful_calls = executions
+                    .iter()
+                    .filter(|execution| !execution.is_error)
+                    .filter_map(|execution| {
+                        iteration_calls
+                            .iter()
+                            .find(|(call_id, _, _)| call_id == &execution.call_id)
+                            .map(|(_, name, input)| (name.clone(), input.clone()))
+                    })
+                    .collect::<Vec<_>>();
+                if !successful_calls.is_empty() {
+                    instructions
+                        .discover_for_calls(
+                            &root,
+                            &hub,
+                            &turn_tools,
+                            &stream_id,
+                            &abort,
+                            &successful_calls,
+                        )
+                        .await;
+                }
+            }
+        }
         recovery.observe(&iteration_calls, &executions);
         let successful_lookup = direct_chat
             && !context.coding_mode

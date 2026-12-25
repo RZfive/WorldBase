@@ -33,7 +33,7 @@ impl Tool for CodingLspTool {
     }
 
     fn description(&self) -> &str {
-        "Start an installed language server for one source file in the active managed project or folder workspace, open the document, and return normalized LSP publishDiagnostics. Auto-detects common servers; never installs or downloads anything."
+        "Start an installed language server for one source file (JavaScript/TypeScript/TSX, Python, Go, Rust, or Java) in the active managed project or folder workspace, open the document, and return normalized LSP publishDiagnostics. Auto-detects common servers; never installs or downloads anything."
     }
 
     fn input_schema(&self) -> Value {

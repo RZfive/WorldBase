@@ -8,6 +8,8 @@
 
 [本地记忆设计与实测](./docs/local-memory-eval.md)记录了 LongMemEval-S、LoCoMo 的新旧版逐题比较、隐私与容量边界，以及桌面和移动端复测入口。
 
+[OpenCode Bench WorldBase 适配与运行](./docs/opencode-bench-worldbase.md)说明 `worldbase coding` headless 子命令、Lean 允许工具集、7 个任务与本地汇总脚本。
+
 [跨轮资料复用、多表计算和项目修改](./docs/desktop-source-reuse-eval.md)记录了本地核验的适用范围、三轮改口、项目实改以及 DeepSeek Flash 的逐轮交付与耗时。可在质量检查命令中加 `--paired` 单独查看同时间起跑的样本。
 
 [长任务耗时、重试与交付质量](./docs/desktop-latency-eval.md)包含逐请求计时、真实模型复测和本地慢响应回放。用 `node scripts/summarize-harness-eval.mjs docs/evals/latency-deepseek-flash-2026-12-24.jsonl --check-quality` 逐题检查交付是否退步。

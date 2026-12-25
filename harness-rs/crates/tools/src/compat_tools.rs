@@ -13,7 +13,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::env;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -109,6 +109,13 @@ fn is_ignored_workspace_dir(name: &str) -> bool {
     )
 }
 
+/// Dot entries that are common project configuration points and stay visible
+/// in workspace listings. `.git`, `.venv`, and other ignored tooling
+/// directories remain hidden.
+fn is_visible_workspace_dot_name(name: &str) -> bool {
+    matches!(name, ".env" | ".gitignore" | ".github" | ".gitlab")
+}
+
 fn list_workspace_tree(
     root: &Path,
     relative: &str,
@@ -149,7 +156,7 @@ fn list_workspace_tree(
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         let file_type = entry.file_type()?;
-        if name.starts_with('.') && name != ".env" && name != ".gitignore" && file_type.is_dir() {
+        if name.starts_with('.') && !is_visible_workspace_dot_name(&name) && file_type.is_dir() {
             continue;
         }
         if file_type.is_dir() && is_ignored_workspace_dir(&name) {
@@ -347,7 +354,7 @@ fn shell_program(command: &str) -> (String, Vec<String>) {
 }
 
 #[derive(Debug, Clone)]
-struct ParsedCommand {
+pub(crate) struct ParsedCommand {
     base_command: String,
     tokens: Vec<String>,
 }
@@ -444,6 +451,25 @@ fn validate_project_like_command_with_options(
         "vitest",
         "jest",
         "playwright",
+        "python",
+        "python3",
+        "pytest",
+        "flake8",
+        "ruff",
+        "mypy",
+        "cargo",
+        "rustc",
+        "go",
+        "java",
+        "javac",
+        "mvn",
+        "mvnw",
+        "gradle",
+        "gradlew",
+        "poetry",
+        "uv",
+        "pip",
+        "pip3",
         "echo",
         "cat",
         "ls",
@@ -514,6 +540,30 @@ fn validate_project_like_command_with_options(
                 );
             }
         }
+        if matches!(base.as_str(), "npm" | "pnpm" | "yarn" | "bun") {
+            let subcommand = tokens
+                .get(1)
+                .map(String::as_str)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if matches!(subcommand.as_str(), "run" | "run-script") {
+                let script = tokens
+                    .get(2)
+                    .map(String::as_str)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                anyhow::ensure!(
+                    !is_long_running_script_name(&script),
+                    "{base} run {script} is long-running. Use the project runtime tools instead."
+                );
+            } else if subcommand == "test" {
+                let script_body = tokens.get(2..).unwrap_or_default().join(" ");
+                anyhow::ensure!(
+                    !is_long_running_script_body(&script_body),
+                    "{base} test arguments look long-running. Use the project runtime tools instead."
+                );
+            }
+        }
         if first_parsed.is_none() {
             first_parsed = Some(ParsedCommand {
                 base_command: base,
@@ -522,6 +572,179 @@ fn validate_project_like_command_with_options(
         }
     }
     first_parsed.ok_or_else(|| anyhow::anyhow!("Command must not be empty."))
+}
+
+fn is_long_running_script_name(script: &str) -> bool {
+    matches!(
+        script.trim().to_ascii_lowercase().as_str(),
+        "dev" | "start" | "serve" | "preview" | "watch"
+    )
+}
+
+fn is_long_running_script_body(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    let tokens = lower
+        .split(|character: char| {
+            character.is_whitespace()
+                || matches!(character, ';' | '&' | '|' | '"' | '\'' | '(' | ')' | ',')
+        })
+        .map(str::trim)
+        .filter(|token| !token.is_empty());
+    let tokens = tokens.collect::<Vec<_>>();
+    if tokens.iter().any(|token| {
+        token.starts_with("--watch")
+            || matches!(
+                *token,
+                "watch" | "watchall" | "serve" | "dev" | "start" | "preview" | "nodemon"
+            )
+            || token.contains("webpack-dev-server")
+    }) {
+        return true;
+    }
+    tokens.iter().any(|token| *token == "vite")
+        && !tokens.iter().any(|token| *token == "build")
+}
+
+fn validate_script_not_long_running(base: &str, tokens: &[String]) -> Result<()> {
+    if !matches!(base, "npm" | "pnpm" | "yarn" | "bun") {
+        return Ok(());
+    }
+    let subcommand = tokens
+        .get(1)
+        .map(String::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(subcommand.as_str(), "run" | "run-script") {
+        let script = tokens
+            .get(2)
+            .map(String::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        anyhow::ensure!(
+            !is_long_running_script_name(&script),
+            "{base} run {script} is long-running. Use the project runtime tools instead."
+        );
+    } else if subcommand == "test" {
+        let script_body = tokens.get(2..).unwrap_or_default().join(" ");
+        anyhow::ensure!(
+            !is_long_running_script_body(&script_body),
+            "{base} test arguments look long-running. Use the project runtime tools instead."
+        );
+    }
+    Ok(())
+}
+
+const VERIFICATION_PROGRAMS: &[&str] = &[
+    "cargo",
+    "rustc",
+    "pytest",
+    "python",
+    "python3",
+    "flake8",
+    "ruff",
+    "mypy",
+    "go",
+    "mvn",
+    "mvnw",
+    "gradle",
+    "gradlew",
+    "java",
+    "javac",
+    "pnpm",
+    "npm",
+    "yarn",
+    "bun",
+    "npx",
+    "node",
+    "tsx",
+    "tsc",
+    "eslint",
+    "prettier",
+    "vitest",
+    "jest",
+    "playwright",
+    "uv",
+    "poetry",
+    "pip",
+    "pip3",
+];
+
+fn validate_verification_path(token: &str, _is_program: bool) -> Result<()> {
+    let normalized = token.replace('\\', "/");
+    let path_value = normalized
+        .split_once('=')
+        .map(|(_, value)| value)
+        .unwrap_or(&normalized);
+    let looks_like_path = normalized.contains('/') || token.starts_with('.');
+    if !looks_like_path {
+        return Ok(());
+    }
+    let path = Path::new(path_value);
+    anyhow::ensure!(
+        !path.is_absolute()
+            && !normalized.starts_with('/')
+            && !path_value.starts_with('/')
+            && !(path_value.len() >= 2
+                && path_value.as_bytes()[1] == b':'
+                && path_value.as_bytes()[0].is_ascii_alphabetic()),
+        "Verification command path must stay inside the workspace root: {token}"
+    );
+    anyhow::ensure!(
+        !path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        && !normalized.split('/').any(|part| part == ".."),
+        "Verification command path may not ascend outside the workspace root: {token}"
+    );
+    Ok(())
+}
+
+/// Verification commands come from detected project profiles rather than
+/// arbitrary model input. They still keep the destructive-command guard,
+/// single-command rule, and workspace-relative path restriction, while
+/// allowing the toolchains used by Rust, Python, Go, Java, and Node profiles.
+pub(crate) fn validate_verification_command(command: &str) -> Result<ParsedCommand> {
+    let command = command.trim();
+    anyhow::ensure!(!command.is_empty(), "Command must not be empty.");
+    anyhow::ensure!(command.len() <= MAX_COMMAND_CHARS, "command is too long");
+    anyhow::ensure!(
+        !command.contains('\r') && !command.contains('\n'),
+        "Run a single logical command without newlines."
+    );
+    anyhow::ensure!(
+        !command.contains('`') && !command.contains("$("),
+        "Command substitution is not allowed."
+    );
+    anyhow::ensure!(
+        !is_dangerous_command(command),
+        "Command was blocked as potentially destructive."
+    );
+    let (segments, has_operator) = scan_command_segments(command)?;
+    anyhow::ensure!(
+        !has_operator && segments.len() <= 1,
+        "Verification commands cannot contain shell operators."
+    );
+    let Some(segment) = segments.first() else {
+        anyhow::bail!("Command must not be empty.");
+    };
+    let tokens = tokenize_command(segment)?;
+    let Some(first) = tokens.first() else {
+        anyhow::bail!("Command must not be empty.");
+    };
+    validate_verification_path(first, true)?;
+    let base = normalize_command_name(first);
+    anyhow::ensure!(
+        VERIFICATION_PROGRAMS.contains(&base.as_str()),
+        "Command not allowed for verification: {base}."
+    );
+    validate_script_not_long_running(&base, &tokens)?;
+    for token in tokens.iter().skip(1) {
+        validate_verification_path(token, false)?;
+    }
+    Ok(ParsedCommand {
+        base_command: base,
+        tokens,
+    })
 }
 
 /// Split a shell command at unquoted `;`, `&`, and `|` operators.
@@ -858,7 +1081,7 @@ fn contains_dangerous_node_script(command: &str, nested_depth: usize) -> bool {
     static INLINE_RM_PATTERN: OnceLock<regex::Regex> = OnceLock::new();
     let inline_rm_pattern = INLINE_RM_PATTERN.get_or_init(|| {
         regex::Regex::new(
-            r"(?i)\brm\b[^|;&]*\s-[a-z]*(?:rf|fr|r[a-z]*f|f[a-z]*r)[a-z]*\b[^|;&]*\s(?:\/(?:\s|$|\*)|~|\$HOME|\/(?:etc|usr|bin|sbin|var|lib|opt|boot|dev|System|Library|Applications|Users)\b)",
+            r#"(?i)\brm\b[^|;&]*\s-[a-z]*(?:rf|fr|r[a-z]*f|f[a-z]*r)[a-z]*\b[^|;&]*\s(?:\/(?:\s|$|\*|['"\)\]`,])|~|\$HOME|\/(?:etc|usr|bin|sbin|var|lib|opt|boot|dev|System|Library|Applications|Users)\b)"#,
         )
         .expect("valid inline rm command regex")
     });
@@ -1308,12 +1531,15 @@ fn spill_files_note(record: &Value) -> String {
 
 /// Which guardrails apply to a managed command. `Project` enforces Electron's
 /// strict `run_project_command` contract, `Workspace` the historical
-/// allow-listed `run_workspace_command` contract, and `Shell` only blocks the
+/// allow-listed `run_workspace_command` contract, `Verification` permits the
+/// detected verification-profile toolchains under the same single-command and
+/// workspace-relative path rules, and `Shell` only blocks the
 /// destructive-command class (general `run_shell_command`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommandPolicy {
     Project,
     Workspace,
+    Verification,
     Shell,
     WindowsAdmin,
 }
@@ -1362,6 +1588,7 @@ pub(crate) async fn run_managed_command(
     let parsed = match policy {
         CommandPolicy::Project => validate_project_command(command)?,
         CommandPolicy::Workspace => validate_project_like_command(command)?,
+        CommandPolicy::Verification => validate_verification_command(command)?,
         CommandPolicy::Shell | CommandPolicy::WindowsAdmin => validate_shell_command(command)?,
     };
     let manual_build = parsed.base_command == "npm"
@@ -2091,7 +2318,7 @@ impl Tool for WorkspaceListFilesTool {
                 .ok_or_else(|| anyhow::anyhow!("Unsupported path encoding"))?;
             anyhow::ensure!(
                 !is_ignored_workspace_dir(name)
-                    && (!name.starts_with('.') || matches!(name, ".env" | ".gitignore")),
+                    && (!name.starts_with('.') || is_visible_workspace_dot_name(name)),
                 "Directory is excluded from listing"
             );
             segments.push(name);
@@ -2484,29 +2711,22 @@ impl Tool for WorkspaceEditFileTool {
             "You must read {rel} with read_workspace_file before editing it."
         );
         let content = tokio::fs::read_to_string(&path).await?;
-        let occurrences = content.matches(&old).count();
-        anyhow::ensure!(
-            occurrences > 0,
-            "old_string was not found in {rel}. Re-read the file and copy the exact snippet without line numbers."
-        );
-        anyhow::ensure!(
-            replace_all || occurrences == 1,
-            "old_string is not unique in {rel} ({occurrences} matches). Add context or set replace_all: true."
-        );
-        let updated = if replace_all {
-            content.replace(&old, &new)
-        } else {
-            let index = content.find(&old).expect("occurrence already checked");
-            format!(
-                "{}{}{}",
-                &content[..index],
-                new,
-                &content[index + old.len()..]
-            )
+        let outcome = match crate::edit_match::apply_edit(&content, &old, &new, replace_all) {
+            Ok(outcome) => outcome,
+            Err(crate::edit_match::EditFailure::NotUnique { occurrences }) => {
+                anyhow::bail!("old_string is not unique in {rel} ({occurrences} matches). Add context or set replace_all: true.")
+            }
+            Err(crate::edit_match::EditFailure::NotFound { hint }) => {
+                let hint = hint.map(|hint| format!(" {hint}")).unwrap_or_default();
+                anyhow::bail!(
+                    "old_string was not found in {rel}.{hint} Re-read the file and copy the exact snippet without line numbers."
+                )
+            }
         };
+        let updated = outcome.updated;
         write_workspace_file_atomic(&path, &updated).await?;
         services.mark_file_read(&tracked_path);
-        let mut result = json!({"success": true, "file_path": rel, "replacements": if replace_all { occurrences } else { 1 }});
+        let mut result = json!({"success": true, "file_path": rel, "replacements": outcome.replacements});
         crate::work_file_guard::attach_write_diff(&mut result, &rel, Some(&content), &updated);
         result["verified"] = json!(workspace_write_verified(root, &path, &result).await);
         Ok(result)
@@ -2636,18 +2856,16 @@ impl Tool for WorkspaceGlobTool {
     }
 }
 
-fn looks_like_pattern(q: &str) -> bool {
-    if q.len() > 1024 {
+fn pattern_looks_like_regex(pattern: &str) -> bool {
+    if pattern.len() > 1024 {
         return false;
     }
-    let alt = q.split('|').collect::<Vec<_>>();
-    (alt.len() > 1
-        && alt
-            .iter()
-            .all(|part| part.chars().any(char::is_alphanumeric)))
-        || q.split_once('[')
-            .and_then(|(_, rest)| rest.split_once(']'))
-            .is_some_and(|(set, _)| set.len() > 1 && set.chars().all(|c| c.is_ascii_alphabetic()))
+    pattern.chars().any(|character| {
+        matches!(
+            character,
+            '|' | '\\' | '(' | ')' | '[' | ']' | '{' | '}' | '+' | '*' | '?' | '^' | '$' | '.'
+        )
+    })
 }
 
 pub struct WorkspaceGrepTool;
@@ -2657,10 +2875,10 @@ impl Tool for WorkspaceGrepTool {
         "grep_workspace"
     }
     fn description(&self) -> &str {
-        "Search workspace lines. Use files_with_matches to locate files, content for matching lines, count for per-file totals."
+        "Search workspace lines. Use files_with_matches to locate files, content for matching lines, count for per-file totals. Patterns are regex when is_regexp is true, or automatically when is_regexp is omitted and the pattern contains regex metacharacters; set is_regexp=false for a literal search."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"pattern":{"type":"string","description":"Search text or regex pattern"},"dir_path":{"type":"string","description":"Search directory, relative to the primary folder or absolute in a selected folder."},"include_pattern":{"type":"string","description":"Glob on basename or path relative to dir_path, e.g. \"*.ts\"."},"is_regexp":{"type":"boolean","default":false,"description":"Literal by default. Set true for regex. When omitted, zero literal hits may include separate regex file suggestions."},"case_sensitive":{"type":"boolean","default":false,"description":"Whether search is case-sensitive."},"output_mode":{"type":"string","default":"content","enum":["content","files_with_matches","count"]},"max_results":{"type":"integer","description":"Default 50, max 200."},"context_lines":{"type":"integer","description":"Default 2, max 5."}},"required":["pattern"]})
+        json!({"type":"object","properties":{"pattern":{"type":"string","description":"Search pattern. Regex is auto-detected when is_regexp is omitted and regex metacharacters are present; otherwise matched literally."},"dir_path":{"type":"string","description":"Search directory, relative to the primary folder or absolute in a selected folder."},"include_pattern":{"type":"string","description":"Glob on basename or path relative to dir_path, e.g. \"*.ts\"."},"is_regexp":{"type":"boolean","description":"Optional override. true treats the pattern as regex; false forces literal text. When omitted, regex metacharacters enable regex automatically."},"case_sensitive":{"type":"boolean","default":false,"description":"Whether search is case-sensitive."},"output_mode":{"type":"string","default":"content","enum":["content","files_with_matches","count"]},"max_results":{"type":"integer","description":"Default 50, max 200."},"context_lines":{"type":"integer","description":"Default 2, max 5."}},"required":["pattern"]})
     }
     fn electron_native(&self) -> bool {
         true
@@ -2670,10 +2888,12 @@ impl Tool for WorkspaceGrepTool {
         let rel =
             normalize_workspace_path(input.get("dir_path").and_then(Value::as_str).unwrap_or(""));
         let (_, base) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
-        let literal = !input
-            .get("is_regexp")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let explicit_regexp = input.get("is_regexp").and_then(Value::as_bool);
+        let auto_regex = explicit_regexp.is_none() && pattern_looks_like_regex(&pattern);
+        let literal = match explicit_regexp {
+            Some(value) => !value,
+            None => !auto_regex,
+        };
         let case_sensitive = input
             .get("case_sensitive")
             .and_then(Value::as_bool)
@@ -2702,17 +2922,22 @@ impl Tool for WorkspaceGrepTool {
                 .min(5) as usize,
         };
         let query = pattern.clone();
-        // Preserve the literal result even when the caller appears to have
-        // intended a regex. Never re-interpret an explicit literal search.
-        let suggest = input.get("is_regexp").is_none() && looks_like_pattern(&query);
-        let (summary,hint)=tokio::task::spawn_blocking(move || -> Result<_>{
-            let summary=worldbase_search::grep_with_options(&base,&query,options.clone())?;
-            let hint=if suggest && summary.total_matches==0 {
-                let alt=worldbase_search::GrepOptions{literal:false,output_mode:worldbase_search::GrepOutputMode::FilesWithMatches,max_results:limit.min(8),..options};
-                worldbase_search::grep_with_options(&base,&query,alt).ok().filter(|r| !r.files.is_empty()).map(|r|json!({"files":r.files,"truncated":r.truncated,"note":"No literal hits. These files match as regex only. Set is_regexp=true to inspect lines."}))
-            }else{None};
-            Ok((summary,hint))
-        }).await??;
+        let (summary, regex_fallback) = tokio::task::spawn_blocking(move || -> Result<_> {
+            match worldbase_search::grep_with_options(&base, &query, options.clone()) {
+                Ok(summary) => Ok((summary, false)),
+                Err(error) if auto_regex && !options.literal => {
+                    let literal_options = worldbase_search::GrepOptions {
+                        literal: true,
+                        ..options
+                    };
+                    worldbase_search::grep_with_options(&base, &query, literal_options)
+                        .map(|summary| (summary, true))
+                        .map_err(|_| error)
+                }
+                Err(error) => Err(error),
+            }
+        })
+        .await??;
         let worldbase_search::GrepSummary {
             hits,
             files,
@@ -2735,8 +2960,10 @@ impl Tool for WorkspaceGrepTool {
         } else {
             result["counts"] = Value::Array(counts);
         }
-        if let Some(hint) = hint {
-            result["regex_suggestion"] = hint;
+        if regex_fallback {
+            result["regex_fallback"] = json!(
+                "Pattern looked like a regex but did not compile; searched as literal text."
+            );
         }
         if truncated {
             result["guidance"]=json!("Partial results in walk order. Narrow dir_path or include_pattern (e.g. src/**/*.rs). For many hits use files_with_matches. An omitted file may still match.");
@@ -2752,7 +2979,7 @@ impl Tool for WorkspaceCommandTool {
         "run_workspace_command"
     }
     fn description(&self) -> &str {
-        "Run a short-lived install, build, test, lint, type-check, or diagnostic command inside the selected folder workspace, or inside the conversation's active managed project when no folder workspace is selected. Project fallback uses the stricter project command policy. Do not start long-lived dev servers. Allowed commands: npm / npx / pnpm / yarn / bun / node / tsx, the tsc / eslint / prettier / vitest / jest / playwright runners, read-only git (status, diff, log, show, rev-parse, branch), and read-only shell utilities (cat, ls, pwd, which, head, tail, wc, find, grep, sort, uniq, echo, env, date). Other interpreters such as python or sqlite3 are rejected — do the equivalent with `node`. Run ONE command per call: shell chaining (&& | ;), redirections and newlines are rejected unless developer command mode (THE_WORLD_DEV_COMMANDS=1) is enabled, and backticks / $() command substitution are always rejected. For chained commands, pipes, redirections, other interpreters, or git write operations use run_shell_command instead. Output is captured inline up to 20k chars of stdout / 10k of stderr plus their last few thousand chars (tail fields); when the cap is exceeded the command keeps running and the full output is saved to files listed in stdoutFile / stderrFile. grep exit code 1 just means no matches. If the foreground wait times out the command keeps running in the background and returns a command_id; poll it with get_workspace_command_status instead of retrying."
+        "Run a short-lived install, build, test, lint, type-check, or diagnostic command inside the selected folder workspace, or inside the conversation's active managed project when no folder workspace is selected. Project fallback uses the stricter project command policy. Do not start long-lived dev servers. Allowed commands: npm / npx / pnpm / yarn / bun / node / tsx, the tsc / eslint / prettier / vitest / jest / playwright runners, python / python3 / pytest / flake8 / ruff / mypy, pip / pip3 / poetry / uv, cargo / rustc, go, java / javac / mvn / mvnw / gradle / gradlew, workspace-relative tool paths such as .venv/bin/pytest, read-only git (status, diff, log, show, rev-parse, branch), and read-only shell utilities (cat, ls, pwd, which, head, tail, wc, find, grep, sort, uniq, echo, env, date). Other unlisted interpreters such as sqlite3 are rejected. Run ONE command per call: shell chaining (&& | ;), redirections and newlines are rejected unless developer command mode (THE_WORLD_DEV_COMMANDS=1) is enabled, and backticks / $() command substitution are always rejected. For chained commands, pipes, redirections, other interpreters, or git write operations use run_shell_command instead. Output is captured inline up to 20k chars of stdout / 10k of stderr plus their last few thousand chars (tail fields); when the cap is exceeded the command keeps running and the full output is saved to files listed in stdoutFile / stderrFile. grep exit code 1 just means no matches. If the foreground wait times out the command keeps running in the background and returns a command_id; poll it with get_workspace_command_status instead of retrying."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"command":{"type":"string","description":"The command to run, e.g. \"npm test\", \"pnpm build\", \"npx tsc --noEmit\"."},"cwd":{"type":"string","description":"Working directory relative to the primary folder or project root, or absolute in a selected folder."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 90, max 180."}},"required":["command"]})
@@ -2822,10 +3049,10 @@ impl Tool for WorkspaceShellCommandTool {
         "run_shell_command"
     }
     fn description(&self) -> &str {
-        "Run a short-lived shell command with normal shell semantics: chaining (&& || ;), pipes, redirections, newlines, and $()/backtick substitution are all allowed, and any interpreter (node, python, go, sqlite3, …) may be used. Requires a selected folder workspace, an active managed project, or an explicit `project_id`; if none is bound yet, call `open_workspace_tab` with `kind: \"folder\"` and `root_path` first (it takes effect immediately in the current run) instead of falling back to `write_active_terminal`. When no folder workspace is selected and the conversation has an active managed project, the command runs in that project root with project-scoped ownership while keeping normal shell semantics. Destructive commands (rm -rf /, sudo, mkfs, fork bombs, curl | bash) are blocked; `cd` targets outside the workspace and a `cwd` outside it require user approval. Do not start long-lived dev servers. Output is captured inline up to 20k chars of stdout / 10k of stderr plus their last few thousand chars (tail fields); when the cap is exceeded the command keeps running and the full output is saved to files listed in stdoutFile / stderrFile. If the foreground wait times out (default 90s, max 180) the command keeps running in the background and returns a command_id; poll it with get_command_status instead of retrying."
+        "Run a short-lived shell command with normal shell semantics: chaining (&& || ;), pipes, redirections, newlines, and $()/backtick substitution are all allowed, and any interpreter (node, python, go, sqlite3, …) may be used. Requires a selected folder workspace, an active managed project, or an explicit `project_id`; if none is bound yet, call `open_workspace_tab` with `kind: \"folder\"` and `root_path` first (it takes effect immediately in the current run) instead of falling back to `write_active_terminal`. When no folder workspace is selected and the conversation has an active managed project, the command runs in that project root with project-scoped ownership while keeping normal shell semantics. Destructive commands (rm -rf /, sudo, mkfs, fork bombs, curl | bash) are blocked; `cd` targets outside the workspace and a `cwd` outside it require user approval. Do not start long-lived dev servers. Output is captured inline up to 20k chars of stdout / 10k of stderr plus their last few thousand chars (tail fields); when the cap is exceeded the command keeps running and the full output is saved to files listed in stdoutFile / stderrFile. If the foreground wait times out (default 120s, max 600) the command keeps running in the background and returns a command_id; poll it with get_command_status instead of retrying."
     }
     fn input_schema(&self) -> Value {
-        let mut schema = json!({"type":"object","properties":{"command":{"type":"string","description":"Shell command to run, e.g. \"pnpm test\", \"git add -A && git commit -m 'msg'\", \"python3 script.py\", \"ls -la | head -50\"."},"cwd":{"type":"string","description":"Working directory relative to the primary folder or project root, or absolute in a selected folder."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 90, max 180."},"project_id":{"type":"string","description":"Run inside this managed project instead of the selected folder workspace or the conversation's active managed project."}},"required":["command"]});
+        let mut schema = json!({"type":"object","properties":{"command":{"type":"string","description":"Shell command to run, e.g. \"pnpm test\", \"git add -A && git commit -m 'msg'\", \"python3 script.py\", \"ls -la | head -50\"."},"cwd":{"type":"string","description":"Working directory relative to the primary folder or project root, or absolute in a selected folder."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 120, max 600."},"project_id":{"type":"string","description":"Run inside this managed project instead of the selected folder workspace or the conversation's active managed project."}},"required":["command"]});
         if cfg!(windows) {
             schema["properties"]["run_as_admin"] = json!({
                 "type": "boolean",
@@ -2869,7 +3096,7 @@ impl Tool for WorkspaceShellCommandTool {
             return run_managed_command(
                 command,
                 &cwd,
-                timeout_argument(&input, "timeout_seconds", "timeout", 90, 5, 180),
+                timeout_argument(&input, "timeout_seconds", "timeout", 120, 5, 600),
                 Some(&project_id),
                 false,
                 Some(&root),
@@ -2886,7 +3113,7 @@ impl Tool for WorkspaceShellCommandTool {
             return run_managed_command(
                 command,
                 &cwd,
-                timeout_argument(&input, "timeout_seconds", "timeout", 90, 5, 180),
+                timeout_argument(&input, "timeout_seconds", "timeout", 120, 5, 600),
                 None,
                 false,
                 Some(root),
@@ -2911,7 +3138,7 @@ impl Tool for WorkspaceShellCommandTool {
         run_managed_command(
             command,
             &cwd,
-            timeout_argument(&input, "timeout_seconds", "timeout", 90, 5, 180),
+            timeout_argument(&input, "timeout_seconds", "timeout", 120, 5, 600),
             Some(&project_id),
             false,
             Some(&root),
@@ -3366,9 +3593,12 @@ mod command_status_tests {
     async fn shell_policy_runs_chained_commands_that_workspace_rejects() {
         let temp = tempfile::tempdir().unwrap();
         let spill_dir = temp.path().join("tool-results");
-        // The workspace allow-list rejects other interpreters regardless of
-        // developer command mode; the shell policy accepts them.
-        assert!(validate_project_like_command("python3 --version").is_err());
+        // The workspace allow-list accepts toolchain binaries but still
+        // rejects unlisted interpreters and shell chaining.
+        assert!(validate_project_like_command("python3 --version").is_ok());
+        assert!(validate_project_like_command("cargo test").is_ok());
+        assert!(validate_project_like_command("sqlite3 --version").is_err());
+        assert!(validate_project_like_command("echo one && echo two").is_err());
         let result = run_managed_command(
             "echo one && echo two",
             temp.path(),
@@ -3386,6 +3616,74 @@ mod command_status_tests {
         assert_eq!(result["status"], "completed");
         assert_eq!(result["exitCode"], 0);
         assert_eq!(result["stdout"], "one\ntwo\n");
+    }
+
+    #[test]
+    fn verification_policy_accepts_profile_toolchains_and_keeps_guardrails() {
+        for command in [
+            "cargo fmt --all -- --check --quiet",
+            "cargo test",
+            "cargo clippy -- -D warnings",
+            ".venv/bin/pytest -vv",
+            ".venv/bin/flake8 datadog_lambda/",
+            "python3 -m compileall -q .",
+            "go test ./...",
+            "mvn -q test",
+            "./mvnw -q test",
+            "gradle test",
+            "pnpm run test",
+            "uv run pytest",
+            "poetry run pytest",
+        ] {
+            assert!(
+                super::validate_verification_command(command).is_ok(),
+                "expected verification allow: {command}"
+            );
+        }
+        for command in [
+            "rm -rf /",
+            "sudo cargo test",
+            "cargo test && echo done",
+            "cargo test; echo done",
+            "cargo test `echo bad`",
+            "../evil/pytest",
+            "/usr/bin/pytest",
+            "cargo test ../../etc",
+            "node -e \"require('child_process').exec('rm -rf /')\"",
+        ] {
+            assert!(
+                super::validate_verification_command(command).is_err(),
+                "expected verification deny: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn shell_tool_timeout_defaults_follow_opencode_limits() {
+        let schema = WorkspaceShellCommandTool.input_schema();
+        let description = schema["properties"]["timeout_seconds"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(description.contains("Default 120"), "{description}");
+        assert!(description.contains("max 600"), "{description}");
+        let tool_description = WorkspaceShellCommandTool.description();
+        assert!(tool_description.contains("default 120s"), "{tool_description}");
+        assert!(tool_description.contains("max 600"), "{tool_description}");
+        assert_eq!(
+            super::timeout_argument(&json!({}), "timeout_seconds", "timeout", 120, 5, 600),
+            120
+        );
+        assert_eq!(
+            super::timeout_argument(
+                &json!({"timeout_seconds": 9999}),
+                "timeout_seconds",
+                "timeout",
+                120,
+                5,
+                600
+            ),
+            600
+        );
     }
 
     #[tokio::test]
@@ -9809,43 +10107,51 @@ mod workspace_native_parity_tests {
     }
 
     #[tokio::test]
-    async fn workspace_literal_results_stay_authoritative() {
+    async fn workspace_grep_auto_detects_regex_and_keeps_explicit_overrides() {
         let tmp = tempfile::tempdir().unwrap();
         let svc = services(tmp.path());
         let root = tmp.path().join("ws");
         std::fs::write(root.join("a.txt"), "Alpha").unwrap();
         std::fs::write(root.join("b.rs"), "Beta").unwrap();
         let mut req = json!({"pattern":"Alpha|Beta","include_pattern":"*.txt","output_mode":"files_with_matches"});
+        // Omitted is_regexp: regex metacharacters enable regex automatically.
+        let v = WorkspaceGrepTool.execute(req.clone(), &svc).await.unwrap();
+        assert_eq!(v["files"], json!(["a.txt"]));
+        assert_eq!(v["total_matches"], 1);
+        assert!(v.get("regex_suggestion").is_none());
+        req["is_regexp"] = json!(false);
         let v = WorkspaceGrepTool.execute(req.clone(), &svc).await.unwrap();
         assert_eq!(v["files"], json!([]));
         assert_eq!(v["total_matches"], 0);
-        assert_eq!(v["regex_suggestion"]["files"], json!(["a.txt"]));
-        req["is_regexp"] = json!(false);
-        assert!(WorkspaceGrepTool
-            .execute(req.clone(), &svc)
-            .await
-            .unwrap()
-            .get("regex_suggestion")
-            .is_none());
         req["is_regexp"] = json!(true);
         assert_eq!(
             WorkspaceGrepTool.execute(req, &svc).await.unwrap()["files"],
             json!(["a.txt"])
         );
-        for q in ["x|[a", "foo||bar", "literal"] {
-            let v = WorkspaceGrepTool
-                .execute(json!({"pattern":q}), &svc)
-                .await
-                .unwrap();
-            assert!(v.get("regex_suggestion").is_none());
-        }
+        // Plain patterns remain literal; invalid auto-detected regexes fall
+        // back to literal text instead of erroring.
+        let v = WorkspaceGrepTool
+            .execute(json!({"pattern":"literal"}), &svc)
+            .await
+            .unwrap();
+        assert_eq!(v["total_matches"], 0);
+        let v = WorkspaceGrepTool
+            .execute(json!({"pattern":"x|[a"}), &svc)
+            .await
+            .unwrap();
+        assert_eq!(v["total_matches"], 0);
+        assert!(v.get("regex_fallback").is_some());
+        // Explicit true keeps invalid regex errors.
+        assert!(WorkspaceGrepTool
+            .execute(json!({"pattern":"x|[a","is_regexp":true}), &svc)
+            .await
+            .is_err());
         std::fs::write(root.join("a.txt"), "Alpha|Beta").unwrap();
         let v = WorkspaceGrepTool
-            .execute(json!({"pattern":"Alpha|Beta"}), &svc)
+            .execute(json!({"pattern":"Alpha|Beta","is_regexp":false}), &svc)
             .await
             .unwrap();
         assert_eq!(v["total_matches"], 1);
-        assert!(v.get("regex_suggestion").is_none());
     }
 
     #[tokio::test]
@@ -9875,6 +10181,60 @@ mod workspace_native_parity_tests {
         for d in ["node_modules/test", ".hidden/sub", "../outside"] {
             assert!(WorkspaceListFilesTool
                 .execute(json!({"dir_path":d}), &svc)
+                .await
+                .is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn list_workspace_files_allows_github_and_gitlab_but_hides_git_and_venv() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let root = temp.path().join("ws");
+        for dir in [
+            ".github/workflows",
+            ".gitlab",
+            ".git",
+            ".venv/bin",
+            ".hidden",
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join(".github/workflows/ci.yml"), "name: ci\n").unwrap();
+        std::fs::write(root.join(".gitlab-ci.yml"), "stages: []\n").unwrap();
+
+        let workflows = WorkspaceListFilesTool
+            .execute(json!({"dir_path": ".github/workflows"}), &service)
+            .await
+            .unwrap();
+        assert_eq!(
+            workflows["entries"][0]["path"],
+            ".github/workflows/ci.yml"
+        );
+        let gitlab = WorkspaceListFilesTool
+            .execute(json!({"dir_path": ".gitlab"}), &service)
+            .await
+            .unwrap();
+        assert_eq!(gitlab["entries"], json!([]));
+        let listing = WorkspaceListFilesTool
+            .execute(json!({}), &service)
+            .await
+            .unwrap();
+        let names = listing["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(names.contains(&".github"));
+        assert!(names.contains(&".gitlab"));
+        assert!(names.contains(&".gitlab-ci.yml"));
+        assert!(!names.contains(&".git"));
+        assert!(!names.contains(&".venv"));
+        assert!(!names.contains(&".hidden"));
+        for excluded in [".git", ".venv", ".hidden"] {
+            assert!(WorkspaceListFilesTool
+                .execute(json!({"dir_path": excluded}), &service)
                 .await
                 .is_err());
         }
@@ -10146,6 +10506,87 @@ mod workspace_native_parity_tests {
             std::fs::read_to_string(temp.path().join("ws/dup.txt")).unwrap(),
             "hi and hi"
         );
+    }
+
+    #[tokio::test]
+    async fn edit_workspace_file_normalized_fallback_handles_quotes_whitespace_and_crlf() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let path = temp.path().join("ws/quotes.txt");
+        std::fs::write(
+            &path,
+            "say \u{201C}hello\u{201D} \u{2014} done\u{00A0}now   \r\nsecond line\t\r\nthird\r\n",
+        )
+        .unwrap();
+        WorkspaceReadFileTool
+            .execute(json!({ "file_path": "quotes.txt" }), &service)
+            .await
+            .unwrap();
+
+        let result = WorkspaceEditFileTool
+            .execute(
+                json!({
+                    "file_path": "quotes.txt",
+                    "old_string": "say \"hello\" - done now\nsecond line",
+                    "new_string": "replaced\nsecond"
+                }),
+                &service,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["success"], true);
+        assert_eq!(result["replacements"], 1);
+        assert_eq!(result["verified"], true);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "replaced\r\nsecond\r\nthird\r\n"
+        );
+
+        // Multiple normalized matches still require replace_all.
+        std::fs::write(&path, "say \u{201C}dup\u{201D}\nsay \u{201C}dup\u{201D}\n").unwrap();
+        service.read_files.lock().unwrap().clear();
+        WorkspaceReadFileTool
+            .execute(json!({ "file_path": "quotes.txt" }), &service)
+            .await
+            .unwrap();
+        let error = WorkspaceEditFileTool
+            .execute(
+                json!({"file_path": "quotes.txt", "old_string": "\"dup\"", "new_string": "x"}),
+                &service,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("old_string is not unique in quotes.txt (2 matches)"), "{error}");
+        let result = WorkspaceEditFileTool
+            .execute(
+                json!({
+                    "file_path": "quotes.txt",
+                    "old_string": "\"dup\"",
+                    "new_string": "x",
+                    "replace_all": true
+                }),
+                &service,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["replacements"], 2);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "say x\nsay x\n"
+        );
+
+        // Not-found errors include a closest-line hint.
+        let error = WorkspaceEditFileTool
+            .execute(
+                json!({"file_path": "quotes.txt", "old_string": "say y", "new_string": "z"}),
+                &service,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("old_string was not found in quotes.txt."), "{error}");
+        assert!(error.contains("Closest match is near line 1"), "{error}");
     }
 
     #[tokio::test]

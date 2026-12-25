@@ -62,7 +62,7 @@ impl Tool for CodingEditTool {
     }
 
     fn description(&self) -> &str {
-        "Apply a symbol-aware edit (replace, insert_after, delete, rename) to a JavaScript/TypeScript/TSX file in the active managed project or folder workspace. The edit is re-parsed before writing and rejected if the file changed since it was read."
+        "Apply a symbol-aware edit (replace, insert_after, delete, rename) to a source file (JavaScript/TypeScript/TSX, Python, Go, Rust, or Java) in the active managed project or folder workspace. The edit is re-parsed before writing and rejected if the file changed since it was read."
     }
 
     fn input_schema(&self) -> Value {

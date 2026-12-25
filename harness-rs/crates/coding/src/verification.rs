@@ -20,6 +20,55 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// Explain why a detected profile cannot run verification safely, if the
+/// profile deliberately skipped its commands instead of finding no project.
+pub fn unavailable_reason(profile: &VerificationProfile) -> Option<&'static str> {
+    if profile.project_kind == ProjectKind::FrontendNode
+        && profile.source.contains("node_modules is missing")
+    {
+        Some("dependencies_missing")
+    } else if profile.commands.is_empty() && profile.source.contains("skipped long-running") {
+        Some("long_running_script_skipped")
+    } else {
+        None
+    }
+}
+
+fn is_long_running_script_body(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    let tokens = lower
+        .split(|character: char| {
+            character.is_whitespace()
+                || matches!(character, ';' | '&' | '|' | '"' | '\'' | '(' | ')' | ',')
+        })
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .collect::<Vec<_>>();
+    if tokens.iter().any(|token| {
+        (token.starts_with("--watch") && !token.ends_with("=false"))
+            || matches!(
+                *token,
+                "watch" | "watchall" | "serve" | "dev" | "start" | "preview" | "nodemon"
+            )
+            || token.contains("webpack-dev-server")
+    }) {
+        return true;
+    }
+    tokens.iter().any(|token| *token == "vite")
+        && !tokens.iter().any(|token| *token == "build")
+}
+
+fn has_declared_dependencies(package: &Value) -> bool {
+    ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
+        .iter()
+        .any(|key| {
+            package
+                .get(*key)
+                .and_then(Value::as_object)
+                .is_some_and(|dependencies| !dependencies.is_empty())
+        })
+}
+
 /// Plan verification commands for a project without executing anything.
 ///
 /// Frontend/Node is currently the only implemented profile. A missing
@@ -50,6 +99,9 @@ pub fn detect_profile(root: &Path) -> Result<VerificationProfile> {
     let scripts = package.get("scripts").and_then(Value::as_object);
     let (package_manager, lockfile) = detect_package_manager(root);
 
+    let missing_dependencies =
+        has_declared_dependencies(&package) && !root.join("node_modules").is_dir();
+
     let script_candidates = [
         (
             VerificationCheckKind::Typecheck,
@@ -61,6 +113,7 @@ pub fn detect_profile(root: &Path) -> Result<VerificationProfile> {
     ];
     let mut commands = Vec::new();
     let mut detected_scripts = Vec::new();
+    let mut skipped_scripts = Vec::new();
 
     for (kind, candidates) in script_candidates {
         let Some((script_name, script_body)) = scripts.and_then(|scripts| {
@@ -73,6 +126,11 @@ pub fn detect_profile(root: &Path) -> Result<VerificationProfile> {
         }) else {
             continue;
         };
+
+        if is_long_running_script_body(script_body) {
+            skipped_scripts.push(format!("{script_name} (`{script_body}`)"));
+            continue;
+        }
 
         detected_scripts.push(script_name);
         commands.push(VerificationCommand {
@@ -102,6 +160,19 @@ pub fn detect_profile(root: &Path) -> Result<VerificationProfile> {
             package_manager_name(package_manager)
         ),
     };
+    let skipped_source = if skipped_scripts.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " skipped long-running scripts (not run as verification): {}.",
+            skipped_scripts.join(", ")
+        )
+    };
+    let dependency_source = if missing_dependencies {
+        " node_modules is missing while dependencies are declared; verification is unavailable instead of installing or running package manager commands."
+    } else {
+        ""
+    };
 
     Ok(VerificationProfile {
         project_kind: ProjectKind::FrontendNode,
@@ -109,7 +180,7 @@ pub fn detect_profile(root: &Path) -> Result<VerificationProfile> {
         root: root.to_path_buf(),
         commands,
         source: format!(
-            "Frontend Node project detected from package.json; {manager_source}; verification scripts: {detected_scripts}."
+            "Frontend Node project detected from package.json; {manager_source}; verification scripts: {detected_scripts}.{skipped_source}{dependency_source}"
         ),
     })
 }

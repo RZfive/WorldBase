@@ -28,7 +28,7 @@ impl Tool for CodingApplyTool {
     }
 
     fn description(&self) -> &str {
-        "Apply one or more symbol-aware edits to JavaScript/TypeScript/TSX project files. All edits are validated before writing; independent files are written in parallel, while same-file and dependency-related edits are serialized."
+        "Apply one or more symbol-aware edits to project source files (JavaScript/TypeScript/TSX, Python, Go, Rust, or Java). All edits are validated before writing; independent files are written in parallel, while same-file and dependency-related edits are serialized."
     }
 
     fn input_schema(&self) -> Value {

@@ -163,12 +163,27 @@ async fn verify_workspace(
         }));
     }
 
+    if let Some(reason) = worldbase_coding::verification::unavailable_reason(&profile) {
+        return Ok(json!({
+            "passed": false,
+            "projectId": workspace.project_id.as_deref(),
+            "workspaceKind": workspace_kind(workspace),
+            "reason": reason,
+            "message": profile.source,
+            "selection": selection,
+            "profile": profile_payload(&profile),
+            "outcomes": [],
+            "diagnostics": []
+        }));
+    }
+
     if profile.commands.is_empty() {
         return Ok(json!({
             "passed": false,
             "projectId": workspace.project_id.as_deref(),
             "workspaceKind": workspace_kind(workspace),
             "reason": "no_supported_verification_profile",
+            "message": profile.source,
             "selection": selection,
             "profile": profile_payload(&profile),
             "outcomes": [],
@@ -320,11 +335,8 @@ impl VerificationExecutor for ProjectCommandExecutor<'_> {
         };
         let spill_dir: PathBuf = self.services.store.data_dir().join("tool-results");
         let started = std::time::Instant::now();
-        let (project_id, policy) = if self.workspace.is_project() {
-            (self.workspace.project_id.as_deref(), CommandPolicy::Project)
-        } else {
-            (None, CommandPolicy::Workspace)
-        };
+        let project_id = self.workspace.project_id.as_deref();
+        let policy = CommandPolicy::Verification;
         let value = run_managed_command(
             &program,
             self.root,
@@ -587,6 +599,199 @@ mod tests {
         assert!(!payload.contains("/private/secret/project"));
         assert!(payload.contains("typecheck"));
         assert!(payload.contains("minimal"));
+    }
+
+    #[test]
+    fn verification_policy_accepts_rust_and_python_profile_commands() {
+        use crate::compat_tools::validate_verification_command;
+        for command in [
+            "cargo fmt --all -- --check --quiet",
+            "cargo test",
+            ".venv/bin/pytest -vv",
+            ".venv/bin/flake8 datadog_lambda/",
+            ".venv/bin/python -m compileall -q .",
+            "python3 -m compileall -q .",
+        ] {
+            assert!(
+                validate_verification_command(command).is_ok(),
+                "expected allow: {command}"
+            );
+        }
+        for command in ["rm -rf /", "sudo cargo test", "cargo test && true", "../pytest"] {
+            assert!(
+                validate_verification_command(command).is_err(),
+                "expected deny: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn python_profile_prefers_venv_executables_and_detects_flake8() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(
+            root.join("pyproject.toml"),
+            r#"
+[tool.poetry]
+name = "datadog-like"
+packages = [{ include = "datadog_lambda" }]
+
+[tool.poetry.group.dev.dependencies]
+flake8 = "^6.0"
+pytest = "^8.0"
+"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("poetry.lock"), "package = []\n").unwrap();
+        for executable in ["pytest", "python", "flake8"] {
+            let path = root.join(".venv/bin").join(executable);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+        }
+
+        let profile = detect_profile(root).unwrap();
+        let commands = profile
+            .commands
+            .iter()
+            .map(|command| {
+                (
+                    command.program.as_str(),
+                    command.args.clone(),
+                    command.kind.label(),
+                    command.required,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(commands.iter().any(|(program, args, kind, _)| {
+            *program == ".venv/bin/pytest"
+                && *kind == "test"
+                && args == &vec!["-vv".to_string()]
+        }));
+        assert!(commands.iter().any(|(program, args, kind, _)| {
+            *program == ".venv/bin/python"
+                && *kind == "build"
+                && args == &vec![
+                    "-m".to_string(),
+                    "compileall".to_string(),
+                    "-q".to_string(),
+                    ".".to_string(),
+                ]
+        }));
+        assert!(commands.iter().any(|(program, args, kind, _)| {
+            *program == ".venv/bin/flake8"
+                && *kind == "lint"
+                && args == &vec!["datadog_lambda/".to_string()]
+        }));
+        assert!(profile.source.contains(".venv/bin"));
+        assert!(profile.source.contains("flake8"));
+    }
+
+    #[test]
+    fn python_flake8_configuration_is_required_and_non_venv_fallback_kept() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join("requirements.txt"), "pytest\nflake8\n").unwrap();
+        std::fs::write(root.join(".flake8"), "[flake8]\nmax-line-length = 100\n").unwrap();
+        let profile = detect_profile(root).unwrap();
+        let flake8 = profile
+            .commands
+            .iter()
+            .find(|command| command.program == "flake8")
+            .expect("flake8 command");
+        assert!(flake8.required);
+        let pytest = profile
+            .commands
+            .iter()
+            .find(|command| command.kind == VerificationCheckKind::Test)
+            .unwrap();
+        assert_eq!(pytest.program, "pytest");
+        assert!(pytest.args.is_empty());
+        let build = profile
+            .commands
+            .iter()
+            .find(|command| command.kind == VerificationCheckKind::Build)
+            .unwrap();
+        assert_eq!(build.program, "python");
+    }
+
+    #[test]
+    fn node_profile_skips_long_running_watch_scripts() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(
+            root.join("package.json"),
+            json!({
+                "name": "watch-fixture",
+                "scripts": {
+                    "typecheck": "tsc --noEmit",
+                    "lint": "eslint .",
+                    "test": "jest --watch",
+                    "build": "vite build"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let profile = detect_profile(root).unwrap();
+        assert_eq!(kinds(&profile), vec!["typecheck", "lint", "build"]);
+        assert!(profile.source.contains("skipped long-running"));
+        assert!(profile.source.contains("test"));
+
+        std::fs::write(
+            root.join("package.json"),
+            json!({
+                "name": "watch-only",
+                "scripts": { "test": "vitest --watch" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let profile = detect_profile(root).unwrap();
+        assert!(profile.commands.is_empty());
+        assert_eq!(
+            worldbase_coding::verification::unavailable_reason(&profile),
+            Some("long_running_script_skipped")
+        );
+        assert!(profile.source.contains("skipped long-running"));
+    }
+
+    #[tokio::test]
+    async fn missing_node_modules_reports_unavailable_without_running_commands() {
+        let temp = tempfile::tempdir().unwrap();
+        let (tool_services, project) = services(temp.path());
+        std::fs::write(
+            project.join("package.json"),
+            json!({
+                "name": "missing-deps",
+                "dependencies": { "left-pad": "^1.3.0" },
+                "scripts": {
+                    "typecheck": "tsc --noEmit",
+                    "lint": "eslint .",
+                    "test": "vitest run",
+                    "build": "vite build"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let result = CodingVerifyTool
+            .execute(
+                json!({
+                    "project_id": "alpha",
+                    "changed_files": ["src/index.ts"]
+                }),
+                &tool_services,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["passed"], false);
+        assert_eq!(result["reason"], "dependencies_missing");
+        assert_eq!(result["outcomes"], json!([]));
+        assert!(result["message"]
+            .as_str()
+            .unwrap()
+            .contains("node_modules is missing"));
+        assert!(!project.join("node_modules").exists());
     }
 
     #[tokio::test]

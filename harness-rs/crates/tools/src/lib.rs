@@ -28,6 +28,7 @@ pub mod computer_use;
 pub mod conversation_tools;
 pub mod document;
 pub mod document_artifacts;
+mod edit_match;
 mod electron_contract;
 mod folder_workspace;
 pub mod fs_tools;

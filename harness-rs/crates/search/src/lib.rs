@@ -3,41 +3,85 @@
 use anyhow::Result;
 use ignore::{WalkBuilder, WalkState};
 use regex::Regex;
+use std::collections::VecDeque;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+
+const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_LINE_CHARS: usize = 500;
+
+fn walk_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
+fn walk_builder(root: &Path) -> WalkBuilder {
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(false)
+        .require_git(false)
+        .threads(walk_threads());
+    builder
+}
 
 /// glob 模式匹配文件列表（递归，尊重 gitignore）。
 pub fn glob(root: &Path, pattern: &str, limit: usize) -> Result<Vec<PathBuf>> {
     let matcher = glob_regex(pattern)?;
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::new();
 
-    let (tx, rx) = mpsc::channel();
-    let walker = WalkBuilder::new(root).hidden(false).build_parallel();
-    walker.run(|| {
-        let tx = tx.clone();
-        let matcher = matcher.clone();
-        Box::new(move |entry| {
-            if let Ok(e) = entry {
-                let path = e.path();
-                if path.is_file() {
-                    let rel = path.strip_prefix(root).unwrap_or(path);
-                    if matcher.is_match(&rel.to_string_lossy())
-                        && tx.send(path.to_path_buf()).is_ok()
-                    {
-                        // 继续遍历，由主线程限流
+    let (tx, rx) = mpsc::sync_channel(4);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let worker_cancelled = cancelled.clone();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let walker = walk_builder(root).build_parallel();
+            walker.run(|| {
+                let tx = tx.clone();
+                let matcher = matcher.clone();
+                let cancelled = worker_cancelled.clone();
+                Box::new(move |entry| {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return WalkState::Quit;
                     }
-                }
+                    if let Ok(e) = entry {
+                        let path = e.path();
+                        if path.is_dir() {
+                            if e.depth() > 0
+                                && path
+                                    .file_name()
+                                    .and_then(|value| value.to_str())
+                                    .map(is_ignored_dir)
+                                    .unwrap_or(false)
+                            {
+                                return WalkState::Skip;
+                            }
+                            return WalkState::Continue;
+                        }
+                        if path.is_file() {
+                            let rel = path.strip_prefix(root).unwrap_or(path);
+                            if matcher.is_match(&rel.to_string_lossy())
+                                && tx.send(path.to_path_buf()).is_err()
+                            {
+                                return WalkState::Quit;
+                            }
+                        }
+                    }
+                    WalkState::Continue
+                })
+            });
+        });
+        for path in rx {
+            out.push(path);
+            if out.len() >= limit {
+                break;
             }
-            WalkState::Continue
-        })
-    });
-    drop(tx);
-    for path in rx {
-        out.push(path);
-        if out.len() >= limit {
-            break;
         }
-    }
+        cancelled.store(true, Ordering::Relaxed);
+    });
     out.sort();
     Ok(out)
 }
@@ -75,13 +119,44 @@ fn expand_brace_patterns(pattern: &str) -> Vec<String> {
     let Some(start) = pattern.find('{') else {
         return vec![pattern.to_string()];
     };
-    let Some(end) = pattern[start + 1..]
-        .find('}')
-        .map(|offset| start + 1 + offset)
-    else {
+    let mut depth = 0usize;
+    let mut end = None;
+    for (offset, ch) in pattern[start..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(start + offset);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(end) = end else {
         return vec![pattern.to_string()];
     };
-    let alternatives = pattern[start + 1..end].split(',').collect::<Vec<_>>();
+    let inner = &pattern[start + 1..end];
+    let mut alternatives = Vec::new();
+    let mut alternative_start = 0usize;
+    let mut nested = 0usize;
+    for (offset, ch) in inner.char_indices() {
+        match ch {
+            '{' => nested += 1,
+            '}' => {
+                if nested > 0 {
+                    nested -= 1;
+                }
+            }
+            ',' if nested == 0 => {
+                alternatives.push(&inner[alternative_start..offset]);
+                alternative_start = offset + 1;
+            }
+            _ => {}
+        }
+    }
+    alternatives.push(&inner[alternative_start..]);
     if alternatives.len() < 2 {
         return vec![pattern.to_string()];
     }
@@ -171,6 +246,76 @@ pub fn grep(root: &Path, pattern: &str, literal: bool, limit: usize) -> Result<V
     .hits)
 }
 
+struct PendingHit {
+    line: u64,
+    text: String,
+    context_before: Vec<String>,
+    context_after: Vec<String>,
+}
+
+fn truncate_line(line: &str) -> String {
+    line.chars().take(MAX_LINE_CHARS).collect()
+}
+
+fn collect_pending(text: &str, indices: &[usize], context_lines: usize) -> Vec<PendingHit> {
+    let mut hits = Vec::with_capacity(indices.len());
+    let mut before: VecDeque<String> = VecDeque::with_capacity(context_lines);
+    let mut iter = text.lines().enumerate();
+    let mut next_index = 0usize;
+    while let Some((line_index, line)) = iter.next() {
+        if next_index < indices.len() && indices[next_index] == line_index {
+            let context_after = iter
+                .clone()
+                .take(context_lines)
+                .map(|(_, line)| truncate_line(line))
+                .collect();
+            hits.push(PendingHit {
+                line: (line_index + 1) as u64,
+                text: truncate_line(line),
+                context_before: before.iter().cloned().collect(),
+                context_after,
+            });
+            next_index += 1;
+        }
+        if context_lines > 0 {
+            if before.len() == context_lines {
+                before.pop_front();
+            }
+            before.push_back(truncate_line(line));
+        }
+    }
+    hits
+}
+
+fn content_contains_literal(content: &[u8], pattern: &str) -> bool {
+    if pattern.is_empty() {
+        return true;
+    }
+    let needle = pattern.as_bytes();
+    if needle.len() > content.len() {
+        return false;
+    }
+    match std::str::from_utf8(content) {
+        Ok(text) => text.contains(pattern),
+        Err(_) => content.windows(needle.len()).any(|window| window == needle),
+    }
+}
+
+fn read_searchable_file(path: &Path) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let mut content = Vec::with_capacity(meta.len() as usize);
+    let mut limited = file.take(MAX_FILE_BYTES + 1);
+    limited.read_to_end(&mut content).ok()?;
+    if content.len() as u64 > MAX_FILE_BYTES || content.contains(&0) {
+        return None;
+    }
+    Some(content)
+}
+
 /// Search with the full Electron-compatible option set.
 pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Result<GrepSummary> {
     let max_results = options.max_results.max(1);
@@ -182,7 +327,8 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
     };
     let re = regex::RegexBuilder::new(&expression)
         .case_insensitive(!options.case_sensitive)
-        .build()?;
+        .build()
+        .map_err(|error| anyhow::anyhow!("invalid regex pattern {pattern:?}: {error}"))?;
     // Match slash-free globs on basenames as before. Path patterns are
     // evaluated only against the relative names produced by the same walker.
     let include = options
@@ -198,6 +344,7 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
                 })
                 .collect::<Vec<_>>();
             Regex::new(&format!("(?i:^(?:{})$)", expression.join("|")))
+                .map_err(|error| anyhow::anyhow!("invalid include pattern {pattern:?}: {error}"))
         })
         .transpose()?;
     let mut hits = Vec::new();
@@ -208,27 +355,40 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
     let mut files_matched = 0usize;
     let mut truncated = false;
 
-    // Drain while walking. Bounded buffering and receiver disconnect let the
-    // workers stop on the existing overflow probe, without queuing the tree.
     let mode = options.output_mode;
     let literal = options.literal;
+    let case_sensitive = options.case_sensitive;
+    let pattern_owned = pattern.to_string();
+    let literal_contains_newline = literal && pattern.contains('\n');
+    let literal_byte_check = literal && case_sensitive && !pattern.contains('\u{FFFD}');
+
+    // Drain while walking. Bounded buffering and receiver disconnect let the
+    // workers stop on the existing overflow probe, without queuing the tree.
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let worker_cancelled = cancelled.clone();
     std::thread::scope(|scope| {
         let (tx, rx) = mpsc::sync_channel(4);
         scope.spawn(move || {
-            let walker = WalkBuilder::new(root).hidden(false).build_parallel();
+            let walker = walk_builder(root).build_parallel();
             walker.run(|| {
                 let tx = tx.clone();
                 let include = include.clone();
                 let re = re.clone();
+                let cancelled = worker_cancelled.clone();
+                let pattern = pattern_owned.clone();
                 Box::new(move |entry| {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return WalkState::Quit;
+                    }
                     if let Ok(e) = entry {
                         let path = e.path();
                         if path.is_dir() {
-                            if path
-                                .file_name()
-                                .and_then(|value| value.to_str())
-                                .map(is_ignored_dir)
-                                .unwrap_or(false)
+                            if e.depth() > 0
+                                && path
+                                    .file_name()
+                                    .and_then(|value| value.to_str())
+                                    .map(is_ignored_dir)
+                                    .unwrap_or(false)
                             {
                                 return WalkState::Skip;
                             }
@@ -244,45 +404,49 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
                                     return WalkState::Continue;
                                 }
                             }
-                            // 跳过二进制与超大文件
-                            let Ok(meta) = std::fs::metadata(path) else {
+                            let Some(content) = read_searchable_file(path) else {
                                 return WalkState::Continue;
                             };
-                            if meta.len() > 4 * 1024 * 1024 {
-                                return WalkState::Continue;
-                            }
-                            if let Ok(content) = std::fs::read(path) {
-                                if content.contains(&0u8) {
-                                    return WalkState::Continue;
-                                }
-                                // Keep regex semantics line-local (including anchors and CRLF).
-                                // A negative literal test can skip splitting the whole file.
-                                let text = String::from_utf8_lossy(&content);
-                                let mut count = 0usize;
-                                let mut indices = Vec::new();
-                                if !literal || re.is_match(&text) {
-                                    for (i, line) in text.lines().enumerate() {
-                                        if re.is_match(line) {
-                                            count += 1;
-                                            if mode == GrepOutputMode::FilesWithMatches {
-                                                break;
-                                            }
-                                            if mode == GrepOutputMode::Content
-                                                && indices.len() < max_results
-                                            {
-                                                indices.push(i);
-                                            }
-                                        }
-                                    }
-                                }
-                                let data = if indices.is_empty() {
-                                    None
-                                } else {
-                                    Some(content)
-                                };
-                                if tx.send((path.to_path_buf(), count, indices, data)).is_err() {
+                            if literal_contains_newline
+                                || (literal_byte_check
+                                    && !content_contains_literal(&content, &pattern))
+                            {
+                                if tx.send((path.to_path_buf(), 0usize, Vec::new())).is_err() {
                                     return WalkState::Quit;
                                 }
+                                return WalkState::Continue;
+                            }
+                            let text = String::from_utf8_lossy(&content);
+                            if literal && !re.is_match(&text) {
+                                if tx.send((path.to_path_buf(), 0usize, Vec::new())).is_err() {
+                                    return WalkState::Quit;
+                                }
+                                return WalkState::Continue;
+                            }
+                            // Keep regex semantics line-local (including anchors and CRLF).
+                            let mut count = 0usize;
+                            let mut indices = Vec::new();
+                            for (line_index, line) in text.lines().enumerate() {
+                                if re.is_match(line) {
+                                    count += 1;
+                                    if mode == GrepOutputMode::FilesWithMatches {
+                                        break;
+                                    }
+                                    if mode == GrepOutputMode::Content
+                                        && indices.len() < max_results
+                                    {
+                                        indices.push(line_index);
+                                    }
+                                }
+                            }
+                            let pending = if mode == GrepOutputMode::Content && !indices.is_empty()
+                            {
+                                collect_pending(&text, &indices, context_lines)
+                            } else {
+                                Vec::new()
+                            };
+                            if tx.send((path.to_path_buf(), count, pending)).is_err() {
+                                return WalkState::Quit;
                             }
                         }
                     }
@@ -290,17 +454,20 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
                 })
             });
         });
-        for (path, count, matching_lines, data) in rx {
+        for (path, count, pending) in rx {
             files_searched += 1;
             if count == 0 {
                 continue;
             }
-            if options.output_mode == GrepOutputMode::Content && hits.len() >= max_results {
+            if (mode == GrepOutputMode::Content && hits.len() >= max_results)
+                || (mode == GrepOutputMode::FilesWithMatches && files.len() >= max_results)
+                || (mode == GrepOutputMode::Count && counts.len() >= max_results)
+            {
                 truncated = true;
                 break;
             }
             files_matched += 1;
-            total_matches += if options.output_mode == GrepOutputMode::FilesWithMatches {
+            total_matches += if mode == GrepOutputMode::FilesWithMatches {
                 1
             } else {
                 count
@@ -310,54 +477,33 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            match options.output_mode {
-                GrepOutputMode::FilesWithMatches => {
-                    if files.len() < max_results {
-                        files.push(relative);
-                    } else {
-                        truncated = true;
-                        break;
-                    }
-                }
-                GrepOutputMode::Count => {
-                    if counts.len() < max_results {
-                        counts.push((relative, count));
-                    } else {
-                        truncated = true;
-                        break;
-                    }
-                }
+            match mode {
+                GrepOutputMode::FilesWithMatches => files.push(relative),
+                GrepOutputMode::Count => counts.push((relative, count)),
                 GrepOutputMode::Content => {
-                    let data = data.expect("nonempty content match has bytes");
-                    let text = String::from_utf8_lossy(&data);
-                    let lines: Vec<_> = text.lines().collect();
                     if count > max_results - hits.len() {
                         truncated = true;
                     }
-                    for index in matching_lines {
+                    for hit in pending {
                         if hits.len() >= max_results {
                             truncated = true;
                             break;
                         }
-                        let before_start = index.saturating_sub(context_lines);
-                        let after_end = (index + context_lines + 1).min(lines.len());
                         hits.push(GrepHit {
                             path: relative.clone(),
-                            line: (index + 1) as u64,
-                            text: lines[index].chars().take(500).collect(),
-                            context_before: lines[before_start..index]
-                                .iter()
-                                .map(|s| s.to_string())
-                                .collect(),
-                            context_after: lines[index + 1..after_end]
-                                .iter()
-                                .map(|s| s.to_string())
-                                .collect(),
+                            line: hit.line,
+                            text: hit.text,
+                            context_before: hit.context_before,
+                            context_after: hit.context_after,
                         });
+                    }
+                    if truncated && hits.len() >= max_results {
+                        break;
                     }
                 }
             }
         }
+        cancelled.store(true, Ordering::Relaxed);
     });
     hits.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     files.sort();
@@ -568,5 +714,408 @@ mod tests {
             assert_eq!(r.files_matched, n, "{pattern}");
             assert!(!r.truncated);
         }
+    }
+
+    #[test]
+    fn glob_and_grep_cover_dotdirs_and_respect_ignore_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".github/workflows")).unwrap();
+        std::fs::create_dir_all(dir.path().join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(
+            dir.path().join(".github/workflows/ci.yml"),
+            "name: CI\n# needle\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join(".hidden.rs"), "needle\n").unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "needle\n").unwrap();
+        std::fs::write(dir.path().join("src/ignored.rs"), "needle\n").unwrap();
+        std::fs::write(dir.path().join(".gitignore"), "ignored.rs\n").unwrap();
+        std::fs::write(dir.path().join("src/skip.log"), "needle\n").unwrap();
+        std::fs::write(dir.path().join(".ignore"), "*.log\n").unwrap();
+        std::fs::write(dir.path().join("node_modules/pkg/index.js"), "needle\n").unwrap();
+
+        let ci = dir.path().join(".github/workflows/ci.yml");
+        assert_eq!(glob(dir.path(), "**/*.yml", 100).unwrap(), vec![ci.clone()]);
+        assert_eq!(
+            glob(dir.path(), ".github/workflows/*.yml", 100).unwrap(),
+            vec![ci.clone()]
+        );
+        let rs = glob(dir.path(), "**/*.rs", 100).unwrap();
+        assert_eq!(rs.len(), 2);
+        assert!(rs.iter().any(|path| path.ends_with(".hidden.rs")));
+        assert!(rs.iter().any(|path| path.ends_with("src/main.rs")));
+        assert!(!rs.iter().any(|path| path.ends_with("src/ignored.rs")));
+        let all = glob(dir.path(), "**/*", 100).unwrap();
+        assert!(all.contains(&ci));
+        assert!(!all
+            .iter()
+            .any(|path| path.to_string_lossy().contains("node_modules")));
+        assert!(!all.iter().any(|path| path.ends_with("skip.log")));
+
+        let summary = grep_with_options(
+            dir.path(),
+            "needle",
+            GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                output_mode: GrepOutputMode::FilesWithMatches,
+                max_results: 100,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            summary.files,
+            vec![".github/workflows/ci.yml", ".hidden.rs", "src/main.rs"]
+        );
+        for pattern in [".github/workflows/*.yml", "*.yml"] {
+            let scoped = grep_with_options(
+                dir.path(),
+                "needle",
+                GrepOptions {
+                    literal: true,
+                    case_sensitive: true,
+                    include_pattern: Some(pattern.into()),
+                    output_mode: GrepOutputMode::FilesWithMatches,
+                    max_results: 100,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(scoped.files, vec![".github/workflows/ci.yml"], "{pattern}");
+        }
+    }
+
+    #[test]
+    fn glob_limit_zero_and_limit_stop_preserve_sorted_results() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..64 {
+            std::fs::write(dir.path().join(format!("file-{i:02}.rs")), "x").unwrap();
+        }
+        assert!(glob(dir.path(), "**/*.rs", 0).unwrap().is_empty());
+        for limit in [1, 5, 32] {
+            let found = glob(dir.path(), "**/*.rs", limit).unwrap();
+            assert_eq!(found.len(), limit);
+            assert!(found.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+        assert_eq!(glob(dir.path(), "**/*.rs", 100).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn grep_edges_cover_binary_size_encoding_and_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("crlf.txt"), b"one\r\ntwo\r\nthree").unwrap();
+        std::fs::write(dir.path().join("binary.bin"), b"needle\0tail\n").unwrap();
+        let mut big = vec![b'a'; MAX_FILE_BYTES as usize + 1];
+        big[..6].copy_from_slice(b"needle");
+        std::fs::write(dir.path().join("big.txt"), big).unwrap();
+        let mut nonutf8 = b"alpha\nneedle ".to_vec();
+        nonutf8.extend_from_slice(&[0xff, 0xfe]);
+        nonutf8.push(b'\n');
+        std::fs::write(dir.path().join("nonutf8.txt"), nonutf8).unwrap();
+
+        let anchored = grep_with_options(
+            dir.path(),
+            "^three$",
+            GrepOptions {
+                literal: false,
+                case_sensitive: true,
+                max_results: 10,
+                context_lines: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(anchored.files_searched, 2);
+        assert_eq!(anchored.files_matched, 1);
+        assert_eq!(anchored.total_matches, 1);
+        assert_eq!(anchored.hits.len(), 1);
+        assert_eq!(anchored.hits[0].path, "crlf.txt");
+        assert_eq!(anchored.hits[0].line, 3);
+        assert_eq!(anchored.hits[0].text, "three");
+        assert_eq!(anchored.hits[0].context_before, ["two"]);
+        assert!(anchored.hits[0].context_after.is_empty());
+
+        let literal = grep(dir.path(), "needle", true, 10).unwrap();
+        assert_eq!(literal.len(), 1);
+        assert_eq!(literal[0].path, "nonutf8.txt");
+        assert_eq!(literal[0].line, 2);
+        assert!(literal[0].text.contains("needle"));
+
+        let none = grep_with_options(
+            dir.path(),
+            "definitely-absent",
+            GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                output_mode: GrepOutputMode::Count,
+                max_results: 10,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(none.files_searched, 2);
+        assert_eq!(none.files_matched, 0);
+        assert_eq!(none.total_matches, 0);
+    }
+
+    #[test]
+    fn grep_truncation_context_and_long_lines_are_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("a.txt"),
+            "hit one\nmid\nhit two\nmid2\nhit three\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("b.txt"), "hit\n").unwrap();
+
+        let content = grep_with_options(
+            dir.path(),
+            "hit",
+            GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                max_results: 2,
+                context_lines: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(content.truncated);
+        assert_eq!(content.hits.len(), 2);
+
+        let single = tempfile::tempdir().unwrap();
+        std::fs::write(
+            single.path().join("a.txt"),
+            "hit one\nmid\nhit two\nmid2\nhit three\n",
+        )
+        .unwrap();
+        let limited = grep_with_options(
+            single.path(),
+            "hit",
+            GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                max_results: 2,
+                context_lines: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(limited.truncated);
+        assert_eq!(
+            (
+                limited.files_searched,
+                limited.files_matched,
+                limited.total_matches
+            ),
+            (1, 1, 3)
+        );
+        assert_eq!(limited.hits.len(), 2);
+        assert_eq!(limited.hits[0].line, 1);
+        assert!(limited.hits[0].context_before.is_empty());
+        assert_eq!(limited.hits[0].context_after, ["mid", "hit two"]);
+        assert_eq!(limited.hits[1].line, 3);
+        assert_eq!(limited.hits[1].context_before, ["hit one", "mid"]);
+        assert_eq!(limited.hits[1].context_after, ["mid2", "hit three"]);
+        let exact = grep_with_options(
+            single.path(),
+            "hit",
+            GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                max_results: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!exact.truncated);
+        assert_eq!(exact.hits.len(), 3);
+
+        for mode in [GrepOutputMode::Count, GrepOutputMode::FilesWithMatches] {
+            let s = grep_with_options(
+                dir.path(),
+                "hit",
+                GrepOptions {
+                    literal: true,
+                    case_sensitive: true,
+                    output_mode: mode,
+                    max_results: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(s.truncated, "{mode:?}");
+            assert_eq!(s.files_matched, 1, "{mode:?}");
+            assert_eq!(s.files_searched, 2, "{mode:?}");
+            match mode {
+                GrepOutputMode::Count => {
+                    assert_eq!(s.counts.len(), 1);
+                    assert_eq!(s.total_matches, s.counts[0].1);
+                }
+                GrepOutputMode::FilesWithMatches => {
+                    assert_eq!(s.files.len(), 1);
+                    assert_eq!(s.total_matches, 1);
+                }
+                GrepOutputMode::Content => unreachable!(),
+            }
+        }
+        let files = grep_with_options(
+            dir.path(),
+            "hit",
+            GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                output_mode: GrepOutputMode::FilesWithMatches,
+                max_results: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!files.truncated);
+        assert_eq!(files.files, vec!["a.txt", "b.txt"]);
+        assert_eq!((files.files_matched, files.total_matches), (2, 2));
+        let all_content = grep_with_options(
+            dir.path(),
+            "hit",
+            GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                max_results: 4,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!all_content.truncated);
+        assert_eq!(all_content.hits.len(), 4);
+        assert_eq!(all_content.files_matched, 2);
+        assert_eq!(all_content.total_matches, 4);
+
+        let long = tempfile::tempdir().unwrap();
+        let long_line = format!(
+            "{}hit{}\n{}",
+            "x".repeat(1000),
+            "y".repeat(1000),
+            "z".repeat(1000)
+        );
+        std::fs::write(long.path().join("long.txt"), long_line).unwrap();
+        let long_hits = grep_with_options(
+            long.path(),
+            "hit",
+            GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                max_results: 10,
+                context_lines: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(long_hits.hits.len(), 1);
+        assert_eq!(long_hits.hits[0].text.chars().count(), 500);
+        assert_eq!(long_hits.hits[0].context_after[0].chars().count(), 500);
+    }
+
+    #[test]
+    fn include_pattern_supports_nested_braces_and_regex_errors_are_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        for name in ["src/a.ts", "src/b.tsx", "src/c.js", "src/d.rs"] {
+            std::fs::write(dir.path().join(name), "signal\n").unwrap();
+        }
+        let scoped = grep_with_options(
+            dir.path(),
+            "signal",
+            GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                include_pattern: Some("src/*.{ts,{tsx,js}}".into()),
+                output_mode: GrepOutputMode::FilesWithMatches,
+                max_results: 10,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(scoped.files, vec!["src/a.ts", "src/b.tsx", "src/c.js"]);
+
+        let escaped = tempfile::tempdir().unwrap();
+        std::fs::write(escaped.path().join("lines.txt"), "alpha\nbeta\n").unwrap();
+        std::fs::write(escaped.path().join("paren.txt"), "(\n").unwrap();
+        let newline = grep_with_options(
+            escaped.path(),
+            "alpha\nbeta",
+            GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                max_results: 10,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(newline.total_matches, 0);
+        let literal = grep_with_options(
+            escaped.path(),
+            "(",
+            GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                max_results: 10,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(literal.files_matched, 1);
+        let error = grep_with_options(
+            escaped.path(),
+            "(",
+            GrepOptions {
+                literal: false,
+                max_results: 10,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("invalid regex"));
+    }
+
+    #[test]
+    fn explicit_root_named_like_noise_directory_is_still_searched() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("build");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "needle\n").unwrap();
+        assert_eq!(glob(&root, "**/*.txt", 10).unwrap().len(), 1);
+        let summary = grep_with_options(
+            &root,
+            "needle",
+            GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                output_mode: GrepOutputMode::FilesWithMatches,
+                max_results: 10,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.files, vec!["a.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walkers_terminate_with_symlink_loops() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/target.txt"), "needle\n").unwrap();
+        symlink(dir.path(), dir.path().join("sub/loop")).unwrap();
+        let hits = grep(dir.path(), "needle", true, 100).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].path.ends_with("sub/target.txt"));
+        let files = glob(dir.path(), "**/*", 100).unwrap();
+        assert!(files.iter().any(|path| path.ends_with("sub/target.txt")));
+        assert!(!files
+            .iter()
+            .any(|path| path.to_string_lossy().contains("loop")));
     }
 }

@@ -1,6 +1,8 @@
-//! worldbase CLI：chat / run / projects / serve。
+//! worldbase CLI：chat / run / projects / coding / app。
 //!
-//! chat 与 run 走 in-process dispatcher（全能力）；serve 启动 axum WS/HTTP。
+//! chat、run 与 coding 走 in-process dispatcher（全能力）。
+
+mod coding;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -40,6 +42,8 @@ enum Commands {
         #[arg(short, long, default_value = ".")]
         workspace: PathBuf,
     },
+    /// 无人值守编码/基准运行（headless coding）
+    Coding(coding::CodingArgs),
     /// 项目管理
     Projects {
         #[arg(default_value = "ls")]
@@ -84,6 +88,19 @@ async fn main() -> Result<()> {
         },
         Commands::Run { task, workspace } => {
             one_shot(&workspace, "[任务]", &task).await?;
+        }
+        Commands::Coding(args) => {
+            let report = coding::execute(&args).await?;
+            coding::write_report(&args, &report)?;
+            if !report.done {
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                eprintln!(
+                    "worldbase coding failed: {}",
+                    report.error.as_deref().unwrap_or("unknown error")
+                );
+                std::process::exit(1);
+            }
         }
         Commands::Projects { action, workspace } => {
             let hub = build_hub(&workspace).await?;
@@ -410,6 +427,61 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let error = validate_app(temp.path()).unwrap_err();
         assert!(error.to_string().contains("app manifest not found"));
+    }
+
+    #[test]
+    fn coding_cli_parses_defaults_and_overrides() {
+        let cli = Cli::try_parse_from([
+            "worldbase",
+            "coding",
+            "--prompt",
+            "hello",
+            "--model",
+            "deepseek-v4.1-flash",
+            "--workspace",
+            ".",
+        ])
+        .unwrap();
+        let Commands::Coding(args) = cli.command else {
+            panic!("expected coding command");
+        };
+        assert_eq!(args.prompt.as_deref(), Some("hello"));
+        assert_eq!(args.model, "deepseek-v4.1-flash");
+        assert_eq!(args.protocol, coding::CodingProtocol::OpenAiChat);
+        assert_eq!(args.api_key_env, coding::DEFAULT_API_KEY_ENV);
+        assert_eq!(args.allowed_tools, coding::DEFAULT_ALLOWED_TOOLS);
+        assert_eq!(args.timeout_secs, 1200);
+        assert!(args.auto_approve_enabled());
+        assert!(!args.json);
+
+        let cli = Cli::try_parse_from([
+            "worldbase",
+            "coding",
+            "--prompt",
+            "hello",
+            "--model",
+            "m",
+            "--protocol",
+            "anthropic",
+            "--no-auto-approve",
+            "--allowed-tools",
+            "read_workspace_file, run_shell_command",
+            "--timeout-secs",
+            "5",
+            "--json",
+        ])
+        .unwrap();
+        let Commands::Coding(args) = cli.command else {
+            panic!("expected coding command");
+        };
+        assert_eq!(args.protocol, coding::CodingProtocol::Anthropic);
+        assert!(!args.auto_approve_enabled());
+        assert_eq!(args.timeout_secs, 5);
+        assert!(args.json);
+        assert_eq!(
+            coding::parse_allowed_tools(&args.allowed_tools).unwrap(),
+            vec!["read_workspace_file", "run_shell_command"]
+        );
     }
 
     #[test]

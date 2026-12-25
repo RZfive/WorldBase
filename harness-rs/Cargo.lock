@@ -3324,6 +3324,7 @@ dependencies = [
  "anyhow",
  "clap",
  "futures",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -3333,6 +3334,7 @@ dependencies = [
  "worldbase-memory",
  "worldbase-project-runtime",
  "worldbase-protocol",
+ "worldbase-providers",
 ]
 
 [[package]]
