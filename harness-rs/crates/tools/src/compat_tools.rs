@@ -2081,20 +2081,67 @@ impl Tool for WorkspaceListFilesTool {
         let relative = crate::folder_workspace::resolve_existing_ancestor(&path)?
             .strip_prefix(root)?
             .to_owned();
-        let mut total = 0;
-        let mut truncated = false;
-        let mut entries = list_workspace_tree(root, "", 0, &mut total, &mut truncated)?;
-        if !relative.as_os_str().is_empty() {
-            for segment in relative.iter().filter_map(|s| s.to_str()) {
-                let Some(next) = entries.iter().find(|entry| {
-                    entry["type"] == "directory" && entry["name"].as_str() == Some(segment)
-                }) else {
-                    entries = Vec::new();
-                    break;
-                };
-                entries = next["children"].as_array().cloned().unwrap_or_default();
-            }
+        // Spend the entry budget on the requested subtree, not its siblings.
+        // Use the resolved path and retain the original ancestor and depth policy.
+        let depth = relative.components().count();
+        let mut segments = Vec::new();
+        for part in relative.iter() {
+            let name = part
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Unsupported path encoding"))?;
+            anyhow::ensure!(
+                !is_ignored_workspace_dir(name)
+                    && (!name.starts_with('.') || matches!(name, ".env" | ".gitignore")),
+                "Directory is excluded from listing"
+            );
+            segments.push(name);
         }
+        let prefix = segments.join("/");
+        let base = root.to_path_buf();
+        let (entries, total, truncated, overview) =
+            tokio::task::spawn_blocking(move || -> Result<_> {
+                let mut total = 0;
+                let mut truncated = depth > MAX_WORKSPACE_TREE_DEPTH;
+                let entries =
+                    list_workspace_tree(&base, &prefix, depth, &mut total, &mut truncated)?;
+                // The normal result is preserved for the UI and persistence. Put a
+                // small immediate-child index before a potentially huge tree so
+                // even a persisted preview can direct a follow-up scoped listing.
+                let overview = if (truncated || total > 250) && depth <= MAX_WORKSPACE_TREE_DEPTH {
+                    let mut n = 0;
+                    let mut limited = false;
+                    let children = list_workspace_tree(
+                        &base,
+                        &prefix,
+                        MAX_WORKSPACE_TREE_DEPTH,
+                        &mut n,
+                        &mut limited,
+                    )?;
+                    let mut names = Vec::new();
+                    let mut size = 0;
+                    for child in children {
+                        let name = child["name"].as_str().unwrap_or_default();
+                        size += name.len() + 4;
+                        if size > 360 {
+                            limited = true;
+                            break;
+                        }
+                        names.push(format!(
+                            "{name}{}",
+                            if child["type"] == "directory" {
+                                "/"
+                            } else {
+                                ""
+                            }
+                        ));
+                    }
+                    Some(json!({"partial":limited,"names":names}))
+                } else {
+                    None
+                };
+                Ok((entries, total, truncated, overview))
+            })
+            .await??;
         let root_name = root
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -2111,6 +2158,9 @@ impl Tool for WorkspaceListFilesTool {
             "totalEntries": total_entries,
             "truncated": truncated,
         });
+        if let Some(index) = overview {
+            result["child_index"] = index;
+        }
         if !rel.is_empty() {
             result["dir_path"] = json!(rel);
         }
@@ -2463,68 +2513,6 @@ impl Tool for WorkspaceEditFileTool {
     }
 }
 
-struct WorkspacePatchEntry {
-    start_line: usize,
-    end_line: usize,
-    content: String,
-}
-
-fn workspace_patch_number(value: Option<&Value>) -> Option<f64> {
-    match value {
-        Some(Value::Number(number)) => number.as_f64(),
-        Some(Value::String(text)) => text.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-}
-
-fn normalize_workspace_patches(raw: Option<&Value>) -> Result<Vec<WorkspacePatchEntry>> {
-    const SHAPE: &str = "patches must be an array of { start_line, end_line, content } objects.";
-    let Some(value) = raw else {
-        anyhow::bail!("{SHAPE}");
-    };
-    let array = if let Some(array) = value.as_array() {
-        array.clone()
-    } else if let Some(text) = value.as_str() {
-        let parsed: Value = serde_json::from_str(text).map_err(|_| anyhow::anyhow!("{SHAPE}"))?;
-        parsed
-            .as_array()
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("{SHAPE}"))?
-    } else {
-        anyhow::bail!("{SHAPE}");
-    };
-    let mut patches = Vec::with_capacity(array.len());
-    for (index, entry) in array.iter().enumerate() {
-        let Some(object) = entry.as_object() else {
-            anyhow::bail!(
-                "patches[{index}] must be an object with start_line, end_line, and content."
-            );
-        };
-        let start_line = workspace_patch_number(object.get("start_line")).ok_or_else(|| {
-            anyhow::anyhow!("patches[{index}].start_line must be a positive integer.")
-        })?;
-        let end_line = workspace_patch_number(object.get("end_line"))
-            .ok_or_else(|| anyhow::anyhow!("patches[{index}].end_line must be an integer."))?;
-        let Some(content) = object.get("content").and_then(Value::as_str) else {
-            anyhow::bail!("patches[{index}].content must be a string.");
-        };
-        anyhow::ensure!(
-            start_line.is_finite() && start_line >= 1.0,
-            "patches[{index}].start_line must be a positive integer."
-        );
-        anyhow::ensure!(
-            end_line.is_finite(),
-            "patches[{index}].end_line must be an integer."
-        );
-        patches.push(WorkspacePatchEntry {
-            start_line: start_line.floor() as usize,
-            end_line: end_line.floor() as usize,
-            content: content.to_string(),
-        });
-    }
-    Ok(patches)
-}
-
 pub struct WorkspacePatchFileTool;
 #[async_trait]
 impl Tool for WorkspacePatchFileTool {
@@ -2532,10 +2520,10 @@ impl Tool for WorkspacePatchFileTool {
         "patch_workspace_file"
     }
     fn description(&self) -> &str {
-        "Apply line-range patches to a workspace file. Patches are applied bottom-to-top and must not overlap."
+        "Apply line-range patches to a workspace file. Use original line numbers. Ranges must not overlap. Verify expected_line when the file may have changed."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"patches":{"type":"array","description":"Array of { start_line, end_line, content } patches. Lines are 1-based inclusive; end_line < start_line inserts before start_line.","items":{"type":"object","properties":{"start_line":{"type":"integer"},"end_line":{"type":"integer"},"content":{"type":"string"}},"required":["start_line","end_line","content"]}}},"required":["file_path","patches"]})
+        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"patches":{"type":"array","description":"Use original 1-based inclusive lines. Insert before N with start_line=N,end_line=N-1. Append at line count + 1. Same-position inserts retain array order. Supply expected_line to reject stale coordinates. A final newline terminates a line.","items":{"type":"object","properties":{"expected_line":{"type":"string","description":"Exact original start line without its line ending, including indentation."},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"content":{"type":"string"}},"required":["start_line","end_line","content"]}}},"required":["file_path","patches"]})
     }
     fn permission(&self) -> &str {
         "allow"
@@ -2547,60 +2535,19 @@ impl Tool for WorkspacePatchFileTool {
         let rel = normalize_workspace_path(require_str(&input, "file_path")?);
         anyhow::ensure!(!rel.is_empty(), "file_path is required");
         crate::work_file_guard::assert_direct_write_allowed(&rel)?;
-        let patches = normalize_workspace_patches(input.get("patches"))?;
-        anyhow::ensure!(
-            !patches.is_empty(),
-            "patch_workspace_file requires at least one patch entry."
-        );
-        let (_, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
+        let (root, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
         let content = tokio::fs::read_to_string(&path).await?;
-        let mut lines: Vec<String> = content.split('\n').map(ToOwned::to_owned).collect();
-        let total_lines = lines.len();
-        let mut sorted = patches;
-        sorted.sort_by(|left, right| right.start_line.cmp(&left.start_line));
-        for index in 0..sorted.len().saturating_sub(1) {
-            let current = &sorted[index];
-            let next = &sorted[index + 1];
-            let current_effective_start = current.start_line.max(1);
-            let next_effective_end = if next.end_line < next.start_line {
-                next.start_line - 1
-            } else {
-                next.end_line
-            };
-            anyhow::ensure!(
-                next_effective_end < current_effective_start,
-                "Patches overlap: lines {}-{} and {}-{}.",
-                next.start_line,
-                next.end_line,
-                current.start_line,
-                current.end_line
-            );
-        }
-        for patch in &sorted {
-            let start_index = (patch.start_line - 1).min(total_lines);
-            let is_insert = patch.end_line < patch.start_line;
-            let end_index = if is_insert {
-                start_index
-            } else {
-                patch.end_line.min(total_lines)
-            };
-            let new_lines: Vec<String> = if patch.content.is_empty() {
-                Vec::new()
-            } else {
-                patch.content.split('\n').map(ToOwned::to_owned).collect()
-            };
-            let range = if is_insert || end_index < start_index {
-                start_index..start_index
-            } else {
-                start_index..end_index
-            };
-            lines.splice(range, new_lines);
-        }
-        let new_content = lines.join("\n");
+        let applied = crate::line_patch::apply(&content, &input)?;
+        let new_content = applied.text;
+        anyhow::ensure!(
+            tokio::fs::read(&path).await? == content.as_bytes(),
+            "File changed during patch. Re-read it."
+        );
         write_workspace_file_atomic(&path, &new_content).await?;
         services.mark_file_read(&path.canonicalize().unwrap_or(path.clone()));
-        let mut result = json!({"success": true, "file_path": rel, "patches_applied": sorted.len(), "original_lines": total_lines, "new_lines": lines.len()});
+        let mut result = json!({"success": true, "file_path": rel, "patches_applied": applied.count, "original_lines": applied.original_lines, "new_lines": applied.new_lines});
         crate::work_file_guard::attach_write_diff(&mut result, &rel, Some(&content), &new_content);
+        result["verified"] = json!(workspace_write_verified(root, &path, &result).await);
         Ok(result)
     }
 }
@@ -2663,20 +2610,44 @@ impl Tool for WorkspaceGlobTool {
             .clamp(1, MAX_GLOB_RESULTS as u64) as usize;
         let matcher = workspace_glob_regex(&pattern)?;
         // Probe one past the limit so the model can see the truncation.
-        let mut matches = Vec::new();
-        walk_workspace_glob(&base, "", &matcher, &mut matches, limit + 1)?;
+        let mut matches = tokio::task::spawn_blocking(move || -> Result<Vec<Value>> {
+            let mut matches = Vec::new();
+            walk_workspace_glob(&base, "", &matcher, &mut matches, limit + 1)?;
+            Ok(matches)
+        })
+        .await??;
         let truncated = matches.len() > limit;
         if truncated {
             matches.truncate(limit);
         }
-        Ok(json!({
+        let mut receipt = json!({
             "pattern": pattern,
             "dir_path": if rel.is_empty() { Value::from(".") } else { Value::from(rel) },
             "matches": matches,
             "total_matches": if truncated { limit + 1 } else { matches.len() },
             "truncated": truncated,
-        }))
+        });
+        if truncated {
+            receipt["guidance"] = json!(
+                "Partial results. Narrow dir_path or the glob. An omitted path may still exist."
+            );
+        }
+        Ok(receipt)
     }
+}
+
+fn looks_like_pattern(q: &str) -> bool {
+    if q.len() > 1024 {
+        return false;
+    }
+    let alt = q.split('|').collect::<Vec<_>>();
+    (alt.len() > 1
+        && alt
+            .iter()
+            .all(|part| part.chars().any(char::is_alphanumeric)))
+        || q.split_once('[')
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .is_some_and(|(set, _)| set.len() > 1 && set.chars().all(|c| c.is_ascii_alphabetic()))
 }
 
 pub struct WorkspaceGrepTool;
@@ -2686,10 +2657,10 @@ impl Tool for WorkspaceGrepTool {
         "grep_workspace"
     }
     fn description(&self) -> &str {
-        "Search text or regex patterns inside the selected folder workspace."
+        "Search workspace lines. Use files_with_matches to locate files, content for matching lines, count for per-file totals."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"pattern":{"type":"string","description":"Search text or regex pattern"},"dir_path":{"type":"string","description":"Search directory, relative to the primary folder or absolute in a selected folder."},"include_pattern":{"type":"string","description":"Only search files matching this pattern, e.g. \"*.ts\"."},"is_regexp":{"type":"boolean","description":"Whether pattern is a regular expression."},"case_sensitive":{"type":"boolean","description":"Whether search is case-sensitive."},"output_mode":{"type":"string","enum":["content","files_with_matches","count"]},"max_results":{"type":"integer","description":"Default 50, max 200."},"context_lines":{"type":"integer","description":"Default 2, max 5."}},"required":["pattern"]})
+        json!({"type":"object","properties":{"pattern":{"type":"string","description":"Search text or regex pattern"},"dir_path":{"type":"string","description":"Search directory, relative to the primary folder or absolute in a selected folder."},"include_pattern":{"type":"string","description":"Glob on basename or path relative to dir_path, e.g. \"*.ts\"."},"is_regexp":{"type":"boolean","default":false,"description":"Literal by default. Set true for regex. When omitted, zero literal hits may include separate regex file suggestions."},"case_sensitive":{"type":"boolean","default":false,"description":"Whether search is case-sensitive."},"output_mode":{"type":"string","default":"content","enum":["content","files_with_matches","count"]},"max_results":{"type":"integer","description":"Default 50, max 200."},"context_lines":{"type":"integer","description":"Default 2, max 5."}},"required":["pattern"]})
     }
     fn electron_native(&self) -> bool {
         true
@@ -2713,25 +2684,35 @@ impl Tool for WorkspaceGrepTool {
             .and_then(Value::as_u64)
             .unwrap_or(50)
             .clamp(1, 200) as usize;
-        let summary = worldbase_search::grep_with_options(
-            &base,
-            &pattern,
-            worldbase_search::GrepOptions {
-                literal,
-                case_sensitive,
-                include_pattern: input
-                    .get("include_pattern")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned),
-                output_mode,
-                max_results: limit,
-                context_lines: input
-                    .get("context_lines")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(2)
-                    .min(5) as usize,
-            },
-        )?;
+        // Keep the RPC event loop responsive while traversing a large workspace.
+        // Resolve and authorize the directory before moving the read to a worker.
+        let options = worldbase_search::GrepOptions {
+            literal,
+            case_sensitive,
+            include_pattern: input
+                .get("include_pattern")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            output_mode,
+            max_results: limit,
+            context_lines: input
+                .get("context_lines")
+                .and_then(Value::as_u64)
+                .unwrap_or(2)
+                .min(5) as usize,
+        };
+        let query = pattern.clone();
+        // Preserve the literal result even when the caller appears to have
+        // intended a regex. Never re-interpret an explicit literal search.
+        let suggest = input.get("is_regexp").is_none() && looks_like_pattern(&query);
+        let (summary,hint)=tokio::task::spawn_blocking(move || -> Result<_>{
+            let summary=worldbase_search::grep_with_options(&base,&query,options.clone())?;
+            let hint=if suggest && summary.total_matches==0 {
+                let alt=worldbase_search::GrepOptions{literal:false,output_mode:worldbase_search::GrepOutputMode::FilesWithMatches,max_results:limit.min(8),..options};
+                worldbase_search::grep_with_options(&base,&query,alt).ok().filter(|r| !r.files.is_empty()).map(|r|json!({"files":r.files,"truncated":r.truncated,"note":"No literal hits. These files match as regex only. Set is_regexp=true to inspect lines."}))
+            }else{None};
+            Ok((summary,hint))
+        }).await??;
         let worldbase_search::GrepSummary {
             hits,
             files,
@@ -2753,6 +2734,12 @@ impl Tool for WorkspaceGrepTool {
             result["files"] = Value::Array(files.into_iter().map(Value::String).collect());
         } else {
             result["counts"] = Value::Array(counts);
+        }
+        if let Some(hint) = hint {
+            result["regex_suggestion"] = hint;
+        }
+        if truncated {
+            result["guidance"]=json!("Partial results in walk order. Narrow dir_path or include_pattern (e.g. src/**/*.rs). For many hits use files_with_matches. An omitted file may still match.");
         }
         Ok(result)
     }
@@ -4008,8 +3995,12 @@ impl Tool for GlobSearchTool {
         // Same case-insensitive walk as the Electron host: directories match
         // too, and the limit is probed one-past so truncation is observable.
         let matcher = workspace_glob_regex(&pattern)?;
-        let mut matches = Vec::new();
-        walk_workspace_glob(&base, "", &matcher, &mut matches, limit + 1)?;
+        let mut matches = tokio::task::spawn_blocking(move || -> Result<Vec<Value>> {
+            let mut matches = Vec::new();
+            walk_workspace_glob(&base, "", &matcher, &mut matches, limit + 1)?;
+            Ok(matches)
+        })
+        .await??;
         let truncated = matches.len() > limit;
         if truncated {
             matches.truncate(limit);
@@ -9815,6 +9806,78 @@ mod workspace_native_parity_tests {
             );
         }
         assert_eq!(std::fs::read_dir(private).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn workspace_literal_results_stay_authoritative() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = services(tmp.path());
+        let root = tmp.path().join("ws");
+        std::fs::write(root.join("a.txt"), "Alpha").unwrap();
+        std::fs::write(root.join("b.rs"), "Beta").unwrap();
+        let mut req = json!({"pattern":"Alpha|Beta","include_pattern":"*.txt","output_mode":"files_with_matches"});
+        let v = WorkspaceGrepTool.execute(req.clone(), &svc).await.unwrap();
+        assert_eq!(v["files"], json!([]));
+        assert_eq!(v["total_matches"], 0);
+        assert_eq!(v["regex_suggestion"]["files"], json!(["a.txt"]));
+        req["is_regexp"] = json!(false);
+        assert!(WorkspaceGrepTool
+            .execute(req.clone(), &svc)
+            .await
+            .unwrap()
+            .get("regex_suggestion")
+            .is_none());
+        req["is_regexp"] = json!(true);
+        assert_eq!(
+            WorkspaceGrepTool.execute(req, &svc).await.unwrap()["files"],
+            json!(["a.txt"])
+        );
+        for q in ["x|[a", "foo||bar", "literal"] {
+            let v = WorkspaceGrepTool
+                .execute(json!({"pattern":q}), &svc)
+                .await
+                .unwrap();
+            assert!(v.get("regex_suggestion").is_none());
+        }
+        std::fs::write(root.join("a.txt"), "Alpha|Beta").unwrap();
+        let v = WorkspaceGrepTool
+            .execute(json!({"pattern":"Alpha|Beta"}), &svc)
+            .await
+            .unwrap();
+        assert_eq!(v["total_matches"], 1);
+        assert!(v.get("regex_suggestion").is_none());
+    }
+
+    #[tokio::test]
+    async fn workspace_scoped_listing_preserves_filters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = services(tmp.path());
+        let root = tmp.path().join("ws");
+        for d in ["a", "z/sub", "node_modules/test", ".hidden/sub"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        for n in 0..5001 {
+            std::fs::write(root.join(format!("a/{n}")), "").unwrap();
+        }
+        std::fs::write(root.join("z/sub/one.txt"), "test").unwrap();
+        let v = WorkspaceListFilesTool
+            .execute(json!({"dir_path":"z/sub"}), &svc)
+            .await
+            .unwrap();
+        assert_eq!(v["entries"][0]["path"], "z/sub/one.txt");
+        assert_eq!(v["truncated"], false);
+        let v = WorkspaceListFilesTool
+            .execute(json!({}), &svc)
+            .await
+            .unwrap();
+        assert_eq!(v["truncated"], true);
+        assert_eq!(v["child_index"]["names"], json!(["a/", "z/"]));
+        for d in ["node_modules/test", ".hidden/sub", "../outside"] {
+            assert!(WorkspaceListFilesTool
+                .execute(json!({"dir_path":d}), &svc)
+                .await
+                .is_err());
+        }
     }
 
     #[tokio::test]

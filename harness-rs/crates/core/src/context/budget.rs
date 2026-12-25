@@ -5,8 +5,9 @@
 //! is a small deterministic multiplier over a tokenizer count or a conservative
 //! language/code-aware fallback.
 
-use std::collections::{BTreeSet, HashSet};
-use std::sync::OnceLock;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tiktoken_rs::CoreBPE;
 use worldbase_providers::{ContentBlock, LlmMessage, LlmRole, LlmTool};
@@ -39,13 +40,48 @@ fn tokenizer() -> Option<&'static CoreBPE> {
     }
 }
 
-/// Cheap, deterministic token estimator.
-///
-/// `Clone` and `Copy` are intentional: callers may retain calibrated instances
-/// without cloning tokenizer tables or allocating on every estimate.
-#[derive(Debug, Clone, Copy)]
+// Raw counts are memoized only within one estimator/run and its background
+// compaction clone. Full text equality ensures a hash collision cannot change
+// a count. Calibration remains per estimator and no content is persisted.
+const RAW_CACHE_MIN_BYTES: usize = 64;
+const RAW_CACHE_MAX_ENTRY_BYTES: usize = 256 * 1024;
+const RAW_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+const RAW_CACHE_MAX_ENTRIES: usize = 4096;
+
+#[derive(Default)]
+struct RawCountCache {
+    entries: HashMap<String, usize>,
+    bytes: usize,
+}
+impl RawCountCache {
+    fn insert(&mut self, text: &str, count: usize) {
+        if self.entries.contains_key(text) { return; }
+        if self.bytes.saturating_add(text.len()) > RAW_CACHE_MAX_BYTES
+            || self.entries.len() >= RAW_CACHE_MAX_ENTRIES
+        {
+            self.entries.clear();
+            self.bytes = 0;
+        }
+        self.bytes += text.len();
+        self.entries.insert(text.to_owned(), count);
+    }
+}
+
+/// Exact token estimator with bounded, run-local raw-count memoization.
+/// Background clones share only raw counts, not calibration state.
+#[derive(Clone)]
 pub struct TokenEstimator {
     calibration: f64,
+    raw_counts: Arc<Mutex<RawCountCache>>,
+}
+
+impl fmt::Debug for TokenEstimator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never include cached text in debug logs.
+        f.debug_struct("TokenEstimator")
+            .field("calibration", &self.calibration)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for TokenEstimator {
@@ -56,8 +92,11 @@ impl Default for TokenEstimator {
 
 impl TokenEstimator {
     /// Create an uncalibrated estimator.
-    pub const fn new() -> Self {
-        Self { calibration: 1.0 }
+    pub fn new() -> Self {
+        Self {
+            calibration: 1.0,
+            raw_counts: Arc::new(Mutex::new(RawCountCache::default())),
+        }
     }
 
     /// Current bounded multiplier applied to raw tokenizer/fallback counts.
@@ -68,10 +107,22 @@ impl TokenEstimator {
     /// Estimate raw text. Tokens are counted with `cl100k_base` when available
     /// and with a conservative heuristic otherwise.
     pub fn estimate_text(&self, text: &str) -> usize {
-        let raw = match tokenizer() {
-            Some(tokenizer) => tokenizer.encode_ordinary(text).len(),
-            None => heuristic_text_tokens(text),
+        let Some(tokenizer) = tokenizer() else {
+            return self.apply_calibration(heuristic_text_tokens(text));
         };
+        let cacheable = (RAW_CACHE_MIN_BYTES..=RAW_CACHE_MAX_ENTRY_BYTES).contains(&text.len());
+        if cacheable {
+            if let Some(raw) = self.raw_counts.lock().ok().and_then(|c| c.entries.get(text).copied()) {
+                return self.apply_calibration(raw);
+            }
+        }
+        let raw = tokenizer.encode_ordinary(text).len();
+        if cacheable {
+            // A poisoned or concurrently cleared cache only loses an optimization.
+            if let Ok(mut cache) = self.raw_counts.lock() {
+                cache.insert(text, raw);
+            }
+        }
         self.apply_calibration(raw)
     }
 
@@ -667,6 +718,62 @@ mod tests {
         estimator.calibrate_from_actual(100, 20);
         assert!(estimator.calibration() < after_outlier);
         assert!(estimator.calibration() >= CALIBRATION_MIN);
+    }
+
+    #[test]
+    fn memoized_raw_counts_preserve_exact_tokenization_and_live_calibration() {
+        let Some(tok) = tokenizer() else { return; };
+        let mut estimator = TokenEstimator::new();
+        let before = "let result = rows.map(x => x.amount); // 中文 😀\n".repeat(80);
+        let edit = before.replace("amount", "subtotal_cents");
+        let clone = estimator.clone();
+        for s in [&before, &edit] {
+            let raw = tok.encode_ordinary(s).len();
+            assert_eq!(estimator.estimate_text(s), raw);
+            assert_eq!(clone.estimate_text(s), raw);
+        }
+        assert_eq!(estimator.raw_counts.lock().unwrap().entries.len(), 2);
+        estimator.calibrate_from_actual(100, 200);
+        assert!(estimator.calibration() > clone.calibration());
+        for s in [&before, &edit] {
+            let count = tok.encode_ordinary(s).len();
+            assert_eq!(estimator.estimate_text(s), estimator.apply_calibration(count));
+            assert_eq!(clone.estimate_text(s), count);
+        }
+        assert!(!format!("{estimator:?}").contains("result = rows"));
+        assert!(TokenEstimator::new().raw_counts.lock().unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn raw_count_cache_stays_bounded_and_evicts_without_approximation() {
+        let mut cache = RawCountCache::default();
+        for n in 0..RAW_CACHE_MAX_ENTRIES + 1 {
+            let text = format!("{n} {}", "x".repeat(RAW_CACHE_MIN_BYTES));
+            cache.insert(&text, n);
+            assert!(cache.entries.len() <= RAW_CACHE_MAX_ENTRIES);
+            assert!(cache.bytes <= RAW_CACHE_MAX_BYTES);
+        }
+        assert_eq!(cache.entries.len(), 1);
+        for n in 0..(RAW_CACHE_MAX_BYTES / RAW_CACHE_MAX_ENTRY_BYTES + 2) {
+            cache.insert(&format!("{n} {}", "z".repeat(RAW_CACHE_MAX_ENTRY_BYTES-8)), n);
+            assert!(cache.bytes <= RAW_CACHE_MAX_BYTES);
+        }
+    }
+
+    #[test]
+    fn repeated_code_estimation_matches_uncached_and_reports_wall_time() {
+        let Some(tok) = tokenizer() else { return; };
+        let blocks: Vec<_> = (0..48).map(|i| format!("// file {i}\n{}", "export function compute(rows: Item[]) { return rows.map(x => x.amount); } // 中文😀\n".repeat(80))).collect();
+        let runs = 6;
+        let start = std::time::Instant::now();
+        let expected: usize = (0..runs).flat_map(|_| blocks.iter()).map(|s| tok.encode_ordinary(s).len()).sum();
+        let baseline = start.elapsed();
+        let estimator = TokenEstimator::new();
+        let start = std::time::Instant::now();
+        let actual: usize = (0..runs).flat_map(|_| blocks.iter()).map(|s| estimator.estimate_text(s)).sum();
+        let memoized = start.elapsed();
+        assert_eq!(actual, expected);
+        eprintln!("TOKEN_COUNT_BENCH exact={actual} uncached_ms={} memoized_ms={}", baseline.as_millis(), memoized.as_millis());
     }
 
     #[test]

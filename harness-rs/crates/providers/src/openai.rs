@@ -1,5 +1,6 @@
 //! OpenAI Chat Completions 流式 provider（含 tool_calls，支持 OpenAI 兼容端点）。
 
+mod workspace_wire;
 use super::sse::SseParser;
 use super::usage::UsageAccumulator;
 use super::{
@@ -383,8 +384,13 @@ impl OpenAIProvider {
     }
 
     /// OpenAI 消息格式：tool_use → assistant.tool_calls；tool_result → role=tool。
-    fn to_wire_messages(messages: &[LlmMessage], replay_reasoning: bool) -> Vec<Value> {
+    fn to_wire_messages(
+        messages: &[LlmMessage],
+        replay_reasoning: bool,
+        compact_receipts: bool,
+    ) -> Vec<Value> {
         let mut out = Vec::new();
+        let mut preceding_tools = BTreeMap::new();
         for m in messages {
             match m.role {
                 LlmRole::User => {
@@ -407,12 +413,18 @@ impl OpenAIProvider {
                         if let ContentBlock::ToolResult {
                             tool_use_id,
                             content,
-                            ..
+                            is_error,
                         } = tr
                         {
+                            let packed = preceding_tools
+                                .get(tool_use_id.as_str())
+                                .filter(|_| compact_receipts && !*is_error)
+                                .and_then(|name: &&str| workspace_wire::compact(name, content));
+                            let content = packed.as_deref().unwrap_or(content);
                             out.push(json!({ "role": "tool", "tool_call_id": tool_use_id, "content": content }));
                         }
                     }
+                    preceding_tools.clear();
                     let multimodal: Vec<Value> = m
                         .content
                         .iter()
@@ -436,6 +448,7 @@ impl OpenAIProvider {
                     }
                 }
                 LlmRole::Assistant => {
+                    preceding_tools.clear();
                     let tool_calls: Vec<Value> = m
                         .content
                         .iter()
@@ -447,6 +460,7 @@ impl OpenAIProvider {
                                 raw_input,
                                 ..
                             } => {
+                                preceding_tools.insert(id.as_str(), name.as_str());
                                 let arguments = if replay_reasoning {
                                     input.to_string()
                                 } else {
@@ -491,6 +505,7 @@ impl OpenAIProvider {
         let mut wire = sanitize_tool_message_sequence(Self::to_wire_messages(
             messages,
             replays_reasoning_content(&self.model),
+            self.model == "deepseek-v4.1-flash",
         ));
         if let Some(system) = system {
             let content =
@@ -982,6 +997,7 @@ mod tests {
                 }],
             }],
             false,
+            false,
         );
 
         assert_eq!(wire[0]["content"], "");
@@ -1454,7 +1470,7 @@ mod tests {
             "{\"_raw\":\"{broken\"}"
         );
         assert_eq!(wire[2]["tool_call_id"], "call_1");
-        assert!(OpenAIProvider::to_wire_messages(&history, false)[1]
+        assert!(OpenAIProvider::to_wire_messages(&history, false, false)[1]
             .get("reasoning_content")
             .is_none());
     }

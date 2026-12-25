@@ -171,6 +171,7 @@ pub struct Hub {
     pub workspace: PathBuf,
     pub store: Arc<Store>,
     pub(crate) read_origins: crate::agent::source_reuse::Origins,
+    pub(crate) request_annotations: crate::agent::request_annotations::RequestAnnotations,
     /// 共享记忆 embedding 队列（design §6.4）。配置由 chat 请求注入，
     /// 后台循环在此进程内消费共享的 `embedding_jobs` 表。
     pub memory_queue: Arc<worldbase_memory::MemoryEmbeddingQueue>,
@@ -310,6 +311,7 @@ impl Hub {
             workspace: workspace.clone(),
             store,
             read_origins: Default::default(),
+            request_annotations: Default::default(),
             memory_queue,
             skills,
             plugins,

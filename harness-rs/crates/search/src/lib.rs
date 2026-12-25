@@ -183,13 +183,19 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
     let re = regex::RegexBuilder::new(&expression)
         .case_insensitive(!options.case_sensitive)
         .build()?;
+    // Match slash-free globs on basenames as before. Path patterns are
+    // evaluated only against the relative names produced by the same walker.
     let include = options
         .include_pattern
         .as_deref()
         .map(|pattern| {
+            let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
             let expression = expand_brace_patterns(pattern)
                 .into_iter()
-                .map(|pattern| glob_pattern_regex(&pattern))
+                .map(|part| {
+                    let prefix = if part.contains('/') { "" } else { "(?s:.*/)?" };
+                    format!("{prefix}{}", glob_pattern_regex(&part))
+                })
                 .collect::<Vec<_>>();
             Regex::new(&format!("(?i:^(?:{})$)", expression.join("|")))
         })
@@ -202,120 +208,157 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
     let mut files_matched = 0usize;
     let mut truncated = false;
 
-    let (tx, rx) = mpsc::channel::<(PathBuf, Vec<String>)>();
-    let walker = WalkBuilder::new(root).hidden(false).build_parallel();
-    walker.run(|| {
-        let tx = tx.clone();
-        let include = include.clone();
-        Box::new(move |entry| {
-            if let Ok(e) = entry {
-                let path = e.path().to_path_buf();
-                if path.is_dir() {
-                    if path
-                        .file_name()
-                        .and_then(|value| value.to_str())
-                        .map(is_ignored_dir)
-                        .unwrap_or(false)
-                    {
-                        return WalkState::Skip;
-                    }
-                    return WalkState::Continue;
-                }
-                if path.is_file() {
-                    if let Some(include) = &include {
-                        let name = path
-                            .file_name()
-                            .and_then(|value| value.to_str())
-                            .unwrap_or_default();
-                        if !include.is_match(name) {
+    // Drain while walking. Bounded buffering and receiver disconnect let the
+    // workers stop on the existing overflow probe, without queuing the tree.
+    let mode = options.output_mode;
+    let literal = options.literal;
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::sync_channel(4);
+        scope.spawn(move || {
+            let walker = WalkBuilder::new(root).hidden(false).build_parallel();
+            walker.run(|| {
+                let tx = tx.clone();
+                let include = include.clone();
+                let re = re.clone();
+                Box::new(move |entry| {
+                    if let Ok(e) = entry {
+                        let path = e.path();
+                        if path.is_dir() {
+                            if path
+                                .file_name()
+                                .and_then(|value| value.to_str())
+                                .map(is_ignored_dir)
+                                .unwrap_or(false)
+                            {
+                                return WalkState::Skip;
+                            }
                             return WalkState::Continue;
                         }
-                    }
-                    // 跳过二进制与超大文件
-                    let Ok(meta) = std::fs::metadata(&path) else {
-                        return WalkState::Continue;
-                    };
-                    if meta.len() > 4 * 1024 * 1024 {
-                        return WalkState::Continue;
-                    }
-                    if let Ok(content) = std::fs::read(&path) {
-                        if content.contains(&0u8) {
-                            return WalkState::Continue;
+                        if path.is_file() {
+                            if let Some(include) = &include {
+                                let relative =
+                                    path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+                                #[cfg(windows)]
+                                let relative = relative.replace('\\', "/");
+                                if !include.is_match(&relative) {
+                                    return WalkState::Continue;
+                                }
+                            }
+                            // 跳过二进制与超大文件
+                            let Ok(meta) = std::fs::metadata(path) else {
+                                return WalkState::Continue;
+                            };
+                            if meta.len() > 4 * 1024 * 1024 {
+                                return WalkState::Continue;
+                            }
+                            if let Ok(content) = std::fs::read(path) {
+                                if content.contains(&0u8) {
+                                    return WalkState::Continue;
+                                }
+                                // Keep regex semantics line-local (including anchors and CRLF).
+                                // A negative literal test can skip splitting the whole file.
+                                let text = String::from_utf8_lossy(&content);
+                                let mut count = 0usize;
+                                let mut indices = Vec::new();
+                                if !literal || re.is_match(&text) {
+                                    for (i, line) in text.lines().enumerate() {
+                                        if re.is_match(line) {
+                                            count += 1;
+                                            if mode == GrepOutputMode::FilesWithMatches {
+                                                break;
+                                            }
+                                            if mode == GrepOutputMode::Content
+                                                && indices.len() < max_results
+                                            {
+                                                indices.push(i);
+                                            }
+                                        }
+                                    }
+                                }
+                                let data = if indices.is_empty() {
+                                    None
+                                } else {
+                                    Some(content)
+                                };
+                                if tx.send((path.to_path_buf(), count, indices, data)).is_err() {
+                                    return WalkState::Quit;
+                                }
+                            }
                         }
-                        let text = String::from_utf8_lossy(&content);
-                        let lines = text.lines().map(ToOwned::to_owned).collect::<Vec<_>>();
-                        if tx.send((path, lines)).is_err() {
-                            return WalkState::Quit;
-                        }
                     }
-                }
+                    WalkState::Continue
+                })
+            });
+        });
+        for (path, count, matching_lines, data) in rx {
+            files_searched += 1;
+            if count == 0 {
+                continue;
             }
-            WalkState::Continue
-        })
-    });
-    drop(tx);
-    for (path, lines) in rx {
-        files_searched += 1;
-        let mut matching_lines = Vec::new();
-        for (index, line) in lines.iter().enumerate() {
-            if re.is_match(line) {
-                matching_lines.push(index);
+            if options.output_mode == GrepOutputMode::Content && hits.len() >= max_results {
+                truncated = true;
+                break;
             }
-        }
-        if matching_lines.is_empty() {
-            continue;
-        }
-        if options.output_mode == GrepOutputMode::Content && hits.len() >= max_results {
-            truncated = true;
-            break;
-        }
-        files_matched += 1;
-        total_matches += if options.output_mode == GrepOutputMode::FilesWithMatches {
-            1
-        } else {
-            matching_lines.len()
-        };
-        let relative = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        match options.output_mode {
-            GrepOutputMode::FilesWithMatches => {
-                if files.len() < max_results {
-                    files.push(relative);
-                } else {
-                    truncated = true;
-                    break;
-                }
-            }
-            GrepOutputMode::Count => {
-                if counts.len() < max_results {
-                    counts.push((relative, matching_lines.len()));
-                } else {
-                    truncated = true;
-                    break;
-                }
-            }
-            GrepOutputMode::Content => {
-                for index in matching_lines {
-                    if hits.len() >= max_results {
+            files_matched += 1;
+            total_matches += if options.output_mode == GrepOutputMode::FilesWithMatches {
+                1
+            } else {
+                count
+            };
+            let relative = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            match options.output_mode {
+                GrepOutputMode::FilesWithMatches => {
+                    if files.len() < max_results {
+                        files.push(relative);
+                    } else {
                         truncated = true;
                         break;
                     }
-                    let before_start = index.saturating_sub(context_lines);
-                    let after_end = (index + context_lines + 1).min(lines.len());
-                    hits.push(GrepHit {
-                        path: relative.clone(),
-                        line: (index + 1) as u64,
-                        text: lines[index].chars().take(500).collect(),
-                        context_before: lines[before_start..index].to_vec(),
-                        context_after: lines[index + 1..after_end].to_vec(),
-                    });
+                }
+                GrepOutputMode::Count => {
+                    if counts.len() < max_results {
+                        counts.push((relative, count));
+                    } else {
+                        truncated = true;
+                        break;
+                    }
+                }
+                GrepOutputMode::Content => {
+                    let data = data.expect("nonempty content match has bytes");
+                    let text = String::from_utf8_lossy(&data);
+                    let lines: Vec<_> = text.lines().collect();
+                    if count > max_results - hits.len() {
+                        truncated = true;
+                    }
+                    for index in matching_lines {
+                        if hits.len() >= max_results {
+                            truncated = true;
+                            break;
+                        }
+                        let before_start = index.saturating_sub(context_lines);
+                        let after_end = (index + context_lines + 1).min(lines.len());
+                        hits.push(GrepHit {
+                            path: relative.clone(),
+                            line: (index + 1) as u64,
+                            text: lines[index].chars().take(500).collect(),
+                            context_before: lines[before_start..index]
+                                .iter()
+                                .map(|s| s.to_string())
+                                .collect(),
+                            context_after: lines[index + 1..after_end]
+                                .iter()
+                                .map(|s| s.to_string())
+                                .collect(),
+                        });
+                    }
                 }
             }
         }
-    }
+    });
     hits.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     files.sort();
     counts.sort_by(|a, b| a.0.cmp(&b.0));
@@ -419,5 +462,111 @@ mod tests {
             counts.counts,
             vec![("a.rs".into(), 1), ("sub/b.txt".into(), 1)]
         );
+    }
+
+    #[test]
+    fn grep_stream_preserves_context_counts_and_line_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("x.txt"), "α\r\nBeta\r\nβ\nBeta\nBeta\n").unwrap();
+        std::fs::write(dir.path().join("bin.txt"), b"Beta\0Beta").unwrap();
+        let opts = GrepOptions {
+            max_results: 1,
+            context_lines: 1,
+            ..Default::default()
+        };
+        let s = grep_with_options(dir.path(), "^beta$", opts.clone()).unwrap();
+        assert_eq!(
+            (
+                s.files_searched,
+                s.files_matched,
+                s.total_matches,
+                s.truncated
+            ),
+            (1, 1, 3, true)
+        );
+        assert_eq!(s.hits.len(), 1);
+        assert_eq!(s.hits[0].line, 2);
+        assert_eq!(s.hits[0].context_before, ["α"]);
+        assert_eq!(s.hits[0].context_after, ["β"]);
+        let literal = GrepOptions {
+            literal: true,
+            ..opts
+        };
+        assert_eq!(
+            grep_with_options(dir.path(), "Beta\nBeta", literal.clone())
+                .unwrap()
+                .total_matches,
+            0
+        );
+        let files = GrepOptions {
+            output_mode: GrepOutputMode::FilesWithMatches,
+            ..literal.clone()
+        };
+        let one = grep_with_options(dir.path(), "Beta", files).unwrap();
+        assert_eq!(one.files, ["x.txt"]);
+        assert!(!one.truncated);
+        assert_eq!(one.total_matches, 1);
+        std::fs::write(dir.path().join("x.txt"), "changed").unwrap();
+        assert_eq!(
+            grep_with_options(dir.path(), "Beta", literal)
+                .unwrap()
+                .total_matches,
+            0
+        );
+    }
+
+    #[test]
+    fn grep_stream_can_stop_with_full_queue_in_all_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..200 {
+            std::fs::write(dir.path().join(format!("{i}.rs")), "x\nx\n").unwrap();
+        }
+        for mode in [
+            GrepOutputMode::Content,
+            GrepOutputMode::Count,
+            GrepOutputMode::FilesWithMatches,
+        ] {
+            let s = grep_with_options(
+                dir.path(),
+                "x",
+                GrepOptions {
+                    output_mode: mode,
+                    max_results: 2,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(s.truncated);
+            assert_eq!(s.files.len() + s.counts.len() + s.hits.len(), 2);
+            assert!(s.files_searched <= 3);
+            assert!(s.counts.iter().all(|(_, n)| *n == 2));
+        }
+    }
+
+    #[test]
+    fn scoped_glob_avoids_noise_and_preserves_basename_semantics() {
+        let d = tempfile::tempdir().unwrap();
+        for dir in ["src/core", "tests", "src/other", "node_modules"] {
+            std::fs::create_dir_all(d.path().join(dir)).unwrap();
+            std::fs::write(d.path().join(dir).join("entry.rs"), "signal").unwrap();
+        }
+        for (pattern, n) in [
+            ("*.rs", 3),
+            ("src/**/*.rs", 2),
+            ("./src/core/entry.rs", 1),
+            ("src/*/entry.{rs,js}", 2),
+            ("tests/*.rs", 1),
+            ("../*.rs", 0),
+        ] {
+            let opt = GrepOptions {
+                literal: true,
+                include_pattern: Some(pattern.into()),
+                max_results: 10,
+                ..Default::default()
+            };
+            let r = grep_with_options(d.path(), "signal", opt).unwrap();
+            assert_eq!(r.files_matched, n, "{pattern}");
+            assert!(!r.truncated);
+        }
     }
 }

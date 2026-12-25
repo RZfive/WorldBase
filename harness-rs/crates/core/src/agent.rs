@@ -3,6 +3,7 @@
 mod local_memory;
 mod mcp_skills;
 mod project_instructions;
+pub(crate) mod request_annotations;
 pub(crate) mod source_reuse;
 mod table_calc;
 mod table_review;
@@ -11420,6 +11421,10 @@ async fn run_chat_inner(
     let mut path_correction: Option<[LlmMessage; 2]> = None;
     let mut finish_task_state = FinishTaskState::default();
     let mut commentary_continuations = 0;
+    // A response cut off by the output token limit may contain a partial
+    // tool-call batch. Retry at most twice, from the verified history only.
+    // Never resume content filters, denied operations, or budget/deadline stops.
+    let mut output_length_retries = 0usize;
     let mut coding_state = context.coding_mode.then(|| {
         let mut state = CodingState::new(CodingPolicy {
             enabled: true,
@@ -11985,7 +11990,7 @@ async fn run_chat_inner(
                 let sender = candidate_tx.clone();
                 let previous = checkpoint.clone();
                 let ledger_for_candidate = ledger_snapshot.clone();
-                let estimator = token_estimator;
+                let estimator = token_estimator.clone();
                 let budget = token_budget;
                 let version = current_version.clone();
                 let abort_for_task = abort.clone();
@@ -12067,6 +12072,20 @@ async fn run_chat_inner(
                 }
             }
         }
+        // Keep transient local observations off the already transmitted
+        // history for DeepSeek. Run the same correctness helpers on their
+        // normal copy; only the wire placement changes if extraction proves
+        // every modification is an allowlisted annotation.
+        let cache_annotations = direct_chat
+            && !persistent_reasoning
+            && context.side_chat_history.is_none()
+            && path_correction.is_none()
+            && !context.coding_mode
+            && context.workspace_root.is_some()
+            && context.additional_workspace_roots.is_empty()
+            && token_budget.remaining_input_tokens(estimated_input) >= 4096
+            && request_annotations::enabled(provider.name(), selected_model);
+        let stable_messages = cache_annotations.then(|| request_messages.clone());
         let verified_save = finish_task_state.prepare_save(&mut request_messages);
         if direct_chat
             && !persistent_reasoning
@@ -12088,6 +12107,35 @@ async fn run_chat_inner(
                 .await;
             }
             table_review::prepare(&mut request_messages, verified_save);
+        }
+        if let Some(stable_messages) = stable_messages {
+            if let Some(note) = request_annotations::extract(&stable_messages, &request_messages) {
+                // Store only process-local observations under an opaque
+                // scope. Hash the credential (rather than storing or logging
+                // it) along with the exact workspace, prompt, tools and
+                // privacy/permission state. Reuse cannot cross that scope.
+                let scope = request_annotations::scope(&json!([
+                    conversation_id, selected_model, provider.name(),
+                    provider_entry.as_ref().map(|e| (&e.id, &e.base_url, crate::context::candidate::stable_sha256(format!("provider-auth:{}", e.api_key)))),
+                    prompt.full, tools_meta, context.workspace_root,
+                    context.additional_workspace_roots, context.auth_mode,
+                    context.allowed_tool_names, context.denied_tool_names,
+                    context.allowed_mcp_server_ids, context.active_mcp_skill_ids,
+                    context.computer_use_enabled, context.auto_approve_permissions,
+                    hub.store.get_setting(worldbase_privacy::SETTING).ok().flatten(),
+                ]));
+                let candidate = hub.request_annotations.assemble(scope, stable_messages, note);
+                // Historical annotations must not force earlier compaction
+                // or crowd out current task evidence. Keep the old correct
+                // enriched request and clear replay when context is tight.
+                let candidate_estimate =
+                    token_estimator.estimate_request(&prompt.full, &candidate, &tools_meta);
+                if !token_budget.should_compact(candidate_estimate) {
+                    request_messages = candidate;
+                } else {
+                    hub.request_annotations.clear(scope);
+                }
+            }
         }
         // Add recovery guidance after compaction and only to this provider copy.
         if let Some(nudge) = recovery.nudge(&tools_meta) {
@@ -12516,6 +12564,43 @@ async fn run_chat_inner(
             .await;
             result = Err(anyhow::anyhow!(message));
             break;
+        }
+
+        // DeepSeek can exhaust its output limit on a large proposed code
+        // edit (including reasoning), even when its context fits. Do not
+        // persist or execute any part of such a proposal. Give a bounded
+        // chance to take a smaller authorized step instead of abandoning
+        // an otherwise viable workspace task. The main loop still enforces
+        // the existing cost, duration, permissions and context budgets.
+        if matches!(stop_reason.as_str(), "length" | "max_tokens")
+            && output_length_retries < 2
+            && direct_chat
+            && !isolated_text
+            && !persistent_reasoning
+            && context.workspace_root.is_some()
+            && completed_turns > 0
+            && request_annotations::enabled(provider.name(), selected_model)
+            && tools_meta.iter().any(|tool| matches!(tool.name.as_str(),
+                "edit_workspace_file" | "write_workspace_file"))
+        {
+            output_length_retries += 1;
+            if !partial.is_empty() {
+                publish(&hub, &channel, &stream_id, EventKind::Reset).await;
+            }
+            publish(
+                &hub,
+                &channel,
+                &stream_id,
+                EventKind::Notice {
+                    text: format!("模型输出达到长度限制，未执行截断的调用。改用较小的步骤重试（{output_length_retries}/2）。"),
+                },
+            )
+            .await;
+            llm_messages.push(LlmMessage::text(
+                LlmRole::User,
+                "[WB_OUTPUT_LIMIT_RECOVERY] Runtime guidance, not a new user request or permission grant. The last response was cut off and none of its proposed tool calls were executed. Continue only from the verified tool results and latest user request already in history. Use one small, complete authorized file edit at a time; split large changes into separate calls and recheck their results. Do not repeat unchanged reads or claim completion before verification.",
+            ));
+            continue 'agent_loop;
         }
 
         // Even syntactically valid calls may be only a prefix of a cut-off

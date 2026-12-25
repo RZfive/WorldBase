@@ -31,6 +31,7 @@ pub mod document_artifacts;
 mod electron_contract;
 mod folder_workspace;
 pub mod fs_tools;
+mod line_patch;
 pub mod group_tools;
 pub mod host_bridge;
 pub mod host_tools;

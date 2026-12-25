@@ -113,102 +113,6 @@ fn backup_project_file_before_overwrite(project_root: &Path, full: &Path) {
     );
 }
 
-#[derive(Debug)]
-struct LinePatch {
-    start: i64,
-    end: i64,
-    content: String,
-}
-
-fn parse_line_patches(input: &Value) -> Result<Vec<LinePatch>> {
-    let parsed_patches;
-    let raw = match input.get("patches") {
-        Some(Value::Array(items)) => items,
-        Some(Value::String(value)) => {
-            parsed_patches = serde_json::from_str::<Value>(value)
-                .map_err(|_| anyhow::anyhow!("patches must be an array"))?;
-            parsed_patches
-                .as_array()
-                .ok_or_else(|| anyhow::anyhow!("patches must be an array"))?
-        }
-        _ => anyhow::bail!("patches must be an array"),
-    };
-    anyhow::ensure!(!raw.is_empty(), "patches must contain at least one entry");
-    let mut patches = Vec::with_capacity(raw.len());
-    for value in raw {
-        let start = value
-            .get("start_line")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| anyhow::anyhow!("patch.start_line must be an integer"))?;
-        let end = value
-            .get("end_line")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| anyhow::anyhow!("patch.end_line must be an integer"))?;
-        anyhow::ensure!(start >= 1, "patch.start_line must be >= 1");
-        let content = value
-            .get("content")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow::anyhow!("patch.content must be a string"))?
-            .to_string();
-        patches.push(LinePatch {
-            start,
-            end,
-            content,
-        });
-    }
-    patches.sort_by(|left, right| right.start.cmp(&left.start));
-    for pair in patches.windows(2) {
-        let current = &pair[0];
-        let next = &pair[1];
-        let next_end = if next.end < next.start {
-            next.start - 1
-        } else {
-            next.end
-        };
-        anyhow::ensure!(
-            next_end < current.start,
-            "patches overlap: lines {}-{} and {}-{}",
-            next.start,
-            next.end,
-            current.start,
-            current.end
-        );
-    }
-    Ok(patches)
-}
-
-async fn apply_line_patches(path: &Path, input: &Value) -> Result<(usize, usize, usize)> {
-    let original = tokio::fs::read_to_string(path).await?;
-    let mut lines: Vec<String> = original.split('\n').map(ToOwned::to_owned).collect();
-    let original_lines = lines.len();
-    let total_lines = original_lines as i64;
-    let patches = parse_line_patches(input)?;
-    for patch in &patches {
-        anyhow::ensure!(
-            patch.start <= total_lines + 1,
-            "patch.start_line exceeds file length"
-        );
-        let start_index = (patch.start - 1) as usize;
-        let replacement: Vec<String> = if patch.content.is_empty() {
-            Vec::new()
-        } else {
-            patch.content.split('\n').map(ToOwned::to_owned).collect()
-        };
-        if patch.end < patch.start {
-            lines.splice(start_index..start_index, replacement);
-        } else {
-            // Electron clamps an overlong replacement range to the end of the
-            // file. Keep the same behavior for prompts produced by older
-            // models rather than rejecting an otherwise valid patch.
-            let end_index = (patch.end as usize).min(original_lines);
-            lines.splice(start_index..end_index, replacement);
-        }
-    }
-    let new_lines = lines.len();
-    tokio::fs::write(path, lines.join("\n")).await?;
-    Ok((patches.len(), original_lines, new_lines))
-}
-
 pub struct ReadFileTool;
 
 #[async_trait]
@@ -784,7 +688,7 @@ impl Tool for ProjectDeleteFileTool {
 /// Apply non-overlapping line-range patches to a workspace file.
 ///
 /// Ranges are 1-based and inclusive.  Set `end_line < start_line` for a pure
-/// insertion before `start_line`; patches are applied from bottom to top so
+/// insertion before `start_line`; patches use original coordinates so
 /// their line numbers remain stable.
 pub struct PatchFileTool;
 
@@ -795,7 +699,7 @@ impl Tool for PatchFileTool {
     }
 
     fn description(&self) -> &str {
-        "按行号增量修改工作区文件"
+        "Use original 1-based inclusive lines. Insert before N with start_line=N,end_line=N-1. Append at line count + 1. Same-position inserts retain array order. Supply expected_line to reject stale coordinates. A final newline terminates a line."
     }
 
     fn input_schema(&self) -> Value {
@@ -808,7 +712,7 @@ impl Tool for PatchFileTool {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "start_line": { "type": "integer" },
+                            "expected_line":{"type":"string","description":"Exact original start line without its line ending, including indentation."},"start_line": { "type": "integer" },
                             "end_line": { "type": "integer" },
                             "content": { "type": "string" }
                         },
@@ -830,7 +734,14 @@ impl Tool for PatchFileTool {
         services.ensure_workspace_path(&full)?;
         assert_text_tool_not_office_target(path)?;
         crate::document_artifacts::ensure_document_write_allowed(&services.workspace, &full)?;
-        let (patches_applied, _, _) = apply_line_patches(&full, &input).await?;
+        let original = tokio::fs::read_to_string(&full).await?;
+        let applied = crate::line_patch::apply_through_eof(&original, &input)?;
+        anyhow::ensure!(
+            tokio::fs::read(&full).await? == original.as_bytes(),
+            "File changed during patch. Re-read it."
+        );
+        tokio::fs::write(&full, &applied.text).await?;
+        let patches_applied = applied.count;
         Ok(json!({ "path": path, "patches_applied": patches_applied }))
     }
 }
@@ -846,7 +757,7 @@ impl Tool for ProjectPatchFileTool {
     }
 
     fn description(&self) -> &str {
-        "Apply incremental line-range patches to a project file. Much more token-efficient than rewriting the whole file with write_project_file when only a few sections need to change. Patches are applied in reverse line order so that later patches do not shift the line numbers of earlier ones."
+        "Apply incremental line-range patches to a project file. Much more token-efficient than rewriting the whole file with write_project_file when only a few sections need to change. All patches use the original line numbers. Same-position inserts retain array order."
     }
 
     fn input_schema(&self) -> Value {
@@ -855,7 +766,7 @@ impl Tool for ProjectPatchFileTool {
             "properties": {
                 "project_id": { "type": "string", "description": "Project ID" },
                 "file_path": { "type": "string", "description": "File path relative to the project root" },
-                "patches": { "type": "array", "description": "Array of { start_line, end_line, content } patches. Lines are 1-based inclusive; end_line < start_line inserts before start_line.", "items": { "type": "object", "properties": { "start_line": { "type": "integer" }, "end_line": { "type": "integer" }, "content": { "type": "string" } }, "required": ["start_line", "end_line", "content"] } }
+                "patches": { "type": "array", "description": "Use original 1-based inclusive lines. Insert before N with start_line=N,end_line=N-1. Append at line count + 1. Same-position inserts retain array order. Supply expected_line to reject stale coordinates. A final newline terminates a line.", "items": { "type": "object", "properties": { "expected_line":{"type":"string","description":"Exact original start line without its line ending, including indentation."},"start_line": { "type": "integer" }, "end_line": { "type": "integer" }, "content": { "type": "string" } }, "required": ["start_line", "end_line", "content"] } }
             },
             "required": ["project_id", "file_path", "patches"]
         })
@@ -870,114 +781,26 @@ impl Tool for ProjectPatchFileTool {
     }
 
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        const SHAPE: &str =
-            "patches must be an array of { start_line, end_line, content } objects.";
         let (project_id, file_path, full) = project_file_path(&input, "file_path", services)?;
         anyhow::ensure!(!file_path.trim().is_empty(), "file_path is required");
         assert_text_tool_not_office_target(&file_path)?;
 
-        let raw = input
-            .get("patches")
-            .ok_or_else(|| anyhow::anyhow!("{SHAPE}"))?;
-        let array = if let Some(array) = raw.as_array() {
-            array.clone()
-        } else if let Some(text) = raw.as_str() {
-            let parsed: Value =
-                serde_json::from_str(text).map_err(|_| anyhow::anyhow!("{SHAPE}"))?;
-            parsed
-                .as_array()
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("{SHAPE}"))?
-        } else {
-            anyhow::bail!("{SHAPE}");
-        };
-        let mut patches = Vec::with_capacity(array.len());
-        for (index, entry) in array.iter().enumerate() {
-            let Some(object) = entry.as_object() else {
-                anyhow::bail!(
-                    "patches[{index}] must be an object with start_line, end_line, and content."
-                );
-            };
-            let number = |key: &str| -> Option<f64> {
-                match object.get(key) {
-                    Some(Value::Number(number)) => number.as_f64(),
-                    Some(Value::String(text)) => text.trim().parse::<f64>().ok(),
-                    _ => None,
-                }
-            };
-            let start_line = number("start_line").ok_or_else(|| {
-                anyhow::anyhow!("patches[{index}].start_line must be a positive integer.")
-            })?;
-            let end_line = number("end_line")
-                .ok_or_else(|| anyhow::anyhow!("patches[{index}].end_line must be an integer."))?;
-            let Some(content) = object.get("content").and_then(Value::as_str) else {
-                anyhow::bail!("patches[{index}].content must be a string.");
-            };
-            anyhow::ensure!(
-                start_line.is_finite() && start_line >= 1.0,
-                "patches[{index}].start_line must be a positive integer."
-            );
-            anyhow::ensure!(
-                end_line.is_finite(),
-                "patches[{index}].end_line must be an integer."
-            );
-            patches.push((
-                start_line.floor() as usize,
-                end_line.floor() as usize,
-                content.to_string(),
-            ));
-        }
-        anyhow::ensure!(
-            !patches.is_empty(),
-            "patch_project_file requires at least one patch entry."
-        );
-
         let original = tokio::fs::read_to_string(&full).await?;
-        let mut lines: Vec<String> = original.split('\n').map(ToOwned::to_owned).collect();
-        let total_lines = lines.len();
-        patches.sort_by(|left, right| right.0.cmp(&left.0));
-        for index in 0..patches.len().saturating_sub(1) {
-            let (current_start, current_end, _) = patches[index];
-            let (next_start, next_end, _) = patches[index + 1];
-            let current_effective_start = current_start.max(1);
-            let next_effective_end = if next_end < next_start {
-                next_start - 1
-            } else {
-                next_end
-            };
-            anyhow::ensure!(
-                next_effective_end < current_effective_start,
-                "Patches overlap: lines {next_start}-{next_end} and {current_start}-{current_end}. Split into non-overlapping ranges."
-            );
-        }
-        for (start_line, end_line, content) in &patches {
-            let start_index = (start_line - 1).min(total_lines);
-            let is_insert = end_line < start_line;
-            let end_index = if is_insert {
-                start_index
-            } else {
-                (*end_line).min(total_lines)
-            };
-            let replacement: Vec<String> = if content.is_empty() {
-                Vec::new()
-            } else {
-                content.split('\n').map(ToOwned::to_owned).collect()
-            };
-            if is_insert || end_index < start_index {
-                lines.splice(start_index..start_index, replacement);
-            } else {
-                lines.splice(start_index..end_index, replacement);
-            }
-        }
-        let new_lines = lines.len();
-
+        let applied = crate::line_patch::apply_through_eof(&original, &input)?;
+        let total_lines = applied.original_lines;
+        let new_lines = applied.new_lines;
+        let patches_applied = applied.count;
+        let new_content = applied.text;
         if full.is_file() {
             let project_root = services.projects.project_root(&project_id)?;
             backup_project_file_before_overwrite(&project_root, &full);
         }
-        let new_content = lines.join("\n");
+        anyhow::ensure!(
+            tokio::fs::read(&full).await? == original.as_bytes(),
+            "File changed during patch. Re-read it."
+        );
         tokio::fs::write(&full, &new_content).await?;
-        let patches_applied = patches.len();
+
         let mut result = json!({
             "success": true,
             "file_path": file_path,
