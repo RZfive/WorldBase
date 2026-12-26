@@ -1,0 +1,474 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import './register-ts-hooks.mjs'
+import { fixture, info, makeTask, payload, reviewed, root, taskId } from './team-fixture.mjs'
+import { TeamFiles, material, proposedEdits, readMaterials } from '../src/main/teams/files.ts'
+import { BotTeamHost } from '../src/main/teams/bot.ts'
+import { TeamJournal } from '../src/main/teams/journal.ts'
+import { TeamFollowups } from '../src/main/teams/followups.ts'
+import { invalidLeafEvent, leafCommand, leafEnvironment } from '../src/main/teams/leaf-command.ts'
+
+const read = journal => journal.read(info.conversationId, root, info.senderId)
+const request = task => ({ conversationId: info.conversationId, rootId: root, taskId: task.taskId })
+const approve = async () => true
+const worker = (i = 1, kind = 'codex', parent = root) => makeTask(i, parent, kind, ['note.md'])
+const done = task => ({ ...task, status: 'completed', result: 'Checked.' })
+const check = (send, task, decision = 'accept') => { send(done(task)); send(reviewed(done(task), decision)) }
+
+async function until (predicate) {
+  for (let i = 0; i < 240; i++) {
+    if (await predicate()) return
+    await delay(15)
+  }
+  assert.fail('Test worker did not start')
+}
+
+for (const kind of ['codex', 'claude', 'opencode']) {
+  test(kind + ' is pinned to a private text turn and may be contacted after a restart, with a new confirmation', async t => {
+    const { workspace, registry, journal, data, send, session, approvals, prepare, run, invoked } = await fixture(t)
+    const task = worker(1, kind)
+    const query = { ...request(task), question: 'What did you check?' }
+    assert.equal((await prepare(task)).approved, true)
+    assert.match(approvals[0].title, new RegExp('mock-' + kind))
+    assert.match(approvals[0].detail, /note\.md/)
+    assert.match(approvals[0].detail, /Check the text/)
+    assert.doesNotMatch(approvals[0].detail, /Original content/)
+    assert.match(approvals[0].phoneReview, /Check the text/)
+    assert.match(approvals[0].phoneReview, /note\.md/)
+    assert.doesNotMatch(approvals[0].phoneReview, /Original content/)
+    assert.ok(!approvals[0].phoneReview.includes(workspace))
+    // Approval pins the exact bytes reviewed before the prompt appeared.
+    await fs.writeFile(path.join(workspace, 'note.md'), 'new unapproved data')
+    assert.equal((await run(task)).text, 'Checked.')
+    const [call] = await invoked()
+    assert.ok(!call.cwd.startsWith(workspace))
+    assert.deepEqual(call.files, [])
+    assert.equal(call.kind, kind)
+    assert.ok(call.args.includes('--model=mock-' + kind))
+    assert.doesNotMatch(JSON.stringify(call.args), /Original|Check the text|new unapproved/)
+    assert.match(call.input, /Original content/)
+    assert.doesNotMatch(call.input, /new unapproved/)
+    assert.ok(!call.env.includes('NODE_OPTIONS'))
+    if (kind === 'codex') {
+      assert.ok(call.args.includes('--ignore-user-config'))
+      assert.ok(call.args.includes('shell_tool') && call.args.includes('view_image'))
+      assert.ok(call.args.includes('permissions.wb_leaf.network.enabled=false'))
+    } else if (kind === 'claude') {
+      assert.ok(call.args.includes('--safe-mode') && call.args.includes('--strict-mcp-config'))
+      assert.equal(call.args[call.args.indexOf('--tools') + 1], '')
+    } else {
+      assert.ok(call.args.includes('--pure') && call.env.includes('OPENCODE_PERMISSION'))
+      assert.deepEqual(JSON.parse(leafEnvironment(kind, call.cwd).OPENCODE_PERMISSION), { '*': 'deny' })
+    }
+    check(send, task)
+    assert.equal(journal.binding(query.conversationId, root, task.taskId), undefined)
+    session.finish('completed', 'Reviewed')
+    const store = new TeamJournal(data)
+    t.after(() => store.close())
+    const files = new TeamFiles(data, store)
+    const followups = new TeamFollowups(store, files)
+    const page = read(store)
+    assert.equal(page.run.status, 'completed')
+    assert.deepEqual(page.retainedTasks, [{ taskId: task.taskId, model: 'mock-' + kind, busy: false }])
+    assert.doesNotMatch(JSON.stringify(page), /Original content|binding-|new unapproved/)
+    const fail = () => { throw new Error('Should never ask') }
+    assert.equal(await followups.ask({ ...query, question: 'api_key=12345' }, registry, fail), 'invalid')
+    assert.equal(await followups.ask({ ...query, conversationId: 'someone else' }, registry, fail), 'unavailable')
+    assert.equal(await followups.ask({ ...query, taskId: taskId(9) }, registry, fail), 'unavailable')
+    assert.equal(await followups.ask(query, registry, async () => false), 'declined')
+    assert.equal((await invoked()).length, 1)
+    let consent
+    assert.equal(await followups.ask(query, registry, async (...values) => { consent = values; return true }), 'answered')
+    assert.deepEqual(consent, [kind, 'mock-' + kind, query.question])
+    const [original, second] = await invoked()
+    assert.equal(second.cwd, original.cwd)
+    assert.ok(second.args.includes('binding-' + kind + '-' + path.basename(original.cwd)))
+    assert.ok(second.args.includes('--model=mock-' + kind))
+    assert.match(second.input, /What did you check/)
+    assert.doesNotMatch(second.input, /Original|unapproved|note\.md/)
+    const tail = read(store)
+    assert.deepEqual(tail.records.slice(-2).map(e => [e.action, e.detail]), [['followup', query.question], ['answered', 'Checked.']])
+    assert.equal(tail.run.report, 'Reviewed')
+    assert.equal(tail.run.status, 'completed')
+    registry.forgetSession('team:' + root, 'local_cli_' + kind, original.cwd)
+    assert.equal(await followups.ask(query, registry, fail), 'unavailable')
+    assert.equal(read(store).retainedTasks.length, 0)
+    assert.equal((await invoked()).length, 2)
+    assert.ok(store.release(info.conversationId, root))
+    await files.release(root)
+    await assert.rejects(fs.stat(original.cwd))
+    assert.equal(read(store).records.at(-1).action, 'answered')
+  })
+}
+
+test('untrusted package cannot change owner, prompt, executor, operation or role, even while approval is pending', async t => {
+  const { host, approvals, invoked, send, run, session } = await fixture(t)
+  const signal = new AbortController().signal
+  let n = 0
+  for (const change of [
+    args => { args.parent = 'another' },
+    args => { args.prompt = 'substitute' },
+    args => { args.assignment.executor = 'claude' },
+    args => { args.assignment.executor = 'worldbase' },
+    args => { args.assignment.executor = 'unknown' },
+    args => { args.assignment.scope = 'elsewhere' },
+    args => { args.assignment.materials = ['other.txt'] },
+    args => { args.assignment.acceptance = 'pretend' },
+    args => { args.assignment.id = taskId(100) },
+    args => { args.assignment.attempt = 2 }
+  ]) {
+    const task = worker(++n)
+    send({ ...task, phase: 'awaitingApproval' })
+    const args = structuredClone(payload(task))
+    change(args)
+    assert.equal((await host.handle('subagent.prepare', task.taskId, args, signal)).approved, false)
+    assert.ok((await run(task)).error)
+  }
+  const parent = worker(++n)
+  send({ ...parent, status: 'running' })
+  const child = worker(++n, 'opencode', parent.taskId)
+  send({ ...child, phase: 'awaitingApproval' })
+  assert.equal((await host.handle('subagent.prepare', child.taskId, payload(child), signal)).approved, false)
+  const grandchild = worker(++n, 'codex', child.taskId)
+  assert.ok((await host.handle('subagent.prepare', grandchild.taskId, payload(grandchild), signal)).error)
+  session.finish('stopped')
+  assert.ok((await host.handle('subagent.run', parent.taskId, {}, signal)).error)
+  assert.equal(approvals.length, 0)
+  assert.deepEqual(await invoked(), [])
+})
+
+test('denying material denies a repeat by another worker, including a different CLI', async t => {
+  const { journal, prepare, run, approvals, invoked } = await fixture(t, () => false)
+  const task = worker()
+  assert.equal((await prepare(task)).approved, false)
+  assert.equal((await prepare(worker(2, 'claude'))).approved, false)
+  assert.equal(approvals.length, 1)
+  assert.ok((await run(task)).error)
+  assert.ok(read(journal).records.some(r => r.action === 'denied'))
+  assert.deepEqual(await invoked(), [])
+})
+
+test('authorization never widens a package, accepts a forged review, or bypasses protected materials', async t => {
+  const { host, prepare, run, send, approvals, invoked, journal, workspace } = await fixture(t, () => false)
+  host.setAuthMode('auto')
+  await fs.writeFile(path.join(workspace, '.env'), 'synthetic')
+  const hidden = makeTask(1, root, 'claude', ['.env'])
+  assert.equal((await prepare(hidden)).approved, false)
+  assert.ok((await run(hidden)).error)
+  const changed = makeTask(2, root, 'claude')
+  send({ ...changed, phase:'preparing' })
+  const tryPrepare = (task, patch) => host.handle('subagent.prepare', task.taskId, { ...payload(task), ...patch }, new AbortController().signal)
+  assert.equal((await tryPrepare(changed, { prompt:'different' })).approved, false)
+  assert.equal(approvals.length, 0)
+  host.setAuthMode('review')
+  const noReview = makeTask(3, root, 'claude')
+  send({ ...noReview, phase:'awaitingApproval' })
+  assert.equal((await tryPrepare(noReview, { reviewed:true })).approved, false)
+  assert.equal(approvals.length, 0)
+  const noDecision = makeTask(5, root, 'claude')
+  send({ ...noDecision, phase: 'preparing' })
+  assert.equal((await tryPrepare(noDecision, {})).approved, false)
+  assert.equal(approvals.length, 1)
+  const file = worker(4, 'claude')
+  send({ ...file, phase:'reviewApproved' })
+  assert.equal((await tryPrepare(file, {})).approved, false)
+  assert.equal(approvals.length, 2)
+  assert.equal(read(journal).records.filter(r => r.action === 'autoGranted' || r.action === 'reviewGranted').length, 0)
+  assert.deepEqual(await invoked(), [])
+})
+
+test('once only approval and launch, cancelled or changed operation never starts', async t => {
+  const { host, prepare, approvals, run, invoked } = await fixture(t)
+  const task = worker()
+  assert.equal((await prepare(task)).approved, true)
+  assert.equal((await prepare(task)).approved, false)
+  assert.ok((await host.handle('subagent.run', task.taskId, { argv: ['-c'] }, new AbortController().signal)).error)
+  assert.ok((await run(task)).error)
+  const cancel = new AbortController()
+  const task2 = worker(2)
+  assert.equal((await prepare(task2, false, cancel.signal)).approved, true)
+  cancel.abort()
+  assert.ok((await run(task2)).error)
+  assert.equal(approvals.length, 2)
+  assert.deepEqual(await invoked(), [])
+})
+
+test('rejected files never reach a CLI, including links, binary, hidden, credentials and oversized material', async t => {
+  const { workspace, prepare, approvals, invoked } = await fixture(t)
+  const large = 'x'.repeat(48 * 1024)
+  for (const [name, value] of Object.entries({
+    'nul.txt': 'a\0b', 'invalid.csv': Buffer.from([255, 255]), 'file.exe': 'a', '.hidden.md': 'text',
+    'credentials.json': '{}', 'public.txt': 'Authorization: Bearer top-secret', 'person.txt': 'apiKey="abc"',
+    'large.md': large + '!', 'a.txt': large, 'b.txt': large, 'origin.txt': 'hello'
+  })) await fs.writeFile(path.join(workspace, name), value)
+  await fs.symlink('note.md', path.join(workspace, 'sym.md'))
+  await fs.link(path.join(workspace, 'origin.txt'), path.join(workspace, 'link.md'))
+  await fs.symlink(workspace, path.join(workspace, 'alias'))
+  let n = 0
+  for (const name of ['nul.txt', 'invalid.csv', 'file.exe', '.hidden.md', 'credentials.json', 'public.txt',
+    'person.txt', 'large.md', 'link.md', 'sym.md', 'alias/note.md', '../note.md', '/etc/hosts', 'notes/*.md', 'foo\\file.md']) {
+    await assert.rejects(material(workspace, name))
+    const task = makeTask(++n, root, 'codex', [name])
+    assert.equal((await prepare(task)).approved, false)
+  }
+  await assert.rejects(readMaterials(workspace, ['note.md', 'note.md']))
+  await assert.rejects(readMaterials(workspace, ['note.md', 'a.txt', 'b.txt']))
+  await assert.rejects(readMaterials(undefined, ['note.md']))
+  assert.equal(approvals.length, 0)
+  assert.deepEqual(await invoked(), [])
+})
+
+
+test('the caller cannot widen a retry or borrow an old approval', async t => {
+  const { send, prepare, run, invoked, approvals } = await fixture(t)
+  const first = worker()
+  await prepare(first)
+  await run(first)
+  check(send, first, 'retry')
+  const altered = { ...worker(2), assignment: { ...first.assignment, attempt: 2, scope: 'another scope' } }
+  assert.equal((await prepare(altered)).approved, false)
+  assert.ok((await run(altered)).error)
+  assert.equal(approvals.length, 1)
+  assert.equal((await invoked()).length, 1)
+})
+
+test('only unique text changes to an approved version are allowed', () => {
+  const original = { file: 'x.ts', content: 'alpha alpha beta' }
+  const edit = { file: 'x.ts', before: 'beta', after: 'gamma' }
+  const parse = patch => proposedEdits(JSON.stringify({ report: 'Test.', edits: [{ ...edit, ...patch }] }), [original])
+  assert.equal(parse({}).changes[0].after, 'alpha alpha gamma')
+  for (const patch of [
+    { file: 'y.ts' }, { before: 'alpha' }, { before: 'missing' }, { after: 'beta' }, { after: 'api_key=secret' },
+    { after: 'x'.repeat(48 * 1024) }, { before: '' }, { after: '\0' }
+  ]) assert.throws(() => parse(patch))
+  assert.throws(() => proposedEdits('no JSON', [original]))
+})
+
+async function stage (t, manager = null) {
+  const job = await fixture(t)
+  if (manager) job.send({ ...manager, status: 'running', phase: 'waitingChildren' })
+  const task = worker(2, 'codex', manager?.taskId)
+  assert.equal((await job.prepare(task, true)).approved, true)
+  const res = await job.run(task)
+  assert.ok(res.artifact)
+  check(job.send, task)
+  const file = path.join(job.workspace, 'note.md')
+  const [item] = read(job.journal).artifacts
+  return { ...job, file, query: { ...request(task), file: item.file, version: item.version } }
+}
+
+test('an accepted draft needs confirmation, cannot overwrite a concurrent change, and becomes an immutable receipt', async t => {
+  const { files, journal, session, file, query } = await stage(t)
+  const text = () => fs.readFile(file, 'utf8')
+  const initial = await text()
+  assert.equal(initial, 'Original content\n')
+  assert.equal(await files.apply(query, approve), false)
+  session.finish('completed')
+  await assert.rejects(files.preview({ ...query, version: 'other' }))
+  await assert.rejects(files.preview({ ...query, conversationId: 'other' }))
+  await assert.rejects(files.preview({ ...query, file: '../note.md' }))
+  const view = await files.preview(query)
+  assert.deepEqual(view, { before: initial, after: 'Revised content\n', status: 'staged' })
+  assert.equal(await files.apply(query, async () => false), false)
+  assert.equal(await text(), initial)
+  assert.equal(await files.apply(query, async () => {
+    assert.equal(await files.apply(query, approve), false, 'second writer cannot pre-empt a pending confirmation')
+    await fs.writeFile(file, 'human edit')
+    return true
+  }), false)
+  assert.equal((await files.preview(query)).status, 'changed')
+  assert.equal(await text(), 'human edit')
+  await fs.writeFile(file, view.after)
+  assert.equal((await files.preview(query)).status, 'matched')
+  assert.equal(read(journal).artifacts[0].status, 'staged')
+  await fs.writeFile(file, initial)
+  assert.ok(await files.apply(query, approve))
+  assert.equal(await text(), 'Revised content\n')
+  assert.equal(read(journal).records.at(-1).action, 'adopted')
+  assert.equal(read(journal).artifacts[0].status, 'applied')
+  assert.equal(await files.apply(query, approve), false)
+  await fs.writeFile(file, initial)
+  assert.equal((await files.preview(query)).status, 'reverted')
+  assert.equal(await files.apply(query, approve), false)
+  assert.deepEqual(await fs.readdir(path.dirname(file)), ['note.md'])
+})
+
+test('a returned lead invalidates an otherwise accepted child draft, even after a replacement lead passes', async t => {
+  const manager = makeTask(1)
+  const { journal, session, send, files, query, file } = await stage(t, manager)
+  check(send, manager, 'retry')
+  const next = { ...manager, taskId: taskId(3), assignment: { ...manager.assignment, attempt: 2 } }
+  check(send, next)
+  send(reviewed(done(manager)))
+  session.finish('completed')
+  assert.equal(journal.accepted(info.conversationId, root, query.taskId), false)
+  assert.equal(await files.apply(query, approve), false)
+  assert.ok(journal.release(info.conversationId, root))
+  await files.release(root)
+  await assert.rejects(files.preview(query))
+  assert.equal(read(journal).artifacts[0].status, 'missing')
+  assert.equal(await fs.readFile(file, 'utf8'), 'Original content\n')
+})
+
+test('local workers honor the selected limit above two, free aborted slots and reserve draft directories', async t => {
+  const { workspace, prepare, invoked, run, journal, session } = await fixture(t)
+  const controller = new AbortController()
+  const make = i => ({ ...makeTask(i, root, 'codex', ['f' + i + '.md']), prompt: 'HOLD_OPEN' })
+  const [a, b, c, d, e, f] = [1, 2, 3, 4, 5, 6].map(make)
+  for (const task of [a, b, c, d, e, f]) {
+    await fs.writeFile(path.join(workspace, task.assignment.materials[0]), 'data')
+    assert.equal((await prepare(task, task === a || task === b)).approved, true)
+  }
+  const pending = [run(a, controller.signal)]
+  try {
+    assert.match((await run(b)).error, /busy/)
+    pending.push(run(c, controller.signal), run(d, controller.signal), run(e, controller.signal))
+    await until(async () => (await invoked()).length === 4)
+    assert.match((await run(f)).error, /busy/)
+  } finally { controller.abort() }
+  for (const result of await Promise.all(pending)) assert.match(result.error, /cancelled/)
+  const task = worker(7)
+  assert.equal((await prepare(task, true)).approved, true)
+  assert.ok((await run(task)).artifact)
+  assert.equal((await invoked()).length, 5)
+  session.finish('stopped')
+  assert.equal(read(journal).retainedTasks.length, 1)
+})
+
+test('stop during a follow-up kills that process, blocks concurrent work and leaves the original verdict intact', async t => {
+  const { files, journal, registry, run, send, session, invoked, prepare } = await fixture(t)
+  const task = worker()
+  await prepare(task)
+  await run(task)
+  check(send, task)
+  session.finish('completed')
+  const followups = new TeamFollowups(journal, files)
+  const query = { ...request(task), question: 'HOLD_OPEN' }
+  const pending = followups.ask(query, registry, approve)
+  try {
+    await until(async () => (await invoked()).length === 2)
+    assert.equal(read(journal).retainedTasks[0].busy, true)
+    assert.equal(journal.release(info.conversationId, root), false)
+    assert.equal(await followups.ask(query, registry, approve), 'busy')
+    assert.equal(followups.stop({ ...query, conversationId: 'other' }), false)
+  } finally { assert.ok(followups.stop(query)) }
+  assert.equal(await pending, 'stopped')
+  const page = read(journal)
+  assert.equal(page.run.status, 'completed')
+  assert.equal(page.records.at(-1).action, 'followupStopped')
+  assert.equal(page.retainedTasks[0].busy, false)
+  assert.equal(followups.stop(query), false)
+})
+
+test('mixed tool events, provider errors and invalid bindings fail closed, without storing stderr or tool inputs', async t => {
+  assert.ok(invalidLeafEvent('codex', '{"type":"item.completed","item":{"type":"mcp_tool_call"}}'))
+  assert.ok(invalidLeafEvent('claude', '{"type":"assistant","message":{"content":[{"type":"text"},{"type":"tool_use"}]}}'))
+  assert.ok(invalidLeafEvent('opencode', '{"type":"tool_use","part":{}}'))
+  assert.ok(invalidLeafEvent('claude', 'unknown'))
+  for (const id of ['--arg', '../path', 'id/other', 'a b']) assert.throws(() => leafCommand('codex', 'q', id))
+  const { prepare, run, invoked, journal, session } = await fixture(t)
+  for (const [i, prompt] of ['CLI_ERROR', 'TOOL_USAGE'].entries()) {
+    const task = { ...worker(i + 1), prompt }
+    await prepare(task)
+    const result = await run(task)
+    assert.ok(result.error)
+    if (prompt === 'CLI_ERROR') assert.equal(result.exitCode, 1)
+    assert.doesNotMatch(result.error, /stderr-is-private|do not run/)
+  }
+  assert.equal((await invoked()).length, 2)
+  session.finish('failed')
+  assert.deepEqual(read(journal).retainedTasks, [])
+  assert.doesNotMatch(JSON.stringify(read(journal)), /stderr-is-private|do not run/)
+})
+
+test('shutdown drains both new work and retained sessions, including a CLI that ignores termination', async t => {
+  const active = await fixture(t)
+  const retained = await fixture(t)
+  const task = worker()
+  await retained.prepare(task)
+  await retained.run(task)
+  check(retained.send, task)
+  retained.session.finish('completed')
+  const followups = new TeamFollowups(retained.journal, retained.files, active.processes)
+  const query = { ...request(task), question: 'HOLD_OPEN IGNORE_TERM' }
+  const current = { ...worker(2), prompt: 'HOLD_OPEN' }
+  assert.equal((await active.prepare(current)).approved, true)
+  const pending = active.run(current)
+  const answer = followups.ask(query, retained.registry, approve)
+  try {
+    await until(async () => (await active.invoked()).length === 1 && (await retained.invoked()).length === 2)
+  } finally { await active.processes.shutdown() }
+  for (const { pid } of [(await active.invoked())[0], (await retained.invoked())[1]]) {
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+  }
+  assert.match((await pending).error, /cancelled/)
+  assert.equal(await answer, 'stopped')
+  assert.equal(read(retained.journal).records.at(-1).action, 'followupStopped')
+  assert.equal(await followups.ask(query, retained.registry, assert.fail), 'stopped')
+  assert.ok((await active.prepare(worker(3))).error)
+})
+
+test('Bot delegation requires a direct request or saved opt-in, selected CLI and one approval per package', async t => {
+  const job = await fixture(t)
+  const approvals = []
+  const preferences = { mode: 'team', maxParallel: 9, sharedMaxParallel: 4 }
+  const goal = {
+    id: 'atlas', title: 'Atlas', objective: '/team text from a schedule', teamMaxParallel: 24,
+    selectedLocalAgentIds: ['local_cli_codex', 'not-installed'], localAgentWriteEnabled: true
+  }
+  const host = new BotTeamHost({
+    ...job, preferences: () => preferences, registry: () => job.registry, sender: () => 17,
+    authorize: (session, owner, approval) => { approvals.push([session, owner, approval]); return true },
+    translate: key => key, stop () {}, purge: id => job.journal.remove(id)
+  })
+  assert.equal(host.prepare(goal, job.workspace).openTeam, undefined)
+  assert.equal(host.prepare(goal, job.workspace, '不要开启分级协作').openTeam, undefined)
+  assert.throws(() => host.prepare(goal, job.workspace, '加入claudecode演示一下'), /team.botExecutorMissing/)
+  const invitation = host.prepare({ ...goal, selectedLocalAgentIds: ['local_cli_claude'] }, job.workspace, '加入claudecode演示一下')
+  const invited = invitation.openTeam('invite-bot')
+  assert.deepEqual(invited.localTeam.executors, ['claude'])
+  assert.deepEqual(invited.localTeam.requested, ['claude'])
+  assert.equal(approvals.length, 0)
+  invited.teamSession.finish('completed')
+  const direct = host.prepare(goal, job.workspace, '/team verify')
+  assert.deepEqual(direct.subagents, preferences)
+  const { teamSession, localTeam } = direct.openTeam('bot-stream')
+  assert.deepEqual(localTeam.executors, ['codex'])
+  assert.equal(localTeam.proposals, true)
+  assert.throws(() => direct.openTeam('bot-stream'))
+  const signal = new AbortController().signal
+  const unauthorized = worker(2, 'claude')
+  assert.equal((await localTeam.handle('subagent.prepare', unauthorized.taskId, payload(unauthorized), signal)).approved, false)
+  assert.equal(approvals.length, 0)
+  const one = worker(1)
+  const send = (phase, status, seq) => teamSession.observe({
+    streamId: root, seq, callId: 'bot-wave', kind: 'subagent_update', task: { ...one, phase, status }
+  })
+  send('awaitingApproval', 'queued', 1)
+  assert.equal((await localTeam.handle('subagent.prepare', one.taskId, payload(one), signal)).approved, true)
+  assert.equal((await localTeam.handle('subagent.prepare', one.taskId, payload(one), signal)).approved, false)
+  assert.equal(approvals.length, 1)
+  assert.deepEqual(approvals[0].slice(0,2), ['bot-stream', 'bot:atlas'])
+  assert.match(approvals[0][2].detail, /note\.md · 17 B · SHA-256/)
+  assert.doesNotMatch(approvals[0][2].phoneReview, /Original content|\/private\//)
+  send(undefined, 'running', 2)
+  assert.equal(host.controls('bot-stream', one.taskId), true)
+  assert.equal(host.controls('chat', one.taskId), false)
+  assert.ok(!(await localTeam.handle('subagent.run', one.taskId, {}, signal)).error)
+  assert.ok((await localTeam.handle('subagent.run', one.taskId, {}, signal)).error)
+  assert.equal((await job.invoked()).length, 1)
+  teamSession.finish('partial')
+  assert.equal(host.controls('bot-stream', one.taskId), false)
+  assert.equal(job.journal.list('bot:atlas', 17)[0].sharedMaxParallel, 4)
+  assert.equal(job.journal.list('ordinary', 17).length, 0)
+  const scheduled = host.prepare({ ...goal, teamEnabled: true, teamMaxParallel: 1 }, null)
+  assert.equal(scheduled.subagents.maxParallel, 1)
+  assert.equal(scheduled.openTeam('next').localTeam.proposals, false)
+  host.shutdown()
+  preferences.mode = 'off'
+  assert.equal(host.prepare({ ...goal, teamEnabled: true }, job.workspace, '/team work').openTeam, undefined)
+  assert.throws(() => host.prepare(goal, job.workspace, '加入 Claude Code'), /team.disabled/)
+})

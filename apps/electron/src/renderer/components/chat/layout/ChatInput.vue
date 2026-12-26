@@ -9,6 +9,10 @@ import {
   Monitor, MonitorCheck, Package, Plus, Quote, ShieldCheck, Sparkles, Square, X, Zap
 } from '@lucide/vue'
 import Popover from '../../ui/popover/Popover.vue'
+import TeamPicker from './TeamPicker.vue'
+import TeamExecutorTag from '../../workspace/tabs/TeamExecutorTag.vue'
+import { demoIntent, executorName, requestedDemoCount } from '../../../../shared/team.js'
+import type { TeamTurn } from '../../../../shared/subagents.js'
 import PopoverContent from '../../ui/popover/PopoverContent.vue'
 import PopoverTrigger from '../../ui/popover/PopoverTrigger.vue'
 import { useComposerCaret } from './useComposerCaret'
@@ -119,6 +123,9 @@ const props = withDefaults(defineProps<{
   /** Embedded editors opt into the shared approval menu by supplying an execution mode. */
   authMode?: AIExecutionAuthMode
   authDisabled?: boolean
+  teamEnabled?: boolean
+  teamTurn?: TeamTurn
+  pendingDemo?: string
   authModeHints?: Partial<Record<AIExecutionAuthMode, string>>
   computerUseEnabled?: boolean
   computerUsePendingGrant?: boolean
@@ -161,6 +168,7 @@ const emit = defineEmits<{
   (e: 'update:temperature', value: number | null): void
   (e: 'update:picker-open', value: boolean): void
   (e: 'update:auth-mode', value: AIExecutionAuthMode): void
+  (e: 'update:team-turn', value: TeamTurn | undefined): void
   (e: 'toggleComputerUse'): void
   (e: 'toggleSkillPicker'): void
   (e: 'selectAllSkills'): void
@@ -224,9 +232,13 @@ const isGroupChat = computed(() => Boolean(props.isGroupConversation || props.on
 const showAuthPicker = computed(() => !isGroupChat.value && (!props.embedded || props.authMode !== undefined))
 const showModelPicker = computed(() => !isGroupChat.value && !!props.modelPicker)
 const authPickerOpen = ref(false)
+const teamPickerOpen = ref(false)
+const teamPicker = ref<InstanceType<typeof TeamPicker>>()
+const missingWorker = computed(() => !teamPicker.value?.loading && !!teamPicker.value?.missing.length)
+watch(() => props.conversationId, () => { teamPickerOpen.value = false })
 const modelPickerOpen = ref(false)
 const lightAppPickerOpen = ref(false)
-const pickerOpen = computed(() => modelPickerOpen.value || authPickerOpen.value || lightAppPickerOpen.value)
+const pickerOpen = computed(() => modelPickerOpen.value || authPickerOpen.value || teamPickerOpen.value || lightAppPickerOpen.value)
 watch(pickerOpen, value => emit('update:picker-open', value), { flush: 'sync' })
 watch([showAuthPicker, () => props.authDisabled], () => { authPickerOpen.value = false })
 const emojiPickerOpen = ref(false)
@@ -254,12 +266,14 @@ let composerResizeObserver: ResizeObserver | null = null
 let composerMeasureFrame = 0
 let lastComposerWidth = -1
 const composerExpanded = computed(() => props.forceExpanded || props.computerUseEnabled || composerFocused.value || inputFocused.value || emojiPickerOpen.value || pickerOpen.value
+  || !!teamPicker.value?.turn.executors.length
   || (hasSkills.value && props.showSkillPicker) || hasMultilineDraft.value
   || Boolean(props.replyPreview) || attachmentsView.pendingFiles.length > 0 || attachmentsView.pendingImages.length > 0 || dragActive.value)
 watch(() => props.isLoading, loading => {
   if (loading) {
     setSkillPickerOpen(false)
     authPickerOpen.value = false
+    teamPickerOpen.value = false
     lightAppPickerOpen.value = false
     textareaRef.value?.blur()
     composerFocused.value = false
@@ -524,6 +538,13 @@ const pluginTags = computed<PluginTaskChip[]>(() => {
   return tags
 })
 const toolTags = computed(() => [...pluginTags.value, ...actionReferences(taggedDraft.value, t).tags])
+function appendComparisonBrief () {
+  const brief = t('team.comparisonBrief')
+  if (!plainDraftText.value.includes(brief)) {
+    emit('update:modelValue', buildTaggedDraftValue([plainDraftText.value, brief].filter(Boolean).join('\n\n')))
+  }
+  void nextTick(handleFocusComposerRequest)
+}
 function insertAction (text: string) {
   if (!text.startsWith('[[action:')) return insertTextIntoInput(text)
   if (!toolTags.value.some(t => t.raw === text)) {
@@ -552,6 +573,9 @@ const plainDraftText = computed(() => {
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/^\n+/, '')
 })
+const teamDraft = computed(() => props.pendingImages.length || props.pendingFiles.length ||
+  props.modelValue.trim() !== plainDraftText.value.trim() ? plainDraftText.value : demoIntent(plainDraftText.value, props.pendingDemo))
+const demoCount = computed(() => requestedDemoCount(teamDraft.value, teamPicker.value?.turn.executors.map(item => item.kind)))
 const hasDraftContent = computed(() => {
   return props.hasContent || draftWithoutProjects.value.trim().length > 0 || attachmentsView.pendingImages.length > 0 || attachmentsView.pendingFiles.length > 0
 })
@@ -1291,6 +1315,27 @@ onUnmounted(() => {
         @restore="restoreSteering"
       />
       <slot name="context" :expanded="composerExpanded" />
+      <div v-if="teamPicker?.turn.executors.length" class="composer-invites" @pointerdown.capture="handleToolbarPointerDown">
+        <span v-for="item in teamPicker.turn.executors" :key="item.kind" class="inline-flex items-center">
+          <UiButton variant="ghost" type="button" size="xs" class="px-0.5" :title="teamPicker.label"
+            @mousedown.prevent @click="teamPickerOpen = true">
+            <TeamExecutorTag :kind="item.kind" :count="demoCount" />
+          </UiButton>
+          <UiButton variant="ghost" type="button" size="icon-xs" class="size-5"
+            :title="t('team.removeWorker', { name: executorName(item.kind) })"
+            :aria-label="t('team.removeWorker', { name: executorName(item.kind) })"
+            @mousedown.prevent @click="teamPicker?.toggle(item.kind, false)">
+            <X aria-hidden="true" />
+          </UiButton>
+        </span>
+        <UiButton variant="ghost" type="button" size="xs" class="invite-mode gap-1 px-1 text-xs text-ui-muted"
+          :title="teamPicker.label" :disabled="!missingWorker && authDisabled"
+          @mousedown.prevent @click="missingWorker ? teamPickerOpen = true : authPickerOpen = true">
+          <template v-if="missingWorker">{{ t('team.notInstalled') }}</template>
+          <template v-else><component :is="currentAuthMode.icon" class="size-3" />{{ t(currentAuthMode.label) }}</template>
+          <ChevronDown class="size-3" />
+        </UiButton>
+      </div>
       <div v-if="acceptsAttachments && (attachmentsView.pendingFiles.length || attachmentsView.pendingImages.length)" class="attachment-strip">
         <div v-if="attachmentsView.pendingFiles.length > 0" class="file-preview-bar">
           <div v-for="file in displayedFiles" :key="file.id" class="file-preview-item">
@@ -1497,6 +1542,9 @@ onUnmounted(() => {
               <AtSign aria-hidden="true" />
             </UiButton>
           </template>
+          <TeamPicker v-if="teamEnabled && !isGroupChat && !embedded && !sideChat && pageInteractive && !isLoading" ref="teamPicker"
+            :key="conversationId ?? 'new'" v-model:open="teamPickerOpen" :turn="teamTurn" :draft="teamDraft" :auth-mode="authMode"
+            @update:turn="emit('update:team-turn', $event)" @compare="appendComparisonBrief" @close="handleFocusComposerRequest" />
           <Popover v-if="showAuthPicker && pageInteractive" v-model:open="authPickerOpen">
             <PopoverTrigger as-child>
               <UiButton variant="ghost" size="sm" class="action-btn state-pill auth-mode-btn" type="button" :disabled="authDisabled"
@@ -1635,6 +1683,15 @@ onUnmounted(() => {
 .input-container.dragging {
   --composer-edge: var(--ui-focus);
   background: color-mix(in srgb, var(--ui-primary) 8%, var(--chat-input-surface));
+}
+
+.composer-invites {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  padding: 8px 12px 0;
+  color: var(--ui-muted);
 }
 
 .attachment-strip {
@@ -2224,7 +2281,7 @@ onUnmounted(() => {
   .has-model-picker .auth-mode-chevron { display: none; }
 }
 @container composer-tools (max-width: 260px) {
-  .has-model-picker .composer-tools :deep(.lightapp-picker-trigger) { display: none; }
+  .has-model-picker:not(.is-embedded) .composer-tools :deep(.lightapp-picker-trigger) { display: none; }
 }
 @container composer-tools (max-width: 225px) {
   .has-model-picker .computer-use-btn.needs-access svg,

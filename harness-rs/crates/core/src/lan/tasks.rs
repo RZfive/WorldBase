@@ -80,7 +80,7 @@ pub(super) async fn list(hub: &Arc<Hub>, host: Value) -> Result<Value, String> {
         rows.extend(extra.into_iter().filter(|row| {
             matches!(
                 row["kind"].as_str(),
-                Some("bot" | "video" | "terminal" | "studio")
+                Some("bot" | "video" | "terminal" | "studio" | "team")
             )
         }))
     }
@@ -149,10 +149,11 @@ pub(super) async fn list(hub: &Arc<Hub>, host: Value) -> Result<Value, String> {
     }
     // An active task must not fall off the end of a large stopped project list.
     rows.sort_by_key(|r| match r["status"].as_str() {
-        Some("running" | "starting" | "stopping" | "waiting") => 0,
-        Some("queued" | "retrying") => 1,
-        Some("failed") => 2,
-        _ => 3,
+        Some("waiting") if r["kind"] == "team" => 0,
+        Some("running" | "starting" | "stopping" | "waiting") => 1,
+        Some("queued" | "retrying") => 2,
+        Some("failed") => 3,
+        _ => 4,
     });
     Ok(Value::Array(rows))
 }

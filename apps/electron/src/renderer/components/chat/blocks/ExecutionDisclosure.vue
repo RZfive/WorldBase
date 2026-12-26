@@ -54,7 +54,7 @@ watch(() => props.status, (status, previousStatus) => {
       <!-- A workspace file has two independent keyboard targets. The toggle
            covers the row, with the filename button above it. -->
       <UiButton v-if="filePath" variant="ghost" size="inline" type="button"
-        class="file-row-toggle" :aria-expanded="expanded" :aria-label="title + ' ' + filePath"
+        class="file-row-toggle" :aria-expanded="expanded" :aria-label="[title, filePath, hint].filter(Boolean).join(' · ')"
       />
       <UiIcon v-if="icon" :name="icon" class="execution-icon" />
       <span v-else class="execution-dot" aria-hidden="true" />
@@ -124,6 +124,7 @@ watch(() => props.status, (status, previousStatus) => {
 }
 .execution-hint {
   grid-area: 2 / 2 / 3 / -2;
+  min-width: 0;
   font-size: var(--text-ui-caption);
   font-weight: 400;
   line-height: 1.5;
@@ -134,7 +135,9 @@ watch(() => props.status, (status, previousStatus) => {
 }
 .with-hint > .execution-title { max-width: 100%; }
 .with-hint > .execution-file-link { justify-self: start; max-width: 100%; }
+.with-hint > .execution-meta { grid-column: 4; max-width: 28cqi; }
 .with-hint > .execution-chevron { grid-column: -2; }
+.failed > .execution-summary > .execution-hint { color: var(--app-danger); }
 
 .execution-dot {
   width: 6px;
@@ -187,6 +190,7 @@ watch(() => props.status, (status, previousStatus) => {
 }
 .execution-file-link:hover, .execution-file-link:focus-visible { text-decoration-style: solid; }
 .execution-meta {
+  margin-left: auto;
   flex: 0 1 auto;
   max-width: 32%;
   font-size: var(--text-ui-caption);

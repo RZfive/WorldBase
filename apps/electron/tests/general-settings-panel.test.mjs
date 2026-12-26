@@ -237,8 +237,12 @@ test('existing settings gain automatic delegation and the saved policy survives 
     notifyOnTaskComplete: false, enableAiLogging: true, subagents: { mode: 'parallel', maxParallel: 3 }
   })
   assert.deepEqual(previous.subagents, { mode: 'auto', maxParallel: 4 }, 'the running chat keeps its own policy')
+  store.saveAIExecutionPreferences({ ...previous, subagents: { mode: 'team', maxParallel: 36, sharedMaxParallel: 48 } })
+  assert.deepEqual(new SettingsStore(dir).getAIExecutionPreferences().subagents, {
+    mode: 'team', maxParallel: 36, sharedMaxParallel: 48
+  })
   for (const [mode, maxParallel, expected] of [
-    ['parallel', 80, 6], ['off', 0, 1], ['auto', 3.5, 4], ['unknown', '3', 4]
+    ['parallel', 80, 80], ['team', 512, 255], ['off', 0, 1], ['auto', 3.5, 4], ['unknown', '3', 4]
   ]) {
     store.saveAIExecutionPreferences({ ...previous, subagents: { mode, maxParallel } })
     assert.deepEqual(store.getAIExecutionPreferences().subagents, {

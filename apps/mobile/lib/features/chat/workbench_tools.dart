@@ -12,7 +12,7 @@ import '../launchpad/launchpad_tab.dart';
 import '../settings/daily_suggestions_page.dart';
 import '../settings/settings_tab.dart';
 import 'legacy_tool_records.dart';
-import 'task_execution.dart';
+import 'task_summary.dart';
 import 'workbench_chrome.dart';
 
 class WorkbenchTools extends ConsumerWidget {
@@ -378,29 +378,17 @@ class WorkbenchTasks extends ConsumerWidget {
 
     Widget session(ConversationMeta c, {required bool active}) {
       final tool = chat.latestExecution(c.id);
-      final waiting =
-          tool?.toolPhase == ToolPhase.running ||
-          tool?.imageStatus == 'waiting';
-      final label = tool == null ? '' : operationLabel(tool.toolName);
+      final subtitle = tool == null
+          ? '正在生成回复'
+          : TaskSummary(tool).subtitle(active: active);
       final failed = tool?.isError == true;
-      final missing =
-          tool?.toolPhase == ToolPhase.recorded ||
-          tool?.toolPhase == ToolPhase.interrupted;
       return IosRow(
         icon: failed
             ? CupertinoIcons.exclamationmark_circle
             : CupertinoIcons.chat_bubble,
         iconColor: failed ? iosRed : iosBlue,
         title: c.title.isEmpty ? '新对话' : c.title,
-        subtitle: active
-            ? waiting
-                  ? '正在$label'
-                  : '正在生成回复'
-            : failed
-            ? '$label · 执行失败'
-            : missing
-            ? '$label · 未收到结果'
-            : '$label · 已完成',
+        subtitle: subtitle,
         trailing: active
             ? CupertinoActivityIndicator(color: p.indigo, radius: 7)
             : null,

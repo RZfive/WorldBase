@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WorldBase · 分级协作演示</title>
+<style>
+:root {color-scheme:light dark}
+body{margin:0;padding:clamp(5px,1.6vw,25px);background:light-dark(#e8edf5,#090d14)}
+body>main{max-width:1320px;margin:0 auto}
+</style>
+</head>
+<body>
+<main>
+<!-- demo:start -->
+<div id="swarm-preview" lang="zh-CN" aria-label="WorldBase 分级协作演示">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+    <symbol id="sw-face-fox" viewBox="0 0 24 24">
+      <path d="M5 9 4.6 3.2 9.4 6.2Z" fill="#e07a3c" />
+      <path d="M19 9 19.4 3.2 14.6 6.2Z" fill="#e07a3c" />
+      <path d="M6.1 6.4 5.9 4.1 7.9 5.6Z" fill="#f8d7bd" />
+      <path d="M17.9 6.4 18.1 4.1 16.1 5.6Z" fill="#f8d7bd" />
+      <ellipse cx="12" cy="13.2" rx="7.4" ry="7" fill="#f0904e" />
+      <ellipse cx="12" cy="16" rx="4.6" ry="3.2" fill="#fff3e4" />
+      <circle cx="8.9" cy="12.4" r="1.05" fill="#3d2a20" />
+      <circle cx="15.1" cy="12.4" r="1.05" fill="#3d2a20" />
+      <ellipse cx="12" cy="15" rx="1.2" ry=".8" fill="#3d2a20" />
+    </symbol>
+<symbol id="sw-face-cat" viewBox="0 0 24 24">
+      <path d="M5.4 9 5 3.6 9.6 6.2Z" fill="#f0b56b" />
+      <path d="M18.6 9 19 3.6 14.4 6.2Z" fill="#f0b56b" />
+      <path d="M6.4 7 6.3 5.1 8.2 6.2Z" fill="#f5a7b8" />
+      <path d="M17.6 7 17.7 5.1 15.8 6.2Z" fill="#f5a7b8" />
+      <ellipse cx="12" cy="13.4" rx="7.4" ry="6.9" fill="#f4c37e" />
+      <ellipse cx="12" cy="15.6" rx="3.8" ry="2.5" fill="#fff4e3" />
+      <circle cx="8.9" cy="12.6" r="1.05" fill="#3d2c22" />
+      <circle cx="15.1" cy="12.6" r="1.05" fill="#3d2c22" />
+      <path d="M11.2 15h1.6l-.8.9Z" fill="#e58b9c" />
+      <path d="M5.8 14.6l2 .5m-2.1 1.4 2-.2m10.5-1.7-2 .5m2.1 1.4-2-.2" stroke="#a87646" stroke-width=".5" stroke-linecap="round" fill="none" />
+    </symbol>
+<symbol id="sw-face-bunny" viewBox="0 0 24 24">
+      <ellipse cx="8.6" cy="5" rx="1.9" ry="4.2" transform="rotate(-8 8.6 5)" fill="#f5edf0" />
+      <ellipse cx="15.4" cy="5" rx="1.9" ry="4.2" transform="rotate(8 15.4 5)" fill="#f5edf0" />
+      <ellipse cx="8.7" cy="5.1" rx=".9" ry="2.5" transform="rotate(-8 8.7 5.1)" fill="#f2b3c4" />
+      <ellipse cx="15.3" cy="5.1" rx=".9" ry="2.5" transform="rotate(8 15.3 5.1)" fill="#f2b3c4" />
+      <ellipse cx="12" cy="14" rx="7.1" ry="6.6" fill="#f7eff2" />
+      <circle cx="9" cy="13" r="1.05" fill="#463333" />
+      <circle cx="15" cy="13" r="1.05" fill="#463333" />
+      <path d="M11.3 15.3h1.4l-.7.9Z" fill="#e99aae" />
+      <path d="M9.8 16.4c.5 1 1.4 1 2.2.3.8.7 1.7.7 2.2-.3" stroke="#b88690" stroke-width=".55" fill="none" stroke-linecap="round" />
+      <ellipse cx="7.6" cy="15.2" rx="1.3" ry=".8" fill="#f6c6d2" opacity=".7" />
+      <ellipse cx="16.4" cy="15.2" rx="1.3" ry=".8" fill="#f6c6d2" opacity=".7" />
+    </symbol>
+<symbol id="sw-face-panda" viewBox="0 0 24 24">
+      <circle cx="5.6" cy="6.4" r="2.7" fill="#34353f" />
+      <circle cx="18.4" cy="6.4" r="2.7" fill="#34353f" />
+      <ellipse cx="12" cy="13.4" rx="7.5" ry="7.1" fill="#f8f8f4" />
+      <ellipse cx="8.7" cy="12.7" rx="2.1" ry="2.5" transform="rotate(-20 8.7 12.7)" fill="#34353f" />
+      <ellipse cx="15.3" cy="12.7" rx="2.1" ry="2.5" transform="rotate(20 15.3 12.7)" fill="#34353f" />
+      <circle cx="8.9" cy="12.7" r=".75" fill="#fff" />
+      <circle cx="15.1" cy="12.7" r=".75" fill="#fff" />
+      <circle cx="9" cy="12.8" r=".4" fill="#34353f" />
+      <circle cx="15" cy="12.8" r=".4" fill="#34353f" />
+      <ellipse cx="12" cy="15.4" rx="1.3" ry=".9" fill="#34353f" />
+      <path d="M10.4 17.2c.6.9 1.2.9 1.6.2.4.7 1 .7 1.6-.2" stroke="#34353f" stroke-width=".55" fill="none" stroke-linecap="round" />
+    </symbol>
+<symbol id="sw-face-koala" viewBox="0 0 24 24">
+      <circle cx="4.9" cy="9.5" r="3.2" fill="#93a7b9" />
+      <circle cx="19.1" cy="9.5" r="3.2" fill="#93a7b9" />
+      <circle cx="5" cy="9.6" r="1.7" fill="#dce5ec" />
+      <circle cx="19" cy="9.6" r="1.7" fill="#dce5ec" />
+      <ellipse cx="12" cy="13.6" rx="7.1" ry="6.9" fill="#a8b9c9" />
+      <circle cx="9" cy="12.3" r="1" fill="#3b4653" />
+      <circle cx="15" cy="12.3" r="1" fill="#3b4653" />
+      <ellipse cx="12" cy="15.4" rx="2.2" ry="2.9" fill="#47525f" />
+      <path d="M12 17.8v.8" stroke="#47525f" stroke-width=".6" stroke-linecap="round" />
+    </symbol>
+<symbol id="sw-face-tiger" viewBox="0 0 24 24">
+      <circle cx="5.7" cy="7.2" r="2.5" fill="#e99537" />
+      <circle cx="18.3" cy="7.2" r="2.5" fill="#e99537" />
+      <circle cx="5.9" cy="7.4" r="1.2" fill="#f7d5a8" />
+      <circle cx="18.1" cy="7.4" r="1.2" fill="#f7d5a8" />
+      <ellipse cx="12" cy="13.5" rx="7.4" ry="7" fill="#f1a542" />
+      <path d="M10.7 7.2v2.1M12 6.7v2.3M13.3 7.2v2.1" stroke="#4b3321" stroke-width=".8" stroke-linecap="round" />
+      <path d="M5.3 12.5h1.7M5.2 14.4l1.7.5M18.7 12.5h-1.7M18.8 14.4l-1.7.5" stroke="#4b3321" stroke-width=".8" stroke-linecap="round" />
+      <ellipse cx="12" cy="15.8" rx="3.9" ry="2.6" fill="#fff1dd" />
+      <circle cx="9" cy="12.7" r="1" fill="#3b2a1e" />
+      <circle cx="15" cy="12.7" r="1" fill="#3b2a1e" />
+      <path d="M11.2 15.2h1.6l-.8.8Z" fill="#c96f5b" />
+    </symbol>
+<symbol id="sw-face-frog" viewBox="0 0 24 24">
+      <circle cx="8" cy="8" r="2.9" fill="#7bc47b" />
+      <circle cx="16" cy="8" r="2.9" fill="#7bc47b" />
+      <ellipse cx="12" cy="14" rx="8" ry="6.5" fill="#8bd18a" />
+      <circle cx="8" cy="8" r="1.7" fill="#fff" />
+      <circle cx="16" cy="8" r="1.7" fill="#fff" />
+      <circle cx="8" cy="8.2" r=".85" fill="#2f4232" />
+      <circle cx="16" cy="8.2" r=".85" fill="#2f4232" />
+      <path d="M8.7 15.2c1.7 1.9 4.9 1.9 6.6 0" stroke="#3c6b47" stroke-width=".75" fill="none" stroke-linecap="round" />
+      <circle cx="6.7" cy="14.2" r="1.1" fill="#f2a6a0" opacity=".65" />
+      <circle cx="17.3" cy="14.2" r="1.1" fill="#f2a6a0" opacity=".65" />
+    </symbol>
+<symbol id="sw-face-penguin" viewBox="0 0 24 24">
+      <ellipse cx="12" cy="13.2" rx="7.3" ry="7.4" fill="#3d4b66" />
+      <ellipse cx="12" cy="14.5" rx="5.7" ry="5.6" fill="#f8f6ef" />
+      <circle cx="9.3" cy="12.3" r="1.05" fill="#27303f" />
+      <circle cx="14.7" cy="12.3" r="1.05" fill="#27303f" />
+      <path d="M10.8 14.4h2.4l-1.2 1.5Z" fill="#f2a33c" />
+      <ellipse cx="8.8" cy="15.5" rx="1.1" ry=".7" fill="#f6b4b4" opacity=".65" />
+      <ellipse cx="15.2" cy="15.5" rx="1.1" ry=".7" fill="#f6b4b4" opacity=".65" />
+    </symbol>
+<symbol id="sw-face-chick" viewBox="0 0 24 24">
+      <path d="M10.4 5.2c.2-1.4 1.2-2 2.4-1.9-.6.5-.7 1-.5 1.6" fill="#f3c94d" />
+      <path d="M12.6 4.2c1.1-.8 2-.2 2.3.7-.8-.1-1.3.2-1.7.7" fill="#f3c94d" />
+      <circle cx="12" cy="13" r="7.5" fill="#f8d85e" />
+      <circle cx="9.2" cy="11.7" r="1.05" fill="#3c311c" />
+      <circle cx="14.8" cy="11.7" r="1.05" fill="#3c311c" />
+      <path d="M10.9 13.5h2.2L12 15.2Z" fill="#ee9d3c" />
+      <ellipse cx="7.8" cy="14.7" rx="1.3" ry=".8" fill="#f1a68f" opacity=".65" />
+      <ellipse cx="16.2" cy="14.7" rx="1.3" ry=".8" fill="#f1a68f" opacity=".65" />
+    </symbol>
+<symbol id="sw-face-owl" viewBox="0 0 24 24">
+      <path d="M5.2 7.4 5 3.4l3.3 2.2Z" fill="#a57d5d" />
+      <path d="M18.8 7.4 19 3.4l-3.3 2.2Z" fill="#a57d5d" />
+      <ellipse cx="12" cy="13.4" rx="7.3" ry="7.2" fill="#b9906c" />
+      <circle cx="8.7" cy="12.2" r="2.9" fill="#f8f1de" />
+      <circle cx="15.3" cy="12.2" r="2.9" fill="#f8f1de" />
+      <circle cx="8.7" cy="12.2" r="1.25" fill="#43301f" />
+      <circle cx="15.3" cy="12.2" r="1.25" fill="#43301f" />
+      <path d="M10.7 14.3h2.6l-1.3 1.8Z" fill="#eba94c" />
+      <path d="M8.6 16.4c1.9 1.5 4.9 1.5 6.8 0" stroke="#7d5b42" stroke-width=".7" fill="none" stroke-linecap="round" />
+    </symbol>
+  </defs></svg>
+  <div class="case">
+    <div class="shell">
+      <nav aria-label="桌面导航" class="dock">
+        <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
+        <button data-do="chat" aria-label="对话" data-tooltip="回到对话"><i data-i="chat"></i></button>
+        <button data-do="tray" aria-label="查看动态" data-tooltip="查看动态"><i data-i="clock"></i><span id="sw-notice"></span></button>
+        <button data-do="spec" class="low" aria-label="协作设置" data-tooltip="本次协作设置"><i data-i="settings"></i></button>
+      </nav>
+      <section class="talk" aria-label="主对话">
+        <div class="bar">
+          <button data-do="tray" aria-label="查看任务动态"><i data-i="panel"></i></button>
+          <b>Bot 自主能力升级</b>
+          <button class="push" data-do="show" aria-label="切换工作区"><i data-i="workspace"></i></button>
+        </div>
+        <div class="thread">
+          <div class="prompt">按放羊的方式，把 Bot 的触发、记忆、工作区和界面一起升级。你负责分组和总验收，先别提交。</div>
+          <div class="author"><span class="wb"><i data-i="bot"></i></span><b>WorldBase AI</b><small>主控</small><small class="push">模拟任务</small></div>
+          <div id="sw-summary" aria-live="polite"></div>
+          <div id="sw-brief"></div>
+          <div id="sw-decision"></div>
+          <div id="sw-recent"></div>
+        </div>
+        <div class="composer">
+          <div class="com-row"><button data-do="spec"><i data-i="tree"></i>分级协作<i data-i="down"></i></button><small>并发上限 4</small></div>
+          <div class="com-row"><button data-do="prompt" class="add"><i data-i="plus"></i>补充要求</button><button data-do="prompt" class="push send" aria-label="选择补充指令"><i data-i="up"></i></button></div>
+        </div>
+      </section>
+      <section class="space" aria-label="子智能体工作区">
+        <div class="tabs">
+          <button data-do="tree"><i data-i="tree"></i>子智能体</button>
+          <button data-do="time"><i data-i="chart"></i>时间线</button>
+          <button data-do="proof"><i data-i="files"></i>产物</button>
+          <button class="push" data-do="wide" aria-label="展开或还原工作区"><i data-i="expand"></i></button>
+        </div>
+        <div id="sw-view"></div>
+      </section>
+    </div>
+    <div class="transport" aria-label="演示播放器">
+      <div class="track-title"><span>模拟回放</span> <time id="sw-clock"></time></div>
+      <button data-do="play" id="sw-play"></button>
+      <div id="sw-chapters" class="chapters"></div>
+    </div>
+  </div>
+</div>
+<style>
+#swarm-preview{
+ --wall:light-dark(#f6f8fb,#0c111b);--page:light-dark(#fff,#121b28);--bar:light-dark(#eaf0f7,#182233);
+ --soft:light-dark(#f2f5f9,#1b2738);--line:light-dark(#dde3eb,#303e52);--edge:light-dark(#c7d1df,#42536b);
+ --text:light-dark(#192536,#e6edf7);--dim:light-dark(#5b697d,#a6b4c9);--ac:light-dark(#4657ab,#adbaff);
+ --solid:light-dark(#5262b3,#6273ce);--bubble:light-dark(#dfe7f4,#2c3c56);--lav:light-dark(#eceefc,#263152);
+ --ok:light-dark(#147259,#6ad4b4);--err:light-dark(#af4143,#ff9596);--need:light-dark(#985409,#ffbf67);
+ --bgneed:light-dark(#fff6e6,#372b1f);--spot:light-dark(#cad3e4,#334256);--shade:light-dark(#2130550b,#00000024);
+ --on:light-dark(#fff,#fff);--move:running;container:swarm / inline-size;
+ color:var(--text);text-align:left;font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+ font-variant-numeric:tabular-nums;overflow-wrap:anywhere
+}
+#swarm-preview *{box-sizing:border-box}
+#swarm-preview .case{border:1px solid var(--line);border-radius:16px;overflow:clip;background:var(--wall)}
+#swarm-preview :is(button,input){font:inherit;color:inherit;letter-spacing:normal}
+#swarm-preview button{display:inline-flex;gap:6px;align-items:center;justify-content:center;border:none;background:none;padding:5px 7px;border-radius:8px;min-width:0;line-height:1.5;cursor:default;text-align:left;transition:background .16s}
+#swarm-preview button:hover{background-color:color-mix(in srgb,var(--ac) 10%,var(--page))}
+#swarm-preview button:active{transform:translateY(.5px)}
+#swarm-preview button:disabled{opacity:.6}
+#swarm-preview :is(h2,h3,p){margin:0}
+#swarm-preview h2{font-size:16px;font-weight:600;line-height:1.45}
+#swarm-preview h3{font-size:13px;font-weight:600}
+#swarm-preview b{font-weight:600}
+#swarm-preview small,#swarm-preview time{font-size:11.5px;color:var(--dim);font-weight:400}
+#swarm-preview .ic{height:16px;width:16px;flex:none;display:inline-block;vertical-align:middle}
+#swarm-preview .push{margin-left:auto}
+#swarm-preview .shell{display:grid;grid-template-columns:44px minmax(286px,33%) minmax(0,1fr);align-items:stretch}
+#swarm-preview .case.wide .shell{grid-template-columns:44px minmax(0,1fr)}
+#swarm-preview .case.narrow .shell{grid-template-columns:44px minmax(0,1fr)}
+#swarm-preview .case.wide .talk,#swarm-preview .case.narrow .space{display:none}
+#swarm-preview .case.narrow .thread,#swarm-preview .case.narrow .composer{max-width:635px;width:100%;margin-left:auto;margin-right:auto}
+#swarm-preview .dock{display:flex;flex-direction:column;gap:13px;align-items:center;border-right:1px solid var(--line);background:var(--page);padding:15px 0 12px}
+#swarm-preview .dock button{position:relative;color:var(--dim);padding:8px}
+#swarm-preview .dock button:first-of-type{background:var(--lav);color:var(--ac)}
+#swarm-preview .dock .ic{width:18px;height:18px}
+#swarm-preview .low{margin-top:auto}
+#swarm-preview .traffic{display:flex;gap:3px;margin-bottom:12px}
+#swarm-preview .traffic i{width:8px;height:8px;border-radius:50%;background:light-dark(#ff605b,#fc675f)}
+#swarm-preview .traffic i:nth-child(2){background:light-dark(#f8be45,#f6bd48)}
+#swarm-preview .traffic i:last-child{background:light-dark(#39c765,#46cb7f)}
+#swarm-preview #sw-notice:not(:empty){position:absolute;top:-2px;right:0;font-size:10px;color:var(--on);background:var(--err);border-radius:50%;width:15px;line-height:15px;text-align:center}
+#swarm-preview .talk{display:flex;flex-direction:column;min-width:0;padding-bottom:14px}
+#swarm-preview :is(.bar,.tabs,.com-row,.author,.meta,.path,.row,.flex,.track-title,.head){display:flex;gap:8px;align-items:center;min-width:0}
+#swarm-preview :is(.row,.path,.flex,.head){flex-wrap:wrap}
+#swarm-preview .bar,#swarm-preview .tabs{min-height:43px;padding:5px 10px;border-bottom:1px solid var(--line);font-size:12.5px}
+#swarm-preview .bar button{color:var(--dim)}
+#swarm-preview .thread{padding:19px 16px 13px;flex:1;line-height:1.68}
+#swarm-preview .prompt{background:var(--bubble);margin:0 0 20px auto;border-radius:14px 4px 14px 14px;padding:11px 13px;max-width:95%}
+#swarm-preview .author{font-size:12.5px;margin-bottom:8px}
+#swarm-preview .wb{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:8px;background:var(--lav);color:var(--ac);flex:none}
+#swarm-preview .wb .ic{width:17px;height:17px}
+#swarm-preview .brief{width:100%;display:grid;grid-template-columns:1fr auto;gap:8px;margin:14px 0 10px;padding:11px 12px;box-shadow:0 2px 6px var(--shade);border:1px solid var(--line);border-radius:13px;background:var(--page)}
+#swarm-preview .brief small{display:block;margin-top:3px}
+#swarm-preview .pile{display:inline-flex;align-items:center;flex-wrap:nowrap}
+#swarm-preview .pile .face+.face{margin-left:-6px}
+#swarm-preview .pile .face{box-shadow:0 0 0 2px var(--page);width:23px;height:23px}
+#swarm-preview .line{height:4px;gap:3px;display:flex;grid-column:1/-1}
+#swarm-preview .line i{background:var(--line);border-radius:3px;flex:1}
+#swarm-preview .line i.ok{background:var(--ok)}
+#swarm-preview .line i.busy{background:color-mix(in srgb,var(--ac) 58%,var(--page))}
+#swarm-preview .quiet{color:var(--dim);font-weight:400}
+#swarm-preview .primary{background:var(--solid);color:var(--on);padding:7px 12px;font-weight:500}
+#swarm-preview .primary:hover{background:color-mix(in srgb,var(--solid) 90%,var(--text))}
+#swarm-preview .secondary{background:var(--page);border:1px solid var(--line);padding:6px 10px}
+#swarm-preview .link{color:var(--ac);font-size:12px;padding:4px 0}
+#swarm-preview .alert{border-radius:11px;background:var(--bgneed);color:var(--need);padding:11px 12px;font-size:12px;margin:12px 0}
+#swarm-preview .alert .row{margin-top:8px}
+#swarm-preview .alert .secondary{color:var(--text)}
+#swarm-preview .news{display:grid;grid-template-columns:auto 1fr;align-items:baseline;width:100%;padding:5px 0;font-size:12px;gap:8px;color:var(--dim)}
+#swarm-preview .news time{font-size:11px}
+#swarm-preview .sub{display:block;font-size:11.5px;color:var(--dim);margin:14px 0 2px}
+#swarm-preview .composer{background:var(--page);padding:6px 8px;border-radius:15px;border:1px solid var(--line);margin:2px 13px 0;box-shadow:0 2px 8px var(--shade)}
+#swarm-preview .com-row{gap:6px;font-size:12px;color:var(--dim)}
+#swarm-preview .com-row:first-child{padding-bottom:3px}
+#swarm-preview .com-row:first-child button{color:var(--ac);gap:5px}
+#swarm-preview .com-row:first-child .ic{width:14px;height:14px}
+#swarm-preview .com-row .send{border-radius:50%;background:var(--soft);padding:6px}
+#swarm-preview .space{min-width:0;background:var(--page);border-left:1px solid var(--line)}
+#swarm-preview .tabs{gap:4px;background:var(--bar);color:var(--dim);flex-wrap:wrap}
+#swarm-preview .tabs button{font-size:12px;padding:6px 9px}
+#swarm-preview .tabs [aria-pressed=true]{background:var(--page);color:var(--text);font-weight:600;box-shadow:0 1px 3px var(--shade)}
+#swarm-preview .head{padding:13px 15px 12px;border-bottom:1px solid var(--line);gap:5px 10px}
+#swarm-preview .head .meta{font-size:12px;color:var(--dim);gap:6px;flex-wrap:wrap}
+#swarm-preview .head .meta b{color:var(--text);font-weight:500}
+#swarm-preview .head .meta .ic{width:14px;height:14px}
+#swarm-preview .head .mini{font-size:11.5px;color:var(--ac);background:var(--lav);padding:4px 8px}
+#swarm-preview .canvas{background:radial-gradient(circle at 1px 1px,color-mix(in srgb,var(--spot) 54%,transparent) .8px,transparent .9px) 0 0/13px 13px,var(--wall);padding:13px 14px 15px;container:wbmap / inline-size}
+#swarm-preview .root{background:var(--page);border:1px solid color-mix(in srgb,var(--ac) 32%,var(--line));display:flex;align-items:center;gap:9px;padding:9px 11px;box-shadow:0 2px 5px var(--shade);border-radius:11px;width:100%}
+#swarm-preview .tree{position:relative;padding-left:22px}
+#swarm-preview .branch{display:grid;grid-template-columns:minmax(139px,39%) minmax(0,1fr);position:relative;padding-top:12px;align-items:center;gap:23px}
+#swarm-preview .branch:before{content:"";position:absolute;top:0;left:-13px;bottom:0;width:12px;border-left:1px solid var(--edge)}
+#swarm-preview .branch:last-child:before{bottom:calc(50% - 6px);border-bottom-left-radius:6px}
+#swarm-preview .branch:after{content:"";position:absolute;left:-13px;top:calc(50% + 6px);width:13px;border-top:1px solid var(--edge)}
+#swarm-preview .kids{display:grid;gap:5px;position:relative;align-items:center}
+#swarm-preview .kids:not(.solo):before{content:"";position:absolute;top:25%;bottom:25%;left:-12px;border-left:1px solid var(--edge);width:12px}
+#swarm-preview .kids:after{content:"";position:absolute;top:50%;left:-23px;width:12px;border-top:1px solid var(--edge)}
+#swarm-preview .kids.solo:after{width:23px}
+#swarm-preview .node{width:100%;border:1px solid var(--line);border-radius:11px;display:flex;justify-content:flex-start;align-items:center;gap:8px;min-width:0;position:relative;background:var(--page);box-shadow:0 2px 4px var(--shade);padding:7px 9px}
+#swarm-preview .node:hover,#swarm-preview .root:hover{border-color:var(--ac)}
+#swarm-preview .node.boss{padding:10px;display:grid;grid-template-columns:auto 1fr;gap:6px 8px}
+#swarm-preview .node.kid:before{content:"";position:absolute;left:-13px;width:12px;border-top:1px solid var(--edge)}
+#swarm-preview .node.kid[data-state=run]:after,#swarm-preview .node.kid[data-state=redo]:after{content:"";position:absolute;left:-13px;width:4px;height:4px;border-radius:50%;background:var(--ac);animation:sw-signal 1.8s infinite ease-in-out}
+#swarm-preview .node[data-state=ask],#swarm-preview .node[data-state=fail]{border-color:color-mix(in srgb,var(--need) 48%,var(--line));background:var(--bgneed)}
+#swarm-preview .node[data-state=redo]{border-color:var(--ac)}
+#swarm-preview .face{display:inline-grid;place-items:center;width:31px;height:31px;border-radius:50%;position:relative;flex:none;background:color-mix(in srgb,var(--hue) 18%,var(--page));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--hue) 28%,var(--page))}
+#swarm-preview .face svg{width:90%;height:90%}
+#swarm-preview .copy{min-width:0;flex:1;display:block}
+#swarm-preview .copy b{font-size:12.5px}
+#swarm-preview .copy small{display:block;line-height:1.45;margin-top:1px;font-size:11.5px}
+#swarm-preview .name{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
+#swarm-preview .name em{font:normal 10.5px/1.5 -apple-system,sans-serif;color:var(--dim)}
+#swarm-preview .boss .name{gap:3px}
+#swarm-preview .boss .face{width:34px;height:34px}
+#swarm-preview .bossfoot{grid-column:1/-1;display:flex;gap:6px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:11px}
+#swarm-preview .state{font-size:11.5px;white-space:nowrap;display:inline-flex;align-items:center;gap:5px;flex:none;color:var(--dim);font-weight:500}
+#swarm-preview .state.ok{color:var(--ok)}
+#swarm-preview .state.bad{color:var(--need)}
+#swarm-preview .state.on{color:var(--ac)}
+#swarm-preview .state .ic{width:13px;height:13px}
+#swarm-preview .wave{display:inline-flex;align-items:center;gap:2px;height:13px}
+#swarm-preview .wave i{height:11px;width:2px;background:currentColor;border-radius:2px;animation:sw-wave 1s ease-in-out infinite alternate}
+#swarm-preview .wave i:first-child{animation-delay:-.4s;height:7px}
+#swarm-preview .wave i:last-child{animation-delay:-.75s;height:8px}
+#swarm-preview .solo>button{font-size:12px;gap:8px;justify-content:flex-start;color:var(--dim);background:var(--soft);padding:9px 11px}
+#swarm-preview .solo .ic{color:var(--ac)}
+#swarm-preview .stamp{color:var(--dim);font-size:11px;text-align:right}
+#swarm-preview .muted{opacity:.54}
+#swarm-preview .muted:hover,#swarm-preview .muted:focus-within{opacity:1}
+@keyframes sw-wave{from{transform:scaleY(.35)}to{transform:scaleY(1)}}
+@keyframes sw-signal{0%{transform:translateX(-1px);opacity:0}35%,65%{opacity:1}100%{transform:translateX(11px);opacity:0}}
+@media(prefers-reduced-motion:reduce){#swarm-preview *,#swarm-preview *:after{animation:none!important;transition:none!important}}
+</style>
+<style>
+#swarm-preview .transport{border-top:1px solid var(--line);background:var(--page);display:flex;align-items:center;gap:10px;padding:10px 14px;flex-wrap:wrap;font-size:12px}
+#swarm-preview .track-title{color:var(--dim);gap:6px}
+#swarm-preview .chapters{display:flex;align-items:center;gap:2px;flex:1}
+#swarm-preview .chapters button{flex:1;white-space:nowrap;padding:6px 4px;font-size:12px;color:var(--dim)}
+#swarm-preview .chapters [aria-current=step]{color:var(--ac);font-weight:600;background:var(--lav)}
+#swarm-preview #sw-play{background:var(--lav);color:var(--ac);gap:4px}
+#swarm-preview .page{padding:14px 16px;min-width:0}
+#swarm-preview .page>*+*{margin-top:12px}
+#swarm-preview .path{font-size:12px;color:var(--dim);gap:4px}
+#swarm-preview .path button{color:var(--ac);padding:3px}
+#swarm-preview .note{font-size:12.5px;padding:12px 13px;border-radius:10px;background:var(--soft);line-height:1.75}
+#swarm-preview .note p{margin-top:4px;color:var(--dim)}
+#swarm-preview .field{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:8px 0;font-size:12px}
+#swarm-preview .field+.field{border-top:1px solid var(--line)}
+#swarm-preview .field>span:first-child{color:var(--dim);flex:none}
+#swarm-preview .field>span:last-child{text-align:right}
+#swarm-preview .ledger{border:1px solid var(--line);padding:4px 12px;border-radius:11px}
+#swarm-preview .log{display:grid;grid-template-columns:50px auto 1fr;gap:10px;align-items:baseline;padding:7px 0;font-size:12px}
+#swarm-preview .log+.log{border-top:1px solid var(--line)}
+#swarm-preview .log .ic{align-self:center;color:var(--ac)}
+#swarm-preview .evidence{font:12px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-word}
+#swarm-preview .yes{color:var(--ok)}
+#swarm-preview .no{color:var(--err)}
+#swarm-preview .ruler,#swarm-preview .lane{display:grid;grid-template-columns:120px 1fr 65px;width:100%;align-items:center;gap:10px;padding:6px 4px;font-size:12px}
+#swarm-preview .lane .face{width:23px;height:23px}
+#swarm-preview .rail,#swarm-preview .ticks{display:flex;justify-content:space-between;position:relative}
+#swarm-preview .rail{height:15px;background:repeating-linear-gradient(to right,var(--line) 0,var(--line) 1px,transparent 1px,transparent 25%),var(--soft);border-radius:3px}
+#swarm-preview .rail i{position:absolute;height:100%;border-radius:3px;background:var(--ac)}
+#swarm-preview .rail .bad{background:var(--need)}
+#swarm-preview .rail .ok{background:var(--ok)}
+#swarm-preview .rail .idle{background:var(--edge);height:4px;top:5px}
+#swarm-preview .ruler .ticks{grid-column:2}
+#swarm-preview .lanes{margin:12px 0}
+#swarm-preview .chip{color:var(--dim);font-size:11px;background:var(--soft);border-radius:6px;padding:3px 7px}
+#swarm-preview .source{width:100%;justify-content:flex-start;text-align:left;padding:11px 9px;display:flex;gap:10px;border-bottom:1px solid var(--line);border-radius:0}
+#swarm-preview .source .state{margin-left:auto}
+#swarm-preview .source .ic{color:var(--ac)}
+#swarm-preview .page .section{margin-top:17px}
+#swarm-preview .paper{background:var(--wall);border:1px solid var(--line);padding:13px 15px;border-radius:11px}
+#swarm-preview .paper .row{margin-top:8px}
+#swarm-preview button[aria-pressed=true].mini{background:var(--solid);color:var(--on)}
+#swarm-preview .fresh{animation:sw-glow 1.5s ease-out}
+@keyframes sw-glow{0%{box-shadow:0 0 0 2px var(--ac)}100%{box-shadow:0 0 0 2px transparent}}
+@container swarm (max-width:875px){
+ #swarm-preview .shell{grid-template-columns:minmax(246px,34%) minmax(0,1fr)}
+ #swarm-preview .dock{display:none}
+ #swarm-preview .case.wide .shell,#swarm-preview .case.narrow .shell{grid-template-columns:minmax(0,1fr)}
+ #swarm-preview .thread{padding:14px 12px}
+ #swarm-preview .tabs{gap:0}
+ #swarm-preview .canvas{padding:10px}
+ #swarm-preview .bar{padding:5px}
+ #swarm-preview .node{gap:5px;padding:7px}
+ #swarm-preview .brief{padding:10px 9px}
+ #swarm-preview .face{width:26px;height:26px}
+ #swarm-preview .tabs button{padding:6px 7px}
+}
+@container swarm (min-width:706px) and (max-width:820px){
+ #swarm-preview .pile .face{width:20px;height:20px}
+ #swarm-preview .pile .face+.face{margin-left:-8px}
+ #swarm-preview .brief{gap:6px}
+}
+@container swarm (max-width:705px){
+ #swarm-preview .shell{grid-template-columns:1fr}
+ #swarm-preview .space{border-left:0}
+ #swarm-preview .talk{padding-bottom:7px}
+ #swarm-preview .thread{padding:10px 13px}
+ #swarm-preview .prompt{margin:0 0 10px auto}
+ #swarm-preview .author{margin-bottom:4px}
+ #swarm-preview .brief{margin:8px 0 0}
+ #swarm-preview .case:not(.narrow) #sw-recent,#swarm-preview .case:not(.narrow) .com-row:last-child{display:none}
+ #swarm-preview .case:not(.narrow) .composer{margin:0 10px;padding:0 4px;background:transparent;border:0;box-shadow:none}
+ #swarm-preview .transport{padding:9px;gap:6px}
+ #swarm-preview .chapters{flex-basis:100%;display:grid;grid-template-columns:repeat(4,1fr)}
+ #swarm-preview .ruler,#swarm-preview .lane{grid-template-columns:82px 1fr 50px;gap:5px;padding:6px 0;font-size:11px}
+ #swarm-preview .lane .meta{gap:4px}
+ #swarm-preview .page{padding:12px}
+ #swarm-preview .lane .state .ic,#swarm-preview .lane .state .wave{display:none}
+ #swarm-preview .tabs{gap:1px}
+ #swarm-preview .tabs button{padding:6px 5px;font-size:12px;gap:4px}
+ #swarm-preview .head{padding:10px}
+}
+@container wbmap (max-width:510px){
+ #swarm-preview .tree{padding-left:15px}
+ #swarm-preview .branch{gap:17px;grid-template-columns:minmax(120px,35%) minmax(0,1fr)}
+ #swarm-preview .node.boss{padding:7px;gap:5px}
+ #swarm-preview .node .face{width:26px;height:26px}
+ #swarm-preview .kids:after{left:-17px;width:6px}
+ #swarm-preview .kids.solo:after{width:17px}
+ #swarm-preview .node .age{display:none}
+ #swarm-preview .node .name{gap:4px}
+ #swarm-preview .node .copy small{font-size:11px}
+}
+@container wbmap (max-width:418px){
+ #swarm-preview .branch{display:flex;align-items:stretch;flex-direction:column;gap:6px}
+ #swarm-preview .branch:after{top:38px}
+ #swarm-preview .branch:last-child:before{bottom:calc(100% - 38px)}
+ #swarm-preview .node.boss{display:flex}
+ #swarm-preview .bossfoot{justify-content:flex-end}
+ #swarm-preview .kids{margin-left:18px}
+ #swarm-preview .kids:not(.solo):before{top:-6px}
+ #swarm-preview .kids:after{display:none}
+ #swarm-preview .age{display:none}
+ #swarm-preview .root{padding:8px}
+}
+#swarm-preview.still *,#swarm-preview.still *:after{animation:none!important}
+#swarm-preview .lane .meta{flex-wrap:nowrap}
+#swarm-preview .lane .wb{width:23px;height:23px}
+#swarm-preview .case.narrow .composer{width:calc(100% - 24px)}
+@container swarm (max-width:705px){
+ #swarm-preview .lane .meta{white-space:nowrap}
+ #swarm-preview .lane .wb{display:none}
+ #swarm-preview .lane .state{justify-content:flex-end}
+}
+@media(pointer:coarse){#swarm-preview button{min-height:44px}}
+</style>
+<script>
+(() => {
+  const app = document.getElementById('swarm-preview')
+  const find = s => app.querySelector(s)
+  const out = (key,html) => { find('#sw-'+key).innerHTML=html }
+  const paths = {
+    chat:'M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-6 4V5a1 1 0 0 1 1-1Z',
+    clock:'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9ZM12 7v5l3 2',
+    settings:'M4 7h7m4 0h5M4 17h3m4 0h9M11 4v6m-4 4v6',
+    panel:'M3 4h18v16H3zM9 4v16',workspace:'M3 4h18v16H3zM15 4v16m-7-5 3-3-3-3',
+    tree:'M9 3h6v5H9ZM2 16h6v5H2zm14 0h6v5h-6zM12 8v4M5 16v-4h14v4',
+    chart:'M3 3v18h18M7 7h6m-3 5h8m-4 5h6',files:'M5 2h9l5 5v15H5ZM14 2v6h5M9 12h6m-6 4h5',
+    bot:'M5 6h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2ZM12 6V2M9 12v2m6-2v2',
+    down:'m7 10 5 5 5-5',arrow:'m9 6 6 6-6 6',back:'m15 6-6 6 6 6',up:'M12 20V4M5 11l7-7 7 7',plus:'M4 12h16M12 4v16',
+    expand:'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',ok:'M4 12l5 5L20 6',wait:'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9ZM12 7v5l3 1',
+    play:'M7 4v16l13-8Z',pause:'M8 5v14m8-14v14',alert:'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9ZM12 7v6m0 3v.2',
+    send:'M5 12h14m-6-6 6 6-6 6',check:'M3 6h18v13H3ZM7 11l2 2-2 2m5 0h4'
+  }
+  const icon = key => '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="'+paths[key]+'"/></svg>'
+  app.querySelectorAll('[data-i]').forEach(x=>x.outerHTML=icon(x.dataset.i))
+  const b = (id,body,cls='',extra='') => '<button type="button" data-do="'+id+'" class="'+cls+'" '+extra+'>'+body+'</button>'
+  const field = (k,v) => '<div class="field"><span>'+k+'</span><span>'+v+'</span></div>'
+  const phases = ['分工','并行','待确认','发现问题','定向返工','总验收','留档']
+  const marks = ['00:00','02:16','04:12','05:41','06:23','07:58','09:40']
+  const offsets=[0,136,252,341,383,478,580]
+  const labels={plan:'待派发',watch:'统筹中',hold:'等回报',run:'执行中',check:'复核中',queue:'排队中',sent:'已交回',pass:'已通过',ask:'等你确认',fail:'未通过',redo:'返工中',partial:'缺实测',final:'已验收',verify:'总验收'}
+  const busy = k=>['run','redo','check','verify'].includes(k)
+  const needs = k=>['ask','fail','partial'].includes(k)
+  const accepted = k=>['pass','final'].includes(k)
+  const people = [
+    ['root','','WorldBase','主控','bot','WorldBase','整合四组结果并独立验收','主控保留共享类型、服务入口与集成测试的写权。所有人不得提交。','SPEC.md'],
+    ['m1','root','小橘','触发与交接','fox','WorldBase','安排触发器与本机交接','检查重启去重、任务回传和自循环保护。','report-m1.md'],
+    ['trigger','m1','芝麻','事件触发','panda','Codex','保证同一事件只唤醒一次','只改触发队列与用例。进程重启后，已消费事件不能再次触发。','bot-trigger-store.ts'],
+    ['handoff','m1','布丁','任务交接','chick','OpenCode','验证本机 Bot 间的任务回传','只改交接模块和测试。拦截自环与超限转发。','bot-handoffs.ts'],
+    ['m2','root','团子','记忆与权限','cat','WorldBase','安排记忆与能力请求','确认跨 Bot 隔离。需要用户确认的请求不得自动授权。','report-m2.md'],
+    ['memory','m2','奶糖','记忆检索','koala','WorldBase','核对记忆范围和检索降级','只改记忆模块。禁用向量服务后仍能按关键词检索。','bot-memory.ts'],
+    ['request','m2','海苔','能力申请','penguin','Codex','检查能力申请流程','只改能力请求模块和测试。被拒绝的请求不能修改设置。','bot-capability-requests.ts'],
+    ['m3','root','云朵','工作区与验收','bunny','WorldBase','安排目录与验收检查','核对路径边界和检查失败的处理方式，报告未验证的范围。','report-m3.md'],
+    ['accept','m3','豆包','验收规则','tiger','OpenCode','验证五类验收规则','文件、文本、JSON、命令和 HTTP 检查均要覆盖反例。','bot-acceptance.ts'],
+    ['folder','m3','糯米','目录边界','frog','Claude Code','验证额外目录只读访问','仅用获准的测试材料。拒绝后改用内置样例，不再申请。','bot-extra-folders.ts'],
+    ['m4','root','栗子','界面与交互','owl','WorldBase','亲自实现 Bot 设置和确认卡','相关界面共用同一套组件。由负责人直接处理，保持一人写入。','BotSettingsDialog.vue']
+  ].map(([id,parent,name,role,face,engine,goal,scope,file],i)=>({id,parent,name,role,face,engine,goal,scope,file,i}))
+  const who = id=>people.find(a=>a.id===id)
+  const kids = id=>people.filter(a=>a.parent===id)
+  const groups = kids('root')
+  const base = {step:1,panel:'tree',sel:'',size:'both',decision:'',focus:false,extra:false}
+  const s = {...base}
+  let timer, playing=false
+  const settings={fresh:true,signals:true}
+  function agentState(a,t=s.step) {
+    let [k,action] = !t ? ['plan',a.goal] : [...events[a.id][t-1]]
+    if (s.decision==='sample'&&t>=3) {
+      if(a.id==='folder') [k,action]=['partial','内置样例通过，目录未实测']
+      if(a.id==='m3'&&t>=4) [k,action]=['partial','还缺目录实测']
+      if(a.id==='root'&&t===6) [k,action]=['partial','保留目录验证缺口']
+    }
+    if(s.extra&&a.id==='trigger'&&t===4) action='补测重启两次后的去重行为'
+    return {k,action}
+  }
+  const events={
+    root:[['watch','四组已派发，等待首批回报'],['watch','已转交 1 个目录权限请求'],['watch','确认触发组的失败样例'],['watch','跟进触发组，其余三组保留'],['verify','复跑跨组集成用例'],['final','证据已保留，未提交']],
+    m1:[['hold','等待两项回报'],['hold','已收到交接结果'],['check','复现实例并退回'],['hold','等芝麻交回第 2 版'],['pass','新版已复核'],['pass','重启用例通过']],
+    trigger:[['run','写入触发队列的去重逻辑'],['run','测试队列重启恢复'],['fail','重启后同一事件投递 2 次'],['redo','修复已消费事件恢复逻辑'],['pass','重启后仅投递 1 次'],['pass','第 2 版验收通过']],
+    handoff:[['run','运行交接测试 · 18 / 27'],['sent','27 项自测已交回'],['pass','交接保护通过'],['pass','不受返工影响'],['pass','保留第 1 版'],['pass','交接检查通过']],
+    m2:[['hold','等待记忆检查'],['check','复查权限边界'],['pass','已提交组报告'],['pass','结果保留'],['pass','结果保留'],['pass','确认无越权']],
+    memory:[['run','核对两个 Bot 的记忆隔离'],['sent','隔离用例已交回'],['pass','隔离检查通过'],['pass','结果保留'],['pass','结果保留'],['pass','检索用例通过']],
+    request:[['sent','已交回拒绝授权用例'],['sent','等待组长复核'],['pass','拒绝时设置未变'],['pass','结果保留'],['pass','结果保留'],['pass','权限检查通过']],
+    m3:[['hold','等候执行名额'],['hold','已上报权限请求'],['check','检查目录边界'],['pass','已提交组报告'],['pass','结果保留'],['pass','只读验证通过']],
+    accept:[['queue','等待空闲名额 · 第 1 位'],['run','检查超时与失败分支'],['sent','5 类规则已交回'],['pass','5 类检查通过'],['pass','结果保留'],['pass','验收规则通过']],
+    folder:[['queue','等待空闲名额 · 第 2 位'],['ask','需读取 1 份目录测试文件'],['sent','已核对目录只读样例'],['pass','写入被拦截'],['pass','结果保留'],['pass','真实目录只读通过']],
+    m4:[['run','修改 Bot 设置页'],['run','检查确认弹窗'],['sent','已交回界面改动'],['pass','主控复核通过'],['pass','结果保留'],['pass','界面检查通过']]
+  }
+  const wave='<span class="wave" aria-hidden="true"><i></i><i></i><i></i></span>'
+  function badge(k){
+    let variant=busy(k)?'on':needs(k)?'bad':accepted(k)?'ok':''
+    let pic=busy(k)?wave:icon(needs(k)?'alert':accepted(k)?'ok':k==='sent'?'send':'wait')
+    return '<span class="state '+variant+'">'+pic+labels[k]+'</span>'
+  }
+  function face(a){
+    return !a.parent?'<span class="wb">'+icon('bot')+'</span>':'<span class="face" aria-hidden="true" style="--hue:hsl('+(a.i*61+145)%360+' 69% 57%)"><svg viewBox="0 0 24 24"><use href="#sw-face-'+a.face+'"/></svg></span>'
+  }
+  function stageCount(){return groups.filter(a=>accepted(agentState(a).k)).length}
+  function nBusy(){return people.filter(a=>busy(agentState(a).k)).length}
+  function nWaiting(){return people.filter(a=>agentState(a).k==='queue').length}
+  const sample=()=>s.decision==='sample'&&s.step>=3
+  const clock=i=>'<time>'+marks[i]+'</time>'
+  function whoBtn(a){
+    const {k,action}=agentState(a)
+    const boss=a.parent==='root'
+    const top=a.id==='root'
+    const cls=top?'root':'node '+(boss?'boss':'kid')
+    const focus=s.focus&&!needs(k)&& !kids(a.id).some(c=>needs(agentState(c).k))&&!top
+    const name=top?'WorldBase · 主控':a.name
+    const detail=boss?a.role:action
+    const age=busy(k)?ago(a)+' 秒前':''
+    const tag=top?'':boss?'组长':a.engine
+    const main=face(a)+'<span class="copy"><span class="name"><b>'+name+'</b><em>'+tag+'</em></span><small>'+detail+'</small></span>'
+    const waitingFor={m1:['','带 2 位','等芝麻','','等芝麻'],m2:['','等奶糖'],m3:['','等名额','等授权']}
+    const context=waitingFor[a.id]?.[s.step]||(kids(a.id).length? '带 2 位':'亲自做')
+    const status=boss?'<span class="bossfoot">'+badge(k)+'<span class="quiet">'+context+'</span></span>':
+      '<span class="stamp">'+badge(k)+(age&&settings.fresh?'<span class="age"><br>'+age+'</span>':'')+'</span>'
+    return b('person:'+a.id,main+status,cls+(focus?' muted':''),'data-state="'+k+'"')
+  }
+  const head=(title,extra='')=>'<div class="head"><h3>'+title+'</h3>'+extra+'</div>'
+  function tree(){
+    const t=s.step
+    const count=t===0?'主控 1 · 组长 4 · 执行者 6':nBusy()+' 位忙碌'+(nWaiting()?' · '+nWaiting()+' 位排队':'')+' · '+stageCount()+'/4 组通过'
+    let flags = t===2?'待你确认 1':t===3?'未通过 1':sample()?'有缺口':''
+    return head('分级协作 · 11 位','<span class="meta">'+count+'</span>'+(flags?b('focus',s.focus?'显示全员':flags,'mini push','aria-pressed="'+s.focus+'"'):b('spec','分工说明','link push'))) +
+      '<div class="canvas">'+whoBtn(who('root'))+'<div class="tree">'+groups.map(g=>{
+        const sub=kids(g.id)
+        return '<div class="branch">'+whoBtn(g)+'<div class="kids'+(sub.length?'':' solo')+'">'+(sub.length?sub.map(whoBtn).join(''):b('person:m4',icon('files')+'<span class="copy"><b>Bot 设置与确认卡</b><small>'+agentState(g).action+'</small></span>'+icon('arrow')))+'</div></div>'
+      }).join('')+'</div></div>'
+  }
+  const note=(title,msg)=>'<div class="note"><b>'+title+'</b><p>'+msg+'</p></div>'
+  const led=body=>'<div class="ledger">'+body+'</div>'
+  const section=(title,body)=>'<h3 class="section">'+title+'</h3>'+body
+  const link=(id,text)=>b(id,text,'link')
+  const whoLink=a=>b('person:'+a.id,face(a)+a.name,'secondary')
+  const page=body=>'<div class="page">'+body+'</div>'
+  const row=body=>'<div class="row">'+body+'</div>'
+  const back=label=>link('back',icon('back')+label)
+  const logLine=(t,msg,i='ok')=>'<div class="log">'+clock(t)+icon(i)+'<span>'+msg+'</span></div>'
+  const decision=()=>sample()?'拒绝目录读取 · 只测内置样例':s.decision==='allow'?'仅本次只读 · 1 个文件':'回放预设 · 仅本次只读'
+  const caption={tree:'子智能体',time:'时间线',proof:'产物',spec:'分工说明',tray:'动态',prompt:'补充要求'}
+  function receipt(a){
+    if (s.step<3) return ''
+    if (a.id==='m1'||a.id==='trigger') {
+      const r1='<div class="paper"><b class="no">第 1 版 · 小橘退回</b><p class="evidence">restart · event-08<br>预期投递 1 次　实际投递 2 次</p><small>队列重启时重新投递了已消费的事件。</small></div>'
+      const r2=s.step<4?'':'<div class="paper"><b class="'+(s.step>=5?'yes':'')+'">第 2 版 · '+(s.step>=5?'小橘复核通过':'芝麻返工中')+'</b><p class="evidence">restart · event-08<br>'+(s.step>=5?'预期投递 1 次　实际投递 1 次':'保留消费标记，再重放相同输入')+(s.extra?'<br>连续重启两次 · '+(s.step>=5?'通过':'已追加'):'')+'</p></div>'
+      return section('触发用例 · bot-trigger-store.ts',r1+r2)
+    }
+    if (a.id==='m3'||a.id==='folder') return section('只读边界',note(decision(),sample()?'内置样例通过。指定目录中的文件没有读取，真实路径的结果未知。':'仅打开 fixtures/bot/sample.json，写入请求被拦截，授权已到期。'))
+    if(a.id==='root'&&s.step===6) return section('最终检查',note(sample()?'保留缺口':'集成通过','触发 → 交接 → 界面回执，重启后只交付一次。'+(sample()?'缺目录实测。':'已核对目录只读边界。')+' 工作区未提交。'))
+    return ''
+  }
+  function details(a){
+    const {k,action}=agentState(a)
+    const parent=who(a.parent),sub=kids(a.id)
+    const trail=(!parent?'':(parent.parent?link('person:root','WorldBase')+icon('arrow'):'')+link('person:'+parent.id,parent.name)+icon('arrow'))+'<b>'+a.name+'</b>'
+    const history=Array.from({length:s.step},(_,i)=>{
+      const st=agentState(a,i+1)
+      let more=''
+      if (i===2&&a.id==='folder') more=logLine(3,decision(),'alert')
+      if (i===3&&a.id==='trigger'&&s.extra) more=logLine(4,'小橘已转达补充要求 · 连续重启两次','send')
+      return more+logLine(i+1,st.action,needs(st.k)?'alert':accepted(st.k)?'ok':busy(st.k)?'check':'wait')
+    }).join('')
+    let controls=''
+    if (s.step===2&&['m3','folder','root'].includes(a.id)) controls=choice()
+    if (s.step===3&&['m1','trigger'].includes(a.id)) controls=b('retry','只让芝麻返工','primary')
+    if (s.step===4&&['m1','trigger'].includes(a.id)&&!s.extra) controls=b('extra','补测连续重启两次','secondary')
+    const whoChecks=!parent?'WorldBase 独立复测':a.parent==='root'?'WorldBase · 总验收':parent.name+' · 组内复核'
+    return head(a.role,back('返回'+caption[s.panel]))+page(
+      '<div class="path">'+trail+'</div>'+
+      row(face(a)+'<h2>'+a.name+'</h2><span class="chip">'+a.engine+'</span>'+badge(k))+
+      note(action,a.goal+'。'+a.scope)+
+      led(field(s.step===0?'计划产物':'关联文件',a.file)+field('验收人',whoChecks)+field('执行编号',s.step?'WB-19 / '+a.id+' · 第 '+((a.id==='trigger'&&s.step>=4)?2:1)+' 次':'待分派'))+
+      (s.extra&&a.id==='trigger'&&s.step<4?note('已追加要求','连续重启两次，仍只能投递一次。'):'')+
+      (sub.length?section('直接下级',row(sub.map(whoLink).join(''))):'')+
+      receipt(a)+(controls?row(controls):'')+
+      section('工作记录',led(logLine(0,a.goal,'tree')+history)))
+  }
+  const mark=secs=>[Math.floor(secs/60),secs%60].map(v=>String(v).padStart(2,'0')).join(':')
+  const ago=a=>[4,7,3,11,5][(a.i+s.step-1)%5]
+  function timeView(){
+    const t=s.step
+    if(!t)return head('时间线')+page(note('分工待确认','开始协作后，将按同一时间轴展现每位成员的动作。')+b('step:1','开始协作','primary'))
+    const c=offsets[t]
+    const history={root:[[0,14],[170,177],[444,546]],m1:[[16,33],[277,348],[425,441]],trigger:[[78,274],[352,421]],handoff:[[98,170]],m2:[[16,38],[225,272]],memory:[[41,179]],request:[[38,77]],m3:[[41,55],[322,363]],accept:[[179,287]],folder:[[287,319]],m4:[[55,261]]}
+    const issues={trigger:[[274,352]],folder:[[204,287]]}
+    const segment=(from,to,cls)=>from>=c?'':'<i class="'+cls+'" style="left:'+100*from/c+'%;width:'+100*(Math.min(c,to)-from)/c+'%"></i>'
+    const lanes=people.map(a=>{
+      const {k}=agentState(a)
+      const points=history[a.id]
+      const intervals=points.map(([x,y])=>segment(x,y,'')).join('')+(issues[a.id]||[]).map(([x,y])=>segment(x,y,'bad')).join('')
+      return b('person:'+a.id,'<span class="meta">'+face(a)+a.name+'</span><span class="rail">'+segment(14,c,'idle')+intervals+'</span>'+badge(k),'lane')
+    }).join('')
+    return head('时间线','<span class="meta">从派发到 '+marks[t]+'</span>')+page(
+      '<div class="row"><small style="color:var(--ac)">▰ 执行与复核</small><small style="color:var(--need)">▰ 等待决定或返工</small><small>― 无执行动作</small></div>'+
+      '<div class="lanes"><div class="ruler"><div class="ticks">'+[0,Math.floor(c/2),c].map(x=>'<time>'+mark(x)+'</time>').join('')+'</div></div>'+lanes+'</div>'+
+      (t>=3?note('05:41 · 同一事件投递两次','小橘复现问题，交接任务保留。'+(t>=5?'第 2 版已通过复测。':''))+link('person:trigger','查看触发器的两次投递 '+icon('arrow')):link('person:root','查看主控记录 '+icon('arrow'))))
+  }
+  function proof(){
+    const entry=a=>{
+      const {k,action}=agentState(a)
+      const file=a.file+(a.id==='trigger'&&s.step>=4?' · v2':'')
+      return b('person:'+a.id,icon('files')+'<span class="copy"><b>'+file+'</b><small>'+a.name+' · '+action+'</small></span>'+badge(k)+icon('arrow'),'source')
+    }
+    const leaves=people.filter(a=>kids(a.id).length===0)
+    return head('产物与验收','<span class="meta">已通过 '+stageCount()+'/4 组</span>')+page(
+      (s.step>=3?note(s.step<5?'触发组 · 第 1 版有重复投递':'触发组 · 第 2 版通过复测','重启一次，期望投递一次。'+(s.step>=5?'第 1 版投递了 2 次，第 2 版为 1 次。':'第 1 版投递了 2 次。'))+link('person:trigger','查看输入、退回理由和版本 '+icon('arrow')):'')+
+      (sample()?note('未验证 · 指定目录','用户拒绝读取样例，内置样例通过。'):'')+
+      section(s.step?'相关文件':'计划文件','<div>'+leaves.map(entry).join('')+'</div>')+section('组报告与任务书','<div>'+groups.filter(g=>g.id!=='m4').concat(who('root')).map(entry).join('')+'</div>'))
+  }
+  function spec(){
+    return head('本次协作设置',back('返回分工'))+page(
+      note('分级协作 · 先分工，逐级验收','WorldBase 负责跨组集成，组长分配组内工作、复测和退回。执行者只向自己的组长交回结果。')+
+      led(field('参与者','主控 1 位 · 组长 4 位 · 执行者 6 位')+
+          field('同时执行','最多 4 位，含最多 2 个本机 CLI')+field('可用执行器','WorldBase · Codex · OpenCode · Claude Code')+
+          field('工作范围','独立副本内修改，不提交，不推送')+field('额外目录',s.step<2?'未授权':s.step===2?'待确认':decision()))+
+      section('组长与验收条件','<div>'+groups.map(g=>b('person:'+g.id,face(g)+'<span class="copy"><b>'+g.name+' · '+g.role+'</b><small>'+g.scope+'</small></span>'+icon('arrow'),'source')).join('')+'</div>')+
+      (s.step===0?b('step:1','按分工开始','primary'):link('tree','查看全部成员 '+icon('arrow'))))
+  }
+  function choice(){
+    return '<div class="alert"><b>糯米申请读取 1 个文件</b><p>云朵已转交。只将测试文件 fixtures/bot/sample.json 交给 Claude Code，内容可能发送给模型服务。仅此次有效。</p>'+
+      row(b('allow','本次只读','primary')+b('sample','拒绝，用内置样例','secondary'))+'</div>'
+  }
+  function tray(){
+    return head('动态',back('返回分工'))+page(
+      note('Bot 自主能力升级 · 1 个主任务',s.step===2?'有一项需要你决定。其他分组继续执行。':sample()?'本次保留一个未验证项。':'无需你处理。组内返工由组长跟进。')+
+      (s.step===2?choice():'')+
+      (s.step>=3?led(logLine(2,'糯米 → 云朵 → WorldBase · 请求一次只读','alert')+logLine(3,decision(),'ok')+logLine(3,'小橘退回触发器的第 1 版','alert')+(s.step>=5?logLine(5,'小橘已复核第 2 版'):'')+(s.step===6?logLine(6,sample()?'目录实测保留缺口':'主控已完成总验收'):'')):'')+
+      row(link('tree','查看全部成员 '+icon('arrow'))+(s.step>=2?link('person:folder','查看目录检查 '+icon('arrow')):'')) )
+  }
+  function prompt(){
+    return head('补充要求',back('返回分工'))+page(
+      note('给触发组 · 小橘','“再测连续重启两次，只能投递一次。”')+
+      led(field('作用范围','小橘 → 芝麻，其他组不受影响')+field('当前状态',s.extra?(s.step>=5?'已补测通过':'组长已转达'):s.step>=5?'已经验收，回放中仅可查看':'未追加'))+
+      (!s.extra&&s.step<5?b('extra','追加到触发组','primary'):link('person:trigger','查看芝麻的工作记录 '+icon('arrow'))))
+  }
+  function brief(){
+    const t=s.step
+    const excerpt=[
+      '我拆成了四组。界面组长亲自做，其余每组再带两位。共享文件由我整合，先不提交。',
+      '四组都已接单。现在 4 位在执行，2 位排队。组长等回报时会让出执行名额。',
+      '目录边界还差一次实测，需要你决定是否提供样例。其余组继续。',
+      '小橘复现了重复投递。交接部分已经通过，只退回芝麻负责的触发器。',
+      '只有芝麻在返工。失败用例已保留，交回后小橘会用同一输入复测。',
+      '第 2 版已通过组内复测。我正在整合四组结果，复跑触发到界面回执的完整流程。',
+      sample()?'3 组通过。重复投递已修复，指定目录没有实测。改动保留在工作区，未提交。':'4 组通过。重启后只投递一次，目录只读边界和跨组交接都已验证。工作区未提交。'
+    ]
+    out('summary',excerpt[t])
+    const count=stageCount()
+    const status=t===0?'主控 1 · 组长 4 · 执行 6':t===6?(sample()?'3 组通过 · 1 组缺实测':'4 组通过 · 证据已保留'):nBusy()+' 位忙碌 · '+count+'/4 组通过'
+    out('brief',b('tree','<span><b>分级协作 · 11 位</b><small>'+status+'</small></span><span class="pile">'+groups.map(face).join('')+icon('arrow')+'</span>'+
+      '<span class="line">'+groups.map(g=>'<i class="'+(accepted(agentState(g).k)?'ok':busy(agentState(g).k)||kids(g.id).some(a=>busy(agentState(a).k))?'busy':'')+'"></i>').join('')+'</span>','brief'))
+    out('decision',[
+      b('step:1','按分工开始','primary'),
+      link('time','查看并行时间线 '+icon('arrow')),
+      choice(),
+      row(b('retry','只让芝麻返工','primary')+link('person:trigger','看失败用例')),
+      s.extra?link('person:trigger',icon('ok')+' 已转达连续重启检查'):link('extra',icon('plus')+' 补测连续重启两次'),
+      link('person:trigger','复核两版结果 '+icon('arrow')),
+      link('proof','查看产物与验收 '+icon('arrow'))
+    ][t])
+    const recent=[['root'],['trigger','m4','handoff'],['folder'],['trigger','folder'],['trigger','m2'],['root','m1'],['root','m3']][t]
+    out('recent','<div class="sub">'+(t===0?'总要求':'最近动态')+'</div>'+recent.map(id=>{
+      const a=who(id)
+      const msg=id==='folder'&&t===3?decision():agentState(a).action
+      const delta=busy(agentState(a).k)?ago(a):[0,0,0,30,42,37,102][t]
+      const stamp=recent[0]===id&&!busy(agentState(a).k)?marks[t]:mark(offsets[t]-delta)
+      return b('person:'+id,'<time>'+stamp+'</time><span>'+a.name+' · '+msg+'</span>','news')
+    }).join('')+(t===2?'':link('tray','全部动态 '+icon('arrow'))))
+    out('notice',t===2?'1':'')
+  }
+  function render(){
+    const t=s.step
+    find('.case').className='case '+s.size
+    app.classList.toggle('still',!settings.signals)
+    app.querySelectorAll('.tabs button:not(.push)').forEach(el=>el.setAttribute('aria-pressed',String(s.panel===el.dataset.do)))
+    brief()
+    const view={tree,time:timeView,proof,spec,tray,prompt}
+    out('view',s.sel?details(who(s.sel)):view[s.panel]())
+    out('clock',marks[t])
+    out('play',icon(playing?'pause':'play')+(playing?'暂停':t===2?'处理请求':t===6?'重播':'播放'))
+    out('chapters',phases.map((label,i)=>b('step:'+i,label,'',t===i?'aria-current="step"':'')).join(''))
+  }
+  function display(panel){
+    s.panel=panel
+    s.sel=''
+    s.focus=false
+    if(s.size==='narrow')s.size='both'
+  }
+  function move(t){
+    s.step=t
+    if(t<=2)s.decision=''
+    if(t>=3&&!s.decision)s.decision='preset'
+    if(t===0)s.extra=false
+    s.focus=false
+    s.sel=''
+    if(!['proof','time','tree'].includes(s.panel))s.panel='tree'
+    if(t===2&&s.size==='wide')s.size='both'
+  }
+  function stop(){
+    clearTimeout(timer)
+    playing=false
+  }
+  function schedule(){
+    if(s.step===2||s.step===6){stop();return}
+    playing=true
+    timer=setTimeout(()=>{move(s.step+1);schedule();render();save()},4100)
+  }
+  function save(){
+    const modelContent={phase:phases[s.step],panel:caption[s.panel],selected:who(s.sel)?.name||'',directory:s.step>2?decision():'',extraCheck:s.extra}
+    window.openai?.setWidgetState?.({modelContent,privateContent:{...s}})?.catch(()=>{})
+  }
+  function restore(state){
+    const p=state?.privateContent
+    if(!p||typeof p!=='object')return
+    const pick=(key,valid)=>valid.includes(p[key])?p[key]:base[key]
+    const t=pick('step',phases.map((_,i)=>i))
+    Object.assign(s,base,{step:t,panel:pick('panel',Object.keys(caption)),size:pick('size',['both','narrow','wide']),sel:pick('sel',people.map(a=>a.id)),decision:t<=2?'':pick('decision',['sample','allow','preset'])||'preset',focus:p.focus===true,extra:p.extra===true})
+  }
+  app.addEventListener('click',e=>{
+    const target=e.target.closest('button[data-do]')
+    if(!target)return
+    const [cmd,id]=target.dataset.do.split(':')
+    const wasPlaying=playing
+    stop()
+    if(Object.hasOwn(caption,cmd))display(cmd)
+    if(cmd==='back'){if(s.sel)s.sel='';else display('tree')}
+    if(cmd==='person'){
+      if(s.size==='narrow')s.size='both'
+      s.sel=id
+    }
+    if(cmd==='chat')s.size='narrow'
+    if(cmd==='show')s.size=s.size==='narrow'?'both':'narrow'
+    if(cmd==='wide')s.size=s.size==='wide'?'both':'wide'
+    if(cmd==='focus')s.focus=!s.focus
+    if(cmd==='step')move(Number(id))
+    if(cmd==='retry'){move(4);display('tree')}
+    if(cmd==='extra'){s.extra=true;display('tree');s.sel='trigger'}
+    if(cmd==='sample'||cmd==='allow'){s.decision=cmd;move(3);display('tree')}
+    if(cmd==='play'&&!wasPlaying){
+      if(s.step===2){display('tree');s.size='both';s.focus=true}
+      else{if(s.step===6)move(0);display('tree');schedule()}
+    }
+    render()
+    save()
+  })
+  restore(window.openai?.widgetState)
+  window.addEventListener('openai:set_globals',e=>{
+    const globals=e.detail?.globals
+    if(globals&&'widgetState' in globals){
+      restore(globals.widgetState)
+      render()
+    }
+  })
+  render()
+  if(globalThis.Tweak){
+    const tweaks=new globalThis.Tweak({container:app,onChange:render})
+    tweaks.addToggle(settings,'signals',{label:'执行中动效'})
+    tweaks.addToggle(settings,'fresh',{label:'显示最近心跳'})
+  }
+})()
+</script>
+<!-- demo:end -->
+</main>
+</body>
+</html>

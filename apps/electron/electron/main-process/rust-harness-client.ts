@@ -273,6 +273,7 @@ export type RustCustomToolDefinition = Omit<RustCustomToolRegistration, 'handler
 type NativeGroupToolFactory = (streamId: string, signal: AbortSignal) => RustCustomToolRegistration[]
 
 export interface RustChatOptions {
+  localTeam?: import('../../src/main/teams/local.js').TeamExecutor
   subagents?: SubagentOptions
   subagentTools?: (streamId: string, signal: AbortSignal) => RustCustomToolRegistration[]
   providerId?: string
@@ -467,6 +468,7 @@ export class RustHarnessClient {
     conversationId: string
     signal?: AbortSignal
     sideChat?: boolean
+    localTeam?: RustChatOptions['localTeam']
     /** Only direct chat has a Rust-side mode to synchronize. */
     authSync?: Promise<void>
     runInContext: ReturnType<typeof AsyncLocalStorage.snapshot>
@@ -1111,6 +1113,7 @@ export class RustHarnessClient {
         conversationId: options.hostConversationId,
         signal: options.abortSignal,
         sideChat: options.sideChat,
+        localTeam: !options.sideChat && options.subagents?.mode === 'team' ? options.localTeam : undefined,
         authSync: options.approvalIntent !== undefined ? Promise.resolve() : undefined,
         runInContext: AsyncLocalStorage.snapshot()
       })
@@ -1146,10 +1149,17 @@ export class RustHarnessClient {
       const enableThinking = options?.enableThinking
       const reasoningEffort = enableThinking === false ? undefined : options?.reasoningEffort
       const authMode = this.sessionAuthModes.get(sessionId) ?? 'strict'
+      this.sessionHostContexts.get(sessionId)?.localTeam?.setAuthMode?.(authMode)
       const streamId = await this.openStream(sessionId, 'chat.send', {
         conversationId,
         text,
         subagents: options?.subagents,
+        ...(this.sessionHostContexts.get(sessionId)?.localTeam ? {
+          subagentExecutors: options?.localTeam?.executors,
+          subagentRequestedExecutors: options?.localTeam?.requested,
+          subagentDemoCount: options?.localTeam?.demoCount,
+          subagentProposals: options?.localTeam?.proposals
+        } : {}),
         ...(options?.sideChat ? { sideChatHistory: normalizeSyncMessages(options.history ?? []) } : {}),
         ...(options?.hostConversationId && options.approvalIntent !== undefined
           ? { authMode, approvalIntent: options.approvalIntent }
@@ -1263,6 +1273,7 @@ export class RustHarnessClient {
     const next = normalizeAuthMode(authMode, this.nativeGroups.has(sessionId))
     this.sessionAuthModes.set(sessionId, next)
     const context = this.sessionHostContexts.get(sessionId)
+    context?.localTeam?.setAuthMode?.(next)
     const streamId = this.sessionToStream.get(sessionId)
     if (!streamId || !context?.authSync) return
     // Serialize changes per run, skipping superseded modes before dispatch.
@@ -2307,6 +2318,14 @@ export class RustHarnessClient {
       if (signal) request.signal = signal
       const execute = () => {
         if (request.signal?.aborted) throw new Error(USER_ABORT_MESSAGE)
+        if (requestKind === 'subagent.prepare' || requestKind === 'subagent.run') {
+          const child = this.subagents.get(frame.streamId)
+          if (!context?.localTeam || !child || this.nativeGroups.has(sessionId) || child.sessionId !== sessionId ||
+              subagentRoot(frame.streamId) !== this.sessionToStream.get(sessionId) || this.stopRequested.has(sessionId)) {
+            throw new Error('Local delegation is not available for this task.')
+          }
+          return context.localTeam.handle(requestKind, frame.streamId, request.payload, child.signal)
+        }
         // A document draft can be generated in a side chat. Its optional
         // preview must not open or retarget the main conversation's panel.
         if (context?.sideChat && request.requestKind === 'document.draftStaged') return { success: false }

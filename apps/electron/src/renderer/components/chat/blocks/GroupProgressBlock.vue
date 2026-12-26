@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ChatMessageBlock } from '../types'
-import { formatProgressEntry } from '../progress-i18n'
+import { toolProgress } from '../tool-presentation'
 import ExecutionDisclosure from './ExecutionDisclosure.vue'
 
 const props = defineProps<{
@@ -51,20 +51,32 @@ function getProgressPercent (item: typeof snapshot.value.items[number]): number 
 function getRecentProgressText (item: typeof snapshot.value.items[number]): string {
   const steps = item.progress.slice(-2)
   return steps
-    .map(step => formatProgressEntry(step, t, t('chatUi.progressColonSeparator')))
+    .map(step => {
+      const { stage, detail } = toolProgress(step, t)
+      return [stage, detail].filter(Boolean).join(t('chatUi.progressColonSeparator'))
+    })
     .join(t('chatUi.progressSlashSeparator'))
 }
 
 function getItemProgressText (item: typeof snapshot.value.items[number]): string {
-  return formatProgressEntry(item, t, t('chatUi.progressDotSeparator'))
+  const { stage, detail } = toolProgress(item, t)
+  return [stage, detail].filter(Boolean).join(t('chatUi.progressDotSeparator'))
 }
 
 const summaryText = computed(() => {
+  const { runningCount, queuedCount, completedCount, failedCount } = snapshot.value
   return [
-    t('chatUi.groupCounterRunning', { count: snapshot.value.runningCount }),
-    t('chatUi.groupCounterQueued', { count: snapshot.value.queuedCount }),
-    t('chatUi.groupCounterFailed', { count: snapshot.value.failedCount })
-  ].join(t('chatUi.progressSlashSeparator'))
+    runningCount && t('chatUi.groupCounterRunning', { count: runningCount }),
+    queuedCount && t('chatUi.groupCounterQueued', { count: queuedCount }),
+    completedCount && t('chatUi.groupCounterCompleted', { count: completedCount }),
+    failedCount && t('chatUi.groupCounterFailed', { count: failedCount })
+  ].filter(Boolean).join(t('chatUi.progressSlashSeparator'))
+})
+const hint = computed(() => {
+  const state = snapshot.value.status
+  if (state === 'completed') return ''
+  const member = snapshot.value.items.find(item => item.status === state)
+  return member && [member.agentName, getItemProgressText(member)].filter(Boolean).join(' · ')
 })
 </script>
 
@@ -72,7 +84,8 @@ const summaryText = computed(() => {
   <ExecutionDisclosure
     :title="$t('chatUi.groupProgressLabel')"
     :meta="getSummaryStatusLabel(snapshot.status)"
-    :detail="`${snapshot.groupName} · ${summaryText}`"
+    :detail="[snapshot.groupName, summaryText].filter(Boolean).join(' · ')"
+    :hint="hint"
     :status="snapshot.status === 'failed' ? 'failed' : snapshot.status === 'running' ? 'running' : 'completed'"
   >
     <section class="group-progress-card">

@@ -372,6 +372,97 @@ async fn application_management_rpcs_round_trip() {
 }
 
 #[tokio::test]
+async fn available_application_list_filters_actions_without_changing_the_management_list() {
+    let (hub, workspace) = setup();
+    let registry = &hub.application_registry;
+    let mut app = app_record("test.echo", "echo.say", CapabilityRisk::WriteReversible);
+    for id in ["private.read", "offline"] {
+        let mut action = app.capabilities[0].clone();
+        action.capability_id = id.into();
+        if id == "offline" {
+            action.availability = CapabilityAvailability::Unavailable;
+        }
+        app.capabilities.push(action);
+    }
+    registry.register(app, Arc::new(EchoProvider)).unwrap();
+    register_app(&hub, "test.disabled", "read", CapabilityRisk::Read);
+    registry.set_enabled("test.disabled", false).unwrap();
+    register_app(&hub, "test.denied", "read", CapabilityRisk::Read);
+    for (app_id, pattern, mode) in [
+        ("test.echo", "echo.say", "ask"),
+        ("test.echo", "private.*", "deny"),
+        ("test.denied", "*", "deny"),
+    ] {
+        call(
+            &hub,
+            method::APPLICATION_GRANTS_SAVE,
+            json!({"appId": app_id, "capabilityPattern": pattern, "mode": mode}),
+        )
+        .await
+        .unwrap();
+    }
+    let listed = call(
+        &hub,
+        method::APPLICATION_LIST,
+        json!({"availableOnly": true, "source": "test"}),
+    )
+    .await
+    .unwrap();
+    let apps = listed["applications"].as_array().unwrap();
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0]["appId"], "test.echo");
+    assert_eq!(apps[0]["capabilities"].as_array().unwrap().len(), 1);
+    assert_eq!(apps[0]["capabilities"][0]["capabilityId"], "echo.say");
+
+    let full = call(&hub, method::APPLICATION_LIST, json!({"source": "test"}))
+        .await
+        .unwrap();
+    let apps = full["applications"].as_array().unwrap();
+    assert_eq!(apps.len(), 3);
+    let echo = apps.iter().find(|app| app["appId"] == "test.echo").unwrap();
+    assert_eq!(echo["capabilities"].as_array().unwrap().len(), 3);
+    let _ = std::fs::remove_dir_all(workspace);
+}
+
+#[tokio::test]
+async fn available_application_list_uses_the_negotiated_host_and_live_providers() {
+    let (hub, workspace) = setup();
+    let registry = &hub.application_registry;
+    // This live managed provider has no on-disk manifest. A project scan
+    // would remove it and discard active capabilities in other runs.
+    let mut app = app_record("test.mobile", "lookup", CapabilityRisk::Read);
+    app.runtime_kind = RuntimeKind::ManagedProject;
+    app.platforms = vec!["mobile".into()];
+    registry.register(app, Arc::new(EchoProvider)).unwrap();
+    registry.set_enabled("test.mobile", true).unwrap();
+    let mut desktop = app_record("test.desktop", "lookup", CapabilityRisk::Read);
+    desktop.platforms = vec!["desktop".into()];
+    registry.register(desktop, Arc::new(EchoProvider)).unwrap();
+    let version = registry.version();
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    dispatch(
+        &hub,
+        &ctx,
+        method::INITIALIZE,
+        json!({"capabilities": Capabilities::mobile("mobile-ios")}),
+    )
+    .await
+    .unwrap();
+    let listed = dispatch(
+        &hub,
+        &ctx,
+        method::APPLICATION_LIST,
+        json!({"available_only": true, "source": "test"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed["catalogVersion"], version);
+    assert_eq!(listed["applications"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["applications"][0]["appId"], "test.mobile");
+    let _ = std::fs::remove_dir_all(workspace);
+}
+
+#[tokio::test]
 async fn application_search_activates_with_a_run_token() {
     let (hub, workspace) = setup();
     let tool_name = register_app(&hub, "test.echo", "echo.say", CapabilityRisk::Read);

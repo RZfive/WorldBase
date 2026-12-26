@@ -48,6 +48,7 @@ function streamError (message: ChatMessage): string | undefined {
 
 interface BotCreationDraft {
   id: string
+  initialText?: string
   goalId?: string
   title: string
   settings?: BotCreationOptions
@@ -290,8 +291,13 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     draft.unread = false
   }
 
-  function startLongTermGoalCreation (): void {
-    openCreationDraft(newBotDraft())
+  function startLongTermGoalCreation (initialText?: string): void {
+    const draft = newBotDraft()
+    if (typeof initialText === 'string' && initialText.trim()) {
+      draft.initialText = initialText
+      draft.settings = { ...draft.settings, teamEnabled: true }
+    }
+    openCreationDraft(draft)
   }
 
   async function createLongTermGoal (seed?: string, options?: BotCreationOptions): Promise<void> {
@@ -306,6 +312,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     if (draft.stream || draft.confirming) return
     draft.pending = null
     draft.error = ''
+    draft.initialText = undefined
     draft.title ||= normalizedSeed.split('\n', 1)[0].slice(0, 64)
     const streamId = generateId()
     const message = reactive<ChatMessage>({
@@ -672,6 +679,9 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
           const tool = (event.callId ? calls.get(event.callId) : findLastRunningToolRun(toolRuns, event.name)) ??
             startTool(event.name, event.callId)
           applyToolDetails(tool, event, toolRuns)
+          if (event.error === undefined && event.detail && (event.name === 'computer_observe' || event.name === 'computer_action')) {
+            tool.progress.push({ stage: t('chatUi.toolStatusCompleted'), detail: event.detail })
+          }
           finishTool(tool, event.command?.error || event.error)
           syncToolRuns()
         } else if (event.type === 'progress' && event.stage) {
@@ -681,10 +691,10 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
           syncToolRuns()
         } else if (event.type === 'web_search_result' && event.query) {
           flush()
-          ensureBlocks(message).push(createWebSearchBlock(event.query, event.engine || 'web', Array.isArray(event.results) ? event.results : []))
+          ensureBlocks(message).push(createWebSearchBlock(event))
         } else if (event.type === 'web_fetch_result' && event.result) {
           flush()
-          ensureBlocks(message).push(createWebFetchBlock(event.result as unknown as WebFetchResultEntry, event.query))
+          ensureBlocks(message).push(createWebFetchBlock(event.result as unknown as WebFetchResultEntry, event.query, event.callId))
         } else if (event.type === 'done') {
           flush()
           closeOpenThinkingBlocks(message)

@@ -79,7 +79,7 @@ export interface ConversationSummary {
   folderWorkspace?: ConversationFolderWorkspaceState
   /** Tabbed right-side workspace snapshot (folder/document migrate into it). */
   workspace?: ConversationWorkspaceState
-  /** 会话工作过的代码目录（由 workspace 快照派生，供按项目聚合）。 */
+  /** 侧栏分组目录，独立于工作区当前预览的目录。 */
   workspaceRootPath?: string
   /** workspaceRootPath 的展示名。 */
   workspaceRootName?: string

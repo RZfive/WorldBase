@@ -11,11 +11,11 @@ export type { ChatMessage, MessageContent, ToolDefinition } from './contracts.js
 
 export type ProgressEvent =
   | { type: 'progress'; stage: string; detail?: string }
-  | { type: 'todo_update'; items: Array<{ id: number; title: string; status: 'not-started' | 'in-progress' | 'completed' }> }
+  | { type: 'todo_update'; taskId?: string; items: Array<{ id: number; title: string; status: 'not-started' | 'in-progress' | 'completed' }> }
   | { type: 'file_preview_start'; filePath: string }
   | { type: 'file_preview_end'; filePath: string; lineCount?: number; added?: number; removed?: number }
-  | { type: 'web_search_result'; query: string; engine: string; results: Array<{ rank: number; title: string; url: string; snippet: string; source: string; published_at?: string }> }
-  | { type: 'web_fetch_result'; query?: string; result: { url: string; final_url?: string; ok: boolean; status?: number; status_text?: string; content_type?: string; title?: string; description?: string; content: string; excerpt_strategy?: 'query_snippets' | 'leading_text'; query_snippets?: string[]; query_match_count?: number; truncated: boolean; fetched_at: string; error?: string } }
+  | ({ type: 'web_search_result'; callId?: string } & import('../../shared/web-search.js').WebSearchDetails)
+  | { type: 'web_fetch_result'; callId?: string; query?: string; result: { url: string; final_url?: string; ok: boolean; status?: number; status_text?: string; content_type?: string; title?: string; description?: string; content: string; excerpt_strategy?: 'query_snippets' | 'leading_text'; query_snippets?: string[]; query_match_count?: number; truncated: boolean; fetched_at: string; error?: string } }
 
 export interface ProgressCallback {
   (stage: string, detail?: string): void
@@ -68,6 +68,13 @@ export interface ActiveSurfaceContext {
 
 export interface AIRequestOptions {
   subagents?: SubagentOptions
+  localTeam?: import('../teams/local.js').TeamExecutor
+  /** Host-only, lazy and per invocation. Scheduled options may never execute. */
+  openTeam?: (sessionId: string) => {
+    teamSession: import('../teams/journal.js').TeamSession
+    localTeam?: import('../teams/local.js').TeamExecutor
+  }
+  teamSession?: Pick<import('../teams/journal.js').TeamSession, 'observe' | 'finish' | 'root'>
   /**
    * The selected agent is a run-scoped identity. Keeping it on the request
    * prevents the Rust conversation record from being rebound to a default
@@ -113,7 +120,7 @@ export interface AIRequestOptions {
   memoryEmbedding?: MemoryEmbeddingRuntimeConfig
   customTools?: CustomToolRegistration[]
   /** Host-only observer for this run. Never forward result bodies to the renderer or logs. */
-  observeToolResult?: (name: string, content: unknown, failed: boolean) => void
+  observeToolResult?: (name: string, content: unknown, failed: boolean, applicationRead?: boolean) => void
   /** Internal nesting depth for Electron-hosted subagent runs. */
   subagentNestingDepth?: number
   /** Explicit per-run opt-in for OS-level Computer Use tools. */

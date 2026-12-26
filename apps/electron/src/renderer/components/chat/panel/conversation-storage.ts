@@ -19,6 +19,8 @@ export interface SaveConversationOptions {
   titleOverride?: string
   targetProjectId?: string | null
   projectId?: string | null
+  /** Only the folder picker moves an existing directory group. */
+  pickedFolder?: boolean
   allowEmpty?: boolean
   /** Persist without replacing/reordering the live sidebar row. */
   refreshSidebar?: boolean
@@ -188,6 +190,13 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     catalogRevision++
   }
 
+  /** A deep link can open a saved chat before its sidebar row arrives. */
+  function restoreMissingSummary (conversation: ConversationData): void {
+    if (conversations.value.some(row => row.id === conversation.id)) return
+    const { messages: _messages, documentWorkspace: _documents, folderWorkspace: _folder, workspace: _workspace, ...summary } = conversation
+    applySummary(summary)
+  }
+
   async function saveConversationMetadata (id: string): Promise<void> {
     const api = window.electronAPI
     if (!api?.updateConversationMetadata) return
@@ -301,11 +310,14 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     setConversationProject(conversationId, resolvedProjectId)
 
     const metadata: ConversationMetadataPatch = context || existingConversation || {}
-    // Keep the grouping root visible across the IPC round trip: without it the
-    // optimistic row drops out of its project group until the real summary
-    // lands from the storage worker.
-    const optimisticRootPath = context?.folderWorkspace?.rootPath?.trim() || existingConversation?.workspaceRootPath
-    const optimisticRootName = context?.folderWorkspace?.rootName || existingConversation?.workspaceRootName
+    // The sidebar remembers even short-lived groups. Use the same ownership
+    // for optimistic rows, stream checkpoints and the durable history.
+    const keepRoot = existingConversation?.workspaceRootPath && !saveOptions?.pickedFolder
+    const groupingRoot = keepRoot
+      ? { workspaceRootPath: existingConversation.workspaceRootPath, workspaceRootName: existingConversation.workspaceRootName }
+      : context?.folderWorkspace
+        ? { workspaceRootPath: context.folderWorkspace.rootPath, workspaceRootName: context.folderWorkspace.rootName }
+        : {}
     const updatedAt = new Date().toISOString()
     const createdAt = existingConversation?.createdAt || existingConversation?.updatedAt || updatedAt
     // Full saves replace the history file. Keep the original fork edge in
@@ -333,10 +345,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
       ...(typeof metadata.temperature === 'number' ? { temperature: metadata.temperature } : {}),
       ...(resolvedTargetProjectId ? { targetProjectId: resolvedTargetProjectId } : {}),
       ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
-      ...(optimisticRootPath ? {
-        workspaceRootPath: optimisticRootPath,
-        ...(optimisticRootName ? { workspaceRootName: optimisticRootName } : {})
-      } : {}),
+      ...groupingRoot,
       ...(metadata.agentId ? { agentId: metadata.agentId } : {}),
       ...(metadata.groupId ? { groupId: metadata.groupId } : {}),
       ...(metadata.channelBindingId ? { channelBindingId: metadata.channelBindingId } : {})
@@ -367,6 +376,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
       temperature: metadata.temperature ?? undefined,
       targetProjectId: resolvedTargetProjectId || undefined,
       projectId: resolvedProjectId || undefined,
+      ...groupingRoot,
       agentId: metadata.agentId ?? undefined,
       groupId: metadata.groupId ?? undefined,
       channelBindingId: metadata.channelBindingId ?? undefined,
@@ -469,6 +479,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
 
   return {
     loadConversations,
+    restoreMissingSummary,
     getPendingConversationSave: (id: string) => saveQueues.get(id),
     renameConversation,
     rememberConversationContext,

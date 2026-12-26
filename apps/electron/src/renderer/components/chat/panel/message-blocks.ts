@@ -1,5 +1,4 @@
 import { reactive } from 'vue'
-import { commandStatusTools, type ToolRunDetails } from '../../../../shared/tool-run-details.js'
 import type { AgentGroupMessage, AgentGroupUserInjection } from '../../../../shared/agent-workspace-types.js'
 import type {
   AgentGroupProgressSnapshot,
@@ -10,9 +9,11 @@ import type {
   PendingAttachment,
   TodoItem,
   ToolRun,
-  WebFetchResultEntry,
-  WebSearchResultItem
+  WebFetchResultEntry
 } from './types'
+import type { WebSearchDetails } from '../../../../shared/web-search.js'
+
+export { applyToolDetails } from '../../../../shared/tool-run-details.js'
 
 export function generateId (): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -30,26 +31,10 @@ function createBlockId (prefix: string): string {
 
 export function cloneToolRuns (toolRuns: ToolRun[]): ToolRun[] {
   // Store child activity and potentially long terminal output only once.
-  return toolRuns.map(({ subagents: _subagents, command: _command, ...toolRun }) => ({
+  return toolRuns.map(({ subagents: _subagents, command: _command, input: _input, output: _output, ...toolRun }) => ({
     ...toolRun,
     progress: toolRun.progress.map(step => ({ ...step }))
   }))
-}
-
-export function applyToolDetails (run: ToolRun, event: ToolRunDetails & { summary?: string; filePath?: string }, runs: ToolRun[]): void {
-  if (event.summary) run.summary = event.summary
-  if (event.filePath) run.filePath = event.filePath
-  if (event.stats) run.stats = event.stats
-  if (event.previewId) run.previewId = event.previewId
-  if (!event.command) return
-  const { id } = event.command
-  // Show the original command while polling, even if the lookup later fails.
-  // Each check keeps its own output and status at the time of the call.
-  if (id && !run.command?.text && !event.command.text && commandStatusTools.includes(run.name)) {
-    const prior = runs.findLast(item => item.command?.id === id && item.command.text)?.command
-    if (prior) run.command = { text: prior.text, textTruncated: prior.textTruncated, cwd: prior.cwd }
-  }
-  run.command = { ...run.command, ...event.command }
 }
 
 export function createToolRun (name: string, filePath?: string): ToolRun {
@@ -158,20 +143,23 @@ export function createGroupProgressBlock (snapshot: AgentGroupProgressSnapshot):
   }
 }
 
-export function createWebSearchBlock (query: string, engine: string, results: WebSearchResultItem[]): ChatMessageBlock {
+export function createWebSearchBlock (event: Partial<WebSearchDetails> & { callId?: string }): ChatMessageBlock {
   return {
     id: createBlockId('websearch'),
     kind: 'web_search',
-    query,
-    engine,
-    results
+    ...(event.callId ? { callId: event.callId } : {}),
+    query: event.query ?? '',
+    engine: event.engine || 'web',
+    results: Array.isArray(event.results) ? event.results : [],
+    ...(event.access ? { access: event.access } : {})
   }
 }
 
-export function createWebFetchBlock (result: WebFetchResultEntry, query?: string): ChatMessageBlock {
+export function createWebFetchBlock (result: WebFetchResultEntry, query?: string, callId?: string): ChatMessageBlock {
   return {
     id: createBlockId('webfetch'),
     kind: 'web_fetch',
+    ...(callId ? { callId } : {}),
     query,
     result
   }

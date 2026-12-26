@@ -40,6 +40,55 @@ async fn a_denied_save_does_not_get_plain_text_completion_nudges() {
 }
 
 #[tokio::test]
+async fn a_denied_write_is_unresolved_after_a_successful_read() {
+    let (hub, provider, workspace, id) = protocol_test_hub(vec![
+        tool_turn(
+            "save",
+            "write_workspace_file",
+            json!({"file_path":"out.txt","content":"draft"}),
+        ),
+        tool_turn(
+            "check",
+            "read_workspace_file",
+            json!({"file_path":"in.txt"}),
+        ),
+        tool_turn(
+            "finish",
+            FINISH_TASK_TOOL_NAME,
+            json!({"status":"completed","task_summary":"Saved the draft."}),
+        ),
+    ]);
+    std::fs::write(workspace.join("in.txt"), "draft").unwrap();
+    hub.store
+        .set_setting("permissions", &json!({"write_workspace_file":"deny"}))
+        .unwrap();
+    let events = run_protocol_chat_with_context(
+        hub.clone(),
+        &id,
+        ChatRunContext {
+            workspace_root: Some(workspace.to_string_lossy().into_owned()),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(provider.requests().len(), 3);
+    assert!(!workspace.join("out.txt").exists());
+    assert!(events.iter().any(|event| matches!(event,
+        EventKind::ToolResult { call_id, is_error: false, .. } if call_id == "check")));
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, EventKind::Done {stop_reason} if stop_reason == "blocked")));
+    assert!(!hub
+        .store
+        .list_messages(&id, 20)
+        .unwrap()
+        .iter()
+        .any(|m| m.content.contains("Saved the draft.")));
+    drop(hub);
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[tokio::test]
 async fn interrupted_scheduled_text_is_not_a_completed_report() {
     let (hub, _, workspace, _) = protocol_test_hub(vec![]);
     let mut provider = ProtocolProvider::new(vec![protocol_assistant("Half a report", vec![])]);

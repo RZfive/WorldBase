@@ -685,6 +685,80 @@ test('closing the folder tab between saves keeps the project grouping root stick
   assert.equal(new ChatHistoryStorage(dir).list().find(row => row.id === 'alpha').workspaceRootPath, '/tmp/other')
 })
 
+test('a legacy fork with no directory rejoins its unchanged parent using just the catalog', t => {
+  const dir = temporary(t)
+  const folder = path.join(dir, 'conversations')
+  const history = new ChatHistoryStorage(dir)
+  history.save({ ...record('parent'), folderWorkspace: { rootPath: '/web', rootName: 'Website' } })
+  const parent = history.list()[0]
+  const fork = {
+    ...record('fork'), forkedFromConversationId: 'parent', forkedAt: parent.updatedAt,
+    updatedAt: parent.updatedAt, forkDepth: 1
+  }
+  const rows = [
+    { ...fork, id: 'nested', forkedFromConversationId: 'fork', forkDepth: 2 },
+    fork, parent,
+    { ...fork, id: 'changed', workspaceRootPath: '/other' },
+    { ...fork, id: 'assigned', projectId: 'manual' },
+    { ...fork, id: 'older', forkedAt: '2001-01-01T00:00:00.000Z' }
+  ]
+  fs.writeFileSync(path.join(folder, 'catalog.json'), JSON.stringify(rows))
+  fs.writeFileSync(path.join(folder, '.grouping-root-healed'), date)
+  const restored = new ChatHistoryStorage(dir)
+  const byId = new Map(restored.list().map(row => [row.id, row]))
+  assert.equal(byId.get('fork').workspaceRootPath, '/web')
+  assert.equal(byId.get('nested').workspaceRootName, 'Website')
+  assert.equal(byId.get('changed').workspaceRootPath, '/other')
+  assert.equal(byId.get('assigned').workspaceRootPath, undefined)
+  assert.equal(byId.get('older').workspaceRootPath, undefined)
+  assert.equal(restored.save(fork).workspaceRootPath, '/web')
+  assert.equal(restored.get('fork').folderWorkspace, undefined)
+})
+
+test('a coding target cannot displace a workspace group on metadata changes or saves', async t => {
+  const dir = temporary(t)
+  const history = new ChatHistoryStorage(dir)
+  history.save({ ...record('alpha'), folderWorkspace: { rootPath: '/original', rootName: 'Original' } })
+  const fixture = chatFixture(t, {
+    listConversations: async () => history.list(),
+    saveConversation: async record => ({ success: true, summary: history.save(record) })
+  })
+  assert.equal(history.updateMetadata('alpha', { targetProjectId: 'target' }).projectId, undefined)
+  await fixture.storage.loadConversations()
+  fixture.storage.setConversationTarget('alpha', 'target')
+  await fixture.storage.saveConversation('alpha', fixture.messages.value, { refreshSidebar: false })
+  await fixture.storage.saveConversation('alpha', fixture.messages.value)
+  const restored = new ChatHistoryStorage(dir)
+  const [row] = restored.list()
+  assert.equal(row.workspaceRootPath, '/original')
+  assert.equal(row.targetProjectId, 'target')
+  assert.equal(row.projectId, undefined)
+  assert.equal(restored.get('alpha').workspaceRootPath, '/original')
+  assert.equal(restored.updateMetadata('alpha', { projectId: 'chosen' }).projectId, 'chosen')
+  assert.equal(restored.save({ ...record('beta'), targetProjectId: 'legacy' }).projectId, 'legacy')
+})
+
+test('continuing a chat before the sidebar list arrives preserves its ownership and fork edge', async t => {
+  const history = new ChatHistoryStorage(temporary(t))
+  history.save({
+    ...record('beta'), projectId: 'project', workspaceRootPath: '/original',
+    forkedFromConversationId: 'parent', forkDepth: 1,
+    folderWorkspace: { rootPath: '/preview', rootName: 'Preview' }
+  })
+  const fixture = chatFixture(t, {
+    getConversation: async id => history.get(id),
+    saveConversation: async record => ({ success: true, summary: history.save(record) })
+  })
+  fixture.conversations.value = []
+  await fixture.navigation.loadConversation('beta')
+  await fixture.storage.saveConversation('beta', fixture.messages.value)
+  const row = history.list()[0]
+  assert.equal(row.projectId, 'project')
+  assert.equal(row.workspaceRootPath, '/original')
+  assert.equal(row.forkedFromConversationId, 'parent')
+  assert.equal('messages' in fixture.conversations.value[0], false)
+})
+
 test('one-time heal re-roots conversations whose terminal cwd matches an existing grouping root', t => {
   const dir = temporary(t)
   const store = new ChatHistoryStorage(dir)

@@ -3,6 +3,12 @@ import type { WorkspaceTabDefinition } from './tab-registry'
 export const MIN_CHAT_MAIN_WIDTH = 360
 export const MIN_WORKSPACE_WIDTH = 300
 export const DEFAULT_WORKSPACE_WIDTH = 480
+// A fresh managed team needs room for two levels and legible edge labels.
+// This is a display preference only. The shared split remains untouched.
+export const TEAM_WORKSPACE_WIDTH = 732
+export function teamWorkspaceWidth (requested: number, onlyTeam: boolean, resized: boolean) {
+  return onlyTeam && !resized && requested === DEFAULT_WORKSPACE_WIDTH ? TEAM_WORKSPACE_WIDTH : requested
+}
 export const MAX_WORKSPACE_WIDTH = 7680
 
 type WidthDefinition = Pick<WorkspaceTabDefinition, 'minWidth' | 'maxWidth' | 'defaultWidth'>

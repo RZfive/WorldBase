@@ -39,21 +39,14 @@ export interface ToolRun extends ToolRunDetails {
   /**
    * Compact argument summary for the row title (e.g. the searched pattern or
    * target file path). Absent on runs produced before this field existed —
-   * the renderer falls back to the bare tool name.
+   * the renderer can still use the file target, progress or outcome.
    */
   summary?: string
   /** Full target path for file tools, used by the click-to-open affordance. */
   filePath?: string
 }
 
-export interface WebSearchResultItem {
-  rank: number
-  title: string
-  url: string
-  snippet: string
-  source: string
-  published_at?: string
-}
+export type { WebSearchResultItem } from '../../../shared/web-search.js'
 
 export interface WebFetchResultEntry {
   url: string
@@ -95,8 +88,8 @@ export type ChatMessageBlock =
     ownerName?: string
     targetIcon?: string
   }
-  | { id: string; kind: 'web_search'; query: string; engine: string; results: WebSearchResultItem[] }
-  | { id: string; kind: 'web_fetch'; query?: string; result: WebFetchResultEntry }
+  | ({ id: string; kind: 'web_search'; callId?: string } & import('../../../shared/web-search.js').WebSearchDetails)
+  | { id: string; kind: 'web_fetch'; callId?: string; query?: string; result: WebFetchResultEntry }
   | { id: string; kind: 'attachment'; fileName: string; fileType: string; fileSizeLabel: string; previewText: string }
   | { id: string; kind: 'auth_request'; requestId: string; title: string; detail: string; purpose?: AuthRequestPayload['purpose']; status: 'pending' | 'approved' | 'denied' }
   | { id: string; kind: 'sudo_password_request'; requestId: string; command: string; status: 'pending' | 'submitted' | 'canceled' }

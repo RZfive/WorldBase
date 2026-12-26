@@ -545,7 +545,8 @@ async function saveExecutionPreferences(patch: Partial<AIExecutionPreferences>) 
 
 function saveSubagents(patch: Partial<SubagentOptions>) {
   const next = normalizeSubagentOptions({ ...subagents.value, ...patch });
-  if (next.mode === subagents.value.mode && next.maxParallel === subagents.value.maxParallel) return;
+  if (next.mode === subagents.value.mode && next.maxParallel === subagents.value.maxParallel &&
+    next.sharedMaxParallel === subagents.value.sharedMaxParallel) return;
   return saveExecutionPreferences({ subagents: next });
 }
 
@@ -932,6 +933,7 @@ function handleFontReposition() {
               <UiButton v-if="subagents.mode !== 'off'" variant="ghost" size="xs" type="button"
                 class="gs-limit-disclosure" :aria-expanded="showParallelLimit" @click="showParallelLimit = !showParallelLimit">
                 {{ $t('settings.general.execution.limitCount', { count: subagents.maxParallel }) }}
+                <span v-if="subagents.sharedMaxParallel">· {{ $t('team.sharedBrief', { n: subagents.sharedMaxParallel }) }}</span>
                 <ChevronDown aria-hidden="true" />
               </UiButton>
             </div>
@@ -949,10 +951,24 @@ function handleFontReposition() {
                 <span class="gs-control-title">{{ $t('settings.general.execution.limit') }}</span>
                 <p class="gs-control-hint">{{ $t('settings.general.execution.limitHint') }}</p>
               </div>
-              <NumberStepper :model-value="subagents.maxParallel" :max="MAX_SUBAGENT_PARALLELISM"
+              <NumberStepper editable :model-value="subagents.maxParallel" :max="MAX_SUBAGENT_PARALLELISM"
                 :disabled="savingExecution" :label="$t('settings.general.execution.limit')"
                 :decrease-label="$t('settings.general.execution.decrease')" :increase-label="$t('settings.general.execution.increase')"
                 @update:model-value="saveSubagents({ maxParallel: $event })" />
+            </div>
+            <div v-if="showParallelLimit && subagents.mode !== 'off'" class="gs-subagent-limit gs-shared-limit">
+              <div class="gs-control-copy">
+                <span class="gs-control-title">{{ $t('team.sharedLimit') }}</span>
+                <p class="gs-control-hint">{{ $t('team.sharedHint') }}</p>
+              </div>
+              <div class="flex shrink-0 items-center gap-3">
+                <NumberStepper v-if="subagents.sharedMaxParallel" editable :model-value="subagents.sharedMaxParallel"
+                  :max="MAX_SUBAGENT_PARALLELISM" :disabled="savingExecution" :label="$t('team.sharedLimit')"
+                  :decrease-label="$t('settings.general.execution.decrease')" :increase-label="$t('settings.general.execution.increase')"
+                  @update:model-value="saveSubagents({ sharedMaxParallel: $event })" />
+                <UiSwitch :model-value="!!subagents.sharedMaxParallel" :disabled="savingExecution"
+                  :aria-label="$t('team.sharedLimit')" @update:model-value="saveSubagents({ sharedMaxParallel: $event ? subagents.maxParallel : undefined })" />
+              </div>
             </div>
           </section>
           <section class="gs-control-card">
@@ -1413,6 +1429,7 @@ function handleFontReposition() {
   height: auto;
   margin-left: -6px;
 }
+.gs-limit-disclosure:has(span) { flex-wrap:wrap; justify-content:flex-start; white-space:normal; }
 .gs-limit-disclosure[aria-expanded=true] svg { transform: rotate(180deg); }
 .gs-subagent-limit {
   grid-column: 1 / -1;

@@ -1,4 +1,4 @@
-export type ConversationOutcome = 'completed' | 'failed' | 'stopped'
+export type ConversationOutcome = 'completed' | 'partial' | 'failed' | 'stopped'
 export interface ConversationResult {
   outcome: ConversationOutcome
   unread: boolean
@@ -9,7 +9,7 @@ export interface ConversationResult {
 export const requestKinds = ['auth', 'password', 'ask', 'intervention', 'reviewing'] as const
 export type RequestKind = typeof requestKinds[number]
 export type PendingRequests = Partial<Record<RequestKind, number>>
-export type ConversationStatus = RequestKind | 'streaming' | 'unread' | 'failed' | 'stopped' | 'idle'
+export type ConversationStatus = RequestKind | 'streaming' | 'unread' | 'failed' | 'partial' | 'stopped' | 'idle'
 export type ActivityFilter = 'attention' | 'running' | 'unread'
 
 export interface ConversationActivity {
@@ -24,7 +24,7 @@ export interface ConversationActivity {
 export function conversationStatus (item: ConversationActivity): ConversationStatus {
   if (item.pendingAuthCount) return requestKinds.find(kind => item.pending?.[kind]) ?? 'auth'
   if (item.isStreaming) return 'streaming'
-  if (item.outcome === 'failed' || item.outcome === 'stopped') return item.outcome
+  if (item.outcome === 'failed' || item.outcome === 'stopped' || item.outcome === 'partial') return item.outcome
   return item.unreadCount ? 'unread' : 'idle'
 }
 

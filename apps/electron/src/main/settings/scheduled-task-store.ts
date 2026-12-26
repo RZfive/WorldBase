@@ -1,3 +1,5 @@
+import type { ScheduledTaskProgressEntry } from '../../shared/scheduled-task-trace.js'
+import { taskToolDetails } from './task-tool-details.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { BotRunOutputs } from '../../shared/long-term-goal-types.js'
@@ -13,14 +15,7 @@ export type ScheduledTaskTrigger = 'manual' | 'schedule'
  */
 export type ScheduledTaskToolPolicy = 'standard' | 'autoApprove'
 
-export interface ScheduledTaskProgressEntry {
-  at: string
-  stage: string
-  detail?: string
-  kind?: 'progress' | 'thinking' | 'tool_start' | 'tool_end' | 'todo' | 'file' | 'web'
-  toolName?: string
-  toolFailed?: boolean
-}
+export type { ScheduledTaskProgressEntry } from '../../shared/scheduled-task-trace.js'
 
 export interface ScheduledTaskRetryPolicy {
   maxRetries: number
@@ -320,6 +315,7 @@ function normalizeProgressEntry (value: unknown): ScheduledTaskProgressEntry | n
     detail: normalizeString(record.detail) || undefined,
     kind,
     toolName: normalizeString(record.toolName) || undefined,
+    tool: kind === 'tool_start' || kind === 'tool_end' ? taskToolDetails(record.tool) : undefined,
     toolFailed: kind === 'tool_end' && record.toolFailed === true ? true : undefined
   }
 }

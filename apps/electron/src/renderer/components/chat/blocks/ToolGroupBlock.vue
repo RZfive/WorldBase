@@ -5,7 +5,7 @@ import type { RoomReplyStatus } from '../../../../shared/agent-workspace-types.j
 import type { ToolRun } from '../types'
 import { deriveWorkGroupStatus } from '../message-utils'
 import type { WorkBurstEntry } from '../message-segments'
-import { describeTool } from '../tool-labels'
+import { describeWork } from '../work-presentation'
 import { foldImageRetries, summarizeWork } from '../work-summary'
 import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
@@ -68,22 +68,7 @@ const title = computed(() => {
   return t(live.value ? 'chatUi.thinkingStreaming' : 'chatUi.thoughtDoneLabel')
 })
 
-const detail = computed(() => {
-  const { categories, current, latest, files, total } = summary.value
-  const active = live.value && current
-  const groups = Object.entries(categories).filter(([, count]) => count > 0)
-  if (!active && (groups.length > 1 || (files.length && total > 1))) {
-    return groups.map(([key, count]) => t('chatUi.workCategories.' + key, { count })).join(' · ')
-  }
-  const block = active || latest
-  if (!block) return ''
-  if (block.kind === 'thinking') return latest ? t('chatUi.thinkingStreaming') : ''
-  if (block.kind === 'web_search') return t('chatUi.toolVerbWebSearch') + ' ' + block.query
-  if (block.kind === 'web_fetch') return t('chatUi.toolVerbFetch') + ' ' + (block.result.title || block.result.url)
-  const { action, target } = describeTool(block.toolRun, t)
-  if (total === 1 && files.length && !active && block.toolRun.status === 'completed') return action
-  return [action, target].filter(Boolean).join(' ')
-})
+const description = computed(() => describeWork(summary.value, live.value, t))
 
 // Keep deliberate choices through streaming updates, re-filtering and the
 // transition from a single action to a group. New failures never open a row.
@@ -128,14 +113,15 @@ function toggleFilter (next: Filter) {
     :stopped="!messageStreaming"
     @open-file-path="emit('openFilePath', $event)"
   />
-  <WebFetchBlock v-else-if="single?.kind === 'web_fetch'" v-model:expanded="expanded" class="tool-group" :block="single" />
-  <WebSearchBlock v-else-if="single?.kind === 'web_search'" v-model:expanded="expanded" class="tool-group" :block="single" />
+  <WebFetchBlock v-else-if="single?.kind === 'web_fetch'" v-model:expanded="expanded" class="tool-group" :block="single" :source-run="summary.visible[0].sourceRun" />
+  <WebSearchBlock v-else-if="single?.kind === 'web_search'" v-model:expanded="expanded" class="tool-group" :block="single" :source-run="summary.visible[0].sourceRun" />
   <ExecutionDisclosure
     v-else
     v-model:expanded="expanded"
     class="tool-group tool-batch"
     :title="title"
-    :detail="detail"
+    :detail="description.detail"
+    :hint="expanded ? undefined : description.hint"
     :icon="summary.total ? 'layers' : summary.files.length ? 'document' : 'brain'"
     :status="status"
   >
@@ -177,7 +163,7 @@ function toggleFilter (next: Filter) {
         <div v-if="visibleFiles.length" class="work-results">
           <FilePreviewBlock v-for="file in visibleFiles" :key="file.filePath" :block="file" />
         </div>
-        <template v-for="{ block, repeat } in visibleEntries" :key="block.id">
+        <template v-for="{ block, repeat, sourceRun } in visibleEntries" :key="block.id">
           <ThinkingBlock
             v-if="block.kind === 'thinking'"
             :block="block"
@@ -185,11 +171,10 @@ function toggleFilter (next: Filter) {
             :is-collapsed="!expandedSteps[block.id]"
             @toggle="expandedSteps[block.id] = !expandedSteps[block.id]"
           />
-          <WebSearchBlock v-else-if="block.kind === 'web_search'" v-model:expanded="expandedSteps[block.id]" :block="block" />
-          <WebFetchBlock v-else-if="block.kind === 'web_fetch'" v-model:expanded="expandedSteps[block.id]" :block="block" />
+          <WebSearchBlock v-else-if="block.kind === 'web_search'" v-model:expanded="expandedSteps[block.id]" :block="block" :source-run="sourceRun" />
+          <WebFetchBlock v-else-if="block.kind === 'web_fetch'" v-model:expanded="expandedSteps[block.id]" :block="block" :source-run="sourceRun" />
           <div v-else class="tool-group-action-row">
             <ToolRunBlock
-              grouped
               :repeat="repeat"
               v-model:expanded="expandedSteps[block.id]"
               :block="block"
@@ -212,7 +197,7 @@ function toggleFilter (next: Filter) {
 .tool-previews { margin-top: -9px; }
 .tool-batch {
   container-type: inline-size;
-  grid-template-columns: minmax(0, max-content) 1fr;
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 .tool-batch > :deep(.execution-body) {
   contain: inline-size;
@@ -232,6 +217,8 @@ function toggleFilter (next: Filter) {
 .tool-group-action-row { display: flex; align-items: flex-start; gap: 4px; }
 .tool-group-action-row > .tool-run { flex: 1; }
 .work-time {
+  margin-left: auto;
+  grid-column: 4;
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -241,8 +228,34 @@ function toggleFilter (next: Filter) {
 }
 .work-duration { display: inline-flex; align-items: center; gap: 4px; }
 .work-running { @apply text-(--app-accent-strong); }
+.tool-batch > :deep(.execution-summary:not(:has(.work-time)) .execution-chevron) { margin-left: auto; }
 /* The action count and shortcuts take priority over time and category text. */
 .tool-batch > :deep(.execution-summary > .execution-title) { max-width: none; }
+.tool-batch > :deep(.execution-summary.with-hint) {
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+}
+/* Reserve the shortcuts' width on the first line only. The second line
+   spans the full row so a diagnostic also fits on compact screens. */
+.tool-batch:has(> .execution-summary.with-hint + .work-shortcuts) {
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto auto;
+  column-gap: 8px;
+}
+.tool-batch > :deep(.execution-summary.with-hint:has(+ .work-shortcuts)) {
+  grid-area: 1 / 1 / 2 / -1;
+  grid-template-columns: subgrid;
+}
+.tool-batch > :deep(.execution-summary.with-hint:has(+ .work-shortcuts) > .execution-chevron) {
+  grid-column: -3;
+}
+.tool-batch > :deep(.execution-summary.with-hint:has(+ .work-shortcuts) > .execution-hint) {
+  grid-column-end: -1;
+}
+.tool-batch > :deep(.execution-summary.with-hint + .work-shortcuts) {
+  grid-area: 1 / -2 / 2 / -1;
+  align-self: start;
+  margin-top: 3px;
+  z-index: 1;
+}
 @container (max-width: 560px) {
   .work-duration { display: none; }
 }

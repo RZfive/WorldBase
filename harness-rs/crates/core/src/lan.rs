@@ -786,7 +786,7 @@ impl HostBridge for LanHost {
         if kind == HOST_HISTORY {
             return rooms::history(&hub, &payload);
         }
-        if kind == HOST_COMMAND && payload["kind"] != "bot" {
+        if kind == HOST_COMMAND && !matches!(payload["kind"].as_str(), Some("bot" | "team")) {
             return tasks::command(&hub, payload).await;
         }
         // Its own stream, taken away with the answer: these are not chat

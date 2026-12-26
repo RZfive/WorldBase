@@ -2,7 +2,7 @@ import type { ConversationStorageDetails } from '../../shared/storage-management
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ChatMessage, Conversation, ConversationListEntry } from './chat-history.js'
-import { normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../shared/conversation-metadata.js'
+import { conversationGroupingProject, normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../shared/conversation-metadata.js'
 
 const CATALOG_FILE = 'catalog.json'
 
@@ -90,17 +90,12 @@ function measureAttachments (messages: ChatMessage[]): ConversationStorageDetail
   return details
 }
 
-// Legacy rows only carry targetProjectId (the optimization lock). The sidebar's
-// project grouping reads projectId, so derive it once at the storage boundary.
-function withProjectFallback (row: ConversationListEntry): ConversationListEntry {
-  if (!row.projectId && row.targetProjectId) row.projectId = row.targetProjectId
-  return row
-}
-
-// Catalog rows strip the workspace snapshot objects, but the sidebar's project
-// grouping still needs the code directory identity — promote it to two short
-// strings at summary time (folder tab first, legacy field as fallback).
+// Older histories only carry the folder snapshot. An explicit sidebar root
+// stays independent of any directory currently being previewed.
 function resolveWorkspaceRoot (conversation: Conversation): Pick<ConversationListEntry, 'workspaceRootPath' | 'workspaceRootName'> | undefined {
+  if (conversation.workspaceRootPath) {
+    return { workspaceRootPath: conversation.workspaceRootPath, workspaceRootName: conversation.workspaceRootName }
+  }
   const folderTab = conversation.workspace?.tabs?.find(tab => tab.kind === 'folder')
   const tabState = folderTab?.state as Record<string, unknown> | undefined
   const fromTab = typeof tabState?.rootPath === 'string' ? tabState.rootPath.trim() : ''
@@ -111,6 +106,25 @@ function resolveWorkspaceRoot (conversation: Conversation): Pick<ConversationLis
   const legacyName = typeof conversation.folderWorkspace?.rootName === 'string' ? conversation.folderWorkspace.rootName.trim() : ''
   const rootName = tabName || legacyName || rootPath.split(/[\\/]/).filter(Boolean).pop() || rootPath
   return { workspaceRootPath: rootPath, workspaceRootName: rootName }
+}
+
+function inheritGroupingRoot (row: ConversationListEntry, source?: ConversationListEntry): void {
+  if (row.workspaceRootPath || !source?.workspaceRootPath) return
+  row.workspaceRootPath = source.workspaceRootPath
+  if (source.workspaceRootName) row.workspaceRootName = source.workspaceRootName
+}
+
+function indexCatalog (rows: ConversationListEntry[]): Map<string, ConversationListEntry> {
+  const byId = new Map(rows.map(row => [row.id, row]))
+  // Old forks made with the folder closed lost their directory. Only recover
+  // an unassigned fork if the parent still reflects its state at fork time.
+  // Visiting shallow forks first also recovers chains without reading histories.
+  const missing = rows.filter(row => row.forkedFromConversationId && row.forkedAt && !row.projectId && !row.workspaceRootPath)
+  for (const fork of missing.sort((a, b) => (a.forkDepth ?? 0) - (b.forkDepth ?? 0))) {
+    const parent = byId.get(fork.forkedFromConversationId!)
+    if (parent && !parent.projectId && parent.updatedAt <= fork.forkedAt!) inheritGroupingRoot(fork, parent)
+  }
+  return byId
 }
 
 // Grouping root comparisons treat /a/b/ and /a/b as the same directory and
@@ -182,7 +196,10 @@ export class ChatHistoryStorage {
     }
     // Legacy fallback only when no patch ever wrote projectId — a patch may
     // have explicitly cleared it, and re-deriving would resurrect the value.
-    if (!record || !('projectId' in record.patch)) withProjectFallback(value)
+    if (!record || !('projectId' in record.patch)) {
+      const projectId = conversationGroupingProject(value)
+      if (projectId) value.projectId = projectId
+    }
     if (value.authMode !== undefined) value.authMode = normalizeAuthMode(value.authMode, !!value.groupId)
     return value
   }
@@ -243,7 +260,7 @@ export class ChatHistoryStorage {
         // Ignore corrupted or temporary files.
       }
     }
-    this.summaries = new Map(convos.map(conversation => [conversation.id, conversation]))
+    this.summaries = indexCatalog(convos)
     this.writeCatalog()
     return convos.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
@@ -265,7 +282,7 @@ export class ChatHistoryStorage {
             // Fall through to the plain catalog read.
           }
         }
-        this.summaries = new Map(catalog.map(conversation => [conversation.id, conversation]))
+        this.summaries = indexCatalog(catalog)
         this.healGroupingRoots()
       } else return this.rebuildCatalogFromConversationFiles()
     }
@@ -351,7 +368,9 @@ export class ChatHistoryStorage {
     const fp = this.filePath(id)
     if (!fs.existsSync(fp)) return null
     try {
-      return this.applyMetadata(JSON.parse(fs.readFileSync(fp, 'utf-8')) as Conversation, this.readMetadata(id))
+      const conversation = JSON.parse(fs.readFileSync(fp, 'utf-8')) as Conversation
+      inheritGroupingRoot(conversation, this.summaries?.get(id))
+      return this.applyMetadata(conversation, this.readMetadata(id))
     } catch { return null }
   }
 
@@ -380,28 +399,18 @@ export class ChatHistoryStorage {
   save (conversation: Conversation): ConversationListEntry {
     this.applyMetadata(conversation, this.readMetadata(conversation.id))
     conversation.updatedAt = new Date().toISOString()
+    const summary = this.summary(conversation)
+    if (!summary.workspaceRootPath) {
+      if (!this.summaries) this.list()
+      const previous = this.summaries?.get(summary.id) ??
+        (summary.forkedFromConversationId ? this.summaries?.get(summary.forkedFromConversationId) : undefined)
+      inheritGroupingRoot(summary, previous)
+    }
+    inheritGroupingRoot(conversation, summary)
     this.write(conversation)
     fs.rmSync(this.metadataPath(conversation.id), { force: true })
-    const summary = this.summary(conversation)
-    this.inheritGroupingRoot(summary)
     this.upsertSummary(summary)
     return summary
-  }
-
-  /**
-   * Project grouping must survive workspace churn: a save captured while the
-   * folder tab is closed (user closed it, a background save without a workspace
-   * context, restore ordering) must not strip the directory this conversation
-   * was already grouped under. A newly present root still overwrites — moving
-   * a conversation to another project directory is a deliberate act.
-   */
-  private inheritGroupingRoot (summary: ConversationListEntry): void {
-    if (summary.workspaceRootPath) return
-    if (!this.summaries) this.list()
-    const previous = this.summaries?.get(summary.id)
-    if (!previous?.workspaceRootPath) return
-    summary.workspaceRootPath = previous.workspaceRootPath
-    if (previous.workspaceRootName) summary.workspaceRootName = previous.workspaceRootName
   }
 
   updateMetadata (id: string, input: ConversationMetadataPatch): ConversationListEntry | null {

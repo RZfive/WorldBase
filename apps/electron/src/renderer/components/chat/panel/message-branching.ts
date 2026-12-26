@@ -156,6 +156,9 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
 
       const newId = generateId()
       const now = new Date().toISOString()
+      // Older histories can have a closed folder whose membership survives
+      // only in the catalog. Copy its identity without granting folder access.
+      const catalog = conversations.value.find(row => row.id === sourceId)
       const saved = await window.electronAPI.saveConversation(chatSnapshot({
         id: newId,
         title: `${source.title} · ${t('chatUi.forkTitleSuffix')}`,
@@ -169,8 +172,10 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
         reasoningStrength: source.reasoningStrength,
         persistentReasoning: source.persistentReasoning,
         temperature: source.temperature,
-        projectId: source.projectId,
+        projectId: source.projectId ?? catalog?.projectId,
         targetProjectId: source.targetProjectId,
+        workspaceRootPath: source.workspaceRootPath ?? catalog?.workspaceRootPath,
+        workspaceRootName: source.workspaceRootName ?? catalog?.workspaceRootName,
         agentId: source.agentId,
         // Forks are plain conversations. Group/channel identity belongs to the source.
         documentWorkspace: source.documentWorkspace,

@@ -1,3 +1,10 @@
+import { optionalTeamLimit } from '../../shared/subagents.js'
+import type { BotTeamHost } from '../teams/bot.js'
+import { taskToolDetails } from '../settings/task-tool-details.js'
+import { displayText } from '../../shared/tool-display-text.js'
+import { isComputerTool } from '../ai-harness/computer-use-presentation.js'
+import { applyToolDetails } from '../../shared/tool-run-details.js'
+import { buildScheduledTaskTrace, traceToolRun } from '../../shared/scheduled-task-trace.js'
 import { pinnedMcpSkillIds } from '../../shared/skill-types.js'
 import crypto from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -6,8 +13,10 @@ import type { AIConfigInput, CustomToolRegistration } from '../ai-host/engine-co
 import type { AIExecutionEngine, AIRequestOptions } from '../ai-harness/types.js'
 import type { ChatMessage } from '../ai-harness/contracts.js'
 import { botWorkspaceId } from '../../shared/bot-workspace.js'
+import { botApplicationLine, botApplicationSelections, normalizeBotApplicationActions } from '../../shared/bot-application-actions.js'
 import { botMetricGap, normalizeBotMetricTarget, sameBotMetricTarget } from '../../shared/bot-metric.js'
 import { botMetricObservations } from './bot-metric-observations.js'
+import { BOT_APPLICATION_LOOKUP, botApplicationPage, type BotCatalogApplication } from './bot-applications.js'
 import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
 import { normalizeReasoningEffortLevel, normalizeTemperatureSetting, type ReasoningEffortLevel } from '../../shared/reasoning-effort.js'
 import { BOT_CONTEXT_READ_TOOL_NAMES, botContextPromptSection, type BotCapabilities } from './bot-capabilities.js'
@@ -97,6 +106,7 @@ interface LongTermGoalServiceOptions {
   /** Root for managed per-Bot workspaces. Execution mounts <root>/bot-workspaces/<goal> as workspaceRoot. */
   userDataPath: string
   releaseBotSessions?: (goalId: string) => void
+  botTeams?: () => Pick<BotTeamHost, 'prepare' | 'remove'> | null
   resolveBotProjectRoot?: BotProjectRoot
   store: LongTermGoalStore
   scheduledTaskService: ScheduledTaskService
@@ -107,6 +117,7 @@ interface LongTermGoalServiceOptions {
     readFile: (projectId: string, relativePath: string) => Promise<string | null>
   }
   settingCatalog?: BotSettingCatalog
+  listApplications?: () => Promise<BotCatalogApplication[]>
   triggerFeed?: BotTriggerFeed
   handoffFeed?: BotHandoffFeed
   resolveMemoryEmbedding?: () => MemoryEmbeddingRuntimeConfig | undefined
@@ -664,13 +675,6 @@ function progressToText (entry: ScheduledTaskProgressEntry): string {
   return [entry.stage, entry.detail].filter(Boolean).join(': ')
 }
 
-function shouldAttachProgressToTool (entry: ScheduledTaskProgressEntry): boolean {
-  return entry.kind === 'progress' ||
-    entry.kind === 'todo' ||
-    entry.kind === 'file' ||
-    entry.kind === 'web'
-}
-
 function reportProgressSummary (report: ScheduledTaskRunReport): string {
   const latest = [...(report.progress || [])]
     .reverse()
@@ -679,58 +683,14 @@ function reportProgressSummary (report: ScheduledTaskRunReport): string {
   return report.summary || '正在执行长期目标。'
 }
 
-function buildRunToolRuns (report: ScheduledTaskRunReport): LongTermGoalRunToolRun[] {
-  const toolRuns: LongTermGoalRunToolRun[] = []
-  let activeTool: LongTermGoalRunToolRun | null = null
-
-  for (const entry of report.progress || []) {
-    if (entry.kind === 'tool_start') {
-      activeTool = {
-        id: `${report.id}_${toolRuns.length + 1}`,
-        name: entry.toolName || entry.detail || entry.stage,
-        status: 'running',
-        progress: []
-      }
-      toolRuns.push(activeTool)
-      continue
-    }
-
-    if (entry.kind === 'tool_end') {
-      // A result without a matching start must never overwrite an earlier
-      // failed call or another tool that is still running.
-      let target = entry.toolName
-        ? toolRuns.find(item => item.status === 'running' && item.name === entry.toolName)
-        : activeTool
-      if (!target && entry.toolName) {
-        target = { id: `${report.id}_${toolRuns.length + 1}`, name: entry.toolName, status: 'running', progress: [] }
-        toolRuns.push(target)
-      }
-      if (target) {
-        target.status = entry.toolFailed ? 'failed' : 'completed'
-        if (entry.detail && !target.progress.some(step => step.stage === entry.stage && step.detail === entry.detail)) {
-          target.progress.push({ stage: entry.stage, detail: entry.detail })
-        }
-      }
-      activeTool = [...toolRuns].reverse().find(item => item.status === 'running') || null
-      continue
-    }
-
-    if (shouldAttachProgressToTool(entry)) {
-      if (activeTool) {
-        activeTool.progress.push({ stage: entry.stage, detail: entry.detail })
-      }
-    }
+function botRunTrace (report: ScheduledTaskRunReport) {
+  // An unfinished Bot call is never proof of a successful result. Keep the
+  // structured details once on its row, separate from the general activity log.
+  const trace = buildScheduledTaskTrace(report.progress, report.status, false, 'failed')
+  return {
+    toolRuns: trace.tools.map((tool, i) => traceToolRun(tool, report.id + '_' + (i + 1))),
+    progress: (report.progress || []).map(({ tool: _tool, ...entry }) => entry)
   }
-
-  if (report.status === 'completed' || report.status === 'failed') {
-    for (const toolRun of toolRuns) {
-      if (toolRun.status === 'running') {
-        toolRun.status = 'failed'
-      }
-    }
-  }
-
-  return toolRuns
 }
 
 function normalizeUpcomingSchedule (value: unknown): Array<{ at: string; title: string; reason?: string }> {
@@ -873,12 +833,13 @@ function normalizeMemoryShareScopesSetting (value: unknown): BotMemoryShareScope
   return allowed.filter(scope => present.has(scope))
 }
 
-type NormalizedBotSettings = Required<Omit<BotSettings, 'reasoningEffort' | 'temperature' | 'providerId' | 'modelId' | 'memoryShareScopes'>> & {
+type NormalizedBotSettings = Required<Omit<BotSettings, 'teamMaxParallel' | 'reasoningEffort' | 'temperature' | 'providerId' | 'modelId' | 'memoryShareScopes'>> & {
   providerId: string | null
   modelId: string | null
   reasoningEffort?: ReasoningEffortLevel
   temperature?: number
   memoryShareScopes?: BotMemoryShareScope[]
+  teamMaxParallel?: number
 }
 
 function nullableStringSetting (input: Record<string, unknown>, key: string, fallback: unknown): string | null {
@@ -908,6 +869,8 @@ function botSettings (input: BotSettings, fallback?: BotSettings): NormalizedBot
     modelId: nullableStringSetting(record, 'modelId', fallback?.modelId),
     reasoningEffort: optionalSetting(record, 'reasoningEffort', fallback?.reasoningEffort, normalizeReasoningEffortLevel),
     temperature: optionalSetting(record, 'temperature', fallback?.temperature, normalizeTemperatureSetting),
+    teamEnabled: (input.teamEnabled ?? fallback?.teamEnabled) === true,
+    teamMaxParallel: optionalTeamLimit(input.teamMaxParallel ?? fallback?.teamMaxParallel),
     localAgentWriteEnabled: (input.localAgentWriteEnabled ?? fallback?.localAgentWriteEnabled) === true,
     extraWorkspaceFolders: normalizeExtraWorkspaceFolders(input.extraWorkspaceFolders ?? fallback?.extraWorkspaceFolders),
     acceptanceChecks: normalizeBotAcceptanceChecks(input.acceptanceChecks ?? fallback?.acceptanceChecks),
@@ -1032,7 +995,8 @@ function basicCreationProposal (
   actionText: string
 ): GoalAdjustmentProposal | null {
   const requirements = history.filter(turn => turn.role === 'user' && turn.content !== actionText)
-    .map(turn => botSettingUserText(turn.content).trim()).filter(Boolean)
+    .map(turn => botSettingUserText(turn.content).split('\n').filter(line => !botApplicationLine(line)).join('\n').trim())
+    .filter(Boolean)
   if (!requirements.length) return null
   // Most recent timing first, original wording in conversation order.
   const schedule = inferGoalSchedule(requirements.join('\n'))
@@ -1143,6 +1107,7 @@ export class LongTermGoalService {
   ): CustomToolRegistration[] {
     const fallbackGoal = typeof goalInput === 'string' ? null : goalInput
     const goalId = typeof goalInput === 'string' ? goalInput : goalInput.id
+    const listApplications = options.conversationBatch || options.allowCapabilityRequest ? this.options.listApplications : undefined
     const resolveGoal = (): LongTermGoalDefinition => {
       options.signal?.throwIfAborted()
       const current = this.getGoal(goalId)
@@ -1158,6 +1123,10 @@ export class LongTermGoalService {
           parameters: {
             type: 'object',
             properties: {
+              ...(listApplications ? {
+                application_query: { type: 'string', maxLength: 256, description: 'Find available application actions by app name, ID or keywords. Empty string lists actions. Metadata only, no execution or grants.' },
+                application_offset: { type: 'integer', minimum: 0, description: 'Use nextOffset from the preceding action page with the same query.' }
+              } : {}),
               ...(options.conversationBatch && this.options.settingCatalog ? {
                 setting_kind: { type: 'string', enum: [...BOT_SETTING_KINDS], description: 'Look up a named local setting for a proposal. Supply setting_name too.' },
                 setting_name: { type: 'string', description: 'Exact name from the current user message. Returns only matching IDs and names. Does not authorize access.' }
@@ -1175,6 +1144,11 @@ export class LongTermGoalService {
         },
         handler: async (args) => {
           const goal = resolveGoal()
+          if (args.application_query !== undefined || args.application_offset !== undefined) {
+            if (!listApplications) throw new Error('Application lookup unavailable')
+            const apps = await waitWithAbort(options.signal, listApplications)
+            return botApplicationPage(apps, args.application_query, args.application_offset)
+          }
           if (args.setting_kind !== undefined || args.setting_name !== undefined) {
             if (!options.conversationBatch || !this.options.settingCatalog) throw new Error('仅在设置对话中支持按名查找。')
             return {
@@ -1213,6 +1187,7 @@ export class LongTermGoalService {
               nextReviewAt: goal.nextReviewAt,
               currentPhase: clipBytes(goal.currentPhase || '', 180),
               todayFocus: clipBytes(goal.todayFocus || '', 480),
+              ...(!options.conversationBatch ? { applicationActions: goal.applicationActions } : {}),
               progressSummary: clipBytes(goal.progressSummary || '', 1024),
               gapSummary: clipBytes(goal.gapSummary || '', 768),
               targetProjectIds: goal.targetProjectIds.slice(0, 12),
@@ -1837,6 +1812,7 @@ export class LongTermGoalService {
       reviewScheduleTaskId: existing?.reviewScheduleTaskId || null,
       dailyReviewTimeOfDay: normalizeString(input.dailyReviewTimeOfDay) || existing?.dailyReviewTimeOfDay || '21:30',
       selectedSkillIds: Array.isArray(input.selectedSkillIds) ? input.selectedSkillIds : (existing?.selectedSkillIds || []),
+      applicationActions: normalizeBotApplicationActions(input.applicationActions ?? existing?.applicationActions),
       selectedMcpServerIds: Array.isArray(input.selectedMcpServerIds) ? input.selectedMcpServerIds : (existing?.selectedMcpServerIds || []),
       targetProjectIds: Array.isArray(input.targetProjectIds) ? input.targetProjectIds : (existing?.targetProjectIds || []),
       notificationPolicy: input.notificationPolicy || existing?.notificationPolicy || 'minimal',
@@ -1967,6 +1943,7 @@ export class LongTermGoalService {
     this.stopForegroundRuns(goalId)
     this.cancelBotRun(goal)
     this.options.releaseBotSessions?.(goal.id)
+    void this.options.botTeams?.()?.remove(goal.id).catch(error => console.warn('[bot] team cleanup failed', error))
     this.adjustmentSessions.delete(goal.id)
     if (goal.scheduleTaskId) {
       try {
@@ -2164,6 +2141,7 @@ export class LongTermGoalService {
     if (!text && !turnImages) throw new Error('请输入要创建的目标')
 
     const prior = options?.draftGoalId ? this.creationSessions.get(options.draftGoalId)?.draftGoal : undefined
+    const actions = botApplicationSelections(botSettingUserText(text))
     const draftGoal: LongTermGoalDefinition = {
       id: prior?.id || generateId('goal_draft'),
       ...botSettings(options || {}, prior),
@@ -2172,6 +2150,7 @@ export class LongTermGoalService {
       status: 'paused',
       schedule: prior?.schedule || inferGoalSchedule(text || '根据用户提供的图片创建 Bot'),
       selectedSkillIds: normalizeStringArray(options?.selectedSkillIds ?? prior?.selectedSkillIds),
+      applicationActions: actions.length ? actions : prior?.applicationActions,
       selectedMcpServerIds: normalizeStringArray(options?.selectedMcpServerIds ?? prior?.selectedMcpServerIds),
       targetProjectIds: normalizeStringArray(options?.targetProjectIds ?? prior?.targetProjectIds),
       notificationPolicy: 'minimal',
@@ -2217,6 +2196,7 @@ export class LongTermGoalService {
       modelId: fallback.modelId,
       schedule: (after.schedule as LongTermGoalSchedule) || fallback.schedule,
       selectedSkillIds: fallback.selectedSkillIds,
+      applicationActions: fallback.applicationActions,
       selectedMcpServerIds: fallback.selectedMcpServerIds,
       targetProjectIds: fallback.targetProjectIds,
       notificationPolicy: (after.notificationPolicy as LongTermGoalDefinition['notificationPolicy']) || 'minimal',
@@ -2370,6 +2350,7 @@ export class LongTermGoalService {
               : goal.status === 'active' ? '本条消息仅提供上下文，不能授权执行。需要执行时请提示用户直接说明任务。'
                 : '当前仅查阅上下文和讨论计划，不能执行操作。需要执行时请提示用户先恢复 Bot 并直接说明任务。',
           BOT_SETUP_GUIDANCE,
+          ...(this.options.listApplications && !execution ? [BOT_APPLICATION_LOOKUP] : []),
           ...(execution ? [] : [botContextPromptSection()])
         ].join('\n')
       },
@@ -2414,12 +2395,21 @@ export class LongTermGoalService {
     const toolByCall = new Map<string, LongTermGoalRunToolRun>()
 
     const finishPlan = (text: string) => {
-      if (creating && !toolProposal && batch.requestProposal) {
-        const proposal = basicCreationProposal(goal, history, latestUserText)
-        return { proposal, content: t(proposal ? 'chatUi.botDesk.basicPlan' : 'chatUi.botDesk.needTask') }
+      const useFallback = creating && !toolProposal && batch.requestProposal
+      const proposal = useFallback ? basicCreationProposal(goal, history, latestUserText) : toolProposal
+      if (proposal) {
+        // Keep selected actions even if a model paraphrases the goal. A
+        // one-off request cannot change a saved Bot without an approved plan.
+        const actions = creating ? goal.applicationActions : botApplicationSelections(batch.userText)
+        if (actions?.length) {
+          if (!creating) proposal.before.applicationActions = goal.applicationActions || []
+          proposal.after.applicationActions = actions
+        }
       }
-      const content = formatGoalAdjustmentAssistantText(text, toolProposal, batch.requests.length, creating)
-      return { proposal: toolProposal, content }
+      const content = useFallback
+        ? t(proposal ? 'chatUi.botDesk.basicPlan' : 'chatUi.botDesk.needTask')
+        : formatGoalAdjustmentAssistantText(text, proposal, batch.requests.length, creating)
+      return { proposal, content }
     }
 
     try {
@@ -2473,8 +2463,10 @@ export class LongTermGoalService {
           id: generateId('goal_tool'),
           name: event.name,
           status: 'running',
+          startedAt: Date.now(),
           progress: []
         }
+        applyToolDetails(activeToolRun, taskToolDetails(event) || {}, toolRuns)
         toolRuns.push(activeToolRun)
         if (event.callId) toolByCall.set(event.callId, activeToolRun)
         continue
@@ -2488,8 +2480,13 @@ export class LongTermGoalService {
           target = { id: generateId('goal_tool'), name: event.name, status: 'running', progress: [] }
           toolRuns.push(target)
         }
+        applyToolDetails(target, taskToolDetails(event) || {}, toolRuns)
+        target.endedAt = Date.now()
         target.status = event.error !== undefined ? 'failed' : 'completed'
-        if (event.error) target.progress.push({ stage: event.name, detail: toolErrorSummary(event.error) })
+        if (event.error) target.progress.push({ stage: 'error', detail: displayText(toolErrorSummary(event.error)) })
+        else if (isComputerTool(event.name) && event.detail) {
+          target.progress.push({ stage: t('chatUi.toolStatusCompleted'), detail: event.detail })
+        }
         activeToolRun = [...toolRuns].reverse().find(item => item.status === 'running') || null
         continue
       }
@@ -2501,18 +2498,13 @@ export class LongTermGoalService {
         continue
       }
 
-      if (event.type === 'web_search_result' && activeToolRun) {
-        activeToolRun.progress.push({
-          stage: 'web_search_result',
-          detail: `${event.query} (${event.results.length} 条结果)`
-        })
-        continue
-      }
-
-      if (event.type === 'web_fetch_result' && activeToolRun) {
-        activeToolRun.progress.push({
-          stage: 'web_fetch_result',
-          detail: event.result.title || event.result.url
+      if (event.type === 'web_search_result' || event.type === 'web_fetch_result') {
+        const target = event.callId ? toolByCall.get(event.callId) : activeToolRun
+        target?.progress.push({
+          stage: event.type,
+          detail: event.type === 'web_search_result'
+            ? `${event.query} (${event.results.length} 条结果)`
+            : event.result.title || event.result.url
         })
         continue
       }
@@ -2548,7 +2540,10 @@ export class LongTermGoalService {
       batch.requests.length = 0
       run.signal.throwIfAborted()
       for (const tool of toolRuns) {
-        if (tool.status === 'running') tool.status = 'failed'
+        if (tool.status === 'running') {
+          tool.status = 'failed'
+          tool.endedAt = Date.now()
+        }
       }
       const errorMessage = (err as Error)?.message?.replace('[TOOL_LOOP]', '').trim() || '目标调整失败，请稍后重试。'
       onEvent?.({ type: 'error', error: errorMessage })
@@ -2584,6 +2579,9 @@ export class LongTermGoalService {
     const approved = this.approvedSettings(changeSet, approvedRequestIds)
     const now = nowIso()
     const updated = { ...goal, ...normalizeGoalPatch(changeSet.after), updatedAt: now }
+    if (changeSet.after.applicationActions) {
+      updated.applicationActions = normalizeBotApplicationActions(changeSet.after.applicationActions)
+    }
     for (const request of approved) Object.assign(updated, applyCapabilityRequestToGoal(updated, request))
     this.applyTriggers(goal.id, approved)
     if (goal.lastRunStatus === 'running' || goal.lastRunStatus === 'reviewing') {
@@ -3110,13 +3108,26 @@ export class LongTermGoalService {
 
   private executionContext (goal: LongTermGoalDefinition, signal?: AbortSignal, userIntent?: string): AIRequestOptions {
     const workspaceRoot = this.options.userDataPath ? ensureBotWorkspace(this.options.userDataPath, goal.id) : null
-    const capabilities = this.options.buildBotCapabilities(goal, signal)
+    const team = this.options.botTeams?.()?.prepare(goal, workspaceRoot, userIntent, signal)
+    // Only one path may dispatch a local CLI. Managed packages use the team
+    // host's scoped material review, never the Bot's direct CLI write tool.
+    const capabilities = this.options.buildBotCapabilities(
+      goal.teamEnabled || team?.openTeam ? { ...goal, selectedLocalAgentIds: [] } : goal, signal)
     // Review only the user's direct message or saved intent, excluding
     // generated plans, attachments, memory, triggers and tool output.
     const approvalIntent = capabilities.authMode === 'review'
       ? userIntent ?? [goal.objective, goal.successCriteria].filter(Boolean).join('\n\n')
       : capabilities.authMode === 'auto' ? '' : undefined
-    return { ...capabilities, workspaceRoot, approvalIntent }
+    return {
+      ...capabilities, ...team, workspaceRoot, approvalIntent,
+      systemPromptSections: [
+        ...(capabilities.systemPromptSections || []),
+        ...(team?.openTeam ? [
+          'Only the main Bot manages the goal, schedule, cross-Bot handoffs and run result. Finish reviewing every delegated result before recording a Bot result. Record unresolved checks as gaps. Local CLI tasks use only team packages authorized by the current host policy and isolated proposals.'
+        ] : []),
+        ...(this.options.listApplications ? [BOT_APPLICATION_LOOKUP] : [])
+      ]
+    }
   }
 
   resolveScheduledTaskOptions (task: ScheduledTaskDefinition, signal?: AbortSignal): AIRequestOptions | undefined {
@@ -3237,8 +3248,7 @@ export class LongTermGoalService {
           gapToGoal: existingRun?.gapToGoal || '',
           resultText: report.resultText || existingRun?.resultText,
           thinkingText: report.thinkingText || existingRun?.thinkingText,
-          progress: report.progress || [],
-          toolRuns: buildRunToolRuns(report),
+          ...botRunTrace(report),
           notificationLevel: 'silent',
           createdAt: existingRun?.createdAt || report.startedAt,
           updatedAt: report.updatedAt || nowIso()
@@ -3372,8 +3382,7 @@ export class LongTermGoalService {
       outputFiles: report.outputFiles,
       outputFilesTruncated: report.outputFilesTruncated,
       thinkingText: report.thinkingText || existingRun?.thinkingText,
-      progress: report.progress || existingRun?.progress || [],
-      toolRuns: buildRunToolRuns(report),
+      ...botRunTrace(report),
       notificationLevel: parsed.notificationLevel,
       ...(acceptanceResult ? { acceptanceChecks: acceptanceResult } : {}),
       ...(triggerEventIds.length > 0 ? { triggerEventIds } : {}),
@@ -3572,8 +3581,7 @@ export class LongTermGoalService {
       outputFiles: report.outputFiles,
       outputFilesTruncated: report.outputFilesTruncated,
       thinkingText: report.thinkingText || existingRun?.thinkingText,
-      progress: report.progress || existingRun?.progress || [],
-      toolRuns: buildRunToolRuns(report),
+      ...botRunTrace(report),
       error: runLimit ? summary : report.error || report.summary,
       notificationLevel: blocked ? 'notify' : 'silent',
       createdAt: existingRun?.createdAt || report.startedAt,
@@ -3739,13 +3747,14 @@ export class LongTermGoalService {
       '',
       this.goalContext(goal),
       '',
-      '## 绑定项目',
+      '## 应用与绑定项目',
+      '使用轻应用、内置应用、服务应用或全栈应用时，优先用 search_tools（source 为 app）发现并调用已启用的操作，核对应用、参数和结果。应用操作按需启动，不必打开页面。操作不可用时说明原因，不要为此新建、修改或重建项目。',
       goal.targetProjectIds.length > 0
-        ? `本目标已绑定以下项目，优先用 README 描述的接口推入/修改数据，不要重建项目。需要查看现状用 read_project_file / list_project_files，需要重建时用 rebuild_project：\n${clipBytes(goal.targetProjectIds.map(id => `- ${id}`).join('\n'), 1024)}`
-        : '本目标未绑定项目。若推进目标需要代码项目，可用 create_project 新建（建后会自动绑定到本目标，便于后续持续修改）。',
+        ? `仅在任务涉及项目开发时使用绑定项目的文件工具和接口。已绑定项目如下\n${clipBytes(goal.targetProjectIds.map(id => `- ${id}`).join('\n'), 1024)}`
+        : '本目标未绑定代码项目。仅需调用已有应用时无须创建项目。',
       '',
       '## 绑定项目接口说明（README.md）',
-      this.getProjectReadmeSection(goal) || '（暂无；若已绑定项目，请在许可范围内为项目写一份 README.md，描述架构与可调用的数据接口，方便执行时直接用接口推数据。）',
+      this.getProjectReadmeSection(goal) || '（暂无）',
       '',
       ...(workspaceSection ? [workspaceSection, ''] : []),
       ...(triggerSection ? [triggerSection, ''] : []),
@@ -3758,7 +3767,6 @@ export class LongTermGoalService {
       '- 缺少会直接影响推进的能力（例如需要浏览器、桌面控制、绑定项目、启用 MCP/技能/本地 Agent、改模型或审批模式、本地 CLI 写权限、额外文件夹等）时，调用 long_term_goal_request_capability 生成待用户确认的请求卡；不要假设已获批，也不要重复提交相同请求。',
       '- 可把一部分独立工作交给另一个本机 Bot：调用 send_bot_handoff（先看可用目标），目标 Bot 保持自己的权限与工作区，交接不会授予任何能力；需要查看交接状态或对方回复时调用 list_bot_handoffs。任务完成后用 long_term_goal_record_run_result 记录结果（可在 capabilityRequests 中附带能力请求）。',
       ...((goal.acceptanceChecks?.length ?? 0) > 0 ? ['- 本 Bot 配置了结构化验收检查；完成工作后运行 long_term_goal_run_acceptance_checks 核对，全部通过前不要宣告完成。'] : []),
-      '- 优先通过 README.md 描述的接口推入/修改数据，避免重建项目；只在接口确实不够时才用 rebuild_project。',
       '- 完成后总结今天干了什么、正在推进什么、接下来要做什么。',
       '- 把本次产生的关键成果写入 importantAchievements；把可复用方法、工具使用经验、项目约束、踩坑结论写入 learnedSkills。',
       '- 明确指出距离目标还有哪些差距。',
@@ -3770,7 +3778,7 @@ export class LongTermGoalService {
           ]),
       '- 在 evidence 逐条写入本次实际读取的数值、产物位置、链接或测试结果，并在 verificationTool 填写用于核实它们且本轮成功执行的准确工具名。无依据时留空，计划、转交、口头结论不算完成。',
       ...(goal.metricTarget ? [
-        '- 通过本轮成功的观察工具（例如 read_current_page、computer_observe、web_fetch、文件读取或 MCP 查询）核查同一对象、口径和单位的最新数据。把准确工具名写入 verificationTool。',
+        '- 通过本轮成功的只读应用操作、read_current_page、computer_observe、web_fetch、文件读取或 MCP 查询核查同一对象、口径和单位的最新数据。把实际读取数据的完整工具名写入 verificationTool，应用操作填写 search_tools 返回的 toolName，不能使用搜索或写入结果作为测量值。',
         '- 调用 long_term_goal_record_run_result 时，metricReading.value 填本轮实测数字，metricReading.evidence 写明具体页面、文件或报表来源和对应数字，并同步写入 evidence。不得泄露凭据。',
         '- 缺测时省略 metricReading，解释缺失原因、如何补测，严禁编造、推算或沿用旧值。缺测或未达标时 goalReached 必须为 false。',
         '- 在报告中对比本轮实测、上次实测与目标差距，分析上轮动作效果。停滞或倒退时调整策略，在现有授权内选择可验证的改进动作，说明下次如何复测。持续跟踪达标后仍需复查。'

@@ -13,6 +13,7 @@ import type { ChatMessage, ChatMessageBlock, FilePreviewState } from '../types'
 import type { ImageSelection } from '../media/image-gallery'
 import ThinkingBlock from '../blocks/ThinkingBlock.vue'
 import ToolGroupBlock from '../blocks/ToolGroupBlock.vue'
+import ToolRunDetails from '../blocks/ToolRunDetails.vue'
 import SubagentDelegationBlock from '../blocks/SubagentDelegationBlock.vue'
 import GeneratedMediaBlock from '../blocks/GeneratedMediaBlock.vue'
 import LightAppCard from '../../lightapps/LightAppCard.vue'
@@ -66,7 +67,7 @@ const emit = defineEmits<{
   (e: 'removeAnnotation', annotationId: string): void
   (e: 'openAnnotationThread', payload: { annotationId: string; anchor: { left: number; top: number; right: number; bottom: number } }): void
   (e: 'openFilePath', filePath: string): void
-  (e: 'openSubagent', taskId: string, keyboard: boolean): void
+  (e: 'openSubagent', taskId: string, keyboard: boolean, page?: import('../../workspace/subagent-workspace').TeamTab): void
   (e: 'openSubagents', keyboard: boolean): void
 }>()
 
@@ -242,12 +243,16 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
             <!-- Single (ungrouped) blocks only: a group renders its own members,
                  so this chain can never duplicate a block that lives inside one. -->
             <template v-else>
-              <LightAppCard v-if="segment.lightApp" :app="segment.lightApp" />
+              <LightAppCard v-if="segment.lightApp" :app="segment.lightApp">
+                <template v-if="segment.block.kind === 'tool'" #trace>
+                  <ToolRunDetails :run="segment.block.toolRun" />
+                </template>
+              </LightAppCard>
 
               <SubagentDelegationBlock
                 v-else-if="segment.block.kind === 'tool' && segment.block.toolRun.name === 'spawn_subagents'"
                 :run="segment.block.toolRun"
-                @open-subagent="(taskId, keyboard) => emit('openSubagent', taskId, keyboard)"
+                @open-subagent="(taskId, keyboard, page) => emit('openSubagent', taskId, keyboard, page)"
                 @open-subagents="keyboard => emit('openSubagents', keyboard)"
               />
 

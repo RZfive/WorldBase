@@ -35,6 +35,17 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   String? _message;
   String _query = '';
   int _generation = 0;
+  BuildContext? _reviewContext;
+
+  void _closeReview() {
+    final dialog = _reviewContext;
+    if (dialog != null &&
+        dialog.mounted &&
+        ModalRoute.of(dialog)?.isCurrent == true) {
+      Navigator.of(dialog).pop();
+    }
+    _reviewContext = null;
+  }
 
   GroupJson? get device => widget.device;
   bool get _picker => device == null;
@@ -64,6 +75,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
+      _closeReview();
       _timer?.cancel();
       _generation++;
       _expiry?.cancel();
@@ -99,6 +111,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
 
   void _expire() {
     if (!mounted) return;
+    _closeReview();
     _generation++;
     _timer?.cancel();
     setState(() {
@@ -118,7 +131,10 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
       _message = notice;
     });
     try {
-      final data = _picker
+      // First negotiate with the ordinary task list. Older desktops never
+      // advertise the optional review scope and only receive 'list'.
+      final team = !_picker && !widget.rooms && _data?['shareTeam'] == true;
+      var data = _picker
           ? groupMap(await _service.call('taskDevices'))
           : await _request(
               widget.roomTicket != null
@@ -127,9 +143,23 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
                       'ticket': widget.roomTicket,
                       'before': ?_pages.last,
                     }
-                  : {'op': widget.rooms ? 'rooms' : 'list'},
+                  : {
+                      'op': widget.rooms
+                          ? 'rooms'
+                          : team
+                          ? 'listWithTeam'
+                          : 'list',
+                    },
             );
       if (!mounted || generation != _generation) return;
+      if (!_picker &&
+          !widget.rooms &&
+          !team &&
+          data['shareTeam'] == true &&
+          data['control'] == true) {
+        data = await _request({'op': 'listWithTeam'});
+        if (!mounted || generation != _generation) return;
+      }
       _expiry?.cancel();
       if (!_picker && data['remainingSeconds'] is int) {
         final seconds = data['remainingSeconds'] as int;
@@ -222,7 +252,13 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
         Navigator.of(context).pop();
         return;
       }
-      await _refresh(notice: '电脑已接收操作。');
+      await _refresh(
+        notice: switch (request['action']) {
+          'approve' => '电脑已收到本次授权。',
+          'deny' => '已拒绝本次发送。',
+          _ => '电脑已接收操作。',
+        },
+      );
     } catch (_) {
       if (!mounted) return;
       // A lost receipt does not imply that the desktop did nothing.
@@ -264,11 +300,77 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
     'group': ('群组任务', CupertinoIcons.person_2_fill),
     'schedule': ('定时任务', CupertinoIcons.calendar),
     'bot': ('Bot', CupertinoIcons.bolt),
+    'team': ('蜂群授权', CupertinoIcons.shield_lefthalf_fill),
     'studio': ('绘图', CupertinoIcons.photo),
     'video': ('视频', CupertinoIcons.video_camera),
     'project': ('项目', CupertinoIcons.square_grid_2x2),
     'terminal': ('终端', CupertinoIcons.command),
   };
+
+  Future<void> _review(GroupJson row) async {
+    final snapshot = _data;
+    final review = row['review'];
+    final actions = row['actions'];
+    if (!_current ||
+        _changing ||
+        _reading ||
+        snapshot?['control'] != true ||
+        snapshot?['shareTeam'] != true ||
+        row['kind'] != 'team' ||
+        row['status'] != 'waiting' ||
+        row['ticket'] is! String ||
+        review is! String ||
+        review.trim().isEmpty ||
+        actions is! List) {
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    _timer?.cancel();
+    final decision = await showCupertinoDialog<String>(
+      context: context,
+      builder: (ctx) {
+        _reviewContext = ctx;
+        return CupertinoAlertDialog(
+          title: const Text('蜂群材料授权'),
+          content: Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(review, textAlign: TextAlign.left),
+          ),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('稍后处理'),
+            ),
+            if (actions.contains('deny'))
+              CupertinoDialogAction(
+                onPressed: () => Navigator.pop(ctx, 'deny'),
+                child: const Text('拒绝本次发送'),
+              ),
+            if (actions.contains('approve'))
+              CupertinoDialogAction(
+                isDestructiveAction: true,
+                onPressed: () => Navigator.pop(ctx, 'approve'),
+                child: const Text('仅允许本次发送'),
+              ),
+          ],
+        );
+      },
+    );
+    _reviewContext = null;
+    if (!mounted) return;
+    if (decision == null ||
+        _data != snapshot ||
+        !_foreground ||
+        !actions.contains(decision)) {
+      _schedule();
+      return;
+    }
+    await _submit({
+      'op': 'command',
+      'ticket': row['ticket'],
+      'action': decision,
+    });
+  }
 
   Future<void> _choose(GroupJson row, List<String> actions) async {
     if (_changing || _reading || actions.isEmpty) return;
@@ -461,7 +563,11 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
         title: _deviceName(device!),
         subtitle: _data == null
             ? device!['safetyCode']
-            : '${control ? "允许操作" : "仅查看"} · 剩余 ${remaining.ceil()} 分钟',
+            : '${control && _data?["shareTeam"] == true
+                  ? "操作及蜂群确认"
+                  : control
+                  ? "允许操作"
+                  : "仅查看"} · 剩余 ${remaining.ceil()} 分钟',
         trailing: _data == null
             ? null
             : CupertinoButton(
@@ -478,7 +584,18 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
 
   Widget _monitor(DawnPalette p) {
     final control = _data?['control'] == true;
-    final rows = groupRows(_data?['tasks']);
+    final rows = groupRows(_data?['tasks'])
+        .where(
+          (r) =>
+              r['kind'] != 'team' ||
+              (control &&
+                  _data?['shareTeam'] == true &&
+                  r['status'] == 'waiting' &&
+                  r['review'] is String &&
+                  (r['review'] as String).trim().isNotEmpty &&
+                  r['ticket'] is String),
+        )
+        .toList();
     final selected = rows.where((r) {
       final haystack =
           "${r['title']} ${_kinds[r['kind']]?.$1} ${_statuses[r['status']]}";
@@ -517,10 +634,15 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
             itemBuilder: (_, i) {
               final row = selected[i];
               final kind = _kinds[row['kind']] ?? ('任务', CupertinoIcons.bolt);
+              final team = row['kind'] == 'team';
               final actions = control && row['ticket'] != null
                   ? (row['actions'] as List? ?? const [])
                         .whereType<String>()
-                        .where(_actionNames.containsKey)
+                        .where(
+                          (a) => team
+                              ? a == 'approve' || a == 'deny'
+                              : _actionNames.containsKey(a),
+                        )
                         .toList()
                   : <String>[];
               return Column(
@@ -531,13 +653,18 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
                     iconColor: switch (row['status']) {
                       'running' || 'starting' => iosGreen,
                       'failed' => iosRed,
-                      'queued' || 'retrying' => iosOrange,
+                      'queued' || 'retrying' || 'waiting' => iosOrange,
                       _ => iosIndigo,
                     },
                     title: row['title'],
-                    subtitle:
-                        '${kind.$1} · ${_statuses[row['status']] ?? '状态未知'}',
-                    onTap: actions.isEmpty ? null : () => _choose(row, actions),
+                    subtitle: team
+                        ? '蜂群授权 · 待你确认'
+                        : '${kind.$1} · ${_statuses[row['status']] ?? '状态未知'}',
+                    onTap: actions.isEmpty
+                        ? null
+                        : team
+                        ? () => _review(row)
+                        : () => _choose(row, actions),
                     trailing: actions.isEmpty
                         ? null
                         : Icon(

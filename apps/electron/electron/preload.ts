@@ -1,5 +1,6 @@
 import type { ToolRunDetails } from '../src/shared/tool-run-details.js'
-import type { SubagentAction, SubagentTask, SubagentProgress } from '../src/shared/subagents.js'
+import type { TeamAPI } from '../src/shared/team.js'
+import type { TeamTurn, SubagentAction, SubagentTask, SubagentProgress } from '../src/shared/subagents.js'
 import type { ProjectOpenTarget } from '../src/shared/project-open-targets.js'
 import type { SkillInfo, SkillImportResult } from '../src/shared/skill-types.js'
 import type { LocalFileAction, LocalFileRequest, LocalFileResult } from '../src/shared/local-file-link.js'
@@ -115,6 +116,7 @@ interface AISettings {
 }
 
 interface StreamEvent extends ToolRunDetails {
+  teamPartial?: boolean
   type: 'token' | 'thinking' | 'steered' | 'subagent_update' | 'tool_start' | 'tool_end' | 'progress' | 'todo_update' | 'file_preview_start' | 'file_preview_end' | 'room_message' | 'room_member_status' | 'group_session_state' | 'group_progress' | 'group_user_injection' | 'group_peer_message' | 'web_search_result' | 'web_fetch_result' | 'coding_status' | 'coding_diff' | 'reset' | 'done' | 'error' | 'stopped'
   content?: string
   name?: string
@@ -145,7 +147,8 @@ interface StreamEvent extends ToolRunDetails {
   peerMessage?: import('../src/shared/agent-workspace-types.js').AgentGroupMessage
   query?: string
   engine?: string
-  results?: Array<{ rank: number; title: string; url: string; snippet: string; source: string; published_at?: string }>
+  access?: import('../src/shared/web-search.js').WebSearchDetails['access']
+  results?: import('../src/shared/web-search.js').WebSearchResultItem[]
   result?: { url: string; final_url?: string; ok: boolean; status?: number; status_text?: string; content_type?: string; title?: string; description?: string; content: string; excerpt_strategy?: 'query_snippets' | 'leading_text'; query_snippets?: string[]; query_match_count?: number; truncated: boolean; fetched_at: string; error?: string }
 }
 
@@ -171,6 +174,9 @@ interface ConversationSummary {
   persistentReasoning?: boolean
   temperature?: number
   targetProjectId?: string
+  projectId?: string
+  workspaceRootPath?: string
+  workspaceRootName?: string
   agentId?: string
   groupId?: string
   channelBindingId?: string
@@ -312,13 +318,7 @@ type ScheduledTaskStatus = 'idle' | 'running' | 'retrying' | 'completed' | 'fail
 type ScheduledTaskRunStatus = 'running' | 'retrying' | 'completed' | 'failed'
 type ScheduledTaskTrigger = 'manual' | 'schedule'
 
-interface ScheduledTaskProgressEntry {
-  at: string
-  stage: string
-  detail?: string
-  kind?: 'progress' | 'thinking' | 'tool_start' | 'tool_end' | 'todo' | 'file' | 'web'
-  toolName?: string
-}
+type ScheduledTaskProgressEntry = import('../src/shared/scheduled-task-trace.js').ScheduledTaskProgressEntry
 
 interface ScheduledTaskRetryPolicy {
   maxRetries: number
@@ -700,7 +700,8 @@ export interface ElectronAPI {
   desktopNotifications: import('../src/shared/desktop-notifications.js').DesktopNotificationsAPI
   // AI
   chat: (messages: ChatMessage[], providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => Promise<ChatMessage>
-  chatStream: (messages: ChatMessage[], sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string) => Promise<ChatStreamResult>
+  chatStream: (messages: ChatMessage[], sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string, turn?: TeamTurn) => Promise<ChatStreamResult>
+  teams: TeamAPI
   updateChatSessionAuthMode: (sessionId: string, authMode: AIExecutionAuthMode) => Promise<{ ok: boolean; updated: boolean }>
   controlSubagent: (sessionId: string, taskId: string, action: SubagentAction) => Promise<boolean>
   steerChatStream: (sessionId: string, text: string) => Promise<{ queued: boolean }>
@@ -737,7 +738,7 @@ export interface ElectronAPI {
   listAgents: () => Promise<AgentDefinition[]>
   listAgentToolDefinitions: () => Promise<Array<{ name: string; description: string }>>
   applications: {
-    list: (query?: { appId?: string; source?: string }) => Promise<{ apps: ApplicationRecord[] }>
+    list: (query?: { appId?: string; source?: string; availableOnly?: boolean }) => Promise<{ apps: ApplicationRecord[] }>
     get: (appId: string) => Promise<ApplicationRecord | null>
     setEnabled: (appId: string, enabled: boolean) => Promise<unknown>
     refresh: (appId?: string) => Promise<unknown>
@@ -1171,7 +1172,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   // AI
   chat: (messages: ChatMessage[], providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => ipcRenderer.invoke('ai:chat', messages, providerId, modelId, reasoningStrength, agentId, groupId, channelBindingId, targetProjectId, activePageContext, folderWorkspaceRoot),
-  chatStream: (messages: ChatMessage[], sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string) => ipcRenderer.invoke('ai:chatStream', messages, sessionId, conversationId, providerId, modelId, targetProjectId, authMode, reasoningStrength, agentId, groupId, channelBindingId, activePageContext, temperature, folderWorkspaceRoot, computerUseEnabled, activeTerminalContext, activeCodeContext, codingWorkspaceRoot, persistentReasoning, approvalIntent, sideChat, activeLightAppId),
+  chatStream: (messages: ChatMessage[], sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string, turn?: TeamTurn) => ipcRenderer.invoke('ai:chatStream', messages, sessionId, conversationId, providerId, modelId, targetProjectId, authMode, reasoningStrength, agentId, groupId, channelBindingId, activePageContext, temperature, folderWorkspaceRoot, computerUseEnabled, activeTerminalContext, activeCodeContext, codingWorkspaceRoot, persistentReasoning, approvalIntent, sideChat, activeLightAppId, turn),
+  teams: {
+    installed: () => ipcRenderer.invoke('team:installed'),
+    active: () => ipcRenderer.invoke('team:active'),
+    inbox: () => ipcRenderer.invoke('team:inbox'),
+    acknowledge: request => ipcRenderer.invoke('team:acknowledge', request),
+    attach: request => ipcRenderer.invoke('team:attach', request),
+    list: conversationId => ipcRenderer.invoke('team:list', conversationId),
+    read: request => ipcRenderer.invoke('team:read', request),
+    ask: request => ipcRenderer.invoke('team:ask', request),
+    stopQuestion: request => ipcRenderer.invoke('team:stop-question', request),
+    release: request => ipcRenderer.invoke('team:release', request),
+    preview: request => ipcRenderer.invoke('team:preview', request),
+    apply: request => ipcRenderer.invoke('team:apply', request),
+    onChanged: callback => onDesktopEvent('team:changed', callback)
+  } satisfies TeamAPI,
   updateChatSessionAuthMode: (sessionId: string, authMode: AIExecutionAuthMode) => ipcRenderer.invoke('ai:updateSessionAuthMode', sessionId, authMode),
   controlSubagent: (sessionId: string, taskId: string, action: SubagentAction) => ipcRenderer.invoke('ai:controlSubagent', sessionId, taskId, action),
   steerChatStream: (sessionId: string, text: string) => ipcRenderer.invoke('ai:steer', sessionId, text),
@@ -1297,7 +1313,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => { ipcRenderer.removeListener('agentWorkspace:changed', handler) }
   },
   applications: {
-    list: (query?: { appId?: string; source?: string }) => ipcRenderer.invoke('applications:list', query),
+    list: (query?: { appId?: string; source?: string; availableOnly?: boolean }) => ipcRenderer.invoke('applications:list', query),
     get: (appId: string) => ipcRenderer.invoke('applications:get', appId),
     setEnabled: (appId: string, enabled: boolean) => ipcRenderer.invoke('applications:setEnabled', appId, enabled),
     refresh: (appId?: string) => ipcRenderer.invoke('applications:refresh', appId),

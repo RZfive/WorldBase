@@ -55,8 +55,10 @@ export function subagentIdentities (taskIds: Iterable<string>, language = 'zh'):
     for (let step = 0; step < names.length && usedNames.has(names[nameIndex]); step++) {
       nameIndex = (nameIndex + 1) % names.length
     }
-    const name = names[nameIndex]
-    usedNames.add(name)
+    const cycle = Math.floor(identities.size / names.length)
+    const baseName = names[nameIndex]
+    const name = cycle ? baseName + '·' + (cycle + 1) : baseName
+    usedNames.add(baseName)
     const avatarSeed = hash(taskId + '\u0000avatar', 0x85ebca6b)
     let avatarIndex = avatarSeed % AVATARS.length
     for (let step = 0; step < AVATARS.length && usedAvatars.has(AVATARS[avatarIndex]); step++) {
@@ -66,6 +68,8 @@ export function subagentIdentities (taskIds: Iterable<string>, language = 'zh'):
     usedAvatars.add(avatar)
     const hue = hash(taskId + '\u0000hue', 0xc2b2ae35) % 360
     identities.set(taskId, { name, avatar, hue })
+    if (usedNames.size === names.length) usedNames.clear()
+    if (usedAvatars.size === AVATARS.length) usedAvatars.clear()
   }
   return identities
 }

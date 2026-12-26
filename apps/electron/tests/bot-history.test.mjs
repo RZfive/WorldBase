@@ -8,7 +8,10 @@ const createdAt = '2026-09-27T12:34:10.000Z'
 const user = { id: 'u', goalId: 'a', createdAt, role: 'user', content: 'Watch releases\nOnly on weekdays' }
 const assistant = {
   ...user, id: 'a', role: 'assistant', content: 'I will check the feed once a day.', appliedChangeId: 'plan',
-  toolRuns: [{ id: 't', name: 'web_fetch', progress: [{ stage: 'fetch', detail: 'Preview changelog' }] }]
+  toolRuns: [{
+    id: 't', name: 'web_fetch', summary: 'changelog.example.org', callId: 'request-101',
+    progress: [{ stage: 'fetch', detail: 'Preview changelog' }]
+  }]
 }
 const change = {
   id: 'plan', goalId: 'a', createdAt, sourceTurnId: 'previous', status: 'applied',
@@ -35,7 +38,7 @@ test('history groups exchanges with the approved plan and settings, searches the
   assert.equal(first.at, request.resolvedAt)
   assert.deepEqual(first.decisions.map(item => item.status), ['applied', 'approved'])
   assert.doesNotMatch(JSON.stringify(first), /not-for-history/)
-  for (const query of ['  WEB_FETCH ', 'preview change', 'weekdays', 'check the Feed', '09:30', '2026-11-01', 'Webhook', 'Observe new']) {
+  for (const query of ['  WEB_FETCH ', 'preview change', 'changelog.example.org', 'request-101', 'weekdays', 'check the Feed', '09:30', '2026-11-01', 'Webhook', 'Observe new']) {
     state.search = query
     assert.deepEqual(state.visible.map(row => row.entry.id), [first.id])
   }

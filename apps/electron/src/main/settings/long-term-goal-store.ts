@@ -1,9 +1,12 @@
+import { optionalTeamLimit } from '../../shared/subagents.js'
+import { taskToolDetails } from './task-tool-details.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { BotHistoryStore } from './bot-history-store.js'
 import { normalizeBotOutputs } from '../long-term-goals/bot-run-files.js'
 import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
 import { normalizeBotMetricTarget } from '../../shared/bot-metric.js'
+import { normalizeBotApplicationActions } from '../../shared/bot-application-actions.js'
 import { normalizeBotMetricReading } from '../long-term-goals/bot-metric-observations.js'
 import { normalizeReasoningEffortLevel, normalizeTemperatureSetting } from '../../shared/reasoning-effort.js'
 import { normalizeBotAcceptanceChecks } from '../long-term-goals/bot-acceptance.js'
@@ -306,6 +309,8 @@ function normalizeGoal (value: unknown): LongTermGoalDefinition | null {
     reasoningEffort: normalizeReasoningEffortLevel(record.reasoningEffort),
     temperature: normalizeTemperatureSetting(record.temperature),
     localAgentWriteEnabled: record.localAgentWriteEnabled === true,
+    teamEnabled: record.teamEnabled === true,
+    teamMaxParallel: optionalTeamLimit(record.teamMaxParallel),
     extraWorkspaceFolders: normalizeExtraWorkspaceFolders(record.extraWorkspaceFolders),
     acceptanceChecks: normalizeBotAcceptanceChecks(record.acceptanceChecks),
     memoryShareScopes: normalizeMemoryShareScopes(record.memoryShareScopes),
@@ -313,6 +318,7 @@ function normalizeGoal (value: unknown): LongTermGoalDefinition | null {
     stalledRuns: Math.floor(normalizeNumber(record.stalledRuns, 0, 0, 1000)),
     consecutiveFailures: Math.floor(normalizeNumber(record.consecutiveFailures, 0, 0, 1000)),
     selectedSkillIds: normalizeStringArray(record.selectedSkillIds),
+    applicationActions: normalizeBotApplicationActions(record.applicationActions),
     selectedMcpServerIds: normalizeStringArray(record.selectedMcpServerIds),
     targetProjectIds: normalizeStringArray(record.targetProjectIds),
     notificationPolicy,
@@ -474,6 +480,9 @@ function normalizeRunToolRun (value: unknown): LongTermGoalRunToolRun | null {
     id,
     name,
     status,
+    ...taskToolDetails(record),
+    startedAt: typeof record.startedAt === 'number' && Number.isSafeInteger(record.startedAt) ? record.startedAt : undefined,
+    endedAt: typeof record.endedAt === 'number' && Number.isSafeInteger(record.endedAt) ? record.endedAt : undefined,
     progress: Array.isArray(record.progress)
       ? record.progress.map(normalizeToolRunProgressEntry).filter((item): item is LongTermGoalRunToolRun['progress'][number] => Boolean(item))
       : []

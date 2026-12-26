@@ -303,14 +303,7 @@ impl ApplicationRegistry {
         let Some(requirements) = state.requirements.get(app_id) else {
             return true;
         };
-        requirements
-            .required
-            .iter()
-            .all(|feature| caps.features.iter().any(|value| value == feature))
-            && requirements
-                .excluded
-                .iter()
-                .all(|feature| !caps.features.iter().any(|value| value == feature))
+        features_match(requirements, caps)
     }
 
     pub fn find_capability(

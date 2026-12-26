@@ -450,6 +450,12 @@ async fn application_registry_search_filters_platform_features_policy_and_enable
         &|_| true,
     );
     assert!(without.is_empty(), "required host feature is missing");
+    let mut excluded = Capabilities::desktop();
+    excluded.excludes.push("interactive".into());
+    assert!(!registry.app_visible("app.feature", &excluded));
+    assert!(registry
+        .search(&feature_params, &excluded, &|_| true)
+        .is_empty());
     let with = registry.search(&feature_params, &Capabilities::desktop(), &|_| true);
     assert!(with
         .iter()

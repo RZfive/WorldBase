@@ -17,6 +17,7 @@ const icons = {
   reviewing: ShieldEllipsis,
   streaming: LoaderCircle,
   unread: CircleCheck,
+  partial: CircleAlert,
   failed: CircleAlert,
   stopped: CircleStop
 }
@@ -69,6 +70,7 @@ const count = computed(() => {
 }
 .conv-status:is(.streaming, .reviewing) { color: var(--app-accent-strong); }
 .conv-status.unread { color: var(--app-success); }
+.conv-status.partial { color: var(--app-warning); }
 .conv-status.failed { color: var(--app-danger); }
 .conv-unread-dot {
   height: 6px;

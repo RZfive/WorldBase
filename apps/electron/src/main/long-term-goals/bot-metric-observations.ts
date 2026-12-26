@@ -7,8 +7,10 @@ const sources = new Set([
   'list_workspace_files', 'list_project_files', 'list_bound_folder', 'view_image', 'grep_workspace', 'grep_search'
 ])
 
+/** Application candidates additionally require an attested value in this run. */
 export function isMetricSource (name: string): boolean {
-  return sources.has(name) || /^mcp__.+?__(?:read|get|fetch|query|list|count|search|inspect|snapshot|observe)(?:_|$|[A-Z])/.test(name)
+  return sources.has(name) || name.startsWith('app__') ||
+    /^mcp__.+?__(?:read|get|fetch|query|list|count|search|inspect|snapshot|observe)(?:_|$|[A-Z])/.test(name)
 }
 
 function numbersIn (text: string): number[] {
@@ -72,7 +74,19 @@ function collectValues (raw: unknown, values: Set<number>, label: string, depth 
 export function botMetricObservations (target: BotMetricTarget) {
   const observations = new Map<string, Set<number>>()
   return {
-    observe (tool: string, content: unknown, failed: boolean): void {
+    observe (tool: string, content: unknown, failed: boolean, applicationRead = false): void {
+      if (tool.startsWith('app__')) {
+        // Only the harness can attest to a side-effect-free capability. A
+        // matching name, search result or flag inside app output cannot.
+        const values = new Set<number>()
+        const result = parseResult(content)
+        if (applicationRead && !failed && result && typeof result === 'object' &&
+          'status' in result && result.status === 'ok' && 'data' in result) {
+          collectValues(result.data, values, target.name)
+        }
+        observations.set(tool, values)
+        return
+      }
       if (!isMetricSource(tool) || tool === 'computer_observe' || tool === 'view_image') return
       const data = parseResult(content)
       // Screenshot-only tools supply no textual values. They still require a source quote
@@ -83,9 +97,12 @@ export function botMetricObservations (target: BotMetricTarget) {
       observations.set(tool, values)
     },
     reading (input: unknown, verificationTool: string): BotMetricReading | undefined {
-      if (!input || typeof input !== 'object' || !isMetricSource(verificationTool)) return
+      if (!input || typeof input !== 'object') return
+      if (!isMetricSource(verificationTool)) return
       const reading = normalizeBotMetricReading({ ...input, verificationTool }, target)
-      if (reading && observations.get(verificationTool)?.has(reading.value) !== false) return reading
+      if (!reading) return
+      const observed = observations.get(verificationTool)
+      if (observed ? observed.has(reading.value) : !verificationTool.startsWith('app__')) return reading
     }
   }
 }

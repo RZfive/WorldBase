@@ -97,6 +97,12 @@ const { expandedPanel, togglePanel } = createAttentionAccordion(() => {
   box-shadow: inset 0 0 0 1px var(--separator), 0 3px 12px rgb(0 0 0 / 7%);
 }
 
+.task-panel:has(.team-request) {
+  --strip-height: 32px;
+  background: color-mix(in srgb,var(--app-warning) 12%,var(--ui-surface));
+  border-radius: 13px;
+  box-shadow: 0 0 0 1px color-mix(in srgb,var(--app-warning) 25%,var(--ui-surface)), 0 2px 6px rgb(30 41 59 / 4%);
+}
 .task-panel:has(.todo-detail) {
   overflow: visible;
 }

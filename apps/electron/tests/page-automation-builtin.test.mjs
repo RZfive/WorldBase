@@ -123,11 +123,14 @@ test('interact_current_page contract covers navigation, batch, find, wait and vi
   }
 })
 
-test('search result presets match bing, duckduckgo, google and github hosts', () => {
+test('search result presets match supported search hosts and reject lookalikes', () => {
   const cases = [
     ['https://www.bing.com/search?q=opencode', 'bing'],
     ['https://html.duckduckgo.com/html/?q=opencode', 'duckduckgo'],
     ['https://www.google.co.uk/search?q=opencode', 'google'],
+    ['https://www.so.com/s?q=opencode', 'so360'],
+    ['https://search.yahoo.co.jp/search?p=opencode', 'yahoo_jp'],
+    ['https://search.brave.com/search?q=opencode', 'brave'],
     ['https://github.com/search?q=opencode', 'github']
   ]
 
@@ -138,6 +141,7 @@ test('search result presets match bing, duckduckgo, google and github hosts', ()
   }
 
   assert.equal(findSearchExtractPreset('https://example.com/search?q=opencode'), null)
+  assert.equal(findSearchExtractPreset('https://notso.com/search?q=opencode'), null)
   assert.equal(findSearchExtractPreset('not a url'), null)
 })
 

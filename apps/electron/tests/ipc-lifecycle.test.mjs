@@ -8,7 +8,11 @@ import './register-ts-hooks.mjs'
 import { onRendererGone } from '../src/main/renderer-lifetime.ts'
 import { DocumentFileWatcher } from '../electron/main-process/document-file-watcher.ts'
 import { activeSurfaceContext } from '../src/main/ai-harness/active-surface.ts'
-import { isSideChatId } from '../src/shared/conversation-metadata.ts'
+import { fixture as teamFixture, makeTask, reviewed, root } from './team-fixture.mjs'
+import { subagentActive } from '../src/shared/subagents.ts'
+import { executorName, requestedLocalExecutors, runOptions, teamTurn } from '../src/shared/team.ts'
+import { TeamLocalHost } from '../src/main/teams/local.ts'
+import { isSideChatId, normalizeAuthMode } from '../src/shared/conversation-metadata.ts'
 import { canRecallOtherConversations } from '../electron/main-process/chat-message-utils.ts'
 import { resolvePluginAuthoringAccess } from '../electron/main-process/ai/plugin-authoring.ts'
 
@@ -40,6 +44,8 @@ function fixture (startSelectedRustHarness, surface = activeSurfaceContext, over
     } }) },
     getHotRoot () {},
     onlineGroupIpcListeners: () => [],
+    registerTeamRuns: () => ({ journal: { session () {} }, async remove () {} }),
+    executorName, requestedLocalExecutors, teamTurn, runOptions, TeamLocalHost,
     registerCreativeCanvasAgentIpc () {},
     registerLightAppAgentIpc () {},
     registerComputerUsePermissionIpc () {},
@@ -204,4 +210,136 @@ test('the page queue keeps its newest operation and invalidates running and queu
   finish()
   assert.equal(await second, false)
   await assert.rejects(last, /superseded/)
+})
+
+test('fresh main chat invites Claude Code directly, respects picker overrides and fails closed before an unavailable dispatch', async t => {
+  const job = await teamFixture(t)
+  const sent = []
+  const page = Object.assign(sender(17), { mainFrame: {}, send: (_, value) => sent.push(value) })
+  const executions = []
+  const daemon = {
+    async *chatStream (_, __, options) {
+      executions.push(options)
+      yield { type: 'done', message: { role: 'assistant', content: 'Done' } }
+    }
+  }
+  const prefs = { mode: 'auto', maxParallel: 2, sharedMaxParallel: 4 }
+  const state = {
+    mainWindow: { webContents: page, isDestroyed: () => false },
+    settingsStore: { getAIExecutionPreferences: () => ({ subagents: prefs }) },
+    localAgentRegistry: job.registry
+  }
+  const deniedToolNames = []
+  const { handlers, activeChatSessions } = fixture(async () => daemon, activeSurfaceContext, {
+    mainState: state, registerTeamRuns: () => job, subagentActive, normalizeAuthMode,
+    runWithAiRequestWindow: (_, cb) => cb(), canCalibrateModels: () => false, canManageProviderConfig: () => false,
+    resolvePluginAuthoringAccess, canRecallOtherConversations,
+    getMessageText: v => v, clearModelFailure () {}, recordModelFailure (_, error) { throw new Error(error) },
+    resolveAgentRuntimeContext: () => ({ systemPromptSections: [], allowedToolNames: [], deniedToolNames })
+  })
+  const draft = '加入claudecode演示一下'
+  const turn = { mode: 'team', maxParallel: 3, proposals: false, executors: [] }
+  let n = 0
+  const run = async (intent = draft, selection, senderFrame = page.mainFrame) => {
+    const args = [[{ role: 'user', content: draft }], 'fresh-' + ++n, 'demo']
+    args[6] = 'auto'
+    args[19] = intent
+    args[22] = selection
+    sent.length = 0
+    executions.length = 0
+    await handlers.get('ai:chatStream')({ sender: page, senderFrame }, ...args)
+    assert.equal(activeChatSessions.size, 0)
+    return executions.at(0)
+  }
+  const live = await run()
+  assert.deepEqual(live.subagents, { ...prefs, mode: 'team' })
+  assert.deepEqual(live.localTeam.executors, ['claude'])
+  assert.deepEqual(live.localTeam.requested, ['claude'])
+  assert.equal(live.localTeam.proposals, false)
+  assert.equal(live.approvalIntent, draft)
+  assert.equal(live.authMode, 'auto')
+  const numbered = '演示控制4个claudecode并发的演示'
+  for (const intent of [numbered, numbered + '\n用自己的能力']) {
+    const batch = await run(intent)
+    assert.equal(batch.localTeam.demoCount, 4)
+    assert.deepEqual(batch.localTeam.requested, ['claude'])
+    assert.equal(batch.subagents.maxParallel, 2)
+  }
+  assert.equal((await run(numbered, turn)).localTeam, undefined)
+  assert.equal((await run('用自己的能力')).localTeam, undefined)
+  assert.equal((await run('')).localTeam, undefined, 'never infer from a prior message')
+  assert.equal((await run(draft, turn)).localTeam, undefined, 'deselected')
+  assert.deepEqual((await run('检查下结果', { ...turn, executors: [{ kind: 'claude' }] })).localTeam.requested, ['claude'])
+  assert.equal((await run(draft, undefined, {})).localTeam, undefined, 'subframe')
+  deniedToolNames.push('spawn_subagents')
+  assert.equal(await run(), undefined)
+  assert.equal(sent.at(-1).error, 'team.delegationUnavailable')
+  deniedToolNames.pop()
+  job.registry.installedNames = () => []
+  assert.equal(await run(), undefined)
+  assert.equal(sent.at(-1).error, 'team.executorMissing')
+  prefs.mode = 'off'
+  assert.equal(await run(), undefined)
+  assert.equal(sent.at(-1).error, 'team.disabled')
+})
+
+test('a managed chat survives a committed navigation, ignores the old sender and finishes in the journal', async t => {
+  const job = await teamFixture(t)
+  const page = Object.assign(sender(17), { mainFrame: {}, send () { throw new Error('Old document received a message') } })
+  const dispatched = Promise.withResolvers()
+  const complete = Promise.withResolvers()
+  const task = makeTask()
+  const daemon = {
+    async *chatStream (_, __, options) {
+      const session = options.teamSession
+      const emit = (task, seq) => session.observe({ streamId: root, kind: 'subagent_update', task, callId: 'batch', seq })
+      emit({ ...task, status: 'running' }, 1)
+      dispatched.resolve(options)
+      await complete.promise
+      const submission = { ...task, status: 'completed', result: 'Delivered' }
+      emit(submission, 2)
+      emit(reviewed(submission), 3)
+      yield { type: 'done', message: { role: 'assistant', content: 'Recovered report' } }
+    }
+  }
+  const state = {
+    mainWindow: { webContents: page, isDestroyed: () => false },
+    settingsStore: { getAIExecutionPreferences: () => ({ subagents: { mode: 'auto', maxParallel: 3, sharedMaxParallel: 8 } }) }
+  }
+  const { handlers, activeChatSessions } = fixture(async () => daemon, activeSurfaceContext, {
+    mainState: state, registerTeamRuns: () => job, subagentActive,
+    runWithAiRequestWindow: (_, cb) => cb(),
+    canCalibrateModels: () => false, canManageProviderConfig: () => false,
+    resolvePluginAuthoringAccess, canRecallOtherConversations,
+    getMessageText: v => v, clearModelFailure () {}, recordModelFailure (_, error) { throw new Error(error) },
+    resolveAgentRuntimeContext: () => ({ systemPromptSections: [], allowedToolNames: [], deniedToolNames: [] })
+  })
+  const args = [[], 'managed', 'ordinary']
+  args[19] = '按放羊方式检查'
+  args[22] = { mode: 'team', maxParallel: 36, sharedMaxParallel: 240, executors: [], proposals: false }
+  const run = handlers.get('ai:chatStream')({ sender: page, senderFrame: page.mainFrame }, ...args)
+  const options = await Promise.race([dispatched.promise, run.then(() => assert.fail('Never reached chatStream'))])
+  assert.deepEqual(options.subagents, { mode: 'team', maxParallel: 3, sharedMaxParallel: 8 })
+  const session = options.teamSession
+  const changeMode = handlers.get('ai:updateSessionAuthMode')
+  assert.equal((await changeMode({ sender: page, senderFrame: {} }, 'managed', 'auto')).updated, false)
+  assert.equal((await changeMode({ sender: page, senderFrame: page.mainFrame }, 'managed', 'review')).updated, true)
+  assert.equal(session.detached, false)
+  page.emit('did-navigate')
+  assert.equal(session.detached, true)
+  assert.equal(activeChatSessions.get('managed').abortController.signal.aborted, false)
+  assert.equal(job.journal.live().length, 1)
+  assert.equal(job.journal.list('ordinary', page.id)[0].sessionId, undefined)
+  assert.equal(await handlers.get('ai:controlSubagent')({ sender: sender(33) }, 'managed', task.taskId, { type: 'stop' }), false)
+  complete.resolve()
+  await run
+  assert.equal(activeChatSessions.size, 0)
+  assert.equal(job.journal.live().length, 0)
+  const recovered = job.journal.read('ordinary', root, 32)
+  assert.equal(recovered.run.status, 'completed')
+  assert.equal(recovered.run.report, 'Recovered report')
+  assert.equal(recovered.run.backgroundReport, true)
+  assert.equal(job.journal.list('ordinary', 32)[0].backgroundReport, true)
+  assert.equal(recovered.records.at(-2).task.assignment.review.decision, 'accept')
+  assert.equal(recovered.run.sessionId, undefined)
 })

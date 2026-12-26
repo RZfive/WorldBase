@@ -7,12 +7,39 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use worldbase_protocol::event::ReviewDecision;
+
+/// Optional brief for a managed assignment. The runtime, not the model, owns
+/// the stream, workspace, session binding, reviewer and retry counter.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AssignmentBrief {
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub acceptance: String,
+    #[serde(default)]
+    pub executor: Option<String>,
+    #[serde(default)]
+    pub materials: Vec<String>,
+    #[serde(default)]
+    pub proposal: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskReview {
+    pub task_id: String,
+    pub decision: ReviewDecision,
+    pub evidence: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentTaskRequest {
     pub description: String,
     pub prompt: String,
+    #[serde(flatten)]
+    pub brief: AssignmentBrief,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_tools: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,6 +94,8 @@ pub struct SubagentTaskResult {
     pub result: String,
     pub status: SubagentTaskStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_usage: Option<SubagentTokenUsage>,
@@ -85,4 +114,12 @@ pub trait SubagentRuntime: Send + Sync {
     /// returned results. Task failures belong in `SubagentTaskResult`; return
     /// an error only when the batch itself could not run.
     async fn run_parallel(&self, request: SubagentRunRequest) -> Result<SubagentRunResponse>;
+
+    /// Validate a whole batch before changing any decisions. Only assignments
+    /// returned for rework yield a new execution result.
+    async fn review(
+        &self,
+        parent_stream_id: &str,
+        reviews: Vec<TaskReview>,
+    ) -> Result<SubagentRunResponse>;
 }

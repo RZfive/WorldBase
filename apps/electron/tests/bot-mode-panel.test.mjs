@@ -195,14 +195,14 @@ test('sending from activity opens chat, isolates Bot drafts and clears an obsole
 test('activity shows recent tool steps, resets expansion between runs and searches earlier evidence', async t => {
   const toolRuns = Array.from({ length: 6 }, (_, i) => ({ id: i, name: 'read', status: i === 5 ? 'running' : 'completed', progress: [{ stage: 'file ' + i }] }))
   const current = { id: 'now', status: 'running', toolRuns, startedAt: '2026-12-15T02:00:00Z' }
-  const prior = { id: 'past', status: 'completed', toolRuns: [{ name: 'mcp__CI__coverage' }], evidence: ['Orders 74%'], startedAt: '2026-12-14T01:00:00Z' }
+  const prior = { id: 'past', status: 'completed', toolRuns: [{ name: 'mcp__CI__coverage', input: [{ key: 'query', value: 'tools-summary' }] }], evidence: ['Orders 74%'], startedAt: '2026-12-14T01:00:00Z' }
   const { props, state } = rendererFixture(t).mount(Feed, { goal, running: true, reviews: [], runs: [current, prior] })
-  assert.equal(state.summary, 'read · file 5')
+  assert.equal(state.summary, '读取 · file 5')
   assert.notEqual(state.actionLabel('run_local_agent'), 'run_local_agent')
   assert.deepEqual(state.visibleSteps.map(item => item.id), [2,3,4,5])
   state.moreSteps = true
   assert.equal(state.visibleSteps.length, 6)
-  for (const query of ['74%', 'ci', '2026-12-14', 'orders']) {
+  for (const query of ['74%', 'ci', '2026-12-14', 'orders', 'tools-summary']) {
     state.query = query
     assert.deepEqual(state.previous.map(item => item.id), ['past'])
   }

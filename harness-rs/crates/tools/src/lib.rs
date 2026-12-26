@@ -110,8 +110,8 @@ pub use schedule_tools::{ScheduleCreateTool, ScheduleDeleteTool, ScheduleListToo
 pub use search_tools::SearchToolsTool;
 pub use skill_tools::{SkillListTool, SkillRunTool};
 pub use subagent::{
-    SubagentRunRequest, SubagentRunResponse, SubagentRuntime, SubagentTaskRequest,
-    SubagentTaskResult, SubagentTaskStatus, SubagentTokenUsage,
+    AssignmentBrief, SubagentRunRequest, SubagentRunResponse, SubagentRuntime, SubagentTaskRequest,
+    SubagentTaskResult, SubagentTaskStatus, SubagentTokenUsage, TaskReview,
 };
 pub use todo::{TodoReadTool, TodoWriteTool};
 pub use transcript_tools::{ReadTranscriptRangeTool, SearchTranscriptTool};
@@ -282,6 +282,11 @@ pub trait Tool: Send + Sync {
     }
     fn risk(&self) -> Option<worldbase_protocol::types::CapabilityRisk> {
         None
+    }
+    /// Only the registry's executable capability can attest to a read.
+    /// A host descriptor with an app-like name or risk is insufficient.
+    fn is_application_read(&self) -> bool {
+        false
     }
     fn output_schema(&self) -> Option<Value> {
         None

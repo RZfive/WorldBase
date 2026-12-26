@@ -1,9 +1,17 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronDown, ChevronRight, CornerDownRight } from '@lucide/vue'
-import { subagentActive, type SubagentTask } from '../../../../shared/subagents.js'
+import { Building2, ChartGantt, ChevronDown, ChevronRight, Files, Network } from '@lucide/vue'
+import { subagentActive, subagentRoot, type SubagentTask } from '../../../../shared/subagents.js'
+import { assignmentKey, avatarState, currentAssignments, executorName, localTeamCounts, quietWorker, teamCounts, teamStatusLabel, tasksForRun } from '../../../../shared/team.js'
+import TeamExecutorTag from '../../workspace/tabs/TeamExecutorTag.vue'
+import TeamPager from '../../workspace/tabs/TeamPager.vue'
+import TeamInlineLink from '../../workspace/tabs/TeamInlineLink.vue'
+import { progressStripes } from '../../workspace/team-connections'
+import { subagentWorkspaceKey, type TeamTab } from '../../workspace/subagent-workspace'
+import { useTeamPage } from '../../workspace/team-archive'
 import { describeTool } from '../tool-labels'
+import ToolRunBlock from './ToolRunBlock.vue'
 import { formatElapsedDuration } from '../message-utils'
 import { orderedSubagents, summarizeSubagents } from '../subagent-progress'
 import type { ToolRun } from '../types'
@@ -13,15 +21,56 @@ import { subagentIdentities, subagentIdentity, type SubagentIdentity } from '../
 
 const props = defineProps<{ run: ToolRun }>()
 const emit = defineEmits<{
-  openSubagent: [taskId: string, keyboard: boolean]
+  openSubagent: [taskId: string, keyboard: boolean, page?: TeamTab]
   openSubagents: [keyboard: boolean]
 }>()
 const { t, locale } = useI18n()
 
 const expanded = ref(false)
-const tasks = computed(() => orderedSubagents(props.run.subagents ?? []))
+const archive = inject(subagentWorkspaceKey, undefined)?.archive
+const stored = computed(() => props.run.subagents ?? [])
+const root = computed(() => subagentRoot(stored.value[0]?.taskId ?? ''))
+const history = computed(() => archive?.runs.value.find(r => r.rootId === root.value))
+// The normal transcript is authoritative for a streaming turn. Only fetch
+// missing frames for a detached renderer or a restored partial transcript.
+const recoveredRoot = computed(() => {
+  const entry = history.value
+  if (!entry || entry.mode !== 'team') return ''
+  const incomplete = stored.value.some(task => subagentActive(task.status) || !task.assignment?.review ||
+    task.assignment.review.decision === 'retry' && !stored.value.some(next =>
+      next.assignment?.id === task.assignment?.id && next.assignment!.attempt > task.assignment!.attempt))
+  return (entry.backgroundReport || entry.status !== 'live' && incomplete || archive?.observing.value.has(entry.rootId)) ? entry.rootId : ''
+})
+const recovered = archive && useTeamPage(archive, recoveredRoot)
+// Recover only when the original writer disappeared. A run can span several
+// cards. Show its report once, on the first dispatch, without editing history.
+const backgroundReport = computed(() => {
+  if (!recovered?.run.value?.backgroundReport) return ''
+  const first = recovered.records.value.find(record => record.task)?.task
+  return first && stored.value.some(task => task.taskId === first.taskId) ? recovered.run.value.report : ''
+})
+const allTasks = computed(() => {
+  const entries = recovered?.records.value
+  if (entries?.length && recovered?.run.value) {
+    const callId = entries.find(r => r.task?.taskId === stored.value[0]?.taskId)?.callId
+    if (callId) return tasksForRun(entries.filter(r => r.callId === callId), recovered.run.value.status)
+  }
+  if (history.value && history.value.status !== 'live') {
+    return stored.value.map(task => subagentActive(task.status)
+      ? { ...task, status: 'cancelled' as const, phase: undefined, interrupted: history.value?.status !== 'stopped' }
+      : task)
+  }
+  return stored.value
+})
+function openWorkspace (keyboard: boolean, page?: TeamTab) {
+  if (history.value) emit('openSubagent', history.value.rootId, keyboard, page)
+  else emit('openSubagents', keyboard)
+}
+const tasks = computed(() => orderedSubagents(currentAssignments(allTasks.value)))
+const locals = computed(() => localTeamCounts(tasks.value))
+const managed = computed(() => tasks.value.some(task => task.assignment) ? teamCounts(tasks.value, history.value?.status === 'live' ? now.value : undefined) : undefined)
 const summary = computed(() => summarizeSubagents(tasks.value))
-const identities = computed(() => subagentIdentities(tasks.value.map(task => task.taskId), locale.value))
+const identities = computed(() => subagentIdentities(allTasks.value.map(assignmentKey), locale.value))
 
 function identityFor (taskId: string): SubagentIdentity {
   return identities.value.get(taskId) ?? subagentIdentity(taskId, locale.value)
@@ -41,36 +90,61 @@ function elapsed (task: SubagentTask): string {
 }
 
 function taskHint (task: SubagentTask): string {
-  let text = t('chatUi.subagents.status.' + task.status)
-  if (task.status === 'running' && task.tool) {
-    text += ' · ' + describeTool({ name: task.tool, id: '', status: 'running', progress: [] }, t).action
+  let text = teamStatusLabel(task, t)
+  const kind = task.assignment?.executor
+  if (kind && kind !== 'worldbase') text = executorName(kind) + ' · ' + text
+  if (quietWorker(task, now.value)) text += ' · ' + t('team.stale')
+  if (task.status === 'running' && task.tool && task.tool !== 'local_agent') {
+    const action = describeTool({ name: task.tool, id: '', status: 'running', progress: [] }, t).action
+    text += ' · ' + action
   } else if (task.status === 'failed' && task.error) {
     text += ' · ' + task.error.slice(0, 120)
   }
   return text
 }
 
-const taskIds = computed(() => new Set(tasks.value.map(task => task.taskId)))
-const rows = computed(() => tasks.value.map(task => ({
-  key: task.taskId,
-  task,
-  identity: identityFor(task.taskId),
-  hint: taskHint(task),
-  elapsed: elapsed(task),
-  nested: Boolean(task.parentTaskId && taskIds.value.has(task.parentTaskId))
-})))
-const stack = computed(() => rows.value.slice(0, 4))
-const overflow = computed(() => Math.max(0, rows.value.length - stack.value.length))
+const index = computed(() => new Map(tasks.value.map(task => [task.taskId, identityFor(assignmentKey(task))])))
+const stack = computed(() => (managed.value ? tasks.value.filter(t => !t.parentTaskId) : tasks.value)
+  .slice(0, 4).map(task => ({ key: task.taskId, task, identity: index.value.get(task.taskId)! })))
+const pageSize = 12
+const page = ref(0)
+const pages = computed(() => Math.ceil(tasks.value.length / pageSize))
+watch(pages, n => { if (!expanded.value) page.value = Math.max(0, Math.min(page.value, n - 1)) })
+watch(root, () => { page.value = 0 })
+function describe (task: SubagentTask) {
+  const parent = task.parentTaskId && index.value.get(task.parentTaskId)
+  return { key: task.taskId, task, identity: index.value.get(task.taskId)!, hint: taskHint(task), elapsed: elapsed(task), parent }
+}
+const rows = computed(() => tasks.value.slice(page.value * pageSize, (page.value + 1) * pageSize).map(describe))
+const progress = computed(() => progressStripes(tasks.value, now.value, history.value?.status === 'live'))
+const recentTasks = computed(() => [...tasks.value].sort((a,b) => b.updatedAt - a.updatedAt || b.seq - a.seq).slice(0, 2))
+const recent = computed(() => recentTasks.value.map(describe))
+const finished = computed(() => !!history.value && history.value.status !== 'live')
+const timeOf = (at: number) => new Date(at).toLocaleTimeString(locale.value, { hour12: false, hour: '2-digit', minute: '2-digit' })
+const overflow = computed(() => Math.max(0, tasks.value.length - stack.value.length))
 const state = computed(() => {
   if (tasks.value.length) return summary.value.status
   if (props.run.status === 'running') return 'running'
   if (props.run.status === 'failed') return 'failed'
   return 'completed'
 })
-const title = computed(() => tasks.value.length
+const title = computed(() => managed.value
+  ? t(managed.value.groups === tasks.value.length ? 'team.directTotal' : 'team.total', { passed: managed.value.accepted, groups: managed.value.groups })
+  : tasks.value.length
   ? t('chatUi.subagents.batch.dispatched', { count: tasks.value.length })
   : t('chatUi.subagents.batch.preparing'))
 const statusText = computed(() => {
+  const info = managed.value
+  if (info) return [
+    t('team.people', { n: info.people }),
+    history.value && ['partial', 'stopped', 'interrupted', 'failed'].includes(history.value.status) && t('team.' + history.value.status),
+    info.busy && t('team.inProgress', { n: info.busy }),
+    info.reviewing && t('team.reviewCount', { n: info.reviewing }),
+    info.attention && t('team.attention', { n: info.attention }),
+    info.quiet && t('team.quietCount', { n: info.quiet }),
+    info.waiting && t('team.waiting', { n: info.waiting }),
+    info.queued && t('team.queued', { n: info.queued })
+  ].filter(Boolean).join(' · ')
   const result = summary.value
   if (!tasks.value.length) return ''
   const parts: string[] = []
@@ -87,34 +161,88 @@ const statusText = computed(() => {
   if (result.count.cancelled) parts.push(t('chatUi.subagents.batch.cancelled', { count: result.count.cancelled }))
   return parts.join(' · ')
 })
-const names = computed(() => rows.value.map(row => row.identity.name).join(locale.value.startsWith('zh') ? '、' : ', '))
-const summaryTitle = computed(() => [title.value, statusText.value, names.value].filter(Boolean).join(' · '))
+const names = computed(() => {
+  const names = [...index.value.values()].slice(0, 12).map(row => row.name)
+  if (names.length < tasks.value.length) names.push(t('team.otherMembers', { n: tasks.value.length }))
+  return names.join(locale.value.startsWith('zh') ? '、' : ', ')
+})
+const summaryTitle = computed(() => [title.value, ...locals.value.map(item => item.name + ' ×' + item.count), statusText.value, names.value].filter(Boolean).join(' · '))
 </script>
 
 <template>
-  <section v-if="tasks.length || run.status === 'running'" class="subagent-delegation" :data-state="state">
+  <section v-if="tasks.length || run.status === 'running'" class="subagent-delegation" :class="{ managed }" :data-state="state">
     <UiButton type="button" variant="ghost" size="row" class="delegation-summary"
       :aria-expanded="tasks.length ? expanded : undefined" :title="summaryTitle"
       @click="expanded = tasks.length ? !expanded : false">
-      <span v-if="stack.length" class="delegation-avatars" aria-hidden="true">
-        <SubagentAvatar v-for="row in stack" :key="row.key" :identity="row.identity" :status="row.task.status" size="sm" />
+      <span v-if="stack.length && !managed" class="delegation-avatars" aria-hidden="true">
+        <SubagentAvatar v-for="row in stack" :key="row.key" :identity="row.identity" :status="avatarState(row.task, now)" size="sm" />
         <span v-if="overflow" class="delegation-more">+{{ overflow }}</span>
       </span>
-      <span class="delegation-copy">
+      <span v-if="managed" class="group-brief">
+        <span class="delegation-title">{{ t('team.teamName') }} · {{ t('team.people', { n: managed.people }) }}</span>
+        <span class="delegation-status">
+          {{ title }}
+          <template v-if="finished"> · {{ t('team.' + history!.status) }}</template>
+          <template v-else-if="managed.busy"> · {{ t('team.inProgress', { n: managed.busy }) }}</template>
+          <template v-if="managed.reviewing"> · {{ t('team.reviewCount', { n: managed.reviewing }) }}</template>
+          <template v-if="managed.quiet"> · {{ t('team.quietCount', { n: managed.quiet }) }}</template>
+          <template v-if="managed.queued"> · {{ t('team.queued', { n: managed.queued }) }}</template>
+          <template v-if="managed.attention"> · {{ t('team.attention', { n: managed.attention }) }}</template>
+        </span>
+        <span class="delegation-avatars" aria-hidden="true">
+          <SubagentAvatar v-for="row in stack" :key="row.key" :identity="row.identity" size="sm" />
+          <ChevronDown v-if="tasks.length" class="delegation-chevron" />
+        </span>
+        <span v-if="locals.length" class="delegation-executors">
+          <TeamExecutorTag v-for="item in locals" :key="item.kind" :kind="item.kind" :count="item.count" />
+        </span>
+        <span class="group-progress" aria-hidden="true">
+          <i v-for="group in progress" :key="group.task?.taskId ?? group.tone" :data-signal="group.tone"
+            :style="{ flexGrow: group.weight }" :title="group.task ? group.task.description + ' · ' + taskHint(group.task) : statusText" />
+        </span>
+      </span>
+      <span v-else class="delegation-copy">
         <span class="delegation-headline">
           <span class="delegation-title">{{ title }}</span>
           <span v-if="statusText" class="delegation-status">{{ statusText }}</span>
         </span>
         <span v-if="names" class="delegation-names" :title="names">{{ names }}</span>
       </span>
-      <ChevronDown v-if="tasks.length" class="delegation-chevron" aria-hidden="true" />
+      <ChevronDown v-if="tasks.length && !managed" class="delegation-chevron" aria-hidden="true" />
     </UiButton>
+    <div v-if="backgroundReport" class="delegation-report px-3 pt-1 pb-2 text-[13px]">
+      <strong class="font-medium">{{ t('team.backgroundReport') }}</strong>
+      <p class="mt-1 max-h-48 select-text overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{{ backgroundReport }}</p>
+    </div>
+    <div v-if="managed && !expanded" class="delegation-footer">
+      <UiButton type="button" size="xs" variant="ghost" @click="openWorkspace($event.detail === 0)">
+        <Network />{{ t('team.' + (history?.backgroundReport ? 'openProof' : 'map')) }}
+      </UiButton>
+      <UiButton type="button" size="xs" variant="ghost" @click="openWorkspace($event.detail === 0, 'office')">
+        <Building2 />{{ t('team.office') }}
+      </UiButton>
+      <UiButton type="button" size="xs" variant="ghost" @click="openWorkspace($event.detail === 0, finished ? 'deliveries' : 'timeline')">
+        <Files v-if="finished" /><ChartGantt v-else />{{ t(finished ? 'team.deliveries' : 'team.timeline') }}
+      </UiButton>
+      <span v-if="history?.contactCount" class="contact-count">{{ t('team.contactCount', { n: history.contactCount }) }}</span>
+    </div>
+    <div v-if="managed && !expanded && !finished && recent.length" class="delegation-recent">
+      <UiButton v-for="row in recent" :key="row.key" type="button" size="row" variant="ghost" class="activity-link"
+        :title="row.hint + ' · ' + row.task.description" @click="emit('openSubagent', row.task.taskId, $event.detail === 0)">
+        <time>{{ timeOf(row.task.updatedAt) }}</time><span>{{ row.identity.name }} · {{ row.hint }} · {{ row.task.description }}</span>
+      </UiButton>
+    </div>
     <div v-if="expanded && tasks.length" class="delegation-body">
-      <button v-for="row in rows" :key="row.key" type="button" class="delegation-task"
-        :class="{ nested: row.nested }" :data-task-id="row.task.taskId" :data-status="row.task.status"
+      <div v-if="pages > 1" class="delegation-pager">
+        <span>{{ t('team.boardMembers', { n: tasks.length }) }}</span>
+        <TeamPager v-model="page" :pages="pages" />
+      </div>
+      <UiButton v-for="row in rows" :key="row.key" variant="ghost" size="row" type="button" class="delegation-task"
+        :class="{ nested: row.parent }" :data-task-id="row.task.taskId" :data-status="row.task.status"
         @click="emit('openSubagent', row.task.taskId, $event.detail === 0)">
-        <CornerDownRight v-if="row.nested" class="delegation-indent" aria-hidden="true" />
-        <SubagentAvatar :identity="row.identity" :status="row.task.status" size="md" />
+        <TeamInlineLink v-if="row.parent" class="delegation-indent" :task="row.task" :now="now"
+          :parent="row.parent.name" :name="row.identity.name" />
+        <SubagentAvatar :identity="row.identity" :status="avatarState(row.task, now)" size="md" />
         <span class="delegation-task-copy">
           <span class="delegation-task-heading">
             <span class="delegation-task-name">{{ row.identity.name }}</span>
@@ -124,30 +252,29 @@ const summaryTitle = computed(() => [title.value, statusText.value, names.value]
         </span>
         <span class="delegation-task-time">{{ row.elapsed }}</span>
         <ChevronRight class="delegation-task-chevron" aria-hidden="true" />
-      </button>
+      </UiButton>
       <div class="delegation-footer">
         <UiButton class="delegation-open-workspace" variant="ghost" size="xs" type="button"
-          @click="emit('openSubagents', $event.detail === 0)">
+          @click="openWorkspace($event.detail === 0)">
           {{ t('chatUi.subagents.batch.openWorkspace') }}
           <ChevronRight aria-hidden="true" />
         </UiButton>
       </div>
     </div>
   </section>
+  <!-- A rejected delegation can fail before there is a member to render. -->
+  <ToolRunBlock v-else-if="run.status === 'failed'" :block="{ id: run.id, kind: 'tool', toolRun: run }" />
 </template>
 
 <style scoped>
 @reference '../../../../tailwind.css';
 .subagent-delegation {
   width: min(100%, 700px);
-  max-width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
+  @apply box-border min-w-0 max-w-full overflow-hidden;
   border: 1px solid var(--ui-stroke);
   border-radius: var(--ui-radius-control);
   background: var(--ui-surface);
   color: var(--ui-ink);
-  overflow: hidden;
 }
 .delegation-summary {
   display: flex;
@@ -253,7 +380,7 @@ const summaryTitle = computed(() => [title.value, statusText.value, names.value]
 }
 .delegation-task:hover, .delegation-task:focus-visible { background: var(--ui-field); }
 .delegation-task:focus-visible { outline: 2px solid var(--ui-accent-ink); outline-offset: -2px; }
-.delegation-indent { flex: none; width: 12px; height: 12px; margin-left: 3px; color: var(--ui-muted); }
+.delegation-indent { flex: none; margin-left: 3px; }
 .delegation-task-copy {
   display: flex;
   flex-direction: column;
@@ -310,7 +437,37 @@ const summaryTitle = computed(() => [title.value, statusText.value, names.value]
   padding: 2px 2px 0;
 }
 .delegation-open-workspace { color: var(--ui-muted); }
+.delegation-pager { @apply flex items-center gap-1 text-xs tabular-nums; color:var(--ui-muted); padding-inline:6px; }
+.delegation-pager span:first-child { margin-right:auto; }
 .subagent-delegation { container: subagent-delegation / inline-size; }
+.managed { box-shadow: 0 2px 7px rgb(30 41 59 / 5%); border-color: color-mix(in srgb, var(--ui-check-border) 24%, var(--ui-surface)); border-radius: 13px; }
+.managed .delegation-summary { padding-bottom: 6px; }
+.group-brief { @apply grid w-full min-w-0; grid-template-columns: minmax(0,1fr) auto; gap: 2px 6px; }
+.group-brief .delegation-avatars { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
+.group-brief :deep(.subagent-avatar) { height: 23px; width: 23px; box-shadow: 0 0 0 2px var(--ui-surface); corner-shape: round; }
+.group-brief .delegation-chevron { margin-left: 3px; width: 14px; }
+.group-brief .delegation-status { font-size: 11.5px; color: var(--ui-muted) !important; line-height: 17px; }
+.delegation-executors { grid-column:1/-1; display:flex; gap:5px; flex-wrap:wrap; margin-top:3px; }
+.group-progress { grid-column: 1/-1; display: flex; gap: 3px; height: 4px; margin-top: 6px; }
+.group-progress [data-signal=returning] { background: color-mix(in srgb,var(--ui-online-badge-text) 40%,var(--ui-surface)); }
+.group-progress i { flex: 1; min-width: 2px; background: var(--ui-field-hover); border-radius: 3px; }
+.group-progress [data-signal=accepted] { background: var(--ui-online-badge-text); }
+.group-progress :is([data-signal=working],[data-signal=checking],[data-signal=rework]) { background: color-mix(in srgb,var(--ui-accent-ink) 63%,var(--ui-surface)); }
+.group-progress :is([data-signal=issue],[data-signal=unverified],[data-signal=approval]) { background: var(--app-warning); }
+.managed .delegation-footer { align-items: center; flex-wrap: wrap; justify-content: flex-start; gap: 2px; padding: 1px 6px 5px; }
+.managed .delegation-footer button { font-weight: 500; font-size: 12px; padding-inline: 6px; gap: 5px; color: var(--ui-accent-ink); }
+.contact-count { font-size: 11px; margin-left: auto; padding-inline: 5px; color: var(--ui-muted); }
+.delegation-recent { padding: 5px 6px; border-top: 1px solid var(--ui-stroke); }
+.activity-link { display: grid; width: 100%; grid-template-columns: auto minmax(0,1fr); padding: 2px 6px; gap: 8px; min-height: 23px; font-size: 11.5px; line-height: 17px; }
+.activity-link span { @apply truncate; }
+.activity-link time { font-size: 11px; font-variant-numeric: tabular-nums; }
+@container subagent-delegation (max-width: 320px) {
+  .group-brief .delegation-status { grid-column: 1/-1; }
+  .group-brief .delegation-avatars { grid-row: 1; }
+  .group-brief :deep(.subagent-avatar) { height: 19px; width: 19px; }
+  .managed .delegation-footer { gap:0; }
+  .managed .delegation-footer button { padding-inline: 5px; }
+}
 @container subagent-delegation (max-width: 380px) {
   .delegation-task-time { display: none; }
   .delegation-summary { gap: 8px; padding-inline: 10px; }

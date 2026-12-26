@@ -71,6 +71,8 @@ function createStreamFixture (context, groupId = 'room', surfaces = {}) {
   })
   const options = {
     t: key => key,
+    nextTeamTurn: ref(),
+    pendingDemo: ref(),
     mainThread: surfaces.sideChat ? ref([]) : undefined,
     isWorkspaceVisible: () => surfaces.visible !== false && workspaceStore.visible.value,
     getActivePageContext: () => surfaces.page ?? null,
@@ -406,6 +408,70 @@ test('approval intent excludes references, attachment contents and replayed mess
   await replay.finished
 })
 
+const demoRequest = '演示控制4个claudecode并发的演示'
+const nativeFollowup = '用自己的能力'
+
+for (const outcome of ['stopped', 'error']) {
+  test(`a native follow-up recovers the Claude Code demo only in approval intent (${outcome})`, async context => {
+    const chat = createStreamFixture(context, '')
+    chat.currentAuthMode.value = 'auto'
+    const first = await chat.sendDraft(demoRequest)
+    assert.equal(first.options[17], demoRequest)
+    if (outcome === 'stopped') {
+      first.emit({ type: 'token', content: '查询本机状态' })
+      await chat.sender.stopCurrentStream()
+    } else {
+      first.emit({ type: 'error', error: 'Lost connection before dispatch' })
+    }
+    first.resolve()
+    await first.finished
+
+    chat.currentAuthMode.value = 'review'
+    const next = await chat.sendDraft(nativeFollowup)
+    assert.equal(next.options[4], 'review')
+    assert.equal(next.options[17], `${demoRequest}\n${nativeFollowup}`)
+    assert.deepEqual(next.outgoing.at(-1), { role: 'user', content: nativeFollowup })
+    next.emit({ type: 'done', message: { role: 'assistant', content: 'OK' } })
+    next.resolve()
+    await next.finished
+    assert.deepEqual(chat.saves.at(-1).filter(m => m.role === 'user').map(m => m.content), [demoRequest, nativeFollowup])
+  })
+}
+
+for (const reason of ['already dispatched', 'generic continuation', 'deselected at start', 'deselected on follow-up', 'retry', 'different conversation']) {
+  test(`a stopped Claude Code demo cannot supply approval intent (${reason})`, async context => {
+    const chat = createStreamFixture(context, '')
+    const deselection = { mode: 'auto', maxParallel: 4, proposals: false, executors: [] }
+    if (reason === 'deselected at start') chat.options.nextTeamTurn.value = deselection
+    const first = await chat.sendDraft(demoRequest)
+    if (reason === 'already dispatched') {
+      first.emit({ type: 'tool_start', name: 'spawn_subagents', callId: 'batch' })
+      first.emit(childFrame('batch', 'worker', 1, 'running'))
+    }
+    first.emit({ type: 'stopped' })
+    first.resolve()
+    await first.finished
+
+    if (reason === 'different conversation') {
+      chat.currentConversationId.value = 'other'
+      chat.messages.value = []
+    } else if (reason === 'deselected on follow-up') {
+      chat.options.nextTeamTurn.value = deselection
+    } else if (reason === 'generic continuation' || reason === 'retry') {
+      const intervening = reason === 'retry' ? await chat.retry() : await chat.sendDraft('继续')
+      assert.equal(intervening.options[17], reason === 'retry' ? '' : '继续')
+      intervening.emit({ type: 'stopped' })
+      intervening.resolve()
+      await intervening.finished
+    }
+    const next = await chat.sendDraft(nativeFollowup)
+    assert.equal(next.options[17], nativeFollowup)
+    assert.deepEqual(next.options[20]?.executors ?? [], [])
+    next.resolve()
+    await next.finished
+  })
+}
+
 test('a direct chat sends its mode independently from fixed effort, and groups inherit member settings', async context => {
   const direct = createStreamFixture(context, '')
   for (const persistent of [true, false]) {
@@ -596,6 +662,33 @@ test('a mounted tool row receives progress and failure before the next message b
   stream.emit({ type: 'done', message: { role: 'assistant', content: '已检查' } })
   stream.resolve()
   await stream.finished
+})
+
+test('tool parameters and results survive reordered receipts without spilling into follow-up context', async context => {
+  const fixture = createStreamFixture(context, '')
+  const stream = await fixture.send()
+  const frame = value => stream.emit(toolRunEventFromFrame(value))
+  for (const call_id of ['first', 'second']) {
+    frame({ kind: 'tool_call', name: 'search_conversations', call_id, args: { query: 'local-' + call_id } })
+  }
+  stream.emit({ type: 'progress', callId: 'first', stage: 'Searching' })
+  frame({ kind: 'tool_result', name: 'list_documents', content: { documents: [{ fileName: 'local-file.pdf' }] } })
+  frame({ kind: 'tool_result', name: 'search_conversations', call_id: 'second', content: { resultCount: 0 } })
+  frame({ kind: 'tool_result', name: 'search_conversations', call_id: 'first', content: { resultCount: 2 } })
+  frame({ kind: 'tool_result', name: 'search_conversations', call_id: 'first', content: { resultCount: 999 } })
+  stream.emit({ type: 'done', message: { role: 'assistant', content: 'Done' } })
+  stream.resolve()
+  await stream.finished
+  const saved = fixture.saves.at(-1)[1]
+  const runs = saved.blocks.filter(block => block.kind === 'tool').map(block => block.toolRun)
+  assert.equal(runs.length, 3)
+  assert.deepEqual(runs.slice(0, 2).map(run => [run.callId, run.input[0].value, run.output[0].value, run.progress.length]),
+    [['first', 'local-first', 2, 1], ['second', 'local-second', 0, 0]])
+  assert.equal(runs[2].startedAt, undefined)
+  assert.equal(runs[2].output.at(-1).value, 'local-file.pdf')
+  assert.doesNotMatch(JSON.stringify(saved.toolRuns), /local-/)
+  const outgoing = buildOutgoingChatMessages([saved, { role: 'user', content: 'next' }])
+  assert.doesNotMatch(JSON.stringify(outgoing), /local-/)
 })
 
 test('step introductions precede their tools and concurrent command receipts stay on their own saved rows', async context => {
@@ -1153,4 +1246,44 @@ test('stopping a branch settles only its active descendants, stopping the conver
   assert.match(summary, /已完成.*Same title/)
   assert.match(summary, /已停止.*Same title/)
   assert.ok(!summary.includes('keep'), 'child output must not become a system instruction')
+})
+
+test('the team picker applies to one new direct draft, never to replayed history, prepared messages or rooms', async t => {
+  const direct = createStreamFixture(t, null)
+  const turn = { mode: 'team', maxParallel: 2, executors: [{ kind: 'codex', model: 'example' }], proposals: true }
+  const selection = ref(turn)
+  direct.options.nextTeamTurn = selection
+  const first = await direct.sendDraft('Check one thing')
+  assert.deepEqual(first.options[20], turn)
+  assert.equal(selection.value, undefined)
+  assert.equal(first.options[17], 'Check one thing')
+  assert.doesNotMatch(JSON.stringify(first.outgoing), /executors/)
+  first.resolve()
+  await first.finished
+  const second = await direct.sendDraft('Another message')
+  assert.equal(second.options[20], undefined)
+  second.resolve()
+  await second.finished
+  selection.value = turn
+  const prepared = await direct.send()
+  assert.equal(prepared.options[20], undefined)
+  prepared.resolve()
+  await prepared.finished
+  const room = createStreamFixture(t, 'room')
+  room.options.nextTeamTurn = selection
+  const grouped = await room.sendDraft('@Member room')
+  assert.equal(grouped.options[20], undefined)
+  grouped.resolve()
+  await grouped.finished
+})
+
+
+test('a readable partial report remains partial in the sidebar without failing the message', async t => {
+  const fixture = createStreamFixture(t, null)
+  const run = await fixture.sendDraft('Review the team')
+  run.emit({ type: 'done', teamPartial: true, message: { role: 'assistant', content: 'One check could not be verified.' } })
+  run.resolve()
+  await run.finished
+  assert.equal(fixture.messages.value.at(-1).content, 'One check could not be verified.')
+  assert.equal(fixture.options.conversationResults.get(fixture.currentConversationId.value)?.outcome, 'partial')
 })

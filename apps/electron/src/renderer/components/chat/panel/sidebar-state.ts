@@ -4,6 +4,7 @@ import type { BotAskUserPendingRequest } from '../../../../shared/bot-ask-user-t
 import type { LongTermGoalDefinition } from '../../../../shared/long-term-goal-types.js'
 import { resolveRoomAddress, ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
 import { botWorkspaceId } from '../../../../shared/bot-workspace.js'
+import { conversationGroupingProject } from '../../../../shared/conversation-metadata.js'
 import { isBotRunning } from './bot-settings'
 import type { ConversationActivity, ConversationResult, PendingRequests } from '../layout/conversation-activity'
 import { onlineGroupCatalog } from './online-group-catalog'
@@ -51,6 +52,7 @@ interface ChatSidebarStateOptions {
   selectedChannelBindingId: Ref<string>
   currentConversationId: Ref<string | null>
   streamingConversationIds: Set<string>
+  observingTeams?: { value: { conversationId: string }[] }
   pendingAuthRequestsByConversation: Map<string, AuthRequestPayload[]>
   pendingAskUserRequestsByConversation: Map<string, AskUserRequestPayload[]>
   pendingSudoPasswordRequestsByConversation: Map<string, SudoPasswordRequestPayload[]>
@@ -167,7 +169,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     }
     const result = id ? conversationResults.get(id) : undefined
     return {
-      isStreaming: Boolean(id && streamingConversationIds.has(id)),
+      isStreaming: Boolean(id && (streamingConversationIds.has(id) || options.observingTeams?.value.some(run => run.conversationId === id))),
       pending,
       pendingAuthCount: pending ? Object.values(pending).reduce((sum, count) => sum + count, 0) : 0,
       unreadCount: result?.unread ? 1 : 0,
@@ -336,7 +338,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
           searchText: buildSidebarSearchText([conversation.title, conversation.previewText, timestamp]),
           icon: resolveConversationIcon(conversation, groupsById.value, agentsById.value),
           isFork: Boolean(conversation.forkedFromConversationId),
-          projectId: conversation.projectId || conversation.targetProjectId || undefined,
+          projectId: conversationGroupingProject(conversation),
           createdAt: conversation.createdAt,
           updatedAt: conversation.updatedAt,
           workspaceRootPath: conversation.workspaceRootPath,

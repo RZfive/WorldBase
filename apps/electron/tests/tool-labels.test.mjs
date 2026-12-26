@@ -4,6 +4,8 @@ import { createI18n } from 'vue-i18n'
 import './register-ts-hooks.mjs'
 import { messages } from '../src/locales/index.ts'
 import { describeResult, describeTool, getToolCategory, toolRunStatus } from '../src/renderer/components/chat/tool-labels.ts'
+import { getToolRunDisplayName } from '../src/renderer/components/chat/message-utils.ts'
+import { toolSearchFields } from '../src/renderer/components/chat/tool-presentation.ts'
 import { buildToolRunSummary } from '../src/main/ai-harness/tool-run-summary.ts'
 
 const zh = createI18n({ legacy: false, locale: 'zh-CN', messages }).global.t
@@ -69,4 +71,30 @@ test('light app operation summaries hide the internal app identifier', () => {
   const run = { name: 'app__wb_aabbcc123456789012__balance' }
   assert.equal(describeTool(run, zh).action, '轻应用 · 查询余额')
   assert.equal(describeTool(run, en).action, 'Light apps · Check balance')
+  assert.equal(describeTool({ name: 'app__wb_budget_2__balance' }, zh).action, '轻应用 · 查询余额')
+})
+
+test('registered app tools use localized picker labels and retain the raw identifier in trace search', () => {
+  for (const [name, label, english] of [
+    ['app__worldbase_documents__doc_draft', '文档 · 起草文档', 'Documents · Draft a document'],
+    ['app__worldbase_projects__project_list', '项目 · 查看项目列表', 'Projects · List projects'],
+    ['app__worldbase_data__project_query', '项目数据 · 查询项目数据库', 'Project data · Query project database'],
+    ['app__worldbase_host__host_open_external', '桌面系统 · 打开外部链接或文件', 'Desktop · Open an external link or file']
+  ]) {
+    const run = { name, summary: 'report.docx' }
+    assert.deepEqual(describeTool(run, zh), { action: label, target: run.summary, category: 'run' })
+    assert.equal(getToolRunDisplayName(name, en), english)
+    assert.equal(getToolCategory(name), 'run')
+    assert.ok(toolSearchFields(run, zh).includes(label))
+    assert.ok(toolSearchFields(run, zh).includes(name))
+    assert.equal(run.name, name)
+  }
+})
+
+test('third-party app labels retain both the project and operation and avoid unrelated builtin names', () => {
+  const name = 'app__worldbase_local_team_ledger__list_invoices'
+  assert.equal(getToolRunDisplayName(name), 'Team ledger · List invoices')
+  assert.equal(describeTool({ name }, zh).action, 'Team ledger · List invoices')
+  assert.equal(describeTool({ name: 'app__org_ledger__doc_draft' }, zh).action, 'Org ledger · Doc draft')
+  assert.equal(getToolRunDisplayName('app__bad'), 'app__bad')
 })

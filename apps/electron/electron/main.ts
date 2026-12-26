@@ -320,6 +320,7 @@ app.on('before-quit', (event) => {
       botAskUserBroker.cancelAll()
       mainState.scheduledTaskService?.dispose()
       mainState.terminalManager?.disposeAll()
+      await mainState.shutdownTeams?.().catch(error => console.warn('[main] Team shutdown failed:', error))
       if (mainState.mcpService) {
         await mainState.mcpService.dispose()
       }

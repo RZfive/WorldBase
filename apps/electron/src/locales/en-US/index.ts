@@ -6,6 +6,8 @@
  * the start of a linked message, and a message that fails to compile takes
  * down the render of every component that uses it.
  */
+import team from './team'
+import toolTrace from './tool-trace'
 import botHistory from './bot-history'
 import botAutomation from './bot-automation'
 import { studioUiEnUS } from '@worldbase/creative-canvas/messages'
@@ -13,6 +15,7 @@ import { studioUiEnUS } from '@worldbase/creative-canvas/messages'
 import type { MessageSchema } from '../schema'
 
 const enUS: MessageSchema = {
+  team,
   serverInvite: { open: 'Join via invitation link', link: 'Group invitation link', placeholder: 'Paste a group invitation link', preview: 'Preview invitation', confirm: 'Join group', joining: 'Joining…', connectionTimeout: 'Connection timed out. Check your network and retry.' },
   relay: { title: 'Chat server', description: 'Connect, then join a server group from the discovery list. The server stores and distributes messages, including while members are offline.', address: 'Server address', credential: 'Relay access credential', keepCredential: 'Leave blank to keep the saved credential', enterCredential: 'RELAY_TOKEN (not the administrator key)', force: 'Force relay (verify the public route)', connected: 'Connected · {count} devices', disconnected: 'Disconnected', connect: 'Save and connect', disconnect: 'Disconnect and clear configuration' },
   common: {
@@ -487,6 +490,9 @@ const enUS: MessageSchema = {
   lightAppUi: {
     actionPicker: {
       apps: 'Light apps', actions: 'Actions', search: 'Search apps or actions', pick: 'Insert app action',
+      allApps: 'Apps', noActions: 'No actions available. Check that the apps are enabled in Settings.',
+      documents: 'Documents', draftDocument: 'Draft a document', projects: 'Projects', projectData: 'Project data',
+      host: 'Desktop', pickFile: 'Ask to select a file', openExternal: 'Open an external link or file', notify: 'Send a desktop notification',
       noResults: 'No matching apps or actions', noApps: 'No actions available. Add a template in Launchpad.',
       read: 'Read only', write: 'Writes data', hint: 'Add an action to your draft. You can remove it before sending.',
       create: 'Create app', newPrompt: 'Build a light app with actions I can use in chat. I need ',
@@ -898,7 +904,7 @@ const enUS: MessageSchema = {
     conversationCompleted: 'Completed',
     conversationActivity: {
       ask: 'Reply needed', auth: 'Review', password: 'Password', intervention: 'Confirm',
-      reviewing: 'AI review', streaming: 'Generating', unread: 'Done · Unread', failed: 'Failed', stopped: 'Stopped',
+      reviewing: 'AI review', streaming: 'Generating', partial: 'Partial', unread: 'Done · Unread', failed: 'Failed', stopped: 'Stopped',
       filters: { attention: 'Pending', running: 'Running', unread: 'Unread' },
       filter: 'Show only {label} conversations ({count})',
       showAll: 'Show all conversations',
@@ -1153,7 +1159,11 @@ const enUS: MessageSchema = {
     streamingOutput: 'Streaming output…',
     webSearch: 'Web search',
     webResultCount: '{count} results',
-    noPublicWebResults: 'No available public web results found.',
+    noPublicWebResults: 'No matching public pages found. Try a shorter query.',
+    webSearchUnavailable: 'Search unavailable',
+    webSearchUnavailableHint: 'None of the search providers responded successfully. Try again later or search in the browser.',
+    webSearchIncomplete: 'Incomplete search',
+    webSearchIncompleteHint: 'Some providers were unavailable and the others found no matches. Try different keywords or search again later.',
     webReference: 'Web reference',
     webFetchFailed: 'Web fetch failed',
     error: 'Error',
@@ -1491,6 +1501,9 @@ const enUS: MessageSchema = {
     toolPatchCount: '1 patch | {count} patches',
     toolReplaceAll: 'Replace all',
     toolActions: {
+      inviteAgent: 'Invite local agent', handoffRoom: 'Assign room task', compactMemory: 'Consolidate task memory',
+      managePlugins: 'Manage plugins', requestCapability: 'Request Bot access', acceptanceChecks: 'Check task results',
+      sendHandoff: 'Hand off task', listHandoffs: 'List handoffs',
       viewImage: 'View image',
       searchConversations: 'Find other conversations',
       listFiles: 'List files',
@@ -1834,6 +1847,7 @@ const enUS: MessageSchema = {
       model: 'Execution model',
       chooseTools: 'Choose tools',
       mcpCount: 'MCP × {count}',
+      appActionCount: 'App references × {count}',
       handoffs: 'Handoffs',
       handoffSent: 'Sent',
       handoffReceived: 'Received',
@@ -1862,6 +1876,10 @@ const enUS: MessageSchema = {
         autoAuthHint: 'Run eligible actions automatically and ask you when manual approval is required.',
         local: 'Agents & projects',
         integrations: 'MCP & skills',
+        appIntegrations: 'Apps, MCP & skills',
+        appActions: 'App actions',
+        appActionsHint: 'The Bot looks for these actions first for this goal. It can still use other apps. Adding a reference grants no permissions.',
+        searchAppsAndIntegrations: 'Search referenced actions, MCP or skills',
         completion: 'When the goal is met',
         availability: 'System access',
         accessNeeded: 'Needs permission',
@@ -2220,6 +2238,7 @@ const enUS: MessageSchema = {
     codeSelectionReady: 'Selected {range}',
     insertCodeSelectionTag: 'Add to chat',
     refresh: 'Refresh',
+    toolTrace,
     toolResult: {
       lines: 'Lines {start}–{end}',
       entries: '{count} entry | {count} entries',
@@ -2641,17 +2660,18 @@ const enUS: MessageSchema = {
         summaryOff: 'System notifications off',
         status: 'Authorization mode moved to chat header',
         title: 'Tasks & permissions',
-        description: 'Subagent settings apply to regular and temporary chats from your next message.',
+        description: 'Changes apply to new requests. Enable managed delegation separately for each Bot.',
         subagents: 'Subagents',
-        modes: { auto: 'Automatic', parallel: 'Prefer parallel', off: 'Off' },
+        modes: { auto: 'Automatic', parallel: 'Prefer parallel', team: 'Managed team', off: 'Off' },
         hints: {
           auto: 'The main agent delegates independent work as needed and handles all approvals.',
           parallel: 'The main agent favors parallel work and handles all approvals. This may increase model usage.',
+          team: 'WorldBase sizes the team to fit the work. Leads check their own reports and WorldBase verifies the final result.',
           off: 'The main agent works alone.'
         },
         limit: 'Parallel task limit',
         limitCount: 'Up to {count} at a time',
-        limitHint: 'Extra tasks wait in the queue.',
+        limitHint: 'All levels share one limit per run. Extra work queues. Enter 1–255. Higher concurrency may increase resource and model usage.',
         decrease: 'Decrease parallel task limit',
         increase: 'Increase parallel task limit',
         notifyTitle: 'Notify when tasks end',
@@ -4232,6 +4252,8 @@ const enUS: MessageSchema = {
     shareTasksDetail: 'Compare the code on your phone. Access lasts one hour and replaces any previous grant. The phone can see task titles and status. Control also allows instructions, stopping chats, running schedules, controlling Bots, and starting or stopping projects. Actions use desktop permissions and may incur costs. Revoke access anytime in Discover.',
     taskRead: 'View only',
     taskControl: 'Allow control',
+    teamControl: 'Control and review team requests',
+    teamControlDetail: 'This additional permission sends pending instructions, project name, executor, model and file list to this phone for individual approval or denial. Approving lets the computer send the instructions and full file contents to the local CLI’s model service, which may be external.',
     shareLocalRooms: 'Share members and text history of all local agent rooms (read-only)',
     sharingLocalRooms: 'Includes local agent rooms',
     taskRevoke: 'Revoke access',

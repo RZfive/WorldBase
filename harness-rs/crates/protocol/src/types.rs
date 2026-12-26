@@ -330,6 +330,8 @@ pub enum SubagentMode {
     #[default]
     Auto,
     Parallel,
+    /// Explicitly managed work. A return is not an acceptance.
+    Team,
     Off,
 }
 
@@ -338,11 +340,14 @@ pub enum SubagentMode {
 pub struct SubagentOptions {
     pub mode: SubagentMode,
     pub max_parallel: Option<u8>,
+    /// Configured by the desktop host across runs, never a tool argument.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_max_parallel: Option<u8>,
 }
 
 impl SubagentOptions {
     pub fn parallelism(self) -> usize {
-        self.max_parallel.unwrap_or(4).clamp(1, 6) as usize
+        self.max_parallel.unwrap_or(4).max(1) as usize
     }
 }
 
@@ -355,6 +360,20 @@ impl SubagentOptions {
 pub struct ChatRunContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<SubagentOptions>,
+    /// Host-selected, per-turn capabilities. The model cannot add executors.
+    /// The desktop still confirms each outgoing package independently.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagent_executors: Vec<String>,
+    /// Subset of the host selection explicitly requested by the user. This
+    /// affects completion checks on the root only, never authorization.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagent_requested_executors: Vec<String>,
+    /// Exact number of independent leaves for a standalone local demo. This
+    /// never selects an executor, changes approvals or raises a slot limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_demo_count: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_proposals: Option<bool>,
     /// The host owns this side chat's history. Even an empty array starts
     /// an isolated in-memory transcript and never syncs a saved conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]

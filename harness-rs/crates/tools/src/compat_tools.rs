@@ -8746,9 +8746,23 @@ fn normalize_subagent_tasks(input: &Value) -> Vec<crate::SubagentTaskRequest> {
                         .and_then(Value::as_str)
                         .filter(|value| !value.is_empty())
                         .map(|value| vec![value.to_string()]);
+                    let mut brief: crate::AssignmentBrief =
+                        serde_json::from_value(Value::Object(task.clone())).ok()?;
+                    if let Some(executor) = &mut brief.executor {
+                        // Canonicalize display names before the runtime checks
+                        // the host allow-list and records the assignment.
+                        match executor.trim().to_ascii_lowercase().as_str() {
+                            "claude" | "claudecode" | "claude code" | "claude-code"
+                            | "claude_code" => *executor = "claude".into(),
+                            "codex" => *executor = "codex".into(),
+                            "opencode" | "open code" => *executor = "opencode".into(),
+                            _ => {}
+                        }
+                    }
                     Some(crate::SubagentTaskRequest {
                         description,
                         prompt,
+                        brief,
                         allowed_tools: subagent_string_array(task.get("allowed_tools")),
                         denied_tools: subagent_string_array(task.get("denied_tools")),
                         system_prompt_sections,
@@ -8765,6 +8779,10 @@ fn subagent_result_value(result: crate::SubagentTaskResult) -> Value {
         "status": result.status.as_str(),
         "result": result.result,
     });
+    if let Some(task_id) = result.task_id {
+        value["task_id"] = json!(task_id);
+        value["requires_review"] = json!(true);
+    }
     if let Some(error) = result.error {
         value["error"] = json!(error);
     }
@@ -8780,7 +8798,7 @@ impl Tool for SpawnSubagentsTool {
         "spawn_subagents"
     }
     fn description(&self) -> &str {
-        "Spawn independent subagents in parallel when the host provides a subagent service. Prefer this tool when subtasks are independent and can proceed without each other's intermediate results. After the tool returns, inspect the returned task statuses and results before deciding the next step."
+        "Spawn independent subagents in parallel in tasks. Inspect each returned status and result. In managed team mode, use a separate call with reviews (no tasks) to accept verified work, return a specific attempt for correction, or explicitly record a gap."
     }
     fn electron_native(&self) -> bool {
         true
@@ -8797,6 +8815,11 @@ impl Tool for SpawnSubagentsTool {
                         "properties": {
                             "description": {"type": "string"},
                             "prompt": {"type": "string"},
+                            "scope": {"type":"string","description":"Owned files or responsibility. Keep assignments disjoint."},
+                            "acceptance": {"type":"string","description":"Observable checks required for acceptance."},
+                            "executor": {"type":"string","enum":["worldbase","codex","claude","opencode"],"description":"Defaults to worldbase. Claude Code uses claude. Only use local executors explicitly offered this turn, for leaves only."},
+                            "materials": {"type":"array","maxItems":8,"items":{"type":"string"},"description":"For local leaves only. Relative paths of specific text files to request, no globs or directories."},
+                            "proposal": {"type":"boolean","description":"Request edits in an isolated copy of the listed materials. Never writes to the original."},
                             "allowed_tools": {
                                 "type": "array",
                                 "items": {"type": "string"}
@@ -8810,10 +8833,22 @@ impl Tool for SpawnSubagentsTool {
                         "required": ["description", "prompt"],
                         "additionalProperties": false
                     }
+                },
+                "reviews": {
+                    "type":"array", "minItems":1, "maxItems": 24,
+                    "items":{
+                        "type":"object",
+                        "properties":{
+                            "task_id":{"type":"string","description":"Exact latest task_id issued to you."},
+                            "decision":{"type":"string","enum":["accept","retry","unverified"]},
+                            "evidence":{"type":"string","description":"Independent check and outcome, or the concrete gap and expected correction."}
+                        },
+                        "required":["task_id","decision","evidence"],
+                        "additionalProperties":false
+                    }
                 }
             },
-            "required": ["tasks"],
-            "additionalProperties": false
+            "additionalProperties":false
         })
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
@@ -8830,6 +8865,20 @@ impl Tool for SpawnSubagentsTool {
                 "error": "Subagent service is not available in this runtime context."
             }));
         };
+        let parent_stream_id = services.current_stream.lock().unwrap().clone();
+        if let Some(raw) = input.get("reviews").filter(|v| !v.is_null()) {
+            anyhow::ensure!(
+                input.get("tasks").is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty)),
+                "Submit reviews separately from new tasks."
+            );
+            let reviews: Vec<crate::TaskReview> = serde_json::from_value(raw.clone())?;
+            let response = runtime.review(&parent_stream_id, reviews).await?;
+            let retries = response.results.into_iter().map(subagent_result_value).collect::<Vec<_>>();
+            return Ok(json!({
+                "status": "reviewed", "reviews": raw, "results": retries,
+                "next_step": "Independently check and review each NEW task_id returned in results. Preserve any unverified gaps."
+            }));
+        }
         let tasks = normalize_subagent_tasks(&input);
         if tasks.is_empty() || input["tasks"].as_array().map(Vec::len) != Some(tasks.len()) {
             return Ok(json!({
@@ -8838,7 +8887,6 @@ impl Tool for SpawnSubagentsTool {
         }
 
         let task_count = tasks.len();
-        let parent_stream_id = services.current_stream.lock().unwrap().clone();
         let started_at = Instant::now();
         let response = runtime
             .run_parallel(crate::SubagentRunRequest {

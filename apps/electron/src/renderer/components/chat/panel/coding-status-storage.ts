@@ -160,6 +160,7 @@ function sanitizeDiffFile (value: unknown): CodingDiffFile | null {
     : []
   return {
     filePath: value.filePath,
+    ...(typeof value.sourceTaskId === 'string' ? { sourceTaskId: value.sourceTaskId } : {}),
     operationCount: toNonNegativeInteger(value.operationCount, changes.length),
     changes
   }

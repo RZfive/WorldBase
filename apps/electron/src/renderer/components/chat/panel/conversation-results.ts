@@ -13,7 +13,7 @@ export function loadConversationResults (): Map<string, ConversationResult> {
       for (const entry of entries) {
         if (!Array.isArray(entry)) continue
         const [id, outcome] = entry
-        if (typeof id === 'string' && (outcome === 'completed' || outcome === 'failed' || outcome === 'stopped')) {
+        if (typeof id === 'string' && (outcome === 'completed' || outcome === 'partial' || outcome === 'failed' || outcome === 'stopped')) {
           results.set(id, { outcome, unread: true })
         }
       }

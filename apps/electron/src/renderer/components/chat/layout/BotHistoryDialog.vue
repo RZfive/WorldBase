@@ -11,10 +11,12 @@ import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiInput from '../../ui/input/Input.vue'
-import { useBotActionLabel } from '../panel/bot-display'
+import { toolProgress, toolSearchFields } from '../tool-presentation'
 import { botHistory, type BotHistoryEntry } from '../panel/bot-history'
+import { useBotApplicationDisplay } from '../panel/bot-application-display'
 import { botRunStopped, botRunSummary } from '../panel/bot-report'
 import BotFileText from './BotFileText.vue'
+import BotToolRun from './BotToolRun.vue'
 import BotOutputFiles from './BotOutputFiles.vue'
 
 const props = defineProps<{
@@ -28,7 +30,10 @@ const emit = defineEmits<{
   quote: [text: string]
 }>()
 const { t, locale } = useI18n()
-const actionLabel = useBotActionLabel()
+const applications = useBotApplicationDisplay()
+function turnText (turn: LongTermGoalConversationTurn) {
+  return turn.role === 'user' ? applications.userText(turn.content) : turn.content
+}
 const detailId = useId()
 const filters = ['all', 'chat', 'decisions', 'runs'] as const
 const scope = ref<typeof filters[number]>('all')
@@ -106,7 +111,7 @@ function excerpt (entry: BotHistoryEntry) {
   const run = entry.run
   const first = entry.turns[0]
   const summary = (scope.value === 'decisions' && decision ? decision.detail || decision.title : '') ||
-    first?.content || (first?.images?.length ? t('chatUi.botHistory.attachment') : '') ||
+    (first && turnText(first)) || (first?.images?.length ? t('chatUi.botHistory.attachment') : '') ||
     botRunSummary(run) || run?.resultText || decision?.detail || decision?.title || label(entry)
   const query = needle.value
   if (!query) return { before: summary.slice(0, 180), match: '', after: '' }
@@ -117,7 +122,13 @@ function excerpt (entry: BotHistoryEntry) {
     ...[run, ...entry.turns].flatMap(source => source?.outputFiles?.map(file => file.path) || []),
     ...entry.decisions.flatMap(item => [item.title, item.detail, item.at, time(item.at), item.status && t('chatUi.botHistory.' + item.status)]),
     run?.startedAt, run?.progressSummary, run?.error, run?.resultText, run?.gapToGoal, ...(run?.evidence || []),
-    ...tools.flatMap(step => [step.name, actionLabel(step.name), ...(step.progress || []).flatMap(item => [item.stage, item.detail])])
+    ...tools.flatMap(step => [
+      ...toolSearchFields(step, t),
+      ...(step.progress || []).flatMap(item => {
+        const { stage, detail } = toolProgress(item, t)
+        return [stage, detail]
+      })
+    ])
   ]
   for (const text of fields) {
     if (!text) continue
@@ -218,7 +229,7 @@ function quote (turn: LongTermGoalConversationTurn) {
                         {{ t('chatUi.botHistory.quote') }}
                       </UiButton>
                     </div>
-                    <p v-if="turn.content"><BotFileText :text="turn.content" :outputs="turn.outputFiles" /></p>
+                    <p v-if="turn.content"><BotFileText :text="turnText(turn)" :outputs="turn.outputFiles" /></p>
                     <BotOutputFiles v-if="turn.outputFiles?.length" :source="turn" />
                     <img v-for="(url, index) in images(turn)" :key="index" :src="url" loading="lazy" :alt="t('chatUi.botHistory.attachment')">
                     <details v-if="turn.thinking">
@@ -227,11 +238,7 @@ function quote (turn: LongTermGoalConversationTurn) {
                     </details>
                     <details v-if="turn.toolRuns?.length">
                       <summary>{{ t('chatUi.botDesk.tools', { count: turn.toolRuns.length }) }}</summary>
-                      <div v-for="step in turn.toolRuns" :key="step.id" class="step">
-                        <UiIcon :name="step.status === 'failed' ? 'error' : step.status === 'running' ? 'clock' : 'check'" />
-                        <strong :title="step.name">{{ actionLabel(step.name) }}</strong>
-                        <p v-for="(item, i) in step.progress" :key="i"><BotFileText :text="[item.stage, item.detail].filter(Boolean).join(' · ')" /></p>
-                      </div>
+                      <BotToolRun v-for="step in turn.toolRuns" :key="step.id" :tool="step" :outputs="turn.outputFiles" />
                     </details>
                   </div>
                   <div v-for="item in entry.decisions" :key="item.id" class="decision">
@@ -310,11 +317,10 @@ mark { color: var(--app-accent-strong); background: var(--app-accent-soft); }
 .entry[aria-expanded=true] .preview { display: none; }
 .detail { padding: 0 0 10px 26px; display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); user-select: text; overflow-wrap: anywhere; }
 .detail > button { justify-self: start; }
-.decision, .step { padding: 10px 12px; border-radius: var(--ui-radius-sm); background: var(--app-panel-subtle); }
-.step svg { margin-right: 6px; }
+.decision { padding: 10px 12px; border-radius: var(--ui-radius-sm); background: var(--app-panel-subtle); }
 .detail p { margin: 4px 0 0; white-space: pre-wrap; line-height: 1.65; }
 img { display: block; max-width: 100%; max-height: 45dvh; margin-top: 8px; object-fit: contain; border-radius: var(--ui-radius-sm); }
-details, .step { margin-top: 6px; }
+details { margin-top: 6px; }
 summary { cursor: pointer; }
 summary:focus-visible { outline: 1px solid var(--ui-focus); }
 footer { justify-content: center; padding: 12px 0 16px; flex-wrap: wrap; }

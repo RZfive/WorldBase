@@ -1,4 +1,5 @@
 import type { LightAppSummary } from '../../../shared/lightapps'
+import type { PickerApp } from './action-ref'
 import type { ToolRun } from '../chat/types'
 
 export type LightAppLink = Pick<LightAppSummary, 'id' | 'name' | 'description' | 'format'>
@@ -36,7 +37,7 @@ export function matchesLightApp (app: LightAppSummary, query: string): boolean {
     .some(text => text?.toLowerCase().includes(needle))
 }
 
-export function lightAppIcon (app: LightAppSummary) {
+export function lightAppIcon (app: PickerApp) {
   const names = app.actions?.map(a => a.name) ?? []
   if (names.includes('balance')) return 'svg:table'
   if (names.includes('listPalettes')) return 'svg:palette'

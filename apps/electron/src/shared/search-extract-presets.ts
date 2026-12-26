@@ -35,6 +35,22 @@ export const SEARCH_EXTRACT_PRESETS: SearchExtractPreset[] = [
     linkSelectors: ['[data-testid="result-title-a"]', 'h2 a', 'a']
   },
   {
+    id: 'so360',
+    hosts: ['so.com'],
+    resultSelectors: ['li.res-list'],
+    titleSelectors: ['h3.res-title a'],
+    snippetSelectors: ['[data-result-summary]', '.res-desc'],
+    linkSelectors: ['h3.res-title a[data-mdurl]', 'h3.res-title a']
+  },
+  {
+    id: 'yahoo_jp',
+    hosts: ['search.yahoo.co.jp'],
+    resultSelectors: ['#web ol > li', '#contents .sw-CardBase'],
+    titleSelectors: ['h3 a', 'h3', 'a[href]'],
+    snippetSelectors: ['.sw-Card__summary', 'div', 'p'],
+    linkSelectors: ['a[href]']
+  },
+  {
     id: 'google',
     hosts: ['google.com'],
     hostPatterns: ['(^|\\.)google\\.[a-z]{2,3}(\\.[a-z]{2})?$'],
@@ -46,9 +62,9 @@ export const SEARCH_EXTRACT_PRESETS: SearchExtractPreset[] = [
   {
     id: 'brave',
     hosts: ['search.brave.com'],
-    resultSelectors: ['#results .snippet[data-type="web"]', '#results .snippet', '.snippet'],
+    resultSelectors: ['.snippet[data-type="web"]', '#results .snippet:not([data-type])'],
     titleSelectors: ['.title', 'a .title', 'h3'],
-    snippetSelectors: ['.snippet-description', '.snippet-content', 'p'],
+    snippetSelectors: ['.generic-snippet .content', '.snippet-description', '.snippet-content', 'p'],
     linkSelectors: ['a[href]']
   },
   {

@@ -71,7 +71,7 @@ test('time mode buckets non-empty groups in calendar order', t => {
   assert.ok(!groups.some(group => group.groupId === 'time:last7Days'))
 })
 
-test('time mode keeps existing rows in their creation buckets as conversations are created and updated', t => {
+test('time mode ranks recent activity first within each creation bucket', t => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW })
   const first = item('first', { createdAt: '2026-10-15T08:00:00', updatedAt: '2026-10-15T08:00:00' })
   const second = item('second', { createdAt: '2026-10-15T09:00:00', updatedAt: '2026-10-15T09:00:00' })
@@ -91,7 +91,7 @@ test('time mode keeps existing rows in their creation buckets as conversations a
     newest,
     second
   ]
-  assert.deepEqual(groups(), [['time:today', ['newest', 'second', 'first']], ['time:yesterday', ['yesterday']]])
+  assert.deepEqual(groups(), [['time:today', ['first', 'newest', 'second']], ['time:yesterday', ['yesterday']]])
 })
 
 test('project mode groups by project then ungrouped then deleted', () => {
@@ -108,7 +108,7 @@ test('project mode groups by project then ungrouped then deleted', () => {
   assert.deepEqual(deleted.items.map(item => item.id), ['legacy'])
 })
 
-test('new project conversations appear first within their group and keep project catalog order', () => {
+test('new and resumed conversations rise within their own project without reordering projects', () => {
   const projects = [{ id: 'p1', name: 'First project' }, { id: 'p2', name: 'Second project' }]
   const first = item('first', { createdAt: '2026-10-15T09:00:00', updatedAt: '2026-10-15T09:00:00', projectId: 'p1' })
   const second = item('second', { createdAt: '2026-10-15T10:00:00', updatedAt: '2026-10-15T10:00:00', projectId: 'p2' })
@@ -122,7 +122,30 @@ test('new project conversations appear first within their group and keep project
   assert.deepEqual(groups(), [['proj:p1', ['first']], ['proj:p2', ['newest', 'second']]])
 
   grouping.conversationItems.value = [{ ...second, updatedAt: '2026-10-15T11:30:00' }, newest, first]
-  assert.deepEqual(groups(), [['proj:p1', ['first']], ['proj:p2', ['newest', 'second']]])
+  assert.deepEqual(groups(), [['proj:p1', ['first']], ['proj:p2', ['second', 'newest']]])
+})
+
+test('workspace activity respects pins and breaks ties by creation time then id', () => {
+  const chat = (id, createdAt, updatedAt) => item(id, { workspaceRootPath: '/repo', createdAt, updatedAt })
+  const early = '2026-10-14T08:00:00Z'
+  const late = '2026-10-15T08:00:00Z'
+  const latest = '2026-10-15T11:30:00Z'
+  const rows = [
+    chat('invalid', 'bad', 'bad'),
+    chat('old', early, latest),
+    chat('z', late, latest),
+    chat('a', late, latest),
+    chat('new', '2026-10-15T11:00:00Z'),
+    chat('fallback', late, 'bad'),
+    chat('pinned', early, early)
+  ]
+  const grouping = groupingFixture(rows, [], ['pinned'])
+  grouping.setGroupingMode('project')
+  const order = () => grouping.groupedEntries.value[0].items.map(row => row.id)
+  const expected = ['pinned', 'a', 'z', 'old', 'new', 'fallback', 'invalid']
+  assert.deepEqual(order(), expected)
+  grouping.conversationItems.value = [...rows].reverse()
+  assert.deepEqual(order(), expected)
 })
 
 function persistedGroups (t) {
@@ -184,6 +207,58 @@ test('a discovered workspace keeps its position when projects are registered and
   assert.deepEqual(load().groups([project, workspace]).map(group => group.groupId), ['proj:web', 'proj:app'])
 })
 
+test('forks and follow-ups keep the first workspace id, label, position and collapse state across path aliases', t => {
+  const load = persistedGroups(t)
+  const catalog = load()
+  const root = 'C:\\Dev\\Client'
+  const original = item('original', { workspaceRootPath: root, workspaceRootName: 'Client' })
+  const fork = item('fork', { workspaceRootPath: 'c:/dev/client/', workspaceRootName: 'Other name' })
+  catalog.rememberProjectGroups([original, item('other', { projectId: 'app' }), fork])
+  catalog.setProjectGroupName(`ws:${root}`, 'Custom label')
+  catalog.setWorkspaceFolders(fork.workspaceRootPath, ['D:\\Shared'])
+  const restored = load()
+  const followup = { ...original, workspaceRootPath: 'C:/DEV/CLIENT' }
+  restored.rememberProjectGroups([fork, followup])
+  assert.deepEqual(Object.keys(restored.projectGroupNames.value), [`ws:${root}`, 'proj:app'])
+  assert.equal(restored.groupForPath(fork.workspaceRootPath), `ws:${root}`)
+  assert.deepEqual(restored.workspaceFolders.value[`ws:${root}`], ['D:\\Shared'])
+  const grouping = groupingFixture([fork, followup], restored.projects.value)
+  grouping.projectGroupNames.value = restored.projectGroupNames.value
+  grouping.setGroupingMode('project')
+  grouping.toggleGroupCollapsed(`ws:${root}`)
+  const [workspace, app] = grouping.groupedEntries.value
+  assert.equal(app.groupId, 'proj:app')
+  assert.equal(workspace.workspaceRoot, root)
+  assert.equal(workspace.label, 'Custom label')
+  assert.equal(workspace.collapsed, true)
+  assert.deepEqual(workspace.items.map(row => row.id), ['fork', 'original'])
+
+  restored.projects.value = [{ id: 'client', name: 'Client', rootPath: 'c:/dev/client' }, ...restored.projects.value]
+  assert.deepEqual(restored.groups([fork, original]).map(group => group.groupId), ['proj:client', 'proj:app'])
+})
+
+test('old duplicate workspace entries collapse without reviving a removed group or merging distinct POSIX roots', t => {
+  const load = persistedGroups(t)
+  window.localStorage.setItem('conversation-sidebar-project-groups', JSON.stringify({
+    'ws:/dev/web': 'Web', 'ws:/dev/web/': 'Duplicate', 'ws:/dev/removed/': null, 'ws:/dev/removed': 'Duplicate'
+  }))
+  const rows = [
+    item('old', { workspaceRootPath: '/dev/web' }), item('fork', { workspaceRootPath: '/dev/web/' }),
+    item('case', { workspaceRootPath: '/dev/Web' }), item('nested', { workspaceRootPath: '/dev/web/src' }),
+    item('removed', { workspaceRootPath: '/dev/removed' })
+  ]
+  const catalog = load()
+  catalog.rememberProjectGroups(rows)
+  assert.deepEqual(load().groups(rows).map(group => [group.groupId, group.label, group.items.map(row => row.id)]), [
+    ['ws:/dev/web', 'Web', ['fork', 'old']], ['ws:/dev/Web', 'Web', ['case']],
+    ['ws:/dev/web/src', 'src', ['nested']], ['ungrouped', 'Ungrouped', ['removed']]
+  ])
+  catalog.setProjectGroupName('ws:/dev/web/', null)
+  assert.deepEqual(load().groups(rows.slice(0, 2)).find(group => group.groupId === 'ungrouped').items.map(row => row.id), ['fork', 'old'])
+  catalog.restoreProjectGroup('ws:/dev/web/')
+  assert.equal(load().groups(rows.slice(0, 2))[0].groupId, 'ws:/dev/web')
+})
+
 test('workspace folders are shared by primary root and survive registration without duplicating groups', t => {
   const load = persistedGroups(t)
   const catalog = load()
@@ -215,7 +290,7 @@ test('file links resolve inside the selected folder, with boundary checks and Wi
   assert.equal(workspaceFileLocation('/web', ['/api'], '/api/../secret.ts'), undefined)
 })
 
-test('search shows newest-created matches first even if activity arrives out of order', () => {
+test('search shows most recently updated matches first even if activity arrives out of order', () => {
   const { groupedEntries, searchQuery } = groupingFixture([
     item('alpha-today', { createdAt: '2026-10-15T08:00:00', updatedAt: '2026-10-15T09:00:00' }),
     item('beta-today', { createdAt: '2026-10-15T07:00:00', updatedAt: '2026-10-15T10:00:00' }),
@@ -224,7 +299,7 @@ test('search shows newest-created matches first even if activity arrives out of 
   searchQuery.value = 'today'
   const entries = groupedEntries.value
   assert.ok(entries.every(entry => entry.kind === 'conversation'))
-  assert.deepEqual(entries.map(entry => entry.item.id), ['alpha-today', 'beta-today'])
+  assert.deepEqual(entries.map(entry => entry.item.id), ['beta-today', 'alpha-today'])
 })
 
 test('workspace code directories group like projects for unowned conversations', () => {

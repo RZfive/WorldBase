@@ -86,7 +86,7 @@ const emit = defineEmits<{
   (e: 'openQuickAsk', payload: { text: string; locator?: MessageAnnotationLocator; messageId: string | null; messageIndex: number; anchor: { left: number; top: number; right: number; bottom: number } }): void
   (e: 'removeMessageAnnotation', payload: { messageId: string | null; messageIndex: number; annotationId: string }): void
   (e: 'openAnnotationThread', payload: { messageId: string | null; messageIndex: number; annotationId: string; anchor: { left: number; top: number; right: number; bottom: number } }): void
-  (e: 'openSubagent', taskId: string, keyboard: boolean): void
+  (e: 'openSubagent', taskId: string, keyboard: boolean, page?: import('../../workspace/subagent-workspace').TeamTab): void
   (e: 'openSubagents', keyboard: boolean): void
 }>()
 
@@ -1009,7 +1009,7 @@ onUnmounted(() => {
             @remove-annotation="(annotationId) => emit('removeMessageAnnotation', { messageId: msg.id || null, messageIndex: index, annotationId })"
             @open-annotation-thread="({ annotationId, anchor }) => emit('openAnnotationThread', { messageId: msg.id || null, messageIndex: index, annotationId, anchor })"
             @open-file-path="followFile"
-            @open-subagent="(taskId, keyboard) => emit('openSubagent', taskId, keyboard)"
+            @open-subagent="(taskId, keyboard, page) => emit('openSubagent', taskId, keyboard, page)"
             @open-subagents="keyboard => emit('openSubagents', keyboard)"
           />
         </div>
@@ -1153,6 +1153,12 @@ onUnmounted(() => {
 }
 
 .message-item.message-continuation { padding-top: 6px; }
+.direct-chat .message-item:has(+ .message-item .subagent-delegation.managed) :deep(.message-row.user) { padding-bottom: 0; }
+.direct-chat .message-item:has(+ .message-item .subagent-delegation.managed) :deep(.message-column.user) {
+  width: min(90%, var(--chat-user-message-max,820px));
+}
+.direct-chat .message-item.with-leading-gap:has(.subagent-delegation.managed) { padding-top: 2px; }
+.direct-chat .message-item:has(.subagent-delegation.managed) :deep(.message-flow) { gap: 10px; }
 .message-item:last-child > :deep(.message-row) { padding-bottom:0; }
 
 .message-item.jump-highlight {

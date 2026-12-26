@@ -7,6 +7,7 @@ import UiIcon from '../../ui/icon/UiIcon.vue'
 import BotGoalPicker, { type BotGoalChoice } from './BotGoalPicker.vue'
 import BotSchedulePicker, { type BotScheduleChoice } from './BotSchedulePicker.vue'
 import { describeBotRequest, describeBotSchedule } from '../panel/bot-request'
+import { useBotApplicationDisplay } from '../panel/bot-application-display'
 import { sameBotMetricTarget } from '../../../../shared/bot-metric'
 import type { BotCapabilityRequest } from '../../../../shared/bot-capability-request-types'
 import type { BotLaunchOptions, LongTermGoalChangeSet, LongTermGoalMessageResult } from '../../../../shared/long-term-goal-types'
@@ -25,6 +26,7 @@ const emit = defineEmits<{
   adjust: []
 }>()
 const { t, locale } = useI18n()
+const applications = useBotApplicationDisplay()
 const selected = ref<string[]>([])
 const edited = ref<BotScheduleChoice>()
 const editedPolicy = ref<BotGoalChoice['completionPolicy']>()
@@ -133,6 +135,10 @@ const details = computed(() => [
       <p v-if="objective && objective !== title">{{ objective }}</p>
       <p v-if="criteria">{{ t('chatUi.bot.criteria') }} · {{ criteria }}</p>
       <div class="meta">
+        <span v-for="action in after.applicationActions" :key="action.appId + '/' + action.capabilityId"
+          :title="action.appId + '/' + action.capabilityId">
+          <UiIcon name="puzzle" />{{ applications.label(action) }}
+        </span>
         <span v-if="!proposal && schedule"><UiIcon name="calendar" />{{ schedule }}</span>
         <span v-if="proposal"><UiIcon name="folder" />{{ t('chatUi.botDesk.ownWorkspace') }}</span>
         <span v-if="proposal && settings?.keepAppOpen">{{ t('chatUi.bot.runningInTray') }}</span>

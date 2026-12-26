@@ -23,7 +23,7 @@ const localExpanded = ref(true)
 const collapsed = computed(() => !(props.expanded ?? localExpanded.value))
 const translatedTitle = computed(() => translateAuthTitle(props.request.title, t))
 // A line in a command can look like a translatable permission label.
-const translatedDetail = computed(() => props.request.windowsElevation
+const translatedDetail = computed(() => props.request.windowsElevation || props.request.purpose === 'team_package'
   ? props.request.detail
   : translateAuthDetail(props.request.detail, t))
 const reviewing = computed(() => props.request.reviewStatus === 'reviewing')
@@ -52,7 +52,7 @@ function toggleCollapsed (): void {
 </script>
 
 <template>
-  <section class="auth-shell" :class="{ reviewing }" :aria-label="$t('chatUi.pendingToolAuth')">
+  <section class="auth-shell" :class="{ reviewing, 'team-request': props.request.purpose === 'team_package' }" :aria-label="$t('chatUi.pendingToolAuth')">
     <UiButton
       variant="ghost"
       size="row"
@@ -90,7 +90,7 @@ function toggleCollapsed (): void {
             {{ $t('chatUi.deny') }}
           </UiButton>
           <UiButton variant="default" size="sm" class="auth-btn allow" type="button" @click="approve">
-            {{ $t(props.request.windowsElevation ? 'mainDialog.permissionWindowsElevationAllow' : 'chatUi.allowExecution') }}
+            {{ $t(props.request.purpose === 'team_package' ? 'team.allowPackage' : props.request.windowsElevation ? 'mainDialog.permissionWindowsElevationAllow' : 'chatUi.allowExecution') }}
           </UiButton>
         </div>
       </div>
@@ -104,6 +104,13 @@ function toggleCollapsed (): void {
 .auth-shell { display: contents; }
 .auth-strip .strip-icon { color: var(--app-warning); }
 .reviewing .strip-icon { color: var(--ui-accent-ink); }
+.team-request .auth-detail { background: color-mix(in srgb,var(--app-warning) 7%,var(--ui-surface)); }
+.team-request .auth-detail-title { color: color-mix(in srgb,var(--app-warning) 74%,var(--ui-ink)); font-size: 13px; }
+.team-request .auth-detail-body { padding-top: 11px; }
+.team-request .auth-detail-body pre { margin-top: 5px; font: 12px/1.55 var(--font-ui); }
+.team-request .auth-actions { padding-top: 6px; padding-bottom: 10px; }
+.team-request .auth-actions .deny { background: var(--ui-surface); box-shadow: inset 0 0 0 1px var(--ui-stroke); color: var(--ui-ink); }
+.team-request .auth-actions .deny:hover { color: var(--app-danger); }
 
 .auth-detail-body {
   max-height: min(240px, 36vh);

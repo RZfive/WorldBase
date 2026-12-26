@@ -1,4 +1,4 @@
-// Opt-in integration test. Requires Codex CLI on PATH. Both model APIs are
+// Opt-in integration tests. Only the CLI test needs Codex on PATH. Both model APIs are
 // simulated on loopback. No account, real desktop action or paid model needed.
 // From apps/electron:
 // WORLDBASE_BOT_NATIVE_SMOKE=1 WORLDBASE_RUST_HARNESS="$PWD/../../harness-rs/target/release/worldbase-app-server" node --experimental-transform-types --import ./tests/register-ts-hooks.mjs --test tests/native-bot-smoke.test.mjs
@@ -30,16 +30,7 @@ const command = process.platform === 'win32' ? 'more sample.txt' : 'awk 1 sample
 
 function simulateProviders () {
   const finish = ['finish_task', { task_summary: 'Observed 3928', final_response: 'Finished verification', status: 'completed' }]
-  const calls = [
-    ['discover_local_agents', {}],
-    ['run_local_agent', { agentId, task: 'Describe how to verify a number in a file.' }],
-    ['run_shell_command', { command }],
-    ['long_term_goal_record_run_result', {
-      progressSummary: 'Confirmed 3928', gapToGoal: 'Complete', nextPlan: [], goalReached: true,
-      evidence: [evidence], verificationTool: 'run_shell_command', notificationLevel: 'silent'
-    }],
-    finish
-  ]
+  const calls = []
   const chat = []
   const cli = []
   const reviews = []
@@ -103,10 +94,12 @@ function simulateProviders () {
   return { server, chat, cli, errors, calls, finish, reviews }
 }
 
-test('native Bot uses Codex and shell in its workspace, honors approvals and stops active commands', {
+const smokeOptions = {
   skip: process.env.WORLDBASE_BOT_NATIVE_SMOKE !== '1',
   timeout: 60_000
-}, async t => {
+}
+
+async function nativeBotFixture (t, { withCli = false, approve }) {
   const originalEnv = process.env
   assert.ok(originalEnv.WORLDBASE_RUST_HARNESS, 'Set WORLDBASE_RUST_HARNESS to a built worldbase-app-server')
   fs.accessSync(originalEnv.WORLDBASE_RUST_HARNESS, fs.constants.X_OK)
@@ -116,7 +109,7 @@ test('native Bot uses Codex and shell in its workspace, honors approvals and sto
   const home = path.join(root, 'home')
   const userDataPath = path.join(root, 'data')
   const { server, chat, cli, errors, calls, finish, reviews } = simulateProviders()
-  let client, scheduler, service, goal
+  let client, scheduler, service
   t.after(() => {
     scheduler?.dispose()
     client?.dispose()
@@ -131,12 +124,12 @@ test('native Bot uses Codex and shell in its workspace, honors approvals and sto
     NO_PROXY: 'localhost,127.0.0.1', LANG: 'en_US.UTF-8',
     WORLDBASE_RUST_HARNESS: path.resolve(originalEnv.WORLDBASE_RUST_HARNESS)
   }
-  const registry = new LocalAgentRegistry(userDataPath)
-  assert.ok((await registry.get(agentId))?.available, 'Install Codex CLI on PATH')
+  const registry = withCli ? new LocalAgentRegistry(userDataPath) : undefined
+  if (registry) assert.ok((await registry.get(agentId))?.available, 'Install Codex CLI on PATH')
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1'
-  fs.writeFileSync(path.join(home, 'config.toml'), [
+  if (withCli) fs.writeFileSync(path.join(home, 'config.toml'), [
     'model = "gpt-5.4"', 'model_provider = "smoke"', 'check_for_update_on_startup = false',
     '[model_providers.smoke]', 'name = "Local smoke fixture"', 'base_url = "' + baseUrl + '"',
     'wire_api = "responses"', 'request_max_retries = 0', 'stream_max_retries = 0', 'supports_websockets = false'
@@ -158,8 +151,7 @@ test('native Bot uses Codex and shell in its workspace, honors approvals and sto
           if (status.approved !== undefined || status.reviewStatus === 'manual') resolve(false)
         }))
       }
-      return request.toolName === 'run_shell_command' && request.conversationId === 'bot:' + goal.id &&
-        request.argsSummary === 'command=' + JSON.stringify(command)
+      return approve(request)
     }
   })
   const aiEngine = new RustHarnessEngine({ client, services: {} })
@@ -175,9 +167,30 @@ test('native Bot uses Codex and shell in its workspace, honors approvals and sto
   service = new LongTermGoalService({
     store: new LongTermGoalStore(userDataPath), scheduledTaskService: scheduler, aiEngine,
     userDataPath,
+    listApplications: async () => (await client.call('application.list', { availableOnly: true })).applications,
     buildBotCapabilities: createBotCapabilities({ registry, userDataPath, webPolicy: 'Use scoped tabs.' })
   })
   service.start()
+  return { service, client, scheduler, userDataPath, chat, cli, reviews, errors, calls, finish, approvals }
+}
+
+test('native Bot uses Codex and shell in its workspace, honors approvals and stops active commands', smokeOptions, async t => {
+  let goal
+  const { service, scheduler, userDataPath, chat, cli, reviews, errors, calls, finish, approvals } = await nativeBotFixture(t, {
+    withCli: true,
+    approve: request => request.toolName === 'run_shell_command' && request.conversationId === 'bot:' + goal.id &&
+      request.argsSummary === 'command=' + JSON.stringify(command)
+  })
+  calls.push(
+    ['discover_local_agents', {}],
+    ['run_local_agent', { agentId, task: 'Describe how to verify a number in a file.' }],
+    ['run_shell_command', { command }],
+    ['long_term_goal_record_run_result', {
+      progressSummary: 'Confirmed 3928', gapToGoal: 'Complete', nextPlan: [], goalReached: true,
+      evidence: [evidence], verificationTool: 'run_shell_command', notificationLevel: 'silent'
+    }],
+    finish
+  )
   goal = service.saveGoal({
     title: 'Local check', objective: 'Verify synthetic evidence', selectedLocalAgentIds: [agentId],
     computerUseEnabled: true, completionPolicy: 'until_verified', successCriteria: 'Read fixture 3928',
@@ -264,8 +277,100 @@ test('native Bot uses Codex and shell in its workspace, honors approvals and sto
 
   service.saveGoal({ ...direct, authMode: 'auto' })
   const beforeFailures = chat.length
-  for (let i = 0; i < 6; i++) calls.push(['run_shell_command', { command: 'node -e "process.exit(37)"' }])
+  // Distinct failures of the same tool exercise the Bot's three-error stop.
+  // The native loop guard can suppress identical commands before that point.
+  for (let i = 0; i < 6; i++) calls.push(['run_shell_command', { command: 'node -e "process.exit(' + (37 + i) + ')"' }])
   await assert.rejects(service.appendGoalMessage(direct.id, 'Check the failing CLI.'), /已停止.*run_shell_command/)
   if (errors.length) throw errors[0]
   assert.equal(chat.length - beforeFailures, 3)
+})
+
+test('native Bot discovers light apps and built-in applications in direct messages and scheduled runs', smokeOptions, async t => {
+  const { client, service, scheduler, calls, chat, errors, approvals, finish } = await nativeBotFixture(t, {
+    approve: request => request.conversationId === 'bot:' + goal.id && request.toolName === write
+  })
+  const { app } = await client.call('lightapp.save', {
+    name: 'Inventory', permissions: ['db'], actions: [
+      {
+        name: 'receive', description: 'Receive stock', mutates: true,
+        inputSchema: { type: 'object', properties: { quantity: { type: 'integer' } }, required: ['quantity'] },
+        code: 'state.quantity = (state.quantity || 0) + input.quantity; return state.quantity'
+      },
+      { name: 'stock', description: 'Check current inventory', code: 'return { quantity: state.quantity }' }
+    ]
+  })
+  const appId = 'worldbase.lightapp.' + app.id
+  const write = 'app__wb_' + app.id + '__receive'
+  const read = 'app__wb_' + app.id + '__stock'
+  const list = 'app__worldbase_documents__doc_list'
+  const search = (appId, query) => ['search_tools', { source: 'app', appId, query }]
+  const documents = [search('worldbase.documents', 'doc.list'), [list, {}]]
+
+  // A draft can identify actions but cannot activate a write through discovery.
+  calls.push(['long_term_goal_get_context', { application_query: 'Inventory' }],
+    ['long_term_goal_get_context', { application_query: '查看文档列表' }], search(appId, 'receive'), finish)
+  const draft = await service.createGoalViaConversation('Which Inventory operations could a new Bot use?')
+  if (errors.length) throw errors[0]
+  const context = chat.at(-1).messages.find(message => message.role === 'tool' && message.content.includes('long_term_goal_applications'))
+  assert.ok(context)
+  const { actions } = JSON.parse(context.content)
+  assert.ok(actions.some(action => action.appId === appId && action.capabilityId === 'stock'))
+  assert.ok(chat.at(-1).messages.some(message => message.role === 'tool' &&
+    message.content.includes('long_term_goal_applications') && message.content.includes('doc.list')))
+  assert.ok(!chat.some(request => request.tools.some(tool => tool.function.name === write)))
+  assert.deepEqual(approvals, [])
+  service.cancelGoalCreation(draft.goal.id)
+
+  const goal = service.saveGoal({
+    title: 'Inventory check', objective: 'Verify inventory and list imported documents.',
+    applicationActions: [{ appId, capabilityId: 'stock' }, { appId: 'worldbase.documents', capabilityId: 'doc.list' }],
+    metricTarget: { name: 'quantity', target: 3928, direction: 'at_least' }, completionPolicy: 'until_verified',
+    authMode: 'strict', browserUseEnabled: false, schedule: { kind: 'interval', everyMinutes: 180 }
+  })
+  calls.push(search(appId, 'receive'), [write, { quantity: 3928 }], ...documents, finish)
+  const reply = await service.appendGoalMessage(goal.id, 'Receive 3928 units in Inventory and list documents now.')
+  if (errors.length) throw errors[0]
+  assert.deepEqual(approvals.map(item => item.toolName), [write])
+  assert.deepEqual((await client.call('lightapp.state', { id: app.id, version: app.version })).state, { quantity: 3928 })
+  for (const name of [write, list]) {
+    assert.ok(reply.assistantTurn.toolRuns.some(run => run.name === name && run.status === 'completed'), name)
+  }
+
+  // The picker hides revoked operations. The native search tool may still
+  // describe them, so also attempt the exact action and verify enforcement.
+  await client.call('application.grants.save', { appId, capabilityPattern: 'receive', mode: 'deny' })
+  const catalog = await client.call('application.list', { availableOnly: true, source: appId })
+  assert.deepEqual(catalog.applications[0].capabilities.map(cap => cap.capabilityId), ['stock'])
+  calls.push(search(appId, 'receive'), [write, { quantity: 1 }])
+  await assert.rejects(service.appendGoalMessage(goal.id, 'Receive one more unit in Inventory.'), /未获授权|权限被拒绝/)
+  if (errors.length) throw errors[0]
+  assert.deepEqual(approvals.map(item => item.toolName), [write])
+  assert.deepEqual((await client.call('lightapp.state', { id: app.id, version: app.version })).state, { quantity: 3928 })
+
+  // A fresh scheduled run can still read the stored value without a renderer.
+  const beforeRun = chat.length
+  const metricReading = { value: 3928, evidence: 'Inventory shows 3928 units' }
+  calls.push(search(appId, 'stock'), [read, {}], ...documents,
+    ['long_term_goal_record_run_result', {
+      progressSummary: 'Checked inventory and documents', nextPlan: [], goalReached: true,
+      metricReading, evidence: [metricReading.evidence], verificationTool: read, notificationLevel: 'silent'
+    }], finish)
+  const report = service.runGoalNow(goal.id)
+  const deadline = Date.now() + 20_000
+  while (!scheduler.getReport(report.id)?.finishedAt && !errors.length && Date.now() < deadline) await delay(50)
+  if (errors.length) throw errors[0]
+  const finished = scheduler.getReport(report.id)
+  assert.equal(finished?.status, 'completed', finished?.error)
+  assert.ok(chat[beforeRun].messages.some(message => message.role === 'system' && message.content.includes(appId)))
+  for (const name of [read, list]) {
+    assert.ok(finished.progress.some(step => step.kind === 'tool_end' && step.toolName === name && !step.toolFailed), name)
+  }
+  const results = chat.at(-1).messages.filter(message => message.role === 'tool').map(message => message.content)
+  assert.ok(results.some(result => /"quantity"\s*:\s*3928/.test(result)))
+  assert.ok(results.some(result => /"documents"\s*:\s*\[\]/.test(result)))
+  assert.deepEqual(approvals.map(item => item.toolName), [write])
+  assert.equal(calls.length, 0)
+  service.reconcileScheduledReports(scheduler.listAllReports())
+  assert.equal(service.getGoal(goal.id).status, 'completed')
+  assert.deepEqual(service.getSnapshot(goal.id).runs[0].metricReading, { ...metricReading, verificationTool: read })
 })

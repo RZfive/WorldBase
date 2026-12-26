@@ -1,5 +1,14 @@
 export type AIExecutionAuthMode = 'strict' | 'review' | 'auto'
 
+/** A coding target can supply a legacy project id only for an otherwise unassigned chat. */
+export function conversationGroupingProject (row: {
+  projectId?: string | null
+  workspaceRootPath?: string
+  targetProjectId?: string | null
+}): string | undefined {
+  return row.projectId || (row.workspaceRootPath ? undefined : row.targetProjectId || undefined)
+}
+
 /** Temporary workspace tab ids also route approvals and questions. */
 export function isSideChatId (id?: string | null): boolean {
   return id?.startsWith('side-chat-') === true

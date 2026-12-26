@@ -418,6 +418,10 @@ onMounted(() => {
       },
       openedReportFile: () => openedReportFile.value,
       toolActivity, failToolActivity, commandActivity, mixedToolActivity,
+      toolTrace (blocks: ChatMessageBlock[]) {
+        reportMessages.value = [{ id: 'trace-activity', role: 'assistant', content: '', blocks }]
+        reportLoading.value = false
+      },
       longTextMessages:()=>{
         groupMessages.value.push(...(['assistant','user'] as const).map((role,index)=>({role,id:`long-text-${index}`,content:'https://github.com/RZfive/WorldBase/pull/115 小窗口中的多行消息测试。'.repeat(4),speakerKind:'human' as const,speakerName:'测试成员',
           online:{groupId:'ui-group',messageId:`long-text-${index}`,senderPeerId:role==='user'?'ui-self':'peer-text',receipts:[]}})));

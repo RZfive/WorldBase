@@ -34,6 +34,11 @@ register('run', 'toolActions.runCommand', ...commandTools)
 register('run', 'toolActions.commandStatus', ...commandStatusTools)
 register('other', 'toolActions.readTerminal', 'read_active_terminal')
 register('other', 'toolActions.writeTerminal', 'write_active_terminal')
+register('other', 'toolActions.managePlugins', 'manage_plugins')
+register('other', 'toolActions.requestCapability', 'long_term_goal_request_capability')
+register('other', 'toolActions.acceptanceChecks', 'long_term_goal_run_acceptance_checks')
+register('other', 'toolActions.sendHandoff', 'send_bot_handoff')
+register('other', 'toolActions.listHandoffs', 'list_bot_handoffs')
 register('other', 'toolActions.selectMode', 'select_work_mode')
 register('other', 'toolActions.updateTodo', 'manage_todo_list', 'todo_write', 'todowrite')
 register('other', 'toolActions.readTodo', 'todo_read', 'todoread')
@@ -55,7 +60,7 @@ register('other', 'toolActions.schedule', 'create_scheduled_task', 'schedule_cre
 register('other', 'toolActions.listSchedules', 'list_scheduled_tasks', 'schedule_list')
 register('other', 'toolActions.deleteSchedule', 'schedule_delete')
 register('other', 'toolActions.createProject', 'create_project')
-register('other', 'toolActions.listProjects', 'project_list')
+register('other', 'toolActions.listProjects', 'project_list', 'list_projects')
 register('other', 'toolActions.projectStatus', 'get_project_status')
 register('other', 'toolActions.projectLogs', 'get_project_logs')
 register('other', 'toolActions.startProject', 'start_project_server', 'project_dev_start')
@@ -85,6 +90,9 @@ register('other', 'toolActions.editImage', 'edit_image')
 register('other', 'toolActions.createAgent', 'create_agent')
 register('other', 'toolActions.createGroup', 'create_agent_group')
 register('other', 'toolActions.listAgents', 'list_agent_workspace_catalog')
+register('other', 'toolActions.inviteAgent', 'invite_local_agent')
+register('other', 'toolActions.handoffRoom', 'handoff_room_task')
+register('other', 'toolActions.compactMemory', 'long_term_goal_apply_memory_compaction')
 register('other', 'toolActions.messageAgent', 'message_agent')
 register('other', 'toolActions.readRoom', 'read_room_messages')
 register('other', 'toolActions.reply', 'reply_to_user')
@@ -110,7 +118,8 @@ for (const name of [
 ] as const) register('other', `botActions.${name}`, name)
 
 export function getToolCategory (name: string): ToolCategory {
-  return actions.get(name.trim().toLowerCase())?.category ?? 'other'
+  const key = name.trim().toLowerCase()
+  return key.startsWith('app__') ? 'run' : actions.get(key)?.category ?? 'other'
 }
 
 export function toolRunStatus (run: ToolRun) {
@@ -118,6 +127,10 @@ export function toolRunStatus (run: ToolRun) {
   // Older snapshots settled stopped calls as completed, with a final progress marker.
   if (state === 'cancelled' || (run.status === 'completed' && ['Stopped', '已停止'].includes(run.progress?.at(-1)?.stage || ''))) return 'neutral'
   if (state === 'failed' || state === 'timed_out') return 'failed'
+  // A successful lookup can report a failed task. Only classify failures of
+  // the operation itself, never failures of a task being inspected.
+  if ((run.name === 'coding_verify' || run.name === 'mcp_call' || run.name.startsWith('mcp__')) &&
+      run.output?.some(fact => fact.key === 'state' && fact.value === 'failed')) return 'failed'
   return run.status
 }
 
@@ -147,6 +160,17 @@ export function describeTool (run: ToolRun, t: Translate): ToolDescription {
   } else if (run.command?.id) target = run.command.id
   if (path && target.endsWith('…') && path.startsWith(target.slice(0, -1))) target = path
 
+  if (key === 'interact_current_page' || key === 'read_current_page' || key === 'manage_workspace_tabs') {
+    target = target.replace(/^(click|hover|focus|input|fill|select|batch_input|extract|evaluate|press_key|scroll|wait|navigate|interactive|article|diagnostics|text|list|activate|close)(?= · |$)/,
+      operation => t('chatUi.toolTrace.operation.' + operation))
+  } else if (key === 'select_work_mode' && ['coding', 'chat', 'document'].includes(target)) {
+    target = t('chatUi.toolTrace.' + target)
+  } else if (key === 'memory_add' && ['user', 'agent', 'project'].includes(target)) {
+    target = t('chatUi.toolTrace.' + target + 'Memory')
+  } else if (known?.key === 'toolActions.listFiles' && target === '.') {
+    target = t('chatUi.toolTrace.root')
+  }
+
   if (key === 'read_current_page' && (run.previewId || /^screenshot(?: · |$)/.test(target))) {
     return { action: t('chatUi.screenshot'), target: target.replace(/^screenshot(?: · )?/, ''), category: 'web' }
   }
@@ -159,7 +183,7 @@ export function describeTool (run: ToolRun, t: Translate): ToolDescription {
     return { action: getToolRunDisplayName(name, t), target, category: 'other' }
   }
 
-  if (name.startsWith('app__wb_')) {
+  if (name.startsWith('app__')) {
     return { action: getToolRunDisplayName(name, t), target, category: 'run' }
   }
   if (!known) {

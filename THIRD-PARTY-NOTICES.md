@@ -2,7 +2,7 @@
 
 WorldBase（the-world 仓库）本体采用 [Apache-2.0](LICENSE) 许可证。本文件汇总随源码与发布产物分发的第三方依赖及其许可证声明。
 
-- 生成日期：2026-10-01。数据来源：`pnpm licenses list --prod`（npm 生产依赖含传递依赖，403 个）、`harness-rs/Cargo.lock`（300 个外部 crate）+ crates.io API、`apps/mobile/pubspec.lock`（122 个 pub.dev 包）。**更新依赖后请重新生成本文件。**
+- 生成日期：2026-10-01。数据来源：`pnpm licenses list --prod`（npm 生产依赖含传递依赖，403 个）、`harness-rs/Cargo.lock`（清单共 301 个外部 crate）+ crates.io API、`apps/mobile/pubspec.lock`（122 个 pub.dev 包）。**更新依赖后请重新生成本文件。**
 - Rust 依赖全部为宽松（permissive）或 OR 双授权协议，与 Apache-2.0 兼容，无 copyleft 传染。
 - `sharp` 及 `@img/*` 平台包捆绑 libvips 预编译二进制（**LGPL-3.0-or-later**，动态链接）。本项目整体以源码开放，LGPL 对应义务随源码分发满足；单独分发二进制产物时须保留本声明并按 LGPL 要求提供 libvips 对应源码指引（https://github.com/libvips/libvips）。
 - `katex`（MIT）内含 KaTeX 字体文件采用 SIL OFL 1.1。
@@ -694,7 +694,7 @@ WorldBase（the-world 仓库）本体采用 [Apache-2.0](LICENSE) 许可证。�
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 |
 | windows-targets | 0.52.6 | MIT OR Apache-2.0 |
 
-### MIT (47)
+### MIT (48)
 
 | 包 / Package | 版本 | 许可证 / License |
 | --- | --- | --- |
@@ -725,6 +725,7 @@ WorldBase（the-world 仓库）本体采用 [Apache-2.0](LICENSE) 许可证。�
 | slab | 0.4.12 | MIT |
 | strsim | 0.11.1 | MIT |
 | synstructure | 0.13.2 | MIT |
+| tl | 0.7.8 | MIT |
 | tokio | 1.53.1 | MIT |
 | tokio-macros | 2.7.2 | MIT |
 | tokio-stream | 0.1.19 | MIT |

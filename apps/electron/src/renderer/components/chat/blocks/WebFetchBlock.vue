@@ -1,33 +1,34 @@
 <script setup lang="ts">
-import type { ChatMessageBlock } from '../types'
+import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { displayText } from '../../../../shared/tool-display-text.js'
+import { webHint, webHost } from '../work-presentation'
+import type { ChatMessageBlock, ToolRun } from '../types'
+import ToolTraceMeta from './ToolTraceMeta.vue'
 import ExecutionDisclosure from './ExecutionDisclosure.vue'
 
 const props = defineProps<{
+  sourceRun?: ToolRun
   block: Extract<ChatMessageBlock, { kind: 'web_fetch' }>
 }>()
 const expanded = defineModel<boolean>('expanded', { default: false })
 
-function getDisplayUrl (): string {
-  return props.block.result.final_url || props.block.result.url
-}
-
-function getHostLabel (): string {
-  try {
-    return new URL(getDisplayUrl()).hostname.replace(/^www\./, '')
-  } catch {
-    return getDisplayUrl()
-  }
-}
-
-function getSummaryText (): string {
-  if (props.block.result.description) return props.block.result.description
-  const normalized = props.block.result.content.replace(/\s+/g, ' ').trim()
-  if (normalized.length <= 320) return normalized
-  return `${normalized.slice(0, 320).trimEnd()}…`
-}
-
-function getQuoteSnippets (): string[] {
-  return (props.block.result.query_snippets || []).slice(0, 3)
+const { locale } = useI18n()
+const showContent = ref(false)
+const url = computed(() => props.block.result.final_url || props.block.result.url)
+const host = computed(() => webHost(url.value))
+const snippets = computed(() => props.block.result.query_snippets?.slice(0, 3) || [])
+const summary = computed(() => {
+  const result = props.block.result
+  const text = (result.description || result.content || '').replace(/\s+/g, ' ').trim()
+  return text.length <= 320 ? text : text.slice(0, 320).trimEnd() + '…'
+})
+const fetchedAt = computed(() => {
+  const time = Date.parse(props.block.result.fetched_at)
+  return Number.isFinite(time) ? new Date(time).toLocaleString(locale.value) : ''
+})
+function toggleContent (event: Event) {
+  showContent.value = (event.currentTarget as HTMLDetailsElement).open
 }
 </script>
 
@@ -37,35 +38,46 @@ function getQuoteSnippets (): string[] {
     :icon="props.block.result.ok ? 'globe' : 'alert'"
     :title="props.block.result.ok ? $t('chatUi.webReference') : $t('chatUi.webFetchFailed')"
     :meta="props.block.result.status ? `${props.block.result.status}` : ''"
-    :detail="props.block.result.title || getHostLabel()"
+    :detail="props.block.result.title || host"
+    :hint="expanded ? undefined : webHint(block, $t)"
     :status="props.block.result.ok ? 'completed' : 'failed'"
   >
     <div class="web-fetch-topline">
       <span v-if="props.block.query" class="web-fetch-query">{{ props.block.query }}</span>
-      <span>{{ getHostLabel() }}</span>
+      <span>{{ host }}</span>
       <span v-if="props.block.result.content_type">{{ props.block.result.content_type }}</span>
+      <span v-if="block.result.status">HTTP {{ block.result.status }} {{ block.result.status_text }}</span>
+      <span v-if="block.result.query_match_count != null">{{ $t('chatUi.toolResult.matches', { count: block.result.query_match_count }) }}</span>
+      <span v-if="fetchedAt">{{ $t('chatUi.toolTrace.fetchedAt', { time: fetchedAt }) }}</span>
       <span v-if="props.block.result.truncated">{{ $t('chatUi.contentTruncated') }}</span>
     </div>
-    <a class="web-fetch-link" :href="getDisplayUrl()" data-chat-external="true">
-      {{ props.block.result.title || getDisplayUrl() }}
+    <a class="web-fetch-link" :href="url" data-chat-external="true">
+      {{ props.block.result.title || host || $t('chatUi.webReference') }}
     </a>
 
     <div v-if="!props.block.result.ok" class="web-fetch-error">
-      {{ props.block.result.error || $t('chatUi.webFetchFailed') }}
+      {{ displayText(props.block.result.error) || $t('chatUi.webFetchFailed') }}
     </div>
 
     <template v-else>
-      <p v-if="getSummaryText()" class="web-fetch-summary">{{ getSummaryText() }}</p>
+      <p v-if="summary" class="web-fetch-summary">{{ summary }}</p>
 
-      <div v-if="getQuoteSnippets().length > 0" class="web-fetch-quotes">
-        <blockquote v-for="snippet in getQuoteSnippets()" :key="snippet" class="web-fetch-quote">{{ snippet }}</blockquote>
+      <div v-if="snippets.length > 0" class="web-fetch-quotes">
+        <blockquote v-for="snippet in snippets" :key="snippet" class="web-fetch-quote">{{ snippet }}</blockquote>
       </div>
+      <details v-if="block.result.content && summary !== block.result.content.trim()" class="web-fetch-content" @toggle="toggleContent">
+        <summary>{{ $t('chatUi.toolTrace.showContent') }}</summary>
+        <pre v-if="showContent">{{ block.result.content }}</pre>
+      </details>
     </template>
+    <ToolTraceMeta v-if="sourceRun" class="web-identity" :run="sourceRun" />
   </ExecutionDisclosure>
 </template>
 
 <style scoped>
 @reference '../../../../tailwind.css';
+
+.web-identity { margin-top: 9px; }
 
 .web-fetch-topline {
   display: flex;
@@ -77,9 +89,7 @@ function getQuoteSnippets (): string[] {
 
 .web-fetch-query {
   @apply text-(--app-accent-strong);
-  max-width: 320px;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
+  overflow-wrap: anywhere;
 }
 
 .web-fetch-link {
@@ -102,8 +112,15 @@ function getQuoteSnippets (): string[] {
   line-height: 1.58;
 }
 
-.web-fetch-error {
-  @apply text-[#dc2626];
+.web-fetch-error { color: var(--app-danger); }
+.web-fetch-content { margin-top: 8px; font-size: var(--text-ui-caption); }
+.web-fetch-content summary { cursor: pointer; }
+.web-fetch-content pre {
+  font: inherit;
+  max-height: min(40vh, 300px);
+  white-space: pre-wrap;
+  overflow: auto;
+  color: var(--app-text-soft);
 }
 
 .web-fetch-quotes {

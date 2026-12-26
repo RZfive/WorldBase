@@ -80,3 +80,40 @@ test('adds one reasoning row only when reasoning text exists', () => {
   assert.equal(withoutThinking.items.length, 0)
   assert.deepEqual(withThinking.items, [{ kind: 'thinking', at: '2026-11-25T10:00:00.000Z' }])
 })
+
+test('a failed call, parallel result and isolated receipt keep their own metadata and timing', () => {
+  const name = 'read_workspace_file'
+  const at = n => new Date(1_700_000_000_000 + n).toISOString()
+  const log = (kind, n, callId, fields, more) => entry(kind, at(n), kind, {
+    toolName: name, tool: { callId, ...fields }, ...more
+  })
+  const report = buildScheduledTaskTrace([
+    log('tool_start', 0, 'A', { summary: 'alpha.ts' }),
+    log('tool_start', 1, 'B', { summary: 'beta.ts' }),
+    log('tool_end', 2, 'missing', {}, { toolFailed: true, detail: 'not found' }),
+    log('tool_end', 20, 'B', { stats: { kind: 'lines', start: 1, end: 8 } }),
+    log('tool_end', 30, 'A', {}, { toolFailed: true, detail: 'denied' })
+  ])
+  const [a, b, isolated] = report.tools
+  assert.equal(a.status, 'failed')
+  assert.equal(a.summary, 'alpha.ts')
+  assert.equal(a.endedAt, at(30))
+  assert.equal(a.steps[0].detail, 'denied')
+  assert.equal(b.status, 'completed')
+  assert.equal(b.summary, 'beta.ts')
+  assert.equal(b.endedAt, at(20))
+  assert.deepEqual(b.stats, { kind: 'lines', start: 1, end: 8 })
+  assert.equal(isolated.status, 'failed')
+  assert.equal(isolated.callId, 'missing')
+  assert.equal(isolated.steps[0].detail, 'not found')
+})
+
+test('older scheduler errors remain failures even after the overall run recovered', () => {
+  const toolName = 'grep_search'
+  const trace = buildScheduledTaskTrace([
+    entry('tool_start', '2026-11-25T10:00:01.000Z', 'start', { toolName }),
+    entry('tool_end', '2026-11-25T10:00:02.000Z', 'failed', { toolName, detail: toolName, toolFailed: true })
+  ], 'completed')
+  assert.equal(trace.tools[0].status, 'failed')
+  assert.equal(trace.tools[0].steps.length, 0)
+})

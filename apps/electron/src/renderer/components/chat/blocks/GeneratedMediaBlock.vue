@@ -9,7 +9,9 @@ import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import ImageGallery from '../media/ImageGallery.vue'
 import type { ImageSelection } from '../media/image-gallery'
-import { describeTool } from '../tool-labels'
+import { describeRun } from '../tool-presentation'
+import ExecutionDisclosure from './ExecutionDisclosure.vue'
+import ToolRunDetails from './ToolRunDetails.vue'
 import type { ToolRun } from '../types'
 
 const props = defineProps<{ run: ToolRun, streaming: boolean }>()
@@ -17,7 +19,9 @@ const emit = defineEmits<{ openImage: [selection: ImageSelection] }>()
 const { t } = useI18n()
 const media = inject(chatMediaKey, null)
 const kind = computed(() => generatedMediaKind(props.run.name))
-const title = computed(() => describeTool(props.run, t).action)
+const expanded = ref(false)
+const label = computed(() => describeRun(props.run, t))
+const title = computed(() => label.value.action)
 const icons = { image: 'image', video: 'play', audio: 'headphones' }
 const loadFailures = ref(new Set<string>())
 const resolved = ref(new Map<string, GeneratedMedia[]>())
@@ -93,14 +97,21 @@ const otherRows = computed(() => kind.value === 'image' ? rows.value.filter(row 
 
 <template>
   <section class="generated-media" :aria-label="title">
-    <div class="media-header">
-      <UiIcon v-if="kind" :name="icons[kind]" />
-      <strong>{{ title }}</strong>
-      <span v-if="!rows.length" role="status">{{ streaming ? t('chatUi.toolStatusRunning') : t('chatUi.toolStageStopped') }}</span>
-      <UiButton v-if="media && rows.length" size="xs" variant="ghost" type="button" class="queue-link" @click="media.openQueue">
-        {{ t('studioUi.taskQueue') }} <UiIcon name="arrow-up-right" />
-      </UiButton>
-    </div>
+    <ExecutionDisclosure v-model:expanded="expanded" class="media-header" :title="title" :icon="kind && icons[kind]"
+      :detail="label.target" :hint="expanded ? undefined : label.hint"
+      :status="run.status === 'running' && !streaming ? 'neutral' : run.status">
+      <template #meta>
+        <span v-if="!rows.length" role="status" class="media-state">
+          {{ t(streaming ? 'chatUi.toolStatusRunning' : 'chatUi.toolStageStopped') }}
+        </span>
+      </template>
+      <template #actions>
+        <UiButton v-if="media && rows.length" size="xs" variant="ghost" type="button" class="queue-link" @click="media.openQueue">
+          {{ t('studioUi.taskQueue') }} <UiIcon name="arrow-up-right" />
+        </UiButton>
+      </template>
+      <ToolRunDetails :run="run" />
+    </ExecutionDisclosure>
     <div v-if="rows.length" class="media-results">
       <ImageGallery v-if="images.length" :images="images" @open="emit('openImage', $event)" />
       <template v-for="(row, index) in otherRows" :key="row.src || index">
@@ -126,8 +137,9 @@ const otherRows = computed(() => kind.value === 'image' ? rows.value.filter(row 
   color: var(--app-text-muted);
   font-size: var(--text-ui-caption);
 }
-.media-header, .media-status { display: flex; align-items: center; gap: 7px; }
-.media-header strong { color: var(--app-text-strong); font-weight: 500; }
+.media-status { display: flex; align-items: center; gap: 7px; }
+.media-header { container-type: inline-size; }
+.media-state { grid-column: 4; margin-left: auto; font-size: var(--text-ui-caption); }
 .queue-link { margin-left: auto; }
 .media-status { padding: 6px 0; overflow-wrap: anywhere; }
 .media-status.error { color: var(--app-danger); white-space: pre-line; }

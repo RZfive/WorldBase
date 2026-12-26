@@ -224,6 +224,7 @@ const tools = computed(() => {
   ].filter(Boolean)
   const local = (goal.selectedLocalAgentIds || []).map(botAgentName)
   const resources = [
+    goal.applicationActions?.length && t('chatUi.botRail.appActionCount', { count: goal.applicationActions.length }),
     goal.selectedMcpServerIds?.length && t('chatUi.botRail.mcpCount', { count: goal.selectedMcpServerIds.length }),
     goal.selectedSkillIds?.length && t('chatUi.bot.skillsCount', { count: goal.selectedSkillIds.length })
   ].filter(Boolean)

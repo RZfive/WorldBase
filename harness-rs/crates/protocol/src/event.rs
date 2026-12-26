@@ -19,6 +19,62 @@ pub enum SubagentStatus {
     Cancelled,
 }
 
+/// A single DELTA on an otherwise replayable progress snapshot. Never includes
+/// raw command output, file bodies, tool arguments, or private reasoning.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentStep {
+    pub call_id: String,
+    pub name: String,
+    pub state: StepState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepState {
+    Started,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewDecision {
+    Accept,
+    Retry,
+    Unverified,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentReview {
+    /// Set by the runtime, never supplied by the author of the decision.
+    pub reviewer: String,
+    pub decision: ReviewDecision,
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentAssignment {
+    /// Stable across retries. The actual task_id is unique for each attempt.
+    pub id: String,
+    pub attempt: u8,
+    pub executor: String,
+    pub scope: String,
+    pub acceptance: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<SubagentReview>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TodoStatus {
     #[serde(rename = "not-started")]
@@ -49,6 +105,13 @@ pub struct SubagentProgress {
     pub index: usize,
     pub description: String,
     pub status: SubagentStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<SubagentAssignment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<SubagentStep>,
+    /// Refines a live status without changing the transport lifecycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<SubagentPhase>,
     pub elapsed_ms: u64,
     pub tool_count: u32,
     pub input_tokens: u64,
@@ -68,6 +131,17 @@ pub struct SubagentProgress {
     pub result: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SubagentPhase {
+    WaitingChildren,
+    ReviewingApproval,
+    ReviewApproved,
+    Preparing,
+    AwaitingApproval,
+    Checking,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,6 +230,9 @@ pub enum EventKind {
         name: String,
         content: String,
         is_error: bool,
+        /// Host-only provenance for metric observations, outside provider data.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        application_read: bool,
         /// Opaque local image cache ID for Electron. Never part of model history.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preview_id: Option<String>,

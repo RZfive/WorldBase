@@ -70,6 +70,22 @@ impl Provider for Assignments {
                     }),
                 )],
             ),
+            "partial delegation" if first => (
+                "",
+                vec![(
+                    "batch".into(),
+                    "spawn_subagents".into(),
+                    json!({"tasks":[{"description":"verify work","prompt":"incomplete check"}]}),
+                )],
+            ),
+            "incomplete check" if first => (
+                "",
+                vec![(
+                    "finish".into(),
+                    "finish_task".into(),
+                    json!({"status":"partial","task_summary":"The checks did not finish."}),
+                )],
+            ),
             "recover" if first => (
                 "",
                 vec![(
@@ -591,7 +607,8 @@ fn parallelism_is_bounded_even_for_non_desktop_hosts() {
     for (options, expected) in [
         (json!({}), 4),
         (json!({"maxParallel":0}), 1),
-        (json!({"maxParallel":255}), 6),
+        (json!({"maxParallel":36}), 36),
+        (json!({"maxParallel":255}), 255),
     ] {
         assert_eq!(
             serde_json::from_value::<SubagentOptions>(options)
@@ -691,6 +708,13 @@ async fn run_delegation(
         .filter(|(_, s, _)| s.starts_with("Review a single"))
         .count();
     (states, hub.workspace.join("notes.md").is_file(), reviews)
+}
+
+#[tokio::test]
+async fn a_partial_child_report_is_not_successful_delivery() {
+    let (states, _, _) =
+        run_delegation("partial delegation", "auto", "verify work", None, false).await;
+    assert_eq!(states.last(), Some(&SubagentStatus::Failed));
 }
 
 #[tokio::test]

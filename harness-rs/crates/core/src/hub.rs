@@ -188,6 +188,7 @@ pub struct Hub {
     /// stream_id → 运行句柄。
     pub runs: std::sync::Mutex<HashMap<String, RunHandle>>,
     /// Shared for the entire lifetime of queued and active children.
+    pub(crate) shared_subagent_slots: crate::subagents::SharedSlots,
     pub(crate) subagent_controls: std::sync::Mutex<HashMap<String, crate::subagents::ChildControl>>,
     /// request_id → 权限应答 sender。
     pub pending_permissions: std::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
@@ -327,6 +328,7 @@ impl Hub {
             tools,
             streams: std::sync::Mutex::new(HashMap::new()),
             runs: std::sync::Mutex::new(HashMap::new()),
+            shared_subagent_slots: Default::default(),
             subagent_controls: std::sync::Mutex::new(HashMap::new()),
             pending_permissions: std::sync::Mutex::new(HashMap::new()),
             group_sessions: std::sync::Mutex::new(HashMap::new()),

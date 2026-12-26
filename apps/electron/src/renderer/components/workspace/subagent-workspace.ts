@@ -1,5 +1,6 @@
-import { computed, provide, reactive, ref, toRaw, watch, type InjectionKey } from 'vue'
-import { subagentActive, type SubagentTask } from '../../../shared/subagents.js'
+import { computed, provide, reactive, ref, shallowRef, toRaw, watch, type InjectionKey } from 'vue'
+import { useTeamArchive } from './team-archive'
+import { subagentActive, subagentRoot, type SubagentTask } from '../../../shared/subagents.js'
 import { orderedSubagents, summarizeSubagents } from '../chat/subagent-progress'
 import type { ChatMessage, ToolRun } from '../chat/types'
 import type { WorkspaceTabInstance } from './tab-registry'
@@ -43,7 +44,7 @@ export function subagentRuns (sources: SubagentSource[]) {
         if (run.name !== 'spawn_subagents' || !run.subagents?.length) continue
         runs.push({
           source, run, turnKey: JSON.stringify([source.id, message.id ?? i]),
-          sessionId: i === source.messages.length - 1 && run.status === 'running' ? source.sessionId : undefined
+          sessionId: i === source.messages.length - 1 && (run.status === 'running' || run.subagents.some(t => t.assignment && subagentActive(t.status))) ? source.sessionId : undefined
         })
       }
     }
@@ -60,7 +61,7 @@ export function workspaceTasks (runs: ReturnType<typeof subagentRuns>): Workspac
       // Restored partial turns have no live session. Don't attach them to a
       // newer turn or let an old timer run indefinitely after a restart.
       task: !sessionId && subagentActive(task.status)
-        ? { ...task, status: 'cancelled', tool: undefined }
+        ? { ...task, status: 'cancelled', tool: undefined, phase: undefined, ...(task.assignment ? { interrupted: true } : {}) }
         : task,
       owner: source.id, sourceLabel: source.label, sessionId, turnKey, batchKey,
       key: batchKey + task.taskId,
@@ -91,8 +92,12 @@ export interface ThreadState {
   error: string
 }
 
-function newReaderState () {
+export type TeamTab = 'roster' | 'office' | 'timeline' | 'deliveries'
+export interface TeamFocus { taskId?: string; keyboard: boolean; page?: TeamTab }
+
+export function newReaderState () {
   return reactive({
+    team: { root: '', selected: '', page: 'roster' as TeamTab, through: Infinity, legacy: false, compact: undefined as boolean | undefined },
     selectedId: '', query: '', attentionOnly: false, limit: 24, listTop: 0,
     visit: [] as string[], positions: new Map<string, number>(), threads: new Map<string, ThreadState>()
   })
@@ -112,26 +117,45 @@ export function subagentReader (tab: WorkspaceTabInstance) {
 export function provideSubagentWorkspace (
   sources: () => SubagentSource[],
   placeDraft: (owner: string, action: DraftAction, text: string) => void,
-  visible: () => boolean
+  visible: () => boolean,
+  sharedArchive?: ReturnType<typeof useTeamArchive>,
+  openBotDraft?: (text: string) => Promise<boolean | 'demo'>
 ) {
+  const archive = sharedArchive ?? useTeamArchive(() => sources().find(source => !source.label)?.id)
   const runs = computed(() => subagentRuns(sources()))
   const items = computed(() => workspaceTasks(runs.value))
-  const summary = computed(() => taskSummary(items.value))
+  // While the journal is open the tab must describe that run, including
+  // a point-in-time replay, even if the chat snapshot predates a reload.
+  const displayed = shallowRef<{ tasks: SubagentTask[]; replay: boolean }>()
+  const summary = computed(() => {
+    if (displayed.value) {
+      const { tasks, replay } = displayed.value
+      if (!tasks.length) return
+      const status = summarizeSubagents(tasks)
+      return replay ? { ...status, active: 0 } : status
+    }
+    const ended = new Map(archive.runs.value.filter(run => run.status !== 'live').map(run => [run.rootId, run.status]))
+    return taskSummary(items.value.map(item => {
+      const status = ended.get(subagentRoot(item.task.taskId) ?? '')
+      if (!status || !subagentActive(item.task.status)) return item
+      return { ...item, task: { ...item.task, status: 'cancelled' as const, phase: undefined, tool: undefined, interrupted: status !== 'stopped' } }
+    }))
+  })
   // Only show a separate header shortcut when the tab is out of sight.
   const tabInView = ref(false)
-  const focusRequest = ref<{ taskId?: string; keyboard: boolean; nonce: number } | null>(null)
-  function focusTask (taskId?: string, keyboard = false) {
-    focusRequest.value = { taskId, keyboard, nonce: (focusRequest.value?.nonce ?? 0) + 1 }
+  const focusRequest = ref<(TeamFocus & { nonce: number }) | null>(null)
+  function focusTask (taskId?: string, keyboard = false, page?: TeamTab) {
+    focusRequest.value = { taskId, keyboard, page, nonce: (focusRequest.value?.nonce ?? 0) + 1 }
   }
   const entryVisible = computed(() => visible() && (tabInView.value || workspaceStore.tabs.value.some(tab =>
     tab.id === workspaceStore.activeTabId.value && tab.kind === 'subagents')))
 
   // Leave other workspace tabs and the split width alone. In a closed
   // workspace, creating a task must never open or resize the window.
-  watch([visible, () => items.value[0]?.batchKey], ([open, run]) => {
+  watch([visible, () => items.value[0]?.batchKey ?? archive.runs.value[0]?.rootId, archive.loading], ([open, run, loading]) => {
     if (!open) return
     const tab = workspaceStore.tabs.value.find(tab => tab.kind === 'subagents')
-    if (!run && tab) removeWorkspaceTab(tab.id)
+    if (!run && tab && !loading) removeWorkspaceTab(tab.id)
     if (!run || tab) return
     ensureWorkspaceTab('subagents', undefined, { background: true })
   }, { immediate: true })
@@ -139,7 +163,7 @@ export function provideSubagentWorkspace (
   function draft (owner: string, action: DraftAction, text: string) {
     if (sources().some(source => source.id === owner)) placeDraft(owner, action, text)
   }
-  const workspace = { items, summary, tabInView, entryVisible, focusRequest, focusTask, draft }
+  const workspace = { archive, items, summary, displayed, tabInView, entryVisible, focusRequest, focusTask, draft, openBotDraft }
   provide(subagentWorkspaceKey, workspace)
   return workspace
 }

@@ -215,9 +215,8 @@ const suggestedDocument = computed(() => {
     const active = searchResults.value[activeSearchIndex.value]
     return active && folderDocumentExtension(active) ? active : null
   }
-  const files = allFileEntries.value
-  return files.find(item => item.path === highlightedDocument.value && folderDocumentExtension(item)) ||
-    files.find(folderDocumentExtension) || null
+  const highlighted = findEntry(fileTree.value, highlightedDocument.value)
+  return highlighted && folderDocumentExtension(highlighted) ? highlighted : null
 })
 const normalizedCodeSelection = computed(() => {
   const start = codeSelectionStart.value
@@ -655,27 +654,6 @@ function getFileSearchScore (item: WorkspaceEntry, query: string): number {
   return 0
 }
 
-// Use the existing listing, never probe every file over IPC. A source file
-// wins over config, assets, generated output and unknown extensionless files.
-function defaultPreview (exclude?: string): WorkspaceEntry | null {
-  let best: WorkspaceEntry | null = null
-  let bestRank = Infinity
-  for (const item of allFileEntries.value) {
-    if (item.type !== 'file' || item.kind === 'binary' || item.path === exclude) continue
-    let rank = 5
-    if (item.kind === 'code') rank = /^(json|ini|properties|yaml)$/.test(item.language || '') ? 1 : 0
-    else if (item.kind === 'markdown' || item.kind === 'text') rank = 2
-    else if (item.kind === 'svg' || item.kind === 'image') rank = 3
-    else if (item.kind === 'large' && item.language) rank = 4
-    if (/(?:\.(?:app|framework|bundle)\/|(?:^|\/)(?:bin|out|target)\/|\.min\.)/i.test(item.path)) rank += 6
-    if (rank >= bestRank) continue
-    best = item
-    bestRank = rank
-    if (rank === 0) break
-  }
-  return best
-}
-
 function expandAncestorsForPath (filePath: string): void {
   if (!filePath.includes('/')) return
   const next = new Set(expandedDirs.value)
@@ -977,37 +955,35 @@ function unbindWorkspaceShortcuts (): void {
   workspaceShortcutsBound = false
 }
 
-// The tree is a snapshot. A saved path may have disappeared, and even a
-// text-looking file can fail the binary check after the host reads its bytes.
-async function restorePreview (path?: string | null, keepPreview = false, fromListing = false): Promise<void> {
+function clearFilePreview (): void {
+  fileRequest++
+  isLoadingFile.value = false
+  failedPreview.value = null
+  selectedFile.value = null
+  highlightedDocument.value = ''
+  resetCodeSelection()
+}
+
+// The preview becomes part of the chat context. A directory listing or a
+// failed restore must never select a different file on the user's behalf.
+async function restorePreview (path: string | null, keepPreview = false): Promise<void> {
+  if (!path && keepPreview) return
   const tree = treeRequest
-  const preferred = findEntry(fileTree.value, path || null)
-  const usable = preferred?.type === 'file' && preferred.kind !== 'binary'
-  let candidate = usable ? preferred : defaultPreview()
-  if (!usable) isTreeExpanded.value = true
-  if (!candidate) {
-    fileRequest++
-    isLoadingFile.value = false
-    failedPreview.value = null
-    selectedFile.value = null
+  const preferred = findEntry(fileTree.value, path)
+  if (preferred?.type !== 'file' || preferred.kind === 'binary') {
+    isTreeExpanded.value = true
+    clearFilePreview()
     currentActiveFilePath.value = null
-    resetCodeSelection()
     if (preferred && folderDocumentExtension(preferred)) highlightedDocument.value = preferred.path
   } else {
-    if (keepPreview && candidate.path === selectedFile.value?.filePath) return
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (isTreeExpanded.value) expandAncestorsForPath(candidate.path)
-      const reading = openFile(candidate, { persist: false })
-      const currentRead = fileRequest
-      await reading
-      if (fileRequest !== currentRead || treeRequest !== tree) return
-      if (!failedPreview.value || attempt > 0) break
-      const fallback = defaultPreview(candidate.path)
-      if (!fallback) break
-      candidate = fallback
-    }
+    if (keepPreview && preferred.path === selectedFile.value?.filePath) return
+    if (isTreeExpanded.value) expandAncestorsForPath(preferred.path)
+    const reading = openFile(preferred, { persist: false })
+    const currentRead = fileRequest
+    await reading
+    if (fileRequest !== currentRead || treeRequest !== tree) return
   }
-  if (fromListing || currentActiveFilePath.value !== path) emitWorkspaceState()
+  if (currentActiveFilePath.value !== (props.activeFilePath || null) || (!props.rootName && currentRootName.value)) emitWorkspaceState()
 }
 
 async function loadWorkspaceTree (preferredFilePath?: string | null, keepPreview = false): Promise<void> {
@@ -1024,11 +1000,12 @@ async function loadWorkspaceTree (preferredFilePath?: string | null, keepPreview
     listedRoot = result.rootPath
     // A managed directory's disk name may be an internal project id.
     currentRootName.value = previewName.value && previewName.value !== root ? previewName.value : result.rootName
-    if (!fileTree.value.length) expandTopLevelDirectories(result.entries)
+    const firstListing = !fileTree.value.length
+    if (firstListing) expandTopLevelDirectories(result.entries)
     fileTree.value = result.entries
     if (oldFileRequest !== fileRequest) return
     isLoadingTree.value = false
-    await restorePreview(preferredFilePath || currentActiveFilePath.value, keepPreview, true)
+    await restorePreview(preferredFilePath || currentActiveFilePath.value, keepPreview && !firstListing)
   } catch {
     if (request !== treeRequest || root !== currentRootPath.value) return
     isTreeExpanded.value = true
@@ -1170,29 +1147,27 @@ async function syncFromExternalProps (): Promise<void> {
   currentRootName.value = rootName
   currentActiveFilePath.value = activeFilePath
 
+  // An inactive cached tab can receive a new selection. Discard any stale
+  // result now, and wait until activation to read the requested file.
+  if (rootPath !== previousRootPath || activeFilePath !== previousActiveFilePath) {
+    clearFilePreview()
+    if (!activeFilePath) isTreeExpanded.value = true
+  }
   if (rootPath !== previousRootPath) {
     treeRequest++
-    fileRequest++
-    isLoadingFile.value = false
     isLoadingTree.value = false
-    failedPreview.value = null
     workspaceError.value = ''
     workspaceTreeDirty = false
     pendingWorkspaceRefreshFilePath = null
-    resetCodeSelection()
     clearFileSearch()
     fileTree.value = []
-    selectedFile.value = null
-    highlightedDocument.value = ''
     expandedDirs.value = new Set()
     if (isActiveTab.value && rootPath) await loadWorkspaceTree(activeFilePath)
     return
   }
-  if (!isActiveTab.value || !rootPath) return
-  if (activeFilePath && activeFilePath !== previousActiveFilePath && selectedFile.value?.filePath !== activeFilePath) {
-    if (findEntry(fileTree.value, activeFilePath)) await restorePreview(activeFilePath)
-    else await loadWorkspaceTree(activeFilePath)
-  }
+  if (!isActiveTab.value || !rootPath || !activeFilePath || isLoadingFile.value || selectedFile.value?.filePath === activeFilePath) return
+  if (findEntry(fileTree.value, activeFilePath)) await restorePreview(activeFilePath)
+  else if (activeFilePath !== previousActiveFilePath || fileTree.value.length) await loadWorkspaceTree(activeFilePath)
 }
 
 watch(
@@ -1516,6 +1491,11 @@ defineExpose({
             <span v-if="suggestedDocument.size">{{ formatFileSize(suggestedDocument.size) }}</span>
             <UiButton variant="secondary" size="sm" type="button" @click="openFile(suggestedDocument)">
               {{ $t('chatUi.sidebarWorkView') }}
+            </UiButton>
+          </div>
+          <div v-else-if="fileTree.length" class="preview-placeholder">
+            <UiButton variant="secondary" size="sm" type="button" @click="chooseAnotherFile">
+              {{ $t('chatUi.selectFileToPreview') }}
             </UiButton>
           </div>
           <div v-else class="preview-placeholder">{{ $t(isLoadingTree ? 'chatUi.loadingPlain' : 'chatUi.noPreviewableFiles') }}</div>

@@ -173,30 +173,48 @@
 
 **返回**: 包含每个 URL 的 `status`、`content_type`、`title`、`description`、提取后的 `content`、命中的 `query_snippets`、是否截断、以及错误信息。
 
-**安全限制**: 仅允许公共 `http(s)` 地址；自动阻止 `localhost`、环回地址、私有网段和解析到内网 IP 的目标。
+**访问限制**适用于 `fetch_webpage`、`web_fetch` 和搜索后的自动读取。只读取公开的 HTTP(S) 页面。每次跳转都重新检查目标，固定本次解析得到的地址，阻止本机、内网和保留地址。因访问策略被拒绝时，`access_detail.reason` 为 `policy_blocked`，不会建议改用浏览器。
+
+在使用本机虚拟 DNS 的环境中，仅当目标域名的全部解析结果均为基准测试地址，且系统解析器也为随机 `.invalid.` 域名分配同类、不同的虚拟地址时，才允许该域名通过 HTTPS 的 443 端口读取。仍会验证域名证书。直接指定这些 IP 的 URL 或混有内网地址的解析结果始终被拒绝。
 
 ---
 
 ### 13. `web_search` — 搜索公开网页
 
-按关键词搜索公开网页结果，返回标题、URL、摘要和来源域名。适用于“知道主题但不知道具体文档地址”的场景，也支持在同一次调用里自动继续抓取前 N 个搜索结果页面。当前会使用多搜索源（默认 `bing` + `duckduckgo`，技术类查询会额外补 `github` 仓库搜索），并按查询相关性重排结果。
+在本机通过网络向搜索服务查询公开网页，返回标题、链接、摘要和来源域名。默认无需配置 API 密钥或额外代理。检索阶段只检查链接格式、主机名和域名范围，不会逐条解析或访问结果网站。需要正文时可指定 `auto_fetch_top_n`，或挑选链接后再调用 `fetch_webpage`。
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
-| `query` | string | 搜索关键词 |
-| `limit` | integer? | 最大返回条数，默认 6，最大 10 |
-| `sources` | string[]? | 可选搜索源，支持 `bing` / `duckduckgo` / `github` |
-| `allowed_domains` | string[]? | 仅保留这些域名及其子域名的结果 |
-| `blocked_domains` | string[]? | 排除这些域名及其子域名的结果 |
-| `auto_fetch_top_n` | integer? | 自动继续抓取前 N 个搜索结果页面，最大 5 |
-| `fetch_max_chars` | integer? | 启用自动抓取时，每个页面最多返回字符数，默认 12000，最大 40000 |
-| `fetch_timeout_ms` | integer? | 启用自动抓取时，每个页面的超时时间，默认 10000ms，最大 30000ms |
+| `query` | string | 搜索关键词，可包含 `site:example.com` 和 `-site:old.example.com` |
+| `limit` | integer? | 最多返回多少条，默认 6，最大 10 |
+| `sources` | string[]? | 非空列表只使用指定的来源。支持 `bing`、`duckduckgo`、`github`、`so360`、`yahoo_jp` 和 `brave` |
+| `allowed_domains` | string[]? | 只保留指定域名及其子域名，与查询中的 `site:` 取交集 |
+| `blocked_domains` | string[]? | 排除指定域名及其子域名。不能和 `allowed_domains` 同时指定非空列表 |
+| `auto_fetch_top_n` | integer? | 按排名并行读取前 N 个页面，最大 5。重定向也受域名限制 |
+| `fetch_max_chars` | integer? | 每页最多返回字符数，默认 12000，最大 40000 |
+| `fetch_timeout_ms` | integer? | 每页的总超时，包含解析、跳转和正文读取，默认 10000ms，最大 30000ms |
 
-**返回**: 包含 `query`、`engine`、`sources_used`、`results`、`fetched_at`。启用自动抓取时，还会返回 `auto_fetched_count` 与 `fetched_results`。每条搜索结果含 `rank`、`title`、`url`、`snippet`、`source`、`published_at`。
+**自动选择来源**时，查询先发给 Bing 和 DuckDuckGo。技术类问题还会查询 GitHub 仓库，除非域名范围已排除 GitHub。结果不足、匹配度低或响应慢时，会逐个启用备用来源。中文优先使用 360 搜索，其他语言优先使用 Yahoo! JAPAN，之后可换到另一家，最后尝试 Brave Search。Brave 若只返回链接确认页，最多从 3 个确认页提取明确列出的地址。要限制哪些服务接收查询内容，请设置 `sources`。域名过滤只限制搜索结果和自动读取的范围。
 
-**质量增强**: 会自动扩展常见技术缩写（如 `MCP`）、根据查询语言设置搜索语言、合并多搜索源结果、过滤低相关度结果，并优先提升文档站、规范页、仓库 README 等结果。
+**搜索阶段共用 7 秒预算**，自动读取单独计时。同一进程会合并相同的并发请求，对同一来源的不同查询依次发送。遇到验证码、访问受限或限流时，该来源默认暂停 90 秒，有 `Retry-After` 时按其建议暂停 1 秒到 1 小时。其他来源可以继续使用。内存中最多保留 48 份非空的搜索源响应，每份约 90 秒。空列表和错误不会当作命中缓存。
 
-**建议搭配**: 如果要快速做一轮外部资料收集，可直接对 `web_search` 传 `auto_fetch_top_n`；如果只想精确挑选页面，再单独调用 `fetch_webpage`。
+**读取结果**时，优先使用 `results` 中相关的页面。搜索会合并重复链接，按关键词、查询语言和原始排名排序，支持连续中文和技术缩写。每条包含 `rank`、`title`、`url`、`snippet`、`source` 和可选的 `published_at`。顶层返回 `query`、`engine`、`sources_used` 和 `fetched_at`，自动读取时另有 `auto_fetched_count` 和 `fetched_results`。长正文在聊天中会被缩短，优先保留链接和页面状态。
+
+| 返回情况 | 如何处理 |
+|---|---|
+| 有可用链接，某些来源报错 | 继续使用有效链接。`source_errors` 记录失败来源、原因和可选的 `retry_after_seconds` |
+| 空列表且没有来源报错 | 本次没有匹配结果，可精简关键词或检查域名范围 |
+| 空列表且 `access` 为 `degraded` | 部分来源不可用，其他来源没有匹配结果 |
+| 空列表且 `access` 为 `blocked` | 所有来源均不可用，避免原样重复请求 |
+
+后两种情况会返回 `fallback`。桌面端可在工作区浏览器打开允许使用的搜索源，再调用 `read_current_page(mode="search_results")` 读取结果，并保持原有的域名和来源限制。
+
+在仓库根目录运行以下命令，可通过本机应用服务实测中英文查询、域名过滤、正文读取和内网地址拒绝。该检查会向搜索服务发送脚本中的固定公开示例，结果受当时网络和搜索服务状态影响。
+
+```sh
+cargo build --locked --manifest-path harness-rs/Cargo.toml -p worldbase-app-server
+node scripts/probe-web-search.mjs --check
+```
 
 ---
 
@@ -210,7 +228,7 @@
 |------|------|
 | `interactive`（默认） | 标题、URL、可读文本、带稳定 ref（`e1`/`e2`/…）的可交互元素与表单选择器 |
 | `article` | Readability 风格正文提取，返回 markdown |
-| `search_results` | 从 bing/ddg/google 搜索结果页提取 `title` / `url` / `snippet` |
+| `search_results` | 从 Bing、DuckDuckGo、360 搜索、Yahoo! JAPAN、Brave、Google 等结果页提取 `title` / `url` / `snippet` |
 | `screenshot` | 视口或整页截图，用于视觉验收（`full_page` / `max_width` / `format` / `quality`） |
 | `diagnostics` | console、运行时错误、fetch/XHR/resource 网络请求、viewport/滚动/历史状态 |
 

@@ -4,9 +4,11 @@
 > 范围：harness-rs（web 工具与策略）、apps/electron（工作区浏览器、宿主工具、UI）
 > 关联文档：`docs/rust-harness-architecture.md`、`HARNESS.md`、`docs/ai-agent-tools.md`
 
+> 下文的三源检索是最初的设计背景。当前来源、切换顺序、域名限制和联网检查见 [Agent 工具说明第 13 节](ai-agent-tools.md#13-web_search--搜索公开网页)。
+
 ## 1. 背景与目标
 
-当前 AI 联网检索是 Rust 侧纯静态抓取（`harness-rs/crates/tools/src/web.rs`：Bing RSS + DuckDuckGo HTML + GitHub API，固定 UA `WorldBase AI Agent/1.0`），不执行 JS、无会话、无反爬处理。目标站点一旦返回 403/429、验证码质询、JS 壳页或要求登录会话，检索直接失败。
+最初的 AI 联网检索使用 Rust 侧纯静态抓取（`harness-rs/crates/tools/src/web.rs`：Bing RSS + DuckDuckGo HTML + GitHub API，固定 UA `WorldBase AI Agent/1.0`），不执行 JS、无会话、无反爬处理。目标站点一旦返回 403/429、验证码质询、JS 壳页或要求登录会话，检索直接失败。
 
 与此同时，应用内部已有一套完整的内嵌浏览器与页面自动化基建，但没有与 web 检索工具打通：
 
@@ -29,7 +31,7 @@
 - CDP 级网络拦截 / 性能 trace（外部 playwright MCP 已覆盖该场景）；
 - 在外部 MCP 之上再做一层封装或代理。
 
-## 2. 现状盘点（设计依据）
+## 2. 设计初期的能力与缺口
 
 ### 2.1 已具备的能力
 
@@ -122,7 +124,8 @@ web_fetch(url) → { access:"blocked", reason:"captcha" }
 | 响应头 `cf-mitigated`、`server: cloudflare` + 质询页；正文含 captcha / just a moment / access denied / datadome 特征 | `challenge` |
 | 正文提取后 < 200 字符且 script 标签密度高（正文/HTML 比过低） | `js_shell` |
 | 超时（现 10s 默认/30s 上限）、TLS 失败 | `timeout` / `network` |
-| web_search 中 bing 与 ddg 源均失败（`source_errors` 全非空） | `search_sources_failed` |
+| `web_search` 结果为空且所有来源均失败 | `search_sources_failed` |
+| `web_search` 结果为空且部分来源失败 | `search_incomplete` |
 
 产出：ToolResult JSON 增加字段（不破坏现有 `ok` / `content` 语义）：
 

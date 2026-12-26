@@ -15,7 +15,12 @@ import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiInput from '../../ui/input/Input.vue'
 import UiRadio from '../../ui/radio/Radio.vue'
 import UiSwitch from '../../ui/switch/Switch.vue'
+import NumberStepper from '../../ui/number-stepper/NumberStepper.vue'
+import { normalizeSubagentOptions } from '../../../../shared/subagents.js'
 import UiTextarea from '../../ui/textarea/Textarea.vue'
+import LightAppPicker from '../../lightapps/LightAppPicker.vue'
+import { useBotApplicationDisplay } from '../panel/bot-application-display'
+import { normalizeBotApplicationActions, type BotApplicationAction } from '../../../../shared/bot-application-actions'
 import ProviderModelDropdown from './ProviderModelDropdown.vue'
 import ModelTuningBar from './ModelTuningBar.vue'
 import BotAcceptanceChecksSection from './BotAcceptanceChecksSection.vue'
@@ -49,6 +54,8 @@ const { t } = useI18n()
 type ExtraFolderEntry = { path: string; mode: 'read' | 'read-write' }
 type MemoryShareScopeEntry = 'agent' | 'project' | 'user'
 interface ExtendedSettings {
+  teamEnabled: boolean
+  teamMaxParallel?: number
   localAgentWriteEnabled: boolean
   extraWorkspaceFolders: ExtraFolderEntry[]
   memoryShareScopes: MemoryShareScopeEntry[]
@@ -91,6 +98,8 @@ function cloneAcceptanceCheck (check: BotAcceptanceCheck): BotAcceptanceCheck {
 
 function extendedSettingsFrom (source: Partial<LongTermGoalDefinition>): ExtendedSettings {
   return {
+    teamEnabled: source.teamEnabled === true,
+    teamMaxParallel: source.teamMaxParallel,
     localAgentWriteEnabled: source.localAgentWriteEnabled === true,
     extraWorkspaceFolders: normalizeExtraFolders(source.extraWorkspaceFolders),
     memoryShareScopes: normalizeMemoryScopes(source.memoryShareScopes),
@@ -108,6 +117,7 @@ function createDraft (source: Partial<LongTermGoalDefinition>): BotSettingsDraft
 }
 
 const draft = ref<BotSettingsDraft>(createDraft(props.value))
+const parallel = ref(normalizeSubagentOptions(undefined))
 const saving = ref(false)
 const error = ref('')
 const { status, granted } = computerUsePermissions
@@ -147,6 +157,28 @@ const loading = ref<Partial<Record<ListKey, boolean>>>({})
 const failed = ref<Partial<Record<ListKey, boolean>>>({})
 const providerConfigs = ref<BotModelProvider[]>([])
 const goalId = computed(() => typeof props.value?.id === 'string' ? props.value.id.trim() : '')
+const { label: actionLabel } = useBotApplicationDisplay()
+const applicationRows = computed(() => {
+  if (!goalId.value || page.value !== 'integrations') return []
+  const query = search.value.trim().toLowerCase()
+  return (draft.value.applicationActions ?? []).map((action, index) => ({
+    id: action.appId + '/' + action.capabilityId, index, label: actionLabel(action)
+  })).filter(row => !query || [row.id, row.label].some(value => value.toLowerCase().includes(query)))
+})
+const showApplications = computed(() => goalId.value && page.value === 'integrations' &&
+  (applicationRows.value.length > 0 || (!search.value.trim() && !selectedOnly.value)))
+function addApplication (_text: string, action?: BotApplicationAction) {
+  if (!goalId.value || saving.value || !action) return
+  draft.value.applicationActions = normalizeBotApplicationActions([...(draft.value.applicationActions ?? []), action])
+}
+function removeApplication (index: number) {
+  if (!saving.value) draft.value.applicationActions?.splice(index, 1)
+}
+function pageLabel (item: Page) {
+  return t(preferences + (goalId.value && item === 'integrations' ? 'appIntegrations' : item))
+}
+const searchLabel = computed(() => t(preferences + (page.value === 'local'
+  ? 'searchLocal' : goalId.value ? 'searchAppsAndIntegrations' : 'searchIntegrations')))
 const workspace = ref<BotWorkspaceInfo | null>(null)
 const fileHost = inject(openWorkspaceFileKey, null)
 const collapsed = ref(new Set<string>())
@@ -229,7 +261,7 @@ function setTemperature (value: number | null): void {
 const counts = computed(() => ({
   access: Number(draft.value.browserUseEnabled) + Number(draft.value.computerUseEnabled),
   local: draft.value.selectedLocalAgentIds.length + draft.value.targetProjectIds.length,
-  integrations: draft.value.selectedMcpServerIds.length + draft.value.selectedSkillIds.length
+  integrations: draft.value.selectedMcpServerIds.length + draft.value.selectedSkillIds.length + (draft.value.applicationActions?.length ?? 0)
 }))
 const lists = computed(() => groups.map(group => {
   const selected = new Set(draft.value[group.key])
@@ -325,6 +357,9 @@ function refreshPage (): void {
 
 onMounted(() => {
   void computerUsePermissions.initialize()
+  void window.electronAPI?.getAIExecutionPreferences?.().then(settings => {
+    if (alive) parallel.value = normalizeSubagentOptions(settings.subagents)
+  }).catch(() => {})
   for (const group of groups) void load(group.key)
   void (async () => {
     try {
@@ -616,6 +651,8 @@ async function commit (): Promise<void> {
     const changes: ReturnType<typeof botSettings> & Partial<ExtendedSettings> = botSettings(draft.value)
     const initialExtended = extendedSettingsFrom(props.value)
     const nextExtended = extendedSettingsFrom(draft.value)
+    if (nextExtended.teamEnabled !== initialExtended.teamEnabled) changes.teamEnabled = nextExtended.teamEnabled
+    if (nextExtended.teamMaxParallel !== initialExtended.teamMaxParallel) changes.teamMaxParallel = nextExtended.teamMaxParallel
     if (nextExtended.localAgentWriteEnabled !== initialExtended.localAgentWriteEnabled) {
       changes.localAgentWriteEnabled = nextExtended.localAgentWriteEnabled
     }
@@ -673,19 +710,18 @@ async function commit (): Promise<void> {
                   :data-bot-page="item" :aria-current="page === item ? 'page' : undefined"
                   @click="navigate(item)"
                 >
-                  <span>{{ t(preferences + item) }}</span>
+                  <span>{{ pageLabel(item) }}</span>
                   <small v-if="item === 'access' || item === 'local' || item === 'integrations'" :aria-label="item === 'access' ? t(preferences + 'accessSummary', { count: counts.access }) : t(preferences + 'selection', { count: counts[item] })">
                     {{ counts[item] }}{{ item === 'access' ? '/2' : '' }}
                   </small>
                 </UiButton>
               </nav>
 
-              <div :key="page" class="page" :aria-label="t(preferences + page)" role="region">
+              <div :key="page" class="page" :aria-label="pageLabel(page)" role="region">
                 <div v-if="isResourcePage" class="filters">
                   <UiInput
                     v-model="search" variant="search"
-                    :placeholder="t(preferences + (page === 'local' ? 'searchLocal' : 'searchIntegrations'))"
-                    :aria-label="t(preferences + (page === 'local' ? 'searchLocal' : 'searchIntegrations'))"
+                    :placeholder="searchLabel" :aria-label="searchLabel"
                   >
                     <template #trailing>
                       <UiButton v-if="search" type="button" size="icon-xs" variant="ghost" :aria-label="t('common.clear')" @click="search = ''"><UiIcon name="x" /></UiButton>
@@ -700,6 +736,28 @@ async function commit (): Promise<void> {
                 </div>
                 <div class="page-scroll">
                   <template v-if="page === 'mode'">
+                    <section class="bot-team-settings">
+                      <label class="tool">
+                        <span class="copy">
+                          <strong>{{ t('team.teamName') }}</strong>
+                          <small>{{ t('team.botTeamHint') }}</small>
+                        </span>
+                        <UiSwitch v-model="draft.teamEnabled" :disabled="saving || parallel.mode === 'off' && !draft.teamEnabled"
+                          :aria-label="t('team.teamName')" />
+                      </label>
+                      <small v-if="parallel.mode === 'off'">{{ t('team.disabled') }}</small>
+                      <div v-else-if="draft.teamEnabled" class="tool">
+                        <span class="copy">
+                          <strong>{{ t('team.parallel') }}</strong>
+                          <small>{{ t('team.globalCeiling', { n: parallel.maxParallel }) }}</small>
+                          <small v-if="parallel.sharedMaxParallel">{{ t('team.sharedCount', { n: parallel.sharedMaxParallel }) }}</small>
+                        </span>
+                        <NumberStepper editable :model-value="Math.min(draft.teamMaxParallel ?? parallel.maxParallel, parallel.maxParallel)"
+                          :disabled="saving" :max="parallel.maxParallel" :label="t('team.parallel')"
+                          :decrease-label="t('settings.general.execution.decrease')" :increase-label="t('settings.general.execution.increase')"
+                          @update:model-value="draft.teamMaxParallel = $event" />
+                      </div>
+                    </section>
                     <fieldset class="policy-group">
                       <legend>{{ t(preferences + 'completion') }}</legend>
                       <label v-for="policy in (['continuous', 'until_verified'] as const)" :key="policy" class="policy">
@@ -914,11 +972,25 @@ async function commit (): Promise<void> {
                     <label v-if="page === 'local'" class="tool local-write">
                       <span class="copy">
                         <strong>{{ t(preferences + 'localWrite') }}</strong>
-                        <small>{{ t(preferences + 'localWriteHint') }}</small>
+                        <small>{{ draft.teamEnabled ? t('team.botDraftHint') : t(preferences + 'localWriteHint') }}</small>
                       </span>
                       <UiSwitch v-model="draft.localAgentWriteEnabled" :disabled="saving" :aria-label="t(preferences + 'localWrite')" />
                     </label>
-                    <div v-if="!filteredLists.length" class="no-results" role="status">
+                    <section v-if="showApplications" class="resource" data-scope="applicationActions">
+                      <div class="row">
+                        <h3>{{ t(preferences + 'appActions') }}</h3>
+                        <LightAppPicker surface="bot-settings" @insert="addApplication" />
+                      </div>
+                      <small>{{ t(preferences + 'appActionsHint') }}</small>
+                      <div v-if="applicationRows.length" class="action-chips">
+                        <UiButton v-for="row in applicationRows" :key="row.id" size="xs" variant="secondary" type="button"
+                          :title="row.label + ' · ' + row.id" :aria-label="t('common.remove') + ' ' + row.label"
+                          @click="removeApplication(row.index)">
+                          <UiIcon name="puzzle" /><span>{{ row.label }}</span><UiIcon name="x" />
+                        </UiButton>
+                      </div>
+                    </section>
+                    <div v-if="!filteredLists.length && !showApplications" class="no-results" role="status">
                       <strong>{{ t(preferences + (search.trim() ? 'noMatches' : 'noSelected')) }}</strong>
                       <UiButton type="button" size="sm" variant="ghost" @click="clearFilters">{{ t(preferences + 'reset') }}</UiButton>
                     </div>
@@ -1105,6 +1177,9 @@ strong { font-weight: 500; }
 .resource > small { display: block; margin-top: 5px; }
 .resource + .resource { margin-top: 16px; padding-top: 18px; border-top: 1px solid var(--app-border); }
 .resource .empty { margin-top: 12px; }
+.action-chips { @apply flex flex-wrap gap-1.5 mt-2; }
+.action-chips button { @apply min-w-0 max-w-full; }
+.action-chips span { @apply min-w-0 truncate; }
 .choices { margin-top: 6px; }
 .choice > small { flex-shrink: 0; }
 .choice .copy small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

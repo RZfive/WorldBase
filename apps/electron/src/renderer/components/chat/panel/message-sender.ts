@@ -1,4 +1,5 @@
 import { applySubagentUpdate, settleSubagents } from '../subagent-progress'
+import { demoIntent, requestedDemoCount } from '../../../../shared/team.js'
 import { LIGHT_APP_ACTION, actionReferences } from '../../lightapps/action-ref'
 import { lightAppResult } from '../../lightapps/links'
 import { isLightAppId } from '../../../../shared/lightapps.js'
@@ -99,6 +100,8 @@ import type {
 export interface ChatMessageSenderOptions {
   /** Only temporary side chats prepend a live main thread. Never mutate the source. */
   mainThread?: Ref<ChatMessage[]>
+  nextTeamTurn?: Ref<import('../../../../shared/subagents.js').TeamTurn | undefined>
+  pendingDemo?: Ref<{ conversationId: string; draft: string } | undefined>
   t: ComposerTranslation
   isWorkspaceVisible?: () => boolean
   getActivePageContext: () => ChatPanelProps['activePageContext']
@@ -473,8 +476,24 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       if (!prepared || anchor < 0 || previousMessages[anchor].role !== 'user') return
       messages.value = previousMessages.slice(0, anchor)
     }
+    // Consume only a fresh, explicit user turn, never a replay or side chat.
+    const teamTurn = !mainThread && !prepared && !selectedGroupId.value && !selectedChannelBindingId.value &&
+      options.nextTeamTurn?.value ? chatSnapshot(options.nextTeamTurn.value) : undefined
+    if (teamTurn && options.nextTeamTurn) options.nextTeamTurn.value = undefined
     const convId = currentConversationId.value || generateId()
     currentConversationId.value = convId
+    // Keep only the immediately interrupted, unassigned demo. Never rebuild
+    // an invitation from chat history, a replay, quoted material or a file.
+    const pending = options.pendingDemo?.value
+    if (options.pendingDemo) options.pendingDemo.value = undefined
+    const plainChat = !mainThread && !prepared && !selectedGroupId.value && !selectedChannelBindingId.value &&
+      !pendingFiles.value.length && !pendingImages.value.length && approvalIntent === inputText.value.trim()
+    const demoDraft = plainChat && !teamTurn && requestedDemoCount(approvalIntent) ? approvalIntent : undefined
+    if (plainChat && pending?.conversationId === convId &&
+        (!teamTurn || (teamTurn.mode === 'team' && requestedDemoCount(pending.draft, teamTurn.executors.map(item => item.kind))))) {
+      approvalIntent = demoIntent(approvalIntent, pending.draft)
+    }
+    let assigned = false
     // Saving a replacement and resolving documents can both outlive navigation.
     // A background turn must keep the originating chat's route and surfaces.
     const { rootPath, additionalRoots } = surface
@@ -532,6 +551,9 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     let confirmedContent = ''
     const toolRuns: ToolRun[] = []
     const runningCalls = new Map<string, ToolRun>()
+    // A later review or retry updates the original assignment card, even
+    // after that batch has returned to the model.
+    const assignmentCalls = new Map<string, ToolRun>()
     let pendingThinkingText = ''
     let pendingContentText = ''
     let streamFlushTimer: number | null = null
@@ -611,6 +633,21 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     const enqueueContentText = (chunk: string) => {
       pendingContentText += chunk
       schedulePendingStreamFlush()
+    }
+
+    const startTool = (name: string, event: StreamEvent) => {
+      confirmedContent = contentAccum
+      closeOpenThinkingBlocks(assistantMessage)
+      const toolRun = createToolRun(name)
+      // A receipt restored without its start has no known elapsed time.
+      if (event.type === 'tool_end') delete toolRun.startedAt
+      if (event.callId && event.type === 'tool_start') {
+        runningCalls.set(event.callId, toolRun)
+        if (name === 'spawn_subagents') assignmentCalls.set(event.callId, toolRun)
+      }
+      toolRuns.push(toolRun)
+      ensureBlocks(assistantMessage).push(createToolBlock(toolRun))
+      return toolRun
     }
 
     const ensureActiveToolRun = () => {
@@ -716,7 +753,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
             appendFinalContentBlock(assistantMessage, event.message.content)
           }
           const hasReply = hasRenderableContent(assistantMessage) || toolRuns.some(run => run.previewId || run.media?.length || lightAppResult(run))
-          if (hasReply) outcome = 'completed'
+          if (hasReply) outcome = event.teamPartial ? 'partial' : 'completed'
           if (isRoomMemberPending) assistantMessage.roomReplyStatus = hasReply ? 'completed' : 'failed'
           if (!hasReply) {
             const noResponseText = getNoResponseText()
@@ -730,6 +767,10 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           if (!roomReplyCount) positionGroupMetaBlocks(assistantMessage)
         }
       } finally {
+        if (options.pendingDemo && demoDraft && !assigned && currentConversationId.value === convId &&
+            (event.type === 'stopped' || event.type === 'error' || event.teamPartial)) {
+          options.pendingDemo.value = { conversationId: convId, draft: demoDraft }
+        }
         clearPendingStreamSave()
         if (!mainThread) flushCodingStateSave(convId)
         releaseStreamSession(convId, sessionId)
@@ -841,10 +882,10 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               }
             } else if (event.type === 'web_search_result' && event.query) {
               flushPendingStreamText()
-              ensureBlocks(assistantMessage).push(createWebSearchBlock(event.query, event.engine || 'web', Array.isArray(event.results) ? event.results : []))
+              ensureBlocks(assistantMessage).push(createWebSearchBlock(event))
             } else if (event.type === 'web_fetch_result' && event.result) {
               flushPendingStreamText()
-              ensureBlocks(assistantMessage).push(createWebFetchBlock(event.result as WebFetchResultEntry, event.query))
+              ensureBlocks(assistantMessage).push(createWebFetchBlock(event.result as WebFetchResultEntry, event.query, event.callId))
             } else if (event.type === 'room_member_status' && event.roomMemberStatus) {
               const { speakerName, speakerIcon, status } = event.roomMemberStatus
               if (!roomReplyCount) {
@@ -875,16 +916,12 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               persistCodingState(convId)
             } else if (event.type === 'tool_start' && event.name) {
               flushPendingStreamText()
-              confirmedContent = contentAccum
-              closeOpenThinkingBlocks(assistantMessage)
-              const toolRun = createToolRun(event.name)
-              applyToolDetails(toolRun, event, toolRuns)
-              if (event.callId) runningCalls.set(event.callId, toolRun)
-              toolRuns.push(toolRun)
-              ensureBlocks(assistantMessage).push(createToolBlock(toolRun))
+              if (event.callId && runningCalls.has(event.callId)) return
+              applyToolDetails(startTool(event.name, event), event, toolRuns)
               syncAssistantToolRuns()
             } else if (event.type === 'subagent_update' && event.callId && event.task && event.seq != null) {
-              const run = runningCalls.get(event.callId)
+              assigned = true
+              const run = runningCalls.get(event.callId) ?? (event.task.assignment && assignmentCalls.get(event.callId))
               if (run) applySubagentUpdate(run, event.task, event.seq)
             } else if (event.type === 'todo_update' && Array.isArray(event.items)) {
               flushPendingStreamText()
@@ -895,15 +932,21 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               assistantMessage.modelLabel = modelLabel
             } else if (event.type === 'progress' && event.stage) {
               flushPendingStreamText()
-              const activeToolRun = ensureActiveToolRun()
+              const activeToolRun = event.callId ? runningCalls.get(event.callId)
+                : event.name ? findLastRunningToolRun(toolRuns, event.name) : ensureActiveToolRun()
+              if (!activeToolRun) return
               activeToolRun.progress.push({ stage: event.stage, detail: event.detail })
               syncAssistantToolRuns()
             } else if (event.type === 'tool_end') {
               flushPendingStreamText()
-              const activeToolRun = event.callId
-                ? runningCalls.get(event.callId)
-                : findLastRunningToolRun(toolRuns, event.name) || findLastRunningToolRun(toolRuns)
-              if (event.callId) runningCalls.delete(event.callId)
+              // A missing start must not settle an unrelated parallel call.
+              let activeToolRun = event.callId ? runningCalls.get(event.callId) : findLastRunningToolRun(toolRuns, event.name)
+              if (!activeToolRun && event.name) {
+                if (event.callId && toolRuns.some(run => run.callId === event.callId)) return
+                activeToolRun = startTool(event.name, event)
+              }
+              const callId = event.callId || activeToolRun?.callId
+              if (callId) runningCalls.delete(callId)
               if (activeToolRun) {
                 settleSubagents(activeToolRun)
                 applyToolDetails(activeToolRun, event, toolRuns)
@@ -957,8 +1000,9 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
         const authMode = currentConversationId.value === convId
           ? currentAuthMode.value
           : backgroundStreamMessages.get(convId)?.authMode ?? run.authMode
-        const surfaceArgs: [sideChat?: boolean, activeLightAppId?: string] = mainThread
+        const surfaceArgs: [sideChat?: boolean, activeLightAppId?: string, team?: typeof teamTurn] = mainThread
           ? [true] : surface.lightAppId && !groupId && !run.channelBindingId ? [undefined, surface.lightAppId] : []
+        if (teamTurn) surfaceArgs[2] = teamTurn
         const result = await window.electronAPI.chatStream(
           chatMessages,
           sessionId,

@@ -1,5 +1,6 @@
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { bindTeamSessions, useTeamArchive } from '../../workspace/team-archive'
 import { computerUsePermissions } from '../../../utils/computer-use-permissions'
 import { createChatAttachmentState } from './attachment-state'
 import { createChatAuthorizationState } from './authorization-state'
@@ -94,8 +95,12 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     codingDiffByConversation,
     conversationTargets
   } = sharedChatPanelState
+  const teamArchive = useTeamArchive(() => selectedLongTermGoalId.value
+    ? botWorkspaceId(selectedLongTermGoalId.value)
+    : !selectedGroupId.value && !selectedChannelBindingId.value ? currentConversationId.value ?? undefined : undefined)
   const isLoading = computed(() => {
-    return currentConversationId.value ? streamingConvIds.has(currentConversationId.value) : false
+    const id = currentConversationId.value
+    return !!id && (streamingConvIds.has(id) || teamArchive.active.value.some(entry => entry.conversationId === id))
   })
   const activeStreamSessionId = computed(() => {
     if (!isLoading.value || !currentConversationId.value) return undefined
@@ -129,6 +134,15 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     pendingAuthRequestsByConversation,
     pendingSudoPasswordRequestsByConversation,
     pendingAskUserRequestsByConversation
+  })
+
+  bindTeamSessions(teamArchive, activeStreamSessionIds, streamingConvIds, (id, root) => {
+    clearPendingRequests(id)
+    void teamArchive.api?.list(id).then(runs => {
+      const status = runs.find(run => run.rootId === root)?.status
+      if (!status || status === 'live' || streamingConvIds.has(id)) return
+      conversationResults.set(id, { outcome: status === 'completed' || status === 'stopped' || status === 'partial' ? status : 'failed', unread: true })
+    }).catch(() => {})
   })
 
   function clearConversationUnread (id: string | null | undefined): void {
@@ -176,6 +190,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     resolveAssistantSpeaker,
     shouldUseConversationProviderOverride
   } = createChatSidebarState({
+    observingTeams: teamArchive.active,
     t,
     locale,
     conversations,
@@ -214,6 +229,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
 
   const {
     loadConversations,
+    restoreMissingSummary,
     renameConversation,
     getPendingConversationSave,
     rememberConversationContext,
@@ -455,6 +471,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     getPendingConversationSave,
     rememberConversationContext,
     loadConversations,
+    restoreMissingSummary,
     saveConversation: doSaveConversation,
     deleteSavedConversation,
     setConversationTarget,
@@ -591,7 +608,8 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     groups: groupSidebarItems.value,
     goals: longTermGoalSidebarItems.value,
     conversations: conversationSidebarItems.value,
-    mentions: onlineGroupCatalog.mentionedGroupIds.value
+    mentions: onlineGroupCatalog.mentionedGroupIds.value,
+    teams: teamArchive.active.value
   } : null, () => {
     if (!focused.value || !readingLatest()) return null
     if (longTermGoalWorkspaceActive.value) {
@@ -603,7 +621,15 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     return currentConversationId.value ? { kind: 'conversation', id: currentConversationId.value } : null
   })
 
+  const nextTeamTurn = ref<import('../../../../shared/subagents.js').TeamTurn>()
+  const pendingDemo = ref<{ conversationId: string; draft: string }>()
+  watch([currentConversationId, selectedGroupId, selectedAgentId, selectedChannelBindingId], () => {
+    nextTeamTurn.value = undefined
+    pendingDemo.value = undefined
+  }, { flush: 'sync' })
   const senderOptions: ChatMessageSenderOptions = {
+    nextTeamTurn,
+    pendingDemo,
     t,
     isWorkspaceVisible: bindings.isWorkspaceVisible,
     getActivePageContext: () => props.activePageContext,
@@ -807,6 +833,9 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   }
 
   return {
+    teamArchive,
+    nextTeamTurn,
+    pendingDemo,
     activeStreamSessionId,
     activeGroupSessionId,
     activeProviderId,

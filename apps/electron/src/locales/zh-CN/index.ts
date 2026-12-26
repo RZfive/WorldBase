@@ -8,11 +8,14 @@
  * 字面上的 `@` 一律写成 `{'@'}`：vue-i18n 把裸 `@` 当作 linked message 的开头，
  * 编译失败会让使用该词条的组件整块渲染不出来（主进程的 `t()` 会把它还原成 `@`）。
  */
+import team from './team'
+import toolTrace from './tool-trace'
 import botHistory from './bot-history'
 import botAutomation from './bot-automation'
 import { studioUiZhCN } from '@worldbase/creative-canvas/messages'
 
 const zhCN = {
+  team,
   serverInvite: { open: '通过邀请链接加入', link: '群邀请链接', placeholder: '粘贴群邀请链接', preview: '预览邀请', confirm: '确认加入', joining: '正在加入…', connectionTimeout: '连接超时，请检查网络后重试' },
   relay: { title: '群聊服务器', description: '连接后，在发现列表中选择服务器上的群聊加入。消息和历史由服务器保存，其他成员离线也能发送。', address: '服务器地址', credential: '中继接入凭证', keepCredential: '留空保留已保存的凭证', enterCredential: '输入 RELAY_TOKEN（不是管理员密钥）', force: '强制通过中继（用于验证公网链路）', connected: '已连接 · {count} 台设备', disconnected: '未连接', connect: '保存并连接', disconnect: '断开并清除配置' },
   common: {
@@ -487,6 +490,9 @@ const zhCN = {
   lightAppUi: {
     actionPicker: {
       apps: '轻应用', actions: '可用操作', search: '搜索应用或操作', pick: '引用应用操作',
+      allApps: '应用', noActions: '暂无可用操作，请在设置中检查应用是否已启用。',
+      documents: '文档', draftDocument: '起草文档', projects: '项目', projectData: '项目数据',
+      host: '桌面系统', pickFile: '请求选择文件', openExternal: '打开外部链接或文件', notify: '发送桌面通知',
       noResults: '没有匹配的应用或操作', noApps: '暂无可用操作，可以先从启动台添加模板。',
       read: '只读', write: '写入', hint: '选择后添加到输入框，发送前可以移除。',
       create: '创建轻应用', newPrompt: '请帮我创建一个轻应用，提供可在对话中调用的操作。我的需求是',
@@ -897,7 +903,7 @@ const zhCN = {
     conversationCompleted: '已完成',
     conversationActivity: {
       ask: '待回答', auth: '待审核', password: '待输入密码', intervention: '待确认',
-      reviewing: 'AI 审核中', streaming: '生成中', unread: '已完成 · 未读', failed: '失败', stopped: '已停止',
+      reviewing: 'AI 审核中', streaming: '生成中', partial: '部分交付', unread: '已完成 · 未读', failed: '失败', stopped: '已停止',
       filters: { attention: '待处理', running: '进行中', unread: '未读' },
       filter: '仅显示{label}的会话，共 {count} 个',
       showAll: '显示全部会话',
@@ -1152,7 +1158,11 @@ const zhCN = {
     streamingOutput: '正在流式输出…',
     webSearch: '网页搜索',
     webResultCount: '{count} 条结果',
-    noPublicWebResults: '未找到可用的公开网页结果。',
+    noPublicWebResults: '未找到匹配的公开网页，可以试试更短的关键词。',
+    webSearchUnavailable: '搜索源暂不可用',
+    webSearchUnavailableHint: '本次搜索的所有来源都未能正常响应。可以稍后重试，或在浏览器中搜索。',
+    webSearchIncomplete: '搜索不完整',
+    webSearchIncompleteHint: '部分搜索源暂不可用，其余来源没有匹配结果。可以调整关键词或稍后重试。',
     webReference: '网页引用',
     webFetchFailed: '网页抓取失败',
     error: '错误',
@@ -1489,6 +1499,9 @@ const zhCN = {
     toolPatchCount: '{count} 处修改',
     toolReplaceAll: '全部替换',
     toolActions: {
+      inviteAgent: '邀请本地 Agent', handoffRoom: '分派群聊任务', compactMemory: '整理任务记忆',
+      managePlugins: '管理插件', requestCapability: '申请 Bot 权限', acceptanceChecks: '核验任务结果',
+      sendHandoff: '交接任务', listHandoffs: '查看任务交接',
       viewImage: '查看图片',
       searchConversations: '查找其他对话',
       listFiles: '查看目录',
@@ -1832,6 +1845,7 @@ const zhCN = {
       model: '执行模型',
       chooseTools: '选择执行工具',
       mcpCount: '{count} 个 MCP 服务',
+      appActionCount: '引用了 {count} 个应用操作',
       handoffs: 'Bot 协作',
       handoffSent: '发出',
       handoffReceived: '收到',
@@ -1860,6 +1874,10 @@ const zhCN = {
         autoAuthHint: '自动执行可自动授权的操作，必须人工确认时会提示你。',
         local: 'Agent 与项目',
         integrations: 'MCP 与技能',
+        appIntegrations: '应用、MCP 与技能',
+        appActions: '应用操作',
+        appActionsHint: 'Bot 执行这个目标时会优先查找已引用的操作，也能按需使用其他应用。引用不会授予权限。',
+        searchAppsAndIntegrations: '搜索已引用的操作、MCP 或技能',
         completion: '达到目标后',
         availability: '系统授权',
         accessNeeded: '待授权',
@@ -2218,6 +2236,7 @@ const zhCN = {
     codeSelectionReady: '已选择 {range}',
     insertCodeSelectionTag: '添加到聊天框',
     refresh: '刷新',
+    toolTrace,
     toolResult: {
       lines: '第 {start}–{end} 行',
       entries: '{count} 个目录项',
@@ -2639,17 +2658,18 @@ const zhCN = {
         summaryOff: '系统通知已关闭',
         status: '授权模式已移到聊天顶部',
         title: '任务与权限',
-        description: '普通对话和临时对话共用协作设置，从下一条消息起生效。',
+        description: '协作设置从下次请求起生效。Bot 可单独开启分级协作。',
         subagents: '子智能体协作',
-        modes: { auto: '自动', parallel: '优先并行', off: '关闭' },
+        modes: { auto: '自动', parallel: '优先并行', team: '分级协作', off: '关闭' },
         hints: {
           auto: '主智能体按需分派独立任务，统一处理授权。',
           parallel: '主智能体优先并行分派任务，统一处理授权。可能增加模型用量。',
+          team: 'WorldBase 按任务拆分，按需安排组长与执行者。组长复核本组，WorldBase 负责总验收。',
           off: '主智能体独立完成任务。'
         },
         limit: '并行上限',
         limitCount: '最多同时执行 {count} 项',
-        limitHint: '超出上限的任务会排队等待。',
+        limitHint: '每次任务由所有层级共享上限，超出的成员排队。可直接输入 1–255，较高并发会增加资源占用和模型用量。',
         decrease: '降低并行上限',
         increase: '提高并行上限',
         notifyTitle: '任务结束后发送系统通知',
@@ -4230,6 +4250,8 @@ const zhCN = {
     shareTasksDetail: '请在自己的手机上核对安全码。授权持续一小时，并替换之前的授权。手机可以查看任务标题与状态。允许操作后，还能补充指令、停止对话、运行定时任务、控制 Bot 和启停项目。操作沿用电脑权限，可能产生费用。可在「发现世界」随时撤销。',
     taskRead: '仅查看',
     taskControl: '允许操作',
+    teamControl: '操作并确认蜂群请求',
+    teamControlDetail: '选择「操作并确认蜂群请求」还会把待授权的指令、项目名、执行者、模型与文件清单发到此手机，允许逐次确认或拒绝。确认后电脑会将指令与文件正文交给本机 CLI 配置的模型服务，可能发往外部。',
     shareLocalRooms: '共享本机助手群聊（所有群成员与文字记录，只读）',
     sharingLocalRooms: '含本机群聊',
     taskRevoke: '撤销授权',

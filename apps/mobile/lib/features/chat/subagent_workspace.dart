@@ -98,13 +98,90 @@ class SubagentWorkspaceLink extends ConsumerWidget {
   }
 }
 
+class _TaskConnection extends StatelessWidget {
+  const _TaskConnection({
+    required this.task,
+    required this.owner,
+    required this.tone,
+  });
+
+  final SubagentTask task;
+  final String owner;
+  final Color tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final returned = switch (task.status) {
+      SubagentStatus.handoff ||
+      SubagentStatus.failed ||
+      SubagentStatus.completed => true,
+      _ => false,
+    };
+    final stopped =
+        task.status == SubagentStatus.cancelled || owner == '上级记录缺失';
+    final direction = stopped
+        ? '关联'
+        : returned
+        ? '交回'
+        : '来自';
+    return Semantics(
+      label: '${task.status.label}，$direction $owner',
+      excludeSemantics: true,
+      child: Row(
+        children: [
+          Flexible(
+            child: Text(
+              owner,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                color: DawnPalette.of(context).ink2,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 5),
+            child: Icon(
+              stopped
+                  ? CupertinoIcons.pause
+                  : returned
+                  ? CupertinoIcons.arrow_left
+                  : CupertinoIcons.arrow_right,
+              color: tone,
+              size: 15,
+            ),
+          ),
+          Flexible(
+            child: Text(
+              task.status.label,
+              style: TextStyle(fontSize: 13, color: tone),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _Workspace extends ConsumerWidget {
   const _Workspace({required this.onInsert});
   final ValueChanged<String> onInsert;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final tasks = ref.watch(_batches).expand((batch) => batch);
+    final batches = ref.watch(_batches);
+    final tasks = batches.expand((batch) => batch);
+    // Historical batch keys can repeat. Resolve each sender in its own batch.
+    final owners = <SubagentTask, String>{};
+    for (final batch in batches) {
+      final titles = {for (final task in batch) task.id: task.description};
+      for (final task in batch) {
+        owners[task] = task.parent == null
+            ? 'WorldBase'
+            : titles[task.parent] ?? '上级记录缺失';
+      }
+    }
     final active = tasks.where((task) => task.status.active).toList();
     final done = tasks.where((task) => !task.status.active).toList();
     final p = DawnPalette.of(context);
@@ -139,13 +216,13 @@ class _Workspace extends ConsumerWidget {
                     ),
                   );
                 }
-                return _row(context, task as SubagentTask);
+                return _row(context, task as SubagentTask, owners[task]!);
               },
             ),
     );
   }
 
-  Widget _row(BuildContext context, SubagentTask task) {
+  Widget _row(BuildContext context, SubagentTask task, String owner) {
     final p = DawnPalette.of(context);
     final tone = _tone(context, task.status);
     final result = task.output.isNotEmpty;
@@ -183,10 +260,7 @@ class _Workspace extends ConsumerWidget {
                   ),
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  task.status.label,
-                  style: TextStyle(fontSize: 13, color: tone),
-                ),
+                _TaskConnection(task: task, owner: owner, tone: tone),
               ],
             ),
           ),
@@ -197,7 +271,7 @@ class _Workspace extends ConsumerWidget {
     );
     if (!result) return row;
     return WorkbenchButton(
-      label: '${task.description}，${task.status.label}，查看结果',
+      label: '${task.description}，${task.status.label}，上级任务 $owner，查看结果',
       onTap: () {
         final nav = Navigator.of(context);
         nav.push(

@@ -127,6 +127,8 @@ export const mainState = {
   mcpService: null as MCPService | null,
   terminalManager: null as TerminalManager | null,
   localAgentRegistry: null as LocalAgentRegistry | null,
+  botTeams: null as import('../../src/main/teams/bot.js').BotTeamHost | null,
+  shutdownTeams: null as (() => Promise<void>) | null,
   isQuitCleanupRunning: false,
   hasFinishedQuitCleanup: false
 }

@@ -193,8 +193,12 @@ export class RustHarnessEngine implements AIHarness {
       wake?.()
       wake = null
     }
+    let owned: ReturnType<NonNullable<AIRequestOptions['openTeam']>> | undefined
     const onFrame = (frame: RustEventFrame): void => {
       if (terminal) return
+      if (frame.kind === 'subagent_update' || frame.kind === 'subagent_todo_update' || frame.kind === 'steered') {
+        options?.teamSession?.observe(frame)
+      }
       if (frame.kind === 'context_limit') {
         const tokens = frame.tokens
         if (this.onContextLimit && typeof tokens === 'number' && Number.isSafeInteger(tokens)) {
@@ -260,7 +264,11 @@ export class RustHarnessEngine implements AIHarness {
           emit({ type: 'coding_status', status: codingStatus })
         }
       }
-      if (frame.kind === 'tool_result') options?.observeToolResult?.(stringValue(frame.name), frame.content, frame.isError === true)
+      if (frame.kind === 'tool_result' && options?.observeToolResult) {
+        const name = stringValue(frame.name)
+        if (frame.applicationRead === true) options.observeToolResult(name, frame.content, frame.isError === true, true)
+        else options.observeToolResult(name, frame.content, frame.isError === true)
+      }
       const resultId = frame.kind === 'tool_result' && typeof frame.call_id === 'string' ? frame.call_id : undefined
       const projectId = resultId !== undefined ? pendingProjectIds.get(resultId) : undefined
       if (resultId !== undefined) pendingProjectIds.delete(resultId)
@@ -279,7 +287,7 @@ export class RustHarnessEngine implements AIHarness {
         }
         // Rust web tools return structured JSON; re-emit them as the rich
         // stream events the renderer renders as WebSearch/WebFetch cards.
-        for (const event of webToolResultEvents(stringValue(frame.name), frame.content)) {
+        for (const event of webToolResultEvents(stringValue(frame.name), frame.content, stringValue(frame.callId) || resultId)) {
           emit(event)
         }
         if (frame.isError !== true) {
@@ -331,12 +339,13 @@ export class RustHarnessEngine implements AIHarness {
         // A delegated agent's file edit stays on its private stream; only these
         // change-bearing results are relayed so the main diff view includes it.
         const toolName = stringValue(frame.name)
+        const source = typeof frame.taskId === 'string' && subagentRoot(frame.taskId) === frame.streamId ? frame.taskId : undefined
         codingModeEnabled = true
         const codingEvents = codingEventsForToolResult(
           toolName,
           frame.content,
           codingStatus,
-          codingDiff
+          codingDiff, source
         )
         if (codingEvents.status) {
           codingStatus = codingEvents.status
@@ -350,7 +359,7 @@ export class RustHarnessEngine implements AIHarness {
           toolName,
           frame.content,
           codingStatus,
-          codingDiff
+          codingDiff, source
         )
         if (genericEvents.status) {
           codingStatus = genericEvents.status
@@ -376,6 +385,10 @@ export class RustHarnessEngine implements AIHarness {
         // partial text, but keep these runs out of success logs and memory.
         const incomplete = incompleteResponseMessage(frame.stopReason)
         if (incomplete) {
+          if (options?.teamSession?.root && options.subagents?.mode === 'team' &&
+              (frame.stopReason === 'partial' || frame.stopReason === 'blocked')) {
+            options.teamSession.finish('partial', textFromContent(assistantContent).trim() || incomplete)
+          }
           streamError = new Error(incomplete)
           wake?.()
           wake = null
@@ -392,6 +405,17 @@ export class RustHarnessEngine implements AIHarness {
           wake?.()
           wake = null
           return
+        }
+        // Bot streams have no chat IPC owner. Settle before yielding done,
+        // including when a foreground consumer immediately closes the iterator.
+        if (owned) {
+          owned.teamSession.finish('completed', textFromContent(assistantContent))
+          if (owned.teamSession.partialReport) {
+            streamError = new Error(incompleteResponseMessage('partial') || 'Incomplete team review')
+            wake?.()
+            wake = null
+            return
+          }
         }
       }
       const event = frameToStreamEvent(frame, assistantContent)
@@ -412,8 +436,14 @@ export class RustHarnessEngine implements AIHarness {
     options?.abortSignal?.addEventListener('abort', onAbort, { once: true })
 
     try {
+      if (options?.openTeam) {
+        options.abortSignal?.throwIfAborted()
+        owned = options.openTeam(sessionId)
+        options = { ...options, ...owned }
+      }
       const chatOptions: RustChatOptions = {
         subagents: options?.subagents,
+        localTeam: options?.localTeam,
         subagentTools: (childId, signal) => this.createElectronHostToolRegistrations({
           ...runOptions, sessionId: childId, abortSignal: signal,
           subagentNestingDepth: childId.includes(':subagent:2:') ? 2 : 1,
@@ -502,6 +532,7 @@ export class RustHarnessEngine implements AIHarness {
       queue.length = 0
       pendingProjectIds.clear()
       if (abandoned) stopSession()
+      owned?.teamSession.finish(options?.abortSignal?.aborted || streamWasAborted ? 'stopped' : abandoned ? 'interrupted' : 'failed')
     }
   }
 
@@ -754,7 +785,8 @@ export function codingEventsForToolResult (
   name: string,
   content: unknown,
   previousStatus: CodingStatus | null,
-  previousDiff: CodingDiffState | null
+  previousDiff: CodingDiffState | null,
+  sourceTaskId?: string
 ): CodingToolResultEvents {
   if (!isCodingToolName(name)) return { status: null, diff: null }
   const parsed = asRecord(parseToolResult(content))
@@ -770,7 +802,7 @@ export function codingEventsForToolResult (
         changedFiles: uniqueStrings([...base.changedFiles, ...changedFiles]),
         updatedAt: Date.now()
       },
-      diff: codingDiffFromResult(name, parsed, previousDiff)
+      diff: codingDiffFromResult(name, parsed, previousDiff, sourceTaskId)
     }
   }
 
@@ -831,7 +863,8 @@ export function codingEventsForGenericFileResult (
   name: string,
   content: unknown,
   previousStatus: CodingStatus | null,
-  previousDiff: CodingDiffState | null
+  previousDiff: CodingDiffState | null,
+  sourceTaskId?: string
 ): CodingToolResultEvents {
   const operation = GENERIC_FILE_WRITE_OPERATIONS.get(name)
   if (!operation) return { status: null, diff: null }
@@ -854,7 +887,7 @@ export function codingEventsForGenericFileResult (
   const next: CodingDiffState = previousDiff
     ? { files: previousDiff.files.map(file => ({ ...file, changes: [...file.changes] })), updatedAt: Date.now() }
     : { files: [], updatedAt: Date.now() }
-  const file = { filePath, operationCount: 1, changes: [{ operation, before, after }] }
+  const file = { filePath, ...(sourceTaskId ? { sourceTaskId } : {}), operationCount: 1, changes: [{ operation, before, after }] }
   const index = next.files.findIndex(entry => entry.filePath === filePath)
   if (index >= 0) next.files[index] = file
   else next.files.push(file)
@@ -875,7 +908,8 @@ function codingChangedFiles (parsed: Record<string, unknown>): string[] {
 function codingDiffFromResult (
   name: string,
   parsed: Record<string, unknown>,
-  previous: CodingDiffState | null
+  previous: CodingDiffState | null,
+  sourceTaskId?: string
 ): CodingDiffState {
   const next: CodingDiffState = previous
     ? { files: previous.files.map(file => ({ ...file, changes: [...file.changes] })), updatedAt: Date.now() }
@@ -884,7 +918,7 @@ function codingDiffFromResult (
   const upsert = (filePath: string, operationCount: number, changes: CodingDiffState['files'][number]['changes']): void => {
     if (!filePath) return
     const index = next.files.findIndex(file => file.filePath === filePath)
-    const file = { filePath, operationCount, changes }
+    const file = { filePath, operationCount, changes, ...(sourceTaskId ? { sourceTaskId } : {}) }
     if (index >= 0) next.files[index] = file
     else next.files.push(file)
   }
@@ -1029,7 +1063,7 @@ const WEB_SEARCH_CARD_RESULT_LIMIT = 10
  * recognized web tool payload so unknown shapes degrade to plain tool runs.
  * Exported for tests.
  */
-export function webToolResultEvents (toolName: string, content: unknown): StreamEvent[] {
+export function webToolResultEvents (toolName: string, content: unknown, callId?: string): StreamEvent[] {
   if (toolName !== 'web_search' && toolName !== 'web_fetch' && toolName !== 'fetch_webpage') return []
   const parsed = parseToolResult(content)
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
@@ -1038,8 +1072,12 @@ export function webToolResultEvents (toolName: string, content: unknown): Stream
     const rawResults = Array.isArray(record.results) ? record.results : []
     return [{
       type: 'web_search_result',
+      ...(callId ? { callId } : {}),
       query: typeof record.query === 'string' ? record.query : '',
       engine: typeof record.engine === 'string' ? record.engine : 'web',
+      ...(rawResults.length === 0 && (record.access === 'blocked' || record.access === 'degraded')
+        ? { access: record.access }
+        : {}),
       results: rawResults
         .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
         .slice(0, WEB_SEARCH_CARD_RESULT_LIMIT)
@@ -1064,6 +1102,7 @@ export function webToolResultEvents (toolName: string, content: unknown): Stream
     if (typeof recordEntry.url !== 'string' || typeof recordEntry.content !== 'string') continue
     events.push({
       type: 'web_fetch_result',
+      ...(callId ? { callId } : {}),
       ...(query !== undefined ? { query } : {}),
       result: recordEntry as unknown as Extract<StreamEvent, { type: 'web_fetch_result' }>['result']
     })
@@ -1163,7 +1202,8 @@ function frameToStreamEvent (frame: RustEventFrame, assistantContent: MessageCon
       return { type: 'subagent_update', task: frame.task, callId: frame.callId, seq: frame.seq }
     case 'subagent_todo_update': {
       const items = todoItemsFromFrame(frame.items)
-      return items ? { type: 'todo_update', items } : null
+      const taskId = typeof frame.taskId === 'string' && subagentRoot(frame.taskId) === frame.streamId ? frame.taskId : undefined
+      return items ? { type: 'todo_update', items, ...(taskId ? { taskId } : {}) } : null
     }
     case 'steered':
       return typeof frame.content === 'string' ? { type: 'steered', content: frame.content } : null

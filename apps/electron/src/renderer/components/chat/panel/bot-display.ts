@@ -18,6 +18,6 @@ export function useBotActionLabel () {
   return (name: string) => {
     const key = 'chatUi.botActions.' + name
     if (/^[a-z][a-z0-9_]*$/.test(name) && te(key)) return t(key)
-    return getToolRunDisplayName(name)
+    return getToolRunDisplayName(name, t)
   }
 }

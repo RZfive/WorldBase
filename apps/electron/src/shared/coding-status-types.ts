@@ -65,6 +65,7 @@ export interface CodingDiffChange {
 }
 
 export interface CodingDiffFile {
+  sourceTaskId?: string
   filePath: string
   operationCount: number
   changes: CodingDiffChange[]

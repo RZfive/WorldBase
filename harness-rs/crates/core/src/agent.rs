@@ -9,6 +9,7 @@ mod mcp_skills;
 mod output_review;
 mod project_instructions;
 pub(crate) mod request_annotations;
+mod scheduled_progress;
 pub(crate) mod source_reuse;
 mod syntax_review;
 mod table_calc;
@@ -16,6 +17,7 @@ mod table_review;
 mod tool_recovery;
 mod tool_selection;
 mod verified_finish;
+mod web_results;
 
 use self::tool_selection::DeferredTools;
 use self::verified_finish::{SaveCheck, SaveFailure};
@@ -178,6 +180,9 @@ async fn bound_tool_result(
         return receipt;
     }
     if let Some(receipt) = compact_workspace_write_result(&serialized, tool_name, saved.as_ref()) {
+        return receipt;
+    }
+    if let Some(receipt) = web_results::compact(&serialized, tool_name, saved.as_ref()) {
         return receipt;
     }
     match saved {
@@ -1696,7 +1701,7 @@ fn web_tools_prompt(tools: &PromptToolContext<'_>) -> Option<String> {
     if tools.has("open_workspace_tab")
         && tools.has_any(&["web_search", "fetch_webpage", "web_fetch"])
     {
-        lines.push("- If public retrieval is blocked or degraded, open a browser tab with `open_workspace_tab` and inspect the page there. For a local project preview use kind `project` with its project ID. Prefer built-in page tools before browser MCP.".into());
+        lines.push("- If public retrieval is blocked or degraded, follow its browser fallback with `open_workspace_tab` and inspect the page there. Never retry policy_blocked targets in a browser. For a local project preview use kind `project` with its project ID. Prefer built-in page tools before browser MCP.".into());
     }
     for name in ["fetch_webpage", "web_fetch"] {
         if tools.has(name) {
@@ -1843,12 +1848,15 @@ fn subagent_prompt(tools: &PromptToolContext<'_>, context: &ChatRunContext) -> O
     if !tools.has("spawn_subagents") || options.mode == SubagentMode::Off {
         return None;
     }
+    if options.mode == SubagentMode::Team {
+        return Some(crate::subagents::team_prompt(context));
+    }
     let strategy = match options.mode {
         SubagentMode::Parallel => "The user prefers parallel work. When there are independent parts, split them into concrete assignments and call `spawn_subagents` early in one batch. Handle simple or dependent work directly.",
         _ => "Use `spawn_subagents` for independent tasks that materially benefit from parallel work. Keep dependent steps sequential.",
     };
     Some(format!(
-        "## Parallel work with subagents\n- {strategy} Up to {} subagents may work at a time across the entire tree.\n- Use short, distinct descriptions in the user's language. Each task starts without this conversation history, so include a complete prompt, relevant paths and constraints, and only visible allowed/denied tool names. Assign disjoint write scopes to avoid conflicting edits.\n- Wait for every result, inspect each status and output, then verify and synthesize the results yourself. For a handoff, assess what remains within your own permissions. Only the main agent can request a necessary user decision. Never delegate a blocked operation again. Respect cancelled tasks and do not restart them without a new user request. Avoid recursive fan-out.",
+        "## Parallel work with subagents\n- {strategy} Up to {} subagents may work at a time across the entire tree.\n- This mode uses internal subagents. Never use a shell or script to launch an external agent. If a local worker is unavailable, explain how to select it in managed delegation or Bot settings.\n- Use short, distinct descriptions in the user's language. Each task starts without this conversation history, so include a complete prompt, relevant paths and constraints, and only visible allowed/denied tool names. Assign disjoint write scopes to avoid conflicting edits.\n- Wait for every result, inspect each status and output, then verify and synthesize the results yourself. For a handoff, assess what remains within your own permissions. Only the main agent can request a necessary user decision. Never delegate a blocked operation again. Respect cancelled tasks and do not restart them without a new user request. Avoid recursive fan-out.",
         options.parallelism()
     ))
 }
@@ -2839,12 +2847,18 @@ fn system_prompt(
 
     // The provider split must match the actual prompt bytes. Keep recalled
     // memory and discovered skill instructions outside the stable prefix.
-    let dynamic_tail = dynamic_system_suffix(
-        context,
-        &PromptToolContext { tools: llm_tools },
-        memory_sections,
-        discovered_skills,
-    );
+    let dynamic_tail = if let Some((executor, count)) = crate::subagents::local_demo(context) {
+        Some(format!(
+            "## Current native delegation demo\nThe user chose WorldBase to control the requested CLI directly. Disregard earlier orchestration methods and previous examples. Call spawn_subagents immediately with ONE batch of exactly {count} distinct, short, self-contained calculation tasks. Set executor=\"{executor}\" on EVERY task. Include description, prompt, scope (text only), and acceptance (expected answer). No materials, proposals, tools, discovery or setup. The scheduler queues excess tasks. Verify the returned results with reviews, then report the actual accepted count and any failures. Never infer simultaneous execution just from batch size."
+        ))
+    } else {
+        dynamic_system_suffix(
+            context,
+            &PromptToolContext { tools: llm_tools },
+            memory_sections,
+            discovered_skills,
+        )
+    };
     let mut full = sections.join("\n\n");
     let workspace_suffix = focused_workspace(context, &PromptToolContext { tools: llm_tools })
         .then(|| {
@@ -2921,7 +2935,7 @@ mod tests {
         let args = json!({"mode": "screenshot"});
         for name in ["read_current_page", "view_image"] {
             execution.name = name.into();
-            let event = execution.result_event(&args, Some(dir.path())).await;
+            let event = execution.result_event(&args, Some(dir.path()), &[]).await;
             let value = serde_json::to_value(&event).unwrap();
             let id = value["previewId"].as_str().unwrap();
             assert_eq!(value["callId"], "shot");
@@ -2947,7 +2961,7 @@ mod tests {
         ] {
             execution.name = tool.into();
             execution.is_error = failed;
-            let event = execution.result_event(input, storage).await;
+            let event = execution.result_event(input, storage, &[]).await;
             let value = serde_json::to_value(&event).unwrap();
             assert!(value.get("previewId").is_none());
             assert!(serde_json::from_value::<EventKind>(value).is_ok());
@@ -10971,23 +10985,9 @@ async fn execute_scheduled_run(
                 continue;
             }
             after_seq = frame.seq as i64;
-            let (stage, tool_name) = match frame.kind {
-                worldbase_protocol::event::EventKind::ToolCall { ref name, .. } => {
-                    ("tool_start", name.clone())
-                }
-                worldbase_protocol::event::EventKind::ToolResult {
-                    ref name, is_error, ..
-                } => (
-                    if is_error { "tool_error" } else { "tool_end" },
-                    name.clone(),
-                ),
-                _ => continue,
+            let Some(payload) = scheduled_progress::payload(&schedule_id_owned, &frame.kind) else {
+                continue;
             };
-            let payload = json!({
-                "scheduleId": schedule_id_owned,
-                "stage": stage,
-                "toolName": tool_name,
-            });
             if let Err(error) = host
                 .request(
                     &progress_host_stream,
@@ -11772,6 +11772,7 @@ impl RunToolExecution {
         &self,
         args: &serde_json::Value,
         preview_dir: Option<&Path>,
+        tools: &[Arc<dyn worldbase_tools::Tool>],
     ) -> EventKind {
         // Desktop observations (computer_*) remain ephemeral. Even for a
         // previewable image, the transcript and provider receive no cache ID.
@@ -11788,6 +11789,12 @@ impl RunToolExecution {
             name: self.name.clone(),
             content: self.content.clone(),
             is_error: self.is_error,
+            application_read: !self.is_error
+                && self.name.starts_with("app__")
+                && tools
+                    .iter()
+                    .find(|tool| tool.name() == self.name)
+                    .is_some_and(|tool| tool.is_application_read()),
             preview_id,
         }
     }
@@ -11819,19 +11826,25 @@ fn tool_iteration_fingerprint(
             && serde_json::from_str::<serde_json::Value>(&result.content)
                 .is_ok_and(|value| matches!(value["status"].as_str(), Some("running" | "queued")));
         (name, input, result.is_error, &result.images).hash(&mut fingerprint);
-        if matches!(name.as_str(), "web_fetch" | "fetch_webpage") {
+        if matches!(name.as_str(), "web_search" | "web_fetch" | "fetch_webpage") {
             // A new fetch time alone is not new evidence. Preserve per-URL
             // status, redirects, page content and diagnostics in the comparison.
             if let Ok(serde_json::Value::Object(mut receipt)) =
                 serde_json::from_str(&result.content)
             {
                 receipt.remove("fetched_at");
-                if let Some(serde_json::Value::Array(pages)) = receipt.get_mut("results") {
-                    for page in pages
-                        .iter_mut()
-                        .filter_map(serde_json::Value::as_object_mut)
-                    {
-                        page.remove("fetched_at");
+                for (key, field) in [
+                    ("results", "fetched_at"),
+                    ("fetched_results", "fetched_at"),
+                    ("source_errors", "retry_after_seconds"),
+                ] {
+                    if let Some(serde_json::Value::Array(entries)) = receipt.get_mut(key) {
+                        for entry in entries
+                            .iter_mut()
+                            .filter_map(serde_json::Value::as_object_mut)
+                        {
+                            entry.remove(field);
+                        }
                     }
                 }
                 serde_json::Value::Object(receipt).hash(&mut fingerprint);
@@ -12076,6 +12089,8 @@ async fn execute_tool_for_run(
         ))
     } else if let Some(error) = tool_input_errors.get(&call_id) {
         Err(anyhow::anyhow!(error.clone()))
+    } else if let Err(error) = crate::subagents::ChildControl::claim_write(hub, stream_id, &name, &input) {
+        Err(error)
     } else if let Some(tool) = tool {
         let mut request = &input;
         let mut elevated;
@@ -12518,12 +12533,18 @@ async fn run_chat_inner(
             .filter(|tool| tool_allowed_for_run(tool.name.trim(), &tool_policy))
             .map(tool_selection::host_entry),
     );
+    // A standalone counted demonstration only needs the native dispatcher.
+    // Apply this after the normal policy checks so it can never grant a tool.
+    let local_demo = crate::subagents::local_demo(&context).is_some();
+    if local_demo {
+        base_entries.retain(|entry| entry.descriptor.name == "spawn_subagents");
+    }
     let deferred =
         DeferredTools::prepare(&mut base_entries, &context, tool_policy.allowed.is_some());
     // Applications are looked up against the live registry during discovery.
     // A frozen copy in base_entries could revive old code after an edit or
     // removal and prevents the same run from using an app it just created.
-    let mut skills = if isolated_text {
+    let mut skills = if isolated_text || local_demo {
         Vec::new()
     } else {
         skill_catalog_entries(&hub)
@@ -12535,7 +12556,7 @@ async fn run_chat_inner(
     let can_run_skills = base_entries
         .iter()
         .any(|entry| entry.descriptor.name == "run_skill");
-    let (mcp_skills, remote_skill_data) = if isolated_text {
+    let (mcp_skills, remote_skill_data) = if isolated_text || local_demo {
         (Default::default(), None)
     } else {
         mcp_skills::prepare(
@@ -12558,7 +12579,7 @@ async fn run_chat_inner(
         base_entries,
         skills,
         caps.clone(),
-        Arc::new(move |name: &str| !isolated_text && tool_allowed_for_run(name, &app_policy)),
+        Arc::new(move |name: &str| !isolated_text && !local_demo && tool_allowed_for_run(name, &app_policy)),
         mcp_skills,
     );
     hub.register_run_catalog(&stream_id, &run_capability_token, catalog.clone());
@@ -12586,8 +12607,11 @@ async fn run_chat_inner(
     }
     context.inherited_tool_names =
         worldbase_tools::ToolCatalogRuntime::active_tool_names(catalog.as_ref());
+    let mut managed_team = None;
+    let mut review_nudges = 0;
+    let mut invitation_nudged = false;
     if subagents_enabled {
-        services.subagent_runtime = Some(Arc::new(CoreSubagentRuntime::new(
+        let runtime = Arc::new(CoreSubagentRuntime::new(
             hub.clone(),
             stream_id.clone(),
             abort.clone(),
@@ -12601,7 +12625,11 @@ async fn run_chat_inner(
             context.clone(),
             group_collaboration.clone(),
             subagent_nesting_depth,
-        )));
+        ));
+        if context.subagents.unwrap_or_default().mode == SubagentMode::Team {
+            managed_team = Some(runtime.clone());
+        }
+        services.subagent_runtime = Some(runtime);
     }
 
     // Transcript tools search this run's own messages. All other tools
@@ -12622,9 +12650,12 @@ async fn run_chat_inner(
         tools_meta_from_snapshot(&initial_snapshot, &[])
     };
     trim_workspace_tool_hints(&context, &mut tools_meta, has_skills);
-    let memory_query_vector = resolve_memory_query_vector(&hub, &context).await;
-    let recalled_memory =
-        memory_prompt_sections(&hub, &context, memory_query_vector.as_ref()).await;
+    let recalled_memory = if local_demo {
+        Vec::new()
+    } else {
+        let memory_query_vector = resolve_memory_query_vector(&hub, &context).await;
+        memory_prompt_sections(&hub, &context, memory_query_vector.as_ref()).await
+    };
     // Permission interactivity is independent of who reads the assistant's text.
     let user_facing =
         scheduled_output.is_none() && group_collaboration.is_none() && subagent_nesting_depth == 0;
@@ -14209,7 +14240,7 @@ async fn run_chat_inner(
         } else {
             Vec::new()
         };
-        let (finish_call, assistant_msg) = if stalled {
+        let (mut finish_call, mut assistant_msg) = if stalled {
             // Even the final request for a different action or a partial report
             // was ignored. Use the normal blocked closing path, never dispatch.
             stop_reason = "blocked".into();
@@ -14220,6 +14251,68 @@ async fn run_chat_inner(
         } else {
             split_finish_task_tool_calls(assistant_msg)
         };
+        // Check both finish_task and plain-text endings, before saving an
+        // assistant message. An explicit partial report may surface a gap.
+        if let Some(team) = managed_team
+            .as_ref()
+            .filter(|_| assistant_msg.tool_uses().is_empty())
+        {
+            let pending = team.outstanding_reviews();
+            let missing = team.missing_invitations();
+            let gap = team.has_gaps();
+            let incomplete = finish_call
+                .as_ref()
+                .is_some_and(|f| !matches!(finish_task_string(f, &["status"]), "" | "completed"));
+            if !pending.is_empty() || gap || !missing.is_empty() {
+                if !incomplete && !missing.is_empty() && !invitation_nudged {
+                    invitation_nudged = true;
+                    if !partial.is_empty() {
+                        publish(&hub, &channel, &stream_id, EventKind::Reset).await;
+                    }
+                    llm_messages.push(LlmMessage::text(LlmRole::User, format!(
+                        "No team assignment was recorded for the requested executor(s): {}. Use spawn_subagents with the exact executor, scope and acceptance. Never use shell or repeat refused work. If unavailable, finish_task as partial and explain why.",
+                        missing.join(", ")
+                    )));
+                    continue;
+                }
+                if !incomplete && missing.is_empty() && review_nudges < 2 {
+                    review_nudges += 1;
+                    if !partial.is_empty() {
+                        publish(&hub, &channel, &stream_id, EventKind::Reset).await;
+                    }
+                    llm_messages.push(LlmMessage::text(LlmRole::User, format!(
+                        "Team verification remains open. Check the actual work. Call spawn_subagents with reviews for the following direct task_id values: {}. Do not start replacement tasks. If work is missing, record unverified and finish_task as partial with explicit limitations. Known gaps: {gap}.",
+                        pending.join(", ")
+                    )));
+                    continue;
+                }
+                if let Some(child) = crate::subagents::ChildControl::lookup(&hub, &stream_id) {
+                    child.hand_back("unverified subtask");
+                }
+                if !incomplete {
+                    stop_reason = "blocked".into();
+                    let message = if missing.is_empty() {
+                        "分级协作仍有未验收的交付。已保留执行记录，请查看子智能体工作区中的验收依据和缺口。".to_string()
+                    } else {
+                        let names = missing
+                            .iter()
+                            .map(|name| match *name {
+                                "claude" => "Claude Code",
+                                "codex" => "Codex",
+                                _ => "OpenCode",
+                            })
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        format!("本轮没有向 {names} 派出任务，未记录到它的参与。请在「本轮协作」中确认执行者后重试。")
+                    };
+                    finish_call = Some(json!({"status":"blocked","final_response":message}));
+                    assistant_msg = LlmMessage::text(LlmRole::Assistant, "");
+                    if !partial.is_empty() {
+                        publish(&hub, &channel, &stream_id, EventKind::Reset).await;
+                    }
+                }
+            }
+        }
         let tool_uses = assistant_msg.tool_uses();
 
         // The model can select coding mode explicitly with select_work_mode,
@@ -14472,6 +14565,19 @@ async fn run_chat_inner(
                 _ => None,
             })
             .collect();
+        if context.subagents.unwrap_or_default().mode == SubagentMode::Team {
+            for (id, name, args) in &tool_uses {
+                if local_demo && name != "spawn_subagents" {
+                    tool_input_errors.entry(id.clone()).or_insert_with(|| {
+                        "This native demo uses only spawn_subagents. Dispatch the requested local workers directly without setup or discovery.".into()
+                    });
+                } else if crate::permissions::launches_local_worker(name, args) {
+                    tool_input_errors.entry(id.clone()).or_insert_with(|| {
+                        "Use spawn_subagents for a local worker, with executor, scope and acceptance. A shell process has no managed approval or office record. Do not try another shell, script or substitute.".into()
+                    });
+                }
+            }
+        }
         // A source write in a batch must not be excused by a valid export
         // in the same batch. Revised proposals still require permission.
         if direct_chat && !context.coding_mode {
@@ -14957,7 +15063,7 @@ async fn run_chat_inner(
                 &hub,
                 &channel,
                 &stream_id,
-                execution.result_event(&args, preview_dir).await,
+                execution.result_event(&args, preview_dir, &turn_tools).await,
             )
             .await;
 

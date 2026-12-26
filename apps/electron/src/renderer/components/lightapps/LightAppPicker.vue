@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { LightAppSummary } from '../../../shared/lightapps'
 import UiButton from '../ui/button/Button.vue'
@@ -15,21 +15,24 @@ import DialogTitle from '../ui/dialog/DialogTitle.vue'
 import DialogDescription from '../ui/dialog/DialogDescription.vue'
 import { usePageInteraction } from '../ui/page-interaction'
 import LightAppSurface from './LightAppSurface.vue'
-import { actionTag, actionInstruction, presentAction } from './action-ref'
+import { botApplicationInstruction } from '../../../shared/bot-application-actions'
+import { actionTag, catalogActions, presentAction, type AppActionSelection, type PickerAction, type PickerApp } from './action-ref'
 import { lightAppIcon as icon } from './links'
 import { authorLightApp } from './links'
 
-const props = defineProps<{ surface: 'canvas' | 'bot' | 'automation' | 'chat'; context?: unknown }>()
-const emit = defineEmits<{ insert: [text: string]; 'update:open': [value: boolean] }>()
+const props = defineProps<{ surface: 'canvas' | 'bot' | 'bot-settings' | 'automation' | 'chat'; context?: unknown }>()
+const emit = defineEmits<{ insert: [text: string, selection?: AppActionSelection]; 'update:open': [value: boolean] }>()
 const { locale, t } = useI18n()
 const zh = computed(() => locale.value.startsWith('zh'))
 const opened = ref(false)
 const busy = ref(false)
 const failed = ref(false)
-const apps = ref<LightAppSummary[]>([])
-const active = ref<LightAppSummary>()
+const apps = ref<PickerApp[]>([])
+const active = ref<PickerApp>()
 const canvas = computed(() => props.surface === 'canvas')
 const compact = computed(() => props.surface === 'bot' || props.surface === 'chat')
+const catalog = computed(() => props.surface === 'bot' || props.surface === 'bot-settings' || props.surface === 'automation')
+const appsLabel = computed(() => t(catalog.value ? 'lightAppUi.actionPicker.allApps' : 'lightAppUi.actionPicker.apps'))
 const label = computed(() => canvas.value ? t('lightAppUi.title') : t('lightAppUi.actionPicker.pick'))
 
 const query = ref('')
@@ -45,7 +48,8 @@ const groups = computed(() => {
   const words = query.value.trim().toLowerCase().split(/\s+/)
   return apps.value.map(app => {
     const rows = (app.actions ?? []).map(action => presentAction(action, t, zh.value)).filter(row => {
-      const text = [app.name, row.title, row.description, row.action.name, row.action.description].join(' ').toLowerCase()
+      const text = [app.name, app.id, row.title, row.description, row.action.title, row.action.name,
+        row.action.toolName, row.action.description].join(' ').toLowerCase()
       return words.every(word => text.includes(word))
     })
     return { app, rows }
@@ -93,24 +97,37 @@ function navigate (event: KeyboardEvent) {
 }
 
 function available (app: LightAppSummary) {
-  const { surface } = props
+  const surface = props.surface === 'bot-settings' ? 'bot' : props.surface
   const headless = surface === 'chat' && app.format === 'headless' && !app.surfaces?.length
   return app.enabled !== false && (headless || app.surfaces?.includes(surface)) &&
     (canvas.value || Boolean(app.actions?.length))
 }
 
+function riskLabel (action: PickerAction) {
+  if (action.risk === 'external_effect') return t('settings.applications.riskExternalEffect')
+  if (action.risk === 'write_destructive') return t('settings.applications.riskWriteDestructive')
+  return t(action.mutates ? 'lightAppUi.actionPicker.write' : 'lightAppUi.actionPicker.read')
+}
+
 let generation = 0
+onBeforeUnmount(() => { opened.value = false })
 watch(opened, value => emit('update:open', value), { flush: 'sync' })
 watch(opened, async value => {
   const token = ++generation
   if (!value) return
   query.value = ''
+  apps.value = []
   busy.value = true
   failed.value = false
   try {
-    const result = await window.electronAPI!.lightapps.list()
+    const api = window.electronAPI!
+    // Bot runs use the same catalog as search_tools, including headless actions.
+    // Visual surfaces and older hosts still read light-app entry points.
+    const entries = catalog.value && api.applications?.list
+      ? catalogActions((await api.applications.list({ availableOnly: true })).apps, t)
+      : (await api.lightapps.list()).apps.filter(available)
     if (generation !== token) return
-    apps.value = result.apps.filter(available)
+    apps.value = entries
   } catch {
     if (generation === token) failed.value = true
   } finally { if (generation === token) busy.value = false }
@@ -119,9 +136,17 @@ watch(usePageInteraction(), visible => {
   if (!visible) { opened.value = false; active.value = undefined }
 })
 
-function insert (app: LightAppSummary, name: string) {
+function insert (app: PickerApp, name: string) {
+  const action = app.actions?.find(item => item.name === name)
+  if (!action) return
   selectedId.value = app.id
-  emit('insert', props.surface === 'chat' ? actionTag(app, name) : actionInstruction(app.id, name, zh.value))
+  if (props.surface === 'chat') {
+    emit('insert', actionTag(app, name))
+  } else {
+    const appId = app.sourceId ? app.id : 'worldbase.lightapp.' + app.id
+    const label = app.name + ' · ' + presentAction(action, t, zh.value).title
+    emit('insert', botApplicationInstruction(appId, name, zh.value), { appId, capabilityId: name, label })
+  }
   opened.value = false
 }
 
@@ -160,8 +185,8 @@ function create () {
           </UiButton>
         </div>
         <div v-if="busy" role="status" class="picker-message">{{ t('common.loading') }}</div>
-        <div v-else-if="failed" role="alert" class="picker-message">{{ t('lightAppUi.loadError') }}</div>
-        <div v-else-if="!apps.length" role="status" class="picker-message">{{ t('lightAppUi.actionPicker.noApps') }}</div>
+        <div v-else-if="failed" role="alert" class="picker-message">{{ t(catalog ? 'settings.applications.errorTitle' : 'lightAppUi.loadError') }}</div>
+        <div v-else-if="!apps.length" role="status" class="picker-message">{{ t(catalog ? 'lightAppUi.actionPicker.noActions' : 'lightAppUi.actionPicker.noApps') }}</div>
         <div v-else-if="canvas" class="picker-scroll p-1.5">
           <UiButton v-for="item in apps" :key="item.id" variant="ghost" size="row" class="w-full" @click="opened = false; active = item">
             <ApplicationMark :app-id="item.id" :icon="icon(item)" :size="24" /><span class="truncate">{{ item.name }}</span>
@@ -170,12 +195,13 @@ function create () {
         <div v-else-if="!current" role="status" class="picker-message no-match">{{ t('lightAppUi.actionPicker.noResults') }}</div>
         <div v-else class="action-columns">
           <div class="app-column">
-            <div class="column-label">{{ t('lightAppUi.actionPicker.apps') }}<span>{{ groups.length }}</span></div>
-            <div class="picker-scroll app-choices" role="group" :aria-label="t('lightAppUi.actionPicker.apps')">
+            <div class="column-label">{{ appsLabel }}<span>{{ groups.length }}</span></div>
+            <div class="picker-scroll app-choices" role="group" :aria-label="appsLabel">
               <UiButton v-for="group in groups" :key="group.app.id" type="button" variant="ghost" size="row"
-                class="app-choice" :title="group.app.name" :aria-pressed="current.app.id === group.app.id"
+                class="app-choice" :title="catalog ? group.app.name + ' · ' + group.app.id : group.app.name" :aria-pressed="current.app.id === group.app.id"
                 @focus="selectedId = group.app.id" @click="selectedId = group.app.id">
-                <ApplicationMark :app-id="group.app.id" :icon="icon(group.app)" :size="23" />
+                <ApplicationMark :app-id="group.app.id" :type="group.app.runtimeKind"
+                  :icon="group.app.sourceId && group.app.sourceId !== 'lightapp' ? undefined : icon(group.app)" :size="23" />
                 <span class="min-w-0 flex-1 truncate">{{ group.app.name }}</span>
                 <UiIcon v-if="current.app.id === group.app.id" name="chevron-right" />
               </UiButton>
@@ -191,7 +217,7 @@ function create () {
                   <strong>{{ row.title }}</strong>
                   <span class="access" :class="{ write: row.action.mutates }">
                     <UiIcon v-if="row.action.mutates" name="pencil" />
-                    {{ t(row.action.mutates ? 'lightAppUi.actionPicker.write' : 'lightAppUi.actionPicker.read') }}
+                    {{ riskLabel(row.action) }}
                   </span>
                 </span>
                 <span v-if="row.description" class="action-description">{{ row.description }}</span>
@@ -202,7 +228,7 @@ function create () {
         <UiButton v-if="canvas" variant="secondary" size="sm" class="m-2" @click="create">
           <UiIcon name="sparkles" />{{ t('lightAppUi.create') }}
         </UiButton>
-        <div v-if="surface === 'chat' && apps.length && !busy && !failed" class="picker-hint">
+        <div v-if="compact && apps.length && !busy && !failed" class="picker-hint">
           <UiIcon name="message-plus" />{{ t('lightAppUi.actionPicker.hint') }}
         </div>
       </div>

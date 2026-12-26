@@ -694,7 +694,7 @@ onBeforeUnmount(() => {
                 <div v-if="sharing" class="online-peer-group-row">
                   <span>{{ $t('onlineGroups.taskSharing', {
                     name: sharing.name || sharing.safetyCode,
-                    access: $t(sharing.control ? 'onlineGroups.taskControl' : 'onlineGroups.taskRead'),
+                    access: $t(sharing.shareTeam ? 'onlineGroups.teamControl' : sharing.control ? 'onlineGroups.taskControl' : 'onlineGroups.taskRead'),
                     minutes: Math.ceil(sharing.remainingSeconds / 60)
                   }) }}<template v-if="sharing.shareRooms"> · {{ $t('onlineGroups.sharingLocalRooms') }}</template></span>
                   <UiButton variant="ghost" size="sm" type="button" :disabled="busy" @click="manageTasks('revoke')">

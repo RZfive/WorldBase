@@ -1,32 +1,14 @@
+import { displayText } from '../../shared/tool-display-text.js'
 import { commandStatusTools, commandTools, type CommandSnapshot, type ToolResultStats } from '../../shared/tool-run-details.js'
+import { record, type Fields } from './tool-run-fields.js'
 
-type Fields = Record<string, unknown>
-
-function record (value: unknown): Fields | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Fields : undefined
-}
-
-function receipt (content: unknown): Fields | undefined {
+export function receipt (content: unknown): Fields | undefined {
   if (typeof content !== 'string') return record(content)
   try { return record(JSON.parse(content)) } catch { return undefined }
 }
 
 function integer (value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value)
-}
-
-// Only display selected command fields. Redact common credentials before
-// shortening (including in the one-line title and failed command diagnostics).
-function displayText (value: unknown): string {
-  if (typeof value !== 'string') return ''
-  return value
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
-    .replace(/(\b[a-z][\w+.-]*:\/\/)[^/\s@]+@/gi, '$1[redacted]@')
-    .replace(/(\b(?:authorization|cookie|set-cookie)\s*:\s*)[^'"\r\n]+/gi, '$1[redacted]')
-    .replace(/(\b(?:Bearer|Basic)\s+)[^\s'"]+/gi, '$1[redacted]')
-    .replace(/((?:\b|_)(?:api[_-]?key|(?:auth)?token|password|passwd|secret|access[_-]?key|authorization|cookie)["']?\s*[:=]\s*|--(?:api[_-]?key|token|password|secret|user)(?:\s+|=))(?:"[^"\n]*"|'[^'\n]*'|[^\s&;"']+)/gi, '$1[redacted]')
-    .replace(/(\s-u\s+)(?:"[^"\n]*:[^"\n]*"|'[^'\n]*:[^'\n]*'|[^\s'"]+:[^\s'"]+)/g, '$1[redacted]')
-    .replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,})\b/g, '[redacted]')
 }
 
 function commandFields (data: Fields): CommandSnapshot {

@@ -213,6 +213,10 @@ impl Tool for CapabilityTool {
         Some(self.capability.risk)
     }
 
+    fn is_application_read(&self) -> bool {
+        self.capability.risk == CapabilityRisk::Read && !self.capability.side_effects
+    }
+
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         validate_schema_value(&self.capability.input_schema, &input, "$")?;
         let ctx = CallContext {

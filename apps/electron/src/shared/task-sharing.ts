@@ -5,6 +5,7 @@ export interface TaskSharing {
   safetyCode: string
   control: boolean
   shareRooms: boolean
+  shareTeam?: boolean
   remainingSeconds: number
 }
 

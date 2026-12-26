@@ -1147,6 +1147,7 @@ async function captureSearchResults(): Promise<BrowserAutomationSearchResults> {
     const isGoogleHost = (host) => /(^|\\.)google\\.[a-z]{2,3}(\\.[a-z]{2})?$/.test(host);
 
     const unwrapResultUrl = (raw) => {
+      if (!raw || !String(raw).trim() || String(raw).trim().startsWith('#')) return '';
       let parsed;
       try {
         parsed = new URL(String(raw || ''), location.href);
@@ -1159,13 +1160,15 @@ async function captureSearchResults(): Promise<BrowserAutomationSearchResults> {
           try { return new URL(target, location.href).href; } catch { /* keep the redirect URL */ }
         }
       }
-      if (parsed.hostname.toLowerCase().endsWith('duckduckgo.com') && parsed.pathname.startsWith('/l/')) {
+      const host = parsed.hostname.toLowerCase();
+      const belongsTo = (domain) => host === domain || host.endsWith('.' + domain);
+      if (belongsTo('duckduckgo.com') && parsed.pathname.startsWith('/l/')) {
         const target = parsed.searchParams.get('uddg');
         if (target) {
           try { return new URL(target, location.href).href; } catch { /* keep the redirect URL */ }
         }
       }
-      if (parsed.hostname.toLowerCase().endsWith('bing.com') && parsed.pathname === '/ck/a') {
+      if (belongsTo('bing.com') && parsed.pathname === '/ck/a') {
         const target = parsed.searchParams.get('u');
         if (target) {
           if (/^https?:/i.test(target)) return target;
@@ -1222,9 +1225,10 @@ async function captureSearchResults(): Promise<BrowserAutomationSearchResults> {
           const title = titleNode
             ? normalizeText(titleNode.getAttribute('aria-label') || titleNode.textContent || '')
             : '';
-          const url = linkNode instanceof HTMLAnchorElement
+          const directUrl = preset.id === 'so360' ? linkNode?.getAttribute('data-mdurl') : '';
+          const url = directUrl || (linkNode instanceof HTMLAnchorElement
             ? (linkNode.href || linkNode.getAttribute('href') || '')
-            : (linkNode?.getAttribute('href') || '');
+            : (linkNode?.getAttribute('href') || ''));
           const snippet = snippetNode ? normalizeText(snippetNode.textContent || '') : '';
           pushResult(title, url, snippet);
           if (results.length >= limit) break;

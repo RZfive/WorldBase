@@ -109,7 +109,7 @@ export interface AuthRequestPayload {
   detail: string
   windowsElevation?: boolean
   reviewStatus?: 'reviewing' | 'manual'
-  purpose?: RoomApprovalRequest['purpose'] | 'room_execution'
+  purpose?: RoomApprovalRequest['purpose'] | 'room_execution' | 'team_package'
 }
 
 export interface AgentGroupTranscriptToolCall {

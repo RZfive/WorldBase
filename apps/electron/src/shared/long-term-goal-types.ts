@@ -1,9 +1,11 @@
+import type { ScheduledTaskProgressEntry, TaskToolDetails } from './scheduled-task-trace.js'
 import type { ToolRunDetails } from './tool-run-details.js'
 import type { AIExecutionAuthMode } from './conversation-metadata.js'
 import type { ReasoningEffortLevel } from './reasoning-effort.js'
 import type { BotAcceptanceCheck, BotAcceptanceRunResult } from './bot-acceptance-types.js'
 import type { BotCapabilityRequest } from './bot-capability-request-types.js'
 import type { BotExtraWorkspaceFolder } from './bot-workspace-extension-types.js'
+import type { BotApplicationAction } from './bot-application-actions.js'
 
 export const BOT_RUN_CANCELLED = 'Bot run cancelled'
 /** Desktop timers may wake late. Check again immediately before dispatch. */
@@ -149,6 +151,10 @@ export interface BotSettings {
   temperature?: number | null
   /** Allow local CLI agents backing this Bot to write inside the Bot workspace. */
   localAgentWriteEnabled?: boolean
+  /** Only the user can opt a saved Bot into managed delegation. */
+  teamEnabled?: boolean
+  /** Inherit the current desktop limit when unset. */
+  teamMaxParallel?: number
   /** Extra folders bound to this Bot (read = read-only host tools, read-write = workspace roots). */
   extraWorkspaceFolders?: BotExtraWorkspaceFolder[]
   /** Structured acceptance checks evaluated by the host before a run can complete. */
@@ -187,6 +193,8 @@ export interface BotCreationResult extends LongTermGoalDefinition {
 }
 
 export interface LongTermGoalDefinition extends BotSettings {
+  /** User-selected search hints for the approved plan. Never grant tool access. */
+  applicationActions?: BotApplicationAction[]
   lastEvidence?: string[]
   /** Most recent verified measurement for the current target, even after a missed check. */
   lastMetricReading?: BotMetricReading & { measuredAt: string }
@@ -274,16 +282,11 @@ export interface LongTermGoalDailyReview {
   updatedAt: string
 }
 
-export interface LongTermGoalRunProgressEntry {
-  at: string
-  stage: string
-  detail?: string
-  kind?: 'progress' | 'thinking' | 'tool_start' | 'tool_end' | 'todo' | 'file' | 'web'
-  toolName?: string
-  toolFailed?: boolean
-}
+export type LongTermGoalRunProgressEntry = Omit<ScheduledTaskProgressEntry, 'tool'>
 
-export interface LongTermGoalRunToolRun {
+export interface LongTermGoalRunToolRun extends TaskToolDetails {
+  startedAt?: number
+  endedAt?: number
   id: string
   name: string
   status: 'running' | 'completed' | 'failed'
@@ -425,7 +428,8 @@ export interface LongTermGoalStreamEvent extends ToolRunDetails {
   detail?: string
   query?: string
   engine?: string
-  results?: Array<{ rank: number; title: string; url: string; snippet: string; source: string; published_at?: string }>
+  access?: import('./web-search.js').WebSearchDetails['access']
+  results?: import('./web-search.js').WebSearchResultItem[]
   result?: { url: string; title?: string; [key: string]: unknown }
 }
 

@@ -96,6 +96,48 @@ test('Bot capabilities enable Rust-native context recall and project bindings wi
   assert.equal(legacy.crossConversationRecall, true)
 })
 
+test('Bot setup pages through live app metadata without exposing app state, schemas or execution', async t => {
+  const app = {
+    appId: 'org.ledger', name: '工作簿', enabled: true, tags: ['Finance'],
+    state: { password: 'private' },
+    capabilities: Array.from({ length: 13 }, (_, i) => ({
+      capabilityId: 'invoice.' + i, title: '发票 ' + i, availability: 'available', risk: 'read',
+      description: '查找记录', inputSchema: { token: 'private' }
+    }))
+  }
+  const { bot, calls, tasks } = goalFixture(t, {
+    listApplications: async () => [
+      { ...app, appId: 'disabled', enabled: false }, { ...app, appId: 'notready', aiReady: false },
+      { ...app, appId: 'missing', capabilities: [{ ...app.capabilities[0], availability: 'unavailable' }] },
+      app
+    ]
+  })
+  await bot.createGoalViaConversation('每周核对发票')
+  const draft = calls[0].options
+  const lookup = tool(draft.customTools, 'long_term_goal_get_context')
+  assert.ok(!draft.allowedToolNames.includes('search_tools'))
+  const first = await lookup({ application_query: '工作簿 FINANCE invoice' })
+  assert.equal(first.actions.length, 12)
+  assert.equal(first.nextOffset, 12)
+  assert.ok(first.actions.every(action => action.appId === app.appId))
+  assert.doesNotMatch(JSON.stringify(first), /private|inputSchema|token|password/)
+  const last = await lookup({ application_query: '工作簿 FINANCE invoice', application_offset: first.nextOffset })
+  assert.deepEqual(last.actions.map(action => action.capabilityId), ['invoice.12'])
+  assert.equal(last.nextOffset, null)
+  await assert.rejects(lookup({ application_query: '', application_offset: -1 }), /application_offset/)
+  await assert.rejects(lookup({ application_query: 'a'.repeat(257) }), /application_query/)
+  app.enabled = false
+  assert.deepEqual((await lookup({ application_query: '' })).actions, [])
+
+  const goal = bot.saveGoal({
+    title: 'Invoices', objective: '检查发票', schedule: { kind: 'interval', everyMinutes: 60 }
+  })
+  const review = bot.resolveScheduledTaskOptions(tasks.find(task => task.id === goal.reviewScheduleTaskId))
+  const reviewContext = review.customTools.find(item => item.definition.name === 'long_term_goal_get_context')
+  assert.equal(reviewContext.definition.parameters.properties.application_query, undefined)
+  await assert.rejects(reviewContext.handler({ application_query: '' }), /unavailable/)
+})
+
 test('Bot planning, execution and review expose Rust context tools once and honor project bindings', async t => {
   const { bot, calls, tasks } = goalFixture(t)
   const goal = bot.saveGoal({

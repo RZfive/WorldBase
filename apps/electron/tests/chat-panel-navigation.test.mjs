@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { h, inject } from 'vue'
+import { ChatHistoryStorage } from '../src/main/settings/chat-history-storage.ts'
 import { disposeSideChat, sideChatHostKey, useSideChat } from '../src/renderer/components/chat/panel/side-chat-sessions.ts'
 import { addSelectionQuote, getSelectionQuoteText, SELECTION_QUOTE_TAG_PATTERN } from '../src/renderer/components/chat/panel/selection-quote-state.ts'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
@@ -164,6 +168,74 @@ test('deleting the only conversation keeps its folder available for a new chat w
   await state.handleNewConversationInWorkspace(groups[0].workspaceRoot, groups[0].label)
   assert.equal(workspaceStore.folderRootPath.value, '/personal')
   assert.equal(state.conversationSidebarItems.length, 1)
+})
+
+test('forking a chat after closing its folder keeps the sidebar group without reopening the folder', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'worldbase-fork-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const history = new ChatHistoryStorage(dir)
+  const chat = { ...records[0], messages: [{ id: 'u', role: 'user', content: 'hello' }] }
+  history.save({ ...chat, folderWorkspace: { rootPath: '/personal', rootName: 'Website' } })
+  history.save({ ...chat, folderWorkspace: undefined })
+  const { state } = await mountChat(t, {
+    listConversations: async () => history.list(),
+    getConversation: async id => history.get(id),
+    saveConversation: async record => ({ success: true, summary: history.save(record) })
+  })
+  await state.loadConversation(chat.id)
+  const first = await state.forkConversation()
+  const second = await state.forkFromMessage('u')
+  assert.ok(first && second && first !== second)
+  assert.equal(workspaceStore.folderRootPath.value, null)
+  const groups = buildConversationProjectGroups(state.conversationSidebarItems, [], {}, state.projectGroupNames)
+  assert.deepEqual(groups.map(group => [group.groupId, group.label, group.items.length]), [['ws:/personal', 'Website', 3]])
+  assert.equal(history.get(second).folderWorkspace, undefined)
+  assert.equal(new ChatHistoryStorage(dir).list().find(row => row.id === second).workspaceRootPath, '/personal')
+})
+
+test('workspace previews and checkpoints keep the original group until the user picks another folder', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'worldbase-continue-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const history = new ChatHistoryStorage(dir)
+  history.save({ ...records[0], messages: [{ id: 'u', role: 'user', content: 'hello' }] })
+  const assignments = []
+  const { state, props, finish } = await mountStreamingChat(t, {
+    listConversations: async () => history.list(),
+    getConversation: async id => history.get(id),
+    saveConversation: async record => ({ success: true, summary: history.save(record) }),
+    updateConversationMetadata: async (id, patch) => {
+      assignments.push(patch)
+      return { success: true, summary: history.updateMetadata(id, patch) }
+    },
+    pickFolderWorkspace: async () => ({ rootPath: '/chosen', rootName: 'Chosen' })
+  })
+  props.workspaceTabRequest = { seq: 1, conversationId: 'chat', kind: 'project', payload: { projectId: 'preview' } }
+  await flush()
+  assert.deepEqual(assignments, [])
+  props.workspaceTabRequest = { seq: 2, conversationId: 'chat', kind: 'folder', payload: { rootPath: '/other' } }
+  await flush()
+  assert.equal(workspaceStore.folderRootPath.value, '/other')
+  state.updateWorkspaceTabState()
+  await flush()
+  assert.deepEqual(Object.keys(state.projectGroupNames), ['ws:/personal'])
+  assert.equal(history.get('chat').folderWorkspace.rootPath, '/other')
+  assert.equal(history.list()[0].workspaceRootPath, '/personal')
+  state.newConversation()
+  props.workspaceTabRequest = { seq: 3, conversationId: 'chat', kind: 'folder', payload: { rootPath: '/background' } }
+  await flush()
+  await finish()
+  assert.equal(workspaceStore.folderRootPath.value, null)
+  await state.loadConversation('chat')
+  assert.equal(workspaceStore.folderRootPath.value, '/background')
+  assert.equal(history.get('chat').messages.at(-1).content, 'Report ready')
+  assert.deepEqual(Object.keys(state.projectGroupNames), ['ws:/personal'])
+  const fork = await state.forkConversation()
+  assert.equal(history.list().find(row => row.id === fork).workspaceRootPath, '/personal')
+  await state.openWorkspaceTab('folder', { chooseFolder: true })
+  await flush()
+  const rows = new ChatHistoryStorage(dir).list()
+  assert.equal(rows.find(row => row.id === fork).workspaceRootPath, '/chosen')
+  assert.equal(rows.find(row => row.id === 'chat').workspaceRootPath, '/personal')
 })
 
 test('an early group click waits only for the local index and never duplicates the saved chat', async t => {
@@ -1207,6 +1279,34 @@ test('parallel side chats share live main context but isolate tools, approvals, 
   await state.loadConversation('room')
   state.closeWorkspaceTab(runs[3].tabId)
   assert.deepEqual(saves, [])
+})
+
+test('the folded project list keeps pins first and promotes a resumed conversation', async t => {
+  const rows = ['pinned', 'resumed', 'new'].map((id, index) => ({
+    id, title: id, projectId: 'app',
+    createdAt: `2026-01-0${index + 1}T00:00:00Z`,
+    updatedAt: `2026-01-0${index + 1}T00:00:00Z`
+  }))
+  const { state } = await mountChat(t, {
+    listProjects: async () => [{ id: 'app', name: 'App' }],
+    listConversations: async () => rows,
+    getConversation: async id => ({ ...rows.find(row => row.id === id), messages: [] })
+  })
+  state.sidebarGroupingMode = 'project'
+  state.conversationLayout.pinConversation('pinned')
+  const order = () => state.capsuleFlyoutSections.find(section => section.label === 'App').rows.map(row => row.id)
+  assert.deepEqual(order(), ['pinned', 'new', 'resumed'])
+  sharedChatPanelState.conversations.value.find(row => row.id === 'resumed').updatedAt = '2026-01-04T00:00:00Z'
+  assert.deepEqual(order(), ['pinned', 'resumed', 'new'])
+
+  // The project shortcut should follow the same order even with mixed UTC offsets.
+  state.conversationLayout.unpinConversation('pinned')
+  sharedChatPanelState.conversations.value.find(row => row.id === 'new').updatedAt = '2026-01-03T23:30:00-05:00'
+  assert.deepEqual(order(), ['new', 'resumed', 'pinned'])
+  const [group] = buildConversationProjectGroups(state.conversationSidebarItems, state.projectIndex, {})
+  await state.handleOpenProjectCode(group)
+  assert.equal(state.currentConversationId, 'new')
+  assert.equal(state.conversationDetailState, 'ready')
 })
 
 test('the title and sidebar share titles and pins while the sidebar is folded away', async t => {

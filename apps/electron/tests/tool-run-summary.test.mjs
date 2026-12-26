@@ -255,9 +255,9 @@ test('write/edit tools show only the path, never the content', () => {
   )
 })
 
-test('listings show the directory and stay bare at the root', () => {
+test('listings identify the directory including a root listing', () => {
   assert.equal(buildToolRunSummary('list_project_files', { project_id: 'p', dir_path: 'src/api' }), 'src/api')
-  assert.equal(buildToolRunSummary('list_workspace_files', {}), '')
+  assert.equal(buildToolRunSummary('list_workspace_files', {}), '.')
 })
 
 test('discovery, skill and task rows identify the target without copying private inputs', () => {
@@ -440,11 +440,11 @@ test('write_active_terminal previews the typed text and stays bare while polling
   assert.equal(buildToolRunSummary('write_active_terminal', { text: '' }), '')
 })
 
-test('fetch_webpage shows the first url plus a count for extra urls', () => {
-  assert.equal(buildToolRunSummary('fetch_webpage', { urls: ['https://example.com/docs'] }), 'https://example.com/docs')
+test('fetch_webpage shows only the first host and the number of extra URLs', () => {
+  assert.equal(buildToolRunSummary('fetch_webpage', { urls: ['https://example.com/docs'] }), 'example.com')
   assert.equal(
     buildToolRunSummary('fetch_webpage', { urls: ['https://a.com', 'https://b.com'] }),
-    'https://a.com +1'
+    'a.com +1'
   )
 })
 
@@ -465,10 +465,10 @@ test('browser reads identify the default or requested mode and tab', () => {
   assert.equal(buildToolRunSummary('read_current_page', { mode: 'article', tab_id: 'tab-2' }), 'article · tab-2')
 })
 
-test('tools without displayable arguments stay bare', () => {
+test('short titles identify projects and empty to-do updates without exposing unknown arguments', () => {
   assert.equal(buildToolRunSummary('mcp__mcp_chrome_dev__evaluate_script__4tz2u5', { script: 'x' }), '')
-  assert.equal(buildToolRunSummary('rebuild_project', { project_id: 'p' }), '')
-  assert.equal(buildToolRunSummary('manage_todo_list', { items: [] }), '')
+  assert.equal(buildToolRunSummary('rebuild_project', { project_id: 'p' }), 'p')
+  assert.equal(buildToolRunSummary('manage_todo_list', { items: [] }), '0/0')
   assert.equal(buildToolRunSummary('some_future_tool', { anything: 1 }), '')
   assert.equal(buildToolRunSummary('read_workspace_file', null), '')
 })

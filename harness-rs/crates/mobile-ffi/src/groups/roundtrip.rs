@@ -128,9 +128,15 @@ impl HostBridge for DesktopAssistant {
     async fn request(&self, kind: &str, payload: Value) -> Result<Value, String> {
         use worldbase_lan::bridge::request;
         match kind {
-            worldbase_lan::channel::task_link::HOST_LIST => Ok(
-                json!([{"kind":"chat","title":"设计评审","id":"private-session","status":"running","actions":["steer","stop","run"],"prompt":"private prompt"}]),
-            ),
+            worldbase_lan::channel::task_link::HOST_LIST => {
+                let mut rows = vec![
+                    json!({"kind":"chat","title":"设计评审","id":"private-session","status":"running","actions":["steer","stop","run"],"prompt":"private prompt"}),
+                ];
+                if payload["shareTeam"] == true {
+                    rows.push(json!({"kind":"team","id":"private-request","title":"确认材料","status":"waiting","review":"一次发送 · example.md","actions":["deny","approve"]}));
+                }
+                Ok(json!(rows))
+            }
             worldbase_lan::channel::task_link::HOST_ROOMS => Ok(json!([{
                 "id":"private-room","title":" 助手评审 ","count":2,"running":true,"context":"private"
             }])),
@@ -143,6 +149,13 @@ impl HostBridge for DesktopAssistant {
                 )
             }
             worldbase_lan::channel::task_link::HOST_COMMAND => {
+                if payload["kind"] == "team" {
+                    assert_eq!(
+                        payload,
+                        json!({"kind":"team","id":"private-request","action":"approve","text":null})
+                    );
+                    return Ok(json!(true));
+                }
                 assert_eq!(
                     payload,
                     json!({"kind":"chat","id":"private-session","action":"steer","text":"补充一段结论"})
@@ -383,6 +396,29 @@ async fn round_trip_desktop_invitation_messages_replies_and_receipts() {
         .await
         .unwrap();
     let rooms = request(json!({"op":"rooms"}));
+    let capable = request(json!({"op":"listWithTeam"}));
+    assert_eq!(
+        phone.call(capable.clone()).await.unwrap()["tasks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut consent = grant(true);
+    consent["shareTeam"] = json!(true);
+    host.channel_call("lan.channel.taskAccess", consent)
+        .await
+        .unwrap();
+    let original = phone.call(list.clone()).await.unwrap();
+    assert_eq!(original["shareTeam"], true);
+    assert_eq!(original["tasks"].as_array().unwrap().len(), 1);
+    let approvals = phone.call(capable.clone()).await.unwrap();
+    assert!(!approvals.to_string().contains("private"));
+    let item = &approvals["tasks"][1];
+    assert_eq!(item["review"], "一次发送 · example.md");
+    let approve = request(json!({"op":"command","ticket":item["ticket"],"action":"approve"}));
+    assert_eq!(phone.call(approve.clone()).await.unwrap()["ok"], true);
+    assert!(phone.call(approve).await.is_err());
     // Granting task control still grants no access to room history.
     assert!(phone.call(rooms.clone()).await.is_err());
     let mut share = grant(false);

@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import UiIcon from '../../ui/icon/UiIcon.vue'
+import { Building2, ChartGantt, Files, Network } from '@lucide/vue'
+import { subagentRoot } from '../../../../shared/subagents.js'
+import type { TeamRun, TeamInboxItem } from '../../../../shared/team.js'
+import type { TeamTab } from '../../workspace/subagent-workspace'
 import { useElementSize } from '@vueuse/core'
 import BotHistoryDialog from './BotHistoryDialog.vue'
 import { describeBotRequest } from '../panel/bot-request'
@@ -9,6 +13,7 @@ import BotMemoryDialog, { type LongTermGoalMemoryCompactionProgress } from './Bo
 import BotMissionRail from './BotMissionRail.vue'
 import BotMetricProgress from './BotMetricProgress.vue'
 import BotWorkspace from './BotWorkspace.vue'
+import BotTeamRail from '../../workspace/tabs/BotTeamRail.vue'
 import BotFileText from './BotFileText.vue'
 import BotOutputFiles from './BotOutputFiles.vue'
 import { useBotWorkspace } from '../panel/bot-workspace'
@@ -19,6 +24,7 @@ import UiPopover from '../../ui/popover/Popover.vue'
 import UiPopoverContent from '../../ui/popover/PopoverContent.vue'
 import UiPopoverTrigger from '../../ui/popover/PopoverTrigger.vue'
 import { botAgentName } from '../panel/bot-display'
+import { useBotApplicationDisplay } from '../panel/bot-application-display'
 import { useBotPages } from '../../workspace/bot-pages'
 import BotSettingsDialog from './BotSettingsDialog.vue'
 import { botModelTuning, botSettings, canRunBot, isBotRunning, type BotModelProvider, type BotSettings } from '../panel/bot-settings'
@@ -42,6 +48,9 @@ const props = defineProps<{
   hasUnreadReply?: boolean
   autoOpenCreate?: boolean
   creationTitle?: string
+  creationSeed?: string
+  teamRun?: TeamRun
+  teamSummary?: TeamInboxItem
   creationSettings?: BotCreationOptions
   loading?: boolean
   providers?: BotModelProvider[]
@@ -87,6 +96,7 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
+const applications = useBotApplicationDisplay()
 
 type DialogKind = 'history' | 'run' | 'intervention' | 'memory' | null
 const root = ref<HTMLElement>()
@@ -96,8 +106,34 @@ const { height: attentionHeight } = useElementSize(attention)
 const compact = computed(() => width.value < 820)
 const detailsOpen = ref(false)
 const workspaceOpen = ref(false)
-const detailsVisible = computed(() => !workspaceOpen.value && (compact.value ? detailsOpen.value : !detailsOpen.value))
-const drawerOpen = computed(() => compact.value && (detailsVisible.value || workspaceOpen.value))
+const teamRequest = ref<{ root: string; page: TeamTab }>()
+const detailsVisible = computed(() => !teamRequest.value && !workspaceOpen.value && (compact.value ? detailsOpen.value : !detailsOpen.value))
+const teamLabel = computed(() => {
+  const current = props.teamSummary
+  if (!current || current.status !== 'live') return t('team.teamName')
+  if (current.attention) return t('team.attention', { n: current.attention })
+  if (current.running) return t('team.inProgress', { n: current.running })
+  if (current.quiet) return t('team.quietCount', { n: current.quiet })
+  return current.queued ? t('team.queued', { n: current.queued }) : t('team.teamName')
+})
+function showTeam (root = props.teamRun?.rootId ?? '', page: TeamTab = 'roster') {
+  if (!props.goal) return
+  workspaceOpen.value = false
+  detailsOpen.value = false
+  teamRequest.value = { root, page }
+  void nextTick(() => rail.value?.focus({ preventScroll: true }))
+}
+function closeTeam () {
+  teamRequest.value = undefined
+  void nextTick(() => root.value?.querySelector<HTMLElement>('[data-bot-team]')?.focus({ preventScroll: true }))
+}
+function teamDraft (text: string) {
+  if (compact.value) closeTeam()
+  talk()
+  const id = props.goal?.id
+  void nextTick(() => { if (id && id === props.goal?.id) composer.value?.focus(text) })
+}
+const drawerOpen = computed(() => compact.value && (detailsVisible.value || workspaceOpen.value || !!teamRequest.value))
 const menuOpen = ref(false)
 const rail = ref<HTMLElement>()
 const titleField = ref<HTMLInputElement>()
@@ -126,7 +162,8 @@ const promptSamples = [
 ]
 watch(compact, () => { detailsOpen.value = false })
 function toggleDetails () {
-  detailsOpen.value = workspaceOpen.value ? compact.value : !detailsOpen.value
+  detailsOpen.value = workspaceOpen.value || teamRequest.value ? compact.value : !detailsOpen.value
+  teamRequest.value = undefined
   workspaceOpen.value = false
   if (compact.value) {
     void nextTick(() => {
@@ -136,6 +173,7 @@ function toggleDetails () {
   }
 }
 function toggleWorkspace () {
+  teamRequest.value = undefined
   workspaceOpen.value = !workspaceOpen.value
   if (compact.value) detailsOpen.value = false
   void nextTick(() => {
@@ -143,9 +181,11 @@ function toggleWorkspace () {
     else root.value?.querySelector<HTMLElement>('[data-bot-workspace]')?.focus()
   })
 }
-function closeDrawer () {
+function closeDrawer (event?: KeyboardEvent) {
+  if (event?.defaultPrevented) return
   if (!drawerOpen.value || preview.value || activeDialog.value || settingsOpen.value) return
-  if (workspaceOpen.value) toggleWorkspace()
+  if (teamRequest.value) closeTeam()
+  else if (workspaceOpen.value) toggleWorkspace()
   else toggleDetails()
 }
 const starterProjects = ref<string[]>([])
@@ -205,9 +245,11 @@ function showLatest () {
   void nextTick(() => messageListRef.value?.scrollToBottom())
 }
 
-defineExpose({ readingLatest, showLatest })
+defineExpose({ readingLatest, showLatest, showTeam, teamDraft })
 
 type ExtendedBotSettings = {
+  teamEnabled?: boolean
+  teamMaxParallel?: number
   localAgentWriteEnabled?: boolean
   extraWorkspaceFolders?: LongTermGoalDefinition['extraWorkspaceFolders']
   acceptanceChecks?: LongTermGoalDefinition['acceptanceChecks']
@@ -219,6 +261,8 @@ type CapabilityRequest = NonNullable<LongTermGoalSnapshot['capabilityRequests']>
 function extendedSettings (source: Partial<LongTermGoalDefinition>): FullBotSettings {
   return {
     ...botSettings(source),
+    teamEnabled: source.teamEnabled === true,
+    teamMaxParallel: source.teamMaxParallel,
     localAgentWriteEnabled: source.localAgentWriteEnabled === true,
     extraWorkspaceFolders: Array.isArray(source.extraWorkspaceFolders) ? source.extraWorkspaceFolders : [],
     memoryShareScopes: Array.isArray(source.memoryShareScopes) ? source.memoryShareScopes : ['agent', 'project'],
@@ -231,6 +275,8 @@ function mergeExtendedSettings (current: Partial<LongTermGoalDefinition>, patch:
   const has = (key: keyof ExtendedBotSettings) => Object.prototype.hasOwnProperty.call(patch, key)
   return {
     ...base,
+    teamEnabled: (patch.teamEnabled ?? current.teamEnabled) === true,
+    teamMaxParallel: patch.teamMaxParallel ?? current.teamMaxParallel,
     localAgentWriteEnabled: has('localAgentWriteEnabled')
       ? patch.localAgentWriteEnabled === true
       : current.localAgentWriteEnabled === true,
@@ -248,6 +294,8 @@ function mergeExtendedSettings (current: Partial<LongTermGoalDefinition>, patch:
 
 function creationOptions (): FullBotSettings {
   const options: FullBotSettings = botSettings(createSettings.value)
+  if (createSettings.value.teamEnabled === true) options.teamEnabled = true
+  if (createSettings.value.teamMaxParallel) options.teamMaxParallel = createSettings.value.teamMaxParallel
   if (createSettings.value.localAgentWriteEnabled === true) options.localAgentWriteEnabled = true
   if (createSettings.value.extraWorkspaceFolders?.length) options.extraWorkspaceFolders = createSettings.value.extraWorkspaceFolders
   const scopes = createSettings.value.memoryShareScopes
@@ -469,6 +517,7 @@ watch(
     closeDialog()
     detailsOpen.value = false
     workspaceOpen.value = false
+    teamRequest.value = undefined
     menuOpen.value = false
     view.value = 'chat'
     starter.value = ''
@@ -575,6 +624,7 @@ function normalizeImageList (images?: string[]): string[] {
 }
 
 function asUserMessage (content: string, images?: string[], turnId?: string): ChatMessage {
+  content = applications.userText(content)
   const imageList = normalizeImageList(images)
   if (imageList.length === 0) {
     return memoizeMessage(
@@ -636,7 +686,14 @@ const adjustMessages = computed<ChatMessage[]>(() => {
 
 const createMessages = computed<ChatMessage[]>(() => {
   const history = props.createConversationHistory || []
-  const base = showDraftHistory.value ? history : history.slice(-6)
+  const base = (showDraftHistory.value ? history : history.slice(-6)).map(message => {
+    if (message.role !== 'user') return message
+    const parts = message.content
+    const text = typeof parts === 'string' ? parts : parts.find(part => part.type === 'text')?.text
+    if (!text?.includes('search_tools')) return message
+    const images = typeof parts === 'string' ? [] : parts.flatMap(part => part.image_url?.url || [])
+    return asUserMessage(text, images, message.id)
+  })
   if (props.streamingCreate) {
     return [...base, asUserMessage(props.streamingCreate.userContent, props.streamingCreate.images), props.streamingCreate.message]
   }
@@ -786,13 +843,13 @@ function submitIntervention (): void {
 }
 
 watch(() => props.autoOpenCreate && !props.goal, active => {
-  if (active) void nextTick(() => composer.value?.focus())
+  if (active) void nextTick(() => composer.value?.focus(fresh.value ? props.creationSeed : undefined))
 }, { immediate: true })
 </script>
 
 <template>
   <section ref="root" class="bot-desk" @keydown.esc="closeDrawer">
-    <header class="desk-bar" :inert="drawerOpen">
+    <header class="desk-bar" :inert="drawerOpen && !teamRequest">
       <div class="bot-badge" aria-hidden="true"><UiIcon name="bot" /></div>
       <UiInput v-if="editingTitle && goal" as-child>
         <input ref="titleField" v-model="titleDraft" class="rename" :aria-label="t('chatUi.editGoalTitle')"
@@ -846,6 +903,12 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
             </UiPopoverContent>
           </UiPopover>
           <span class="separator"></span>
+          <slot name="inbox" />
+          <UiButton v-if="goal.teamEnabled || teamRun" type="button" size="sm" :variant="teamRequest ? 'secondary' : 'ghost'"
+            data-bot-team :aria-expanded="!!teamRequest" :aria-label="t('team.botBoard')" :title="t('team.botBoard') + ' · ' + teamLabel"
+            @click="teamRequest ? closeTeam() : showTeam()">
+            <Network class="size-4" /><span>{{ teamLabel }}</span>
+          </UiButton>
           <UiButton type="button" size="sm" :variant="workspaceOpen ? 'secondary' : 'ghost'" data-bot-workspace :aria-expanded="workspaceOpen"
             :title="t('chatUi.bot.preferences.workspace')" :aria-label="t('chatUi.bot.preferences.workspace')" @click="toggleWorkspace">
             <UiIcon name="folder-open" /><span>{{ t('chatUi.bot.preferences.workspace') }}</span>
@@ -888,6 +951,26 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
                 <b>{{ t('chatUi.botDesk.answer') }}</b><UiIcon name="chevron-right" />
               </UiButton>
             </template>
+          </div>
+          <div v-if="teamRun && !teamRequest && view === 'chat'" class="bot-team-line column">
+            <UiButton type="button" variant="ghost" size="sm" :title="teamRun.label" data-bot-roster @click="showTeam()">
+              <Network />{{ t('team.roster') }}
+              <span v-if="teamSummary?.members">{{ t('team.boardMembers', { n: teamSummary.members }) }}</span>
+              <span v-if="teamSummary?.running">{{ t('team.inProgress', { n: teamSummary.running }) }}</span>
+              <span v-if="teamSummary?.queued">{{ t('team.queued', { n: teamSummary.queued }) }}</span>
+              <span v-if="teamSummary?.quiet">{{ t('team.quietCount', { n: teamSummary.quiet }) }}</span>
+              <span v-if="teamSummary?.attention" class="attention">{{ t('team.attention', { n: teamSummary.attention }) }}</span>
+              <span v-else-if="teamRun.status !== 'live'">{{ t('team.' + teamRun.status) }}</span>
+            </UiButton>
+            <UiButton type="button" variant="ghost" size="sm" data-bot-office :aria-label="t('team.office')" @click="showTeam(teamRun.rootId, 'office')">
+              <Building2 /><span>{{ t('team.office') }}</span>
+            </UiButton>
+            <UiButton type="button" variant="ghost" size="sm" :aria-label="t('team.timeline')" @click="showTeam(teamRun.rootId, 'timeline')">
+              <ChartGantt /><span>{{ t('team.timeline') }}</span>
+            </UiButton>
+            <UiButton type="button" variant="ghost" size="sm" :aria-label="t('team.deliveries')" @click="showTeam(teamRun.rootId, 'deliveries')">
+              <Files /><span>{{ t('team.deliveries') }}</span>
+            </UiButton>
           </div>
           <BotMetricProgress v-if="view === 'chat' && goal.metricTarget" class="column" :target="goal.metricTarget"
             :reading="goal.lastMetricReading" :runs="runs" :target-changed-at="goal.targetChangedAt" compact @details="view = 'activity'" />
@@ -939,6 +1022,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
         </div>
         <div v-else-if="!goal || view === 'chat'" ref="chatViewport" class="chat">
           <MessageList v-if="!goal || adjustMessages.length || pendingCount" ref="messageListRef" :messages="goal ? adjustMessages : createMessages"
+            @open-subagent="(id, _, page) => showTeam(subagentRoot(id) ?? id, page)" @open-subagents="showTeam()"
             :file-preview="filePreview" :is-loading="busy" assistant-icon="svg:bot" :assistant-name="goal?.title || 'Bot'"
             @open-link="emit('open-link', $event)" @open-file-path="follow">
             <template #followup>
@@ -1014,7 +1098,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
         </div>
         <div v-if="error || capabilityError || composerError" class="failure column" role="alert">{{ error || capabilityError || composerError }}</div>
         <div class="compose-area column" :class="{ 'automation-footer': view === 'automation' }">
-          <div v-if="!activeDialog" ref="attention" class="attention-float">
+          <div v-if="!activeDialog && !(compact && teamRequest)" ref="attention" class="attention-float">
             <slot name="attention" />
           </div>
           <BotComposer v-show="view !== 'automation' || streaming" ref="composer" :key="goal?.id" :draft-key="goal?.id" :busy="busy || loading" :streaming="streaming" :saving="!!pendingEdits" :creation-prompt="creationPrompt"
@@ -1044,7 +1128,17 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
         </div>
       </main>
 
-      <div v-if="goal && drawerOpen" class="scrim" aria-hidden="true" @click="closeDrawer"></div>
+      <div v-if="goal && drawerOpen" class="scrim" aria-hidden="true" @click="closeDrawer()"></div>
+      <aside v-if="goal && teamRequest" ref="rail" :key="'team-' + goal.id" class="team-rail" :class="{ drawer: compact }" tabindex="-1" :aria-label="t('team.botSwitch')">
+        <BotTeamRail v-if="teamRun" :request="teamRequest" @settings="settingsOpen = true" @close="closeTeam" />
+        <div v-else class="bot-team-ready">
+          <Network class="size-6" /><strong>{{ t('team.botReady') }}</strong>
+          <p>{{ t('team.botReadyHint') }}</p>
+          <UiButton size="sm" variant="outline" @click="settingsOpen = true">{{ t('team.botRunSettings') }}</UiButton>
+          <UiButton size="sm" variant="ghost" @click="closeTeam">{{ t('team.botClose') }}</UiButton>
+        </div>
+        <div v-if="compact && !activeDialog" class="rail-attention"><slot name="attention" /></div>
+      </aside>
       <aside v-if="goal && workspaceOpen" ref="rail" :key="'files-' + goal.id" class="files" :class="{ drawer: compact }" tabindex="-1" :aria-label="t('chatUi.bot.preferences.workspace')">
         <BotWorkspace :goal="goal" :projects="projects" :runs="runs" :turns="conversations"
           @report="openRun" @open-link="emit('open-link', $event)" @history="openHistory('runs')" @close="toggleWorkspace" />
@@ -1175,6 +1269,12 @@ aside { flex: 0 0 clamp(270px, 29cqw, 316px); min-width: 0; overflow: auto; bord
 aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-index: 4; background: var(--app-chat-canvas); box-shadow: var(--app-shadow); }
 aside.files { flex-basis: clamp(308px, 35cqw, 420px); overflow: hidden; }
 aside.files.drawer { width: min(388px, 96%); }
+aside.team-rail { display:flex; flex-direction:column; flex-basis:min(732px,60cqw); min-height:0; overflow:hidden; }
+aside.team-rail.drawer { width:min(100%, 732px); }
+.rail-attention { min-width:0; max-height:50%; overflow:auto; }
+.bot-team-ready { display:grid; gap:10px; flex:1; align-content:center; justify-items:center; text-align:center; padding:24px; color:var(--ui-muted); }
+.bot-team-ready strong { color:var(--ui-ink); }
+[data-bot-team] { color:var(--ui-accent-ink); }
 .drawer-head { position: sticky; top: 0; justify-content: space-between; padding: 8px 12px 8px 18px; border-bottom: 1px solid var(--app-border); z-index: 1; background: var(--app-chat-canvas); }
 .scrim { position: absolute; inset: 0; z-index: 3; background: rgb(7 13 24 / 24%); }
 .column, .nav, .decisions { width: min(calc(100% - var(--gutter) * 2), 780px); margin-inline: auto; }
@@ -1210,6 +1310,13 @@ aside.files.drawer { width: min(388px, 96%); }
 .empty-chat h2, .welcome h2 { font-size: 18px; color: var(--app-text-strong); font-weight: 600; margin: 12px 0 8px; }
 .empty-chat p, .welcome p { line-height: 1.7; }
 .decisions, .failure { overflow: auto; max-height: 24vh; margin-block: 12px 0; border-radius: 12px; background: var(--app-warning-soft); }
+.bot-team-line { display:flex; align-items:center; flex-wrap:wrap; gap:2px; padding-top:6px; }
+.bot-team-line button { color:var(--ui-accent-ink); font-size:12px; gap:5px; padding-inline:7px; }
+.bot-team-line [data-bot-roster] { margin-right:auto; max-width:100%; min-width:0; flex-wrap:wrap; height:auto; min-height:31px; }
+.bot-team-line [data-bot-roster] span { color:var(--ui-muted); font-size:11.5px; }
+.bot-team-line [data-bot-roster] .attention { color:var(--app-warning-strong); }
+.bot-team-line button svg { width:14px; height:14px; }
+@container work (max-width:625px) { .bot-team-line button:not(:first-child) span { display:none; } }
 .focus-line { display: flex; align-items: center; gap: 14px; padding: 12px 0; }
 .focus-line button, .decision-log, .draft-toggle { color: var(--app-text-muted); font-size: 12px; gap: 6px; }
 .focus-text { min-width: 0; flex-shrink: 1; }
@@ -1285,6 +1392,13 @@ aside.files.drawer { width: min(388px, 96%); }
 .goal-question button { border: 1px solid var(--app-border-strong); white-space: normal; height: auto; max-width: 100%; }
 .goal-question input { border: 1px solid var(--app-border-strong); }
 .goal-question button.active { border-color: var(--app-accent-strong); color: var(--app-accent-strong); background: var(--app-accent-soft); }
+@container desk (max-width: 910px) {
+  .desk-actions:has([data-bot-team]) button { padding:0; width:31px; }
+  .desk-actions:has([data-bot-team]) button span { display:none; }
+  .desk-actions :deep(.team-inbox-toggle) { position:relative; width:30px; padding:0; }
+  .desk-actions :deep(.team-inbox-toggle span) { position:absolute; top:0; right:0; font-size:10px; line-height:12px;
+    border-radius:5px; padding:0 2px; background:var(--app-chat-canvas); }
+}
 @container desk (max-width: 720px) {
   .desk-bar { padding: 0 10px; min-height: 50px; gap: 7px; }
   .desk-actions { gap: 0; }

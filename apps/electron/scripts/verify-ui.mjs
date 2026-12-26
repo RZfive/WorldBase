@@ -6,7 +6,8 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
-import { verifyCommandDetails, verifyChatMarkdown, verifyLongHistory, verifyChatMemory, verifyFileOutput } from "./verify-chat-markdown.mjs";
+import { verifyToolActivity } from "../tests/ui/tool-activity.mjs";
+import { verifyChatMarkdown, verifyLongHistory, verifyChatMemory, verifyFileOutput } from "./verify-chat-markdown.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const require = createRequire(import.meta.url);
@@ -233,6 +234,11 @@ browserTests: try {
     const shot = await call('Page.captureScreenshot', { format: 'png' });
     await fs.writeFile('/tmp/worldbase-polish-' + name + '.png', Buffer.from(shot.data, 'base64'));
   };
+  if (process.argv.includes('--team')) {
+    const { verifyTeam } = await import('../tests/ui/team.mjs');
+    await verifyTeam({ port, call, evaluate, waitFor, clickElement, capturePolish });
+    break browserTests;
+  }
   if (process.argv.includes('--usage-settings')) {
     const { verifyUsageSettings } = await import('../tests/ui/usage-settings.mjs');
     await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
@@ -250,7 +256,8 @@ browserTests: try {
   if (process.argv.includes('--tool-activity')) {
     await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
     await waitFor('Boolean(window.__businessTest)');
-    await verifyCommandDetails({ call, evaluate, waitFor, clickElement, capturePolish });
+    await evaluate("window.__businessTest.polish('report-output')");
+    await verifyToolActivity({ call, evaluate, waitFor, clickElement, capturePolish });
     break browserTests;
   }
   const hoverElement = async (expression, scroll = true) => {
@@ -642,7 +649,9 @@ browserTests: try {
     if (motion === 'reduce') {
       assert.equal(await evaluate("document.querySelector('.task-panel').getAnimations({ subtree: true }).length"), 0);
     }
-    await waitFor("!document.querySelector('.task-panel .todo-float-enter-active')");
+    // On software-rendered frames the compositor can still be translating
+    // the card after Vue has removed its enter class. Test the settled bounds.
+    await waitFor(`!document.querySelector('.task-panel .todo-float-enter-active') && !${todoDetail}.getAnimations().length`);
     assert.deepEqual(await evaluate(`(() => {
       const style = getComputedStyle(${todoDetail});
       return [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius];
@@ -1033,11 +1042,18 @@ browserTests: try {
   await clickElement("document.querySelector('.gs-subagent-limit [data-stepper] button:last-child')");
   await waitFor("window.__businessWrites.at(-1)?.subagents?.maxParallel === 5");
   assert.deepEqual(await evaluate("window.__businessWrites.at(-1)"), { notifyOnTaskComplete:true, enableAiLogging:false, subagents:{ mode:'parallel', maxParallel:5 } });
+  await clickElement("document.querySelector('.gs-shared-limit [role=switch]')");
+  await waitFor("window.__businessWrites.at(-1)?.subagents?.sharedMaxParallel === 5");
+  await evaluate("(()=>{const el=document.querySelector('.gs-shared-limit input[type=number]'); el.value='36'; el.dispatchEvent(new Event('change',{bubbles:true}))})()");
+  await waitFor("window.__businessWrites.at(-1)?.subagents?.sharedMaxParallel === 36");
+  assert.equal(await evaluate("window.__businessWrites.at(-1).subagents.maxParallel"), 5);
   await captureSettings('parallel');
   await evaluate("document.querySelector('.settings-root').style.width = '430px'");
   await waitFor("document.querySelector('.settings-root.compact')");
   assert.ok(await evaluate("[...document.querySelectorAll('.gs-subagents,.gs-subagent-limit,.gs-detail')].every(el => el.scrollWidth <= el.clientWidth + 1)"));
   await captureSettings('parallel-compact');
+  await clickElement("document.querySelector('.gs-shared-limit [role=switch]')");
+  await waitFor("!('sharedMaxParallel' in window.__businessWrites.at(-1).subagents)");
   await evaluate("document.querySelector('.settings-root').style.removeProperty('width')");
   await waitFor("document.querySelector('.settings-root:not(.compact)')");
   await clickElement(modeTrigger);
@@ -3586,76 +3602,7 @@ browserTests: try {
   await clickElement(`${reportRow}.querySelector('.tool-group > .execution-summary')`);
   await waitFor(`${reportRow}.querySelector('.tool-group .execution-body') && ${reportOutput} === window.__reportOutput`);
   console.log('Chat output: streamed report, collapsed tools, clickable file and final summary passed');
-  await evaluate('window.__businessTest.toolActivity()');
-  const activity = "document.querySelector('[data-message-id=activity-message] .tool-group')";
-  const activityHeader = `${activity}?.querySelector(':scope > .execution-summary')`;
-  const failures = `${activity}.querySelector('.work-failures')`;
-  await waitFor(`${activity}?.matches('.running') && ${activityHeader}.textContent.includes('pnpm run build')`);
-  assert.equal(await evaluate("document.querySelectorAll('[data-message-id=activity-message] .tool-group, [data-message-id=activity-message] .message-export-bar').length"), 1);
-  await evaluate('window.__businessTest.failToolActivity()');
-  await waitFor(`${failures}?.textContent.includes('1 项失败')`);
-  assert.equal(await evaluate(`${activityHeader}.getAttribute('aria-expanded')`), 'false');
-  await clickElement(failures);
-  await waitFor(`${failures}.getAttribute('aria-pressed') === 'true' && ${activity}.querySelectorAll('.tool-run').length === 1`);
-  assert.equal(await evaluate(`${activity}.querySelector('.tool-run .execution-body')`), null);
-  await clickElement(`${activity}.querySelector('.tool-run.failed .execution-summary')`);
-  await waitFor(`${activity}.querySelector('.tool-failure')?.textContent.includes('Cannot find module')`);
-  await clickElement(failures);
-  await waitFor(`${activity}.querySelectorAll('.tool-run').length === 6 && ${activity}.querySelector('.tool-failure')`);
-  await clickElement(`${activity}.querySelector('.execution-file-link')`);
-  assert.equal(await evaluate('window.__businessTest.openedReportFile()'), 'app/components/disk-controls.tsx');
-  assert.equal(await evaluate(`${activity}.querySelectorAll('.tool-run.expanded').length`), 1);
-  await clickElement(activityHeader);
-  await waitFor(`${activityHeader}.getAttribute('aria-expanded') === 'false'`);
-  console.log('Tool activity: blank gaps, live failures, manual disclosure, failure filter and file links passed');
-  await verifyCommandDetails({ call, evaluate, waitFor, clickElement, capturePolish });
-  await evaluate("document.documentElement.dataset.theme = 'light'; window.__businessTest.mixedToolActivity()");
-  const mixed = "document.querySelector('[data-message-id=mixed-activity] .message-flow')";
-  const firstGroup = `${mixed}.querySelector('.tool-group')`;
-  const fileFilter = `${firstGroup}.querySelector('.work-files')`;
-  const errorFilter = `${firstGroup}.querySelector('.work-failures')`;
-  await waitFor(`${mixed}?.querySelector('h2')`);
-  assert.deepEqual(await evaluate(`Array.from(${mixed}.children, row => row.matches('.tool-group')
-    ? [row.querySelector('.execution-title').textContent.trim(), row.querySelector('.work-failures').textContent.trim(),
-       row.querySelector('.execution-summary').getAttribute('aria-expanded')]
-    : row.querySelector('h2, p')?.textContent)`), [
-    ['35 项操作', '3 项失败', 'false'], '补丁插错了位置，我重写这个文件。',
-    ['58 项操作', '11 项失败', 'false'], '任务小结',
-  ]);
-  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
-  for (const width of [840, 380, 325]) {
-    await call('Emulation.setDeviceMetricsOverride', { width, height: 430, deviceScaleFactor: 1, mobile: false });
-    await capturePolish('mixed-activity-' + width);
-    const overflow = await evaluate(`Array.from(${mixed}.querySelectorAll('.tool-batch, .execution-summary, .execution-title, .work-shortcuts, .work-failures'))
-      .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => [el.className, el.scrollWidth, el.clientWidth])`);
-    assert.deepEqual(overflow, [], 'mixed activity controls fit at ' + width + 'px');
-  }
-  await call('Emulation.setDeviceMetricsOverride', { width: 840, height: 510, deviceScaleFactor: 1, mobile: false });
-  await clickElement(fileFilter);
-  await waitFor(`${firstGroup}.querySelectorAll('.file-preview-row').length === 2 && !${firstGroup}.querySelector('.tool-run')`);
-  assert.equal(await evaluate(`${firstGroup}.querySelector('.file-preview-row:last-child .fp-meta').textContent`), '+3 -1');
-  await capturePolish('mixed-activity-files');
-  // Expansion and virtual list anchoring can move this row between the
-  // pointer down and up. Wait for the actual click target to settle.
-  const lastPreview = `${firstGroup}.querySelector('.file-preview-row:last-child')`;
-  await evaluate(`${lastPreview}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
-  await waitFor(`(async () => {
-    const row = ${lastPreview};
-    const before = row.getBoundingClientRect();
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const after = row.getBoundingClientRect();
-    return before.top === after.top && row.contains(document.elementFromPoint(after.x + after.width/2, after.y + after.height/2));
-  })()`);
-  await clickElement(lastPreview, false);
-  assert.equal(await evaluate('window.__businessTest.openedReportFile()'), '/src/app/print/page.tsx');
-  await clickElement(errorFilter);
-  await waitFor(`${firstGroup}.querySelectorAll('.tool-run.failed').length === 3 && !${firstGroup}.querySelector('.file-preview-row')`);
-  await clickElement(errorFilter);
-  await waitFor(`${firstGroup}.querySelectorAll('.tool-run').length === 35 && ${firstGroup}.querySelector('.tool-group-body.long-list')`);
-  await clickElement(`${firstGroup}.querySelector('.execution-summary')`);
-  await waitFor(`!${mixed}.querySelector('.execution-body')`);
-  await call('Emulation.clearDeviceMetricsOverride');
-  console.log('Mixed tool activity: one row per span, latest file links, separate failures and visible answers passed');
+  await verifyToolActivity({ call, evaluate, waitFor, clickElement, capturePolish });
   await evaluate("window.__businessTest.polish('local-worker-invite')");
   const inviteWorkerButton = "document.querySelector('.local-group-settings-drawer button[data-variant=default]')";
   await waitFor(`${inviteWorkerButton} && !${inviteWorkerButton}.disabled`);
@@ -5092,16 +5039,23 @@ browserTests: try {
   const codeOption = "[...document.querySelectorAll('.workspace-add-option')].find(button => button.textContent.trim() === '代码')";
   await waitFor(codeOption);
   await clickElement(codeOption, false);
-  await waitFor("document.querySelector('.code-preview')?.textContent.includes('initialPage')");
+  const choosePreview = "document.querySelector('.workspace-preview .preview-placeholder button')";
+  await waitFor(choosePreview);
+  assert.equal(await evaluate("!!document.querySelector('.workspace-preview .path-file, .code-preview')"), false);
   const openWorkspaceTree = async () => {
     const toggle = "document.querySelector('.workspace-body .tree-toggle')";
     if (await evaluate(`${toggle}.getAttribute('aria-expanded') === 'false'`)) await clickElement(toggle);
     await waitFor("document.querySelector('.workspace-tree:not([inert])')?.getAnimations().length === 0");
   };
   await openWorkspaceTree();
+  await clickElement("document.querySelector('.tree-item[title=\"src/index.ts\"]')");
+  await waitFor("document.querySelector('.code-preview')?.textContent.includes('initialPage')");
+  await openWorkspaceTree();
   await clickElement("document.querySelector('.tree-item[title*=virtualized]')");
   const codeLine = number => `document.querySelector('.code-line[data-line-number="${number}"]')`;
   await waitFor(`${codeLine(2)}?.querySelector('.hljs-keyword') && ${codeLine(2)}.textContent.includes('page1(')`);
+  // The virtual list measures its first viewport after highlighting line 2.
+  await waitFor(`${codeLine(10)}?.querySelector('.line-number') && ${codeLine(13)}?.querySelector('.line-number')`);
   await clickElement(`${codeLine(10)}.querySelector('.line-number')`, false);
   await waitFor(`${codeLine(10)}?.classList.contains('pending')`);
   await clickElement(`${codeLine(13)}.querySelector('.line-number')`, false);
@@ -5190,9 +5144,9 @@ browserTests: try {
   };
   await browseProjectCode('SwitchWAN');
   const projectPreview = "document.querySelector('.code-preview')?.textContent.includes('switchWanEnabled')";
-  await waitFor(projectPreview);
-  assert.deepEqual(await evaluate('window.__projectRequests'), { projects: ['switchwan'], reads: ['main.ts'], picks: 0 },
-    'opening a managed project goes directly to its source without opening the picker or reading the executable');
+  await waitFor(choosePreview);
+  assert.deepEqual(await evaluate('window.__projectRequests'), { projects: ['switchwan'], reads: [], picks: 0 },
+    'opening a managed project lists its files without reading one or opening the folder picker');
   await openWorkspaceTree();
   await clickElement("document.querySelector('.tree-item[title=switchwan]')");
   await waitFor("document.querySelector('.preview-error')?.textContent.includes('二进制文件')");
@@ -5212,6 +5166,13 @@ browserTests: try {
   await clickElement("document.querySelector('.workspace-other-folder')");
   await waitFor(`window.__projectRequests.picks === 1 && ${projectEntry}`);
   await clickElement(projectEntry);
+  await waitFor(choosePreview);
+  assert.deepEqual(await evaluate('window.__projectRequests.reads'), ['switchwan', 'main.ts'],
+    'reopening a closed folder tab waits for a new selection');
+  await clickElement(choosePreview);
+  await waitFor("document.activeElement.matches('.file-search-input')");
+  await openWorkspaceTree();
+  await clickElement("document.querySelector('.tree-item[title=\"main.ts\"]')");
   await waitFor(projectPreview);
   await browseProjectCode('Unavailable');
   await waitFor("window.__projectRequests.picks === 2 && document.querySelector('.workspace-empty .choose-folder-btn:not(:disabled)')");
@@ -5220,7 +5181,7 @@ browserTests: try {
     'a canceled picker in another project cannot expose the previous project files');
   await closeActiveTab();
   await waitFor("!document.querySelector('.chat-panel-workspace')");
-  console.log('Project code: project navigation, direct source preview, binary error recovery and missing-directory fallback passed');
+  console.log('Project code: project navigation, explicit source preview, binary error recovery and missing-directory fallback passed');
 
   await evaluate(`new Promise((resolve, reject) => {
     const root = document.querySelector('.app-root');

@@ -1,3 +1,10 @@
+import { taskToolDetails } from '../settings/task-tool-details.js'
+import { commandResult, resultStats } from '../ai-harness/tool-run-details.js'
+import { integer, record } from '../ai-harness/tool-run-fields.js'
+import { toolOutputFacts } from '../ai-harness/tool-run-output.js'
+import { commandStatusTools, commandTools } from '../../shared/tool-run-details.js'
+import { displayText } from '../../shared/tool-display-text.js'
+import { isComputerTool } from '../ai-harness/computer-use-presentation.js'
 import { pinnedMcpSkillIds } from '../../shared/skill-types.js'
 import crypto from 'node:crypto'
 import { type BrowserWindow } from 'electron'
@@ -51,6 +58,38 @@ interface ScheduledTaskExecutionContext {
 
 interface ScheduledTaskListOptions {
   includeHidden?: boolean
+}
+
+interface RustTaskProgress {
+  scheduleId: string
+  stage: string
+  toolName?: string
+  callId?: string
+  target?: string
+  metrics?: unknown
+}
+
+// Rust sends only a filename or identifier and scalar measurements. Keep the
+// bridge narrow even when reading messages from a different harness version.
+function nativeToolDetails ({ stage, callId, target, metrics }: RustTaskProgress, name: string) {
+  if (stage === 'tool_start') {
+    const command = commandTools.includes(name.toLowerCase()) || commandStatusTools.includes(name)
+    const summary = !command && typeof target === 'string' && /^[\p{L}\p{N} ._()-]{1,160}$/u.test(target) ? target : undefined
+    return taskToolDetails({ callId, summary })
+  }
+  const data = record(metrics)
+  if (!data) return taskToolDetails({ callId })
+  const values = Object.fromEntries(Object.entries(data)
+    .filter(([, value]) => typeof value === 'boolean' || Number.isSafeInteger(value)))
+  const command = commandResult(name, {
+    exitCode: values.exitCode ?? values.exit_code, timedOut: values.timedOut,
+    status: data.status, outputCapture: 'exit_code_only'
+  }, stage === 'tool_error')?.command
+  if (command || stage === 'tool_error') return taskToolDetails({ callId, command })
+  const output = toolOutputFacts(name, values)
+  const count = integer(values.itemCount)
+  if (count != null && !output.some(fact => fact.key === 'matches')) output.push({ key: 'items', value: count })
+  return taskToolDetails({ callId, output, stats: resultStats(name, values) })
 }
 
 const MAX_REPORT_HISTORY = 200
@@ -761,7 +800,7 @@ export class ScheduledTaskService {
    * `scheduler.progress`). Upserts a running report so the UI (goal panel,
    * reports list) sees live tool activity exactly like Node-executed tasks.
    */
-  ingestRustProgress (payload: { scheduleId: string; stage: string; toolName?: string }): void {
+  ingestRustProgress (payload: RustTaskProgress): void {
     if (payload.scheduleId.startsWith('task_goal_')) return
     if (payload.stage !== 'tool_start' && payload.stage !== 'tool_end' && payload.stage !== 'tool_error') return
     const task = this.findTask(payload.scheduleId)
@@ -809,6 +848,7 @@ export class ScheduledTaskService {
       detail: toolName,
       kind: payload.stage === 'tool_start' ? 'tool_start' : 'tool_end',
       toolName,
+      tool: nativeToolDetails(payload, toolName),
       toolFailed: payload.stage === 'tool_error' || undefined
     }]
     updated.updatedAt = new Date().toISOString()
@@ -863,7 +903,8 @@ export class ScheduledTaskService {
       detail?: string,
       kind: ScheduledTaskProgressEntry['kind'] = 'progress',
       toolName?: string,
-      toolFailed?: boolean
+      toolFailed?: boolean,
+      tool?: ScheduledTaskProgressEntry['tool']
     ) => {
       if (executionSignal.aborted || this.runningTasks.get(taskId)?.reportId !== reportId) return
       const entry: ScheduledTaskProgressEntry = {
@@ -872,7 +913,8 @@ export class ScheduledTaskService {
         detail: detail || undefined,
         kind,
         toolName: toolName || undefined,
-        toolFailed: toolFailed || undefined
+        toolFailed: toolFailed || undefined,
+        tool
       }
       progress.push(entry)
       this.updateReport(reportId, (report) => {
@@ -1044,7 +1086,7 @@ export class ScheduledTaskService {
         }
         if (event.type === 'tool_start' && event.name) {
           activeToolNames.push(event.name)
-          appendProgress(t('mainDialog.scheduledTaskToolStartStage'), event.name, 'tool_start', event.name)
+          appendProgress(t('mainDialog.scheduledTaskToolStartStage'), event.name, 'tool_start', event.name, false, taskToolDetails(event))
         }
         if (event.type === 'tool_end' && event.name) {
           const activeIndex = activeToolNames.lastIndexOf(event.name)
@@ -1053,8 +1095,9 @@ export class ScheduledTaskService {
           }
           appendProgress(
             t(event.error !== undefined ? 'mainDialog.scheduledTaskFailedSummary' : 'mainDialog.scheduledTaskToolEndStage'),
-            (isBot && event.error ? toolErrorSummary(event.error) : event.error) || event.name,
-            'tool_end', event.name, event.error !== undefined
+            event.error ? displayText(toolErrorSummary(event.error))
+              : isComputerTool(event.name) && event.detail ? event.detail : event.name,
+            'tool_end', event.name, event.error !== undefined, taskToolDetails(event)
           )
         }
         if (event.type === 'done') {

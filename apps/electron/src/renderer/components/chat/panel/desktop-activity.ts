@@ -46,6 +46,7 @@ interface ChatActivitySource {
   goals: SidebarLongTermGoalItem[]
   conversations: SidebarConversationItem[]
   mentions: ReadonlySet<string>
+  teams?: import('../../../../shared/team.js').TeamActive[]
 }
 
 /** Project existing sidebar state without transferring messages, questions, commands or files. */
@@ -83,6 +84,12 @@ export function desktopChatRows (source: ChatActivitySource): DesktopActivity[] 
     const groupId = rawOnlineGroupId(item.groupId || '')
     if (groupId) add(item, 'group', groupId, item.updatedAt)
     else add(item, 'conversation', item.id, item.updatedAt)
+  }
+  for (const team of source.teams ?? []) {
+    const id = team.conversationId
+    const chat = source.conversations.find(item => item.id === id)
+    if (!chat) continue
+    rows.push({ target: { kind: 'conversation', id }, title: chat.title, running: true })
   }
   return mergeDesktopActivities(rows)
 }

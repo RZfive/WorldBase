@@ -5,9 +5,11 @@ import { Check, Copy, MessageSquarePlus, Quote, RotateCcw, Square } from '@lucid
 import UiButton from '../../ui/button/Button.vue'
 import ChatInput from '../../chat/layout/ChatInput.vue'
 import { subagentActive, type SubagentAction, type SubagentTask } from '../../../../shared/subagents.js'
+import { avatarState, executorName, quietWorker, teamStatus } from '../../../../shared/team.js'
 import { formatElapsedDuration } from '../../chat/message-utils'
 import { copyTextToClipboard } from '../../chat/export-utils'
 import { describeTool } from '../../chat/tool-labels'
+import { toolIcons } from '../../chat/tool-presentation'
 import ExecutionDisclosure from '../../chat/blocks/ExecutionDisclosure.vue'
 import MarkdownBody from '../../chat/blocks/MarkdownBody.vue'
 import type { ThreadState } from '../subagent-workspace'
@@ -20,6 +22,10 @@ const props = defineProps<{
   state: ThreadState
   now: number
   sessionId?: string
+  readOnly?: boolean
+  affected?: string[]
+  reviewer?: string
+  authorization?: string
 }>()
 const emit = defineEmits<{ addToContext: [text: string]; draftSubagentRetry: [text: string] }>()
 const { t } = useI18n()
@@ -34,8 +40,9 @@ onBeforeUnmount(() => {
 })
 
 const active = computed(() => subagentActive(props.task.status))
-const retryable = computed(() => (props.task.status === 'failed' || props.task.status === 'cancelled'))
-const controllable = computed(() => active.value && !!props.sessionId && !!window.electronAPI?.controlSubagent)
+const local = computed(() => !!props.task.assignment && props.task.assignment.executor !== 'worldbase')
+const retryable = computed(() => !props.readOnly && !props.task.assignment && (props.task.status === 'failed' || props.task.status === 'cancelled'))
+const controllable = computed(() => !props.readOnly && active.value && !!props.sessionId && !!window.electronAPI?.controlSubagent)
 const elapsed = computed(() => {
   const { elapsedMs, updatedAt } = props.task
   const ms = elapsedMs + (active.value ? Math.max(0, props.now - updatedAt) : 0)
@@ -53,6 +60,7 @@ const metrics = computed(() => {
   ].filter(Boolean).join(' · ')
 })
 function toolName (name: string) {
+  if (name === 'local_agent' && props.task.assignment) return executorName(props.task.assignment.executor)
   return describeTool({ name, id: '', status: 'running', progress: [] }, t).action
 }
 type StepStatus = 'running' | 'completed' | 'failed' | 'neutral'
@@ -67,11 +75,13 @@ interface ProcessStep {
   meta: string
   tool: string
   text: string
+  callId?: string
+  artifact?: string
+  exitCode?: number
+  hint?: string
 }
-const processIcons = { read: 'document', edit: 'pencil', run: 'code', search: 'search', web: 'globe', other: 'wrench' }
 const receivedTask = computed(() => props.task.prompt?.trim() || props.task.description)
-// Reuse the same collapsible call bar as the chat transcript. Durations come
-// from the elapsed timestamps captured on consecutive activity snapshots.
+// Pair starts and receipts by call id. Legacy events have no receipt.
 const processSteps = computed<ProcessStep[]>(() => {
   const items = props.task.activity
   const running = active.value
@@ -79,40 +89,40 @@ const processSteps = computed<ProcessStep[]>(() => {
   let lastToolIndex = -1
   items.forEach((item, index) => { if (item.kind === 'tool') lastToolIndex = index })
   return items.map((item, index) => {
-    // An instruction does not finish the tool that was already running; the
-    // final tool (and only that tool) reflects the task's active outcome.
-    const lastTool = index === lastToolIndex
-    const toolRunning = lastTool && running && props.task.tool === item.text
-    const nextAt = items.slice(index + 1).find(entry => entry.kind === 'tool')?.elapsedMs ??
-      (toolRunning ? total : props.task.elapsedMs)
-    const duration = Math.max(0, nextAt - item.elapsedMs)
+    const toolRunning = running && (item.state ? item.state === 'started' : index === lastToolIndex && props.task.tool === item.text)
+    const end = item.endMs ?? (toolRunning ? total : item.elapsedMs)
+    const duration = Math.max(0, end - item.elapsedMs)
     if (item.kind === 'instruction') {
       return {
         key: item.seq, kind: 'instruction', title: t('chatUi.subagents.instruction'), icon: 'message',
         detail: item.text, pathDetail: false, status: 'completed', meta: '', tool: '', text: item.text
       }
     }
-    const status: StepStatus = toolRunning ? 'running'
-      : lastTool && props.task.status === 'failed' ? 'failed'
-        : lastTool && props.task.status === 'cancelled' ? 'neutral'
-          : 'completed'
+    const status: StepStatus = toolRunning && !props.readOnly ? 'running'
+      : item.state === 'failed' ? 'failed'
+        : item.state === 'succeeded' ? 'completed' : 'neutral'
     const label = describeTool({
       name: item.text, id: '',
       status: status === 'running' ? 'running' : status === 'failed' ? 'failed' : 'completed',
       progress: [], summary: item.summary
     }, t)
     return {
-      key: item.seq, kind: 'tool', title: label.action,
-      icon: status === 'failed' ? 'alert' : processIcons[label.category],
+      key: item.seq, kind: 'tool', title: item.text === 'local_agent' ? toolName(item.text) : label.action,
+      icon: status === 'failed' ? 'alert' : toolIcons[label.category],
       detail: label.target, pathDetail: label.category === 'read' || label.category === 'edit',
       status, meta: duration >= 1000 ? formatElapsedDuration(duration / 1000, t) : '',
-      tool: item.text, text: item.text
+      hint: [
+        item.exitCode != null && t('team.exitCode', { n: item.exitCode }),
+        item.artifact !== label.target && item.artifact
+      ].filter(Boolean).join(' · '),
+      tool: item.text, text: item.text, callId: item.callId, exitCode: item.exitCode, artifact: item.artifact
     }
   })
 })
 const statusText = computed(() => {
-  if (stopping.value && active.value) return t('chatUi.subagents.stopping')
-  const status = t('chatUi.subagents.status.' + props.task.status)
+  if (!props.readOnly && stopping.value && active.value) return t('chatUi.subagents.stopping')
+  const status = t(teamStatus(props.task))
+  if (!props.readOnly && quietWorker(props.task, props.now)) return status + ' · ' + t('team.stale')
   return props.task.status === 'running' && props.task.tool ? status + ' · ' + toolName(props.task.tool) : status
 })
 
@@ -133,13 +143,14 @@ function toggleControl (type?: 'steer' | 'stop') {
   })
 }
 watch(() => props.task.seq, seq => {
+  if (props.readOnly) return
   const queued = pending.value
   if (queued && seq > queued.seq && props.task.activity.some(item =>
     item.kind === 'instruction' && item.seq > queued.seq && item.text === queued.text
   )) pending.value = undefined
 }, { immediate: true })
 watch(active, running => {
-  if (running) return
+  if (props.readOnly || running) return
   editing.value = undefined
   stopping.value = false
   error.value = ''
@@ -190,7 +201,7 @@ function retry () {
   <article ref="root" class="agent-thread" :data-status="task.status">
     <header class="thread-heading">
       <div class="thread-identity">
-        <SubagentAvatar :identity="identity" :status="task.status" size="lg" />
+        <SubagentAvatar :identity="identity" :status="readOnly ? undefined : avatarState(task, now)" size="lg" />
         <h3 class="task-title" tabindex="-1">
           <span class="thread-agent-name">{{ identity.name }}</span>
           <span class="thread-agent-desc">{{ task.description }}</span>
@@ -202,9 +213,9 @@ function retry () {
       </div>
     </header>
     <div class="task-details">
-      <p v-if="task.status === 'handoff' || (active && (!task.tool || task.status !== 'running'))" class="task-info">{{ t('chatUi.subagents.' + task.status + 'Detail') }}</p>
+      <p v-if="!task.phase && (task.status === 'handoff' || (active && (!task.tool || task.status !== 'running')))" class="task-info">{{ t('chatUi.subagents.' + task.status + 'Detail') }}</p>
       <div v-if="controllable && !editing" class="task-actions">
-        <UiButton v-if="task.status !== 'queued'" class="task-steer" variant="ghost" size="xs" type="button"
+        <UiButton v-if="!local && task.status !== 'queued'" class="task-steer" variant="ghost" size="xs" type="button"
           :aria-expanded="editing === 'steer'" :disabled="busy || !!pending || stopping"
           :aria-label="t('chatUi.subagents.steer') + ' · ' + task.description" :title="t('chatUi.subagents.steer')"
           @click="toggleControl('steer')"><MessageSquarePlus class="size-3.5" aria-hidden="true" />{{ t('chatUi.subagents.steer') }}</UiButton>
@@ -213,7 +224,7 @@ function retry () {
           :aria-label="t('chatUi.subagents.stop') + ' · ' + task.description" :title="t('chatUi.subagents.stop')"
           @click="toggleControl('stop')"><Square aria-hidden="true" />{{ t('chatUi.subagents.stop') }}</UiButton>
       </div>
-      <div v-if="editing === 'steer'" class="task-instruction" @keydown.esc.stop="!$event.isComposing && !$event.defaultPrevented && toggleControl()">
+      <div v-if="controllable && !local && editing === 'steer'" class="task-instruction" @keydown.esc.stop="!$event.isComposing && !$event.defaultPrevented && toggleControl()">
         <ChatInput ref="input" v-model="draft" embedded force-expanded :maxlength="16000"
           :disabled="busy || stopping" :send-disabled="!!pending || !controllable"
           :input-label="t('chatUi.subagents.steerHint')" :placeholder="t('chatUi.subagents.steerHint')"
@@ -223,18 +234,29 @@ function retry () {
           </template>
         </ChatInput>
       </div>
-      <div v-else-if="editing === 'stop'" class="task-confirm" @keydown.esc.stop.prevent="toggleControl()">
-        <span>{{ t('chatUi.subagents.stopPrompt') }}</span>
+      <div v-else-if="controllable && editing === 'stop'" class="task-confirm" @keydown.esc.stop.prevent="toggleControl()">
+        <span>{{ t('chatUi.subagents.stopPrompt') }}
+          <span v-if="affected?.length">{{ t('team.stopChildren', { names: affected.join(' · ') }) }}</span>
+        </span>
         <div class="task-buttons">
           <UiButton class="cancel-action" variant="ghost" size="xs" type="button" :disabled="busy" @click="toggleControl()">{{ t('common.cancel') }}</UiButton>
           <UiButton class="confirm-stop" variant="destructive" size="xs" type="button" :disabled="busy"
             @click="control({ type: 'stop' })">{{ t('chatUi.subagents.stop') }}</UiButton>
         </div>
       </div>
-      <p v-if="pending && active" class="task-note" role="status" :title="pending.text">{{ t('chatUi.subagents.pending') }}</p>
-      <p v-if="error" class="task-note task-error" role="alert">{{ error }}</p>
-      <p v-if="!active && (pending || draft.trim())" class="task-info">{{ t('chatUi.subagents.undelivered') }} {{ pending?.text || draft }}</p>
+      <p v-if="!readOnly && pending && active" class="task-note" role="status" :title="pending.text">{{ t('chatUi.subagents.pending') }}</p>
+      <p v-if="!readOnly && error" class="task-note task-error" role="alert">{{ error }}</p>
+      <p v-if="!readOnly && !active && (pending || draft.trim())" class="task-info">{{ t('chatUi.subagents.undelivered') }} {{ pending?.text || draft }}</p>
       <p v-if="task.status === 'failed' && task.error" class="task-error">{{ task.error }}</p>
+      <section v-if="task.assignment" class="task-section task-prompt">
+        <h4 class="task-section-title">{{ t('team.version', { n: task.assignment.attempt }) }} · {{ executorName(task.assignment.executor) }}<template v-if="authorization"> · {{ authorization }}</template></h4>
+        <p class="task-prompt-text"><b>{{ t('team.scope') }}</b>　{{ task.assignment.scope }}</p>
+        <p class="task-prompt-text"><b>{{ t('team.criteria') }}</b>　{{ task.assignment.acceptance }}</p>
+        <p v-if="task.assignment.materials?.length" class="task-prompt-text">{{ task.assignment.materials.join(' · ') }}</p>
+        <p v-if="task.assignment.review" class="task-prompt-text">
+          <b>{{ reviewer || 'WorldBase' }} · {{ t('team.' + task.assignment.review.decision) }}</b>　{{ task.assignment.review.evidence }}
+        </p>
+      </section>
       <section class="task-section task-prompt" role="region" :aria-label="t('chatUi.subagents.receivedTask')">
         <h4 class="task-section-title">{{ t('chatUi.subagents.receivedTask') }}</h4>
         <p class="task-prompt-text">{{ receivedTask }}</p>
@@ -245,10 +267,13 @@ function retry () {
         <div class="task-steps">
           <ExecutionDisclosure v-for="step in processSteps" :key="step.key" class="task-step"
             :data-kind="step.kind" :title="step.title" :icon="step.icon" :detail="step.detail"
-            :path-detail="step.pathDetail" :status="step.status" :meta="step.meta">
+            :path-detail="step.pathDetail" :hint="step.hint" :status="step.status" :meta="step.meta">
             <div v-if="step.kind === 'tool'" class="task-step-body">
               <div class="task-step-identity">
                 <code>{{ step.tool }}</code>
+                <code v-if="step.callId">{{ step.callId }}</code>
+                <span v-if="step.exitCode !== undefined">{{ t('team.exitCode', { n: step.exitCode }) }}</span>
+                <span v-if="step.artifact">{{ step.artifact }}</span>
                 <span v-if="step.detail" class="task-step-target">{{ step.detail }}</span>
               </div>
             </div>
@@ -263,7 +288,7 @@ function retry () {
         <UiButton v-if="task.result" variant="ghost" size="xs" type="button" @click="copyResult">
           <Check v-if="copied" aria-hidden="true" /><Copy v-else aria-hidden="true" />{{ t(copied ? 'chatUi.copied' : 'chatUi.copy') }}
         </UiButton>
-        <UiButton v-if="task.result" class="quote-result" variant="ghost" size="xs" type="button"
+        <UiButton v-if="task.result && !readOnly" class="quote-result" variant="ghost" size="xs" type="button"
           @click="emit('addToContext', task.description + '\n' + task.result)"><Quote aria-hidden="true" />{{ t('chatUi.addToContext') }}</UiButton>
         <UiButton v-if="retryable" class="retry-task" variant="ghost" size="xs"
           type="button" :title="t('chatUi.subagents.retryHint')" @click="retry">

@@ -7,8 +7,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use worldbase_core::dispatcher::{dispatch, ConnectionContext};
 use worldbase_core::Hub;
 use worldbase_memory::Store;
+use worldbase_protocol::method;
 use worldbase_protocol::types::{ApplicationSearchParams, Capabilities};
 
 const DEMO_PROJECT: &str = "proj_demo";
@@ -186,6 +188,22 @@ async fn scaffold_application_is_searchable_while_its_project_is_stopped() {
     );
 
     let caps = Capabilities::desktop();
+    let listing = dispatch(
+        &hub,
+        &ConnectionContext::new(caps.clone()),
+        method::APPLICATION_LIST,
+        json!({"availableOnly": true}),
+    )
+    .await
+    .expect("Bot action catalog");
+    let apps = listing["applications"].as_array().unwrap();
+    assert!(apps.iter().all(|app| app["appId"] != CONTROL_APP_ID));
+    let demo = apps.iter().find(|app| app["appId"] == DEMO_APP_ID).unwrap();
+    assert!(demo["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|cap| cap["capabilityId"] == "trending.list"));
     let params = ApplicationSearchParams {
         query: "trending".into(),
         ..Default::default()

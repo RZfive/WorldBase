@@ -16,7 +16,7 @@ export type ProgressEvent =
   | { type: 'todo_update'; items: Array<{ id: number; title: string; status: 'not-started' | 'in-progress' | 'completed' }> }
   | { type: 'file_preview_start'; filePath: string }
   | { type: 'file_preview_end'; filePath: string; lineCount?: number; added?: number; removed?: number }
-  | { type: 'web_search_result'; query: string; engine: string; results: Array<{ rank: number; title: string; url: string; snippet: string; source: string; published_at?: string }> }
+  | ({ type: 'web_search_result' } & import('../../../shared/web-search.js').WebSearchDetails)
   | { type: 'web_fetch_result'; query?: string; result: { url: string; final_url?: string; ok: boolean; status?: number; status_text?: string; content_type?: string; title?: string; description?: string; content: string; excerpt_strategy?: 'query_snippets' | 'leading_text'; query_snippets?: string[]; query_match_count?: number; truncated: boolean; fetched_at: string; error?: string } }
 
 export interface ProgressCallback {

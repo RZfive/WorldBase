@@ -214,6 +214,12 @@ const tabStatuses = computed(() => {
 
 function getTabDetail (tab: WorkspaceTabInstance): string {
   const progress = tab.kind === 'subagents' && taskProgress.value
+  if (progress && taskWorkspace?.displayed.value?.replay) return t('team.replay')
+  if (progress && progress.team) {
+    const { accepted, groups, attention, busy, waiting } = progress.team
+    return [t('team.total', { passed: accepted, groups }), busy && t('team.inProgress', { n: busy }),
+      waiting && t('team.waiting', { n: waiting }), attention && t('team.attention', { n: attention })].filter(Boolean).join(' · ')
+  }
   if (progress) return t('chatUi.subagents.headline.' + progress.status, progress.count[progress.status])
   const status = tabStatuses.value.get(tab.id)
   if (status) return t(status === 'waiting' ? 'chatUi.authReviewManual' : 'chatUi.runningShort')
@@ -694,8 +700,8 @@ watch(
               <svg v-else class="workspace-tab-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="getTabDefinition(tab)?.icon || ''"></svg>
               <span class="workspace-tab-label">{{ getTabLabel(tab) }}</span>
               <span v-if="tab.kind === 'subagents' && tab.id !== activeTabId && taskProgress?.active" class="workspace-task-count">
-                <span aria-hidden="true">{{ taskProgress.count.completed }}/{{ taskProgress.total }}</span>
-                <span class="sr-only">{{ getTabDetail(tab) }} · {{ t('chatUi.subagents.progress', { done: taskProgress.count.completed, total: taskProgress.total }) }}</span>
+                <span aria-hidden="true">{{ taskProgress.team?.accepted ?? taskProgress.count.completed }}/{{ taskProgress.team?.groups ?? taskProgress.total }}</span>
+                <span class="sr-only">{{ getTabDetail(tab) }}<template v-if="!taskProgress.team"> · {{ t('chatUi.subagents.progress', { done: taskProgress.count.completed, total: taskProgress.total }) }}</template></span>
               </span>
               <span v-else-if="tabStatuses.has(tab.id)" class="workspace-status" :class="tabStatuses.get(tab.id)"><span class="sr-only">{{ getTabDetail(tab) }}</span></span>
               <span v-if="isWorkspaceTabDirty(tab.id)" class="workspace-unsaved" :title="t('chatUi.sidebarWorkUnsaved')"><span class="sr-only">{{ t('chatUi.sidebarWorkUnsaved') }}</span></span>

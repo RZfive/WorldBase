@@ -1,0 +1,310 @@
+//! Real tool dispatch and replay, scripted provider and isolated host callbacks.
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use worldbase_core::{dispatcher::dispatch, ConnectionContext, Hub};
+use worldbase_protocol::{event::EventKind, types::Capabilities};
+use worldbase_providers::{
+    ChatOptions, ChunkStream, ContentBlock, LlmMessage, LlmRole, LlmTool, MockProvider, MockTurn,
+    Provider,
+};
+
+#[derive(Default)]
+struct Team {
+    cues: Mutex<Vec<String>>,
+}
+
+fn task(prompt: &str) -> Value {
+    json!({"description":prompt,"prompt":prompt,"scope":prompt,"acceptance":"same input yields a single delivery"})
+}
+
+#[async_trait::async_trait]
+impl Provider for Team {
+    fn name(&self) -> &str {
+        "team-script"
+    }
+    fn model(&self) -> &str {
+        "test"
+    }
+    async fn chat_stream(
+        &self,
+        system: Option<&str>,
+        messages: Vec<LlmMessage>,
+        tools: Vec<LlmTool>,
+        max_tokens: u32,
+        options: ChatOptions,
+    ) -> anyhow::Result<ChunkStream> {
+        let cue = messages
+            .iter()
+            .filter(|m| m.role == LlmRole::User)
+            .map(LlmMessage::text_view)
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        let corrected = messages.iter().any(|m| {
+            m.text_view()
+                .contains("Correction requested by the direct reviewer")
+        });
+        let nudged = messages
+            .iter()
+            .any(|m| m.text_view().contains("Team verification remains open"));
+        let invited = messages
+            .iter()
+            .any(|m| m.text_view().contains("No team assignment was recorded"));
+        let outputs = messages
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .filter_map(|b| match b {
+                ContentBlock::ToolResult { content, .. } => {
+                    serde_json::from_str::<Value>(content).ok()
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut calls = Vec::new();
+        let mut answer = String::new();
+        self.cues.lock().unwrap().push(if corrected {
+            format!("retry: {cue}")
+        } else {
+            cue.clone()
+        });
+        let last = outputs.last();
+        let action = if last.is_none() && cue == "four teams" {
+            Some(json!({"tasks":[task("lead 1"),task("lead 2"),task("lead 3"),task("solo")]}))
+        } else if last.is_none() && cue.starts_with("lead ") {
+            Some(json!({"tasks":[task(&format!("{cue} A")),task(&format!("{cue} B"))]}))
+                .filter(|_| cue.len() == 6)
+        } else if last.is_none() && matches!(cue.as_str(), "local" | "no grant" | "denied") {
+            Some(
+                json!({"tasks":[{"description":"check","prompt":"inspect this","scope":"sample","acceptance":"one delivery","materials":["demo.md"],"executor":"codex"}]}),
+            )
+        } else if last.is_none() && cue == "no review" {
+            Some(json!({"tasks":[task("solo")]}))
+        } else if last.is_none() && cue == "forgot claude" && invited {
+            Some(json!({"tasks":[{
+                "description":"calculate","prompt":"2+2","scope":"text only",
+                "acceptance":"one number","executor":"Claude Code"
+            }]}))
+        } else if cue != "no review"
+            && last.is_some_and(|v| v["results"].as_array().is_some_and(|rs| !rs.is_empty()))
+        {
+            let reviews = last.unwrap()["results"].as_array().unwrap().iter().map(|r| {
+                let decision = if r["status"]!="completed" {"unverified"}
+                    else if r["result"]=="two deliveries" {"retry"} else {"accept"};
+                json!({"task_id": r["task_id"], "decision":decision, "evidence":if decision=="retry" {"expected 1, observed 2"} else {"checked replay receipt"}})
+            }).collect::<Vec<_>>();
+            Some(json!({"reviews":reviews}))
+        } else {
+            None
+        };
+        if let Some(input) = action {
+            calls.push((
+                format!("batch-{}", outputs.len()),
+                "spawn_subagents".into(),
+                input,
+            ));
+        } else if cue == "no review" {
+            answer = "premature success".into();
+        } else if !outputs.is_empty() {
+            let status = if cue == "denied" {
+                "partial"
+            } else {
+                "completed"
+            };
+            calls.push((
+                "finish".into(),
+                "finish_task".into(),
+                json!({"status":status,"final_response":"reviewed work"}),
+            ));
+        } else if cue == "lead 1 A" && !corrected {
+            answer = "two deliveries".into();
+        } else {
+            answer = "one delivery".into();
+        }
+        if nudged {
+            self.cues.lock().unwrap().push("review nudge".into());
+        }
+        if invited {
+            self.cues.lock().unwrap().push("invite nudge".into());
+        }
+        MockProvider::new(
+            "test",
+            vec![MockTurn {
+                text: answer,
+                tool_calls: calls,
+                stream_in_chunks: true,
+            }],
+        )
+        .chat_stream(system, messages, tools, max_tokens, options)
+        .await
+    }
+}
+
+async fn scenario(text: &str, limit: u8) -> (Vec<Value>, Vec<String>, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(worldbase_memory::Store::open(&dir.path().join("team.sqlite")).unwrap());
+    let id = store.create_conversation("parent", None).unwrap().id;
+    let hub =
+        Hub::new_with_plugins_root(dir.path().into(), store, dir.path().join("plugins")).unwrap();
+    let provider = Arc::new(Team::default());
+    hub.set_custom_provider(provider.clone());
+    let mut caps = Capabilities::desktop();
+    caps.platform = "electron".into();
+    let ctx = ConnectionContext::new(caps);
+    let mut events = hub.event_tx.subscribe();
+    let root = dispatch(
+        &hub,
+        &ctx,
+        "chat.send",
+        json!({
+            "conversationId":id,"text":text, "subagents":{"mode":"team","maxParallel":limit},
+            "subagentExecutors":if text == "no grant" {vec![]}else if text.ends_with("claude") {vec!["claude"]} else {vec!["codex"]},
+            "subagentRequestedExecutors":if text.ends_with("claude") {vec!["claude"]}else if text=="denied" {vec!["codex"]} else {vec![]}
+        }),
+    )
+    .await
+    .unwrap()["streamId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut callbacks = Vec::new();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let frame = events.recv().await.unwrap();
+            match frame.kind {
+                EventKind::HostRequest {
+                    request_id,
+                    request_kind,
+                    payload,
+                } => {
+                    callbacks.push(request_kind.clone());
+                    let value = match request_kind.as_str() {
+                        "subagent.prepare" => {
+                            assert_eq!(payload["parent"], root);
+                            assert_eq!(payload["assignment"]["id"], frame.stream_id);
+                            json!({"approved":text!="denied","model":"local-test"})
+                        }
+                        "subagent.run" => {
+                            json!({"text":"one delivery","exitCode":0,"artifact":"demo.md"})
+                        }
+                        _ => panic!("unexpected host request {request_kind}"),
+                    };
+                    assert!(hub.host_respond(&request_id, value));
+                }
+                EventKind::Done { .. } if frame.stream_id == root => break,
+                EventKind::Error { message } => panic!("agent failed: {message}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let replay = dispatch(
+        &hub,
+        &ctx,
+        "chat.resume",
+        json!({"streamId":root,"afterSeq":-1}),
+    )
+    .await
+    .unwrap();
+    let cues = provider.cues.lock().unwrap().clone();
+    (
+        replay["events"].as_array().unwrap().clone(),
+        callbacks,
+        cues,
+    )
+}
+
+#[tokio::test]
+async fn four_teams_keep_their_lineage_review_and_retry_only_one_leaf() {
+    for limit in [1, 4] {
+        let (events, callbacks, cues) = scenario("four teams", limit).await;
+        assert!(callbacks.is_empty());
+        let mut decisions = HashMap::new();
+        let mut assignments = HashSet::new();
+        let mut calls = HashMap::new();
+        let root = events[0]["streamId"].as_str().unwrap();
+        for event in &events {
+            if event["kind"] != "subagent_update" {
+                continue;
+            }
+            let task = &event["task"];
+            let id = task["taskId"].as_str().unwrap();
+            let assignment = &task["assignment"];
+            assignments.insert(assignment["id"].as_str().unwrap());
+            assert_eq!(event["callId"], "batch-0");
+            if let Some(key) = task["step"]["callId"].as_str() {
+                calls
+                    .entry((id, key))
+                    .or_insert_with(Vec::new)
+                    .push(task["step"]["state"].as_str().unwrap());
+            }
+            if let Some(decision) = assignment["review"]["decision"].as_str() {
+                assert_eq!(
+                    assignment["review"]["reviewer"],
+                    task["parentTaskId"].as_str().unwrap_or(root)
+                );
+                assert!(decisions.insert(id, decision).is_none());
+            }
+        }
+        assert_eq!(assignments.len(), 10, "{cues:?}");
+        assert_eq!(decisions.len(), 11, "{cues:?}");
+        assert_eq!(decisions.values().filter(|&&v| v == "retry").count(), 1);
+        assert_eq!(decisions.values().filter(|&&v| v == "accept").count(), 10);
+        assert_eq!(
+            cues.iter()
+                .filter(|c| c.starts_with("retry:"))
+                .collect::<Vec<_>>(),
+            vec!["retry: lead 1 A"]
+        );
+        assert!(!calls.is_empty());
+        assert!(calls.values().all(|v| v == &["started", "succeeded"]));
+    }
+}
+
+#[tokio::test]
+async fn local_leaf_requires_selected_executor_and_explicit_package_approval() {
+    let (events, callbacks, _) = scenario("local", 1).await;
+    assert_eq!(callbacks, ["subagent.prepare", "subagent.run"]);
+    assert!(events
+        .iter()
+        .any(|e| e["task"]["step"]["artifact"] == "demo.md"));
+    assert!(events
+        .iter()
+        .any(|e| e["task"]["assignment"]["review"]["decision"] == "accept"));
+    let (events, callbacks, cues) = scenario("denied", 1).await;
+    assert!(!cues.contains(&"invite nudge".into()));
+    assert_eq!(callbacks, ["subagent.prepare"]);
+    assert!(events
+        .iter()
+        .any(|e| e["task"]["assignment"]["review"]["decision"] == "unverified"));
+    let (_, callbacks, _) = scenario("no grant", 1).await;
+    assert!(callbacks.is_empty());
+}
+
+#[tokio::test]
+async fn requested_claude_needs_an_actual_assignment_or_an_explicit_gap() {
+    let (events, callbacks, cues) = scenario("forgot claude", 1).await;
+    assert!(cues.contains(&"invite nudge".into()));
+    assert_eq!(callbacks, ["subagent.prepare", "subagent.run"]);
+    assert!(events.iter().any(|e| {
+        e["task"]["assignment"]["executor"] == "claude"
+            && e["task"]["assignment"]["review"]["decision"] == "accept"
+    }));
+    let (events, callbacks, cues) = scenario("ignored claude", 1).await;
+    assert!(cues.contains(&"invite nudge".into()));
+    assert!(callbacks.is_empty());
+    assert_eq!(events.last().unwrap()["stopReason"], "blocked");
+}
+
+#[tokio::test]
+async fn a_missing_review_cannot_turn_into_a_completed_report() {
+    let (events, _, cues) = scenario("no review", 1).await;
+    assert!(cues.contains(&"review nudge".into()));
+    assert_eq!(events.last().unwrap()["stopReason"], "blocked");
+    assert!(!events
+        .iter()
+        .any(|e| e["task"]["assignment"]["review"]["decision"] == "accept"));
+}

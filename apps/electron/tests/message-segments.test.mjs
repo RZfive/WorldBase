@@ -346,3 +346,51 @@ test('delegation cards render as standalone output and split surrounding work bu
     { output: ['b', 1] }
   ])
 })
+
+test('blocked web search survives the chat block round trip and counts as one failed step', async () => {
+  const { createWebSearchBlock } = await import('../src/renderer/components/chat/panel/message-blocks.ts')
+  const run = tool('web')
+  run.toolRun.name = 'web_search'
+  for (const access of ['blocked', 'degraded', undefined]) {
+    const block = createWebSearchBlock({ query: 'reference', engine: 'bing', results: [], access })
+    const restored = JSON.parse(JSON.stringify(block))
+    assert.equal(restored.access, access)
+    const summary = summarizeWork([{ block: run, blockIndex: 0 }, { block: restored, blockIndex: 1 }])
+    assert.equal(summary.total, 1)
+    assert.equal(summary.counts.failed, access === 'blocked' ? 1 : 0)
+    assert.equal(summary.visible[0].block.kind, 'web_search')
+  }
+})
+
+test('parallel native web results collapse only their own call and retain the source for every page', async () => {
+  const { webToolResultEvents } = await import('../src/main/ai-harness/rust-harness-engine.ts')
+  const { createWebSearchBlock, createWebFetchBlock } = await import('../src/renderer/components/chat/panel/message-blocks.ts')
+  function start (name, callId) {
+    const block = tool('wrapper-' + callId)
+    Object.assign(block.toolRun, { name, callId })
+    return block
+  }
+  const a = start('web_search', 'search-a')
+  const b = start('web_search', 'search-b')
+  const fetch = start('fetch_webpage', 'fetch')
+  const searchResult = callId => createWebSearchBlock(webToolResultEvents('web_search', { query: 'same', results: [] }, callId)[0])
+  const page = { url: 'https://example.test', content: 'ok', ok: true }
+  const pages = webToolResultEvents('fetch_webpage', { results: [page, { ...page, ok: false }] }, 'fetch')
+    .map(event => createWebFetchBlock(event.result, event.query, event.callId))
+  const blocks = [a, b, fetch, searchResult('search-b'), ...pages, searchResult('search-a')]
+  const restored = JSON.parse(JSON.stringify(blocks))
+  const summary = summarizeWork(buildRenderSegments(restored)[0].groupEntries)
+  assert.deepEqual(summary.visible.map(entry => entry.blockIndex), [3, 4, 5, 6])
+  assert.deepEqual(summary.visible.map(entry => entry.sourceRun?.id), ['wrapper-search-b', 'wrapper-fetch', 'wrapper-fetch', 'wrapper-search-a'])
+  assert.equal(summary.failures[0].sourceRun, restored[2].toolRun)
+  assert.deepEqual(summary.counts, { running: 0, completed: 3, failed: 1 })
+
+  // An orphan or a different kind must not consume the neighboring call.
+  for (const result of [searchResult('orphan'), { ...pages[0], callId: 'search-a' }]) {
+    const entries = buildRenderSegments([a, result])[0].groupEntries
+    assert.deepEqual(summarizeWork(entries).visible, entries)
+  }
+  a.toolRun.progress.push({ stage: 'diagnostic' })
+  const entries = buildRenderSegments([a, searchResult('search-a')])[0].groupEntries
+  assert.deepEqual(summarizeWork(entries).visible, entries)
+})

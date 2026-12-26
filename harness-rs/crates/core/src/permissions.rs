@@ -644,6 +644,51 @@ fn classify_command_args(args: &Value, workspace_root: Option<&Path>) -> SafetyL
     argv_classify_known(&executable, &arguments)
 }
 
+/// Redirect common non-interactive CLI launches back to managed delegation
+/// before dispatch. This is routing feedback, not a shell sandbox. Inspect
+/// command positions only, so printing/searching a command remains possible.
+pub(crate) fn launches_local_worker(tool: &str, args: &Value) -> bool {
+    if !is_command_tool(canonical_tool_name(tool)) {
+        return false;
+    }
+    let launches = |program: &str, argv: &[&str]| match normalize_program_name(program).as_str() {
+        "claude" => argv.iter().any(|arg| matches!(*arg, "-p" | "--print")),
+        "codex" => argv
+            .iter()
+            .any(|arg| matches!(*arg, "exec" | "e" | "review")),
+        "opencode" => argv.contains(&"run"),
+        _ => false,
+    };
+    if let Some(command) = args.get("command").and_then(Value::as_str) {
+        return split_shell_segments(command).iter().any(|segment| {
+            let mut words = segment
+                .split_whitespace()
+                .map(|word| word.trim_matches(['\'', '"']));
+            while let Some(program) = words.next() {
+                match program {
+                    "do" | "then" | "else" | "exec" | "env" | "command" | "nohup" | "time" => {
+                        continue
+                    }
+                    "timeout" | "gtimeout" => {
+                        words.next();
+                        continue;
+                    }
+                    _ if program.contains('=') => continue,
+                    _ => return launches(program, &words.collect::<Vec<_>>()),
+                }
+            }
+            false
+        });
+    }
+    let argv = args["args"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    launches(args["program"].as_str().unwrap_or(""), &argv)
+}
+
 fn normalize_program_name(program: &str) -> String {
     // `Path::file_name` only treats the host platform's separator as a path
     // boundary. The desktop bridge can send a Windows argv while the Rust
@@ -1892,6 +1937,34 @@ mod tests {
         ));
         // Without a selected root the classifier alone decides.
         assert!(!command_cwd_outside_root(&json!({ "cwd": "/etc" }), None));
+    }
+
+    #[test]
+    fn managed_cli_launches_do_not_hide_in_the_shell() {
+        use super::launches_local_worker;
+        let shell = |command| {
+            launches_local_worker(
+                "run_shell_command",
+                &serde_json::json!({ "command": command }),
+            )
+        };
+        assert!(shell("timeout 90 claude -p 'calculate'"));
+        assert!(shell("cd src && /usr/local/bin/claude --print 'read'"));
+        assert!(shell("echo go | env LANG=en codex exec 'read'"));
+        assert!(shell("opencode run foo"));
+        assert!(launches_local_worker(
+            "execute_command",
+            &serde_json::json!({
+                "program": "C:\\bin\\claude.exe", "args": ["-p", "task"]
+            })
+        ));
+        assert!(!shell("which claude && claude --version"));
+        assert!(!shell("echo 'claude -p' && rg 'codex exec' src"));
+        assert!(!shell("cargo test"));
+        assert!(!launches_local_worker(
+            "write_workspace_file",
+            &serde_json::json!({"command":"claude -p task"})
+        ));
     }
 
     #[test]

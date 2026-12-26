@@ -16,6 +16,8 @@ tokio = { workspace = true }
 tokio-util = { workspace = true }
 futures = { workspace = true }
 regex = { workspace = true }
+roxmltree = "0.20"
+tl = "0.7.8"
 chrono = { workspace = true }
 uuid = { workspace = true }
 sha1 = { workspace = true }
@@ -52,4 +54,5 @@ rquickjs = { version = "0.15.0", features = ["bindgen"] }
 libc = "0.2"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }

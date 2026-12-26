@@ -1233,6 +1233,27 @@ mod tests {
     }
 
     #[test]
+    fn readback_fingerprints_cannot_move_to_another_folder_or_conversation() {
+        let (dir, _hub, mut services) = fixture();
+        let digest = identity(&services, "report", "ready").unwrap();
+        assert_ne!(identity(&services, "report", "ready\n"), Some(digest));
+        assert_ne!(identity(&services, "other", "ready"), Some(digest));
+        services.conversation_id = Some("other".into());
+        assert_ne!(identity(&services, "report", "ready"), Some(digest));
+        services.conversation_id = Some("main".into());
+        let folder = services.folder_workspace.as_mut().unwrap();
+        folder.primary = dir.path().join("later");
+        assert_ne!(identity(&services, "report", "ready"), Some(digest));
+        services
+            .folder_workspace
+            .as_mut()
+            .unwrap()
+            .additional
+            .push(dir.path().to_owned());
+        assert_eq!(identity(&services, "report", "ready"), None);
+    }
+
+    #[test]
     fn match_complete_ids_only_and_reject_bad_line_metadata() {
         assert!(exact_id("从 A-0020 提取", "A-0020"));
         assert!(!exact_id("取A-00200", "A-0020"));
@@ -1242,6 +1263,11 @@ mod tests {
             decode("foo", &valid.to_string(), false).unwrap().original,
             "x\ny\n"
         );
+        let mut empty = json!({"file_path":"foo","content":"(This file exists but is empty - 0 lines.)",
+            "start_line":0,"end_line":0,"total_lines":0,"total_chars":0,"truncated":false,"has_more":false});
+        assert_eq!(read_text("foo", &empty.to_string()).as_deref(), Some(""));
+        empty["total_chars"] = json!(1);
+        assert_eq!(read_text("foo", &empty.to_string()), None);
         for (field, value) in [
             ("truncated", json!(true)),
             ("has_more", json!(true)),

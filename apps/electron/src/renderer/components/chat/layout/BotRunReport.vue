@@ -13,6 +13,7 @@ import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import MarkdownBody from '../blocks/MarkdownBody.vue'
 import BotFileText from './BotFileText.vue'
+import BotToolRun from './BotToolRun.vue'
 import BotOutputFiles from './BotOutputFiles.vue'
 import BotMetricProgress from './BotMetricProgress.vue'
 import MermaidDiagram from '../media/MermaidDiagram.vue'
@@ -20,13 +21,12 @@ import MermaidPreviewDialog from '../media/MermaidPreviewDialog.vue'
 import { splitMarkdownWithMermaid } from '../mermaid'
 import { formatElapsedDuration } from '../message-utils'
 import { copyTextToClipboard, downloadDataUrlFile, downloadMarkdownFile, renderElementToPngDataUrl } from '../export-utils'
-import { botAgentName, useBotActionLabel } from '../panel/bot-display'
+import { describeRun, toolProgress } from '../tool-presentation'
 import { botRunStopped, layoutReportText, reportContent } from '../panel/bot-report'
 
 const props = defineProps<{ run: LongTermGoalRun; botTitle: string; review?: LongTermGoalDailyReview; canPause?: boolean }>()
 const emit = defineEmits<{ close: []; pause: []; openLink: [url: string]; openFilePath: [path: string] }>()
 const { t, locale } = useI18n()
-const actionLabel = useBotActionLabel()
 const capture = ref<HTMLElement>()
 const trace = ref<HTMLElement>()
 const scroller = ref<HTMLElement>()
@@ -64,8 +64,15 @@ const content = computed(() => reportContent(props.run))
 const prose = computed(() => layoutReportText(content.value))
 const segments = computed(() => splitMarkdownWithMermaid(prose.value.body))
 const tools = computed(() => props.run.toolRuns || [])
+const latest = computed(() => {
+  const tool = tools.value.findLast(step => step.status === 'running') || tools.value.at(-1)
+  if (!tool) return ''
+  const { action, target, hint } = describeRun(tool, t)
+  return [action, target, hint].filter(Boolean).join(' · ')
+})
 const progress = computed(() => (props.run.progress || []).filter(item =>
-  item.kind !== 'thinking' && (!tools.value.length || !['tool_start', 'tool_end'].includes(item.kind || ''))))
+  item.kind !== 'thinking' && (!tools.value.length || !['tool_start', 'tool_end'].includes(item.kind || '')))
+  .map(item => ({ ...item, ...toolProgress(item, t) })))
 const hasTrace = computed(() => tools.value.length || progress.value.length || props.run.thinkingText?.trim())
 const expanded = ref(live.value)
 
@@ -212,18 +219,7 @@ async function exportResult (id: Action) {
               </article>
               <section v-if="hasTrace" v-show="expanded" :id="traceId" ref="trace" class="trace">
                 <div v-if="expanded" class="steps">
-                  <details v-for="tool in tools" :key="tool.id">
-                    <summary :class="tool.status">
-                      <UiIcon :name="tool.status === 'failed' ? 'error' : tool.status === 'running' ? 'refresh' : 'check'" />
-                      <span>{{ actionLabel(tool.name) }}</span>
-                      <small>{{ t(tool.status === 'failed' ? 'chatUi.botReport.failure' : tool.status === 'running' ? 'chatUi.toolStageRunning' : 'chatUi.longTermGoalCompleted') }}</small>
-                      <UiIcon name="chevron-right" class="arrow" />
-                    </summary>
-                    <div class="step-info">
-                      <code v-if="!tool.progress?.length || actionLabel(tool.name) !== tool.name">{{ tool.name }}</code>
-                      <p v-for="(step, index) in tool.progress" :key="index"><BotFileText :text="[botAgentName(step.stage), step.detail !== tool.name && step.detail].filter(Boolean).join(' · ')" /></p>
-                    </div>
-                  </details>
+                  <BotToolRun v-for="tool in tools" :key="tool.id" :tool="tool" :live="live" :outputs="run.outputFiles" />
                   <details v-if="progress.length">
                     <summary><UiIcon name="clipboard" />{{ t('chatUi.botReport.details') }}<UiIcon name="chevron-right" class="arrow" /></summary>
                     <div class="step-info">
@@ -244,7 +240,7 @@ async function exportResult (id: Action) {
                 :aria-controls="traceId" :aria-expanded="expanded" @click="toggleTrace">
                 <UiIcon name="list-tree" />{{ t('chatUi.botReport.trace') }}
                 <span v-if="tools.length" class="count">{{ tools.length }}</span>
-                <span v-if="live && tools.length" class="latest">{{ actionLabel(tools.at(-1)!.name) }}</span>
+                <span v-if="live && latest" class="latest">{{ latest }}</span>
                 <UiIcon name="chevron-right" class="arrow" />
               </UiButton>
               <div v-if="content && !live" class="exports">
@@ -326,14 +322,8 @@ details[open] .arrow { transform: rotate(90deg); }
 .steps { margin-block: 3px; }
 summary { list-style: none; cursor: pointer; padding: 7px 0 7px 2px; font-size: 13px; color: var(--app-text-soft); gap: 10px; }
 summary:hover { color: var(--app-text-strong); }
-summary span { overflow-wrap: anywhere; }
-summary small { font-size: 12px; color: var(--app-text-muted); white-space: nowrap; margin-left: auto; }
-summary small + .arrow { margin-left: 0; }
-.completed svg:first-child { color: var(--app-success); }
-.running svg:first-child { color: var(--app-accent-strong); }
-summary.failed > :first-child, summary.failed small, .failure { color: var(--app-danger); }
+.failure { color: var(--app-danger); }
 .step-info { background: var(--app-panel-subtle); white-space: pre-wrap; margin: 1px 0 7px 24px; padding: 10px; max-height: 32vh; overflow: auto; overflow-wrap: anywhere; font-size: 12px; line-height: 1.65; color: var(--app-text-soft); border-radius: 8px; user-select: text; }
-.step-info code { color: var(--app-text-muted); font-size: 11px; }
 .step-info p { margin: 3px 0; }
 footer { flex: none; padding: 9px calc(var(--inset) - 8px); gap: 4px; border-top: 1px solid var(--app-border); }
 .exports { display: flex; align-items: center; margin-left: auto; gap: 3px; position: relative; }

@@ -34,6 +34,7 @@ import { DocumentStore } from '../../src/main/document-workbench/document-store.
 import { MCPService, type MCPServerSnapshot, type MCPStateSnapshot } from '../../src/main/mcp/mcp-service.js'
 import { isBotTask, ScheduledTaskService } from '../../src/main/scheduler/scheduled-task-service.js'
 import { createBotCapabilities } from '../../src/main/long-term-goals/bot-capabilities.js'
+import type { BotCatalogApplication } from '../../src/main/long-term-goals/bot-applications.js'
 import { botWorkspaceId, isBotWorkspaceId } from '../../src/shared/bot-workspace.js'
 import { LongTermGoalService } from '../../src/main/long-term-goals/long-term-goal-service.js'
 import { enabledGenerationProviders, languageModels } from '../../src/shared/generation-models.js'
@@ -61,6 +62,7 @@ import { activeChatSessions, mainState } from './state.js'
 import { onRendererGone } from '../../src/main/renderer-lifetime.js'
 import { waitForToolAuthorization } from '../../src/main/ai-host/agent/tools/user-auth.js'
 import { controlDesktopBot, desktopTaskRows } from './task-link.js'
+import { answerTeamReview, teamReviewRows } from '../../src/main/teams/phone.js'
 import { TerminalManager } from './terminal/terminal-manager.js'
 import { handleTerminalAutomationRequest } from './terminal/terminal-automation.js'
 import { assertFolderWorkspaceRoot } from '../../src/main/folder-workspace/folder-workspace-fs.js'
@@ -1021,8 +1023,13 @@ function handleRustHostEvent (event: string, payload: unknown): void {
 }
 
 async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpcResult> {
-  if (request.requestKind === 'taskLink.list') return await desktopTaskRows(mainState)
-  if (request.requestKind === 'taskLink.command') return controlDesktopBot(mainState, request.payload)
+  if (request.requestKind === 'taskLink.list') {
+    const tasks = await desktopTaskRows(mainState)
+    return request.payload.shareTeam === true ? [...teamReviewRows(), ...tasks] : tasks
+  }
+  if (request.requestKind === 'taskLink.command') {
+    return request.payload.kind === 'team' ? answerTeamReview(request.payload) : controlDesktopBot(mainState, request.payload)
+  }
   // The LAN services in the harness ask through the same channel as the rest
   // of it. What they need is the main process's own, so it is answered here.
   if (isLanHostRequest(request.requestKind)) {
@@ -1321,7 +1328,10 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
     mainState.scheduledTaskService?.ingestRustProgress({
       scheduleId: String(request.payload.scheduleId || ''),
       stage: String(request.payload.stage || ''),
-      toolName: typeof request.payload.toolName === 'string' ? request.payload.toolName : undefined
+      toolName: optionalString(request.payload, 'toolName'),
+      callId: optionalString(request.payload, 'callId'),
+      target: optionalString(request.payload, 'target'),
+      metrics: request.payload.metrics
     })
     return { success: true }
   }
@@ -1940,6 +1950,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
   })
 
   mainState.longTermGoalService = new LongTermGoalService({
+    botTeams: () => mainState.botTeams,
     store: mainState.longTermGoalStore,
     resolveBotProjectRoot,
     userDataPath,
@@ -1958,6 +1969,10 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     resolveMemoryEmbedding: () => resolveMemoryEmbeddingRuntimeConfig(),
     prepareMemoryEmbedding: (texts, inspectOnly) =>
       mainState.rustHarness!.call('memory.prepareEmbedding', { texts, inspectOnly, includeIdentities: inspectOnly }),
+    listApplications: async () => {
+      const catalog = await mainState.rustHarness!.call<{ applications: BotCatalogApplication[] }>('application.list', { availableOnly: true })
+      return catalog.applications
+    },
     settingCatalog: {
       project: async () => {
         const result = await mainState.rustHarness!.call<Record<string, unknown>>('project.list', {})

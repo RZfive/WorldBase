@@ -1,4 +1,4 @@
-//! 网络工具：web_search（Bing、DuckDuckGo 与 GitHub）与 web_fetch（URL 抓取）。
+//! 网络工具：web_search（多源搜索）、web_fetch 与 fetch_webpage（公开网页抓取）。
 
 use super::{require_str, Tool, ToolServices};
 use anyhow::Result;
@@ -8,8 +8,14 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
 use std::sync::OnceLock;
+
+mod search;
+mod sources;
+mod target;
+#[cfg(test)]
+use target::is_private_ip;
+use target::{public_host, validate_public_target};
 
 const MAX_FETCH_URLS: usize = 5;
 const DEFAULT_FETCH_MAX_CHARS: usize = 12_000;
@@ -45,17 +51,6 @@ fn detect_search_locale(query: &str) -> SearchLocaleProfile {
     let sample = query.trim();
     if sample
         .chars()
-        .any(|character| ('\u{4e00}'..='\u{9fff}').contains(&character))
-    {
-        return SearchLocaleProfile {
-            bing_language: "zh-CN",
-            bing_country: "cn",
-            duckduckgo_region: "cn-zh",
-            accept_language: "zh-CN,zh;q=0.9,en;q=0.7",
-        };
-    }
-    if sample
-        .chars()
         .any(|character| ('\u{3040}'..='\u{30ff}').contains(&character))
     {
         return SearchLocaleProfile {
@@ -74,6 +69,17 @@ fn detect_search_locale(query: &str) -> SearchLocaleProfile {
             bing_country: "kr",
             duckduckgo_region: "kr-kr",
             accept_language: "ko-KR,ko;q=0.9,en;q=0.7",
+        };
+    }
+    if sample
+        .chars()
+        .any(|character| ('\u{4e00}'..='\u{9fff}').contains(&character))
+    {
+        return SearchLocaleProfile {
+            bing_language: "zh-CN",
+            bing_country: "cn",
+            duckduckgo_region: "cn-zh",
+            accept_language: "zh-CN,zh;q=0.9,en;q=0.7",
         };
     }
     if sample
@@ -124,9 +130,9 @@ pub fn strip_html(html: &str) -> String {
             hidden_tag = Some("script");
         } else if tag.starts_with("<style") {
             hidden_tag = Some("style");
-        } else if tag.starts_with("</script") && hidden_tag == Some("script") {
-            hidden_tag = None;
-        } else if tag.starts_with("</style") && hidden_tag == Some("style") {
+        } else if (tag.starts_with("</script") && hidden_tag == Some("script"))
+            || (tag.starts_with("</style") && hidden_tag == Some("style"))
+        {
             hidden_tag = None;
         }
         if hidden_tag.is_none() {
@@ -146,12 +152,18 @@ fn decode_html_entities(value: &str) -> String {
     while let Some(start) = rest.find('&') {
         decoded.push_str(&rest[..start]);
         let entity_start = start + 1;
-        let Some(relative_end) = rest[entity_start..].find(';') else {
-            decoded.push_str(&rest[start..]);
-            return decoded;
+        // Bound lookahead for input such as a long unescaped query string.
+        let Some(relative_end) = rest.as_bytes()[entity_start..]
+            .iter()
+            .take(13)
+            .position(|&b| b == b';')
+        else {
+            decoded.push('&');
+            rest = &rest[entity_start..];
+            continue;
         };
         let entity_end = entity_start + relative_end;
-        if entity_end.saturating_sub(entity_start) > 12 {
+        if rest[entity_start..entity_end].contains('&') {
             decoded.push('&');
             rest = &rest[entity_start..];
             continue;
@@ -191,6 +203,9 @@ pub struct WebSearchTool;
 enum SearchSource {
     Bing,
     DuckDuckGo,
+    So360,
+    YahooJp,
+    Brave,
     GitHub,
 }
 
@@ -200,14 +215,20 @@ impl SearchSource {
             Self::Bing => "bing",
             Self::DuckDuckGo => "duckduckgo",
             Self::GitHub => "github",
+            Self::So360 => "so360",
+            Self::YahooJp => "yahoo_jp",
+            Self::Brave => "brave",
         }
     }
 
     fn from_str(value: &str) -> Option<Self> {
-        match value {
+        match value.trim().to_ascii_lowercase().as_str() {
             "bing" => Some(Self::Bing),
             "duckduckgo" => Some(Self::DuckDuckGo),
             "github" => Some(Self::GitHub),
+            "so360" => Some(Self::So360),
+            "yahoo_jp" => Some(Self::YahooJp),
+            "brave" => Some(Self::Brave),
             _ => None,
         }
     }
@@ -229,27 +250,104 @@ struct SearchCandidate {
     item: SearchResultItem,
     search_engine: SearchSource,
     score: i32,
-    matched_terms: Vec<String>,
+    matched_terms: usize,
 }
 
 fn normalize_hostname(value: &str) -> String {
-    let normalized = value.trim().trim_end_matches('.').to_ascii_lowercase();
+    let normalized = value
+        .trim()
+        .trim_end_matches('.')
+        .trim_matches(['[', ']'])
+        .to_ascii_lowercase();
     normalized
         .strip_prefix("www.")
         .unwrap_or(&normalized)
         .to_string()
 }
 
-fn normalize_domain_filters(value: Option<&Value>) -> Vec<String> {
+fn domain_name(value: &str) -> Option<String> {
+    let raw = value
+        .trim()
+        .trim_start_matches("*.")
+        .trim_start_matches('.');
+    let url = if raw.contains("://") {
+        reqwest::Url::parse(raw)
+    } else {
+        reqwest::Url::parse(&format!("https://{raw}"))
+    }
+    .ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let host = normalize_hostname(url.host_str()?);
+    (!host.is_empty() && !host.contains('*')).then_some(host)
+}
+
+fn normalize_domain_filters(value: Option<&Value>) -> Result<Vec<String>> {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let values = value
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Expected an array of domains"))?;
     let mut seen = HashSet::new();
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(normalize_hostname)
-        .filter(|domain| !domain.is_empty() && seen.insert(domain.clone()))
-        .collect()
+    let mut domains = Vec::new();
+    for entry in values {
+        let domain = entry
+            .as_str()
+            .and_then(domain_name)
+            .ok_or_else(|| anyhow::anyhow!("Invalid search domain filter"))?;
+        if seen.insert(domain.clone()) {
+            domains.push(domain);
+        }
+    }
+    Ok(domains)
+}
+
+fn apply_site_operators(
+    query: &str,
+    allowed: &mut Vec<String>,
+    blocked: &mut Vec<String>,
+) -> Result<()> {
+    let mut sites = Vec::new();
+    for word in query.split_whitespace() {
+        let lower = word.trim_matches(['(', ')']).to_ascii_lowercase();
+        if let Some(domain) = lower.strip_prefix("site:").and_then(domain_name) {
+            if !sites.contains(&domain) {
+                sites.push(domain);
+            }
+        } else if let Some(domain) = lower.strip_prefix("-site:").and_then(domain_name) {
+            if !blocked.contains(&domain) {
+                blocked.push(domain);
+            }
+        }
+    }
+    if sites.is_empty() {
+        return Ok(());
+    }
+    if allowed.is_empty() {
+        *allowed = sites;
+        return Ok(());
+    }
+    let mut intersection = Vec::new();
+    for filter in allowed.iter() {
+        for site in &sites {
+            if matches_domain_filter(site, filter) {
+                intersection.push(site.clone());
+            } else if matches_domain_filter(filter, site) {
+                intersection.push(filter.clone());
+            }
+        }
+    }
+    anyhow::ensure!(
+        !intersection.is_empty(),
+        "Query site: does not match allowed_domains"
+    );
+    *allowed = intersection;
+    Ok(())
 }
 
 fn matches_domain_filter(hostname: &str, domain: &str) -> bool {
@@ -260,12 +358,35 @@ fn matches_domain_filter(hostname: &str, domain: &str) -> bool {
 
 fn is_technical_query(query: &str) -> bool {
     static TECH_QUERY: OnceLock<Regex> = OnceLock::new();
-    TECH_QUERY
-        .get_or_init(|| {
-            Regex::new(r"(?i)(\bmcp\b|model context protocol|github|repo|repository|package|sdk|api|docs?|documentation|server|protocol|typescript|javascript|node|python|java|go|rust|react|vue|release|changelog|library|tool)")
-                .expect("technical query regex")
-        })
-        .is_match(query)
+    TECH_QUERY.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[^a-z0-9])(?:mcp|model context protocol|github|repo|repository|package|sdk|api|docs?|documentation|server|protocol|typescript|javascript|node|python|java|go|golang|rust|react|vue|release|changelog|library|tool)(?:$|[^a-z0-9])|开源|代码仓库")
+            .expect("technical query regex")
+    }).is_match(query)
+}
+
+fn is_site_operator(word: &str) -> bool {
+    word.trim_start_matches(['(', '-'])
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("site:"))
+}
+
+const DOCUMENTATION_TERMS: &[&str] = &[
+    "official",
+    "docs",
+    "documentation",
+    "reference",
+    "官方",
+    "文档",
+    "官方文档",
+    "官网",
+    "官方网站",
+];
+
+fn asks_for_documentation(query: &str) -> bool {
+    query
+        .split_whitespace()
+        .filter(|w| !is_site_operator(w))
+        .any(|word| DOCUMENTATION_TERMS.iter().any(|term| word.contains(term)))
 }
 
 fn build_search_terms(query: &str) -> Vec<String> {
@@ -291,28 +412,67 @@ fn build_search_terms(query: &str) -> Vec<String> {
         "current",
         "official",
         "available",
+        "how",
+        "to",
+        "what",
+        "is",
+        "in",
+        "of",
+        "on",
+        "at",
+        "by",
+        "as",
+        "or",
+        "are",
+        "can",
+        "do",
+        "does",
+        "where",
+        "when",
     ];
-    let lower = query.trim().to_lowercase();
-    if lower.is_empty() {
-        return Vec::new();
-    }
-    if lower
-        .chars()
-        .any(|character| ('\u{4e00}'..='\u{9fff}').contains(&character))
-        && !lower.chars().any(char::is_whitespace)
-    {
-        return vec![lower];
-    }
+    static TOKENS: OnceLock<Regex> = OnceLock::new();
+    let tokens = TOKENS
+        .get_or_init(|| Regex::new(r"c\+\+|[cf]#|[\p{Han}]+|[\p{L}\p{N}--\p{Han}]+").unwrap());
+    let lower = query.to_lowercase();
     let mut terms = Vec::new();
-    for term in lower
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|term| term.chars().count() >= 2 && !STOP_WORDS.contains(term))
-    {
-        if !terms.iter().any(|known| known == term) {
-            terms.push(term.to_string());
+    let mut fallback_term = None;
+    for word in lower.split_whitespace().filter(|w| !is_site_operator(w)) {
+        for token in tokens.find_iter(word) {
+            let term = token.as_str();
+            fallback_term.get_or_insert(term);
+            // "Python 教程 — Python 文档" must not match "Python pathlib
+            // 官方文档" just because both are documentation about Python.
+            if term.chars().count() < 2
+                || STOP_WORDS.contains(&term)
+                || DOCUMENTATION_TERMS.contains(&term)
+            {
+                continue;
+            }
+            // Match unspaced Chinese across title and snippet, even if the two
+            // halves are separated or the provider highlighted part of a word.
+            let pieces = if term.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
+                term.chars()
+                    .take(24)
+                    .collect::<Vec<_>>()
+                    .windows(2)
+                    .map(|pair| pair.iter().collect::<String>())
+                    .collect::<Vec<_>>()
+            } else {
+                vec![term.to_owned()]
+            };
+            for piece in pieces {
+                if !terms.contains(&piece) {
+                    terms.push(piece);
+                }
+                if terms.len() >= 24 {
+                    return terms;
+                }
+            }
         }
-        if terms.len() == 12 {
-            break;
+    }
+    if terms.is_empty() {
+        if let Some(term) = fallback_term {
+            terms.push(term.to_owned());
         }
     }
     terms
@@ -338,27 +498,30 @@ fn build_search_query_variants(query: &str) -> Vec<String> {
     variants
 }
 
-fn resolve_search_sources(value: Option<&Value>, query: &str) -> Vec<SearchSource> {
+fn resolve_search_sources(value: Option<&Value>, query: &str) -> Result<(Vec<SearchSource>, bool)> {
     let mut sources = Vec::new();
-    if let Some(requested) = value.and_then(Value::as_array) {
-        for source in requested
-            .iter()
-            .filter_map(Value::as_str)
-            .filter_map(SearchSource::from_str)
-        {
+    if let Some(value) = value.filter(|v| !v.is_null()) {
+        let requested = value
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("Expected an array of web_search sources"))?;
+        for name in requested {
+            let source = name
+                .as_str()
+                .and_then(SearchSource::from_str)
+                .ok_or_else(|| anyhow::anyhow!("Unsupported web_search source"))?;
             if !sources.contains(&source) {
                 sources.push(source);
             }
         }
     }
     if !sources.is_empty() {
-        return sources;
+        return Ok((sources, false));
     }
     sources.extend([SearchSource::Bing, SearchSource::DuckDuckGo]);
     if is_technical_query(query) {
         sources.push(SearchSource::GitHub);
     }
-    sources
+    Ok((sources, true))
 }
 
 fn unwrap_duckduckgo_url(raw_href: &str) -> String {
@@ -368,31 +531,35 @@ fn unwrap_duckduckgo_url(raw_href: &str) -> String {
     }
     let absolute = if decoded.starts_with("//") {
         format!("https:{decoded}")
+    } else if decoded.starts_with("/l/") {
+        format!("https://duckduckgo.com{decoded}")
     } else {
         decoded
     };
-    let parsed = reqwest::Url::parse(&absolute)
-        .or_else(|_| reqwest::Url::parse(DUCKDUCKGO_SEARCH_ENDPOINT)?.join(&absolute));
+    let parsed = reqwest::Url::parse(&absolute);
     match parsed {
-        Ok(parsed) => parsed
-            .query_pairs()
-            .find(|(key, _)| key == "uddg")
-            .map(|(_, value)| value.into_owned())
-            .unwrap_or_else(|| parsed.to_string()),
-        Err(_) => absolute,
+        Ok(parsed)
+            if matches_domain_filter(parsed.host_str().unwrap_or_default(), "duckduckgo.com")
+                && parsed.path().starts_with("/l/") =>
+        {
+            parsed
+                .query_pairs()
+                .find(|(key, _)| key == "uddg")
+                .map(|(_, value)| value.into_owned())
+                .unwrap_or_default()
+        }
+        Ok(parsed) => parsed.to_string(),
+        Err(_) => String::new(),
     }
 }
 
-async fn validate_search_url(
+fn validate_search_url(
     raw_url: &str,
     allowed_domains: &[String],
     blocked_domains: &[String],
 ) -> Option<reqwest::Url> {
     let parsed = reqwest::Url::parse(raw_url).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
-    }
-    let hostname = parsed.host_str()?;
+    let hostname = public_host(&parsed).ok()?;
     if blocked_domains
         .iter()
         .any(|domain| matches_domain_filter(hostname, domain))
@@ -406,320 +573,44 @@ async fn validate_search_url(
     {
         return None;
     }
-    validate_public_target(&parsed).await.ok()?;
     Some(parsed)
 }
 
-fn extract_xml_tag(xml: &str, tag_name: &str) -> String {
-    let lower = xml.to_ascii_lowercase();
-    let opening = format!("<{tag_name}>");
-    let closing = format!("</{tag_name}>");
-    let Some(start) = lower.find(&opening) else {
-        return String::new();
+fn canonical_result_key(url: &str) -> String {
+    let Ok(mut parsed) = reqwest::Url::parse(url) else {
+        return url.to_string();
     };
-    let value_start = start + opening.len();
-    let Some(relative_end) = lower[value_start..].find(&closing) else {
-        return String::new();
-    };
-    let value = xml[value_start..value_start + relative_end]
-        .trim()
-        .strip_prefix("<![CDATA[")
-        .and_then(|value| value.strip_suffix("]]>"))
-        .unwrap_or_else(|| xml[value_start..value_start + relative_end].trim());
-    decode_html_entities(value)
+    parsed.set_fragment(None);
+    if let Some(query) = parsed.query() {
+        let kept = query
+            .split('&')
+            .filter(|pair| {
+                let key = pair
+                    .split('=')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                !key.starts_with("utm_") && !matches!(key.as_str(), "gclid" | "fbclid" | "msclkid")
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+        parsed.set_query((!kept.is_empty()).then_some(kept.as_str()));
+    }
+    parsed.into()
 }
 
-fn normalize_snippet(raw: &str) -> String {
-    strip_html(raw)
-}
-
-async fn search_bing(
-    client: &reqwest::Client,
-    query: &str,
-    limit: usize,
-    allowed_domains: &[String],
-    blocked_domains: &[String],
-) -> Result<Vec<SearchResultItem>> {
-    let locale = detect_search_locale(query);
-    let mut url = reqwest::Url::parse(BING_SEARCH_ENDPOINT)?;
-    url.query_pairs_mut()
-        .append_pair("format", "rss")
-        .append_pair("q", query)
-        .append_pair("cc", locale.bing_country)
-        .append_pair("setlang", locale.bing_language);
-    let mut response = client
-        .get(url)
-        .header(
-            reqwest::header::ACCEPT,
-            "application/rss+xml,application/xml,text/xml;q=0.9,text/plain;q=0.5,*/*;q=0.1",
-        )
-        .header(reqwest::header::ACCEPT_LANGUAGE, locale.accept_language)
-        .send()
-        .await?;
-    anyhow::ensure!(
-        response.status().is_success(),
-        "Bing search failed: HTTP {} {}",
-        response.status().as_u16(),
-        response.status().canonical_reason().unwrap_or_default()
-    );
-    let xml = String::from_utf8_lossy(&response_body_limited(&mut response).await?).into_owned();
-    let item_regex = Regex::new(r"(?is)<item>.*?</item>").expect("Bing item regex");
-    let mut results = Vec::new();
-    let mut seen = HashSet::new();
-    for item_match in item_regex
-        .find_iter(&xml)
-        .take(MAX_SEARCH_LIMIT * SEARCH_CANDIDATE_FACTOR)
-    {
-        let item = item_match.as_str();
-        let link = extract_xml_tag(item, "link");
-        let Some(parsed) = validate_search_url(&link, allowed_domains, blocked_domains).await
-        else {
-            continue;
-        };
-        let normalized_url = parsed.to_string();
-        if !seen.insert(normalized_url.clone()) {
-            continue;
-        }
-        let title = extract_xml_tag(item, "title");
-        let published_raw = extract_xml_tag(item, "pubdate");
-        let published_at = chrono::DateTime::parse_from_rfc2822(&published_raw)
-            .or_else(|_| chrono::DateTime::parse_from_rfc3339(&published_raw))
-            .ok()
-            .map(|value| value.to_rfc3339());
-        results.push(SearchResultItem {
-            rank: results.len() + 1,
-            title: if title.is_empty() {
-                normalized_url.clone()
-            } else {
-                title
-            },
-            url: normalized_url,
-            snippet: normalize_snippet(&extract_xml_tag(item, "description")),
-            source: normalize_hostname(parsed.host_str().unwrap_or_default()),
-            published_at,
-        });
-        if results.len() >= limit {
-            break;
-        }
+fn term_matches(text: &str, term: &str) -> bool {
+    // "go" should not match "google" or "ago" solely via a substring.
+    if term.len() > 2 || !term.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return text.contains(term);
     }
-    Ok(results)
-}
-
-async fn search_duckduckgo(
-    client: &reqwest::Client,
-    query: &str,
-    limit: usize,
-    allowed_domains: &[String],
-    blocked_domains: &[String],
-) -> Result<Vec<SearchResultItem>> {
-    let locale = detect_search_locale(query);
-    let mut url = reqwest::Url::parse(DUCKDUCKGO_SEARCH_ENDPOINT)?;
-    url.query_pairs_mut()
-        .append_pair("q", query)
-        .append_pair("kl", locale.duckduckgo_region);
-    let mut response = client
-        .get(url)
-        .header(
-            reqwest::header::ACCEPT,
-            "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-        )
-        .header(reqwest::header::ACCEPT_LANGUAGE, locale.accept_language)
-        .send()
-        .await?;
-    anyhow::ensure!(
-        response.status().is_success(),
-        "DuckDuckGo search failed: HTTP {} {}",
-        response.status().as_u16(),
-        response.status().canonical_reason().unwrap_or_default()
-    );
-    let html = String::from_utf8_lossy(&response_body_limited(&mut response).await?).into_owned();
-    let title_regex = Regex::new(r#"(?is)<a[^>]+class=["'][^"']*result__a[^"']*["'][^>]+href=["']([^"']+)["'][^>]*>(.*?)</a>"#)
-        .expect("DuckDuckGo title regex");
-    let snippet_regex = Regex::new(
-        r#"(?is)<(?:a|div)[^>]+class=["'][^"']*result__snippet[^"']*["'][^>]*>(.*?)</(?:a|div)>"#,
-    )
-    .expect("DuckDuckGo snippet regex");
-    let mut results = Vec::new();
-    let mut seen = HashSet::new();
-    for captures in title_regex
-        .captures_iter(&html)
-        .take(limit * SEARCH_CANDIDATE_FACTOR)
-    {
-        let Some(whole_match) = captures.get(0) else {
-            continue;
-        };
-        let resolved = unwrap_duckduckgo_url(
-            captures
-                .get(1)
-                .map(|value| value.as_str())
-                .unwrap_or_default(),
-        );
-        let Some(parsed) = validate_search_url(&resolved, allowed_domains, blocked_domains).await
-        else {
-            continue;
-        };
-        let normalized_url = parsed.to_string();
-        if !seen.insert(normalized_url.clone()) {
-            continue;
-        }
-        let snippet_end = (whole_match.start() + 2_500).min(html.len());
-        let snippet = html
-            .get(whole_match.start()..snippet_end)
-            .and_then(|window| snippet_regex.captures(window))
-            .and_then(|captures| captures.get(1))
-            .map(|value| normalize_snippet(value.as_str()))
-            .unwrap_or_default();
-        let title = normalize_snippet(
-            captures
-                .get(2)
-                .map(|value| value.as_str())
-                .unwrap_or_default(),
-        );
-        results.push(SearchResultItem {
-            rank: results.len() + 1,
-            title: if title.is_empty() {
-                normalized_url.clone()
-            } else {
-                title
-            },
-            url: normalized_url,
-            snippet,
-            source: normalize_hostname(parsed.host_str().unwrap_or_default()),
-            published_at: None,
-        });
-        if results.len() >= limit {
-            break;
-        }
-    }
-    Ok(results)
-}
-
-async fn search_github(
-    client: &reqwest::Client,
-    query: &str,
-    limit: usize,
-    allowed_domains: &[String],
-    blocked_domains: &[String],
-) -> Result<Vec<SearchResultItem>> {
-    let mut url = reqwest::Url::parse(GITHUB_REPOSITORY_SEARCH_ENDPOINT)?;
-    url.query_pairs_mut()
-        .append_pair("q", query)
-        .append_pair("sort", "stars")
-        .append_pair("order", "desc")
-        .append_pair(
-            "per_page",
-            &(limit * 2).min(MAX_SEARCH_LIMIT * 2).to_string(),
-        );
-    let mut response = client
-        .get(url)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .send()
-        .await?;
-    if matches!(response.status().as_u16(), 403 | 429) {
-        anyhow::bail!("GitHub repository search is temporarily rate-limited");
-    }
-    anyhow::ensure!(
-        response.status().is_success(),
-        "GitHub repository search failed: HTTP {} {}",
-        response.status().as_u16(),
-        response.status().canonical_reason().unwrap_or_default()
-    );
-    let payload: Value = serde_json::from_slice(&response_body_limited(&mut response).await?)?;
-    let mut results = Vec::new();
-    let mut seen = HashSet::new();
-    for item in payload
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let raw_url = item
-            .get("html_url")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let Some(parsed) = validate_search_url(raw_url, allowed_domains, blocked_domains).await
-        else {
-            continue;
-        };
-        let normalized_url = parsed.to_string();
-        if !seen.insert(normalized_url.clone()) {
-            continue;
-        }
-        let mut snippet_parts = Vec::new();
-        if let Some(description) = item
-            .get("description")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-        {
-            snippet_parts.push(description.trim().to_string());
-        }
-        if let Some(language) = item
-            .get("language")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-        {
-            snippet_parts.push(format!("Language: {}", language.trim()));
-        }
-        if let Some(stars) = item.get("stargazers_count").and_then(Value::as_u64) {
-            snippet_parts.push(format!("Stars: {stars}"));
-        }
-        if let Some(topics) = item.get("topics").and_then(Value::as_array) {
-            let topics = topics
-                .iter()
-                .filter_map(Value::as_str)
-                .take(6)
-                .collect::<Vec<_>>();
-            if !topics.is_empty() {
-                snippet_parts.push(format!("Topics: {}", topics.join(", ")));
-            }
-        }
-        results.push(SearchResultItem {
-            rank: results.len() + 1,
-            title: item
-                .get("full_name")
-                .and_then(Value::as_str)
-                .unwrap_or(&normalized_url)
-                .to_string(),
-            url: normalized_url,
-            snippet: snippet_parts.join(" · "),
-            source: normalize_hostname(parsed.host_str().unwrap_or_default()),
-            published_at: None,
-        });
-        if results.len() >= limit {
-            break;
-        }
-    }
-    Ok(results)
-}
-
-async fn search_by_source(
-    client: &reqwest::Client,
-    source: SearchSource,
-    query: &str,
-    limit: usize,
-    allowed_domains: &[String],
-    blocked_domains: &[String],
-) -> Result<Vec<SearchResultItem>> {
-    match source {
-        SearchSource::Bing => {
-            search_bing(client, query, limit, allowed_domains, blocked_domains).await
-        }
-        SearchSource::DuckDuckGo => {
-            search_duckduckgo(client, query, limit, allowed_domains, blocked_domains).await
-        }
-        SearchSource::GitHub => {
-            search_github(client, query, limit, allowed_domains, blocked_domains).await
-        }
-    }
-}
-
-fn source_priority(source: SearchSource, technical_query: bool) -> i32 {
-    match (technical_query, source) {
-        (true, SearchSource::GitHub) => 3,
-        (_, SearchSource::DuckDuckGo) => 2,
-        (_, SearchSource::Bing) => 1,
-        _ => 0,
-    }
+    text.match_indices(term).any(|(at, _)| {
+        let bytes = text.as_bytes();
+        (at == 0 || !bytes[at - 1].is_ascii_alphanumeric())
+            && !bytes
+                .get(at + term.len())
+                .is_some_and(u8::is_ascii_alphanumeric)
+    })
 }
 
 fn score_search_candidate(
@@ -727,14 +618,21 @@ fn score_search_candidate(
     query: &str,
     terms: &[String],
     technical_query: bool,
-) -> (i32, Vec<String>) {
+) -> (i32, usize) {
     let title = item.title.to_lowercase();
     let snippet = item.snippet.to_lowercase();
     let url = item.url.to_lowercase();
     let source = item.source.to_lowercase();
     let normalized_query = query.trim().to_lowercase();
-    let mut score = 0;
-    let mut matched_terms = Vec::new();
+    // Retain some provider ranking signal for official pages whose concise
+    // titles do not repeat the user's entire question.
+    let mut score = match item.rank {
+        1 => 10,
+        2 => 6,
+        3..=5 => 3,
+        _ => 0,
+    };
+    let mut matched_terms = 0;
     if !normalized_query.is_empty()
         && (title.contains(&normalized_query)
             || snippet.contains(&normalized_query)
@@ -742,16 +640,46 @@ fn score_search_candidate(
     {
         score += 14;
     }
-    for term in terms {
-        if title.contains(term) {
-            score += 7;
-            matched_terms.push(term.clone());
-        } else if url.contains(term) {
+    let locale = detect_search_locale(query).bing_language;
+    let result_locale = detect_search_locale(&format!("{title} {snippet}")).bing_language;
+    if locale != result_locale && result_locale != "en-US" {
+        score -= 18;
+    }
+    if locale == "zh-CN" {
+        if result_locale == "zh-CN" {
             score += 5;
-            matched_terms.push(term.clone());
-        } else if snippet.contains(term) {
+        }
+        let name = title
+            .split(['-', '|', '·'])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        if name.chars().count() >= 3 && normalized_query.starts_with(name) {
+            score += 12;
+        }
+        if source.ends_with(".edu.cn") || source.ends_with(".gov.cn") || title.contains("官方网站")
+        {
+            score += 10;
+        }
+    }
+    if asks_for_documentation(&normalized_query)
+        && (source.starts_with("docs.")
+            || source.starts_with("doc.")
+            || source.starts_with("developer.")
+            || url.contains("/docs/"))
+    {
+        score += 14;
+    }
+    for term in terms {
+        if term_matches(&title, term) {
+            score += 7;
+            matched_terms += 1;
+        } else if term_matches(&url, term) {
+            score += 5;
+            matched_terms += 1;
+        } else if term_matches(&snippet, term) {
             score += 4;
-            matched_terms.push(term.clone());
+            matched_terms += 1;
         }
     }
     const DOC_HINTS: &[&str] = &[
@@ -771,13 +699,14 @@ fn score_search_candidate(
         "openai",
         "anthropic",
     ];
-    if DOC_HINTS
-        .iter()
-        .any(|hint| source.contains(hint) || url.contains(hint) || title.contains(hint))
+    if technical_query
+        && DOC_HINTS
+            .iter()
+            .any(|hint| source.contains(hint) || url.contains(hint) || title.contains(hint))
     {
         score += 4;
     }
-    if technical_query && source == "github.com" {
+    if source == "github.com" && normalized_query.contains("github") {
         score += 5;
     }
     const LOW_SIGNAL_HINTS: &[&str] = &[
@@ -794,13 +723,12 @@ fn score_search_candidate(
         "certification",
         "account",
     ];
-    if LOW_SIGNAL_HINTS
-        .iter()
-        .any(|hint| title.contains(hint) || url.contains(hint))
-    {
+    if LOW_SIGNAL_HINTS.iter().any(|hint| {
+        !normalized_query.contains(hint) && (title.contains(hint) || url.contains(hint))
+    }) {
         score -= 8;
     }
-    if terms.len() >= 3 && matched_terms.len() <= 1 {
+    if terms.len() >= 3 && matched_terms <= 1 {
         score -= 6;
     }
     (score, matched_terms)
@@ -811,16 +739,11 @@ fn rerank_search_results(
     query: &str,
     limit: usize,
 ) -> Vec<SearchResultItem> {
-    let query_variants = build_search_query_variants(query);
-    let mut terms = Vec::new();
-    for term in query_variants
-        .iter()
-        .flat_map(|variant| build_search_terms(variant))
-    {
-        if !terms.contains(&term) {
-            terms.push(term);
-        }
-    }
+    let wants_docs = asks_for_documentation(&query.to_lowercase());
+    let variants = build_search_query_variants(query)
+        .into_iter()
+        .map(|variant| (build_search_terms(&variant), variant))
+        .collect::<Vec<_>>();
     let technical_query = is_technical_query(query);
     // Keep first-seen order while deduplicating. JavaScript's Map preserves
     // insertion order and its stable sort uses that order for complete ties;
@@ -828,11 +751,28 @@ fn rerank_search_results(
     let mut positions: HashMap<String, usize> = HashMap::new();
     let mut deduped: Vec<SearchCandidate> = Vec::new();
     for mut candidate in candidates {
-        let (score, matched_terms) =
-            score_search_candidate(&candidate.item, query, &terms, technical_query);
-        candidate.score = score + source_priority(candidate.search_engine, technical_query);
+        // Score each variant separately. An acronym alone can be a perfect
+        // match, while a generic word in its expansion is insufficient.
+        let Some((score, matched_terms)) = variants
+            .iter()
+            .filter_map(|(terms, variant)| {
+                let score =
+                    score_search_candidate(&candidate.item, variant, terms, technical_query);
+                let required = match terms.len() {
+                    0 => 0,
+                    1 => 1,
+                    2 if !wants_docs => 1,
+                    _ => 2,
+                };
+                (score.1 >= required).then_some(score)
+            })
+            .max()
+        else {
+            continue;
+        };
+        candidate.score = score;
         candidate.matched_terms = matched_terms;
-        let key = candidate.item.url.clone();
+        let key = canonical_result_key(&candidate.item.url);
         if let Some(index) = positions.get(&key).copied() {
             if candidate.score > deduped[index].score {
                 deduped[index] = candidate;
@@ -847,32 +787,35 @@ fn rerank_search_results(
         right
             .score
             .cmp(&left.score)
-            .then_with(|| right.matched_terms.len().cmp(&left.matched_terms.len()))
+            .then_with(|| right.matched_terms.cmp(&left.matched_terms))
             .then_with(|| left.item.rank.cmp(&right.item.rank))
+            .then_with(|| {
+                (left.search_engine == SearchSource::GitHub)
+                    .cmp(&(right.search_engine == SearchSource::GitHub))
+            })
     });
-    let normalized_query = query.trim().to_lowercase();
-    let mut ranked = all
-        .iter()
-        .filter(|candidate| {
-            candidate.score > 0
-                && (!candidate.matched_terms.is_empty()
-                    || candidate
-                        .item
-                        .title
-                        .to_lowercase()
-                        .contains(&normalized_query)
-                    || candidate
-                        .item
-                        .snippet
-                        .to_lowercase()
-                        .contains(&normalized_query))
-        })
-        .cloned()
-        .take(limit)
-        .collect::<Vec<_>>();
-    if ranked.is_empty() {
-        ranked = all.into_iter().take(limit).collect();
+    let mut ranked = Vec::new();
+    let mut deferred = Vec::new();
+    let mut per_host: HashMap<String, usize> = HashMap::new();
+    for candidate in all {
+        // Avoid filling the first page with mirrors from the same host. Keep
+        // them for site-restricted searches and when no alternatives exist.
+        let count = per_host.entry(candidate.item.source.clone()).or_default();
+        if *count >= 2 {
+            deferred.push(candidate);
+        } else {
+            *count += 1;
+            ranked.push(candidate);
+        }
+        if ranked.len() == limit {
+            break;
+        }
     }
+    ranked.extend(
+        deferred
+            .into_iter()
+            .take(limit.saturating_sub(ranked.len())),
+    );
     ranked
         .into_iter()
         .enumerate()
@@ -892,7 +835,7 @@ impl Tool for WebSearchTool {
         true
     }
     fn description(&self) -> &str {
-        "Search the public web for external documentation, changelogs, registry pages, repositories, or other reference material when you do not yet know the exact URL. Uses multiple search sources, reranks results by query relevance, and supports domain allow/block filters similar to Claude Code web search."
+        "Search the public web from this device. Omit sources for automatic failover. Use allowed_domains to target specific sites. Use relevant results even if individual search providers report errors."
     }
     fn input_schema(&self) -> Value {
         json!({
@@ -902,8 +845,8 @@ impl Tool for WebSearchTool {
                 "limit": { "type": "integer", "description": "Maximum number of search results to return. Default 6, maximum 10." },
                 "sources": {
                     "type": "array",
-                    "description": "Optional search sources to use. Supported: bing, duckduckgo, github. Defaults to multiple sources automatically chosen by the query.",
-                    "items": { "type": "string", "enum": ["bing", "duckduckgo", "github"] }
+                    "description": "Restrict requests to these sources. Omit for automatic selection and fallback.",
+                    "items": { "type": "string", "enum": ["bing", "duckduckgo", "github", "so360", "yahoo_jp", "brave"] }
                 },
                 "allowed_domains": {
                     "type": "array",
@@ -947,13 +890,14 @@ impl Tool for WebSearchTool {
         };
         let limit = numeric_arg("limit", DEFAULT_SEARCH_LIMIT as f64)
             .clamp(1.0, MAX_SEARCH_LIMIT as f64) as usize;
-        let sources = resolve_search_sources(input.get("sources"), query);
-        let allowed_domains = normalize_domain_filters(input.get("allowed_domains"));
-        let blocked_domains = normalize_domain_filters(input.get("blocked_domains"));
+        let (sources, automatic) = resolve_search_sources(input.get("sources"), query)?;
+        let mut allowed_domains = normalize_domain_filters(input.get("allowed_domains"))?;
+        let mut blocked_domains = normalize_domain_filters(input.get("blocked_domains"))?;
         anyhow::ensure!(
             allowed_domains.is_empty() || blocked_domains.is_empty(),
             "web_search cannot use allowed_domains and blocked_domains in the same request"
         );
+        apply_site_operators(query, &mut allowed_domains, &mut blocked_domains)?;
         let auto_fetch_top_n = numeric_arg("auto_fetch_top_n", 0.0)
             .clamp(0.0, MAX_AUTO_FETCH.min(limit) as f64) as usize;
         let fetch_max_chars = numeric_arg("fetch_max_chars", DEFAULT_FETCH_MAX_CHARS as f64)
@@ -961,71 +905,33 @@ impl Tool for WebSearchTool {
         let fetch_timeout_ms = numeric_arg("fetch_timeout_ms", DEFAULT_FETCH_TIMEOUT_MS as f64)
             .clamp(1_000.0, MAX_FETCH_TIMEOUT_MS as f64) as u64;
         let query_variants = build_search_query_variants(query);
-        let candidate_limit =
-            (limit * SEARCH_CANDIDATE_FACTOR).min(MAX_SEARCH_LIMIT * SEARCH_CANDIDATE_FACTOR);
-        let client = reqwest::Client::builder()
-            .user_agent("WorldBase AI Agent/1.0")
-            .timeout(std::time::Duration::from_secs(15))
-            .build()?;
-
-        let mut tasks = Vec::new();
-        for source in &sources {
-            for query_variant in &query_variants {
-                let client = client.clone();
-                let source = *source;
-                let query_variant = query_variant.clone();
-                let allowed_domains = allowed_domains.clone();
-                let blocked_domains = blocked_domains.clone();
-                tasks.push(async move {
-                    let result = search_by_source(
-                        &client,
-                        source,
-                        &query_variant,
-                        candidate_limit,
-                        &allowed_domains,
-                        &blocked_domains,
-                    )
-                    .await;
-                    (source, result)
-                });
-            }
+        let search::Report {
+            sources,
+            errors: source_errors,
+            results,
+        } = search::SearchPlan {
+            query,
+            variants: &query_variants,
+            limit,
+            allowed: &allowed_domains,
+            blocked: &blocked_domains,
+            primary: sources,
+            automatic,
         }
-        let mut candidates = Vec::new();
-        let mut source_errors = Vec::new();
-        for (source, result) in join_all(tasks).await {
-            match result {
-                Ok(items) => candidates.extend(items.into_iter().map(|item| SearchCandidate {
-                    item,
-                    search_engine: source,
-                    score: 0,
-                    matched_terms: Vec::new(),
-                })),
-                Err(error) => source_errors.push(json!({
-                    "source": source.as_str(),
-                    "error": error.to_string(),
-                })),
-            }
-        }
-        let results = rerank_search_results(candidates, query, limit);
-        let mut fetched_results = Vec::new();
-        if auto_fetch_top_n > 0 {
-            let fetch_client = reqwest::Client::builder()
-                .user_agent("WorldBase AI Agent/1.0")
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?;
-            for result in results.iter().take(auto_fetch_top_n) {
-                let mut fetched = fetch_public_webpage(
-                    &fetch_client,
-                    &result.url,
-                    Some(query),
-                    fetch_max_chars,
-                    fetch_timeout_ms,
-                )
-                .await;
-                classify_fetch_access(&mut fetched);
-                fetched_results.push(fetched);
-            }
-        }
+        .run()
+        .await?;
+        // At most MAX_AUTO_FETCH independent pages; preserve the search order.
+        let fetched_results = join_all(results.iter().take(auto_fetch_top_n).map(|result| {
+            fetch_public_webpage(
+                &result.url,
+                Some(query),
+                fetch_max_chars,
+                fetch_timeout_ms,
+                &allowed_domains,
+                &blocked_domains,
+            )
+        }))
+        .await;
 
         let mut output = Map::new();
         output.insert("query".into(), json!(query));
@@ -1105,12 +1011,7 @@ impl Tool for WebFetchTool {
             .unwrap_or(DEFAULT_FETCH_TIMEOUT_MS)
             .clamp(1_000, MAX_FETCH_TIMEOUT_MS);
 
-        let client = reqwest::Client::builder()
-            .user_agent("WorldBase AI Agent/1.0")
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        let mut result = fetch_public_webpage(&client, &url, query, max_chars, timeout_ms).await;
-        classify_fetch_access(&mut result);
+        let result = fetch_public_webpage(&url, query, max_chars, timeout_ms, &[], &[]).await;
 
         // `web_fetch` predates the Electron-compatible `fetch_webpage` tool.
         // Keep its compact fields for persisted/mobile callers while exposing
@@ -1136,66 +1037,6 @@ impl Tool for WebFetchTool {
 /// contract accepts `urls[]` and returns one independent result per URL.
 pub struct FetchWebpageTool;
 
-fn is_private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let octets = ip.octets();
-            ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_broadcast()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || octets[0] == 0
-                // Carrier-grade NAT and benchmarking ranges are not public
-                // destinations even though the standard private check excludes
-                // them.
-                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-                || (octets[0] == 198 && (18..=19).contains(&octets[1]))
-                || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
-        }
-        IpAddr::V6(ip) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || (ip.segments()[0] & 0xffc0) == 0xfe80
-                || ip
-                    .to_ipv4()
-                    .is_some_and(|mapped| is_private_ip(IpAddr::V4(mapped)))
-        }
-    }
-}
-
-async fn validate_public_target(url: &reqwest::Url) -> Result<()> {
-    anyhow::ensure!(
-        matches!(url.scheme(), "http" | "https"),
-        "Only http and https URLs are allowed"
-    );
-    let host = url
-        .host_str()
-        .ok_or_else(|| anyhow::anyhow!("URL has no host"))?;
-    let normalized = host
-        .trim_matches(['[', ']'])
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    anyhow::ensure!(
-        normalized != "localhost" && !normalized.ends_with(".localhost"),
-        "Blocked target host"
-    );
-    if let Ok(ip) = normalized.parse::<IpAddr>() {
-        anyhow::ensure!(!is_private_ip(ip), "Blocked target host");
-        return Ok(());
-    }
-
-    let port = url.port_or_known_default().unwrap_or(80);
-    let addresses = tokio::net::lookup_host((normalized.as_str(), port)).await?;
-    for address in addresses {
-        anyhow::ensure!(!is_private_ip(address.ip()), "Blocked target host");
-    }
-    Ok(())
-}
-
 fn char_count(value: &str) -> usize {
     value.chars().count()
 }
@@ -1209,39 +1050,12 @@ fn truncate_chars(value: &str, limit: usize) -> (String, bool) {
     (text, true)
 }
 
-fn query_terms(query: Option<&str>) -> Vec<String> {
-    let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) else {
-        return Vec::new();
-    };
-    let lower = query.to_lowercase();
-    if lower
-        .chars()
-        .any(|character| ('\u{4e00}'..='\u{9fff}').contains(&character))
-        && !lower.chars().any(char::is_whitespace)
-    {
-        return vec![lower];
-    }
-    let mut terms = Vec::new();
-    for term in lower
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|term| term.chars().count() >= 2)
-    {
-        if !terms.iter().any(|known| known == term) {
-            terms.push(term.to_string());
-        }
-        if terms.len() == 8 {
-            break;
-        }
-    }
-    terms
-}
-
 fn format_fetched_content(
     source: &str,
     max_chars: usize,
     query: Option<&str>,
 ) -> (String, bool, &'static str, Vec<String>) {
-    let terms = query_terms(query);
+    let terms = query.map(build_search_terms).unwrap_or_default();
     let mut snippets = Vec::new();
     if !terms.is_empty() {
         for block in source
@@ -1250,7 +1064,7 @@ fn format_fetched_content(
             .filter(|block| !block.is_empty())
         {
             let lower = block.to_lowercase();
-            if terms.iter().any(|term| lower.contains(term)) {
+            if terms.iter().any(|term| term_matches(&lower, term)) {
                 let (snippet, _) = truncate_chars(block, 500);
                 if !snippets.contains(&snippet) {
                     snippets.push(snippet);
@@ -1453,11 +1267,36 @@ async fn response_body_limited(response: &mut reqwest::Response) -> Result<Vec<u
 }
 
 async fn fetch_public_webpage(
-    client: &reqwest::Client,
     raw_url: &str,
     query: Option<&str>,
     max_chars: usize,
     timeout_ms: u64,
+    allowed_domains: &[String],
+    blocked_domains: &[String],
+) -> Value {
+    // The budget includes DNS checks, redirects and body reads, not just headers.
+    let mut result = tokio::time::timeout(
+        std::time::Duration::from_millis(timeout_ms),
+        fetch_page(raw_url, query, max_chars, allowed_domains, blocked_domains),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        json!({
+            "url": raw_url, "ok": false, "content": "", "truncated": false,
+            "fetched_at": worldbase_protocol::event::now_rfc3339(),
+            "error": format!("request timed out after {timeout_ms}ms"),
+        })
+    });
+    classify_fetch_access(&mut result);
+    result
+}
+
+async fn fetch_page(
+    raw_url: &str,
+    query: Option<&str>,
+    max_chars: usize,
+    allowed_domains: &[String],
+    blocked_domains: &[String],
 ) -> Value {
     let fetched_at = worldbase_protocol::event::now_rfc3339();
     let failure = |error: String| {
@@ -1476,9 +1315,25 @@ async fn fetch_public_webpage(
     };
 
     for redirect_count in 0..=MAX_REDIRECTS {
-        if let Err(error) = validate_public_target(&current).await {
-            return failure(error.to_string());
+        if (!allowed_domains.is_empty() || !blocked_domains.is_empty())
+            && validate_search_url(current.as_str(), allowed_domains, blocked_domains).is_none()
+        {
+            return failure("Blocked target host by search domain filter".into());
         }
+        let addresses = match validate_public_target(&current).await {
+            Ok(addresses) => addresses,
+            Err(error) => return failure(error.to_string()),
+        };
+        // Pin DNS for this hop; keep the original hostname for TLS verification.
+        let client = match reqwest::Client::builder()
+            .user_agent("WorldBase AI Agent/1.0")
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(current.host_str().unwrap_or_default(), &addresses)
+            .build()
+        {
+            Ok(client) => client,
+            Err(error) => return failure(error.to_string()),
+        };
         let request = client
             .get(current.clone())
             .header(
@@ -1492,15 +1347,9 @@ async fn fetch_public_webpage(
                     .unwrap_or(DEFAULT_SEARCH_LOCALE)
                     .accept_language,
             );
-        let mut response = match tokio::time::timeout(
-            std::time::Duration::from_millis(timeout_ms),
-            request.send(),
-        )
-        .await
-        {
-            Ok(Ok(response)) => response,
-            Ok(Err(error)) => return failure(error.to_string()),
-            Err(_) => return failure(format!("request timed out after {timeout_ms}ms")),
+        let mut response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => return failure(error.to_string()),
         };
 
         if response.status().is_redirection() {
@@ -1571,6 +1420,7 @@ async fn fetch_public_webpage(
             "description": description,
             "content": content,
             "excerpt_strategy": strategy,
+            "source_chars": char_count(&source_text),
             "query_snippets": if snippets.is_empty() { Value::Null } else { json!(snippets) },
             "query_match_count": if snippets.is_empty() { Value::Null } else { json!(snippets.len()) },
             "truncated": truncated,
@@ -1605,6 +1455,9 @@ const CHALLENGE_MARKERS: &[&str] = &[
     "recaptcha",
     "access denied",
     "unusual traffic",
+    "人机验证",
+    "请完成验证",
+    "安全验证",
 ];
 
 /// Pages whose extracted text is shorter than this are treated as JS-only
@@ -1670,7 +1523,12 @@ fn classify_fetch_access(result: &mut Value) {
     let challenge_haystack = format!("{title}\n{}", &content[..scan_end]);
     let has_challenge_marker = contains_marker(&challenge_haystack, CHALLENGE_MARKERS);
     let blocked_status = matches!(status, 401 | 403 | 429 | 503);
-    let thin_html = char_count(content) < THIN_CONTENT_CHARS
+    // A short matching excerpt does not imply that the original page was empty.
+    let source_chars = object
+        .get("source_chars")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| char_count(content) as u64);
+    let thin_html = source_chars < THIN_CONTENT_CHARS as u64
         && (content_type.is_empty() || content_type.contains("html"));
 
     let (access, reason, signals) = if ok {
@@ -1722,35 +1580,29 @@ fn classify_fetch_access(result: &mut Value) {
     }
 }
 
-/// Annotate the aggregate `web_search` result when every configured source
-/// failed — a strong sign the static pipeline is blocked and the workspace
-/// browser should take over.
+/// Only report a total outage if every source failed. Partial failure
+/// without any usable links is different from an ordinary zero-hit search.
 fn classify_search_access(output: &mut Value, sources_count: usize, source_errors_count: usize) {
-    let Some(object) = output.as_object_mut() else {
-        return;
-    };
-    let results_empty = object
-        .get("results")
-        .and_then(Value::as_array)
-        .is_some_and(|results| results.is_empty());
-    if !results_empty || source_errors_count == 0 || sources_count == 0 {
+    if sources_count == 0
+        || source_errors_count == 0
+        || !output
+            .get("results")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
         return;
     }
-    object.insert("access".into(), json!("blocked"));
-    object.insert(
-        "access_detail".into(),
-        json!({
-            "reason": "search_sources_failed",
-            "signals": ["all_sources_failed"],
-        }),
-    );
-    object.insert(
-        "fallback".into(),
-        json!({
-            "suggested_tools": ["open_workspace_tab", "read_current_page"],
-            "hint": "All static search sources failed. Retry the search in the built-in workspace browser: call open_workspace_tab with kind \"browser\" and a search-engine results URL for this query (for example https://html.duckduckgo.com/html/?q=<url-encoded query> or https://www.bing.com/search?q=<query>), then read_current_page with mode \"article\" to read the result titles and links.",
-        }),
-    );
+    let all_failed = source_errors_count == sources_count;
+    output["access"] = json!(if all_failed { "blocked" } else { "degraded" });
+    output["access_detail"] = if all_failed {
+        json!({"reason":"search_sources_failed","signals":["all_sources_failed"]})
+    } else {
+        json!({"reason":"search_incomplete","signals":["some_sources_failed"]})
+    };
+    output["fallback"] = json!({
+        "suggested_tools": ["open_workspace_tab", "read_current_page"],
+        "hint": "No usable links and some providers were unavailable. Do not repeat the same request. If available, open a permitted search provider in the workspace browser with open_workspace_tab (kind browser), then use read_current_page in search_results mode with its tab_id. Preserve source and domain restrictions."
+    });
 }
 
 #[async_trait]
@@ -1838,17 +1690,11 @@ impl Tool for FetchWebpageTool {
             }));
         }
 
-        let client = reqwest::Client::builder()
-            .user_agent("WorldBase AI Agent/1.0")
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        let mut results = Vec::with_capacity(urls.len());
-        for url in urls {
-            let mut result =
-                fetch_public_webpage(&client, &url, query, max_chars, timeout_ms).await;
-            classify_fetch_access(&mut result);
-            results.push(result);
-        }
+        let results = join_all(
+            urls.iter()
+                .map(|url| fetch_public_webpage(url, query, max_chars, timeout_ms, &[], &[])),
+        )
+        .await;
         let success_count = results
             .iter()
             .filter(|result| result.get("ok").and_then(Value::as_bool) == Some(true))
@@ -2056,6 +1902,15 @@ mod tests {
             "search_sources_failed"
         );
         assert!(all_failed.get("fallback").is_some());
+        assert!(all_failed["fallback"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("search_results"));
+
+        let mut incomplete = json!({ "query": "q", "results": [] });
+        classify_search_access(&mut incomplete, 3, 2);
+        assert_eq!(incomplete["access"], "degraded");
+        assert_eq!(incomplete["access_detail"]["reason"], "search_incomplete");
 
         // Results exist: nothing to flag even with partial source errors.
         let mut partial = json!({ "query": "q", "results": [{ "rank": 1 }], "source_errors": [{ "source": "bing", "error": "x" }] });
@@ -2094,8 +1949,55 @@ mod tests {
             "WWW.Example.com",
             "example.com",
             "docs.example.com"
-        ])));
+        ])))
+        .unwrap();
         assert_eq!(filters, vec!["example.com", "docs.example.com"]);
+    }
+
+    #[test]
+    fn site_operators_intersect_with_explicit_domains() {
+        let mut allowed = normalize_domain_filters(Some(&json!([
+            "*.Example.com",
+            "https://www.example.com/some/path"
+        ])))
+        .unwrap();
+        let mut blocked = Vec::new();
+        apply_site_operators(
+            "手册 (site:docs.example.com OR site:unrelated.org) -site:old.docs.example.com",
+            &mut allowed,
+            &mut blocked,
+        )
+        .unwrap();
+        assert_eq!(allowed, ["docs.example.com"]);
+        assert_eq!(blocked, ["old.docs.example.com"]);
+        assert!(
+            validate_search_url("https://docs.example.com/guide", &allowed, &blocked).is_some()
+        );
+        for host in [
+            "old.docs.example.com",
+            "example.com",
+            "unrelated.org",
+            "docs.example.com.evil.org",
+        ] {
+            assert!(validate_search_url(&format!("https://{host}/"), &allowed, &blocked).is_none());
+        }
+        assert!(apply_site_operators("site:other.net", &mut allowed, &mut blocked).is_err());
+        assert!(normalize_domain_filters(Some(&json!(["https://user@host.example.com"]))).is_err());
+    }
+
+    #[tokio::test]
+    async fn auto_fetch_checks_domain_policy_before_dns() {
+        let page = fetch_public_webpage(
+            "https://not-allowed.example.com/doc",
+            None,
+            500,
+            1000,
+            &["docs.example.com".into()],
+            &[],
+        )
+        .await;
+        assert_eq!(page["access_detail"]["reason"], "policy_blocked");
+        assert!(page.get("fallback").is_none());
     }
 
     #[test]
@@ -2128,21 +2030,12 @@ mod tests {
     }
 
     #[test]
-    fn search_parsers_decode_rss_and_duckduckgo_redirect_urls() {
-        let item = r#"<item>
-            <title>Rust &amp; API</title>
-            <link>https://docs.example.com/guide</link>
-            <description><![CDATA[<b>Official</b> API reference]]></description>
-            <pubDate>Tue, 02 Jan 2024 15:04:05 GMT</pubDate>
-        </item>"#;
-        assert_eq!(extract_xml_tag(item, "title"), "Rust & API");
+    fn duckduckgo_redirects_only_unwrap_known_redirect_urls() {
+        assert!(unwrap_duckduckgo_url("#").is_empty());
+        assert!(unwrap_duckduckgo_url("/settings").is_empty());
         assert_eq!(
-            extract_xml_tag(item, "description"),
-            "<b>Official</b> API reference"
-        );
-        assert_eq!(
-            extract_xml_tag(item, "pubdate"),
-            "Tue, 02 Jan 2024 15:04:05 GMT"
+            unwrap_duckduckgo_url("https://example.com/?uddg=unrelated"),
+            "https://example.com/?uddg=unrelated"
         );
         assert_eq!(
             unwrap_duckduckgo_url(
@@ -2152,24 +2045,92 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn search_url_validation_applies_domain_filters_and_ssrf() {
-        assert!(
-            validate_search_url("https://8.8.8.8/docs", &["8.8.8.8".into()], &[])
-                .await
-                .is_some()
+    #[test]
+    fn search_url_validation_applies_domain_filters_and_ssrf() {
+        assert!(validate_search_url("https://docs.example.com/", &[], &[]).is_some());
+        assert!(validate_search_url(
+            "https://[2606:4700:4700::1111]/",
+            &["[2606:4700:4700::1111]".into()],
+            &[]
+        )
+        .is_some());
+        assert!(validate_search_url("https://8.8.8.8/docs", &["8.8.8.8".into()], &[]).is_some());
+        assert!(validate_search_url("https://8.8.8.8/docs", &[], &["8.8.8.8".into()]).is_none());
+        assert!(validate_search_url("http://127.0.0.1:8080/", &[], &[]).is_none());
+        assert!(validate_search_url("file:///etc/passwd", &[], &[]).is_none());
+    }
+
+    #[test]
+    fn canonical_keys_ignore_tracking_but_preserve_content_parameters() {
+        let key = canonical_result_key("https://example.com/manual?id=1");
+        assert_eq!(
+            key,
+            canonical_result_key(
+                "https://example.com/manual?utm_source=test&id=1&gclid=x#subsection"
+            )
         );
+        assert_ne!(key, canonical_result_key("https://example.com/manual?id=2"));
+    }
+
+    #[test]
+    fn search_matches_symbols_acronyms_and_unspaced_chinese_without_filling_with_noise() {
+        let candidate = |title: &str, snippet: &str| SearchCandidate {
+            item: SearchResultItem {
+                rank: 1,
+                title: title.into(),
+                url: "https://example.com/guide".into(),
+                snippet: snippet.into(),
+                source: "example.com".into(),
+                published_at: None,
+            },
+            search_engine: SearchSource::Bing,
+            score: 0,
+            matched_terms: 0,
+        };
+        for (query, title, snippet) in [
+            ("C#", "Learn C#", ""),
+            ("C++", "Learn C++", ""),
+            ("茶", "茶文化", ""),
+            ("MCP", "MCP SDK", ""),
+            ("MCP", "Model Context Protocol", ""),
+            ("上海博物馆开放时间", "上海博物馆", "常规开放时间"),
+            ("Go", "Go language", ""),
+        ] {
+            let ranked = rerank_search_results(
+                vec![
+                    candidate(title, snippet),
+                    candidate("Unrelated", "Google model"),
+                ],
+                query,
+                6,
+            );
+            assert_eq!(ranked.len(), 1, "{query}");
+            assert_eq!(ranked[0].title, title);
+        }
         assert!(
-            validate_search_url("https://8.8.8.8/docs", &[], &["8.8.8.8".into()])
-                .await
-                .is_none()
+            rerank_search_results(vec![candidate("Mountain in Japan", "")], "C#", 6).is_empty()
         );
-        assert!(validate_search_url("http://127.0.0.1:8080/", &[], &[])
-            .await
-            .is_none());
-        assert!(validate_search_url("file:///etc/passwd", &[], &[])
-            .await
-            .is_none());
+        assert_eq!(
+            build_search_terms("开源 (site:example.com OR site:example.org)"),
+            ["开源"]
+        );
+    }
+
+    #[test]
+    fn language_match_considers_snippet_when_titles_are_identical() {
+        let mut item = SearchResultItem {
+            rank: 1,
+            title: "Web contents".into(),
+            url: "https://example.com/guide".into(),
+            snippet: "日本語のドキュメント".into(),
+            source: "example.com".into(),
+            published_at: None,
+        };
+        let query = "Web contents";
+        let terms = build_search_terms(query);
+        let foreign = score_search_candidate(&item, query, &terms, false).0;
+        item.snippet = "Read the manual.".into();
+        assert!(score_search_candidate(&item, query, &terms, false).0 > foreign);
     }
 
     #[test]
@@ -2185,7 +2146,7 @@ mod tests {
             },
             search_engine: SearchSource::Bing,
             score: 0,
-            matched_terms: Vec::new(),
+            matched_terms: 0,
         };
         let ranked = rerank_search_results(
             vec![
@@ -2193,7 +2154,7 @@ mod tests {
                 candidate("https://example.com/second"),
                 candidate("https://example.com/third"),
             ],
-            "different query",
+            "unrelated result",
             10,
         );
         assert_eq!(
@@ -2211,7 +2172,8 @@ mod tests {
 
     #[test]
     fn technical_queries_add_github_and_expand_mcp() {
-        let sources = resolve_search_sources(None, "Rust MCP server SDK");
+        let (sources, automatic) = resolve_search_sources(None, "Rust MCP server SDK").unwrap();
+        assert!(automatic);
         assert_eq!(
             sources,
             vec![
@@ -2223,6 +2185,27 @@ mod tests {
         assert_eq!(
             build_search_query_variants("Rust MCP server"),
             vec!["Rust MCP server", "Rust Model Context Protocol server"]
+        );
+    }
+
+    #[test]
+    fn invalid_source_restrictions_cannot_silently_enable_automatic_search() {
+        for value in [json!("bing"), json!(["bing", "typo"]), json!([false])] {
+            assert!(resolve_search_sources(Some(&value), "Rust").is_err());
+        }
+        let (sources, automatic) = resolve_search_sources(
+            Some(&json!(["Brave", "so360", "yahoo_jp", "brave"])),
+            "Rust",
+        )
+        .unwrap();
+        assert!(!automatic);
+        assert_eq!(
+            sources,
+            [
+                SearchSource::Brave,
+                SearchSource::So360,
+                SearchSource::YahooJp
+            ]
         );
     }
 
@@ -2240,7 +2223,7 @@ mod tests {
                 },
                 search_engine: SearchSource::Bing,
                 score: 0,
-                matched_terms: Vec::new(),
+                matched_terms: 0,
             },
             SearchCandidate {
                 item: SearchResultItem {
@@ -2253,7 +2236,7 @@ mod tests {
                 },
                 search_engine: SearchSource::DuckDuckGo,
                 score: 0,
-                matched_terms: Vec::new(),
+                matched_terms: 0,
             },
             SearchCandidate {
                 item: SearchResultItem {
@@ -2266,7 +2249,7 @@ mod tests {
                 },
                 search_engine: SearchSource::Bing,
                 score: 0,
-                matched_terms: Vec::new(),
+                matched_terms: 0,
             },
         ];
         let ranked = rerank_search_results(candidates, "Rust SDK API", 10);
@@ -2320,5 +2303,22 @@ mod tests {
         assert_eq!(strategy, "query_snippets");
         assert_eq!(snippets.len(), 1);
         assert!(content.contains("Rust harness parameters"));
+    }
+
+    #[test]
+    fn short_matching_excerpt_does_not_make_a_long_page_look_blocked() {
+        let text = format!(
+            "{}。本馆的开放时间为每周二至周日。",
+            "其他介绍。".repeat(100)
+        );
+        let (content, _, strategy, _) =
+            format_fetched_content(&text, 500, Some("上海博物馆开放时间"));
+        assert_eq!(strategy, "query_snippets");
+        assert_eq!(content, "本馆的开放时间为每周二至周日");
+        let mut result = json!({"ok":true,"status":200,"content":content,
+            "source_chars":char_count(&text),"content_type":"text/html"});
+        classify_fetch_access(&mut result);
+        assert_eq!(result["access"], "ok");
+        assert!(result.get("fallback").is_none());
     }
 }

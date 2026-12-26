@@ -35,12 +35,20 @@ export function subagentPreview (delegationOnly = false): ChatMessage[] {
     elapsedMs: 0,
     prompt: '请分析设置页大表格在滚动时卡顿的原因，重点检查行高测量和虚拟滚动的实现，并给出可落地的优化建议。'
   })
-  emit(first, { status: 'running', tool: 'read_workspace_file', toolSummary: 'src/components/SettingsTable.vue:40', toolCount: 1, elapsedMs: 1800 })
-  emit(first, { status: 'running', tool: 'grep_workspace', toolSummary: 'visibleRows · src', toolCount: 2, elapsedMs: 5200 })
-  emit(first, { status: 'running', tool: 'read_workspace_file', toolSummary: 'src/lib/virtual.ts:18', toolCount: 3, elapsedMs: 7800 })
-  emit(first, { status: 'running', tool: 'run_workspace_command', toolSummary: 'pnpm test -- settings-table', toolCount: 4, elapsedMs: 11200 })
+  // Only paired call receipts carry a completion verdict and a duration.
+  // The remaining workers below also exercise old, start-only transcripts.
+  function completedCall (name: string, summary: string, start: number, end: number) {
+    const toolCount = first.toolCount + 1
+    const step = { callId: 'analysis-' + toolCount, name, summary }
+    emit(first, { status: 'running', tool: name, toolSummary: summary, toolCount, elapsedMs: start, step: { ...step, state: 'started' } })
+    emit(first, { tool: undefined, toolSummary: undefined, elapsedMs: end, step: { ...step, state: 'succeeded' } })
+  }
+  completedCall('read_workspace_file', 'src/components/SettingsTable.vue:40', 1800, 3500)
+  completedCall('grep_workspace', 'visibleRows · src', 5200, 7350)
+  completedCall('read_workspace_file', 'src/lib/virtual.ts:18', 7800, 8950)
+  completedCall('run_workspace_command', 'pnpm test -- settings-table', 11200, 17400)
   emit(first, {
-    status: 'completed', tool: undefined, toolSummary: undefined, toolCount: 4,
+    status: 'completed', tool: undefined, toolSummary: undefined, toolCount: 4, step: undefined,
     elapsedMs: 18200, inputTokens: 3150, outputTokens: 436,
     result: '主要开销来自 **重复测量行高**。建议按行 ID 缓存测量值，仅在列宽或内容变化时失效。\n\n- 保留可视区域上下各 8 行缓冲。\n- 用 `ResizeObserver` 批量更新行高。'
   })

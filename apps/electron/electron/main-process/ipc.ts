@@ -3,7 +3,11 @@ import { registerLightAppAgentIpc } from './lightapp-agent.js'
 import { readLightAppText } from './lightapp-network.js'
 import { skillPreviewText } from '../../src/main/settings/skill-store.js'
 import { mcpSkillIds } from '../../src/shared/skill-types.js'
-import type { SubagentAction } from '../../src/shared/subagents.js'
+import { subagentActive, type SubagentAction, type TeamTurn } from '../../src/shared/subagents.js'
+import { executorName, requestedLocalExecutors, runOptions, teamTurn } from '../../src/shared/team.js'
+import type { TeamSession } from '../../src/main/teams/journal.js'
+import { TeamLocalHost } from '../../src/main/teams/local.js'
+import { registerTeamRuns } from './ai/team-runs.js'
 import { callRelay, scheduleConversationCatalogSave, scheduleConversationCatalogSync } from './services.js'
 import { trackStudioGeneration } from './task-link.js'
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
@@ -1231,6 +1235,7 @@ export function setupIPC (): void {
   const providerCatalogCredentialStore = new ProviderCatalogCredentialStore(app.getPath('userData'))
   mainState.providerCatalogCredentials = providerCatalogCredentialStore
   const chatHistory = mainState.chatHistory!
+  const teams = registerTeamRuns(checkStorageSender)
   const aiLogStore = mainState.aiLogStore
   const skillStore = mainState.skillStore!
   const agentStore = mainState.agentStore!
@@ -1891,7 +1896,7 @@ export function setupIPC (): void {
   })
 
   // AI chat streaming — pushes events to renderer via per-session channel
-  ipcMain.handle('ai:chatStream', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string) => {
+  ipcMain.handle('ai:chatStream', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string, turn?: TeamTurn) => {
     if (sideChat) {
       // The tab ID is the authorization/UI route, never a saved conversation.
       if (!isSideChatId(conversationId)) throw new Error('Invalid side chat ID')
@@ -1930,6 +1935,8 @@ export function setupIPC (): void {
     let aiLogger: AILogSessionLogger | undefined
     let prepared = false
     let rendererGone = false
+    let teamSession: TeamSession | undefined
+    const keepTeamRunning = () => teamSession?.info.options.mode === 'team' && !!teamSession.root
     const TEXT_STREAM_FLUSH_INTERVAL_MS = 33
     let pendingTokenContent = ''
     let pendingThinkingContent = ''
@@ -2085,7 +2092,8 @@ export function setupIPC (): void {
     }
     const detach = onRendererGone(sender, () => {
       rendererGone = true
-      abortController.abort(new Error(USER_ABORT_MESSAGE))
+      if (keepTeamRunning() && teamSession) teams.journal.detach(teamSession)
+      else abortController.abort(new Error(USER_ABORT_MESSAGE))
     })
     activeChatSessions.set(sessionId, activeSession)
     try {
@@ -2194,6 +2202,56 @@ export function setupIPC (): void {
         const calibrationEnabled = !sideChat && !channelBindingId && !groupId && canCalibrateModels(runtimeContext)
         const providerConfigEnabled = !sideChat && !channelBindingId && !groupId && canManageProviderConfig(runtimeContext)
         const pluginAuthoring = resolvePluginAuthoringAccess(runtimeContext, { sideChat, channelBindingId, groupId })
+        const ordinary = !!conversationId && !isSideChatId(conversationId) && !sideChat && !channelBindingId && !groupId &&
+          sender === getMainWindow()?.webContents && event.senderFrame === sender.mainFrame
+        if (ordinary && teams.journal.live().some(team => team.conversationId === conversationId)) {
+          throw new Error(t('team.alreadyActive'))
+        }
+        const selected = teamTurn(executionPreferences.subagents, turn, draftText, ordinary)
+        // An explicit one-turn picker selection is itself an invitation.
+        // A saved Bot roster, by contrast, is only a list of available CLIs.
+        const requested = selected.executors.map(item => item.kind)
+        const disabledInvitation = ordinary && !turn && selected.mode === 'off' && requestedLocalExecutors(draftText).length > 0
+        const subagents = runOptions(executionPreferences.subagents, selected)
+        const allowed = runtimeContext.allowedToolNames
+        const canDelegate = (!allowed?.length || allowed.includes('spawn_subagents')) &&
+          !pluginAuthoring.deniedToolNames?.includes('spawn_subagents')
+        let localTeam: TeamLocalHost | undefined
+        if (ordinary && conversationId && selected.mode !== 'off') {
+          let workspace: string | undefined
+          if (selected.executors.length && canDelegate) {
+            const project = runtimeContext.effectiveTargetProjectId
+            try {
+              const root = effectiveWorkspaceRoot ?? (project && !workspacePromptSection ? projectFS._resolveProjectPath(project) : null)
+              if (root) workspace = await fs.realpath(root)
+            } catch { /* No file packages for an unavailable workspace. */ }
+          }
+          abortController.signal.throwIfAborted()
+          teamSession = teams.journal.start({
+            conversationId, sessionId, senderId: sender.id, label: draftText || conversationTitle, options: subagents, workspace,
+            project: effectiveWorkspaceRoot || runtimeContext.effectiveTargetProjectId || undefined
+          })
+          if (selected.executors.length && canDelegate && mainState.localAgentRegistry) {
+            localTeam = new TeamLocalHost(teamSession, selected, mainState.localAgentRegistry, teams.files,
+              (approval, signal) => {
+                const owner = getMainWindow()?.webContents
+                if (!owner || teamSession?.detached || owner.id !== activeSession.senderId) return Promise.resolve(false)
+                return requestRoomWorkspaceApproval(owner, sessionId, conversationId, approval, signal)
+              }, t, teams.processes, { requested, authMode: authModeRef.current, intent: draftText })
+          }
+        }
+        // Fail before the provider can substitute a shell process or report
+        // success for an executor the host cannot actually dispatch.
+        const missing = selected.executors.filter(item => !localTeam?.executors.includes(item.kind))
+        if (missing.length || disabledInvitation) {
+          const error = selected.mode === 'off' ? t('team.disabled') : t(
+            canDelegate ? 'team.executorMissing' : 'team.delegationUnavailable',
+            { executor: missing.map(item => executorName(item.kind)).join(', ') }
+          )
+          aiLogger?.finish('failed')
+          sendEventToRenderer({ type: 'error', error })
+          return
+        }
         const requestOptions = {
           sideChat,
           crossConversationRecall: canRecallOtherConversations({
@@ -2201,7 +2259,7 @@ export function setupIPC (): void {
             allowedToolNames: runtimeContext.allowedToolNames,
             deniedToolNames: pluginAuthoring.deniedToolNames
           }),
-          subagents: executionPreferences.subagents,
+          subagents, teamSession, localTeam,
           ...(calibrationEnabled || providerConfigEnabled ? {
             customTools: [
               ...(calibrationEnabled ? [modelCalibrationTool(runtimeContext.providerConfig, abortController.signal, publishCalibratedProviders)] : []),
@@ -2258,6 +2316,13 @@ export function setupIPC (): void {
           }
 
           if (!sideChat && streamEvent.type === 'done') {
+            teamSession?.finish(abortController.signal.aborted ? 'stopped' : 'completed', getMessageText(streamEvent.message.content))
+            if (teamSession?.partialReport) {
+              flushBufferedTextEvents()
+              aiLogger?.finish('failed')
+              sendEventToRenderer({ type: 'done', teamPartial: true, message: { role: 'assistant', content: teamSession.partialReport } })
+              continue
+            }
             clearModelFailure(runtimeContext.providerConfig)
             aiLogger?.finish('completed', streamEvent.message)
 
@@ -2281,7 +2346,7 @@ export function setupIPC (): void {
               }
             }
           }
-          if (rendererGone || sender.isDestroyed()) break
+          if ((rendererGone || sender.isDestroyed()) && !keepTeamRunning()) break
           forwardStreamEvent(streamEvent)
         }
       })
@@ -2291,6 +2356,13 @@ export function setupIPC (): void {
       if (!prepared) throw err
       flushBufferedTextEvents()
       const errorMessage = (err as Error).message
+      if (teamSession?.partialReport && !abortController.signal.aborted) {
+        // An explicit gap is a report the user can read. It must not count
+        // as a successful provider call, train memory or trip provider failover.
+        aiLogger?.finish('failed')
+        sendEventToRenderer({ type: 'done', teamPartial: true, message: { role: 'assistant', content: teamSession.partialReport } })
+        return { ok: true }
+      }
       if (!groupId && !channelBindingId && !abortController.signal.aborted && errorMessage !== USER_ABORT_MESSAGE) {
         recordModelFailure(runtimeContext.providerConfig, errorMessage)
       }
@@ -2303,6 +2375,7 @@ export function setupIPC (): void {
           : { type: 'error', error: errorMessage })
       }
     } finally {
+      teamSession?.finish(abortController.signal.aborted ? 'stopped' : 'failed')
       if (activeChatSessions.get(sessionId)?.abortController === abortController) {
         activeChatSessions.delete(sessionId)
       }
@@ -2314,7 +2387,7 @@ export function setupIPC (): void {
 
   ipcMain.handle('ai:updateSessionAuthMode', async (event: IpcMainInvokeEvent, sessionId: string, authMode: AIExecutionAuthMode) => {
     const session = activeChatSessions.get(sessionId)
-    if (!session || session.senderId !== event.sender.id || session.abortController.signal.aborted) {
+    if (!session || session.senderId !== event.sender.id || event.senderFrame !== event.sender.mainFrame || session.abortController.signal.aborted) {
       return { ok: true, updated: false }
     }
     const next = normalizeAuthMode(authMode, session.isGroup)
@@ -2325,18 +2398,48 @@ export function setupIPC (): void {
     return { ok: true, updated: true }
   })
 
+  // A whole-branch message is queued individually. Only a later "steered"
+  // frame is a receipt. A text-only CLI cannot accept in-flight instructions.
+  const steerTree = async (team: TeamSession, text: string, parent?: string) => {
+    const targets = team.roster().filter(task => subagentActive(task.status) &&
+      (!parent || task.parentTaskId === parent))
+    await Promise.all(targets.map(async task => {
+      const ok = task.assignment?.executor === 'worldbase' &&
+        await mainState.rustHarness?.controlSubagent(team.info.sessionId, task.taskId, { type: 'steer', text }).catch(() => false)
+      team.action(task.taskId, ok ? 'steer' : 'unavailable', text)
+    }))
+  }
   ipcMain.handle('ai:controlSubagent', async (event: IpcMainInvokeEvent, sessionId: string, taskId: string, action: SubagentAction) => {
     const session = activeChatSessions.get(sessionId)
-    if (!session || session.isGroup || session.senderId !== event.sender.id || session.abortController.signal.aborted ||
-        typeof taskId !== 'string' || !action || (action.type !== 'stop' && action.type !== 'steer')) return false
-    return await mainState.rustHarness?.controlSubagent(sessionId, taskId, action) === true
+    if (typeof taskId !== 'string' || !action || (action.type !== 'stop' && action.type !== 'steer') ||
+        action.type === 'steer' && (typeof action.text !== 'string' || !action.text.trim())) return false
+    if (session) {
+      if (session.isGroup || session.senderId !== event.sender.id || session.abortController.signal.aborted) return false
+    } else if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame ||
+        !mainState.botTeams?.controls(sessionId, taskId)) return false
+    const team = teams.journal.session(sessionId)
+    const target = team?.lastTask(taskId)
+    const external = target?.assignment && target.assignment.executor !== 'worldbase'
+    const accepted = !(external && action.type === 'steer') &&
+      await mainState.rustHarness?.controlSubagent(sessionId, taskId, action) === true
+    if (target && team) {
+      team.action(taskId, accepted ? action.type : 'unavailable', action.type === 'steer' ? action.text : undefined)
+      if (accepted && action.type === 'steer' && team.info.options.mode === 'team') await steerTree(team, action.text, taskId)
+    }
+    return accepted
   })
 
   ipcMain.handle('ai:steer', async (event: IpcMainInvokeEvent, sessionId: string, text: string) => {
     const session = activeChatSessions.get(sessionId)
     if (!session || session.senderId !== event.sender.id || session.abortController.signal.aborted ||
         typeof text !== 'string' || !text.trim()) return { queued: false }
-    return { queued: await mainState.rustHarness?.steerSession(sessionId, text) === true }
+    const queued = await mainState.rustHarness?.steerSession(sessionId, text) === true
+    const team = teams.journal.session(sessionId)
+    if (team?.root && team.info.options.mode === 'team') {
+      team.action(team.root, queued ? 'steer' : 'unavailable', text)
+      if (queued) await steerTree(team, text)
+    }
+    return { queued }
   })
 
   // R5 · Inject a user clarification into a running group deliberation.
@@ -2452,7 +2555,10 @@ export function setupIPC (): void {
       mainState.desktop?.releaseChat(id, true)
       terminal()?.killConversationSessions(id)
       const deleted = await chatHistory.delete(id)
-      if (deleted) scheduleConversationCatalogSync()
+      if (deleted) {
+        await teams.remove(id)
+        scheduleConversationCatalogSync()
+      }
       return deleted
     }
 
@@ -2621,6 +2727,7 @@ export function setupIPC (): void {
     const params: Record<string, unknown> = {}
     const appId = applicationOptionalString(query.appId)
     const source = applicationOptionalString(query.source)
+    if (query.availableOnly === true) params.availableOnly = true
     if (appId) params.appId = appId
     if (source) params.source = source
     const client = await applicationRpc()
@@ -2860,14 +2967,15 @@ export function setupIPC (): void {
       const { response, checkboxChecked } = await dialog.showMessageBox(owner, {
         type: 'question', defaultId: 0, cancelId: 0, noLink: true,
         message: t('onlineGroups.shareTasksTitle', { code: safetyCode }),
-        detail: t('onlineGroups.shareTasksDetail'),
+        detail: [t('onlineGroups.shareTasksDetail'), t('onlineGroups.teamControlDetail')].join('\n\n'),
         checkboxLabel: t('onlineGroups.shareLocalRooms'),
         checkboxChecked: false,
-        buttons: [t('common.cancel'), t('onlineGroups.taskRead'), t('onlineGroups.taskControl')]
+        buttons: [t('common.cancel'), t('onlineGroups.taskRead'), t('onlineGroups.taskControl'), t('onlineGroups.teamControl')]
       })
-      if (!trusted() || (response !== 1 && response !== 2)) return callRelay('taskAccess', { op: 'status' })
+      if (!trusted() || ![1, 2, 3].includes(response)) return callRelay('taskAccess', { op: 'status' })
       return callRelay('taskAccess', {
-        op: 'grant', peerId, safetyCode, control: response === 2, shareRooms: checkboxChecked === true
+        op: 'grant', peerId, safetyCode, control: response === 2 || response === 3,
+        shareTeam: response === 3, shareRooms: checkboxChecked === true
       })
     } finally {
       sharingDialogOpen = false

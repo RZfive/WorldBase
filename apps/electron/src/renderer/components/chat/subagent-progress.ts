@@ -1,9 +1,16 @@
 import { subagentActive, type SubagentProgress, type SubagentTask } from '../../../shared/subagents.js'
+import { currentAssignments, reduceTask, teamCounts } from '../../../shared/team.js'
 import type { ToolRun } from './types'
 import { addSelectionQuote } from './panel/selection-quote-state'
 
 /** A result becomes a compact reference. A retry stays editable until sent. */
 export function appendSubagentDraft (current: string, action: 'quote' | 'retry', text: string): string {
+  // A recovery draft remains editable. Keep the explicit mode at the start
+  // of the turn even when the composer already contains text or quoted work.
+  if (action === 'retry' && text.startsWith('/team ')) {
+    const draft = [current.trimEnd().replace(/^\/team\s+/, ''), text.slice(6)].filter(Boolean).join('\n\n')
+    return '/team ' + draft
+  }
   const addition = action === 'quote' ? addSelectionQuote(text) : text
   return [current.trimEnd(), addition].filter(Boolean).join(action === 'quote' ? ' ' : '\n\n')
 }
@@ -11,22 +18,14 @@ export function appendSubagentDraft (current: string, action: 'quote' | 'retry',
 /** The parent stream sequences updates across all children, including nested calls.
  * Keep a small, public activity log. Raw child messages never belong in chat history. */
 export function applySubagentUpdate (run: ToolRun, snapshot: SubagentProgress, seq: number, now = Date.now()): void {
-  if (run.name !== 'spawn_subagents' || run.status !== 'running') return
+  if (run.name !== 'spawn_subagents' || (run.status !== 'running' && !snapshot.assignment)) return
   const tasks = run.subagents ??= []
   const index = tasks.findIndex(task => task.taskId === snapshot.taskId)
   const previous = tasks[index]
-  if (previous && (previous.seq >= seq || !subagentActive(previous.status))) return
   const parent = snapshot.parentTaskId && tasks.find(task => task.taskId === snapshot.parentTaskId)
   if (parent && !subagentActive(parent.status) && subagentActive(snapshot.status)) return
-  const { instruction, ...progress } = snapshot
-  const activity = previous?.activity.slice() ?? []
-  if (snapshot.tool && snapshot.toolCount > (previous?.toolCount ?? 0)) {
-    activity.push({
-      kind: 'tool', seq, text: snapshot.tool, elapsedMs: snapshot.elapsedMs, summary: snapshot.toolSummary
-    })
-  }
-  if (instruction) activity.push({ kind: 'instruction', seq, text: instruction, elapsedMs: snapshot.elapsedMs })
-  const task: SubagentTask = { ...progress, seq, updatedAt: now, activity: activity.slice(-20) }
+  const task = reduceTask(previous, snapshot, seq, now)
+  if (!task) return
   if (previous) tasks[index] = task
   else tasks.push(task)
   if (!subagentActive(snapshot.status)) settleSubagents(run, snapshot.taskId, now)
@@ -38,8 +37,10 @@ export function settleSubagents (run: ToolRun, parentTaskId?: string, now = Date
     if ((parentTaskId && task.parentTaskId !== parentTaskId) || !subagentActive(task.status)) continue
     task.elapsedMs += Math.max(0, now - task.updatedAt)
     task.updatedAt = now
+    task.endedAt = now
     task.status = 'cancelled'
     delete task.tool
+    delete task.phase
   }
 }
 
@@ -65,13 +66,15 @@ export function orderedSubagents (tasks: SubagentTask[]): SubagentTask[] {
 
 /** Keep the representative task stable until its state changes to avoid flicker. */
 export function summarizeSubagents (tasks: SubagentTask[]) {
+  const team = tasks.some(t => t.assignment) ? teamCounts(tasks) : undefined
+  if (team) tasks = currentAssignments(tasks)
   const count = { queued: 0, running: 0, reviewing: 0, handoff: 0, completed: 0, failed: 0, cancelled: 0 }
   for (const task of tasks) count[task.status]++
   const status = (['reviewing', 'running', 'queued', 'failed', 'handoff', 'cancelled', 'completed'] as const)
     .find(key => count[key]) ?? 'completed'
   const active = count.running + count.queued + count.reviewing
   return {
-    count, status, active, total: tasks.length,
+    count, status, active, total: tasks.length, ...(team ? { team } : {}),
     attention: count.handoff + count.failed,
     primary: tasks.find(task => task.status === status)
   }

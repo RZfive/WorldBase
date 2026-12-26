@@ -1,5 +1,6 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { activityFilter, type ActivityFilter } from './conversation-activity'
+import { conversationGroupingProject } from '../../../../shared/conversation-metadata.js'
 import { normalizeAdditionalRoots, workspacePathKey } from '../../../../shared/workspace-folders.js'
 import type {
   ConversationGroupingMode,
@@ -19,17 +20,29 @@ type ConversationGroupBinding = Pick<ConversationSidebarItem, 'projectId' | 'wor
 
 export function useConversationProjectGroupNames (projects: Ref<SidebarProjectInfo[]>) {
   const projectGroupNames = ref<ConversationProjectGroupNames>({})
+  // Keep the original id for labels, collapse state and removed groups. A
+  // normalized key is only for comparison, never for opening the directory.
+  const workspaceIds = new Map<string, string>()
+  function workspaceId (path: string, key = workspacePathKey(path)): string {
+    const existing = workspaceIds.get(key)
+    if (existing) return existing
+    const id = `ws:${path}`
+    workspaceIds.set(key, id)
+    return id
+  }
+
   // Directory membership belongs to the workspace, never to a message or
   // conversation snapshot. Removing a folder takes effect on the next turn
   // even for conversations that were parked before the edit.
   const rootsByPath = ref<Record<string, string[]>>({})
   try {
     const stored = JSON.parse(window.localStorage.getItem(PROJECT_GROUP_NAMES_KEY) || '{}')
-    projectGroupNames.value = Object.fromEntries(
-      Object.entries(stored).filter(([id, name]) => (
-        (id.startsWith('proj:') || id.startsWith('ws:')) && (typeof name === 'string' || name === null)
-      ))
-    ) as ConversationProjectGroupNames
+    for (const [id, name] of Object.entries(stored)) {
+      if (typeof name !== 'string' && name !== null) continue
+      if (id.startsWith('proj:') || (id.startsWith('ws:') && workspaceId(id.slice(3)) === id)) {
+        projectGroupNames.value[id] = name
+      }
+    }
   } catch {
     // Start with default project names when local preferences are unavailable.
   }
@@ -48,8 +61,9 @@ export function useConversationProjectGroupNames (projects: Ref<SidebarProjectIn
   )))
 
   function groupForPath (path: string): string {
-    const id = registeredByPath.value.get(workspacePathKey(path))
-    return id ? `proj:${id}` : `ws:${path}`
+    const key = workspacePathKey(path)
+    const id = registeredByPath.value.get(key)
+    return id ? `proj:${id}` : workspaceId(path, key)
   }
 
   const workspaceFolders = computed(() => Object.fromEntries(
@@ -80,7 +94,7 @@ export function useConversationProjectGroupNames (projects: Ref<SidebarProjectIn
     const names = projectGroupNames.value
     for (const item of items) {
       const path = item.workspaceRootPath
-      const projectId = item.projectId || item.targetProjectId
+      const projectId = conversationGroupingProject(item)
       const key = projectId ? `proj:${projectId}` : path && groupForPath(path)
       if (!key || names[key] !== undefined) continue
       names[key] = key.startsWith('ws:') ? item.workspaceRootName || '' : ''
@@ -90,12 +104,13 @@ export function useConversationProjectGroupNames (projects: Ref<SidebarProjectIn
   }
 
   function setProjectGroupName (groupId: string, name: string | null): void {
+    if (groupId.startsWith('ws:')) groupId = workspaceId(groupId.slice(3))
     if (name === null) {
       const root = groupId.startsWith('ws:') ? groupId.slice(3)
         : projects.value.find(project => `proj:${project.id}` === groupId)?.rootPath
       if (root) {
         setWorkspaceFolders(root, [])
-        projectGroupNames.value[`ws:${root}`] = null
+        projectGroupNames.value[workspaceId(root)] = null
       }
     }
     projectGroupNames.value[groupId] = name
@@ -103,6 +118,7 @@ export function useConversationProjectGroupNames (projects: Ref<SidebarProjectIn
   }
 
   function restoreProjectGroup (groupId: string): void {
+    if (groupId.startsWith('ws:')) groupId = workspaceId(groupId.slice(3))
     if (projectGroupNames.value[groupId] !== null) return
     projectGroupNames.value[groupId] = ''
     saveProjectGroupNames()
@@ -164,8 +180,16 @@ export function conversationCreationDate (item: ConversationSidebarItem): string
   return item.createdAt || item.updatedAt || ''
 }
 
+// Creation determines the time bucket. A new reply can move a row up inside
+// that bucket or project, including when older records lack an update time.
+function lastActivityTime (item: ConversationSidebarItem): number {
+  const updated = Date.parse(item.updatedAt || '')
+  return Number.isFinite(updated) ? updated : Date.parse(item.createdAt || '') || 0
+}
+
 export function compareNewestConversationFirst (left: ConversationSidebarItem, right: ConversationSidebarItem): number {
-  return (Date.parse(conversationCreationDate(right)) || 0) - (Date.parse(conversationCreationDate(left)) || 0)
+  return lastActivityTime(right) - lastActivityTime(left)
+    || (Date.parse(right.createdAt || '') || 0) - (Date.parse(left.createdAt || '') || 0)
     || left.id.localeCompare(right.id)
 }
 
@@ -373,7 +397,7 @@ export function buildConversationProjectGroups (
   const projectGroups: Group[] = []
   const projectMembers = new Map<string, ConversationSidebarItem[]>()
   const projectIdsByPath = new Map<string, string>()
-  const workspaceGroups = new Map<string, { name: string; items: ConversationSidebarItem[] }>()
+  const workspaceGroups = new Map<string, { path: string; name: string; items: ConversationSidebarItem[] }>()
   const ungrouped: ConversationSidebarItem[] = []
   const deleted: ConversationSidebarItem[] = []
 
@@ -382,10 +406,12 @@ export function buildConversationProjectGroups (
     if (project.rootPath) projectIdsByPath.set(workspacePathKey(project.rootPath), project.id)
   }
   for (const [groupId, name] of Object.entries(names)) {
-    if (!groupId.startsWith('ws:') || name == null) continue
+    if (!groupId.startsWith('ws:')) continue
     const path = groupId.slice(3)
-    if (!path || projectIdsByPath.has(workspacePathKey(path))) continue
-    workspaceGroups.set(path, { name: name || path.split(/[\\/]/).filter(Boolean).pop() || path, items: [] })
+    const key = workspacePathKey(path)
+    if (!path || projectIdsByPath.has(key) || workspaceGroups.has(key)) continue
+    // Include removed roots so alternate spellings also go to Ungrouped.
+    workspaceGroups.set(key, { path, name: name || path.split(/[\\/]/).filter(Boolean).pop() || path, items: [] })
   }
 
   function orderGroup (members: ConversationSidebarItem[]): ConversationSidebarItem[] {
@@ -405,17 +431,18 @@ export function buildConversationProjectGroups (
   }
 
   for (const item of items) {
-    const projectId = item.projectId || projectIdsByPath.get(workspacePathKey(item.workspaceRootPath || ''))
+    const key = workspacePathKey(item.workspaceRootPath || '')
+    const projectId = item.projectId || projectIdsByPath.get(key)
     if (projectId) {
       const members = projectMembers.get(projectId)
       if (members) members.push(item)
       else deleted.push(item)
     } else if (item.workspaceRootPath) {
       const path = item.workspaceRootPath
-      let group = workspaceGroups.get(path)
+      let group = workspaceGroups.get(key)
       if (!group) {
-        group = { name: item.workspaceRootName || path.split(/[\\/]/).filter(Boolean).pop() || path, items: [] }
-        workspaceGroups.set(path, group)
+        group = { path, name: item.workspaceRootName || path.split(/[\\/]/).filter(Boolean).pop() || path, items: [] }
+        workspaceGroups.set(key, group)
       }
       group.items.push(item)
     } else {
@@ -438,7 +465,8 @@ export function buildConversationProjectGroups (
     })
   }
 
-  for (const [path, group] of workspaceGroups) {
+  for (const group of workspaceGroups.values()) {
+    const { path } = group
     const groupId = `ws:${path}`
     addProjectGroup({
       kind: 'group',

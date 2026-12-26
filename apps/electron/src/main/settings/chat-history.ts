@@ -38,14 +38,7 @@ export interface ToolRun extends ToolRunDetails {
   filePath?: string
 }
 
-export interface WebSearchResultItem {
-  rank: number
-  title: string
-  url: string
-  snippet: string
-  source: string
-  published_at?: string
-}
+export type { WebSearchResultItem } from '../../shared/web-search.js'
 
 export interface WebFetchResultEntry {
   url: string
@@ -79,8 +72,8 @@ export type ChatMessageBlock =
   | { id: string; kind: 'group_direct_reply'; directReply: AgentGroupDirectReply }
   | { id: string; kind: 'group_user_injection'; injection: AgentGroupUserInjection }
   | { id: string; kind: 'group_peer_message'; peerMessage: import('../../shared/agent-workspace-types.js').AgentGroupMessage }
-  | { id: string; kind: 'web_search'; query: string; engine: string; results: WebSearchResultItem[] }
-  | { id: string; kind: 'web_fetch'; query?: string; result: WebFetchResultEntry }
+  | ({ id: string; kind: 'web_search'; callId?: string } & import('../../shared/web-search.js').WebSearchDetails)
+  | { id: string; kind: 'web_fetch'; callId?: string; query?: string; result: WebFetchResultEntry }
   | { id: string; kind: 'attachment'; fileName: string; fileType: string; fileSizeLabel: string; previewText: string }
   | { id: string; kind: 'auth_request'; requestId: string; title: string; detail: string; purpose?: AuthRequestPayload['purpose']; status: 'pending' | 'approved' | 'denied' }
   | { id: string; kind: 'sudo_password_request'; requestId: string; command: string; status: 'pending' | 'submitted' | 'canceled' }
@@ -163,6 +156,10 @@ export interface Conversation {
   targetProjectId?: string
   /** Launchpad 项目归属（按项目聚合侧栏）。存量数据回落到 targetProjectId。 */
   projectId?: string
+  /** Sidebar directory membership survives closing or replacing a preview tab.
+   * Only the workspace snapshot binds folders for tools. */
+  workspaceRootPath?: string
+  workspaceRootName?: string
   /** Active custom agent bound to this conversation. */
   agentId?: string
   /** Active agent group bound to this conversation. */
@@ -190,10 +187,6 @@ export interface Conversation {
 export interface ConversationListEntry extends Omit<Conversation, 'messages'> {
   /** Short preview used by the conversation directory. Never contains messages. */
   previewText?: string
-  /** Code directory this conversation worked in (derived from the workspace snapshot). */
-  workspaceRootPath?: string
-  /** Display name for workspaceRootPath (folder name when not derivable). */
-  workspaceRootName?: string
 }
 
 /** All history JSON/IO/index work runs in one serialized worker, never the UI thread. */

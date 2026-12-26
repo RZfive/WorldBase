@@ -473,6 +473,7 @@ test('folder workbench opens a document only on request, keeping automatic and i
   const { state } = environment.mount(component, props)
   await state.loadWorkspaceTree()
   assert.equal(state.isTreeExpanded, true)
+  assert.equal(state.suggestedDocument, null)
   await state.loadWorkspaceTree(file.path)
   assert.equal(opened.length, 0)
   assert.equal(state.fileError, '')
@@ -513,7 +514,7 @@ test('switching folder previews keeps the primary binding and selection referenc
       return { rootPath, filePath, fileName: file.name, content: rootPath, kind: 'code', lineCount: 1, truncated: false }
     }
   }
-  const root = { rootPath: '/web', rootName: 'Web' }
+  const root = { rootPath: '/web', rootName: 'Web', activeFilePath: file.path }
   const tab = { id: 'code', kind: 'folder', state: root }
   applyWorkspaceState({ tabs: [tab] })
   setWorkspaceAdditionalRoots(['/api'])
@@ -530,6 +531,11 @@ test('switching folder previews keeps the primary binding and selection referenc
   assert.equal(workspaceStore.folderActiveRootPath.value, null)
   state.switchPreviewFolder('/api')
   await flush()
+  assert.deepEqual(reads, [['/web', file.path]], 'a new root must not open a namesake file')
+  assert.equal(buildActiveCodeViewContext(), null)
+  assert.equal(state.selectedFile, null)
+  await state.openFile(file)
+  await flush()
   assert.deepEqual(reads, [['/web', file.path], ['/api', file.path]])
   assert.equal(buildActiveCodeViewContext().rootPath, '/api')
   assert.equal(buildCurrentFolderWorkspaceState().rootPath, '/web')
@@ -537,6 +543,11 @@ test('switching folder previews keeps the primary binding and selection referenc
   assert.equal(state.buildCodeSelectionTag(), '[[code:/api/src/index.ts#L1]]')
   const snapshot = buildCurrentWorkspaceState()
   assert.equal(snapshot.tabs[0].state.activeRootPath, '/api')
+  state.switchPreviewFolder('/web')
+  await flush()
+  assert.equal(state.selectedFile, null)
+  assert.equal(buildActiveCodeViewContext(), null)
+  assert.deepEqual(reads, [['/web', file.path], ['/api', file.path]])
   resetWorkspaceState()
   applyWorkspaceState(snapshot)
   assert.equal(workspaceStore.folderRootPath.value, '/web')
@@ -707,6 +718,95 @@ test('large source previews virtualize fixed rows, keep multiline tokens and anc
   assert.equal(state.renderedRows.at(-1).top + 22, state.virtualScrollHeight)
 })
 
+test('opening and refreshing a folder never selects a file, including after deletion of the selected file', async t => {
+  const view = rendererFixture(t)
+  t.after(resetWorkspaceState)
+  const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/tabs/FolderWorkspaceTab.vue', import.meta.url))
+  const [a, b] = ['a.ts', 'b.ts'].map(path => ({ type: 'file', name: path, path, kind: 'code' }))
+  const folder = { rootPath: '/repo', rootName: 'repo' }
+  const tab = { id: 'code', kind: 'folder', state: folder }
+  applyWorkspaceState({ tabs: [tab] })
+  const reads = []
+  const saved = []
+  let entries = [a]
+  let changed
+  view.window.electronAPI = {
+    onFolderWorkspaceChanged (listener) { changed = listener },
+    listFolderWorkspaceFiles: async () => ({ ...folder, entries }),
+    readFolderWorkspaceFile: async (rootPath, filePath) => {
+      reads.push(filePath)
+      return { rootPath, filePath, kind: 'code', lineCount: 1, content: 'hello' }
+    }
+  }
+  const { state, props } = view.mount(component, {
+    tab, ...folder,
+    onUpdateWorkspace (value) {
+      saved.push(value.activeFilePath)
+      applyFolderWorkspaceState(value)
+      props.activeFilePath = value.activeFilePath
+    }
+  })
+  await state.handleTabActivated()
+  assert.equal(state.selectedFile, null)
+  assert.equal(state.isTreeExpanded, true)
+  state.toggleFileTree()
+  entries = [a, b]
+  changed({ action: 'created', rootPath: folder.rootPath, filePath: b.path })
+  await state.refreshChangedWorkspace()
+  assert.equal(state.isTreeExpanded, false, 'a background refresh respects a collapsed tree')
+  assert.deepEqual(reads, [])
+  assert.deepEqual(saved, [])
+  assert.equal(buildActiveCodeViewContext(), null)
+  await state.openFile(a)
+  await flush()
+  assert.equal(buildActiveCodeViewContext().filePath, a.path)
+  entries = [b]
+  changed({ action: 'deleted', rootPath: folder.rootPath, filePath: a.path })
+  await state.refreshChangedWorkspace()
+  await flush()
+  assert.deepEqual(reads, [a.path])
+  assert.deepEqual(saved, [a.path, undefined])
+  assert.equal(state.selectedFile, null)
+  assert.equal(buildActiveCodeViewContext(), null)
+  assert.equal(buildCurrentFolderWorkspaceState().activeFilePath, undefined)
+  assert.equal(workspaceStore.tabs.value[0].title, 'repo')
+})
+
+test('a cached folder tab follows the latest explicit selection and cannot revive a cleared preview', async t => {
+  const view = rendererFixture(t)
+  const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/tabs/FolderWorkspaceTab.vue', import.meta.url))
+  const entries = ['a.ts', 'b.ts'].map(path => ({ type: 'file', name: path, path, kind: 'code' }))
+  const listing = { entries, rootPath: '/repo', rootName: 'repo' }
+  const reads = []
+  view.window.electronAPI = {
+    listFolderWorkspaceFiles: async () => listing,
+    readFolderWorkspaceFile: async (rootPath, filePath) => {
+      reads.push(filePath)
+      return { rootPath, filePath, kind: 'code', lineCount: 1, content: filePath }
+    }
+  }
+  const { state, props } = view.mount(component, {
+    tab: { id: 'code', kind: 'folder' }, rootPath: '/repo', rootName: 'repo', activeFilePath: 'a.ts', trackChatContext: false
+  })
+  await state.handleTabActivated()
+  state.handleTabDeactivated()
+  props.activeFilePath = 'b.ts'
+  await flush()
+  assert.deepEqual(reads, ['a.ts'])
+  await state.handleTabActivated()
+  assert.equal(state.selectedFile.filePath, 'b.ts')
+  const deferred = Promise.withResolvers()
+  view.window.electronAPI.listFolderWorkspaceFiles = () => deferred.promise
+  const refresh = state.refreshWorkspace()
+  props.activeFilePath = null
+  await flush()
+  deferred.resolve(listing)
+  await refresh
+  assert.deepEqual(reads, ['a.ts', 'b.ts'])
+  assert.equal(state.selectedFile, null)
+  assert.equal(state.selectedPath, null)
+})
+
 test('folder writes preserve unrelated selections and stale tree refreshes cannot reopen a previous file', async t => {
   const view = rendererFixture(t)
   const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/tabs/FolderWorkspaceTab.vue', import.meta.url))
@@ -723,7 +823,7 @@ test('folder writes preserve unrelated selections and stale tree refreshes canno
       return { rootPath: root, filePath: path, kind: 'code', lineCount: 3, content: 'one\ntwo\nthree' }
     }
   }
-  const { state } = view.mount(component, { tab: { id: 'code', kind: 'folder' }, rootPath: '/repo', trackChatContext: false })
+  const { state } = view.mount(component, { tab: { id: 'code', kind: 'folder' }, rootPath: '/repo', activeFilePath: 'a.ts', trackChatContext: false })
   await state.handleTabActivated()
   state.selectCodeLine(2)
   changed({ action: 'updated', rootPath: '/repo', filePath: 'b.ts' })
@@ -747,7 +847,7 @@ test('folder writes preserve unrelated selections and stale tree refreshes canno
   assert.deepEqual(reads, ['a.ts', 'a.ts', 'b.ts'])
 })
 
-test('folder preview chooses source over bundles and recovers saved binary or missing paths without persisting them', async t => {
+test('folder preview never substitutes another file for a missing, binary or unreadable path', async t => {
   const view = rendererFixture(t)
   const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/tabs/FolderWorkspaceTab.vue', import.meta.url))
   const binary = { type: 'file', kind: 'binary', name: 'switchwan', path: 'SwitchWan/app/bin/switchwan.app/Contents/MacOS/switchwan' }
@@ -769,17 +869,18 @@ test('folder preview chooses source over bundles and recovers saved binary or mi
     rootPath: '/repo', tab: { id: 'repo', kind: 'folder' }, trackChatContext: false,
     onUpdateWorkspace: workspace => saved.push(workspace.activeFilePath)
   })
-  for (const [path, expected] of [[undefined, [source.path]], [binary.path, [source.path]],
-    ['missing', [source.path]], [unknown.path, [unknown.path, source.path]]]) {
+  for (const [path, expected] of [[undefined, []], [binary.path, []], ['src', []], ['missing', []], [unknown.path, [unknown.path]]]) {
     state.isTreeExpanded = false
     reads.length = 0
     await state.loadWorkspaceTree(path)
     assert.deepEqual(reads, expected)
-    assert.equal(state.selectedFile.filePath, source.path)
-    assert.equal(saved.at(-1), source.path)
-    assert.equal(state.fileError, '')
+    assert.equal(state.selectedFile, null)
+    assert.equal(saved.at(-1), undefined)
+    if (path === unknown.path) assert.match(state.fileError, /二进制/)
+    else assert.equal(state.fileError, '')
     assert.equal(state.isTreeExpanded, true)
   }
+  await state.openFile(source)
   state.toggleFileTree()
   await state.refreshWorkspace()
   assert.equal(state.isTreeExpanded, false, 'a normal refresh should respect the collapsed tree')
@@ -799,7 +900,7 @@ test('folder preview chooses source over bundles and recovers saved binary or mi
   assert.equal(state.selectedFile.filePath, source.path)
 })
 
-test('failed automatic previews stop after one fallback and a late failure cannot replace a manual file choice', async t => {
+test('failed restores read only the requested path and a late failure cannot replace a manual file choice', async t => {
   const view = rendererFixture(t)
   const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/tabs/FolderWorkspaceTab.vue', import.meta.url))
   const entries = Array.from({ length: 200 }, (_, i) => ({ type: 'file', kind: 'unknown', name: String(i), path: String(i) }))
@@ -813,7 +914,7 @@ test('failed automatic previews stop after one fallback and a late failure canno
   }
   const { state } = view.mount(component, { rootPath: '/repo', tab: { id: 'repo', kind: 'folder' }, trackChatContext: false })
   await state.loadWorkspaceTree('99')
-  assert.equal(reads.length, 2)
+  assert.deepEqual(reads, ['99'])
   assert.equal(state.isTreeExpanded, true)
   assert.equal(state.isLoadingFile, false)
   assert.equal(state.currentActiveFilePath, null)
@@ -830,7 +931,7 @@ test('failed automatic previews stop after one fallback and a late failure canno
   await state.openFile(entries[42])
   late.reject(new Error('Cannot preview binary file: 99'))
   await restoring
-  assert.deepEqual(reads.slice(2), ['99', '42'])
+  assert.deepEqual(reads, ['99', '99', '42'])
   assert.equal(state.selectedFile.filePath, '42')
   assert.equal(state.fileError, '')
 })

@@ -1,4 +1,5 @@
 import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
+import { normalizeBotApplicationActions } from '../../../../shared/bot-application-actions.js'
 import { normalizeReasoningEffortLevel, normalizeTemperatureSetting, resolveModelStrength, type ReasoningCapabilityFields } from '../../../../shared/reasoning-effort.js'
 import type { LongTermGoalDefinition } from '../../../../shared/long-term-goal-types.js'
 import type { GenerationCapabilities } from '../../../../shared/generation-models.js'
@@ -38,6 +39,7 @@ export function botSettings (source: Partial<LongTermGoalDefinition> = {}) {
     targetProjectIds: [...(source.targetProjectIds || [])],
     selectedSkillIds: [...(source.selectedSkillIds || [])],
     selectedMcpServerIds: [...(source.selectedMcpServerIds || [])],
+    ...(Array.isArray(source.applicationActions) ? { applicationActions: normalizeBotApplicationActions(source.applicationActions) } : {}),
     providerId: source.providerId || null,
     modelId: source.modelId || null,
     reasoningEffort: normalizeReasoningEffortLevel(source.reasoningEffort) ?? null,

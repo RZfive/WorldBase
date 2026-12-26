@@ -3,6 +3,7 @@ import { realpath } from 'node:fs/promises'
 import type { LocalAgentProfile, LocalCliRunOptions } from '../../shared/local-agent-types.js'
 import type { LocalAgentRegistry } from './registry.js'
 import { parseLocalAgentCliLine } from './cli-parser.js'
+import { invalidLeafEvent, leafCommand, leafEnvironment } from '../teams/leaf-command.js'
 
 const RUN_TIMEOUT_MS = 20 * 60 * 1000
 const MAX_OUTPUT_CHARS = 24_000
@@ -18,7 +19,11 @@ export interface LocalAgentRunRequest extends LocalCliRunOptions {
   /** Omit to continue a room's persisted conversation. A scoped caller may
    * only resume this exact binding, or pass null to start fresh. */
   resumeOnlySessionId?: string | null
+  /** A question to a retained worker must never fork a new CLI session. */
+  requireResume?: boolean
   allowWorkspaceWrites: boolean
+  /** Only for a host-approved, text-only package in a private empty cwd. */
+  isolatedPackage?: boolean
   abortSignal?: AbortSignal
   onEvent?: (event: { kind: 'progress' | 'tool' | 'thinking'; detail: string; sessionId?: string }) => void
 }
@@ -95,6 +100,9 @@ export async function runLocalAgent (request: LocalAgentRunRequest, registry: Lo
   // Check the binding after all async preparation and immediately before the
   // synchronous reservation. Never use a caller-supplied ID to select a session.
   let previous = registry.getSession(request.groupId, request.agentId, workspaceRoot)
+  if (request.requireResume && (!request.resumeOnlySessionId || previous?.sessionId !== request.resumeOnlySessionId)) {
+    throw new Error('The retained CLI session is unavailable.')
+  }
   if (previous && request.resumeOnlySessionId !== undefined && previous.sessionId !== request.resumeOnlySessionId) {
     registry.forgetSession(request.groupId, request.agentId, workspaceRoot)
     previous = null
@@ -116,9 +124,11 @@ async function executeLocalAgent (
   previousSessionId: string | undefined,
   saveSession: (sessionId: string) => void
 ): Promise<LocalAgentRunResult> {
-  const command = commandFor(profile, request.prompt, previousSessionId, request.allowWorkspaceWrites, request.contextDirectory, request)
-  const env = { ...process.env }
-  if (profile.kind === 'opencode') {
+  const command = request.isolatedPackage
+    ? leafCommand(profile.kind, request.prompt, previousSessionId, request.modelId)
+    : commandFor(profile, request.prompt, previousSessionId, request.allowWorkspaceWrites, request.contextDirectory, request)
+  const env = request.isolatedPackage ? leafEnvironment(profile.kind, workspaceRoot) : { ...process.env }
+  if (profile.kind === 'opencode' && !request.isolatedPackage) {
     let permission: Record<string, unknown> = {}
     try {
       const configured = JSON.parse(env.OPENCODE_PERMISSION || '{}')
@@ -188,11 +198,23 @@ async function executeLocalAgent (
   }
   const timer = setTimeout(() => stop(new Error(`Local agent timed out: ${profile.name}`)), RUN_TIMEOUT_MS)
   const consume = (line: string) => {
-    if (line.length > MAX_EVENT_CHARS) return
+    if (request.isolatedPackage && (line.length > MAX_EVENT_CHARS || invalidLeafEvent(profile.kind, line))) {
+      stop(new Error('Invalid text worker event.'))
+      return
+    }
+    if (line.length > MAX_EVENT_CHARS || killTimer) return
     const event = parseLocalAgentCliLine(profile.kind, line)
     if (!event) return
+    if (request.isolatedPackage && event.toolName) {
+      stop(new Error('A text-only local worker attempted to use a tool.'))
+      return
+    }
     if (event.sessionId && event.sessionId !== sessionId) {
-      saveSession(event.sessionId)
+      if (request.isolatedPackage && (sessionId || !/^[a-zA-Z0-9][\w.-]{0,191}$/.test(event.sessionId))) {
+        stop(new Error('The CLI changed its session binding.'))
+        return
+      }
+      if (!request.isolatedPackage) saveSession(event.sessionId)
       sessionId = event.sessionId
     }
     if (event.error) failure ||= new Error(`${profile.name}: ${event.error.slice(0, MAX_STDERR_CHARS)}`)
@@ -235,6 +257,7 @@ async function executeLocalAgent (
           discardLine = false
         }
         if (stdoutBuffer.length > MAX_EVENT_CHARS || discardLine) {
+          if (request.isolatedPackage) stop(new Error('Oversized text worker event.'))
           discardLine = true
           stdoutBuffer = ''
         }
@@ -251,9 +274,17 @@ async function executeLocalAgent (
       }
       finish(() => {
         if (failure) return reject(failure)
-        if (code !== 0) return reject(new Error(`${profile.name} exited (${code ?? signal}): ${stderr.trim()}`))
+        if (code !== 0) {
+          if (request.isolatedPackage) {
+            return reject(Object.assign(new Error('Local text worker did not exit normally.'), { exitCode: code }))
+          }
+          return reject(new Error(`${profile.name} exited (${code ?? signal}): ${stderr.trim()}`))
+        }
         const output = completedResponse.trim() || response.trim()
         if (!output) return reject(new Error(`${profile.name} returned no assistant text.`))
+        if (request.isolatedPackage && sessionId && !previousSessionId) {
+          try { saveSession(sessionId) } catch (error) { return reject(error) }
+        }
         resolve({ text: output, sessionId })
       })
     })

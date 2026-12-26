@@ -143,7 +143,7 @@ pub async fn dispatch(
         })),
         TOOL_CALL => tool_call(hub, ctx, params).await,
 
-        APPLICATION_LIST => application_list(hub, params),
+        APPLICATION_LIST => application_list(hub, ctx, params),
         APPLICATION_GET => application_get(hub, params),
         APPLICATION_SET_ENABLED => application_set_enabled(hub, params),
         APPLICATION_REFRESH => application_refresh(hub),
@@ -1628,9 +1628,24 @@ async fn tool_call(
 
 // ---------- applications ----------
 
-fn application_list(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
-    hub.application_registry.refresh_light_apps();
-    hub.refresh_managed_applications();
+fn application_list(
+    hub: &Arc<Hub>,
+    ctx: &ConnectionContext,
+    params: Value,
+) -> Result<Value, ErrorObject> {
+    let available_only = optional_bool_param(
+        &params,
+        &["availableOnly", "available_only"],
+        false,
+        "availableOnly",
+    )?;
+    let registry = &hub.application_registry;
+    // Reading the action picker or preparing a Bot must not re-register
+    // projects and invalidate capabilities already active in another run.
+    if !available_only {
+        registry.refresh_light_apps();
+        hub.refresh_managed_applications();
+    }
     let source = optional_string_param_strict(&params, &["source"], "source")?;
     let enabled_only = optional_bool_param(
         &params,
@@ -1638,16 +1653,40 @@ fn application_list(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject>
         false,
         "enabledOnly",
     )?;
-    let mut applications = hub.application_registry.list();
+    let mut applications = registry.list();
     if let Some(source) = source.as_deref() {
         applications.retain(|app| app.source_id == source || app.app_id == source);
     }
-    if enabled_only {
+    if available_only {
+        let caps = ctx.effective_capabilities();
+        let grants = registry.list_grants(None).map_err(internal)?;
+        applications.retain_mut(|app| {
+            if !app.enabled
+                || !app.ai_ready
+                || !registry.app_visible(&app.app_id, &caps)
+                || registry.provider_for(&app.app_id).is_none()
+            {
+                return false;
+            }
+            // An ask is still discoverable. The run checks permissions again
+            // with its actual arguments and approval mode on invocation.
+            app.capabilities.retain(|cap| {
+                cap.availability == CapabilityAvailability::Available
+                    && crate::application::effective_policy(
+                        cap.risk,
+                        &app.app_id,
+                        &cap.capability_id,
+                        &grants,
+                    ) != "deny"
+            });
+            !app.capabilities.is_empty()
+        });
+    } else if enabled_only {
         applications.retain(|app| app.enabled);
     }
     Ok(json!({
         "applications": applications,
-        "catalogVersion": hub.application_registry.version(),
+        "catalogVersion": registry.version(),
     }))
 }
 

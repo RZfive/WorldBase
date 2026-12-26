@@ -21,11 +21,13 @@ import {
   useConversationProjectGroupNames,
   type SidebarProjectInfo
 } from '../layout/useConversationSidebarGrouping'
-import type { ConversationGroupingMode, ConversationSidebarEntry, ConversationSidebarItem } from '../layout/ConversationSidebar.types'
+import type { ConversationGroupingMode, ConversationSidebarEntry } from '../layout/ConversationSidebar.types'
 import SidebarIcon from '../layout/SidebarIcon.vue'
 import MessageList from '../messages/MessageList.vue'
 import EmptyStateSuggestions from '../messages/EmptyStateSuggestions.vue'
 import ChatInput from '../layout/ChatInput.vue'
+import TeamShortcut from '../layout/TeamShortcut.vue'
+import { botWorkspaceId, isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 import ComputerUsePermissionDialog from '../../ComputerUsePermissionDialog.vue'
 import ChatHeader from '../layout/ChatHeader.vue'
 import GroupMembersPanel from '../layout/GroupMembersPanel.vue'
@@ -44,7 +46,7 @@ import { libraryIcons, libraryKind } from '../../launchpad/library'
 import type { Project as LibraryProject } from '../../launchpad/types'
 import { lightAppFileContext, lightAppPickerKey, supportsLightAppSurface, type LightAppFileContext } from '../../lightapps/file-context'
 import type { LightAppSummary } from '../../../../shared/lightapps'
-import { provideSubagentWorkspace, type SubagentSource } from '../../workspace/subagent-workspace'
+import { provideSubagentWorkspace, type SubagentSource, type TeamTab } from '../../workspace/subagent-workspace'
 import { appendSubagentDraft } from '../subagent-progress'
 import { appendSideChatTaskDraft, sideChatSubagentSource } from './side-chat-sessions'
 import { openWorkspaceFileKey, workspaceFilePath, type FileLinkOptions } from '../../workspace/workspace-file'
@@ -52,6 +54,7 @@ import { copyTextToClipboard } from '../export-utils'
 import { useChatDock } from '../layout/useChatDock'
 import ChatAttentionPanel from '../layout/ChatAttentionPanel.vue'
 import LongTermGoalPanel from '../layout/LongTermGoalPanel.vue'
+import type { BotComposerDraft } from '../layout/BotComposer.vue'
 import { useChatPanel } from './useChatPanel'
 import { sharedChatPanelState } from './shared-state'
 import { desktopChatOpenRequest, unreadBotReport } from './desktop-activity'
@@ -100,7 +103,7 @@ import {
   workspaceStore,
   workspaceTerminalSurfaces
 } from '../../workspace/workspace-store'
-import { DEFAULT_WORKSPACE_WIDTH, MIN_CHAT_MAIN_WIDTH, MIN_WORKSPACE_WIDTH, workspaceWidths } from '../../workspace/workspace-width'
+import { DEFAULT_WORKSPACE_WIDTH, MIN_CHAT_MAIN_WIDTH, MIN_WORKSPACE_WIDTH, workspaceWidths, teamWorkspaceWidth } from '../../workspace/workspace-width'
 import { createWorkspaceTabId, getWorkspaceTabDefinition, type WorkspaceTabInstance } from '../../workspace/tab-registry'
 import { resolveWorkRunContext } from './work-run-context'
 import { onlineGroupCatalog, onlineGroupConversationId } from './online-group-catalog'
@@ -116,8 +119,13 @@ const props = withDefaults(defineProps<ChatPanelProps>(), { visible: true })
 const emit = defineEmits<ChatPanelEmit>()
 const { t } = useI18n()
 const pageInteractive = providePageInteraction(() => props.visible !== false)
-provide('botComposerDrafts', new Map<string, string>())
-const botPanelRef = ref<{ readingLatest: boolean; showLatest: () => void } | null>(null)
+provide('botComposerDrafts', new Map<string, BotComposerDraft>())
+const botPanelRef = ref<{
+  readingLatest: boolean
+  showLatest: () => void
+  showTeam: (root?: string, page?: TeamTab) => void
+  teamDraft: (text: string) => void
+} | null>(null)
 const messageListRef = ref<{ $el?: HTMLElement; scrollToBottom?: () => void; readingLatest: boolean } | null>(null)
 
 const autoFocusedCodingDiff = new Set<string>()
@@ -166,6 +174,9 @@ const {
   conversationDetailError,
   conversationDetailState,
   createLongTermGoal,
+  teamArchive,
+  nextTeamTurn,
+  pendingDemo,
   currentAuthMode,
   currentAskUserRequests,
   currentAssistantIcon,
@@ -685,7 +696,14 @@ async function deleteCurrentOnlineGroup (): Promise<void> {
   if (currentConversationId.value === conversationId && activeOnlineGroupId.value === groupId) newConversation()
 }
 
+const botOwner = computed(() => currentLongTermGoal.value ? botWorkspaceId(currentLongTermGoal.value.id) : '')
+const botTeamRun = computed(() => botOwner.value && teamArchive.conversation.value === botOwner.value
+  ? teamArchive.runs.value.find(r => r.mode === 'team' && r.status === 'live') ?? teamArchive.runs.value.find(r => r.mode === 'team')
+  : undefined)
+const botTeamSummary = computed(() => botTeamRun.value && teamArchive.inbox.value.find(
+  entry => entry.conversationId === botOwner.value && entry.rootId === botTeamRun.value?.rootId))
 const subagentWorkspace = provideSubagentWorkspace(() => {
+  if (botOwner.value) return [{ id: botOwner.value, messages: [] }]
   if (!workspaceAvailable.value) return []
   const sources: SubagentSource[] = []
   if (currentConversationId.value) {
@@ -701,18 +719,48 @@ const subagentWorkspace = provideSubagentWorkspace(() => {
   }
   return sources
 }, (owner, action, text) => {
+  if (isBotWorkspaceId(owner)) {
+    if (owner === botOwner.value) botPanelRef.value?.teamDraft(text)
+    return
+  }
   if (owner !== currentConversationId.value) {
     if (appendSideChatTaskDraft(owner, action, text)) activateWorkspaceTab(owner)
     return
   }
   inputText.value = appendSubagentDraft(inputText.value, action, text)
   void nextTick(focusComposer)
-}, () => workspaceVisible.value)
+}, () => workspaceVisible.value, teamArchive, async text => {
+  const version = navigationVersion.value
+  if (isUploadingFiles.value || !await preserveNotificationDraft() || navigationVersion.value !== version) return false
+  startLongTermGoalCreation(text)
+  return true
+})
 
-function openSubagentsInWorkspace (taskId?: string, keyboard = false): void {
+function openSubagentsInWorkspace (taskId?: string, keyboard = false, page?: TeamTab): void {
   if (!workspaceAvailable.value) return
-  subagentWorkspace.focusTask(taskId, keyboard)
+  subagentWorkspace.focusTask(taskId, keyboard, page)
   void openWorkspaceTab('subagents')
+}
+
+async function showTeam (conversation: string, root?: string, page?: TeamTab) {
+  const bot = isBotWorkspaceId(conversation)
+  const here = () => (botOwner.value || currentConversationId.value) === conversation
+  if (!here()) {
+    const version = navigationVersion.value
+    if (isUploadingFiles.value || !await preserveNotificationDraft() || navigationVersion.value !== version) return
+    if (bot) await openLongTermGoal(conversation.slice(4))
+    else await loadConversation(conversation)
+    await nextTick()
+  }
+  if (!here() || teamArchive.conversation.value !== conversation) return
+  if (root && !teamArchive.runs.value.some(run => run.rootId === root)) await teamArchive.refresh()
+  if (!here() || teamArchive.conversation.value !== conversation) return
+  if (root && !teamArchive.runs.value.some(run => run.rootId === root)) {
+    await teamArchive.refreshInbox()
+    return
+  }
+  if (bot) botPanelRef.value?.showTeam(root, page)
+  else openSubagentsInWorkspace(root, false, page)
 }
 
 function handleAddSelectionToContext (text: string): void {
@@ -862,8 +910,16 @@ const workspaceDefinition = computed(() => {
   const kind = getActiveWorkspaceTab()?.kind
   return kind ? getWorkspaceTabDefinition(kind) : null
 })
+const splitAdjusted = ref(false)
+watch(navigationVersion, () => { splitAdjusted.value = false }, { flush: 'sync' })
+const preferredWorkspaceWidth = computed(() => teamWorkspaceWidth(
+  workspaceStore.width.value,
+  workspaceDefinition.value?.kind === 'subagents' && workspaceStore.tabs.value.length === 1 &&
+    teamArchive.runs.value.some(run => run.mode === 'team'),
+  splitAdjusted.value
+))
 const workspaceLayout = computed(() => workspaceWidths(
-  workspaceStore.width.value, chatPanelWidth.value, workspaceDefinition.value
+  preferredWorkspaceWidth.value, chatPanelWidth.value, workspaceDefinition.value
 ))
 const chatDock = useChatDock()
 let chatPanelObserver: ResizeObserver | null = null
@@ -999,7 +1055,7 @@ const capsuleFlyoutSections = computed<CapsuleFlyoutSection[]>(() => {
       const groups = buildConversationProjectGroups(conversationSidebarItems.value, projectIndex.value, {
         ungrouped: t('chatUi.groupUngrouped'),
         deletedProjects: t('chatUi.groupDeletedProjects')
-      }, projectGroupNames.value)
+      }, projectGroupNames.value, new Set(conversationLayout.pinnedIds.value))
       for (const group of groups) {
         if (group.items.length > 0) sections.push({ key: 'conversations', label: group.label, rows: toRows(group.items) })
       }
@@ -1171,8 +1227,8 @@ async function handleAddProjectFolder (): Promise<void> {
       return
     }
     const { id, name, rootPath } = project
+    const previousName = projectGroupNames.value[groupForPath(rootPath)]
     projectIndex.value = [...projectIndex.value.filter(project => project.id !== id), { id, name, rootPath }]
-    const previousName = projectGroupNames.value[`ws:${rootPath}`]
     if (previousName && !projectGroupNames.value[`proj:${id}`]) setProjectGroupName(`proj:${id}`, previousName)
     restoreProjectGroup(`proj:${id}`)
     restoreProjectGroup(`ws:${rootPath}`)
@@ -1195,13 +1251,9 @@ function handleOpenProject (projectId: string): void {
 async function handleOpenProjectCode (group: Extract<ConversationSidebarEntry, { kind: 'group' }>): Promise<void> {
   const rootPath = group.workspaceRoot || group.project?.rootPath
   if (!group.project && !rootPath) return
-  // Open the group's own conversation, never replace an unrelated chat's folder.
-  const item = group.items.find(item => item.id === currentConversationId.value) ||
-    group.items.reduce<ConversationSidebarItem | undefined>((latest, item) => {
-      if (!latest) return item
-      return (Number(Boolean(item.isPinned)) - Number(Boolean(latest.isPinned)) ||
-        (item.updatedAt || '').localeCompare(latest.updatedAt || '')) > 0 ? item : latest
-    }, undefined)
+  // Stay in the current chat if it belongs to this group. Otherwise follow
+  // the sidebar's pin and activity order, including its timestamp fallbacks.
+  const item = group.items.find(item => item.id === currentConversationId.value) ?? group.items[0]
   const navigation = item
     ? loadConversation(item.id)
     : startProjectConversation(group.project?.id ?? null, group.label, { rootPath })
@@ -1815,7 +1867,7 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
         rootName: typeof payload.rootName === 'string' && payload.rootName.trim() ? payload.rootName : payload.rootPath,
         activeRootPath: typeof payload.activeRootPath === 'string' ? payload.activeRootPath : undefined,
         activeFilePath: typeof payload.activeFilePath === 'string' ? payload.activeFilePath : undefined
-      })
+      }, chooseFolder)
     }
     await revealWorkspaceTab(result)
     return
@@ -1914,9 +1966,10 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
       if (result && typeof payload?.appIcon === 'string') result.tab.appIcon = payload.appIcon
       const activeId = currentConversationId.value
       await revealWorkspaceTab(result)
-      // Auto-ownership (R3b): an unassigned conversation that opens a project
-      // tab joins that project's sidebar group. Assigned ones stay put.
-      if (activeId && version === navigationVersion.value && !isGroupConversation.value && !getConversationProject(activeId)) {
+      // A directory group also owns its chats, even after the folder tab closes.
+      if (activeId && activeId === currentConversationId.value && version === navigationVersion.value &&
+          !isGroupConversation.value && !getConversationProject(activeId) &&
+          !workspaceStore.folderRootPath.value && !headerConversation.value?.workspaceRootPath) {
         void assignConversationProject(activeId, projectId)
       }
       return
@@ -2136,7 +2189,7 @@ function handleWorkspaceTabStateUpdate (tab: WorkspaceTabInstance, state: unknow
     if (folder?.pickedRoots && !isGroupConversation.value) {
       rememberPickedFolders(folder.rootPath, folder.rootName, folder.pickedRoots)
     }
-    updateFolderWorkspaceState(folder)
+    updateFolderWorkspaceState(folder, Boolean(folder?.pickedRoots))
     return
   }
   tab.state = { ...(tab.state || {}), ...((state as Record<string, unknown> | null) || {}) }
@@ -2144,6 +2197,7 @@ function handleWorkspaceTabStateUpdate (tab: WorkspaceTabInstance, state: unknow
 }
 
 function handleWorkspaceWidthUpdate (width: number): void {
+  splitAdjusted.value = true
   workspaceStore.width.value = width
 }
 
@@ -2744,6 +2798,7 @@ watch(
         @open-group-settings="openGroupSettings"
         @toggle-group-members="toggleGroupMembers"
       >
+        <template #team><TeamShortcut v-if="workspaceAvailable" @show="showTeam" /></template>
         <template v-if="headerConversation" #title>
           <ConversationTitleMenu
             :key="headerConversation.id"
@@ -2766,8 +2821,11 @@ watch(
           v-if="goalMode"
           :key="creationDraft?.id"
           ref="botPanelRef"
+          :team-run="botTeamRun"
+          :team-summary="botTeamSummary"
           :goal="currentLongTermGoal"
           :creation-title="creationDraft?.title"
+          :creation-seed="creationDraft?.initialText"
           :creation-settings="creationDraft?.settings"
           :has-unread-reply="longTermGoalSidebarItems.some(item => item.isActive && item.unreadCount)"
           :auto-open-create="longTermGoalWorkspaceActive && !currentLongTermGoal"
@@ -2811,6 +2869,7 @@ watch(
           @open-link="url => emit('openWebLink', url)"
           @open-file-path="openChatDocument"
         >
+          <template #inbox><TeamShortcut v-if="botOwner" @show="showTeam" /></template>
           <template #attention>
             <div v-if="currentPendingAuthRequest || currentSudoPasswordRequest || currentAskUserRequests.length" class="chat-attention-zone" aria-live="polite">
               <ChatAttentionPanel
@@ -2940,6 +2999,9 @@ watch(
             @update:reasoning-strength="handleReasoningStrengthChange"
             @update:temperature="handleTemperatureChange"
             :auth-mode="currentAuthMode"
+            v-model:team-turn="nextTeamTurn"
+            :pending-demo="pendingDemo?.draft"
+            :team-enabled="!selectedChannelBindingId && !isGroupConversation && workspaceAvailable"
             :computer-use-enabled="computerUseEnabled"
             :computer-use-pending-grant="computerUsePendingGrant"
             :computer-use-running="!!activeComputerUseConversationId"
@@ -3067,7 +3129,7 @@ watch(
         :visible="workspaceVisible"
         :tabs="workspaceStore.tabs.value"
         :active-tab-id="workspaceStore.activeTabId.value"
-        :workspace-width="workspaceStore.width.value"
+        :workspace-width="preferredWorkspaceWidth"
         :conversation-id="currentConversationId"
         @close="closeWorkspace"
         @close-tab="closeWorkspaceTab"

@@ -772,20 +772,28 @@ fn real_symbol_agent_types() {
 }
 
 fn real_symbol_utils() {
+    // Query declarations, not re-exports. Keep checking two public
+    // functions and a private constant across the tool presentation split.
     let summary = parse_repo(REAL_TOOL_SUMMARY);
-    for (name, exported) in [
-        ("buildToolRunSummary", true),
-        ("filePathForToolRun", true),
-        ("MAX_SUMMARY_CHARS", false),
+    let engine = parse_repo(REAL_ENGINE);
+    for (file, name, kind, exported) in [
+        (&summary, "buildToolRunSummary", SymbolKind::Function, true),
+        (
+            &summary,
+            "toolRunEventFromFrame",
+            SymbolKind::Function,
+            true,
+        ),
+        (
+            &engine,
+            "WEB_SEARCH_CARD_RESULT_LIMIT",
+            SymbolKind::Variable,
+            false,
+        ),
     ] {
-        let kind = if name == "MAX_SUMMARY_CHARS" {
-            SymbolKind::Variable
-        } else {
-            SymbolKind::Function
-        };
-        let entry = required(&summary, &query(name, kind));
+        let entry = required(file, &query(name, kind));
         assert_eq!(entry.exported, exported, "{name} export flag");
-        assert_range(&summary.source, &entry);
+        assert_range(&file.source, &entry);
     }
 
     let abort_utils = parse_repo(REAL_ABORT_UTILS);

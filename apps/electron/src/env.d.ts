@@ -246,6 +246,7 @@ declare module '*.vue' {
 
 type ToolRunDetails = import('./shared/tool-run-details.js').ToolRunDetails
 interface StreamEvent extends ToolRunDetails {
+  teamPartial?: boolean
   type: 'token' | 'thinking' | 'steered' | 'subagent_update' | 'tool_start' | 'tool_end' | 'progress' | 'todo_update' | 'file_preview_start' | 'file_preview_end' | 'room_message' | 'room_member_status' | 'group_session_state' | 'group_progress' | 'group_user_injection' | 'group_peer_message' | 'web_search_result' | 'web_fetch_result' | 'coding_status' | 'coding_diff' | 'reset' | 'done' | 'error' | 'stopped'
   content?: string
   name?: string
@@ -277,6 +278,7 @@ interface StreamEvent extends ToolRunDetails {
   peerMessage?: AgentGroupMessage
   query?: string
   engine?: string
+  access?: import('./shared/web-search.js').WebSearchDetails['access']
   results?: WebSearchResultItem[]
   result?: WebFetchResultEntry
 }
@@ -701,14 +703,7 @@ interface ToolRun {
   progress: ToolProgressEntry[]
 }
 
-interface WebSearchResultItem {
-  rank: number
-  title: string
-  url: string
-  snippet: string
-  source: string
-  published_at?: string
-}
+type WebSearchResultItem = import('./shared/web-search.js').WebSearchResultItem
 
 interface WebFetchResultEntry {
   url: string
@@ -1175,13 +1170,7 @@ type ScheduledTaskStatus = 'idle' | 'running' | 'retrying' | 'completed' | 'fail
 type ScheduledTaskRunStatus = 'running' | 'retrying' | 'completed' | 'failed'
 type ScheduledTaskTrigger = 'manual' | 'schedule'
 
-interface ScheduledTaskProgressEntry {
-  at: string
-  stage: string
-  detail?: string
-  kind?: 'progress' | 'thinking' | 'tool_start' | 'tool_end' | 'todo' | 'file' | 'web'
-  toolName?: string
-}
+type ScheduledTaskProgressEntry = import('./shared/scheduled-task-trace.js').ScheduledTaskProgressEntry
 
 interface ScheduledTaskRetryPolicy {
   maxRetries: number
@@ -1379,7 +1368,8 @@ interface ElectronAPI {
   resumeLocalAgentInGroup: (agentId: string, groupId: string, sessionId: string, workspaceRoot: string) => Promise<{ agent: AgentDefinition; group: AgentGroupDefinition }>
   // AI
   chat: (messages: Array<{ role: string; content: MessageContent }>, providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => Promise<{ role: string; content: MessageContent }>
-  chatStream: (messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string) => Promise<ChatStreamResult>
+  chatStream: (messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string, turn?: import('./shared/subagents.js').TeamTurn) => Promise<ChatStreamResult>
+  teams: import('./shared/team.js').TeamAPI
   updateChatSessionAuthMode: (sessionId: string, authMode: AIExecutionAuthMode) => Promise<{ ok: boolean; updated: boolean }>
   controlSubagent: (sessionId: string, taskId: string, action: SubagentAction) => Promise<boolean>
   steerChatStream: (sessionId: string, text: string) => Promise<{ queued: boolean }>
@@ -1414,7 +1404,7 @@ interface ElectronAPI {
   listAgents: () => Promise<AgentDefinition[]>
   listAgentToolDefinitions: () => Promise<Array<{ name: string; description: string }>>
   applications: {
-    list: (query?: { appId?: string; source?: string }) => Promise<{ apps: ApplicationRecord[] }>
+    list: (query?: { appId?: string; source?: string; availableOnly?: boolean }) => Promise<{ apps: ApplicationRecord[] }>
     get: (appId: string) => Promise<ApplicationRecord | null>
     setEnabled: (appId: string, enabled: boolean) => Promise<unknown>
     refresh: (appId?: string) => Promise<unknown>

@@ -4,14 +4,10 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ExecutionDisclosure from '../chat/blocks/ExecutionDisclosure.vue'
 import { renderMarkdown } from '../chat/markdown'
-import { formatElapsedDuration, getToolRunDisplayName } from '../chat/message-utils'
-import { translateProgressEntry } from '../chat/progress-i18n'
-import {
-  buildScheduledTaskTrace,
-  type ScheduledTaskTraceItem,
-  type ScheduledTaskTraceStep,
-  type ScheduledTaskTraceTool
-} from './scheduled-task-trace'
+import { formatElapsedDuration } from '../chat/message-utils'
+import { describeRun, toolProgress } from '../chat/tool-presentation'
+import ToolRunBlock from '../chat/blocks/ToolRunBlock.vue'
+import { reportTrace, type ScheduledTaskTraceStep } from './scheduled-task-trace'
 
 const props = defineProps<{
   report: ScheduledTaskRunReport
@@ -50,9 +46,7 @@ onBeforeUnmount(() => {
 })
 
 const thinkingText = computed(() => props.report.thinkingText?.trim() || '')
-const trace = computed(() => {
-  return buildScheduledTaskTrace(props.report.progress, props.report.status, Boolean(thinkingText.value))
-})
+const trace = computed(() => reportTrace(props.report))
 
 const resultContent = computed(() => {
   const report = props.report
@@ -97,19 +91,20 @@ const traceMeta = computed(() => {
   if (trace.value.tools.length > 0) {
     parts.push(t('settings.taskReport.toolCount', { count: trace.value.tools.length }))
   }
-  if (trace.value.stepCount > 0) {
-    parts.push(t('settings.taskReport.stepCount', { count: trace.value.stepCount }))
-  }
+  const failures = trace.value.tools.filter(tool => tool.status === 'failed').length
+  if (failures) parts.push(t('chatUi.toolFailuresCount', { count: failures }))
+  else if (trace.value.stepCount > 0) parts.push(t('settings.taskReport.stepCount', { count: trace.value.stepCount }))
   return parts.join(' · ')
 })
 
 const latestActivity = computed(() => {
-  const lastItem = trace.value.items[trace.value.items.length - 1]
+  const items = trace.value.items
+  const lastItem = (isLive.value && items.findLast(item => item.kind === 'tool' && item.tool.status === 'running')) || items.at(-1)
   if (!lastItem) return ''
   if (lastItem.kind === 'thinking') return t('settings.taskReport.thinkingTitle')
   if (lastItem.kind === 'stage') return stepText(lastItem.step)
-  const lastStep = lastItem.tool.steps[lastItem.tool.steps.length - 1]
-  return lastStep ? stepText(lastStep) : getToolRunDisplayName(lastItem.tool.name, t)
+  const { action, target, hint } = describeRun(lastItem.run, t)
+  return [action, target, hint].filter(Boolean).join(' · ')
 })
 
 const statusLabel = computed(() => {
@@ -130,7 +125,7 @@ const triggerLabel = computed(() => {
 })
 
 function localizedStep (step: ScheduledTaskTraceStep): { stage: string; detail?: string } {
-  return translateProgressEntry({ stage: step.stage, detail: step.detail }, t)
+  return toolProgress(step, t)
 }
 
 function stepText (step: ScheduledTaskTraceStep): string {
@@ -154,43 +149,6 @@ function formatClock (value?: string | null): string {
     minute: '2-digit',
     second: '2-digit'
   })
-}
-
-function toolElapsed (tool: ScheduledTaskTraceTool): string {
-  const startedAt = Date.parse(tool.startedAt)
-  if (!Number.isFinite(startedAt)) return ''
-  const endedAt = tool.endedAt ? Date.parse(tool.endedAt) : (tool.status === 'running' ? nowTick.value : NaN)
-  if (!Number.isFinite(endedAt) || endedAt < startedAt) return ''
-  const seconds = (endedAt - startedAt) / 1000
-  return seconds >= 1 ? formatElapsedDuration(seconds, t) : ''
-}
-
-function toolStatusLabel (tool: ScheduledTaskTraceTool): string {
-  const elapsed = toolElapsed(tool)
-  if (tool.status === 'completed') {
-    return elapsed
-      ? t('chatUi.toolDoneElapsed', { time: elapsed })
-      : t('chatUi.toolStatusCompleted')
-  }
-  if (tool.status === 'failed') {
-    return elapsed
-      ? t('chatUi.toolFailedElapsed', { time: elapsed })
-      : t('chatUi.toolStatusFailed')
-  }
-  return elapsed
-    ? t('chatUi.workingElapsed', { time: elapsed })
-    : t('chatUi.toolStatusRunning')
-}
-
-function toolLatestStep (tool: ScheduledTaskTraceTool): string {
-  const step = tool.steps[tool.steps.length - 1]
-  return step ? stepText(step) : ''
-}
-
-function itemKey (item: ScheduledTaskTraceItem, index: number): string {
-  if (item.kind === 'tool') return `tool-${item.tool.id}`
-  if (item.kind === 'stage') return `stage-${item.step.at}-${index}`
-  return 'thinking'
 }
 
 function closePanel (): void {
@@ -232,14 +190,12 @@ function closePanel (): void {
         class="trp-trace"
         :title="traceTitle"
         :status="traceStatus"
-        :detail="latestActivity"
+        icon="layers"
+        :detail="traceMeta"
+        :hint="latestActivity"
       >
-        <template v-if="traceMeta" #meta>
-          <span class="execution-meta trp-trace-meta">{{ traceMeta }}</span>
-        </template>
-
         <div class="trp-trace-body">
-          <template v-for="(item, index) in trace.items" :key="itemKey(item, index)">
+          <template v-for="(item, index) in trace.items" :key="item.kind === 'tool' ? item.tool.id : item.kind + index">
             <div v-if="item.kind === 'stage'" class="trp-stage">
               <time class="trp-time" :datetime="item.step.at" :title="formatTimestamp(item.step.at)">
                 {{ formatClock(item.step.at) }}
@@ -250,31 +206,18 @@ function closePanel (): void {
               </div>
             </div>
 
-            <ExecutionDisclosure
+            <ToolRunBlock
               v-else-if="item.kind === 'tool'"
               class="trp-tool"
-              :title="getToolRunDisplayName(item.tool.name, t)"
-              :meta="toolStatusLabel(item.tool)"
-              :detail="toolLatestStep(item.tool)"
-              :status="item.tool.status"
+              :block="{ kind: 'tool', id: item.run.id, toolRun: item.run }"
+              disable-file-link
             >
-              <div v-if="item.tool.steps.length > 0" class="trp-step-list">
-                <div
-                  v-for="(step, stepIndex) in item.tool.steps"
-                  :key="`${item.tool.id}-${step.at}-${stepIndex}`"
-                  class="trp-step"
-                >
-                  <time class="trp-time" :datetime="step.at" :title="formatTimestamp(step.at)">
-                    {{ formatClock(step.at) }}
-                  </time>
-                  <div class="trp-step-copy">
-                    <span>{{ localizedStep(step).stage }}</span>
-                    <p v-if="localizedStep(step).detail">{{ localizedStep(step).detail }}</p>
-                  </div>
-                </div>
-              </div>
-              <p v-else class="trp-inline-empty">{{ $t('settings.taskReport.emptyProgress') }}</p>
-            </ExecutionDisclosure>
+              <template #progress="{ text, index: stepIndex }">
+                <time v-if="item.tool.steps[stepIndex]" class="trp-time" :datetime="item.tool.steps[stepIndex].at"
+                  :title="formatTimestamp(item.tool.steps[stepIndex].at)">{{ formatClock(item.tool.steps[stepIndex].at) }}</time>
+                {{ text }}
+              </template>
+            </ToolRunBlock>
 
             <ExecutionDisclosure
               v-else
@@ -452,10 +395,6 @@ function closePanel (): void {
   background: color-mix(in srgb, var(--app-panel-muted) 74%, transparent);
 }
 
-.trp-trace-meta {
-  @apply text-(--app-text-faint);
-}
-
 .trp-trace-body {
   display: flex;
   flex-direction: column;
@@ -491,20 +430,17 @@ function closePanel (): void {
   @apply whitespace-nowrap;
 }
 
-.trp-stage-copy,
-.trp-step-copy {
+.trp-stage-copy {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.trp-stage-copy strong,
-.trp-step-copy span {
+.trp-stage-copy strong {
   @apply text-(--app-text-soft) text-ui-caption font-semibold;
   line-height: 1.5;
 }
 
-.trp-stage-copy p,
-.trp-step-copy p {
+.trp-stage-copy p {
   margin: 1px 0 0;
   @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.5;
@@ -526,24 +462,7 @@ function closePanel (): void {
   margin-top: 4px;
 }
 
-.trp-step-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.trp-step {
-  display: grid;
-  grid-template-columns: 58px minmax(0, 1fr);
-  align-items: start;
-  gap: 10px;
-  padding: 4px 2px;
-}
-
-.trp-inline-empty {
-  margin: 2px 0;
-  @apply text-(--app-text-faint) text-ui-caption;
-}
+.trp-tool .trp-time { margin-inline-end: 8px; }
 
 .trp-thinking-body {
   max-height: 300px;
@@ -667,8 +586,9 @@ function closePanel (): void {
     padding: 12px 14px 18px;
   }
 
-  .trp-stage,
-  .trp-step {
+  .trp-run-meta > span + span::before { display: none; }
+
+  .trp-stage {
     grid-template-columns: 52px minmax(0, 1fr);
     gap: 8px;
   }

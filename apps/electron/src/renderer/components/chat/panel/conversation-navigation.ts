@@ -91,6 +91,7 @@ interface ChatConversationNavigationOptions {
   rememberConversationContext: (conversationId: string) => void
   getPendingConversationSave: (conversationId: string) => Promise<void> | undefined
   loadConversations: () => Promise<void>
+  restoreMissingSummary: (conversation: ConversationData) => void
   saveConversation: (conversationId: string, messages: ChatMessage[], options?: SaveConversationOptions) => Promise<void>
   deleteSavedConversation: (conversationId: string, source?: 'storage') => Promise<boolean>
   setConversationTarget: (conversationId: string, projectId: string | null | undefined) => void
@@ -133,6 +134,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     rememberConversationContext,
     getPendingConversationSave,
     loadConversations,
+    restoreMissingSummary,
     saveConversation,
     deleteSavedConversation,
     setConversationTarget,
@@ -499,9 +501,11 @@ export function createChatConversationNavigation (options: ChatConversationNavig
           if (version !== navigationVersion.value || currentConversationId.value !== conversationId) return
         }
       }
-      const conversation = backgroundState ?? room ?? await window.electronAPI.getConversation(conversationId)
+      const detail = backgroundState || room ? undefined : await window.electronAPI.getConversation(conversationId)
+      const conversation = backgroundState ?? room ?? detail
       if (version !== navigationVersion.value || currentConversationId.value !== conversationId) return
       if (!conversation) throw new Error(t('chatUi.conversationLoadFailed'))
+      if (detail) restoreMissingSummary(detail)
 
       messages.value = room ? room.messages : ensureMessageIds(conversation.messages)
       inputText.value = parked?.input ?? ''
@@ -603,11 +607,12 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     return true
   }
 
-  function updateFolderWorkspaceState (state: ConversationFolderWorkspaceState | null): void {
+  function updateFolderWorkspaceState (state: ConversationFolderWorkspaceState | null, pickedFolder = false): void {
     applyFolderWorkspaceState(state)
     if (!currentConversationId.value) return
     void saveConversation(currentConversationId.value, messages.value, {
       targetProjectId: targetProjectId.value,
+      pickedFolder,
       allowEmpty: true
     })
   }

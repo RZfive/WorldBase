@@ -47,7 +47,7 @@ test('attention cards expand while their scroll belongs to the card body', async
 
   assert.match(cssRule(askPanel, '.ask-scroll'), /overflow-y:\s*auto/)
   assert.match(cssRule(todoPanel, '.todo-scroll'), /overflow-y:\s*auto/)
-  assert.match(cssRule(authPanel, '.auth-detail-body'), /overflow-y:\s*auto/)
+  assert.match(cssRule(authPanel, '\n.auth-detail-body'), /overflow-y:\s*auto/)
   assert.match(cssRule(sudoPanel, '.sudo-detail-body'), /overflow-y:\s*auto/)
 })
 

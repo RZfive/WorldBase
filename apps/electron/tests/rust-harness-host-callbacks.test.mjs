@@ -2704,6 +2704,10 @@ test('web tool results re-emit as rich web_search_result stream events', () => {
   }))
   assert.equal(blocked.length, 1)
   assert.equal(blocked[0].results.length, 0)
+  assert.equal(blocked[0].access, 'blocked')
+  assert.equal(webToolResultEvents('web_search', { query: 'q', results: [], access: 'degraded' })[0].access, 'degraded')
+  assert.equal(webToolResultEvents('web_search', { query: 'q', results: [] })[0].access, undefined)
+  assert.equal(webToolResultEvents('web_search', { ...payload, access: 'blocked' })[0].access, undefined)
 })
 
 test('web fetch and batch fetch results re-emit as web_fetch_result events', () => {

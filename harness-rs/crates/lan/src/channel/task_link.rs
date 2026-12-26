@@ -38,6 +38,7 @@ enum Kind {
     Video,
     Terminal,
     Group,
+    Team,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -66,6 +67,8 @@ enum Action {
     Pause,
     Resume,
     Start,
+    Approve,
+    Deny,
 }
 
 impl Kind {
@@ -75,6 +78,7 @@ impl Kind {
             (Kind::Chat | Kind::Group, Action::Stop | Action::Steer)
                 | (Kind::Bot, Action::Pause | Action::Resume | Action::Run)
                 | (Kind::Schedule, Action::Run)
+                | (Kind::Team, Action::Approve | Action::Deny)
                 | (Kind::Project, Action::Start | Action::Stop)
         )
     }
@@ -90,6 +94,7 @@ struct HostRow {
     status: Status,
     #[serde(default)]
     actions: Vec<Action>,
+    review: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,6 +105,8 @@ struct Row {
     status: Status,
     actions: Vec<Action>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     ticket: Option<String>,
 }
 
@@ -109,6 +116,8 @@ struct Snapshot {
     control: bool,
     #[serde(default)]
     share_rooms: bool,
+    #[serde(default)]
+    share_team: bool,
     remaining_seconds: u64,
     tasks: Vec<Row>,
     truncated: bool,
@@ -186,6 +195,7 @@ struct Grant {
     name: String,
     code: String,
     control: bool,
+    share_team: bool,
     issued: Instant,
     expires: std::time::SystemTime,
     tickets: HashMap<String, Target>,
@@ -210,7 +220,7 @@ impl Grant {
     }
     fn info(&self) -> Value {
         json!({"peerId":self.id,"name":self.name,"safetyCode":self.code,
-            "control":self.control,"shareRooms":self.rooms.is_some(),"remainingSeconds":self.remaining()})
+            "control":self.control,"shareRooms":self.rooms.is_some(),"shareTeam":self.share_team,"remainingSeconds":self.remaining()})
     }
 }
 
@@ -218,6 +228,9 @@ impl Grant {
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Query {
     List,
+    // Legacy task monitors do not know how to render full disclosures.
+    // Only a newer phone that explicitly requests them can receive them.
+    ListWithTeam,
     Rooms,
     Room {
         ticket: String,
@@ -243,6 +256,18 @@ fn clean(value: &str) -> String {
         .collect::<String>()
         .trim()
         .to_owned()
+}
+
+// Never truncate a disclosure or attach it to a different kind of task.
+fn valid_review(review: Option<&str>) -> bool {
+    review.is_some_and(|s| {
+        !s.trim().is_empty()
+            && s.len() <= 65536
+            && s.chars().all(|c| {
+                (!c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+                    && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+    })
 }
 
 fn failure(status: u16) -> PeerResponse {
@@ -317,6 +342,7 @@ impl TaskLink {
                     name: clean(&peer.peer.display_name),
                     code,
                     control,
+                    share_team: control && params["shareTeam"] == Value::Bool(true),
                     issued: Instant::now(),
                     expires: std::time::SystemTime::now() + LIFETIME,
                     tickets: HashMap::new(),
@@ -352,12 +378,12 @@ impl TaskLink {
         if req.method != "POST" || req.access_token.is_some() {
             return failure(403);
         }
-        let generation = {
+        let (generation, share_team) = {
             let slot = util::lock(&self.grant);
             let Some(g) = slot.as_ref().filter(|g| g.accepts(&req)) else {
                 return failure(403);
             };
-            g.generation
+            (g.generation, g.control && g.share_team)
         };
         let Ok(op) = serde_json::from_value::<Query>(req.body.unwrap_or_default()) else {
             return failure(400);
@@ -455,8 +481,14 @@ impl TaskLink {
                 page.remaining_seconds = g.remaining();
                 ok(json!(page))
             }
-            Query::List => {
-                let Ok(data) = self.host.request(HOST_LIST, json!({})).await else {
+            Query::List | Query::ListWithTeam => {
+                let include_team = share_team && matches!(op, Query::ListWithTeam);
+                let params = if include_team {
+                    json!({"shareTeam":true})
+                } else {
+                    json!({})
+                };
+                let Ok(data) = self.host.request(HOST_LIST, params).await else {
                     return failure(503);
                 };
                 let Ok(rows) = serde_json::from_value::<Vec<HostRow>>(data) else {
@@ -467,6 +499,17 @@ impl TaskLink {
                     return failure(403);
                 };
                 g.tickets.clear();
+                let rows: Vec<_> = rows
+                    .into_iter()
+                    .filter(|row| {
+                        row.kind != Kind::Team
+                            || (include_team
+                                && g.share_team
+                                && g.control
+                                && row.status == Status::Waiting
+                                && valid_review(row.review.as_deref()))
+                    })
+                    .collect();
                 let truncated = rows.len() > MAX_TASKS;
                 let mut tasks = vec![];
                 for mut row in rows.into_iter().take(MAX_TASKS) {
@@ -494,12 +537,18 @@ impl TaskLink {
                         title,
                         status: row.status,
                         actions: row.actions,
+                        review: if row.kind == Kind::Team {
+                            row.review
+                        } else {
+                            None
+                        },
                         ticket,
                     });
                 }
                 ok(json!(Snapshot {
                     control: g.control,
                     share_rooms: g.rooms.is_some(),
+                    share_team: g.control && g.share_team,
                     remaining_seconds: g.remaining(),
                     tasks,
                     truncated
@@ -527,7 +576,9 @@ impl TaskLink {
                     let Some(target) = g.tickets.remove(&ticket) else {
                         return failure(409);
                     };
-                    if !target.actions.contains(&action) {
+                    if !target.actions.contains(&action)
+                        || (target.kind == Kind::Team && !g.share_team)
+                    {
                         return failure(403);
                     }
                     json!({"kind":target.kind,"id":target.id,"action":action,"text":text})
@@ -587,7 +638,8 @@ pub async fn request(channel: &dyn PeerChannel, input: &Value) -> Result<Value, 
         .ok_or(invalid)?;
     let op = serde_json::from_value::<Query>(input["request"].clone()).map_err(|_| invalid)?;
     let room_read = matches!(op, Query::Rooms | Query::Room { .. });
-    let offline = if room_read || matches!(op, Query::List) {
+    let list = matches!(op, Query::List | Query::ListWithTeam);
+    let offline = if room_read || list {
         "电脑暂时无法连接，请检查两端的中继。"
     } else {
         "未收到回执，请先在电脑上核实结果。"
@@ -639,12 +691,24 @@ pub async fn request(channel: &dyn PeerChannel, input: &Value) -> Result<Value, 
             data.sanitize();
             Ok(json!(data))
         }
-        200 if matches!(op, Query::List) => {
+        200 if list => {
             let mut data: Snapshot = serde_json::from_value(reply.body).map_err(|_| invalid)?;
             if data.tasks.len() > MAX_TASKS || data.remaining_seconds > 3600 {
                 return Err(invalid);
             }
+            data.share_team &= data.control;
             for t in &mut data.tasks {
+                if t.kind == Kind::Team {
+                    if !data.share_team
+                        || !matches!(op, Query::ListWithTeam)
+                        || t.status != Status::Waiting
+                        || !valid_review(t.review.as_deref())
+                    {
+                        return Err(invalid);
+                    }
+                } else {
+                    t.review = None;
+                }
                 t.title = clean(&t.title);
                 t.actions.retain(|a| data.control && t.kind.allows(*a));
                 if !t.actions.is_empty()
@@ -682,6 +746,7 @@ mod tests {
             name: "mobile".into(),
             code: "abcd".into(),
             control: true,
+            share_team: false,
             issued: Instant::now(),
             expires: std::time::SystemTime::now() + LIFETIME,
             tickets: HashMap::new(),
@@ -721,6 +786,64 @@ mod tests {
         let timed = authorized(Arc::new(NoHost));
         util::lock(&timed.grant).as_mut().unwrap().expires = std::time::SystemTime::now();
         assert_eq!(timed.answer(listing()).await.status, 403);
+    }
+
+    struct ReviewHost;
+    #[async_trait::async_trait]
+    impl HostBridge for ReviewHost {
+        async fn request(&self, kind: &str, payload: Value) -> Result<Value, String> {
+            if kind == HOST_COMMAND {
+                assert_eq!(
+                    payload,
+                    json!({"kind":"team","id":"hidden","action":"deny","text":null})
+                );
+                return Ok(json!(true));
+            }
+            assert_eq!(kind, HOST_LIST);
+            // Even if the host sends extras, an ordinary listing must omit
+            // them. Reject incomplete disclosures instead of clipping them.
+            Ok(json!([
+                {"kind":"team","id":"hidden","title":"Codex","review":"check\nnote.md","status":"waiting","actions":["deny","approve","run"]},
+                {"kind":"team","id":"invalid","title":"hidden","status":"waiting","actions":["approve"]},
+                {"kind":"team","id":"large","title":"hidden","review":"x".repeat(65537),"status":"waiting","actions":["approve"]},
+                {"kind":"team","id":"bidi","title":"hidden","review":"\u{202e}hidden","status":"waiting","actions":["approve"]},
+                {"kind":"bot","id":"hidden","title":"Bot","review":"hidden","status":"ready","actions":["approve"]}
+            ]))
+        }
+        async fn notify(&self, _: &str, _: Value) {}
+    }
+
+    #[tokio::test]
+    async fn package_consent_requires_grant_and_capable_phone_then_one_action_only() {
+        let service = authorized(Arc::new(ReviewHost));
+        let capable = || PeerRequest {
+            body: Some(json!({"op":"listWithTeam"})),
+            ..listing()
+        };
+        let ordinary = service.answer(capable()).await;
+        assert_eq!(ordinary.body["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(ordinary.body["tasks"][0]["actions"], json!([]));
+        assert!(!ordinary.body.to_string().contains("hidden"));
+        util::lock(&service.grant).as_mut().unwrap().share_team = true;
+        let old = service.answer(listing()).await;
+        assert_eq!(old.body["shareTeam"], true);
+        assert_eq!(old.body["tasks"].as_array().unwrap().len(), 1);
+        let allowed = service.answer(capable()).await;
+        assert!(!allowed.body.to_string().contains("hidden"));
+        assert_eq!(allowed.body["tasks"].as_array().unwrap().len(), 2);
+        let row = &allowed.body["tasks"][0];
+        assert_eq!(row["actions"], json!(["deny", "approve"]));
+        assert_eq!(row["review"], "check\nnote.md");
+        let decision = || PeerRequest {
+            body: Some(json!({"op":"command","ticket":row["ticket"],"action":"deny"})),
+            ..listing()
+        };
+        assert_eq!(service.answer(decision()).await.status, 200);
+        assert_eq!(service.answer(decision()).await.status, 409);
+        util::lock(&service.grant).as_mut().unwrap().control = false;
+        let view = service.answer(capable()).await;
+        assert_eq!(view.body["shareTeam"], false);
+        assert_eq!(view.body["tasks"].as_array().unwrap().len(), 1);
     }
 
     #[derive(Default)]

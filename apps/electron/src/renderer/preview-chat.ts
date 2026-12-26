@@ -1,6 +1,11 @@
 import { appendSubagentDraft } from './components/chat/subagent-progress'
+import TeamShortcut from './components/chat/layout/TeamShortcut.vue'
+import TeamBotPreview from '../../tests/ui/TeamBotPreview.vue'
+import { invitation } from '../../tests/ui/team-invitation-preview.js'
+import { fleetPreview, teamPreview } from '../../tests/ui/team-preview'
+import type { TeamTurn } from '../shared/subagents.js'
 import { subagentPreview } from '../../tests/ui/subagent-preview'
-import { createApp, defineComponent, h, ref } from 'vue'
+import { computed, createApp, defineComponent, h, nextTick, ref, watch } from 'vue'
 import '../style.css'
 import { i18n } from './i18n'
 import ConversationSidebar from './components/chat/layout/ConversationSidebar.vue'
@@ -12,8 +17,11 @@ import { acknowledgeSteering, beginSteering } from './components/chat/panel/stee
 import { useChatDock } from './components/chat/layout/useChatDock'
 import ChatAttentionPanel from './components/chat/layout/ChatAttentionPanel.vue'
 import WorkspacePanel from './components/workspace/WorkspacePanel.vue'
-import { provideSubagentWorkspace } from './components/workspace/subagent-workspace'
+import { Building2, ChartGantt, MessagesSquare, Moon, Network, PanelLeft, PlayCircle, Sun } from '@lucide/vue'
+import UiButton from './components/ui/button/Button.vue'
+import { provideSubagentWorkspace, subagentReader, type TeamTab } from './components/workspace/subagent-workspace'
 import { activateWorkspaceTab, ensureWorkspaceTab, removeWorkspaceTab, workspaceStore } from './components/workspace/workspace-store'
+import { TEAM_WORKSPACE_WIDTH } from './components/workspace/workspace-width'
 import CodingDiffTab from './components/workspace/tabs/CodingDiffTab.vue'
 import type { ChatMessage } from './components/chat/types'
 import type { AIExecutionAuthMode, ReasoningStrength } from './components/chat/panel/types'
@@ -21,7 +29,7 @@ import type { CodingDiffState, CodingStatus } from '../shared/coding-status-type
 import { sharedChatPanelState } from './components/chat/panel/shared-state'
 import type { AgentSidebarItem, ConversationSidebarItem, GroupSidebarItem, LongTermGoalSidebarItem } from './components/chat/layout/ConversationSidebar.types'
 
-document.documentElement.dataset.theme = 'light'
+document.documentElement.dataset.theme = new URLSearchParams(location.search).has('dark') ? 'dark' : 'light'
 const agentItems: AgentSidebarItem[] = [{ id:'a1', conversationId:'c1', title:'前端工程师', subtitle:'settings 表格虚拟滚动 · 进行中', searchText:'', icon:'', modelId:'', providerName:'', modelOptions:[], isStreaming:true, pendingAuthCount:0, unreadCount:0, isActive:false }]
 const groupItems: GroupSidebarItem[] = []
 const goalItems: LongTermGoalSidebarItem[] = []
@@ -144,7 +152,11 @@ const App = defineComponent({
     const codingBlocked = codingParam === 'blocked' || codingParam === 'failed'
     const codingLoading = coding && !codingBlocked
     const previewCodingStatus = codingBlocked ? blockedCodingStatus : codingStatus
-    const previewConversationId = 'c1'
+    const team = params.get('team') || document.documentElement.dataset.team
+    const fleet = team === 'fleet' ? fleetPreview(params.get('owner')) : undefined
+    const bot = fleet ? fleet.current.conversationId.startsWith('bot:') : ['bot', 'bot-qa'].includes(team || '')
+    const botPanel = ref<InstanceType<typeof TeamBotPreview>>()
+    const previewConversationId = fleet?.current.conversationId ?? (bot ? team === 'bot' ? 'bot:atlas' : 'bot:qa' : 'c1')
     if (coding) {
       sharedChatPanelState.codingStatusByConversation.set(previewConversationId, previewCodingStatus)
       sharedChatPanelState.codingDiffByConversation.set(previewConversationId, codingDiff)
@@ -153,7 +165,29 @@ const App = defineComponent({
     // exercise the new per-file open/copy actions.
     // ?new=1 renders a brand-new conversation without saved-chat actions.
     const isNew = params.get('new') === '1'
-    const agents = params.get('subagents') === '1'
+    const turn = ref<TeamTurn>()
+    const dark = ref(params.has('dark'))
+    const sidebar = ref(!team || params.has('sidebar'))
+    const demoPage = params.get('view') || (team === 'invite' ? 'office' : '')
+    const agents = !!team || params.get('subagents') === '1'
+    if (team) {
+      conversationItems[0].title = fleet?.current.project || (team === 'invite' ? '邀请 Claude Code' : team === 'claude' ? 'Claude Code · 并发演示' : team === 'interrupted' ? 'Queue Bot · 重启恢复'
+        : team === 'approved' ? 'Atlas Bot · 交付验收' : 'Bot 联合升级 · 交互预览')
+      agentItems[0].title = 'WorldBase'
+      agentItems[0].subtitle = 'Bot 联合升级'
+      agentItems[0].isStreaming = false
+      conversationItems[0].isStreaming = ['live','parallel','claude','large','stress','flat','bot','fleet'].includes(team)
+      conversationItems[0].pendingAuthCount = team === 'live' ? 1 : 0
+      conversationItems[0].outcome = team === 'complete' || team === 'reconnected' ? 'partial' : undefined
+      i18n.global.locale.value = params.has('en') ? 'en-US' : 'zh-CN'
+      const fit = () => {
+        workspaceStore.width.value = params.has('narrow') ? 330 : params.has('standard') ? 480
+          : TEAM_WORKSPACE_WIDTH
+      }
+      fit()
+      window.addEventListener('resize', fit)
+      workspaceStore.visible.value = !bot
+    }
     if (agents && params.has('withDiff')) {
       sharedChatPanelState.codingDiffByConversation.set(previewConversationId, codingDiff)
       ensureWorkspaceTab('coding-diff', { conversationId: previewConversationId })
@@ -162,20 +196,55 @@ const App = defineComponent({
     const previewConversation = ref(conversationItems[0])
     const effort = ref<ReasoningStrength>('high')
     const temperature = ref<number | null>(null)
-    const authMode = ref<AIExecutionAuthMode>(agents ? 'review' : 'strict')
-    const previewMessages = agents ? subagentPreview(params.has('complete')) : messages
+    const trialMode = params.get('mode')
+    const authMode = ref<AIExecutionAuthMode>(team === 'invite' && (trialMode === 'strict' || trialMode === 'review')
+      ? trialMode : team === 'claude' || team === 'invite' ? 'auto' : agents ? 'review' : 'strict')
+    const demo = team ? teamPreview(team, fleet) : undefined
+    const trial = demo?.trial
+    if (trial) {
+      text.value = invitation
+      watch(authMode, trial.changeMode)
+      watch(trial.running, active => { previewConversation.value.isStreaming = active })
+    }
+    function sendTrial () {
+      if (!trial?.send(text.value, turn.value, authMode.value)) return
+      text.value = ''
+      turn.value = undefined
+    }
+    const previewMessages = demo?.messages ?? (agents ? subagentPreview(params.has('complete')) : messages)
+    const demoUrl = (stage: string) => {
+      const url = new URL(window.location.href)
+      url.searchParams.set('team', stage)
+      url.searchParams.delete('owner')
+      return url.href
+    }
     const subagentWorkspace = agents ? provideSubagentWorkspace(
-      () => [{ id: previewConversationId, messages: previewMessages, sessionId: 'preview-stream' }],
-      (_owner, action, draft) => { text.value = appendSubagentDraft(text.value, action, draft) },
-      () => workspaceStore.visible.value
+      () => [{ id: previewConversationId, messages: previewMessages, sessionId: (demo?.end || demo?.lost) && !trial?.running.value ? undefined : 'preview-stream' }],
+      (_owner, action, draft) => { if (bot) return botPanel.value?.draft(draft); text.value = appendSubagentDraft(text.value, action, draft) },
+      () => workspaceStore.visible.value, undefined,
+      demo ? async () => 'demo' as const : undefined
     ) : undefined
-    function openSubagent (taskId: string | undefined, keyboard: boolean) {
+    if (fleet && !params.has('owner') && subagentWorkspace) {
+      watch(subagentWorkspace.archive.inbox, async rows => {
+        if (!rows.length) return
+        await nextTick()
+        document.querySelector<HTMLElement>('.team-inbox-toggle')?.click()
+      }, { once: true })
+    }
+    function openSubagent (taskId: string | undefined, keyboard: boolean, page?: TeamTab) {
+      if (bot) return botPanel.value?.open(taskId, page)
       if (!subagentWorkspace) return
-      subagentWorkspace.focusTask(taskId, keyboard)
+      subagentWorkspace.focusTask(taskId, keyboard, page)
       ensureWorkspaceTab('subagents')
       workspaceStore.visible.value = true
     }
-    const isLoading = busy || auth || codingLoading || agents
+    if (!bot && demo && (demoPage === 'office' || demoPage === 'timeline' || demoPage === 'deliveries')) {
+      // The reader is attached to this tab. Initial view selection is local
+      // to the preview and never persists to a desktop user's preferences.
+      const tab = ensureWorkspaceTab('subagents')
+      if (tab) subagentReader(tab.tab).team.page = demoPage
+    }
+    const isLoading = computed(() => !!trial?.running.value || busy || auth || codingLoading || agents && !demo?.end && !demo?.lost)
     const dock = useChatDock()
     const sudo = params.get('sudo') === '1'
     if (params.get('queue') === '1') {
@@ -183,31 +252,62 @@ const App = defineComponent({
         acknowledgeSteering(beginSteering(previewConversationId, 'preview-stream', text), true)
       }
     }
-    return () => h('div',{class:'preview-shell'},[
-      h(ConversationSidebar,{agentItems,groupItems,longTermGoalItems:goalItems,conversationItems,conversationListLoaded:true,onNewConversation:()=>{},onToggleCollapse:()=>{},onSelectConversation:()=>{},onOpenAgent:()=>{},onOpenGroup:()=>{},onOpenLongTermGoal:()=>{},onNewLongTermGoal:()=>{},onDeleteLongTermGoal:()=>{},onDeleteConversation:()=>{},onRenameConversation:()=>{}}),
+    const inbox = () => demo ? h(TeamShortcut, { onShow: (id: string, root?: string, page?: TeamTab) => {
+      if (id === previewConversationId) return openSubagent(root, false, page)
+      const url = new URL(demoUrl(fleet ? 'fleet' : id === 'c2' ? 'interrupted' : id === 'bot:atlas' ? 'bot' : id === 'bot:qa' ? 'bot-qa' : id === 'c1' ? 'parallel' : 'approved'))
+      if (fleet) url.searchParams.set('owner', id)
+      url.searchParams.set('view', page ?? 'roster')
+      window.location.href = url.href
+    } }) : null
+    const showPanel = (page: TeamTab) => openSubagent(undefined, false, page)
+    const demoButton = (label: string, icon: typeof Network, fn: () => void, active?: boolean) => h(UiButton, {
+      size: 'icon-sm', variant: 'ghost', type: 'button', 'aria-label': label, title: label, 'aria-pressed': active, onClick: fn
+    }, () => h(icon))
+    return () => h('div',{class:['preview-shell', { 'team-demo': demo, 'side-open': sidebar.value, 'board-open': workspaceStore.visible.value }]},[
+      demo && h('nav', {class: 'demo-rail', 'aria-label': '演示导航'}, [
+        demoButton('对话列表', PanelLeft, () => {sidebar.value = !sidebar.value}, sidebar.value),
+        demoButton('主对话', MessagesSquare, () => { if (bot) return document.querySelector<HTMLElement>('[data-bot-team][aria-expanded=true]')?.click(); workspaceStore.visible.value = !workspaceStore.visible.value}),
+        demoButton('分工图', Network, () => showPanel('roster')),
+        demoButton('虚拟办公室', Building2, () => showPanel('office')),
+        demoButton('并行时间线', ChartGantt, () => showPanel('timeline')),
+        demoButton(dark.value ? '浅色主题' : '深色主题', dark.value ? Sun : Moon, () => {
+          dark.value = !dark.value
+          document.documentElement.dataset.theme = dark.value ? 'dark' : 'light'
+        })
+      ]),
+      h(ConversationSidebar,{agentItems,groupItems,longTermGoalItems:goalItems,conversationItems,conversationListLoaded:true,onNewConversation:()=>{},onToggleCollapse:()=>{sidebar.value = false},onSelectConversation:()=>{},onOpenAgent:()=>{},onOpenGroup:()=>{},onOpenLongTermGoal:()=>{},onNewLongTermGoal:()=>{},onDeleteLongTermGoal:()=>{},onDeleteConversation:()=>{},onRenameConversation:()=>{}}),
       h('main',{class:'preview-chat', style: agents ? { minWidth: '0' } : undefined},[
-        h(ChatHeader,{
+        !bot && h(ChatHeader,{
           workspaceVisible: workspaceStore.visible.value,
           onToggleWorkspace: () => { workspaceStore.visible.value = !workspaceStore.visible.value },
           contextLabel: '', showContextLabel: false, contextDetail: '', availableChannelBindings: [], selectedChannelBindingId: '',
           codingStatus: coding ? previewCodingStatus : null, codingDiffFileCount: coding ? 2 : 0, codingLoading,
         }, isNew ? {} : {
+          team: inbox,
           title: () => h(ConversationTitleMenu, {
             conversation: previewConversation.value, pinned: !!previewConversation.value.isPinned,
             rename: async (_id, title) => { previewConversation.value.title = title; return true },
             onTogglePin: () => { previewConversation.value.isPinned = !previewConversation.value.isPinned }
           })
         }),
-        h(MessageList,{messages:previewMessages,isLoading,
+        ...(bot ? [h(TeamBotPreview, { id: previewConversationId, initial: demoPage, sample: fleet?.current, ref: botPanel }, { inbox })] : [
+        h(MessageList,{messages:previewMessages,isLoading: isLoading.value,
           onAddToContext:(quote:string)=>{text.value = quote},
-          onOpenSubagent:(taskId:string,keyboard:boolean)=>openSubagent(taskId,keyboard),
+          onOpenSubagent:(taskId:string,keyboard:boolean,page?:TeamTab)=>openSubagent(taskId,keyboard,page),
           onOpenSubagents:(keyboard:boolean)=>openSubagent(undefined,keyboard),
           filePreview:{active:false,filePath:'',lineCount:0,added:0,removed:0},assistantName:'前端工程师'}),
         h('div',{class:'preview-dock',ref:dock},[
         h('div',{class:'preview-attention'},[
           h(ChatAttentionPanel, {
-            authRequest: auth ? { requestId: 'r1', title: '运行命令', detail: 'pnpm run test:ui', reviewStatus: 'manual' } : null,
-            authCount: 2,
+            authRequest: trial ? trial.pending.value ?? null : demo?.waiting.value ? {
+              requestId: 'demo-package', purpose: 'team_package', title: '允许交给 OpenCode · CLI 默认模型吗？',
+              detail: '演示样例，允许或拒绝均不会调用真实模型。\n\n只读分析 · examples/extra-root.json · 64 B\n核对样例是否仅允许读取额外目录。'
+            } : auth ? { requestId: 'r1', title: '运行命令', detail: 'pnpm run test:ui', reviewStatus: 'manual' } : null,
+            authCount: trial ? trial.pendingCount.value : demo ? 1 : 2,
+            onRespondAuth: (id: string, ok: boolean) => {
+              if (trial) return trial.respond(id, ok)
+              if (id === 'demo-package') window.location.href = demoUrl(ok ? 'approved' : 'complete')
+            },
             sudoRequest: sudo ? { requestId: 's1', command: '查看系统诊断信息' } : null,
             items: agents ? [] : [
               { id: 1, title: '定位表格渲染瓶颈', status: 'completed' },
@@ -223,6 +323,7 @@ const App = defineComponent({
           })
         ]),
         h(ChatInput,{
+          teamEnabled: !!team, teamTurn: turn.value, 'onUpdate:team-turn': v => { turn.value = v },
           modelPicker: {
             providers: [{ id:'anthropic', name:'Anthropic', models:['Opus 4.8'] }], activeProviderId:'anthropic', selectedModel:'Opus 4.8',
             showTuning: true, reasoningStrength: effort.value, temperature: temperature.value, providerDefaultTemperature: 1
@@ -230,13 +331,16 @@ const App = defineComponent({
           'onUpdate:reasoning-strength': level => { if (level !== 'persistent') effort.value = level },
           'onUpdate:temperature': value => { temperature.value = value },
           conversationId: previewConversationId,
-          modelValue:text.value,'onUpdate:modelValue':(v:string)=>text.value=v,isLoading,pendingAuthCount:auth?1:0,pendingImages:[],pendingFiles:[],isUploadingFiles:false,uploadFeedback:'',workspaceVisible:false,
+          modelValue:text.value,'onUpdate:modelValue':(v:string)=>text.value=v,isLoading: isLoading.value,
+          pendingAuthCount:trial ? trial.pendingCount.value : auth || demo?.waiting.value ? 1 : 0,
+          pendingImages:[],pendingFiles:[],isUploadingFiles:false,uploadFeedback:'',workspaceVisible:false,
           authMode:authMode.value, 'onUpdate:auth-mode':(mode:AIExecutionAuthMode)=>authMode.value=mode,
-          computerUseEnabled:false,computerUsePermissionGranted:true,availableSkills:[{id:'s1',name:'网页开发'},{id:'s2',name:'代码审查'}],activeSkillIds:new Set(['s1']),showSkillPicker:false,isGroupConversation:false,onSend:()=>{},onStop:()=>{},onAddAttachments:()=>{},onRemoveImage:()=>{},onRemoveFile:()=>{},onToggleWorkspace:()=>{},onToggleComputerUse:()=>{},onToggleSkillPicker:()=>{},onSelectAllSkills:()=>{},onClearSkills:()=>{},onToggleSkill:()=>{}
+          computerUseEnabled:false,computerUsePermissionGranted:true,availableSkills:[{id:'s1',name:'网页开发'},{id:'s2',name:'代码审查'}],activeSkillIds:new Set(['s1']),showSkillPicker:false,isGroupConversation:false,onSend:sendTrial,onStop:()=>trial?.stop(),onAddAttachments:()=>{},onRemoveImage:()=>{},onRemoveFile:()=>{},onToggleWorkspace:()=>{},onToggleComputerUse:()=>{},onToggleSkillPicker:()=>{},onSelectAllSkills:()=>{},onClearSkills:()=>{},onToggleSkill:()=>{}
         })
         ])
+        ])
       ]),
-      ...(agents ? [h(WorkspacePanel, {
+      ...(agents && !bot ? [h(WorkspacePanel, {
         visible: workspaceStore.visible.value, tabs: workspaceStore.tabs.value,
         activeTabId: workspaceStore.activeTabId.value, workspaceWidth: workspaceStore.width.value,
         conversationId: previewConversationId,
@@ -245,6 +349,11 @@ const App = defineComponent({
         onActivateTab: activateWorkspaceTab,
         onUpdateWidth: (width: number) => { workspaceStore.width.value = width }
       })] : []),
+      demo && h('nav', { class:'team-preview-controls', 'aria-label': '演示场景' }, [
+        h('small', {title:'使用模拟事件，不发送任何数据'}, [h(PlayCircle,{size:15}), '离线演示']),
+        ...[['parallel', '并行执行'], ['invite', '试派工'], ['claude', 'Claude Code'], ['large', '6 × 6'], ['stress', '不均分组'], ['flat', '512 直属'], ['fleet', '多会话'], ['bot', 'Bot 协作'], ['live', '等待授权'], ['complete', '部分交付'], ['approved', '全部通过'], ['reconnected', '后台回报'], ['interrupted', '重启恢复']]
+          .map(([stage, label]) => h('a', { href: demoUrl(stage), 'aria-current': team === stage ? 'page' : undefined }, label))
+      ]),
       ...(coding ? [h('aside',{class:'preview-workspace'},[
         h('div',{class:'preview-workspace-tabs'},[
           h('button',{type:'button',class:{active:true}},'Diff')
@@ -260,4 +369,24 @@ const app=createApp(App); app.use(i18n); app.mount('#app')
 
 const style=document.createElement('style'); style.textContent=`
 html,body,#app{height:100%;overflow:hidden}.preview-shell{display:flex;height:100%;background:var(--app-main-surface)}.preview-shell>.conv-sidebar{width:224px;flex:0 0 224px}.preview-chat{--chat-message-gutter:clamp(24px,4vw,64px);--chat-message-track-max:980px;--chat-user-message-max:680px;--chat-user-bubble-max:540px;--chat-event-card-max:100%;--chat-input-gutter:16px;position:relative;display:flex;flex:1;min-width:640px;min-height:0;flex-direction:column;overflow:hidden;background:var(--app-chat-canvas)}.preview-dock{position:absolute;left:0;right:0;bottom:0;z-index:9;display:flex;flex-direction:column;width:100%;pointer-events:none}.preview-attention{position:relative;width:calc(100% - 32px);overflow:visible;margin:0 auto 8px;padding:0;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none}.preview-attention>*{flex:0 0 auto}.preview-dock>.chat-input{pointer-events:auto}.preview-workspace{display:flex;flex:0 0 min(460px,42vw);min-width:0;flex-direction:column;border-left:1px solid var(--app-border);background:var(--app-panel)}.preview-workspace-tabs{display:flex;gap:6px;padding:8px 10px;border-bottom:1px solid var(--app-border)}.preview-workspace-tabs button{appearance:none;border:1px solid var(--app-border);border-radius:999px; corner-shape: round;background:var(--app-panel-muted);color:var(--app-text-muted);padding:3px 9px;font:inherit;font-size:.7rem;cursor:pointer}.preview-workspace-tabs button.active{border-color:var(--app-accent);color:var(--app-accent)}.preview-workspace-tabs button:focus-visible{outline:2px solid var(--app-accent);outline-offset:1px}.preview-workspace-body{flex:1;min-width:0;min-height:0;overflow:hidden}
+.preview-attention .task-panel{pointer-events:auto}
+.team-demo{position:relative;box-sizing:border-box;padding-bottom:43px}
+.team-demo:not(.side-open)>.conv-sidebar{display:none}
+.team-demo .preview-chat{--chat-message-gutter:18px;--chat-font-size:14px}
+.team-preview-controls,.demo-rail{display:flex;align-items:center;background:var(--ui-surface);color:var(--ui-muted)}
+.demo-rail{width:45px;flex:none;flex-direction:column;gap:9px;border-right:1px solid var(--ui-stroke);padding:7px 4px 10px}
+.demo-rail button:last-child{margin-top:auto}
+.demo-rail [aria-pressed=true]{background:var(--ui-field);color:var(--ui-accent-ink)}
+.team-preview-controls{overflow-x:auto;position:absolute;inset:auto 0 0;z-index:12;height:43px;gap:6px;padding:4px 15px;font-size:12px;border-top:1px solid var(--ui-stroke)}
+.team-preview-controls small{font-size:12px;display:flex;align-items:center;gap:6px;margin-right:12px;white-space:nowrap}
+.team-preview-controls a{flex:1;text-align:center;color:inherit;text-decoration:none;font-weight:500;padding:5px 7px;border-radius:8px;white-space:nowrap}
+.team-preview-controls a:is([aria-current],:hover){background:color-mix(in srgb,var(--ui-accent-ink) 11%,var(--ui-surface));color:var(--ui-accent-ink)}
+@media(max-width:1040px){.team-demo>.conv-sidebar{position:absolute;inset:0 auto 43px 45px;z-index:15;box-shadow:var(--ui-shadow-floating)}}
+@media(max-width:760px){
+  .team-demo.board-open .preview-chat{display:none}
+  .team-demo .workspace-panel{--workspace-content-width:calc(100vw - 45px)!important;max-width:100%!important;flex:1!important;width:auto!important}
+  .team-preview-controls{padding:4px;gap:1px;overflow-x:auto}
+  .team-preview-controls a{padding:5px;font-size:11px}
+  .team-preview-controls small{margin-right:0;font-size:0;gap:0}
+}
 `; document.head.appendChild(style)

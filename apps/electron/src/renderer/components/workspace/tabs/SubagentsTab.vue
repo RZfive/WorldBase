@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, toRefs, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CornerDownRight, Network, RotateCcw } from '@lucide/vue'
-import { subagentActive } from '../../../../shared/subagents.js'
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Network, RotateCcw } from '@lucide/vue'
+import { subagentActive, subagentRoot } from '../../../../shared/subagents.js'
+import TeamWorkbench from './TeamWorkbench.vue'
+import TeamInlineLink from './TeamInlineLink.vue'
 import { formatElapsedDuration } from '../../chat/message-utils'
 import { describeTool } from '../../chat/tool-labels'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
 import type { WorkspaceTabInstance } from '../tab-registry'
-import { subagentReader, subagentWorkspaceKey, type WorkspaceTask } from '../subagent-workspace'
+import { subagentReader, subagentWorkspaceKey, type TeamFocus, type WorkspaceTask } from '../subagent-workspace'
 import SubagentAvatar from '../../subagents/SubagentAvatar.vue'
 import { subagentIdentities, subagentIdentity } from '../../subagents/identity'
 import SubagentThread from './SubagentThread.vue'
@@ -20,6 +22,10 @@ const props = defineProps<{ tab: WorkspaceTabInstance }>()
 const reader = subagentReader(props.tab)
 const { selectedId, query, attentionOnly, limit, visit } = toRefs(reader)
 const { items, summary } = workspace
+const archiveRuns = workspace.archive?.runs
+const hasArchive = computed(() => !!archiveRuns?.value.length)
+const journalOpen = computed(() => hasArchive.value && !reader.team.legacy)
+const showLegacy = computed(() => items.value.some(item => !archiveRuns?.value.some(r => r.rootId === subagentRoot(item.task.taskId))))
 const byKey = computed(() => new Map(items.value.map(item => [item.key, item])))
 const selected = computed(() => byKey.value.get(selectedId.value))
 const identities = computed(() => subagentIdentities(items.value.map(item => item.task.taskId), locale.value))
@@ -96,14 +102,31 @@ function restorePosition () {
   else if (list.value) list.value.scrollTop = reader.listTop
 }
 let mounted = false
-async function consumeFocus (request: { taskId?: string; keyboard: boolean }) {
+async function consumeFocus (request: TeamFocus) {
   const activeElement = document.activeElement
   const safe = !activeElement || activeElement === document.body ||
     (activeElement instanceof HTMLElement && Boolean(activeElement.closest('.subagent-delegation')))
   if (request.taskId) {
+    const header = archiveRuns?.value.find(run => run.rootId === request.taskId)
+    if (header) {
+      Object.assign(reader.team, { root: header.rootId, selected: '', page: request.page ?? (header.backgroundReport ? 'deliveries' : 'roster'), through: Infinity, legacy: false })
+      return
+    }
+    const root = subagentRoot(request.taskId)
+    if (root && (archiveRuns?.value.some(run => run.rootId === root) ||
+        items.value.some(item => item.task.taskId === request.taskId && item.task.assignment))) {
+      Object.assign(reader.team, { root, selected: request.taskId, through: Infinity, legacy: false })
+      return
+    }
+    reader.team.legacy = true
     const item = items.value.find(entry => entry.task.taskId === request.taskId) ??
       items.value.find(entry => entry.key === request.taskId)
     if (item) await open(item.key, safe)
+    return
+  }
+  if (hasArchive.value) {
+    const latest = archiveRuns?.value[0]
+    Object.assign(reader.team, { root: latest?.rootId ?? '', selected: '', page: request.page ?? (latest?.backgroundReport ? 'deliveries' : 'roster'), through: Infinity, legacy: false })
     return
   }
   if (selectedId.value) {
@@ -183,7 +206,11 @@ function handleEscape (event: KeyboardEvent) {
 </script>
 
 <template>
-  <section class="task-workspace" :aria-label="t('chatUi.subagents.title')" @keydown.esc="handleEscape">
+  <TeamWorkbench v-if="journalOpen" :reader="reader" :legacy="showLegacy" />
+  <section v-else class="task-workspace" :aria-label="t('chatUi.subagents.title')" @keydown.esc="handleEscape">
+    <UiButton v-if="hasArchive" type="button" variant="ghost" size="sm" @click="reader.team.legacy = false">
+      <Network />{{ t('team.history') }}
+    </UiButton>
     <div v-show="!selected" ref="list" class="agents-list" @keydown="navigateList">
       <div v-if="!items.length" class="agents-empty">
         <Network class="size-5" aria-hidden="true" />
@@ -211,7 +238,8 @@ function handleEscape (event: KeyboardEvent) {
             <UiButton v-for="item in group.items" :key="item.key" variant="ghost" size="row" type="button"
               class="subagent-item" :data-task-id="item.key" :data-status="item.task.status"
               :class="{ nested: item.parentName }" @click="open(item.key)">
-              <CornerDownRight v-if="item.parentName" class="agent-indent size-3" aria-hidden="true" />
+              <TeamInlineLink v-if="item.parentName" class="agent-indent" :task="item.task" :now="now"
+                :parent="item.parentKey && byKey.has(item.parentKey) ? identityOf(byKey.get(item.parentKey)!).name : item.parentName" :name="identityOf(item).name" />
               <SubagentAvatar :identity="identityOf(item)" :status="item.task.status" size="md" />
               <span class="agent-copy">
                 <span class="agent-name-row">

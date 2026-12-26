@@ -672,6 +672,10 @@ void main() {
       expect(find.text('进行中 · 1'), findsOneWidget);
       expect(find.text('已结束 · 1'), findsOneWidget);
       expect(find.text('主智能体审核中'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp('主智能体审核中，来自 WorldBase')),
+        findsOneWidget,
+      );
       expect(find.textContaining('private instructions'), findsNothing);
       expect(find.text('授权'), findsNothing);
       batch.update({
@@ -684,6 +688,10 @@ void main() {
       chat.publish(message);
       await tester.pumpAndSettle();
       expect(find.text('已交回主智能体'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp('已交回主智能体，交回 WorldBase')),
+        findsOneWidget,
+      );
       expect(find.text('已结束 · 2'), findsOneWidget);
       await tester.tap(find.text('收集资料'));
       await tester.pumpAndSettle();
