@@ -1,0 +1,63 @@
+{
+  "build": "c38",
+  "binary": "d392a40555f1578376ef591e2134275bf7e6797402ad17cecef5eeef5c234694",
+  "config": {
+    "model": "deepseek-v4.1-flash",
+    "participants": [
+      "worldbase",
+      "pi",
+      "opencode",
+      "zcode",
+      "codex",
+      "gemini",
+      "kilo",
+      "qwen",
+      "kimi"
+    ],
+    "ids": [
+      "bcb-19",
+      "bcb-454",
+      "bcb-765",
+      "bcb-771",
+      "bcb-777",
+      "bcb-800",
+      "bcb-854",
+      "bcb-906",
+      "bcb-928",
+      "bcb-963",
+      "bcb-988"
+    ],
+    "settings": {
+      "attempts": 1,
+      "budget": null,
+      "requests": 10,
+      "maxOutput": 32768,
+      "timeoutMs": 720000
+    },
+    "checks": 65,
+    "data": "bigcode/bigcodebench-hard",
+    "split": "v0.1.4",
+    "revision": "298d2cc7b96612e15e47313c3603ee124cee0c1f",
+    "excluded": [
+      "bcb-971"
+    ],
+    "sources": {
+      "file_tasks.py": "3d548699765a209ac69f23047dc796a612bdb4e33f4b7ddb2233073b044d5ca0",
+      "file_sandbox.py": "d2e86463d0cbbee1c441b44033af2309b184fdae5ec6866b3d58e41c174a25c1",
+      "humaneval.py": "72b7dbbda5df614c1ae1836c53b32f89ad6544fdf2be7c0500045f15713294f5",
+      "files.mjs": "f5a5d8c814cfd6a39d6f4729f6c4475b37c261a87346b8304b266feee88d3d75",
+      "run-files.mjs": "23a3246832deb751d6c89c1bc523923fc75d7936826e3b69ade122f5e5ca1556",
+      "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+      "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+      "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+      "summary.mjs": "3cb347f8a51f8dabc952a5f857afc45ece1824ef05a95c5b5c0bbd3c95f72c74",
+      "zcode.mjs": "aebecc515cd88455c6abb30753497028bb64e5e688c9c2a6f56fa9b8a9510196",
+      "qwen.mjs": "87c699802d593620f972d99d430c46b2db13848b18937ad28b5ad12f7c48cbf9",
+      "kimi.mjs": "8205cd0f2caf697036a98a0e290db16b818657da3a7eb202d952418379cae9f1",
+      "gemini.mjs": "d29d591c7354d71dae4d106239048e2babe4c57a797d3007ce7e74fa19c5e307",
+      "gemini-wire.mjs": "0426d4fde9450a7947a636353dd53b22c78fe7f58f7d107bbad43f53e7673263",
+      "hard.mjs": "128f8f85d08cb1d3faec4a56b7310d2e4d92de06ab21d2f3962f565c946f7199",
+      "hard_office.mjs": "e497f3e905c9a369684249619b050279fe7d617bf61da798fdab66023cf5b95a"
+    }
+  }
+}

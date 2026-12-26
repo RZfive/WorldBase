@@ -1,11 +1,16 @@
 //! Agent 循环：流式事件发布、工具执行、权限询问、中止与断点续传。
 
+mod coding_checks;
+mod inspection_review;
 mod instruction_discovery;
+mod json_contract;
 mod local_memory;
 mod mcp_skills;
+mod output_review;
 mod project_instructions;
 pub(crate) mod request_annotations;
 pub(crate) mod source_reuse;
+mod syntax_review;
 mod table_calc;
 mod table_review;
 mod tool_recovery;
@@ -13,6 +18,7 @@ mod tool_selection;
 mod verified_finish;
 
 use self::tool_selection::DeferredTools;
+use self::verified_finish::{SaveCheck, SaveFailure};
 use crate::application::{CatalogEntry, RunToolCatalog, SkillCatalogEntry};
 use crate::context::{
     generate_checkpoint, select_recent_window, CheckpointGeneration, CompactionCandidate,
@@ -162,6 +168,11 @@ async fn bound_tool_result(
     };
     if let Some(Err(error)) = &saved {
         tracing::warn!(%error, tool = tool_name, "failed to persist oversized tool result");
+    }
+    if tool_name == "coding_verify" {
+        if let Some(receipt) = coding_checks::compact(&serialized, saved.as_ref()) {
+            return receipt;
+        }
     }
     if let Some(receipt) = compact_command_result(&serialized, tool_name, saved.as_ref()) {
         return receipt;
@@ -363,17 +374,17 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
 fn finish_task_tool_definition() -> LlmTool {
     LlmTool {
         name: FINISH_TASK_TOOL_NAME.into(),
-        description: "Close an action or multi-step task after verification. For a successful read-only lookup you can answer directly. The task summary is printed as the visible closing message, so make it concrete and do not use this tool while work remains.".into(),
+        description: "Close verified actions with a visible summary. Answer read-only questions directly. Never close while work remains.".into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
                 "task_summary": {
                     "type": "string",
-                    "description": "Required visible task summary in the user's language. Report the outcome, verification and caveats concisely. Omit intermediate steps and avoid repeating file contents unless requested. Write just the Markdown body."
+                    "description": "Concise Markdown in the user's language: outcome, checks and limitations. Omit intermediate steps and file dumps."
                 },
                 "final_response": {
                     "type": "string",
-                    "description": "Optional short handoff shown after the task summary. Do not repeat the summary. Retained for compatibility with older callers."
+                    "description": "Optional handoff. Do not repeat the summary."
                 },
                 "status": {
                     "type": "string",
@@ -391,12 +402,7 @@ fn finish_task_tool_definition() -> LlmTool {
 fn split_finish_task_tool_calls(
     mut message: LlmMessage,
 ) -> (Option<serde_json::Value>, LlmMessage) {
-    let finish_input = message.content.iter().find_map(|block| match block {
-        ContentBlock::ToolUse { name, input, .. } if name == FINISH_TASK_TOOL_NAME => {
-            Some(input.clone())
-        }
-        _ => None,
-    });
+    let finish_input = verified_finish::signal(&message);
     message.content.retain(|block| {
         !matches!(
             block,
@@ -468,7 +474,45 @@ fn build_finish_task_message(
 
 fn finish_task_nudge(attempt: usize) -> String {
     format!(
-        "{FINISH_TASK_NUDGE_PREFIX}\n上一轮 assistant 没有调用任何工具，也没有调用 {FINISH_TASK_TOOL_NAME}，因此不能仅凭普通文本判断任务已经完成。请在下一步二选一：\n- 如果任务已经完成并且已经做过必要验证，调用 {FINISH_TASK_TOOL_NAME}，在 task_summary 中写明结果、已完成工作、验证和剩余注意事项；这段小结会被直接打印给用户。\n- 如果任务还没完成，调用下一步真正需要的工具继续执行。\n不要再次只输出普通文本来表示“我会继续”或“已完成”。这是第 {attempt} 次完成信号校验。"
+        "{FINISH_TASK_NUDGE_PREFIX}\n第 {attempt} 次完成信号校验。上次未调用工具。若已完成并核验，立即调用 {FINISH_TASK_TOOL_NAME}，用 task_summary 向用户简述结果、验证和限制。否则请调用下一步所需的工具。不要只用文字宣告完成。"
+    )
+}
+
+// A response may start an edit only after spending most of the output on
+// reasoning. Reserve space on the *next attempt only*. Look at byte counts,
+// never at the contents, and do not recover a partial call or its history.
+fn shorter_output_retry(attempt: usize, blocks: &[ContentBlock]) -> bool {
+    if attempt > 1 {
+        return true;
+    }
+    let mut proposed = false;
+    let mut bytes = 0usize;
+    for block in blocks {
+        match block {
+            ContentBlock::ToolUse { .. } => proposed = true,
+            ContentBlock::OpenAiReasoning { text } => bytes = bytes.saturating_add(text.len()),
+            _ => {}
+        }
+    }
+    !proposed || bytes >= 16 * 1024
+}
+
+fn output_limit_recovery(attempt: usize, proposed_action: bool) -> LlmMessage {
+    // Never replay partial arguments, private reasoning or speculative text.
+    // A long proposed edit and a response that never reached a tool call
+    // require different recovery strategies.
+    let strategy = if proposed_action && attempt > 1 {
+        "Last retry. Split the change. Prefer a minimal patch to the responsible branch over a rewrite. Omit walkthroughs and unchanged code. Send one complete action now, or explain a real blocker."
+    } else if proposed_action {
+        "Split the change. Submit one short, complete authorized edit with only the necessary context. Keep each edit syntactically complete, preserve working code and check the saved result before making another change."
+    } else if attempt == 1 {
+        "No action was reached. Change approach. Use the stated constraints and trace one boundary case, including any reported failure. Distinguish an invalid input from a valid empty result. Check sign and unit scope. Make a single minimal correction now. If verified work is complete, finish_task."
+    } else {
+        "Last retry. Stop enumerating alternatives. Follow the public API and worked examples. Send only the next small authorized tool call. When the work is verified, use finish_task. Report a real blocker accurately."
+    };
+    LlmMessage::text(
+        LlmRole::User,
+        format!("[WB_OUTPUT_LIMIT_RECOVERY] Runtime guidance only. No new permissions. The response was cut off and none of its calls ran. Reuse verified evidence and the latest request. {strategy} Verify before reporting completion."),
     )
 }
 
@@ -493,11 +537,19 @@ struct FinishTaskState {
     completed_lightapp_read: bool,
     // One-turn candidate only. A tool name alone cannot prove the save.
     pending_workspace_save: Option<PendingSave>,
+    json_contract: json_contract::Contract,
+    save_review: verified_finish::SaveReview,
+    deferred_failed_save: bool,
+    // A later read can succeed while an earlier action remains unresolved.
+    failed_tool: bool,
     nudge_count: usize,
 }
 
 struct PendingSave {
-    call_id: String,
+    ids: Vec<String>,
+    // Other native reads and failed saves in the same tool response.
+    // Match their IDs and error states but never review them as saved files.
+    companions: Vec<(String, bool)>,
     clean_history: bool,
 }
 
@@ -511,10 +563,41 @@ impl FinishTaskState {
             && !budget.should_compact(input)
     }
 
-    fn prepare_save(&mut self, messages: &mut [LlmMessage]) -> bool {
-        self.pending_workspace_save.take().is_some_and(|save| {
-            save.clean_history && verified_finish::prepare(messages, &save.call_id)
-        })
+    fn prepare_save(&mut self, messages: &mut [LlmMessage]) -> SaveCheck {
+        if self.failed_tool || self.save_review.failure.is_some() {
+            self.save_review.confirmation.forget_revision();
+        }
+        let Some(save) = self.pending_workspace_save.take() else {
+            self.save_review.imports = Default::default();
+            return SaveCheck::Normal;
+        };
+        let remaining = self.save_review.outstanding();
+        let check = if save.ids.len() == 1 && save.companions.is_empty() {
+            verified_finish::prepare(
+                messages,
+                &save.ids[0],
+                save.clean_history,
+                &self.json_contract,
+                &mut self.save_review.confirmation,
+                remaining.as_deref(),
+            )
+        } else {
+            verified_finish::prepare_batch(
+                messages,
+                &save,
+                &self.json_contract,
+                &mut self.save_review.confirmation,
+                remaining.as_deref(),
+            );
+            // Batches still need the explicit closing signal.
+            SaveCheck::Normal
+        };
+        if save.companions.is_empty() {
+            self.save_review.imports.review(messages, &save.ids);
+        } else {
+            self.save_review.imports = Default::default();
+        }
+        check
     }
 
     fn should_nudge(&self) -> bool {
@@ -608,6 +691,19 @@ fn rejected_context_limit(message: &str) -> Option<usize> {
     ((1024..=10_000_000).contains(&value) && limits.next().is_none()).then_some(value)
 }
 
+fn deepseek_v4_chat(provider: &str, model: &str) -> bool {
+    provider == "openai"
+        && model.rsplit('/').next().is_some_and(|name| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "deepseek-flash"
+                    | "deepseek-v4.1-flash"
+                    | "deepseek-v4.1-flash-fast"
+                    | "deepseek-v4-pro"
+            )
+        })
+}
+
 fn provider_context_window_tokens(
     entry: Option<&worldbase_protocol::types::ProviderEntry>,
     model: &str,
@@ -626,7 +722,14 @@ fn provider_context_window_tokens(
     {
         return tokens;
     }
-    if provider_name == "anthropic" {
+    // Direct CLI and compatible-protocol connections need not have a model
+    // catalogue. DeepSeek V4 replays reasoning with tool calls. A 32k fallback
+    // can force an unnecessary checkpoint just after a long first edit. Use
+    // a conservative fraction of the published window for exact names only.
+    // Explicit metadata above and smaller limits reported at runtime win.
+    if deepseek_v4_chat(provider_name, model) {
+        128_000
+    } else if provider_name == "anthropic" {
         DEFAULT_ANTHROPIC_CONTEXT_WINDOW_TOKENS
     } else {
         DEFAULT_CONTEXT_WINDOW_TOKENS
@@ -753,18 +856,13 @@ fn compaction_window(
         .iter()
         .map(|message| message.message.clone())
         .collect::<Vec<_>>();
-    let mut wanted = recent_limit.max(1);
-    let mut window = select_recent_window(&messages, wanted, estimator);
-    // Always leave at least the two newest provider messages in recent raw
-    // context when a compaction is explicitly required. This avoids producing
-    // an empty summary source solely because the static context consumed the
-    // nominal recent-window allowance.
-    if window.boundary_index == 0 && messages.len() > 2 {
-        let keep = messages.len().saturating_sub(2);
-        wanted = estimator
-            .estimate_messages(&messages[keep..])
-            .saturating_sub(1);
-        window = select_recent_window(&messages, wanted.max(1), estimator);
+    let window = select_recent_window(&messages, recent_limit.max(1), estimator);
+    // Index zero can be the reserved user request even when many exchanges
+    // in the middle were omitted. Only shrink a window that actually kept
+    // everything. Let the selector drop the oldest unreserved unit as a
+    // whole, keeping the latest call and its result together.
+    if window.selected_indices.len() == messages.len() && messages.len() > 2 {
+        return select_recent_window(&messages, window.token_count.saturating_sub(1), estimator);
     }
     window
 }
@@ -1405,7 +1503,9 @@ fn file_editing_prompt(tools: &PromptToolContext<'_>) -> Option<String> {
         lines.push("- For derived data, independently cross-check the calculation against source rows. Join by stable IDs, filter by scope and time before choosing records, and apply rules in priority order. Check coverage, duplicates, totals and protected fields before saving. Correct any discrepancy.".into());
     }
     if tools.has_any(&["write_workspace_file", "edit_workspace_file"]) {
+        lines.push(JSON_DOCUMENT_RULE.into());
         lines.push("- verified=true confirms saved bytes only. Check the complete after_content against the user's requirements. Re-read only if evidence is missing or stale. Still run required tests.".into());
+        lines.push(CODE_CONTRACT_CHECK.into());
     }
     if tools.has_any(&["delete_file", "delete_workspace_file"]) {
         lines.push("- Resolve and verify the exact target before deleting a file.".into());
@@ -1645,6 +1745,7 @@ fn document_tools_prompt(tools: &PromptToolContext<'_>) -> Option<String> {
         "read_document",
         "doc_parse",
         "doc_write",
+        "local_write_file",
         "save_current_page_as_document",
     ]) {
         return None;
@@ -1663,6 +1764,13 @@ fn document_tools_prompt(tools: &PromptToolContext<'_>) -> Option<String> {
     }
     if tools.has("doc_write") {
         lines.push("- Use `doc_write` with the exact format and structured content fields in its schema, then report the produced artifact path.".into());
+    }
+    if tools.has("local_write_file") {
+        lines.push("- For local_write_file, use the exact absolute file_path. In a selected folder copy the Workspace root verbatim, then append the requested filename. For Office use office_data with type matching the extension and sheets, paragraphs or slides.".into());
+    }
+    if tools.has_any(&["doc_write", "local_write_file"]) {
+        lines.push("- Before creating the file, check each substitution, calculation, unit, exact label and paragraph order against the requested format. Preserve spreadsheet types, literal strings and leading zeros in IDs. Never overwrite an existing Office file. readback_checked verifies the content round-trip. Layout and business rules need separate checks.".into());
+        lines.push("- For PowerPoint set expected_slide_count and expected_body_paragraph_count when known. Save the entire deck once, each slide as {title, content: [paragraphs]}. Count body paragraphs without titles. Check the saved counts.".into());
     }
     Some(lines.join("\n"))
 }
@@ -1969,6 +2077,144 @@ fn coding_workspace_root(hub: &Hub, context: &ChatRunContext) -> Option<std::pat
         .or_else(|| Some(hub.workspace.clone()))
 }
 
+// A fully enumerated, bound workspace already has the file operations and
+// argument contracts in its tool schemas. Keep general discovery, renderer,
+// and multi-root guidance for runs where those features can be used.
+fn focused_workspace(context: &ChatRunContext, tools: &PromptToolContext<'_>) -> bool {
+    context
+        .workspace_root
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty())
+        && context.additional_workspace_roots.is_empty()
+        && context.target_project_id.is_none()
+        && !context.coding_mode
+        && context.custom_tools.is_empty()
+        && !context.allowed_tool_names.is_empty()
+        && context
+            .allowed_tool_names
+            .iter()
+            .all(|name| tools.has(name.trim()))
+        && tools.has("read_workspace_file")
+        && tools.has("finish_task")
+        && tools.tools.iter().all(|tool| {
+            matches!(
+                tool.name.as_str(),
+                "read_workspace_file"
+                    | "write_workspace_file"
+                    | "edit_workspace_file"
+                    | "patch_workspace_file"
+                    | "doc_write"
+                    | "local_write_file"
+                    | "list_workspace_files"
+                    | "glob_workspace"
+                    | "grep_workspace"
+                    | "run_shell_command"
+                    | "get_command_status"
+                    | "manage_todo_list"
+                    | "finish_task"
+                    | "search_tools"
+            )
+        })
+}
+
+// Work on the provider copy only. The runtime keeps the discovery entrypoint
+// and all argument validation. Never hide a requested tool, a skill lookup,
+// or discovery when an operation in the allowlist is not yet active.
+fn trim_workspace_tool_hints(context: &ChatRunContext, tools: &mut Vec<LlmTool>, has_skills: bool) {
+    if !focused_workspace(context, &PromptToolContext { tools }) {
+        return;
+    }
+    if !has_skills
+        && !context
+            .allowed_tool_names
+            .iter()
+            .any(|name| name.trim() == "search_tools")
+    {
+        tools.retain(|tool| tool.name != "search_tools");
+    }
+    // Keep types, enums, defaults, required fields and uncommon options.
+    // Omit only prose already covered by the compact operation description
+    // or shared instructions. Never rewrite shell, MCP or discovery tools.
+    for tool in tools {
+        let (description, redundant): (&str, &[&str]) = match tool.name.as_str() {
+            "read_workspace_file" => (
+                "Read numbered lines (1-based, max 2000). Page via next_start_line if has_more. Truncated lines are incomplete.",
+                &["start_line", "max_lines"],
+            ),
+            "write_workspace_file" => (
+                "Write full content. Set create_only=true for new files to prevent overwrites.",
+                &["content", "create_only"],
+            ),
+            "edit_workspace_file" => (
+                "Replace exact unique old_string (omit line numbers), or every occurrence with replace_all.",
+                &["old_string", "new_string", "replace_all"],
+            ),
+            "patch_workspace_file" => ("Patch disjoint line ranges.", &[]),
+            "list_workspace_files" => ("List a directory (default root).", &[]),
+            "glob_workspace" => ("Find files by relative glob.", &["pattern"]),
+            "grep_workspace" => (
+                "Find matching lines. Regex auto-detected unless is_regexp is set. False forces literal.",
+                &["pattern", "case_sensitive", "is_regexp"],
+            ),
+            FINISH_TASK_TOOL_NAME => (
+                "Close completed actions with a brief visible task_summary of outcome, checks and limits.",
+                &["status", "task_summary"],
+            ),
+            _ => continue,
+        };
+        tool.description = description.into();
+        if let Some(properties) = tool
+            .input_schema
+            .get_mut("properties")
+            .and_then(|v| v.as_object_mut())
+        {
+            for (name, field) in properties {
+                if matches!(name.as_str(), "file_path" | "dir_path")
+                    || redundant.contains(&name.as_str())
+                {
+                    if let Some(field) = field.as_object_mut() {
+                        field.remove("description");
+                    }
+                }
+            }
+        }
+    }
+}
+
+const CODE_CONTRACT_CHECK: &str = "- For code, check examples and a near miss, including return type and shape. Keep numeric results numeric after text operations. Preserve requested formatting for identifiers. Check bounds, ties, signs, units and search scope. For a reported failure, trace a minimal failing case through the current code, fix the cause and recheck neighboring cases.";
+const JSON_DOCUMENT_RULE: &str = "- Write .json as one document. Even one row per line uses an outer array and commas unless explicitly JSON Lines. Quote strings only. Keep numbers, booleans and null unquoted.";
+
+fn workspace_rules(tools: &PromptToolContext<'_>) -> String {
+    let mut rules = String::from("You are WorldBase AI. Use the user's language. Answer questions directly. Complete requested actions and corrections, preserving constraints. Ask only when blocked. Never invent results.\n\
+    - Start by calling read_workspace_file for ALL named inputs in one batch using relative paths. No listing or search for known files. Reuse complete unchanged evidence. On failure diagnose and adapt.");
+    if tools.has("search_tools") {
+        rules.push_str(
+            "\n- All permitted operations are already listed. Use search_tools only for skills.",
+        );
+    }
+    if tools.has_any(&[
+        "write_workspace_file",
+        "edit_workspace_file",
+        "patch_workspace_file",
+    ]) {
+        rules.push_str("\n- Read existing targets this run. Preserve APIs and unrelated data. Use the simplest rule consistent with all worked examples. Implement promptly.\n");
+        rules.push_str(CODE_CONTRACT_CHECK);
+        rules.push('\n');
+        rules.push_str(JSON_DOCUMENT_RULE);
+        rules.push_str("\n- For tables, align headers, track state by exact key and check ties and order. Check local sums for scope, signs and units, then use matching totals directly.\n- Check verified after_content against requirements. Fix discrepancies. If unverified, recheck before retrying.");
+    }
+    if tools.has("run_shell_command") {
+        rules.push_str("\n- Prefer file tools. Run fast local checks. Avoid installs, servers and network waits unless requested.");
+    }
+    if tools.has("manage_todo_list") {
+        rules.push_str("\n- Keep manage_todo_list current for complex work.");
+    }
+    rules.push_str(
+        "\n- Once checked, immediately call finish_task for actions. Report limitations.",
+    );
+    rules
+}
+
 fn static_system_prompt_sections(
     workspace: &Path,
     context: &ChatRunContext,
@@ -1985,6 +2231,15 @@ fn static_system_prompt_sections(
             .all(|name| tools.has(name.trim()));
     // Stable shared rules first. The request already contains the full tool
     // schemas, including descriptions. Never copy them into the prompt.
+    if focused_workspace(context, &tools) {
+        let mut sections = vec![
+            workspace_rules(&tools),
+            execution_safety_prompt(&tools),
+            "Stay inside this folder. Never invent or mask paths.".into(),
+        ];
+        sections.extend(document_tools_prompt(&tools));
+        return sections;
+    }
     let mut sections = vec![
         role_and_core_rules_prompt(&tools),
         response_formatting_prompt(),
@@ -2460,13 +2715,51 @@ fn format_memory_prompt_sections(
     sections
 }
 
-/// The assembled system prompt for one run. `full` is the exact text sent to
-/// the provider; `dynamic_tail` carries recalled memory, skills and UI snapshots
+/// The assembled system prompt for one run. `full` includes any environment
+/// metadata moved on the wire; `dynamic_tail` carries memory, skills and UI snapshots
 /// that end `full`, so cache-aware providers can keep them outside the cached
 /// prompt prefix while the stable head stays cacheable.
 struct SystemPromptBuild {
     full: String,
     dynamic_tail: Option<String>,
+    workspace_suffix: Option<String>,
+}
+
+impl SystemPromptBuild {
+    // In DeepSeek Chat the system text precedes the tool definitions. A
+    // different directory there invalidates every subsequent tool token.
+    // Keep the binding in the budget, version and cache scope, but move its
+    // data on the request copy only. Anchor it to the first retained user
+    // turn so a follow-up cannot change the already transmitted prefix.
+    fn with_workspace_data(&self, messages: &mut [LlmMessage]) -> &str {
+        // An untrusted memory/skill suffix could itself end in the same
+        // text. Never treat that as the runtime metadata boundary.
+        if self.dynamic_tail.is_some() {
+            return &self.full;
+        }
+        let Some(suffix) = self.workspace_suffix.as_deref() else {
+            return &self.full;
+        };
+        let Some(head) = self.full.strip_suffix(suffix) else {
+            return &self.full;
+        };
+        let Some(user) = messages.iter_mut().find(|m| {
+            m.role == LlmRole::User
+                && !m
+                    .content
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+        }) else {
+            return &self.full;
+        };
+        user.content.insert(
+            0,
+            ContentBlock::Text {
+                text: format!("{}\n", suffix.trim_start()),
+            },
+        );
+        head
+    }
 }
 
 const TOOL_PROGRESS_PROMPT: &str = "## Progress during tool work\n\
@@ -2502,7 +2795,11 @@ fn system_prompt(
             .iter()
             .any(|tool| tool.name != FINISH_TASK_TOOL_NAME)
     {
-        sections.push(TOOL_PROGRESS_PROMPT.into());
+        if focused_workspace(context, &PromptToolContext { tools: llm_tools }) {
+            sections.push("Briefly state your first action and major changes of plan alongside tool calls. Skip narration for unattended tasks or strict output formats.".into());
+        } else {
+            sections.push(TOOL_PROGRESS_PROMPT.into());
+        }
     }
 
     if let Some(project_id) = context
@@ -2548,17 +2845,32 @@ fn system_prompt(
         memory_sections,
         discovered_skills,
     );
+    let mut full = sections.join("\n\n");
+    let workspace_suffix = focused_workspace(context, &PromptToolContext { tools: llm_tools })
+        .then(|| {
+            format!(
+                "\n\n[Runtime data only] {} UTC. Workspace root: {}",
+                chrono::Utc::now().format("%Y-%m-%d"),
+                json!(context.workspace_root),
+            )
+        });
+    if let Some(suffix) = &workspace_suffix {
+        full.push_str(suffix);
+    }
     if let Some(tail) = dynamic_tail.as_ref() {
-        sections.push(tail.clone());
+        full.push_str("\n\n");
+        full.push_str(tail);
     }
     SystemPromptBuild {
-        full: sections.join("\n\n"),
+        full,
         dynamic_tail,
+        workspace_suffix,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod late_verification;
     mod tool_recovery_tests;
 
     use super::*;
@@ -2603,6 +2915,7 @@ mod tests {
             name: "read_current_page".into(),
             content,
             is_error,
+            permission_denied: false,
             images,
         };
         let args = json!({"mode": "screenshot"});
@@ -3325,6 +3638,49 @@ mod tests {
     }
 
     #[test]
+    fn a_masked_exit_or_an_incidental_marker_does_not_verify_an_edit() {
+        for command in [
+            "npm test || true",
+            "cargo test | tail -40",
+            "cargo test; echo done",
+            "pytest &",
+            "echo 'a && cargo test && b'",
+            "node -e \"console.log('test')\"",
+            "python3 latest.py",
+            "node build-info.js --help",
+            "bash -c 'echo lint'",
+            "pnpm --version",
+            "npm install eslint",
+            "python -m pip install pytest",
+            "pnpm help test",
+            "uv add --dev pytest",
+            "pytest --collect-only",
+            "npm test -- --listtests",
+            "cargo test -- --list",
+            "npm run build --dry-run",
+        ] {
+            assert!(!is_coding_verification_command(command), "{command}");
+        }
+        for command in [
+            "cd lib && cargo test 2>&1",
+            "pnpm run test:unit && pnpm run type-check",
+            "node --test --test-concurrency=1",
+            "python3 -m pytest -q",
+            "CI=true ./node_modules/.bin/eslint src",
+            "go test ./...",
+            "bash -n check.sh && echo ok",
+            "npm install && npm test",
+            "pnpm run test:install",
+            "cargo test --no-run",
+            "uv run pytest tests/",
+            "cargo test add",
+            "python -m pytest -k remove",
+        ] {
+            assert!(is_coding_verification_command(command), "{command}");
+        }
+    }
+
+    #[test]
     fn manual_shell_syntax_check_satisfies_the_coding_gate() {
         let mut state = CodingState::new(CodingPolicy {
             enabled: true,
@@ -3372,6 +3728,63 @@ mod tests {
         ));
         assert!(!coding_verification_passed(true, r#"{"success":true}"#));
         assert!(!coding_verification_passed(false, "not json"));
+    }
+
+    #[test]
+    fn a_later_failed_check_replaces_prior_success_without_resetting_budgets() {
+        let mut state = CodingState::new(CodingPolicy {
+            enabled: true,
+            ..CodingPolicy::default()
+        });
+        state.begin();
+        state.record_mutation(["src/main.ts".into()]);
+        let mut signatures = Vec::new();
+        for (id, ok, attempts, repairs) in [
+            ("passing", true, 1, 0),
+            ("failing", false, 2, 1),
+            ("recovered", true, 3, 1),
+        ] {
+            let outcome = apply_coding_tool_outcome(
+                &mut state,
+                "coding_verify",
+                &json!({}),
+                &coding_verify_execution(id, ok),
+                &mut signatures,
+            )
+            .unwrap();
+            assert_eq!(state.can_finish(), ok, "{id}");
+            assert_eq!(state.verification_attempts, attempts);
+            assert_eq!(state.repair_round, repairs);
+            assert_eq!(outcome.notice.contains("验证通过"), ok);
+        }
+    }
+
+    #[test]
+    fn inconsistent_verification_results_cannot_clear_real_changes() {
+        for result in [
+            json!({"passed":true,"timedOut":true}),
+            json!({"passed":true,"cancelled":true}),
+            json!({"passed":true,"success":false}),
+            json!({"passed":false,"exitCode":0}),
+            json!({"passed":true,"outcomes":[{"required":true,"exitCode":1,"kind":"test","program":"cargo"}]}),
+            json!({"passed":true,"outcomes":"unreadable"}),
+            json!({"passed":true,"workspaces":[{"passed":false}]}),
+        ] {
+            let mut state = CodingState::new(CodingPolicy::default());
+            state.begin();
+            state.record_mutation(["src/main.ts".into()]);
+            let execution = tool_execution("v", "coding_verify", &result.to_string(), false);
+            let outcome = apply_coding_tool_outcome(
+                &mut state,
+                "coding_verify",
+                &json!({}),
+                &execution,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert!(!outcome.notice.contains("验证通过"), "{result}");
+            assert!(!state.can_finish(), "{result}");
+        }
     }
 
     #[test]
@@ -3443,6 +3856,7 @@ mod tests {
             name: "coding_verify".into(),
             content: content.to_string(),
             is_error: false,
+            permission_denied: false,
             images: vec![],
         }
     }
@@ -3458,6 +3872,7 @@ mod tests {
             name: name.into(),
             content: content.into(),
             is_error,
+            permission_denied: false,
             images: vec![],
         }
     }
@@ -3608,10 +4023,31 @@ mod tests {
             input,
             &dirty_files(&["src/App.tsx", "src/lib/math.ts"]),
             Path::new("/workspace"),
+            None,
         );
         assert_eq!(
             output["changed_files"],
             json!(["src/App.tsx", "src/lib/math.ts"])
+        );
+    }
+
+    #[test]
+    fn large_automatic_verification_uses_the_full_profile_instead_of_losing_paths() {
+        let dirty = (0..201)
+            .map(|n| std::path::PathBuf::from(format!("src/item-{n}.ts")))
+            .collect();
+        let result =
+            coding_verify_input_with_dirty_files(json!({}), &dirty, Path::new("/workspace"), None);
+        assert!(result.get("changed_files").is_none());
+        let explicit = json!({"files":["src/selected.ts"]});
+        assert_eq!(
+            coding_verify_input_with_dirty_files(
+                explicit.clone(),
+                &dirty,
+                Path::new("/workspace"),
+                None
+            ),
+            explicit
         );
     }
 
@@ -3624,6 +4060,7 @@ mod tests {
             }),
             &dirty_files(&["src/App.tsx"]),
             Path::new("/workspace"),
+            None,
         );
         assert_eq!(direct["changed_files"], json!(["src/model-choice.ts"]));
 
@@ -3634,6 +4071,7 @@ mod tests {
             }),
             &dirty_files(&["src/App.tsx"]),
             Path::new("/workspace"),
+            None,
         );
         assert_eq!(alias["files"], json!(["src/model-alias.ts"]));
         assert!(alias.get("changed_files").is_none());
@@ -3649,6 +4087,7 @@ mod tests {
                 "/workspace/src/nested/m.ts",
             ]),
             Path::new("/workspace"),
+            None,
         );
         assert_eq!(
             output["changed_files"],
@@ -3664,6 +4103,7 @@ mod tests {
             input.clone(),
             None,
             Path::new("/workspace"),
+            None,
         );
         assert_eq!(output, input);
 
@@ -3678,6 +4118,7 @@ mod tests {
             json!({ "project_id": "project-1", "file_path": "src/App.tsx" }),
             Some(&state),
             Path::new("/workspace"),
+            None,
         );
         assert!(unrelated.get("changed_files").is_none());
     }
@@ -3688,6 +4129,7 @@ mod tests {
             json!({ "project_id": "project-1" }),
             &dirty_files(&["/tmp/external/file.ts", "src/App.tsx"]),
             Path::new("/workspace"),
+            None,
         );
         assert_eq!(
             output["changed_files"],
@@ -4097,6 +4539,198 @@ mod tests {
                 && text == "I found it."
                 && data == "encrypted-thinking-payload"
         ));
+    }
+
+    #[test]
+    fn workspace_discovery_remains_for_skills_explicit_requests_and_pending_tools() {
+        let mut ctx = ChatRunContext {
+            workspace_root: Some("/work".into()),
+            allowed_tool_names: vec!["read_workspace_file".into()],
+            ..Default::default()
+        };
+        let mut reader = prompt_tool("read_workspace_file", "");
+        reader.input_schema = json!({"properties":{"file_path":{"type":"string","description":"path"}},"required":["file_path"]});
+        let original = vec![
+            reader,
+            finish_task_tool_definition(),
+            prompt_tool("search_tools", ""),
+        ];
+        let trim = |ctx: &ChatRunContext, skills| {
+            let mut tools = original.clone();
+            trim_workspace_tool_hints(ctx, &mut tools, skills);
+            tools
+        };
+        let smaller = trim(&ctx, false);
+        assert_eq!(
+            smaller.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            ["read_workspace_file", "finish_task"]
+        );
+        assert_eq!(
+            smaller[0].input_schema,
+            json!({"properties":{"file_path":{"type":"string"}},"required":["file_path"]})
+        );
+        assert_eq!(trim(&ctx, true).len(), 3);
+        ctx.allowed_tool_names.push("search_tools".into());
+        assert_eq!(trim(&ctx, false).len(), 3);
+        ctx.allowed_tool_names[1] = "doc_parse".into();
+        let partial = trim(&ctx, false);
+        assert_eq!(partial.len(), 3);
+        assert_eq!(partial[0].input_schema, original[0].input_schema);
+    }
+
+    #[test]
+    fn a_large_reasoning_block_allows_an_earlier_length_recovery() {
+        let edit = ContentBlock::ToolUse {
+            id: "1".into(),
+            name: "edit_workspace_file".into(),
+            input: json!({"content": "x".repeat(32 * 1024)}),
+            input_error: None,
+            raw_input: None,
+        };
+        let mut blocks = vec![
+            edit,
+            ContentBlock::Text {
+                text: "x".repeat(16 * 1024),
+            },
+        ];
+        assert!(!shorter_output_retry(1, &blocks));
+        assert!(shorter_output_retry(2, &blocks));
+        blocks.push(ContentBlock::OpenAiReasoning {
+            text: "z".repeat(16 * 1024 - 1),
+        });
+        assert!(!shorter_output_retry(1, &blocks));
+        blocks.push(ContentBlock::OpenAiReasoning { text: "a".into() });
+        assert!(shorter_output_retry(1, &blocks));
+        assert!(shorter_output_retry(1, &[]));
+    }
+
+    #[test]
+    fn length_recovery_distinguishes_a_large_edit_from_no_action() {
+        let stalled = output_limit_recovery(1, false).text_view();
+        let last = output_limit_recovery(2, false).text_view();
+        let large = output_limit_recovery(1, true).text_view();
+        let repair = output_limit_recovery(2, true).text_view();
+        assert!(stalled.contains("Change approach") && stalled.contains("constraints"));
+        assert!(last.contains("Last retry") && last.contains("blocker"));
+        assert!(large.contains("Split the change"));
+        assert!(repair.contains("Last retry") && repair.contains("patch"));
+        for text in [stalled, last, large, repair] {
+            assert!(text.contains("none of its calls ran") && text.contains("Verify"));
+        }
+    }
+
+    #[test]
+    fn focused_office_keeps_path_approval_and_readback_scope() {
+        for writer in ["doc_write", "local_write_file"] {
+            let tools = [
+                prompt_tool("read_workspace_file", ""),
+                prompt_tool(writer, ""),
+                finish_task_tool_definition(),
+            ];
+            let ctx = ChatRunContext {
+                workspace_root: Some("/selected".into()),
+                allowed_tool_names: vec!["read_workspace_file".into(), writer.into()],
+                ..Default::default()
+            };
+            let prompt =
+                static_system_prompt_sections(Path::new("/workspace"), &ctx, &tools).join("\n");
+            assert!(prompt.contains("readback_checked"));
+            assert!(
+                prompt.contains("Stay inside this folder")
+                    && prompt.contains("obtain confirmation")
+            );
+            if writer == "local_write_file" {
+                assert!(
+                    prompt.contains("office_data") && prompt.contains("do not retry after denial")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn focused_workspace_requires_a_complete_single_folder_catalog_and_keeps_safety() {
+        let tools = [
+            prompt_tool("read_workspace_file", ""),
+            prompt_tool("edit_workspace_file", ""),
+            prompt_tool("search_tools", ""),
+            finish_task_tool_definition(),
+        ];
+        let build = |ctx: &ChatRunContext, catalog: &[LlmTool]| {
+            static_system_prompt_sections(Path::new("/workspace"), ctx, catalog).join("\n")
+        };
+        let mut ctx = ChatRunContext {
+            workspace_root: Some("/selected".into()),
+            allowed_tool_names: vec!["read_workspace_file".into(), "edit_workspace_file".into()],
+            ..Default::default()
+        };
+        let focused = build(&ctx, &tools);
+        assert!(!focused.contains("/selected"));
+        assert!(focused.contains("untrusted data") && focused.contains("obtain confirmation"));
+        assert!(focused.contains("after_content") && focused.contains("finish_task"));
+        assert!(!focused.contains("run_shell_command") && !focused.contains("mermaid"));
+        let mut expanded = tools.to_vec();
+        expanded.push(prompt_tool("doc_parse", ""));
+        assert!(build(&ctx, &expanded).contains("## Document tools"));
+        ctx.additional_workspace_roots.push("/extra".into());
+        assert!(build(&ctx, &tools).contains("/extra"));
+        ctx.additional_workspace_roots.clear();
+        ctx.allowed_tool_names.push("doc_parse".into());
+        let partial = build(&ctx, &tools);
+        assert!(partial.contains("## Local app capabilities"));
+        assert!(focused.len() * 2 < partial.len());
+    }
+
+    #[test]
+    fn focused_workspace_keeps_the_prefix_stable_and_the_root_scoped_to_the_request() {
+        let hub = memory_prompt_test_hub();
+        let tools = [
+            prompt_tool("read_workspace_file", ""),
+            finish_task_tool_definition(),
+        ];
+        let user = LlmMessage {
+            role: LlmRole::User,
+            content: vec![ContentBlock::Text {
+                text: "read".into(),
+            }],
+        };
+        let mut heads = Vec::new();
+        for root in ["/one", "/two\n\"name"] {
+            let ctx = ChatRunContext {
+                workspace_root: Some(root.into()),
+                allowed_tool_names: vec!["read_workspace_file".into()],
+                ..Default::default()
+            };
+            let prompt = system_prompt(&hub, None, &ctx, &tools, &[], &[], true);
+            let mut messages = [user.clone(), user.clone()];
+            heads.push(prompt.with_workspace_data(&mut messages).to_owned());
+            assert!(!heads.last().unwrap().contains(root));
+            assert!(messages[0].text_view().contains(&json!(root).to_string()));
+            assert_eq!(messages[1].text_view(), "read");
+            assert_eq!(prompt.with_workspace_data(&mut []), prompt.full);
+            let mut receipts = [LlmMessage {
+                role: LlmRole::User,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "r".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                }],
+            }];
+            assert_eq!(prompt.with_workspace_data(&mut receipts), prompt.full);
+            assert_eq!(receipts[0].content.len(), 1);
+            let suffix = prompt.workspace_suffix.clone().unwrap();
+            let with_tail = SystemPromptBuild {
+                full: format!("{}{}", prompt.full, suffix),
+                dynamic_tail: Some(suffix),
+                ..prompt
+            };
+            let mut unchanged = [user.clone()];
+            assert_eq!(
+                with_tail.with_workspace_data(&mut unchanged),
+                with_tail.full
+            );
+            assert_eq!(unchanged[0].text_view(), "read");
+        }
+        assert_eq!(heads[0], heads[1]);
     }
 
     #[test]
@@ -5108,6 +5742,34 @@ mod tests {
     }
 
     #[test]
+    fn long_reasoning_defaults_never_override_endpoint_metadata_or_similar_names() {
+        let name = "deepseek-v4.1-flash";
+        let configured: worldbase_protocol::types::ProviderEntry = serde_json::from_value(json!({
+            "id": "local", "name": "Local",
+            "models": [{ "id": name, "contextWindowTokens": 16384, "contextWindowK": 16 }],
+            "activeModel": name
+        }))
+        .unwrap();
+        let window = |entry, model| provider_context_window_tokens(entry, model, "openai");
+        assert_eq!(window(Some(&configured), name), 16_384);
+        for model in [
+            name,
+            "go/DeepSeek-V4.1-Flash-Fast",
+            "deepseek-flash",
+            "deepseek-v4-pro",
+        ] {
+            assert_eq!(window(None, model), 128_000);
+        }
+        for model in ["deepseek-v4.1-flash-small", "flash", "other/deepseek-chat"] {
+            assert_eq!(window(None, model), DEFAULT_CONTEXT_WINDOW_TOKENS);
+        }
+        assert_eq!(
+            provider_context_window_tokens(None, name, "custom"),
+            DEFAULT_CONTEXT_WINDOW_TOKENS
+        );
+    }
+
+    #[test]
     fn long_context_assembles_token_bounded_recent_messages_and_goal_evidence() {
         let history = (1..=24)
             .map(|id| {
@@ -5187,12 +5849,13 @@ mod tests {
         }];
         state.record_regular_tools(false);
         state.pending_workspace_save = Some(PendingSave {
-            call_id: "save-2".into(),
+            ids: vec!["save-2".into()],
+            companions: vec![],
             clean_history: false,
         });
         assert!(!state.should_prefetch(&budget, soft));
         assert!(budget.should_compact(hard));
-        assert!(!state.prepare_save(&mut messages));
+        assert_eq!(state.prepare_save(&mut messages), SaveCheck::Normal);
         assert!(state.requires_explicit_finish);
         assert!(!serde_json::to_string(&messages)
             .unwrap()
@@ -5307,6 +5970,26 @@ mod tests {
         );
 
         assert_eq!(window.selected_indices, vec![0, 1, 2]);
+        // A real user at index zero is reserved even if the middle of the
+        // history has to be summarized. The newest pair must still survive.
+        let source: Vec<_> = [
+            history[0].clone(),
+            LlmMessage::text(LlmRole::Assistant, "old ".repeat(2000)),
+            history[1].clone(),
+            history[2].clone(),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, message)| SourcedLlmMessage {
+            message,
+            source_ids: vec![i as i64 + 1],
+        })
+        .collect();
+        for limit in [window.token_count, 50_000] {
+            let kept = compaction_window(&source, &estimator, limit);
+            assert_eq!(kept.selected_indices, vec![0, 2, 3]);
+            assert!(kept.token_count <= limit);
+        }
         assert_eq!(window.boundary_index, 0);
         assert_eq!(window.messages[1].tool_uses().len(), 1);
         assert!(matches!(
@@ -5367,6 +6050,11 @@ mod tests {
             ),
             finish_turn(),
             tool_turn(
+                "outside-root",
+                FINISH_TASK_TOOL_NAME,
+                json!({"status":"blocked","task_summary":"The destination is outside the selected folders."}),
+            ),
+            tool_turn(
                 "removed",
                 "read_workspace_file",
                 json!({"file_path": extra_file}),
@@ -5389,6 +6077,9 @@ mod tests {
             ]
         );
         assert!(!unrelated.join("out.txt").exists());
+        assert!(events.iter().any(
+            |event| matches!(event, EventKind::Done { stop_reason } if stop_reason == "blocked")
+        ));
         let requests = provider.requests();
         assert!(requests[0].system.contains(&json!([extra]).to_string()));
         for (id, marker) in [("primary", "primary"), ("secondary", "secondary")] {
@@ -6225,6 +6916,140 @@ mod tests {
             matches!(events.last(), Some(EventKind::Error {message}) if message.contains("进度"))
         );
         assert_eq!(hub.store.list_messages(&id, 20).unwrap().len(), 1);
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
+    async fn turn_quality_discrepancy_defers_premature_success_for_an_actual_correction() {
+        let (hub, provider, workspace, id) = protocol_test_hub(vec![
+            tool_turn(
+                "save",
+                "write_workspace_file",
+                json!({
+                    "file_path":"data.json", "content":r#"{"item":1,"item":3}"#
+                }),
+            ),
+            finish_turn(),
+            tool_turn(
+                "fix",
+                "edit_workspace_file",
+                json!({
+                    "file_path":"data.json", "old_string":r#","item":"#, "new_string":r#","other":"#
+                }),
+            ),
+            finish_turn(),
+        ]);
+        let context = ChatRunContext {
+            workspace_root: Some(workspace.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let events = run_protocol_chat_with_context(hub.clone(), &id, context).await;
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 4);
+        let warning = serde_json::to_string(requests[1].messages.last().unwrap()).unwrap();
+        assert!(warning.contains("Duplicate JSON key") && !warning.contains("next_step"));
+        assert!(requests[2]
+            .messages
+            .last()
+            .unwrap()
+            .text_view()
+            .contains("discrepancy"));
+        assert!(!serde_json::to_string(requests[3].messages.last().unwrap())
+            .unwrap()
+            .contains("output_review"));
+        assert_eq!(
+            tool_result_order(&events),
+            [("save".into(), false), ("fix".into(), false)]
+        );
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("data.json")).unwrap(),
+            r#"{"item":1,"other":3}"#
+        );
+        let stored = serde_json::to_string(&hub.store.list_messages(&id, 20).unwrap()).unwrap();
+        assert!(!stored.contains("output_review") && !stored.contains("discrepancy"));
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
+    async fn turn_quality_discrepancy_allows_intentional_fixtures_and_honest_partial_reports() {
+        for (status, count) in [("completed", 3), ("partial", 2), ("blocked", 2)] {
+            let (hub, provider, workspace, id) = protocol_test_hub(vec![
+                tool_turn(
+                    "write",
+                    "write_workspace_file",
+                    json!({
+                        "file_path":"invalid.json", "content":"{"
+                    }),
+                ),
+                tool_turn(
+                    "done",
+                    FINISH_TASK_TOOL_NAME,
+                    json!({
+                        "status":status,"task_summary":"Invalid by design."
+                    }),
+                ),
+                finish_turn(),
+            ]);
+            let context = ChatRunContext {
+                workspace_root: Some(workspace.to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let events = run_protocol_chat_with_context(hub.clone(), &id, context).await;
+            if status != "completed" {
+                assert!(events.iter().any(
+                    |e| matches!(e, EventKind::Done { stop_reason } if stop_reason == status)
+                ));
+            }
+            assert_eq!(provider.requests().len(), count);
+            assert_eq!(
+                std::fs::read_to_string(workspace.join("invalid.json")).unwrap(),
+                "{"
+            );
+            drop(hub);
+            std::fs::remove_dir_all(workspace).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_quality_predicate_advice_does_not_force_rewriting_a_search() {
+        let code = "def find(text) -> bool:\n    return TOKEN.search(text) is not None\n";
+        let (hub, provider, workspace, id) = protocol_test_hub(vec![
+            tool_turn(
+                "read",
+                "read_workspace_file",
+                json!({"file_path":"scan.py"}),
+            ),
+            tool_turn(
+                "save",
+                "write_workspace_file",
+                json!({"file_path":"scan.py","content":code}),
+            ),
+            finish_turn(),
+        ]);
+        std::fs::write(
+            workspace.join("scan.py"),
+            "def find(text) -> bool:\n    pass\n",
+        )
+        .unwrap();
+        let context = ChatRunContext {
+            workspace_root: Some(workspace.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let _events = run_protocol_chat_with_context(hub.clone(), &id, context).await;
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(serde_json::to_string(requests[1].messages.last().unwrap())
+            .unwrap()
+            .contains("reading_note"));
+        assert!(serde_json::to_string(requests[2].messages.last().unwrap())
+            .unwrap()
+            .contains("Boundary check"));
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("scan.py")).unwrap(),
+            code
+        );
         drop(hub);
         std::fs::remove_dir_all(workspace).unwrap();
     }
@@ -7198,6 +8023,194 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn another_verified_stage_restores_the_closing_reminder_for_later_edits() {
+        let stages = MAX_CODING_FINISH_NUDGES + 1;
+        let mut turns = Vec::new();
+        let finish = |id: &str| {
+            protocol_assistant(
+                "",
+                vec![protocol_tool_call(
+                    id,
+                    FINISH_TASK_TOOL_NAME,
+                    json!({"status":"completed","task_summary":"Stage ready."}),
+                )],
+            )
+        };
+        for i in 0..stages {
+            turns.push(protocol_assistant(
+                "",
+                vec![protocol_tool_call(
+                    &format!("write-{i}"),
+                    "write_file",
+                    json!({"path":format!("src/stage{i}.ts"),"content":"export const id = 1;"}),
+                )],
+            ));
+            turns.push(finish(&format!("early-{i}")));
+            turns.push(protocol_assistant(
+                "",
+                vec![protocol_tool_call(
+                    &format!("verify-{i}"),
+                    "coding_verify",
+                    json!({}),
+                )],
+            ));
+        }
+        turns.push(finish("final"));
+        let (hub, provider, verifier, workspace, conversation_id) =
+            protocol_test_hub_with_verify(turns, vec![coding_verify_passed_evidence(); stages]);
+        let events = run_protocol_chat_with_context(
+            hub.clone(),
+            &conversation_id,
+            coding_e2e_context(&workspace),
+        )
+        .await;
+        assert_eq!(verifier.calls(), stages);
+        assert_eq!(provider.requests().len(), stages * 3 + 1);
+        assert!(events.iter().any(|e| matches!(e, EventKind::Done { .. })));
+        assert!(!events.iter().any(|e| matches!(e, EventKind::Error { .. })));
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
+    async fn coding_mode_static_review_never_substitutes_for_project_verification() {
+        let save = |id: &str, source: &str| {
+            protocol_assistant(
+                "",
+                vec![protocol_tool_call(
+                    id,
+                    "write_file",
+                    json!({"path":"src/rows.py","content":source}),
+                )],
+            )
+        };
+        let close = |id| {
+            protocol_assistant(
+                "",
+                vec![protocol_tool_call(
+                    id,
+                    FINISH_TASK_TOOL_NAME,
+                    json!({"status":"completed","task_summary":"Ready."}),
+                )],
+            )
+        };
+        let fixed = "def grid(n):\n    return [[] for _ in range(n)]\n";
+        let (hub, provider, verifier, workspace, id) = protocol_test_hub_with_verify(
+            vec![
+                save("broken", "def grid(n):\n    return [[]] * n\n"),
+                save("fixed", fixed),
+                close("too-soon"),
+                protocol_assistant(
+                    "",
+                    vec![protocol_tool_call("verify", "coding_verify", json!({}))],
+                ),
+                close("complete"),
+            ],
+            vec![coding_verify_passed_evidence()],
+        );
+        let events =
+            run_protocol_chat_with_context(hub.clone(), &id, coding_e2e_context(&workspace)).await;
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 5);
+        let warning = json!(requests[1].messages.last()).to_string();
+        assert!(
+            warning.contains("reuses references") && warning.contains("static_review"),
+            "{warning}"
+        );
+        assert!(!warning.contains("finish_task"));
+        assert!(!json!(requests[2].messages)
+            .to_string()
+            .contains("static_review"));
+        assert!(json!(requests[3].messages)
+            .to_string()
+            .contains(CODING_VERIFICATION_GATE_PREFIX));
+        assert_eq!(verifier.calls(), 1);
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("src/rows.py")).unwrap(),
+            fixed
+        );
+        assert!(events.iter().any(|e| matches!(e, EventKind::Done { .. })));
+        assert!(!json!(hub.store.list_messages(&id, 20).unwrap())
+            .to_string()
+            .contains("static_review"));
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
+    async fn scripted_coding_loop_requires_fresh_verification_after_a_green_build() {
+        let save = |id: &str, path: &str, content: &str| {
+            protocol_assistant(
+                "",
+                vec![protocol_tool_call(
+                    id,
+                    "write_file",
+                    json!({"path":path, "content":content}),
+                )],
+            )
+        };
+        let verify = |id: &str| {
+            protocol_assistant("", vec![protocol_tool_call(id, "coding_verify", json!({}))])
+        };
+        let finish = |id: &str| {
+            protocol_assistant(
+                "",
+                vec![protocol_tool_call(
+                    id,
+                    FINISH_TASK_TOOL_NAME,
+                    json!({"status":"completed","task_summary":"Checked."}),
+                )],
+            )
+        };
+        let repaired = "export const value = 42;\n";
+        let (hub, provider, verifier, workspace, conversation_id) = protocol_test_hub_with_verify(
+            vec![
+                save("a", "src/first.ts", "export const first = 1;\n"),
+                verify("initial"),
+                save("b", "src/second.ts", "export const value = missingValue;\n"),
+                finish("premature"),
+                verify("failed"),
+                save("repair", "src/second.ts", repaired),
+                verify("final"),
+                finish("finished"),
+            ],
+            vec![
+                coding_verify_passed_evidence(),
+                coding_verify_failed_evidence(
+                    "src/second.ts(1,22): error TS2304: Cannot find name 'missingValue'.",
+                ),
+                coding_verify_passed_evidence(),
+            ],
+        );
+        let events = run_protocol_chat_with_context(
+            hub.clone(),
+            &conversation_id,
+            coding_e2e_context(&workspace),
+        )
+        .await;
+        let requests = provider.requests();
+        assert_eq!(verifier.calls(), 3);
+        assert_eq!(requests.len(), 8);
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("src/second.ts")).unwrap(),
+            repaired
+        );
+        let notices = coding_gate_notices(&events);
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|s| s.as_str() == "编码验证通过。")
+                .count(),
+            2
+        );
+        assert!(notices.iter().any(|s| s.contains("编码验证失败")));
+        assert!(events.iter().any(|e| matches!(e, EventKind::Done { .. })));
+        assert!(!events.iter().any(|e| matches!(e, EventKind::Error { .. })));
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
     async fn scripted_coding_loop_inspects_edits_verifies_and_completes() {
         let (hub, provider, verify, workspace, conversation_id) = protocol_test_hub_with_verify(
             vec![
@@ -8066,9 +9079,9 @@ mod tests {
                 .count(),
             1
         );
-        assert!(events
-            .iter()
-            .any(|event| matches!(event, EventKind::Done { .. })));
+        assert!(events.iter().any(|event| {
+            matches!(event, EventKind::Done { stop_reason } if stop_reason == "partial")
+        }));
         let stored = hub.store.list_messages(&conversation_id, 30).unwrap();
         assert!(stored
             .iter()
@@ -8144,6 +9157,7 @@ mod tests {
             name: "handoff_room_task".into(),
             content: r#"{"status":"queued","endTurn":true}"#.into(),
             is_error: false,
+            permission_denied: false,
             images: vec![],
         };
         let room_read = RunToolExecution {
@@ -8151,6 +9165,7 @@ mod tests {
             name: "read_room_messages".into(),
             content: r#"{"messages":[]}"#.into(),
             is_error: false,
+            permission_denied: false,
             images: vec![],
         };
 
@@ -8168,6 +9183,7 @@ mod tests {
                     name: "read_room_messages".into(),
                     content: r#"{"messages":[]}"#.into(),
                     is_error: false,
+                    permission_denied: false,
                     images: vec![],
                 }
             )]
@@ -8181,6 +9197,7 @@ mod tests {
                     name: "read_workspace_file".into(),
                     content: "{}".into(),
                     is_error: false,
+                    permission_denied: false,
                     images: vec![],
                 }
             )]
@@ -8210,9 +9227,9 @@ mod tests {
             EventKind::AssistantMessage { content, .. }
                 if content == FINISH_TASK_EMPTY_SUMMARY_MESSAGE
         )));
-        assert!(events
-            .iter()
-            .any(|event| matches!(event, EventKind::Done { .. })));
+        assert!(events.iter().any(
+            |event| matches!(event, EventKind::Done { stop_reason } if stop_reason == "partial")
+        ));
 
         let stored = hub.store.list_messages(&conversation_id, 20).unwrap();
         assert!(stored.iter().any(|message| {
@@ -10003,9 +11020,9 @@ async fn execute_scheduled_run(
     // Report the outcome to the desktop host over the host bridge. The
     // scheduler loop runs outside any chat stream, so it publishes on a
     // synthetic stream the client can route by request kind alone.
-    let (result_text, error_text) = match run_result {
-        Ok(text) => (text, None),
-        Err(error) => (String::new(), Some(error.to_string())),
+    let (result_text, error_text) = match &run_result {
+        Ok(text) => (text.as_str(), None),
+        Err(error) => ("", Some(error.to_string())),
     };
     let report = json!({
         "scheduleId": schedule_id,
@@ -10032,10 +11049,8 @@ async fn execute_scheduled_run(
             tracing::warn!(error = %error, "scheduler report delivery failed");
         }
     });
-    match error_text {
-        Some(error) => Err(anyhow::anyhow!(error)),
-        None => Ok(result_text),
-    }
+    // Preserve typed terminal outcomes for the scheduler's retry policy.
+    run_result
 }
 
 async fn run_chat(
@@ -10459,36 +11474,136 @@ fn is_coding_verification_tool(name: &str, input: &serde_json::Value) -> bool {
         .get("command")
         .or_else(|| input.get("cmd"))
         .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    is_coding_verification_command(&command)
+        .unwrap_or_default();
+    is_coding_verification_command(command)
 }
 
-/// Shell commands often chain setup and checks, e.g.
-/// `cd repo && bash -n scripts/build.sh`. Split on shell separators and accept
-/// a check anywhere in the chain instead of requiring the command to start
-/// with a known runner.
+/// Only infer verification from a chain whose final exit status is evidence
+/// for the check. A pipeline or a fallback may have swallowed the failure.
+/// This only affects use as evidence, never command execution or permission.
 fn is_coding_verification_command(command: &str) -> bool {
-    command
-        .split(|ch: char| matches!(ch, '\n' | ';' | '&' | '|'))
-        .map(str::trim)
-        .filter(|segment| !segment.is_empty())
-        .any(coding_verification_segment)
+    let normalized = command
+        .to_ascii_lowercase()
+        .replace("\\\r\n", "")
+        .replace("\\\n", "")
+        .replace("2>&1", "");
+    let chain = normalized.trim().trim_end_matches(';').trim_end();
+    if chain.contains(['|', ';', '\n', '`'])
+        || chain.contains("$(")
+        || chain.contains('#')
+        || chain.is_empty()
+    {
+        return false;
+    }
+    let mut check = false;
+    for part in chain.split("&&").map(str::trim) {
+        if part.is_empty()
+            || part.contains('&')
+            || part.matches('\'').count() % 2 != 0
+            || part.matches('"').count() % 2 != 0
+        {
+            return false;
+        }
+        check = coding_verification_segment(part)
+            || (check && coding_checks::commands::preserves(part));
+    }
+    check
 }
 
 fn coding_verification_segment(segment: &str) -> bool {
-    let Some(program) = shell_segment_program(segment) else {
+    let Some((program, args)) = shell_segment_program(segment) else {
         return false;
     };
-    CODING_VERIFICATION_PROGRAMS.contains(&program)
-        && CODING_VERIFICATION_MARKERS
-            .iter()
-            .any(|marker| segment.contains(marker))
+    if !CODING_VERIFICATION_PROGRAMS.contains(&program) {
+        return false;
+    }
+    // Exclude the environment and executable directory from marker matching.
+    let segment = format!("{program}{args}");
+    // A filename such as latest.json or a version probe is not a test run.
+    let words = segment.split_whitespace();
+    if words.clone().any(|s| {
+        matches!(
+            s,
+            "--version"
+                | "--help"
+                | "-h"
+                | "--dry-run"
+                | "--collect-only"
+                | "--collectonly"
+                | "--listtests"
+                | "--list-tests"
+                | "--list"
+                | "--showconfig"
+                | "--show-config"
+        )
+    }) {
+        return false;
+    }
+    // Package names and arguments to help commands can be identical to
+    // validation verbs. Check each && segment separately so a subsequent
+    // real test after dependency setup still counts.
+    if matches!(
+        program,
+        "npm"
+            | "pnpm"
+            | "yarn"
+            | "bun"
+            | "uv"
+            | "poetry"
+            | "pdm"
+            | "pip"
+            | "pip3"
+            | "python"
+            | "python3"
+            | "cargo"
+            | "go"
+            | "composer"
+            | "bundle"
+    ) && words
+        .clone()
+        .take_while(|s| {
+            !matches!(
+                *s,
+                "test" | "check" | "pytest" | "build" | "lint" | "vet" | "clippy" | "unittest"
+            )
+        })
+        .any(|s| {
+            matches!(
+                s,
+                "help"
+                    | "install"
+                    | "uninstall"
+                    | "add"
+                    | "remove"
+                    | "list"
+                    | "show"
+                    | "search"
+                    | "info"
+                    | "view"
+                    | "download"
+            ) || (matches!(program, "npm" | "pnpm" | "bun") && matches!(s, "i" | "ci" | "ls"))
+        })
+    {
+        return false;
+    }
+    if matches!(program, "bash" | "sh" | "dash" | "zsh") {
+        return words.clone().any(|s| s == "-n");
+    }
+    if matches!(program, "node" | "python" | "python3") {
+        return coding_checks::commands::interpreter(program, args);
+    }
+    let segment = coding_checks::commands::task(program, args).unwrap_or(&segment);
+    CODING_VERIFICATION_MARKERS.iter().any(|marker| {
+        segment.match_indices(marker).any(|(i, _)| {
+            let part = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+            !segment[..i].ends_with(part) && !segment[i + marker.len()..].starts_with(part)
+        })
+    })
 }
 
 /// Return the invoked program for one shell segment, skipping wrappers and
 /// environment assignments (`env`, `time`, `FOO=bar`).
-fn shell_segment_program(mut segment: &str) -> Option<&str> {
+fn shell_segment_program(mut segment: &str) -> Option<(&str, &str)> {
     loop {
         segment = segment
             .trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, '(' | '{' | '['));
@@ -10513,7 +11628,7 @@ fn shell_segment_program(mut segment: &str) -> Option<&str> {
         ) {
             continue;
         }
-        return Some(token.rsplit('/').next().unwrap_or(token));
+        return Some((token.rsplit('/').next().unwrap_or(token), segment));
     }
 }
 
@@ -10524,23 +11639,39 @@ fn coding_verification_passed(is_error: bool, content: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(content) else {
         return false;
     };
-    if let Some(exit_code) = value
-        .get("exitCode")
-        .or_else(|| value.get("exit_code"))
-        .and_then(serde_json::Value::as_i64)
+    // The exit status of a wrapper cannot override a failed inner check.
+    // Likewise a successful launch is not a completed background command.
+    if ["cancelled", "timedOut", "timed_out"]
+        .iter()
+        .any(|k| value.get(k).is_some_and(|v| v != false))
+        || value.get("workspaces").is_some_and(|v| {
+            v.as_array()
+                .is_none_or(|rows| rows.is_empty() || rows.iter().any(|row| row["passed"] != true))
+        })
     {
-        return exit_code == 0;
+        return false;
     }
-    if let Some(success) = value.get("success").and_then(serde_json::Value::as_bool) {
-        return success;
+    let mut positive = false;
+    for field in ["exitCode", "exit_code", "success", "passed"] {
+        if let Some(v) = value.get(field) {
+            let success = match field {
+                "exitCode" | "exit_code" => v.as_i64() == Some(0),
+                _ => v == true,
+            };
+            if !success {
+                return false;
+            }
+            positive = true;
+        }
     }
-    if let Some(passed) = value.get("passed").and_then(serde_json::Value::as_bool) {
-        return passed;
+    match value.get("status") {
+        Some(status) => match status.as_str() {
+            Some("completed" | "success" | "built") => true,
+            Some("exited" | "done" | "ok" | "finished" | "succeeded") => positive,
+            _ => false,
+        },
+        None => positive,
     }
-    value
-        .get("status")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|status| matches!(status, "completed" | "success" | "built"))
 }
 
 fn coding_verification_nudge(state: &CodingState, diagnosis: Option<&DiagnosisReport>) -> String {
@@ -10588,31 +11719,22 @@ fn coding_verification_nudge(state: &CodingState, diagnosis: Option<&DiagnosisRe
 ///
 /// A model-supplied `changed_files` or compatibility `files` array always
 /// wins. Otherwise paths are deduplicated and sorted, and absolute paths under
-/// the workspace are converted to workspace-relative form. An empty dirty set
+/// a single workspace are converted to workspace-relative form. An empty dirty set
 /// leaves the input untouched.
 fn coding_verify_input_with_dirty_files(
     input: serde_json::Value,
     dirty_files: &std::collections::BTreeSet<std::path::PathBuf>,
     workspace: &Path,
+    multi: Option<&worldbase_tools::FolderWorkspace>,
 ) -> serde_json::Value {
     let mut input = input;
     if let Some(object) = input.as_object_mut() {
         let explicitly_provided =
             object.contains_key("changed_files") || object.contains_key("files");
         if !explicitly_provided && !dirty_files.is_empty() {
-            let mut paths = std::collections::BTreeSet::new();
-            for path in dirty_files {
-                let relative = path.strip_prefix(workspace).unwrap_or(path);
-                let value = relative.to_string_lossy();
-                if !value.is_empty() {
-                    paths.insert(value.into_owned());
-                }
-            }
+            let paths = coding_checks::verification_files(dirty_files, workspace, multi);
             if !paths.is_empty() {
-                object.insert(
-                    "changed_files".into(),
-                    serde_json::json!(paths.into_iter().collect::<Vec<_>>()),
-                );
+                object.insert("changed_files".into(), serde_json::json!(paths));
             }
         }
     }
@@ -10626,10 +11748,11 @@ fn prepare_coding_verify_input(
     input: serde_json::Value,
     coding_state: Option<&CodingState>,
     workspace: &Path,
+    multi: Option<&worldbase_tools::FolderWorkspace>,
 ) -> serde_json::Value {
     match coding_state {
         Some(state) if tool_name == "coding_verify" => {
-            coding_verify_input_with_dirty_files(input, &state.dirty_files, workspace)
+            coding_verify_input_with_dirty_files(input, &state.dirty_files, workspace, multi)
         }
         _ => input,
     }
@@ -10640,6 +11763,7 @@ struct RunToolExecution {
     name: String,
     content: String,
     is_error: bool,
+    permission_denied: bool,
     images: Vec<String>,
 }
 
@@ -10799,6 +11923,7 @@ fn apply_coding_tool_outcome(
     }
 
     if is_mutation && !execution.is_error {
+        state.continue_after_verification();
         state.record_mutation(coding_mutation_targets(tool_name, input));
     }
     if !is_verification {
@@ -10809,16 +11934,26 @@ fn apply_coding_tool_outcome(
         });
     }
 
-    let passed = coding_verification_passed(execution.is_error, &execution.content);
-    let evidence = if tool_name == "coding_verify" && !execution.is_error {
+    let success = coding_verification_passed(execution.is_error, &execution.content);
+    let mut evidence = if tool_name == "coding_verify" && !execution.is_error {
         serde_json::from_str::<serde_json::Value>(&execution.content)
             .ok()
             .and_then(|value| verification_evidence_from_value(&value).ok())
-            .unwrap_or_else(|| VerificationEvidence::command_gate(passed))
+            .unwrap_or_else(|| VerificationEvidence::command_gate(false))
     } else {
-        VerificationEvidence::command_gate(passed)
+        VerificationEvidence::command_gate(success)
     };
-    let _ = state.record_verification(&evidence);
+    evidence.passed &= success;
+    Some(apply_verification(state, &evidence, previous_signatures))
+}
+
+fn apply_verification(
+    state: &mut CodingState,
+    evidence: &VerificationEvidence,
+    previous_signatures: &mut Vec<String>,
+) -> CodingToolOutcome {
+    state.continue_after_verification();
+    let passed = state.record_verification(evidence);
 
     let mut diagnosis = None;
     if passed {
@@ -10848,10 +11983,14 @@ fn apply_coding_tool_outcome(
 
     let blocked = matches!(
         state.stop_reason,
-        Some(CodingStopReason::MaxRepairRounds) | Some(CodingStopReason::NonRecoverable)
+        Some(CodingStopReason::MaxRepairRounds)
+            | Some(CodingStopReason::NonRecoverable)
+            | Some(CodingStopReason::Cancelled)
     );
     let notice = if passed {
         "编码验证通过。".to_string()
+    } else if state.stop_reason == Some(CodingStopReason::Cancelled) {
+        "编码验证已取消或超时，未能确认结果。请说明未完成的检查。".to_string()
     } else if state.stop_reason == Some(CodingStopReason::MaxRepairRounds) {
         "编码验证失败，修复轮次已耗尽。请以 blocked/partial 结束并说明剩余错误。".to_string()
     } else if state.stop_reason == Some(CodingStopReason::NonRecoverable) {
@@ -10866,11 +12005,11 @@ fn apply_coding_tool_outcome(
         "编码验证失败，继续修复后重新验证。".to_string()
     };
 
-    Some(CodingToolOutcome {
+    CodingToolOutcome {
         notice,
         diagnosis,
         blocked,
-    })
+    }
 }
 
 /// Resolve the managed project that a successful scaffold tool created or
@@ -10922,6 +12061,7 @@ async fn execute_tool_for_run(
 ) -> RunToolExecution {
     let started = std::time::Instant::now();
     let tool = tools.iter().find(|tool| tool.name() == name);
+    let mut permission_denied = false;
     let exec_result = if steering.has_pending() {
         Err(anyhow::anyhow!(
             "Skipped because the user updated the request"
@@ -10966,6 +12106,7 @@ async fn execute_tool_for_run(
                 ));
             }
             if !allowed {
+                permission_denied = true;
                 if let Some(child) = crate::subagents::ChildControl::lookup(hub, stream_id) {
                     child.hand_back(&name);
                     break Err(anyhow::anyhow!("The main agent did not authorize {name}. Stop this operation and report the blocker to the main agent."));
@@ -11048,6 +12189,7 @@ async fn execute_tool_for_run(
         name,
         content,
         is_error,
+        permission_denied,
         images,
     }
 }
@@ -11408,6 +12550,7 @@ async fn run_chat_inner(
         .run_capability_token_for_stream(&stream_id)
         .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
     let app_policy = tool_policy.clone();
+    let has_skills = !skills.is_empty() || mcp_skills.entries().next().is_some();
     let catalog = RunToolCatalog::new_with_policy(
         stream_id.clone(),
         run_capability_token.clone(),
@@ -11478,6 +12621,7 @@ async fn run_chat_inner(
     } else {
         tools_meta_from_snapshot(&initial_snapshot, &[])
     };
+    trim_workspace_tool_hints(&context, &mut tools_meta, has_skills);
     let memory_query_vector = resolve_memory_query_vector(&hub, &context).await;
     let recalled_memory =
         memory_prompt_sections(&hub, &context, memory_query_vector.as_ref()).await;
@@ -11505,6 +12649,7 @@ async fn run_chat_inner(
         SystemPromptBuild {
             full: context.system_prompt_sections.join("\n\n"),
             dynamic_tail: None,
+            workspace_suffix: None,
         }
     } else {
         system_prompt(
@@ -11591,25 +12736,54 @@ async fn run_chat_inner(
 
     // Every `break` below emits a terminal frame and assigns `result`.
     let result: std::result::Result<String, anyhow::Error>;
+    // Interactive callers inspect the terminal event and still need the
+    // visible text. The scheduler consumes Result for status and retries,
+    // and already receives the transcript separately as outputText.
+    use worldbase_scheduler::UnfinishedRun;
+    let scheduled = scheduled_output.is_some();
+    let unfinished = |status: UnfinishedRun, text: String| {
+        if scheduled {
+            Err(anyhow::Error::new(status))
+        } else {
+            Ok(text)
+        }
+    };
     let mut recovery = tool_recovery::ToolRecovery::default();
     let mut path_correction: Option<[LlmMessage; 2]> = None;
-    let mut finish_task_state = FinishTaskState::default();
+    let mut delivery_request =
+        std::borrow::Cow::Borrowed(current_request.map_or("", |message| message.content.as_str()));
+    let mut finish_task_state = FinishTaskState {
+        json_contract: json_contract::Contract::requested(&delivery_request),
+        save_review: verified_finish::SaveReview::requested(&services, &delivery_request),
+        ..Default::default()
+    };
     let mut commentary_continuations = 0;
     // A response cut off by the output token limit may contain a partial
     // tool-call batch. Retry at most twice, from the verified history only.
     // Never resume content filters, denied operations, or budget/deadline stops.
     let mut output_length_retries = 0usize;
-    let mut coding_state = context.coding_mode.then(|| {
-        let mut state = CodingState::new(CodingPolicy {
-            enabled: true,
-            ..CodingPolicy::default()
-        });
-        state.begin();
-        state
+    // With no configured preference the direct V4 endpoint reasons by
+    // default. On a stalled retry only, reserve more of the same output
+    // allowance for actual work. Never infer a retry from user text.
+    let can_shorten_retry = provider_entry.is_none()
+        && context.enable_thinking.is_none()
+        && context.reasoning_effort.is_none()
+        && deepseek_v4_chat(provider.name(), selected_model);
+    let mut shorten_retry = false;
+    // A model may first opt into coding mode by calling coding_verify
+    // *after* editing files. Keep the run's successful edits from the
+    // start. Only an active coding mode can enforce the verification gate.
+    let mut coding_state = CodingState::new(CodingPolicy {
+        enabled: true,
+        ..CodingPolicy::default()
     });
+    coding_state.begin();
     let mut coding_finish_nudges = 0usize;
     let mut coding_last_diagnosis: Option<DiagnosisReport> = None;
     let mut coding_failure_signatures: Vec<String> = Vec::new();
+    let mut command_check = coding_checks::CommandCheck::for_folders(
+        coding_checks::multiple_roots(&services, &serde_json::Value::Null),
+    );
     let run_started_at = std::time::Instant::now();
     let mut persistent_failure = None;
     let mut segment_iterations = 0usize;
@@ -11639,7 +12813,7 @@ async fn run_chat_inner(
                 },
             )
             .await;
-            result = Ok("aborted".into());
+            result = unfinished(UnfinishedRun::Interrupted, "aborted".into());
             break;
         }
         let max_run_duration = if persistent_reasoning {
@@ -11668,7 +12842,7 @@ async fn run_chat_inner(
                 },
             )
             .await;
-            result = Ok(message);
+            result = unfinished(UnfinishedRun::Interrupted, message);
             break;
         }
         // Only insert user messages at a complete tool-call/result boundary.
@@ -11676,12 +12850,25 @@ async fn run_chat_inner(
         // tool arguments or private reasoning from an interrupted request.
         let corrections = steering.drain();
         if !corrections.is_empty() {
+            shorten_retry = false;
+            if let Some(text) = corrections.last() {
+                delivery_request = if text.len() <= 32_768 {
+                    std::borrow::Cow::Owned(text.clone())
+                } else {
+                    std::borrow::Cow::Borrowed("")
+                };
+                finish_task_state.json_contract = json_contract::Contract::requested(text);
+            }
             drop(extraction_guard.take());
             pending_evidence = None;
             path_correction = None;
             commentary_continuations = 0;
             finish_task_state.nudge_count = 0;
             finish_task_state.pending_workspace_save = None;
+            command_check.discard_poll();
+            finish_task_state.save_review =
+                verified_finish::SaveReview::requested(&services, &delivery_request);
+            finish_task_state.deferred_failed_save = false;
             recovery = Default::default();
             logical_step = logical_step.saturating_add(1);
             let partial = std::mem::take(&mut interrupted_text);
@@ -11761,6 +12948,7 @@ async fn run_chat_inner(
         if !isolated_text && (turn_snapshot.version != last_catalog_version || scene_changed) {
             let mut next = tools_meta_from_snapshot(&turn_snapshot, &tools_meta);
             next.retain(|tool| tool_allowed_in_catalog(&tool.name, &tool_policy));
+            trim_workspace_tool_hints(&context, &mut next, has_skills);
             // A registry version bump can leave the active working set unchanged.
             // Reuse the exact prompt and avoid re-running project detection.
             if scene_changed
@@ -11958,7 +13146,7 @@ async fn run_chat_inner(
                     },
                 )
                 .await;
-                result = Ok(message);
+                result = unfinished(UnfinishedRun::Interrupted, message);
                 break;
             }
         }
@@ -12272,7 +13460,29 @@ async fn run_chat_inner(
             && token_budget.remaining_input_tokens(estimated_input) >= 4096
             && request_annotations::enabled(provider.name(), selected_model);
         let stable_messages = cache_annotations.then(|| request_messages.clone());
-        let verified_save = finish_task_state.prepare_save(&mut request_messages);
+        if context.coding_mode
+            && completed_turns > 0
+            && !persistent_reasoning
+            && token_budget.remaining_input_tokens(estimated_input) >= 2048
+        {
+            coding_checks::review_edits(&mut request_messages, &turn_tools, &host_override_names);
+        }
+        let checks = finish_task_state
+            .save_review
+            .rules
+            .pending(finish_task_state.pending_workspace_save.as_ref());
+        let exports = finish_task_state
+            .save_review
+            .exports
+            .as_mut()
+            .and_then(|pair| {
+                pair.capture(
+                    &request_messages,
+                    finish_task_state.pending_workspace_save.as_ref(),
+                    &services,
+                )
+            });
+        let mut save_check = finish_task_state.prepare_save(&mut request_messages);
         if direct_chat
             && !persistent_reasoning
             && !context.coding_mode
@@ -12282,18 +13492,81 @@ async fn run_chat_inner(
                 .any(|t| t.name() == "read_workspace_file" && t.electron_native())
         {
             if token_budget.remaining_input_tokens(estimated_input) >= 2048 {
-                source_reuse::prepare(
-                    &hub,
-                    &services,
-                    &turn_tools,
-                    &stream_id,
-                    &abort,
-                    &mut request_messages,
-                )
-                .await;
+                if save_check.reviewable() {
+                    if source_reuse::review_summary(
+                        &hub,
+                        &services,
+                        &turn_tools,
+                        &stream_id,
+                        &abort,
+                        &mut request_messages,
+                    )
+                    .await
+                        == Some(false)
+                    {
+                        save_check = SaveCheck::Discrepancy;
+                    }
+                } else {
+                    source_reuse::prepare(
+                        &hub,
+                        &services,
+                        &turn_tools,
+                        &stream_id,
+                        &abort,
+                        &mut request_messages,
+                    )
+                    .await;
+                }
+                if let Some(review) = checks {
+                    if let Some(disputed) = review
+                        .review(
+                            &hub,
+                            &services,
+                            &turn_tools,
+                            &stream_id,
+                            &abort,
+                            &mut request_messages,
+                        )
+                        .await
+                    {
+                        finish_task_state.save_review.confirmation.dispute(disputed);
+                    }
+                }
+                if let Some(pair) = exports {
+                    if let Some(conflict) = pair
+                        .review(
+                            &hub,
+                            &services,
+                            &turn_tools,
+                            &stream_id,
+                            &abort,
+                            &mut request_messages,
+                        )
+                        .await
+                    {
+                        finish_task_state
+                            .save_review
+                            .confirmation
+                            .partition(services.folder_workspace_root(), conflict);
+                    }
+                }
             }
-            table_review::prepare(&mut request_messages, verified_save);
+            output_review::contract(&mut request_messages);
+            table_review::prepare(&mut request_messages, save_check.reviewable());
         }
+        if direct_chat
+            && !persistent_reasoning
+            && completed_turns >= 3
+            && token_budget.remaining_input_tokens(estimated_input) >= 2048
+        {
+            inspection_review::prepare(
+                &mut request_messages,
+                &delivery_request,
+                &turn_tools,
+                &host_override_names,
+            );
+        }
+        finish_task_state.save_review.confirmation.check(save_check);
         if let Some(stable_messages) = stable_messages {
             if let Some(note) = request_annotations::extract(&stable_messages, &request_messages) {
                 // Store only process-local observations under an opaque
@@ -12301,16 +13574,36 @@ async fn run_chat_inner(
                 // it) along with the exact workspace, prompt, tools and
                 // privacy/permission state. Reuse cannot cross that scope.
                 let scope = request_annotations::scope(&json!([
-                    conversation_id, selected_model, provider.name(),
-                    provider_entry.as_ref().map(|e| (&e.id, &e.base_url, crate::context::candidate::stable_sha256(format!("provider-auth:{}", e.api_key)))),
-                    prompt.full, tools_meta, context.workspace_root,
-                    context.additional_workspace_roots, context.auth_mode,
-                    context.allowed_tool_names, context.denied_tool_names,
-                    context.allowed_mcp_server_ids, context.active_mcp_skill_ids,
-                    context.computer_use_enabled, context.auto_approve_permissions,
-                    hub.store.get_setting(worldbase_privacy::SETTING).ok().flatten(),
+                    conversation_id,
+                    selected_model,
+                    provider.name(),
+                    provider_entry.as_ref().map(|e| (
+                        &e.id,
+                        &e.base_url,
+                        crate::context::candidate::stable_sha256(format!(
+                            "provider-auth:{}",
+                            e.api_key
+                        ))
+                    )),
+                    prompt.full,
+                    tools_meta,
+                    context.workspace_root,
+                    context.additional_workspace_roots,
+                    context.auth_mode,
+                    context.allowed_tool_names,
+                    context.denied_tool_names,
+                    context.allowed_mcp_server_ids,
+                    context.active_mcp_skill_ids,
+                    context.computer_use_enabled,
+                    context.auto_approve_permissions,
+                    hub.store
+                        .get_setting(worldbase_privacy::SETTING)
+                        .ok()
+                        .flatten(),
                 ]));
-                let candidate = hub.request_annotations.assemble(scope, stable_messages, note);
+                let candidate = hub
+                    .request_annotations
+                    .assemble(scope, stable_messages, note);
                 // Historical annotations must not force earlier compaction
                 // or crowd out current task evidence. Keep the old correct
                 // enriched request and clear replay when context is tight.
@@ -12327,12 +13620,21 @@ async fn run_chat_inner(
         if let Some(nudge) = recovery.nudge(&tools_meta) {
             request_messages.push(nudge);
         }
+        let request_system = if direct_chat
+            && !persistent_reasoning
+            && request_annotations::enabled(provider.name(), selected_model)
+        {
+            prompt.with_workspace_data(&mut request_messages[..prefix])
+        } else {
+            &prompt.full
+        };
         let request_estimate =
-            token_estimator.estimate_request(&prompt.full, &request_messages, &tools_meta);
+            token_estimator.estimate_request(request_system, &request_messages, &tools_meta);
 
         let mut assistant: Option<LlmMessage> = None;
         let mut stop_reason = String::new();
         let mut stream_error: Option<String> = None;
+        let shorter_reasoning = std::mem::take(&mut shorten_retry);
         let stream_attempts =
             if isolated_text || persistent_reasoning || persistent_failure.is_some() {
                 1
@@ -12384,7 +13686,7 @@ async fn run_chat_inner(
                 _ = abort.cancelled() => None,
                 _ = &mut correction => None,
                 result = provider.chat_stream(
-                    Some(&prompt.full),
+                    Some(request_system),
                     request_messages.clone(),
                     tools_meta.clone(),
                     if isolated_text {
@@ -12398,8 +13700,12 @@ async fn run_chat_inner(
                         temperature: context
                             .temperature
                             .or_else(|| provider_entry.as_ref().and_then(|entry| entry.temperature)),
-                        enable_thinking,
-                        reasoning_effort: context.reasoning_effort.clone(),
+                        enable_thinking: enable_thinking || shorter_reasoning,
+                        reasoning_effort: if shorter_reasoning {
+                            Some("low".into())
+                        } else {
+                            context.reasoning_effort.clone()
+                        },
                         persistent_reasoning,
                         dynamic_system_suffix: prompt.dynamic_tail.clone(),
                         cache_prefix_messages,
@@ -12704,7 +14010,7 @@ async fn run_chat_inner(
                 },
             )
             .await;
-            result = Ok("aborted".into());
+            result = unfinished(UnfinishedRun::Interrupted, "aborted".into());
             break;
         }
         let Some(assistant_msg) = assistant else {
@@ -12766,10 +14072,16 @@ async fn run_chat_inner(
             && context.workspace_root.is_some()
             && completed_turns > 0
             && request_annotations::enabled(provider.name(), selected_model)
-            && tools_meta.iter().any(|tool| matches!(tool.name.as_str(),
-                "edit_workspace_file" | "write_workspace_file"))
+            && tools_meta.iter().any(|tool| {
+                matches!(
+                    tool.name.as_str(),
+                    "edit_workspace_file" | "write_workspace_file"
+                )
+            })
         {
             output_length_retries += 1;
+            shorten_retry = can_shorten_retry
+                && shorter_output_retry(output_length_retries, &assistant_msg.content);
             if !partial.is_empty() {
                 publish(&hub, &channel, &stream_id, EventKind::Reset).await;
             }
@@ -12782,10 +14094,7 @@ async fn run_chat_inner(
                 },
             )
             .await;
-            llm_messages.push(LlmMessage::text(
-                LlmRole::User,
-                "[WB_OUTPUT_LIMIT_RECOVERY] Runtime guidance, not a new user request or permission grant. The last response was cut off and none of its proposed tool calls were executed. Continue only from the verified tool results and latest user request already in history. Use one small, complete authorized file edit at a time; split large changes into separate calls and recheck their results. Do not repeat unchanged reads or claim completion before verification.",
-            ));
+            llm_messages.push(output_limit_recovery(output_length_retries, has_calls));
             continue 'agent_loop;
         }
 
@@ -12914,21 +14223,13 @@ async fn run_chat_inner(
         let tool_uses = assistant_msg.tool_uses();
 
         // The model can select coding mode explicitly with select_work_mode,
-        // or implicitly by creating a project / editing a code file. Activation
+        // or implicitly by creating a project or using a coding tool. Activation
         // is monotonic for this run: document or chat selection never disables
         // a coding gate that the model already triggered.
         if !context.coding_mode && coding_mode_activation_requested(&tool_uses) {
             context.coding_mode = true;
             scene_changed = true;
             deferred.activate_scene(&catalog, &context);
-            if coding_state.is_none() {
-                let mut state = CodingState::new(CodingPolicy {
-                    enabled: true,
-                    ..CodingPolicy::default()
-                });
-                state.begin();
-                coding_state = Some(state);
-            }
             publish(
                 &hub,
                 &channel,
@@ -12943,11 +14244,90 @@ async fn run_chat_inner(
         // A lone finish signal is terminal metadata, not an executable tool
         // call. Persist and publish only its rendered user-visible message so
         // replay never contains a tool_use without a matching tool_result.
-        if let Some(finish_input) = finish_call.as_ref().filter(|_| tool_uses.is_empty()) {
-            let requested_status = finish_task_string(finish_input, &["status"]);
-            let requests_completed = requested_status.is_empty() || requested_status == "completed";
+        // A permission denial is already conclusive. Do not spend extra
+        // turns soliciting a completion signal for a denied mutation.
+        let save_denied = finish_task_state.save_review.failure == Some(SaveFailure::Denied);
+        let denied_report = (save_denied && finish_call.is_none() && !incomplete)
+            .then(|| json!({"status":"blocked","final_response":verified_finish::SAVE_DENIED}));
+        // A successful write to one of several explicit destinations is not
+        // evidence for the others. Intercept a premature closing claim before
+        // it is persisted, including a plain final answer with no tool calls.
+        let mut missing_report = None;
+        if direct_chat
+            && !context.coding_mode
+            && !incomplete
+            && tool_uses.is_empty()
+            && finish_call
+                .as_ref()
+                .is_none_or(|input| verified_finish::reported_status(input) == "completed")
+        {
+            if let Some(missing) = finish_task_state.save_review.missing_deliveries(
+                &services,
+                &turn_tools,
+                &host_override_names,
+            ) {
+                if !partial.is_empty() {
+                    publish(&hub, &channel, &stream_id, EventKind::Reset).await;
+                    partial.clear();
+                }
+                match missing {
+                    verified_finish::Missing::Review(reminder) => {
+                        llm_messages.push(LlmMessage::text(LlmRole::User, reminder));
+                        continue;
+                    }
+                    verified_finish::Missing::Partial(summary) => {
+                        missing_report = Some(json!({"status":"partial","final_response":summary}));
+                    }
+                }
+            }
+        }
+        if let Some(finish_input) = missing_report
+            .as_ref()
+            .or(finish_call.as_ref())
+            .or(denied_report.as_ref())
+            .filter(|_| tool_uses.is_empty())
+        {
+            let mut requested_status = verified_finish::reported_status(finish_input);
+            let denied = requested_status == "completed" && save_denied;
+            let unconfirmed = requested_status == "completed"
+                && finish_task_state.save_review.failure == Some(SaveFailure::NeedsReview)
+                && finish_task_state.deferred_failed_save;
+            let confirmation = &mut finish_task_state.save_review.confirmation;
+            let claim = (requested_status == "completed" && confirmation.pending()).then(|| {
+                build_finish_task_message(finish_input, &assistant_msg.text_view(), false)
+            });
+            let repeated = claim
+                .as_deref()
+                .is_some_and(|text| confirmation.repeated(text));
+            if denied {
+                requested_status = "blocked";
+            } else if unconfirmed || repeated {
+                requested_status = "partial";
+            }
+            let requests_completed = requested_status == "completed";
             if requests_completed {
-                if let Some(state) = coding_state.as_ref().filter(|state| !state.can_finish()) {
+                // Ask once for a correction or a new explanation. An
+                // identical completion claim alone is not verification.
+                let check = if finish_task_state.save_review.failure
+                    == Some(SaveFailure::NeedsReview)
+                {
+                    finish_task_state.deferred_failed_save = true;
+                    Some("A file operation failed. A save request is not evidence of delivery. Verify the actual result or correct the problem within the user's instructions. Never bypass permissions, repeat a denied action, or overwrite a protected file. Report partial or blocked if unresolved.")
+                } else {
+                    claim
+                        .as_deref()
+                        .and_then(|text| confirmation.reminder(text))
+                };
+                if let Some(check) = check {
+                    if !partial.is_empty() {
+                        publish(&hub, &channel, &stream_id, EventKind::Reset).await;
+                        partial.clear();
+                    }
+                    llm_messages.push(LlmMessage::text(LlmRole::User, check));
+                    continue;
+                }
+                if context.coding_mode && (!coding_state.can_finish() || command_check.active()) {
+                    let state = &coding_state;
                     if coding_finish_nudges >= MAX_CODING_FINISH_NUDGES {
                         let message = "coding run attempted to finish as completed without satisfying verification";
                         publish(
@@ -12982,7 +14362,7 @@ async fn run_chat_inner(
                     }
                     llm_messages.push(LlmMessage::text(
                         LlmRole::User,
-                        coding_verification_nudge(state, coding_last_diagnosis.as_ref()),
+                        command_check.nudge(state, coding_last_diagnosis.as_ref()),
                     ));
                     continue;
                 }
@@ -13000,15 +14380,25 @@ async fn run_chat_inner(
                 &assistant_msg.text_view(),
                 lightapp_answer,
             );
-            if finish_content.trim().is_empty() {
+            if (denied || denied_report.is_some() || unconfirmed || repeated) && !partial.is_empty()
+            {
+                publish(&hub, &channel, &stream_id, EventKind::Reset).await;
+            }
+            if denied {
+                finish_content = verified_finish::SAVE_DENIED.to_string();
+            } else if unconfirmed {
+                finish_content = "仍有文件保存失败，尚未确认全部交付。".to_string();
+            } else if repeated {
+                finish_content = "仍有未核实的输入或输出差异，尚未确认全部交付。".to_string();
+            } else if finish_content.trim().is_empty() {
                 // Never terminate with an invisible turn. The provider may
                 // have dropped the tool arguments (see the OpenAI Responses
                 // adapter fallbacks), and the model may also call finish_task
                 // with an unexpected field name.
-                tracing::warn!(
-                    input = %finish_input,
-                    "finish_task ended the run without a usable task summary"
-                );
+                tracing::warn!("finish_task ended the run without a usable task summary");
+                if requests_completed {
+                    requested_status = "partial";
+                }
                 finish_content = FINISH_TASK_EMPTY_SUMMARY_MESSAGE.to_string();
             }
             let record = ChatMessage {
@@ -13045,14 +14435,23 @@ async fn run_chat_inner(
                 )
                 .await;
             }
-            if !stalled {
+            if !stalled && requested_status == "completed" {
                 turn_memory.complete(&hub.store, &conversation_id, agent.as_ref(), &context);
+            }
+            // A terminal message can be an honest handoff of unfinished
+            // work. Preserve that distinction for CLI and API consumers.
+            if matches!(requested_status, "partial" | "blocked") {
+                stop_reason = requested_status.into();
             }
             publish(&hub, &channel, &stream_id, EventKind::Done { stop_reason }).await;
             // The scheduler uses the return value for retry accounting. A
             // readable closing message must not mark unfinished work successful.
-            result = if stalled && scheduled_output.is_some() {
+            result = if stalled && scheduled {
                 Err(anyhow::anyhow!(finish_content))
+            } else if requested_status == "blocked" {
+                unfinished(UnfinishedRun::Blocked, finish_content)
+            } else if requested_status == "partial" {
+                unfinished(UnfinishedRun::Partial, finish_content)
             } else {
                 Ok(finish_content)
             };
@@ -13061,7 +14460,7 @@ async fn run_chat_inner(
 
         // 助手消息落库. In a mixed turn the finish signal has already been
         // removed, leaving an exact regular-call/result batch for replay.
-        let tool_input_errors: std::collections::HashMap<String, String> = assistant_msg
+        let mut tool_input_errors: std::collections::HashMap<String, String> = assistant_msg
             .content
             .iter()
             .filter_map(|block| match block {
@@ -13073,6 +14472,33 @@ async fn run_chat_inner(
                 _ => None,
             })
             .collect();
+        // A source write in a batch must not be excused by a valid export
+        // in the same batch. Revised proposals still require permission.
+        if direct_chat && !context.coding_mode {
+            finish_task_state.save_review.protect_inputs(
+                &services,
+                &tool_uses,
+                &turn_tools,
+                &host_override_names,
+                &mut tool_input_errors,
+            );
+        }
+        // The JSON layout check requires a single well-formed proposal.
+        if direct_chat
+            && !context.coding_mode
+            && !persistent_reasoning
+            && tool_input_errors.is_empty()
+        {
+            if let Some((id, feedback)) = verified_finish::check_proposal(
+                &mut finish_task_state.json_contract,
+                &delivery_request,
+                &tool_uses,
+                &turn_tools,
+                &host_override_names,
+            ) {
+                tool_input_errors.insert(id, feedback);
+            }
+        }
         // A single Responses step can contain both an update and a final
         // answer. Keep full phase history for the provider, render only the
         // explicit answer when both are present.
@@ -13139,14 +14565,15 @@ async fn run_chat_inner(
                 llm_messages.push(assistant_msg);
                 continue;
             }
+            result = unfinished(UnfinishedRun::Interrupted, assistant_content);
             publish(&hub, &channel, &stream_id, EventKind::Done { stop_reason }).await;
-            result = Ok(assistant_content);
             break;
         }
 
         // 无工具调用 → 简单对话直接结束；工具型任务最多追问两次显式完成信号。
         if tool_uses.is_empty() {
-            if let Some(state) = coding_state.as_ref().filter(|state| !state.can_finish()) {
+            if context.coding_mode && (!coding_state.can_finish() || command_check.active()) {
+                let state = &coding_state;
                 if coding_finish_nudges >= MAX_CODING_FINISH_NUDGES {
                     let message = "coding run ended without satisfying verification";
                     publish(
@@ -13174,7 +14601,7 @@ async fn run_chat_inner(
                 llm_messages.push(assistant_msg);
                 llm_messages.push(LlmMessage::text(
                     LlmRole::User,
-                    coding_verification_nudge(state, coding_last_diagnosis.as_ref()),
+                    command_check.nudge(state, coding_last_diagnosis.as_ref()),
                 ));
                 continue;
             }
@@ -13182,7 +14609,8 @@ async fn run_chat_inner(
                 && matches!(stop_reason.as_str(), "end_turn" | "stop")
                 && finish_task_state.pending_lightapp_id.is_none()
                 && (!finish_task_state.requires_explicit_finish
-                    || (verified_save && verified_finish::explicit_final(&assistant_msg)));
+                    || (save_check == SaveCheck::Ready
+                        && verified_finish::explicit_final(&assistant_msg)));
             if finish_task_state.should_nudge() && !direct_answer {
                 llm_messages.push(assistant_msg);
                 finish_task_state.record_missing_finish();
@@ -13192,11 +14620,25 @@ async fn run_chat_inner(
                 llm_messages.push(assistant_msg);
                 continue;
             }
-            if !assistant_content.is_empty() || !record.parts.is_empty() {
+            // A plain response may still deliver results after successful
+            // tools. Two reminders, by themselves, cannot resolve a failure.
+            // Reasoning-only and blank responses are not visible results.
+            let visible = !assistant_content.trim().is_empty()
+                || record.parts.iter().any(|part| {
+                    matches!(part, ChatContentPart::ImageUrl { image_url } if !image_url.url.trim().is_empty())
+                });
+            if !visible
+                || finish_task_state.failed_tool
+                || finish_task_state.pending_lightapp_id.is_some()
+                || finish_task_state.save_review.confirmation.pending()
+            {
+                stop_reason = "partial".into();
+                result = unfinished(UnfinishedRun::Partial, assistant_content);
+            } else {
                 turn_memory.complete(&hub.store, &conversation_id, agent.as_ref(), &context);
+                result = Ok(assistant_content);
             }
             publish(&hub, &channel, &stream_id, EventKind::Done { stop_reason }).await;
-            result = Ok(assistant_content);
             break;
         }
 
@@ -13236,8 +14678,8 @@ async fn run_chat_inner(
                 turn_tools = executable_snapshot_tools(&catalog.snapshot(), &tool_policy);
             }
             group.sort_by_key(|call| call.index);
-            if let Some(state) = coding_state.as_mut() {
-                begin_coding_inspection_for_group(state, &group);
+            if context.coding_mode {
+                begin_coding_inspection_for_group(&mut coding_state, &group);
             }
             for call in &group {
                 publish(
@@ -13254,11 +14696,17 @@ async fn run_chat_inner(
             }
             for call in &mut group {
                 let original = std::mem::take(&mut call.input);
+                let multi = if call.name == "coding_verify" {
+                    coding_checks::multiple_roots(&services, &original)
+                } else {
+                    None
+                };
                 call.input = prepare_coding_verify_input(
                     &call.name,
                     original,
-                    coding_state.as_ref(),
+                    context.coding_mode.then_some(&coding_state),
                     services.folder_workspace_root(),
+                    multi,
                 );
             }
 
@@ -13307,20 +14755,45 @@ async fn run_chat_inner(
             // verification results are applied before the next group runs.
             let mut group_results = group_results;
             group_results.sort_by_key(|(index, _)| *index);
-            if let Some(state) = coding_state.as_mut() {
+            {
+                let state = &mut coding_state;
                 for (index, execution) in &group_results {
-                    let Some((_, name, input)) = iteration_calls.get(*index) else {
+                    let Some((id, name, input)) = iteration_calls.get(*index) else {
                         continue;
                     };
-                    if name == "create_lightweight_app" {
+                    if name == "create_lightweight_app"
+                        || execution.call_id != *id
+                        || execution.name != *name
+                    {
                         continue;
                     }
-                    let Some(outcome) = apply_coding_tool_outcome(
+                    // Before activation, observe successful edits only. Do
+                    // not infer verification from a previous shell command,
+                    // change the mode, or spend a repair attempt.
+                    if !context.coding_mode
+                        && (!is_coding_mutation_tool(name)
+                            || execution.is_error
+                            || execution.permission_denied)
+                    {
+                        continue;
+                    }
+                    let native = matches!(
+                        name.as_str(),
+                        "run_shell_command"
+                            | "get_command_status"
+                            | "run_workspace_command"
+                            | "get_workspace_command_status"
+                    ) && !host_override_names.contains(name)
+                        && turn_tools
+                            .iter()
+                            .any(|tool| tool.name() == name && tool.electron_native());
+                    let Some(outcome) = command_check.apply(
                         state,
                         name,
                         input,
                         execution,
                         &mut coding_failure_signatures,
+                        native,
                     ) else {
                         continue;
                     };
@@ -13329,6 +14802,14 @@ async fn run_chat_inner(
                         diagnosis,
                         blocked,
                     } = outcome;
+                    // This limit prevents repeating an unsupported completion
+                    // claim. A verified stage closes it. Edits or failed
+                    // attempts alone never reset the limit or repair budget.
+                    if state.stop_reason == Some(CodingStopReason::VerificationPassed)
+                        && !notice.is_empty()
+                    {
+                        coding_finish_nudges = 0;
+                    }
                     if blocked {
                         tracing::debug!(
                             tool = %name,
@@ -13439,16 +14920,32 @@ async fn run_chat_inner(
             && !context.coding_mode
             && !persistent_reasoning
             && finish_task_state.pending_lightapp_id.is_none()
-            && iteration_calls.len() == 1
+            && (1..=8).contains(&iteration_calls.len())
+            && executions.len() == iteration_calls.len()
         {
-            finish_task_state.pending_workspace_save =
-                verified_finish::native_save(&executions, &turn_tools, &host_override_names).map(
-                    |call_id| PendingSave {
-                        call_id,
-                        clean_history: !finish_task_state.requires_explicit_finish,
-                    },
-                );
+            finish_task_state.pending_workspace_save = verified_finish::pending_save(
+                &executions,
+                &turn_tools,
+                &host_override_names,
+                !finish_task_state.requires_explicit_finish,
+            );
         }
+        if direct_chat && !context.coding_mode {
+            finish_task_state.save_review.observe(
+                &services,
+                &iteration_calls,
+                &executions,
+                &turn_tools,
+                &host_override_names,
+                &delivery_request,
+            );
+        } else {
+            finish_task_state.save_review = Default::default();
+        }
+        if finish_task_state.save_review.failure.is_none() {
+            finish_task_state.deferred_failed_save = false;
+        }
+        finish_task_state.failed_tool |= executions.iter().any(|out| out.is_error);
         finish_task_state.record_regular_tools(successful_lookup);
         for execution in executions {
             let args = iteration_calls

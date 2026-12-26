@@ -1,0 +1,57 @@
+{
+  "build": "c46",
+  "binary": "d4892b53db62e9144746793ea44393c7e8e13548c8ccbe470845783757dc8e80",
+  "model": "deepseek-v4.1-flash",
+  "repetitions": 3,
+  "agents": [
+    "worldbase",
+    "pi"
+  ],
+  "ids": [
+    "poly-book-store",
+    "ops-reconcile",
+    "poly-bowling",
+    "ops-apportion",
+    "poly-connect",
+    "ops-incidents",
+    "poly-dominoes",
+    "ops-fifo",
+    "poly-forth",
+    "ops-consent",
+    "poly-go-counting",
+    "ops-amend",
+    "poly-react",
+    "ops-roster",
+    "poly-sgf-parsing",
+    "ops-clock",
+    "multi-ledger",
+    "ops-forecast",
+    "multi-dispatch",
+    "ops-apply"
+  ],
+  "policy": {
+    "budget": 180000,
+    "maxOutput": 16384,
+    "timeoutMs": 360000,
+    "requests": 10,
+    "attempts": 2
+  },
+  "sources": {
+    "hard_code.py": "d197aaa0b4e8ff0d23e8a6b752309f868fd2d7c48f1c73448d3daa316ed3f458",
+    "hard_projects.py": "79a15aac38f447ab61238b64dcaa882746de9d0f21b68c4fbdc8037b85ec0c66",
+    "humaneval.py": "72b7dbbda5df614c1ae1836c53b32f89ad6544fdf2be7c0500045f15713294f5",
+    "hard.mjs": "128f8f85d08cb1d3faec4a56b7310d2e4d92de06ab21d2f3962f565c946f7199",
+    "hard_office.mjs": "e497f3e905c9a369684249619b050279fe7d617bf61da798fdab66023cf5b95a",
+    "run-hard.mjs": "6cf10aa68c4c1c9aadb929fc3aa25aadfdd637bd1baeab2e4efcf2fce51a0a5b",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "summary.mjs": "3cb347f8a51f8dabc952a5f857afc45ece1824ef05a95c5b5c0bbd3c95f72c74",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "zcode.mjs": "aebecc515cd88455c6abb30753497028bb64e5e688c9c2a6f56fa9b8a9510196",
+    "gemini.mjs": "d29d591c7354d71dae4d106239048e2babe4c57a797d3007ce7e74fa19c5e307",
+    "gemini-wire.mjs": "0426d4fde9450a7947a636353dd53b22c78fe7f58f7d107bbad43f53e7673263",
+    "qwen.mjs": "87c699802d593620f972d99d430c46b2db13848b18937ad28b5ad12f7c48cbf9",
+    "kimi.mjs": "8205cd0f2caf697036a98a0e290db16b818657da3a7eb202d952418379cae9f1"
+  },
+  "report": "d4d7669e9dd24812afb68ce37ad7bef632bafc45582aa83f2f60e4d1b1ff0d44"
+}

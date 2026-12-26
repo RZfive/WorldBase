@@ -3,6 +3,106 @@ use super::*;
 const NUDGE: &str = "[TOOL_LOOP_NUDGE]";
 
 #[tokio::test]
+async fn a_denied_save_does_not_get_plain_text_completion_nudges() {
+    let (hub, provider, workspace, id) = protocol_test_hub(vec![
+        tool_turn(
+            "write",
+            "write_workspace_file",
+            json!({"file_path":"new.txt","content":"draft"}),
+        ),
+        protocol_assistant("Done.", vec![]),
+    ]);
+    hub.store
+        .set_setting("permissions", &json!({"write_workspace_file":"deny"}))
+        .unwrap();
+    let events = run_protocol_chat_with_context(
+        hub.clone(),
+        &id,
+        ChatRunContext {
+            workspace_root: Some(workspace.to_string_lossy().into_owned()),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(provider.requests().len(), 2);
+    assert!(!workspace.join("new.txt").exists());
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, EventKind::Done {stop_reason} if stop_reason == "blocked")));
+    assert!(!hub
+        .store
+        .list_messages(&id, 20)
+        .unwrap()
+        .iter()
+        .any(|m| m.content == "Done."));
+    drop(hub);
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[tokio::test]
+async fn interrupted_scheduled_text_is_not_a_completed_report() {
+    let (hub, _, workspace, _) = protocol_test_hub(vec![]);
+    let mut provider = ProtocolProvider::new(vec![protocol_assistant("Half a report", vec![])]);
+    provider.forced_stop = Some("content_filter");
+    hub.set_custom_provider(Arc::new(provider));
+    let result = run_scheduled_task_with_context(
+        hub.clone(),
+        "interrupt",
+        "check",
+        "Produce the report",
+        None,
+        None,
+        ChatRunContext::default(),
+    )
+    .await;
+    assert_eq!(
+        result
+            .unwrap_err()
+            .downcast::<worldbase_scheduler::UnfinishedRun>()
+            .unwrap(),
+        worldbase_scheduler::UnfinishedRun::Interrupted
+    );
+    drop(hub);
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[tokio::test]
+async fn scheduled_reports_preserve_incomplete_status_through_the_host_bridge() {
+    use worldbase_scheduler::UnfinishedRun;
+    for (status, expected) in [
+        ("partial", Some(UnfinishedRun::Partial)),
+        ("blocked", Some(UnfinishedRun::Blocked)),
+        ("completed", None),
+    ] {
+        let (hub, provider, workspace, _) = protocol_test_hub(vec![tool_turn(
+            "report",
+            FINISH_TASK_TOOL_NAME,
+            json!({"status":status,"task_summary":"Draft saved."}),
+        )]);
+        let result = run_scheduled_task_with_context(
+            hub.clone(),
+            "outcome",
+            "check",
+            "Produce the report",
+            None,
+            None,
+            ChatRunContext::default(),
+        )
+        .await;
+        match expected {
+            Some(status) => assert_eq!(
+                result.unwrap_err().downcast::<UnfinishedRun>().unwrap(),
+                status
+            ),
+            None => result.unwrap(),
+        }
+        assert_eq!(provider.requests().len(), 1);
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn scheduled_runs_do_not_report_unresolved_paths_as_success() {
     let turns = (0..6)
         .map(|i| {

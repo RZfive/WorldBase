@@ -5104,6 +5104,8 @@ fn doc_write(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let full = resolve_document_write_path(hub, path)?;
     worldbase_tools::document_artifacts::ensure_document_write_allowed(&hub.workspace, &full)
         .map_err(|error| params_err(error.to_string()))?;
+    worldbase_tools::document::check_document_extension(&full, kind)
+        .map_err(|error| params_err(error.to_string()))?;
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent).map_err(internal)?;
     }
@@ -5117,19 +5119,19 @@ fn doc_write(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
             let rows = doc_rows(&params, "rows")?;
             worldbase_docs::edit::write_csv(&full, &header, &rows).map_err(internal)?;
         }
-        "docx" => {
-            let blocks = doc_blocks(&params)?;
-            worldbase_docs::edit::write_docx(&full, &blocks).map_err(internal)?;
-        }
-        "xlsx" => {
-            let sheets = worldbase_tools::document::sheets_from_input(&params)
-                .map_err(|error| params_err(error.to_string()))?;
-            worldbase_docs::edit::write_typed_xlsx(&full, &sheets).map_err(internal)?;
-        }
-        "pptx" => {
-            let slides = worldbase_tools::document::slides_from_input(&params)
-                .map_err(|error| params_err(error.to_string()))?;
-            worldbase_docs::edit::write_pptx(&full, &slides).map_err(internal)?;
+        "docx" | "xlsx" | "pptx" => {
+            worldbase_tools::document::create_office_document(&full, kind, &params).map_err(
+                |error| {
+                    if error.downcast_ref::<std::io::Error>().is_some() {
+                        internal(error)
+                    } else {
+                        params_err(error.to_string())
+                    }
+                },
+            )?;
+            return Ok(
+                json!({ "path": path, "kind": kind, "written": true, "readback_checked": true }),
+            );
         }
         other => return Err(params_err(format!("unsupported kind: {other}"))),
     }
@@ -5179,66 +5181,6 @@ fn doc_rows(params: &Value, key: &str) -> Result<Vec<Vec<String>>, ErrorObject> 
             Ok(cells.iter().map(cell).collect())
         })
         .collect()
-}
-
-fn doc_blocks(params: &Value) -> Result<Vec<worldbase_docs::edit::DocBlock>, ErrorObject> {
-    let Some(value) = params.get("blocks") else {
-        return Ok(Vec::new());
-    };
-    let raw_blocks = value
-        .as_array()
-        .ok_or_else(|| params_err("blocks must be an array"))?;
-    let mut blocks = Vec::new();
-    for (index, b) in raw_blocks.iter().enumerate() {
-        let b = b
-            .as_object()
-            .ok_or_else(|| params_err(format!("blocks[{index}] must be an object")))?;
-        let text = b
-            .get("text")
-            .map(|value| {
-                value
-                    .as_str()
-                    .map(ToOwned::to_owned)
-                    .ok_or_else(|| params_err(format!("blocks[{index}].text must be a string")))
-            })
-            .transpose()?
-            .unwrap_or_default();
-        let block_type = b
-            .get("type")
-            .map(|value| {
-                value
-                    .as_str()
-                    .map(ToOwned::to_owned)
-                    .ok_or_else(|| params_err(format!("blocks[{index}].type must be a string")))
-            })
-            .transpose()?
-            .unwrap_or_else(|| "paragraph".to_string());
-        let level = b
-            .get("level")
-            .map(|value| {
-                let level = value.as_u64().ok_or_else(|| {
-                    params_err(format!(
-                        "blocks[{index}].level must be a non-negative integer"
-                    ))
-                })?;
-                u32::try_from(level)
-                    .map_err(|_| params_err(format!("blocks[{index}].level is out of range")))
-            })
-            .transpose()?
-            .unwrap_or(1);
-        match block_type.as_str() {
-            "heading" => blocks.push(worldbase_docs::edit::DocBlock::Heading(text, level)),
-            "paragraph" => blocks.push(worldbase_docs::edit::DocBlock::Paragraph(text)),
-            "bullet" => blocks.push(worldbase_docs::edit::DocBlock::Bullet(text)),
-            "bold" => blocks.push(worldbase_docs::edit::DocBlock::Bold(text)),
-            other => {
-                return Err(params_err(format!(
-                    "blocks[{index}].type must be heading, paragraph, bullet, or bold (got {other})"
-                )))
-            }
-        }
-    }
-    Ok(blocks)
 }
 
 // ---------- providers（供应商管理，对齐桌面 settings:providers）----------

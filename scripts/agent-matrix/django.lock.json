@@ -1,0 +1,87 @@
+{
+  "dependencies": "a59bfc0b53aa8021694216f02d0171a525537181247faa93067ba1c6bf113f60",
+  "cases": {
+    "django__django-10554": {
+      "base": "14d026cccb144c6877294ba4cd4e03ebf0842498",
+      "repo": "django/django",
+      "data": "7d1a941c3396f77d49bed724e2208f899e8745665db04778c871393918cb5b57",
+      "fixed": 2,
+      "prior": 23,
+      "archive": "3efa89f75075e70927588cb2d7ab4cc9b08d8d4df91823ae98d3b7b15e9dfb3b",
+      "names": "2551fdcc2a1b071fb372370a5d000995947088d63cb4d132d0a72bd100b1303c",
+      "tests": 25,
+      "already_passing": [
+        "test_union_with_values_list_on_annotated_and_unannotated (queries.test_qs_combinators.QuerySetSetOperationTests)"
+      ]
+    },
+    "django__django-11138": {
+      "base": "c84b91b7603e488f7171fdff8f08368ef3d6b856",
+      "repo": "django/django",
+      "data": "5657d9f05a64588185b0d292b63d13286587c92779eeee0a9fb77c7da84b9aac",
+      "fixed": 1,
+      "prior": 73,
+      "archive": "e26b5be45c361e3fdf6f9df474e94461f9430fd3977425fd346cd81dd910c25b",
+      "names": "02c309f631ee52776a0e0495c7b6e8a527a0f44f4bc2c3fbe00160a055424356",
+      "tests": 74
+    },
+    "django__django-11400": {
+      "base": "1f8382d34d54061eddc41df6994e20ee38c60907",
+      "repo": "django/django",
+      "data": "584b6ba45b82d6690fc66e930855b045b60c013df1e511f3ecbd9919466d176e",
+      "fixed": 6,
+      "prior": 58,
+      "archive": "7d14bb8903887a6e06bc78d9ed96e06075952bb59c638b6b64efd91e25d7d21b",
+      "names": "513962729862aa407ffbac68caab003a5115b9e0608def0fe9c262e56cf3e8c5",
+      "tests": 64
+    },
+    "django__django-11885": {
+      "base": "04ac9b45a34440fa447feb6ae934687aacbfc5f4",
+      "repo": "django/django",
+      "data": "5f5f3f99f55a0166e6ea90d9f927be164bfb77943501ccbc704008cbde9d8d94",
+      "fixed": 1,
+      "prior": 43,
+      "archive": "e962b5b8d476891ed903b1976d28adf6d9ee4830f5822d59ba30f66fa85c9a5e",
+      "names": "f66e5ee849fa12af4aa6e730cff9bbf9f3d2fcdcc9cc952b18d07e4672bc5fda",
+      "tests": 44
+    },
+    "django__django-12325": {
+      "base": "29c126bb349526b5f1cd78facbe9f25906f18563",
+      "repo": "django/django",
+      "data": "f5cbf7f494d55fba39f393918cc1fe24ef588b67ec64975ff38446b7b3ed1dc6",
+      "fixed": 2,
+      "prior": 201,
+      "archive": "0b96a48823f64cedf3ac0d9eee9de5276d6e1d78b2e031e09dde31ab82b35dd9",
+      "names": "a44888a01dff1ef76f0d23d031cd55a52ac31cad15b57f18e7422f760f1cc8b9",
+      "tests": 203
+    },
+    "django__django-12708": {
+      "base": "447980e72ac01da1594dd3373a03ba40b7ee6f80",
+      "repo": "django/django",
+      "data": "5e66cef094ea0d0edd532bc4f28abc62fc08e57f07e31f7df302ced44ce6a070",
+      "fixed": 1,
+      "prior": 101,
+      "archive": "c91ea8c58333311914eb318fdecc5a37577cae04de475fbf039d644ccebc24f2",
+      "names": "1cddc88f249e289b0163c1d28be0211ae9e9a0662b02556ecef20e636720ea90",
+      "tests": 102
+    }
+  },
+  "aliases": {
+    "A translated display value is coerced to str.": "test_get_FIELD_display_translated (model_fields.tests.GetFieldDisplayTests)",
+    "Can supply a custom choices form class to Field.formfield()": "test_choices_form_class (model_fields.tests.BasicFieldTests)",
+    "deconstruct() uses __qualname__ for nested class support.": "test_deconstruct_nested_field (model_fields.tests.BasicFieldTests)",
+    "Field instances can be pickled.": "test_field_instance_is_picklable (model_fields.tests.BasicFieldTests)",
+    "Fields are ordered based on their creation.": "test_field_ordering (model_fields.tests.BasicFieldTests)",
+    "__repr__() uses __qualname__ for nested class support.": "test_field_repr_nested (model_fields.tests.BasicFieldTests)",
+    "Field.formfield() sets disabled for fields with choices.": "test_formfield_disabled (model_fields.tests.BasicFieldTests)",
+    "Filtering by an invalid value.": "test_fieldlistfilter_invalid_lookup_parameters (admin_filters.tests.ListFiltersTests)",
+    "RelatedFieldListFilter ordering respects ModelAdmin.ordering.": "test_relatedfieldlistfilter_foreignkey_ordering (admin_filters.tests.ListFiltersTests)",
+    "RelatedFieldListFilter ordering respects Model.ordering.": "test_relatedfieldlistfilter_foreignkey_default_ordering (admin_filters.tests.ListFiltersTests)",
+    "RelatedOnlyFieldListFilter ordering respects Meta.ordering.": "test_relatedonlyfieldlistfilter_foreignkey_default_ordering (admin_filters.tests.ListFiltersTests)",
+    "RelatedOnlyFieldListFilter ordering respects ModelAdmin.ordering.": "test_relatedonlyfieldlistfilter_foreignkey_ordering (admin_filters.tests.ListFiltersTests)",
+    "Ref #22047.": "test_m2m_to_m2m_with_inheritance (invalid_models_tests.test_relative_fields.AccessorClashTests)",
+    "A field may be migrated from AutoField to BigAutoField.": "test_autofield__bigautofield_foreignfield_growth (migrations.test_operations.OperationTests)",
+    "RenameModel renames a many-to-many column after a RenameField.": "test_rename_m2m_model_after_rename_field (migrations.test_operations.OperationTests)",
+    "A field may be migrated from SmallAutoField to AutoField.": "test_smallfield_autofield_foreignfield_growth (migrations.test_operations.OperationTests)",
+    "A field may be migrated from SmallAutoField to BigAutoField.": "test_smallfield_bigautofield_foreignfield_growth (migrations.test_operations.OperationTests)"
+  }
+}

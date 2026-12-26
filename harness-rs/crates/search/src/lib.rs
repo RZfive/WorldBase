@@ -257,13 +257,34 @@ fn truncate_line(line: &str) -> String {
     line.chars().take(MAX_LINE_CHARS).collect()
 }
 
-fn collect_pending(text: &str, indices: &[usize], context_lines: usize) -> Vec<PendingHit> {
+/// Return one copyable slice of the original line around its first match.
+/// Regex offsets are UTF-8 bytes, whereas the output cap counts characters.
+fn matching_window(line: &str, found: std::ops::Range<usize>) -> String {
+    if line.len() <= MAX_LINE_CHARS {
+        return line.to_owned();
+    }
+    let width = line[found.clone()].chars().take(MAX_LINE_CHARS).count();
+    let spare = MAX_LINE_CHARS - width;
+    let right = line[found.end..].chars().take(spare / 2).count();
+    let start = line[..found.start]
+        .char_indices()
+        .rev()
+        .nth(spare - right)
+        .map_or(0, |(offset, c)| offset + c.len_utf8());
+    truncate_line(&line[start..])
+}
+
+fn collect_pending(
+    text: &str,
+    indices: &[(usize, std::ops::Range<usize>)],
+    context_lines: usize,
+) -> Vec<PendingHit> {
     let mut hits = Vec::with_capacity(indices.len());
     let mut before: VecDeque<String> = VecDeque::with_capacity(context_lines);
     let mut iter = text.lines().enumerate();
     let mut next_index = 0usize;
     while let Some((line_index, line)) = iter.next() {
-        if next_index < indices.len() && indices[next_index] == line_index {
+        if next_index < indices.len() && indices[next_index].0 == line_index {
             let context_after = iter
                 .clone()
                 .take(context_lines)
@@ -271,7 +292,7 @@ fn collect_pending(text: &str, indices: &[usize], context_lines: usize) -> Vec<P
                 .collect();
             hits.push(PendingHit {
                 line: (line_index + 1) as u64,
-                text: truncate_line(line),
+                text: matching_window(line, indices[next_index].1.clone()),
                 context_before: before.iter().cloned().collect(),
                 context_after,
             });
@@ -314,6 +335,17 @@ fn read_searchable_file(path: &Path) -> Option<Vec<u8>> {
         return None;
     }
     Some(content)
+}
+
+// When the selected search root is itself a file, stripping it produces
+// the empty string. Match and report its basename without broadening the
+// search to the parent directory.
+fn search_relative<'a>(root: &Path, path: &'a Path) -> &'a Path {
+    match path.strip_prefix(root) {
+        Ok(rest) if rest.as_os_str().is_empty() => path.file_name().map(Path::new).unwrap_or(path),
+        Ok(rest) => rest,
+        Err(_) => path,
+    }
 }
 
 /// Search with the full Electron-compatible option set.
@@ -396,8 +428,7 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
                         }
                         if path.is_file() {
                             if let Some(include) = &include {
-                                let relative =
-                                    path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+                                let relative = search_relative(root, path).to_string_lossy();
                                 #[cfg(windows)]
                                 let relative = relative.replace('\\', "/");
                                 if !include.is_match(&relative) {
@@ -427,15 +458,15 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
                             let mut count = 0usize;
                             let mut indices = Vec::new();
                             for (line_index, line) in text.lines().enumerate() {
-                                if re.is_match(line) {
+                                if mode == GrepOutputMode::Content && indices.len() < max_results {
+                                    if let Some(found) = re.find(line) {
+                                        count += 1;
+                                        indices.push((line_index, found.range()));
+                                    }
+                                } else if re.is_match(line) {
                                     count += 1;
                                     if mode == GrepOutputMode::FilesWithMatches {
                                         break;
-                                    }
-                                    if mode == GrepOutputMode::Content
-                                        && indices.len() < max_results
-                                    {
-                                        indices.push(line_index);
                                     }
                                 }
                             }
@@ -472,9 +503,7 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
             } else {
                 count
             };
-            let relative = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
+            let relative = search_relative(root, &path)
                 .to_string_lossy()
                 .replace('\\', "/");
             match mode {
@@ -553,6 +582,45 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].line, 2);
         assert!(hits[0].text.contains("second line"));
+    }
+
+    #[test]
+    fn single_file_filter_uses_the_same_name_as_its_results() {
+        let (dir, _) = setup();
+        let sub = dir.path().join("sub");
+        std::fs::write(sub.join("neighbor.txt"), "second line").unwrap();
+        let file = sub.join("b.txt");
+        for mode in [
+            GrepOutputMode::Content,
+            GrepOutputMode::FilesWithMatches,
+            GrepOutputMode::Count,
+        ] {
+            let options = GrepOptions {
+                literal: true,
+                case_sensitive: true,
+                include_pattern: Some("*.txt".into()),
+                output_mode: mode,
+                max_results: 10,
+                context_lines: 1,
+            };
+            let result = grep_with_options(&file, "second line", options.clone()).unwrap();
+            assert_eq!(result.files_searched, 1);
+            match mode {
+                GrepOutputMode::Content => assert_eq!(result.hits[0].path, "b.txt"),
+                GrepOutputMode::FilesWithMatches => assert_eq!(result.files, ["b.txt"]),
+                GrepOutputMode::Count => assert_eq!(result.counts, [("b.txt".into(), 1)]),
+            }
+            let excluded = GrepOptions {
+                include_pattern: Some("*.py".into()),
+                ..options
+            };
+            assert_eq!(
+                grep_with_options(&file, "second line", excluded)
+                    .unwrap()
+                    .files_searched,
+                0
+            );
+        }
     }
 
     #[test]
@@ -1014,7 +1082,36 @@ mod tests {
         .unwrap();
         assert_eq!(long_hits.hits.len(), 1);
         assert_eq!(long_hits.hits[0].text.chars().count(), 500);
+        assert!(long_hits.hits[0].text.contains("hit"));
         assert_eq!(long_hits.hits[0].context_after[0].chars().count(), 500);
+    }
+
+    #[test]
+    fn grep_long_lines_keep_the_match_in_a_copyable_utf8_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("records.jsonl");
+        let prefix = "中🌐".repeat(450);
+        let middle = "字段".repeat(230);
+        let lines = [
+            format!("ID42{prefix}"),
+            format!("{prefix}Id89{prefix}"),
+            format!("{prefix}id10"),
+            format!("{prefix}id77{middle}{prefix}"),
+        ];
+        std::fs::write(&file, lines.join("\r\n")).unwrap();
+        let hits = grep(dir.path(), r"(?i)id\d+(?:字段)*", false, 10).unwrap();
+        assert_eq!(hits.len(), lines.len());
+        for (index, (hit, expected)) in hits
+            .iter()
+            .zip(["ID42", "Id89", "id10", "id77"])
+            .enumerate()
+        {
+            assert_eq!(hit.line as usize, index + 1);
+            assert_eq!(hit.text.chars().count(), MAX_LINE_CHARS);
+            assert!(lines[index].contains(&hit.text));
+            assert!(hit.text.contains(expected));
+        }
+        assert!(hits[3].text.contains(&format!("id77{middle}")));
     }
 
     #[test]

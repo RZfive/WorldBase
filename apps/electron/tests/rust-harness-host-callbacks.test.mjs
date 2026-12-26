@@ -2320,7 +2320,7 @@ test('Rust facade promotes historical system and developer messages into run-sco
 })
 
 test('incomplete responses preserve streamed text without reporting completion', async () => {
-  for (const stopReason of ['length', 'max_tokens', 'content_filter', 'budget_exceeded', 'max_duration', 'reasoning_deadline_exceeded']) {
+  for (const stopReason of ['length', 'max_tokens', 'content_filter', 'budget_exceeded', 'max_duration', 'reasoning_deadline_exceeded', 'partial', 'blocked']) {
     const client = {
       ...createNativeToolClient(),
       async chatStream (_sessionId, _conversationId, _text, _options, onFrame) {

@@ -19,7 +19,8 @@ use worldbase_coding::{
     VerificationProfile,
 };
 
-const MAX_CHANGED_FILES: usize = 200;
+/// The tool schema and the automatic selection in the agent share this bound.
+pub const MAX_CHANGED_FILES: usize = 200;
 
 pub struct CodingVerifyTool;
 
@@ -93,7 +94,11 @@ impl Tool for CodingVerifyTool {
                 .push(path.strip_prefix(root)?.to_owned());
         }
         if groups.is_empty() {
-            return verify_workspace(services, &workspace, &[]).await;
+            // An explicit empty array verifies the primary root only.
+            // Retain its identity just like a nonempty one-folder selection.
+            let mut report = verify_workspace(services, &workspace, &[]).await?;
+            report["workspaceRoot"] = json!(workspace.root);
+            return Ok(report);
         }
         let mut reports = Vec::new();
         for (root, files) in groups {
@@ -267,27 +272,9 @@ fn parse_changed_files(input: &Value) -> Result<Vec<PathBuf>> {
 
 fn changed_files_are_docs_only(files: &[PathBuf]) -> bool {
     !files.is_empty()
-        && files.iter().all(|path| {
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| {
-                    matches!(
-                        extension.to_ascii_lowercase().as_str(),
-                        "md" | "mdx"
-                            | "txt"
-                            | "png"
-                            | "jpg"
-                            | "jpeg"
-                            | "gif"
-                            | "svg"
-                            | "webp"
-                            | "avif"
-                            | "ico"
-                            | "bmp"
-                            | "tiff"
-                    )
-                })
-        })
+        && files
+            .iter()
+            .all(|p| worldbase_coding::verification::documentation_only(p))
 }
 
 fn selection_payload(profile: &VerificationProfile, changed_file_count: usize) -> Value {
@@ -410,6 +397,7 @@ fn profile_payload(profile: &VerificationProfile) -> Value {
 fn outcome_payload(outcome: &CommandOutcome) -> Value {
     json!({
         "kind": outcome.command.kind,
+        "required": outcome.command.required,
         "program": outcome.command.program,
         "args": outcome.command.args,
         "exitCode": outcome.exit_code,

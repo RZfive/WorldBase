@@ -5,6 +5,10 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+pub(crate) mod new_office;
+pub use new_office::check_extension as check_document_extension;
+use new_office::NewOffice;
+
 pub struct DocParseTool;
 
 #[async_trait]
@@ -70,14 +74,16 @@ impl Tool for DocWriteTool {
                         "name": { "type": "string" }, "rows": { "type": "array", "items": { "type": "array" } }
                     }, "required": ["name", "rows"] }
                 },
+                "expected_slide_count": { "type": "integer", "minimum": 1, "description": "用户明确要求的总页数。按要求填写，用于写入前检查。" },
+                "expected_body_paragraph_count": { "type": "integer", "minimum": 0, "description": "整份演示文稿应有的非空正文段落数，不含标题。只有明确要求全稿仅含标题时才填 0。" },
                 "slides": {
                     "type": "array", "minItems": 1,
-                    "description": "pptx 幻灯片，按演示顺序排列",
+                    "description": "pptx 每页一个对象，标题与正文放在一起。只有明确要求时才另加封面。",
                     "items": {
-                        "type": "object",
+                        "type": "object", "additionalProperties": false,
                         "properties": {
                             "title": { "type": "string" },
-                            "content": { "type": "array", "items": { "type": "string" } }
+                            "content": { "type": "array", "items": { "type": "string" }, "description": "本页全部正文段落，每段一个字符串。纯标题页可省略。" }
                         },
                         "required": ["title"]
                     }
@@ -90,7 +96,7 @@ impl Tool for DocWriteTool {
                         "properties": {
                             "type": { "type": "string", "enum": ["heading", "paragraph", "bullet", "bold"] },
                             "text": { "type": "string" },
-                            "level": { "type": "integer", "description": "heading 层级，默认 1" }
+                            "level": { "type": "integer", "minimum": 1, "maximum": 9, "description": "heading 层级，默认 1" }
                         },
                         "required": ["text"]
                     }
@@ -108,6 +114,10 @@ impl Tool for DocWriteTool {
         let full = services.workspace_path(path);
         services.ensure_workspace_path(&full)?;
         crate::document_artifacts::ensure_document_write_allowed(&services.workspace, &full)?;
+        new_office::check_extension(&full, kind)?;
+        if kind == "pptx" {
+            check_deck_intent(&input)?;
+        }
         if let Some(parent) = full.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
@@ -122,21 +132,129 @@ impl Tool for DocWriteTool {
                 let rows = rows_array(&input, "rows")?;
                 worldbase_docs::edit::write_csv(&full, &header, &rows)?;
             }
-            "docx" => {
-                let blocks = blocks_from_input(&input)?;
-                worldbase_docs::edit::write_docx(&full, &blocks)?;
-            }
-            "xlsx" => {
-                let sheets = sheets_from_input(&input)?;
-                worldbase_docs::edit::write_typed_xlsx(&full, &sheets)?;
-            }
-            "pptx" => {
-                worldbase_docs::edit::write_pptx(&full, &slides_from_input(&input)?)?;
-            }
+            "docx" | "xlsx" | "pptx" => create_office_document(&full, kind, &input)?,
             other => anyhow::bail!("unsupported doc kind: {other}"),
         }
-        Ok(json!({ "path": path, "kind": kind, "written": true }))
+        let mut receipt = json!({ "path": path, "kind": kind, "written": true });
+        if matches!(kind, "docx" | "pptx" | "xlsx") {
+            receipt["readback_checked"] = json!(true);
+        }
+        if kind == "pptx" {
+            add_slide_counts(&mut receipt, &input);
+        }
+        Ok(receipt)
     }
+}
+
+/// The tool and the document RPC resolve paths and check write permissions
+/// separately, but share the exact same input checks, readback and publication.
+pub fn create_office_document(path: &std::path::Path, kind: &str, input: &Value) -> Result<()> {
+    match kind {
+        "docx" => {
+            let blocks = blocks_from_input(input)?;
+            anyhow::ensure!(!blocks.is_empty(), "Word files require blocks or content");
+            NewOffice::Word(&blocks).save(path)
+        }
+        "xlsx" => {
+            if let Some(sheets) = input["sheets"].as_array() {
+                for (i, sheet) in sheets.iter().enumerate() {
+                    anyhow::ensure!(sheet.get("rows").is_some(), "sheets[{i}].rows is required");
+                }
+            } else {
+                anyhow::ensure!(
+                    input.get("rows").is_some() || input.get("sheets").is_some(),
+                    "Excel files require rows or sheets. Use rows: [] for an empty sheet."
+                );
+            }
+            NewOffice::Excel(&sheets_from_input(input)?).save(path)
+        }
+        "pptx" => NewOffice::PowerPoint(&new_slides(input)?).save(path),
+        _ => anyhow::bail!("unsupported Office format: {kind}"),
+    }
+}
+
+// A requested length is independent of the number of slides actually
+// assembled. Check it before publishing a new, non-overwritable document.
+// Editing an existing draft retains the original ops contract.
+pub(crate) fn new_slides(input: &Value) -> Result<Vec<worldbase_docs::edit::Slide>> {
+    let slides = slides_from_input(input)?;
+    anyhow::ensure!(!slides.is_empty(), "PowerPoint requires at least one slide");
+    if let Some(count) = input.get("expected_slide_count") {
+        let count = count
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| anyhow::anyhow!("expected_slide_count must be a positive integer"))?;
+        anyhow::ensure!(count == slides.len() as u64,
+            "Expected {count} slides, got {}. Pair each title with its content. Remove unrequested cover slides. No file was written.", slides.len());
+    }
+    if let Some(count) = input.get("expected_body_paragraph_count") {
+        let expected = count.as_u64().ok_or_else(|| {
+            anyhow::anyhow!("expected_body_paragraph_count must be a non-negative integer")
+        })?;
+        let actual = body_paragraph_count(input);
+        anyhow::ensure!(expected == actual as u64,
+            "Expected {expected} body paragraphs, got {actual}. Check each slide's content array against the request. No file was written.");
+    }
+    let mut covers = std::collections::HashSet::new();
+    for (i, slide) in slides.iter().enumerate() {
+        let item = &input["slides"][i];
+        // A misspelled field should not silently turn a page into a cover.
+        if item.as_object().is_some_and(|obj| {
+            obj.iter().any(|(key, value)| {
+                !matches!(key.as_str(), "title" | "content") && !value.is_null()
+            })
+        }) {
+            anyhow::bail!("slides[{i}] needs body paragraphs under content as a string array. No file was written.");
+        }
+        // Repeated section headings with distinct bodies and a title page
+        // followed by a detail page with the same heading are both valid.
+        if input.get("expected_slide_count").is_none()
+            && slide.content.iter().all(|line| line.trim().is_empty())
+            && !covers.insert(slide.title.trim())
+        {
+            anyhow::bail!("slides[{i}] repeats a title-only page. Put that slide's paragraphs together in one content array. If repeated title pages are intentional, set expected_slide_count to confirm. No file was written.");
+        }
+    }
+    Ok(slides)
+}
+
+// A model may try to create the cover first and append the body later.
+// New Office files cannot be overwritten. Ask for an explicit zero before
+// either agent tool publishes a deck with no body text. This check does not
+// change the direct document RPC or the draft editor's title-only pages.
+pub(crate) fn check_deck_intent(input: &Value) -> Result<()> {
+    if input["slides"]
+        .as_array()
+        .is_some_and(|slides| !slides.is_empty())
+        && input.get("expected_body_paragraph_count").is_none()
+        && body_paragraph_count(input) == 0
+    {
+        anyhow::bail!("All slides are title-only. No file was written. Create the complete presentation in one call with all body paragraphs in each slide's content array. Only if the user wants titles alone, set expected_body_paragraph_count to 0.");
+    }
+    Ok(())
+}
+
+fn body_paragraph_count(input: &Value) -> usize {
+    input["slides"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|slide| slide["content"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .flat_map(str::lines)
+        .filter(|s| !s.trim().is_empty())
+        .count()
+}
+
+// Called only after NewOffice has verified the slide count and every
+// nonempty line against the reopened package. Never echo user slide text.
+pub(crate) fn add_slide_counts(receipt: &mut Value, input: &Value) {
+    let Some(slides) = input["slides"].as_array() else {
+        return;
+    };
+    receipt["slide_count"] = json!(slides.len());
+    receipt["body_paragraph_count"] = json!(body_paragraph_count(input));
 }
 
 fn strict_required_string<'a>(input: &'a Value, key: &str) -> Result<&'a str> {
@@ -194,6 +312,38 @@ fn xlsx_rows(input: &Value) -> Result<Vec<Vec<worldbase_docs::ops::CellValue>>> 
     })
 }
 
+// The optional local header precedes the matrix. To deliberately include
+// identical rows, supply both in rows with no separate header.
+pub(crate) fn local_sheet_rows(input: &Value) -> Result<Vec<Vec<worldbase_docs::ops::CellValue>>> {
+    use worldbase_docs::ops::CellValue;
+    if let Some(rows) = input["rows"].as_array() {
+        for (i, row) in rows.iter().enumerate() {
+            if let Some(cells) = row.as_array() {
+                anyhow::ensure!(
+                    cells.iter().all(|v| !v.is_object() && !v.is_array()),
+                    "rows[{i}] must contain strings, numbers, booleans or null. Put literal text in strings."
+                );
+            }
+        }
+    }
+    let mut rows = xlsx_rows(input)?;
+    if let Some(value) = input.get("headers") {
+        let headers = value
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("headers must be a string array"))?;
+        if !headers.is_empty() {
+            let header = headers.iter()
+                .map(|v| v.as_str().map(|s| CellValue::Text(s.to_owned()))
+                    .ok_or_else(|| anyhow::anyhow!("headers must be a flat string array. Include typed header cells directly in rows.")))
+                .collect::<Result<Vec<_>>>()?;
+            anyhow::ensure!(rows.first() != Some(&header),
+                "headers repeats the first row. Supply the full matrix once in rows without headers. No file was written.");
+            rows.insert(0, header);
+        }
+    }
+    Ok(rows)
+}
+
 fn rows_with<T>(input: &Value, key: &str, convert: fn(&Value) -> T) -> Result<Vec<Vec<T>>> {
     let Some(value) = input.get(key) else {
         return Ok(Vec::new());
@@ -241,14 +391,9 @@ fn blocks_from_input(input: &Value) -> Result<Vec<worldbase_docs::edit::DocBlock
             .ok_or_else(|| anyhow::anyhow!("blocks[{index}] must be an object"))?;
         let text = b
             .get("text")
-            .map(|value| {
-                value
-                    .as_str()
-                    .map(ToOwned::to_owned)
-                    .ok_or_else(|| anyhow::anyhow!("blocks[{index}].text must be a string"))
-            })
-            .transpose()?
-            .unwrap_or_default();
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("blocks[{index}].text must be a string"))?
+            .to_owned();
         let block_type = b
             .get("type")
             .map(|value| {
@@ -302,28 +447,14 @@ pub fn slides_from_input(input: &Value) -> Result<Vec<worldbase_docs::edit::Slid
         .iter()
         .enumerate()
         .map(|(index, slide)| {
-            let slide = slide
-                .as_object()
-                .ok_or_else(|| anyhow::anyhow!("slides[{index}] must be an object"))?;
+            anyhow::ensure!(slide.is_object(), "slides[{index}] must be an object");
             let title = slide
                 .get("title")
                 .and_then(Value::as_str)
-                .unwrap_or_default()
+                .ok_or_else(|| anyhow::anyhow!("slides[{index}].title must be a string"))?
                 .to_string();
-            let content = slide
-                .get("content")
-                .and_then(Value::as_array)
-                .map(|lines| {
-                    lines
-                        .iter()
-                        .map(|line| match line {
-                            Value::String(text) => text.clone(),
-                            Value::Null => String::new(),
-                            other => other.to_string(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let content = string_array(slide, "content")
+                .map_err(|e| anyhow::anyhow!("slides[{index}].{e}"))?;
             Ok(worldbase_docs::edit::Slide { title, content })
         })
         .collect()
@@ -765,6 +896,108 @@ mod tests {
     use super::*;
     use crate::compat_tools::LocalWriteFileTool;
     use std::path::Path;
+
+    #[test]
+    fn repeated_empty_titles_need_confirmation_before_publishing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("slides.pptx");
+        let mut input = json!({"slides":[{"title":" A "},{"title":"B","content":["one"]},
+            {"title":"A","content":["  "]}]});
+        let err = create_office_document(&target, "pptx", &input).unwrap_err();
+        assert!(err.to_string().contains("expected_slide_count"));
+        assert!(!target.exists());
+        for malformed in [
+            json!({"title":"A","content":[],"paragraphs":["lost"]}),
+            json!({"title":"A","content":["keep"],"body":"lost"}),
+        ] {
+            let data = json!({"expected_slide_count":1,"slides":[malformed]});
+            assert!(create_office_document(&target, "pptx", &data).is_err());
+            assert!(!target.exists());
+        }
+        input["expected_slide_count"] = json!(3);
+        create_office_document(&target, "pptx", &input).unwrap();
+        let mut receipt = json!({});
+        add_slide_counts(&mut receipt, &input);
+        assert_eq!(receipt, json!({"slide_count":3,"body_paragraph_count":1}));
+        let sections = json!({"slides":[{"title":"A"},
+            {"title":"A","content":["one","two"]},{"title":"A","content":["three"]}]});
+        assert_eq!(new_slides(&sections).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn preflight_catches_extra_pages_without_losing_intentional_title_slides() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("plan.pptx");
+        let mut input = json!({"slides":[{"title":"A"},{"title":"A","content":["detail"]}]});
+        for invalid in [
+            json!(1),
+            json!(3),
+            json!(2.5),
+            json!(-1),
+            json!(0),
+            json!("2"),
+        ] {
+            input["expected_slide_count"] = invalid;
+            assert!(create_office_document(&target, "pptx", &input).is_err());
+            assert!(!target.exists());
+        }
+        input["expected_slide_count"] = json!(2);
+        create_office_document(&target, "pptx", &input).unwrap();
+        let parsed = worldbase_docs::parse_file(&target).unwrap();
+        assert_eq!(parsed["items"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            new_slides(&json!({"slides":[{"title":"Only"}]}))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_must_supply_the_body_or_confirm_an_all_title_deck() {
+        let temp = tempfile::tempdir().unwrap();
+        let services = e2e_services(temp.path());
+        let target = services.workspace.join("cover.pptx");
+        let input = json!({"kind":"pptx","path":"cover.pptx","expected_slide_count":1,
+            "slides":[{"title":"Agenda","content":["  "]}]});
+        let err = DocWriteTool
+            .execute(input.clone(), &services)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("expected_body_paragraph_count"));
+        assert!(!target.exists());
+        for count in [json!(1), json!(-1), json!(0.5), json!("0"), Value::Null] {
+            let mut wrong = input.clone();
+            wrong["expected_body_paragraph_count"] = count;
+            assert!(DocWriteTool.execute(wrong, &services).await.is_err());
+            assert!(!target.exists());
+        }
+        let mut confirmed = input;
+        confirmed["expected_body_paragraph_count"] = json!(0);
+        confirmed["slides"] = json!([{"title":"Agenda"}]);
+        let receipt = DocWriteTool.execute(confirmed, &services).await.unwrap();
+        assert_eq!(receipt["body_paragraph_count"], 0);
+        assert_eq!(receipt["readback_checked"], true);
+        assert_eq!(
+            worldbase_docs::parse_file(&target).unwrap()["items"][0]["paragraphs"],
+            json!(["Agenda"])
+        );
+        let mut full = json!({"expected_body_paragraph_count":2,"slides":[
+            {"title":"Cover"}, {"title":"Details","content":["Line A\nLine B"," "]}]});
+        assert!(new_slides(&full).is_ok());
+        full["slides"][1]["subtitle"] = json!("lost");
+        assert!(new_slides(&full).is_err());
+    }
+
+    #[test]
+    fn explicit_repeated_rows_and_typed_headers_can_be_written_as_a_matrix() {
+        use worldbase_docs::ops::CellValue;
+        let data = json!({"rows":[["key",true],["key",true]]});
+        let rows = local_sheet_rows(&data).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], rows[1]);
+        assert_eq!(rows[0][1], CellValue::Boolean(true));
+    }
 
     #[tokio::test]
     async fn electron_document_tools_keep_workspace_and_permission_checks() {

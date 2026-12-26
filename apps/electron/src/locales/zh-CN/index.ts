@@ -2370,6 +2370,8 @@ const zhCN = {
     incompleteOutputLimit: '回答未完成，已达到模型输出长度上限。可以要求助手从中断处继续。',
     incompleteFiltered: '回答未完成，供应商的内容过滤中断了输出。',
     incompleteBudget: '任务未完成，已达到本次运行的预算上限。',
+    incompletePartial: '任务未完成。请查看已交付的内容和仍需核验的部分。',
+    incompleteBlocked: '任务受阻，仍有工作未完成。请查看助手说明的阻碍和已执行的操作。',
     incompleteTimeout: '任务未完成，已达到运行时限。继续前请核对已执行的操作。',
     noResponse: '(无响应)',
     unknownProject: '未知项目',

@@ -1224,6 +1224,8 @@ function incompleteResponseMessage (reason: unknown): string | undefined {
     case 'max_tokens': return t('chatUi.incompleteOutputLimit')
     case 'content_filter': return t('chatUi.incompleteFiltered')
     case 'budget_exceeded': return t('chatUi.incompleteBudget')
+    case 'partial': return t('chatUi.incompletePartial')
+    case 'blocked': return t('chatUi.incompleteBlocked')
     case 'max_duration':
     case 'reasoning_deadline_exceeded': return t('chatUi.incompleteTimeout')
     default: return undefined

@@ -174,6 +174,16 @@ const PATTERN_SPECS: &[PatternSpec] = &[
         priority: 109,
     },
     PatternSpec {
+        id: "js-syntax-error",
+        category: ErrorCategory::Syntax,
+        code: Some("JAVASCRIPT"),
+        regex: r"^SyntaxError:",
+        severity: None,
+        confidence: 0.9,
+        fix_hint: "Inspect the failing expression and its surrounding delimiters, then rerun the syntax check.",
+        priority: 170,
+    },
+    PatternSpec {
         id: "eslint-no-unused-vars",
         category: ErrorCategory::Lint,
         code: None,
@@ -342,6 +352,16 @@ const PATTERN_SPECS: &[PatternSpec] = &[
         confidence: 0.9,
         fix_hint: "Rerun the verification command after the cancellation cause is resolved.",
         priority: 501,
+    },
+    PatternSpec {
+        id: "js-runtime-exception",
+        category: ErrorCategory::Runtime,
+        code: Some("JAVASCRIPT"),
+        regex: r"^(?:[A-Za-z_$][\w$]*)?Error(?: \[ERR_[A-Z0-9_]+\])?:",
+        severity: None,
+        confidence: 0.85,
+        fix_hint: "Check the original exception and the inputs to the first application frame. Respect access restrictions and report unavailable resources.",
+        priority: 330,
     },
     PatternSpec {
         id: "generic-non-zero-exit",

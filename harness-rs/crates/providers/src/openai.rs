@@ -390,7 +390,8 @@ impl OpenAIProvider {
         compact_receipts: bool,
     ) -> Vec<Value> {
         let mut out = Vec::new();
-        let mut preceding_tools = BTreeMap::new();
+        let mut preceding_tools = BTreeMap::<&str, &str>::new();
+        let mut preceding_write = None;
         for m in messages {
             match m.role {
                 LlmRole::User => {
@@ -409,6 +410,7 @@ impl OpenAIProvider {
                             ContentBlock::ToolUse { .. } => {}
                         }
                     }
+                    let single_result = tool_results.len() == 1;
                     for tr in tool_results {
                         if let ContentBlock::ToolResult {
                             tool_use_id,
@@ -419,12 +421,23 @@ impl OpenAIProvider {
                             let packed = preceding_tools
                                 .get(tool_use_id.as_str())
                                 .filter(|_| compact_receipts && !*is_error)
-                                .and_then(|name: &&str| workspace_wire::compact(name, content));
+                                .and_then(|name| {
+                                    let packed = workspace_wire::compact(name, content);
+                                    if single_result && *name == "write_workspace_file" {
+                                        if let Some(input) = preceding_write {
+                                            return workspace_wire::reference_verified_write(
+                                                input, content, packed,
+                                            );
+                                        }
+                                    }
+                                    packed
+                                });
                             let content = packed.as_deref().unwrap_or(content);
                             out.push(json!({ "role": "tool", "tool_call_id": tool_use_id, "content": content }));
                         }
                     }
                     preceding_tools.clear();
+                    preceding_write = None;
                     let multimodal: Vec<Value> = m
                         .content
                         .iter()
@@ -449,6 +462,7 @@ impl OpenAIProvider {
                 }
                 LlmRole::Assistant => {
                     preceding_tools.clear();
+                    preceding_write = None;
                     let tool_calls: Vec<Value> = m
                         .content
                         .iter()
@@ -458,9 +472,18 @@ impl OpenAIProvider {
                                 name,
                                 input,
                                 raw_input,
-                                ..
+                                input_error,
                             } => {
                                 preceding_tools.insert(id.as_str(), name.as_str());
+                                // Reference only arguments we actually serialize below.
+                                if compact_receipts
+                                    && replay_reasoning
+                                    && input_error.is_none()
+                                    && name == "write_workspace_file"
+                                    && !id.trim().is_empty()
+                                {
+                                    preceding_write = Some(input);
+                                }
                                 let arguments = if replay_reasoning {
                                     input.to_string()
                                 } else {
@@ -475,6 +498,9 @@ impl OpenAIProvider {
                             _ => None,
                         })
                         .collect();
+                    if tool_calls.len() != 1 {
+                        preceding_write = None;
+                    }
                     let text = m.text_view();
                     // Electron always emits an explicit content string. Some
                     // OpenAI-compatible gateways reject a tool-call assistant
@@ -980,6 +1006,83 @@ mod tests {
             };
             assert_eq!(stop_reason, reason);
             assert_eq!(usage.output_tokens, 42);
+        }
+    }
+
+    #[test]
+    fn verified_write_references_only_the_matching_unambiguous_flash_call() {
+        let text = "abc\n".repeat(60);
+        let request = ContentBlock::ToolUse {
+            id: "call-1".into(),
+            name: "write_workspace_file".into(),
+            input: json!({"file_path":"a","content":text}),
+            raw_input: Some("not serialized for Flash".into()),
+            input_error: None,
+        };
+        let response = ContentBlock::ToolResult {
+            tool_use_id: "call-1".into(),
+            content: json!({
+                "file_path":"a","success":true,"verified":true,"content_truncated":false,
+                "bytes_written":text.len(),"after_content":text
+            })
+            .to_string(),
+            is_error: false,
+        };
+        let history = vec![
+            LlmMessage {
+                role: LlmRole::Assistant,
+                content: vec![request.clone()],
+            },
+            LlmMessage {
+                role: LlmRole::User,
+                content: vec![response.clone()],
+            },
+        ];
+        let flash = OpenAIProvider::new("key".into(), "deepseek-v4.1-flash".into(), None);
+        let other = OpenAIProvider::new("key".into(), "another".into(), None);
+        let referenced = |v: Vec<Value>| {
+            v.iter().any(|m| {
+                m["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("exact_copy_of_this_call_argument"))
+            })
+        };
+        assert!(referenced(flash.wire_messages(None, &history)));
+        assert!(!referenced(other.wire_messages(None, &history)));
+        assert!(!referenced(OpenAIProvider::to_wire_messages(
+            &history, false, true
+        )));
+        for case in 0..7 {
+            let mut bad = history.clone();
+            match case {
+                0 => bad[0].content.push(request.clone()),
+                1 => bad[1].content.push(response.clone()),
+                2 => bad.insert(1, LlmMessage::text(LlmRole::User, "intervening message")),
+                3 => {
+                    if let ContentBlock::ToolResult { is_error, .. } = &mut bad[1].content[0] {
+                        *is_error = true;
+                    }
+                }
+                4 => {
+                    if let ContentBlock::ToolUse { input_error, .. } = &mut bad[0].content[0] {
+                        *input_error = Some("malformed".into());
+                    }
+                }
+                5 => {
+                    if let ContentBlock::ToolUse { id, .. } = &mut bad[0].content[0] {
+                        *id = "different".into();
+                    }
+                }
+                _ => {
+                    if let ContentBlock::ToolUse { name, .. } = &mut bad[0].content[0] {
+                        *name = "edit_workspace_file".into();
+                    }
+                }
+            }
+            assert!(
+                !referenced(OpenAIProvider::to_wire_messages(&bad, true, true)),
+                "{case}"
+            );
         }
     }
 

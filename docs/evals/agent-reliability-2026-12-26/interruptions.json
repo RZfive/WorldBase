@@ -1,0 +1,46 @@
+[
+  {
+    "group": "release-peers",
+    "original": {
+      "agent": "opencode",
+      "model": "deepseek-v4.1-flash",
+      "task": "mbpp-65",
+      "domain": "coding",
+      "repeat": 1,
+      "status": "error",
+      "budget": 60000,
+      "elapsedMs": 54043,
+      "input": null,
+      "output": null,
+      "cached": null,
+      "requests": 3,
+      "steps": [
+        {
+          "protocol": "chat",
+          "http": 200,
+          "finish": "stop",
+          "input": 603,
+          "output": 54,
+          "cached": 512
+        },
+        {
+          "protocol": "chat",
+          "http": 200,
+          "read": true,
+          "finish": "tool_calls",
+          "input": 3938,
+          "output": 55,
+          "cached": 1792
+        },
+        {
+          "protocol": "chat",
+          "http": 200
+        }
+      ],
+      "maxOutput": 8192,
+      "failure": "transport",
+      "over": false,
+      "grade": "tests"
+    }
+  }
+]

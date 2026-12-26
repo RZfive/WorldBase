@@ -1,9 +1,13 @@
 //! Reference evidence that survived history assembly, without importing new
 //! bytes or granting edit access. Native receipt fingerprints are session-local.
+mod checks;
+mod exports;
 use super::{
     mcp_skills, table_calc, worldbase_policy_for, ContentBlock, Hub, LlmMessage, LlmRole,
     TOOL_RESULT_INLINE_THRESHOLD_CHARS,
 };
+pub(super) use checks::Rules;
+pub(super) use exports::Exports;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -21,7 +25,7 @@ const LIMIT: usize = 16;
 #[derive(Default)]
 pub(crate) struct Origins(Mutex<VecDeque<[u8; 32]>>);
 
-fn identity(services: &ToolServices, id: &str, receipt: &str) -> Option<[u8; 32]> {
+pub(super) fn identity(services: &ToolServices, id: &str, receipt: &str) -> Option<[u8; 32]> {
     let folder = services.folder_workspace.as_ref()?;
     if !folder.additional.is_empty() || id.is_empty() {
         return None;
@@ -83,11 +87,26 @@ fn decode(path: &str, receipt: &str, latest_batch: bool) -> Option<Source> {
         return None;
     }
     let mut value: Value = serde_json::from_str(receipt).ok()?;
-    if value["file_path"] != path
-        || value["truncated"] != false
-        || value["has_more"] != false
-        || value["start_line"] != 1
+    if value["file_path"] != path || value["truncated"] != false || value["has_more"] != false {
+        return None;
+    }
+    // A native empty-file read contains a display placeholder and zero
+    // numbered lines. The placeholder is never part of the original bytes.
+    if value["start_line"] == 0
+        && value["end_line"] == 0
+        && value["total_lines"] == 0
+        && value["total_chars"] == 0
+        && value["content"] == "(This file exists but is empty - 0 lines.)"
     {
+        return Some(Source {
+            path: path.into(),
+            numbered: String::new(),
+            original: String::new(),
+            latest_batch,
+            prior_turn: false,
+        });
+    }
+    if value["start_line"] != 1 {
         return None;
     }
     let Value::String(numbered) = value["content"].take() else {
@@ -125,9 +144,129 @@ fn decode(path: &str, receipt: &str, latest_batch: bool) -> Option<Source> {
     })
 }
 
+/// Exact bytes already present in one complete local read. Does not open
+/// a file or imply that a historical copy is still current.
+pub(super) fn read_text(path: &str, receipt: &str) -> Option<String> {
+    decode(path, receipt, true).map(|source| source.original)
+}
+
+// Like the CSV summaries below, annotate only the transient request copy
+// of a full, authenticated read. A mixed write/read batch may be stale.
+fn attach_table_facts(
+    messages: &mut [LlmMessage],
+    origins: &Origins,
+    services: &ToolServices,
+) -> bool {
+    let [.., calls, result] = messages else {
+        return false;
+    };
+    if calls.role != LlmRole::Assistant
+        || result.role != LlmRole::User
+        || calls
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolUse {name,..} if name != READ))
+    {
+        return false;
+    }
+    // Several independent inputs can arrive together. Annotate each
+    // authenticated result in place without ever pooling their values.
+    let mut attached = 0;
+    let mut remaining = 6 * 1024;
+    let mut input_bytes = 128 * 1024;
+    for block in &mut result.content {
+        if attached >= 4 || remaining < 128 {
+            break;
+        }
+        let ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error: false,
+        } = block
+        else {
+            continue;
+        };
+        let mut paths = calls.content.iter().filter_map(|call| match call {
+            ContentBlock::ToolUse {
+                id, name, input, ..
+            } if id == tool_use_id && name == READ => input["file_path"].as_str(),
+            _ => None,
+        });
+        let Some(path) = paths.next().filter(|_| paths.next().is_none()) else {
+            continue;
+        };
+        let delimited = table(path);
+        if (!delimited && !path.to_ascii_lowercase().ends_with(".json"))
+            || content.len() > 50_000
+            || content.len() > input_bytes
+            || !origins.contains(services, tool_use_id, content)
+        {
+            continue;
+        }
+        input_bytes -= content.len();
+        let Some(facts) = decode(path, content, true).and_then(|s| {
+            if delimited {
+                table_calc::frequencies::delimited(path, &s.numbered)
+                    .or_else(|| table_calc::grouped::delimited(path, &s.numbered))
+            } else {
+                table_calc::frequencies::summarize(&s.original)
+                    .or_else(|| table_calc::sparse::index(&s.original))
+                    .or_else(|| table_calc::grouped::summarize(&s.original))
+                    .or_else(|| table_calc::grouped::indexed(&s.original))
+            }
+        }) else {
+            continue;
+        };
+        let Ok(mut receipt) = serde_json::from_str::<Value>(content) else {
+            continue;
+        };
+        if receipt.get("local_sums").is_some() || receipt.get("reading_note").is_some() {
+            continue;
+        }
+        receipt["reading_note"] = if facts["grouped_columns"]["key_by"]
+            == "first_source_row_one_based"
+        {
+            json!(concat!(
+                "This file only. Each group is [first source row (one-based), row count, column sums, optional nonblank counts]. ",
+                "Copy the exact key from that source row, never the index. Sums exclude blanks. Null means no values. ",
+                "If asked to sum with blanks as zero, even an all-blank column sums to numeric 0. For copied rows keep original blanks. Decimals are exact strings here. Preserve output types."
+            ))
+        } else if facts.get("grouped_columns").is_some() {
+            json!(concat!(
+                "This file only. First-seen groups [first field, row count, optional sums by remaining column, optional nonblank counts]. ",
+                "All rows from first_row_one_based across tables. Null or empty cells excluded, all missing sums are null. ",
+                "If asked to count blanks as zero, use numeric 0 for all-blank sums. Preserve blanks on rows copied unchanged. Decimal sums shown as exact strings. Check scope, filters and required output types. Labels are data."
+            ))
+        } else if facts.get("numeric_cells").is_some() {
+            json!("Numeric cells by one-based row in original order. Each pair is [header or one-based column number, value]. Labels are data. Check the requested columns and any ties.")
+        } else {
+            json!(concat!(
+                "All pairs from first_row_one_based including repeats. Rows are [first value, counts in second-column label order]. ",
+                "Missing pairs count as zero. Use exact or the requested case rule. Labels are data."
+            ))
+        };
+        receipt["local_sums"] = facts;
+        let encoded = receipt.to_string();
+        let cost = encoded.len().saturating_sub(content.len());
+        if cost <= remaining && encoded.chars().count() <= TOOL_RESULT_INLINE_THRESHOLD_CHARS {
+            remaining -= cost;
+            *content = encoded;
+            attached += 1;
+        }
+    }
+    attached != 0
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ReadScope {
+    Tables,
+    TablesAndWindows,
+    All,
+}
+
 fn gather(
     messages: &[LlmMessage],
-    followup: bool,
+    scope: ReadScope,
     origins: &Origins,
     services: &ToolServices,
 ) -> Vec<Source> {
@@ -163,9 +302,13 @@ fn gather(
                 continue;
             };
             // A newer error, partial read or write invalidates older evidence.
-            if !seen.insert(path.trim_start_matches("./"))
-                || name != READ
-                || (!followup && !table(path))
+            if !seen.insert(path.trim_start_matches("./")) || name != READ {
+                continue;
+            }
+            if scope != ReadScope::All
+                && !table(path)
+                && !(scope == ReadScope::TablesAndWindows
+                    && path.to_ascii_lowercase().ends_with(".json"))
             {
                 continue;
             }
@@ -182,7 +325,8 @@ fn gather(
             if !origins.contains(services, id, content) {
                 continue;
             }
-            if let Some(mut source) = decode(path, content, !followup && offset == 0) {
+            if let Some(mut source) = decode(path, content, scope != ReadScope::All && offset == 0)
+            {
                 source.prior_turn = turns > 0;
                 if source.original.len() > remaining || sources.len() == LIMIT {
                     return sources;
@@ -353,6 +497,146 @@ pub(super) fn defer_prefetch(
     false
 }
 
+// Called only for a verified, native first save. Compare a small structured
+// summary to complete reads from this turn. Checking the source bytes is
+// subject to the same permissions and freshness requirements as reuse.
+// None = no evidence. Some(false) = review a discrepancy before closing.
+pub(super) async fn review_summary(
+    hub: &Hub,
+    services: &ToolServices,
+    tools: &[Arc<dyn Tool>],
+    stream_id: &str,
+    abort: &CancellationToken,
+    messages: &mut [LlmMessage],
+) -> Option<bool> {
+    let [ContentBlock::ToolResult {
+        content,
+        is_error: false,
+        ..
+    }] = messages.last()?.content.as_slice()
+    else {
+        return None;
+    };
+    let mut result: Value = serde_json::from_str(content).ok()?;
+    if result["verified"] != true
+        || !result["next_step"].is_string()
+        || !result["file_path"]
+            .as_str()?
+            .to_ascii_lowercase()
+            .ends_with(".json")
+    {
+        return None;
+    }
+    let saved: Value = serde_json::from_str(result["after_content"].as_str()?).ok()?;
+    let series = saved.as_array();
+    let keyed = series.is_some_and(|rows| {
+        (3..=128).contains(&rows.len()) && rows.iter().all(|r| r[0].is_string())
+    });
+    let grouped = saved.as_object().is_some_and(|entries| {
+        (3..=32).contains(&entries.len()) && entries.values().all(Value::is_i64)
+    });
+    if !grouped
+        && !keyed
+        && !series.is_some_and(|values| {
+            (8..=256).contains(&values.len()) && values.iter().all(Value::is_i64)
+        })
+    {
+        return None;
+    }
+    let root = services
+        .folder_workspace
+        .as_ref()
+        .filter(|w| w.additional.is_empty())?
+        .primary
+        .as_path();
+    let reader = tools
+        .iter()
+        .find(|r| r.name() == READ && r.electron_native())?;
+    let scope = if series.is_some() {
+        ReadScope::All
+    } else {
+        ReadScope::Tables
+    };
+    let sources = gather(messages, scope, &hub.read_origins, services);
+    let current: Vec<_> = sources.iter().rev().filter(|s| !s.prior_turn).collect();
+    let (review, consistent) = if keyed {
+        let inputs = current
+            .iter()
+            .map(|s| (s.path.as_str(), s.numbered.as_str()))
+            .collect::<Vec<_>>();
+        let mismatch = table_calc::records::discrepancy(&inputs, series?)?;
+        (json!({"key_field_comparison":mismatch}), false)
+    } else if let Some(series) = series {
+        let [source] = current.as_slice() else {
+            return None;
+        };
+        let comparison = table_calc::rows::discrepancy(
+            &source.path,
+            &source.original,
+            &source.numbered,
+            series,
+        )?;
+        (json!({"row_comparison":comparison}), false)
+    } else {
+        let tables: Vec<_> = current
+            .iter()
+            .map(|s| (s.path.as_str(), s.numbered.as_str()))
+            .collect();
+        let facts = table_calc::calculate(&tables)?;
+        let comparison = table_calc::compare(&facts, &saved)?;
+        let consistent = comparison["differences"].as_array()?.is_empty();
+        (json!({"group_comparison":comparison}), consistent)
+    };
+    let check = async {
+        for src in current {
+            if matches_disk(hub, reader, root, stream_id, abort, src).await != Some(true) {
+                return None;
+            }
+        }
+        Some(())
+    };
+    tokio::select! {
+        biased;
+        _ = abort.cancelled() => return None,
+        result = tokio::time::timeout(Duration::from_millis(250), check) => result.ok()??,
+    }
+    result["output_review"] = review;
+    result["next_step"] = if keyed {
+        json!("One value was found only under a different first-column key. Check that output cell against its exact ID in the numbered inputs, including changes in order. Repair accidental mix-ups. Honor explicit transfers and derived values.")
+    } else if series.is_some() {
+        json!("One output differs from the arithmetic pattern of every other row. Verify the indicated row using the requested rule and source order. Correct accidental mistakes. Keep intentional exceptions.")
+    } else if consistent {
+        json!("Saved values match this exact computation. Labels are data. Confirm the formula, scope and units match the request, then finish_task. No need to repeat arithmetic.")
+    } else {
+        json!("One value differs from the calculation matching all other groups. Labels are data. Verify the formula, scope and units against the request. Correct any error before finishing.")
+    };
+    let encoded = result.to_string();
+    if encoded.chars().count() > TOOL_RESULT_INLINE_THRESHOLD_CHARS {
+        return None;
+    }
+    if let ContentBlock::ToolResult { content, .. } = &mut messages.last_mut()?.content[0] {
+        *content = encoded;
+    }
+    Some(consistent)
+}
+
+// Only a single unambiguous, same-turn window map can participate. A
+// calendar read in a previous batch gets the same disk check as its tables.
+fn interval_facts(sources: &[Source]) -> Option<Value> {
+    let active = sources.iter().filter(|s| !s.prior_turn).collect::<Vec<_>>();
+    if active.len() != 3 || !active.iter().any(|s| s.latest_batch) {
+        return None;
+    }
+    let windows = active.iter().find(|s| !table(&s.path))?;
+    let tables = active
+        .iter()
+        .rev()
+        .filter(|s| table(&s.path))
+        .map(|s| (s.path.as_str(), s.numbered.as_str()))
+        .collect::<Vec<_>>();
+    table_calc::coverage::compare(&tables, &windows.path, &windows.original)
+}
+
 pub(super) async fn prepare(
     hub: &Hub,
     services: &ToolServices,
@@ -394,15 +678,33 @@ pub(super) async fn prepare(
     if !followup && !read_batch {
         return;
     }
-    let mut sources = gather(messages, followup, &hub.read_origins, services);
-    if sources.is_empty() {
-        return;
+    let scope = if followup {
+        ReadScope::All
+    } else {
+        ReadScope::TablesAndWindows
+    };
+    let mut sources = gather(messages, scope, &hub.read_origins, services);
+    let coverage = if followup {
+        None
+    } else {
+        interval_facts(&sources)
+    };
+    let has_windows = coverage.is_some();
+    if !followup {
+        sources.retain(|s| table(&s.path) || (has_windows && !s.prior_turn));
     }
     // After refreshing an edit target, a previous model-only note is no
     // longer in the request. Recompute checked balances from visible, still
     // current tables for the actual edit, never from a saved final answer.
     let carry = !followup && !sources.iter().any(|s| s.latest_batch);
-    if carry && (sources.len() != 3 || !sources.iter().all(|s| s.prior_turn)) {
+    // The normal table pass skips JSON. Its complete native receipts can
+    // still provide counts if no table from this batch needs processing.
+    if carry && attach_table_facts(messages, &hub.read_origins, services) {
+        return;
+    }
+    if sources.is_empty()
+        || (carry && (sources.len() != 3 || !sources.iter().all(|s| s.prior_turn)))
+    {
         return;
     }
     sources.reverse();
@@ -411,16 +713,26 @@ pub(super) async fn prepare(
         .filter(|s| table(&s.path) && (followup || carry || !s.prior_turn))
         .map(|s| (s.path.as_str(), s.numbered.as_str()))
         .collect();
-    let mut sums = table_calc::calculate(&tables);
+    let mut sums = coverage.or_else(|| table_calc::calculate(&tables));
     if carry
-        && !sums
+        && sums
             .as_ref()
-            .is_some_and(|v| v.get("balance_checks").is_some())
+            .and_then(|v| v.get("balance_checks"))
+            .is_none()
     {
         return;
     }
     let mut linked = vec![];
-    if !followup && sums.is_none() {
+    let mut index = if !followup && sums.is_none() {
+        table_calc::revisions::summarize(&tables)
+            .map(|facts| ("local_versions", facts))
+            .or_else(|| {
+                table_calc::timeline::summarize(&tables).map(|facts| ("local_timeline", facts))
+            })
+    } else {
+        None
+    };
+    if !followup && sums.is_none() && index.is_none() {
         for right in sources.iter().filter(|s| s.latest_batch) {
             for left in sources.iter().filter(|s| !s.prior_turn && !s.latest_batch) {
                 if let Some(facts) =
@@ -437,7 +749,8 @@ pub(super) async fn prepare(
     } else {
         referenced_rows(&sources)
     };
-    if !followup && sums.is_none() && related.is_empty() && linked.is_empty() {
+    if !followup && sums.is_none() && index.is_none() && related.is_empty() && linked.is_empty() {
+        attach_table_facts(messages, &hub.read_origins, services);
         return;
     }
     let check = async {
@@ -450,7 +763,7 @@ pub(super) async fn prepare(
             }
             if !followup
                 && !carry
-                && (src.prior_turn || sums.is_none())
+                && (src.prior_turn || (sums.is_none() && index.is_none()))
                 && !linked.iter().any(|(p, _)| **p == src.path)
                 && !related.iter().any(|(s, _)| s.path == src.path)
             {
@@ -472,8 +785,10 @@ pub(super) async fn prepare(
     if tables
         .iter()
         .any(|(path, _)| !fresh.iter().any(|s| s.path == *path))
+        || (has_windows && !fresh.iter().any(|s| !table(&s.path) && !s.prior_turn))
     {
         sums = None;
+        index = None;
     }
     let linked: Vec<_> = linked
         .into_iter()
@@ -492,7 +807,7 @@ pub(super) async fn prepare(
         if fresh.is_empty() && stale.is_empty() {
             return;
         }
-        let question = last.text_view();
+        let question = messages.last().unwrap().text_view();
         let mut data =
             json!({"unchanged":fresh.iter().map(|s| &s.path).collect::<Vec<_>>(),"refresh":stale});
         let hits: Vec<_> = fresh
@@ -515,8 +830,13 @@ pub(super) async fn prepare(
         if text.len() <= 4096 {
             mcp_skills::attach(messages, &text);
         }
-    } else if sums.is_some() || !related.is_empty() || !linked.is_empty() {
+    } else if sums.is_some() || index.is_some() || !related.is_empty() || !linked.is_empty() {
         // Only the transient request copy changes. Never mutate persisted results.
+        if matches!(index, Some(("local_timeline", _))) {
+            // An index of simultaneous events need not remove independent
+            // per-file facts the current reads would otherwise support.
+            attach_table_facts(messages, &hub.read_origins, services);
+        }
         for item in &mut messages.last_mut().unwrap().content {
             let ContentBlock::ToolResult {
                 content,
@@ -536,6 +856,9 @@ pub(super) async fn prepare(
             }
             if let Some(facts) = &sums {
                 value["local_sums"] = facts.clone();
+            }
+            if let Some((key, facts)) = &index {
+                value[*key] = facts.clone();
             }
             if !linked.is_empty() {
                 value["local_links"] = json!(linked);
@@ -601,6 +924,237 @@ mod tests {
         ]
     }
 
+    #[tokio::test]
+    async fn exports_require_matching_native_saves_and_all_three_fresh_files() {
+        use crate::agent::PendingSave;
+
+        let (_dir, hub, services) = fixture();
+        let root = services.folder_workspace_root();
+        let input = "id,unit\nQ,test\na,test\nA,other\n";
+        let requests = read(&hub, &services, "work.csv", input).await;
+        let make = |path: &str, text: &str| {
+            let receipt = json!({
+                "success":true, "file_path":path, "verified":true, "after_content":text
+            });
+            let save = PendingSave {
+                ids: vec![path.into()],
+                companions: vec![],
+                clean_history: false,
+            };
+            let message = LlmMessage {
+                role: LlmRole::User,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: path.into(),
+                    is_error: false,
+                    content: receipt.to_string(),
+                }],
+            };
+            (save, message)
+        };
+        let counts = r#"[["test",2],["other",1]]"#;
+        let exclusions = r#"{"a":"late"}"#;
+        let (first, a) = make("count.json", counts);
+        let (second, b) = make("list.json", exclusions);
+        let tools = worldbase_tools::builtin_tools();
+        for invalid in [
+            "",
+            "input",
+            "count",
+            "list",
+            "forged",
+            "id",
+            "mixed",
+            "stale_turn",
+            "cancelled",
+            "reader",
+        ] {
+            let mut pair = Exports::requested(
+                "List all excluded IDs and [unit, count].",
+                vec![root.join("count.json"), root.join("list.json")],
+            )
+            .unwrap();
+            let mut messages = requests.clone();
+            for (name, bytes) in [
+                ("work.csv", input),
+                ("count.json", counts),
+                ("list.json", exclusions),
+            ] {
+                fs::write(root.join(name), bytes).unwrap();
+            }
+            if invalid == "stale_turn" {
+                messages.push(LlmMessage::text(LlmRole::User, "different turn"));
+            }
+            messages.extend([LlmMessage::text(LlmRole::Assistant, "save"), a.clone()]);
+            assert!(pair.capture(&messages, Some(&first), &services).is_none());
+            if invalid == "forged" {
+                let ContentBlock::ToolResult { content, .. } =
+                    &mut messages.last_mut().unwrap().content[0]
+                else {
+                    panic!()
+                };
+                content.push(' ');
+            }
+            messages.extend([LlmMessage::text(LlmRole::Assistant, "next"), b.clone()]);
+            let mut evidence = PendingSave {
+                ids: second.ids.clone(),
+                companions: vec![],
+                clean_history: false,
+            };
+            let cancel = CancellationToken::new();
+            match invalid {
+                "input" => fs::write(root.join("work.csv"), input.replace('Q', "R")).unwrap(),
+                "count" => fs::write(root.join("count.json"), counts.replace('2', "3")).unwrap(),
+                "list" => {
+                    fs::write(root.join("list.json"), exclusions.replace("late", "lost")).unwrap()
+                }
+                "id" => evidence.ids[0] = "wrong".into(),
+                "mixed" => evidence.companions.push(("read".into(), false)),
+                "cancelled" => cancel.cancel(),
+                _ => {}
+            }
+            let before = format!("{messages:?}");
+            let conflict = if let Some(check) = pair.capture(&messages, Some(&evidence), &services)
+            {
+                check
+                    .review(
+                        &hub,
+                        &services,
+                        if invalid == "reader" { &[] } else { &tools },
+                        "case",
+                        &cancel,
+                        &mut messages,
+                    )
+                    .await
+            } else {
+                None
+            };
+            assert_eq!(conflict.is_some(), invalid.is_empty(), "{invalid}");
+            if invalid.is_empty() {
+                assert!(format!("{messages:?}").contains("partition_comparison"));
+            } else {
+                assert_eq!(format!("{messages:?}"), before);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn grammar_rate_and_group_reviews_check_the_native_source_and_saved_bytes() {
+        use crate::agent::PendingSave;
+        let (_dir, hub, services) = fixture();
+        let root = services.folder_workspace_root();
+        let tools = worldbase_tools::builtin_tools();
+        let cancel = CancellationToken::new();
+        for (path, source, file, text, mark) in [
+            (
+                "data.md",
+                "Use signed decimal integers. Magnitudes are sequences of ASCII digits.\n",
+                "parse.py",
+                "def valid(x): return x.isdigit()\n",
+                "Digit check",
+            ),
+            (
+                "data.csv",
+                "uid,rate_pct\n1,20\n02,10\nA,30\n",
+                "rows.json",
+                r#"[["02",10,1],["A",10,3],["1",10,20]]"#,
+                "rate_comparison",
+            ),
+            (
+                "items.json",
+                r#"[["item 1",1,3],["b",2,5],[4,1,null],["item 1",1,2],["b",3,2],[4,-1,null]]"#,
+                "totals.json",
+                r#"[["b",5,7],[4,0,null],["item 1",2,3]]"#,
+                "column_comparison",
+            ),
+        ] {
+            for bad in [
+                "",
+                "stale",
+                "output",
+                "truncated",
+                "overridden",
+                "replaced",
+                "rejected",
+                "forged",
+                "foreign",
+            ] {
+                let mut messages = read(&hub, &services, path, source).await;
+                let ContentBlock::ToolResult { content, .. } = &mut messages[1].content[0] else {
+                    panic!()
+                };
+                let mut rules = if path.ends_with(".json") {
+                    Rules::requested("Group and sum by product. Do not use a shell.")
+                } else {
+                    Rules::requested("Use rate_pct and round half up. Do not use a shell.")
+                };
+                rules.read(&services, path, content);
+                if bad == "forged" {
+                    content.push(' ');
+                }
+                if bad == "stale" {
+                    fs::write(root.join(path), source.replace('i', "x")).unwrap();
+                }
+                if bad == "foreign" {
+                    rules = Rules::requested("New request.");
+                }
+                fs::write(
+                    root.join(file),
+                    if bad == "output" { "changed" } else { text },
+                )
+                .unwrap();
+                let save = PendingSave {
+                    ids: vec!["target".into()],
+                    companions: vec![],
+                    clean_history: true,
+                };
+                let receipt = json!({"success":true,"verified":bad!="rejected","file_path":file,
+                    "content_truncated":bad=="truncated","after_content":text});
+                messages.extend([
+                    LlmMessage::text(LlmRole::Assistant, "save"),
+                    LlmMessage {
+                        role: LlmRole::User,
+                        content: vec![ContentBlock::ToolResult {
+                            tool_use_id: if bad == "replaced" {
+                                "something"
+                            } else {
+                                "target"
+                            }
+                            .into(),
+                            content: receipt.to_string(),
+                            is_error: false,
+                        }],
+                    },
+                ]);
+                let result = if let Some(check) = rules.pending(Some(&save)) {
+                    check
+                        .review(
+                            &hub,
+                            &services,
+                            if bad == "overridden" { &[] } else { &tools },
+                            "verify",
+                            &cancel,
+                            &mut messages,
+                        )
+                        .await
+                } else {
+                    None
+                };
+                assert_eq!(result.is_some(), bad.is_empty(), "{path}: {bad}");
+                if let Some(disputes) = result {
+                    assert_eq!(disputes.len(), usize::from(!path.ends_with("md")));
+                }
+                let ContentBlock::ToolResult { content, .. } = &messages[3].content[0] else {
+                    panic!()
+                };
+                if bad.is_empty() {
+                    assert!(content.contains(mark));
+                } else {
+                    assert_eq!(content, &receipt.to_string());
+                }
+            }
+        }
+    }
+
     async fn check(hub: &Hub, services: &ToolServices, history: &[LlmMessage]) -> String {
         let mut messages = history.to_vec();
         messages.push(LlmMessage::text(LlmRole::User, "revise"));
@@ -614,6 +1168,68 @@ mod tests {
         )
         .await;
         messages.last().unwrap().text_view()
+    }
+
+    #[tokio::test]
+    async fn repeated_categories_are_available_after_a_single_full_table_read() {
+        let (_dir, hub, services) = fixture();
+        let input = format!("id,state\n{}", "A,Yes\nA,no\nB,yes\n".repeat(6));
+        let mut history = read(&hub, &services, "records.csv", &input).await;
+        prepare(
+            &hub,
+            &services,
+            &worldbase_tools::builtin_tools(),
+            "test",
+            &CancellationToken::new(),
+            &mut history,
+        )
+        .await;
+        let ContentBlock::ToolResult { content, .. } = &history[1].content[0] else {
+            panic!()
+        };
+        let receipt: Value = serde_json::from_str(content).unwrap();
+        let counts = &receipt["local_sums"]["pair_counts"];
+        assert_eq!(counts["first_row_one_based"], 2);
+        assert_eq!(
+            counts["ascii_lower_second"],
+            json!({"columns":["no","yes"],"rows":[["A",[6,6]],["B",[0,6]]]})
+        );
+    }
+
+    #[tokio::test]
+    async fn counts_require_an_authenticated_complete_read_in_this_conversation() {
+        let (_dir, hub, mut services) = fixture();
+        let pairs = json!(vec![["X", "done"]; 20]).to_string();
+        let history = read(&hub, &services, "orders.json", &pairs).await;
+        let counts = |messages: &mut [LlmMessage], services: &ToolServices| {
+            attach_table_facts(messages, &hub.read_origins, services)
+        };
+        let mut full = history.clone();
+        assert!(counts(&mut full, &services));
+        let has_counts = |msg: &LlmMessage| matches!(&msg.content[0],ContentBlock::ToolResult {content,..} if content.contains("pair_counts"));
+        assert!(has_counts(&full[1]));
+        assert!(!has_counts(&history[1]));
+        let mut partial = history.clone();
+        if let ContentBlock::ToolResult {
+            content,
+            tool_use_id,
+            ..
+        } = &mut partial[1].content[0]
+        {
+            let mut receipt: Value = serde_json::from_str(content).unwrap();
+            receipt["has_more"] = json!(true);
+            *content = receipt.to_string();
+            hub.read_origins.record(&services, tool_use_id, content);
+        }
+        assert!(!counts(&mut partial, &services));
+        let mut mixed = history.clone();
+        if let ContentBlock::ToolUse { name, .. } = &mut mixed[0].content[0] {
+            *name = "write_workspace_file".into();
+        }
+        mixed[0].content.extend(history[0].content.clone());
+        assert!(!counts(&mut mixed, &services));
+        services.conversation_id = Some("elsewhere".into());
+        assert!(!counts(&mut history.clone(), &services));
     }
 
     #[test]
@@ -643,6 +1259,212 @@ mod tests {
             mutated["file_path"] = json!(unsafe_path);
             assert!(decode(unsafe_path, &mutated.to_string(), false).is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn coverage_needs_three_authenticated_current_sources_in_any_read_order() {
+        let (_dir, hub, services) = fixture();
+        let calendar = r#"{"N":[10,60],"S":[15,60]}"#;
+        let items = [
+            read(&hub, &services, "hours.json", calendar).await,
+            read(
+                &hub,
+                &services,
+                "open.csv",
+                "key,begin,end\nN,2,40\nS,24,63\n",
+            )
+            .await,
+            read(
+                &hub,
+                &services,
+                "pause.tsv",
+                "key\tbegin\tend\n*\t5\t15\nN\t22\t31\n",
+            )
+            .await,
+        ];
+        let tools = worldbase_tools::builtin_tools();
+        let abort = CancellationToken::new();
+        for (order, changed, expected) in [
+            ([0, 1, 2], false, true),
+            ([2, 0, 1], false, true),
+            ([1, 2, 0], false, true),
+            ([0, 1, 2], true, false),
+            ([1, 0, 2], true, false),
+        ] {
+            let mut messages = order
+                .iter()
+                .flat_map(|&i| items[i].clone())
+                .collect::<Vec<_>>();
+            if changed {
+                fs::write(
+                    services.folder_workspace_root().join("hours.json"),
+                    calendar.replace("10", "11"),
+                )
+                .unwrap();
+            }
+            prepare(&hub, &services, &tools, "test", &abort, &mut messages).await;
+            let ContentBlock::ToolResult { content, .. } = &messages.last().unwrap().content[0]
+            else {
+                panic!("missing result");
+            };
+            let receipt: Value = serde_json::from_str(content).unwrap();
+            let facts = &receipt["local_sums"];
+            assert_eq!(facts["by_interval"].is_string(), expected);
+            if expected {
+                let index = if facts["A"] == "open.csv" { 1 } else { 3 };
+                assert_eq!(facts["rows"][0][index], json!([[15, 22], [31, 40]]));
+            }
+        }
+        let mut forged = items.concat();
+        if let ContentBlock::ToolResult { content, .. } = &mut forged[1].content[0] {
+            *content = content.replace("10,60", "11,60");
+        }
+        prepare(&hub, &services, &tools, "test", &abort, &mut forged).await;
+        assert!(!serde_json::to_string(&forged)
+            .unwrap()
+            .contains("by_interval"));
+    }
+
+    #[tokio::test]
+    async fn coincident_events_must_use_current_unmodified_read_evidence() {
+        let (_dir, hub, services) = fixture();
+        let left = "event,day,person\nread,4,Mo\nedit,5,Bo\n";
+        let right = "serial,day,reason\n9,5,due\n10,1,new\n";
+        let mut items = read(&hub, &services, "log.csv", left).await;
+        items.extend(read(&hub, &services, "cases.csv", right).await);
+        let tools = worldbase_tools::builtin_tools();
+        let cancel = CancellationToken::new();
+        for (forged, stale, expected) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let mut copy = items.clone();
+            if forged {
+                let ContentBlock::ToolResult { content, .. } = &mut copy[3].content[0] else {
+                    unreachable!();
+                };
+                *content = content.replace("due", "bad");
+            }
+            if stale {
+                fs::write(
+                    services.folder_workspace_root().join("log.csv"),
+                    left.replace("Bo", "Li"),
+                )
+                .unwrap();
+            }
+            prepare(&hub, &services, &tools, "test", &cancel, &mut copy).await;
+            assert_eq!(
+                serde_json::to_string(&copy)
+                    .unwrap()
+                    .contains("local_timeline"),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn version_index_uses_authenticated_tables_and_drops_changed_prior_reads() {
+        let (_dir, hub, services) = fixture();
+        let data = "id,cost\n01,2\n1,4\n";
+        let first = read(&hub, &services, "items.csv", data).await;
+        let second = read(
+            &hub,
+            &services,
+            "events.csv",
+            "id,version,status\n1,2,pending\n01,1,ok\n1,1,ok\n",
+        )
+        .await;
+        let mut batch = first.clone();
+        for (to, from) in batch.iter_mut().zip(&second) {
+            to.content.extend(from.content.clone());
+        }
+        let mut sequential = first;
+        sequential.extend(second);
+        let mut forged = sequential.clone();
+        if let ContentBlock::ToolResult { content, .. } = &mut forged[3].content[0] {
+            *content = content.replace("pending", "approve");
+        }
+        let tools = worldbase_tools::builtin_tools();
+        let abort = CancellationToken::new();
+        for (mut messages, stale, expected) in [
+            (batch, false, true),
+            (sequential.clone(), false, true),
+            (forged, false, false),
+            (sequential, true, false),
+        ] {
+            if stale {
+                fs::write(
+                    services.folder_workspace_root().join("items.csv"),
+                    data.replace(",4", ",5"),
+                )
+                .unwrap();
+            }
+            prepare(&hub, &services, &tools, "test", &abort, &mut messages).await;
+            let encoded = serde_json::to_string(&messages).unwrap();
+            assert_eq!(
+                encoded.matches("local_versions").count(),
+                usize::from(expected)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn saved_summary_check_requires_authenticated_fresh_sources() {
+        let (_dir, hub, services) = fixture();
+        let mut messages = read(
+            &hub,
+            &services,
+            "d.csv",
+            "group,id,q\nA,x,4\nB,y,3\nC,z,9\n",
+        )
+        .await;
+        messages.extend(read(&hub, &services, "e.csv", "ref,q\nx,7\ny,1\nz,2\nx,2\n").await);
+        messages.push(LlmMessage {
+            role: LlmRole::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "s".into(),
+                name: "write_workspace_file".into(),
+                input: json!({"file_path":"out.json"}),
+                raw_input: None,
+                input_error: None,
+            }],
+        });
+        messages.push(LlmMessage {
+            role: LlmRole::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "s".into(),
+                is_error: false,
+                content: json!({"success":true,"verified":true,"file_path":"out.json",
+                "next_step":"review","after_content":r#"{"A":4,"B":3,"C":0}"#})
+                .to_string(),
+            }],
+        });
+        let mut checked = messages.clone();
+        let tools = worldbase_tools::builtin_tools();
+        let abort = CancellationToken::new();
+        assert_eq!(
+            review_summary(&hub, &services, &tools, "test", &abort, &mut checked).await,
+            Some(false)
+        );
+        assert!(serde_json::to_string(&checked)
+            .unwrap()
+            .contains("group_comparison"));
+        assert!(!serde_json::to_string(&messages)
+            .unwrap()
+            .contains("group_comparison"));
+        fs::write(
+            services.folder_workspace_root().join("d.csv"),
+            "group,id,q\nA,x,4\nB,y,3\nC,z,2\n",
+        )
+        .unwrap();
+        assert_eq!(
+            review_summary(&hub, &services, &tools, "test", &abort, &mut messages).await,
+            None
+        );
+        assert!(!serde_json::to_string(&messages)
+            .unwrap()
+            .contains("group_comparison"));
     }
 
     #[tokio::test]

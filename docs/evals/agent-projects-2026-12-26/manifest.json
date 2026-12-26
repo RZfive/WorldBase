@@ -1,0 +1,42 @@
+{
+  "build": "c40",
+  "binary": "b530dfab2655b49dd534dabafeff6111518cebc4ced186aee174cc0b0a51af38",
+  "config": {
+    "settings": {
+      "maxOutput": 32768,
+      "requests": 10,
+      "attempts": 1,
+      "budget": null,
+      "timeoutMs": 720000
+    },
+    "counts": {
+      "book-store": 17,
+      "wordy": 23,
+      "connect": 10,
+      "ocr-numbers": 16,
+      "state-of-tic-tac-toe": 27,
+      "variable-length-quantity": 26
+    },
+    "modes": [
+      "files",
+      "verify"
+    ],
+    "model": "deepseek-v4.1-flash",
+    "archive": "331eb06fddbbc145e4a800b34c5afc2209b3664ce9a3267604fd9550b60bc68f",
+    "sources": {
+      "projects.mjs": "cd3fc56288c8e9e6d10ff641bde3fc2913337c9094336b132be5b86fe009e3c0",
+      "projects.py": "1ad16dcfdc2aec2b3a26e28a2565360ad481012d563fcc45caf99dbb22b57d11",
+      "project-check.cjs": "fbf38920e19a7750b9591b163a60e4090a41a9a5e0fcd0f9cba63bb939afa676",
+      "run-projects.mjs": "a2f9322c6fef0a4781267d5e55418d2deebab3c597ffefcdc0b1066f3b1df9ea",
+      "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+      "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+      "hard.mjs": "128f8f85d08cb1d3faec4a56b7310d2e4d92de06ab21d2f3962f565c946f7199",
+      "unseen-js.cjs": "7a4dd48d0b263696e292408c8aefee775a9823918dd16f0ef8c60fb85f66bc10",
+      "unseen_sandbox.py": "a3fc4c5b46c81695de943850c8c7c6d28ebd175890adcf58666a6c73f2dc35b9",
+      "hard_code.py": "d197aaa0b4e8ff0d23e8a6b752309f868fd2d7c48f1c73448d3daa316ed3f458",
+      "public_cases.py": "5fa7acaccd6fba60ed451227b5c939dbe473b6c7cc204bb2f93f3266ecbb2dfd",
+      "summary.mjs": "3cb347f8a51f8dabc952a5f857afc45ece1824ef05a95c5b5c0bbd3c95f72c74",
+      "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45"
+    }
+  }
+}

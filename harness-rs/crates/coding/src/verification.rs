@@ -380,8 +380,8 @@ fn is_manifest(file_name: &str) -> bool {
     matches!(
         file_name,
         "package.json"
-            | "Cargo.toml"
-            | "Cargo.lock"
+            | "cargo.toml"
+            | "cargo.lock"
             | "go.mod"
             | "go.sum"
             | "go.work"
@@ -404,6 +404,14 @@ fn is_manifest(file_name: &str) -> bool {
             | "bun.lock"
             | "npm-shrinkwrap.json"
     )
+}
+
+/// Mirrors the documentation branch of profile selection, including the
+/// higher priority of dependency manifests such as requirements.txt.
+pub fn documentation_only(path: &Path) -> bool {
+    let mut changes = ChangeFlags::default();
+    changes.observe(path);
+    changes.docs_only()
 }
 
 fn is_docs_or_image(extension: &str) -> bool {

@@ -7,7 +7,7 @@
 
 use crate::ops::CellValue;
 use anyhow::{Context, Result};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 
 #[derive(Debug, Clone)]
@@ -37,11 +37,69 @@ pub(crate) fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+// A paragraph style or list ID in document.xml must also resolve to a
+// definition in the package. Some readers silently fall back to Normal.
+fn word_styles() -> String {
+    let mut styles = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>
+<w:pPr><w:spacing w:after="120" w:line="300" w:lineRule="auto"/></w:pPr>
+<w:rPr><w:sz w:val="22"/></w:rPr></w:style>"#,
+    );
+    for level in 1..=9 {
+        let outline = level - 1;
+        let size = match level {
+            1 => 36,
+            2 => 30,
+            3 => 26,
+            _ => 22,
+        };
+        styles.push_str(&format!(r#"
+<w:style w:type="paragraph" w:styleId="Heading{level}"><w:name w:val="heading {level}"/>
+<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>
+<w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="240" w:after="100"/><w:outlineLvl w:val="{outline}"/></w:pPr>
+<w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr></w:style>"#));
+    }
+    styles.push_str("</w:styles>");
+    styles
+}
+
+const WORD_NUMBERING: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="singleLevel"/>
+<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/>
+<w:pPr><w:tabs><w:tab w:val="num" w:pos="720"/></w:tabs><w:ind w:left="720" w:hanging="360"/></w:pPr>
+</w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#;
+
+const WORD_RELATIONSHIPS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>
+</Relationships>"#;
+
+/// Only for newly generated packages. The text extractors are deliberately tolerant of real-world Office XML.
+/// For our own output also require well-formed XML, including relationships.
+pub fn check_generated_xml(path: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let mut xml = String::new();
+    for i in 0..archive.len() {
+        let mut part = archive.by_index(i)?;
+        if part.name().ends_with(".xml") || part.name().ends_with(".rels") {
+            xml.clear();
+            part.read_to_string(&mut xml)?;
+            roxmltree::Document::parse(&xml).context("Invalid XML in generated Office file")?;
+        }
+    }
+    Ok(())
+}
+
 pub fn write_docx(path: &Path, blocks: &[DocBlock]) -> Result<()> {
     let mut body = String::new();
     for block in blocks {
         match block {
             DocBlock::Heading(text, level) => {
+                anyhow::ensure!((1..=9).contains(level), "Word heading level must be 1–9");
                 body.push_str(&format!(
                     "<w:p><w:pPr><w:pStyle w:val=\"Heading{}\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
                     level, xml_escape(text)
@@ -61,7 +119,7 @@ pub fn write_docx(path: &Path, blocks: &[DocBlock]) -> Result<()> {
             }
             DocBlock::Bullet(text) => {
                 body.push_str(&format!(
-                    "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/></w:numPr></w:pPr><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                    "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
                     xml_escape(text)
                 ));
             }
@@ -73,7 +131,9 @@ pub fn write_docx(path: &Path, blocks: &[DocBlock]) -> Result<()> {
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}<w:sectPr/></w:body></w:document>"#
     );
     let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#;
     let rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
 
@@ -86,6 +146,12 @@ pub fn write_docx(path: &Path, blocks: &[DocBlock]) -> Result<()> {
     zip.write_all(rels.as_bytes())?;
     zip.start_file("word/document.xml", options)?;
     zip.write_all(document_xml.as_bytes())?;
+    zip.start_file("word/_rels/document.xml.rels", options)?;
+    zip.write_all(WORD_RELATIONSHIPS.as_bytes())?;
+    zip.start_file("word/styles.xml", options)?;
+    zip.write_all(word_styles().as_bytes())?;
+    zip.start_file("word/numbering.xml", options)?;
+    zip.write_all(WORD_NUMBERING.as_bytes())?;
     zip.finish()?;
     Ok(())
 }
@@ -257,14 +323,12 @@ pub fn write_pptx(path: &Path, slides: &[Slide]) -> Result<()> {
     for (index, slide) in slides.iter().enumerate() {
         let number = index + 1;
         let mut body = String::new();
-        body.push_str(&text_shape(
+        body.push_str(&slide_text_box(
             2,
-            457200,
-            274638,
-            11287200,
-            914400,
+            [457200, 274638, 11287200, 914400],
             &slide.title,
             2800,
+            true,
         ));
         let content = slide.content.join("\n");
         body.push_str(&text_shape(
@@ -291,6 +355,17 @@ pub(crate) fn text_shape(
     text: &str,
     size: u32,
 ) -> String {
+    slide_text_box(id, [x, y, cx, cy], text, size, false)
+}
+
+fn slide_text_box(id: u32, [x, y, cx, cy]: [u32; 4], text: &str, size: u32, title: bool) -> String {
+    // A large text box alone does not become a PowerPoint slide title.
+    // Use a real title placeholder so readers and outlines can find it.
+    let properties = if title {
+        r#"<p:nvPr><p:ph type="title"/></p:nvPr>"#
+    } else {
+        "<p:nvPr/>"
+    };
     // DrawingML requires at least one a:p even when the text box is empty.
     let paragraphs = text
         .split('\n')
@@ -303,7 +378,7 @@ pub(crate) fn text_shape(
         })
         .collect::<String>();
     format!(
-        "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"Text {id}\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>{paragraphs}</p:txBody></p:sp>"
+        "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"Text {id}\"/><p:cNvSpPr/>{properties}</p:nvSpPr><p:spPr><a:xfrm><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>{paragraphs}</p:txBody></p:sp>"
     )
 }
 

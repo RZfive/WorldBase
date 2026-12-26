@@ -141,7 +141,7 @@ pub(super) fn prepare(messages: &mut [LlmMessage], verified_save: bool) {
     if verified_save {
         if let [ContentBlock::ToolResult { content, .. }] = last.content.as_slice() {
             if let Ok(mut value) = serde_json::from_str::<Value>(content) {
-                if value["next_step"].is_string() {
+                if value["next_step"].is_string() && value.get("output_review").is_none() {
                     value["next_step"] = json!(concat!(
                         "after_content is the complete disk readback. Use it directly, without another read. ",
                         "Cross-check each row against sources in context (scope, cutoff, priority, coverage, preserved fields). ",

@@ -59,6 +59,22 @@ impl CodingState {
 
     pub fn has_unverified_mutations(&self) -> bool {
         self.mutations_since_verification > 0
+            || (!self.dirty_files.is_empty()
+                && self.verification_attempts > 0
+                && self.stop_reason != Some(CodingStopReason::VerificationPassed))
+    }
+
+    /// A successful check closes a verification cycle. The agent may still
+    /// perform another edit or check before it submits a final response.
+    /// Reopen just that successful cycle without losing the changed files,
+    /// earlier checks or repair cost. Never revive a blocked or cancelled run.
+    pub fn continue_after_verification(&mut self) {
+        if self.phase == CodingPhase::Complete
+            && self.stop_reason == Some(CodingStopReason::VerificationPassed)
+        {
+            self.phase = CodingPhase::Plan;
+            self.stop_reason = None;
+        }
     }
 
     pub fn remaining_repair_rounds(&self) -> u32 {
@@ -112,6 +128,14 @@ impl CodingState {
 
         self.phase = CodingPhase::Verify;
         true
+    }
+
+    /// A command passed in only part of the changed scope. Count the
+    /// attempt without claiming completion or charging a repair round.
+    pub fn record_partial_verification(&mut self) {
+        if self.begin_verification() {
+            self.verification_attempts = self.verification_attempts.saturating_add(1);
+        }
     }
 
     /// Enter the diagnosis phase after a failed verification.
@@ -169,7 +193,7 @@ impl CodingState {
             return false;
         }
 
-        if evidence.passed {
+        if evidence.succeeded() {
             self.mutations_since_verification = 0;
             self.phase = CodingPhase::Complete;
             self.stop_reason = Some(CodingStopReason::VerificationPassed);

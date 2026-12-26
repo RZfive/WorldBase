@@ -1,0 +1,775 @@
+task,domain,agent,client,model,repeat,passed,status,grade,stop_reason,tokens,input,output,cached_input,uncached_input,cache_percent,requests,elapsed_ms,source
+brief-intervals,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8044,7016,1028,5120,1896,72.98,3,14101,workflow-c24.jsonl
+brief-intervals,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,8486,7667,819,4352,3315,56.76,3,7893,workflow-c24.jsonl
+brief-intervals,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,19847,18513,1334,14592,3921,78.82,5,12759,workflow-peers.jsonl
+brief-intervals,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,18989,17204,1785,15616,1588,90.77,4,16376,workflow-peers.jsonl
+brief-intervals,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,32021,30908,1113,27392,3516,88.62,3,9929,workflow-peers.jsonl
+brief-intervals,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23979,22625,1354,18432,4193,81.47,3,10226,workflow-peers.jsonl
+brief-intervals,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,29080,27833,1247,21760,6073,78.18,5,16718,workflow-peers.jsonl
+brief-intervals,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,16682,15670,1012,9728,5942,62.08,3,10025,workflow-peers.jsonl
+brief-intervals,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,20140,19079,1061,14336,4743,75.14,3,10966,workflow-peers.jsonl
+brief-queue,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,9418,8115,1303,5632,2483,69.40,3,12304,workflow-c24.jsonl
+brief-queue,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,10977,9884,1093,6912,2972,69.93,4,12797,workflow-c24.jsonl
+brief-queue,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,0,ok,value,,20420,18804,1616,14592,4212,77.60,5,14776,workflow-peers.jsonl
+brief-queue,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,17110,16025,1085,14592,1433,91.06,4,11723,workflow-peers.jsonl
+brief-queue,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,32130,30985,1145,27904,3081,90.06,3,10220,workflow-peers.jsonl
+brief-queue,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,24170,22687,1483,18432,4255,81.24,3,11337,workflow-peers.jsonl
+brief-queue,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,22149,20939,1210,14848,6091,70.91,4,12163,workflow-peers.jsonl
+brief-queue,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,16520,15524,996,13824,1700,89.05,3,9929,workflow-peers.jsonl
+brief-queue,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,20290,19104,1186,12032,7072,62.98,3,11311,workflow-peers.jsonl
+brief-settlement,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7895,7011,884,5504,1507,78.51,3,8494,workflow-c24.jsonl
+brief-settlement,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,10121,9533,588,6912,2621,72.51,4,12460,workflow-c24.jsonl
+brief-settlement,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,15105,14180,925,10752,3428,75.83,4,10435,workflow-peers.jsonl
+brief-settlement,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,16946,16088,858,11264,4824,70.01,4,11405,workflow-peers.jsonl
+brief-settlement,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,42644,41764,880,38144,3620,91.33,4,11144,workflow-peers.jsonl
+brief-settlement,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23518,22817,701,18432,4385,80.78,3,8458,workflow-peers.jsonl
+brief-settlement,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21720,20941,779,15360,5581,73.35,4,12315,workflow-peers.jsonl
+brief-settlement,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,16279,15477,802,14080,1397,90.97,3,7626,workflow-peers.jsonl
+brief-settlement,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19464,18677,787,13568,5109,72.65,3,7755,workflow-peers.jsonl
+brief-status,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,10134,8148,1986,4608,3540,56.55,3,12889,workflow-c24.jsonl
+brief-status,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,14005,13117,888,10240,2877,78.07,5,12831,workflow-c24.jsonl
+brief-status,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,21851,20547,1304,16128,4419,78.49,5,14673,workflow-peers.jsonl
+brief-status,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,18442,16857,1585,14336,2521,85.04,4,12438,workflow-peers.jsonl
+brief-status,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,46437,44307,2130,39680,4627,89.56,4,14275,workflow-peers.jsonl
+brief-status,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,31888,31057,831,26368,4689,84.90,4,10465,workflow-peers.jsonl
+brief-status,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,31197,29736,1461,23040,6696,77.48,5,18208,workflow-peers.jsonl
+brief-status,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,22514,21528,986,15360,6168,71.35,4,10723,workflow-peers.jsonl
+brief-status,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,27576,26457,1119,20224,6233,76.44,4,12750,workflow-peers.jsonl
+cell-38703,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7326,6624,702,4352,2272,65.70,3,9412,public-c24.jsonl
+cell-38703,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7975,7361,614,4352,3009,59.12,3,10010,public-c24.jsonl
+cell-38703,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14969,13906,1063,10496,3410,75.48,4,13771,public-peers.jsonl
+cell-38703,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,13473,12400,1073,10496,1904,84.65,3,9073,public-peers.jsonl
+cell-38703,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31157,30284,873,27648,2636,91.30,3,9534,public-peers.jsonl
+cell-38703,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,24008,22639,1369,18432,4207,81.42,3,13388,public-peers.jsonl
+cell-38703,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21512,20711,801,14848,5863,71.69,4,12351,public-peers.jsonl
+cell-38703,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,16490,15571,919,13952,1619,89.60,3,22168,public-peers.jsonl
+cell-38703,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19544,18763,781,13952,4811,74.36,3,7825,public-peers.jsonl
+cell-41575,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6385,5879,506,3328,2551,56.61,3,6464,public-c24.jsonl
+cell-41575,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6933,6611,322,3840,2771,58.09,3,6834,public-c24.jsonl
+cell-41575,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,17644,17210,434,13568,3642,78.84,5,12879,public-peers.jsonl
+cell-41575,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11662,11306,356,7424,3882,65.66,3,10439,public-peers.jsonl
+cell-41575,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30294,29783,511,27136,2647,91.11,3,12198,public-peers.jsonl
+cell-41575,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22533,22024,509,18176,3848,82.53,3,10920,public-peers.jsonl
+cell-41575,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20260,19839,421,14592,5247,73.55,4,10774,public-peers.jsonl
+cell-41575,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14878,14554,324,13568,986,93.23,3,8945,public-peers.jsonl
+cell-41575,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18242,17924,318,13056,4868,72.84,3,8338,public-peers.jsonl
+cell-41978,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,15345,11462,3883,8192,3270,71.47,3,17244,public-c24.jsonl
+cell-41978,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,12234,10240,1994,5376,4864,52.50,3,10657,public-c24.jsonl
+cell-41978,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,0,budget,pass,,70019,63551,6468,51200,12351,80.57,8,43224,public-peers.jsonl
+cell-41978,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,27675,25397,2278,22528,2869,88.70,5,20200,public-peers.jsonl
+cell-41978,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,37960,34659,3301,28160,6499,81.25,3,18122,public-peers.jsonl
+cell-41978,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,0,budget,missing,,70958,65433,5525,57472,7961,87.83,7,37813,public-peers.jsonl
+cell-41978,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,0,budget,pass,,66320,61770,4550,51456,10314,83.30,6,41133,public-peers.jsonl
+cell-41978,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,21032,18615,2417,12544,6071,67.39,3,15475,public-peers.jsonl
+cell-41978,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,33177,30844,2333,14336,16508,46.48,4,16196,public-peers.jsonl
+cell-43406,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6722,6065,657,3584,2481,59.09,3,7957,public-c24.jsonl
+cell-43406,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,0,ok,value,,11917,10572,1345,6656,3916,62.96,4,13288,public-c24.jsonl
+cell-43406,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13982,13387,595,10496,2891,78.40,4,9467,public-peers.jsonl
+cell-43406,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,0,ok,value,,12045,11493,552,10240,1253,89.10,3,8548,public-peers.jsonl
+cell-43406,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31300,30270,1030,27392,2878,90.49,3,11399,public-peers.jsonl
+cell-43406,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,0,ok,value,,22686,22200,486,18432,3768,83.03,3,6667,public-peers.jsonl
+cell-43406,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,0,ok,value,,21104,20332,772,15104,5228,74.29,4,12309,public-peers.jsonl
+cell-43406,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,0,ok,value,,15726,14954,772,13568,1386,90.73,3,8642,public-peers.jsonl
+cell-43406,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,0,ok,value,,18470,18044,426,11776,6268,65.26,3,7662,public-peers.jsonl
+cell-48745,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7023,6423,600,5248,1175,81.71,3,9202,public-c24.jsonl
+cell-48745,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7332,6944,388,4864,2080,70.05,3,7100,public-c24.jsonl
+cell-48745,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,18864,17794,1070,14592,3202,82.01,5,11201,public-peers.jsonl
+cell-48745,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,16104,15524,580,14080,1444,90.70,4,13065,public-peers.jsonl
+cell-48745,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31898,30893,1005,24832,6061,80.38,3,9676,public-peers.jsonl
+cell-48745,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22979,22413,566,18432,3981,82.24,3,7511,public-peers.jsonl
+cell-48745,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20717,20184,533,14848,5336,73.56,4,11730,public-peers.jsonl
+cell-48745,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15144,14781,363,13824,957,93.53,3,6561,public-peers.jsonl
+cell-48745,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18648,18213,435,13056,5157,71.69,3,6493,public-peers.jsonl
+cell-49945,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6392,6025,367,3328,2697,55.24,3,5679,public-c24.jsonl
+cell-49945,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6914,6676,238,4096,2580,61.35,3,6492,public-c24.jsonl
+cell-49945,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,18375,17722,653,11776,5946,66.45,5,15014,public-peers.jsonl
+cell-49945,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11693,11381,312,7168,4213,62.98,3,9100,public-peers.jsonl
+cell-49945,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,40952,40351,601,37760,2591,93.58,4,9414,public-peers.jsonl
+cell-49945,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22520,22227,293,14592,7635,65.65,3,6674,public-peers.jsonl
+cell-49945,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20308,19932,376,14336,5596,71.92,4,13291,public-peers.jsonl
+cell-49945,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14871,14589,282,13824,765,94.76,3,7405,public-peers.jsonl
+cell-49945,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18163,17915,248,13056,4859,72.88,3,7889,public-peers.jsonl
+cell-59055,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7536,6607,929,5888,719,89.12,3,11461,public-c24.jsonl
+cell-59055,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9441,9025,416,6656,2369,73.75,4,9612,public-c24.jsonl
+cell-59055,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14045,13304,741,10240,3064,76.97,4,9882,public-peers.jsonl
+cell-59055,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15720,15283,437,14080,1203,92.13,4,9473,public-peers.jsonl
+cell-59055,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30890,30133,757,27392,2741,90.90,3,12924,public-peers.jsonl
+cell-59055,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22958,22190,768,11008,11182,49.61,3,10066,public-peers.jsonl
+cell-59055,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,28249,27023,1226,21248,5775,78.63,5,16104,public-peers.jsonl
+cell-59055,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15181,14754,427,13824,930,93.70,3,6426,public-peers.jsonl
+cell-59055,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18365,18017,348,11520,6497,63.94,3,6697,public-peers.jsonl
+cell-59511,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6182,5762,420,4608,1154,79.97,3,5249,public-c24.jsonl
+cell-59511,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6906,6604,302,4608,1996,69.78,3,6097,public-c24.jsonl
+cell-59511,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13898,13263,635,10368,2895,78.17,4,8780,public-peers.jsonl
+cell-59511,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,12412,11794,618,10496,1298,88.99,3,8020,public-peers.jsonl
+cell-59511,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30958,30176,782,27392,2784,90.77,3,11741,public-peers.jsonl
+cell-59511,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22750,22025,725,18176,3849,82.52,3,8524,public-peers.jsonl
+cell-59511,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,30120,28460,1660,22528,5932,79.16,5,20445,public-peers.jsonl
+cell-59511,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14960,14582,378,9472,5110,64.96,3,7718,public-peers.jsonl
+cell-59511,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18290,17923,367,13056,4867,72.84,3,7463,public-peers.jsonl
+check-allocation,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6743,6172,571,4864,1308,78.81,3,6074,holdout-c24.jsonl
+check-allocation,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9532,9010,522,6144,2866,68.19,4,9848,holdout-c24.jsonl
+check-allocation,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14237,13572,665,10496,3076,77.34,4,11631,holdout-peers.jsonl
+check-allocation,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15859,15292,567,14080,1212,92.07,4,13342,holdout-peers.jsonl
+check-allocation,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,40936,40259,677,37376,2883,92.84,4,8792,holdout-peers.jsonl
+check-allocation,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22813,22299,514,14592,7707,65.44,3,8596,holdout-peers.jsonl
+check-allocation,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,27068,26576,492,20992,5584,78.99,5,15777,holdout-peers.jsonl
+check-allocation,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15301,14738,563,9472,5266,64.27,3,8002,holdout-peers.jsonl
+check-allocation,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18592,18039,553,13056,4983,72.38,3,7266,holdout-peers.jsonl
+check-amendment,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,11008,9921,1087,8064,1857,81.28,4,10230,holdout-c24.jsonl
+check-amendment,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,10936,10195,741,7424,2771,72.82,4,10059,holdout-c24.jsonl
+check-amendment,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14148,13547,601,10240,3307,75.59,4,11497,holdout-peers.jsonl
+check-amendment,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,13060,12101,959,10752,1349,88.85,3,9736,holdout-peers.jsonl
+check-amendment,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,42162,41272,890,37888,3384,91.80,4,15629,holdout-peers.jsonl
+check-amendment,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23365,22763,602,18432,4331,80.97,3,7110,holdout-peers.jsonl
+check-amendment,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,28730,27658,1072,21504,6154,77.75,5,12468,holdout-peers.jsonl
+check-amendment,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15588,14991,597,10752,4239,71.72,3,8339,holdout-peers.jsonl
+check-amendment,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,26090,25339,751,19456,5883,76.78,4,10874,holdout-peers.jsonl
+check-coverage,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7176,6404,772,5120,1284,79.95,3,12944,holdout-c24.jsonl
+check-coverage,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7848,7166,682,4608,2558,64.30,3,8509,holdout-c24.jsonl
+check-coverage,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,18724,17898,826,14080,3818,78.67,5,11212,holdout-peers.jsonl
+check-coverage,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,16226,15521,705,11008,4513,70.92,4,9885,holdout-peers.jsonl
+check-coverage,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,32420,31097,1323,28672,2425,92.20,3,12045,holdout-peers.jsonl
+check-coverage,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23126,22365,761,14592,7773,65.24,3,8799,holdout-peers.jsonl
+check-coverage,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,27668,26921,747,21248,5673,78.93,5,14986,holdout-peers.jsonl
+check-coverage,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15570,14940,630,9472,5468,63.40,3,7226,holdout-peers.jsonl
+check-coverage,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19218,18471,747,13056,5415,70.68,3,8332,holdout-peers.jsonl
+check-expiry,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7382,6608,774,5120,1488,77.48,3,11484,holdout-c24.jsonl
+check-expiry,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7743,7163,580,2048,5115,28.59,3,6967,holdout-c24.jsonl
+check-expiry,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14571,13805,766,10496,3309,76.03,4,9352,holdout-peers.jsonl
+check-expiry,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,17157,16120,1037,8448,7672,52.41,4,13355,holdout-peers.jsonl
+check-expiry,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30920,30162,758,27392,2770,90.82,3,8001,holdout-peers.jsonl
+check-expiry,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23085,22441,644,18560,3881,82.71,3,7119,holdout-peers.jsonl
+check-expiry,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21910,20795,1115,14848,5947,71.40,4,12602,holdout-peers.jsonl
+check-expiry,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15922,15189,733,13824,1365,91.01,3,7144,holdout-peers.jsonl
+check-expiry,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19198,18552,646,13440,5112,72.45,3,8961,holdout-peers.jsonl
+check-merge,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7581,6656,925,5120,1536,76.92,3,9762,holdout-c24.jsonl
+check-merge,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9706,9179,527,6912,2267,75.30,4,8303,holdout-c24.jsonl
+check-merge,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14798,13644,1154,10240,3404,75.05,4,15501,holdout-peers.jsonl
+check-merge,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,16726,15792,934,14336,1456,90.78,4,14984,holdout-peers.jsonl
+check-merge,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30957,30203,754,27392,2811,90.69,3,8267,holdout-peers.jsonl
+check-merge,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22961,22382,579,14592,7790,65.20,3,7871,holdout-peers.jsonl
+check-merge,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21179,20102,1077,14336,5766,71.32,3,12346,holdout-peers.jsonl
+check-merge,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15422,14878,544,9472,5406,63.66,3,7902,holdout-peers.jsonl
+check-merge,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18796,18298,498,13440,4858,73.45,3,7200,holdout-peers.jsonl
+check-rounding,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7484,6463,1021,3584,2879,55.45,3,10108,holdout-c24.jsonl
+check-rounding,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7310,6856,454,4352,2504,63.48,3,7405,holdout-c24.jsonl
+check-rounding,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14426,13509,917,10240,3269,75.80,4,16117,holdout-peers.jsonl
+check-rounding,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,12378,11776,602,10496,1280,89.13,3,9374,holdout-peers.jsonl
+check-rounding,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,42526,41422,1104,37888,3534,91.47,4,9829,holdout-peers.jsonl
+check-rounding,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23105,22256,849,14592,7664,65.56,3,8942,holdout-peers.jsonl
+check-rounding,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21439,20599,840,14848,5751,72.08,4,13523,holdout-peers.jsonl
+check-rounding,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15553,14924,629,13824,1100,92.63,3,9137,holdout-peers.jsonl
+check-rounding,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18835,18242,593,11776,6466,64.55,3,9193,holdout-peers.jsonl
+extra-32438,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6237,5855,382,3584,2271,61.21,3,6391,transfer-c24.jsonl
+extra-32438,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6810,6563,247,4608,1955,70.21,3,6188,transfer-c24.jsonl
+extra-32438,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,18501,17442,1059,14720,2722,84.39,5,11303,transfer-peers.jsonl
+extra-32438,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15277,14968,309,13568,1400,90.65,4,8445,transfer-peers.jsonl
+extra-32438,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30054,29579,475,27136,2443,91.74,3,9986,transfer-peers.jsonl
+extra-32438,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22287,22039,248,18176,3863,82.47,3,7116,transfer-peers.jsonl
+extra-32438,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20009,19708,301,14080,5628,71.44,4,11640,transfer-peers.jsonl
+extra-32438,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14808,14498,310,13568,930,93.59,3,8905,transfer-peers.jsonl
+extra-32438,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18089,17812,277,13056,4756,73.30,3,6884,transfer-peers.jsonl
+extra-40809,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6919,6248,671,5120,1128,81.95,3,5958,transfer-c24.jsonl
+extra-40809,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9398,8975,423,6400,2575,71.31,4,13054,transfer-c24.jsonl
+extra-40809,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,18307,17682,625,14336,3346,81.08,5,11785,transfer-peers.jsonl
+extra-40809,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15777,15282,495,11008,4274,72.03,4,9570,transfer-peers.jsonl
+extra-40809,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30870,30205,665,27648,2557,91.53,3,8022,transfer-peers.jsonl
+extra-40809,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,30975,30152,823,25856,4296,85.75,4,10929,transfer-peers.jsonl
+extra-40809,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20805,20106,699,14336,5770,71.30,4,10908,transfer-peers.jsonl
+extra-40809,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15233,14789,444,13824,965,93.47,3,6990,transfer-peers.jsonl
+extra-40809,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18733,18209,524,13056,5153,71.70,3,7656,transfer-peers.jsonl
+extra-57262,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7245,6487,758,5120,1367,78.93,3,7242,transfer-c24.jsonl
+extra-57262,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7520,7139,381,4352,2787,60.96,3,6904,transfer-c24.jsonl
+extra-57262,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14314,13700,614,9984,3716,72.88,4,10657,transfer-peers.jsonl
+extra-57262,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,12562,11928,634,7680,4248,64.39,3,8059,transfer-peers.jsonl
+extra-57262,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30879,30313,566,27648,2665,91.21,3,8581,transfer-peers.jsonl
+extra-57262,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22940,22587,353,18432,4155,81.60,3,12442,transfer-peers.jsonl
+extra-57262,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21445,20740,705,14848,5892,71.59,4,12290,transfer-peers.jsonl
+extra-57262,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15491,15074,417,13824,1250,91.71,3,7277,transfer-peers.jsonl
+extra-57262,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18832,18420,412,13312,5108,72.27,3,7831,transfer-peers.jsonl
+extra-57716,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6206,5866,340,4864,1002,82.92,3,5209,transfer-c24.jsonl
+extra-57716,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6898,6670,228,4608,2062,69.09,3,5046,transfer-c24.jsonl
+extra-57716,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,17707,17218,489,13824,3394,80.29,5,11757,transfer-peers.jsonl
+extra-57716,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11663,11344,319,10240,1104,90.27,3,8010,transfer-peers.jsonl
+extra-57716,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31182,30303,879,20736,9567,68.43,3,10658,transfer-peers.jsonl
+extra-57716,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22394,22152,242,18176,3976,82.05,3,6202,transfer-peers.jsonl
+extra-57716,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,19969,19738,231,14080,5658,71.33,4,11391,transfer-peers.jsonl
+extra-57716,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14795,14546,249,9472,5074,65.12,3,7288,transfer-peers.jsonl
+extra-57716,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18643,18182,461,11520,6662,63.36,3,7555,transfer-peers.jsonl
+extra-58296,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,12174,10362,1812,6400,3962,61.76,3,10472,transfer-c24.jsonl
+extra-58296,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,16830,15096,1734,9728,5368,64.44,4,14626,transfer-c24.jsonl
+extra-58296,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,24182,21864,2318,15616,6248,71.42,5,20265,transfer-peers.jsonl
+extra-58296,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,26587,21889,4698,16384,5505,74.85,4,27704,transfer-peers.jsonl
+extra-58296,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,36784,34247,2537,28416,5831,82.97,3,22838,transfer-peers.jsonl
+extra-58296,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,47507,42122,5385,36608,5514,86.91,5,31819,transfer-peers.jsonl
+extra-58296,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,33374,31040,2334,24064,6976,77.53,5,21992,transfer-peers.jsonl
+extra-58296,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,20778,18579,2199,8960,9619,48.23,3,16300,transfer-peers.jsonl
+extra-58296,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,26743,23324,3419,14336,8988,61.46,3,29904,transfer-peers.jsonl
+extra-59196,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6237,5781,456,3328,2453,57.57,3,6355,transfer-c24.jsonl
+extra-59196,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6834,6597,237,4608,1989,69.85,3,7128,transfer-c24.jsonl
+extra-59196,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14426,12960,1466,9984,2976,77.04,4,13691,transfer-peers.jsonl
+extra-59196,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11885,11430,455,9984,1446,87.35,3,8139,transfer-peers.jsonl
+extra-59196,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,41023,40361,662,33280,7081,82.46,4,10549,transfer-peers.jsonl
+extra-59196,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22352,22034,318,18176,3858,82.49,3,6337,transfer-peers.jsonl
+extra-59196,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,26346,26026,320,14592,11434,56.07,5,12020,transfer-peers.jsonl
+extra-59196,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14715,14465,250,9472,4993,65.48,3,7407,transfer-peers.jsonl
+extra-59196,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,17997,17777,220,13056,4721,73.44,3,6334,transfer-peers.jsonl
+handoff,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7506,6675,831,4352,2323,65.20,3,9383,paired-c24.jsonl
+handoff,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9820,9257,563,6784,2473,73.29,4,11807,paired-c24.jsonl
+handoff,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14746,13809,937,10496,3313,76.01,4,10436,../agent-matrix-26-2026-12-26.jsonl
+handoff,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,16537,15699,838,14080,1619,89.69,4,9353,../agent-matrix-26-2026-12-26.jsonl
+handoff,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,32507,31247,1260,17152,14095,54.89,3,9948,../agent-matrix-26-2026-12-26.jsonl
+handoff,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23050,22512,538,18432,4080,81.88,3,7030,../agent-matrix-26-2026-12-26.jsonl
+handoff,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21001,20504,497,14848,5656,72.42,4,11948,../agent-matrix-26-2026-12-26.jsonl
+handoff,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15508,14997,511,9984,5013,66.57,3,8261,../agent-matrix-26-2026-12-26.jsonl
+handoff,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19719,18812,907,13312,5500,70.76,3,9256,../agent-matrix-26-2026-12-26.jsonl
+he-114,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7213,6539,674,5120,1419,78.30,3,7991,paired-c24.jsonl
+he-114,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7020,6670,350,3840,2830,57.57,3,6531,paired-c24.jsonl
+he-114,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,17803,17358,445,14336,3022,82.59,5,10966,../agent-matrix-26-2026-12-26.jsonl
+he-114,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,17104,16004,1100,12288,3716,76.78,4,13838,../agent-matrix-26-2026-12-26.jsonl
+he-114,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31299,30427,872,27392,3035,90.03,3,9751,../agent-matrix-26-2026-12-26.jsonl
+he-114,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,31010,30403,607,25856,4547,85.04,4,9195,../agent-matrix-26-2026-12-26.jsonl
+he-114,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,48442,47522,920,41216,6306,86.73,8,18237,../agent-matrix-26-2026-12-26.jsonl
+he-114,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14804,14493,311,9472,5021,65.36,3,6638,../agent-matrix-26-2026-12-26.jsonl
+he-114,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18204,17903,301,13056,4847,72.93,3,9108,../agent-matrix-26-2026-12-26.jsonl
+he-119,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7108,6424,684,3328,3096,51.81,3,8414,paired-c24.jsonl
+he-119,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6933,6670,263,4608,2062,69.09,3,5988,paired-c24.jsonl
+he-119,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13605,13267,338,10240,3027,77.18,4,9158,../agent-matrix-26-2026-12-26.jsonl
+he-119,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,12127,11611,516,9984,1627,85.99,3,12006,../agent-matrix-26-2026-12-26.jsonl
+he-119,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,41058,40197,861,37120,3077,92.35,4,8279,../agent-matrix-26-2026-12-26.jsonl
+he-119,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22950,22547,403,14592,7955,64.72,3,5628,../agent-matrix-26-2026-12-26.jsonl
+he-119,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20830,20224,606,14848,5376,73.42,4,12332,../agent-matrix-26-2026-12-26.jsonl
+he-119,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15153,14717,436,9728,4989,66.10,3,9340,../agent-matrix-26-2026-12-26.jsonl
+he-119,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18621,18159,462,11520,6639,63.44,3,11740,../agent-matrix-26-2026-12-26.jsonl
+he-145,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,25306,21628,3678,15104,6524,69.84,5,30666,paired-c24.jsonl
+he-145,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,0,ok,tests,,18750,8419,10331,4352,4067,51.69,3,111778,paired-c24.jsonl
+he-145,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,0,ok,tests,,22938,13747,9191,10240,3507,74.49,4,49531,../agent-matrix-26-2026-12-26.jsonl
+he-145,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,53866,38537,15329,20480,18057,53.14,4,88397,../agent-matrix-26-2026-12-26.jsonl
+he-145,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,0,ok,tests,,40013,34616,5397,27136,7480,78.39,3,30279,../agent-matrix-26-2026-12-26.jsonl
+he-145,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,0,timeout,tests,,69629,36799,32830,33024,3775,89.74,5,180025,../agent-matrix-26-2026-12-26.jsonl
+he-145,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,0,ok,tests,,21987,13394,8593,8704,4690,64.98,3,52087,../agent-matrix-26-2026-12-26.jsonl
+he-145,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,36042,23449,12593,18176,5273,77.51,4,83657,../agent-matrix-26-2026-12-26.jsonl
+he-145,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,29248,23425,5823,18688,4737,79.78,3,39270,../agent-matrix-26-2026-12-26.jsonl
+he-156,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7093,6439,654,4864,1575,75.54,3,12242,paired-c24.jsonl
+he-156,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6993,6649,344,4352,2297,65.45,3,6524,paired-c24.jsonl
+he-156,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13580,13152,428,9984,3168,75.91,4,7908,../agent-matrix-26-2026-12-26.jsonl
+he-156,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11747,11350,397,10368,982,91.35,3,6098,../agent-matrix-26-2026-12-26.jsonl
+he-156,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30708,30032,676,27648,2384,92.06,3,7812,../agent-matrix-26-2026-12-26.jsonl
+he-156,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22923,22501,422,18176,4325,80.78,3,7604,../agent-matrix-26-2026-12-26.jsonl
+he-156,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,26834,26354,480,20992,5362,79.65,5,12052,../agent-matrix-26-2026-12-26.jsonl
+he-156,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15362,14780,582,13568,1212,91.80,3,10429,../agent-matrix-26-2026-12-26.jsonl
+he-156,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18509,18044,465,13056,4988,72.36,3,8162,../agent-matrix-26-2026-12-26.jsonl
+he-80,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7559,6698,861,5376,1322,80.26,3,9755,transfer-c24.jsonl
+he-80,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6950,6666,284,4608,2058,69.13,3,6785,transfer-c24.jsonl
+he-80,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13547,13141,406,9984,3157,75.98,4,9224,transfer-peers.jsonl
+he-80,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11693,11341,352,9984,1357,88.03,3,6385,transfer-peers.jsonl
+he-80,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30542,29930,612,27392,2538,91.52,3,6572,transfer-peers.jsonl
+he-80,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22640,22332,308,14336,7996,64.19,3,6214,transfer-peers.jsonl
+he-80,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20251,19869,382,14848,5021,74.73,4,12489,transfer-peers.jsonl
+he-80,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14829,14541,288,13568,973,93.31,3,5727,transfer-peers.jsonl
+he-80,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18411,18050,361,13312,4738,73.75,3,7367,transfer-peers.jsonl
+he-81,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8466,7450,1016,5888,1562,79.03,3,10948,transfer-c24.jsonl
+he-81,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,8297,7417,880,4608,2809,62.13,3,9382,transfer-c24.jsonl
+he-81,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14632,13861,771,10496,3365,75.72,4,33723,transfer-peers.jsonl
+he-81,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,16511,13921,2590,9856,4065,70.80,3,17816,transfer-peers.jsonl
+he-81,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,32220,30875,1345,27648,3227,89.55,3,11674,transfer-peers.jsonl
+he-81,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23950,23119,831,18432,4687,79.73,3,8518,transfer-peers.jsonl
+he-81,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21204,20472,732,14336,6136,70.03,4,11685,transfer-peers.jsonl
+he-81,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,16361,15300,1061,9472,5828,61.91,3,9071,transfer-peers.jsonl
+he-81,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,20499,19151,1348,11520,7631,60.15,3,11527,transfer-peers.jsonl
+he-82,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7112,6519,593,5120,1399,78.54,3,7758,transfer-c24.jsonl
+he-82,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6686,6459,227,4480,1979,69.36,3,7845,transfer-c24.jsonl
+he-82,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13630,13205,425,7680,5525,58.16,4,10613,transfer-peers.jsonl
+he-82,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11798,11378,420,10240,1138,90.00,3,9289,transfer-peers.jsonl
+he-82,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30901,30150,751,24064,6086,79.81,3,9105,transfer-peers.jsonl
+he-82,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22604,22262,342,14336,7926,64.40,3,7141,transfer-peers.jsonl
+he-82,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,19106,18840,266,14080,4760,74.73,3,12807,transfer-peers.jsonl
+he-82,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14737,14432,305,9472,4960,65.63,3,7433,transfer-peers.jsonl
+he-82,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18153,17837,316,7168,10669,40.19,3,7871,transfer-peers.jsonl
+he-83,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6655,5982,673,4992,990,83.45,3,29525,transfer-c24.jsonl
+he-83,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7621,6906,715,4352,2554,63.02,3,7973,transfer-c24.jsonl
+he-83,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,0,ok,tests,,18052,17408,644,14080,3328,80.88,5,11506,transfer-peers.jsonl
+he-83,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,12550,11728,822,10240,1488,87.31,3,11299,transfer-peers.jsonl
+he-83,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30547,29845,702,27136,2709,90.92,3,8508,transfer-peers.jsonl
+he-83,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22991,22183,808,18176,4007,81.94,3,10749,transfer-peers.jsonl
+he-83,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,27471,26618,853,19456,7162,73.09,5,15984,transfer-peers.jsonl
+he-83,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15165,14631,534,9216,5415,62.99,3,7543,transfer-peers.jsonl
+he-83,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18836,18065,771,11520,6545,63.77,3,8996,transfer-peers.jsonl
+he-84,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7237,6484,753,5376,1108,82.91,3,10145,transfer-c24.jsonl
+he-84,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9869,9493,376,6144,3349,64.72,4,7328,transfer-c24.jsonl
+he-84,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13499,13143,356,10240,2903,77.91,4,11895,transfer-peers.jsonl
+he-84,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11864,11430,434,9984,1446,87.35,3,14256,transfer-peers.jsonl
+he-84,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30153,29652,501,27136,2516,91.51,3,7584,transfer-peers.jsonl
+he-84,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22701,22306,395,14336,7970,64.27,3,6412,transfer-peers.jsonl
+he-84,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,26133,25720,413,18944,6776,73.65,4,12718,transfer-peers.jsonl
+he-84,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14928,14599,329,9344,5255,64.00,3,5324,transfer-peers.jsonl
+he-84,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18363,18043,320,13056,4987,72.36,3,9019,transfer-peers.jsonl
+he-85,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6634,5928,706,4608,1320,77.73,3,10367,transfer-c24.jsonl
+he-85,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6974,6645,329,4352,2293,65.49,3,7019,transfer-c24.jsonl
+he-85,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13446,13019,427,9984,3035,76.69,4,9884,transfer-peers.jsonl
+he-85,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11565,11200,365,7168,4032,64.00,3,8344,transfer-peers.jsonl
+he-85,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30090,29583,507,25984,3599,87.83,3,10619,transfer-peers.jsonl
+he-85,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22444,22140,304,14336,7804,64.75,3,6838,transfer-peers.jsonl
+he-85,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,19994,19648,346,12544,7104,63.84,4,13210,transfer-peers.jsonl
+he-85,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14813,14482,331,13568,914,93.69,3,6886,transfer-peers.jsonl
+he-85,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18026,17768,258,13056,4712,73.48,3,7984,transfer-peers.jsonl
+he-86,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,16078,14651,1427,8192,6459,55.91,5,16418,holdout-c24.jsonl
+he-86,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9899,9495,404,7424,2071,78.19,4,9400,holdout-c24.jsonl
+he-86,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,17860,17435,425,14080,3355,80.76,5,9198,holdout-peers.jsonl
+he-86,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11902,11462,440,7936,3526,69.24,3,6201,holdout-peers.jsonl
+he-86,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31236,30433,803,20224,10209,66.45,3,8642,holdout-peers.jsonl
+he-86,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23051,22461,590,14592,7869,64.97,3,12391,holdout-peers.jsonl
+he-86,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20480,19996,484,14848,5148,74.25,4,12173,holdout-peers.jsonl
+he-86,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15143,14713,430,13696,1017,93.09,3,6806,holdout-peers.jsonl
+he-86,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18368,18030,338,11776,6254,65.31,3,7513,holdout-peers.jsonl
+he-87,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8353,7282,1071,5120,2162,70.31,3,16992,holdout-c24.jsonl
+he-87,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7225,6924,301,4608,2316,66.55,3,7524,holdout-c24.jsonl
+he-87,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14041,13627,414,10240,3387,75.14,4,9203,holdout-peers.jsonl
+he-87,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15982,15502,480,11008,4494,71.01,4,9996,holdout-peers.jsonl
+he-87,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30758,30192,566,27648,2544,91.57,3,7444,holdout-peers.jsonl
+he-87,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23442,22973,469,14592,8381,63.52,3,6169,holdout-peers.jsonl
+he-87,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20502,20126,376,15232,4894,75.68,4,24233,holdout-peers.jsonl
+he-87,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15174,14854,320,13824,1030,93.07,3,22445,holdout-peers.jsonl
+he-87,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18706,18270,436,11776,6494,64.46,3,7276,holdout-peers.jsonl
+he-88,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,20786,19441,1345,16128,3313,82.96,6,18798,holdout-c24.jsonl
+he-88,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7170,6818,352,4352,2466,63.83,3,7993,holdout-c24.jsonl
+he-88,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13861,13362,499,9984,3378,74.72,4,9029,holdout-peers.jsonl
+he-88,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15843,15389,454,14080,1309,91.49,4,9970,holdout-peers.jsonl
+he-88,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30429,29892,537,27136,2756,90.78,3,10922,holdout-peers.jsonl
+he-88,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,31679,31103,576,26368,4735,84.78,4,9333,holdout-peers.jsonl
+he-88,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20753,20303,450,14848,5455,73.13,4,12157,holdout-peers.jsonl
+he-88,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15151,14780,371,13824,956,93.53,3,6026,holdout-peers.jsonl
+he-88,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18530,18195,335,13056,5139,71.76,3,6524,holdout-peers.jsonl
+launcher,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6509,5929,580,3584,2345,60.45,3,8948,paired-c24.jsonl
+launcher,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9532,9107,425,6656,2451,73.09,4,8602,paired-c24.jsonl
+launcher,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,18369,17832,537,14336,3496,80.39,5,9686,../agent-matrix-26-2026-12-26.jsonl
+launcher,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,16540,15820,720,11264,4556,71.20,4,9545,../agent-matrix-26-2026-12-26.jsonl
+launcher,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30346,29797,549,27392,2405,91.93,3,7874,../agent-matrix-26-2026-12-26.jsonl
+launcher,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22419,22156,263,14336,7820,64.70,3,8833,../agent-matrix-26-2026-12-26.jsonl
+launcher,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,27154,26682,472,21248,5434,79.63,5,11929,../agent-matrix-26-2026-12-26.jsonl
+launcher,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,19908,19534,374,14080,5454,72.08,4,14043,../agent-matrix-26-2026-12-26.jsonl
+launcher,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18349,17869,480,11520,6349,64.47,3,8179,../agent-matrix-26-2026-12-26.jsonl
+ledger,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,19473,14383,5090,6912,7471,48.06,3,21284,paired-c24.jsonl
+ledger,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,13975,10991,2984,5376,5615,48.91,3,16703,paired-c24.jsonl
+ledger,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,30778,25081,5697,15616,9465,62.26,5,33033,../agent-matrix-26-2026-12-26.jsonl
+ledger,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,28739,22799,5940,15104,7695,66.25,4,26133,../agent-matrix-26-2026-12-26.jsonl
+ledger,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,51865,48501,3364,41984,6517,86.56,4,19077,../agent-matrix-26-2026-12-26.jsonl
+ledger,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,0,budget,value,,62829,50590,12239,44800,5790,88.56,6,92902,../agent-matrix-26-2026-12-26.jsonl
+ledger,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,35498,32062,3436,22784,9278,71.06,5,24224,../agent-matrix-26-2026-12-26.jsonl
+ledger,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,22622,19306,3316,13312,5994,68.95,3,17804,../agent-matrix-26-2026-12-26.jsonl
+ledger,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,26912,23328,3584,14336,8992,61.45,3,17270,../agent-matrix-26-2026-12-26.jsonl
+mbpp-11,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8577,7892,685,6656,1236,84.34,4,8338,paired-c24.jsonl
+mbpp-11,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6974,6571,403,4352,2219,66.23,3,6603,paired-c24.jsonl
+mbpp-11,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13743,13141,602,9984,3157,75.98,4,9927,../agent-matrix-26-2026-12-26.jsonl
+mbpp-11,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,13602,12223,1379,9984,2239,81.68,3,10961,../agent-matrix-26-2026-12-26.jsonl
+mbpp-11,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,41785,40617,1168,34304,6313,84.46,4,12278,../agent-matrix-26-2026-12-26.jsonl
+mbpp-11,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22921,22224,697,18176,4048,81.79,3,7816,../agent-matrix-26-2026-12-26.jsonl
+mbpp-11,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20621,20054,567,14848,5206,74.04,4,11864,../agent-matrix-26-2026-12-26.jsonl
+mbpp-11,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15136,14611,525,13568,1043,92.86,3,8386,../agent-matrix-26-2026-12-26.jsonl
+mbpp-11,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18838,18149,689,12800,5349,70.53,3,9406,../agent-matrix-26-2026-12-26.jsonl
+mbpp-12,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8559,8028,531,5376,2652,66.97,4,8953,paired-c24.jsonl
+mbpp-12,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6788,6481,307,4352,2129,67.15,3,7761,paired-c24.jsonl
+mbpp-12,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,17480,17158,322,14208,2950,82.81,5,7988,../agent-matrix-26-2026-12-26.jsonl
+mbpp-12,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11696,11290,406,9984,1306,88.43,3,7453,../agent-matrix-26-2026-12-26.jsonl
+mbpp-12,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30080,29581,499,27136,2445,91.73,3,5793,../agent-matrix-26-2026-12-26.jsonl
+mbpp-12,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22573,22094,479,14336,7758,64.89,3,6617,../agent-matrix-26-2026-12-26.jsonl
+mbpp-12,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,19645,19435,210,14720,4715,75.74,4,10652,../agent-matrix-26-2026-12-26.jsonl
+mbpp-12,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14740,14417,323,13824,593,95.89,3,4942,../agent-matrix-26-2026-12-26.jsonl
+mbpp-12,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18184,17849,335,13184,4665,73.86,3,31715,../agent-matrix-26-2026-12-26.jsonl
+mbpp-14,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6627,6075,552,3328,2747,54.78,3,6876,paired-c24.jsonl
+mbpp-14,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7068,6674,394,4864,1810,72.88,3,6365,paired-c24.jsonl
+mbpp-14,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13568,12985,583,10112,2873,77.87,4,8713,../agent-matrix-26-2026-12-26.jsonl
+mbpp-14,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15785,15195,590,13568,1627,89.29,4,8792,../agent-matrix-26-2026-12-26.jsonl
+mbpp-14,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30188,29639,549,27136,2503,91.56,3,6111,../agent-matrix-26-2026-12-26.jsonl
+mbpp-14,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22390,22082,308,14336,7746,64.92,3,6345,../agent-matrix-26-2026-12-26.jsonl
+mbpp-14,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,19980,19527,453,14592,4935,74.73,4,11216,../agent-matrix-26-2026-12-26.jsonl
+mbpp-14,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14819,14453,366,9472,4981,65.54,3,7320,../agent-matrix-26-2026-12-26.jsonl
+mbpp-14,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,17902,17689,213,11264,6425,63.68,3,6127,../agent-matrix-26-2026-12-26.jsonl
+mbpp-16,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8583,7055,1528,4864,2191,68.94,3,11528,paired-c24.jsonl
+mbpp-16,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,0,ok,tests,,8559,7374,1185,4480,2894,60.75,3,13116,paired-c24.jsonl
+mbpp-16,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,19673,18279,1394,14848,3431,81.23,5,17195,../agent-matrix-26-2026-12-26.jsonl
+mbpp-16,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,17480,16000,1480,13568,2432,84.80,4,14031,../agent-matrix-26-2026-12-26.jsonl
+mbpp-16,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,34445,31872,2573,29440,2432,92.37,3,19856,../agent-matrix-26-2026-12-26.jsonl
+mbpp-16,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,0,ok,tests,,31996,30102,1894,25600,4502,85.04,4,13879,../agent-matrix-26-2026-12-26.jsonl
+mbpp-16,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,0,ok,tests,,33750,30078,3672,21504,8574,71.49,5,33091,../agent-matrix-26-2026-12-26.jsonl
+mbpp-16,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15866,14987,879,14336,651,95.66,3,9970,../agent-matrix-26-2026-12-26.jsonl
+mbpp-16,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,39097,27127,11970,22016,5111,81.16,4,78426,../agent-matrix-26-2026-12-26.jsonl
+mbpp-17,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6534,6066,468,3328,2738,54.86,3,6974,paired-c24.jsonl
+mbpp-17,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6534,6364,170,4480,1884,70.40,3,5540,paired-c24.jsonl
+mbpp-17,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13064,12795,269,9728,3067,76.03,4,9052,../agent-matrix-26-2026-12-26.jsonl
+mbpp-17,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15124,14830,294,13568,1262,91.49,4,8272,../agent-matrix-26-2026-12-26.jsonl
+mbpp-17,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,29700,29351,349,27136,2215,92.45,3,5426,../agent-matrix-26-2026-12-26.jsonl
+mbpp-17,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22353,22075,278,18176,3899,82.34,3,6660,../agent-matrix-26-2026-12-26.jsonl
+mbpp-17,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,26121,25849,272,20736,5113,80.22,5,11929,../agent-matrix-26-2026-12-26.jsonl
+mbpp-17,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14588,14340,248,13568,772,94.62,3,6638,../agent-matrix-26-2026-12-26.jsonl
+mbpp-17,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,17796,17645,151,12800,4845,72.54,3,5272,../agent-matrix-26-2026-12-26.jsonl
+mbpp-18,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6322,5891,431,3584,2307,60.84,3,7273,paired-c24.jsonl
+mbpp-18,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6821,6523,298,4352,2171,66.72,3,7047,paired-c24.jsonl
+mbpp-18,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13280,12878,402,9984,2894,77.53,4,7959,../agent-matrix-26-2026-12-26.jsonl
+mbpp-18,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11469,11169,300,9984,1185,89.39,3,6086,../agent-matrix-26-2026-12-26.jsonl
+mbpp-18,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30315,29723,592,27136,2587,91.30,3,6834,../agent-matrix-26-2026-12-26.jsonl
+mbpp-18,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22514,22114,400,18176,3938,82.19,3,6039,../agent-matrix-26-2026-12-26.jsonl
+mbpp-18,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,19921,19475,446,14592,4883,74.93,4,11637,../agent-matrix-26-2026-12-26.jsonl
+mbpp-18,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14727,14415,312,9472,4943,65.71,3,6183,../agent-matrix-26-2026-12-26.jsonl
+mbpp-18,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18131,17810,321,13056,4754,73.31,3,6476,../agent-matrix-26-2026-12-26.jsonl
+mbpp-19,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6196,5745,451,3328,2417,57.93,3,7169,transfer-c24.jsonl
+mbpp-19,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6919,6555,364,4480,2075,68.34,3,7759,transfer-c24.jsonl
+mbpp-19,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,17859,17368,491,14080,3288,81.07,5,12343,transfer-peers.jsonl
+mbpp-19,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11922,11409,513,7040,4369,61.71,3,7886,transfer-peers.jsonl
+mbpp-19,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30409,29799,610,23552,6247,79.04,3,8655,transfer-peers.jsonl
+mbpp-19,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22479,22141,338,14336,7805,64.75,3,7677,transfer-peers.jsonl
+mbpp-19,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20231,19863,368,14592,5271,73.46,4,15135,transfer-peers.jsonl
+mbpp-19,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14661,14377,284,13568,809,94.37,3,7311,transfer-peers.jsonl
+mbpp-19,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18133,17823,310,12800,5023,71.82,3,11269,transfer-peers.jsonl
+mbpp-20,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,9513,8389,1124,6912,1477,82.39,4,10698,transfer-c24.jsonl
+mbpp-20,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7544,6829,715,4480,2349,65.60,3,7704,transfer-c24.jsonl
+mbpp-20,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14345,13457,888,10496,2961,78.00,4,12487,transfer-peers.jsonl
+mbpp-20,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,0,ok,tests,,12843,11816,1027,9984,1832,84.50,3,14179,transfer-peers.jsonl
+mbpp-20,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,34235,31724,2511,23808,7916,75.05,3,15693,transfer-peers.jsonl
+mbpp-20,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22709,22173,536,18176,3997,81.97,3,7252,transfer-peers.jsonl
+mbpp-20,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,22230,20696,1534,15872,4824,76.69,4,18601,transfer-peers.jsonl
+mbpp-20,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15167,14603,564,13824,779,94.67,3,8926,transfer-peers.jsonl
+mbpp-20,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18920,18160,760,13184,4976,72.60,3,7983,transfer-peers.jsonl
+mbpp-56,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,9244,7135,2109,3328,3807,46.64,3,18403,transfer-c24.jsonl
+mbpp-56,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,8126,7181,945,5120,2061,71.30,3,11464,transfer-c24.jsonl
+mbpp-56,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13638,13021,617,9728,3293,74.71,4,12023,transfer-peers.jsonl
+mbpp-56,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,13017,11961,1056,9984,1977,83.47,3,11908,transfer-peers.jsonl
+mbpp-56,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,53254,51872,1382,48128,3744,92.78,5,20034,transfer-peers.jsonl
+mbpp-56,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23246,22142,1104,14336,7806,64.75,3,11567,transfer-peers.jsonl
+mbpp-56,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,28710,27232,1478,21248,5984,78.03,5,19989,transfer-peers.jsonl
+mbpp-56,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15921,15000,921,13568,1432,90.45,3,10928,transfer-peers.jsonl
+mbpp-56,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19516,18455,1061,11264,7191,61.03,3,11659,transfer-peers.jsonl
+mbpp-57,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,10657,9196,1461,6656,2540,72.38,4,17012,transfer-c24.jsonl
+mbpp-57,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,11752,11186,566,8704,2482,77.81,5,10728,transfer-c24.jsonl
+mbpp-57,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14316,13294,1022,9984,3310,75.10,4,22269,transfer-peers.jsonl
+mbpp-57,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,12830,11826,1004,7168,4658,60.61,3,18904,transfer-peers.jsonl
+mbpp-57,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,42572,41041,1531,31488,9553,76.72,4,15825,transfer-peers.jsonl
+mbpp-57,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23467,22163,1304,11008,11155,49.67,3,12698,transfer-peers.jsonl
+mbpp-57,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21788,20341,1447,14080,6261,69.22,4,16897,transfer-peers.jsonl
+mbpp-57,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,22828,21071,1757,18688,2383,88.69,4,14973,transfer-peers.jsonl
+mbpp-57,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,0,ok,tests,,18471,17981,490,13184,4797,73.32,3,5813,transfer-peers.jsonl
+mbpp-58,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6503,5974,529,4864,1110,81.42,3,9106,transfer-c24.jsonl
+mbpp-58,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9486,8923,563,4608,4315,51.64,4,9640,transfer-c24.jsonl
+mbpp-58,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,17476,17058,418,13568,3490,79.54,5,9818,transfer-peers.jsonl
+mbpp-58,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15850,13381,2469,10240,3141,76.53,3,21743,transfer-peers.jsonl
+mbpp-58,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30606,29835,771,27264,2571,91.38,3,7536,transfer-peers.jsonl
+mbpp-58,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22476,22105,371,18176,3929,82.23,3,8212,transfer-peers.jsonl
+mbpp-58,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20530,19866,664,15104,4762,76.03,4,12095,transfer-peers.jsonl
+mbpp-58,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15597,14844,753,9728,5116,65.53,3,9847,transfer-peers.jsonl
+mbpp-58,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18019,17744,275,12800,4944,72.14,3,6475,transfer-peers.jsonl
+mbpp-59,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6191,5747,444,4864,883,84.64,3,9978,transfer-c24.jsonl
+mbpp-59,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6700,6477,223,4352,2125,67.19,3,5580,transfer-c24.jsonl
+mbpp-59,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13174,12866,308,9984,2882,77.60,4,8185,transfer-peers.jsonl
+mbpp-59,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11440,11108,332,10240,868,92.19,3,6018,transfer-peers.jsonl
+mbpp-59,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,29980,29497,483,27264,2233,92.43,3,6709,transfer-peers.jsonl
+mbpp-59,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22462,22057,405,14336,7721,65.00,3,7860,transfer-peers.jsonl
+mbpp-59,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20171,19853,318,14592,5261,73.50,4,12111,transfer-peers.jsonl
+mbpp-59,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14777,14439,338,13568,871,93.97,3,8605,transfer-peers.jsonl
+mbpp-59,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18038,17764,274,12800,4964,72.06,3,7436,transfer-peers.jsonl
+mbpp-61,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7616,6286,1330,4864,1422,77.38,3,14006,holdout-c24.jsonl
+mbpp-61,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7506,6859,647,4864,1995,70.91,3,9284,holdout-c24.jsonl
+mbpp-61,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,19766,18325,1441,14848,3477,81.03,5,16692,holdout-peers.jsonl
+mbpp-61,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,17042,15705,1337,9472,6233,60.31,4,15593,holdout-peers.jsonl
+mbpp-61,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,32014,30651,1363,28160,2491,91.87,3,12799,holdout-peers.jsonl
+mbpp-61,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23005,22149,856,14336,7813,64.73,3,11530,holdout-peers.jsonl
+mbpp-61,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20920,20093,827,14592,5501,72.62,4,15710,holdout-peers.jsonl
+mbpp-61,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15808,14945,863,9216,5729,61.67,3,10321,holdout-peers.jsonl
+mbpp-61,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18674,18076,598,13312,4764,73.64,3,9657,holdout-peers.jsonl
+mbpp-62,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6521,5954,567,5120,834,85.99,3,22935,holdout-c24.jsonl
+mbpp-62,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6690,6433,257,4352,2081,67.65,3,7742,holdout-c24.jsonl
+mbpp-62,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,17373,17072,301,12800,4272,74.98,5,11493,holdout-peers.jsonl
+mbpp-62,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11881,11387,494,6912,4475,60.70,3,10025,holdout-peers.jsonl
+mbpp-62,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,29977,29587,390,27136,2451,91.72,3,6420,holdout-peers.jsonl
+mbpp-62,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22428,22054,374,18176,3878,82.42,3,7462,holdout-peers.jsonl
+mbpp-62,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,26493,26048,445,18176,7872,69.78,5,12214,holdout-peers.jsonl
+mbpp-62,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14535,14306,229,9216,5090,64.42,3,6699,holdout-peers.jsonl
+mbpp-62,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18081,17789,292,12800,4989,71.95,3,5802,holdout-peers.jsonl
+mbpp-63,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,9609,7499,2110,5120,2379,68.28,3,18562,holdout-c24.jsonl
+mbpp-63,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,12822,10648,2174,6656,3992,62.51,4,20380,holdout-c24.jsonl
+mbpp-63,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,20968,19032,1936,14336,4696,75.33,5,20153,holdout-peers.jsonl
+mbpp-63,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,23364,17136,6228,9984,7152,58.26,3,64090,holdout-peers.jsonl
+mbpp-63,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,38023,33743,4280,31488,2255,93.32,3,30437,holdout-peers.jsonl
+mbpp-63,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23300,22141,1159,18176,3965,82.09,3,10475,holdout-peers.jsonl
+mbpp-63,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,28314,26914,1400,21760,5154,80.85,5,18475,holdout-peers.jsonl
+mbpp-63,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,24669,19375,5294,9216,10159,47.57,3,48950,holdout-peers.jsonl
+mbpp-63,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,20227,18846,1381,13184,5662,69.96,3,23032,holdout-peers.jsonl
+project-coverage,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8178,6856,1322,3328,3528,48.54,3,11914,workflow-c24.jsonl
+project-coverage,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7604,6971,633,4608,2363,66.10,3,7932,workflow-c24.jsonl
+project-coverage,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14321,13612,709,7680,5932,56.42,4,10966,workflow-peers.jsonl
+project-coverage,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,13579,12312,1267,9984,2328,81.09,3,18009,workflow-peers.jsonl
+project-coverage,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,35760,32553,3207,27392,5161,84.15,3,20134,workflow-peers.jsonl
+project-coverage,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,25866,22917,2949,18432,4485,80.43,3,23199,workflow-peers.jsonl
+project-coverage,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21629,20592,1037,15104,5488,73.35,4,16535,workflow-peers.jsonl
+project-coverage,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15948,15099,849,14336,763,94.95,3,10965,workflow-peers.jsonl
+project-coverage,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19970,18828,1142,13056,5772,69.34,3,15058,workflow-peers.jsonl
+project-latest,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,9431,7453,1978,5120,2333,68.70,3,14053,workflow-c24.jsonl
+project-latest,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,8352,7366,986,4352,3014,59.08,3,9717,workflow-c24.jsonl
+project-latest,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,15278,14081,1197,10240,3841,72.72,4,11907,workflow-peers.jsonl
+project-latest,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,19862,17914,1948,12032,5882,67.17,4,17702,workflow-peers.jsonl
+project-latest,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,33436,31370,2066,27392,3978,87.32,3,14109,workflow-peers.jsonl
+project-latest,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,24428,22663,1765,14592,8071,64.39,3,15966,workflow-peers.jsonl
+project-latest,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21841,20719,1122,15360,5359,74.13,4,15108,workflow-peers.jsonl
+project-latest,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,16040,15206,834,9472,5734,62.29,3,9224,workflow-peers.jsonl
+project-latest,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,20640,19233,1407,13056,6177,67.88,3,11231,workflow-peers.jsonl
+project-retry,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8865,7129,1736,5120,2009,71.82,3,20398,workflow-c24.jsonl
+project-retry,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9021,7640,1381,5376,2264,70.37,3,13764,workflow-c24.jsonl
+project-retry,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,15233,14059,1174,10240,3819,72.84,4,11027,workflow-peers.jsonl
+project-retry,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,21545,16329,5216,10240,6089,62.71,3,28955,workflow-peers.jsonl
+project-retry,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,44040,42264,1776,39424,2840,93.28,4,18064,workflow-peers.jsonl
+project-retry,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,25892,22687,3205,11264,11423,49.65,3,26023,workflow-peers.jsonl
+project-retry,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,23272,21521,1751,14848,6673,68.99,4,30131,workflow-peers.jsonl
+project-retry,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,16633,15464,1169,13824,1640,89.39,3,9665,workflow-peers.jsonl
+project-retry,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19995,18869,1126,13056,5813,69.19,3,13509,workflow-peers.jsonl
+project-stream,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,15690,10347,5343,7680,2667,74.22,3,37345,workflow-c24.jsonl
+project-stream,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,11267,8745,2522,6912,1833,79.04,3,16707,workflow-c24.jsonl
+project-stream,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,25024,20923,4101,14336,6587,68.52,5,27065,workflow-peers.jsonl
+project-stream,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,20107,15611,4496,10240,5371,65.59,3,42766,workflow-peers.jsonl
+project-stream,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,37154,32790,4364,23808,8982,72.61,3,25423,workflow-peers.jsonl
+project-stream,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,0,budget,pass,,61317,37979,23338,32512,5467,85.61,5,163248,workflow-peers.jsonl
+project-stream,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,33866,29969,3897,22272,7697,74.32,5,34229,workflow-peers.jsonl
+project-stream,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,40943,25982,14961,18688,7294,71.93,4,81485,workflow-peers.jsonl
+project-stream,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,26209,21943,4266,15616,6327,71.17,3,33331,workflow-peers.jsonl
+repair-bucketsort,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7053,6354,699,3584,2770,56.41,3,7624,public-c24.jsonl
+repair-bucketsort,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6771,6591,180,4096,2495,62.15,3,6140,public-c24.jsonl
+repair-bucketsort,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13464,13222,242,10368,2854,78.41,4,8655,public-peers.jsonl
+repair-bucketsort,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11603,11368,235,7168,4200,63.05,3,6716,public-peers.jsonl
+repair-bucketsort,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30266,29779,487,27136,2643,91.12,3,7023,public-peers.jsonl
+repair-bucketsort,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22631,22375,256,18432,3943,82.38,3,6384,public-peers.jsonl
+repair-bucketsort,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20199,19956,243,14848,5108,74.40,4,12462,public-peers.jsonl
+repair-bucketsort,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14798,14575,223,9216,5359,63.23,3,5574,public-peers.jsonl
+repair-bucketsort,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18191,17990,201,13056,4934,72.57,3,6282,public-peers.jsonl
+repair-find_first_in_sorted,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,12876,11583,1293,6400,5183,55.25,4,13288,public-c24.jsonl
+repair-find_first_in_sorted,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9552,7761,1791,4608,3153,59.37,3,24012,public-c24.jsonl
+repair-find_first_in_sorted,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,15032,14083,949,9728,4355,69.08,4,11484,public-peers.jsonl
+repair-find_first_in_sorted,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,0,ok,tests,,12865,11999,866,7936,4063,66.14,3,10442,public-peers.jsonl
+repair-find_first_in_sorted,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,44897,43068,1829,35328,7740,82.03,4,16120,public-peers.jsonl
+repair-find_first_in_sorted,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23444,22681,763,18432,4249,81.27,3,8498,public-peers.jsonl
+repair-find_first_in_sorted,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20587,19762,825,14336,5426,72.54,3,12363,public-peers.jsonl
+repair-find_first_in_sorted,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,29962,28277,1685,25344,2933,89.63,5,25523,public-peers.jsonl
+repair-find_first_in_sorted,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19463,18684,779,13440,5244,71.93,3,12392,public-peers.jsonl
+repair-find_in_sorted,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7684,6848,836,5376,1472,78.50,3,10064,public-c24.jsonl
+repair-find_in_sorted,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6960,6748,212,4352,2396,64.49,3,7005,public-c24.jsonl
+repair-find_in_sorted,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13815,13511,304,10240,3271,75.79,4,9008,public-peers.jsonl
+repair-find_in_sorted,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15724,15366,358,13824,1542,89.96,4,11247,public-peers.jsonl
+repair-find_in_sorted,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31446,30473,973,27776,2697,91.15,3,9031,public-peers.jsonl
+repair-find_in_sorted,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22983,22576,407,14592,7984,64.64,3,7641,public-peers.jsonl
+repair-find_in_sorted,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,27399,26591,808,20992,5599,78.94,5,12336,public-peers.jsonl
+repair-find_in_sorted,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15089,14795,294,13824,971,93.44,3,6917,public-peers.jsonl
+repair-find_in_sorted,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18432,18180,252,5632,12548,30.98,3,7204,public-peers.jsonl
+repair-flatten,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6632,6214,418,3328,2886,53.56,3,7926,public-c24.jsonl
+repair-flatten,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6847,6658,189,4608,2050,69.21,3,7199,public-c24.jsonl
+repair-flatten,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13463,13197,266,9984,3213,75.65,4,8729,public-peers.jsonl
+repair-flatten,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11844,11513,331,7680,3833,66.71,3,6892,public-peers.jsonl
+repair-flatten,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31066,30342,724,27904,2438,91.96,3,10070,public-peers.jsonl
+repair-flatten,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22613,22329,284,14592,7737,65.35,3,7098,public-peers.jsonl
+repair-flatten,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,26527,26222,305,21248,4974,81.03,5,12947,public-peers.jsonl
+repair-flatten,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14873,14613,260,13824,789,94.60,3,6237,public-peers.jsonl
+repair-flatten,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18241,18005,236,13440,4565,74.65,3,7654,public-peers.jsonl
+repair-is_valid_parenthesization,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7036,6559,477,3584,2975,54.64,3,8673,public-c24.jsonl
+repair-is_valid_parenthesization,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,6902,6686,216,4352,2334,65.09,3,6453,public-c24.jsonl
+repair-is_valid_parenthesization,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,17708,17454,254,14464,2990,82.87,5,9037,public-peers.jsonl
+repair-is_valid_parenthesization,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11679,11422,257,7424,3998,65.00,3,8865,public-peers.jsonl
+repair-is_valid_parenthesization,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,51409,50832,577,40448,10384,79.57,5,12131,public-peers.jsonl
+repair-is_valid_parenthesization,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22749,22421,328,14592,7829,65.08,3,6833,public-peers.jsonl
+repair-is_valid_parenthesization,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,26603,26284,319,20992,5292,79.87,5,12510,public-peers.jsonl
+repair-is_valid_parenthesization,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14923,14625,298,9472,5153,64.77,3,7567,public-peers.jsonl
+repair-is_valid_parenthesization,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18287,18066,221,13056,5010,72.27,3,7297,public-peers.jsonl
+repair-kheapsort,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,13829,12344,1485,7424,4920,60.14,4,24759,public-c24.jsonl
+repair-kheapsort,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7274,6977,297,4608,2369,66.05,3,8574,public-c24.jsonl
+repair-kheapsort,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14367,13842,525,10496,3346,75.83,4,9415,public-peers.jsonl
+repair-kheapsort,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,17671,16451,1220,14208,2243,86.37,4,11618,public-peers.jsonl
+repair-kheapsort,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,35041,32438,2603,29696,2742,91.55,3,21078,public-peers.jsonl
+repair-kheapsort,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23886,22776,1110,18432,4344,80.93,3,11447,public-peers.jsonl
+repair-kheapsort,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20786,20451,335,15360,5091,75.11,4,11777,public-peers.jsonl
+repair-kheapsort,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,17301,15985,1316,11008,4977,68.86,3,14110,public-peers.jsonl
+repair-kheapsort,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19317,18749,568,13568,5181,72.37,3,8998,public-peers.jsonl
+repair-kth,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8182,6780,1402,3584,3196,52.86,3,13164,public-c24.jsonl
+repair-kth,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7063,6793,270,4096,2697,60.30,3,5077,public-c24.jsonl
+repair-kth,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13813,13360,453,9984,3376,74.73,4,11171,public-peers.jsonl
+repair-kth,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11979,11509,470,10240,1269,88.97,3,7346,public-peers.jsonl
+repair-kth,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30197,29789,408,27392,2397,91.95,3,5042,public-peers.jsonl
+repair-kth,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22814,22467,347,18432,4035,82.04,3,7815,public-peers.jsonl
+repair-kth,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,26810,26493,317,20992,5501,79.24,5,12194,public-peers.jsonl
+repair-kth,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15246,14823,423,13824,999,93.26,3,6468,public-peers.jsonl
+repair-kth,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18794,18229,565,13440,4789,73.73,3,8033,public-peers.jsonl
+repair-lcs_length,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,10817,9579,1238,6400,3179,66.81,4,13305,public-c24.jsonl
+repair-lcs_length,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7418,6899,519,4608,2291,66.79,3,11533,public-c24.jsonl
+repair-lcs_length,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13926,13329,597,10368,2961,77.79,4,10133,public-peers.jsonl
+repair-lcs_length,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,12314,11718,596,10496,1222,89.57,3,10142,public-peers.jsonl
+repair-lcs_length,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31287,30256,1031,27520,2736,90.96,3,9681,public-peers.jsonl
+repair-lcs_length,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23219,22673,546,18432,4241,81.29,3,8182,public-peers.jsonl
+repair-lcs_length,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20676,20078,598,15104,4974,75.23,4,12330,public-peers.jsonl
+repair-lcs_length,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15875,14940,935,13824,1116,92.53,3,10650,public-peers.jsonl
+repair-lcs_length,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19035,18338,697,11776,6562,64.22,3,9586,public-peers.jsonl
+routes,coding,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7464,6861,603,4096,2765,59.70,3,7281,paired-c24.jsonl
+routes,coding,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,10764,10381,383,6912,3469,66.58,4,8249,paired-c24.jsonl
+routes,coding,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14230,13920,310,10624,3296,76.32,4,6920,../agent-matrix-26-2026-12-26.jsonl
+routes,coding,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,16141,15769,372,14080,1689,89.29,4,7732,../agent-matrix-26-2026-12-26.jsonl
+routes,coding,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,44084,42885,1199,39936,2949,93.12,4,13521,../agent-matrix-26-2026-12-26.jsonl
+routes,coding,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23717,23295,422,14848,8447,63.74,3,6863,../agent-matrix-26-2026-12-26.jsonl
+routes,coding,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,27847,27224,623,21248,5976,78.05,5,12047,../agent-matrix-26-2026-12-26.jsonl
+routes,coding,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,21492,21013,479,15104,5909,71.88,4,8243,../agent-matrix-26-2026-12-26.jsonl
+routes,coding,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19056,18735,321,13696,5039,73.10,3,5497,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-1,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,12788,10905,1883,8448,2457,77.47,4,26064,paired-c24.jsonl
+sheet-44389-1,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,0,ok,value,,10179,9581,598,6656,2925,69.47,4,12756,paired-c24.jsonl
+sheet-44389-1,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,0,ok,value,,15197,13925,1272,9984,3941,71.70,4,13913,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-1,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,23302,17342,5960,7680,9662,44.29,3,30299,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-1,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,0,ok,value,,42486,41514,972,38144,3370,91.88,4,10172,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-1,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,44944,38849,6095,30208,8641,77.76,5,34872,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-1,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,23974,21901,2073,14848,7053,67.80,4,15251,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-1,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,18668,16620,2048,12544,4076,75.48,3,15584,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-1,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,20928,19438,1490,12800,6638,65.85,3,11444,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-2,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8394,7137,1257,1536,5601,21.52,3,12590,paired-c24.jsonl
+sheet-44389-2,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,24393,19158,5235,12288,6870,64.14,4,35062,paired-c24.jsonl
+sheet-44389-2,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,0,ok,value,,17754,14957,2797,10496,4461,70.17,4,28407,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-2,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,18626,16960,1666,11264,5696,66.42,4,14869,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-2,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,57368,55456,1912,50944,4512,91.86,5,17174,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-2,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,24444,22668,1776,14592,8076,64.37,3,11421,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-2,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,22625,21232,1393,12800,8432,60.29,4,15144,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-2,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,27292,24380,2912,21760,2620,89.25,4,18191,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-2,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,27979,25598,2381,19456,6142,76.01,4,15171,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-3,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8513,7115,1398,5120,1995,71.96,3,11988,paired-c24.jsonl
+sheet-44389-3,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,10304,9607,697,6144,3463,63.95,4,9785,paired-c24.jsonl
+sheet-44389-3,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,17758,15365,2393,10496,4869,68.31,4,26983,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-3,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,13633,12407,1226,7680,4727,61.90,3,10542,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-3,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,0,ok,value,,31670,30647,1023,27392,3255,89.38,3,9284,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-3,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,24159,22677,1482,18688,3989,82.41,3,9945,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-3,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,0,ok,value,,21570,20585,985,14848,5737,72.13,4,11081,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-3,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,22480,21535,945,19456,2079,90.35,4,9561,../agent-matrix-26-2026-12-26.jsonl
+sheet-44389-3,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,25229,21602,3627,11776,9826,54.51,3,20688,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-1,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6451,5970,481,4864,1106,81.47,3,5294,paired-c24.jsonl
+sheet-47484-1,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9227,8875,352,6656,2219,75.00,4,8246,paired-c24.jsonl
+sheet-47484-1,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,13904,13192,712,10240,2952,77.62,4,8806,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-1,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,12644,11849,795,7424,4425,62.66,3,8625,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-1,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,52582,51627,955,44800,6827,86.78,5,12343,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-1,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22824,22191,633,18176,4015,81.91,3,10551,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-1,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20516,19906,610,15104,4802,75.88,4,10129,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-1,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14871,14585,286,9216,5369,63.19,3,5508,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-1,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18383,17995,388,13312,4683,73.98,3,16994,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-2,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6900,6193,707,3840,2353,62.01,3,8910,paired-c24.jsonl
+sheet-47484-2,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9440,8999,441,6656,2343,73.96,4,9868,paired-c24.jsonl
+sheet-47484-2,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14172,13233,939,9984,3249,75.45,4,11695,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-2,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,11972,11512,460,7424,4088,64.49,3,8308,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-2,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30610,30057,553,27392,2665,91.13,3,6784,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-2,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22718,22186,532,18176,4010,81.93,3,7712,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-2,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21421,19912,1509,14592,5320,73.28,4,9967,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-2,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14987,14631,356,9216,5415,62.99,3,7401,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-2,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18275,17970,305,13312,4658,74.08,3,5256,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-3,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6965,6231,734,4864,1367,78.06,3,6823,paired-c24.jsonl
+sheet-47484-3,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7248,6782,466,4608,2174,67.94,3,5478,paired-c24.jsonl
+sheet-47484-3,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,18302,17527,775,14080,3447,80.33,5,11584,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-3,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,12138,11565,573,10240,1325,88.54,3,11800,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-3,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30082,29667,415,27136,2531,91.47,3,5316,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-3,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22570,22167,403,14336,7831,64.67,3,6596,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-3,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20296,19832,464,14848,4984,74.87,4,11452,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-3,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,14924,14582,342,9600,4982,65.83,3,4975,../agent-matrix-26-2026-12-26.jsonl
+sheet-47484-3,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18409,18014,395,13056,4958,72.48,3,5700,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-1,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8119,7269,850,5376,1893,73.96,3,10610,paired-c24.jsonl
+sheet-48357-1,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,8262,7720,542,4864,2856,63.01,3,10610,paired-c24.jsonl
+sheet-48357-1,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,16602,14883,1719,10752,4131,72.24,4,12707,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-1,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,14878,13355,1523,10496,2859,78.59,3,10309,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-1,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31777,30940,837,24064,6876,77.78,3,8606,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-1,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,24226,23120,1106,18688,4432,80.83,3,8864,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-1,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21904,21165,739,13056,8109,61.69,4,12840,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-1,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,16465,15798,667,14080,1718,89.13,3,6952,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-1,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,20700,19577,1123,11776,7801,60.15,3,8405,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-2,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8262,7352,910,5376,1976,73.12,3,9190,paired-c24.jsonl
+sheet-48357-2,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9541,8146,1395,4096,4050,50.28,3,11460,paired-c24.jsonl
+sheet-48357-2,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,20626,19013,1613,14592,4421,76.75,5,15875,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-2,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15065,13498,1567,10752,2746,79.66,3,18524,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-2,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,34393,32235,2158,27648,4587,85.77,3,14735,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-2,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,24275,23142,1133,18944,4198,81.86,3,14728,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-2,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,22811,21464,1347,15104,6360,70.37,4,11929,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-2,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,16758,15881,877,9984,5897,62.87,3,9763,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-2,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,20946,19719,1227,13568,6151,68.81,3,11302,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-3-aligned,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,8624,7427,1197,5376,2051,72.38,3,11616,paired-c24.jsonl
+sheet-48357-3-aligned,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,8739,7964,775,4864,3100,61.07,3,7348,paired-c24.jsonl
+sheet-48357-3-aligned,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,16501,14994,1507,10496,4498,70.00,4,11184,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-3-aligned,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15513,13669,1844,10496,3173,76.79,3,10784,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-3-aligned,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,43622,42518,1104,39040,3478,91.82,4,39056,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-3-aligned,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,24210,23108,1102,18688,4420,80.87,3,10414,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-3-aligned,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,22571,21508,1063,15360,6148,71.42,4,14516,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-3-aligned,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,16425,15785,640,9728,6057,61.63,3,7539,../agent-matrix-26-2026-12-26.jsonl
+sheet-48357-3-aligned,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,20728,19621,1107,14336,5285,73.06,3,11054,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-1,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7004,6459,545,3584,2875,55.49,3,8042,paired-c24.jsonl
+sheet-54242-1,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7284,6988,296,4608,2380,65.94,3,5512,paired-c24.jsonl
+sheet-54242-1,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,18501,17812,689,14080,3732,79.05,5,11786,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-1,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,13177,12318,859,7680,4638,62.35,3,9325,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-1,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30614,30146,468,27648,2498,91.71,3,6493,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-1,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23018,22585,433,14592,7993,64.61,3,7201,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-1,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20599,20224,375,14848,5376,73.42,4,15299,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-1,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15436,15052,384,13824,1228,91.84,3,5590,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-1,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18648,18312,336,13056,5256,71.30,3,5079,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-2,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7504,6742,762,5632,1110,83.54,3,8724,paired-c24.jsonl
+sheet-54242-2,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9963,9557,406,6912,2645,72.32,4,8178,paired-c24.jsonl
+sheet-54242-2,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14052,13530,522,10496,3034,77.58,4,8597,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-2,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,12229,11819,410,10624,1195,89.89,3,6366,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-2,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31794,30819,975,23808,7011,77.25,3,8874,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-2,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22866,22564,302,14592,7972,64.67,3,5540,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-2,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20638,20306,332,14848,5458,73.12,4,9884,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-2,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15423,15016,407,13824,1192,92.06,3,9819,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-2,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18669,18342,327,13312,5030,72.58,3,6525,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-3,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6989,6424,565,3584,2840,55.79,3,7077,paired-c24.jsonl
+sheet-54242-3,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7370,7085,285,4096,2989,57.81,3,6257,paired-c24.jsonl
+sheet-54242-3,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14621,13540,1081,10240,3300,75.63,4,10441,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-3,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,12037,11700,337,10240,1460,87.52,3,5979,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-3,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,30909,30316,593,24320,5996,80.22,3,7927,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-3,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,22888,22567,321,18432,4135,81.68,3,6332,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-3,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20767,20306,461,14848,5458,73.12,4,11911,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-3,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15356,14993,363,13824,1169,92.20,3,7535,../agent-matrix-26-2026-12-26.jsonl
+sheet-54242-3,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18633,18324,309,13440,4884,73.35,3,5825,../agent-matrix-26-2026-12-26.jsonl
+work-brief,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,6908,6353,555,5376,977,84.62,3,7905,transfer-c24.jsonl
+work-brief,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,9723,9343,380,7040,2303,75.35,4,12847,transfer-c24.jsonl
+work-brief,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,18206,17661,545,14080,3581,79.72,5,11028,transfer-peers.jsonl
+work-brief,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,15935,15330,605,13824,1506,90.18,4,9790,transfer-peers.jsonl
+work-brief,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31746,30766,980,23296,7470,75.72,3,9737,transfer-peers.jsonl
+work-brief,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,31145,30496,649,22272,8224,73.03,4,13742,transfer-peers.jsonl
+work-brief,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,20745,20223,522,14848,5375,73.42,4,11878,transfer-peers.jsonl
+work-brief,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,20585,20088,497,18944,1144,94.31,4,7754,transfer-peers.jsonl
+work-brief,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18727,18239,488,13056,5183,71.58,3,12077,transfer-peers.jsonl
+work-calendar,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7739,6788,951,5248,1540,77.31,3,19732,transfer-c24.jsonl
+work-calendar,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,8461,7579,882,4864,2715,64.18,3,9352,transfer-c24.jsonl
+work-calendar,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14771,13964,807,9984,3980,71.50,4,10425,transfer-peers.jsonl
+work-calendar,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,18575,16829,1746,12544,4285,74.54,4,17056,transfer-peers.jsonl
+work-calendar,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31215,30452,763,24832,5620,81.54,3,10152,transfer-peers.jsonl
+work-calendar,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23593,22489,1104,18432,4057,81.96,3,11126,transfer-peers.jsonl
+work-calendar,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,28690,27449,1241,22272,5177,81.14,5,16773,transfer-peers.jsonl
+work-calendar,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15963,15207,756,13824,1383,90.91,3,11771,transfer-peers.jsonl
+work-calendar,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19267,18592,675,13056,5536,70.22,3,13614,transfer-peers.jsonl
+work-refunds,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,11621,10404,1217,8192,2212,78.74,4,11398,transfer-c24.jsonl
+work-refunds,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7789,7252,537,4864,2388,67.07,3,6677,transfer-c24.jsonl
+work-refunds,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,16560,14400,2160,10752,3648,74.67,4,16318,transfer-peers.jsonl
+work-refunds,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,17051,16071,980,14336,1735,89.20,4,13983,transfer-peers.jsonl
+work-refunds,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,32222,31138,1084,24576,6562,78.93,3,10842,transfer-peers.jsonl
+work-refunds,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,0,ok,value,,31996,30455,1541,22272,8183,73.13,4,14591,transfer-peers.jsonl
+work-refunds,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,28343,27467,876,21248,6219,77.36,5,15269,transfer-peers.jsonl
+work-refunds,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15888,15222,666,9984,5238,65.59,3,9402,transfer-peers.jsonl
+work-refunds,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19787,18883,904,13312,5571,70.50,3,9201,transfer-peers.jsonl
+work-renewals,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,0,ok,invalid_json,,15140,13574,1566,10496,3078,77.32,5,12943,transfer-c24.jsonl
+work-renewals,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,0,ok,invalid_json,,8975,7766,1209,5632,2134,72.52,3,12303,transfer-c24.jsonl
+work-renewals,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,0,ok,invalid_json,,15183,13914,1269,10496,3418,75.43,4,17796,transfer-peers.jsonl
+work-renewals,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,0,ok,invalid_json,,17315,16093,1222,14592,1501,90.67,4,14328,transfer-peers.jsonl
+work-renewals,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,43309,42014,1295,38528,3486,91.70,4,79831,transfer-peers.jsonl
+work-renewals,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,0,ok,invalid_json,,23761,22482,1279,16256,6226,72.31,3,15987,transfer-peers.jsonl
+work-renewals,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,0,ok,invalid_json,,21328,20610,718,14848,5762,72.04,4,20516,transfer-peers.jsonl
+work-renewals,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,0,ok,invalid_json,,15991,15157,834,9472,5685,62.49,3,10403,transfer-peers.jsonl
+work-renewals,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,20266,19001,1265,13440,5561,70.73,3,21810,transfer-peers.jsonl
+work-shortlist,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7524,6702,822,5120,1582,76.40,3,7718,transfer-c24.jsonl
+work-shortlist,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7823,7231,592,4864,2367,67.27,3,8753,transfer-c24.jsonl
+work-shortlist,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,14507,13777,730,10496,3281,76.18,4,11001,transfer-peers.jsonl
+work-shortlist,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,16238,15605,633,13824,1781,88.59,4,8765,transfer-peers.jsonl
+work-shortlist,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31281,30526,755,28160,2366,92.25,3,10000,transfer-peers.jsonl
+work-shortlist,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23199,22547,652,14336,8211,63.58,3,9257,transfer-peers.jsonl
+work-shortlist,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,21407,20633,774,14848,5785,71.96,4,12016,transfer-peers.jsonl
+work-shortlist,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,16351,15396,955,13824,1572,89.79,3,10370,transfer-peers.jsonl
+work-shortlist,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,18964,18441,523,13312,5129,72.19,3,7889,transfer-peers.jsonl
+work-stock,office,worldbase,WorldBase C24,deepseek-v4.1-flash,1,1,ok,pass,,7359,6493,866,3328,3165,51.26,3,9086,transfer-c24.jsonl
+work-stock,office,pi,Pi 0.74.2,deepseek-v4.1-flash,1,1,ok,pass,,7470,6989,481,4352,2637,62.27,3,7283,transfer-c24.jsonl
+work-stock,office,opencode,OpenCode 1.19.3,deepseek-v4.1-flash,1,1,ok,pass,,18890,18059,831,14080,3979,77.97,5,10955,transfer-peers.jsonl
+work-stock,office,zcode,ZCode CLI 0.18.0,deepseek-v4.1-flash,1,1,ok,pass,,16420,15578,842,11008,4570,70.66,4,16996,transfer-peers.jsonl
+work-stock,office,codex,Codex CLI 0.175.0,deepseek-v4.1-flash,1,1,ok,pass,,31088,30306,782,23296,7010,76.87,3,9881,transfer-peers.jsonl
+work-stock,office,gemini,Gemini CLI 0.74.1,deepseek-v4.1-flash,1,1,ok,pass,,23284,22405,879,18432,3973,82.27,3,7920,transfer-peers.jsonl
+work-stock,office,kilo,Kilo Code 7.11.3,deepseek-v4.1-flash,1,1,ok,pass,,27667,26708,959,21248,5460,79.56,5,15333,transfer-peers.jsonl
+work-stock,office,qwen,Qwen Code 0.31.1,deepseek-v4.1-flash,1,1,ok,pass,,15550,14966,584,9984,4982,66.71,3,6333,transfer-peers.jsonl
+work-stock,office,kimi,Kimi Code 2.11.0,deepseek-v4.1-flash,1,1,ok,pass,,19242,18432,810,12288,6144,66.67,3,9460,transfer-peers.jsonl

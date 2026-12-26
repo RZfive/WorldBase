@@ -23,7 +23,7 @@ Build apps and edit films on your computer. Ask about a document, check expenses
 [![Vue 3](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)](apps/electron/src/renderer/)
 [![Flutter mobile](https://img.shields.io/badge/Flutter-Mobile-02569B?logo=flutter&logoColor=white)](apps/mobile/)
 
-[Quick start](#getting-started) · [Mobile](#mobile) · [Demo](https://worldbase.world/en#features) · [Studio](#make-a-short-film-with-worldbase) · [Build](#run-from-source) · [Contribute](#get-involved)
+[Quick start](#getting-started) · [Mobile](#mobile) · [Demo](https://worldbase.world/en#features) · [Studio](#make-a-short-film-with-worldbase) · [Agent evaluation](#agent-evaluation) · [Build](#run-from-source) · [Contribute](#get-involved)
 
 ![WorldBase running a packing list beside the chat that requested it. Four of nine items are packed.](docs/assets/readme/en-workspace.webp)
 
@@ -124,6 +124,102 @@ Lens rental and lighting each ran ¥150 over budget. The ¥300 equipment overrun
 - **Does the app use the network with a local model?** The packaged desktop app checks for updates and sends a [startup report](apps/electron/src/main/app-start-report/startup-report-service.ts) with an installation ID, app version, system and hardware details. Web browsing, external tools and group chats make their own network requests.
 - **Can I review actions first?** Choose **Strict** in chat to confirm sensitive actions. Creative Canvas has a separate **Review** mode for inspecting generation drafts before sending them to a model.
 - **What do I need for media generation?** WorldBase is free and open source. Image, video and voice generation each require a compatible model and may incur provider charges. You can edit local clips without a generative model.
+
+## Agent evaluation
+
+### Repairing existing projects
+
+**WorldBase C39 passed four of five issues on the first attempt and four after a revision. Pi went from four to five.** Both clients resolved the Flask issue and two Django issues. WorldBase used 62.6% of its tokens on the pytest multiple inheritance issue. The first attempt left the source unchanged and the revised code failed independent tests.
+
+All nine clients used OpenCode Go’s `deepseek-v4.1-flash`, with up to ten model requests per attempt and no cumulative token cap. These five local adaptations of SWE-bench Verified cover 233 checks in three Python repositories. The small sample limits generalization.
+
+[Client results and individual records](docs/agent-maintenance.md) · [Multi-step work](docs/agent-depth.md) · [New cases and retests](docs/agent-unseen.md)
+
+### Multi-file work and complex programming
+
+**WorldBase C35 passed 16/20 on its first submission and 19/20 after feedback. Pi reached 18/20 and 20/20.** OpenCode passed all 20 on its first submission. WorldBase finished all office tasks. In Go scoring, its revision changed only an error message and continued to reject an occupied position.
+
+| Agent | First | Coding final | Office final | Final | Fixed/feedback | Total tokens | Cache hits |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| WorldBase | 16/20 | 9/10 | 10/10 | 19/20 | 3/4 | 706,410 | 59.52% |
+| Pi | 18/20 | 10/10 | 10/10 | 20/20 | 2/2 | 398,661 | 59.50% |
+| OpenCode | 20/20 | 10/10 | 10/10 | 20/20 | — | 604,237 | 78.91% |
+| ZCode CLI | 19/20 | 10/10 | 10/10 | 20/20 | 1/1 | 831,363 | 68.89% |
+| Codex CLI | 16/20 | 9/10 | 10/10 | 19/20 | 3/3 | 979,364 | 78.18% |
+| Gemini CLI | 14/20 | 5/10 | 10/10 | 15/20 | 1/1 | — | — |
+| Kilo Code | 19/20 | 10/10 | 10/10 | 20/20 | 1/1 | 683,971 | 69.82% |
+| Qwen Code | 17/20 | 10/10 | 10/10 | 20/20 | 3/3 | 654,901 | 73.21% |
+| Kimi Code | 18/20 | 9/10 | 10/10 | 19/20 | 1/2 | 728,970 | 65.90% |
+
+Ten coding tasks and ten office tasks used OpenCode Go’s `deepseek-v4.1-flash`. Each submission had 360 seconds. Both submissions shared 180,000 tokens per task. Totals include failures and revisions. Two Gemini CLI timeouts have incomplete usage. The other seven clients retain their original runs under these rules.
+
+[Method and failures](docs/agent-challenge.md) · [All 180 task records](docs/evals/agent-challenge-2026-12-26/comparison-c35.csv) · [Offline checks](scripts/agent-matrix/hard-report.mjs)
+
+### 100 tasks on the same model
+
+**WorldBase C30 passed 100/100 on first submission, 50/50 in coding and 50/50 in office work.** Pi passed 98/100. Both used `deepseek-v4.1-flash` through OpenCode Go. WorldBase had a 7.05 percentage point higher cache hit rate, 53,480 fewer uncached input tokens and 6.61% more total tokens.
+
+Measured on macOS on December 26, 2026. All clients used the same model and tasks, with 180 seconds, 10 requests and 60,000 tokens per task, capped at 8,192 output tokens per request. We checked saved files and isolated tests. The first fully metered attempt counts, including failures and overruns. WorldBase and Pi ran together. The other seven use their original measured cohorts. Counting one interrupted OpenCode run as a failure gives 92/100.
+
+| Agent | Coding | Office | Passed | Total tokens | Cache hit rate | Uncached input |
+|---|---:|---:|---:|---:|---:|---:|
+| WorldBase | 50/50 | 50/50 | 100/100 | 894,142 | 72.91% | 209,669 |
+| Pi 0.74.2 | 50/50 | 48/50 | 98/100 | 838,739 | 65.87% | 263,149 |
+| OpenCode 1.19.3 | 48/50 | 45/50 | 93/100 | 1,692,825 | 76.56% | 372,258 |
+| ZCode CLI 0.18.0 | 48/50 | 48/50 | 96/100 | 1,532,147 | 77.91% | 311,137 |
+| Codex CLI 0.175.0 | 49/50 | 48/50 | 97/100 | 3,489,331 | 87.06% | 436,565 |
+| Gemini CLI 0.74.1 | 47/50 | 44/50 | 91/100 | 2,613,818 | 75.85% | 593,845 |
+| Kilo Code 7.11.3 | 48/50 | 46/50 | 94/100 | 2,400,203 | 74.67% | 583,645 |
+| Qwen Code 0.31.1 | 49/50 | 48/50 | 97/100 | 1,688,194 | 79.21% | 330,323 |
+| Kimi Code 2.11.0 | 49/50 | 49/50 | 98/100 | 1,994,423 | 69.49% | 580,543 |
+
+**Limits**　Pi also scores 100/100 if stringified numeric IDs and JSON Lines in place of one JSON document are accepted. Including a second run of the original 26 tasks gives WorldBase 125/126 and Pi 123/126, with 4.87% more tokens for WorldBase. WorldBase missed a sorting task on the repeat. These tasks informed development. Sampling and cache conditions vary across runs.
+
+C30 also passed all 17 delivery checks across 11 desktop conversation scenarios, including mid-run corrections, document handoffs, project revisions and repeated dispatch changes.
+
+[Method and misses (中文)](docs/agent-reliability.md) · [900 task results](docs/evals/agent-reliability-2026-12-26/comparison-c30.csv) · [Desktop traces](docs/evals/agent-desktop-c30-2026-12-26.jsonl) · [Offline verification](scripts/agent-matrix/reliability.mjs)
+
+<details>
+<summary>Historical C21 results on two runs of the original 26 tasks</summary>
+
+**WorldBase C21 passed 52/52 attempts. Pi passed 48/52.** Both used `deepseek-v4.1-flash` through OpenCode Go. WorldBase used 1.68% fewer tokens and recorded a 3.47 percentage point higher cache hit rate. The original tasks informed development. The table counts both runs, including retries and failed attempts.
+
+| Agent | Coding | Office | Passed | Total tokens | Cache hit rate | Uncached input |
+|---|---:|---:|---:|---:|---:|---:|
+| WorldBase | 24/24 | 28/28 | 52/52 | 459,633 | 69.02% | 124,054 |
+| Pi 0.74.2 | 22/24 | 26/28 | 48/52 | 467,510 | 65.55% | 142,346 |
+
+WorldBase used 9,719 fewer tokens on coding and 1,842 more on office tasks. Its cache hit rate exceeded Pi’s in both categories. The separate [handoff and date range checks](docs/evals/agent-reliability-2026-12-26/controls-c21.jsonl) passed 12/12.
+
+[Method, earlier builds and failures (中文)](docs/agent-reliability.md) · [Both measured runs](docs/evals/agent-reliability-2026-12-26/paired-c21.jsonl) · [Recompute offline](scripts/agent-matrix/reliability.mjs)
+
+</details>
+
+<details>
+<summary>Original nine-agent comparison on 26 tasks</summary>
+
+On December 26, 2026, we tested nine agents and an earlier WorldBase build on macOS using `deepseek-v4.1-flash` through OpenCode Go. Each score uses one fully metered attempt per task, graded on saved files and hidden tests. We capped each response at 8,192 output tokens. Attempts above 60,000 total tokens failed and still counted toward usage.
+
+This first comparison used WorldBase V25, which passed 25/26 tasks, two more than Pi in that run, with 6.82% fewer tokens. The table preserves all the original scores.
+
+| Agent | Coding | Office | Passed | Total tokens | Cache hit rate | Uncached input |
+|---|---:|---:|---:|---:|---:|---:|
+| **WorldBase** | 11/12 | 14/14 | 25/26 | 217,236 | 65.02% | 66,728 |
+| Pi 0.74.2 | 12/12 | 11/14 | 23/26 | 233,146 | 64.94% | 74,212 |
+| OpenCode 1.19.3 | 11/12 | 12/14 | 23/26 | 434,847 | 75.66% | 96,701 |
+| ZCode CLI 0.18.0 | 12/12 | 14/14 | 26/26 | 433,171 | 75.15% | 95,986 |
+| Codex CLI 0.175.0 | 11/12 | 12/14 | 23/26 | 946,300 | 87.53% | 114,043 |
+| Gemini CLI 0.74.1 | 10/12 | 13/14 | 23/26 | 726,416 | 77.50% | 148,342 |
+| Kilo Code 7.11.3 | 10/12 | 13/14 | 23/26 | 629,323 | 74.07% | 154,741 |
+| Qwen Code 0.31.1 | 12/12 | 14/14 | 26/26 | 459,852 | 78.14% | 93,650 |
+| Kimi Code 2.11.0 | 12/12 | 14/14 | 26/26 | 546,093 | 70.51% | 149,552 |
+| WorldBase `3d218437` | 10/12 | 13/14 | 23/26 | 401,562 | 63.97% | 125,525 |
+
+Totals include input and output, counting cached tokens once. Hit rate is cached input divided by total input across requests. This small sample combines subsets of HumanEval, MBPP and SpreadsheetBench with local tasks. Spreadsheet scoring checks values only. Each CLI retains its own prompts and tools. A protocol adapter connects Gemini CLI to the same model. We reran one Gemini CLI task after a [timeout with incomplete usage](docs/evals/agent-matrix-incomplete-2026-12-26.jsonl). Results do not measure default models or establish official rankings.
+
+[Method and failures (中文)](docs/agent-matrix.md) · [Task and request records](docs/evals/agent-matrix-26-2026-12-26.jsonl) · [Recompute the table offline](scripts/agent-matrix/published.mjs)
+
+</details>
 
 ## Run from source
 

@@ -877,12 +877,11 @@ mod permission_modes {
             assert_eq!(approved, expected_result);
         }
 
-        async fn finish(&mut self, written: bool, turns: usize) {
+        async fn finish(&mut self, written: bool, turns: usize) -> String {
             let event = self.next().await;
-            assert!(
-                matches!(event, EventKind::Done { .. }),
-                "unexpected permission event {event:?}"
-            );
+            let EventKind::Done { stop_reason } = event else {
+                panic!("unexpected permission event {event:?}");
+            };
             assert_eq!(self.model.calls.lock().unwrap().len(), turns);
             let path = self.hub.workspace.join("notes.md");
             if written {
@@ -890,6 +889,7 @@ mod permission_modes {
             } else {
                 assert!(!path.exists());
             }
+            stop_reason
         }
     }
 
@@ -1146,7 +1146,7 @@ mod permission_modes {
         let id = legacy.document_request(None, false).await;
         assert!(!legacy.switch("auto").await);
         assert!(legacy.respond(&id, false).await);
-        legacy.finish(false, 2).await;
+        assert_eq!(legacy.finish(false, 2).await, "blocked");
     }
 
     #[tokio::test]
@@ -1156,7 +1156,7 @@ mod permission_modes {
         assert!(!mobile.switch("auto").await);
         assert!(mobile.respond(&id, false).await);
         mobile.resolved(&id, false).await;
-        mobile.finish(false, 2).await;
+        assert_eq!(mobile.finish(false, 2).await, "blocked");
 
         let mut desktop = Session::start("electron", Some("strict"), None, document()).await;
         let id = desktop.document_request(None, true).await;
@@ -5564,9 +5564,10 @@ async fn doc_write_dispatcher_creates_typed_workbooks_and_decks_without_overwrit
         "slides": [{"title": "Overview", "content": ["First", "Second"]}]
     });
     for input in [workbook, deck] {
-        dispatch(&hub, &ctx, method::DOC_WRITE, input.clone())
+        let receipt = dispatch(&hub, &ctx, method::DOC_WRITE, input.clone())
             .await
             .unwrap();
+        assert_eq!(receipt["readback_checked"], true);
         let error = dispatch(&hub, &ctx, method::DOC_WRITE, input.clone())
             .await
             .unwrap_err();
@@ -5582,6 +5583,26 @@ async fn doc_write_dispatcher_creates_typed_workbooks_and_decks_without_overwrit
                 serde_json::json!(["Overview", "First", "Second"])
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn doc_write_dispatcher_rejects_malformed_native_content_before_publication() {
+    let hub = test_hub(vec![]).await;
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    for input in [
+        serde_json::json!({"path":"book.xlsx","kind":"text","content":"fake"}),
+        serde_json::json!({"path":"book.xlsx","kind":"xlsx","sheets":[{"name":"A"}]}),
+        serde_json::json!({"path":"doc.docx","kind":"docx","blocks":[{"type":"heading"}]}),
+        serde_json::json!({"path":"doc.docx","kind":"docx","content":"bad \u{7} XML"}),
+        serde_json::json!({"path":"bad.pptx","kind":"pptx","slides":[{"title":"A","content":"missing"}]}),
+        serde_json::json!({"path":"bad.pptx","kind":"pptx","slides":[{"content":["body"]}]}),
+    ] {
+        let path = hub.workspace.join(input["path"].as_str().unwrap());
+        assert!(dispatch(&hub, &ctx, method::DOC_WRITE, input)
+            .await
+            .is_err());
+        assert!(!path.exists());
     }
 }
 

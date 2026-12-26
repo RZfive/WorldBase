@@ -2133,30 +2133,57 @@ fn workspace_preview_extension_is_binary(path: &Path) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
-/// Durable temp-file-then-rename write, same as the Electron host's folder
-/// workspace writer: a crash mid-write leaves the original file intact.
-async fn write_workspace_file_atomic(path: &Path, content: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("file");
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let temp = path.with_file_name(format!(
-        ".{file_name}.the-world-{nanos}-{}.tmp",
-        std::process::id()
-    ));
-    tokio::fs::write(&temp, content).await?;
-    if let Err(error) = tokio::fs::rename(&temp, path).await {
-        let _ = tokio::fs::remove_file(&temp).await;
-        return Err(error.into());
-    }
-    Ok(())
+/// Stage in the destination directory so a failed write leaves the original intact.
+async fn write_workspace_file_atomic(
+    path: &Path,
+    content: String,
+    create_only: bool,
+) -> Result<String> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || -> Result<String> {
+        let parent = path.parent().context("invalid workspace path")?;
+        std::fs::create_dir_all(parent)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".the-world-");
+        #[cfg(unix)]
+        let permissions = {
+            use std::os::unix::fs::PermissionsExt;
+            // Keep scripts executable and private files private. Never transfer
+            // special bits or permissions from the target of a replaced symlink.
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() && !create_only => Some(
+                    std::fs::Permissions::from_mode(meta.permissions().mode() & 0o777),
+                ),
+                Ok(_) => None,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if !create_only {
+                        // Ordinary new files retain the previous umask-based default.
+                        builder.permissions(std::fs::Permissions::from_mode(0o666));
+                    }
+                    None
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+        let mut pending = builder.tempfile_in(parent)?;
+        std::io::Write::write_all(&mut pending, content.as_bytes())?;
+        #[cfg(unix)]
+        if let Some(permissions) = permissions {
+            pending.as_file().set_permissions(permissions)?;
+        }
+        if create_only {
+            if let Err(error) = pending.persist_noclobber(&path) {
+                if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    anyhow::bail!("File already exists. No changes were made.");
+                }
+                return Err(error.error.into());
+            }
+        } else {
+            pending.persist(&path).map_err(|error| error.error)?;
+        }
+        Ok(content)
+    })
+    .await?
 }
 
 fn workspace_glob_escape_char(ch: char) -> String {
@@ -2293,7 +2320,7 @@ impl Tool for WorkspaceListFilesTool {
         "list_workspace_files"
     }
     fn description(&self) -> &str {
-        "List files and folders in the selected conversation folder workspace. Use a relative path in the primary folder or an absolute path in a selected folder."
+        "List workspace files and folders."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"dir_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder. Defaults to the primary folder."}}})
@@ -2608,7 +2635,7 @@ impl Tool for WorkspaceWriteFileTool {
         "write_workspace_file"
     }
     fn description(&self) -> &str {
-        "Create or rewrite a workspace file. For a new file set create_only=true instead of reading it to test existence. Prefer targeted edits for existing files. On success, verified=true means disk bytes matched after_content. Check that content against the request and test code separately. If false, confirm the file before claiming success or retrying."
+        "Use create_only=true for new files without probing. Otherwise rewrite only intentionally. verified=true confirms disk bytes match after_content. Check requirements and tests separately. If false, recheck before retrying."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"content":{"type":"string","description":"Full file content"},"create_only":{"type":"boolean","description":"Fail without overwriting if the path already exists. Defaults to false."}},"required":["file_path","content"]})
@@ -2636,26 +2663,7 @@ impl Tool for WorkspaceWriteFileTool {
         } else {
             None
         };
-        let content = if create_only {
-            let destination = path.clone();
-            tokio::task::spawn_blocking(move || -> Result<String> {
-                let parent = destination.parent().context("invalid workspace path")?;
-                std::fs::create_dir_all(parent)?;
-                let mut pending = tempfile::NamedTempFile::new_in(parent)?;
-                std::io::Write::write_all(&mut pending, content.as_bytes())?;
-                if let Err(error) = pending.persist_noclobber(destination) {
-                    if error.error.kind() == std::io::ErrorKind::AlreadyExists {
-                        anyhow::bail!("File already exists. No changes were made.");
-                    }
-                    return Err(error.error.into());
-                }
-                Ok(content)
-            })
-            .await??
-        } else {
-            write_workspace_file_atomic(&path, &content).await?;
-            content
-        };
+        let content = write_workspace_file_atomic(&path, content, create_only).await?;
         if let Ok(tracked) = path.canonicalize() {
             if tracked.starts_with(root) && !path.is_symlink() {
                 services.mark_file_read(&tracked);
@@ -2675,7 +2683,7 @@ impl Tool for WorkspaceEditFileTool {
         "edit_workspace_file"
     }
     fn description(&self) -> &str {
-        "For targeted edits, read the current file with read_workspace_file in this run first. Use a unique exact old_string without line numbers. One replacement can cover several changes on the same line. On success, verified=true means disk bytes matched after_content. Check that content against the request and test code separately. If false, confirm the file before claiming success or retrying."
+        "First read_workspace_file this run. Replace an exact unique old_string without line numbers. verified=true confirms disk bytes match after_content. Check requirements and tests separately. If false, recheck before retrying."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"old_string":{"type":"string","description":"Exact text to replace. Must be unique unless replace_all is true."},"new_string":{"type":"string","description":"Replacement text."},"replace_all":{"type":"boolean","description":"Replace all occurrences instead of requiring a unique match."}},"required":["file_path","old_string","new_string"]})
@@ -2723,8 +2731,7 @@ impl Tool for WorkspaceEditFileTool {
                 )
             }
         };
-        let updated = outcome.updated;
-        write_workspace_file_atomic(&path, &updated).await?;
+        let updated = write_workspace_file_atomic(&path, outcome.updated, false).await?;
         services.mark_file_read(&tracked_path);
         let mut result = json!({"success": true, "file_path": rel, "replacements": outcome.replacements});
         crate::work_file_guard::attach_write_diff(&mut result, &rel, Some(&content), &updated);
@@ -2758,12 +2765,11 @@ impl Tool for WorkspacePatchFileTool {
         let (root, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
         let content = tokio::fs::read_to_string(&path).await?;
         let applied = crate::line_patch::apply(&content, &input)?;
-        let new_content = applied.text;
         anyhow::ensure!(
             tokio::fs::read(&path).await? == content.as_bytes(),
             "File changed during patch. Re-read it."
         );
-        write_workspace_file_atomic(&path, &new_content).await?;
+        let new_content = write_workspace_file_atomic(&path, applied.text, false).await?;
         services.mark_file_read(&path.canonicalize().unwrap_or(path.clone()));
         let mut result = json!({"success": true, "file_path": rel, "patches_applied": applied.count, "original_lines": applied.original_lines, "new_lines": applied.new_lines});
         crate::work_file_guard::attach_write_diff(&mut result, &rel, Some(&content), &new_content);
@@ -2798,6 +2804,61 @@ impl Tool for WorkspaceDeleteFileTool {
         anyhow::ensure!(metadata.is_file(), "Path is not a file: {rel}");
         tokio::fs::remove_file(&path).await?;
         Ok(json!({"success": true, "file_path": rel}))
+    }
+}
+
+// The original file/path fields are relative to dir_path. Native reads
+// instead resolve from the primary workspace, or need an absolute path for
+// secondary folders. Offer a bounded list of ready-to-read file arguments
+// without changing the search result contract or authorizing any read.
+fn attach_read_paths(receipt: &mut Value, root_is_file: bool) {
+    let Some(dir) = receipt["dir_path"]
+        .as_str()
+        .filter(|d| !d.is_empty() && *d != ".")
+    else {
+        return;
+    };
+    let mut paths = Vec::new();
+    let mut remaining = 2048usize;
+    for entry in ["matches", "files", "counts"]
+        .into_iter()
+        .filter_map(|key| receipt.get(key)?.as_array())
+        .flatten()
+    {
+        if entry.get("type").and_then(Value::as_str) == Some("directory") {
+            continue;
+        }
+        let Some(name) = entry
+            .as_str()
+            .or_else(|| entry.get("path")?.as_str())
+            .or_else(|| entry.get("file")?.as_str())
+        else {
+            continue;
+        };
+        if name.is_empty()
+            || name.contains('\u{fffd}')
+            || !Path::new(name)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            continue;
+        }
+        let path = if root_is_file {
+            dir.to_owned()
+        } else {
+            Path::new(dir).join(name).to_string_lossy().into_owned()
+        };
+        if path.len() > remaining || paths.contains(&path) {
+            continue;
+        }
+        remaining -= path.len();
+        paths.push(path);
+        if paths.len() == 12 {
+            break;
+        }
+    }
+    if !paths.is_empty() {
+        receipt["example_read_paths"] = json!(paths);
     }
 }
 
@@ -2852,6 +2913,7 @@ impl Tool for WorkspaceGlobTool {
                 "Partial results. Narrow dir_path or the glob. An omitted path may still exist."
             );
         }
+        attach_read_paths(&mut receipt, false);
         Ok(receipt)
     }
 }
@@ -2875,10 +2937,10 @@ impl Tool for WorkspaceGrepTool {
         "grep_workspace"
     }
     fn description(&self) -> &str {
-        "Search workspace lines. Use files_with_matches to locate files, content for matching lines, count for per-file totals. Patterns are regex when is_regexp is true, or automatically when is_regexp is omitted and the pattern contains regex metacharacters; set is_regexp=false for a literal search."
+        "Search workspace lines, list matching files or count hits per file. Set is_regexp=false for literal text."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"pattern":{"type":"string","description":"Search pattern. Regex is auto-detected when is_regexp is omitted and regex metacharacters are present; otherwise matched literally."},"dir_path":{"type":"string","description":"Search directory, relative to the primary folder or absolute in a selected folder."},"include_pattern":{"type":"string","description":"Glob on basename or path relative to dir_path, e.g. \"*.ts\"."},"is_regexp":{"type":"boolean","description":"Optional override. true treats the pattern as regex; false forces literal text. When omitted, regex metacharacters enable regex automatically."},"case_sensitive":{"type":"boolean","default":false,"description":"Whether search is case-sensitive."},"output_mode":{"type":"string","default":"content","enum":["content","files_with_matches","count"]},"max_results":{"type":"integer","description":"Default 50, max 200."},"context_lines":{"type":"integer","description":"Default 2, max 5."}},"required":["pattern"]})
+        json!({"type":"object","properties":{"pattern":{"type":"string","description":"Text or regular expression."},"dir_path":{"type":"string","description":"Search directory, relative to the primary folder or absolute in a selected folder."},"include_pattern":{"type":"string","description":"Glob on basename or path relative to dir_path, e.g. \"*.ts\"."},"is_regexp":{"type":"boolean","description":"True for regex, false for literal. Omit to infer regex from metacharacters."},"case_sensitive":{"type":"boolean","default":false,"description":"Whether search is case-sensitive."},"output_mode":{"type":"string","default":"content","enum":["content","files_with_matches","count"]},"max_results":{"type":"integer","description":"Default 50, max 200."},"context_lines":{"type":"integer","description":"Default 2, max 5."}},"required":["pattern"]})
     }
     fn electron_native(&self) -> bool {
         true
@@ -2922,22 +2984,24 @@ impl Tool for WorkspaceGrepTool {
                 .min(5) as usize,
         };
         let query = pattern.clone();
-        let (summary, regex_fallback) = tokio::task::spawn_blocking(move || -> Result<_> {
-            match worldbase_search::grep_with_options(&base, &query, options.clone()) {
-                Ok(summary) => Ok((summary, false)),
-                Err(error) if auto_regex && !options.literal => {
-                    let literal_options = worldbase_search::GrepOptions {
-                        literal: true,
-                        ..options
-                    };
-                    worldbase_search::grep_with_options(&base, &query, literal_options)
-                        .map(|summary| (summary, true))
-                        .map_err(|_| error)
+        let (summary, regex_fallback, root_is_file) =
+            tokio::task::spawn_blocking(move || -> Result<_> {
+                let root_is_file = base.is_file();
+                match worldbase_search::grep_with_options(&base, &query, options.clone()) {
+                    Ok(summary) => Ok((summary, false, root_is_file)),
+                    Err(error) if auto_regex && !options.literal => {
+                        let literal_options = worldbase_search::GrepOptions {
+                            literal: true,
+                            ..options
+                        };
+                        worldbase_search::grep_with_options(&base, &query, literal_options)
+                            .map(|summary| (summary, true, root_is_file))
+                            .map_err(|_| error)
+                    }
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
-            }
-        })
-        .await??;
+            })
+            .await??;
         let worldbase_search::GrepSummary {
             hits,
             files,
@@ -2965,6 +3029,7 @@ impl Tool for WorkspaceGrepTool {
                 "Pattern looked like a regex but did not compile; searched as literal text."
             );
         }
+        attach_read_paths(&mut result, root_is_file);
         if truncated {
             result["guidance"]=json!("Partial results in walk order. Narrow dir_path or include_pattern (e.g. src/**/*.rs). For many hits use files_with_matches. An omitted file may still match.");
         }
@@ -3822,27 +3887,33 @@ impl Tool for LocalWriteFileTool {
                     "properties": {
                         "type": {"type": "string", "enum": ["xlsx", "docx", "pptx"]},
                         "sheets": {
-                            "type": "array",
+                            "type": "array", "minItems": 1,
+                            "description": "For xlsx, use [{name, rows}]. Keep a matrix's header in its first row. Numbers, booleans and null retain their types. Strings, including leading =, are literal text.",
                             "items": {"type": "object", "properties": {
                                 "name": {"type": "string"},
-                                "headers": {"type": "array", "items": {"type": "string"}},
-                                "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}
+                                "headers": {"type": "array", "items": {"type": "string"}, "description": "Optional separate header. Do not repeat it in rows."},
+                                "rows": {"type": "array", "items": {"type": "array", "items": {"type":["string","number","boolean","null"]}}}
                             }}
                         },
                         "paragraphs": {
                             "type": "array",
+                            "description": "Use one entry per Word paragraph. Use bullet=true for real list items without adding a bullet character. Do not combine bullet with heading or bold.",
                             "items": {"type": "object", "properties": {
                                 "text": {"type": "string"},
                                 "heading": {"type": "boolean"},
+                                "bullet": {"type": "boolean"},
                                 "bold": {"type": "boolean"}
-                            }}
+                            }, "required":["text"]}
                         },
+                        "expected_slide_count": {"type":"integer","minimum":1,"description":"Slide count requested by the user, if specified. Checked before saving."},
+                        "expected_body_paragraph_count": {"type":"integer","minimum":0,"description":"Total nonempty body paragraphs across all slides, excluding titles. Set 0 only for an intentionally title-only deck."},
                         "slides": {
-                            "type": "array",
-                            "items": {"type": "object", "properties": {
+                            "type": "array", "minItems": 1,
+                            "description":"One object per requested slide. Put the title and body together. No extra cover unless requested.",
+                            "items": {"type": "object", "additionalProperties": false, "properties": {
                                 "title": {"type": "string"},
-                                "content": {"type": "array", "items": {"type": "string"}}
-                            }}
+                                "content": {"type": "array", "items": {"type": "string"}, "description":"All body paragraphs for this slide. Omit only for title-only slides."}
+                            }, "required":["title"]}
                         }
                     },
                     "required": ["type"]
@@ -3855,6 +3926,7 @@ impl Tool for LocalWriteFileTool {
         "ask"
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
+        use crate::document::new_office::{check_extension, NewOffice};
         let requested_path = PathBuf::from(require_str(&input, "file_path")?);
         let path = if requested_path.is_absolute() {
             requested_path
@@ -3864,6 +3936,10 @@ impl Tool for LocalWriteFileTool {
         // 已导入工作区的文档 / 已存在的 Office 文件禁止直写（全文重建会丢图），
         // 必须改走 doc_draft 生成修改草稿。
         crate::document_artifacts::ensure_document_write_allowed(&services.workspace, &path)?;
+        check_extension(
+            &path,
+            input["office_data"]["type"].as_str().unwrap_or("text"),
+        )?;
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
@@ -3877,36 +3953,27 @@ impl Tool for LocalWriteFileTool {
                     let sheets = office_data
                         .get("sheets")
                         .and_then(Value::as_array)
-                        .ok_or_else(|| anyhow::anyhow!("Excel files require sheets data."))?;
-                    anyhow::ensure!(!sheets.is_empty(), "Excel files require sheets data.");
+                        .filter(|s| !s.is_empty())
+                        .context("Excel requires office_data.sheets containing {name, rows} objects. Supply the full matrix, including any header, in rows.")?;
                     let sheets = sheets
                         .iter()
-                        .map(|sheet| {
+                        .map(|sheet| -> Result<_> {
+                            anyhow::ensure!(sheet.is_object(), "Each worksheet must be an object");
                             let name = sheet
                                 .get("name")
-                                .and_then(Value::as_str)
+                                .map(|v| v.as_str().context("Worksheet name must be a string"))
+                                .transpose()?
                                 .unwrap_or("Sheet1")
                                 .to_string();
-                            let mut rows = Vec::new();
-                            let headers = sheet
-                                .get("headers")
-                                .and_then(Value::as_array)
-                                .map(|values| values.iter().map(value_to_cell).collect::<Vec<_>>())
-                                .unwrap_or_default();
-                            if !headers.is_empty() {
-                                rows.push(headers);
-                            }
-                            if let Some(data_rows) = sheet.get("rows").and_then(Value::as_array) {
-                                rows.extend(data_rows.iter().map(|row| {
-                                    row.as_array()
-                                        .map(|values| values.iter().map(value_to_cell).collect())
-                                        .unwrap_or_default()
-                                }));
-                            }
-                            worldbase_docs::edit::Sheet { name, rows }
+                            anyhow::ensure!(
+                                sheet.get("rows").is_some() || sheet.get("headers").is_some(),
+                                "Provide rows or headers. Use rows: [] for a blank worksheet."
+                            );
+                            let rows = crate::document::local_sheet_rows(sheet)?;
+                            Ok(worldbase_docs::edit::Sheet { name, rows })
                         })
-                        .collect::<Vec<_>>();
-                    worldbase_docs::edit::write_xlsx(&path, &sheets)?;
+                        .collect::<Result<Vec<_>>>()?;
+                    NewOffice::Excel(&sheets).save(&path)?;
                 }
                 "docx" => {
                     let paragraphs = office_data
@@ -3919,66 +3986,69 @@ impl Tool for LocalWriteFileTool {
                     );
                     let blocks = paragraphs
                         .iter()
-                        .map(|paragraph| {
+                        .enumerate()
+                        .map(|(index, paragraph)| -> Result<_> {
                             let text = paragraph
                                 .get("text")
                                 .and_then(Value::as_str)
-                                .unwrap_or_default()
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!("paragraphs[{index}].text must be a string")
+                                })?
                                 .to_string();
-                            if paragraph
-                                .get("heading")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false)
-                            {
+                            let flag = |key| {
+                                paragraph
+                                    .get(key)
+                                    .map(|v| {
+                                        v.as_bool().ok_or_else(|| {
+                                            anyhow::anyhow!(
+                                                "paragraphs[{index}].{key} must be a boolean"
+                                            )
+                                        })
+                                    })
+                                    .transpose()
+                                    .map(|flag| flag.unwrap_or(false))
+                            };
+                            let (heading, bold) = (flag("heading")?, flag("bold")?);
+                            let bullet = flag("bullet")?;
+                            anyhow::ensure!(
+                                !bullet || (!heading && !bold),
+                                "paragraphs[{index}] cannot combine bullet with heading or bold. Use separate paragraphs."
+                            );
+                            Ok(if bullet {
+                                worldbase_docs::edit::DocBlock::Bullet(text)
+                            } else if heading {
                                 worldbase_docs::edit::DocBlock::Heading(text, 1)
-                            } else if paragraph
-                                .get("bold")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false)
-                            {
+                            } else if bold {
                                 worldbase_docs::edit::DocBlock::Bold(text)
                             } else {
                                 worldbase_docs::edit::DocBlock::Paragraph(text)
-                            }
+                            })
                         })
-                        .collect::<Vec<_>>();
-                    worldbase_docs::edit::write_docx(&path, &blocks)?;
+                        .collect::<Result<Vec<_>>>()?;
+                    NewOffice::Word(&blocks).save(&path)?;
                 }
                 "pptx" => {
-                    let slides = office_data
-                        .get("slides")
-                        .and_then(Value::as_array)
-                        .ok_or_else(|| anyhow::anyhow!("PowerPoint files require slides data."))?;
-                    anyhow::ensure!(!slides.is_empty(), "PowerPoint files require slides data.");
-                    let slides = slides
-                        .iter()
-                        .map(|slide| worldbase_docs::edit::Slide {
-                            title: slide
-                                .get("title")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                            content: slide
-                                .get("content")
-                                .and_then(Value::as_array)
-                                .map(|values| values.iter().map(value_to_cell).collect())
-                                .unwrap_or_default(),
-                        })
-                        .collect::<Vec<_>>();
-                    worldbase_docs::edit::write_pptx(&path, &slides)?;
+                    let slides = crate::document::new_slides(office_data)?;
+                    crate::document::check_deck_intent(office_data)?;
+                    NewOffice::PowerPoint(&slides).save(&path)?;
                 }
                 other => anyhow::bail!(
                     "Unsupported office file type: {other}. Supported types: xlsx, docx, pptx."
                 ),
             }
             let size = tokio::fs::metadata(&path).await?.len();
-            return Ok(json!({
+            let mut receipt = json!({
                 "success": true,
                 "file_path": path,
                 "file_type": office_type,
+                "readback_checked": true,
                 "size": size,
                 "message": format!("{} file saved: {}", office_type.to_ascii_uppercase(), path.display())
-            }));
+            });
+            if office_type == "pptx" {
+                crate::document::add_slide_counts(&mut receipt, office_data);
+            }
+            return Ok(receipt);
         }
         let content = input
             .get("content")
@@ -3994,14 +4064,6 @@ impl Tool for LocalWriteFileTool {
     }
     fn electron_native(&self) -> bool {
         true
-    }
-}
-
-fn value_to_cell(value: &Value) -> String {
-    match value {
-        Value::String(value) => value.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
     }
 }
 
@@ -4046,6 +4108,36 @@ mod local_file_tests {
     }
 
     #[tokio::test]
+    async fn local_write_reports_invalid_fields_instead_of_saving_empty_documents() {
+        let temp = tempfile::tempdir().unwrap();
+        let services = services(temp.path());
+        for data in [
+            json!({"type":"docx","paragraphs":[{"heading":true}]}),
+            json!({"type":"docx","paragraphs":[{"text":"Line","bold":"false"}]}),
+            json!({"type":"docx","paragraphs":[{"text":"Line","bullet":"true"}]}),
+            json!({"type":"docx","paragraphs":[{"text":"Line","heading":true,"bullet":true}]}),
+            json!({"type":"docx","paragraphs":[{"text":"Line","bold":true,"bullet":true}]}),
+            json!({"type":"pptx","slides":[{"title":"A","content":42}]}),
+            json!({"type":"pptx","slides":[{"title":"A","content":[null]}]}),
+            json!({"type":"pptx","expected_slide_count":1,"slides":[{"title":"A"},{"title":"A","content":["body"]}]}),
+            json!({"type":"pptx","slides":[{"title":"A","paragraphs":["lost"]}]}),
+            json!({"type":"xlsx","sheets":[{"name":"Summary"}]}),
+            json!({"type":"pptx","slides":[{"title":"A","content":[]}]}),
+            json!({"type":"pptx","expected_body_paragraph_count":2,"slides":[{"title":"A","content":["one"]}]}),
+            json!({"type":"xlsx","sheets":[{"headers":["one"],"rows":[["one"],[1]]}]}),
+            json!({"type":"xlsx","sheets":[{"headers":[["one"]],"rows":[[1]]}]}),
+            json!({"type":"xlsx","sheets":[{"rows":[[{"value":5}]]}]}),
+        ] {
+            let file_path = temp
+                .path()
+                .join(format!("new.{}", data["type"].as_str().unwrap()));
+            let input = json!({"file_path":file_path,"office_data":data});
+            assert!(LocalWriteFileTool.execute(input, &services).await.is_err());
+            assert!(!file_path.exists());
+        }
+    }
+
+    #[tokio::test]
     async fn local_write_supports_electron_office_data_contract() {
         let temp = tempfile::tempdir().unwrap();
         let services = services(temp.path());
@@ -4057,7 +4149,7 @@ mod local_file_tests {
                     "file_path": xlsx,
                     "office_data": {
                         "type": "xlsx",
-                        "sheets": [{"name": "Summary", "headers": ["Name", "Count"], "rows": [["Rust", "1"]]}]
+                        "sheets": [{"name": "Summary", "headers": ["Name", "Count", "Active", "Note"], "rows": [["007", 12.5, true, "=A1"], ["009", 0, false, null]]}]
                     }
                 }),
                 &services,
@@ -4065,7 +4157,18 @@ mod local_file_tests {
             .await
             .unwrap();
         assert_eq!(result["success"], true);
-        assert_eq!(worldbase_docs::parse_file(&xlsx).unwrap()["kind"], "xlsx");
+        assert_eq!(result["readback_checked"], true);
+        let book = worldbase_docs::parse_file(&xlsx).unwrap();
+        assert_eq!(book["kind"], "xlsx");
+        assert_eq!(
+            book["sheets"][0]["rows"],
+            json!([
+                ["Name", "Count", "Active", "Note"],
+                ["007", 12.5, true, "=A1"],
+                ["009", 0, false, null]
+            ])
+        );
+        assert_eq!(book["sheets"][0]["formulas"], json!({}));
 
         let docx = temp.path().join("report.docx");
         LocalWriteFileTool
@@ -4074,14 +4177,23 @@ mod local_file_tests {
                     "file_path": docx,
                     "office_data": {
                         "type": "docx",
-                        "paragraphs": [{"text": "Title", "heading": true}, {"text": "Body", "bold": true}]
+                        "paragraphs": [{"text": "Title", "heading": true}, {"text": "Body", "bold": true},
+                            {"text": "Check & close", "bullet": true}]
                     }
                 }),
                 &services,
             )
             .await
             .unwrap();
-        assert_eq!(worldbase_docs::parse_file(&docx).unwrap()["kind"], "docx");
+        let parsed = worldbase_docs::parse_file(&docx).unwrap();
+        assert_eq!(parsed["kind"], "docx");
+        assert!(parsed.to_string().contains("Check & close"));
+        let word_schema = LocalWriteFileTool.input_schema();
+        assert_eq!(
+            word_schema["properties"]["office_data"]["properties"]["paragraphs"]["items"]
+                ["properties"]["bullet"]["type"],
+            "boolean"
+        );
 
         let pptx = temp.path().join("report.pptx");
         LocalWriteFileTool
@@ -10041,11 +10153,13 @@ mod workspace_native_parity_tests {
             .await
             .unwrap();
         assert_eq!(glob["matches"][0]["path"], "src/main.ts");
+        assert_eq!(glob["example_read_paths"], json!([file]));
         let grep = WorkspaceGrepTool
             .execute(json!({"dir_path":second, "pattern":"value"}), &services)
             .await
             .unwrap();
         assert_eq!(grep["total_matches"], 1);
+        assert_eq!(grep["example_read_paths"], json!([file]));
         let edit = WorkspaceEditFileTool
             .execute(
                 json!({"file_path":file, "old_string":"value", "new_string":"other"}),
@@ -10104,6 +10218,44 @@ mod workspace_native_parity_tests {
             );
         }
         assert_eq!(std::fs::read_dir(private).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn scoped_search_paths_open_the_right_file_without_moving_the_read_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = services(tmp.path());
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(ws.join("src/lib")).unwrap();
+        std::fs::write(ws.join("main.py"), "unrelated").unwrap();
+        std::fs::write(ws.join("src/lib/main.py"), "needle\nneedle").unwrap();
+        for dir in ["./src//lib", "src/lib/main.py"] {
+            for mode in ["content", "count", "files_with_matches"] {
+                let query = json!({"dir_path":dir,"pattern":"needle","include_pattern":"*.py","output_mode":mode});
+                let results = WorkspaceGrepTool.execute(query, &svc).await.unwrap();
+                assert_eq!(results["example_read_paths"], json!(["src/lib/main.py"]));
+                let path = &results["example_read_paths"][0];
+                let read = WorkspaceReadFileTool
+                    .execute(json!({"file_path":path}), &svc)
+                    .await
+                    .unwrap();
+                assert!(read["content"].as_str().unwrap().contains("needle"));
+            }
+        }
+        let glob = WorkspaceGlobTool
+            .execute(json!({"pattern":"**/*","dir_path":"src"}), &svc)
+            .await
+            .unwrap();
+        assert_eq!(glob["example_read_paths"], json!(["src/lib/main.py"]));
+        let empty = WorkspaceGrepTool
+            .execute(json!({"pattern":"missing","dir_path":"src"}), &svc)
+            .await
+            .unwrap();
+        assert!(empty.get("example_read_paths").is_none());
+        let root = WorkspaceGrepTool
+            .execute(json!({"pattern":"needle"}), &svc)
+            .await
+            .unwrap();
+        assert!(root.get("example_read_paths").is_none());
     }
 
     #[tokio::test]
@@ -10653,6 +10805,68 @@ mod workspace_native_parity_tests {
             .unwrap();
         assert_eq!(dirs["matches"][0]["type"], "directory");
         assert_eq!(dirs["truncated"], false);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn workspace_replacements_keep_script_and_private_file_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let path = service.workspace.join("run.sh");
+        std::fs::write(&path, "#!/bin/sh\necho one\n").unwrap();
+        WorkspaceReadFileTool
+            .execute(json!({"file_path": "run.sh"}), &service)
+            .await
+            .unwrap();
+        let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750)).unwrap();
+        WorkspaceEditFileTool
+            .execute(
+                json!({"file_path":"run.sh","old_string":"one","new_string":"two"}),
+                &service,
+            )
+            .await
+            .unwrap();
+        assert_eq!(mode(), 0o750);
+        WorkspacePatchFileTool
+            .execute(
+                json!({"file_path":"run.sh","patches":[{"start_line":2,"end_line":2,"content":"echo three"}]}),
+                &service,
+            )
+            .await
+            .unwrap();
+        assert_eq!(mode(), 0o750);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "#!/bin/sh\necho three\n"
+        );
+
+        for (original, expected) in [(0o600, 0o600), (0o664, 0o664), (0o4755, 0o755)] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(original)).unwrap();
+            WorkspaceWriteFileTool
+                .execute(
+                    json!({"file_path":"run.sh","content":"echo four"}),
+                    &service,
+                )
+                .await
+                .unwrap();
+            assert_eq!(mode(), expected);
+        }
+        let link = service.workspace.join("alias.sh");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        WorkspaceWriteFileTool
+            .execute(json!({"file_path":"alias.sh","content":"new"}), &service)
+            .await
+            .unwrap();
+        assert!(!link.is_symlink());
+        assert_eq!(
+            std::fs::metadata(&link).unwrap().permissions().mode() & 0o111,
+            0
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "echo four");
+        assert_eq!(mode(), 0o755);
     }
 
     #[tokio::test]

@@ -1,0 +1,15 @@
+agent,task,attempt,status,grade,passed,requests,input,cached,output,elapsed_ms
+worldbase,pallets__flask-5014,1,ok,pass,1,5,54869,31488,1261,18546
+pi,pallets__flask-5014,1,ok,pass,1,5,22481,16128,772,18402
+pi,pytest-dev__pytest-10051,1,budget,unchanged,0,10,63451,53760,2199,42139
+pi,pytest-dev__pytest-10051,2,ok,pass,1,8,64741,54784,3376,36108
+worldbase,pytest-dev__pytest-10051,1,ok,pass,1,9,162944,132608,3986,58691
+worldbase,pytest-dev__pytest-10356,1,budget,unchanged,0,10,179487,144640,4410,52793
+worldbase,pytest-dev__pytest-10356,2,ok,pass,1,8,132159,101120,6656,48136
+pi,pytest-dev__pytest-10356,1,budget,unchanged,0,10,98932,81536,6407,54303
+pi,pytest-dev__pytest-10356,2,ok,tests,0,6,46090,34560,3039,27492
+pi,django__django-12262,1,ok,pass,1,6,35042,23040,1622,19271
+worldbase,django__django-12262,1,ok,pass,1,5,32363,20224,1640,17783
+worldbase,django__django-11815,1,budget,unchanged,0,10,169315,145920,11433,78755
+worldbase,django__django-11815,2,ok,pass,1,7,139884,102912,12035,85400
+pi,django__django-11815,1,ok,pass,1,7,77602,64000,9971,76238

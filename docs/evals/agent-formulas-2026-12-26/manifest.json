@@ -1,0 +1,621 @@
+{
+  "build": "c45",
+  "binary": "6501157355a482de1f063e278ca116f9fca2747cc907ef8e73f965d7c7ceea61",
+  "config": {
+    "settings": {
+      "requests": 10,
+      "maxOutput": 32768,
+      "timeoutMs": 720000,
+      "budget": null
+    },
+    "model": "deepseek-v4.1-flash",
+    "engine": {
+      "openpyxl": "3.1.5",
+      "build": "2c87e51eeaa2b413ff4ae097b2705eea1995d8e5",
+      "binary": "00a5da69ee3f0a019e84a9409102bcc8212560c6060360b0e2d6a4df43020a8d"
+    },
+    "ids": [
+      "52233",
+      "52532",
+      "18385",
+      "40510",
+      "59358",
+      "36236",
+      "58629",
+      "57026"
+    ],
+    "cells": [
+      4,
+      7,
+      19,
+      3,
+      3,
+      5,
+      10,
+      3
+    ],
+    "order": [
+      {
+        "task": "52233",
+        "agent": "worldbase",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "pi",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "opencode",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "zcode",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "codex",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "gemini",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "kilo",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "qwen",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "kimi",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "goose",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "cline",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "crush",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "aider",
+        "mode": "json"
+      },
+      {
+        "task": "52233",
+        "agent": "worldbase",
+        "mode": "xlsx"
+      },
+      {
+        "task": "52532",
+        "agent": "pi",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "opencode",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "zcode",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "codex",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "gemini",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "kilo",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "qwen",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "kimi",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "goose",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "cline",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "crush",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "aider",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "worldbase",
+        "mode": "json"
+      },
+      {
+        "task": "52532",
+        "agent": "worldbase",
+        "mode": "xlsx"
+      },
+      {
+        "task": "18385",
+        "agent": "opencode",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "zcode",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "codex",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "gemini",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "kilo",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "qwen",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "kimi",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "goose",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "cline",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "crush",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "aider",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "worldbase",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "pi",
+        "mode": "json"
+      },
+      {
+        "task": "18385",
+        "agent": "worldbase",
+        "mode": "xlsx"
+      },
+      {
+        "task": "40510",
+        "agent": "zcode",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "codex",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "gemini",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "kilo",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "qwen",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "kimi",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "goose",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "cline",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "crush",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "aider",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "worldbase",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "pi",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "opencode",
+        "mode": "json"
+      },
+      {
+        "task": "40510",
+        "agent": "worldbase",
+        "mode": "xlsx"
+      },
+      {
+        "task": "59358",
+        "agent": "codex",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "gemini",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "kilo",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "qwen",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "kimi",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "goose",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "cline",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "crush",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "aider",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "worldbase",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "pi",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "opencode",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "zcode",
+        "mode": "json"
+      },
+      {
+        "task": "59358",
+        "agent": "worldbase",
+        "mode": "xlsx"
+      },
+      {
+        "task": "36236",
+        "agent": "gemini",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "kilo",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "qwen",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "kimi",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "goose",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "cline",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "crush",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "aider",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "worldbase",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "pi",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "opencode",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "zcode",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "codex",
+        "mode": "json"
+      },
+      {
+        "task": "36236",
+        "agent": "worldbase",
+        "mode": "xlsx"
+      },
+      {
+        "task": "58629",
+        "agent": "kilo",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "qwen",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "kimi",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "goose",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "cline",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "crush",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "aider",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "worldbase",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "pi",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "opencode",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "zcode",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "codex",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "gemini",
+        "mode": "json"
+      },
+      {
+        "task": "58629",
+        "agent": "worldbase",
+        "mode": "xlsx"
+      },
+      {
+        "task": "57026",
+        "agent": "qwen",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "kimi",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "goose",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "cline",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "crush",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "aider",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "worldbase",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "pi",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "opencode",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "zcode",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "codex",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "gemini",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "kilo",
+        "mode": "json"
+      },
+      {
+        "task": "57026",
+        "agent": "worldbase",
+        "mode": "xlsx"
+      }
+    ],
+    "sources": {
+      "formulas.mjs": "8ea24e87dd34647adb7dba981fab1ba4da606fcfefff10b0e22e60e02eecf920",
+      "run-formulas.mjs": "2b09032b5cf6c53e15824a8b3c047f73bb33fa2e328c14c9efad4b2893e6e637",
+      "formula_cases.py": "5d5ece37c11cbbb5f8c41d8e0be6ab4d766c3352ffc409b35f41044629dadf32",
+      "formula_calc.py": "22398714d5d01f90a9382a5f5af5ff55534156dcc26405494296bdddfe6b7b13",
+      "formula_check.py": "02f948254ec5518cdaa2f3dfde6c29603879d37acd5db2c1d3d20c29764df97d",
+      "public_cases.py": "5fa7acaccd6fba60ed451227b5c939dbe473b6c7cc204bb2f93f3266ecbb2dfd",
+      "sheets.py": "3d178a91df0ced859265ad5e57de9452fe11ab6d6f73e7ee344127fc09ee29bc",
+      "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+      "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+      "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+      "hard.mjs": "128f8f85d08cb1d3faec4a56b7310d2e4d92de06ab21d2f3962f565c946f7199",
+      "summary.mjs": "3cb347f8a51f8dabc952a5f857afc45ece1824ef05a95c5b5c0bbd3c95f72c74",
+      "gemini.mjs": "d29d591c7354d71dae4d106239048e2babe4c57a797d3007ce7e74fa19c5e307",
+      "gemini-wire.mjs": "0426d4fde9450a7947a636353dd53b22c78fe7f58f7d107bbad43f53e7673263",
+      "zcode.mjs": "aebecc515cd88455c6abb30753497028bb64e5e688c9c2a6f56fa9b8a9510196",
+      "qwen.mjs": "87c699802d593620f972d99d430c46b2db13848b18937ad28b5ad12f7c48cbf9",
+      "kimi.mjs": "8205cd0f2caf697036a98a0e290db16b818657da3a7eb202d952418379cae9f1",
+      "additional.mjs": "43cb69700bedd79a9112039436852c8ed43cc0d44f640e6394fd62b05ded02fe",
+      "aider.requirements.txt": "f729864249f25033d166890a75dd1f22b3c5ae8add6f3d654cdbf1f1b92db51c"
+    }
+  }
+}

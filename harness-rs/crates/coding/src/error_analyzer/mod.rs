@@ -10,6 +10,7 @@ pub use patterns::{matching_pattern, ErrorCategory, ErrorPattern};
 
 mod go;
 mod java;
+mod javascript;
 mod python;
 mod rust;
 
@@ -302,9 +303,11 @@ fn parse_stream(stream: &str, diagnostics: &mut Vec<Diagnostic>) {
     let mut python_state = python::ParserState::default();
     let mut go_state = go::ParserState::default();
     let mut java_state = java::ParserState::default();
+    let mut javascript = javascript::Parser::default();
     let mut rust_state = rust::ParserState::default();
 
-    for raw_line in stream.lines() {
+    let mut lines = stream.lines();
+    while let Some(raw_line) = lines.next() {
         let raw = raw_line.trim_end_matches('\r');
         let text = strip_ansi(raw);
         let text = text.trim();
@@ -332,6 +335,13 @@ fn parse_stream(stream: &str, diagnostics: &mut Vec<Diagnostic>) {
             continue;
         }
 
+        let (diagnostic, consumed) = javascript.parse(text, raw, lines.clone());
+        if let Some(diagnostic) = diagnostic {
+            diagnostics.push(diagnostic);
+        }
+        if consumed {
+            continue;
+        }
         let (diagnostic, consumed) = python::parse_line(&mut python_state, text, raw);
         if let Some(diagnostic) = diagnostic {
             diagnostics.push(diagnostic);

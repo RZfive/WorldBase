@@ -142,6 +142,33 @@ pub struct VerificationEvidence {
 }
 
 impl VerificationEvidence {
+    /// A success flag is necessary but cannot replace a required command.
+    /// Also used when accumulating verified folders across several reports.
+    pub fn succeeded(&self) -> bool {
+        self.passed
+            && !self.cancelled
+            && !self.timed_out
+            && self
+                .profile
+                .commands
+                .iter()
+                .enumerate()
+                .all(|(index, cmd)| {
+                    !cmd.required
+                        || self.outcomes.get(index).is_some_and(|outcome| {
+                            outcome.command.kind == cmd.kind
+                                && outcome.command.program == cmd.program
+                                && outcome.command.args == cmd.args
+                                && outcome.succeeded()
+                        })
+                })
+            && self.outcomes.iter().all(|outcome| {
+                !outcome.timed_out
+                    && !outcome.cancelled
+                    && (!outcome.command.required || outcome.succeeded())
+            })
+    }
+
     /// Build the minimal evidence used by the core command gate when a tool
     /// has already completed synchronously and returned a trustworthy status.
     pub fn command_gate(passed: bool) -> Self {

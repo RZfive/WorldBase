@@ -1,7 +1,39 @@
 //! Deterministic presentation of complete, already privacy-filtered receipts.
 //! Only the wire copy changes. Invalid, unfamiliar and partial shapes pass through.
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Only a single adjacent call with the exact same bytes can substitute for
+/// disk readback on the wire. Keep the original before image and all review
+/// fields. Never chain this reference with an inverse diff.
+pub(super) fn reference_verified_write(
+    input: &Value,
+    raw: &str,
+    previous: Option<String>,
+) -> Option<String> {
+    let reference = || -> Option<String> {
+        let text = input["content"].as_str()?;
+        let path = input["file_path"].as_str()?;
+        if text.len() < 192 || path.is_empty() {
+            return None;
+        }
+        let mut receipt: Value = serde_json::from_str(raw).ok()?;
+        if receipt["success"] != true
+            || receipt["verified"] != true
+            || receipt["content_truncated"] != false
+            || receipt["bytes_written"].as_u64()? != text.len() as u64
+            || receipt["file_path"] != path
+            || receipt["after_content"] != text
+            || receipt.get("before_from_after").is_some()
+        {
+            return None;
+        }
+        receipt["after_content"] = json!({"exact_copy_of_this_call_argument":"content"});
+        let packed = receipt.to_string();
+        (packed.len() < previous.as_deref().unwrap_or(raw).len()).then_some(packed)
+    };
+    reference().or(previous)
+}
 
 pub(super) fn compact(name: &str, raw: &str) -> Option<String> {
     if raw.len() < 512
@@ -82,6 +114,18 @@ pub(super) fn compact(name: &str, raw: &str) -> Option<String> {
             let body = rows.join("\n");
             v.as_object_mut()?.remove("content")?;
             v["content_format"] = json!("source follows: line number, tab, text");
+            if let Some(source) = body.strip_prefix("1\t") {
+                if let Some(groups) = equal_numeric_columns(&v, source) {
+                    let key = "equal_numeric_cols_by_row";
+                    let added = key.len() + 4 + groups.to_string().len();
+                    if v.get(key).is_none()
+                        && added <= 300.min(source.len() / 2)
+                        && v.to_string().len() + 1 + body.len() + added < raw.len()
+                    {
+                        v[key] = groups;
+                    }
+                }
+            }
             let out = format!("{v}\n{body}");
             return (out.len() < raw.len()).then_some(out);
         }
@@ -159,6 +203,82 @@ pub(super) fn compact(name: &str, raw: &str) -> Option<String> {
     (out.len() < raw.len()).then_some(out)
 }
 
+// Wide sparse rows are easy to misalign. Group identical numeric literals
+// by column, in source order, without rewriting any part of the source.
+fn equal_numeric_columns(meta: &Value, source: &str) -> Option<Value> {
+    if !meta["file_path"].as_str()?.ends_with(".json")
+        || meta["start_line"] != 1
+        || meta["end_line"] != 1
+        || meta["total_lines"] != 1
+        || meta["truncated"] != false
+        || meta["has_more"] != false
+        || !meta["next_start_line"].is_null()
+        || !(source.len()..=source.len() + 1).contains(&(meta["total_chars"].as_u64()? as usize))
+        || source.contains('\n')
+        || source.len() > 32 * 1024
+    {
+        return None;
+    }
+    let table: Vec<Vec<Value>> = serde_json::from_str(source).ok()?;
+    let (header, rows) = table.split_first()?;
+    if !(8..=64).contains(&header.len()) || !(1..=64).contains(&rows.len()) {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let mut labels = Vec::new();
+    for (i, cell) in header.iter().enumerate() {
+        let name = cell.as_str()?.trim();
+        if name.is_empty() || !seen.insert(name) {
+            return None;
+        }
+        // Never repeat paths, markup, formulas or free text in the hint.
+        labels.push(
+            if name.len() <= 16 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                name.to_owned()
+            } else {
+                format!("#{}", i + 1)
+            },
+        );
+    }
+    // Compare the original spelling rather than rounded f64 values. Only
+    // split the validated matrix if every comma separates scalar cells.
+    if source.bytes().filter(|&b| b == b',').count() + 1 != table.len() * header.len() {
+        return None;
+    }
+    let mut fields = source.split(',').skip(header.len());
+    let mut blanks = 0;
+    let mut groups = Vec::new();
+    for row in rows {
+        if row.len() != header.len() {
+            return None;
+        }
+        let mut columns: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (cell, label) in row.iter().zip(&labels) {
+            let raw = fields.next()?;
+            match cell {
+                Value::Null => blanks += 1,
+                Value::String(s) if s.trim().is_empty() => blanks += 1,
+                Value::Number(_) => {
+                    let literal = raw.trim_matches(['[', ']', ' ', '\t', '\r']);
+                    columns.entry(literal).or_default().push(label);
+                }
+                Value::Bool(_) | Value::String(_) => {}
+                _ => return None,
+            }
+        }
+        groups.push(
+            columns
+                .values()
+                .filter(|v| v.len() > 1)
+                .map(|v| v.join("="))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    (blanks * 2 >= rows.len() * header.len() && groups.iter().any(|g| !g.is_empty()))
+        .then(|| json!(groups))
+}
+
 // Complete nested paths are implied by the top-level path and exact child names.
 // Reject noncanonical entries rather than guessing about custom fields or paths.
 fn pack_tree(entries: &[Value], parent: Option<&str>) -> Option<Value> {
@@ -194,6 +314,156 @@ fn pack_tree(entries: &[Value], parent: Option<&str>) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_write_reference_requires_identical_complete_bytes_and_keeps_review() {
+        let text = "行🙂\r\n\"\\\t".repeat(50);
+        let args = json!({"file_path":"d/a","content":text});
+        let receipt = json!({
+            "success":true,"verified":true,"content_truncated":false,"file_path":"d/a",
+            "bytes_written":text.len(),"before_content":"old","after_content":text,
+            "output_review":"Check the delimiters.","next_step":"Read the requirements."
+        });
+        let raw = receipt.to_string();
+        let packed = reference_verified_write(&args, &raw, None).unwrap();
+        assert!(packed.len() < raw.len());
+        let mut restored: Value = serde_json::from_str(&packed).unwrap();
+        let key = restored["after_content"]["exact_copy_of_this_call_argument"]
+            .as_str()
+            .unwrap();
+        restored["after_content"] = args[key].clone();
+        assert_eq!(restored, receipt);
+        for (key, value) in [
+            ("after_content", json!(text.replace('行', "列"))),
+            ("after_content", json!(text.trim_end())),
+            ("file_path", json!("./d/a")),
+            ("verified", json!(false)),
+            ("bytes_written", json!(text.chars().count())),
+            ("success", json!(false)),
+            ("content_truncated", json!(true)),
+            ("before_from_after", json!({})),
+        ] {
+            let mut changed = receipt.clone();
+            changed[key] = value;
+            assert!(
+                reference_verified_write(&args, &changed.to_string(), None).is_none(),
+                "{key}"
+            );
+        }
+        assert!(reference_verified_write(&args, "{", None).is_none());
+        assert_eq!(
+            reference_verified_write(&args, &raw, Some("shorter".into())).as_deref(),
+            Some("shorter")
+        );
+    }
+
+    fn matrix_receipt(source: &str) -> Value {
+        json!({
+            "file_path":"tables/records.json", "start_line":1, "end_line":1,
+            "total_lines":1, "total_chars":source.len(), "content":format!("     1\t{source}"),
+            "truncated":false, "has_more":false, "next_start_line":null
+        })
+    }
+
+    #[test]
+    fn sparse_hints_match_exact_numbers_and_preserve_literal_source() {
+        let header = r#"["kind","AA","BB","CC","DD","EE","FF","GG","HH","II","JJ","KK","LL","MM","NN","the /private/path"]"#;
+        let row = r#"["ref", 3.00, "", null, "", "", "", "", "", "", "", "", "", 0, "", 3.00]"#;
+        let other = row.replace("3.00", "1.235E+9").replace(" 0,", " 1.235E+9,");
+        let distinct = row
+            .replace("3.00", "9007199254740993.0")
+            .replacen("93.0", "92.0", 1);
+        let source = format!("[{header},{row},{other},{distinct},{row},{row},{row},{row}]");
+        let raw = matrix_receipt(&source).to_string();
+        let packed = compact("read_workspace_file", &raw).unwrap();
+        assert!(packed.len() < raw.len());
+        let (meta, body) = packed.split_once('\n').unwrap();
+        assert_eq!(body, format!("1\t{source}"));
+        assert!(!meta.contains("/private/path"));
+        let mut v: Value = serde_json::from_str(meta).unwrap();
+        assert_eq!(v["file_path"], "tables/records.json");
+        assert_eq!(
+            v["equal_numeric_cols_by_row"],
+            json!([
+                "AA=#16",
+                "AA=MM=#16",
+                "",
+                "AA=#16",
+                "AA=#16",
+                "AA=#16",
+                "AA=#16"
+            ])
+        );
+        v.as_object_mut()
+            .unwrap()
+            .remove("equal_numeric_cols_by_row");
+        assert!(meta.len() - v.to_string().len() <= 300.min(source.len() / 2));
+    }
+
+    #[test]
+    fn no_sparse_hints_for_incomplete_or_ambiguous_inputs() {
+        let source = r#"[["id","a","b","c","d","e","f","g"],["X",0,"",null," ",null,0,""]]"#;
+        let receipt = matrix_receipt(source);
+        assert_eq!(
+            equal_numeric_columns(&receipt, source),
+            Some(json!(["a=f"]))
+        );
+        for (key, value) in [
+            ("file_path", json!("a.py")),
+            ("has_more", json!(true)),
+            ("truncated", json!(true)),
+            ("next_start_line", json!(2)),
+            ("total_chars", json!(source.len() + 2)),
+            ("start_line", json!(2)),
+            ("end_line", json!(2)),
+            ("total_lines", json!(2)),
+        ] {
+            let mut invalid = receipt.clone();
+            invalid[key] = value;
+            assert!(equal_numeric_columns(&invalid, source).is_none(), "{key}");
+        }
+        for invalid in [
+            source.replace("\"b\"", "\"a\""),
+            source.replace("\"b\"", "\" \""),
+            source.replace("\"b\"", "false"),
+            source.replacen("null", "[]", 1),
+            source.replacen("null", "{}", 1),
+            source.replacen("null,", "", 1),
+            source.replace("null", "5"),
+            source.replace("\"X\"", "\"X,Y\""),
+            source.replace("0,\"\"", "1.0,\"\"").replacen("1.0", "1", 1),
+            source.replace("],[", "],\n["),
+            "[[\"a\",\"b\"],[9,9]]".into(),
+        ] {
+            assert!(
+                equal_numeric_columns(&matrix_receipt(&invalid), &invalid).is_none(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn large_or_conflicting_hints_are_omitted_without_affecting_the_text() {
+        let header =
+            r#"["kind","North","South","a","b","c","d","e","f","g","h","i","j","k","l","m"]"#;
+        let row = r#",["ref",7,7,"","","","","","","","","","","","",""]"#;
+        for n in [8, 32] {
+            let source = format!("[{header}{}]", row.repeat(n));
+            let mut receipt = matrix_receipt(&source);
+            if n == 8 {
+                receipt["equal_numeric_cols_by_row"] = json!("existing");
+            }
+            let packed = compact("read_workspace_file", &receipt.to_string()).unwrap();
+            let (meta, body) = packed.split_once('\n').unwrap();
+            let v: Value = serde_json::from_str(meta).unwrap();
+            assert_eq!(body, format!("1\t{source}"));
+            assert_eq!(
+                v["equal_numeric_cols_by_row"],
+                receipt["equal_numeric_cols_by_row"]
+            );
+        }
+    }
+
     #[test]
     fn preserves_absolute_numbers_and_source_whitespace() {
         let body = (51..151)

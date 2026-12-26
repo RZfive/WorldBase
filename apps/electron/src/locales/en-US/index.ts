@@ -2372,6 +2372,8 @@ const enUS: MessageSchema = {
     incompleteOutputLimit: 'The answer is incomplete because the model reached its output limit. You can ask it to continue where it stopped.',
     incompleteFiltered: 'The answer is incomplete because the provider filtered the response.',
     incompleteBudget: 'The task is incomplete because this run reached its budget limit.',
+    incompletePartial: 'The task is incomplete. Review the work delivered so far and any remaining checks.',
+    incompleteBlocked: 'The task is blocked and remains incomplete. Review the reported blocker and the actions already taken.',
     incompleteTimeout: 'The task is incomplete because this run reached its time limit. Check which actions ran before continuing.',
     noResponse: '(No response)',
     unknownProject: 'Unknown project',

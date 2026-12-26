@@ -1,0 +1,65 @@
+{
+  "dependencies": "a59bfc0b53aa8021694216f02d0171a525537181247faa93067ba1c6bf113f60",
+  "cases": {
+    "pallets__flask-5014": {
+      "data": "496d3dbb65c6685479dca9fd300bd265560847ada085c9b83afdb245c0983257",
+      "archive": "b1a4c83b7d12981b81e5f8d2028a73eacfbd153f4e425504c254a6f177b99997",
+      "base": "7ee9ceb71e868944a46e1ff00b506772a53a4f1d",
+      "repo": "pallets/flask",
+      "fixed": 1,
+      "prior": 59,
+      "tests": 60,
+      "names": "fa66cc0739c8b4585b7224fa8f2a8b8f1aec7e75081a19fde95952f989b7c33e"
+    },
+    "pytest-dev__pytest-10051": {
+      "data": "73b8dba6b4cdcb5948fb9d2e3716cd16f086c8491214634ef9e2b56d5cd643c0",
+      "archive": "42587bca80f689036a2125a4ded03bebac754c13cedcbaa796e8cf3bbf51b6a0",
+      "base": "aa55975c7d3f6c9f6d7f68accc41bb7cadf0eb9a",
+      "repo": "pytest-dev/pytest",
+      "fixed": 1,
+      "prior": 15,
+      "tests": 16,
+      "names": "3377f44fbad24f4af6f2fbbc822ada29e384abeafa96533e547b6665eb871f73"
+    },
+    "pytest-dev__pytest-10356": {
+      "data": "2a439f94bd5d893c76e611c238ca827b20404239b08ec26ef5af395f1b7e8887",
+      "archive": "120e1af522d5ebd2bf720d65cd953767c32139e59517b8f1bbdc3bd9d0aa45c4",
+      "base": "3c1534944cbd34e8a41bc9e76818018fadefc9a1",
+      "repo": "pytest-dev/pytest",
+      "fixed": 1,
+      "prior": 79,
+      "tests": 89,
+      "names": "59226e07bcee4105b78383694a0e4d9fa5e5629b71fffcfe01845046de966b86"
+    },
+    "django__django-12262": {
+      "data": "eff332c3fb7623c4aef8cdcdfbe69c61e07927b647f1a2f02e26ae7c8cb1b8b6",
+      "archive": "79f2589ae5d67a519887f1e11f8d5a0758c607ae7a75bc8ff4c30c2d4a36163f",
+      "base": "69331bb851c34f05bc77e9fc24020fe6908b9cd5",
+      "repo": "django/django",
+      "fixed": 4,
+      "prior": 18,
+      "tests": 22,
+      "names": "d8f498293462253d2e10f1218219078fe76694fdd943b30d5d73a4eb675212fb"
+    },
+    "django__django-11815": {
+      "data": "81712282c3e94d2aff2b70d74175e1b632e17a8304ba9c888a02056ed717efa4",
+      "archive": "04cb7592dac058d0ca7897ca757ae72f6c87b0e5fa26a6e136b0c0ad0b79dd28",
+      "base": "e02f67ef2d03d48128e7a118bf75f0418e24e8ac",
+      "repo": "django/django",
+      "fixed": 2,
+      "prior": 44,
+      "tests": 46,
+      "names": "837893db1eb1ae185dc5b049feb263f90e216c059e3c72046f9823fe993aa5e5"
+    }
+  },
+  "excluded": {
+    "pytest-dev__pytest-10081": {
+      "data": "516c2d840b106523db6bcfd33f6073a8661a3a6ef5a24c833cf1416697ab69ea",
+      "archive": "e65773d2b2377dc6c53a265de1795cb630af778b06121354f0036204add83bb3",
+      "base": "da9a2b584eb7a6c7e924b2621ed0ddaeca0a7bea",
+      "repo": "pytest-dev/pytest",
+      "fixed": 1,
+      "prior": 63
+    }
+  }
+}

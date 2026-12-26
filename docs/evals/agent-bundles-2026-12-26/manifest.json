@@ -1,0 +1,39 @@
+{
+  "config": {
+    "model": "deepseek-v4.1-flash",
+    "budget": 180000,
+    "maxOutput": 16384,
+    "timeoutMs": 360000,
+    "requests": 10,
+    "attempts": 1,
+    "files": [
+      "detail.xlsx",
+      "note.docx",
+      "review.pptx"
+    ],
+    "tasks": [
+      "pack-dispatch",
+      "pack-periods",
+      "pack-clearance",
+      "pack-inventory"
+    ],
+    "tools": [
+      "doc_write",
+      "local_write_file"
+    ],
+    "sources": {
+      "run-bundles.mjs": "8decfc80e3d3849497f94e9256af5672e5fb93b0c76d84f450ad2ef52e76f734",
+      "office-bundles.mjs": "70636a7e20477a02da11017222187ebb9214b3ce5db406bb6c8fa84e410968f5",
+      "native_check.py": "0a8d99713c2becab816634f0c0d68061e5f2e7a0f8db1e35459c0173bda1a7ab",
+      "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+      "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+      "hard.mjs": "128f8f85d08cb1d3faec4a56b7310d2e4d92de06ab21d2f3962f565c946f7199",
+      "summary.mjs": "3cb347f8a51f8dabc952a5f857afc45ece1824ef05a95c5b5c0bbd3c95f72c74"
+    }
+  },
+  "binaries": {
+    "c33": "2200891737ca8fd7d2e6df6a5a4f332756f91223e0a54c614a291cfe5ebb2f15",
+    "c35": "1b11b01a57ddc570eb3c942f0df01859f1b97c06541c62812db7a4b411c5e83c"
+  },
+  "records": {}
+}

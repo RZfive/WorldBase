@@ -42,6 +42,21 @@ test('ingestRustReport persists the full assistant output alongside the finish s
   await fs.rm(dir, { recursive: true, force: true })
 })
 
+test('unfinished Rust reports keep the work completed before a blocker and never show success', async t => {
+  const { dir, service } = await createService()
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  service.ingestRustProgress({ scheduleId: 'draft', stage: 'tool_start', toolName: 'doc_write' })
+  const outputText = '已完成第一份核对。第二份缺少源表。'
+  const error = '本次任务受阻，已保留执行输出。'
+  service.ingestRustReport({ scheduleId: 'draft', taskName: '核对', resultText: '', outputText, error })
+  const reports = new ScheduledTaskStore(dir).getReports()
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].status, 'failed')
+  assert.equal(reports[0].outputText, outputText)
+  assert.equal(reports[0].error, error)
+  assert.equal(reports[0].retryScheduledAt, null)
+})
+
 test('ingestRustReport keeps outputText optional for legacy payloads', async () => {
   const { service } = await createService()
   service.ingestRustReport({ scheduleId: 'task-2', taskName: 'legacy', resultText: 'ok', trigger: 'manual' })

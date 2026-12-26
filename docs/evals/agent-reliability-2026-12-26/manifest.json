@@ -1,0 +1,554 @@
+{
+  "graderV2": {
+    "digest": "72b7dbbda5df614c1ae1836c53b32f89ad6544fdf2be7c0500045f15713294f5",
+    "trials": []
+  },
+  "interruptions": "af182e7c2eb35b91cb46a5513efe6a7bcca3d482d988ef5f00a222bf19900212",
+  "releaseSources": {
+    "scripts/agent-matrix/release.py": "53df677bc7d3559691fd0288cd84b4af2304e8d26b2a610a82d144bcf1f1eed1",
+    "scripts/agent-matrix/release.mjs": "c46dbdeb8a89772172fc3a64ade921aed5207eb98114d4c6e1e0fe67d22d808f",
+    "scripts/agent-matrix/run.mjs": "4561142de4a300740e65e2af43a1265002da68f7de1bac9e32c509da9851e491",
+    "scripts/agent-matrix/task-packs.mjs": "1a32b9cff33487136c85c86b5a09e6480921cfec8eb222611e93bf891d81cd35",
+    "scripts/agent-matrix/humaneval.py": "4dd7cdb1d0a36c31f6b24f1e8133e21c3c4b3cc6071a7f16af70c7c943339945",
+    "scripts/agent-matrix/mbpp.py": "5482c5475ed702f7c2567e0ed3a19120f27c45e795af202cc1a536b1f542d0f5",
+    "scripts/agent-matrix/relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "scripts/agent-matrix/agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "scripts/agent-matrix/summary.mjs": "3cb347f8a51f8dabc952a5f857afc45ece1824ef05a95c5b5c0bbd3c95f72c74"
+  },
+  "releaseArchives": {
+    "he.jsonl.gz": "b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979ef",
+    "mbpp.json": "ca95deaa9a01ef0a6f439f88bcf0dd3db3563d22f22aad6cae04ebb9a8d8c8e9"
+  },
+  "c24Sources": {
+    "scripts/agent-matrix/run.mjs": "13ed207a4ec6394556b2d5b0a01fa73d5f3f2bb199945f2d7f4d62e43d92de10",
+    "scripts/agent-matrix/run-desktop.mjs": "d0ef90ac8ae308445d5cb15fcb4a9263260bc9909bdc4fcc852b8f04f26a39c5",
+    "scripts/agent-matrix/desktop.mjs": "8398e845acbda6a2fd97ab2095e49a280de21d92b97669304ff20088888e88d7",
+    "scripts/agent-matrix/relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "scripts/agent-matrix/agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "scripts/agent-matrix/summary.mjs": "3cb347f8a51f8dabc952a5f857afc45ece1824ef05a95c5b5c0bbd3c95f72c74",
+    "scripts/agent-matrix/task-packs.mjs": "1a32b9cff33487136c85c86b5a09e6480921cfec8eb222611e93bf891d81cd35",
+    "scripts/agent-matrix/tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "scripts/agent-matrix/public_cases.py": "5fa7acaccd6fba60ed451227b5c939dbe473b6c7cc204bb2f93f3266ecbb2dfd",
+    "apps/electron/scripts/eval-desktop-proxy.mjs": "ae01206dbb95a95ca9a4faef95f04c4d3665ce67c43e09cbbcc4b6728c685034",
+    "harness-rs/crates/core/tests/harness_eval.rs": "b5f898eeae304ee7b8ad0203b3db7a3ddf1b712308b755ea144b76b4560db962"
+  },
+  "outlineFormats": "f63c8d5b0891c422cdb7d0bd566580dae84356dde2dddc8bea5fb19eaa77a6d1",
+  "sourcePatches": {
+    "c21": {
+      "from": "base",
+      "compressed": "3c4bd3c4519d8ae0d2897124410ba0c1152b2359332fe9f5c7d83755c06d1ca0",
+      "uncompressed": "a6bbe9642fea5060c8b5cc45cf890df9fb11a79d3261370420b52aa42e89a878",
+      "files": {
+        "harness-rs/crates/cli/src/coding.rs": "cd53a6ba69ea9167957a50f0fd9ad65f608eda495b6e3b3ec2679d503a17fa8e",
+        "harness-rs/crates/core/src/agent.rs": "c76e553e8082fa5eef50598ed23afd4ab5e4d17966f786c3945ea554ab97a9ec",
+        "harness-rs/crates/core/src/agent/output_review.rs": "ce8c9ed398663da7d42bfc7bb2fcad444fed42fd9a3d6149406d24e1ecdfd0c3",
+        "harness-rs/crates/core/src/agent/request_annotations.rs": "fde01e8f1a9f3397eb68cf4a1f8bf51b394fb7a5f9f8f642ff2602315cd95303",
+        "harness-rs/crates/core/src/agent/source_reuse.rs": "db23287ab1f9245791dc263e518cbe15e374a19f8433d99f15cae04e8ff4765f",
+        "harness-rs/crates/core/src/agent/table_calc.rs": "7374eca6cfaf42e3e77cd8d1b85d0d4b3f27b21444f3dcf6581ef8ba4bfeab1c",
+        "harness-rs/crates/core/src/agent/table_calc/intervals.rs": "1ee2fb26501d102e1d786233156bed5fba449f443ba4573b2d1e94777bb5fda8",
+        "harness-rs/crates/core/src/agent/table_calc/records.rs": "00eb9de88ee6d8fc9045656f5ecf19ab142df97dab5fd48c215aa30999349cc8",
+        "harness-rs/crates/core/src/agent/table_calc/revisions.rs": "4da320b52f3ebe8eb4696197e04db1487997434143fc487fd1699f9643f5ed35",
+        "harness-rs/crates/core/src/agent/table_calc/rows.rs": "45ec6fc222d34f97e1e8736229122bdd44d462bcfc3c43453e8fb3e321ede260",
+        "harness-rs/crates/core/src/agent/table_review.rs": "ef8a46b0946cd369def542808abb231934456cc940d996721856effb0adb0cd7",
+        "harness-rs/crates/core/src/agent/tests/tool_recovery_tests.rs": "e7a346ee287f1b5128592392372efe4f70c529d817c8ec351dd6be6e1058c4c7",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "5a41f987e93e661a82308715250529510bc5ba0da437487aa449f80584ef9191",
+        "harness-rs/crates/core/src/dispatcher.rs": "9967b881551ad0ee17d1c5ca2ad29f78845379ae4c23003f37a1de58a9b6cffe",
+        "harness-rs/crates/core/tests/e2e.rs": "c4dec5be2be58b6f3b0b11cbf8c1f5344ca929f67844f5c8c5285af59db4af00",
+        "harness-rs/crates/docs/src/edit.rs": "3de87ddaa16a79d9f2672fa126c17dcb47af60f67b94618e24666c35fda8a086",
+        "harness-rs/crates/docs/src/lib.rs": "3f39e40cfb825f15c12aa295eb54da1ac91600da07148f7b12fe5147e4d0be31",
+        "harness-rs/crates/providers/src/openai.rs": "987ef9e9cd945ade0c4d38b90c15db5db002e7db0669ff4114be5d46b9d33edb",
+        "harness-rs/crates/providers/src/openai/workspace_wire.rs": "e6873653cc81d68050710911101d147c127600871625474f394679e22fc19ff8",
+        "harness-rs/crates/scheduler/src/lib.rs": "96a656bd308e1ac82cde7b797685cc5628d82a5f62b3f297f7c81d9770cd2d9f",
+        "harness-rs/crates/search/src/lib.rs": "48d0adcd89057f0c2c32360402706b843525dae8cb13728ad120be8895de5303",
+        "harness-rs/crates/tools/src/compat_tools.rs": "9d3b9798ba8d11138539b171a5b4ef9f5c51c0f6caf0e4ab70a425875fbf4a6d",
+        "harness-rs/crates/tools/src/document.rs": "226e7c4e63f63aa27f31f139852d87b0bf29a078b71e799dd32b75e44cda5f4d",
+        "harness-rs/crates/tools/src/document/new_office.rs": "d2d632926f368f426cd0d1625377d7d15f63bb88734f4f12be496002f68a98d9"
+      }
+    },
+    "c23": {
+      "from": "c21",
+      "compressed": "52a9e2d5a3fe88d2afe1a39ecb3136862d2c404a01fbf3c1345b01eeafa206fa",
+      "uncompressed": "271de0f504990c2b19ba561a43e081271fb750703d5da878bb3007495ada5b26",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "d35601516d3b0bf75c14e24a8fbfda4ec5c7cb796c24aefaf07451c00f9dd207",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "6ffdf754f79c99f1c106d8cf799052d3026ca1b17ae2d5ecec11e6375b109308",
+        "harness-rs/crates/tools/src/compat_tools.rs": "add509e026210675b829226cd01792e8a7920b5ab3e5808cd64482b05ab4824d",
+        "harness-rs/crates/tools/src/document.rs": "9473551ca42a9f0105c6ae1d9600b742763fcefd0fb947cb16fb125560ece81d"
+      }
+    },
+    "c24": {
+      "from": "c23",
+      "compressed": "19fb531fec3ca0916f80c2078893b9ab3279db7c329bbb8ce252a8779a2361fd",
+      "uncompressed": "e07f7b2bf10d1cd74bba2cde7948d10198905f1180f24613b962cbe689dbccc8",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "b61ea57ed8b4fffb0ec91eb7a7fc9f70db1e421cc452a87fb09929350d4b61ae",
+        "harness-rs/crates/core/src/agent/json_contract.rs": "5e0381f100f7f23ea5a23eb873d2213c73facd4a1eea676f5e664fd4b56af970",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "0ee49ab7253d5f4c87c573b4e78c7252c73a362373ae625ec8b12e311787c586"
+      }
+    },
+    "c25": {
+      "from": "c24",
+      "compressed": "15eba0b7ec858e23002d8c6d4ab27ac1c51ef6ce08b752b6fc886b9f1fe9760a",
+      "uncompressed": "fb0b36a22ec224fdb9411b25370f14133de6cc9f00b2740c9fdba2e1a5602686",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "e6bdfedcf291cf966ff64b44f93cb52c9733104c90cdca45dc0fc34541427e50",
+        "harness-rs/crates/core/src/agent/request_annotations.rs": "a8a75809f853091db0a41386cd91dd18432fe964e579ce4ec3f7e60fea683c43",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "a4baf70eb68c6bee2348ce0fa11cd715ca97cc1fc6e6c16ec1d2f31af7af001d",
+        "harness-rs/crates/core/src/agent/verified_finish/confirmation.rs": "1279e35704f76aed9b9016d32880833bf589076238906c1032230da2280b8e99"
+      }
+    },
+    "c26": {
+      "from": "c25",
+      "compressed": "70f3874d19ba3f5bf51a330ad91a41f25f1245a9761e1884523ac94d8cbed5f1",
+      "uncompressed": "f58f39a74c51664e10cf2285d071e59ea4df2d9ed3d840c55bc693d10d21bfcc",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "d1072569ddc7eaaac5ce40b23a47b670c774034ffd8a30754542972beee33103",
+        "harness-rs/crates/core/src/agent/json_contract.rs": "e1d84670085796a944b9701cb45a7403fcf88e0e0209a188e0d3e2cc4917b2cf",
+        "harness-rs/crates/core/src/agent/output_review.rs": "f1c2298be905ccdd31d1a282b22015327d3429606874f932c70759342fb01e3c",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "c2fa7e672a888769975dfbfd3abb9a0d68e5d0938fdae055a57c9915e45a127a"
+      }
+    },
+    "c27": {
+      "from": "c26",
+      "compressed": "69eddfb4a7909cf6ae1ad8946eed010cb33ed2ddc7a69c2b0d91291da87f42f9",
+      "uncompressed": "e35e05d81778199f9ce7dc3ee42852a3e2c564237615a30546007bf1fc952073",
+      "files": {
+        "harness-rs/crates/core/src/agent/source_reuse.rs": "2eb892c599e890812b49b5957a5facfc16b0f605f68fd9fd6120b8e33e6c4907",
+        "harness-rs/crates/core/src/agent/table_calc.rs": "71d6841f04a891ee89b2163d05dbf7414a795088d82c06e2861c7b0c3d096b28",
+        "harness-rs/crates/core/src/agent/table_calc/frequencies.rs": "4e7209b42036907e20dee58b7855cf68ecd49ed0b304d03f32c9934b3f2b000f"
+      }
+    },
+    "c28": {
+      "from": "c27",
+      "compressed": "d367e0c33342da6e55381e43ed2dd1cd7ffc184333634abda2c3af75aee441b2",
+      "uncompressed": "dd377a48f1c47671fa2522bf705059e1cb096fa331fcdd742739fa6b10ce0b27",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "a4d0e6d7cf70eb2ca48de184ee3cc76fdf1c46fb5532d18c4df8e5f5da5187de",
+        "harness-rs/crates/core/src/agent/source_reuse.rs": "123a803dedef0437437fd88fd8052a5c37f7fb117b49347477d6a17e42c7a840",
+        "harness-rs/crates/core/src/agent/table_calc.rs": "91f776a6451ffa52571ea0c4192bd2630e9a6157d92722c4c04d82c5c1ab1dd5",
+        "harness-rs/crates/core/src/agent/table_calc/sparse.rs": "2444028d7de3b2c67e05771805b4fb450c98aee6719a8039d2abce5a96128d59",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "e643d4a115f9f08fa9ae1dc3a279a1b5874a8d730ef85394cdb8d3a6c385087c",
+        "harness-rs/crates/core/src/agent/verified_finish/scope.rs": "3cb5bbb082b1f6209e8abe2a24f66a35082311697fc41999d94011c70af9053c"
+      }
+    },
+    "c29": {
+      "from": "c28",
+      "compressed": "76c0a848f7f53ad644250f4096f8d061db06ce9f33ee4defb69f08b1401639c9",
+      "uncompressed": "79f53cf31672966b47cdba920e741763e8816d5ab8869ee26e49b9abb3c8f2a8",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "edc85d974ca83ee77851273e3e846da417c9fc3616499488676a2318aa32f620",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "11c2ddd5adf8ebadf86612b8d462be0d0401412a2f94c9af4fd46bfacba5b9cf",
+        "harness-rs/crates/core/src/agent/verified_finish/confirmation.rs": "a46b69aa111642948b39715df446b9b4dafe7ff933f3aa73b97f65e8db7a073e"
+      }
+    },
+    "c30": {
+      "from": "c29",
+      "compressed": "a3414fd3074627b729affda4ee85e4ae5a1763e11c3f53ec0b57d4518411ff91",
+      "uncompressed": "8070d5945e1accad8382b5f25ca1ca99cbad6dd4ea1510d24fd92e34068daf52",
+      "files": {
+        "harness-rs/crates/core/src/agent/output_review.rs": "008242a26c48a397c7ee4265989db55987d3ab076404ffc71321202383aa6063"
+      }
+    },
+    "c31": {
+      "from": "c30",
+      "compressed": "fc95421a25acc218c98b1afa05b8b885d87792f8db58be1d98560b54bccc3610",
+      "uncompressed": "13fecb271820703275d37f7b1c7a471060859592b4b4708d2c47f60781c7deeb",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "a679102517c599db5393c4409caec97ce1e99a493cddbd53a4cf2c7f9f86f713",
+        "harness-rs/crates/core/src/agent/output_review.rs": "a0a688db0a822519e389485ae0a6e5acb1015919b6e8d2e3974dc79154f1e14e",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "d1ecdc6f37a493b44ba10805ecbef2f77f7caa45052fb32f251d3af1fadebaae",
+        "harness-rs/crates/core/src/agent/verified_finish/deliveries.rs": "7a076cf46ccbe31f707f7edbc325cfb86db79b2c6f97513c39aa2d381aad9801"
+      }
+    },
+    "c32": {
+      "from": "c31",
+      "compressed": "34133082cb23bb5b17eae2808a731028dc36cf3a2a05d11d6bef3e26991a2b29",
+      "uncompressed": "202c79f75ad3619eab4417675758c9872ce0096de6d84516b4529bb2605445d6",
+      "files": {
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "a84c153d710eecbbb04688837b91f0c72e287c6987497933a632aa2d5aa307fd",
+        "harness-rs/crates/core/src/agent/verified_finish/deliveries.rs": "66141dbdfdfe63e1d414bbd662c6ccbbb8f8107d01801d03a989535271f818c0"
+      }
+    },
+    "c33": {
+      "from": "c32",
+      "compressed": "15f49a7ce8b5f8e446a1307d2689e7393e14e815d62e6a158bd8a3aff35b7594",
+      "uncompressed": "401606a9d2be436918cb201300c5b754f656ae3ad5097ccbd92da4527d189b93",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "ff0df6b4f61888346751595ef334e11200878dc71152e76d60354ff79f7b1dc4",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "19e07baa9e1c06860a429a05ec6e4b572792be8132b57f51c55b89ebcc10fb97",
+        "harness-rs/crates/core/src/agent/verified_finish/deliveries.rs": "b4f9d887ec1ec47e41a188443993f4cbc42db1b47c44a62c047bd476ed2ee14d",
+        "harness-rs/crates/tools/src/compat_tools.rs": "017804ea3f0452fe65138493abe7bfb5c35fb215eceaf4ec4bf4876ee67eb537"
+      }
+    },
+    "c34": {
+      "from": "c33",
+      "compressed": "53f5b118a6903d90c60d96f48005ae4c642a50f6a4ce0a0680e4e005e4bd5173",
+      "uncompressed": "3316aa780d41c97ddf2158e98da694b3873006e365b0597ae3f902e60f588144",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "0388d57cab807453264da0dbd174cfe5ed47d32504743e93165243fa95a827ae",
+        "harness-rs/crates/core/src/agent/output_review.rs": "66a95a620eba521a227cec7fadab070659747d40ed260257e9aac40ca20386ff",
+        "harness-rs/crates/core/src/agent/source_reuse.rs": "6e42622532719bb0c896b07c9acb18e2149d5f2cd154c3ee422e0172cc7aa650",
+        "harness-rs/crates/core/src/agent/syntax_review.rs": "023a17dc7eec7c7fd3fdb378519ba10eaa8af2baea73f748f78886c541f0b897",
+        "harness-rs/crates/core/src/agent/table_calc.rs": "4bf9167a7d9c50b158798a8d4830475bdef3a398e0e3a7cb7a1d467b532dfa9c",
+        "harness-rs/crates/core/src/agent/table_calc/coverage.rs": "0b7e676de866ee65c8a772e6c301d3361a451d982643c7a5c836d768a43274f3",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "04db7d98e5752fb5498cda9b23802fc31636d5876159d842445c5ed5d7ea173a",
+        "harness-rs/crates/core/src/agent/verified_finish/deliveries.rs": "7c56a8b0346fe0a50d62d62a1052e5e1c7789dbc7b9295163366bdf3225cf381"
+      }
+    },
+    "c35": {
+      "from": "c34",
+      "compressed": "95403eccc577193474f7cf385d9f44ac90b599be63e6d1574e941573729ec781",
+      "uncompressed": "c69dca5bb71e1b0129a54f04abe1ad54b7d7a2d5bcac2976e0edb4f15ec353de",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "1fbb09bd9aa667351c0ea7bbced4ec26c92da63b6c6decf5f02174acdb259fdc",
+        "harness-rs/crates/core/src/agent/syntax_review.rs": "31b68bb753fc093d86ed77dcac431c36552cd2933ea4a7efccdb1d4edfb14a3c",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "37ee445cd5f35a351f8e9ae0ea29f0fd4fb00436544d15a50db2c1a834f168db",
+        "harness-rs/crates/core/src/agent/verified_finish/imports.rs": "0bf45dba1d44135519cac405e61a763df8d96ea68c1c1b48c92877fce9ed0561"
+      }
+    },
+    "c36": {
+      "from": "c35",
+      "compressed": "64c555909d3b2d9bdb888c9ea16ddfb9d45771cea512da91eae3d9b5255c87ab",
+      "uncompressed": "2cf0a73fd0b148792b3fff1668e989400f31136f3bbe75338ae6dbd987cff655",
+      "files": {
+        "harness-rs/crates/coding/src/state.rs": "f13e9f4a41946b9ea2edabd33e7efaf40731bfb521eeb902556fb5066da81dbb",
+        "harness-rs/crates/core/src/agent.rs": "dabfd03a74eacb59f782904dd7c30916de6dd776cdc61a8ddd5c492bdb1e02df",
+        "harness-rs/crates/core/src/agent/coding_checks.rs": "8daa71f223759aeea9ab99a23c12628c92fc5fed0d8d97e53b352a933fcd1f7b",
+        "harness-rs/crates/core/src/agent/source_reuse.rs": "7c91cce2d62ec681ba2f5de1235f15d778a537c1f7c92fd77acdb27e0c85cc18",
+        "harness-rs/crates/core/src/agent/table_calc.rs": "549a22cee4d8596707c886376716b56ebd92877e2a1bdc378b435e92b1470385",
+        "harness-rs/crates/core/src/agent/table_calc/frequencies.rs": "6c0788abc2476b38cde81d7939d15d2b884b92c55bfb23a6f2e94dfaed1aa12f",
+        "harness-rs/crates/core/src/agent/table_calc/grouped.rs": "d936c68ae9964d602714fc0228f4050eadc122c459ac974cbdeeff203765a1f8",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "20fb29ee87cc6063510c1bf63fbb9a9c94771082d13a40a3e4d13e709970f380",
+        "harness-rs/crates/core/src/agent/verified_finish/confirmation.rs": "a92f1a973f39c00148129a07d04ca62f2a95a85ecc0c15cff77728da3e70e65a",
+        "harness-rs/crates/core/src/agent/verified_finish/deliveries.rs": "9e997b7d9ad3326bd8ce21853c63cd4e39de5381af9312484d1cd1cd357f7fbe",
+        "harness-rs/crates/core/src/agent/verified_finish/scope.rs": "cc84920ca940f87409f1136c1d07e238ae7ee652a614b8949a6b597db35d9067"
+      }
+    },
+    "c37": {
+      "from": "c36",
+      "compressed": "cc3d560e9c7a778ca669cb7a88b980e3166264c9dfcb205e9295c487cacb0852",
+      "uncompressed": "82e01206361a3777d760b102b0b1830208ffe27e248420d9431eba47bdc36ede",
+      "files": {
+        "harness-rs/crates/coding/src/verification.rs": "c5edf592f21f6984e0082702d85d1fd81fe6667fd64942aab01238a12ba3608c",
+        "harness-rs/crates/coding/tests/verification.rs": "8d9360d3015a97b2675905afd674baa1dfa34aa421d1b022fd34fef0fb5b471c",
+        "harness-rs/crates/core/src/agent.rs": "9ad4bd3a4f062a447e49f4631cfe4367d2961f21b3567118884efad949e67bc7",
+        "harness-rs/crates/core/src/agent/coding_checks.rs": "633f42fd0ed792d60d76ab3e3f96407d1501812c6c4802b9510b957b1d4223ac",
+        "harness-rs/crates/core/src/agent/syntax_review.rs": "a65cf09e8df2a5ecd932e461f8eba74c05e469c3f3e747ce2681d0821e9939b6",
+        "harness-rs/crates/core/src/agent/syntax_review/state.rs": "2054085c62d0e563071095a6ed58cd3754e0a2b15eae97e802e1eae557cdd6f2",
+        "harness-rs/crates/core/src/agent/verified_finish/imports.rs": "ab04ba0aab061824f236a06818896898fc03931eb5acedceea10961ffb5d0e70",
+        "harness-rs/crates/core/src/agent/verified_finish/imports/calls.rs": "bb7171241559bb64082662b7fbf6964324e96f7a7f7efff6e7474038e7e81060",
+        "harness-rs/crates/tools/src/coding_verify.rs": "d6a6808fc0572fbb8b68ae697b0af0d5cf3a6180d5c721c10a3fd3f089c9c4fd"
+      }
+    },
+    "c38": {
+      "from": "c37",
+      "compressed": "35bd6d10f171bd66645ed1f4e2b4551b8771e80fc5894fb2c4d11f4aeb43be99",
+      "uncompressed": "ddce05821cf75954229597d2223c260b39f391368d4b8b5ff5a6956bf0140548",
+      "files": {
+        "harness-rs/crates/core/src/agent/syntax_review.rs": "24a911c87ca80d5a326c314b611ba135b64998966b1732d0c6a749ab6b92dcbe",
+        "harness-rs/crates/core/src/agent/syntax_review/trace.rs": "c80b57755c0d97db39b36f414512a03760aa78c906589610a7bb5f9f3ae869c2",
+        "harness-rs/crates/core/src/agent/table_calc/revisions.rs": "3101b6f7f835c364a6024e4f3aa0c2b5bd190cc27875bd7377b0624cf347353b"
+      }
+    },
+    "c39": {
+      "from": "c38",
+      "compressed": "14ef1e43f2202bd199a498724b4f25ea26d27f8a3fe8caa6f0e5d7202d5b9f5c",
+      "uncompressed": "5d8d98721fdc287b6909bd6be62d8015177e449e93696b5eeb9d43eff8dc28c0",
+      "files": {
+        "harness-rs/crates/coding/src/model.rs": "589c22c58372a146d9e9f9eae64095cc8da394335dff394dd17571f15f5c8800",
+        "harness-rs/crates/coding/src/state.rs": "1eefe4ad069b014f9195b7600beb2ff2ef55c6ee033d0379824f410bf00ac497",
+        "harness-rs/crates/core/src/agent.rs": "42829a0d666d3990a053ff5f7fa2ca30901ced98ce590446ef9409226216702f",
+        "harness-rs/crates/core/src/agent/coding_checks.rs": "d8a5293e8598e3c4c54d537eaa07e15474187424b1993b52080995185c611d91",
+        "harness-rs/crates/core/src/agent/coding_checks/coverage.rs": "71e13bf46dac40709fe0251fc91c9b0fbb45545fb028dd2f944ca68770dc2825",
+        "harness-rs/crates/core/src/agent/output_review.rs": "c8fc749d99dd40cc9e0b29e8069249acab1f65445c43269ce9deb1984bc8d978",
+        "harness-rs/crates/core/src/agent/output_review/boundaries.rs": "f89745c7f7183eb4554a1816b724c5b0bc93cc884f490de29b4eda916a202086",
+        "harness-rs/crates/tools/src/coding_verify.rs": "1edb0d4ceacb0b6c4ea0a8c9e0c598a0cd130ee982f408cb81551eb19f5d05c2"
+      }
+    },
+    "c40": {
+      "from": "c39",
+      "compressed": "a45ce901fd48d94cbddeaeeea4c5edee41d61de17116e9b6671a7c68dbbec793",
+      "uncompressed": "f16c2bb94b587795c74f05d8fcccfbecf6d524b4ef1848ac05d4c77a117988ff",
+      "files": {
+        "harness-rs/crates/cli/src/coding.rs": "49715cb20e4aca6a328717ce91d32a0d0f9bbe003d180f095b320f123d73e3ab",
+        "harness-rs/crates/coding/src/error_analyzer/javascript.rs": "d1028fb02e6a8937b9e308fe63c0a7cf98442e1b88739f9241affc28319956f0",
+        "harness-rs/crates/coding/src/error_analyzer/mod.rs": "128505e95d5e338db962a713fc477a2c79defdc332eb0d552d83334dd958d6fa",
+        "harness-rs/crates/coding/src/error_analyzer/patterns.rs": "da4acbd2af2b947f600a41eef20f45e8298433204d1d6840fbdc6464161fe49a",
+        "harness-rs/crates/coding/tests/error_analyzer_javascript.rs": "1b06ba3f8054cebc8c9ce74ffee7a1177b6bed43c8b6bb5fa7df384419f6dec2",
+        "harness-rs/crates/core/src/agent.rs": "1cb2eb1b457af743fdfe5bb8faf4b87f9feb49ba83fab5ecd49af893bddcdfe4",
+        "harness-rs/crates/core/src/agent/tests/late_verification.rs": "8934e01f08bc4c6526daee412922bb1f2931bdc0568f3275f0569b01ac482d14"
+      }
+    },
+    "c41": {
+      "from": "c40",
+      "compressed": "c6cd48aa83fdd24a202fcc1124bcde7930f1978fca2a5450c9203989f84f9efd",
+      "uncompressed": "ebda7c8339d8cfa47495c7d636af86b9fb59a5b24c176367610a7d4bf9b3fe1f",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "fc17b5ffba3befe9ddc01b738e5dc83d955ccbd0e76bb4310529b72493971ae5",
+        "harness-rs/crates/core/src/agent/request_annotations.rs": "34180abf36e6be5ff1ae688959611a158cb02d351b548cf81738b080af074801",
+        "harness-rs/crates/core/src/agent/source_reuse.rs": "4de64a74b1c5691ff98c83268f6e1c613f2f37029de1659da5fb2e6e5c6987f2",
+        "harness-rs/crates/core/src/agent/source_reuse/exports.rs": "c7ee496e6a0977f7b377403618162ca0653d0f4be57fa7319467dc9ea5c73f14",
+        "harness-rs/crates/core/src/agent/table_calc.rs": "f5a241efc435804f94e6f1f272744477d42ca5766fbb63491d04463dfc02589c",
+        "harness-rs/crates/core/src/agent/table_calc/partitions.rs": "f77302b98c9d180974679c1ef140af0d04dcfb7aa0e9a09c085627e4336ae992",
+        "harness-rs/crates/core/src/agent/table_calc/timeline.rs": "d993243ca9f7edef89de84bf8847026e7340bd1f60de15fcd0e364f578191044",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "5a2b7611fffab58c278612a5c230c857a1e9154799f2b9a186c07df2d5c0e3d0",
+        "harness-rs/crates/core/src/agent/verified_finish/confirmation.rs": "6eaa10ee69d80dd5875a862ce078e5f9e37f2f5dd2893b6743e79925f6c9c0b4"
+      }
+    },
+    "c42": {
+      "from": "c41",
+      "compressed": "a278400603fb5e154eaaa5a7059d45e27c517c1ab01992c2aec430ee495a47bc",
+      "uncompressed": "b62610b9afbf5d1d5b661179fb9975bea487ea97ec0b0c8d5ccd51ccbf56b942",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "d687a0c994072ee37ba3e1959525a88d3855f3138fdd7be4d3cc57c2520c1445",
+        "harness-rs/crates/core/src/agent/coding_checks.rs": "4588068af916e20544fc46a578656c4c40ab8bd465fe2b8a2c40b286b20e4620",
+        "harness-rs/crates/core/src/agent/coding_checks/commands.rs": "61488ee60d7c5169103d77ca041bc9bbcf72d9da649d3dc8a047c68dbc2f1afe",
+        "harness-rs/crates/core/src/agent/syntax_review.rs": "6d04f5ccdb4cd5cbe5dc681c54f0b626a94da89d7c21de7eb34ae73bc4df20fa",
+        "harness-rs/crates/core/src/agent/syntax_review/exceptions.rs": "4b4b1b16908d88e8eadcdeabdfe6ae05c2ee198efa02e530cd1405948a9ba9a3",
+        "harness-rs/crates/core/src/agent/tests/late_verification.rs": "6776edf378aee7da902326b06680535637c1ac6c666b7c0dee8a7b1fc70d9841"
+      }
+    },
+    "c43": {
+      "from": "c42",
+      "compressed": "ec95daf34f21710509fe3d0d926eff9b3671ce4db724e0d58fc200bf64f81214",
+      "uncompressed": "cebd0569d3c3bef8114cc3875d0a69540579c52e5127ebbd3fb0ee85a8f0cf27",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "216b6be6304ff9653c786c1f8e0af6e5b97085dcfd663a9598627b62abe15d8f",
+        "harness-rs/crates/core/src/agent/output_review.rs": "a9cad520d13d62cd877aaad30e7da4f09a7905c6765d96da5785f9803b22f8ee",
+        "harness-rs/crates/core/src/agent/output_review/boundaries.rs": "92186290be649e51c318c0d031576af92d81c1de0948df5defc42ab7e30e0f97",
+        "harness-rs/crates/core/src/agent/output_review/digits.rs": "af03c4bff5341d53e505fd9f61a76414df7d8c4676508173dd0bdbd0d3ac7674",
+        "harness-rs/crates/core/src/agent/source_reuse.rs": "fa4b97361325e327d4aedab4813fbac61f345e870f1c499d2f9473daddfd2435",
+        "harness-rs/crates/core/src/agent/source_reuse/checks.rs": "ea758c84fcdb542ff8fe2cf9847a9e24e72d4282d0706ff3a02adb217e2915db",
+        "harness-rs/crates/core/src/agent/table_calc.rs": "9f6e0754fa8162dceb94ad9e5c6768450a017d2213b1516ab468f280bea0d2c4",
+        "harness-rs/crates/core/src/agent/table_calc/coverage.rs": "4208273cc2785805dadfb3f46ab0ccccb55497d99624a9be35c20a8246a8a7b6",
+        "harness-rs/crates/core/src/agent/table_calc/rates.rs": "afa89709c8dd31f9b7b69a3b6454576dc3681155a069163a142c5aedf76d13c2",
+        "harness-rs/crates/core/src/agent/table_calc/timeline.rs": "a7853bb5d25b92cc6cec1dccc1673daa61f005939b15b42c188451b2634e43f1",
+        "harness-rs/crates/core/src/agent/table_calc/timeline/groups.rs": "cf9380093cf9ca7925c48db79035fb2b30959cbe70a13cb8eafa6796ea9c6693",
+        "harness-rs/crates/core/src/agent/verified_finish.rs": "69cfd3d906dd0991d2521ad8617afc302608d5bdb5be6d74003cc03ed4f7ea21",
+        "harness-rs/crates/core/src/agent/verified_finish/confirmation.rs": "4a918756dcb66b35fc0b9fd9458403c8e62373e317b8d09e5482b8698b156808"
+      }
+    },
+    "c44": {
+      "from": "c43",
+      "compressed": "f66338763f3a36bca67cd7156e40b2027523f1856664a84392b10d6bea3310a3",
+      "uncompressed": "3b95418ffb45709486ca3376acb29ed44abd74abb4eb3240df6522a7cef78e1f",
+      "files": {
+        "harness-rs/crates/core/src/agent/output_review/boundaries.rs": "0239d9ce8010c3877224d13f38db7333514845865c3859da5590fd38724f4b1f",
+        "harness-rs/crates/core/src/agent/output_review/boundaries/maps.rs": "0d4fb5d6785aecd1db86531ae0874aee2c87d1b9c15f1848d658bfe73c376460",
+        "harness-rs/crates/core/src/agent/source_reuse.rs": "26b6cf0629c432fa7a2cd747414d3d86937233b5552224e485b90a8b44a8bf16",
+        "harness-rs/crates/core/src/agent/source_reuse/checks.rs": "fe2683ed20fd1aab58083e5b2b816a0398e80c88a0a62ffba4845c6d6c148af8",
+        "harness-rs/crates/core/src/agent/syntax_review.rs": "cb7884e5b09f3be8d273780d86fbee4c721f30787984369c9b2b220ffcc133c1",
+        "harness-rs/crates/core/src/agent/syntax_review/javascript.rs": "da0464c5ddd82a16afd7060f774ee9cdff877d80e7845cd9804ce20ab20e3de0",
+        "harness-rs/crates/core/src/agent/table_calc/grouped.rs": "662b45b5c294f920c155cf19099694be08df86841cc1d1f89926d5f1e27d3a06",
+        "harness-rs/crates/core/src/agent/table_calc/grouped/review.rs": "fb9c9cc6f8ac9c59b0ed78152468924132b5381ce496544f91969b04f2f29b78"
+      }
+    },
+    "c45": {
+      "from": "c44",
+      "compressed": "02f96c6eb4b33954d45ce03a1b5e07182baafb49090b201776eeaf293394c1bd",
+      "uncompressed": "ddb09f64b4474d1248ae9075e7caa5c99a7a91e560a0894910d8a05f81b7bf77",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "98dc4050c4011a2da4b99f1df22c559c61d457aac760cf8669a94763ba4f1350",
+        "harness-rs/crates/core/src/agent/source_reuse.rs": "ce5072368fdff29838717110583cdaba31fff61e8226dcfeb205dfc69212a85e",
+        "harness-rs/crates/core/src/agent/source_reuse/checks.rs": "005726d9c85a54ec65c1ca3b811301edf0e9123c6a8e57f99b2d2018035fd6ca",
+        "harness-rs/crates/core/src/agent/table_calc/grouped/review.rs": "9653f80698b47538201e6350ebbb9065c323c25ab69fdd5686c2bc0148690701"
+      }
+    },
+    "c46": {
+      "from": "c45",
+      "compressed": "91850de9d9a3d7078c7c7827e02be97d042d4116da7c0db7e60b85bde2c12398",
+      "uncompressed": "adcf4796e86e8614ee87c513f05481e2959ee3f78c8721cbc0485de23b35608c",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "50ea8c3f60eda3921e3bf0a6273eeef332ddc1d58ad19b233ff53b2b55ddd523",
+        "harness-rs/crates/core/src/agent/inspection_review.rs": "04137184ae61e49ea306ab20f4d74fcf6a08109825c4b8c20806be74fd259e02",
+        "harness-rs/crates/core/src/agent/request_annotations.rs": "262cec1b8bcf174385bf46fc0748e204d904439bcae37368a7d8c86b32fae2c9",
+        "harness-rs/crates/search/src/lib.rs": "edfcca72b6cfde4c780e89997e7f2ce265a895c158313826c788d3c4a7b411b1",
+        "harness-rs/crates/tools/src/compat_tools.rs": "761dcb53c15fcd135c3a428b68fd17942c73b66f79a7b230e726a09cda90e379"
+      }
+    }
+  },
+  "renewalFormats": "6b9f83433ba46e4df7977dab78084bd4cf6fbddc1c03cfc4130d874c1432c081",
+  "publicSources": {
+    "scripts/agent-matrix/task-packs.mjs": "1a32b9cff33487136c85c86b5a09e6480921cfec8eb222611e93bf891d81cd35",
+    "scripts/agent-matrix/public_cases.py": "5fa7acaccd6fba60ed451227b5c939dbe473b6c7cc204bb2f93f3266ecbb2dfd",
+    "scripts/agent-matrix/run.mjs": "13ed207a4ec6394556b2d5b0a01fa73d5f3f2bb199945f2d7f4d62e43d92de10"
+  },
+  "archives": {
+    "quix.tar.gz": "b9f87db002c152e579f9fab860417b122ad9d7e6240f311dbf49082965151b1f",
+    "ss.tar.gz": "d5f97936a348aa84bbd4db818fc261adee1aa0429e21080b3157f98737da50d4"
+  },
+  "c21Sources": {
+    "scripts/agent-matrix/agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "scripts/agent-matrix/relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "scripts/agent-matrix/run.mjs": "98c96ca03f797edabd87292060c28c1b36bd95b8671008e3a653b5f21e5dca8c",
+    "scripts/agent-matrix/tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "scripts/agent-matrix/summary.mjs": "3cb347f8a51f8dabc952a5f857afc45ece1824ef05a95c5b5c0bbd3c95f72c74",
+    "scripts/agent-matrix/transfer.mjs": "c26dfca685af3878acec6174bcd4d65d42d9bc5c1eb8d71579f86138939508b6",
+    "scripts/agent-matrix/crosschecks.mjs": "15c3884eb80a3fc1bb90b6e3d452493f50a1e046d531ac34ca16579924c08325",
+    "scripts/agent-matrix/holdout.mjs": "45e13deee6b5b2c7aeba7325bd8e2234cc9db578e6d22e51e1f6634b70432133",
+    "scripts/agent-matrix/native.mjs": "fb44593929aad6093d0b5a13c8710b6b8b6df05825597a8459a496cc37b8ca65",
+    "scripts/agent-matrix/workflow.mjs": "d12ccd5669d9d87a11118476d77036f85736893914a5a124b0a0f5843d8e1315",
+    "scripts/agent-matrix/gemini-wire.mjs": "0426d4fde9450a7947a636353dd53b22c78fe7f58f7d107bbad43f53e7673263",
+    "scripts/agent-matrix/gemini.mjs": "d29d591c7354d71dae4d106239048e2babe4c57a797d3007ce7e74fa19c5e307",
+    "scripts/agent-matrix/kimi.mjs": "8205cd0f2caf697036a98a0e290db16b818657da3a7eb202d952418379cae9f1",
+    "scripts/agent-matrix/qwen.mjs": "87c699802d593620f972d99d430c46b2db13848b18937ad28b5ad12f7c48cbf9",
+    "scripts/agent-matrix/zcode.mjs": "aebecc515cd88455c6abb30753497028bb64e5e688c9c2a6f56fa9b8a9510196",
+    "scripts/agent-matrix/humaneval.py": "4dd7cdb1d0a36c31f6b24f1e8133e21c3c4b3cc6071a7f16af70c7c943339945",
+    "scripts/agent-matrix/mbpp.py": "5482c5475ed702f7c2567e0ed3a19120f27c45e795af202cc1a536b1f542d0f5",
+    "scripts/agent-matrix/contracts.py": "0137f5f07c737631c22b20f1ae00282908e6e47fb38108bb9ea64045df8983ed",
+    "scripts/agent-matrix/sheets.py": "3d178a91df0ced859265ad5e57de9452fe11ab6d6f73e7ee344127fc09ee29bc",
+    "scripts/agent-matrix/extra_sheets.py": "3fdb180bcddf118ef5d57ff522ed5ffb9a39afe98362597a477bff7e755ef8ff",
+    "scripts/agent-matrix/workflow.py": "bc8d59f8ba3d9ace85942b3639c002e43869eaf20b51266e66c0f685dccfc644",
+    "scripts/agent-matrix/native_check.py": "0a8d99713c2becab816634f0c0d68061e5f2e7a0f8db1e35459c0173bda1a7ab",
+    "docs/evals/agent-matrix-26-2026-12-26.jsonl": "83a60ff902720609ade673011553099529e1df7633501b92c296cee0ebfb4b5b"
+  },
+  "workflowSources": {
+    "scripts/agent-matrix/workflow.mjs": "d12ccd5669d9d87a11118476d77036f85736893914a5a124b0a0f5843d8e1315",
+    "scripts/agent-matrix/workflow.py": "bc8d59f8ba3d9ace85942b3639c002e43869eaf20b51266e66c0f685dccfc644"
+  },
+  "algorithm": "SHA-256",
+  "base": "3d21843765511c496d62556a01118ff23f89d442",
+  "binaries": {
+    "V25": "9f40d75ee4d6b97a7eccae4225d131cf243ea5e23fff2be1df706297dab71877",
+    "C1": "096f33b4ffa0516cfa4f211f589d63a5ecd6d46ffa98fded1c2f4fd109f62c1d",
+    "C2": "ddcf7e5a2bb33d73d6b3a6e4b4694aec927d14ee20b0e05899f2f6b75de15819",
+    "C3": "86f3a61fef8dce6273d8941217d4f0fb221ba4073f4a7e020a6f03c3c00ecae7",
+    "C4": "4d0b6801f27c443c9880361143576165c8b8d81225f07c72c96ae21657718d1f",
+    "C5": "7efc82ab881da6d0eb431070c06eee626c7eacc0f97deb88e991dedab9aa8c8f",
+    "C6": "e342a8ef53ae625e2a6c307eec54314494a21128a65aa885547d8bc836af8dee",
+    "C7": "0c8fa2b9a9960bd3b12902cb1914334d1e0f63399025da9295222d6e9be043e5",
+    "C8": "447ca0316e56afeb4a525179b284793bdf2afab78aca1f6124ced8371145b167",
+    "C9": "08c7c240f7578cc28654c4af11189ba1fd03ec1b6013a6ddd0c5572619df6235",
+    "C10": "d187d4b23a1ce5b9a478684051ae59e245e9d6cf52cc9fdddcb9f07d4d00f908",
+    "C11": "1fbe21dcc9ad4f4c13339c396c46791063974e439aa2e7783c172136f492a76f",
+    "C12": "a0a24250b955830cbc50fbb58929cbfa3c2d0ac93457df4bd73fae6c47155664",
+    "C13": "0c6c6ffd4b8a678a9101e78ca142c191fca32a0bc2ddd161b2c3f133dbce6973",
+    "C14": "6354908b3249eee92ba11a83565ea89c0d2f3080f9d89e5bd307f2b26f9fca1e",
+    "C15": "54bd52b061d15b4f05bbcf36fc7661a945b49aaa68af84b3b3f6b93d397341a5",
+    "C16": "8bca8a597b50ae322a21eeb468c7932314c615cfc80f38002659706f91f4d7df",
+    "C17": "4cc68906724305856db24fa97a97d4efc976fc716ece97179caf189e4657d900",
+    "C18": "2920445a1faa028eb9cbb7134ae08cf3f323356020fa752a3dd0308ebf723ec6",
+    "C19": "31c02a1b0ec5b1a6ceced3966e4238f8238a6d054a638958998ffd4df84e82ae",
+    "C20": "1875409af38d3753f28c89a1dc4d9a04806071cf76796bdb8291d8e567eff095",
+    "C21": "176e451822fac2e0a38ceaa16f909f172169390ace199cbbf63d5f3f9e231f82",
+    "C22": "8c6872e0e5b9af8691a523713e5d5646195480b37038a24529691a9983e6a7fa",
+    "C23": "6be4aca01a2081f220bad6d78e68515b9c742d8b7e076e0e955218cb7f1567a9",
+    "C24": "1b62a620eb258f5080e90727127b21e01b1c844aa13bc933c64a2f12562514c7",
+    "C25": "caea2c09e3578174c1bcf0c3b1fd6651999ef3740348d731143413e440320f28",
+    "C26": "25cf4170d5770f0e493438d468cbbcfeb2086ac99ee4267a64a0030d8d84f261",
+    "C27": "4ddb5dd636874c1d82b5b24f49387047bac506887988bfde4152b87dbca8bff6",
+    "C28": "1b0b36d14357567f03e01063a7a7aa1e7218fdec48b705c1016b4cb5be44825a",
+    "C29": "cf4c6a051b957b49e1519de8424ece56e5f3c8e65f065cae0cd02eb88e6e953d",
+    "C30": "0e5ea78d9a8f6d763c94e064e76ec64ef87309e45922aeb9e7d869c0c8c735a1",
+    "C31": "d57683d3c22430c89f4947887e23982f520797483922385a959d29788ee76e2c",
+    "C32": "22e963b5d2b4cab04e08e9ff3c212b3cf57ecf01037d0e6373d69414e51d0875",
+    "C33": "2200891737ca8fd7d2e6df6a5a4f332756f91223e0a54c614a291cfe5ebb2f15",
+    "C34": "4156c452933abe80f20d91f13520cdc4d52d10e9d6e1fec73c6e0eb3ee7ea0da",
+    "C35": "1b11b01a57ddc570eb3c942f0df01859f1b97c06541c62812db7a4b411c5e83c",
+    "C36": "d05c1497f3ae49a40518c6415a4c1a30a3c6c1573bb27fed7ed9308c4739f178",
+    "C37": "d4cfdf603fd5ab8673446884ac61807ca5f6398cbb4af200219f5201a76f18d8",
+    "C38": "d392a40555f1578376ef591e2134275bf7e6797402ad17cecef5eeef5c234694",
+    "C39": "128387606a03c6fbc6d809a84a07a7b91a288a3188eafa4aba882054cdf96ab8",
+    "C40": "b530dfab2655b49dd534dabafeff6111518cebc4ced186aee174cc0b0a51af38",
+    "C41": "6ac547ea66a28f1bbdb88fa18a7021377cb65c2b89fd9bd1156dc27945e9a9e0",
+    "C42": "ffafe9716174e431876c8ccc91c15acccafc6fe58db9ea3865af62d78f9f41e5",
+    "C43": "7089be4e3516d34cbbd171c182b8497d1c5d00f537c31f02bc8a8f78459ebf67",
+    "C44": "2f90cf10772d8c8d4abde0c2373e4ae34e1c8192747504369f5aaf561702e382",
+    "C45": "6501157355a482de1f063e278ca116f9fca2747cc907ef8e73f965d7c7ceea61",
+    "C46": "d4892b53db62e9144746793ea44393c7e8e13548c8ccbe470845783757dc8e80",
+    "C24-desktop": "9c1c17c30019f18c8cb07e03b2dc17816f911d8a9a01dbbe4e1bf507225aff32",
+    "C25-desktop": "15ce32b68ec7c79d8fc35889b8ec2948df39bec3d5d7de4d14869f059619eb9b",
+    "C26-desktop": "59f474369c62cdb943cb35c1064eeea8b60b3adbfdc24b23bc5760355dfc6b64",
+    "C27-desktop": "e3d65bb3ca064f5bcb53d1def1aac067ad33b37b19d450ac0b650d140ef8b871",
+    "C28-desktop": "1c4ea2781994c760a3fb4c278ec69ab85d608b70052955c9b2796d15a0880e8a",
+    "C29-desktop": "a161e3ba882bcb2b54489fc9d14819a83eb2669fb4fd306a755e2497add9c1d4",
+    "C30-desktop": "e85be23e1cd2acfbc74682c4517c8920c020ec387480bd5f971e82b67891e069",
+    "C31-desktop": "3032237ad91fdf09017fc11bc42ab9b258bc871a61aa907250488ece4696326f",
+    "C32-desktop": "c40079b2120e57e9fd00d934c720430ca83ae8d390c7e22a8b00768b2b342527",
+    "C33-desktop": "84c9c1004da0554f7023847cac6d2ac1901da6a9e226c3bc39e9fcc09175defb",
+    "C34-desktop": "1ddf3fcc1010ecc8f65ce8e8a5d06b0483e7f1380b38effa1b3ad41025047ad8",
+    "C35-desktop": "bdf8321690b98000d75249d72ab3010e6084209dda26e214b3ddf08a9e887cc5",
+    "C36-desktop": "5cf1966d36197948d3f0c1da7a37085bb1ee16a6b52cabeac6d682a1b9fb600f",
+    "C37-desktop": "c6e666faebd5038d27b82d39d7aee23632de1177d76cd3556305dceef0242ca8",
+    "C38-desktop": "1dad16f8eebdf012dae83c8b46d173eb97b034db01bf65c30cdcf385da614d22",
+    "C39-desktop": "ffcdbe17c88331b6f75b9413932d9c2de9b04c78e197ebe678f3dc2762ecb344",
+    "C40-desktop": "13d17b8d1b2efe0426d2a72d22d80dae12a7d0c4616a91b90310583a4f573b09",
+    "C41-desktop": "bbb5b920942773df5fe4730182c2d1936aa44881b30d3f6374091bfe29691868",
+    "C42-desktop": "11b513123d62965cf940795f1becf3fb59218ad5a7adc117d15dfe8f2f5a5aaa",
+    "C43-desktop": "a4f11ce07330392c0df758dd3af344268f785b5f93fccfc3717817bc83c568e0",
+    "C44-desktop": "5861942762bfd8054c36f3c16d5c60d5aa5c25c734afa321647cd61bd097eabc",
+    "C45-desktop": "44e72cb0684a340b8e3e2337f0cd1e1333a2a0a9dbb945f257f23ebe6e439e48",
+    "C46-desktop": "38fba91b09cf0a75b663d4dbac88742a7713f0f69b75ddc85c75cb75ea51922c"
+  },
+  "holdoutSources": {
+    "scripts/agent-matrix/holdout.mjs": "45e13deee6b5b2c7aeba7325bd8e2234cc9db578e6d22e51e1f6634b70432133",
+    "scripts/agent-matrix/mbpp.py": "5482c5475ed702f7c2567e0ed3a19120f27c45e795af202cc1a536b1f542d0f5",
+    "scripts/agent-matrix/humaneval.py": "4dd7cdb1d0a36c31f6b24f1e8133e21c3c4b3cc6071a7f16af70c7c943339945"
+  },
+  "records": {
+    "briefing-c6": "ff55c140a4b4a651b3051d63b59b45a350e0d9b09c7340d1c1c80be5d2ea4f05",
+    "contracts-c5": "7b08c6e46bdb2d212b8534d8206afa7be669fc28c50757c6688e8332ddfc4e8f",
+    "controls-c21": "7952e1343bf9ccf926feef2d4d9d6d2e1fcce9486fb587cdb77d7644a5b7fb66",
+    "diagnostic-before": "85f5fae5d66fcb1d741f787590b38688cb4b4f17fd8983bf707155992fa1ae2a",
+    "diagnostic-c3": "449d4f9962dfd36816e4115dc28ae6f64009007a2006265dd8f5926bc00f02c9",
+    "format-c26": "d9daf13b5dc60f623127b732760893982f074c4863d83f310eb6b89cab4fe30d",
+    "frequency-c27": "c2347de09a14fd6b6d3a35b864059602a9b2c925fd3200bbddff27b0a47b19b1",
+    "hard-c6": "c348d5c1d07fdbe20d9369f58aeea6bdde33882eeabe75457290c6a43fe0030c",
+    "hard-c7": "0a044a255d8bf41e99d04825e0985973d93934541789dcd6c8492e8e0514acbe",
+    "holdout-c11": "e23d5300077aac693514d56864a7faea4dd55e1a254a450f1d3c980f5b6d47b7",
+    "holdout-c16": "4fb2fe763eaa5ea11b2449127cb3ae1cd6d1834593eff5fe15bcc3bcc5f98754",
+    "holdout-c21": "88fc6a9e6383f0c0ee696c85bf12f61ceb25d7bbbc2276468347c5cb9eb035ef",
+    "holdout-c24": "eebd58a8c968d8a5cde4c83f0ddfc5f8aa4ade702f2be9b634eb5a3cbe7dfddc",
+    "holdout-c26": "2c813a93dc9d956fd80566b3fee476970e2033018df0cf9600a69313e4ff96a5",
+    "holdout-c30": "0b09dc9a36380b49249fcec6b65c5c96439be1847d935fb12b35b9e605460997",
+    "holdout-peers": "54908bcb81cbc5c79436839f668cb3f4031548d5b10a398347415325555eeada",
+    "native-c11": "cc7b447110ac5bad5febba76a62640d1e91888bc4ef6162f449a828b2b6e5f64",
+    "native-c14": "44500a389223313c0f68bc7ffd015e03df2f23bbc2d098de4ccb68f5aca0aeb6",
+    "native-c16": "a9bc524c19835dd52e1663e12794d8f78c46c3bc9e7316e9ac4d59f2e25e1bd2",
+    "native-c21": "2bb5a64907d74e5467e7acce53dabce2a17fd3bee1c60267e7b12c832cdaa7f7",
+    "native-c6": "fd91c6abf23709c9f96ce135faa14110aab17b2eccc6674d09050bec72751fba",
+    "native-c9": "469630fd9b271ae045df246610e362e0bca787612e440b7664d431c1d005fda2",
+    "order-c8": "eb7c697655516bcbaf73a992643e91ed5acf0c6bee0ee0786ef76ec0e83c10f1",
+    "paired-c10": "1975e6c1eb2a07e65795d92890e878aac401719fc9a693c439b872e011a5d1ed",
+    "paired-c11": "ade55f981daf2e55a11beee82e113b0ad3f56b14b2e6ee1e02665ebafe254627",
+    "paired-c16": "936d7c2e07eae28c0b52c07f1503c9701f4aa9c61f6708df52d6d8c1e1bd01bc",
+    "paired-c21": "a6c131dc24b12752f456c544917fbe71473fe3b3b08a6041c9854b1a1dab716e",
+    "paired-c24": "07e5e55607ac51b1960d07ae183efc82978d8513fd0abfa1c33846eadf0a7899",
+    "paired-c26": "38d680b1036f5681abc5cce2398e7c94d4dcee064ccc91126a47aed133b50be7",
+    "paired-c30": "ecd9dee33ff0460ad2205a144d7f28210535ef936af95dfdea1db4f40d654214",
+    "paired-c5": "af0c32431fc6f546bf0c4385c87e4475efa64828f35310b0e71c2d4cdbaaac59",
+    "periods-c11": "618380e44e68fa2ce399fae21e0997b78b49053c43769cbfed3b144ad7b9b124",
+    "periods-c14": "88d1f351df5cbb57116183c69a9f2dc7df890cfaddffdbf242ea32e49dc0ef1c",
+    "periods-c16": "1f837be98ca0b947358148144b9cc60ef86aa4544c11e1607609baf0ef1ff646",
+    "periods-c21": "fe0e33a4357717b0c30ff752384292712054e9fb1dd1307a435a064f81460c9d",
+    "predicate-c1": "ce3586d3cd9a58ba188b73a315e7e0c66e3f6730f30c554eba3065cdf93d826d",
+    "predicate-c2": "234a24dcaa5afc7497aa7190ad242c42f97fee0a574f702aba6a534e10ec5b62",
+    "predicate-c4": "1f05505cad59e062fc5e51c5b8eb2f9c47250149c40f66008299facf7300dd36",
+    "public-c21": "c1f363af72b1ab0fa30f693123d38233684c2ae64b8f4b6b28557cbf126c35c9",
+    "public-c24": "636d0052754e4ff7a199f10cd8ad24d69eb6589a5aa1d4b89137ee660ba86a9e",
+    "public-c26": "bc2dfc9b5f068ce8894ba4313e970b2f396ac6bcef36be7db2bf3f18ea9ba8a4",
+    "public-c30": "7ce77afc6765bf79b32fc0e95c22dc74aa4909ef0053eeee0be66ded45050806",
+    "public-peers": "6eaa3e2f22dff3ddff6c4199c1107fe96b1c67943a8528e7babe3f93c370e225",
+    "release-c26": "dade91bd6e574f555e5997b537e606d82e88ca733791e58e0c4564ccd6cc2349",
+    "release-c30": "d06e4720269e84143ca9dc84154eb7b7620eac941066b2c9d49d003227e92a62",
+    "release-peers": "c208bf9302ad7b46882d227d2631a9d727634df3ecd4504402033de043023a2a",
+    "sign-c9": "db3d7010083b04bfe12ef2a7ed11387eef9b6bfa1f4c8cd258c756e7c036d868",
+    "transfer-c11": "9e1e6b1062273bc8fec44434ee58ca265e8afde05ff75bd029726cce2cdffdc2",
+    "transfer-c13": "c79eb46774a8b54aa2ef562d25660a6421e0ec114ee1372ab0d21f2d1e31bb50",
+    "transfer-c16": "fbae4170de82f3246a7ea28e33b73346e7bfd2e2cde5a3a0c34c72d3812964c2",
+    "transfer-c21": "f33edd1a30331c920b5bbc6c504303dee89797b2d827699e80b0726afbdce2f6",
+    "transfer-c24": "fdb9fc7860368efd046dc65b6c427aa964974a42a353d742a76c55935ee3b990",
+    "transfer-c26": "018d2089fc0f7b932ef3f4ae1b17d327b7c30adc32ffda3bbe3a2fcc7ce40fb3",
+    "transfer-c30": "16a67ed55fad89e4b8fd41ee44291c644c68e5603713e694fb5e675e2e7f0e98",
+    "transfer-c6": "2ab554a3d17739e7914ca1acf3fdcd232937094365b05e2774e2bef59deb9866",
+    "transfer-peers": "d7edafc8bb71237952a23aa63fd7ba0e947a03b1f81556e5e62ff3e9e9047618",
+    "type-c24": "9fde126db89ed53c296d4fb11ace10e18426ea2fc9d31729be97e154d6493f9b",
+    "types-c16": "652a5c74c16050ee391a3d137075f973eed75ada50920b7f7dcacfa3b4af60c2",
+    "workflow-c16": "7ba47c457495d72a2a5748357e6ecee43f71fc53af60d3a07f1abb8ee5792490",
+    "workflow-c21": "a8594f42150d6ec38b81f683b9985d048ce2541473565dba6e174d0899888da9",
+    "workflow-c24": "1473624bf76075d21124254b844049c13e42a237bfc02c11df17131f6fd81c76",
+    "workflow-c26": "a776bbb179ec34c1588c6150ea68dbc1366b6dd1f4c9913ab6f54cdc2aa8059e",
+    "workflow-c30": "10e29ed31de26e3169aac4dff4665edb7aa92147eb772b113e5ad4b7cd7c4b09",
+    "workflow-peers": "e53d97f8a6ac2948ab26bf4fbdfc344eb627297045464e0841496fc58665543e"
+  }
+}

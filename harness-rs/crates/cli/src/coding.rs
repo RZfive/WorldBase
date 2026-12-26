@@ -67,6 +67,11 @@ pub struct CodingArgs {
     /// Comma-separated allowed tool names
     #[arg(long, default_value = DEFAULT_ALLOWED_TOOLS)]
     pub allowed_tools: String,
+    /// Require verification after edits before reporting completion.
+    /// Does not add tools or grant permissions. Include coding_verify in
+    /// --allowed-tools to use the detected project checks.
+    #[arg(long)]
+    pub require_verification: bool,
     /// Run timeout in seconds
     #[arg(long, default_value_t = 1200)]
     pub timeout_secs: u64,
@@ -86,8 +91,11 @@ impl CodingArgs {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct CodingUsage {
+    /// Inclusive input. Cache reads and creation are breakdowns, not additions.
     pub input: u64,
     pub output: u64,
+    pub cache_read: u64,
+    pub cache_creation: u64,
     pub cost: f64,
 }
 
@@ -96,8 +104,28 @@ impl Default for CodingUsage {
         Self {
             input: 0,
             output: 0,
+            cache_read: 0,
+            cache_creation: 0,
             cost: 0.0,
         }
+    }
+}
+
+fn completion_status(stop_reason: String) -> (bool, String, Option<String>) {
+    match stop_reason.as_str() {
+        "length"
+        | "max_tokens"
+        | "budget_exceeded"
+        | "reasoning_deadline_exceeded"
+        | "max_duration"
+        | "content_filter"
+        | "aborted"
+        | "blocked"
+        | "partial" => {
+            let error = format!("Task incomplete ({stop_reason})");
+            (false, stop_reason, Some(error))
+        }
+        _ => (true, stop_reason, None),
     }
 }
 
@@ -327,6 +355,7 @@ pub async fn run_with_provider(
             "text": prompt,
             "workspaceRoot": workspace_root,
             "allowedToolNames": allowed_tools,
+            "codingMode": args.require_verification,
             "autoApprovePermissions": args.auto_approve_enabled(),
             "authMode": "strict",
             "subagents": { "mode": "off" }
@@ -445,7 +474,7 @@ pub async fn run_with_provider(
                     ..
                 } => {
                     requests += 1;
-                    let uncached_cache_reads = if input_includes_cache_read {
+                    let additional_reads = if input_includes_cache_read {
                         0
                     } else {
                         cache_read_tokens
@@ -453,8 +482,11 @@ pub async fn run_with_provider(
                     usage.input = usage.input.saturating_add(
                         input_tokens
                             .saturating_add(cache_creation_tokens)
-                            .saturating_add(uncached_cache_reads),
+                            .saturating_add(additional_reads),
                     );
+                    usage.cache_read = usage.cache_read.saturating_add(cache_read_tokens);
+                    usage.cache_creation =
+                        usage.cache_creation.saturating_add(cache_creation_tokens);
                     usage.output = usage.output.saturating_add(output_tokens);
                     if cost.is_finite() {
                         usage.cost += cost;
@@ -473,7 +505,7 @@ pub async fn run_with_provider(
     .await;
 
     let (done, stop_reason, error) = match outcome {
-        Ok(LoopOutcome::Done(stop_reason)) => (true, stop_reason, None),
+        Ok(LoopOutcome::Done(stop_reason)) => completion_status(stop_reason),
         Ok(LoopOutcome::Error(message)) => (false, "error".to_string(), Some(message)),
         Ok(LoopOutcome::Closed) => (
             false,
@@ -543,6 +575,30 @@ mod tests {
 
     static HOME_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+    #[test]
+    fn terminal_event_does_not_imply_successful_delivery() {
+        for reason in [
+            "length",
+            "max_tokens",
+            "budget_exceeded",
+            "reasoning_deadline_exceeded",
+            "max_duration",
+            "content_filter",
+            "aborted",
+            "blocked",
+            "partial",
+        ] {
+            let (done, status, error) = completion_status(reason.to_string());
+            assert!(!done && error.unwrap().contains(reason));
+            assert_eq!(status, reason);
+        }
+        for reason in ["end_turn", "stop", "tool_use", "tool_calls"] {
+            let (done, status, error) = completion_status(reason.to_string());
+            assert!(done && error.is_none());
+            assert_eq!(status, reason);
+        }
+    }
+
     #[tokio::test]
     async fn mock_run_writes_workspace_and_isolates_data_dir() {
         let _guard = HOME_LOCK.lock().await;
@@ -582,6 +638,7 @@ mod tests {
             auto_approve: true,
             no_auto_approve: false,
             allowed_tools: DEFAULT_ALLOWED_TOOLS.into(),
+            require_verification: false,
             timeout_secs: 30,
             output: None,
             json: true,
@@ -650,6 +707,7 @@ mod tests {
             auto_approve: true,
             no_auto_approve: false,
             allowed_tools: DEFAULT_ALLOWED_TOOLS.into(),
+            require_verification: false,
             timeout_secs: 1200,
             output: None,
             json: false,

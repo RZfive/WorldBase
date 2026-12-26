@@ -82,6 +82,41 @@ mod tests {
     }
 
     #[test]
+    fn written_word_titles_and_bullets_resolve_to_real_package_parts() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("minutes.docx");
+        edit::write_docx(
+            &path,
+            &[
+                edit::DocBlock::Heading("A & B".into(), 2),
+                edit::DocBlock::Bullet("Follow up".into()),
+            ],
+        )
+        .unwrap();
+        edit::check_generated_xml(&path).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut read = |name: &str| {
+            let mut value = String::new();
+            archive
+                .by_name(name)
+                .unwrap()
+                .read_to_string(&mut value)
+                .unwrap();
+            value
+        };
+        let rels = read("word/_rels/document.xml.rels");
+        let types = read("[Content_Types].xml");
+        for part in ["styles.xml", "numbering.xml"] {
+            assert!(rels.contains(&format!("Target=\"{part}\"")));
+            assert!(types.contains(&format!("PartName=\"/word/{part}\"")));
+        }
+        assert!(read("word/styles.xml").contains("w:styleId=\"Heading2\""));
+        assert!(read("word/numbering.xml").contains("w:numId=\"1\""));
+        assert!(read("word/document.xml").contains("<w:numId w:val=\"1\"/>"));
+    }
+
+    #[test]
     fn docx_write_and_parse_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.docx");
@@ -340,5 +375,25 @@ mod tests {
         assert_eq!(parsed["slides"], 1);
         assert!(parsed["text"].as_str().unwrap().contains("迁移进度"));
         assert!(parsed["text"].as_str().unwrap().contains("Flutter client"));
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut xml = String::new();
+        zip.by_name("ppt/slides/slide1.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        let slide = roxmltree::Document::parse(&xml).unwrap();
+        let titles = slide
+            .descendants()
+            .filter(|node| node.has_tag_name("ph") && node.attribute("type") == Some("title"))
+            .collect::<Vec<_>>();
+        assert_eq!(titles.len(), 1);
+        let title = titles[0]
+            .ancestors()
+            .find(|node| node.has_tag_name("sp"))
+            .unwrap();
+        assert!(title
+            .descendants()
+            .any(|node| node.has_tag_name("t") && node.text() == Some("迁移进度")));
     }
 }

@@ -19,6 +19,28 @@ pub use worldbase_protocol::types::{
 pub type DueFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 pub type OnDue = Arc<dyn Fn(ScheduleEntry) -> DueFuture + Send + Sync>;
 
+/// A run returned a report, but did not complete its work. It may have
+/// already performed non-idempotent actions. Keep the report and advance
+/// the schedule without replaying this occurrence as a transport failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnfinishedRun {
+    Partial,
+    Blocked,
+    Interrupted,
+}
+
+impl std::fmt::Display for UnfinishedRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Partial => "本次任务未全部完成，已保留执行输出。",
+            Self::Blocked => "本次任务受阻，已保留执行输出。",
+            Self::Interrupted => "本次任务在完成交付前中断。",
+        })
+    }
+}
+
+impl std::error::Error for UnfinishedRun {}
+
 #[derive(Debug, Clone)]
 pub struct ScheduledTaskRequest {
     pub title: String,
@@ -340,7 +362,8 @@ impl Scheduler {
         completed_at: DateTime<Utc>,
     ) -> Result<()> {
         if let Err(error) = outcome {
-            if entry.retry_attempt < entry.retry_policy.max_retries {
+            if !error.is::<UnfinishedRun>() && entry.retry_attempt < entry.retry_policy.max_retries
+            {
                 entry.retry_attempt += 1;
                 entry.retry_scheduled_at = Some(
                     (completed_at
@@ -358,7 +381,7 @@ impl Scheduler {
                 self.store.update_schedule(&entry)?;
                 return Ok(());
             }
-            tracing::warn!(schedule = %entry.name, error = %error, "scheduled task retries exhausted");
+            tracing::warn!(schedule = %entry.name, error = %error, "scheduled task finished without success");
             entry.last_status = "failed".into();
         } else {
             entry.last_status = "completed".into();
@@ -1088,6 +1111,51 @@ mod tests {
         assert!(!finished.enabled);
         assert!(finished.next_run_at.is_none());
         assert_eq!(*calls.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn unfinished_reports_do_not_replay_completed_side_effects() {
+        let dir = std::env::temp_dir().join(format!("ws-sched-report-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(Store::open(&dir.join("db.sqlite")).unwrap());
+        let scheduler = Scheduler::new(store.clone());
+        let now = DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        for outcome in [
+            UnfinishedRun::Partial,
+            UnfinishedRun::Blocked,
+            UnfinishedRun::Interrupted,
+        ] {
+            let entry = scheduler
+                .create_task_at(
+                    None,
+                    structured_request(
+                        ScheduledTaskSchedule::Once {
+                            run_at: "2030-01-01T09:00:00Z".into(),
+                        },
+                        true,
+                    ),
+                    now,
+                )
+                .unwrap();
+            assert!(entry.retry_policy.max_retries > 0);
+            let id = entry.id.clone();
+            scheduler
+                .finish_attempt(entry, Err(outcome.into()), now + chrono::Duration::hours(9))
+                .unwrap();
+            let row = store
+                .list_schedules()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.id == id)
+                .unwrap();
+            assert_eq!(row.last_status, "failed");
+            assert!(!row.enabled && row.retry_scheduled_at.is_none());
+            assert_eq!(row.retry_attempt, 0);
+        }
+        drop(scheduler);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

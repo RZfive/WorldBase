@@ -259,6 +259,15 @@ fn test_only_changes_keep_typecheck_lint_and_test_without_build() {
 }
 
 #[test]
+fn rust_manifests_alone_keep_tests_even_when_other_checks_are_available() {
+    let profile = full_profile();
+    for manifest in ["Cargo.toml", "crates/tool/Cargo.lock", "/repo/Cargo.toml"] {
+        let selected = select_minimal_profile(&profile, &paths(&[manifest]));
+        assert_eq!(selected.commands, profile.commands, "{manifest}");
+    }
+}
+
+#[test]
 fn manifest_and_lockfile_changes_return_the_full_profile() {
     let profile = full_profile();
     for manifest in [
