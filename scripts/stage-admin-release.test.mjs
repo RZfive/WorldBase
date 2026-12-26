@@ -39,16 +39,37 @@ test('the real packager produces a verifiable desktop draft before any uploads',
   }
 
   let draft
-  const env = { GITHUB_REF_NAME: `v${app.version}`, GITHUB_SHA: commit, GITHUB_RUN_ID: '321' }
+  const env = {
+    GITHUB_REF_NAME: `v${app.version}`, GITHUB_SHA: commit, GITHUB_RUN_ID: '321',
+    RELEASE_ID: '456', APK_SHA256: 'a'.repeat(64), GITHUB_STEP_SUMMARY: join(root, 'summary.md')
+  }
+  const notes = join(root, 'docs', 'releases')
+  const doc = (await readFile(join(project, 'docs/releases/v1.7.14.md'), 'utf8')).replaceAll('v1.7.14', env.GITHUB_REF_NAME)
+  const noUpload = () => assert.fail('unexpected upload')
+  await assert.rejects(stageRelease(env, root, keys, noUpload, root), /TEMPLATE.md/)
+  await mkdir(notes, { recursive: true })
+  await writeFile(join(notes, `${env.GITHUB_REF_NAME}.md`), doc)
+  await assert.rejects(stageRelease({ ...env, RELEASE_ID: '' }, root, keys, noUpload, root), /GitHub draft ID/)
   const request = async (path, data) => {
     if (path === '/draft') {
       draft = data
-      return { ok: true }
+      return { ok: true, releaseId: data.github.releaseId }
     }
     assert.equal(path, '/multipart/create')
     return { key: data.fileName, exists: true }
   }
-  await stageRelease(env, root, keys, request)
+  await stageRelease(env, root, keys, request, root)
+  assert.equal(draft.github.releaseId, 456)
+  assert.equal(draft.github.apkSha256, env.APK_SHA256)
+  assert.match(draft.github.bodySha256, /^[a-f0-9]{64}$/)
+  assert.equal(draft.copy.publishedAt, '2026-12-15')
+  assert.ok(draft.copy.headlineZh.includes(env.GITHUB_REF_NAME))
+  assert.match(draft.copy.headlineEn, /Desktop Bot Mode/)
+  assert.match(draft.copy.summaryZh, /桌面端推出/)
+  assert.match(draft.copy.summaryEn, /Desktop Bot Mode follows/)
+  assert.match(draft.copy.notesZh, /长期目标/)
+  assert.match(draft.copy.notesEn, /multitrack timeline/)
+  assert.match(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8'), /releases\?runId=321/)
   assert.equal(draft.assets.length, 6)
   assert.equal(draft.assets[0].fileName, `WorldBase-Setup-${app.version}.exe`)
   assert.equal(draft.assets[0].sha256, createHash('sha256').update('win32').digest('hex'))
@@ -58,7 +79,7 @@ test('the real packager produces a verifiable desktop draft before any uploads',
   await assert.rejects(collectAssets(root, app.version, commit), /Invalid manifest signature/)
   const sidecar = join(root, 'linux-build', `WorldBase-hot-${app.version}-linux-x64.zip.sha256`)
   await writeFile(sidecar, 'bad')
-  await assert.rejects(stageRelease(env, root, keys, () => assert.fail('unexpected upload')), /Checksum mismatch/)
+  await assert.rejects(stageRelease(env, root, keys, noUpload, root), /Checksum mismatch/)
   await writeFile(join(root, 'windows-build', `WorldBase-${app.version}.exe`), 'duplicate')
   await assert.rejects(collectAssets(root, app.version, commit, keys), /Expected one/)
 })

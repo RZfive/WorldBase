@@ -1,18 +1,17 @@
 name: Release
 
-# 发布流程：推送 v* tag 触发。
-# 1. 复用四端构建（Android versionCode 沿用 run number）
-# 2. 汇总产物创建 Draft Release——人工核对并补写 notes 后点 Publish 才对用户可见
-#    Release 只挂四端安装包（exe/dmg/AppImage/apk）
-# 3. 配置 Access 服务令牌后，将三端安装包与热更新包同步到 admin 待发布区
+# 标签内的 docs/releases/vX.Y.Z.md 同时生成 GitHub 草稿和 Admin 审核表单。
+# 四端安装包就绪后再交给 Admin，管理员一次确认公开两端。热更新包只发往 Admin。
 
 on:
   push:
     tags:
       - 'v*'
 
+concurrency: release-${{ github.ref }}
+
 permissions:
-  contents: write
+  contents: read
   actions: write
 
 jobs:
@@ -29,49 +28,33 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
+      apk_sha256: ${{ steps.draft.outputs.apk_sha256 }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
       - name: Download all artifacts
         uses: actions/download-artifact@v7
         with:
           path: dist-artifacts
-
-      - name: Create draft release
+      - name: Prepare bilingual GitHub draft and verify four installers
+        id: draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # job 未 checkout 仓库，gh 靠该变量解析 owner/repo，否则会报 "not a git repository"
           GH_REPO: ${{ github.repository }}
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          # Release 只挂四端安装包；热更包（WorldBase-hot-*.zip）走官网发布，
-          # 从本次 workflow run 的 artifacts（windows-build / mac-arm-build / linux-build）下载
-          mapfile -d '' files < <(find dist-artifacts -type f \( \
-            -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.apk' \) -print0 | sort -z)
-          # 四端各至少一个安装包，缺了直接报错而不是发出残缺 release
-          for pat in '*.exe' '*.dmg' '*.AppImage' '*.apk'; do
-            if [ -z "$(find dist-artifacts -type f -name "$pat" -print -quit)" ]; then
-              echo "::error::no $pat installer found under dist-artifacts"
-              exit 1
-            fi
-          done
-          echo "Attaching ${#files[@]} files to draft release $TAG"
-          # 重跑时保留已有草稿的人工说明，绝不删除已发布的版本。
-          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
-            if [ "$draft" != true ]; then
-              echo "::error::Release $TAG is already published"
-              exit 1
-            fi
-            gh release upload "$TAG" "${files[@]}" --clobber
-            exit 0
-          fi
-          gh release create "$TAG" \
-            --draft \
-            --generate-notes \
-            --title "WorldBase $TAG" \
-            "${files[@]}"
+        run: node scripts/github-release.mjs
 
   stage-admin:
     name: Stage desktop packages for admin review
-    needs: build
+    needs: release
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -83,7 +66,7 @@ jobs:
           CLIENT_SECRET: ${{ secrets.WORLDBASE_ADMIN_CLIENT_SECRET }}
         run: |
           if [[ -z "$CLIENT_ID" && -z "$CLIENT_SECRET" ]]; then
-            echo "::notice::Admin sync is disabled. Packages remain available in Actions."
+            echo "::notice::Admin sync is disabled. Publish the draft on GitHub manually."
           elif [[ -z "$CLIENT_ID" || -z "$CLIENT_SECRET" ]]; then
             echo "::error::Configure both WORLDBASE_ADMIN_CLIENT_ID and WORLDBASE_ADMIN_CLIENT_SECRET"
             exit 1
@@ -109,4 +92,6 @@ jobs:
         env:
           WORLDBASE_ADMIN_CLIENT_ID: ${{ secrets.WORLDBASE_ADMIN_CLIENT_ID }}
           WORLDBASE_ADMIN_CLIENT_SECRET: ${{ secrets.WORLDBASE_ADMIN_CLIENT_SECRET }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+          APK_SHA256: ${{ needs.release.outputs.apk_sha256 }}
         run: node scripts/stage-admin-release.mjs

@@ -55,7 +55,7 @@ pnpm run test:e2e:macos   # end-to-end GUI test on macOS
 - **Commit messages** follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:` / `fix:` / `docs:` / `chore:` / `ci:` …); descriptions in Chinese or English are both fine
 - **Keep PRs focused** — one PR addresses one thing, which makes review and revert easier
 - **Discuss big changes first** — for anything touching architecture or external behavior, open an issue to align before implementing; put design docs under `docs/`, following the existing PRDs and design documents
-- Merging to main triggers CI builds for all four platforms; releases are cut by maintainers pushing a `vX.Y.Z` tag to create a Draft Release — contributors don't need to worry about shipping
+- Maintainers follow the [release guide](docs/releases/README.md) to prepare bilingual notes, push a `vX.Y.Z` tag for all four builds and approve publication in Admin. Contributors can skip this step.
 
 ## Security
 

@@ -210,21 +210,17 @@ POST /api/app-update/events
 
 ### 4.6 Actions 上传，admin 确认发布
 
-推送 `vX.Y.Z` 标签后，四端构建成功会生成 GitHub Draft Release，并独立执行 `stage-admin`。后者只处理 Windows x64、macOS arm64 和 Linux x64 的安装包与签名热更新包。Android APK 继续随 GitHub Release 分发。
+按[发版指南](releases/README.md)准备 `docs/releases/vX.Y.Z.md`，提交后运行 `pnpm release:tag`。Actions 先校验版本和双语文档，再构建四端安装包并创建 GitHub 草稿。核验四个附件后，`stage-admin` 将文案、草稿 ID、Android 校验值、三个桌面安装包和三个签名热更新包交给 Admin。Android APK 仅在 GitHub 分发。
 
 **首次启用**
 
-1. 先部署包含待发布构建功能的 `worldbase-admin`。沿用已有 D1、R2 和 Access 应用，无需迁移数据库。检查现有自动化账号，新版后台将 Access 服务令牌的写权限限定在构建上传和创建草稿。
-2. 在保护 admin 的 Cloudflare Access 应用中，用 [Service Auth 策略](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)允许一个专用服务令牌访问 `/api/admin/releases/ci/*`。使用 Worker 已校验的应用 AUD，保留人工登录策略。不要给 Actions 配置登录 Cookie、R2 管理密钥或 D1 写权限。
-3. 在客户端仓库的 Actions Secrets 中，将 Client ID 和 Client Secret 分别保存为 `WORLDBASE_ADMIN_CLIENT_ID` 和 `WORLDBASE_ADMIN_CLIENT_SECRET`。原有 `HOT_PAYLOAD_PRIVATE_KEY` 仍用于三端签名。两个新值都未设置时跳过同步，只设置一个时同步任务会报错。
+1. 先在 `worldbase-admin` 应用 D1 迁移 `0010_pending_github_releases.sql`，配置 Worker 密钥 `GITHUB_RELEASE_TOKEN`，部署新版 API 和页面。令牌只授权 `RZfive/WorldBase` 仓库的 [Contents 读写](https://docs.github.com/en/rest/releases/releases#update-a-release)。令牌仅存放在 Admin Worker。
+2. 在保护 Admin 的 Cloudflare Access 应用中，用 [Service Auth 策略](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)允许一个专用服务令牌访问 `/api/admin/releases/ci/*`。使用 Worker 已校验的应用 AUD，保留人工登录策略。Actions 只能上传和创建草稿。
+3. 在客户端仓库的 Actions Secrets 中，将 Client ID 和 Client Secret 分别保存为 `WORLDBASE_ADMIN_CLIENT_ID` 和 `WORLDBASE_ADMIN_CLIENT_SECRET`。原有 `HOT_PAYLOAD_PRIVATE_KEY` 仍用于三端签名。两项 Access 密钥均缺失时只创建 GitHub 草稿，仅缺一项时同步任务报错。
 
-**每次发布**
+**审核与恢复**
 
-1. 按原流程同步版本号，推送对应的版本标签。脚本先核对平台、版本、构建提交、热包 SHA-256 和 Ed25519 签名，再分片上传。公钥与客户端共用。
-2. 从 Actions 摘要打开 [admin 版本发布](https://api.worldbase.world/releases)，选择对应提交的「审核发布」。核对六个文件，填写中英文说明，点击「确认发布」。此时才写入正式版本和更新数据。GitHub Release 仍需单独确认公开。
-3. 上传中断时，单独重跑 `stage-admin` 可复用本次运行中已完成的文件。已生成的草稿不会被不同内容覆盖。已发布的版本不能再次从草稿发布。也可沿用「新建版本」手动上传。
-
-本地验证可运行 `node --test scripts/stage-admin-release.test.mjs`。测试使用临时生成的签名密钥，无需线上凭据。
+从 Actions 摘要打开对应构建，核对六个桌面文件和中英文文案。点击「确认发布并同步 GitHub」后，Admin 核对 GitHub tag 指向的提交、草稿正文与四个安装包的 SHA-256。校验通过后，正式版本、六个资源和待同步记录在同一 D1 事务内写入，随后公开 GitHub Release。若最后一步失败，审核页保留「重试同步 GitHub」。旧版草稿和手工新建版本仍可独立发布。
 
 ## 5. 客户端设计（the-world）
 
