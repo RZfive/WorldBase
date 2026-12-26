@@ -55,7 +55,7 @@ pnpm run test:e2e:macos   # macOS GUI 端到端测试
 - **提交信息**使用 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/)（`feat:` / `fix:` / `docs:` / `chore:` / `ci:` …），描述用中文或英文均可
 - **PR 保持聚焦**：一个 PR 解决一件事，方便审查与回滚
 - **大改动先讨论**：涉及架构或外部行为的变更，先开 issue 对齐方案；设计文档放 `docs/`，可参考现有 PRD 与设计文档的写法
-- 合并到 main 后 CI 会自动构建四端产物；正式发布由维护者推送 `vX.Y.Z` tag 触发 Draft Release，贡献者无需关心发版
+- 维护者按[发版指南](docs/releases/README.md)准备双语说明，推送 `vX.Y.Z` 标签触发四端构建，并在 Admin 确认发布。贡献者无需操作。
 
 ## 安全
 

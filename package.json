@@ -12,6 +12,9 @@
   "bugs": "https://github.com/RZfive/WorldBase/issues",
   "packageManager": "pnpm@10.33.0",
   "scripts": {
+    "release:tag": "node scripts/tag-release.mjs",
+    "release:preview": "node scripts/release-notes.mjs",
+    "test:release": "node --test scripts/release-notes.test.mjs scripts/tag-release.test.mjs scripts/github-release.test.mjs scripts/stage-admin-release.test.mjs",
     "bump": "node scripts/bump-version.mjs",
     "version:check": "node scripts/bump-version.mjs --check",
     "icons:generate": "node apps/electron/scripts/generate-icons.mjs && node apps/mobile/scripts/generate-icons.mjs",

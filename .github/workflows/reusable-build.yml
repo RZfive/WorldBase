@@ -29,6 +29,7 @@ env:
 
 jobs:
   cleanup:
+    needs: version-check
     runs-on: ubuntu-latest
     steps:
       - name: Delete old artifacts (keep latest 5 per name)
@@ -58,13 +59,17 @@ jobs:
 
   # tag 发布时要求四处版本等于 tag；用仓库统一脚本校验
   version-check:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Verify versions
-        run: node scripts/bump-version.mjs --check "$GITHUB_REF_NAME"
+      - name: Verify versions and bilingual release document
+        run: |
+          node scripts/bump-version.mjs --check "$GITHUB_REF_NAME"
+          node scripts/release-notes.mjs "$GITHUB_REF_NAME"
 
   build-windows:
     needs: [cleanup, version-check]

@@ -6,6 +6,7 @@ import { appendFile, readdir, readFile, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
+import { readReleaseNotes } from './release-notes.mjs'
 import publicKeys from '../apps/electron/src/main/app-update/hot-payload-keys.json' with { type: 'json' }
 
 const targets = [
@@ -130,12 +131,21 @@ export async function uploadAsset (request, runId, { path, asset }) {
   }
 }
 
-export async function stageRelease (env, root, keys, request = adminRequest(env)) {
+export async function stageRelease (env, root, keys, request = adminRequest(env), project) {
   const version = /^v(\d+\.\d+\.\d+)$/.exec(env.GITHUB_REF_NAME)?.[1]
   const commit = env.GITHUB_SHA
   const runId = env.GITHUB_RUN_ID
   if (!version || !/^[0-9a-f]{40}$/.test(commit) || !/^\d{1,16}$/.test(runId)) {
     throw new Error('Expected a version tag, commit and Actions run ID')
+  }
+  const { copy, body } = await readReleaseNotes(env.GITHUB_REF_NAME, project)
+  const releaseId = Number(env.RELEASE_ID)
+  if (!Number.isSafeInteger(releaseId) || releaseId < 1 || !/^[0-9a-f]{64}$/.test(env.APK_SHA256)) {
+    throw new Error('Expected a GitHub draft ID and Android checksum')
+  }
+  const github = {
+    releaseId, apkSha256: env.APK_SHA256,
+    bodySha256: createHash('sha256').update(body).digest('hex')
   }
   // Validate the complete set before opening any remote uploads.
   const files = await collectAssets(root, version, commit, keys)
@@ -144,10 +154,10 @@ export async function stageRelease (env, root, keys, request = adminRequest(env)
     console.log(`Staging ${file.asset.fileName} (${file.asset.size} bytes)`)
     assets.push(await uploadAsset(request, runId, file))
   }
-  const result = await request('/draft', { version, runId, commit, assets })
-  if (!result.ok) throw new Error('Admin did not confirm the draft')
+  const result = await request('/draft', { version, runId, commit, assets, copy, github })
+  if (!result.ok || result.releaseId !== releaseId) throw new Error('Admin did not confirm the linked GitHub draft. Check the Admin deployment.')
   if (env.GITHUB_STEP_SUMMARY) {
-    await appendFile(env.GITHUB_STEP_SUMMARY, `[在 admin 审核发布 WorldBase v${version}](https://api.worldbase.world/releases) · 3 个安装包和 3 个已验签热更新包\n`)
+    await appendFile(env.GITHUB_STEP_SUMMARY, `[在 Admin 确认发布 WorldBase v${version}](https://api.worldbase.world/releases?runId=${runId}) · 双语文案、3 个安装包和 3 个已验签热更新包，确认后同步公开 GitHub Release。\n`)
   }
 }
 
