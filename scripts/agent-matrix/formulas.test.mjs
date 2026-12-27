@@ -83,7 +83,10 @@ test('verify aligned workbook caches, cell types, held-out changes and the formu
 from formula_calc import safe
 from formula_cases import TASKS, variants, coordinates, expected, matches, template
 from formula_check import reference, extract, grade
+from datetime import datetime, timedelta
 from io import BytesIO
+from openpyxl.writer.excel import ExcelWriter
+from zipfile import ZipFile, ZIP_DEFLATED
 import base64, json, sys
 for k in TASKS:
     sets=variants(sys.argv[1], k)
@@ -92,14 +95,24 @@ for k in TASKS:
     formulas=reference(k)
     assert all(safe(k,v) for v in formulas.values())
     assert not safe(k,'='+coordinates(k)[0])
+    # Workbook.save updates docProps/core.xml with the wall clock. Construct
+    # a fixture like the draft editor, retaining every unrelated part.
+    original.properties.modified = datetime(2026, 1, 1)
     def pack():
         io=BytesIO()
-        original.save(io)
+        ExcelWriter(original, ZipFile(io, "w", ZIP_DEFLATED)).save()
         return io.getvalue()
     data=pack()
     for cell, formula in formulas.items():
         original.active[cell]=formula
     assert extract(k,data,pack())==formulas
+    original.properties.modified += timedelta(seconds=1)
+    try:
+        extract(k,data,pack())
+        raise AssertionError("modified package metadata")
+    except ValueError as e:
+        assert str(e) == "changed package part"
+    original.properties.modified -= timedelta(seconds=1)
     original["Kept"]["B3"]="=6"
     try:
         extract(k,data,pack())

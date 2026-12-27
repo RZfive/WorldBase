@@ -1114,6 +1114,17 @@ fn draft_dir(workspace: &Path) -> PathBuf {
     workspace.join(".worldbase").join("document-drafts")
 }
 
+/// Internal copies are temporary and can disappear on the next revision.
+/// Never register a preview as an independent source document. Resolve the
+/// actual parent as well as the file so aliases and ".." behave identically.
+pub(crate) fn is_draft_file(workspace: &Path, path: &Path) -> bool {
+    let Ok(directory) = draft_dir(workspace).canonicalize() else {
+        return false;
+    };
+    path.canonicalize()
+        .is_ok_and(|file| file.parent() == Some(directory.as_path()))
+}
+
 /// Process-local monotonic counter used to keep same-tick draft stagings from
 /// choosing the same filename. The existence check also protects against a
 /// filename left by an earlier process run.
@@ -1419,8 +1430,14 @@ fn stage_draft(
     // Fidelity-preserving path: copy the source package and apply ops, so
     // media/untouched styling survive verbatim.
     if let DraftContent::OfficeOps(ops) = &content {
-        worldbase_docs::ops::apply_ops(&source, &draft_path, ops)
-            .with_context(|| format!("apply document edit ops to {}", source.display()))?;
+        // The tool dispatcher exposes only the outer error. Keep actionable
+        // paragraph conflicts visible without echoing the document body.
+        if let Err(error) = worldbase_docs::ops::apply_ops(&source, &draft_path, ops) {
+            if error.is::<worldbase_docs::ops::OfficeEditHint>() {
+                return Err(error);
+            }
+            return Err(error.context(format!("apply document edit ops to {}", source.display())));
+        }
     } else {
         match &content {
             DraftContent::Text { body, .. } => worldbase_docs::edit::write_text(&draft_path, body)?,
@@ -1982,6 +1999,29 @@ fn changes_from_ops(ops: &[worldbase_docs::ops::OfficeOp], parsed: &Value) -> Va
                     title.as_str()
                 };
                 change_item("insert", *index as i32 + 1, None, Some(preview))
+            }
+            worldbase_docs::ops::OfficeOp::DocxReplaceFragment {
+                paragraph_index,
+                needle,
+                after_text,
+            }
+            | worldbase_docs::ops::OfficeOp::PptxReplaceFragment {
+                paragraph_index,
+                needle,
+                after_text,
+                ..
+            } => {
+                let page = match op {
+                    worldbase_docs::ops::OfficeOp::PptxReplaceFragment { slide, .. } => {
+                        *slide as i32
+                    }
+                    _ => 1,
+                };
+                modified += 1;
+                let mut item = change_item("modify", page, Some(needle), Some(after_text));
+                item["opIndex"] = json!(paragraph_index);
+                item["fragment"] = json!(true);
+                item
             }
             worldbase_docs::ops::OfficeOp::PptxDeleteSlide { index } => {
                 removed += 1;

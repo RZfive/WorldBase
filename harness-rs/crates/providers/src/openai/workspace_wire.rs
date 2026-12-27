@@ -44,6 +44,7 @@ pub(super) fn compact(name: &str, raw: &str) -> Option<String> {
                 | "list_workspace_files"
                 | "write_workspace_file"
                 | "edit_workspace_file"
+                | "patch_workspace_file"
         )
     {
         return None;
@@ -57,7 +58,14 @@ pub(super) fn compact(name: &str, raw: &str) -> Option<String> {
             let entries = v.as_object_mut()?.remove("entries")?;
             v["tree"] = pack_tree(entries.as_array()?, None)?;
         }
-        "write_workspace_file" | "edit_workspace_file" => {
+        "write_workspace_file" | "edit_workspace_file" | "patch_workspace_file" => {
+            if name == "patch_workspace_file"
+                && (v["success"] != true
+                    || v["file_path"].as_str()?.is_empty()
+                    || v["patches_applied"].as_u64()? == 0)
+            {
+                return None;
+            }
             if v["verified"] != true
                 || v["content_truncated"] != false
                 || v.get("before_from_after").is_some()
@@ -137,11 +145,13 @@ pub(super) fn compact(name: &str, raw: &str) -> Option<String> {
             let mut files = Vec::new();
             let mut spans = BTreeMap::new();
             let mut markers = Vec::new();
+            let mut definitions = BTreeMap::new();
             let mut path = None;
             let flush = |files: &mut Vec<Value>,
                          file: &str,
                          lines: &mut BTreeMap<u64, &str>,
-                         markers: &mut Vec<[u64; 3]>| {
+                         markers: &mut Vec<[u64; 3]>,
+                         definitions: &mut BTreeMap<u64, Value>| {
                 let mut ranges = Vec::new();
                 let mut start = 0;
                 let mut block = Vec::new();
@@ -158,22 +168,41 @@ pub(super) fn compact(name: &str, raw: &str) -> Option<String> {
                 if !block.is_empty() {
                     ranges.push(json!({"start_line":start,"lines":block}));
                 }
-                files
-                    .push(json!({"file":file,"matches_line_before_after":markers,"ranges":ranges}));
+                let mut group =
+                    json!({"file":file,"matches_line_before_after":markers,"ranges":ranges});
+                if !definitions.is_empty() {
+                    group["read_definition_by_line"] = json!(std::mem::take(definitions));
+                }
+                files.push(group);
                 markers.clear();
             };
             for hit in hits.as_array()? {
-                if hit.as_object()?.len() != 5 {
+                let definition = hit.get("read_definition");
+                if hit.as_object()?.len() != 5 + usize::from(definition.is_some()) {
                     return None;
                 }
                 let file = hit["file"].as_str()?;
                 if let Some(prev) = path {
                     if prev != file {
-                        flush(&mut files, prev, &mut spans, &mut markers);
+                        flush(&mut files, prev, &mut spans, &mut markers, &mut definitions);
                     }
                 }
                 path = Some(file);
                 let line = hit["line"].as_u64()?;
+                // Preserve optional follow-up bounds, keyed by the matched
+                // line within this file. Unknown extensions fall back intact.
+                if let Some(hint) = definition {
+                    let start = hint["start_line"].as_u64()?;
+                    let size = hint["max_lines"].as_u64()?;
+                    if hint.as_object()?.len() != 2
+                        || start == 0
+                        || !(1..=240).contains(&size)
+                        || line.checked_sub(start)? >= size
+                        || definitions.insert(line, hint.clone()).is_some()
+                    {
+                        return None;
+                    }
+                }
                 let before = hit["context_before"].as_array()?;
                 let after = hit["context_after"].as_array()?;
                 let start = line.checked_sub(before.len() as u64)?;
@@ -194,7 +223,13 @@ pub(super) fn compact(name: &str, raw: &str) -> Option<String> {
                 }
                 markers.push([line, before.len() as u64, after.len() as u64]);
             }
-            flush(&mut files, path?, &mut spans, &mut markers);
+            flush(
+                &mut files,
+                path?,
+                &mut spans,
+                &mut markers,
+                &mut definitions,
+            );
             v["files_with_context"] = Value::Array(files);
         }
         _ => return None,
@@ -495,6 +530,38 @@ mod tests {
         assert!(compact("edit_workspace_file", &raw).is_none());
     }
     #[test]
+    fn grep_ranges_survive_context_packing_and_stay_local_to_the_file() {
+        let mut rows = Vec::new();
+        for file in ["a.py", "b.py"] {
+            for i in 10..25 {
+                rows.push(json!({"file":file,"line":i,"content":format!("{i}"),"context_before":[],"context_after":[]}));
+            }
+        }
+        let mut v = json!({"output_mode":"content","matches":rows,"total_matches":30,"omitted_context_lines":90});
+        v["matches"][0]["read_definition"] = json!({"start_line":9,"max_lines":8});
+        let wire = compact("grep_workspace", &v.to_string()).unwrap();
+        assert!(wire.len() < v.to_string().len());
+        let result: Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(result["omitted_context_lines"], 90);
+        let groups = &result["files_with_context"];
+        assert_eq!(
+            groups[0]["read_definition_by_line"]["10"],
+            v["matches"][0]["read_definition"]
+        );
+        assert!(groups[1].get("read_definition_by_line").is_none());
+        for bad in [
+            json!({"start_line":11,"max_lines":10}),
+            json!({"start_line":9,"max_lines":1}),
+            json!({"start_line":9,"max_lines":10,"extra":true}),
+            json!({"start_line":9}),
+            Value::Null,
+        ] {
+            v["matches"][0]["read_definition"] = bad;
+            assert!(compact("grep_workspace", &v.to_string()).is_none());
+        }
+    }
+
+    #[test]
     fn overlapping_grep_rows_roundtrip_and_conflicts_fall_back() {
         let mut matches = Vec::new();
         for path in ["a.rs", "b.rs"] {
@@ -573,6 +640,54 @@ mod tests {
             assert!(compact("write_workspace_file", &v.to_string()).is_none());
         }
     }
+    #[test]
+    fn patch_receipts_keep_verified_contents_and_all_review_metadata() {
+        let common = "\u{feff}備考\r\n".repeat(80);
+        let before = format!("{common}🌘\r\n{common}");
+        let after = format!("{common}🌗\r\n{common}");
+        let raw = json!({
+            "file_path":"report.csv", "patches_applied":2, "verified":true, "success":true,
+            "original_lines":161, "new_lines":161, "content_truncated":false,
+            "before_content":before, "after_content":after, "extra":{"status":"review"}
+        });
+        let name = "patch_workspace_file";
+        let packed = compact(name, &raw.to_string()).unwrap();
+        assert!(packed.len() < raw.to_string().len());
+        let mut restored: Value = serde_json::from_str(&packed).unwrap();
+        assert!(restored.get("before_content").is_none());
+        let delta = restored
+            .as_object_mut()
+            .unwrap()
+            .remove("before_from_after")
+            .unwrap();
+        let prefix = delta["keep_prefix_bytes"].as_u64().unwrap() as usize;
+        let suffix = delta["keep_suffix_bytes"].as_u64().unwrap() as usize;
+        restored["before_content"] = json!(format!(
+            "{}{}{}",
+            &after[..prefix],
+            delta["insert"].as_str().unwrap(),
+            &after[after.len() - suffix..]
+        ));
+        assert_eq!(restored, raw);
+        assert!(compact(name, &packed).is_none());
+        for (key, value) in [
+            ("success", json!(false)),
+            ("verified", json!(false)),
+            ("patches_applied", json!(0)),
+            ("file_path", json!("")),
+            ("content_truncated", json!(true)),
+            ("before_from_after", json!(null)),
+            (
+                "after_content",
+                json!({"exact_copy_of_this_call_argument":"content"}),
+            ),
+        ] {
+            let mut other = raw.clone();
+            other[key] = value;
+            assert!(compact(name, &other.to_string()).is_none(), "{key}");
+        }
+    }
+
     #[test]
     fn tree_retains_paths_and_rejects_unknown_metadata() {
         let files=(0..20).map(|i|json!({"type":"file","name":i.to_string(),"path":format!("src/lib/{i}"),"size":i})).collect::<Vec<_>>();

@@ -67,7 +67,9 @@ export function overview () {
     const { peer: data } = standard.report.results.find(r => r.agent === agent && r.domain === 'all')
     assert.equal(data.samples, 100)
     return {
-      agent, name: labels[agent], standard: data,
+      // The earliest repository and filesystem suites did not preserve a
+      // per-run Codex version. Its 100-task label only applies to that run.
+      agent, name: agent === 'codex' ? 'Codex CLI' : labels[agent], standard: data,
       challenge: counts(harder, agent), depth: counts(longer, agent), maintenance: counts(projects, agent),
       fresh: stats(unseen, agent), files: stats(fileTasks, agent)
     }

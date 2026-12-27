@@ -205,3 +205,70 @@ thread 'main' panicked at not-a-location";
     let diagnostics = normalize_outcome(&outcome("", stderr, 0));
     assert!(diagnostics.is_empty(), "{diagnostics:#?}");
 }
+
+#[test]
+fn parses_numbered_threads_without_confusing_the_id_with_the_file_position() {
+    let text = "thread 'tests::parse' (8736177) panicked at src/input file.rs:27:11:\nexpected 2";
+    let errors = normalize_outcome(&outcome(text, "", 101));
+    assert_eq!(errors.len(), 1);
+    let error = &errors[0];
+    assert_eq!(error.code.as_deref(), Some("TEST"));
+    assert_eq!(error.message, "thread 'tests::parse' panicked");
+    assert_eq!(
+        error.file.as_deref(),
+        Some(std::path::Path::new("src/input file.rs"))
+    );
+    assert_eq!((error.line, error.column), (Some(27), Some(11)));
+    let windows = r"thread 'two' (14) panicked at C:\src\main.rs:8:7:";
+    let diag = normalize_outcome(&outcome("", windows, 101));
+    assert_eq!(diag[0].file, Some(PathBuf::from(r"C:\src\main.rs")));
+}
+
+#[test]
+fn arbitrary_parenthesized_text_is_not_a_rust_thread_id() {
+    for id in ["", "-1", "worker", "1.0", "1 2"] {
+        let stdout = format!("thread 'x' ({id}) panicked at src/lib.rs:4:5:");
+        let errors = normalize_outcome(&outcome(&stdout, "", 101));
+        assert!(errors.iter().all(|d| d.file.is_none()));
+    }
+}
+
+#[test]
+fn large_cargo_output_preserves_sites_in_the_middle_and_limits_repeated_assertions() {
+    let prefix = "noise".repeat(18000);
+    let header = "\u{1b}[33mthread 'test' (81) panicked at src/lib.rs:8:5:\u{1b}[0m\n";
+    let fail = format!("{header}assertion failed: value > 0\n");
+    let duplicate = fail.repeat(100);
+    let body = format!(
+        "{prefix}\n{duplicate}thread 'case' panicked at src/lib.rs:8:11:\nsecond\n{prefix}"
+    );
+    let command = outcome(&body, "", 101);
+    let errors = normalize_outcome(&command);
+    assert_eq!(errors.len(), 2);
+    assert_eq!(errors[0].column, Some(5));
+    assert_eq!(errors[1].column, Some(11));
+    assert!(errors[0].message.contains("assertion failed: value"));
+    let excerpt = worldbase_coding::verification::verification_stdout(&command);
+    assert!(excerpt.len() <= 4096);
+    assert!(!excerpt.contains("assertion failed:"));
+    assert!(excerpt.contains("cargo test output shortened"));
+}
+
+#[test]
+fn rust_limits_are_specific_to_planned_tests_and_bound_unique_panics() {
+    let mut text = "repeat".repeat(1000);
+    for n in 1..=100 {
+        text.push_str(&format!(
+            "\nthread 'case' ({n}) panicked at src/lib.rs:{n}:5:\nreason\n"
+        ));
+    }
+    let mut command = outcome(&text, "", 101);
+    let errors = normalize_outcome(&command);
+    assert_eq!(errors.len(), 32);
+    assert_eq!(errors.last().unwrap().line, Some(32));
+    command.command.args = vec!["check".into()];
+    assert_eq!(
+        worldbase_coding::verification::verification_stdout(&command),
+        text
+    );
+}

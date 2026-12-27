@@ -6,6 +6,7 @@
 mod app_manifest;
 mod app_rpc;
 mod control;
+mod runtime_wrapper;
 
 pub use app_manifest::{
     list_manifests, load_manifest, manifest_hash, validate_manifest, APP_MANIFEST_RELATIVE_PATH,
@@ -485,7 +486,9 @@ fn runtime_wrapper_dir_with_options(
     hasher.update([u8::from(force_node_wrapper)]);
     let digest = hasher.finalize();
     let digest = format!("{digest:x}");
-    let dir = env::temp_dir().join(format!("worldbase-runtime-{}", &digest[..12]));
+    // Older clients truncate their wrappers in place. Keep them out of
+    // this namespace even when both clients use the same bundled Node.
+    let dir = env::temp_dir().join(format!("worldbase-runtime-v2-{}", &digest[..12]));
     fs::create_dir_all(&dir)
         .with_context(|| format!("create runtime wrapper dir {}", dir.display()))?;
 
@@ -497,9 +500,9 @@ fn runtime_wrapper_dir_with_options(
         } else {
             ""
         };
-        fs::write(
+        runtime_wrapper::publish(
             &node_script,
-            format!("@echo off\r\n{node_prefix}\"{}\" %*\r\n", node.display()),
+            &format!("@echo off\r\n{node_prefix}\"{}\" %*\r\n", node.display()),
         )?;
         if let Some(pnpm_cli) = pnpm_cli {
             let body = format!(
@@ -508,29 +511,26 @@ fn runtime_wrapper_dir_with_options(
                 pnpm_cli.display()
             );
             for name in ["pnpm.cmd", "npm.cmd", "npx.cmd"] {
-                fs::write(dir.join(name), &body)?;
+                runtime_wrapper::publish(&dir.join(name), &body)?;
             }
         }
     }
 
     #[cfg(not(windows))]
     {
-        use std::os::unix::fs::PermissionsExt;
-
         let node_script = dir.join("node");
         let node_prefix = if force_node_wrapper {
             "exec env ELECTRON_RUN_AS_NODE=1"
         } else {
             "exec"
         };
-        fs::write(
+        runtime_wrapper::publish(
             &node_script,
-            format!(
+            &format!(
                 "#!/bin/sh\n{node_prefix} {} \"$@\"\n",
                 shell_quote(&node.display().to_string())
             ),
         )?;
-        fs::set_permissions(&node_script, fs::Permissions::from_mode(0o755))?;
         if let Some(pnpm_cli) = pnpm_cli {
             let body = format!(
                 "#!/bin/sh\n{node_prefix} {} {} \"$@\"\n",
@@ -538,9 +538,7 @@ fn runtime_wrapper_dir_with_options(
                 shell_quote(&pnpm_cli.display().to_string())
             );
             for name in ["pnpm", "npm", "npx"] {
-                let script = dir.join(name);
-                fs::write(&script, &body)?;
-                fs::set_permissions(script, fs::Permissions::from_mode(0o755))?;
+                runtime_wrapper::publish(&dir.join(name), &body)?;
             }
         }
     }

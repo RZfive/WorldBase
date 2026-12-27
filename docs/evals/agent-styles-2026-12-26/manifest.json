@@ -1,0 +1,27 @@
+{
+  "protocol": "Scripted WorldBase doc_parse and doc_draft on two synthetic, independently reopened Office packages, 20 initial paragraphs plus 4 link boundary probes per format.",
+  "archive": null,
+  "reference": "python-docx 1.2.0, python-pptx 1.0.2 and lxml 6.1.3",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "styled-paragraphs.mjs": "41efb1bbe6604cda5175901de4707c3ca1d5fff64e39958884da1c99c76dc142",
+    "styled_paragraphs.py": "a311e853ca8ffbdeecd33dd6197538ba4c11f7547d76f2f59d6afb4a6fd1affe",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45",
+    "python-project-tools.mjs": "41302fb576f7e2225ea9d904e76c3a7dc19a89f5667c3545e5a0160970342d47"
+  },
+  "records": {
+    "c74": "28f05810053192d0766774d0bade9e4190b5b3233bdf345383cf504da3ee897b",
+    "c75": "754f00f80533af67544b5d1c037cbaf1eef3e5baff567b1f2ecac971e887108c"
+  },
+  "binaries": {
+    "c74": "0d2f49bc10ff42444ab802383349420870bca67d890b9f4ee6042fe4372008d2",
+    "c75": "ea5c8e2c09f6a4cb190ca96df9bbcead2c650b9772e170ed9667dc0628c789fe"
+  }
+}

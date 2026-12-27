@@ -1,0 +1,751 @@
+{
+  "provider": {
+    "provider": "opencode-go",
+    "directory": "https://opencode.ai/inference/go/v1/models",
+    "base": "https://opencode.ai/inference/go/openai/v1",
+    "model": "deepseek-v4.1-flash",
+    "title": "DeepSeek V4.1 Flash 1214",
+    "canonical": "deepseek/deepseek-v4.1-flash-1214",
+    "release": "2026-12-14"
+  },
+  "build": "C96",
+  "binary": "ee336e45fb529f2a9c5bc023d7b617e9d6d8388988aea53972d8b62b38dee092",
+  "clients": {
+    "pi": {
+      "version": "0.74.2",
+      "sha256": [
+        "0e4e408dac67af83dd4431a7780400712da6b9e083f862de568f04ef586c8501"
+      ]
+    },
+    "opencode": {
+      "version": "1.19.3",
+      "sha256": [
+        "f032c0a3ab9820d19f4ed40a1babe183a576408fe3b378dad30a8856c5f7c7d0",
+        "6d3e6458fce4b649edf974c19959d5dbfe1e7f255a503dcfc01215b24ad3ea5b"
+      ]
+    }
+  },
+  "limits": {
+    "attempts": 2,
+    "requests": 24,
+    "maxOutput": 32768,
+    "timeoutMs": 720000,
+    "budget": null
+  },
+  "rounds": [
+    1,
+    2,
+    3
+  ],
+  "rule": "All scheduled starts count. No resampling. One revision only on measured eligible submissions.",
+  "sources": {
+    "run-blind.mjs": "fc5a5d4f1c686235f7a0654f13411977174310934e48b7df03962b2e48eb2530",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "transfer.mjs": "c26dfca685af3878acec6174bcd4d65d42d9bc5c1eb8d71579f86138939508b6",
+    "holdout.mjs": "45e13deee6b5b2c7aeba7325bd8e2234cc9db578e6d22e51e1f6634b70432133",
+    "native.mjs": "fb44593929aad6093d0b5a13c8710b6b8b6df05825597a8459a496cc37b8ca65",
+    "workflow.mjs": "d12ccd5669d9d87a11118476d77036f85736893914a5a124b0a0f5843d8e1315",
+    "crosschecks.mjs": "15c3884eb80a3fc1bb90b6e3d452493f50a1e046d531ac34ca16579924c08325",
+    "zcode.mjs": "aebecc515cd88455c6abb30753497028bb64e5e688c9c2a6f56fa9b8a9510196",
+    "qwen.mjs": "87c699802d593620f972d99d430c46b2db13848b18937ad28b5ad12f7c48cbf9",
+    "kimi.mjs": "8205cd0f2caf697036a98a0e290db16b818657da3a7eb202d952418379cae9f1",
+    "gemini.mjs": "d29d591c7354d71dae4d106239048e2babe4c57a797d3007ce7e74fa19c5e307",
+    "relay-long.mjs": "7aad62496cec489346a6a91426a96f023e63d213b9d4ecbd10c5d145f160cf21",
+    "gemini-wire.mjs": "0426d4fde9450a7947a636353dd53b22c78fe7f58f7d107bbad43f53e7673263",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "summary.mjs": "3cb347f8a51f8dabc952a5f857afc45ece1824ef05a95c5b5c0bbd3c95f72c74",
+    "hard.mjs": "128f8f85d08cb1d3faec4a56b7310d2e4d92de06ab21d2f3962f565c946f7199",
+    "hard_office.mjs": "e497f3e905c9a369684249619b050279fe7d617bf61da798fdab66023cf5b95a",
+    "go-1214.mjs": "688b7e173b60c6d7a2fb2f4fede95f0912ac3eeb28f8b33d6f136ea5349ea68d",
+    "blind.mjs": "a23b90df9a8c825db0f9d8446de23ce78d8c1f46fc9e7951ffff826843778e3e",
+    "blind-office.mjs": "0f10a6ecfe62c353dc328200075e6a1f3094f98b9eb0f8aa59aaeb32d8ea91e6",
+    "client-versions.mjs": "d4c3b1d80bbe579ab3f6438428f49db64461c9b447e17aa316ce672a58d566c5",
+    "reliability.mjs": "d00a395079aa3cb96493fad25bdc5bcbdceae573b9f20dd6f2929319dc809ed9",
+    "published.mjs": "b4bf8f2f9f851ee5f05f5a745f7f36567d35781455d35903ad59fbcfb79b6f4b",
+    "release.mjs": "c46dbdeb8a89772172fc3a64ade921aed5207eb98114d4c6e1e0fe67d22d808f",
+    "task-packs.mjs": "1a32b9cff33487136c85c86b5a09e6480921cfec8eb222611e93bf891d81cd35",
+    "blind-audit.mjs": "bf9bd34e43d6578c0c880505b4c476cdb4ba3f599591efc64a699abaeef740d6",
+    "hard-report.mjs": "7d13fb2a9996dc3454fbef9ec78e2f647e4ebc55e9ec1708da3a6218807c992d",
+    "blind_repo.py": "a76534def531b5e45d1d7be94de4185ddde4ec29525863f51b159ebfc2ab43d2",
+    "blind_sql.py": "60ffa1c46945f30d19f90d7067d553e00e02a5f73649e906d16e0f9827257cf2",
+    "blind_sql_child.py": "db84318e7897ddf97b29b7e568107b5338b173d4b57a7b93d8f27714556abd44",
+    "blind-repo.lock.json": "12092bb69cf21400c311038778ef38066d76e31ee315b1d9bf70818f4151e4ff",
+    "blind-sql.lock.json": "88be62a34f2d5eae1371b487aa12ec70fc6199440f7480c8657d7eaffd2edf94",
+    "maintenance.py": "5a8a9e5ed35e3df81bc1ce7bc47b9a3447b3bddba2589e6095e1a178c99d4e30",
+    "maintenance_child.py": "bbe505482790cbe666d88bfe9d51253ace25119b6aa48d8553f39554abf344eb",
+    "maintenance_sandbox.py": "4fac521bad7fe88b57f20741b38280c638e6dce43a7700c98974c0f929fdd49f",
+    "maintenance.lock.json": "1c68060dbd57976c490d56fb7d0d915c40ba292ddbb4ce3a6d2eb77e1e2b48e5",
+    "maintenance.requirements.txt": "432f060df712513986157626a085ef0e827fa801b73deac7186d049bf0cffd48",
+    "humaneval.py": "72b7dbbda5df614c1ae1836c53b32f89ad6544fdf2be7c0500045f15713294f5",
+    "django_suite.py": "f0aa3adebe8515c4b2049b8c68ca1854fae5f46b309897a354a6b498620a0cfd",
+    "django.lock.json": "4ae7420bcc7a89aa757a93b6d8a08293ea124d413ead4aa262f4a556498aa8e1",
+    "pytest.lock.json": "a40ff6bf4ff05e929e5c5c60967c236b4944f6fd03fb014ada0ec2334a904db1",
+    "run-poly.mjs": "ed9795d1e1e5cce9a8db9b5126984c8ad5eeb15def78467b08634976c42fade7",
+    "poly_sandbox.py": "fcee090981842c7129921e030fc2cf30662551fe5fba668c049ae8ef6f8ce8a7",
+    "poly_issues.py": "6bca6bdd7cc2cc2950457cb028719c0ce91a42b75d290991dc6ff96b947c5652",
+    "poly-issues.lock.json": "67777375f5eb664974cad3bb687f7ec35353c7a8fc342e4569517eda019be835"
+  },
+  "inputs": {
+    "google__gson-2134": "6437ef6e91d7015c5c48445ca334a64bd92a0f4638bebf665d2a7ec9b6382718",
+    "google__gson-2061": "888a09da17eacfb69cdc3073d9da8a48f173bcd477bf104b3cfcb7ca329ab72e",
+    "google__gson-1100": "39fc457e904a7191aca0b447a04e4da8fa4994a1350c6659f0eda7394cb2a63b",
+    "fmtlib__fmt-3729": "604e80a30a8523752eedd75236bcfd17de405656619a6a6ef2c962b8eaad0756",
+    "fmtlib__fmt-1683": "861bca4f3290a8d90dffea50a4f9ae6d40d7e3e074cbd23922a58dadd5d33051",
+    "fmtlib__fmt-3248": "aaf6843b002faa469f819b4fc8aea8e061e81cbb23dcefc61dc63b35a9aacaff",
+    "gin-gonic__gin-3820": "cbfc77fddd4301a2a1592cc458f1c67830371d3a927ec957856b380922526f1d",
+    "gin-gonic__gin-3741": "95a2e4072c92b6086eb5e89be63d04dc644dab8609cc489990722b3bd2fa73ea",
+    "gin-gonic__gin-2121": "4e6475f734e68823baf6181a38631b8248da7bf12d835d7e5c5b8fe63e6f5e66"
+  },
+  "order": [
+    {
+      "round": 1,
+      "lane": 0,
+      "task": "google__gson-2134",
+      "domain": "repo",
+      "position": 1,
+      "agent": "worldbase"
+    },
+    {
+      "round": 1,
+      "lane": 0,
+      "task": "google__gson-2134",
+      "domain": "repo",
+      "position": 2,
+      "agent": "pi"
+    },
+    {
+      "round": 1,
+      "lane": 0,
+      "task": "google__gson-2134",
+      "domain": "repo",
+      "position": 3,
+      "agent": "opencode"
+    },
+    {
+      "round": 1,
+      "lane": 1,
+      "task": "fmtlib__fmt-3729",
+      "domain": "repo",
+      "position": 1,
+      "agent": "pi"
+    },
+    {
+      "round": 1,
+      "lane": 1,
+      "task": "fmtlib__fmt-3729",
+      "domain": "repo",
+      "position": 2,
+      "agent": "opencode"
+    },
+    {
+      "round": 1,
+      "lane": 1,
+      "task": "fmtlib__fmt-3729",
+      "domain": "repo",
+      "position": 3,
+      "agent": "worldbase"
+    },
+    {
+      "round": 1,
+      "lane": 2,
+      "task": "gin-gonic__gin-3820",
+      "domain": "repo",
+      "position": 1,
+      "agent": "opencode"
+    },
+    {
+      "round": 1,
+      "lane": 2,
+      "task": "gin-gonic__gin-3820",
+      "domain": "repo",
+      "position": 2,
+      "agent": "worldbase"
+    },
+    {
+      "round": 1,
+      "lane": 2,
+      "task": "gin-gonic__gin-3820",
+      "domain": "repo",
+      "position": 3,
+      "agent": "pi"
+    },
+    {
+      "round": 1,
+      "lane": 1,
+      "task": "google__gson-2061",
+      "domain": "repo",
+      "position": 1,
+      "agent": "worldbase"
+    },
+    {
+      "round": 1,
+      "lane": 1,
+      "task": "google__gson-2061",
+      "domain": "repo",
+      "position": 2,
+      "agent": "pi"
+    },
+    {
+      "round": 1,
+      "lane": 1,
+      "task": "google__gson-2061",
+      "domain": "repo",
+      "position": 3,
+      "agent": "opencode"
+    },
+    {
+      "round": 1,
+      "lane": 2,
+      "task": "fmtlib__fmt-1683",
+      "domain": "repo",
+      "position": 1,
+      "agent": "pi"
+    },
+    {
+      "round": 1,
+      "lane": 2,
+      "task": "fmtlib__fmt-1683",
+      "domain": "repo",
+      "position": 2,
+      "agent": "opencode"
+    },
+    {
+      "round": 1,
+      "lane": 2,
+      "task": "fmtlib__fmt-1683",
+      "domain": "repo",
+      "position": 3,
+      "agent": "worldbase"
+    },
+    {
+      "round": 1,
+      "lane": 0,
+      "task": "gin-gonic__gin-3741",
+      "domain": "repo",
+      "position": 1,
+      "agent": "opencode"
+    },
+    {
+      "round": 1,
+      "lane": 0,
+      "task": "gin-gonic__gin-3741",
+      "domain": "repo",
+      "position": 2,
+      "agent": "worldbase"
+    },
+    {
+      "round": 1,
+      "lane": 0,
+      "task": "gin-gonic__gin-3741",
+      "domain": "repo",
+      "position": 3,
+      "agent": "pi"
+    },
+    {
+      "round": 1,
+      "lane": 2,
+      "task": "google__gson-1100",
+      "domain": "repo",
+      "position": 1,
+      "agent": "worldbase"
+    },
+    {
+      "round": 1,
+      "lane": 2,
+      "task": "google__gson-1100",
+      "domain": "repo",
+      "position": 2,
+      "agent": "pi"
+    },
+    {
+      "round": 1,
+      "lane": 2,
+      "task": "google__gson-1100",
+      "domain": "repo",
+      "position": 3,
+      "agent": "opencode"
+    },
+    {
+      "round": 1,
+      "lane": 0,
+      "task": "fmtlib__fmt-3248",
+      "domain": "repo",
+      "position": 1,
+      "agent": "pi"
+    },
+    {
+      "round": 1,
+      "lane": 0,
+      "task": "fmtlib__fmt-3248",
+      "domain": "repo",
+      "position": 2,
+      "agent": "opencode"
+    },
+    {
+      "round": 1,
+      "lane": 0,
+      "task": "fmtlib__fmt-3248",
+      "domain": "repo",
+      "position": 3,
+      "agent": "worldbase"
+    },
+    {
+      "round": 1,
+      "lane": 1,
+      "task": "gin-gonic__gin-2121",
+      "domain": "repo",
+      "position": 1,
+      "agent": "opencode"
+    },
+    {
+      "round": 1,
+      "lane": 1,
+      "task": "gin-gonic__gin-2121",
+      "domain": "repo",
+      "position": 2,
+      "agent": "worldbase"
+    },
+    {
+      "round": 1,
+      "lane": 1,
+      "task": "gin-gonic__gin-2121",
+      "domain": "repo",
+      "position": 3,
+      "agent": "pi"
+    },
+    {
+      "round": 2,
+      "lane": 0,
+      "task": "google__gson-2134",
+      "domain": "repo",
+      "position": 1,
+      "agent": "pi"
+    },
+    {
+      "round": 2,
+      "lane": 0,
+      "task": "google__gson-2134",
+      "domain": "repo",
+      "position": 2,
+      "agent": "opencode"
+    },
+    {
+      "round": 2,
+      "lane": 0,
+      "task": "google__gson-2134",
+      "domain": "repo",
+      "position": 3,
+      "agent": "worldbase"
+    },
+    {
+      "round": 2,
+      "lane": 1,
+      "task": "fmtlib__fmt-3729",
+      "domain": "repo",
+      "position": 1,
+      "agent": "opencode"
+    },
+    {
+      "round": 2,
+      "lane": 1,
+      "task": "fmtlib__fmt-3729",
+      "domain": "repo",
+      "position": 2,
+      "agent": "worldbase"
+    },
+    {
+      "round": 2,
+      "lane": 1,
+      "task": "fmtlib__fmt-3729",
+      "domain": "repo",
+      "position": 3,
+      "agent": "pi"
+    },
+    {
+      "round": 2,
+      "lane": 2,
+      "task": "gin-gonic__gin-3820",
+      "domain": "repo",
+      "position": 1,
+      "agent": "worldbase"
+    },
+    {
+      "round": 2,
+      "lane": 2,
+      "task": "gin-gonic__gin-3820",
+      "domain": "repo",
+      "position": 2,
+      "agent": "pi"
+    },
+    {
+      "round": 2,
+      "lane": 2,
+      "task": "gin-gonic__gin-3820",
+      "domain": "repo",
+      "position": 3,
+      "agent": "opencode"
+    },
+    {
+      "round": 2,
+      "lane": 1,
+      "task": "google__gson-2061",
+      "domain": "repo",
+      "position": 1,
+      "agent": "pi"
+    },
+    {
+      "round": 2,
+      "lane": 1,
+      "task": "google__gson-2061",
+      "domain": "repo",
+      "position": 2,
+      "agent": "opencode"
+    },
+    {
+      "round": 2,
+      "lane": 1,
+      "task": "google__gson-2061",
+      "domain": "repo",
+      "position": 3,
+      "agent": "worldbase"
+    },
+    {
+      "round": 2,
+      "lane": 2,
+      "task": "fmtlib__fmt-1683",
+      "domain": "repo",
+      "position": 1,
+      "agent": "opencode"
+    },
+    {
+      "round": 2,
+      "lane": 2,
+      "task": "fmtlib__fmt-1683",
+      "domain": "repo",
+      "position": 2,
+      "agent": "worldbase"
+    },
+    {
+      "round": 2,
+      "lane": 2,
+      "task": "fmtlib__fmt-1683",
+      "domain": "repo",
+      "position": 3,
+      "agent": "pi"
+    },
+    {
+      "round": 2,
+      "lane": 0,
+      "task": "gin-gonic__gin-3741",
+      "domain": "repo",
+      "position": 1,
+      "agent": "worldbase"
+    },
+    {
+      "round": 2,
+      "lane": 0,
+      "task": "gin-gonic__gin-3741",
+      "domain": "repo",
+      "position": 2,
+      "agent": "pi"
+    },
+    {
+      "round": 2,
+      "lane": 0,
+      "task": "gin-gonic__gin-3741",
+      "domain": "repo",
+      "position": 3,
+      "agent": "opencode"
+    },
+    {
+      "round": 2,
+      "lane": 2,
+      "task": "google__gson-1100",
+      "domain": "repo",
+      "position": 1,
+      "agent": "pi"
+    },
+    {
+      "round": 2,
+      "lane": 2,
+      "task": "google__gson-1100",
+      "domain": "repo",
+      "position": 2,
+      "agent": "opencode"
+    },
+    {
+      "round": 2,
+      "lane": 2,
+      "task": "google__gson-1100",
+      "domain": "repo",
+      "position": 3,
+      "agent": "worldbase"
+    },
+    {
+      "round": 2,
+      "lane": 0,
+      "task": "fmtlib__fmt-3248",
+      "domain": "repo",
+      "position": 1,
+      "agent": "opencode"
+    },
+    {
+      "round": 2,
+      "lane": 0,
+      "task": "fmtlib__fmt-3248",
+      "domain": "repo",
+      "position": 2,
+      "agent": "worldbase"
+    },
+    {
+      "round": 2,
+      "lane": 0,
+      "task": "fmtlib__fmt-3248",
+      "domain": "repo",
+      "position": 3,
+      "agent": "pi"
+    },
+    {
+      "round": 2,
+      "lane": 1,
+      "task": "gin-gonic__gin-2121",
+      "domain": "repo",
+      "position": 1,
+      "agent": "worldbase"
+    },
+    {
+      "round": 2,
+      "lane": 1,
+      "task": "gin-gonic__gin-2121",
+      "domain": "repo",
+      "position": 2,
+      "agent": "pi"
+    },
+    {
+      "round": 2,
+      "lane": 1,
+      "task": "gin-gonic__gin-2121",
+      "domain": "repo",
+      "position": 3,
+      "agent": "opencode"
+    },
+    {
+      "round": 3,
+      "lane": 0,
+      "task": "google__gson-2134",
+      "domain": "repo",
+      "position": 1,
+      "agent": "opencode"
+    },
+    {
+      "round": 3,
+      "lane": 0,
+      "task": "google__gson-2134",
+      "domain": "repo",
+      "position": 2,
+      "agent": "worldbase"
+    },
+    {
+      "round": 3,
+      "lane": 0,
+      "task": "google__gson-2134",
+      "domain": "repo",
+      "position": 3,
+      "agent": "pi"
+    },
+    {
+      "round": 3,
+      "lane": 1,
+      "task": "fmtlib__fmt-3729",
+      "domain": "repo",
+      "position": 1,
+      "agent": "worldbase"
+    },
+    {
+      "round": 3,
+      "lane": 1,
+      "task": "fmtlib__fmt-3729",
+      "domain": "repo",
+      "position": 2,
+      "agent": "pi"
+    },
+    {
+      "round": 3,
+      "lane": 1,
+      "task": "fmtlib__fmt-3729",
+      "domain": "repo",
+      "position": 3,
+      "agent": "opencode"
+    },
+    {
+      "round": 3,
+      "lane": 2,
+      "task": "gin-gonic__gin-3820",
+      "domain": "repo",
+      "position": 1,
+      "agent": "pi"
+    },
+    {
+      "round": 3,
+      "lane": 2,
+      "task": "gin-gonic__gin-3820",
+      "domain": "repo",
+      "position": 2,
+      "agent": "opencode"
+    },
+    {
+      "round": 3,
+      "lane": 2,
+      "task": "gin-gonic__gin-3820",
+      "domain": "repo",
+      "position": 3,
+      "agent": "worldbase"
+    },
+    {
+      "round": 3,
+      "lane": 1,
+      "task": "google__gson-2061",
+      "domain": "repo",
+      "position": 1,
+      "agent": "opencode"
+    },
+    {
+      "round": 3,
+      "lane": 1,
+      "task": "google__gson-2061",
+      "domain": "repo",
+      "position": 2,
+      "agent": "worldbase"
+    },
+    {
+      "round": 3,
+      "lane": 1,
+      "task": "google__gson-2061",
+      "domain": "repo",
+      "position": 3,
+      "agent": "pi"
+    },
+    {
+      "round": 3,
+      "lane": 2,
+      "task": "fmtlib__fmt-1683",
+      "domain": "repo",
+      "position": 1,
+      "agent": "worldbase"
+    },
+    {
+      "round": 3,
+      "lane": 2,
+      "task": "fmtlib__fmt-1683",
+      "domain": "repo",
+      "position": 2,
+      "agent": "pi"
+    },
+    {
+      "round": 3,
+      "lane": 2,
+      "task": "fmtlib__fmt-1683",
+      "domain": "repo",
+      "position": 3,
+      "agent": "opencode"
+    },
+    {
+      "round": 3,
+      "lane": 0,
+      "task": "gin-gonic__gin-3741",
+      "domain": "repo",
+      "position": 1,
+      "agent": "pi"
+    },
+    {
+      "round": 3,
+      "lane": 0,
+      "task": "gin-gonic__gin-3741",
+      "domain": "repo",
+      "position": 2,
+      "agent": "opencode"
+    },
+    {
+      "round": 3,
+      "lane": 0,
+      "task": "gin-gonic__gin-3741",
+      "domain": "repo",
+      "position": 3,
+      "agent": "worldbase"
+    },
+    {
+      "round": 3,
+      "lane": 2,
+      "task": "google__gson-1100",
+      "domain": "repo",
+      "position": 1,
+      "agent": "opencode"
+    },
+    {
+      "round": 3,
+      "lane": 2,
+      "task": "google__gson-1100",
+      "domain": "repo",
+      "position": 2,
+      "agent": "worldbase"
+    },
+    {
+      "round": 3,
+      "lane": 2,
+      "task": "google__gson-1100",
+      "domain": "repo",
+      "position": 3,
+      "agent": "pi"
+    },
+    {
+      "round": 3,
+      "lane": 0,
+      "task": "fmtlib__fmt-3248",
+      "domain": "repo",
+      "position": 1,
+      "agent": "worldbase"
+    },
+    {
+      "round": 3,
+      "lane": 0,
+      "task": "fmtlib__fmt-3248",
+      "domain": "repo",
+      "position": 2,
+      "agent": "pi"
+    },
+    {
+      "round": 3,
+      "lane": 0,
+      "task": "fmtlib__fmt-3248",
+      "domain": "repo",
+      "position": 3,
+      "agent": "opencode"
+    },
+    {
+      "round": 3,
+      "lane": 1,
+      "task": "gin-gonic__gin-2121",
+      "domain": "repo",
+      "position": 1,
+      "agent": "pi"
+    },
+    {
+      "round": 3,
+      "lane": 1,
+      "task": "gin-gonic__gin-2121",
+      "domain": "repo",
+      "position": 2,
+      "agent": "opencode"
+    },
+    {
+      "round": 3,
+      "lane": 1,
+      "task": "gin-gonic__gin-2121",
+      "domain": "repo",
+      "position": 3,
+      "agent": "worldbase"
+    }
+  ],
+  "parent": "80d756639963252a6aca25828c7e2b028621286dc2bbabe6f6b59339a40c39d5"
+}

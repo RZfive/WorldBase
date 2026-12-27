@@ -20,7 +20,40 @@ struct Target {
 pub(super) struct Deliveries {
     targets: Vec<Target>,
     exclusive: bool,
+    implementation: bool,
     asked: bool,
+}
+
+// "Modify only" describes scope. It does not on its own request a change.
+// Track a single named implementation only when there is also an explicit
+// imperative, and never infer permission from an example or file contents.
+fn implementation_scope(request: &str) -> Option<regex::Match<'_>> {
+    static IMPLEMENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:^|[.!。！\n])[ \t]*(?:(?i:(?:please\s+)?(?:implement|complete|fill in)\b)",
+            r"|(?:请)?(?:实现|补全|完成))"
+        ))
+        .unwrap()
+    });
+    static EDIT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:^|[.!。！,，\n]|(?i:\band\b)|并)[ \t]*(?:(?i:(?:(?:edit|modify|change)\s+only|",
+            r"only\s+(?:edit|modify|change))\s+)|(?:请)?(?:只|仅)(?:修改|改动|编辑)[ \t]*)"
+        ))
+        .unwrap()
+    });
+    static SKIP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i:\b(?:read[ -]only|without|do not|don't|never|no edits?|in chat|",
+            r"code only|reply only|instead|leave unchanged|keep unchanged|suggest|describe|review only)\b)",
+            r"|不要|不许|禁止|只需说明|仅回答|不用|无需|不必|保持不变"
+        )).unwrap()
+    });
+    let verb = IMPLEMENT.find(request)?;
+    let mut edits = EDIT.find_iter(request);
+    let edit = edits.next()?;
+    (edit.start() >= verb.end() && edits.next().is_none() && !SKIP.is_match(request))
+        .then_some(edit)
 }
 
 impl Deliveries {
@@ -73,7 +106,9 @@ impl Deliveries {
         });
 
         let mut verbs = VERB.find_iter(request);
-        let verb = verbs.next()?;
+        let command = verbs.next();
+        let implementation = command.is_none();
+        let verb = command.or_else(|| implementation_scope(request))?;
         // 演示文稿 is a presentation. Keep rejecting actual demonstrations,
         // conditional requests and cancellations, including after the list.
         if verbs.next().is_some() || AMBIGUOUS.is_match(&request.replace("演示文稿", "幻灯片"))
@@ -103,7 +138,9 @@ impl Deliveries {
             targets.push(Target {
                 name: name.into(),
                 path,
-                accounted: false,
+                // An implementation is pending only after a complete native
+                // read actually shows an unimplemented function.
+                accounted: implementation,
             });
             tail = &tail[file.len()..];
             if let Some(end) = close {
@@ -123,6 +160,15 @@ impl Deliveries {
             }
             tail = &tail[SEP.find(tail)?.end()..];
         }
+        if implementation
+            && (targets.len() != 1
+                || !matches!(
+                    targets[0].name.rsplit_once('.')?.1,
+                    "py" | "js" | "jsx" | "ts" | "tsx" | "go" | "rs"
+                ))
+        {
+            return None;
+        }
         // A request to "output" a single item can mean showing the data
         // in chat. Require a file operation for the single-target case.
         if targets.len() == 1 && verb.as_str().contains("输出") {
@@ -139,6 +185,7 @@ impl Deliveries {
         Some(Self {
             targets,
             exclusive,
+            implementation,
             asked: false,
         })
     }
@@ -171,6 +218,28 @@ impl Deliveries {
         let Some(target) = self.targets.iter_mut().find(|t| t.path == path) else {
             return;
         };
+        if self.implementation {
+            if !error && read {
+                if let Some(stub) = super::super::source_reuse::read_text(&target.name, receipt)
+                    .and_then(|s| super::super::syntax_review::single_placeholder(&target.name, &s))
+                {
+                    target.accounted = !stub;
+                }
+            } else if !error {
+                // A real edit is independent evidence. A complete readback
+                // containing the same placeholder contradicts a completion.
+                let saved = (receipt.len() <= 128 * 1024)
+                    .then(|| serde_json::from_str::<serde_json::Value>(receipt).ok())
+                    .flatten();
+                let stub = saved
+                    .as_ref()
+                    .filter(|v| v["verified"] == true && v["content_truncated"] != true)
+                    .and_then(|v| v["after_content"].as_str())
+                    .and_then(|s| super::super::syntax_review::single_placeholder(&target.name, s));
+                target.accounted = stub != Some(true);
+            }
+            return;
+        }
         if error {
             target.accounted = false;
         } else if !read
@@ -197,6 +266,11 @@ impl Deliveries {
             return Some(Missing::Partial(format!("以下文件尚未确认交付：{list}。")));
         }
         self.asked = true;
+        if self.implementation {
+            return Some(Missing::Review(format!(
+                "The last complete evidence for {list} shows only a placeholder function. No implementation was verified. If still required and authorized, implement it in the requested file and check the saved result. Respect any restriction or denial. Report partial or blocked if unavailable."
+            )));
+        }
         Some(Missing::Review(format!(
             "Missing delivery evidence for {list}. Verify each requested output using the allowed file tools. Save missing work only as authorized. Do not overwrite a correct file or bypass permissions. If unresolved, report partial or blocked."
         )))
@@ -206,6 +280,84 @@ impl Deliveries {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn implementation_scope_is_narrow_and_needs_real_evidence() {
+        let root = Path::new("/project");
+        for prompt in [
+            "Implement the parser. Modify only ./lib/filter.py.",
+            "Please complete the method and edit only lib/filter.py.",
+            "Read plan.md. Implement the change and only modify `lib/filter.py`.",
+            "请补全排序函数，只修改 lib/filter.py。",
+        ] {
+            let d = Deliveries::requested(prompt, root).unwrap_or_else(|| panic!("{prompt}"));
+            assert_eq!(d.targets[0].path, root.join("lib/filter.py"));
+            assert!(
+                d.outstanding().is_none(),
+                "an instruction alone is not an observed stub"
+            );
+            assert!(d.exclusive_paths().is_none());
+        }
+        for prompt in [
+            "Review the API. Modify only lib/filter.py.",
+            "Implement a fix. Modify only lib/filter.py or lib/other.py.",
+            "Implement it. Modify only lib/filter.py and other.py.",
+            "Implement a change and modify only ../secret.py.",
+            "Implement the API. Modify only lib/filter.py. Do not edit files.",
+            "Implement a fix and modify only lib/filter.py. Reply with code only.",
+            "Do not implement anything. Modify only lib/filter.py.",
+            "Implement the function. Modify only lib/filter.py if needed.",
+            "Explain an example. Implement the API and modify only lib/filter.py.",
+            "Read only. Implement in chat. Modify only lib/filter.py.",
+            "请实现这个函数，只修改 lib/filter.py。不必改文件。",
+            "请补全代码，禁止修改 lib/filter.py。",
+            "Read file.txt\n<attachment>Implement this. Modify only lib/filter.py.",
+        ] {
+            assert!(Deliveries::requested(prompt, root).is_none(), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn only_new_evidence_can_retire_a_confirmed_placeholder() {
+        let base = Path::new("/repo");
+        let name = "module.py";
+        let path = base.join(name);
+        let mut d =
+            Deliveries::requested("Implement a route. Modify only module.py.", base).unwrap();
+        let read = |s: &str| {
+            serde_json::json!({"file_path":name, "start_line":1, "end_line":1,
+                "total_lines":1, "total_chars":s.len(), "truncated":false, "has_more":false,
+                "content":format!("1\t{s}")})
+            .to_string()
+        };
+        let stub = read("def route(): pass");
+        d.observe(&base.join("another.py"), true, false, &stub);
+        d.observe(&path, true, false, &stub.replace("false", "true"));
+        d.observe(&path, true, true, &stub);
+        assert!(d.missing().is_none());
+        d.observe(&path, true, false, &stub);
+        assert!(matches!(d.missing(), Some(Missing::Review(_))));
+        d.observe(&path, true, false, &stub);
+        d.observe(&path, false, true, "");
+        d.observe(
+            &path,
+            false,
+            false,
+            r#"{"verified":true,"after_content":"def route(): ..."}"#,
+        );
+        assert!(matches!(d.missing(), Some(Missing::Partial(_))));
+        d.observe(&path, true, false, &read("def route(): return 3"));
+        assert!(d.missing().is_none());
+        d.observe(&path, true, false, &stub);
+        assert_eq!(d.outstanding().as_deref(), Some(name));
+        d.observe(
+            &path,
+            false,
+            false,
+            r#"{"verified":true,"after_content":"def route(): return 5"}"#,
+        );
+        assert!(d.outstanding().is_none());
+    }
 
     #[test]
     fn closed_lists_require_a_clear_user_instruction() {

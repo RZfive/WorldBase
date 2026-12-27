@@ -1,0 +1,175 @@
+{
+  "model": null,
+  "binaries": {
+    "c94": "13cd9e2d769d2c15cea52b65171bd4464b48a784a8ee2f4548ff9b61fe1d946b",
+    "c95": "739bd1f0693197770ff9d2b01d3e78557ab7c5fd9f4291617914af3ca89724a4"
+  },
+  "sources": {
+    "grouped-results.mjs": "b20abd1a93ea58afcf25e087058218ceb0d51710cfe0a07dbd5cb0865d43764d",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb"
+  },
+  "records": {
+    "c94": [
+      {
+        "id": "union",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "update",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "sequence",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "scalar",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "direct",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "consistent",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "alternate-helper",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "alternate-key",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "replaced",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "mutation",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "different-rule",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "unrelated",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "prior",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      }
+    ],
+    "c95": [
+      {
+        "id": "union",
+        "hint": true,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "update",
+        "hint": true,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "sequence",
+        "hint": true,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "scalar",
+        "hint": true,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "direct",
+        "hint": true,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "consistent",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "alternate-helper",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "alternate-key",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "replaced",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "mutation",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "different-rule",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "unrelated",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      },
+      {
+        "id": "prior",
+        "hint": false,
+        "saved": true,
+        "requests": 3
+      }
+    ]
+  }
+}

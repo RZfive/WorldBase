@@ -2,9 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// The target project's primary language/tooling family.
-///
-/// Frontend projects are the first supported profile. Rust, Python, and Go are
-/// reserved for later profiles and must not be treated as current defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProjectKind {
@@ -95,7 +92,10 @@ pub struct CommandOutcome {
 
 impl CommandOutcome {
     pub fn succeeded(&self) -> bool {
-        !self.cancelled && !self.timed_out && self.exit_code == Some(0)
+        !self.cancelled
+            && !self.timed_out
+            && self.exit_code == Some(0)
+            && crate::verification::test_rejection(self).is_none()
     }
 }
 

@@ -54,7 +54,10 @@ test('the first of every unique task and the full repeat retain different outcom
   assert.throws(() => pairedSummary('c5'))
 })
 
-const history = readFileSync(new URL('../../docs/agent-reliability.md', import.meta.url), 'utf8')
+const readReport = path => readFileSync(new URL('../../benchmarks/' + path + '.md', import.meta.url), 'utf8')
+const currentReport = readReport('results/agent-reliability')
+const archive = readReport('archive/agent-history')
+const history = [currentReport, archive, readReport('archive/runs')].join('\n')
 
 test('the historical repeat and first holdout comparison stay in the detailed report', () => {
   const pair = verify('paired-c11', records('paired-c11'))
@@ -119,7 +122,7 @@ test('the eight new workflows extend the fixed C16 cohort and retain the cost of
   assert.equal(gemini.input + gemini.output, 61317)
 })
 
-test('C21 original and control repeats match the current README in both languages', () => {
+test('C21 original and control repeats match the archived report', () => {
   const pair = verify('paired-c21', records('paired-c21'))
   assert.equal(pair.ok, true)
   assert.equal(pair.piDelta.samples, 52)
@@ -132,12 +135,8 @@ test('C21 original and control repeats match the current README in both language
   assert.equal(checks.filter(r => r.steps.some(s => s.localIntervals)).length, 6)
   assert.deepEqual(checks.filter(r => r.steps.some(s => s.keyFieldComparison)).map(r => r.task),
     ['control-reassign', 'control-reassign'])
-  for (const name of ['README.md', 'README.en.md']) {
-    const text = readFileSync(new URL('../../' + name, import.meta.url), 'utf8')
-    assert.ok(text.includes(comparison(['paired-c21'])), name)
-    for (const trial of ['paired-c21', 'controls-c21']) assert.ok(text.includes(dir + trial + '.jsonl'))
-    assert.ok(text.includes('docs/agent-reliability.md'))
-  }
+  assert.ok(archive.includes(comparison(['paired-c21'])))
+  for (const trial of ['paired-c21', 'controls-c21']) assert.ok(archive.includes(dir + trial + '.jsonl'))
 })
 
 test('C21 keeps separate first attempts, complete repeats, workflow costs and Office failures', () => {
@@ -223,7 +222,7 @@ test('the 16 fresh cases preserve every score and both file-format sensitivities
 })
 
 test('every published comparison matches one fully metered attempt per client and task', () => {
-  for (const [build, size, name] of [['c24', 86, 'c24'], ['c26', 86, 'c26'], ['c26', 100, 'c26-100'], ['c30', 100, 'c30']]) {
+  for (const [build, size, name] of [['c24', 86, 'c24'], ['c26', 86, 'c26'], ['c26', 100, 'c26-100'], ['c30', 100, 'c30'], ['c47', 100, 'c47']]) {
     const { rows, table } = allClients(build, size)
     assert.equal(rows.length, 9 * size)
     assert.equal(new Set(rows.map(r => r.agent + '/' + r.task)).size, rows.length)
@@ -240,7 +239,7 @@ test('every published comparison matches one fully metered attempt per client an
   assert.deepEqual([retry.status, retry.grade, retry.input + retry.output], ['ok', 'pass', 13629])
 })
 
-test('C30 reports the 100-task sweep, token overage and failed repeats separately in both languages', () => {
+test('C30 retains the original 100-task sweep, token overage and failed repeats in the full report', () => {
   const first = pairedSummary('c30', false, 100)
   const repeat = pairedSummary('c30', true, 100)
   assert.equal(first.report.ok, false)
@@ -261,10 +260,36 @@ test('C30 reports the 100-task sweep, token overage and failed repeats separatel
     comparison(['release-c30', 'release-peers']), outcomes('c30', 100), efficiencyTable('c30', 100)]) {
     assert.ok(history.includes(section))
   }
+  assert.ok(currentReport.includes(table))
+  for (const part of ['125/126', '123/126', '6.61%', '4.87%', '92/100', dir + 'comparison-c30.csv']) {
+    assert.ok(currentReport.includes(part), 'C30 ' + part)
+  }
+})
+
+test('the current 100-task report preserves both rounds and is reproduced in both READMEs', async () => {
+  const { builds } = await import('./overview.mjs')
+  const { standard: build } = builds()
+  const first = pairedSummary(build, false, 100)
+  const repeat = pairedSummary(build, true, 100)
+  const paired = 'paired-' + build
+  const { table } = allClients(build, 100)
+  const title = '## ' + build.toUpperCase() + ' 的百题复测'
+  const content = currentReport.split(title)[1].split('\n## ')[0]
+  for (const section of [table, formatBounds(build, 100), repeat.table, summaryLines(paired, records(paired), true),
+    comparison(['release-' + build, 'release-peers']), outcomes(build, 100), efficiencyTable(build, 100)]) {
+    assert.ok(content.includes(section), section)
+  }
+  const repeats = repeat.report.results.filter(r => r.domain === 'all')
+  assert.deepEqual(repeats.map(r => r.samples), [126, 126])
+  const figures = [table, ...repeats.map(r => r.passed + '/' + r.samples), '92/100', dir + 'comparison-' + build + '.csv',
+    ...[first, repeat].map(r => Math.abs(r.report.piDelta.tokensPercent).toFixed(2) + '%')]
   for (const name of ['README.md', 'README.en.md']) {
     const text = readFileSync(new URL('../../' + name, import.meta.url), 'utf8')
-    for (const section of [table, '125/126', '123/126', '6.61%', '4.87%', '92/100', dir + 'comparison-c30.csv']) {
-      assert.ok(text.includes(section), name + ' ' + section)
+    for (const link of ['README', 'results/agent-reliability', 'results/agent-challenge', 'results/agent-maintenance']) {
+      assert.ok(text.includes('](benchmarks/' + link + '.md)'), name + ' ' + link)
+    }
+    for (const section of figures) {
+      assert.ok(content.includes(section) && text.includes(section), name + ' ' + section)
     }
   }
 })

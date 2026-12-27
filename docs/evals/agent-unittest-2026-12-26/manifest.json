@@ -1,0 +1,30 @@
+{
+  "protocol": "scripted CLI replay against unittest reports, 31 projects with starter and reference implementations",
+  "archive": "331eb06fddbbc145e4a800b34c5afc2209b3664ce9a3267604fd9550b60bc68f",
+  "reference": "CPython 3.9.6 unittest.TestResult, project frames from exception objects",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "unittest-check.mjs": "93bd3d9c4f01b944e16a986072f953bf335540535af3bf1856f68f1ab92c3b1a",
+    "unittest_checks.py": "c4d6b0fa06a3398ee9cf8dc97ce5d4569027329eac2ff66c1c9e887d9bd88787",
+    "hard_code.py": "d197aaa0b4e8ff0d23e8a6b752309f868fd2d7c48f1c73448d3daa316ed3f458",
+    "public_cases.py": "5fa7acaccd6fba60ed451227b5c939dbe473b6c7cc204bb2f93f3266ecbb2dfd",
+    "humaneval.py": "72b7dbbda5df614c1ae1836c53b32f89ad6544fdf2be7c0500045f15713294f5",
+    "python-project-tools.mjs": "41302fb576f7e2225ea9d904e76c3a7dc19a89f5667c3545e5a0160970342d47",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb"
+  },
+  "records": {
+    "c69": "50bd09d8a2f950c45d42a6a16eedfe9ae06f38390b2fd2b34579e4229c022e28",
+    "c70": "f9cbdc619474a7a8581e54d1f732ee9d79c33d3e5767c88b4396402a5c1795b7"
+  },
+  "binaries": {
+    "c69": "da4a6e3610abadf24bc19055b345a82cce73d287f29a8720cb472d703de86cbe",
+    "c70": "aac3d1c7f5c1b14c868dc9c3534728bc1a9799242112aa4abe8493f6a91a0937"
+  }
+}

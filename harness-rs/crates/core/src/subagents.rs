@@ -716,25 +716,18 @@ impl CoreSubagentRuntime {
                         progress.status = SubagentStatus::Cancelled;
                         anyhow::bail!("subagent was cancelled");
                     }
-                    if matches!(stop_reason.as_str(), "blocked" | "partial")
-                        && guard.blocked.lock().unwrap().is_empty()
-                    {
-                        // Preserve the actionable explanation for the parent.
-                        // Authorization handoffs still use the normal path below.
-                        anyhow::bail!(last_assistant_message);
+                    // A partial result with a recorded authorization gap must
+                    // reach the parent as a handoff, not an execution error.
+                    if matches!(stop_reason.as_str(), "blocked" | "partial") {
+                        if guard.blocked.lock().unwrap().is_empty() {
+                            anyhow::bail!(last_assistant_message);
+                        }
+                    } else {
+                        anyhow::ensure!(
+                            !worldbase_providers::is_incomplete_stop_reason(&stop_reason),
+                            "subagent stopped: {stop_reason}"
+                        );
                     }
-                    anyhow::ensure!(
-                        !matches!(
-                            stop_reason.as_str(),
-                            "budget_exceeded"
-                                | "max_duration"
-                                | "reasoning_deadline_exceeded"
-                                | "length"
-                                | "max_tokens"
-                                | "content_filter"
-                        ),
-                        "subagent stopped: {stop_reason}"
-                    );
                     anyhow::ensure!(
                         !last_assistant_message.trim().is_empty(),
                         "subagent returned no answer"

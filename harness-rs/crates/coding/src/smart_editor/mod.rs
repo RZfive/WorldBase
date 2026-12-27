@@ -6,6 +6,8 @@ pub(crate) mod languages;
 
 pub use edit::{delete_symbol, insert_after, rename_symbol, replace_symbol};
 pub use index::{SymbolEntry, SymbolKind, SymbolQuery};
+/// Node from a parsed source tree, for read-only visitors over `ParsedFile::tree`.
+pub use tree_sitter::Node as SyntaxNode;
 
 use anyhow::{Context, Result};
 use std::{ops::Range, path::Path, str::FromStr};

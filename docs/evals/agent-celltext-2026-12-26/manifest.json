@@ -1,0 +1,27 @@
+{
+  "protocol": "Scripted doc_parse for C7 with layout, then all same-file continuations and one stale continuation per long input. Source digest covers reference value and formula.",
+  "fixtures": "ten generated XLSX files checked against source strings and openpyxl; no model or public repository scores",
+  "reference": "openpyxl 3.1.5 in formula and cached-value modes. macOS arm64.",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "worksheet-text.mjs": "d6b01fb431266ae4cd32d283609d77596813a82af50c77e87aa8eb1d8be0fb6a",
+    "worksheet_text.py": "59e708ec4d8d3d4eed1ad0d0d19e631feb063dc27cad1957e0d8eb604dc78dbc",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45",
+    "python-project-tools.mjs": "41302fb576f7e2225ea9d904e76c3a7dc19a89f5667c3545e5a0160970342d47"
+  },
+  "records": {
+    "c84": "db35393692234a92b8cdc2271dfc68d75d3065c09abe44c6303aab9cb3f0f0d2",
+    "c85": "20e167b35c324d6d80f2c6c13406f5e2072344d3c762759597754a888c9f7061"
+  },
+  "binaries": {
+    "c84": "761ca6a07798e8b3f26e23f7e0a8542ecddaffbcd828463bc6f702d4d9546c21",
+    "c85": "043577069660988f40b3b45ee2fe54fe415332454bea8d304e7e72e0c7d33ce4"
+  }
+}

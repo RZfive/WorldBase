@@ -1,0 +1,273 @@
+{
+  "model": null,
+  "sources": {
+    "dispatch-review.mjs": "52d79419b7a2c843b1ebabab3d57d5778783514006428a2c3072ddeaf2da3bd1",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45",
+    "python-project-tools.mjs": "41302fb576f7e2225ea9d904e76c3a7dc19a89f5667c3545e5a0160970342d47"
+  },
+  "binaries": {
+    "c92": "1943d2845026cda254fdf2c73241b8fe18aa385b6f01308fcdfda4a9295937a2",
+    "c93": "cb4aa2d2d7a7b7630d23dbe6cf4fdfbd862010f59d205a6e5c52b24ede99f317"
+  },
+  "rows": {
+    "c92": [
+      {
+        "id": "equal",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "spacing",
+        "digit": true,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "prefix",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "comment",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "queue",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "events",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "deque",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "combined",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "explicit-sign",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "spaced-sign",
+        "digit": true,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "custom-sign",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "normalized",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "unsigned",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "fixed",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "copy",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "other-queue",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "other-scope",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "rebound",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      }
+    ],
+    "c93": [
+      {
+        "id": "equal",
+        "digit": true,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "spacing",
+        "digit": true,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "prefix",
+        "digit": true,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "comment",
+        "digit": true,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "queue",
+        "digit": false,
+        "queue": true,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "events",
+        "digit": false,
+        "queue": true,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "deque",
+        "digit": false,
+        "queue": true,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "combined",
+        "digit": true,
+        "queue": true,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "explicit-sign",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "spaced-sign",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "custom-sign",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "normalized",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "unsigned",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "fixed",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "copy",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "other-queue",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "other-scope",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      },
+      {
+        "id": "rebound",
+        "digit": false,
+        "queue": false,
+        "done": true,
+        "requests": 4
+      }
+    ]
+  }
+}

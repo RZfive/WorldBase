@@ -1,7 +1,14 @@
 {
   "graderV2": {
     "digest": "72b7dbbda5df614c1ae1836c53b32f89ad6544fdf2be7c0500045f15713294f5",
-    "trials": []
+    "trials": [
+      "holdout-c47",
+      "paired-c47",
+      "public-c47",
+      "release-c47",
+      "transfer-c47",
+      "workflow-c47"
+    ]
   },
   "interruptions": "af182e7c2eb35b91cb46a5513efe6a7bcca3d482d988ef5f00a222bf19900212",
   "releaseSources": {
@@ -32,7 +39,7 @@
     "apps/electron/scripts/eval-desktop-proxy.mjs": "ae01206dbb95a95ca9a4faef95f04c4d3665ce67c43e09cbbcc4b6728c685034",
     "harness-rs/crates/core/tests/harness_eval.rs": "b5f898eeae304ee7b8ad0203b3db7a3ddf1b712308b755ea144b76b4560db962"
   },
-  "outlineFormats": "f63c8d5b0891c422cdb7d0bd566580dae84356dde2dddc8bea5fb19eaa77a6d1",
+  "outlineFormats": "3a7713690d1e7dc35de6eac3a493a8e21b2ac2d2e32e0ed2670c3eb9e4624836",
   "sourcePatches": {
     "c21": {
       "from": "base",
@@ -365,9 +372,562 @@
         "harness-rs/crates/search/src/lib.rs": "edfcca72b6cfde4c780e89997e7f2ce265a895c158313826c788d3c4a7b411b1",
         "harness-rs/crates/tools/src/compat_tools.rs": "761dcb53c15fcd135c3a428b68fd17942c73b66f79a7b230e726a09cda90e379"
       }
+    },
+    "c47": {
+      "from": "c46",
+      "compressed": "d853d2e0337fd43097c05cc726c2dae3572ccf7e4c9dc4a9e39adcd60e7d12a3",
+      "uncompressed": "3c4d42db56dca1dd0f512746c83bab19de14122f36c85c1442e3d053cb2b1833",
+      "files": {
+        "harness-rs/crates/core/src/agent/output_review.rs": "2f2ab72671ff2921caeeaf7348ae6e6c25319bd5507810350a07cafd4b6ebbda",
+        "harness-rs/crates/core/src/agent/output_review/boundaries.rs": "c041d73b7c4f29c6315da03a77ad46bba903cc11e7e30bf5be7a9ac0530d7435",
+        "harness-rs/crates/core/src/agent/output_review/error_examples.rs": "a3b684a2d415de3a0c049c5cb04ebc41e4f46d2cfc7f714fa460ee092fe329cf",
+        "harness-rs/crates/core/src/agent/source_reuse.rs": "f0d27504a9db43f8070317225f4b1c2cff162ad67cba5952567bfe2de9fd2862",
+        "harness-rs/crates/core/src/agent/source_reuse/checks.rs": "4de9421171065911ff1989f2a670402967aea5e8d4371cdb234b18189d5a97cc",
+        "harness-rs/crates/core/src/agent/syntax_review/exceptions.rs": "cd4fe90dab740917ace28773239c7077bc6b7c0b1dfa3de84f03521e90c48929"
+      }
+    },
+    "c48": {
+      "from": "c47",
+      "compressed": "ed46a903194740ec3d9800d44bed53eecbac4647e21ce14fac6d743ff97be8c1",
+      "uncompressed": "0d011e743d5743614fe84c3e85baf5f0ac7055a011b8f170b8783833f508e7df",
+      "files": {
+        "harness-rs/crates/coding/src/error_analyzer/mod.rs": "a12f77ca1f19776ef5de46b7b586a5dd52f00d1bc9b464ec331b1a91f097be30",
+        "harness-rs/crates/coding/src/model.rs": "74185157e4a14d3dd369f66f3fed0eaf96edb35bb67b3c67f7660c2fa2319c33",
+        "harness-rs/crates/coding/src/verification.rs": "15724763f991479330f54914abfbd8c2c592097f4396b5b9c0c7e0dc89ae1de6",
+        "harness-rs/crates/coding/src/verification/unittest.rs": "afb325780e97938836f6b46a24d45729831502ccf0093a0d83c21a864637dc62",
+        "harness-rs/crates/coding/tests/verification_unittest.rs": "ad6e666987c3d15dbe1d3acca92e684230bb20e74a57700e09eb94e94b9b8b12",
+        "harness-rs/crates/core/src/agent/coding_checks.rs": "ead64dc1cb8382914ae356487ad79f7cde064ae362f7f55ab50024235b52f36d",
+        "harness-rs/crates/tools/src/coding_verify.rs": "3d49b1174d6112732b8fccd194a55eeefde1d9f793394a23ecd9f62f528f487b"
+      }
+    },
+    "c49": {
+      "from": "c48",
+      "compressed": "4566d374bbfdbf3fadd384f500f08b46849f8afdbe293bc6032b2abe363b590e",
+      "uncompressed": "c98eb537e9c766eb457c9e5467ec94beddf0df775d4f6a8641d3dd4e59739e8e",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "31d8b1e2ff5c49993a45aeffa81a79e9208cb764008c7f3b00ae30b27519919f",
+        "harness-rs/crates/core/src/agent/inspection_review.rs": "d67e4110dd0957710e587dc7c22f06e14942ef2c292695a2058768ac9bafb39b"
+      }
+    },
+    "c50": {
+      "from": "c49",
+      "compressed": "6a4855bb58ea65193d781e35ea2c0c076765d38ff95f6d3f892ca99a614cd5f8",
+      "uncompressed": "58f58d0634901ce312b66454b7e1052b336033f6226225aecb8d50bff9f488c7",
+      "files": {
+        "harness-rs/crates/core/src/agent/syntax_review.rs": "cd3b0c0a4e8a2fb06e3c937a445f7cad4b0234b32506fbd599baaf83c2a3c97e",
+        "harness-rs/crates/core/src/agent/syntax_review/python_guards.rs": "6287c5f51cbaee00f485ec76d2b1c9148a14da05aa1943c44d4eba516557c802"
+      }
+    },
+    "c51": {
+      "from": "c50",
+      "compressed": "d76efd6c8ad3ade70bd447158c1083e607b68cf4efa654fec25b3a937e5cf952",
+      "uncompressed": "60747cd3840c988249cf9c60e49ad488386de52b47eb4787fc0939ad034e118b",
+      "files": {
+        "harness-rs/crates/search/src/lib.rs": "cc23bf7500187edcdae3ebce18e978aea6bd64c8a3d62d5876d9c85080383f59",
+        "harness-rs/crates/tools/src/compat_tools.rs": "bacde4fc0c79a6300acdf95e3110e7504ff20a0be845386d97bd2a1c51c66350",
+        "harness-rs/crates/tools/src/compat_tools/definition_ranges.rs": "4ef530b706604e611e73d61b6038d93d00e77221d5a6629b3bf909aa40fbce6b"
+      }
+    },
+    "c52": {
+      "from": "c51",
+      "compressed": "f3a50392ae4a2670ed5fcbab539c21cf6c862206afccfbeb224b12457df502c7",
+      "uncompressed": "44f7e9269277d725ab4cd25bfdac9e3a0ab64fd6c579cfb7ebbb42ebae0b869d",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "15d6726c6c1ce85b63a1270cb55ed5d5fcd4388d44ad47b6195ace5df81a2901",
+        "harness-rs/crates/tools/src/compat_tools.rs": "12038c4f1b2143c7425fb0a39e8773da3e9b99873c0b661955b14c1a2a07a98c",
+        "harness-rs/crates/tools/src/compat_tools/change_review.rs": "bca203a6d9b7ac911491705be76c16c70f581a11419d243e599d684c1da683c2"
+      }
+    },
+    "c53": {
+      "from": "c52",
+      "compressed": "cb8d1832fa9437a33fe1253e4be1cc419800e9b64df947e82b16d949ba9ef3a6",
+      "uncompressed": "06a2610c632c0ae31d684be6d5c9acfc09d9ad4dc57abfc1e409a5aa3a6ab37d",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "062bf76619fe84e4bb97b3575d25dcec01c94cf895282685066d15a0b9918297",
+        "harness-rs/crates/core/src/agent/inspection_review.rs": "e5c9db66cb34cc93ac67bc6fc195e80ccb9d216745b41e6ee28c61fd0db8d041",
+        "harness-rs/crates/core/src/agent/search_results.rs": "501d040bb3fdb34d059d49d5cefcc9022608be5ceb94f2f4cfd52db82ea760a5",
+        "harness-rs/crates/providers/src/openai/workspace_wire.rs": "88e304e218740a1707ebb5b7ace557c6960aa145e1391531e01648f1a31b5a2b"
+      }
+    },
+    "c54": {
+      "from": "c53",
+      "compressed": "ae9e9216911440b20647a5309d557a209cf37fc0d3cfecf0c2263bc3d4b54cad",
+      "uncompressed": "ee3a093727565de29b234e6f08f4a8fa8c6ce2625af39aeeb746483c9bc01842",
+      "files": {
+        "harness-rs/crates/core/src/agent/inspection_review.rs": "6061142e6e08fca0fadfd257c7cd00857c8db91892def4f60c0984a86d53550f"
+      }
+    },
+    "c55": {
+      "from": "c54",
+      "compressed": "9f725ba00ce4b588121fc2bbdba1132ccf3a1f88543a8464a4b51c0a8215ba3b",
+      "uncompressed": "a127ae4a93771cf695a550f89244be87a2973f2b476a082ef02f89a2f9678a57",
+      "files": {
+        "harness-rs/crates/core/src/agent/output_review/digits.rs": "a05d0eadb2a14e4de376dad1fd7efb8ddaef8464ef58b05dd22489062cc2a3ca",
+        "harness-rs/crates/core/src/agent/syntax_review.rs": "461ff7eee3c37a4cdb853f40a2c456dad96a21e130952d042ac89cf7e3f57f50",
+        "harness-rs/crates/core/src/agent/syntax_review/bindings.rs": "9f6b14223b86050ff59ad7180f84c543fbb61e2defa1840194846e78de98ef60"
+      }
+    },
+    "c56": {
+      "from": "c55",
+      "compressed": "f3c75b71b22e47aba23a709380c997a3367a96dbd04a3a2fece03a36c287f71f",
+      "uncompressed": "3d65be0d98feff8179b3c20fe246029e2f1665a88fe83f5e81452e7b2a61c8d9",
+      "files": {
+        "harness-rs/crates/core/src/agent/output_review/digits.rs": "e20c7ca918ce11bbbbcb3a912b8cdafb17d93ed66685e2e4bc7aff7f847ab426",
+        "harness-rs/crates/core/src/agent/syntax_review/bindings.rs": "a0e01e86448753ec640fda6c5bd63441e890b46a86a3dec4d76736e863f32189"
+      }
+    },
+    "c57": {
+      "from": "c56",
+      "compressed": "9855368de3ab844570431499594f397743a64e1d182cc9e5202a47a0bbfd99a6",
+      "uncompressed": "14be53d015b845affeebff531bb163039744b349820e09759de1719467305de7",
+      "files": {
+        "harness-rs/crates/core/src/agent/source_reuse.rs": "632f7756fe3ff977657da388b86f2e05fcd0009e0fe96aae1443e2e37ea198fa",
+        "harness-rs/crates/core/src/agent/source_reuse/repeated.rs": "6e9cc8b335ce15e42e689cee1b62d7b9d44129e6a67bbdbe52c4cab63286e0de",
+        "harness-rs/crates/core/src/agent/table_calc/timeline/groups.rs": "bbd6957bdd2be0fda8cda8314165810f8ce5a5eb61127ecde4718adba5f992d1"
+      }
+    },
+    "c58": {
+      "from": "c57",
+      "compressed": "c556b83376f4c3e786a1bff57cbc973a4378298eef36ad722f4c1c104ca21661",
+      "uncompressed": "ba1a57736ba5652e1e840176ddc4c1e49e6b3db5910da73aedcbd37cb6997166",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "7219f1a6b54260bbd0921d88400971155308cd398166cdb781a97c041c914632",
+        "harness-rs/crates/core/src/agent/syntax_review.rs": "a9e0f3281fef55ab328fcc4021a3bc8325d43faf4de1e2214d9e4b4b6bef3efb",
+        "harness-rs/crates/core/src/agent/syntax_review/exceptions.rs": "5c8df448fcb1236cd1f8c0a02c053aff545d3c303d51bde3961be0fd30e54ffd",
+        "harness-rs/crates/core/src/agent/syntax_review/iteration.rs": "86051110100ae05f7c2b721a9a8ac6298a336fd97b2691249a506e10296e9a80",
+        "harness-rs/crates/providers/src/openai.rs": "8625e410d838edd0237dc6cbcf5acdf09cd5cbc698f065d93ae61b7acdae6884"
+      }
+    },
+    "c59": {
+      "from": "c58",
+      "compressed": "4f538baac31399d1743953bd37434bd5729d03206c589b63665672af17c5d4c3",
+      "uncompressed": "b06384166ff85a6da267d5c1668c619eaae4247670c5c4633098d13b8e38cc9f",
+      "files": {
+        "harness-rs/crates/core/src/agent/syntax_review.rs": "8148f45ab2f2eabcf5dd3c62fd9784bd95f7f152bbe734885879174420f09e89",
+        "harness-rs/crates/core/src/agent/syntax_review/placeholder.rs": "fb02f208ee9fa3502bee6f7cf27f3b3765a0587bcbc9a8be355f25b6497bb040",
+        "harness-rs/crates/core/src/agent/syntax_review/returns.rs": "7d58ecaaa38042b7d33cede6cfa7721cc3c4d027fbf8a0e86ff337a065babb9c",
+        "harness-rs/crates/core/src/agent/verified_finish/deliveries.rs": "be709063fa9eb361fe793758de0e54b5de775a8a7e21a60ccf206513d211fd62"
+      }
+    },
+    "c60": {
+      "from": "c59",
+      "compressed": "3c1bda13a01a73099595835c7246e6c30190c039d8af9b167b9e9c7d37213322",
+      "uncompressed": "6a5d6ff5540d9bed1ff0f0ad99323e95fb521197d35f2b61918a1e7036f18d5f",
+      "files": {
+        "harness-rs/crates/tools/src/compat_tools.rs": "1b1e314711de2a7cb9c839c9dff429a1c959e59303e12a28b343b0d6f0099f51",
+        "harness-rs/crates/tools/src/compat_tools/source_outline.rs": "b116ee0bed7e4b3cf7cd398046475841ba7f3ed85c68de47826fa77113a911e0"
+      }
+    },
+    "c61": {
+      "from": "c60",
+      "compressed": "d76161b5223ea01d0cebb0712ebb539d8f625bcd33a23344d90d32c8ed5bbb2b",
+      "uncompressed": "d21a9157ae66f1ccc30fda068d76e88cdec5964410f740a8928eeb157b28ae9d",
+      "files": {
+        "harness-rs/crates/core/src/agent/inspection_review.rs": "fd1762bbde5abf3b4742a4f740792bde4f3fb944b7deb31c7c21fb27b6ca9334",
+        "harness-rs/crates/tools/src/compat_tools.rs": "9c41e11f1494911e376d8d0e09e069c9976c8de455bcd083c4daec9199e3976d",
+        "harness-rs/crates/tools/src/compat_tools/source_outline.rs": "5c2edf4721850afe5d57f0374de3698a7bfee875a8888c169a381f0e40693fe1"
+      }
+    },
+    "c62": {
+      "from": "c61",
+      "compressed": "649885111c4209c6f86da01844488ab6e1b1040bd33a9270a6f49a559da14770",
+      "uncompressed": "e02bc4c695b371ed2cd1a5cae9874dee89fa9d6b47d339288f9d33bb88135d36",
+      "files": {
+        "harness-rs/Cargo.lock": "5ae58179d2545a63af5f7afdee051bd6f98f5e527f7f6d714c8f3ec641e47f00",
+        "harness-rs/Cargo.toml": "61bf88d6530a2b99335e8bd4a5f17a4d0034f2a3beb05cf563de1fd90cac9ffc",
+        "harness-rs/crates/docs/src/parse.rs": "dc8fe15f06d2905813166fa26acfa81fec277831c63c818c4b73110fe0752d12",
+        "harness-rs/crates/docs/src/parse/worksheet.rs": "fee4fabd4eb9ec55de9e6faba7e78e280aa0a5664ce59280e3470a06e654e031",
+        "harness-rs/crates/tools/src/document.rs": "e3c707c1a113869d7601a31f079c3415cef5fc3f556f85c7778b734874578b98",
+        "harness-rs/crates/tools/src/document/worksheet.rs": "270c7a2f53d1d5e9fc3d5de9fd6c1bd7b5ff43158a583108f4b747ee7eb9c6e0"
+      }
+    },
+    "c63": {
+      "from": "c62",
+      "compressed": "152c556afe3df69bc9ddf00933368141734d9f73d0ca525debb042bf3f97f8f5",
+      "uncompressed": "72451fd7ca3a9cdb648f7387efc9440a21a31f4a854a3a74522bb5d786e809c2",
+      "files": {
+        "harness-rs/crates/docs/src/fill.rs": "7b4d6cbc13b273c1e6cac7555a655df038aef1c3ac3eb1499386827cd36fee3d",
+        "harness-rs/crates/docs/src/lib.rs": "84dc4a558156b51d54f8efd10781b1c323cdf28a13d2c79075a5d940f9a36ccf",
+        "harness-rs/crates/tools/src/document.rs": "82a168bb1ececebcdec89a7f997f85326d1cf94c1fb56ffcb7d8fbe1e60a02c2"
+      }
+    },
+    "c64": {
+      "from": "c63",
+      "compressed": "98bfff7038515a592c77033254e1b2a653e072448d5b116df22c299b26460b5a",
+      "uncompressed": "2674fe2aae72df406e634d05ca074f9554a55b85e4b58be59ba8cf33104730cb",
+      "files": {
+        "harness-rs/crates/tools/src/compat_tools.rs": "82fc0cfcd05c0d7f05067b3c3255db444b628a0dadc3bde2fd83ac213a12c374",
+        "harness-rs/crates/tools/src/compat_tools/definition_ranges.rs": "449df26409ec90ab1d227ac09ad6a592d28913beddcae1c4e087369154034079",
+        "harness-rs/crates/tools/src/compat_tools/definition_ranges/context.rs": "4e774d8753862c5837aa63f77547c5a4e4feedd01f99bda5cdabdfbb452dd09c"
+      }
+    },
+    "c65": {
+      "from": "c64",
+      "compressed": "3ec6681cb7745d3b5c763d61e235284a07cb997f9d8d973f9017bef4c8953c75",
+      "uncompressed": "b7d0fa277f94c16db268048b997118cfb214aabf173225c0b34505e15d96c970",
+      "files": {
+        "harness-rs/crates/coding/src/error_analyzer/javascript.rs": "87cd801ff43eb2b79f69b2347e0a5e169450c4b490fff8c4162f5bee1b281358",
+        "harness-rs/crates/coding/src/error_analyzer/javascript/tap.rs": "cf58a11a83f2d6f627820250bf4e20bc491bfc822474bdc01d0e8cccd379d175",
+        "harness-rs/crates/coding/src/error_analyzer/mod.rs": "be3995027e038cb77e03aad02b6ef9d944c96bde657584859b7f3c1dcf3fbc45",
+        "harness-rs/crates/coding/src/error_analyzer/patterns.rs": "27faf4c3860757d04e4034b92aadb5950eb68ff283bd7fd1bca22a9e59912dd7",
+        "harness-rs/crates/coding/src/model.rs": "1ca9f603e6e455a105325ad5a10dc48e1eb588f1727b90a27b818f28154da1d8",
+        "harness-rs/crates/coding/src/verification.rs": "0fcdbfce91b1b74961fe7ff74d9284a8c5a59694de569300fb05f73e7f1254e6",
+        "harness-rs/crates/coding/src/verification/node_test.rs": "79ecc80c5e446fd33e91299e930223ef160ce9f61511bccd5140c28edd494a7b",
+        "harness-rs/crates/coding/tests/error_analyzer_javascript.rs": "47e47bea855f0e72f9b4cfb197a1730acd5f792f294699e12075028e9ad26818",
+        "harness-rs/crates/coding/tests/verification_node.rs": "3c7ca0c52a572ebf845eb30e01082c0acc6eb87efde0dd714f3c01710322c5f4",
+        "harness-rs/crates/tools/src/coding_verify.rs": "f5f9f1b3685ed56731694523578accfeac3dc3640bb2323a95a2eaf29d8de131",
+        "harness-rs/crates/tools/src/compat_tools.rs": "c42fc098d761eb4f7ea8f1b0b82ffbd6a29da53a4ae350052dc88b025c530e7b"
+      }
+    },
+    "c66": {
+      "from": "c65",
+      "compressed": "55780555aad39a644107aea24cbf215ef49252f791519b7f0e6c858071cc99fb",
+      "uncompressed": "8c50b43d6747162dac4691325a595387712273d5c08152d0a17d6a859089cf7d",
+      "files": {
+        "harness-rs/crates/coding/src/error_analyzer/javascript/tap.rs": "3593b87f8fabd055ef18513ae78bd8e619f6b11ccb46aaf1ac3d6e2398b1db06",
+        "harness-rs/crates/coding/src/error_analyzer/mod.rs": "f1b4e155ea991eb36f780bb39ce65e9d45466948d871c3c7ca93de79d60d6c6a",
+        "harness-rs/crates/coding/tests/verification_node.rs": "6105992c2380599fa6ab293f949039be37d3f4fbbd5d6d7aa1c8df0d18603512",
+        "harness-rs/crates/core/src/agent/verified_finish/imports.rs": "705e0c9661d615bebee897e272cdae147e0c3e2a4cc3266e93d08d9ff2bb7972",
+        "harness-rs/crates/core/src/agent/verified_finish/imports/esm.rs": "30d262ef070f28078efe3b075e5928369a4653d10afc518e0682e0a06ac64286"
+      }
+    },
+    "c67": {
+      "from": "c66",
+      "compressed": "239665aef3bc3aaf57484afe855380a11fca53544c1fa7b88192c0993cb56a5d",
+      "uncompressed": "b8f9ed560f7acef72647d64325abcbfcbadfe4a332d0bfe44212d2daf44fe6f3",
+      "files": {
+        "harness-rs/Cargo.lock": "0a3f22120bd469fdf178599f7dc68f361d242074272424f5ac71fe140978c161",
+        "harness-rs/crates/docs/Cargo.toml": "018647f14e0eb5d149ea951690e0ff2dbac7418f2e2f7c2e99b8f07425c4903d",
+        "harness-rs/crates/docs/src/ops.rs": "0179d100407088766544e1971cc88449413ccebbb4562d5ffffedf68eae1b687",
+        "harness-rs/crates/docs/src/ops/xlsx.rs": "f8c21cf568302e9d509344e35eade249cb8fa4de62b4fd45a8b0a5e3d20374a7",
+        "harness-rs/crates/docs/src/parse.rs": "6fcc03c372921daf6547314a85af65baea1a14446465c52be879906b6b84fa43",
+        "harness-rs/crates/docs/src/parse/spaces.rs": "4f91acf6a4992b556d2cc1a4f650e07540af2af797682e54bbf80fbcb691df27",
+        "harness-rs/crates/docs/src/parse/worksheet.rs": "4998376bb7b89a1ed180fa4fba76469256181e3b54fb9e4e649636f651c13c1d"
+      }
+    },
+    "c68": {
+      "from": "c67",
+      "compressed": "c0294c15b894f62c447cad70a0888b8948e6f7b819a8d7ed1442749e7540dcab",
+      "uncompressed": "3ed13b30235bec7efebf82b1eb9a3def854f62b3191824f79659f758c05fc5cf",
+      "files": {
+        "harness-rs/crates/docs/src/parse.rs": "cfedf216cea528ea82073a607803328ae3f6f3ec95b726c6a7913267d865e8ed",
+        "harness-rs/crates/docs/src/parse/spaces.rs": "34f1afe8a7be27059da81e0fc820e9b23dfaf7eec7ba269dc388a3202ee58a29",
+        "harness-rs/crates/docs/src/parse/worksheet.rs": "4f50916df29cc0a9aeb11313c91e45fbc94c0df458d4535e0b2ce044bfb0b88b",
+        "harness-rs/crates/docs/src/parse/worksheet/layout.rs": "0177000823382a75c5ba79bda12008dddeb72d9b9842dd0ffa526dea8fcf3e59",
+        "harness-rs/crates/docs/src/parse/worksheet_xml.rs": "901103611b74af795119a4adcedf2578544f99744883b7e0e7a8565af8645291",
+        "harness-rs/crates/tools/src/document.rs": "3c65839176e4f23b0aa8966bbca2581e9108671e5e53f3d9c517e36beb0afee9",
+        "harness-rs/crates/tools/src/document/worksheet.rs": "eb0492b47f5b2fa817a7a826007b2f2fe99ed22d4f59fa65587efb5a75c09ae9"
+      }
+    },
+    "c69": {
+      "from": "c68",
+      "compressed": "435bd050b6000f7cf0e28b261ee86f5c1a72606baa1e78ec8a01d279dc3af9d5",
+      "uncompressed": "e450030409437742a2178b6d1d0dc8c3e3c79619c2a56d0142750df05516ef4a",
+      "files": {
+        "harness-rs/crates/coding/src/error_analyzer/mod.rs": "9f6d65978573ecfb7fb2bf67de66d792f70140a559b52d336edaac0aa2088e98",
+        "harness-rs/crates/coding/src/error_analyzer/pytest.rs": "94cb811c26e16081151e4d61f1c0ca63cc17cc75ceec2042cd20bcf3ff213688",
+        "harness-rs/crates/coding/src/model.rs": "592da871fa731dce1275992ed45e070afeb82ce499b0a87cf6e8b84a9e725b69",
+        "harness-rs/crates/coding/src/verification.rs": "e33025538cd4f4737b6acfa6a5b83901fa9990df0064b634394d3b75c41ea844",
+        "harness-rs/crates/coding/src/verification/pytest.rs": "ea2727c62259e778e77447576201f5af8fe90ba260c2c2e133f23813b93940f9",
+        "harness-rs/crates/coding/tests/verification_pytest.rs": "d9a4670a3261fc294471b8f41150199e173a34d846f3a97df1221a518ae9f360",
+        "harness-rs/crates/tools/src/compat_tools.rs": "ec43caf991f19c3cb055fcde86057be8d366587d41e0ab532485bb30978a47e3"
+      }
+    },
+    "c70": {
+      "from": "c69",
+      "compressed": "b8f762f4c15551a4d7aa08f9d2eef8ffc4a867825eda0374a112d0974ae93d33",
+      "uncompressed": "108abd917c302e1ac854da623af13cb9e5076b9861df1c3d834d6c560482c327",
+      "files": {
+        "harness-rs/crates/coding/src/error_analyzer/mod.rs": "cb1807e695b8db90051b9f5036181200ec947b73f17a50d42c54e29e2eeffa65",
+        "harness-rs/crates/coding/src/error_analyzer/pytest.rs": "4cb59a1577bf92d53d0786902d78123840125fcd4ef21cbae943aa8199a95935",
+        "harness-rs/crates/coding/src/error_analyzer/python.rs": "b017bb9c6895396dd6a39ca2d5c36c9ad8076a3ffdc7bc7144207162ea8fa37e",
+        "harness-rs/crates/coding/src/error_analyzer/unittest.rs": "b1e78e8bf8a64df497ad17e64226203510f59f063ee3cd51916376ade78bb429",
+        "harness-rs/crates/coding/src/verification.rs": "96f0efa5c67c1a99de6fe9abe075c17afc5ec6eac621169b8d473548ca0f2451",
+        "harness-rs/crates/coding/src/verification/pytest.rs": "fef4460eaed5e52f6670bc9b88da000baeb2889481de215f6b4b30c62e51d837",
+        "harness-rs/crates/coding/src/verification/unittest.rs": "64194e368688fbd9c147639a5e8d95379671b3b14d3a57881fa7d2a1f9be9ff9",
+        "harness-rs/crates/coding/tests/verification_unittest.rs": "a2d5e33dfccc1808bb46895af5e460b584a6fccd503f504b8806ddc8ca35d816",
+        "harness-rs/crates/tools/src/coding_verify.rs": "9c3ec83941638483acf22ebb2a64eff155a8bd5d18db32b40dc0b7c8ce7b68c5",
+        "harness-rs/crates/tools/src/compat_tools.rs": "aecc561f5282503d37ea91cb3daf7d90d91b5916ce711e7c3d33ca5a4d59786b"
+      }
+    },
+    "c71": {
+      "from": "c70",
+      "compressed": "a964dd9d40b0346c79b80fda1b95a6fec4c47a1748d0d00d40c9002da600c76a",
+      "uncompressed": "84f6aa975691be1caa18a2d14264fa1dedc10e2dc27021a8cf49f992625e268c",
+      "files": {
+        "harness-rs/crates/project-runtime/src/lib.rs": "0316565ceef1c13acefdb36dccb37bdffd8c82850410e32d8b595543e77b171d",
+        "harness-rs/crates/project-runtime/src/runtime_wrapper.rs": "d68119a2b274195e37b37b1c1dd9e61abca5939d35ca88ff844c9279a3e7be1d"
+      }
+    },
+    "c72": {
+      "from": "c71",
+      "compressed": "94b1629428f26bdad628ce47e5eece54b9be534c1cbb5c73cd88d0c320961e6a",
+      "uncompressed": "83348931262920bcfdcd35312bfcf7d91d332a7117a218008b4f168fe361961a",
+      "files": {
+        "harness-rs/crates/coding/src/error_analyzer/go_panic.rs": "1b62057e9e9928d244cdcfb70a67699020676de1f931b2bae78f6aaed1a3939b",
+        "harness-rs/crates/coding/src/error_analyzer/mod.rs": "b3d372283f9f65f907aee64f89489a5109430de513bb90982e1d02ac63add792",
+        "harness-rs/crates/coding/src/verification.rs": "b2c52c3df3d57d7794e6948a900f1c1ee784722b2562fecb64b3794f4eadc6b9",
+        "harness-rs/crates/coding/src/verification_runner.rs": "f9019cdd1fb7155d4c80ef6fcf3c66f61e2522499973b859f932f136bc5b0e00",
+        "harness-rs/crates/tools/src/compat_tools.rs": "5ebe7f522ba10f10a0f0e56ca0b5b8137cc876f1291ac51c728a1216bca551d4"
+      }
+    },
+    "c73": {
+      "from": "c72",
+      "compressed": "ae6933a9df90599f5ede31bd6c7dad932e92852cc46b2ffd22d89a6ce50f4b94",
+      "uncompressed": "da2b15111dca1cba635a80601b2ec5a5891e94db6e01d3cd4e7933079143b743",
+      "files": {
+        "harness-rs/crates/coding/src/error_analyzer/go_panic.rs": "0c4c95a6bee8d0003d8c0e99038427cef55350c40d095577dfa42d96b3216bd9",
+        "harness-rs/crates/coding/src/error_analyzer/mod.rs": "ba47c7bdc5b3e0c0a4808ae731636804b31e89911e3534aec040668b62da5e86"
+      }
+    },
+    "c74": {
+      "from": "c73",
+      "compressed": "470bd1b6004227bfebf84a678172c445a1012b193afa09e57e00072b87853d16",
+      "uncompressed": "68eb89c26da95b596a546cfb5457825a896e159ca9a127bea4f16ade17b81a5b",
+      "files": {
+        "harness-rs/crates/coding/src/error_analyzer/mod.rs": "b106183d3e6785cb858c166c58204d57b353dab795e373bf88308e73008fa363",
+        "harness-rs/crates/coding/src/error_analyzer/rust.rs": "298bd35f029da6dc31d7adca043887768d46fa13e716b2bedb9203e978b86fee",
+        "harness-rs/crates/coding/src/verification.rs": "85325f084c63079dbb7d8c0e51d196b19cbba3640d23e57e9328fcf298742539",
+        "harness-rs/crates/coding/tests/error_analyzer_rust.rs": "1c876e1cbd1625186f059439e56458f84da54e752de440d98f7d6a7abafc5886",
+        "harness-rs/crates/tools/src/compat_tools.rs": "c47e50aa2435c198966e29482202c904d6399304ee06d4d8430664399f1dd81e"
+      }
+    },
+    "c75": {
+      "from": "c74",
+      "compressed": "921085a73d3295764d469ac6208b0b2a7a2e5706d3c63f849de94cb85adea95a",
+      "uncompressed": "efa517734e5b0ec6c99356d9dcb5441aa3f2ce5239753e1f1e5d1f5dc8c20783",
+      "files": {
+        "harness-rs/crates/docs/src/ops.rs": "61b7df5bab3d7deda0f311e0a29635a58e26086e4c3edbd0422f35a8a432d7d6",
+        "harness-rs/crates/docs/src/ops/text_runs.rs": "2a279ed496c49d3472db996ad24dd83bacde7a22378d9b50d75e7073e31fd51d"
+      }
+    },
+    "c76": {
+      "from": "c75",
+      "compressed": "a85e378171666fc9da10750ef9ab0325074fec639301693be85c9ac82d24d3b2",
+      "uncompressed": "5998c0468c57b7628ba39052c05f02d1c035622033145b2b18b535d4370f898f",
+      "files": {
+        "harness-rs/crates/docs/src/ops.rs": "591d4e25f59cc53974a1dd733ea7fc5c63413d6c12317a531677ec391b46952c",
+        "harness-rs/crates/docs/src/ops/inline.rs": "27ebdad8441cd47e5f9f2172805855d9b9ef8bf0a577b36858e79af89ee38856",
+        "harness-rs/crates/docs/src/ops/text_runs.rs": "a5cd891558f13e38887f840c1c74f99ce79d4340621b1267ef6199239094f8b4",
+        "harness-rs/crates/docs/src/parse.rs": "96686757e714074c1686bb16dde6913cba962e358e4691753da65f9a15de8fa2",
+        "harness-rs/crates/docs/src/parse/paragraph.rs": "49daccda45d750ab7bb626de5ed5c044fa5170939bfedcc2a343c37f83eba4c8"
+      }
+    },
+    "c77": {
+      "from": "c76",
+      "compressed": "c9d78c5f145f799561b166601e55443b0a87270805a2280a53d25dac3948e870",
+      "uncompressed": "11389c202970eb1c2c69c7634a420a68e2d24fded93d390e17efe3743df2b390",
+      "files": {
+        "harness-rs/crates/tools/src/document.rs": "8f7c3c978bfe0f4e90c29d755dec2f857e75511a3d90a80a91be3f1b0ffb38fe",
+        "harness-rs/crates/tools/src/document/paragraphs.rs": "cee818fe3727755f2e1e2637cb78c4ef35b3f0cf50eeaf513bec4a55e1575b23",
+        "harness-rs/crates/tools/src/document/worksheet.rs": "1e45d4a51d4494afef72ba4c9af9fc4bcd3ca49c768722ca0f7c491c76a42464"
+      }
+    },
+    "c78": {
+      "from": "c77",
+      "compressed": "f554973b3e50dd9952c2e3ee51ef19f375966c959eb5fd9d42b8b999735e3683",
+      "uncompressed": "989ee7043b2d9d679c723b84656d78d29a5b9bfec8c475c6bc1b572f3b80a1e1",
+      "files": {
+        "harness-rs/crates/docs/src/ops.rs": "76161b8820e2ffbceff7e77a42774589fcf293b9188959b6a9633fe382f061e6",
+        "harness-rs/crates/docs/src/ops/text_runs.rs": "3e23fbd41d41c0b5db01e11a237ec5a1b4d489f371421ba060848a5f091d0310",
+        "harness-rs/crates/tools/src/document.rs": "d4933890c88f46e0c18730894666daee4653cdaf51cbc25b949c24fb02475e2f",
+        "harness-rs/crates/tools/src/document/paragraphs.rs": "b70966e4e91787bbf08375914ac5bf850b76ae459a894e61b128091806701d0d",
+        "harness-rs/crates/tools/src/document_artifacts.rs": "55ab9a2ce022fde8d2da4f5e61d37160b1941b706060c6b47649f6478b5b26cb"
+      }
+    },
+    "c79": {
+      "from": "c78",
+      "compressed": "16141175b73c438f0735674163cbc12a77dfe9c4d45e375550a17c724835d1b0",
+      "uncompressed": "1e915b3eb4adcbd8e5a0ea6850a06cbf23f1deab0d2a0846b7cd5a6350afdcad",
+      "files": {
+        "harness-rs/crates/coding/src/error_analyzer/mod.rs": "a8bc5e0866b887a22190bf47ea969ff0601894834e67d0415c4e1f028f8c8840",
+        "harness-rs/crates/coding/src/model.rs": "9fca27a4645f19bce582ff921da06a275f932f294262b41427a3ab2e65145e50",
+        "harness-rs/crates/coding/src/verification.rs": "f227e2574ea70f7cba68153761189c45f7b70166b2daf9869b797d5e2de09a7f",
+        "harness-rs/crates/coding/src/verification/gradle.rs": "81986873b312fd8ee2e4db0135aa7eeb959243b0ef6cdcd2d1459baa54a0d12c",
+        "harness-rs/crates/tools/src/compat_tools.rs": "8ed252f03f0b1bcb85c0b3f537be195d8e2a5468906bb6fced487b58883dc739"
+      }
+    },
+    "c80": {
+      "from": "c79",
+      "compressed": "9275fde3ebbd504cd6d91537ebfe540491735ebbbbec848b57f920f9cb7a5a50",
+      "uncompressed": "059857de1112af94097cac9b7e2bcedc1ef6be398a65d647101950c707da5242",
+      "files": {
+        "harness-rs/crates/coding/src/error_analyzer/mod.rs": "aa17a7535e10a6ec2948bce7694b6929f8f653877e7ca2365686bdca8dccfc89",
+        "harness-rs/crates/coding/src/model.rs": "332aa09b97d051217df5632a7551f36f508c85b8f8ed8709073b3f3673b37806",
+        "harness-rs/crates/coding/src/verification.rs": "bdfa53f3a9444543e0664ffbba5ac54998b73181fb61047fea8a8f5aab861f5e",
+        "harness-rs/crates/coding/src/verification/compiled_tests.rs": "2ac15e5ef3a518d2d8e9717ee8a237ff47617c37d04d7023c18bb8ea29c3afb4"
+      }
+    },
+    "c81": {
+      "from": "c80",
+      "compressed": "7e3eaff101ae1a7ada020ff8a788942b64b958e5413463dbfe183c415f173133",
+      "uncompressed": "941cf99fb3d0c0a971d999d46633b9de7e476f9953018f77cd6151bcaf1c7cc4",
+      "files": {
+        "harness-rs/crates/tools/src/document.rs": "36322328f2c59648b69bd66f0abf49859eebf069ab494066c3c020053460cf46",
+        "harness-rs/crates/tools/src/document/paragraphs.rs": "3722f765c9a69d8b7a010f008c425d0d1141293ea27c3675b2154deb761a8696"
+      }
+    },
+    "c82": {
+      "from": "c81",
+      "compressed": "99408dce791368bd48d9be359eb8ed4788fc56b314ac1fd3d52ae55beed519c1",
+      "uncompressed": "92ce3f5bee7f1f18cfe6fdd8300f2ab8a07df83badb6118119c6f3935d89965d",
+      "files": {
+        "harness-rs/Cargo.lock": "33a35d6bcb3a381fdaf18bdb23aa058035a914abb20aa1b38a889f949ac5c3a5",
+        "harness-rs/crates/coding/src/verification.rs": "78beeecb65745913091367522a025825264361a17c3764fac943d0eccdb48537",
+        "harness-rs/crates/coding/src/verification/compiled_tests.rs": "7c4eafeefca79dd0a32ad494ea47da1fe4b4e48cf7d0990606be5002f2a49aa7",
+        "harness-rs/crates/coding/src/verification/gradle.rs": "a13de4696c2ca646891b94c8a1b4b57029c29196e30b6700ac47f50c843e5a84",
+        "harness-rs/crates/tools/Cargo.toml": "21ecbb17c56cceefed0d23a8a20405da34ebe6bbc76bfafe3f5a2b785155ae21",
+        "harness-rs/crates/tools/src/coding_verify.rs": "853e2cdb2ae39ddbc57932acbfa184f7ff1e2fbd2e0736b5a0dd67ed0cd16783",
+        "harness-rs/crates/tools/src/coding_verify/gradle.rs": "b84b77ad568fcc2e0bfa867bf25b198e67c0d02083d0a3fa4c94beef445ed430"
+      }
+    },
+    "c83": {
+      "from": "c82",
+      "compressed": "a3afb46647683eb1ddbec9bed4354ca8cfb490e90f28f054716721be12475761",
+      "uncompressed": "39912677f210aef6fd62d7e3c8040fdc5a44dc6c587d8a63d28db1eb79740091",
+      "files": {
+        "harness-rs/crates/coding/src/verification/node_test.rs": "4114fd8615d50581ea4e79870743c7c7e038dbcf8c1d6f188cb2b981f70e7e3a",
+        "harness-rs/crates/coding/tests/verification_node.rs": "0944a349404c721bd35a5a09297d05aa2943a1d7145e644db242ae0be42cd157",
+        "harness-rs/crates/core/src/agent.rs": "c2051b4b423012bc314c10b1b1ec0e3f7a09ce82527580e6ea5e8b87b805672f",
+        "harness-rs/crates/core/src/agent/coding_checks.rs": "e62107a6230e26e39e1f866ece4f83781a669e5168d5f525fb8d8a6be8e2c5c9"
+      }
+    },
+    "c84": {
+      "from": "c83",
+      "compressed": "6d99a4d7090dddf2d4832b2e0658adff5116211ac816aeac6272888233a8ca40",
+      "uncompressed": "fb1333684d951b31b6314541ad5971fceac28d35c26c9fd252f09709aebeec1e",
+      "files": {
+        "harness-rs/crates/tools/src/document.rs": "0636c1fda5a91f10a0d9e1f5d80340d2f8b0e3f5c0721349ade8cb6483a98bd4",
+        "harness-rs/crates/tools/src/document/paragraphs.rs": "aea998e7c62827ffe1e6cb89bf55aedaffbbb6143702fe76b0478ce1d1ad2a67",
+        "harness-rs/crates/tools/src/document/worksheet.rs": "dd8b3868a84d4ca75c51ffd8c5aef4909110f2a5c38db626f9e02b0ae1a80099",
+        "harness-rs/crates/tools/src/document/worksheet/version.rs": "9da998f0bd564aff838e831bbe454e3e39c6796a67fa821af82601135f7dea0a"
+      }
+    },
+    "c85": {
+      "from": "c84",
+      "compressed": "d079aa153f0ce1b31006f0c9272dcf730e8d0105a2a9dd7612e82f9a1e18f0c7",
+      "uncompressed": "d70c033895b640fa838c0135d48e9d02074358c594cc3ffc985d0f46643090f7",
+      "files": {
+        "harness-rs/crates/docs/src/parse/worksheet.rs": "f97dd867d334e8755f8ab3367542f29387bc95269aa62e110601a290e4f61b06",
+        "harness-rs/crates/docs/src/parse/worksheet/cell.rs": "6f362ffba968599da9b69c5593c27522ed26424b4353757c8ef09f1e52cc56fb",
+        "harness-rs/crates/tools/src/document.rs": "1d4a357ccc36243c12066fbba9390f24f8e6a5d57543ef5d015c2cabf6bdb498",
+        "harness-rs/crates/tools/src/document/paragraphs.rs": "b33d2ca44cf173a9191ece892d301c1f4dd8ba87ae1e754844b2af20dc51d477",
+        "harness-rs/crates/tools/src/document/worksheet.rs": "b7ef29b4123abe57ca9003a1b8f2d10242dd45e4340a36fda592e3c0abb49716",
+        "harness-rs/crates/tools/src/document/worksheet/version.rs": "57a51dc3d9f698d0c29df3d6afeb582ff752d782fda4bd2c038b817c87614ecb"
+      }
+    },
+    "c86": {
+      "from": "c85",
+      "compressed": "723aefbc75002240f3c1d57bc9270f4c8354b782d75b128737dadbce0d123ba3",
+      "uncompressed": "615790271153d052689403b465328af1edfe6c2c1104a866594690814120c622",
+      "files": {
+        "harness-rs/crates/search/src/lib.rs": "8aeba27c911368e8485ee358cc4bfeb10f358e618f54091bf4e0e9f4542b339c",
+        "harness-rs/crates/tools/src/compat_tools/definition_ranges.rs": "07173cdc70c39ac6ac3a8fbda180ab4139f27174d97191411326738564cff591",
+        "harness-rs/crates/tools/src/compat_tools/source_outline.rs": "8789587a022a2ca1a978c76c0bd6b9ce2b8ebc4f542450a19ad8ecc26f0ec192",
+        "harness-rs/crates/tools/src/compat_tools/source_outline/qualified.rs": "c60cce274d115e166d6d84893ceda21f454a469c5f9425bec349e10a37535d2e"
+      }
+    },
+    "c87": {
+      "from": "c86",
+      "compressed": "14203eded8e3be595301d43a233560a1432b88b487fe748cf2efedd6e9f44d69",
+      "uncompressed": "98ada97fe7737b6385f054f8ae1d3c722cdba19bc37d1da3ef638db9b340f0be",
+      "files": {
+        "harness-rs/crates/tools/src/compat_tools.rs": "51b4ff4e70ad20b7a633ba5d0116689074cca40dda7aed96feabb38cddb48de0",
+        "harness-rs/crates/tools/src/compat_tools/source_outline.rs": "56cec40c2666cd1b65042caa0885df47636ee5c4fc78a8cf6ef0901e9cf5d9fa",
+        "harness-rs/crates/tools/src/compat_tools/source_outline/scoped.rs": "d4bda35cb8718d4a4ea152dd9fe2c8d07f03cb98a5617002e11ffe0cdecce9ee",
+        "harness-rs/crates/tools/src/edit_match.rs": "805465d54ac353b339f15a8bbaa5e566998a8e1379556540ff326e43a7b06b8b"
+      }
+    },
+    "c88": {
+      "from": "c87",
+      "compressed": "54e0d54f67559085e3e610fbbdd3b399427822da31a76c1246276e57cb6959e9",
+      "uncompressed": "39d4b52bff362d24351aacb55006e648e3c624dbe7279a45e0fb3d4e08ca44fe",
+      "files": {
+        "harness-rs/crates/docs/src/fill.rs": "a15afb1e71f0dd84956243a8af617f873ce8f734bfa67bbc0927cf971012b5d2",
+        "harness-rs/crates/tools/src/document.rs": "85b5b3cb762dc3046df6c2304cfc882153b6196f7fe774ffd7a603111e8d42f8"
+      }
+    },
+    "c89": {
+      "from": "c88",
+      "compressed": "a8bafaa8776d09b96cae5532a79a56865ba018b6308d922e2c4ec1d0d8944734",
+      "uncompressed": "12b09616d206b33923b9e03c87265173276c699756ff51122610265609567d3b",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "e7448db55e4bddec416f8709406194ec1bf7509a935a9bd2126881215ae6eb6b",
+        "harness-rs/crates/core/src/agent/request_annotations.rs": "2b18edac817c43f9e78425852c2eacbf3b9ccd3340e7db71d63ddd27cb42cbca",
+        "harness-rs/crates/core/src/memory_compaction.rs": "e9d949dce5586d070ece0893cf7692e2389a2f6142dbc065eaa890ba44193fc6",
+        "harness-rs/crates/core/src/subagents.rs": "16bac1a49d43b1a3a2049aaf1585a2afdf24045705ae3e7367abc5c71b94e3c0",
+        "harness-rs/crates/providers/src/lib.rs": "f964c6183a3eecdda5f36efecf60215892033f7768ef443cca832ab139e2eb9f",
+        "harness-rs/crates/providers/src/openai_responses.rs": "0ef54e2cc82df1f42ed04dc8e61b32f7886c11c352f603ad3c305f0f2cbc5e28",
+        "harness-rs/crates/providers/src/request_repair.rs": "05d65dd3d71c8250175ed40399aca6040d41cb345869133698489a5d439e5658"
+      }
+    },
+    "c90": {
+      "from": "c89",
+      "compressed": "00228ef1bdebd2519a9a3513e42c6858b43ffa03eb1300611c234a57f1519b08",
+      "uncompressed": "022371e65c1c16157ba3f2ba406e071dbeee7612b54251a04fca29200482ffea",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "d2ec2169f1e2e1e20a2b105ccce0e226eab3a9d944ff23996369d0f6dd371b23"
+      }
+    },
+    "c91": {
+      "from": "c90",
+      "compressed": "3493873f4048d4b2909bd478a27031894e1d2acbc71aa5a119a7edc9a03e8fa8",
+      "uncompressed": "294c916b2ee72a7856af245bb175d078d0da9303cf361ac63b1f4275401bc799",
+      "files": {
+        "harness-rs/crates/core/src/agent/syntax_review.rs": "e2ab09d4ed0a8a86252d81d363f12f1b4fcd0d6209e356a541d494733adb7e9f",
+        "harness-rs/crates/core/src/agent/syntax_review/acceptance.rs": "237dc5c5c3bde39b79132bc9124c64ba380365dec061cc199ba942a5dcf9c6f8"
+      }
+    },
+    "c92": {
+      "from": "c91",
+      "compressed": "9bb4b5ce9455354244d08786dfd54d1e306a968554499bb4da8b6d85db6ba10f",
+      "uncompressed": "a24e889f90130415562f35f9ba276797d02c3615019ff6599167574095147714",
+      "files": {
+        "harness-rs/crates/tools/src/document.rs": "7525dae165d2ef53eb5090f2ddbc45d3da86d19d41f00211d0861ec20b5d38ce",
+        "harness-rs/crates/tools/src/document_artifacts.rs": "73e753fe7a5c739cb2a1f829cc342b87f296d5fa110cfd2771805338bb9114eb"
+      }
+    },
+    "c93": {
+      "from": "c92",
+      "compressed": "de33c7357ecb9b9f0e6197101486fbffdff087091d9c4071f3ccf98c4661a252",
+      "uncompressed": "f831c1e5cc18cf7aa9b64af86263b797bbe01cb631b8220b69e0597ae1499c87",
+      "files": {
+        "harness-rs/crates/core/src/agent/output_review/digits.rs": "3fb1c45c03dcedc9bd594cb60e8fdbb1a2a69b53691071af6ced66e2918f866a",
+        "harness-rs/crates/core/src/agent/syntax_review/bindings.rs": "878457b2d47358e10777e726adeaa5a527cffcfd740b32a10cbeb56bd3f19834",
+        "harness-rs/crates/core/src/agent/syntax_review/bindings/worklist.rs": "56a532e81ceb1965fcc9598b083a6a6451da19f74dc8a50a0cd12e3a90266d92"
+      }
+    },
+    "c94": {
+      "from": "c93",
+      "compressed": "1bba09641534003be9291a48b40add215fd2b6ebba6ee26bc46f7f5752e88d04",
+      "uncompressed": "538ac0ed515295f1dae202c42c702ccb362c55f9f28f2ac2753c8d737c9e969f",
+      "files": {
+        "harness-rs/crates/core/src/agent.rs": "a5207cefb9fe4ecfc60ee64734768e72bee81c60f3d62d73f4f19f43993de9cd",
+        "harness-rs/crates/core/src/agent/tests/tool_recovery_tests.rs": "2cd368080cb35bac910b4cba22666466b50b78391f58875217309cac9fc1f1a6",
+        "harness-rs/crates/core/src/agent/tool_recovery.rs": "afe7c4ff25caf2171108ca0b2aec95a9beaacf1725babe601a5d880bc4f1d8cb"
+      }
+    },
+    "c95": {
+      "from": "c94",
+      "compressed": "dc577077b3812904c408623cc47edcd081245ca541ce1a5cd40f6efd49b21914",
+      "uncompressed": "2cc5dd646dc05c79b4259109a2c99297413ee10bef09fdf1a5fa12d8b6203781",
+      "files": {
+        "harness-rs/crates/coding/src/smart_editor/mod.rs": "31c20d0afe62544ddb67cfd38db48e629f5c8435cb63eed0498804c3651b1b25",
+        "harness-rs/crates/core/src/agent/syntax_review.rs": "a80701785e6a8106390fd47a7c2a1bd1dfd07abb8fa2551561d7e6d82aadcd8d",
+        "harness-rs/crates/core/src/agent/syntax_review/grouping.rs": "4e90bc36bc741756aae31f5324098d2f9db22d5968d064272fb32568083c074f"
+      }
+    },
+    "c96": {
+      "from": "c95",
+      "compressed": "44fd168de0e7196fc45f09bf358d3c060e95f456ee088364d29962d932b3243a",
+      "uncompressed": "35c89369567013e38f7a3e2a44f93117c4a48c24af18eee80e77130b15c238d5",
+      "files": {
+        "harness-rs/crates/core/src/agent/output_review/boundaries.rs": "f00684a693510308c50278968d4c5ec3630d81c535acb05867f36ec288ca9d50",
+        "harness-rs/crates/core/src/agent/syntax_review/grouping.rs": "795049216b5df682d097f7caa406504d8856929bb040dc3c937d57da640d02fb"
+      }
     }
   },
-  "renewalFormats": "6b9f83433ba46e4df7977dab78084bd4cf6fbddc1c03cfc4130d874c1432c081",
+  "renewalFormats": "b495697b6b0a5b002c4b4e49dc67dcc29d61da18abe0dab8d23fc96f42120b9b",
   "publicSources": {
     "scripts/agent-matrix/task-packs.mjs": "1a32b9cff33487136c85c86b5a09e6480921cfec8eb222611e93bf891d81cd35",
     "scripts/agent-matrix/public_cases.py": "5fa7acaccd6fba60ed451227b5c939dbe473b6c7cc204bb2f93f3266ecbb2dfd",
@@ -456,6 +1016,56 @@
     "C44": "2f90cf10772d8c8d4abde0c2373e4ae34e1c8192747504369f5aaf561702e382",
     "C45": "6501157355a482de1f063e278ca116f9fca2747cc907ef8e73f965d7c7ceea61",
     "C46": "d4892b53db62e9144746793ea44393c7e8e13548c8ccbe470845783757dc8e80",
+    "C47": "ff9419a17ea3ddd18ebd80a5a89b88ef4908f62532daff3a727e99faa9c626d1",
+    "C48": "808b6c08c39f58e0ff8b925a0695c65cb1c55b4cce1a332f7217ca6d0ea5ea0f",
+    "C49": "16f7b2e26dcde2f2091b0950731b2fa3383ee74c80db5c75afb135a812abc1f2",
+    "C50": "e862c86de36212c23510322ee98e09831c0fd3c17f09b740e1a222e6c0bf01ed",
+    "C51": "0e922bed3ac211e9449e8e6b9fe8354b872ce89972ac55098e35289700345c30",
+    "C52": "17262a58bc3e303f867b29977fa2c8d4304129e0d9a2822e8921a9ae8e9179b4",
+    "C53": "e9110501196760335327281346e34153b2f83e44bbe8d29320e023f7b4982581",
+    "C54": "00c30f99c2822aa431819805542fb67cbd10c4036f681bf4c95d9b8ca3b9469a",
+    "C55": "9aa979ca0c810f88abf1fcb8909bf14b8771082ed60b207aa6a92847b44a8f1b",
+    "C56": "6f3d7393e3b39ad285b6035a2e4e716156a818bbd2711ec011b58af338d7db8c",
+    "C57": "1b771227a51ca18b5296728a825d7ed8edb6d3b7f0213ed2b477b444f9ece642",
+    "C58": "05db808d9533f616fc1e6ceb2ff060ae30291625aee5c65b39d242ce513d6d66",
+    "C59": "d164af8510b333ba41d5e941101022328cab509d1d63255567dd3be6d4dceedc",
+    "C60": "27c197002b6d26d5d447b2790e6474ad5fd129791065e8ae4f3190408dd673aa",
+    "C61": "fff0b02bc82c6c1c67f06b5025426c14f7fdf93f2e3ddef649cb85977498d029",
+    "C62": "36c0887100315834520aebb5322329460fe53fdd326360170e315348771033a9",
+    "C63": "e2a2386a2e2ee87bedf5350684a79476c347bdc58309404347f1e8004bd2c8de",
+    "C64": "3b39e5fbb3cce0358e40b74fccdfda7b3dd53b03bf23fcea6018993f02fe63f9",
+    "C65": "7eafa183de18d19fe0109a330a41ba46bbfe401b52b905ebfd5f4bf8b69e97dd",
+    "C66": "69d5fe7413f6990297b454008bbe28d2c70f3ccbe8a6897fe79406342bf01086",
+    "C67": "9b693c3e285fd9427ed12c77cdfb17a927830b14e042cffcaeea406ef2c826e2",
+    "C68": "a9968a66552b2e8f4753ac60ab6bc430f2f2980e451e3e7603e0dbb0eea7dc36",
+    "C69": "da4a6e3610abadf24bc19055b345a82cce73d287f29a8720cb472d703de86cbe",
+    "C70": "aac3d1c7f5c1b14c868dc9c3534728bc1a9799242112aa4abe8493f6a91a0937",
+    "C71": "dc35a70f6af621e175c431a3d670fd5815d01e0d3e835124a86033735467b73c",
+    "C72": "bcdd7586a61e402e7a4feaee570af2042f6016bf987729009776723dd811df2c",
+    "C73": "6a986ce4adee5e0c35f4e59e879649b18be4d4068ec87bf0b4424ccba619547d",
+    "C74": "0d2f49bc10ff42444ab802383349420870bca67d890b9f4ee6042fe4372008d2",
+    "C75": "ea5c8e2c09f6a4cb190ca96df9bbcead2c650b9772e170ed9667dc0628c789fe",
+    "C76": "f224eabce9799d26a0d115d87c13c6f023f894ef4a1aa9d4b24c587ddcb120fd",
+    "C77": "877d66ffa34fbe35c67f213ca7c39bccca5f6e0bdc59f023cb0578092cd010ff",
+    "C78": "ba49c5b23be1000641701eb2c63796249890785523ff637e4dd3f8daba6d4b02",
+    "C79": "0f767ec8148c6a2108797f63d4c0854af4e523fc78aad5083fbe2b3df66b9a93",
+    "C80": "69a235a3ccf971bffa672f7e59879b3976d93c89d0dcae88810c81268b4db781",
+    "C81": "c2d47a998d853361b09031430e56d37363cfac3c75f55b7123384bf7768e50ab",
+    "C82": "b3585fa877a5a9d6cf1b2d33d4da7051afb9837029884cf6895c8b407b52a382",
+    "C83": "a269db402b6045535beed6b75ae9c9164f85a6b5380b5b8547928c81243afd33",
+    "C84": "761ca6a07798e8b3f26e23f7e0a8542ecddaffbcd828463bc6f702d4d9546c21",
+    "C85": "043577069660988f40b3b45ee2fe54fe415332454bea8d304e7e72e0c7d33ce4",
+    "C86": "f65cf248711da71dc23fa41df0315ea5b0419a33a9fe0336a2f382943bab85da",
+    "C87": "6e8cda62c8597b15f3e0179f8464f9822e24e21dab0b8f36fcd64c2c705e3ef0",
+    "C88": "9ce8a68e459e16bf4dd4699076f0d871fdb128c9cfc251604684afa0accff389",
+    "C89": "3685f25bd19b93441eeb36bccbf7dd05c9c4b455577e46003bfd316d9c0e5d63",
+    "C90": "24195f9de713836bde7769e5974636330d518836195f4ed97a4339a9dec2cef5",
+    "C91": "bd55277a7fb10296785fe1043bad1ae8810d4fe9309a4410da498b1277fa7769",
+    "C92": "1943d2845026cda254fdf2c73241b8fe18aa385b6f01308fcdfda4a9295937a2",
+    "C93": "cb4aa2d2d7a7b7630d23dbe6cf4fdfbd862010f59d205a6e5c52b24ede99f317",
+    "C94": "13cd9e2d769d2c15cea52b65171bd4464b48a784a8ee2f4548ff9b61fe1d946b",
+    "C95": "739bd1f0693197770ff9d2b01d3e78557ab7c5fd9f4291617914af3ca89724a4",
+    "C96": "ee336e45fb529f2a9c5bc023d7b617e9d6d8388988aea53972d8b62b38dee092",
     "C24-desktop": "9c1c17c30019f18c8cb07e03b2dc17816f911d8a9a01dbbe4e1bf507225aff32",
     "C25-desktop": "15ce32b68ec7c79d8fc35889b8ec2948df39bec3d5d7de4d14869f059619eb9b",
     "C26-desktop": "59f474369c62cdb943cb35c1064eeea8b60b3adbfdc24b23bc5760355dfc6b64",
@@ -478,7 +1088,57 @@
     "C43-desktop": "a4f11ce07330392c0df758dd3af344268f785b5f93fccfc3717817bc83c568e0",
     "C44-desktop": "5861942762bfd8054c36f3c16d5c60d5aa5c25c734afa321647cd61bd097eabc",
     "C45-desktop": "44e72cb0684a340b8e3e2337f0cd1e1333a2a0a9dbb945f257f23ebe6e439e48",
-    "C46-desktop": "38fba91b09cf0a75b663d4dbac88742a7713f0f69b75ddc85c75cb75ea51922c"
+    "C46-desktop": "38fba91b09cf0a75b663d4dbac88742a7713f0f69b75ddc85c75cb75ea51922c",
+    "C47-desktop": "15d91e771b071768866d9e297834481778090ae77f36ebfaae0f4226a742e942",
+    "C48-desktop": "1bceec6756a63262b4eaea61775149281355364396d639a296840f41528a0b4d",
+    "C49-desktop": "3d238c96884f6e844400343ebcd07b3cc3550ee4019a32a9da473cee026b8aee",
+    "C50-desktop": "ec25d512493f1d1316a1440f2aa07a006ab660aa98c690ba485c7e16f5207470",
+    "C51-desktop": "280fb3230a8dc28be4080667b2f46ad3d5de33c4eb9a1b0bf2a9fd7a5b0de5d7",
+    "C52-desktop": "34486c3c5c096108c1b8fcbbf0a330a35adc66119812c4dea0694b81cbd4dfb7",
+    "C53-desktop": "cfd5cab7d62a4058d62185c9da0e68bde64053bd2574f31198dbaca5e4c50b88",
+    "C54-desktop": "42a55af27bfb22b21d9cbf18e40f38950ce2cd0abc8f20b4b968d6880fb6a060",
+    "C55-desktop": "e2075315d32839eaf40564fb7f97d96352bf8fb09c71bfdc0a47e4dff17c3229",
+    "C56-desktop": "66dd8aea16b4f3557988b44834e576c508c8ee2ee46c4985d1c58605123f6fbf",
+    "C57-desktop": "bfbe7dcbb35f05b2e8f757e3e418d20843c690426b3a199c10ada5420964d01e",
+    "C58-desktop": "aa971b939fca23d938b3c56241c0e4a291d89d9f8ee0daf5134741bf85c0e16a",
+    "C59-desktop": "5230960434a773b0bf7be1de2ed8527b498299b931f50fe2a61ffdcf816daf60",
+    "C60-desktop": "7d0736f6b01d9ede4f011b892c69c6f82ea31d0212bd897e04bec3c80e8d531e",
+    "C61-desktop": "f82fb4f6e6d6d12037696282f76b3cf69a622496972a0a25e114e659d56a5440",
+    "C62-desktop": "97847dfedc8d24e37c8ded42c775d3d9ecb6beba382d871fa3ff5dc436445b8f",
+    "C63-desktop": "e34ad932b42963ee51a2e3307b4ac150f14d2d153a01122d1ad4ea2b24052834",
+    "C64-desktop": "1cbfda5cbd18e57dc47cc0af8e659495ade3d9ecb7be5d40555df868d571cc01",
+    "C65-desktop": "a2a9321b30f773b7ef0af5630657b1dbea2ff64ae1ea6f2d34d5e2ff1849e394",
+    "C66-desktop": "b728dc6bfc7d482a79f4f486aebefe6efef6e2baaa1ba47f96b12716c1777932",
+    "C67-desktop": "b2addb3bc8b312caad4ed2e4132745c15551b4602711cdd56e81f69a586bc99f",
+    "C68-desktop": "da7edd5e26b22a26f1ec5589ee8593546922989e087873dd3b7e2b53378264c3",
+    "C69-desktop": "e73a43c239210f0b5cc0cbebe98316e6d7db3a7821e991de9f3f2aeeb77f8def",
+    "C70-desktop": "ae43aa0fff917379ea905e3f47e7110f48262723b87dc97770cd5f3fd601da4e",
+    "C71-desktop": "7744e096d67f4903ba9088245e292c811b52619a98a3cc312f182811a2738a03",
+    "C72-desktop": "57f936ac5d201a3d9dd5ed72ec96659a27a2407d34f3b144e2c4c8d7da18fe70",
+    "C73-desktop": "3c0acab87dd9a406cbad2a0f60ae457ea98496896abe83e04324d7e27d3cd09d",
+    "C74-desktop": "01ed2a253895b5fa95245cecdeef2897e13b958fba27afa13b06788fc4eff058",
+    "C75-desktop": "17ad76a7d054a7892029a550fd668454740dec5dc620deb1ac52aeadbd91ab02",
+    "C76-desktop": "551747a5915a4d29363e03e1a6a5616cb9ee672bd15c335609908198e2bebf35",
+    "C77-desktop": "96affb9cea48812c5c1d2c95116e423767d7c28ebbe52135505590f630cc5d28",
+    "C78-desktop": "7023dd97a037da8157c7a4461b63c0ab6cb656d185908cc3fb457043054f0467",
+    "C79-desktop": "ca13a61e3a45a153b5bd2ca17f8d4eb0b0e35758d054ec2574e18200b2ee5214",
+    "C80-desktop": "d93ea67bde9f3458b906171ab9849552310012efebb53e586fb52c19cbb8e816",
+    "C81-desktop": "af25c6eabd5da7ff104ebd5308584a8210c2e2a028a2b13a5e5cc1a72a654bd1",
+    "C82-desktop": "12b0e0410591ca41814ea85878f9b5065a4fcd14b6352bcaeb96cb0aff1365a0",
+    "C83-desktop": "87306f2c0bf8e8889e8afa5969f92140b37264fc516ebbba1ab2d5a3b9abeff4",
+    "C84-desktop": "c65472a76c10f28eb3c48fa875b4c08178266d2e55429f04d4c7a967f7caf4ae",
+    "C85-desktop": "fba34e32fbf8a1df2f5330386046d3a70ffc9214607844f517e331878273298e",
+    "C86-desktop": "7bb319a6da10ff96698e39c4d281a36bedb8823b9f1b5039b91dc2ce20f293b4",
+    "C87-desktop": "77fae4149c2d788c1566f432a51e7c5b4b42c2410f26aba3fd3df26530404fcf",
+    "C88-desktop": "93d9b10863562eb0f222e30e0503ace141bcb6f3d00a80cd7e2610ba69ca6e73",
+    "C89-desktop": "ce0f7b5c0c17de779c09b2164d80cd4d34feb919f2f46ac015831d67918e3f65",
+    "C90-desktop": "f0b5e5896015672847f9765d62b3ba2a47b45b9a2fce45bc6cb0feef75a7a8d6",
+    "C91-desktop": "3397c9c9566e44e74f4fd7342bff23a7978cec51f241fd868e376b62e6e27eff",
+    "C92-desktop": "8fc3cf07d80a3ab0d502bb9e1bc16defc5eacb0c340ea4442952f59afefc057a",
+    "C93-desktop": "cb3023bc3281d38d91af1afcbca81be7f06804299c7604b10ca1057fa154ef87",
+    "C94-desktop": "8e9735a873852b314f6ee3ece42a465e16826bbac5f0573086098729d62b99da",
+    "C95-desktop": "96539f51ac529d06e87ef5de51d6a5abb6d0e2b04f8533b602c236e34c46752b",
+    "C96-desktop": "14851cd79d0c976bb0b6ce1892b1bfd9cfce02f958004bd11ad572f7d4e45dfd"
   },
   "holdoutSources": {
     "scripts/agent-matrix/holdout.mjs": "45e13deee6b5b2c7aeba7325bd8e2234cc9db578e6d22e51e1f6634b70432133",
@@ -501,6 +1161,7 @@
     "holdout-c24": "eebd58a8c968d8a5cde4c83f0ddfc5f8aa4ade702f2be9b634eb5a3cbe7dfddc",
     "holdout-c26": "2c813a93dc9d956fd80566b3fee476970e2033018df0cf9600a69313e4ff96a5",
     "holdout-c30": "0b09dc9a36380b49249fcec6b65c5c96439be1847d935fb12b35b9e605460997",
+    "holdout-c47": "0bcb2c092d01f12150c982201d85df958cd0de361120d2d865f3bc81e8ee6580",
     "holdout-peers": "54908bcb81cbc5c79436839f668cb3f4031548d5b10a398347415325555eeada",
     "native-c11": "cc7b447110ac5bad5febba76a62640d1e91888bc4ef6162f449a828b2b6e5f64",
     "native-c14": "44500a389223313c0f68bc7ffd015e03df2f23bbc2d098de4ccb68f5aca0aeb6",
@@ -516,6 +1177,7 @@
     "paired-c24": "07e5e55607ac51b1960d07ae183efc82978d8513fd0abfa1c33846eadf0a7899",
     "paired-c26": "38d680b1036f5681abc5cce2398e7c94d4dcee064ccc91126a47aed133b50be7",
     "paired-c30": "ecd9dee33ff0460ad2205a144d7f28210535ef936af95dfdea1db4f40d654214",
+    "paired-c47": "5e1a64c9df67bfdd25e251c3f260ea1f4bcbf2947aa822e37c78ff2a8d3dc8e9",
     "paired-c5": "af0c32431fc6f546bf0c4385c87e4475efa64828f35310b0e71c2d4cdbaaac59",
     "periods-c11": "618380e44e68fa2ce399fae21e0997b78b49053c43769cbfed3b144ad7b9b124",
     "periods-c14": "88d1f351df5cbb57116183c69a9f2dc7df890cfaddffdbf242ea32e49dc0ef1c",
@@ -528,9 +1190,11 @@
     "public-c24": "636d0052754e4ff7a199f10cd8ad24d69eb6589a5aa1d4b89137ee660ba86a9e",
     "public-c26": "bc2dfc9b5f068ce8894ba4313e970b2f396ac6bcef36be7db2bf3f18ea9ba8a4",
     "public-c30": "7ce77afc6765bf79b32fc0e95c22dc74aa4909ef0053eeee0be66ded45050806",
+    "public-c47": "4a97c7106cb4adeddad9511b9bf5080262f04f476126dc0a1f315f0897cefe73",
     "public-peers": "6eaa3e2f22dff3ddff6c4199c1107fe96b1c67943a8528e7babe3f93c370e225",
     "release-c26": "dade91bd6e574f555e5997b537e606d82e88ca733791e58e0c4564ccd6cc2349",
     "release-c30": "d06e4720269e84143ca9dc84154eb7b7620eac941066b2c9d49d003227e92a62",
+    "release-c47": "d91948ca01f2d8e8bd4fac6eafac13e84505ddb156f05f428492f73c79929b3a",
     "release-peers": "c208bf9302ad7b46882d227d2631a9d727634df3ecd4504402033de043023a2a",
     "sign-c9": "db3d7010083b04bfe12ef2a7ed11387eef9b6bfa1f4c8cd258c756e7c036d868",
     "transfer-c11": "9e1e6b1062273bc8fec44434ee58ca265e8afde05ff75bd029726cce2cdffdc2",
@@ -540,6 +1204,7 @@
     "transfer-c24": "fdb9fc7860368efd046dc65b6c427aa964974a42a353d742a76c55935ee3b990",
     "transfer-c26": "018d2089fc0f7b932ef3f4ae1b17d327b7c30adc32ffda3bbe3a2fcc7ce40fb3",
     "transfer-c30": "16a67ed55fad89e4b8fd41ee44291c644c68e5603713e694fb5e675e2e7f0e98",
+    "transfer-c47": "6cbd4c7157205c59932e3de7825c7cf474d7b23c5655dd30d867a21435f42892",
     "transfer-c6": "2ab554a3d17739e7914ca1acf3fdcd232937094365b05e2774e2bef59deb9866",
     "transfer-peers": "d7edafc8bb71237952a23aa63fd7ba0e947a03b1f81556e5e62ff3e9e9047618",
     "type-c24": "9fde126db89ed53c296d4fb11ace10e18426ea2fc9d31729be97e154d6493f9b",
@@ -549,6 +1214,7 @@
     "workflow-c24": "1473624bf76075d21124254b844049c13e42a237bfc02c11df17131f6fd81c76",
     "workflow-c26": "a776bbb179ec34c1588c6150ea68dbc1366b6dd1f4c9913ab6f54cdc2aa8059e",
     "workflow-c30": "10e29ed31de26e3169aac4dff4665edb7aa92147eb772b113e5ad4b7cd7c4b09",
+    "workflow-c47": "1b43cf20746edc53cf76b47ce8396082f94975d052732e7c6a67329beaa36c1c",
     "workflow-peers": "e53d97f8a6ac2948ab26bf4fbdfc344eb627297045464e0841496fc58665543e"
   }
 }

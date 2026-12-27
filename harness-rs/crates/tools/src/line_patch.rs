@@ -33,6 +33,23 @@ pub(crate) fn apply(original: &str, input: &Value) -> Result<Applied> {
     apply_ranges(original, input, false)
 }
 
+fn anchor_hint(lines: &[&str], at: usize, patch: &Value) -> String {
+    let Some(anchor) = patch["expected_line"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return String::new();
+    };
+    // Keep nearby matches when the same line occurs throughout a large file.
+    // Search outwards, earlier row first on ties. Only the bounded hint is sorted.
+    let center = at.min(lines.len().saturating_sub(1));
+    let nearby = (0..lines.len())
+        .flat_map(|d| [center.checked_sub(d), (d > 0).then_some(center + d)])
+        .flatten()
+        .filter_map(|i| (lines.get(i)?.lines().next() == Some(anchor)).then_some(i + 1));
+    crate::edit_match::line_hint(nearby)
+}
+
 fn apply_ranges(original: &str, input: &Value, through_eof: bool) -> Result<Applied> {
     let decoded;
     let raw = if let Some(s) = input["patches"].as_str() {
@@ -61,12 +78,18 @@ fn apply_ranges(original: &str, input: &Value, through_eof: bool) -> Result<Appl
             end
         }
         .max(at);
-        ensure!(at<=n && end<=n,"patch out of range for {n} lines. Re-read the file. Append with start_line={}, end_line={n}.",n+1);
+        ensure!(
+            at <= n && end <= n,
+            "patch out of range for {n} lines. Re-read the file. Append with start_line={}, end_line={n}.{}",
+            n + 1,
+            anchor_hint(&lines, at, p)
+        );
         if let Some(anchor) = p.get("expected_line") {
             ensure!(
                 anchor.is_string()
                     && lines.get(at).map(|s| s.lines().next().unwrap_or("")) == anchor.as_str(),
-                "patch anchor mismatch at line {start}. Re-read before editing."
+                "patch anchor mismatch at line {start}.{} Re-read before editing.",
+                anchor_hint(&lines, at, p)
             );
         }
         let text = p["content"]
@@ -155,6 +178,52 @@ mod tests {
         assert_eq!(r.text, expected);
         assert_eq!(r.new_lines, expected.lines().count());
     }
+    #[test]
+    fn stale_anchors_suggest_only_exact_rows_and_still_reject_the_batch() {
+        let source = "\u{feff}  東京\r\n東京\r\nprivate\r\n  東京";
+        let err = |row: usize, expected: Value| {
+            let mut change = p(row, row, "unsafe");
+            change["expected_line"] = expected;
+            let batch = json!({"patches":[p(1, 1, "first"), change]});
+            apply(source, &batch)
+                .err()
+                .expect("must reject")
+                .to_string()
+        };
+        for row in [3, 5, 999] {
+            let s = err(row, json!("  東京"));
+            assert!(s.contains("Exact match lines: [1, 4]."), "{s}");
+            assert!(!s.contains("東京") && !s.contains("private"));
+        }
+        let single = err(4, json!("東京"));
+        assert!(single.contains("Exact match lines: [2]."));
+        for input in [
+            json!(1),
+            json!(""),
+            json!("  "),
+            json!("東京 "),
+            json!("東京\n"),
+        ] {
+            assert!(!err(3, input).contains("Exact match"));
+        }
+    }
+
+    #[test]
+    fn repeated_anchor_hints_stay_near_the_stale_row() {
+        let mut lines = vec!["end\n"; 400];
+        lines[200] = "moved\n";
+        let anchor = json!({"expected_line": "end"});
+        assert_eq!(
+            anchor_hint(&lines, 200, &anchor),
+            " Exact match lines: [195, 196, 197, 198, 199, 200, 202, 203, 204, 205, 206, 207] (more omitted)."
+        );
+        assert_eq!(
+            anchor_hint(&lines, usize::MAX, &anchor),
+            " Exact match lines: [389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399, 400] (more omitted)."
+        );
+        assert!(anchor_hint(&[], 0, &anchor).is_empty());
+    }
+
     #[test]
     fn same_position_and_original_coordinates() {
         check(

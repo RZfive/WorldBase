@@ -1,0 +1,27 @@
+{
+  "protocol": "scripted CLI replay, worksheet visibility and layout of bounded ranges",
+  "input": "https://raw.githubusercontent.com/RUCKBReasoning/SpreadsheetBench/main/data/sample_data_200.tar.gz",
+  "sha256": "d5f97936a348aa84bbd4db818fc261adee1aa0429e21080b3157f98737da50d4",
+  "reference": "openpyxl 3.1.5, including a separate zeroHeight probe beyond the last defined row",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "worksheet-layout.mjs": "af9bebbfb44660f16fcccd6444a6e38390e5c769f0606f0879838e49954e6508",
+    "worksheet_layout.py": "11e5b835dd0c8c8f1246866317c928da337b3f809ca1f45accd6a334e4194cd1",
+    "sheets.py": "3d178a91df0ced859265ad5e57de9452fe11ab6d6f73e7ee344127fc09ee29bc",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d"
+  },
+  "records": {
+    "c67": "3e4fdf726cabe5300ef0221e766321031a6388517bed25397660bc4fb5635e66",
+    "c68": "bedb8ca97503e084030a1d4766d4186abd485576a92965444337bb6ba7fe745b"
+  },
+  "binaries": {
+    "c67": "9b693c3e285fd9427ed12c77cdfb17a927830b14e042cffcaeea406ef2c826e2",
+    "c68": "a9968a66552b2e8f4753ac60ab6bc430f2f2980e451e3e7603e0dbb0eea7dc36"
+  }
+}

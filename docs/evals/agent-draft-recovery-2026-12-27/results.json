@@ -1,0 +1,235 @@
+{
+  "model": null,
+  "binaries": {
+    "c93": "cb4aa2d2d7a7b7630d23dbe6cf4fdfbd862010f59d205a6e5c52b24ede99f317",
+    "c94": "13cd9e2d769d2c15cea52b65171bd4464b48a784a8ee2f4548ff9b61fe1d946b"
+  },
+  "sources": {
+    "draft-recovery.mjs": "628f5193620617d67b44e3d8e355e36f49b0bbf4327f4fdc0a5ebdd8d5bb0fe2",
+    "draft-preview.mjs": "304304556cf537accd4a29025369e5d82e167a4b01f183762cc5a6f625a4da35",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "formula-fill.mjs": "3be2c93f626f5a88814d497286173257e87b7b6deeaf06fcca5d64c619f7dfbb",
+    "formulas.mjs": "8ea24e87dd34647adb7dba981fab1ba4da606fcfefff10b0e22e60e02eecf920",
+    "formula_check.py": "02f948254ec5518cdaa2f3dfde6c29603879d37acd5db2c1d3d20c29764df97d",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "go-draft-diagnostics.mjs": "bd3e6d784802b5908041056a389c59cb92c053b0759e446ddd892158ed2a08a2"
+  },
+  "records": {
+    "c93": [
+      {
+        "scenario": "bad-id",
+        "id": "52233",
+        "advice": "none",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      {
+        "scenario": "unknown-id",
+        "id": "52233",
+        "advice": "none",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      {
+        "scenario": "missing-target",
+        "id": "52233",
+        "advice": "none",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      {
+        "scenario": "bad-range",
+        "id": "52233",
+        "advice": "none",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      {
+        "scenario": "bad-fields",
+        "id": "52233",
+        "advice": "none",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      {
+        "scenario": "valid",
+        "id": "52233",
+        "advice": "none",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      {
+        "scenario": "preview",
+        "id": "52233",
+        "advice": "none",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      }
+    ],
+    "c94": [
+      {
+        "scenario": "bad-id",
+        "id": "52233",
+        "advice": "target",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      {
+        "scenario": "unknown-id",
+        "id": "52233",
+        "advice": "target",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      {
+        "scenario": "missing-target",
+        "id": "52233",
+        "advice": "target",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      {
+        "scenario": "bad-range",
+        "id": "52233",
+        "advice": "ops",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      {
+        "scenario": "bad-fields",
+        "id": "52233",
+        "advice": "ops",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      {
+        "scenario": "valid",
+        "id": "52233",
+        "advice": "none",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      },
+      {
+        "scenario": "preview",
+        "id": "52233",
+        "advice": "none",
+        "staged": true,
+        "intact": true,
+        "cleared": true,
+        "grade": "pass",
+        "scores": [
+          4,
+          4,
+          4,
+          4
+        ]
+      }
+    ]
+  },
+  "diagnostic": "a00a50b86c80d1986dafa9a3781b8a9dd37eb0690d84fe8b5815e237dd8d9a04"
+}

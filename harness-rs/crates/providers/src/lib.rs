@@ -309,6 +309,21 @@ impl TokenUsage {
     }
 }
 
+/// Provider stop reasons for which neither text nor tool calls are a
+/// completed submission. Unknown Responses interruption causes use "partial".
+pub fn is_incomplete_stop_reason(reason: &str) -> bool {
+    matches!(
+        reason,
+        "length"
+            | "max_tokens"
+            | "content_filter"
+            | "reasoning_deadline_exceeded"
+            | "budget_exceeded"
+            | "max_duration"
+            | "partial"
+    )
+}
+
 /// 流式输出块。provider 内部累积，`Completed` 携带完整助手消息与用量。
 #[derive(Debug, Clone)]
 pub enum StreamChunk {

@@ -1,0 +1,181 @@
+{
+  "model": null,
+  "binaries": {
+    "c95": "739bd1f0693197770ff9d2b01d3e78557ab7c5fd9f4291617914af3ca89724a4",
+    "c96": "ee336e45fb529f2a9c5bc023d7b617e9d6d8388988aea53972d8b62b38dee092"
+  },
+  "sources": {
+    "transfer-review.mjs": "4cc0ddc0e700eb2d5b8ecc30565bb5b414786164d7c5fffc2c9bd6da8802733f",
+    "dispatch-review.mjs": "52d79419b7a2c843b1ebabab3d57d5778783514006428a2c3072ddeaf2da3bd1",
+    "grouped-results.mjs": "b20abd1a93ea58afcf25e087058218ceb0d51710cfe0a07dbd5cb0865d43764d",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb"
+  },
+  "records": {
+    "c95": [
+      {
+        "id": "refund",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "temperature",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "position",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "unsigned",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "past",
+        "hint": true,
+        "unrelated": false
+      },
+      {
+        "id": "rejected",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "serial",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "forbidden",
+        "hint": true,
+        "unrelated": false
+      },
+      {
+        "id": "separator",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "already-handled",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "plain",
+        "hint": true,
+        "unrelated": false
+      },
+      {
+        "id": "parenthesized",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "compact",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "consistent",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "delegated",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "unknown",
+        "hint": false,
+        "unrelated": false
+      }
+    ],
+    "c96": [
+      {
+        "id": "refund",
+        "hint": true,
+        "unrelated": false
+      },
+      {
+        "id": "temperature",
+        "hint": true,
+        "unrelated": false
+      },
+      {
+        "id": "position",
+        "hint": true,
+        "unrelated": false
+      },
+      {
+        "id": "unsigned",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "past",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "rejected",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "serial",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "forbidden",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "separator",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "already-handled",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "plain",
+        "hint": true,
+        "unrelated": false
+      },
+      {
+        "id": "parenthesized",
+        "hint": true,
+        "unrelated": false
+      },
+      {
+        "id": "compact",
+        "hint": true,
+        "unrelated": false
+      },
+      {
+        "id": "consistent",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "delegated",
+        "hint": false,
+        "unrelated": false
+      },
+      {
+        "id": "unknown",
+        "hint": false,
+        "unrelated": false
+      }
+    ]
+  }
+}

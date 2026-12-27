@@ -1,0 +1,55 @@
+{
+  "platform": "darwin-arm64",
+  "clients": {
+    "pi": {
+      "version": "0.74.2",
+      "sha256": [
+        "0e4e408dac67af83dd4431a7780400712da6b9e083f862de568f04ef586c8501"
+      ]
+    },
+    "opencode": {
+      "version": "1.19.3",
+      "sha256": [
+        "f032c0a3ab9820d19f4ed40a1babe183a576408fe3b378dad30a8856c5f7c7d0",
+        "6d3e6458fce4b649edf974c19959d5dbfe1e7f255a503dcfc01215b24ad3ea5b"
+      ]
+    },
+    "zcode": {
+      "version": "0.18.0",
+      "sha256": [
+        "0de95ddd65d7712a3beeccc8ee6de53ea0ce96338eb427e52b2717ba2f3afe19"
+      ]
+    },
+    "codex": {
+      "version": "0.180.0",
+      "sha256": [
+        "f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004",
+        "80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c"
+      ]
+    },
+    "gemini": {
+      "version": "0.74.1",
+      "sha256": [
+        "2e1e776ff2f706a0a4f06b53c82cdd1d073e7d72db8c48ee3c01ef42287cf830"
+      ]
+    },
+    "kilo": {
+      "version": "7.11.3",
+      "sha256": [
+        "9e2f92eb543cfafbfb91fbcda566a0a3ccab411990428c97468115b3f1ac5f5c"
+      ]
+    },
+    "qwen": {
+      "version": "0.31.1",
+      "sha256": [
+        "a1b15a63742abe4ea7191520472e18cce9128e5297a8789a213b49fcc65a0354"
+      ]
+    },
+    "kimi": {
+      "version": "2.11.0",
+      "sha256": [
+        "b4b085fa27eb02f8917804cf4ce614ecaac916fea847e72b04f2dbec3727f71c"
+      ]
+    }
+  }
+}

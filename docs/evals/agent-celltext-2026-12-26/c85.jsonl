@@ -1,0 +1,10 @@
+{"name":"ordinary","source":"b08704eb82e3971508105c1accb14816ab33c7e9833ef03a308e6b64f211fc42","chars":10,"formula":0,"pages":1,"exact":true,"protected":false}
+{"name":"ordinary-formula","source":"fdb679b9d7ad724a36db4e994e1d74644e1ccc8b320fc6d8b6d44c39b17326d2","chars":8,"formula":10,"pages":1,"exact":true,"protected":false}
+{"name":"ascii","source":"e530706c3563171ba9680ea7dd7a9e386b40cc9df60b201aa48b1c143938f5ef","chars":32767,"formula":0,"pages":2,"exact":true,"protected":true}
+{"name":"chinese","source":"e25ed91ae5fec81f07d49cc6a1932a691b47add670ef70e55044114a75f6f2b3","chars":32000,"formula":0,"pages":4,"exact":true,"protected":true}
+{"name":"escapes","source":"36717ae66c6dd98b19c1adbc508605db4c7effc3856f29990a22b630f1cd020e","chars":30100,"formula":0,"pages":2,"exact":true,"protected":true}
+{"name":"unicode","source":"07c8bcf47a466f862ec681cbda7396c545791c5d725aa336e1741a9820eb5eb4","chars":24000,"formula":0,"pages":3,"exact":true,"protected":true}
+{"name":"rich","source":"13998e2810688a76efed08513d77e1d51560bc40b93ff27a37a080f6005e76f7","chars":28000,"formula":0,"pages":3,"exact":true,"protected":true}
+{"name":"shared","source":"7cbb9c001f9cfaef4de045f58758fcacfcea392690598f7004347eea026ba708","chars":32000,"formula":0,"pages":2,"exact":true,"protected":true}
+{"name":"cached","source":"7fa79c78e1fa7535d13c8182e99450a762c4bc47eaf7f242ad857966bd1f7c89","chars":32000,"formula":15,"pages":5,"exact":true,"protected":true}
+{"name":"combined","source":"5add241a9e912122e22be2547a56f45e3eb54a8575be7dc4ca67adb43c69446e","chars":6912,"formula":7019,"pages":2,"exact":true,"protected":true}

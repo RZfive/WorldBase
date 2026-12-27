@@ -1,0 +1,61 @@
+{
+  "protocol": "Scripted real CLI replay. Verify saved bytes, blocked stale or ambiguous writes, bounded exact location hints, inverse transition and shared message prefixes. No model requests.",
+  "url": "https://www.python.org/ftp/python/3.13.1/Python-3.13.1.tar.xz",
+  "archive": "9cf9427bee9e2242e3877dd0f6b641c1853ca461f39d6503ce260a59c80bf0d9",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "patch-positions.mjs": "16ff6093e3c81c9a8ba3fdde6f91a9804f2255410428b3212d61f9dc19c7a893",
+    "patch-delivery.mjs": "be08ab654b7a399bb54423ee5e9072378495dd41468debd93afc3d2e6b077942",
+    "patch-repeated.mjs": "a0541663efa13e759859bcbdb4126fae82a85c223b32bae8ab11243e383b4187",
+    "patch_repeated.py": "0da3d80ed73233631fd0f091c0d8e9acfb8272c3c52e1b9d1b7a8b731ea8cee9",
+    "patch_hints.rs": "3e55e3c007638266d5600dd514bb58c3b35231eb8ed9d44e504bc7a946e6bf7f",
+    "method-owners.mjs": "af7d912b67be174c13428a298f790e02b02979c51d0b71785fde1f14c8016d83",
+    "method_owners.py": "2747591d0e699a4f03169fcbea81176329a71a915b898a01c1e28dd757fb7bc2",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45",
+    "python-project-tools.mjs": "41302fb576f7e2225ea9d904e76c3a7dc19a89f5667c3545e5a0160970342d47",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "gemini-wire.mjs": "0426d4fde9450a7947a636353dd53b22c78fe7f58f7d107bbad43f53e7673263",
+    "gemini.mjs": "d29d591c7354d71dae4d106239048e2babe4c57a797d3007ce7e74fa19c5e307",
+    "zcode.mjs": "aebecc515cd88455c6abb30753497028bb64e5e688c9c2a6f56fa9b8a9510196",
+    "qwen.mjs": "87c699802d593620f972d99d430c46b2db13848b18937ad28b5ad12f7c48cbf9",
+    "kimi.mjs": "8205cd0f2caf697036a98a0e290db16b818657da3a7eb202d952418379cae9f1",
+    "transfer.mjs": "c26dfca685af3878acec6174bcd4d65d42d9bc5c1eb8d71579f86138939508b6",
+    "holdout.mjs": "45e13deee6b5b2c7aeba7325bd8e2234cc9db578e6d22e51e1f6634b70432133",
+    "native.mjs": "fb44593929aad6093d0b5a13c8710b6b8b6df05825597a8459a496cc37b8ca65",
+    "workflow.mjs": "d12ccd5669d9d87a11118476d77036f85736893914a5a124b0a0f5843d8e1315",
+    "crosschecks.mjs": "15c3884eb80a3fc1bb90b6e3d452493f50a1e046d531ac34ca16579924c08325"
+  },
+  "binaries": {
+    "c96": "ee336e45fb529f2a9c5bc023d7b617e9d6d8388988aea53972d8b62b38dee092",
+    "c97": "2051434e7caf391cdc71f16dd554beedbf213f3ce1a160b1fc91fed9aca429c1"
+  },
+  "patch": {
+    "from": "c96",
+    "compressed": "3efa054ad35839a3695a79f7d623f50a5c837e7000058d6a6faa6f0a3fb06c28",
+    "uncompressed": "29152a7e9a2f226a39094feebc31ac78d421b0b71ffe9f71fe3e6be6c3e022a1",
+    "files": {
+      "harness-rs/crates/providers/src/openai/workspace_wire.rs": "35a9f6dcee659b1c513503f6a80ecb4d04cb50f2184e17feda4822a27e4bf0d5",
+      "harness-rs/crates/tools/src/compat_tools.rs": "4c92124305bb1571c1d848b76b7c81dd728bb3e166b8124816790e794ae574c9",
+      "harness-rs/crates/tools/src/edit_match.rs": "3059991b61d3c9606eae6864a6cd0ff11e17b017fde70407dbabb89079d262ba",
+      "harness-rs/crates/tools/src/line_patch.rs": "f73b30c13186e185b97111de6576bf5d96c8dc44663cb955ccecd27d2346fc13"
+    }
+  },
+  "records": {
+    "c96-delivery.jsonl": "4a0cf96bf568823942c460e46c9b79fa5f80673ae0742453856156d5fa1e4217",
+    "c96-positions.jsonl": "0e6be230f036e61520ca60e97a2a2fbc5c9549b6b4ed2a6f98581849c5efb4d9",
+    "c96-repeated.jsonl": "dfe782a86c7c02cbc11cec115cb88053a1a6ee50fe79aae45aba87e6706c1d1d",
+    "c96-repeated-far.jsonl": "cd4392b9501745383cec604fca658c6c38fb93dac53c2ebf67f7d476d2bcb3d3",
+    "c96-hints.jsonl": "329e7e04a7e8d5542566259a6bbefdb41b4e225e5a509fb8fb8bbe52158814a5",
+    "c97-delivery.jsonl": "25d11e0febdf8824b4602ff0e95229b4f03ef359fedd2be51721eaf11c9107b3",
+    "c97-positions.jsonl": "adfb76167925c970922991d6a105b529371802cf7acd3bc3eff8ab94fcde4e50",
+    "c97-repeated.jsonl": "824a5c51d7861dc91e62690bf48022915588080334549becc3f58de00375fae9",
+    "c97-repeated-far.jsonl": "8a2aa538eae61aee18ffae35032afc3a15926af9aed541583c6117434959cb76",
+    "c97-hints.jsonl": "6c07015733aeccb48021af5151b443b525653c9d82584a9e6e458ee6bc81c632"
+  }
+}

@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 use crate::edit::{text_shape, xml_escape};
 use crate::parse;
 
+mod inline;
+mod text_runs;
 mod xlsx;
+pub(crate) use xlsx::worksheet_parts;
 pub use xlsx::{coordinate as cell_position, CellValue};
 
 const EMU_PER_INCH: f64 = 914400.0;
@@ -40,6 +43,12 @@ pub enum OfficeOp {
         after_text: String,
         expect_before: Option<String>,
     },
+    /// Replace just one exact, non-blank match in this paragraph.
+    DocxReplaceFragment {
+        paragraph_index: usize,
+        needle: String,
+        after_text: String,
+    },
     DocxInsertParagraphAfter {
         /// 索引基于前一条操作应用后的状态；`usize::MAX` 表示追加到文末
         paragraph_index: usize,
@@ -61,6 +70,13 @@ pub enum OfficeOp {
         paragraph_index: usize,
         after_text: String,
         expect_before: Option<String>,
+    },
+    /// Like DocxReplaceFragment, with an explicit presentation-order slide.
+    PptxReplaceFragment {
+        slide: u32,
+        paragraph_index: usize,
+        needle: String,
+        after_text: String,
     },
     PptxInsertImage {
         slide: u32,
@@ -87,10 +103,12 @@ impl OfficeOp {
     pub fn family(&self) -> &'static str {
         match self {
             Self::DocxReplaceText { .. }
+            | Self::DocxReplaceFragment { .. }
             | Self::DocxInsertParagraphAfter { .. }
             | Self::DocxDeleteParagraph { .. }
             | Self::DocxInsertImage { .. } => "docx",
             Self::PptxReplaceText { .. }
+            | Self::PptxReplaceFragment { .. }
             | Self::PptxInsertImage { .. }
             | Self::PptxInsertSlideAfter { .. }
             | Self::PptxDeleteSlide { .. } => "pptx",
@@ -101,10 +119,12 @@ impl OfficeOp {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::DocxReplaceText { .. } => "docx_replace_text",
+            Self::DocxReplaceFragment { .. } => "docx_replace_fragment",
             Self::DocxInsertParagraphAfter { .. } => "docx_insert_paragraph_after",
             Self::DocxDeleteParagraph { .. } => "docx_delete_paragraph",
             Self::DocxInsertImage { .. } => "docx_insert_image",
             Self::PptxReplaceText { .. } => "pptx_replace_text",
+            Self::PptxReplaceFragment { .. } => "pptx_replace_fragment",
             Self::PptxInsertImage { .. } => "pptx_insert_image",
             Self::PptxInsertSlideAfter { .. } => "pptx_insert_slide_after",
             Self::PptxDeleteSlide { .. } => "pptx_delete_slide",
@@ -132,7 +152,9 @@ pub fn apply_ops(source: &Path, output: &Path, ops: &[OfficeOp]) -> Result<()> {
     for op in ops {
         let valid = match op {
             OfficeOp::DocxReplaceText { after_text, .. }
-            | OfficeOp::PptxReplaceText { after_text, .. } => valid_text(after_text),
+            | OfficeOp::PptxReplaceText { after_text, .. }
+            | OfficeOp::DocxReplaceFragment { after_text, .. }
+            | OfficeOp::PptxReplaceFragment { after_text, .. } => valid_text(after_text),
             OfficeOp::DocxInsertParagraphAfter { text, .. } => valid_text(text),
             OfficeOp::PptxInsertSlideAfter { title, content, .. } => {
                 valid_text(title) && content.iter().all(|t| valid_text(t))
@@ -312,9 +334,10 @@ fn apply_docx_ops(package: &mut ZipPackage, ops: &[OfficeOp]) -> Result<()> {
     for op in ops {
         match op {
             OfficeOp::DocxReplaceText {
-                paragraph_index,
-                after_text,
-                expect_before,
+                paragraph_index, ..
+            }
+            | OfficeOp::DocxReplaceFragment {
+                paragraph_index, ..
             } => {
                 let spans = parse::scan_ooxml_elements(&xml, "<w:p", "</w:p>");
                 let (start, end) = paragraph_span(&spans, *paragraph_index)?;
@@ -322,15 +345,10 @@ fn apply_docx_ops(package: &mut ZipPackage, ops: &[OfficeOp]) -> Result<()> {
                     !spans
                         .get(*paragraph_index + 1)
                         .is_some_and(|(next, _)| *next < end),
-                    "此段落包含嵌套文本框，请改为编辑框内段落"
+                    OfficeEditHint("此段落包含嵌套文本框，请改为编辑框内段落".into())
                 );
-                let paragraph = xml[start..end].to_string();
-                let current = parse::extract_xml_tag_text(&paragraph, "w:t");
-                ensure_expect_before(expect_before, &current)?;
-                xml.replace_range(
-                    start..end,
-                    &replace_docx_paragraph_text(&paragraph, after_text),
-                );
+                let changed = apply_paragraph_edit(&xml[start..end], "w", op)?;
+                xml.replace_range(start..end, &changed);
             }
             OfficeOp::DocxInsertParagraphAfter {
                 paragraph_index,
@@ -368,30 +386,134 @@ fn apply_docx_ops(package: &mut ZipPackage, ops: &[OfficeOp]) -> Result<()> {
     Ok(())
 }
 
+/// Corrective guidance safe to return through the tool boundary. Construct
+/// only from fixed messages and source coordinates, never document contents.
+#[derive(Debug)]
+pub struct OfficeEditHint(String);
+
+impl std::fmt::Display for OfficeEditHint {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for OfficeEditHint {}
+
 fn paragraph_span(spans: &[(usize, usize)], index: usize) -> Result<(usize, usize)> {
     spans.get(index).copied().ok_or_else(|| {
-        anyhow::anyhow!(
-            "段落索引 {index} 越界：文档共有 {} 个段落（索引从 0 开始）",
+        OfficeEditHint(format!(
+            "段落索引 {index} 越界，共 {} 个段落。请用 doc_parse 核对从 0 开始的源索引。",
             spans.len()
-        )
+        ))
+        .into()
     })
 }
 
+#[cfg(test)]
 fn replace_docx_paragraph_text(paragraph: &str, after_text: &str) -> String {
-    replace_paragraph_text(paragraph, after_text, "w")
+    replace_paragraph_text(paragraph, after_text, "w", TextTarget::Whole(&None)).unwrap()
 }
 
-/// Keep the common prefix and suffix in their original runs. Only the edited
-/// span inherits the first affected run's formatting. In particular, untouched
-/// runs keep their exact attributes, entity encoding, links and character style.
-fn replace_paragraph_text(paragraph: &str, after_text: &str, ns: &str) -> String {
-    let spans = parse::scan_ooxml_elements(paragraph, &format!("<{ns}:t"), &format!("</{ns}:t>"));
+enum TextTarget<'a> {
+    Whole(&'a Option<String>),
+    Fragment(&'a str),
+}
+
+fn apply_paragraph_edit(paragraph: &str, ns: &str, op: &OfficeOp) -> Result<String> {
+    let (text, target) = match op {
+        OfficeOp::DocxReplaceText {
+            after_text,
+            expect_before,
+            ..
+        }
+        | OfficeOp::PptxReplaceText {
+            after_text,
+            expect_before,
+            ..
+        } => (after_text, TextTarget::Whole(expect_before)),
+        OfficeOp::DocxReplaceFragment {
+            after_text, needle, ..
+        }
+        | OfficeOp::PptxReplaceFragment {
+            after_text, needle, ..
+        } => (after_text, TextTarget::Fragment(needle)),
+        _ => bail!("expected a paragraph text edit"),
+    };
+    replace_paragraph_text(paragraph, text, ns, target).map_err(|error| {
+        let Some(hint) = error.downcast_ref::<OfficeEditHint>() else {
+            return error;
+        };
+        let location = match op {
+            OfficeOp::DocxReplaceText {
+                paragraph_index, ..
+            }
+            | OfficeOp::DocxReplaceFragment {
+                paragraph_index, ..
+            } => format!("paragraphIndex={paragraph_index}"),
+            OfficeOp::PptxReplaceText {
+                slide,
+                paragraph_index,
+                ..
+            }
+            | OfficeOp::PptxReplaceFragment {
+                slide,
+                paragraph_index,
+                ..
+            } => format!("slide={slide} paragraphIndex={paragraph_index}"),
+            _ => return error,
+        };
+        OfficeEditHint(format!("{location} {hint}")).into()
+    })
+}
+
+/// Preserve unchanged runs between edits, including hyperlink labels.
+/// Each changed span inherits the formatting of its first affected run.
+fn replace_paragraph_text(
+    paragraph: &str,
+    after_text: &str,
+    ns: &str,
+    target: TextTarget<'_>,
+) -> Result<String> {
+    let normalized = inline::normalize_breaks(after_text);
+    let after_text = normalized.as_ref();
+    let spans = parse::paragraph::spans(paragraph, ns);
+    let mut before = String::new();
+    let mut offsets = vec![0];
+    for &(start, end) in &spans {
+        before.push_str(&parse::text_element_value(&paragraph[start..end]));
+        offsets.push(before.len());
+    }
+    let scope = match target {
+        TextTarget::Whole(expected) => {
+            ensure_expect_before(expected, &before)?;
+            0..before.len()
+        }
+        TextTarget::Fragment(needle) => {
+            anyhow::ensure!(
+                !needle.trim().is_empty(),
+                OfficeEditHint("局部替换需要非空白的 expectBefore 原文".into())
+            );
+            let start = before.find(needle).with_context(|| {
+                OfficeEditHint(
+                    "段内找不到完整原文，请用 doc_parse 重新核对 expectBefore 的大小写和空白"
+                        .into(),
+                )
+            })?;
+            // rfind also catches overlapping matches such as aa in aaa.
+            anyhow::ensure!(
+                before.rfind(needle) == Some(start),
+                OfficeEditHint("段内原文不唯一，请用更长的 expectBefore 定位，并在 afterText 中保留不需要改动的上下文".into())
+            );
+            start..start + needle.len()
+        }
+    };
     let mut updated = paragraph.to_owned();
     if spans.is_empty() {
-        let run = format!(
-            r#"<{ns}:r><{ns}:t xml:space="preserve">{}</{ns}:t></{ns}:r>"#,
-            xml_escape(after_text)
-        );
+        let run = if ns == "w" {
+            format!("<w:r>{}</w:r>", inline::word(after_text, ""))
+        } else {
+            inline::slide_runs(after_text, "")
+        };
         let close = format!("</{ns}:p>");
         if paragraph.ends_with("/>") {
             updated.truncate(paragraph.len() - 2);
@@ -404,63 +526,44 @@ fn replace_paragraph_text(paragraph: &str, after_text: &str, ns: &str) -> String
         {
             updated.insert_str(position, &run);
         }
-        return updated;
+        return Ok(updated);
     }
 
-    let mut before = String::new();
-    let mut offsets = vec![0];
-    for &(start, end) in &spans {
-        before.push_str(&parse::text_element_value(&paragraph[start..end]));
-        offsets.push(before.len());
+    if &before[scope.clone()] == after_text {
+        return Ok(updated);
     }
-    if before == after_text {
-        return updated;
-    }
-    // Compare Unicode scalars so the byte offsets always fall on UTF-8 boundaries.
-    let prefix: usize = before
-        .chars()
-        .zip(after_text.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    let suffix: usize = before[prefix..]
-        .chars()
-        .rev()
-        .zip(after_text[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    let old_end = before.len() - suffix;
-    let inserted = &after_text[prefix..after_text.len() - suffix];
-    let first = offsets
-        .windows(2)
-        .position(|run| run[1] > prefix)
-        .or_else(|| offsets.windows(2).rposition(|run| run[0] != run[1]))
-        .unwrap_or(0);
-    for (i, &(start, end)) in spans.iter().enumerate().skip(first).rev() {
-        let (left, right) = (offsets[i], offsets[i + 1]);
-        if i != first && (left >= old_end || left == right) {
+    let linked = text_runs::linked_text(paragraph, ns, &spans);
+    let revised = text_runs::revised(&before, after_text, &offsets, &linked, scope);
+    let slide_runs = if ns == "a" && after_text.contains('\n') {
+        parse::scan_ooxml_elements(paragraph, "<a:r", "</a:r>")
+    } else {
+        Vec::new()
+    };
+    // Copy untouched runs directly, retaining XML entities and attributes.
+    let mut cursor = 0;
+    updated.clear();
+    for (i, &(start, end)) in spans.iter().enumerate() {
+        if revised[i] == before[offsets[i]..offsets[i + 1]] {
             continue;
         }
-        let mut text = String::new();
-        if i == first {
-            text.push_str(&before[left..prefix]);
-            text.push_str(inserted);
-        }
-        text.push_str(&before[old_end.clamp(left, right)..right]);
-        updated.replace_range(
-            start..end,
-            &format!(
-                r#"<{ns}:t xml:space="preserve">{}</{ns}:t>"#,
-                xml_escape(&text)
-            ),
-        );
+        updated.push_str(&paragraph[cursor..start]);
+        let old = &paragraph[start..end];
+        let replacement = if ns == "w" {
+            inline::word(&revised[i], old)
+        } else if old.starts_with("<a:br") {
+            inline::slide_runs(&revised[i], old)
+        } else {
+            inline::slide_in_run(&revised[i], paragraph, &slide_runs, start)
+        };
+        updated.push_str(&replacement);
+        cursor = end;
     }
-    updated
+    updated.push_str(&paragraph[cursor..]);
+    Ok(updated)
 }
 
 fn docx_paragraph_xml(text: &str, style: ParagraphStyle) -> String {
-    let escaped = xml_escape(text);
+    let content = inline::word(&inline::normalize_breaks(text), "");
     let properties = match style {
         ParagraphStyle::Heading(level) => {
             format!("<w:pPr><w:pStyle w:val=\"Heading{level}\"/></w:pPr>")
@@ -475,7 +578,7 @@ fn docx_paragraph_xml(text: &str, style: ParagraphStyle) -> String {
     } else {
         ""
     };
-    format!("<w:p>{properties}<w:r>{bold}<w:t xml:space=\"preserve\">{escaped}</w:t></w:r></w:p>")
+    format!("<w:p>{properties}<w:r>{bold}{content}</w:r></w:p>")
 }
 
 fn insert_after_docx_paragraph(
@@ -765,8 +868,12 @@ fn apply_pptx_ops(package: &mut ZipPackage, ops: &[OfficeOp]) -> Result<()> {
             OfficeOp::PptxReplaceText {
                 slide,
                 paragraph_index,
-                after_text,
-                expect_before,
+                ..
+            }
+            | OfficeOp::PptxReplaceFragment {
+                slide,
+                paragraph_index,
+                ..
             } => {
                 let slide_part = slide_part_at(&slide_parts, *slide)?;
                 let mut xml = package
@@ -774,13 +881,8 @@ fn apply_pptx_ops(package: &mut ZipPackage, ops: &[OfficeOp]) -> Result<()> {
                     .with_context(|| format!("read {slide_part}"))?;
                 let spans = parse::scan_ooxml_elements(&xml, "<a:p", "</a:p>");
                 let (start, end) = paragraph_span(&spans, *paragraph_index)?;
-                let paragraph = xml[start..end].to_string();
-                let current = parse::extract_xml_tag_text(&paragraph, "a:t");
-                ensure_expect_before(expect_before, &current)?;
-                xml.replace_range(
-                    start..end,
-                    &replace_pptx_paragraph_text(&paragraph, after_text),
-                );
+                let changed = apply_paragraph_edit(&xml[start..end], "a", op)?;
+                xml.replace_range(start..end, &changed);
                 package.set(&slide_part, xml.into_bytes());
             }
             OfficeOp::PptxInsertImage {
@@ -827,8 +929,9 @@ fn slide_part_at(slide_parts: &[String], slide: u32) -> Result<String> {
         })
 }
 
+#[cfg(test)]
 fn replace_pptx_paragraph_text(paragraph: &str, after_text: &str) -> String {
-    replace_paragraph_text(paragraph, after_text, "a")
+    replace_paragraph_text(paragraph, after_text, "a", TextTarget::Whole(&None)).unwrap()
 }
 
 fn insert_pptx_image(
@@ -1102,7 +1205,9 @@ fn ensure_expect_before(expect: &Option<String>, current: &str) -> Result<()> {
         let normalized_current = normalize_whitespace(current);
         anyhow::ensure!(
             !normalized_expect.is_empty() && normalized_current.contains(&normalized_expect),
-            "段落锚文本不匹配：期望包含「{expect}」，实际段落内容为「{current}」"
+            OfficeEditHint(
+                "段落锚文本不匹配，请用 doc_parse 核对源索引和 expectBefore 原文".into()
+            )
         );
     }
     Ok(())
@@ -1368,7 +1473,7 @@ mod tests {
             updated,
             word.replace("<w:t>旧🙂", r#"<w:t xml:space="preserve">新&lt;🙂"#)
         );
-        assert_eq!(parse::extract_xml_tag_text(&updated, "w:t"), "首 & 新<🙂尾");
+        assert_eq!(parse::paragraph_text(&updated, "w"), "首 & 新<🙂尾");
 
         let slide = r#"<a:p><a:r><a:t>Sales </a:t></a:r><a:r><a:rPr b="1"/><a:t>Q2</a:t></a:r><a:r><a:rPr i="1"/><a:t>全球</a:t></a:r><a:endParaRPr/></a:p>"#;
         let updated = replace_pptx_paragraph_text(slide, "Sales Q3全球");
@@ -1385,7 +1490,7 @@ mod tests {
             "💵🎯",
         ] {
             let changed = replace_pptx_paragraph_text(slide, text);
-            assert_eq!(parse::extract_xml_tag_text(&changed, "a:t"), text);
+            assert_eq!(parse::paragraph_text(&changed, "a"), text);
             assert!(changed.contains(r#"<a:rPr i="1"/>"#));
         }
         let blank = replace_pptx_paragraph_text("<a:p><a:pPr/><a:endParaRPr/></a:p>", "Title");

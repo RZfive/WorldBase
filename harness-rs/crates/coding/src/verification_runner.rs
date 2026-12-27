@@ -64,7 +64,7 @@ pub async fn run_profile_with_timeout(
         if failed {
             push_unique_diagnostics(
                 &mut diagnostics,
-                error_analyzer::normalize_outcome(&outcome),
+                error_analyzer::normalize_project_outcome(&outcome, &profile.root),
             );
         }
 

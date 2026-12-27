@@ -8,7 +8,7 @@ import { agents, audit, digest, table, validate } from './retest.mjs'
 import { settings } from './unseen.mjs'
 
 const root = new URL('../../docs/evals/agent-unseen-2026-12-26/', import.meta.url)
-const doc = new URL('../../docs/agent-unseen.md', import.meta.url)
+const doc = new URL('../../benchmarks/results/agent-unseen.md', import.meta.url)
 
 test('all released paired retests reproduce the documented denominators, regressions and metered totals', () => {
   const builds = readdirSync(root).filter(file => /^c\d+\.jsonl$/.test(file)).map(file => file.split('.')[0])
@@ -45,5 +45,21 @@ test('the extra diagnostic success cannot replace an unsuccessful paired deliver
     const prior = original.filter(r => r.task === task && r.agent === agent)
     assert.equal(prior.length, 1)
     assert.equal(passed(prior[0]), false)
+  }
+})
+
+test('OpenCode rerun stays separate from the WorldBase and Pi pair and covers the same tasks', async () => {
+  const { combined, extraRow, check } = await import('./retest-opencode.mjs')
+  const builds = readdirSync(root).filter(name => /^opencode-c\d+\.jsonl$/.test(name)).map(n => n.slice(9, -6))
+  assert.ok(builds.includes('c47'))
+  for (const b of builds) {
+    const rows = combined(b)
+    assert.equal(rows.length, 36)
+    const extra = rows.filter(r => r.agent === 'opencode')
+    assert.equal(new Set(extra.map(r => r.task)).size, 12)
+    assert.deepEqual(rows.filter(r => r.agent !== 'opencode'), audit(b))
+    assert.ok(readFileSync(doc, 'utf8').includes(table(b) + '\n' + extraRow(b)))
+    assert.throws(() => check(extra.slice(1), b))
+    assert.throws(() => check(extra.map((row, i) => i ? row : { ...row, agent: 'pi' }), b))
   }
 })

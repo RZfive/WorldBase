@@ -29,6 +29,19 @@ use background::BackgroundResponse;
 pub const PERSISTENT_REASONING_DEADLINE: std::time::Duration =
     std::time::Duration::from_secs(24 * 60 * 60);
 
+// An unknown reason does not imply a token limit. In particular, never
+// retry a deadline, provider filter or budget stop as a shorter edit.
+fn incomplete_reason(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("max_output_tokens" | "max_tokens" | "length") => "length",
+        Some("reasoning_deadline_exceeded") => "reasoning_deadline_exceeded",
+        Some("content_filter") => "content_filter",
+        Some("budget_exceeded") => "budget_exceeded",
+        Some("max_duration") => "max_duration",
+        _ => "partial",
+    }
+}
+
 pub fn supports_persistent_reasoning(model: &str) -> bool {
     model.trim().eq_ignore_ascii_case("gpt-6.3-astra")
 }
@@ -949,15 +962,10 @@ impl Provider for OpenAIResponsesProvider {
                         };
                         self.usage.observe_openai(&response["usage"]);
                         if event == "response.incomplete" {
-                            self.stop_reason =
-                                match response["incomplete_details"]["reason"].as_str() {
-                                    Some("reasoning_deadline_exceeded") => {
-                                        "reasoning_deadline_exceeded"
-                                    }
-                                    Some("content_filter") => "content_filter",
-                                    _ => "length",
-                                }
-                                .into();
+                            self.stop_reason = incomplete_reason(
+                                response["incomplete_details"]["reason"].as_str(),
+                            )
+                            .into();
                         }
                         self.apply_completed_output(response);
                         if self.background.is_some() && event == "response.incomplete" {
@@ -1873,6 +1881,29 @@ mod tests {
                 ("second".into(), "read_file".into(), json!({"path":"b"})),
             ]
         );
+    }
+
+    #[test]
+    fn incomplete_does_not_invent_a_length_limit() {
+        for reason in ["max_output_tokens", "max_tokens", "length"] {
+            assert_eq!(incomplete_reason(Some(reason)), "length");
+        }
+        for reason in [
+            "content_filter",
+            "reasoning_deadline_exceeded",
+            "budget_exceeded",
+            "max_duration",
+        ] {
+            assert_eq!(incomplete_reason(Some(reason)), reason);
+            assert!(crate::is_incomplete_stop_reason(reason));
+        }
+        for reason in [None, Some(""), Some("other"), Some("stop")] {
+            assert_eq!(incomplete_reason(reason), "partial");
+            assert!(crate::is_incomplete_stop_reason(incomplete_reason(reason)));
+        }
+        for reason in ["end_turn", "stop", "tool_use", "tool_calls"] {
+            assert!(!crate::is_incomplete_stop_reason(reason));
+        }
     }
 
     #[tokio::test]

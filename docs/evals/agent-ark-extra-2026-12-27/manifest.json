@@ -1,0 +1,88 @@
+{
+  "provider": {
+    "provider": "volcengine-ark-agent-plan",
+    "base": "https://ark.cn-beijing.volces.com/api/plan/v3",
+    "logical": "deepseek-v4.1-flash",
+    "model": "deepseek-v4.1-flash-1214",
+    "served": "deepseek-v4-1-flash-261214"
+  },
+  "runs": [
+    {
+      "file": "xlsx-c91-w.jsonl",
+      "suite": "xlsx",
+      "build": "c91",
+      "agents": [
+        "worldbase"
+      ],
+      "round": 1,
+      "planHash": "5be63c1137039db9ae8aab737426b5579386919559d612889e55f11cb86905cb",
+      "sha256": "c406ed31c6fadcca553cd84d3d0ee2890398efc5e52c54c826cc0ea6ce44b995"
+    },
+    {
+      "file": "json-c91-w.jsonl",
+      "suite": "json",
+      "build": "c91",
+      "agents": [
+        "worldbase"
+      ],
+      "round": 1,
+      "planHash": "58e77b3b829802d878b1cdfc81d9c6783f686029e265d4b0c0fa22e291a0a9b8",
+      "sha256": "e4e9a3cb05c67fbb356b1641daa4fad1086edd6748c071799cb942be3003e374"
+    },
+    {
+      "file": "json-c91-p.jsonl",
+      "suite": "json",
+      "build": "c91",
+      "agents": [
+        "pi"
+      ],
+      "round": 1,
+      "planHash": "1e0149419a3a8d628efc4fe51263a6d03a7d598b257874b4a4df3c31050423e4",
+      "sha256": "f952f906542656e52ce2e41553b9653e1ce96c151d14e75fc264e13a19f1e8f3"
+    },
+    {
+      "file": "json-c91-o.jsonl",
+      "suite": "json",
+      "build": "c91",
+      "agents": [
+        "opencode"
+      ],
+      "round": 1,
+      "planHash": "50c8a789df52aa905a6e30d6a89674d28b4dc5ce8ed8483e49f0748bbdb6bd3b",
+      "sha256": "65fc47db72cd28944769a5f492bf6da899f2e73d8ee9533801b2ca85752842a8"
+    },
+    {
+      "file": "json-c91-z.jsonl",
+      "suite": "json",
+      "build": "c91",
+      "agents": [
+        "zcode"
+      ],
+      "round": 1,
+      "planHash": "de34f36ec3aafaedccd40a19f791274f0bd54467d9544481532a9ba96615db01",
+      "sha256": "dc8c7e60892480b8a1bf808599a716f1432550c04147f363efec21a8b51a1a82"
+    },
+    {
+      "file": "json-c91-c.jsonl",
+      "suite": "json",
+      "build": "c91",
+      "agents": [
+        "codex"
+      ],
+      "round": 1,
+      "planHash": "59f3d9d07a81ffd6e98b5baf54f382f7d225399fc36e10e1b65940a1e1381632",
+      "sha256": "477e615fbf7ac99508bf3e51947041fd6d7b41eb186ee6cf0257fad8b9ccefb9"
+    },
+    {
+      "file": "xlsx-c92-w.jsonl",
+      "suite": "xlsx",
+      "build": "c92",
+      "agents": [
+        "worldbase"
+      ],
+      "round": 1,
+      "planHash": "a167b4800d8876e725a39db2bab9fdf74a32d06c07a7766635b9327e9bbfc066",
+      "sha256": "f31fe8c6a30866c34f40994bd8c94a92ec5ebe913fbee019088cb096617290b2"
+    }
+  ]
+}

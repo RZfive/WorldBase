@@ -284,6 +284,16 @@ const PATTERN_SPECS: &[PatternSpec] = &[
         priority: 302,
     },
     PatternSpec {
+        id: "node-test-failure",
+        category: ErrorCategory::Test,
+        code: Some("NODE_TEST_FAILURE"),
+        regex: r"^Node test failed — ",
+        severity: None,
+        confidence: 0.9,
+        fix_hint: "Trace the failing Node test through the reported source location. Check the assertion, fix the cause and rerun the test.",
+        priority: 304,
+    },
+    PatternSpec {
         id: "test-suite-failed",
         category: ErrorCategory::Test,
         code: Some("TEST_FAILURE"),

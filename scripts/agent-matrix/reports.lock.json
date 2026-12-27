@@ -1,0 +1,133 @@
+{
+  "commit": "0f16e2867befa6840783e58be38c9efb9229d742",
+  "file": "831dbfb2e785dbc227f895ce3f24046433467aec67b09db2bd6ac7692a8a30dc",
+  "seed": "wb-reports-1:",
+  "rows": 1147,
+  "eligible": {
+    "combine": 14,
+    "ratio": 8,
+    "change": 100
+  },
+  "items": {
+    "reports-1": {
+      "A": {
+        "id": "AON/2007/page_175.pdf-2",
+        "kind": "combine",
+        "checks": 14,
+        "sha256": "f0f1399752c2dc76b99099bc8f120707d6f092803d6aeebfd0756c9fc686a671"
+      },
+      "B": {
+        "id": "MS/2013/page_132.pdf-1",
+        "kind": "ratio",
+        "checks": 15,
+        "sha256": "fe385dd8f6ed4dd60b1ac463d822fc7ea732758ca126ecbed88416f04e9639b3"
+      },
+      "C": {
+        "id": "GS/2014/page_40.pdf-1",
+        "kind": "change",
+        "checks": 38,
+        "sha256": "665143f805d8d37254d69176f322cddbb57da1f66b2ac34f306f57dd28f08902"
+      }
+    },
+    "reports-2": {
+      "A": {
+        "id": "MSI/2007/page_70.pdf-1",
+        "kind": "ratio",
+        "checks": 8,
+        "sha256": "4ca09415c26cac729a3a5a8dc220ea18ec37cc81adb000885b643f4215f9295f"
+      },
+      "B": {
+        "id": "ADI/2010/page_80.pdf-1",
+        "kind": "change",
+        "checks": 8,
+        "sha256": "970748abc4bb482734d10ff8e258635b0bbebd68a80049b87ed05a4996cf18f7"
+      },
+      "C": {
+        "id": "BKR/2017/page_56.pdf-4",
+        "kind": "combine",
+        "checks": 11,
+        "sha256": "3e54bdba1748d55b6a88fb455bc8568047a19dba35d9801ad23afb54161c3125"
+      }
+    },
+    "reports-3": {
+      "A": {
+        "id": "BLL/2010/page_37.pdf-1",
+        "kind": "change",
+        "checks": 11,
+        "sha256": "fbb799e2690f5559f3fd9e2315a54159dfeffe747d0d251706d6f7de18085c59"
+      },
+      "B": {
+        "id": "V/2008/page_180.pdf-3",
+        "kind": "combine",
+        "checks": 9,
+        "sha256": "4d93106ea79ac342549cf73846735d641695b2ed4b81658ba8747a9b3bbc9700"
+      },
+      "C": {
+        "id": "K/2006/page_52.pdf-2",
+        "kind": "ratio",
+        "checks": 11,
+        "sha256": "372bd51c9086cf72cd0ff4d2f09aef450afc48f9cb315e424a2f419d29d94873"
+      }
+    },
+    "reports-4": {
+      "A": {
+        "id": "HII/2015/page_121.pdf-3",
+        "kind": "combine",
+        "checks": 30,
+        "sha256": "b192ef283a5e951ea02c98167a12d71c5e17c312f319097ff1c3ad056c803d3c"
+      },
+      "B": {
+        "id": "ZBH/2008/page_57.pdf-3",
+        "kind": "ratio",
+        "checks": 32,
+        "sha256": "e661a0b96c54040492aeaaa6deda234295f1dcfe842c4ae30b1dab40325a11bf"
+      },
+      "C": {
+        "id": "ETR/2015/page_17.pdf-2",
+        "kind": "change",
+        "checks": 10,
+        "sha256": "7710ed3fdcbd84ddfd172866565b9e3ca20073973bec2f6df89b3eeb21a9eadf"
+      }
+    },
+    "reports-5": {
+      "A": {
+        "id": "BLK/2015/page_124.pdf-3",
+        "kind": "ratio",
+        "checks": 9,
+        "sha256": "80f982eadf8a138f28ac2099de88c2080f7093e644db0dcccda46a50bdcb4ba2"
+      },
+      "B": {
+        "id": "UNP/2018/page_74.pdf-2",
+        "kind": "change",
+        "checks": 18,
+        "sha256": "0d0e1cbc3df0ce343468cb071fe83ef9655afc4b84e3415b7ca824fa6677b5ca"
+      },
+      "C": {
+        "id": "JPM/2009/page_175.pdf-5",
+        "kind": "combine",
+        "checks": 14,
+        "sha256": "e25304ca5589db47777ec3a2aee0cc4adfe0e81132e0acc0e5a4eb7e52be500e"
+      }
+    },
+    "reports-6": {
+      "A": {
+        "id": "AWK/2017/page_148.pdf-1",
+        "kind": "change",
+        "checks": 6,
+        "sha256": "85a60ef7f69219bc912203beae7fba38118d73dfa7aabeb9096469b44172023c"
+      },
+      "B": {
+        "id": "AMT/2007/page_29.pdf-1",
+        "kind": "combine",
+        "checks": 9,
+        "sha256": "47de8aac47583c9acf5660a8f977a2a8d7d2d9a024ccf9c924b7c0db78547fc9"
+      },
+      "C": {
+        "id": "UPS/2010/page_52.pdf-4",
+        "kind": "ratio",
+        "checks": 58,
+        "sha256": "3c278052ff2ac96c5c104df7786ec2373bcb18b9613abee0e850164b491e0d96"
+      }
+    }
+  }
+}

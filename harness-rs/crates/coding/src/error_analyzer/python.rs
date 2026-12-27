@@ -3,6 +3,31 @@ use regex::Regex;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+/// Deduplicate failure locations before adding them to a verification
+/// receipt. Both Python runners can produce a traceback per test case.
+#[derive(Default)]
+pub(super) struct TestLocations {
+    seen: std::collections::HashSet<(Option<PathBuf>, Option<u32>)>,
+    pub(super) entries: Vec<Diagnostic>,
+    bytes: usize,
+}
+
+impl TestLocations {
+    /// Return false when this receipt cannot accommodate another site.
+    pub(super) fn push(&mut self, diagnostic: Diagnostic) -> bool {
+        if !self.seen.insert((diagnostic.file.clone(), diagnostic.line)) {
+            return true;
+        }
+        let size = serde_json::to_vec(&diagnostic).map_or(usize::MAX, |v| v.len() + 1);
+        if size > 15_000 - self.bytes {
+            return false;
+        }
+        self.bytes += size;
+        self.entries.push(diagnostic);
+        self.entries.len() < 64
+    }
+}
+
 /// Per-stream state for Python tracebacks. A frame is held until the following
 /// exception line arrives, so one traceback yields one diagnostic instead of
 /// one duplicate per stack frame.
@@ -77,7 +102,7 @@ fn is_traceback_followup(text: &str, raw: &str) -> bool {
         || text.starts_with("The above exception was the direct cause")
 }
 
-fn parse_traceback_exception(text: &str) -> Option<String> {
+pub(super) fn parse_traceback_exception(text: &str) -> Option<String> {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     let pattern = PATTERN.get_or_init(|| {
         Regex::new(r"^(?P<name>[A-Za-z_][A-Za-z0-9_.]*)(?::\s*(?P<message>.*))?$")
@@ -159,7 +184,7 @@ fn parse_mypy(text: &str, raw: &str) -> Option<Diagnostic> {
     })
 }
 
-fn parse_traceback_file(text: &str, raw: &str) -> Option<Diagnostic> {
+pub(super) fn parse_traceback_file(text: &str, raw: &str) -> Option<Diagnostic> {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     let pattern = PATTERN.get_or_init(|| {
         Regex::new(

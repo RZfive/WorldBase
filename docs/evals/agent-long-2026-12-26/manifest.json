@@ -1,0 +1,26 @@
+{
+  "protocol": "Require verification on a real edit. Place one active test at three different positions, then allow none. The model response is scripted.",
+  "fixtures": "generated minimal programs; no public repository scores",
+  "reference": "Go 1.27.0 and Rust 1.94.1, macOS arm64",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "compiled-finish.mjs": "bf6d3886182d24883623b5c1593c63ee34e1b608997a0e647acdd0ff2e39dbb2",
+    "compiled-cli.mjs": "1461502c9382c8b6e7aa0afa20a1f186bad52adb365bc2300fcb15852491b6a1",
+    "go-check.mjs": "bf882ba964f5e054dae883f39b30267269143a133b8b041b2a2c10de07e4ac50",
+    "rust-check.mjs": "52f93d3d01c6af74ef41e6b90a7b8ff6b616c1e79e3d5d719b58aaaca9e28622",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb"
+  },
+  "records": {
+    "c81": "0489bdc000cb8e86f0b86e7052cc27be4e51710d1c550d4e7abccc84972373b4",
+    "c82": "6a6b5e4357d66f2beb3812e109b663578d683bd445d14120e865ae955499c0f2"
+  },
+  "binaries": {
+    "c81": "c2d47a998d853361b09031430e56d37363cfac3c75f55b7123384bf7768e50ab",
+    "c82": "b3585fa877a5a9d6cf1b2d33d4da7051afb9837029884cf6895c8b407b52a382"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "protocol": "Eight long sequences from C77. Read the original first page, continue across a repack with a new archive comment or a same-length one-character change to the first or last paragraph. Check every fresh sequence and source byte preservation.",
+  "fixtures": "5f79fa85af40fc2eb38fdfc5327b2b927d952ab8b925c57e66604fd53d47517a",
+  "reference": "Python 3.9.6, python-docx 1.2.0, python-pptx 1.0.2, independent XML paragraph reader, same input text digests as C77.",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "office-versions.mjs": "e1b2ec0836c2ae5c201509fde3481f2424b31106e1be450140c97f4dfbef5ec2",
+    "office_versions.py": "72862b56753d15ed17ac5163a39e8310fc3154e335de48752368f9efb25afd5d",
+    "office-windows.mjs": "e26722189ca7c5a6139c7845b8080f9b0e01cc93fdc8ef52681cb58ae4de2d64",
+    "office_windows.py": "62d5a514545eb134643bc899c6e656ed36477833b7ae50a8c9082ccd96e8eb3a",
+    "office_paragraphs.py": "99ff362974856283829ef47434a591bd1a2d49abf3bc92e3a67bfd046a67e309",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45",
+    "python-project-tools.mjs": "41302fb576f7e2225ea9d904e76c3a7dc19a89f5667c3545e5a0160970342d47"
+  },
+  "records": {
+    "c80": "8dc5e49699e36818aa78d21d848355b19ea41fc57c63f260ee4900f86172c362",
+    "c81": "71f193e74d868995e88c6dd602007d6be81e92b509ade81fba03789171673bf9"
+  },
+  "binaries": {
+    "c80": "69a235a3ccf971bffa672f7e59879b3976d93c89d0dcae88810c81268b4db781",
+    "c81": "c2d47a998d853361b09031430e56d37363cfac3c75f55b7123384bf7768e50ab"
+  }
+}

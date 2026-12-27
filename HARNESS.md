@@ -4,24 +4,33 @@
 
 ## 桌面端与 Harness 行为评测
 
-[办公与编程 Agent 对照评测](./docs/agent-matrix.md)记录同一 OpenCode Go DeepSeek Flash 模型下的 26 题交付结果、逐请求用量、缓存命中率和复现步骤。
+评测统一从 [WorldBase 评测](benchmarks/README.md) 进入，可查百题、真实仓库、复杂任务、工作簿和逐次用量。[评测方法](benchmarks/METHODOLOGY.md)说明预算、修订、缺失计量和离线复算。各组独立计分。
 
-[交付可靠性复测](./docs/agent-reliability.md)覆盖 9 款 Agent 的 50 道编程题和 50 道办公题，包括多文件工作流、程序修复和表格处理。每道题取首次完整计量结果，另列传输中断、原题第二轮、原生 Office 文件、桌面多轮交付和专项控制题。运行 `node scripts/agent-matrix/reliability.mjs` 可离线检查逐请求用量、文件摘要和样本完整性。运行 `node scripts/agent-matrix/reliability.mjs --clients 100 c30` 可查看九款客户端的百题结果和格式敏感性。[复杂任务](./docs/agent-challenge.md)另测公开算法、跨模块编程和多文件办公，分别记录首交和反馈修订。
+对需要执行项目检查的 CLI 任务，使用 `worldbase coding --require-verification`。这会在本次运行中启用编码验证，完成声明需要与当前改动匹配的检查结果。命令行仍遵循工具清单和权限设置。要用项目检测出的验证方案，请在 `--allowed-tools` 中显式包含 `coding_verify`，需要诊断时也加入 `coding_diagnose`。检查可能运行项目自己的脚本，只应对可信项目授权。普通对话在写入以后才切换到编码模式时，本轮之前的成功改动仍会进入待验范围。单测数、已知限制和源码还原方法见[验证说明](benchmarks/archive/implementation.md#实现与边界)。
 
-[高难度交付评测](./docs/agent-challenge.md)将 10 道编程任务和 10 道多文件办公任务单列。每题允许一次有条件的修订，分别统计首次交付、收到反馈后的通过率和合计用量。运行 `node scripts/agent-matrix/hard-report.mjs` 可离线复核。
+小型 Python `unittest` 和 JavaScript `node:test` 项目也能使用这套流程。对没有测试脚本和依赖的 JavaScript 项目，把 `*.test.js`、`*.test.cjs` 或 `*.test.mjs` 放在项目根目录、`test` 或 `tests`，在文件顶层从 `node:test` 导入并直接注册用例。使用支持 `--test-reporter=tap` 的 Node.js。只有跳过或待办用例时不会判定为通过。[识别边界和本地复现](benchmarks/datasets/agent-projects.md#无脚本项目的验证回放)
 
-| 要核对的能力 | 测试方法 |
-|---|---|
-| [多步任务](./docs/agent-depth.md) | 八道难题最多四次提交，不设累计 token 上限。逐轮核对首次通过、纠错和最终未完成。 |
-| [真实项目维护](./docs/agent-maintenance.md) | 在 Flask、pytest、Django 的指定提交上处理五个问题，检查修复测试、原有回归测试及提交状态。 |
-| [程序与工作簿](./docs/agent-unseen.md) | 六道 JavaScript 和六组三份工作表。将初测、已知题复测和额外诊断分开。另有[四款客户端](./docs/agent-additional.md)参与相同协议。 |
-| [文件处理](./docs/agent-files.md) | 独立测试生成的 Python 文件，单列文件验收与会话完成。 |
-| [项目内验证](./docs/agent-projects.md) | 相同题目分两次启动，分别使用文件工具和项目内检查。保留一部分断言供提交后验收。 |
-| [可重用公式](./docs/agent-formulas.md) | 每题只展示一张表，统一交付公式后更换输入。真实两页 Excel 草稿另查原件、其他工作表和样式。 |
+对大型 Node 测试，先用完整回执检查用例计划和通过状态，再缩短发给模型与界面的内容。TAP 报告超过 1 MiB 时仍需分批验证。详见[大型 Node 测试与交付](benchmarks/datasets/agent-projects.md#大型-node-测试与交付)。
 
-每组使用自己的题目分母、工具权限、提交次数和预算。各协议有重叠题和复测，不累计成一个通过率。
+并发运行命令时，项目运行时复用脚本内容和权限均匹配的 Node、pnpm、npm 和 npx 启动文件。如需替换，先在同一目录写好新文件，避免 shell 执行空脚本而误报成功。详见[并发启动与退出码](benchmarks/datasets/agent-projects.md#并发启动与退出码)。
 
-对需要执行项目检查的 CLI 任务，使用 `worldbase coding --require-verification`。这会在本次运行中启用编码验证，完成声明需要与当前改动匹配的检查结果。命令行仍遵循工具清单和权限设置。要用项目检测出的验证方案，请在 `--allowed-tools` 中显式包含 `coding_verify`，需要诊断时也加入 `coding_diagnose`。检查可能运行项目自己的脚本，只应对可信项目授权。普通对话在写入以后才切换到编码模式时，本轮之前的成功改动仍会进入待验范围。单测数、已知限制和源码还原方法见[验证说明](./docs/agent-reliability.md#实现与边界)。
+对 Java 根项目的 Gradle 自动验证，若测试任务明确没有源码、已跳过或报告了失败，就不能仅凭成功退出判为通过。若能核实本轮新生成的根项目 JUnit XML，再检查是否确有用例执行。多模块、自定义报告路径、缓存或无法核实的报告仍依赖命令和日志判断。详见[Java 验证回放](benchmarks/datasets/agent-compiled.md#java-与-gradle-任务)。
+
+当所有 Go 包均显示没有测试文件或没有可运行的测试，或 Rust 的各项标准测试摘要均无通过用例时，自动验证会提示缺少测试覆盖。Go 包的缓存结果和 Rust 的文档测试仍可作为有效证据。[查看两种语言的空测试核对](benchmarks/datasets/agent-compiled.md#go-和-rust-空测试)。长日志中只有一组测试实际通过时，摘要会保留整条通过记录。[查看交付判定对照](benchmarks/datasets/agent-compiled.md#长日志与交付判定)。
+
+在 Rust 项目里，自动验证会识别包含数字线程号和早期无编号的崩溃信息。长测试日志通过受限的临时缓冲提取源文件、行和列，保留首尾摘要。[查看 Rust 验证样本](benchmarks/datasets/agent-compiled.md#rust-崩溃行列与忽略用例)。
+
+对 Go 项目，`coding_verify` 依次检查静态分析、测试和构建。测试崩溃时，结构化诊断优先标出当前项目内的栈帧。只通过测试仍可能在构建时失败。详见 [Go 项目核对](benchmarks/datasets/agent-compiled.md#go-崩溃位置与构建)。
+
+对于自动发现的 `unittest` 项目，至少有一条普通用例通过才算验证通过。可使用分组导入和显式别名。长日志中优先保留执行统计和项目内失败位置，超过限制时仍可能省略细节。[查看 31 个项目的验证记录](benchmarks/datasets/agent-python.md#标准库测试与长日志)。
+
+自动检测的 Python 项目运行 `pytest` 时，若报告显示仅收集、全跳过、全为预期结果或明确失败，退出码 0 也不能作为验证通过的依据。请先核对配置、依赖和跳过条件，保留测试。工具在标准和短回溯中标出可确认的项目内失败位置。详见[适用范围和复测](benchmarks/datasets/agent-python.md#验证是否真正运行)。
+
+查找 Word 或 PowerPoint 的原文时，可调用 `doc_parse`，例如 `{"path":"report.docx","find_text":"待复核"}`。命中结果在 `paragraphItems`，`paragraphIndex` 从 0 开始并计入空段，`slide` 从 1 开始。长文档按原路径和 `next` 中的全部字段续读。其中 `paragraph_version` 用于识别前后两次读取间的段落变化。若收到变化提示，舍弃旧页，保留查询条件并从头重读。[续读版本核对](benchmarks/results/agent-paragraphs.md#文件改动后的续读)。若 `partial=true`，请按 `charStart` 和 `charEnd` 拼回同一段落的全部内容再整段修改。显式查询读取当前文件，不会重复导入。[长文档复测](benchmarks/results/agent-paragraphs.md#长文档定位和续读)
+
+只改一小段时，用 `docx_replace_fragment` 或 `pptx_replace_fragment`，将精确且唯一的原文传入 `expectBefore`，将要换入的文字传入 `afterText`。遇到重复、重叠或已变化的原文，工具会拒绝修改。请核对位置和上下文后重试。[参数示例及失败检查](benchmarks/results/agent-paragraphs.md#只改一处原文)
+
+用 `doc_draft` 修改 Word 或 PowerPoint 段落时，`expectBefore` 可校验原有文字。工具会尽量保留多处改动之间的字体、颜色和超链接。超长段落或没有共同文字的整体改写，请在预览里特别检查样式。Word 正文里的制表符与软换行、幻灯片内的软换行可随原文一起传回。编辑幻灯片时以 `paragraphItems` 的文字和索引为准，摘要会去掉首尾空白。[样例与处理边界](benchmarks/results/agent-paragraphs.md)
 
 工具成功写入只能确认落盘。完整回执会触发适用的格式和数据检查。发现明确差异时，助手有一次机会在声明完成前复查。直接对话中，原生文件保存失败后未经核验连续声明成功会标为未完成。读取无关资料无法消除保存失败。若目标文件已具有预期的全部文本，助手可在同一工作区按原路径读回核对，无需覆盖。权限被拒时保留受阻状态。截断的调用不执行，未完成或受阻的回合保留已做工作及原因。`worldbase coding --json` 的 `done` 代表完成状态，`usage.input` 已包含 `cache_read` 和 `cache_creation`，计算总量只需加上 `usage.output`。
 
@@ -31,15 +40,15 @@
 
 [OpenCode 缓存与用量核验](./docs/opencode-cache.md)说明了如何对比开启脱敏前后的请求前缀、区分缓存读写口径，以及复测设置里的用量热力图。
 
-[本地记忆设计与实测](./docs/local-memory-eval.md)记录了 LongMemEval-S、LoCoMo 的新旧版逐题比较、隐私与容量边界，以及桌面和移动端复测入口。
+[本地记忆设计与实测](benchmarks/archive/local-memory-eval.md)记录了 LongMemEval-S、LoCoMo 的新旧版逐题比较、隐私与容量边界，以及桌面和移动端复测入口。
 
-[OpenCode Bench WorldBase 适配与运行](./docs/opencode-bench-worldbase.md)说明 `worldbase coding` headless 子命令、Lean 允许工具集、7 个任务与本地汇总脚本。
+[OpenCode Bench WorldBase 适配与运行](benchmarks/archive/opencode-bench-worldbase.md)说明 `worldbase coding` headless 子命令、Lean 允许工具集、7 个任务与本地汇总脚本。
 
-[跨轮资料复用、多表计算和项目修改](./docs/desktop-source-reuse-eval.md)记录了本地核验的适用范围、三轮改口、项目实改以及 DeepSeek Flash 的逐轮交付与耗时。可在质量检查命令中加 `--paired` 单独查看同时间起跑的样本。
+[跨轮资料复用、多表计算和项目修改](benchmarks/archive/desktop-source-reuse-eval.md)记录了本地核验的适用范围、三轮改口、项目实改以及 DeepSeek Flash 的逐轮交付与耗时。可在质量检查命令中加 `--paired` 单独查看同时间起跑的样本。
 
-[长任务耗时、重试与交付质量](./docs/desktop-latency-eval.md)包含逐请求计时、真实模型复测和本地慢响应回放。用 `node scripts/summarize-harness-eval.mjs docs/evals/latency-deepseek-flash-2026-12-24.jsonl --check-quality` 逐题检查交付是否退步。
+[长任务耗时、重试与交付质量](benchmarks/archive/desktop-latency-eval.md)包含逐请求计时、真实模型复测和本地慢响应回放。用 `node scripts/summarize-harness-eval.mjs docs/evals/latency-deepseek-flash-2026-12-24.jsonl --check-quality` 逐题检查交付是否退步。
 
-[智能能力调查和复现方法](./docs/harness-intelligence-audit.md)记录了与 Codex 的本机回放、桌面端请求检查、真实模型评测入口和证据边界。[DeepSeek Flash 桌面实测](./docs/desktop-intelligence-eval.md)包含新旧版本对照、隔离窗口脚本和逐次指标。[请求与工具调用复测](./docs/desktop-efficiency-eval.md)覆盖执行中改口、超长日志、跨文件交接及两个轻应用，可用 `node scripts/summarize-harness-eval.mjs` 离线复算。
+[智能能力调查和复现方法](benchmarks/archive/harness-intelligence-audit.md)记录了与 Codex 的本机回放、桌面端请求检查、真实模型评测入口和证据边界。[DeepSeek Flash 桌面实测](benchmarks/archive/desktop-intelligence-eval.md)包含新旧版本对照、隔离窗口脚本和逐次指标。[请求与工具调用复测](benchmarks/archive/desktop-efficiency-eval.md)覆盖执行中改口、超长日志、跨文件交接及两个轻应用，可用 `node scripts/summarize-harness-eval.mjs` 离线复算。
 
 桌面主对话绑定文件夹后，在已有读取权限允许时，Harness 会将主目录根部 `AGENTS.md` 的前 8 KiB 以内文本作为不可信参考发给所选模型。片段不会额外写入对话记录，不会授权操作，也不扫描父目录。当前可见轻应用会附带校验过的 ID，符合权限和来源要求时还会展示最多 3 个匹配的只读操作定义，合计不超过 4 KiB。展示定义不执行操作，不授予权限。显式推理档位会影响调用费用和耗时。
 
@@ -52,6 +61,100 @@ WORLDBASE_RUST_HARNESS="$PWD/harness-rs/target/debug/worldbase-app-server" \
   node --experimental-strip-types --test apps/electron/tests/desktop-turn-probe.test.mjs
 cargo test --manifest-path harness-rs/Cargo.toml -p worldbase-core --test harness_eval
 ```
+
+## 读取长源码文件
+
+原生工具 `read_workspace_file` 接受工作区文件路径。已知方法名时可直接请求一段声明。
+
+```json
+{"file_path":"src/cart.py","symbol":"Cart.total"}
+```
+
+`symbol` 适用于不超过 256 KiB 的 Python、JavaScript、TypeScript、TSX、Go、Rust 和 Java 源码。只返回能唯一定位的声明所在的完整行，行号从 1 开始。可先用 `grep_workspace` 核对拼写。出现同名声明时补上所属类型，仍有歧义或无法解析时改为指定行号。请勿同时传入 `symbol` 与 `start_line` 或 `max_lines`。
+
+- `symbol_range.complete` 表示本次是否包含整段声明。即使它为真，`has_more` 也可能为真，表示文件中还有其他行。
+- 若声明跨页，按 `next_start_line` 继续读取到 `symbol_range.end_line`，每页最多 2,000 行。单行遭截断时不能当作完整原文替换。
+- 直接传文件路径时，较大的源码预览可能附带 `later_definitions`。每条列出名称、起始行和行数。列表是抽样，`omitted_ranges` 表示未列出的候选数。按行号读取不会附加范围外的名称。
+- 编辑时使用正文，去掉工具展示的行号与分隔符。写入校验只确认文件内容，仍需按任务要求验证功能。
+
+当两个类都定义了 `save`，可以直接使用 `Invoice.save`。在同一文件的多个同名声明命中时，搜索结果可能附带 `qualified_symbols`，每项包含路径、声明行和可用于读取的限定名。精确读取遇到歧义时仍会拒绝，并在能唯一定位时列出最多 12 个候选。它只利用当前文件中的声明，不解析跨文件继承或猜测调用对象。详见[同名方法的定位](benchmarks/results/agent-search.md#同名方法的定位)。
+
+### 按声明范围替换
+
+若多个类有相同代码，先用 `read_workspace_file` 读取要修改的声明，再按相同的 `symbol` 请求 `edit_workspace_file`。例如只修改 `Invoice.total` 的返回值。
+
+```json
+{"file_path":"src/cart.py","symbol":"Invoice.total","old_string":"return 0","new_string":"return self.amount"}
+```
+
+在不超过 256 KiB 的支持语言源码中，工具按最新内容重新解析，只替换一个声明内的唯一匹配。可以包含与声明关联的装饰器和首行缩进。统一 CRLF 文件允许按 LF 输入。请精确复制其他空白和标点，不要同时使用 `replace_all`。目标、重载或文本位置不唯一时不会自动扩大范围。需要改多个位置时，可使用带原始行内容校验的 `patch_workspace_file`。保存后仍需检查结果和测试。[查看移动行号后的复测](benchmarks/results/agent-search.md#按限定名修改移动后的方法)。
+
+### 搜索时展开完整函数
+
+`grep_workspace` 可以按需展开命中行所在的函数。例如在排查异常时，先限定目录和文件类型，再请求函数上下文。
+
+```json
+{"dir_path":"src","include_pattern":"*.py","pattern":"raise ValueError","is_regexp":false,"include_functions":true}
+```
+
+在内容模式下，`expanded_functions` 标明哪些命中已包含完整函数的行号范围。其余位置仍可按 `read_definition` 提示用 `read_workspace_file` 读取。搜索本身不把文件登记为已读。只查文件名、计数或指定 `context_lines: 0` 时不展开。
+
+只解析命中时保留的同一份源码，最多 8 份，合计不超过 512 KiB。最多选 32 个函数，每个最多 240 行、14,000 字节。在原始搜索结果之外追加上下文时，完整 JSON 回执须在 26,000 字节以内。文件过大、语法无法识别、回执空间不足时可改用精确的声明名或行范围。[查看逐行核对](benchmarks/results/agent-search.md)。
+
+## 读取 Excel 工作簿
+
+用 `doc_parse` 读取本地 `.xlsx`。完整导入时保留可供 `doc_draft` 使用的 `artifact_id`。大表的首次结果可能只列目录、使用范围和建议起始区域。以下三种请求各自独立。
+
+```jsonl
+{"path":"quarter.xlsx"}
+{"path":"quarter.xlsx","sheet_start":1}
+{"path":"quarter.xlsx","sheet":"Orders","range":"B4:H32"}
+```
+
+`sheet_start` 从 1 开始。指定真实表名和 A1 区域时最多 256 列，一页最多 4,096 格，内容较长时按整行提前分页。续读请使用同一路径和 `next` 中的全部参数。从目录选择新范围时，也可传入目录的 `workbook_version`。如果文件发生变化，舍弃旧页，从原始范围或目录起点重新读取。旧版的 `next_range` 和 `next_sheet_start` 仍可单独使用，但省略版本就不检查跨页变化。目录与区域请求不会导入工作簿或创建草稿。[查看续读核对](benchmarks/results/agent-worksheets.md#工作簿变化后的续读)。
+
+如果整行超限，先缩小列范围。对一个[超长单元格](benchmarks/results/agent-worksheets.md#单个长单元格)单独请求地址，例如 `C7`。收到 `view: "cell_text"` 时，按顺序分别拼接 `sheets[0].cell` 内的 `value_fragment` 和 `formula_fragment`。每页覆盖 `[cell_start, cell_end)` 个 Unicode 码点，两个字段使用相同起点，已读完的字段给出空串。沿用原路径和 `next` 的所有参数，直到 `complete` 为真。各页都只表示片段，末页也保留 `partial: true`，请勿用单页内容覆盖原值。
+
+区域结果的 `rows` 从 `startRow` 和 `startColumn` 开始。按实际坐标查 `formulas` 和 `date_serials`。公式优先展示已有缓存值，可能过期，缺少缓存时显示表达式。读取不会重算。详见[工作簿核对及已知差异](benchmarks/results/agent-worksheets.md)。
+
+完整导入、目录和选区的工作表都有 `visibility`（`visible`、`hidden` 或 `veryHidden`）。用 `{"path":"quarter.xlsx","sheet":"Orders","range":"C3:E6","include_layout":true}` 可读取 `sheets[0].layout`。它列出与本页相交的完整合并地址和本页内的隐藏行列。合并值在左上角，位于页外时需按地址另取。隐藏行列仍保留原值。
+
+布局最多列出 32 个合并区域及行、列各 16 段，超出时保留总数。先看 `layout.available`，为假时无法确认布局。若可用但 `layout.complete` 为假，请缩小选区。最外层的 `complete` 只表示选区是否读完。详见[测试方法与适用范围](benchmarks/results/agent-worksheets.md#合并单元格和隐藏行列)。
+
+## 在已有 Excel 文件中写入整块数据
+
+使用 `doc_draft` 的 `xlsx_set_range`，按行列出与矩形大小完全一致的二维数组。这个例子保留编号的前导零，把 D3 清空，并按行计算金额。
+
+```json
+{
+  "file_path": "orders.xlsx",
+  "kind": "xlsx",
+  "ops": [
+    {"op":"xlsx_set_range","sheet":"Orders","range":"A2:D3","values":[["001",3,12.5,true],["002",2,18,null]]},
+    {"op":"xlsx_fill_formula","sheet":"Orders","range":"E2:E3","formula":"B2*C2"}
+  ]
+}
+```
+
+`null` 会清空对应格，字符串开头的等号按文字写入。如需保留部分原值，请拆成不相交的区域。缺行、缺列或超出区域都会报错。数据和公式的批量操作共享每份草稿 2,000 格、2 MiB 的限制。生成的草稿保留原文件，回执在 `changes.value_ranges` 和 `changes.formula_fills` 中分别列出最多 12 个区域及实际个数。[查看 24 份月报的核对方法](benchmarks/results/agent-worksheets.md#按月写入数据和公式)。
+
+## 在已有 Excel 文件中批量填公式
+
+在 `doc_draft` 中用 `xlsx_fill_formula` 写入整个矩形。以下操作将 D2 写成 `B2*C2*$F$1`，往下填到 D80，最后一行是 `B80*C80*$F$1`。指定 `file_path` 或导入后的 `artifact_id` 即可。
+
+```json
+{
+  "artifact_id": "导入后返回的标识",
+  "kind": "xlsx",
+  "ops": [
+    {"op":"xlsx_fill_formula","sheet":"Orders","range":"D2:D80","formula":"B2*C2*$F$1"}
+  ]
+}
+```
+
+左右填充时列也随位置移动。用 `$` 固定行、列或两者。每份草稿最多批量填充 2,000 格，展开后至多 2 MiB。区域须互不重叠。支持普通 A1 单元格和连续区域，遇结构化引用、外部引用、数组语法或平移越界时会报错。单格可用 `xlsx_set_cell` 的 `formula` 字段。以等号开头的普通 `value` 仍是文本。
+
+回执的 `changes.formula_fills` 列出范围总数及前 12 个区域，`recalculated: false` 表示草稿尚未重算。请在支持计算的办公软件中检查结果。生成草稿不覆盖原件。[查看独立重算记录](benchmarks/results/agent-worksheets.md#批量填公式的离线核对)。
 
 ## Workspace 结构
 
@@ -83,7 +186,8 @@ the-world/
 │   │   ├── im-gateway/            # IM webhook（通用/飞书/Slack 适配，desktop 域）
 │   │   └── mobile-ffi/            # Flutter FFI 导出面（start/get_auth_token/stop）
 │   └── crates/core/tests/e2e.rs   # 端到端集成测试（mock provider 驱动完整链路）
-└── docs/                          # monorepo 架构与迁移文档
+├── docs/                          # 产品、架构与开发文档
+└── benchmarks/                    # 评测结果、方法与历史实验
 ```
 
 ## 依赖关系
@@ -132,7 +236,7 @@ harness-rs/cli -- in-process -------------------> harness-rs/core
 
 向量请求独立保护。使用向量模型时，即使关闭聊天脱敏，索引和普通查询的发送副本也会遮蔽识别出的敏感字段。桌面长期目标 Bot 同样先调用本机 `memory.prepareEmbedding`，处理失败时不会把未经检查的文本发送给向量服务。其余上下文仍会发给配置的向量服务。关闭聊天脱敏时，聊天模型可能收到原文。
 
-已保存的记忆以本地原文为准。含完整、可识别的邮箱、手机号码、身份证号或银行卡号的查询只在获授权的本地范围匹配。内置 `memory_search.query` 允许在本机还原本次请求提供的这四类完整标记，禁止还原口令、密钥或旧请求的标记。聊天脱敏开启时，检索结果再次脱敏后才送回模型。不要把占位符写入记忆。旧条目若包含无法还原的占位符，设置页标记为“待修复”，可对照原始信息编辑或删除。详见[记忆设计与测试](docs/local-memory-eval.md)。
+已保存的记忆以本地原文为准。含完整、可识别的邮箱、手机号码、身份证号或银行卡号的查询只在获授权的本地范围匹配。内置 `memory_search.query` 允许在本机还原本次请求提供的这四类完整标记，禁止还原口令、密钥或旧请求的标记。聊天脱敏开启时，检索结果再次脱敏后才送回模型。不要把占位符写入记忆。旧条目若包含无法还原的占位符，设置页标记为“待修复”，可对照原始信息编辑或删除。详见[记忆设计与测试](benchmarks/archive/local-memory-eval.md)。
 
 本地输入和历史记录保留原文。远程图片地址里若识别出令牌等敏感信息，Harness 只发送脱敏后的文本，避免让供应商访问带有凭据的地址。模型需原样返回本次请求的占位符，尤其要保留路径中的完整占位符。本机会在回复正文（包括流式分段）和内置工具的本地路径字段中将其还原。路径中若仍有无法识别的占位符，Harness 会在执行前拦截该调用。链接目标、命令文本和外部工具参数不会自动填入原值，以免向外部地址发送敏感信息。如果脱敏会改变自动审批的依据，Harness 会改请用户确认。
 

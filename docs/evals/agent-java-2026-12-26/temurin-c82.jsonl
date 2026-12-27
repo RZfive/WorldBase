@@ -1,0 +1,6 @@
+{"name":"mazy-mice","mode":"starter","tests":13,"skipped":12,"failures":1,"errors":0,"codes":[0,1],"task":"FAILED","accepted":false,"diagnostic":false,"size":"bounded"}
+{"name":"mazy-mice","mode":"reference","tests":13,"skipped":12,"failures":0,"errors":0,"codes":[0,0,0],"task":"ran","accepted":true,"diagnostic":false,"size":"bounded"}
+{"name":"mazy-mice","mode":"absent","tests":0,"skipped":0,"failures":0,"errors":0,"codes":[0,0],"task":"NO-SOURCE","accepted":false,"diagnostic":true,"size":"bounded"}
+{"name":"mazy-mice","mode":"disabled","tests":0,"skipped":0,"failures":0,"errors":0,"codes":[0,0],"task":"SKIPPED","accepted":false,"diagnostic":true,"size":"bounded"}
+{"name":"mazy-mice","mode":"lenient","tests":13,"skipped":12,"failures":1,"errors":0,"codes":[0,0],"task":"ran","accepted":false,"diagnostic":true,"size":"bounded"}
+{"name":"mazy-mice","mode":"expanded","tests":13,"skipped":0,"failures":0,"errors":0,"codes":[0,0,0],"task":"ran","accepted":true,"diagnostic":false,"size":"bounded"}

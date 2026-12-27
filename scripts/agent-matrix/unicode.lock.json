@@ -1,0 +1,26 @@
+[
+  {
+    "name": "grapheme",
+    "path": "auxiliary/GraphemeBreakTest.txt",
+    "rows": 1093,
+    "sha256": "ee2b9354d270ac061b29f09662cafea06341d77e704b8cc6bd72aaeeda363cb5"
+  },
+  {
+    "name": "normalize",
+    "path": "NormalizationTest.txt",
+    "rows": 19965,
+    "sha256": "d811971453e7075e1ad56fb1b301eece5aa80757b81f6156e74a1bfb3ae5ceb1"
+  },
+  {
+    "name": "word",
+    "path": "auxiliary/WordBreakTest.txt",
+    "rows": 1826,
+    "sha256": "ad985d5721f3fa6b45495663dfe44180f2f68976100dee0ea7451ef1a8f838e8"
+  },
+  {
+    "name": "sentence",
+    "path": "auxiliary/SentenceBreakTest.txt",
+    "rows": 512,
+    "sha256": "0aef84034ee1789eb71021454fac384e83080b05922272d63cf297f4bf08150e"
+  }
+]

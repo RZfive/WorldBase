@@ -324,7 +324,10 @@ fn project_checks(report: &Value) -> impl Iterator<Item = (ProjectCheck, bool)> 
                     .map(str::to_owned),
                 kind: item["kind"].as_str()?.to_owned(),
             };
-            let ok = item["exitCode"] == 0 && item["cancelled"] != true && item["timedOut"] != true;
+            let ok = item["exitCode"] == 0
+                && item["passed"] != false
+                && item["cancelled"] != true
+                && item["timedOut"] != true;
             Some((check, ok))
         })
 }
@@ -604,6 +607,18 @@ impl CommandCheck {
 mod tests {
     use super::*;
     use worldbase_coding::{CodingPolicy, CodingStopReason};
+
+    #[test]
+    fn an_explicitly_failed_project_check_stays_failed_even_at_exit_zero() {
+        let receipt = json!({"outcomes":[
+            {"kind":"test","exitCode":0,"passed":false},
+            {"kind":"test","exitCode":0,"passed":true},
+            {"kind":"test","exitCode":0},
+            {"kind":"test","exitCode":1,"passed":true}
+        ]});
+        let results: Vec<_> = project_checks(&receipt).map(|(_, ok)| ok).collect();
+        assert_eq!(results, [false, true, true, false]);
+    }
 
     #[test]
     fn candidate_checks_do_not_infer_missing_or_truncated_readbacks() {
@@ -1272,6 +1287,60 @@ mod tests {
                 assert_eq!(state.repair_round, 1);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn multi_folder_checks_use_the_complete_receipt_before_publishing() {
+        let skip = "?   \texample.org/empty\t[no test files]\n".repeat(45);
+        for ran in [true, false] {
+            let mut outcomes = Vec::new();
+            let mut folders = Vec::new();
+            for i in 0..12 {
+                let active = if ran || i != 7 {
+                    "ok  \texample.org/api\t0.013s\n"
+                } else {
+                    ""
+                };
+                let folder = format!("repo-{i}");
+                let passed = !active.is_empty();
+                folders.push(json!({"workspaceRoot":folder,"passed":passed}));
+                outcomes.push(json!({"kind":"test","program":"go","args":["test","./..."],
+                    "required":true,"passed":passed,"workspaceRoot":folder,"exitCode":0,
+                    "stdout":format!("{skip}{active}{skip}")}));
+            }
+            let mut call = operation(
+                "coding_verify",
+                json!({"passed":ran,"outcomes":outcomes,
+                "workspaces":folders,"diagnostics":[]}),
+            );
+            assert!(call.content.len() > TOOL_RESULT_INLINE_THRESHOLD_CHARS);
+            let mut state = dirty();
+            apply_coding_tool_outcome(&mut state, "coding_verify", &json!({}), &call, &mut vec![]);
+            assert_eq!(state.can_finish(), ran);
+            call.bound_verification(None).await;
+            assert!(call.content.chars().count() <= TOOL_RESULT_INLINE_THRESHOLD_CHARS);
+            let shown: Value = serde_json::from_str(&call.content).unwrap();
+            assert_eq!(shown["outputTruncated"], true);
+            assert_eq!(shown["outcomes"].as_array().unwrap().len(), 12);
+            assert_eq!(shown["outcomes"][7]["passed"], ran);
+            assert_eq!(shown["passed"], ran);
+            assert_eq!(state.can_finish(), ran);
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_or_unused_verification_calls_still_have_a_bounded_message() {
+        for error in [false, true] {
+            let mut call = operation("coding_verify", json!({"unparseable":"消息".repeat(25000)}));
+            call.is_error = error;
+            call.bound_verification(None).await;
+            assert!(call.content.chars().count() <= TOOL_RESULT_INLINE_THRESHOLD_CHARS);
+            assert_eq!(call.is_error, error);
+        }
+        let mut other = operation("another_tool", json!({"data":"x".repeat(40000)}));
+        let before = other.content.clone();
+        other.bound_verification(None).await;
+        assert_eq!(other.content, before);
     }
 
     #[tokio::test]

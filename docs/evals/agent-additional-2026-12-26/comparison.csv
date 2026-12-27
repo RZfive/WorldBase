@@ -1,0 +1,14 @@
+agent,coding,office,book_files,passed,excluding_rest_api,requests,input,cached,output,tokens,misses
+worldbase,5,5,15,10,10,41,177053,99840,46998,224051,js-rest-api|book-177-6
+pi,6,6,18,12,11,38,130997,82944,24237,155234,
+opencode,5,6,18,11,11,49,208519,144896,33303,241822,js-rest-api
+zcode,6,6,18,12,11,40,275359,189952,64389,339748,
+codex,5,6,18,11,11,42,496034,403456,50172,546206,js-rest-api
+gemini,4,6,18,10,10,41,354172,240384,39793,393965,js-rest-api|js-tournament
+kilo,5,6,18,11,11,52,326373,242944,29527,355900,js-rest-api
+qwen,5,6,18,11,11,37,234727,159232,37604,272331,js-rest-api
+kimi,6,6,18,12,11,42,359021,243840,79580,438601,
+goose,6,5,17,11,10,59,195436,124672,41861,237297,book-413-15
+cline,5,5,15,10,10,48,,,,,js-rest-api|book-444-27
+crush,3,5,15,8,8,50,,,,,js-rest-api|book-444-27|js-rectangles|js-zipper
+aider,4,6,18,10,10,20,28206,6656,50950,79156,js-rest-api|js-tournament

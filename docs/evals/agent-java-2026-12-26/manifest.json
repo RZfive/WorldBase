@@ -1,0 +1,40 @@
+{
+  "protocol": "Run 47 Java projects in six modes per build. JUnit XML and Gradle status independent. No model.",
+  "archive": "331eb06fddbbc145e4a800b34c5afc2209b3664ce9a3267604fd9550b60bc68f",
+  "reference": "JetBrains 21.0.9+-14649483-b1163.86. Gradle 8.14 with JUnit Platform Console 1.10.0. macOS arm64.",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "gradle-check.mjs": "2fa5388caddcbae2ce1cd953c95f33ab8d5fb5ecdf986a46511b3abb8004af9b",
+    "gradle_checks.py": "7a118848f1ec5554d0c21bb9d0e00b40b8ed8a7d5b5d375b22504237ea5d70f2",
+    "gradle.lock.json": "21df341c851a671a0b3d064c5ee43bb345541251fe8488ecafd35ea4dc2108c1",
+    "compiled-cli.mjs": "1461502c9382c8b6e7aa0afa20a1f186bad52adb365bc2300fcb15852491b6a1",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb"
+  },
+  "records": {
+    "c78": "75f837e3e81ed81c3e8f29fe95e37a3d47851a6801dae7c8a6aedbf7f730e95f",
+    "c79": "5cb83f08e9f069ed3f5a5c6aa4124b01ce8093aa70a53574ef3927981547b7a7",
+    "c82": "1421910fc65fafc04f3aef8d72d8626b18fb95debe48185c221962cdf607206d"
+  },
+  "binaries": {
+    "c78": "ba49c5b23be1000641701eb2c63796249890785523ff637e4dd3f8daba6d4b02",
+    "c79": "0f767ec8148c6a2108797f63d4c0854af4e523fc78aad5083fbe2b3df66b9a93",
+    "c82": "b3585fa877a5a9d6cf1b2d33d4da7051afb9837029884cf6895c8b407b52a382"
+  },
+  "jbrRelease": "97133943ab93acbd4fa6fc4ed6b5b7a468dff77d3a3f32f4cc03b79d2d2958ae",
+  "gradleCore": "36ee23fbf4082131bbf8758603a7a2019be60f47bc033b283447e107c578427d",
+  "temurin": {
+    "project": "mazy-mice",
+    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.9%2B10/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.9_10.tar.gz",
+    "sha256": "55a40abeb0e174fdc70f769b34b50b70c3967e0b12a643e6a3e23f9a582aac16",
+    "records": {
+      "c78": "a09d3ede6d044fb9d49a282a4f335aa8f077cb38ab2d2851ff9e7e8ec4183409",
+      "c79": "658fb202a2351cd61f6a06aa6292c55bc66c56f9c058a7816e2b24d51794023b",
+      "c82": "658fb202a2351cd61f6a06aa6292c55bc66c56f9c058a7816e2b24d51794023b"
+    }
+  }
+}

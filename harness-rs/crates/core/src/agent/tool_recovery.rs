@@ -22,6 +22,9 @@ enum Advice {
     Address,
     Access,
     UnknownTool,
+    DraftTarget,
+    DraftConflict,
+    SheetOperation,
     Failure,
     Reuse,
 }
@@ -57,6 +60,20 @@ fn failure_advice(input: &Value, result: &RunToolExecution) -> Option<Advice> {
     .any(|marker| error.contains(marker))
     {
         return Some(Advice::Access);
+    }
+    if name == "doc_draft" {
+        if error.starts_with("draftConflict:") || error.starts_with("draftSourceChanged:") {
+            return Some(Advice::DraftConflict);
+        }
+        if error.starts_with("invalid document artifact id")
+            || error.starts_with("文档不存在:")
+            || error.starts_with("doc_draft 需要 artifact_id")
+        {
+            return Some(Advice::DraftTarget);
+        }
+        if input["kind"] == "xlsx" && error.starts_with("ops[") {
+            return Some(Advice::SheetOperation);
+        }
     }
     if matches!(name, "web_fetch" | "fetch_webpage") || input["url"].is_string() {
         return Some(Advice::Address);
@@ -190,6 +207,10 @@ impl ToolRecovery {
             }
             Advice::Address => text.push_str("Keep successful pages. Check failed URLs against the original link or a verified public source. For public pages use an available browser fallback when suggested. Never bypass a policy block. "),
             Advice::Access => text.push_str("Leave the denied operation alone. Continue independent work using already authorized information. "),
+            Advice::DraftConflict => text.push_str("Preserve the pending draft and source. Stop editing this file until the user has reviewed the conflict. Report what remains unresolved. "),
+            Advice::DraftTarget if tools.has("doc_draft") => text.push_str("For doc_draft use only the original document's exact artifact_id from a successful read or its verified file_path. A sheet ID, version or preview path is not a document ID. Never guess a target. "),
+            Advice::SheetOperation if tools.has("doc_draft") => text.push_str("Check the failing ops entry against the doc_draft schema. Use xlsx_set_range for a rectangular values matrix. For formulas use xlsx_set_cell with sheet, address and formula, or xlsx_fill_formula with sheet, range and one top-left formula. Include all intended edits together. "),
+            Advice::DraftTarget | Advice::SheetOperation => text.push_str("The draft failed. Check the available document tools and report any unresolved edits. "),
             Advice::UnknownTool if tools.has("search_tools") => text.push_str("Use search_tools to discover an available capability and check its schema. "),
             Advice::UnknownTool | Advice::Failure => text.push_str("Check the diagnostic and available tool schemas. Resolve the cause or choose a different supported operation. "),
             Advice::Reuse => text.push_str("Reuse the unchanged result. Continue with the next missing step or answer from the evidence. Do not repeat side effects. "),

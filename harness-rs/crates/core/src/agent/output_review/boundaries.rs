@@ -11,9 +11,13 @@ pub(super) fn note(source: &str) -> Option<String> {
     }
     let signs = sign_syntax(source);
     let bounds = integer_probes(source);
-    match (signs, bounds) {
+    let lexical = match (signs, bounds) {
         (Some(a), Some(b)) => Some(format!("{a} {b}")),
         (a, b) => a.or(b).or_else(|| maps::note(source)),
+    };
+    match (lexical, super::error_examples::hint(source)) {
+        (Some(a), Some(b)) => Some(format!("{a} {b}")),
+        (a, b) => a.or(b),
     }
 }
 
@@ -33,8 +37,10 @@ pub(in super::super) fn signed_lines(source: &str) -> Option<(usize, usize)> {
     static SIGN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i:\b(?:signed (?:decimal )?(?:integers?|numbers?|values?)|",
+            r"(?:may|can) (?:start|begin) with (?:a |an )?(?:leading )?minus sign|",
+            r"(?:an )?optional (?:leading )?minus sign (?:followed by|precedes|before)|",
             r"negative (?:integers?|numbers?|values?) (?:are )?(?:valid|supported|allowed|accepted))\b)",
-            r"|有符号(?:的)?(?:十进制)?(?:整数|数字|数值)|(?:允许|接受|支持)负(?:整数|数)"
+            r"|有符号(?:的)?(?:十进制)?(?:整数|数字|数值)|(?:允许|接受|支持)(?:正)?负(?:整数|数)"
         )).unwrap()
     });
     static DIGITS: LazyLock<Regex> = LazyLock::new(|| {
@@ -46,8 +52,13 @@ pub(in super::super) fn signed_lines(source: &str) -> Option<(usize, usize)> {
     static EXCLUDE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i:\b(?:unsigned|non[- ]?negative|positive only|positive integers only|",
+            r"(?:no|without|reject|(?:not|never) (?:use|allow|accept|permit|include)) ",
+            r"(?:an? )?(?:optional )?(?:leading )?minus sign|",
+            r"(?:signed|negative) (?:integers?|numbers?|values?) (?:are )?(?:not|never) ",
+            r"(?:allowed|accepted|permitted|supported|valid)|",
             r"no negative|no sign|without a sign|reject negative|(?:not|never) signed)\b)",
-            r"|无符号|非负|不允许负|不支持负|不接受负|仅限正|不能为负"
+            r"|无符号|非负|(?:不再?|未|禁止)(?:允许|支持|接受)(?:正)?负|仅限正|不能为负",
+            r"|(?:禁止|不得)(?:使用|输入)?(?:有符号|负整数|负数|负号)"
         ))
         .unwrap()
     });
@@ -105,6 +116,29 @@ fn integer_probes(source: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_sign_rules_in_prose_keep_exclusions() {
+        for text in [
+            "金额调整值允许正负整数，负号后必须跟至少一位十进制数字。",
+            "Balance changes may start with a minus sign followed by decimal digits.",
+            "An optional minus sign precedes the ASCII digits.",
+        ] {
+            assert_eq!(signed_lines(text), Some((1, 1)));
+        }
+        for text in [
+            "不允许正负整数，十进制数字",
+            "不再接受负整数，请使用十进制数字。",
+            "旧数据允许负数。现在禁止输入负数，仅接受十进制数字。",
+            "Signed integers are not permitted. Use decimal digits only.",
+            "Do not use an optional minus sign before ASCII digits.",
+            "不支持正负数，十进制数字",
+            "No optional minus sign before ASCII digits.",
+            "A minus sign separates decimal digits.",
+        ] {
+            assert_eq!(signed_lines(text), None);
+        }
+    }
 
     #[test]
     fn compare_lexical_rules_and_values_without_copying_prose() {

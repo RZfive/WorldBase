@@ -9,10 +9,13 @@ pub mod patterns;
 pub use patterns::{matching_pattern, ErrorCategory, ErrorPattern};
 
 mod go;
+mod go_panic;
 mod java;
 mod javascript;
+mod pytest;
 mod python;
 mod rust;
+mod unittest;
 
 use crate::model::{CommandOutcome, Diagnostic, DiagnosticSeverity};
 use regex::Regex;
@@ -37,9 +40,102 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// ESLint line gets high confidence, test headers get medium confidence, and
 /// unrecognized failures retain their raw output at low confidence.
 pub fn normalize_outcome(outcome: &CommandOutcome) -> Vec<Diagnostic> {
+    normalize_project_outcome(outcome, std::path::Path::new(""))
+}
+
+/// Only a known project root permits attributing absolute stack positions.
+pub(crate) fn normalize_project_outcome(
+    outcome: &CommandOutcome,
+    root: &std::path::Path,
+) -> Vec<Diagnostic> {
+    let missing = crate::verification::test_rejection(outcome);
     let mut diagnostics = Vec::new();
-    parse_stream(&outcome.stdout, &mut diagnostics);
-    parse_stream(&outcome.stderr, &mut diagnostics);
+    if let Some((code, message)) = missing {
+        diagnostics.push(Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            message: message.into(),
+            code: Some(code.into()),
+            file: None,
+            line: None,
+            column: None,
+            confidence: STRUCTURED_CONFIDENCE,
+            raw: None,
+        });
+        // A Gradle build with ignored failures can still provide useful stack frames.
+        if code != crate::verification::gradle::FAILURE_CODE {
+            return diagnostics;
+        }
+    }
+    // The foreground verifier can hold more than the normal command preview.
+    // Scan bounded reports once. Do not feed arbitrary megabytes of
+    // test output into all the compiler regexes or the model context.
+    let mut stdout = outcome.stdout.as_str();
+    let excerpt;
+    let stderr = crate::verification::verification_stderr(outcome);
+    if crate::verification::planned_cargo_test(&outcome.command) && stdout.len() > 4096 {
+        if outcome.exit_code.is_some_and(|code| code > 0)
+            && !outcome.timed_out
+            && !outcome.cancelled
+        {
+            diagnostics = rust::test_panics(stdout);
+        }
+        if diagnostics.is_empty() {
+            excerpt = crate::verification::verification_stdout(outcome);
+            stdout = &excerpt;
+        } else {
+            // Avoid duplicating every failed test name and stack position.
+            // Cargo's compiler errors still arrive separately on stderr.
+            stdout = "";
+        }
+    } else if crate::verification::planned_go_test(&outcome.command) {
+        if outcome.exit_code.is_some_and(|code| code > 0)
+            && !outcome.timed_out
+            && !outcome.cancelled
+        {
+            (diagnostics, excerpt) = go_panic::scan(root, stdout);
+            stdout = &excerpt;
+        }
+        // Preserve the normal command preview for compiler diagnostics.
+        // Only the dedicated panic parser scans beyond this limit.
+        if let Some((end, _)) = stdout.char_indices().nth(20_000) {
+            stdout = &stdout[..end];
+        }
+    } else if crate::verification::gradle::planned(&outcome.command) {
+        excerpt = crate::verification::verification_stdout(outcome);
+        stdout = &excerpt;
+    } else if crate::verification::unittest::planned(&outcome.command) {
+        if outcome.exit_code == Some(1) && !outcome.cancelled && !outcome.timed_out {
+            diagnostics = unittest::diagnostics(&outcome.stderr);
+            if !diagnostics.is_empty() {
+                return diagnostics;
+            }
+        }
+        excerpt = crate::verification::verification_stdout(outcome);
+        stdout = &excerpt;
+    } else if crate::verification::pytest::planned(&outcome.command) {
+        if outcome.exit_code == Some(1) && !outcome.cancelled && !outcome.timed_out {
+            diagnostics = pytest::diagnostics(stdout);
+        }
+        if diagnostics.is_empty() {
+            excerpt = crate::verification::verification_stdout(outcome);
+            stdout = &excerpt;
+        } else {
+            stdout = "";
+        }
+    } else if let Some(files) = crate::verification::node_test::files(&outcome.command) {
+        diagnostics = javascript::tap::diagnostics(stdout, files);
+        stdout = if diagnostics.is_empty() {
+            let mut end = stdout.len().min(20_000);
+            while !stdout.is_char_boundary(end) {
+                end -= 1;
+            }
+            &stdout[..end]
+        } else {
+            ""
+        };
+    }
+    parse_stream(stdout, &mut diagnostics);
+    parse_stream(&stderr, &mut diagnostics);
 
     if diagnostics.is_empty() && !outcome.succeeded() {
         if let Some(diagnostic) = fallback_diagnostic(outcome) {
@@ -322,6 +418,11 @@ fn parse_stream(stream: &str, diagnostics: &mut Vec<Diagnostic>) {
         diagnostics.extend(java::flush_if_boundary(&mut java_state, text, raw));
         diagnostics.extend(rust::flush_if_boundary(&mut rust_state, text, raw));
 
+        if let Some(failure) = javascript::tap::block(text, raw, &mut lines) {
+            javascript = javascript::Parser::default();
+            diagnostics.extend(failure);
+            continue;
+        }
         if let Some(diagnostic) = parse_typescript(text, raw) {
             diagnostics.push(diagnostic);
             continue;
@@ -519,7 +620,9 @@ fn diagnostic_from_captures(
 }
 
 fn fallback_diagnostic(outcome: &CommandOutcome) -> Option<Diagnostic> {
-    let raw = [outcome.stdout.as_str(), outcome.stderr.as_str()]
+    let stdout = crate::verification::verification_stdout(outcome);
+    let stderr = crate::verification::verification_stderr(outcome);
+    let raw = [stdout.as_ref(), stderr.as_ref()]
         .into_iter()
         .filter(|stream| !stream.trim().is_empty())
         .collect::<Vec<_>>()
@@ -560,7 +663,7 @@ fn parse_severity(value: &str) -> DiagnosticSeverity {
     }
 }
 
-fn strip_ansi(text: &str) -> Cow<'_, str> {
+pub(crate) fn strip_ansi(text: &str) -> Cow<'_, str> {
     static ANSI_ESCAPE: OnceLock<Regex> = OnceLock::new();
     let ansi_escape = ANSI_ESCAPE
         .get_or_init(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("valid ANSI escape regex"));

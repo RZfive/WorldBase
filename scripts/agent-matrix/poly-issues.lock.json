@@ -1,0 +1,117 @@
+{
+  "seed": "wb-projects-v1:",
+  "runtime": {
+    "go": "71c4991041d8e44975c882e4f72005719c958013d3340dc665a3808b72ddf702",
+    "clang++": "47329d4bda4a5d8b231eafd906eb54d319e430157cd435bd89b7809cdbba70af",
+    "ld": "3db20114ada65fb60ef3be5e40ed53d76c8bd6d3cf58a9ac00abfcdaccdb0e10",
+    "java": "c34e931bdf01480983c9d16f5249a09479799322dad4de2b4b5d183e914e210e",
+    "javac": "250cf94d5922eeaae4d15689b0f2bcb42b09cb42db50b7eaa5d16767265d3199",
+    "javaRelease": "dbdc854635cdf3709fd0509d7a6d63df200ac282e8e44d1080a10de7271ecb59",
+    "junit": "8192d377bdb53969273ca3805af0eef3b864690f7818300c0d39ac7758da39a0"
+  },
+  "cases": {
+    "google__gson-2134": {
+      "repo": "google/gson",
+      "base": "96ab171eb48dcea94fd9b8f425f65c531e6c3aad",
+      "data": "ebb57a7477319f08bfcf1c12cca7728539972303d0f9bb6456ec4e02e3b596be",
+      "archive": "1dfb6ee7665c98b631f3266a724975c36e3c32c28cc8c4cd20197a29db9f8b4d",
+      "fixed": 2,
+      "prior": 1,
+      "tests": 3,
+      "names": "a0ed733c35c9ca4e5b09f608a7be4305039c630ccc194320f5abf2a4aed25571"
+    },
+    "google__gson-2061": {
+      "repo": "google/gson",
+      "base": "be0a1f4ff74bcd01580887cc9f3ec592d773f24c",
+      "data": "ba02e45c53e8ff37ec4a05ccc21255acff352b881f1deffa1adb4f1ffd4e28a6",
+      "archive": "a84d690eb2e5a27f1bb12fec3e8e42f1f331baa73c70c8ccc9cd3d3a27d1f0eb",
+      "fixed": 2,
+      "prior": 4,
+      "tests": 6,
+      "names": "6aece70eab2dbac474ea715a3508124d3aac304a06a376c7ca419a8bc008e745"
+    },
+    "google__gson-1100": {
+      "repo": "google/gson",
+      "base": "f0aa1118e9ef66ed324f9a63cdfb551cb4e9eca5",
+      "data": "883a59de52e1e3d7ac0a95b17f8c08bd909f8bfccdbfc7c2b8fa5b3e1b5d9514",
+      "archive": "3a09340b48e40dc7eaf0e9ac32354a7839a12b6db2bad731df24164ac21162f8",
+      "fixed": 1,
+      "prior": 2,
+      "tests": 3,
+      "names": "26976394f125992403273fdec3560ea5a746254fe5a64614b6a9dd1d9ad63129"
+    },
+    "fmtlib__fmt-3729": {
+      "repo": "fmtlib/fmt",
+      "base": "5cfd28d476c6859617878f951931b8ce7d36b9df",
+      "data": "72e4a0b7b41db58c44bc09c17bbd7670e08e612d44fd3db33fd2e51f8acc06cc",
+      "archive": "e15cac38b42b4c6800a03b9a21fc3c461fb631cc312e60b04b96ee441bd7bf92",
+      "fixed": 1,
+      "prior": 12,
+      "tests": 13,
+      "names": "ea728a7607426185e1fdef13a6e6e8349f60c7e76a22bf2e305280de4ac3c79a"
+    },
+    "fmtlib__fmt-1683": {
+      "repo": "fmtlib/fmt",
+      "base": "981b517ccf2d91bf3bf52c518ac43710b57b5e17",
+      "data": "1d05b91e810fb1ab290c26cbf595c6660e1749091c48fe9d523bc47eada621d7",
+      "archive": "db8d813eaca5a19197cff0389ca74fccfa6666e325b77bbbb5d96106c53d6655",
+      "fixed": 1,
+      "prior": 42,
+      "tests": 43,
+      "names": "9caf04e773d601a0aa7568ab0ebfa56f267bfc797fd1013a57e410e5d4a7d59d"
+    },
+    "fmtlib__fmt-3248": {
+      "repo": "fmtlib/fmt",
+      "base": "840ec8569ddb304345f082bb82d733742f431504",
+      "data": "f898b2b8ff59932eefa545d874d62dc932b06f3940f7cd00a4e844d9c39f4ad7",
+      "archive": "69f2abfb7cc3cd463f8de53d223fb6a46aa7397ef90e10e1e77938e462f85416",
+      "fixed": 2,
+      "prior": 115,
+      "tests": 117,
+      "names": "b723df77fc669b9774c1aaba9a456b03df2846a81e52a3459b36143e7df2c372"
+    },
+    "gin-gonic__gin-3820": {
+      "repo": "gin-gonic/gin",
+      "base": "9f598a31aafb92d675f38f1c8371e4ac76f858bf",
+      "data": "8270e9bbe3e8db4666d40e71f5683aaac5d6336f0cb8249343c2370506b37f51",
+      "archive": "968008e38a6ba10e2bd671f1e2627736440677240753120186bf6c14182728ca",
+      "fixed": 1,
+      "prior": 16,
+      "tests": 17,
+      "names": "b5329d475d4ca147a6b3688a52dbedf3a35a278687b40def882cea75e109f8d7"
+    },
+    "gin-gonic__gin-3741": {
+      "repo": "gin-gonic/gin",
+      "base": "c2ba8f19ec19914b73290c53a32de479cd463555",
+      "data": "9eaef9c23357634d4d5bc7bb863a500101da87e36035e8531a7805be4576bd22",
+      "archive": "d57fb7f2a49bb2619301a6fa133b4738e6eca054ef7d8faac893b32298da39cd",
+      "fixed": 1,
+      "prior": 1,
+      "tests": 2,
+      "names": "557fef70a26eed74ce0560b820e1b0db76c5343ced91bbfff9b38197360ffa3b"
+    },
+    "gin-gonic__gin-2121": {
+      "repo": "gin-gonic/gin",
+      "base": "2ee0e963942d91be7944dfcc07dc8c02a4a78566",
+      "data": "cc3717685e030e2826c9888cb2b22a2aac2363f0d9e1bec894c56733297562c8",
+      "archive": "245dbbfb8f14a351a3bf22bafb4e7c00178245f1cd3ec37005569923c76176e2",
+      "fixed": 2,
+      "prior": 1,
+      "tests": 3,
+      "names": "c0c581bdc4c3c3190676a1ce30ee4b20aa3aefe81c6b332eeb24909922c1c026"
+    }
+  },
+  "excluded": {
+    "google__gson-2311": {
+      "repo": "google/gson",
+      "base": "9f26679e7a96f0bb9952c326b2d9f79ef03ea9f5",
+      "data": "de5e1826a94cbce2dc7731fa91bd35b5752a339ce38306949acb2056f1fce7fd",
+      "archive": "59e8da3f5ca0794840b04b72377a9bf2ffdcf55361baef65d937faeeb515fa29",
+      "fixed": 1,
+      "prior": 2,
+      "tests": 3,
+      "names": "a3e7e2e57664438852997edbca92f36e78c56286d981ce17f28c07c8a57ff5c0",
+      "reason": "incomplete-baseline"
+    }
+  }
+}

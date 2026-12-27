@@ -1,0 +1,215 @@
+{
+  "model": "deepseek-v4.1-flash",
+  "build": "c59",
+  "binary": "d164af8510b333ba41d5e941101022328cab509d1d63255567dd3be6d4dceedc",
+  "pi": {
+    "version": "0.74.2",
+    "sha256": [
+      "0e4e408dac67af83dd4431a7780400712da6b9e083f862de568f04ef586c8501"
+    ]
+  },
+  "limits": {
+    "maxOutput": 8192,
+    "budget": 60000,
+    "timeoutMs": 180000,
+    "requests": 10,
+    "attempts": 1
+  },
+  "packs": [
+    {
+      "pack": "public",
+      "tasks": [
+        "repair-bucketsort",
+        "repair-find_first_in_sorted",
+        "repair-find_in_sorted",
+        "repair-flatten",
+        "repair-is_valid_parenthesization",
+        "repair-kheapsort",
+        "repair-kth",
+        "repair-lcs_length",
+        "cell-41978",
+        "cell-49945",
+        "cell-41575",
+        "cell-43406",
+        "cell-59511",
+        "cell-38703",
+        "cell-48745",
+        "cell-59055"
+      ],
+      "repeats": 1,
+      "agents": [
+        "worldbase",
+        "pi"
+      ]
+    },
+    {
+      "pack": "paired",
+      "tasks": [
+        "launcher",
+        "sheet-44389-1",
+        "he-119",
+        "ledger",
+        "routes",
+        "handoff",
+        "he-145",
+        "sheet-48357-1",
+        "he-114",
+        "sheet-47484-2",
+        "he-156",
+        "sheet-54242-3",
+        "sheet-44389-2",
+        "sheet-44389-3",
+        "sheet-47484-1",
+        "sheet-47484-3",
+        "sheet-48357-2",
+        "sheet-54242-1",
+        "sheet-54242-2",
+        "sheet-48357-3-aligned",
+        "mbpp-11",
+        "mbpp-12",
+        "mbpp-14",
+        "mbpp-16",
+        "mbpp-17",
+        "mbpp-18"
+      ],
+      "repeats": 2,
+      "agents": [
+        "worldbase",
+        "pi"
+      ]
+    },
+    {
+      "pack": "transfer",
+      "tasks": [
+        "work-refunds",
+        "work-stock",
+        "work-calendar",
+        "work-renewals",
+        "work-brief",
+        "work-shortlist",
+        "extra-59196",
+        "extra-58296",
+        "extra-57262",
+        "extra-57716",
+        "extra-40809",
+        "extra-32438",
+        "he-80",
+        "he-81",
+        "he-82",
+        "he-83",
+        "he-84",
+        "he-85",
+        "mbpp-19",
+        "mbpp-20",
+        "mbpp-56",
+        "mbpp-57",
+        "mbpp-58",
+        "mbpp-59"
+      ],
+      "repeats": 1,
+      "agents": [
+        "worldbase",
+        "pi"
+      ]
+    },
+    {
+      "pack": "holdout",
+      "tasks": [
+        "check-coverage",
+        "check-rounding",
+        "check-amendment",
+        "check-expiry",
+        "check-allocation",
+        "check-merge",
+        "he-86",
+        "he-87",
+        "he-88",
+        "mbpp-61",
+        "mbpp-62",
+        "mbpp-63"
+      ],
+      "repeats": 1,
+      "agents": [
+        "worldbase",
+        "pi"
+      ]
+    },
+    {
+      "pack": "workflow",
+      "tasks": [
+        "brief-status",
+        "brief-queue",
+        "brief-settlement",
+        "brief-intervals",
+        "project-retry",
+        "project-stream",
+        "project-latest",
+        "project-coverage"
+      ],
+      "repeats": 1,
+      "agents": [
+        "worldbase",
+        "pi"
+      ]
+    },
+    {
+      "pack": "release",
+      "tasks": [
+        "release-sla",
+        "release-invoices",
+        "release-routing",
+        "release-events",
+        "release-capacity",
+        "release-brief",
+        "he-90",
+        "he-91",
+        "he-92",
+        "he-93",
+        "mbpp-64",
+        "mbpp-65",
+        "mbpp-66",
+        "mbpp-67"
+      ],
+      "repeats": 1,
+      "agents": [
+        "worldbase",
+        "pi"
+      ]
+    }
+  ],
+  "starts": 252,
+  "order": "1276cb33d71350173ce4d195451519f3b73c4bbb331947656129505d06a8f0de",
+  "datasets": {
+    "quix.tar.gz": "b9f87db002c152e579f9fab860417b122ad9d7e6240f311dbf49082965151b1f",
+    "ss.tar.gz": "d5f97936a348aa84bbd4db818fc261adee1aa0429e21080b3157f98737da50d4",
+    "he.jsonl.gz": "b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979ef",
+    "mbpp.json": "ca95deaa9a01ef0a6f439f88bcf0dd3db3563d22f22aad6cae04ebb9a8d8c8e9"
+  },
+  "sources": {
+    "run.mjs": "4561142de4a300740e65e2af43a1265002da68f7de1bac9e32c509da9851e491",
+    "release.mjs": "c46dbdeb8a89772172fc3a64ade921aed5207eb98114d4c6e1e0fe67d22d808f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "humaneval.py": "72b7dbbda5df614c1ae1836c53b32f89ad6544fdf2be7c0500045f15713294f5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "task-packs.mjs": "1a32b9cff33487136c85c86b5a09e6480921cfec8eb222611e93bf891d81cd35",
+    "public_cases.py": "5fa7acaccd6fba60ed451227b5c939dbe473b6c7cc204bb2f93f3266ecbb2dfd",
+    "summary.mjs": "3cb347f8a51f8dabc952a5f857afc45ece1824ef05a95c5b5c0bbd3c95f72c74",
+    "transfer.mjs": "c26dfca685af3878acec6174bcd4d65d42d9bc5c1eb8d71579f86138939508b6",
+    "holdout.mjs": "45e13deee6b5b2c7aeba7325bd8e2234cc9db578e6d22e51e1f6634b70432133",
+    "workflow.mjs": "d12ccd5669d9d87a11118476d77036f85736893914a5a124b0a0f5843d8e1315",
+    "opencode-repeat.mjs": "d9e01708c362b53f3154768e1346d76781a0bb008c2ebc9f3520d8f9e96eda65",
+    "run-opencode-repeat.mjs": "cb66d695fb8377eb272b4fd296e25138ede40f05bd1395dd3331b86ce729027f",
+    "contracts.py": "0137f5f07c737631c22b20f1ae00282908e6e47fb38108bb9ea64045df8983ed",
+    "release.py": "53df677bc7d3559691fd0288cd84b4af2304e8d26b2a610a82d144bcf1f1eed1",
+    "workflow.py": "bc8d59f8ba3d9ace85942b3639c002e43869eaf20b51266e66c0f685dccfc644",
+    "mbpp.py": "5482c5475ed702f7c2567e0ed3a19120f27c45e795af202cc1a536b1f542d0f5",
+    "sheets.py": "3d178a91df0ced859265ad5e57de9452fe11ab6d6f73e7ee344127fc09ee29bc",
+    "extra_sheets.py": "3fdb180bcddf118ef5d57ff522ed5ffb9a39afe98362597a477bff7e755ef8ff",
+    "native.mjs": "fb44593929aad6093d0b5a13c8710b6b8b6df05825597a8459a496cc37b8ca65",
+    "crosschecks.mjs": "15c3884eb80a3fc1bb90b6e3d452493f50a1e046d531ac34ca16579924c08325",
+    "native_check.py": "0a8d99713c2becab816634f0c0d68061e5f2e7a0f8db1e35459c0173bda1a7ab",
+    "gemini-wire.mjs": "0426d4fde9450a7947a636353dd53b22c78fe7f58f7d107bbad43f53e7673263",
+    "standard-plan.mjs": "ac29f293f46de5b014acaa5f925791d0d404be6738bc2157466cca220898b588"
+  }
+}

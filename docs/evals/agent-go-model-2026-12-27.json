@@ -1,0 +1,14 @@
+{
+  "source": "https://opencode.ai/inference/go/v1/models",
+  "observed": "2026-12-27",
+  "id": "deepseek-v4.1-flash",
+  "name": "DeepSeek V4.1 Flash 1214",
+  "canonical_id": "deepseek/deepseek-v4.1-flash-1214",
+  "release_date": "2026-12-14",
+  "last_updated": "2026-12-14",
+  "limit": {
+    "context": 1000000,
+    "output": 384000
+  },
+  "base": "https://opencode.ai/inference/go/openai/v1"
+}

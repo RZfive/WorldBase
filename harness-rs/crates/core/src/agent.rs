@@ -10,6 +10,7 @@ mod output_review;
 mod project_instructions;
 pub(crate) mod request_annotations;
 mod scheduled_progress;
+mod search_results;
 pub(crate) mod source_reuse;
 mod syntax_review;
 mod table_calc;
@@ -109,14 +110,19 @@ fn serialize_tool_result(result: Result<serde_json::Value>) -> (String, bool) {
     }
 }
 
+fn prepare_tool_result(result: Result<serde_json::Value>) -> (String, bool, Vec<String>) {
+    let (serialized, is_error) = serialize_tool_result(result);
+    let (serialized, images) = extract_tool_images(serialized);
+    (serialized, is_error, images)
+}
+
 async fn process_tool_result(
     result: Result<serde_json::Value>,
     tool_name: &str,
     call_id: &str,
     storage_dir: Option<&Path>,
 ) -> (String, bool, Vec<String>) {
-    let (serialized, is_error) = serialize_tool_result(result);
-    let (serialized, images) = extract_tool_images(serialized);
+    let (serialized, is_error, images) = prepare_tool_result(result);
     let content = bound_tool_result(serialized, tool_name, call_id, storage_dir).await;
     (content, is_error, images)
 }
@@ -179,6 +185,9 @@ async fn bound_tool_result(
     if let Some(receipt) = compact_command_result(&serialized, tool_name, saved.as_ref()) {
         return receipt;
     }
+    if let Some(receipt) = search_results::compact(&serialized, tool_name, saved.as_ref()) {
+        return receipt;
+    }
     if let Some(receipt) = compact_workspace_write_result(&serialized, tool_name, saved.as_ref()) {
         return receipt;
     }
@@ -209,7 +218,10 @@ fn compact_workspace_write_result(
     tool_name: &str,
     saved: Option<&std::io::Result<std::path::PathBuf>>,
 ) -> Option<String> {
-    if !matches!(tool_name, "write_workspace_file" | "edit_workspace_file") {
+    if !matches!(
+        tool_name,
+        "write_workspace_file" | "edit_workspace_file" | "patch_workspace_file"
+    ) {
         return None;
     }
     let mut record: serde_json::Value = serde_json::from_str(serialized).ok()?;
@@ -221,11 +233,30 @@ fn compact_workspace_write_result(
         Some(Err(error)) => record["resultFileError"] = json!(error.to_string()),
         None => {}
     }
-    record.as_object_mut()?.remove("before_content");
+    let before = record.as_object_mut()?.remove("before_content");
     record["before_content_omitted"] = json!(true);
     let encoded = record.to_string();
     if encoded.chars().count() <= TOOL_RESULT_INLINE_THRESHOLD_CHARS {
         return Some(encoded);
+    }
+
+    // Use only this tool's complete snapshots. Never retrieve the current
+    // target or copy a partial document into Electron's diff fields.
+    if record["success"] == true
+        && record["verified"] == true
+        && record["content_truncated"] == false
+    {
+        if let (Some(path), Some(old), Some(new)) = (
+            record["file_path"].as_str(),
+            before.as_ref().and_then(serde_json::Value::as_str),
+            record["after_content"].as_str(),
+        ) {
+            if let Some(note) =
+                worldbase_tools::compat_tools::workspace_change_review(path, old, new)
+            {
+                record["change_review"] = note;
+            }
+        }
     }
 
     // A successful disk comparison is not useful evidence for the model
@@ -486,10 +517,7 @@ fn finish_task_nudge(attempt: usize) -> String {
 // A response may start an edit only after spending most of the output on
 // reasoning. Reserve space on the *next attempt only*. Look at byte counts,
 // never at the contents, and do not recover a partial call or its history.
-fn shorter_output_retry(attempt: usize, blocks: &[ContentBlock]) -> bool {
-    if attempt > 1 {
-        return true;
-    }
+fn stalled_output(blocks: &[ContentBlock]) -> bool {
     let mut proposed = false;
     let mut bytes = 0usize;
     for block in blocks {
@@ -500,6 +528,27 @@ fn shorter_output_retry(attempt: usize, blocks: &[ContentBlock]) -> bool {
         }
     }
     !proposed || bytes >= 16 * 1024
+}
+
+fn output_retry_effort(
+    automatic: bool,
+    model: &str,
+    attempt: usize,
+    previous: Option<&str>,
+    blocks: &[ContentBlock],
+) -> Option<&'static str> {
+    if !automatic {
+        return None;
+    }
+    // Only after a reduced-effort request has itself been cut off without
+    // reaching an action (or spent most of the response on reasoning).
+    // A successful step, steering, or an ordinary oversized edit breaks
+    // the sequence. Leave the original budget and number of retries alone.
+    let stalled = stalled_output(blocks);
+    if attempt == 2 && previous == Some("low") && stalled && model == "deepseek-v4.1-flash" {
+        return Some("none");
+    }
+    (stalled || attempt > 1).then_some("low")
 }
 
 fn output_limit_recovery(attempt: usize, proposed_action: bool) -> LlmMessage {
@@ -732,7 +781,12 @@ fn provider_context_window_tokens(
     // can force an unnecessary checkpoint just after a long first edit. Use
     // a conservative fraction of the published window for exact names only.
     // Explicit metadata above and smaller limits reported at runtime win.
-    if deepseek_v4_chat(provider_name, model) {
+    if request_annotations::flash_revision(provider_name, model) {
+        // Six large repository reads plus tool reasoning can already reach
+        // the old 128k checkpoint. Reserve roughly a quarter of the 1M
+        // window before the normal compression policy takes effect.
+        256_000
+    } else if deepseek_v4_chat(provider_name, model) {
         128_000
     } else if provider_name == "anthropic" {
         DEFAULT_ANTHROPIC_CONTEXT_WINDOW_TOKENS
@@ -1749,6 +1803,7 @@ fn document_tools_prompt(tools: &PromptToolContext<'_>) -> Option<String> {
         "list_documents",
         "read_document",
         "doc_parse",
+        "doc_draft",
         "doc_write",
         "local_write_file",
         "save_current_page_as_document",
@@ -1766,6 +1821,10 @@ fn document_tools_prompt(tools: &PromptToolContext<'_>) -> Option<String> {
     }
     if tools.has("doc_parse") {
         lines.push("- Use `doc_parse` to extract supported file content and metadata; preserve the returned structure when downstream work depends on it.".into());
+    }
+    if tools.has("doc_draft") {
+        lines.push("- For existing Office files, read the relevant source once. Use `doc_draft` with its exact artifact_id or original file_path and kind. Stage all edits together in ops. A replacement draft starts from the source again. If needed, inspect the returned draftPath as a read-only preview. Leave saving to the user.".into());
+        lines.push("- In Excel, check sheet, target addresses and fixed ($) vs relative references. For a repeated pattern use xlsx_fill_formula with a range and the top-left formula. A staged formula has not yet been recalculated.".into());
     }
     if tools.has("doc_write") {
         lines.push("- Use `doc_write` with the exact format and structured content fields in its schema, then report the produced artifact path.".into());
@@ -4607,15 +4666,40 @@ mod tests {
                 text: "x".repeat(16 * 1024),
             },
         ];
-        assert!(!shorter_output_retry(1, &blocks));
-        assert!(shorter_output_retry(2, &blocks));
+        assert!(!stalled_output(&blocks));
+        assert_eq!(
+            output_retry_effort(true, "deepseek-v4.1-flash", 2, None, &blocks),
+            Some("low")
+        );
         blocks.push(ContentBlock::OpenAiReasoning {
             text: "z".repeat(16 * 1024 - 1),
         });
-        assert!(!shorter_output_retry(1, &blocks));
+        assert!(!stalled_output(&blocks));
         blocks.push(ContentBlock::OpenAiReasoning { text: "a".into() });
-        assert!(shorter_output_retry(1, &blocks));
-        assert!(shorter_output_retry(1, &[]));
+        assert!(stalled_output(&blocks));
+        assert!(stalled_output(&[]));
+    }
+
+    #[test]
+    fn only_consecutive_stalls_can_request_a_direct_last_step() {
+        let model = "deepseek-v4.1-flash";
+        let retry = |auto, m, attempt, prev| output_retry_effort(auto, m, attempt, prev, &[]);
+        assert_eq!(retry(true, model, 1, None), Some("low"));
+        assert_eq!(retry(true, model, 2, Some("low")), Some("none"));
+        assert_eq!(retry(true, model, 2, None), Some("low"));
+        assert_eq!(retry(false, model, 2, Some("low")), None);
+        assert_eq!(retry(true, "deepseek-v4-pro", 2, Some("low")), Some("low"));
+        let edit = ContentBlock::ToolUse {
+            id: "1".into(),
+            name: "edit_workspace_file".into(),
+            input: json!({}),
+            input_error: None,
+            raw_input: None,
+        };
+        assert_eq!(
+            output_retry_effort(true, model, 2, Some("low"), &[edit]),
+            Some("low")
+        );
     }
 
     #[test]
@@ -5756,6 +5840,59 @@ mod tests {
     }
 
     #[test]
+    fn versioned_flash_keeps_its_working_context_on_both_protocols() {
+        let name = "deepseek-v4.1-flash-1214";
+        let configured: worldbase_protocol::types::ProviderEntry = serde_json::from_value(json!({
+            "id": "local", "name": "Local",
+            "models": [{ "id": name, "contextWindowTokens": 16384, "contextWindowK": 16 }],
+            "activeModel": name
+        }))
+        .unwrap();
+        for protocol in ["openai", "openai-responses"] {
+            assert_eq!(
+                provider_context_window_tokens(None, name, protocol),
+                256_000
+            );
+            assert_eq!(
+                provider_context_window_tokens(Some(&configured), name, protocol),
+                16_384
+            );
+            assert_eq!(
+                provider_context_window_tokens(None, "deepseek-v4.1-flash-1214-large", protocol),
+                DEFAULT_CONTEXT_WINDOW_TOKENS
+            );
+            assert!(
+                !deepseek_v4_chat(protocol, name),
+                "Do not override the endpoint's reasoning defaults"
+            );
+        }
+    }
+
+    #[test]
+    fn long_flash_sessions_do_not_raise_output_limits_or_override_legacy_window_settings() {
+        let name = "deepseek-v4.1-flash";
+        let configured: worldbase_protocol::types::ProviderEntry = serde_json::from_value(json!({
+            "id":"example", "name":"Example", "activeModel":name,
+            "models":[{"id":name, "contextWindowK":64}]
+        }))
+        .unwrap();
+        let direct = model_token_budget(provider_context_window_tokens(None, name, "openai"));
+        let small = model_token_budget(provider_context_window_tokens(
+            Some(&configured),
+            name,
+            "openai",
+        ));
+        assert_eq!(
+            direct.actual_max_output_tokens,
+            small.actual_max_output_tokens
+        );
+        assert_eq!(small.context_window_tokens, 64_000);
+        assert!(small.should_compact(83_000));
+        assert!(!direct.should_compact(83_000));
+        assert!(direct.should_compact(256_000));
+    }
+
+    #[test]
     fn long_reasoning_defaults_never_override_endpoint_metadata_or_similar_names() {
         let name = "deepseek-v4.1-flash";
         let configured: worldbase_protocol::types::ProviderEntry = serde_json::from_value(json!({
@@ -5766,8 +5903,8 @@ mod tests {
         .unwrap();
         let window = |entry, model| provider_context_window_tokens(entry, model, "openai");
         assert_eq!(window(Some(&configured), name), 16_384);
+        assert_eq!(window(None, name), 256_000);
         for model in [
-            name,
             "go/DeepSeek-V4.1-Flash-Fast",
             "deepseek-flash",
             "deepseek-v4-pro",
@@ -7241,6 +7378,9 @@ mod tests {
             "max_tokens",
             "content_filter",
             "reasoning_deadline_exceeded",
+            "max_duration",
+            "budget_exceeded",
+            "partial",
         ] {
             for call in [
                 tool_turn(
@@ -9650,6 +9790,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn change_review_keeps_large_patches_parseable_and_locations_unverified() {
+        let before = format!("{}return_value = 42\n", "# filler\n".repeat(4500));
+        let after = before.replace("42", ")");
+        for tool in [
+            "patch_workspace_file",
+            "edit_workspace_file",
+            "write_workspace_file",
+        ] {
+            for verified in [true, false] {
+                let record = json!({
+                    "file_path": "total.py", "success": true, "content_truncated": false,
+                    "before_content": before, "after_content": after, "verified": verified
+                });
+                let text = bound_tool_result(record.to_string(), tool, "edit", None).await;
+                let receipt: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(receipt["content_truncated"], true);
+                for name in ["before_content", "after_content", "verified"] {
+                    assert!(receipt.get(name).is_none());
+                }
+                assert!(text.len() < 2048);
+                assert!(!text.contains("return_value") && !text.contains("filler"));
+                if verified {
+                    assert_eq!(
+                        receipt["change_review"]["read_ranges"],
+                        json!([{"start_line":4498,"max_lines":4}])
+                    );
+                    assert_eq!(receipt["change_review"]["new_parse_error_near_line"], 4501);
+                } else {
+                    assert!(receipt.get("change_review").is_none());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn tool_results_require_targeted_read_when_workspace_after_content_cannot_fit() {
         let dir = tempfile::tempdir().unwrap();
         // Escaped JSON can exceed either limit even for a diff under 64 KiB.
@@ -11768,6 +11943,20 @@ struct RunToolExecution {
 }
 
 impl RunToolExecution {
+    /// Only the coding gate sees the complete in-memory receipt. Bound it
+    /// even when the gate is inactive, the call failed or its ID mismatched.
+    async fn bound_verification(&mut self, storage_dir: Option<&Path>) {
+        if self.name == "coding_verify" {
+            self.content = bound_tool_result(
+                std::mem::take(&mut self.content),
+                &self.name,
+                &self.call_id,
+                storage_dir,
+            )
+            .await;
+        }
+    }
+
     async fn result_event(
         &self,
         args: &serde_json::Value,
@@ -12168,8 +12357,13 @@ async fn execute_tool_for_run(
         .and_then(|value| value.get("dryRun"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let (content, is_error, images) =
-        process_tool_result(exec_result, &name, &call_id, storage_dir).await;
+    // The gate rechecks the exact test plan. Defer presentation limits
+    // until after it runs so a long valid receipt cannot become incomplete.
+    let (content, is_error, images) = if name == "coding_verify" {
+        prepare_tool_result(exec_result)
+    } else {
+        process_tool_result(exec_result, &name, &call_id, storage_dir).await
+    };
     if !is_error && name == "create_lightweight_app" {
         hub.application_registry.refresh_light_apps();
     }
@@ -12800,7 +12994,7 @@ async fn run_chat_inner(
         && context.enable_thinking.is_none()
         && context.reasoning_effort.is_none()
         && deepseek_v4_chat(provider.name(), selected_model);
-    let mut shorten_retry = false;
+    let mut next_effort: Option<&'static str> = None;
     // A model may first opt into coding mode by calling coding_verify
     // *after* editing files. Keep the run's successful edits from the
     // start. Only an active coding mode can enforce the verification gate.
@@ -12881,7 +13075,7 @@ async fn run_chat_inner(
         // tool arguments or private reasoning from an interrupted request.
         let corrections = steering.drain();
         if !corrections.is_empty() {
-            shorten_retry = false;
+            next_effort = None;
             if let Some(text) = corrections.last() {
                 delivery_request = if text.len() <= 32_768 {
                     std::borrow::Cow::Owned(text.clone())
@@ -13587,7 +13781,7 @@ async fn run_chat_inner(
         }
         if direct_chat
             && !persistent_reasoning
-            && completed_turns >= 3
+            && completed_turns > 0
             && token_budget.remaining_input_tokens(estimated_input) >= 2048
         {
             inspection_review::prepare(
@@ -13595,6 +13789,7 @@ async fn run_chat_inner(
                 &delivery_request,
                 &turn_tools,
                 &host_override_names,
+                completed_turns,
             );
         }
         finish_task_state.save_review.confirmation.check(save_check);
@@ -13665,7 +13860,7 @@ async fn run_chat_inner(
         let mut assistant: Option<LlmMessage> = None;
         let mut stop_reason = String::new();
         let mut stream_error: Option<String> = None;
-        let shorter_reasoning = std::mem::take(&mut shorten_retry);
+        let retry_effort = next_effort.take();
         let stream_attempts =
             if isolated_text || persistent_reasoning || persistent_failure.is_some() {
                 1
@@ -13731,12 +13926,10 @@ async fn run_chat_inner(
                         temperature: context
                             .temperature
                             .or_else(|| provider_entry.as_ref().and_then(|entry| entry.temperature)),
-                        enable_thinking: enable_thinking || shorter_reasoning,
-                        reasoning_effort: if shorter_reasoning {
-                            Some("low".into())
-                        } else {
-                            context.reasoning_effort.clone()
-                        },
+                        enable_thinking: enable_thinking || retry_effort.is_some(),
+                        reasoning_effort: retry_effort
+                            .map(str::to_owned)
+                            .or_else(|| context.reasoning_effort.clone()),
                         persistent_reasoning,
                         dynamic_system_suffix: prompt.dynamic_tail.clone(),
                         cache_prefix_messages,
@@ -14058,15 +14251,7 @@ async fn run_chat_inner(
             return Err(anyhow::anyhow!("provider ended without completion"));
         };
 
-        let incomplete = matches!(
-            stop_reason.as_str(),
-            "length"
-                | "max_tokens"
-                | "content_filter"
-                | "reasoning_deadline_exceeded"
-                | "budget_exceeded"
-                | "max_duration"
-        );
+        let incomplete = worldbase_providers::is_incomplete_stop_reason(&stop_reason);
         let commentary = assistant_msg.is_openai_commentary();
         let has_calls = assistant_msg
             .content
@@ -14111,8 +14296,13 @@ async fn run_chat_inner(
             })
         {
             output_length_retries += 1;
-            shorten_retry = can_shorten_retry
-                && shorter_output_retry(output_length_retries, &assistant_msg.content);
+            next_effort = output_retry_effort(
+                can_shorten_retry,
+                selected_model,
+                output_length_retries,
+                retry_effort,
+                &assistant_msg.content,
+            );
             if !partial.is_empty() {
                 publish(&hub, &channel, &stream_id, EventKind::Reset).await;
             }
@@ -14658,6 +14848,7 @@ async fn run_chat_inner(
                 "reasoning_deadline_exceeded" | "max_duration" => "本次运行已到达截止时间。",
                 "budget_exceeded" => "本次运行已达到预算上限。",
                 "content_filter" => "供应商内容过滤中断了本次响应。",
+                "partial" => "供应商返回了未完成的响应，未给出可恢复的原因。",
                 _ => "模型输出达到长度上限，响应未完成。",
             };
             publish(
@@ -14934,6 +15125,12 @@ async fn run_chat_inner(
                     )
                     .await;
                 }
+            }
+            // No early exits from the gate above may skip this step.
+            for (_, execution) in &mut group_results {
+                execution
+                    .bound_verification(tool_result_storage_dir.as_deref())
+                    .await;
             }
             // Bind evidence to the folder and reader that actually served this
             // group. A later group can switch folders before results publish.

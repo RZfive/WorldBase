@@ -101,7 +101,7 @@ chrono = { version = "0.4", features = ["serde"] }
 cron = "0.12"
 
 # 文档解析/编辑
-calamine = "0.26"
+calamine = "0.41"
 lopdf = "0.34"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 

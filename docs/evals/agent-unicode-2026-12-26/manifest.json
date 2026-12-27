@@ -1,0 +1,54 @@
+{
+  "protocol": "One batch per independent Node run followed by the WorldBase CLI with required verification. A scripted edit implements the runtime operation. Repeat the first batch per input with a broken implementation, skips, todos and an oversized report.",
+  "fixtures": [
+    {
+      "name": "grapheme",
+      "path": "auxiliary/GraphemeBreakTest.txt",
+      "rows": 1093,
+      "sha256": "ee2b9354d270ac061b29f09662cafea06341d77e704b8cc6bd72aaeeda363cb5"
+    },
+    {
+      "name": "normalize",
+      "path": "NormalizationTest.txt",
+      "rows": 19965,
+      "sha256": "d811971453e7075e1ad56fb1b301eece5aa80757b81f6156e74a1bfb3ae5ceb1"
+    },
+    {
+      "name": "word",
+      "path": "auxiliary/WordBreakTest.txt",
+      "rows": 1826,
+      "sha256": "ad985d5721f3fa6b45495663dfe44180f2f68976100dee0ea7451ef1a8f838e8"
+    },
+    {
+      "name": "sentence",
+      "path": "auxiliary/SentenceBreakTest.txt",
+      "rows": 512,
+      "sha256": "0aef84034ee1789eb71021454fac384e83080b05922272d63cf297f4bf08150e"
+    }
+  ],
+  "icu": "77.1",
+  "unicode": "16.0",
+  "reference": "macOS arm64. Node TAP, Unicode 16.0.0 test files. Direct Node execution has no network access.",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "unicode-check.mjs": "ff6f5cac360be6d5dc305c7cdf5aeaf7a7adcf73ac10419719f5074f6d2befdd",
+    "unicode.lock.json": "3896197624876b9d75ea78124c35ede74f66468358afb0e9574b2528bc4d57cb",
+    "delivery-cli.mjs": "510b2888be4ccc8224a5f143a3b78d930d4dec7e766994cd6f04ba593f5a11f7",
+    "compiled-cli.mjs": "1461502c9382c8b6e7aa0afa20a1f186bad52adb365bc2300fcb15852491b6a1",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45"
+  },
+  "records": {
+    "c82": "ec9bbed4e0f20fbc8b59586037b51bca5ae12e36d5ac4687179bc47adf7e69f1",
+    "c83": "51a4a056a010c2772af5cbdb87db5b518864caa6f9f7a78ae04c337ad1d52c1f"
+  },
+  "binaries": {
+    "c82": "b3585fa877a5a9d6cf1b2d33d4da7051afb9837029884cf6895c8b407b52a382",
+    "c83": "a269db402b6045535beed6b75ae9c9164f85a6b5380b5b8547928c81243afd33"
+  }
+}

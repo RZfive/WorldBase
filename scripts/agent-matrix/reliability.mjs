@@ -99,7 +99,13 @@ export const trials = {
   'transfer-c30': [transfer, 1, pair],
   'holdout-c30': [holdout, 1, pair],
   'workflow-c30': [workflow, 1, pair],
-  'release-c30': [release, 1, pair]
+  'release-c30': [release, 1, pair],
+  'public-c47': [publicCases, 1, pair],
+  'paired-c47': [originalOrder, 2, pair],
+  'transfer-c47': [transfer, 1, pair],
+  'holdout-c47': [holdout, 1, pair],
+  'workflow-c47': [workflow, 1, pair],
+  'release-c47': [release, 1, pair]
 }
 export function records (name) {
   assert.ok(Object.hasOwn(trials, name))
@@ -419,6 +425,9 @@ export function summaryLines (name, rows = records(name), byRepeat = false) {
   return lines.join('\n')
 }
 
+// The workbook reader and its locked transitive dependencies ship together.
+const sourcePath = /^harness-rs\/(?:crates\/(?:[a-z_-]+\/)+[a-z0-9_-]+\.rs|crates\/(?:docs|tools)\/Cargo\.toml|Cargo\.(?:toml|lock))$/
+
 // Check the restored source itself, including files left untouched by later
 // increments. The compiler and OS may still affect the binary digest.
 export function verifySource (build, directory) {
@@ -431,7 +440,7 @@ export function verifySource (build, directory) {
     if (id === build) break
   }
   for (const [file, digest] of Object.entries(files)) {
-    assert.match(file, /^harness-rs\/crates\/(?:[a-z_-]+\/)+[a-z0-9_-]+\.rs$/)
+    assert.match(file, sourcePath)
     const bytes = readFileSync(resolve(directory, file))
     assert.equal(createHash('sha256').update(bytes).digest('hex'), digest, file + ' differs from ' + build)
   }
@@ -503,7 +512,7 @@ export function audit () {
   for (const [file, digest] of Object.entries(manifest.releaseSources)) {
     assert.equal(createHash('sha256').update(pinnedBytes(file)).digest('hex'), digest, file + ' changed')
   }
-  const chain = ['c21', 'c23', 'c24', 'c25', 'c26', 'c27', 'c28', 'c29', 'c30', 'c31', 'c32', 'c33', 'c34', 'c35', 'c36', 'c37', 'c38', 'c39', 'c40', 'c41', 'c42', 'c43', 'c44', 'c45', 'c46']
+  const chain = ['c21', 'c23', 'c24', 'c25', 'c26', 'c27', 'c28', 'c29', 'c30', 'c31', 'c32', 'c33', 'c34', 'c35', 'c36', 'c37', 'c38', 'c39', 'c40', 'c41', 'c42', 'c43', 'c44', 'c45', 'c46', 'c47', 'c48', 'c49', 'c50', 'c51', 'c52', 'c53', 'c54', 'c55', 'c56', 'c57', 'c58', 'c59', 'c60', 'c61', 'c62', 'c63', 'c64', 'c65', 'c66', 'c67', 'c68', 'c69', 'c70', 'c71', 'c72', 'c73', 'c74', 'c75', 'c76', 'c77', 'c78', 'c79', 'c80', 'c81', 'c82', 'c83', 'c84', 'c85', 'c86', 'c87', 'c88', 'c89', 'c90', 'c91', 'c92', 'c93', 'c94', 'c95', 'c96']
   assert.deepEqual(Object.keys(manifest.sourcePatches), chain)
   for (const [id, patch] of Object.entries(manifest.sourcePatches)) {
     assert.equal(patch.from, chain[chain.indexOf(id) - 1] ?? 'base')
@@ -513,7 +522,7 @@ export function audit () {
     assert.equal(createHash('sha256').update(raw).digest('hex'), patch.uncompressed)
     const changed = [...raw.toString().matchAll(/^diff --git a\/(\S+) b\/(\S+)$/gm)].map(([, a, b]) => {
       assert.equal(a, b)
-      assert.match(a, /^harness-rs\/crates\/(?:[a-z_-]+\/)+[a-z0-9_-]+\.rs$/)
+      assert.match(a, sourcePath)
       assert.match(patch.files[a], /^[0-9a-f]{64}$/)
       return a
     })

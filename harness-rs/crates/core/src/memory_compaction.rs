@@ -199,10 +199,8 @@ async fn request(
             hub.record_model_usage(None, entry, provider.model(), &usage);
             ensure!(
                 assistant.tool_uses().is_empty()
-                    && !matches!(
-                        stop_reason.as_str(),
-                        "length" | "max_tokens" | "tool_use" | "content_filter"
-                    ),
+                    && stop_reason != "tool_use"
+                    && !worldbase_providers::is_incomplete_stop_reason(&stop_reason),
                 "incomplete response"
             );
             return parse(&hub.store, &assistant.text_view(), batch);

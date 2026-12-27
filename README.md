@@ -125,44 +125,61 @@
 
 ## Agent 评测
 
-### 项目修复与独立验收
+### 新题连续跑三轮
 
-**WorldBase C39 在五个真实仓库问题上首次通过 4/5，修订后仍为 4/5。Pi 首交 4/5，修订后为 5/5。** 两款都通过了 Flask 和两道 Django 任务。WorldBase 未能修好 pytest 的多继承问题。它在这题用掉全组 62.6% 的 token，第一次没有改动源码，第二次修改后没有通过回归测试。
+WorldBase C96、Pi 和 OpenCode 都通过 OpenCode Go 调用 **DeepSeek V4.1 Flash 1214**。评测时定期核对[模型目录](docs/evals/agent-go-model-2026-12-27.json)，逐次检查响应中的型号。先固定客户端，再选 17 道真实仓库修复、8 道 SQL 和 8 道多文件办公题。33 道题均未参与本轮产品调优，每家从头做三轮。首交与最终按 99 次作业统计，三轮全过按 33 道题统计。每次作业最多修订一次。
 
-九款客户端都用 OpenCode Go 的 `deepseek-v4.1-flash`，每次最多 10 次模型请求，不设累计 token 上限。选题改编自 SWE-bench Verified，合计 233 项修复和回归检查，样本仅涵盖三个 Python 项目。这里是本地小样本结果。
+| 客户端 | 首交通过 | 至多修订一次 | 三轮首交全过 | 三轮最终全过 | 总 token | 缓存命中率 |
+|---|---:|---:|---:|---:|---:|---:|
+| WorldBase C96 | 91/99 | 93/99 | 29/33 | 30/33 | 18,142,127 | 86.94% |
+| Pi 0.74.2 | 84/99 | 91/99 | 23/33 | 29/33 | 12,084,920 | 86.62% |
+| OpenCode 1.19.3 | 82/99 | 90/99 | 23/33 | 28/33 | 13,310,873 | 86.68% |
 
-[九款客户端的交付成绩与逐题记录](docs/agent-maintenance.md) · [多轮难题](docs/agent-depth.md) · [新题首测及复测](docs/agent-unseen.md)
+**WorldBase 三轮分别首交通过 30、30、31 题。** 其中，17 道真实仓库修复首交通过 43/51，Pi 为 40/51，OpenCode 为 37/51。WorldBase 的 SQL 和多文件办公首交均为 24/24。允许修订后，总通过数比 Pi 多 2 次，比 OpenCode 多 3 次。WorldBase 最终没通过的 [6 次作业](benchmarks/results/agent-generalization.md#失分与逐题记录)集中在 SymPy 的两道题和 Gin 的一道题上。
 
-### 多文件与复杂编程
+WorldBase 的总缓存命中率略高，总 token 比 Pi 多 **50.1%**，比 OpenCode 多 **36.3%**。仓库修复占 WorldBase 用量的 96.8%。这部分的缓存命中率为 87.25%，低于 Pi 的 87.47% 和 OpenCode 的 87.32%。
 
-**WorldBase C35 首交 16/20，修订后 19/20。Pi 首交 18/20，修订后 20/20。** OpenCode 首交 20/20。WorldBase 最终通过全部办公任务，围棋题修订时仅更改报错文案，仍未正确处理有效坐标上的棋子。
+另测 [6 份三表公式任务](benchmarks/results/agent-generalization.md#三表公式补充测试)，三家均从 16/18 提升到 18/18。题目由项目维护方选取并验收，结果仅代表这批样本。
 
-| Agent | 首交 | 编程最终 | 办公最终 | 最终 | 修复数/收到反馈 | 总 token | 缓存命中率 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| WorldBase | 16/20 | 9/10 | 10/10 | 19/20 | 3/4 | 706,410 | 59.52% |
-| Pi | 18/20 | 10/10 | 10/10 | 20/20 | 2/2 | 398,661 | 59.50% |
-| OpenCode | 20/20 | 10/10 | 10/10 | 20/20 | — | 604,237 | 78.91% |
-| ZCode CLI | 19/20 | 10/10 | 10/10 | 20/20 | 1/1 | 831,363 | 68.89% |
-| Codex CLI | 16/20 | 9/10 | 10/10 | 19/20 | 3/3 | 979,364 | 78.18% |
-| Gemini CLI | 14/20 | 5/10 | 10/10 | 15/20 | 1/1 | — | — |
-| Kilo Code | 19/20 | 10/10 | 10/10 | 20/20 | 1/1 | 683,971 | 69.82% |
-| Qwen Code | 17/20 | 10/10 | 10/10 | 20/20 | 3/3 | 654,901 | 73.21% |
-| Kimi Code | 18/20 | 9/10 | 10/10 | 19/20 | 1/2 | 728,970 | 65.90% |
+[分项目成绩、三轮稳定性和计量方法](benchmarks/results/agent-generalization.md) · [逐题对照 CSV](docs/evals/agent-holdouts-2026-12-27.csv) · [Node.js 复算](scripts/agent-matrix/holdouts.mjs) · [Python 离线核对包](benchmarks/results/agent-generalization.md#离线核对包)
 
-本组的编程和办公各 10 题，使用 OpenCode Go 的 `deepseek-v4.1-flash`。每次提交最多 360 秒，同一题的两次提交共用 180,000 token。失败和修订都计入消耗，Gemini CLI 有两次超时用量不完整。另七款客户端沿用同规则的首次实测。
+### 已用于开发的编程与办公题
 
-[评分方法与未通过题目](docs/agent-challenge.md) · [180 份交付的逐次记录](docs/evals/agent-challenge-2026-12-26/comparison-c35.csv) · [离线复算](scripts/agent-matrix/hard-report.mjs)
+[OpenCode Go 的 DeepSeek V4.1 Flash 1214 复测](benchmarks/results/agent-go-1214.md#复杂交付-c93-第-1-轮)覆盖六款客户端。这 20 道复杂编程和办公题参与过开发，允许一次修订。WorldBase C93 首交 18/20，最终 **20/20**，比 Pi 多用 63.8% 的 token，比 OpenCode 少用 19.6%。
 
-### 同模型百题交付
+| 客户端 | 首交 | 最终 | 总 token | 缓存命中率 |
+|---|---:|---:|---:|---:|
+| WorldBase C93 | 18/20 | 20/20 | 634,717 | 58.05% |
+| Pi | 16/20 | 19/20 | 387,491 | 56.22% |
+| OpenCode | 15/20 | 19/20 | 789,755 | 74.29% |
+| ZCode CLI | 17/20 | 19/20 | 977,916 | 75.19% |
+| Codex CLI | 18/20 | 19/20 | 1,028,850 | 82.78% |
+| Gemini CLI | 16/20 | 17/20 | 936,077 | 75.71% |
 
-**WorldBase C30 首次交付通过 100/100，编程和办公各 50/50。** Pi 通过 98/100。两者均使用 OpenCode Go 的 `deepseek-v4.1-flash`。WorldBase 的缓存命中率高 7.05 个百分点，未命中输入少 53,480，总 token 多 6.61%。
+用量按首次完整计量统计。Gemini CLI 在书店题另有一次传输中断，已知至少消耗 78,168 token。该题补测仍超时，按首次启动统计时通过数不变。
 
-2026-12-26 在 macOS 上实测。每题限 180 秒、10 次请求、60,000 总 token，单次输出上限 8,192。全部客户端用相同题目和模型，按实际文件或隔离测试验收。下表取首次完整计量结果，含错题和超预算消耗。WorldBase 与 Pi 同批重测，另七款沿用各组首次记录。OpenCode 有一次传输中断，若按首次启动计失败则为 92/100。
+在同一轮 1214 百题回归中，C93、Pi、OpenCode 分别通过 98、95、94 题，总 token 分别为 913,545、866,981、1,715,107，缓存命中率为 74.35%、65.95%、76.23%。[Flask、pytest 和 Django 的五道旧题](benchmarks/results/agent-go-1214.md#真实仓库-c93-第-1-轮)每次提交允许 24 次请求，三家首交均为 4/5，修订后分别为 4/5、5/5、5/5。C93 虽有 90.20% 的缓存命中率，总 token 仍为 Pi 的 3 倍。此前 C47 首交为 5/5。直接编辑 XLSX 的 C92 通过 7/8，C94 为 6/8。
+
+[统一公式提交](benchmarks/results/agent-go-1214.md#统一公式-c93-第-1-轮)覆盖 13 款客户端，WorldBase、OpenCode、ZCode、Codex、Gemini CLI 等 11 款均为 8/8，Crush 为 7/8，Pi 为 6/8。WorldBase 的 216 个重算结果格全部正确，共用 84,608 token，比 Pi 少 12.1%，缓存命中率高 6.80 个百分点。Aider 用量最低，为 38,077 token。
+
+<details>
+<summary>独立供应商对照 · 火山方舟 Agent Plan 1214</summary>
+
+[火山方舟 1214 复测](benchmarks/results/agent-ark.md)使用同一模型快照，独立于上面的 OpenCode Go 测试。五道真实仓库题每次提交最多 24 次请求。九款客户端中 WorldBase C88 和 ZCode 首交 5/5，另外七款为 4/5，修订后 OpenCode、Gemini CLI 和 Kilo Code 也达到 5/5。WorldBase C90 复跑首交仍为 5/5，缓存命中率从 C88 的 69.90% 变为 89.50%，低于 Pi 的 92.12%，总 token 较 C88 多 27.0%。该组 Codex CLI 使用 0.180.0。
+
+在[同组工作簿测试](benchmarks/results/agent-ark-extra.md)中，统一公式提交下 WorldBase C91、Pi、ZCode、Codex 均为 8/8。OpenCode 重算结果全对，有一题超出请求上限，计 7/8。WorldBase 比 Pi 少用 23.6% 的 token，缓存命中率 88.52%，Pi 为 73.71%。单独测直接编辑 XLSX 时，C91 为 4/8，修正草稿重复导入后 C92 为 8/8，四组输入共 216 个结果格均正确。这是一次复测，不能排除采样波动。
+
+</details>
+
+<details>
+<summary>早期 OpenCode Go 对照 · 九款客户端，模型快照未核验</summary>
+
+编程和办公各 50 题，WorldBase C47 通过 98/100，Pi 通过 94/100。WorldBase 比 Pi 多用 2.56% 的 token。两者在 macOS 上用 OpenCode Go 的 `deepseek-v4.1-flash` 复测，另七款保留此前同模型的记录。这组题参与过开发。
 
 | Agent | 编程 | 办公 | 通过 | 总 token | 缓存命中率 | 未命中输入 |
 |---|---:|---:|---:|---:|---:|---:|
-| WorldBase | 50/50 | 50/50 | 100/100 | 894,142 | 72.91% | 209,669 |
-| Pi 0.74.2 | 50/50 | 48/50 | 98/100 | 838,739 | 65.87% | 263,149 |
+| WorldBase | 48/50 | 50/50 | 98/100 | 871,845 | 71.10% | 218,847 |
+| Pi 0.74.2 | 48/50 | 46/50 | 94/100 | 850,069 | 64.25% | 276,726 |
 | OpenCode 1.19.3 | 48/50 | 45/50 | 93/100 | 1,692,825 | 76.56% | 372,258 |
 | ZCode CLI 0.18.0 | 48/50 | 48/50 | 96/100 | 1,532,147 | 77.91% | 311,137 |
 | Codex CLI 0.175.0 | 49/50 | 48/50 | 97/100 | 3,489,331 | 87.06% | 436,565 |
@@ -171,53 +188,57 @@
 | Qwen Code 0.31.1 | 49/50 | 48/50 | 97/100 | 1,688,194 | 79.21% | 330,323 |
 | Kimi Code 2.11.0 | 49/50 | 49/50 | 98/100 | 1,994,423 | 69.49% | 580,543 |
 
-**分数边界**　接受数字编号写成字符串和单个 JSON 写成 JSON Lines 两种差异时，Pi 也是 100/100。加上原 26 题第二轮，WorldBase 为 125/126，Pi 为 123/126，WorldBase 总 token 多 4.87%。WorldBase 第二轮有一道排序题失败。这组任务用于迭代，缓存和采样会变化。分数只描述本次配置。
+按首次完整计量统计。若把一次传输中断计作失败，OpenCode 为 92/100。计入原 26 题的第二轮后，WorldBase 为 124/126，Pi 为 119/126，WorldBase 比 Pi 多用 1.56% 的 token。若同时接受字符串编号和 JSON Lines，Pi 为 96/100。C30 曾通过 100/100，C47 的两项失分均在编程题。[分项复算](benchmarks/results/agent-capabilities.md)显示，WorldBase 比 Pi 多通过的 4 题都来自办公，办公题少用 35,729 个 token，编程题多用 57,505 个。
 
-桌面对话后端另测 11 组、17 个交付节点，C30 全部通过。包括用户改口、交接文档、项目修订和多轮派工。
+在另一组 [6 道 JavaScript 题和 6 道办公题的复测](benchmarks/results/agent-unseen.md)中，WorldBase C47 首交通过 12/12，Pi 10/12，OpenCode 11/12。三者缓存命中率分别为 68.46%、52.70% 和 71.52%。WorldBase 比 Pi 多用 43.86% 的 token。该组最早一次测试中 C35 通过 10/12，Pi 12/12，详见[13 款客户端对照](benchmarks/datasets/agent-additional.md)。
 
-[评测方法和失分记录](docs/agent-reliability.md) · [900 条逐题成绩](docs/evals/agent-reliability-2026-12-26/comparison-c30.csv) · [桌面多轮记录](docs/evals/agent-desktop-c30-2026-12-26.jsonl) · [离线复算](scripts/agent-matrix/reliability.mjs)
+[五道真实仓库问题各跑三轮](benchmarks/results/agent-maintenance.md#c47-和-c49-的三轮仓库修复)，WorldBase C49 首交及最终均通过 12/15，C47 为 10/15。Pi 首交 8/15，修订后 9/15。OpenCode 首交 9/15，修订后 11/15。四方计量齐全的 12 次中，C49 比 Pi 多用 5.61% 的 token，缓存命中率分别为 78.90% 和 78.76%。主成绩保留中断和超时，五道题的重复结果不能当作 15 道新题。
 
-<details>
-<summary>历史记录 · C21 的原 26 题两轮复测</summary>
+在 [20 道复杂任务](benchmarks/results/agent-challenge.md)中，WorldBase C47 首交 17/20，修订后 18/20，办公题全过，Forth 和围棋计数未通过。Pi 从 19/20 提升到 20/20，OpenCode 早期记录为 20/20。WorldBase 与 Pi 的缓存命中率分别为 58.18% 和 74.38%。
 
-**同一构建 WorldBase C21 两轮均通过 26/26，合计 52/52。Pi 通过 48/52。** 双方均通过 OpenCode Go 调用 `deepseek-v4.1-flash`。WorldBase 总 token 少 1.68%，缓存命中率高 3.47 个百分点。原题用于开发，表中包含两轮全部尝试，失败和纠错的消耗均计入。
-
-| Agent | 编程 | 办公 | 通过 | 总 token | 缓存命中率 | 未命中输入 |
-|---|---:|---:|---:|---:|---:|---:|
-| WorldBase | 24/24 | 28/28 | 52/52 | 459,633 | 69.02% | 124,054 |
-| Pi 0.74.2 | 22/24 | 26/28 | 48/52 | 467,510 | 65.55% | 142,346 |
-
-WorldBase 编程任务少用 9,719 token，办公多用 1,842。两个领域的缓存命中率均高于 Pi。单独统计的[交接表和日期区间检查](docs/evals/agent-reliability-2026-12-26/controls-c21.jsonl)通过 12/12。
-
-[评测方法、早期构建与失分记录](docs/agent-reliability.md) · [两轮逐请求计量](docs/evals/agent-reliability-2026-12-26/paired-c21.jsonl) · [离线复算](scripts/agent-matrix/reliability.mjs)
+[OpenCode 独立复测](benchmarks/results/agent-comparison.md#opencode-独立复测)的百题成绩为 96/100，编程 50/50，办公 46/50，共用 1,684,451 token，缓存命中率 77.54%。复杂组从 16/20 提升到 18/20，保留一次传输中断失分。多轮组首交 8/8。
 
 </details>
 
 <details>
-<summary>查看原 26 题的首轮九款 Agent 对比</summary>
+<summary>离线工具核对 · 文档草稿、代码检索和验证</summary>
 
-2026-12-26 在 macOS 上实测。9 款 Agent 和一个 WorldBase 旧版本都通过 OpenCode Go 调用 `deepseek-v4.1-flash`。每题取一次计量完整的结果，按交付文件和隐藏测试判分。单次最多输出 8,192 token，整题超过 60,000 token 计失败，消耗照计。
+这些检查使用真实 CLI 或项目运行时。每行比较对应改动前后的版本，具体版本及复算命令见各报告。没有调用模型，不计入自主任务通过率。
 
-首轮 WorldBase 使用较早的 V25，成绩为 25/26，比该轮 Pi 多通过 2 题，总 token 少 6.82%。下表保留当时的全部结果。
-
-| Agent | 编程 | 办公 | 总通过 | 总 token | 缓存命中率 | 未命中输入 |
-|---|---:|---:|---:|---:|---:|---:|
-| **WorldBase** | 11/12 | 14/14 | 25/26 | 217,236 | 65.02% | 66,728 |
-| Pi 0.74.2 | 12/12 | 11/14 | 23/26 | 233,146 | 64.94% | 74,212 |
-| OpenCode 1.19.3 | 11/12 | 12/14 | 23/26 | 434,847 | 75.66% | 96,701 |
-| ZCode CLI 0.18.0 | 12/12 | 14/14 | 26/26 | 433,171 | 75.15% | 95,986 |
-| Codex CLI 0.175.0 | 11/12 | 12/14 | 23/26 | 946,300 | 87.53% | 114,043 |
-| Gemini CLI 0.74.1 | 10/12 | 13/14 | 23/26 | 726,416 | 77.50% | 148,342 |
-| Kilo Code 7.11.3 | 10/12 | 13/14 | 23/26 | 629,323 | 74.07% | 154,741 |
-| Qwen Code 0.31.1 | 12/12 | 14/14 | 26/26 | 459,852 | 78.14% | 93,650 |
-| Kimi Code 2.11.0 | 12/12 | 14/14 | 26/26 | 546,093 | 70.51% | 149,552 |
-| WorldBase `3d218437` | 10/12 | 13/14 | 23/26 | 401,562 | 63.97% | 125,525 |
-
-总 token 为输入加输出，缓存读只计一次。命中率为累计缓存读除以累计输入。样本包含 HumanEval、MBPP、SpreadsheetBench 的子集和本地任务，表格题只核对数据结果。各 CLI 保留各自的提示和工具。Gemini CLI 经协议转换使用相同模型，有一题因[超时且计量不全](docs/evals/agent-matrix-incomplete-2026-12-26.jsonl)补测。这组小样本无法代表默认模型表现或官方榜单。
-
-[评测方法与失分明细](docs/agent-matrix.md) · [逐题及逐请求记录](docs/evals/agent-matrix-26-2026-12-26.jsonl) · [离线复算脚本](scripts/agent-matrix/published.mjs)
+| 能力 | 检查项 | 调整前 | 调整后 |
+|---|---|---:|---:|
+| [补丁错位](benchmarks/results/agent-search.md#位置提示) | C96 → C97，目标在提示内，偏移 1–12 行 | 0/144 | 144/144 |
+| [大幅错位](benchmarks/results/agent-search.md#位置提示) | 另 107 份文件，偏移 13–128 行 | 0/107 | 96/107 |
+| [行补丁回执](benchmarks/results/agent-search.md#回执大小与查找开销) | 8 份可还原回执的总字节数 | 88,065 | 45,297 |
+| [工作簿逐格核对](benchmarks/results/agent-worksheets.md#三份输入的逐格核对) | 整份一致，73,917 个公式都相符 | 579/600 | 588/600 |
+| [合并及隐藏区域](benchmarks/results/agent-worksheets.md#合并单元格和隐藏行列) | 布局一致的选区 | — | 355/355 |
+| [工作簿续读](benchmarks/results/agent-worksheets.md#工作簿变化后的续读) | 读表途中检出文件被替换，重读均得到新值 | 0/16 | 16/16 |
+| [Excel 长单元格](benchmarks/results/agent-worksheets.md#单个长单元格) | 生成样本中完整读回值和公式，另有 2 个普通对照保持通过 | 0/8 | 8/8 |
+| [回读 Excel 草稿](benchmarks/results/agent-worksheets.md#回读已保存的草稿) | 完整读取后只保留原文档记录，且通过版式和公式重算 | 0/8 | 8/8 |
+| [Excel 月报](benchmarks/results/agent-worksheets.md#按月写入数据和公式) | 24/24 月报、1,462 个重算结果均正确，比较操作参数大小 | 454,638 字节 | 49,116 字节 |
+| [Word 和 PowerPoint](benchmarks/results/agent-paragraphs.md#公开文件核对) | 公开文件去重后，正文段落位置和文字均正确 | 46/52 | 52/52 |
+| [原位修改草稿](benchmarks/results/agent-paragraphs.md#公开文件核对) | 原件不变、草稿文字与结构均正确 | 45/51 | 51/51 |
+| [长文档续读](benchmarks/results/agent-paragraphs.md#长文档定位和续读) | 用结构化段落读回合成长文档全文 | 0/8 | 8/8 |
+| [文件变化](benchmarks/results/agent-paragraphs.md#文件改动后的续读) | 续读时识别 Word 或 PowerPoint 段落已变化 | 0/16 | 16/16 |
+| [段落样式](benchmarks/results/agent-paragraphs.md) | 每种格式的合成段落保留样式 | 5/24 | 24/24 |
+| [超链接](benchmarks/results/agent-paragraphs.md) | 每种格式的可点击文字正确 | 3/12 | 12/12 |
+| [源码检索](benchmarks/results/agent-search.md) | 首次搜索返回完整函数 | 45/220 | 220/220 |
+| [同名方法](benchmarks/results/agent-search.md#同名方法的定位) | 308 份 CPython 源码中，首次搜索能分辨所属类的方法 | 315/1,029 | 1,029/1,029 |
+| [定位后编辑](benchmarks/results/agent-search.md#按限定名修改移动后的方法) | 行号移动后只改目标方法，整份文件逐字节核对 | 308/308（重读行号） | 308/308（按限定名） |
+| [JavaScript 导入](benchmarks/datasets/agent-projects.md#保存时能否发现写错的导入) | 定位错误，46 份正常对照无误报 | — | 46/46 |
+| [pytest](benchmarks/datasets/agent-python.md#验证是否真正运行) | 缺少普通测试通过记录却误判成功，越少越好 | 42/42 | 0/42 |
+| [unittest](benchmarks/datasets/agent-python.md#标准库测试与长日志) | 31 个项目的失败位置 | 398/481 | 481/481 |
+| [Go](benchmarks/datasets/agent-compiled.md#go-崩溃位置与构建) | 35 个项目中触发的崩溃定位 | 0/22 | 22/22 |
+| [Rust](benchmarks/datasets/agent-compiled.md#rust-崩溃行列与忽略用例) | 23 个项目中原测试触发的崩溃定位 | 0/20 | 20/20 |
+| [Go 与 Rust](benchmarks/datasets/agent-compiled.md#go-和-rust-空测试) | 58 个项目中测试空跑却报项目成功，越少越好 | 100/101 | 0/101 |
+| [Java 与 Gradle](benchmarks/datasets/agent-compiled.md#java-与-gradle-任务) | 47 个项目、6 种状态下被错误判为通过的验证，越少越好 | 142/282 | 0/282 |
+| [长测试日志](benchmarks/datasets/agent-compiled.md#长日志与交付判定) | Go 和 Rust 通过验证后允许交付，另有两次空跑均拦下 | 4/6 | 6/6 |
+| [大型 Node 测试](benchmarks/datasets/agent-projects.md#大型-node-测试与交付) | 23,396 行 Unicode 数据分批验证通过后允许交付，16 批异常均拦下 | 0/23 | 23/23 |
+| [Node 并发执行](benchmarks/datasets/agent-projects.md#并发启动与退出码) | 应失败却返回成功，越少越好 | 108/900 | 0/900 |
 
 </details>
+
+[全部评测](benchmarks/README.md) · [逐题对照](benchmarks/results/agent-comparison.md) · [百题报告](benchmarks/results/agent-reliability.md) · [评分方法](benchmarks/METHODOLOGY.md) · [900 条成绩](docs/evals/agent-reliability-2026-12-26/comparison-c47.csv) · [复杂任务](benchmarks/results/agent-challenge.md) · [真实仓库](benchmarks/results/agent-maintenance.md)
 
 ## 从源码运行
 

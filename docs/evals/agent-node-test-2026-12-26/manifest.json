@@ -1,0 +1,38 @@
+{
+  "protocol": "scripted CLI replay",
+  "model": null,
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v22.18.0",
+  "archive": "331eb06fddbbc145e4a800b34c5afc2209b3664ce9a3267604fd9550b60bc68f",
+  "counts": {
+    "book-store": 17,
+    "wordy": 23,
+    "connect": 10,
+    "ocr-numbers": 16,
+    "state-of-tic-tac-toe": 27,
+    "variable-length-quantity": 26
+  },
+  "sources": {
+    "node-project-check.mjs": "a17e415d3abc279b9128c90fdd70e2d4545c606c3f958255b3977fcbb8342000",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "projects.mjs": "cd3fc56288c8e9e6d10ff641bde3fc2913337c9094336b132be5b86fe009e3c0",
+    "projects.py": "1ad16dcfdc2aec2b3a26e28a2565360ad481012d563fcc45caf99dbb22b57d11",
+    "project-check.cjs": "fbf38920e19a7750b9591b163a60e4090a41a9a5e0fcd0f9cba63bb939afa676",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45",
+    "python-project-tools.mjs": "41302fb576f7e2225ea9d904e76c3a7dc19a89f5667c3545e5a0160970342d47",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d"
+  },
+  "runs": {
+    "c64": {
+      "binary": "3b39e5fbb3cce0358e40b74fccdfda7b3dd53b03bf23fcea6018993f02fe63f9",
+      "rows": "7f1745adaf8b68d1834346b2609d1578d8df2d825aec0f786b24189a1ee05432"
+    },
+    "c65": {
+      "binary": "7eafa183de18d19fe0109a330a41ba46bbfe401b52b905ebfd5f4bf8b69e97dd",
+      "rows": "fa78e2750190de13b0f988567fedb8de6a23aede8ded4154b9cffee878b1f5df"
+    }
+  }
+}

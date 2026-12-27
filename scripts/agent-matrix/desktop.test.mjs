@@ -37,7 +37,7 @@ test('published desktop numbers cover every intermediate and final delivery', ()
   const rows = readFileSync(new URL('../../docs/evals/' + file, import.meta.url), 'utf8').trim().split('\n').map(JSON.parse)
   const { total, table } = desktopSummary(rows)
   assert.deepEqual(total, { passed: 11, turns: 17, requests: 65, unmetered: 0, input: 279320, output: 16565, cached: 230912 })
-  const report = readFileSync(new URL('../../docs/agent-reliability.md', import.meta.url), 'utf8')
+  const report = readFileSync(new URL('../../benchmarks/results/agent-reliability.md', import.meta.url), 'utf8')
   assert.ok(report.includes(table) && report.includes(file))
 })
 
@@ -72,4 +72,14 @@ test('desktop checks reject missing work, replay scores, extraneous text and bro
     edit(rows)
     assert.throws(() => desktopSummary(rows))
   }
+})
+
+test('every published c47 desktop turn and its outcome is reproducible', () => {
+  const file = 'agent-desktop-c47-2026-12-26.jsonl'
+  const rows = readFileSync(new URL('../../docs/evals/' + file, import.meta.url), 'utf8').trim().split('\n').map(JSON.parse)
+  const { total, table } = desktopSummary(rows)
+  const report = readFileSync(new URL('../../benchmarks/results/agent-reliability.md', import.meta.url), 'utf8')
+  assert.equal(rows.length, 11)
+  assert.ok(report.includes(table) && report.includes(file))
+  assert.ok(report.includes('C47 通过 **' + total.passed + '/11 组、' + total.turns + '/17 个交付节点**'))
 })

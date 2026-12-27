@@ -1,0 +1,300 @@
+{
+  "database": "43af96930212a8a6991d28bb477018363af88720",
+  "tables": "e97acc546ecbee8fa27fa8dbf025ef61493a876c",
+  "seed": "wb-1214-holdout-v1:",
+  "cases": {
+    "spider-val-550": {
+      "index": 550,
+      "db": "student_transcripts_tracking",
+      "data": "5da493f3749dea8b151ee0a8936fd809800d081685adae3e8fda2456296d7f69",
+      "schema": "577fba4b2b419965dc59df38fd8a4bf479e91403e42ee3c5a4ca10b5483d9a53",
+      "sqlite": "5a1f4928a1fd36f6edb31c4f054203b2e2fab6b18e5951c4f5633628f82a8e56",
+      "turns": [
+        null,
+        [
+          "Addresses",
+          0
+        ],
+        [
+          "Departments",
+          0
+        ]
+      ],
+      "expected": [
+        {
+          "count": 2,
+          "columns": 1,
+          "digest": "bd0f451bce541b8f8448d61b4ad442aaae6ead4354c601fa759706492a6fafee"
+        },
+        {
+          "count": 0,
+          "columns": 1,
+          "digest": "1788f993b4772e3516f5409992386cee14668f98ca23773646f1670a8ffaf8d9"
+        },
+        {
+          "count": 3,
+          "columns": 1,
+          "digest": "981a02e881b89c94908655156fd7845b92cede2591ed1925808cf1a8b521c78e"
+        }
+      ]
+    },
+    "spider-val-244": {
+      "index": 244,
+      "db": "flight_2",
+      "data": "1bd76a8325a4519dc895d9f3c8a4eb8961e05d54f17df3726d65173a07d275c1",
+      "schema": "6b38735b23fe0e9b677c533b0d4c5e57fc65224fa1e35097d742c08038639702",
+      "sqlite": "db777ba6488ae2b515cb138d71ff23c4533e5fd0355854648a1102faff3fb7af",
+      "turns": [
+        null,
+        [
+          "airlines",
+          0
+        ],
+        [
+          "airlines",
+          1
+        ]
+      ],
+      "expected": [
+        {
+          "count": 12,
+          "columns": 1,
+          "digest": "b97173d35989a4d58908e5a7eefd1fdf318f2c88a771833068a9f68beff80592"
+        },
+        {
+          "count": 8,
+          "columns": 1,
+          "digest": "38a2dd3651862353fd49748f266e241d7941550f4cc9b384cbc3160df81f2554"
+        },
+        {
+          "count": 8,
+          "columns": 1,
+          "digest": "050d369f78ba5555fedf60d470e30897c20702397059669f8f71142fc1f8f35c"
+        }
+      ]
+    },
+    "spider-val-638": {
+      "index": 638,
+      "db": "tvshow",
+      "data": "577ddfbc95d6b0daf4a09cd9973620c8d869e7048af742ecd554d8f541a4288b",
+      "schema": "6db7803a8a415d4cb5511a58a1f74435ab2c18bafc5ba4404ba940cae673444d",
+      "sqlite": "1212c2e75cf1dcf3aeb4055331a85298b073d8a613ead77975b13bd3346b9fc4",
+      "turns": [
+        null,
+        [
+          "TV_Channel",
+          1
+        ],
+        [
+          "TV_Channel",
+          2
+        ]
+      ],
+      "expected": [
+        {
+          "count": 1,
+          "columns": 2,
+          "digest": "f4ef68848ad90d94511252bdb715c786ca0df89d473e427d871607415cc0df10"
+        },
+        {
+          "count": 0,
+          "columns": 2,
+          "digest": "effc2e59da94fea1a7582e16385b43566c21333e57705b32bd4b96ca32406226"
+        },
+        {
+          "count": 1,
+          "columns": 2,
+          "digest": "f4ef68848ad90d94511252bdb715c786ca0df89d473e427d871607415cc0df10"
+        }
+      ]
+    },
+    "spider-val-928": {
+      "index": 928,
+      "db": "dog_kennels",
+      "data": "72719f19a7afc27d31af58a10b03ab441f4dec1f843bf5cc99227b0b4a82c1e1",
+      "schema": "4f587c7e0a3a6d955d4595e9e36d87a866945144bbd5c0faf005c5fc8d81126c",
+      "sqlite": "ea5fbc6cf6aaf500371c5c121c339d9802ba6f5fbecd948a5274c0b487a9f486",
+      "turns": [
+        null,
+        [
+          "Breeds",
+          0
+        ],
+        [
+          "Breeds",
+          1
+        ]
+      ],
+      "expected": [
+        {
+          "count": 7,
+          "columns": 3,
+          "digest": "c2e9dd8e586baac419313b692b1c973805ec98a2cb72694913c2432d54e4654b"
+        },
+        {
+          "count": 9,
+          "columns": 3,
+          "digest": "c7820254c8c515d5b5aef6f3bf67c12c19ccf66bf620deed55efcdb2cf4a5d50"
+        },
+        {
+          "count": 8,
+          "columns": 3,
+          "digest": "0d8475d9025da42e6a8e798c5accfa4a27ea4b54aff576590fa6fd0ca96b7d2a"
+        }
+      ]
+    },
+    "spider-val-346": {
+      "index": 346,
+      "db": "cre_Doc_Template_Mgt",
+      "data": "5a9f02b3115b58f87cd9b3cdefb353123a4fe4bf503b5a3106f16732f07296ac",
+      "schema": "7eb7775ffc45dbee7bdff9762dde491a1ffb0e78cbcc03bc658e59a196dd6dc9",
+      "sqlite": "9c3fdd03d8795ecde60aae782ce50c4fb1d6c03de1401fcdd6dc177342a53df5",
+      "turns": [
+        null,
+        [
+          "Ref_Template_Types",
+          2
+        ],
+        [
+          "Templates",
+          1
+        ]
+      ],
+      "expected": [
+        {
+          "count": 1,
+          "columns": 1,
+          "digest": "0119bed980629934698c765564de573eaf59cc4d285f0f38300b181ef1fcc7d6"
+        },
+        {
+          "count": 0,
+          "columns": 1,
+          "digest": "1788f993b4772e3516f5409992386cee14668f98ca23773646f1670a8ffaf8d9"
+        },
+        {
+          "count": 2,
+          "columns": 1,
+          "digest": "943d1e57647200ebffc48ac3cb77a0440a1069d223a1cb398669866126d90e94"
+        }
+      ]
+    },
+    "spider-val-63": {
+      "index": 63,
+      "db": "pets_1",
+      "data": "a4384db995b1a99febdbc270190a0759b5b88e9376b95377aa912f05b76830ba",
+      "schema": "11556a3cbb9b9e4c683625e5f9619554a609985198e43e5f0f7e893b45717ad1",
+      "sqlite": "8ffe0ea9b3b034ca8860a2f18300a98c7583ce2522ea195726a04803f675e5bb",
+      "turns": [
+        null,
+        [
+          "Student",
+          0
+        ],
+        [
+          "Student",
+          1
+        ]
+      ],
+      "expected": [
+        {
+          "count": 33,
+          "columns": 1,
+          "digest": "889b21e6e8352130cb21516efeae5be5d9aaa7b469e5fbe247cc76d5173363bc"
+        },
+        {
+          "count": 21,
+          "columns": 1,
+          "digest": "788ea8799bf71d1a70bee2278efd7d861b1c5c3e8e0c41b36be99fc19d7c5749"
+        },
+        {
+          "count": 22,
+          "columns": 1,
+          "digest": "af4f9468301c2a5c3a68964a4ef7fa39f95fac3bd317675f6f1109ca12b4c119"
+        }
+      ]
+    },
+    "spider-val-31": {
+      "index": 31,
+      "db": "concert_singer",
+      "data": "4a95cafa1b92af4958ba593d0ff7e4e72e1af87c98f3783b429567f82c9a452a",
+      "schema": "2d608c69e00c3eba6497ee770817f42da7056e55b7c231e2b1f7b09a02419fb8",
+      "sqlite": "4fa1ba5ab4577e895271088b1dc44aa94be88e25a54293317a67584112ef059d",
+      "turns": [
+        null,
+        [
+          "stadium",
+          0
+        ],
+        [
+          "stadium",
+          1
+        ]
+      ],
+      "expected": [
+        {
+          "count": 6,
+          "columns": 1,
+          "digest": "1f7756b2f5e06ad0ea4eb6d9505fc9ffb868b586a48f5540766262faec372ce2"
+        },
+        {
+          "count": 4,
+          "columns": 1,
+          "digest": "481a0806a087ab2cde10c224a743d71307d84c8b4ba7f3f205ed5378cc8d8104"
+        },
+        {
+          "count": 4,
+          "columns": 1,
+          "digest": "9edb443d1bda6357a659741e8673f74f720065190dcddd03e4679bf82b46dca5"
+        }
+      ]
+    },
+    "spider-val-504": {
+      "index": 504,
+      "db": "battle_death",
+      "data": "6216e232e8b3f4f163e4a3e7dc0c84c2bdf5e499b35da1dec7d0c7d10c4cf91a",
+      "schema": "455f96301387655998f355ef1a701030ae0e66773302628cb3add9c018ca183d",
+      "sqlite": "12569f4493a9655639c4ea86ba4bd8a4ea6411e1b8ae0e1fdf3d6a995344265d",
+      "turns": [
+        null,
+        [
+          "battle",
+          2
+        ],
+        [
+          "battle",
+          0
+        ]
+      ],
+      "expected": [
+        {
+          "count": 1,
+          "columns": 2,
+          "digest": "2555393816e6c19852e82c5c65ae327e94ba0870dccf38407691894fdd88f322"
+        },
+        {
+          "count": 0,
+          "columns": 2,
+          "digest": "effc2e59da94fea1a7582e16385b43566c21333e57705b32bd4b96ca32406226"
+        },
+        {
+          "count": 1,
+          "columns": 2,
+          "digest": "2555393816e6c19852e82c5c65ae327e94ba0870dccf38407691894fdd88f322"
+        }
+      ]
+    }
+  },
+  "excluded": {
+    "network_1": "absent-or-size",
+    "car_1": "absent-or-size",
+    "course_teach": "absent-or-size",
+    "wta_1": "absent-or-size",
+    "spider-val-59": "empty-large-or-invariant",
+    "world_1": "database-preflight",
+    "voter_1": "absent-or-size",
+    "spider-val-843": "empty-large-or-invariant",
+    "spider-val-861": "empty-large-or-invariant",
+    "spider-val-860": "empty-large-or-invariant",
+    "spider-val-842": "empty-large-or-invariant"
+  }
+}

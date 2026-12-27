@@ -1,0 +1,49 @@
+{
+  "dependencies": "b32936ec124a2d3d59fba61c9a49b5a27433bc87cbd43aa3a163df89cdee6b5a",
+  "cases": {
+    "pytest-dev__pytest-5787": {
+      "data": "ebc5041ca54e6facd5a71879512ff6fca09f6258cc9cb4f6d71e0f5108e823ed",
+      "archive": "2e306fe72ffc90d1c4687dcaac3061492cdf8c5c4a4199adf25178eda7aaa10a",
+      "base": "955e54221008aba577ecbaefa15679f6777d3bf8",
+      "repo": "pytest-dev/pytest",
+      "version": "5.1",
+      "fixed": 2,
+      "prior": 123,
+      "tests": 125,
+      "names": "c087d5fc0d345957bcdbc0706a336bfcbebd58ae4182a70b5b24cdeb1540411a"
+    },
+    "pytest-dev__pytest-7432": {
+      "data": "6d96fb2e3bea4a4a526426cd47ec3f037c2cbcedf1ca63a652d11d907ecab488",
+      "archive": "5b7f9d7d90d2b68ed2cecb3007ebe851aec8d5cfa92b4e322eeed8a0152953cb",
+      "base": "e6e300e729dd33956e5448d8be9a0b1540b4e53a",
+      "repo": "pytest-dev/pytest",
+      "version": "5.4",
+      "fixed": 1,
+      "prior": 77,
+      "tests": 79,
+      "names": "07f8fcf1293a4272e0a7c652cdc0ec64e3c5a350088111d03ae0191d9a6b5968"
+    },
+    "pytest-dev__pytest-7490": {
+      "data": "3f5fb2e4028b6fcf06c92c0c6bdf6e8ffc8cf840526989f53ff913211615b31f",
+      "archive": "5b1a6508e8e3cfbf99abb6b33acd04f8a7b23fa0da6adc2cf590994d4ddae2cc",
+      "base": "7f7a36478abe7dd1fa993b115d22606aa0e35e88",
+      "repo": "pytest-dev/pytest",
+      "version": "6.0",
+      "fixed": 2,
+      "prior": 78,
+      "tests": 81,
+      "names": "318911b49ae9108884aab11ea0b316926a77a436e68d3aa87ada359082c18b16"
+    },
+    "pytest-dev__pytest-7571": {
+      "data": "c9fb551048c38c9c2235caebc57bd33bd49c70fbe5f55495a22330836bca37f0",
+      "archive": "9e8414ab765c61eebb12adc5d66c82698ba07b1cb5418d64ba0d9cdd62e0ab44",
+      "base": "422685d0bdc110547535036c1ff398b5e1c44145",
+      "repo": "pytest-dev/pytest",
+      "version": "6.0",
+      "fixed": 1,
+      "prior": 14,
+      "tests": 15,
+      "names": "54497d24c6859a26893945d3a22cf4e8f211bca3bdacf3fc5d65a083fbb5cf4d"
+    }
+  }
+}

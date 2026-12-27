@@ -98,7 +98,7 @@ fn dominant_eol(content: &str) -> &'static str {
     }
 }
 
-fn adapt_newlines(new: &str, content: &str) -> String {
+pub(crate) fn adapt_newlines(new: &str, content: &str) -> String {
     let eol = dominant_eol(content);
     let normalized = new.replace("\r\n", "\n").replace('\r', "\n");
     match eol {
@@ -106,6 +106,48 @@ fn adapt_newlines(new: &str, content: &str) -> String {
         "\r" => normalized.replace('\n', "\r"),
         _ => normalized,
     }
+}
+
+/// Error-only guidance. Coordinates are 1-based and must be rechecked by
+/// the caller. Never use them to redirect a write on stale input.
+pub(crate) fn line_hint(positions: impl Iterator<Item = usize>) -> String {
+    const LIMIT: usize = 12;
+    let mut rows = Vec::new();
+    for row in positions {
+        if rows.last() == Some(&row) {
+            continue;
+        }
+        if rows.len() == LIMIT {
+            rows.sort_unstable();
+            return format!(" Exact match lines: {rows:?} (more omitted).");
+        }
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        String::new()
+    } else {
+        rows.sort_unstable();
+        format!(" Exact match lines: {rows:?}.")
+    }
+}
+
+/// Use the same non-overlapping exact occurrences as apply_edit. Normalized
+/// matches are intentionally not described as exact. Count each byte of the
+/// intervening text at most once, including newlines inside earlier matches.
+pub(crate) fn duplicate_hint(content: &str, old: &str) -> String {
+    if old.trim().is_empty() {
+        return String::new();
+    }
+    let mut from = 0;
+    let mut line = 1;
+    line_hint(content.match_indices(old).map(|(at, _)| {
+        line += content.as_bytes()[from..at]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        from = at;
+        line
+    }))
 }
 
 pub(crate) fn apply_edit(
@@ -146,9 +188,7 @@ pub(crate) fn apply_edit(
     let normalized_content = normalize_content(content);
     let normalized_old = normalize_text(old);
     if normalized_old.is_empty() {
-        return Err(EditFailure::NotFound {
-            hint: closest_hint(content, &normalized_old),
-        });
+        return Err(EditFailure::NotFound { hint: None });
     }
     let matches = normalized_content
         .text
@@ -157,7 +197,7 @@ pub(crate) fn apply_edit(
         .collect::<Vec<_>>();
     if matches.is_empty() {
         return Err(EditFailure::NotFound {
-            hint: closest_hint(content, &normalized_old),
+            hint: closest_hint(content, &normalized_content.text, &normalized_old),
         });
     }
     if !replace_all && matches.len() > 1 {
@@ -212,70 +252,245 @@ pub(crate) fn apply_edit(
     })
 }
 
-fn closest_hint(content: &str, normalized_old: &str) -> Option<String> {
+fn closest_hint(content: &str, normalized: &str, normalized_old: &str) -> Option<String> {
     let target = normalized_old
         .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or(normalized_old)
+        .find(|line| !line.trim().is_empty())?
         .trim();
-    if target.is_empty() {
-        return None;
-    }
-    let mut best: Option<(usize, usize, String)> = None;
-    for (index, raw_line) in content.split('\n').enumerate() {
-        let line = raw_line.trim_end_matches('\r');
-        let normalized_line = normalize_text(line);
-        let trimmed = normalized_line.trim();
-        let score = if trimmed == target {
-            target.chars().count() * 2 + 1
-        } else {
-            longest_common_substring_len(trimmed, target)
-        };
-        if score > 0 && best.as_ref().is_none_or(|(best_score, _, _)| score > *best_score) {
-            let snippet = line.trim();
-            let snippet = if snippet.chars().count() > 120 {
-                format!("{}...", snippet.chars().take(120).collect::<String>())
-            } else {
-                snippet.to_string()
-            };
-            best = Some((score, index + 1, snippet));
-        }
-    }
-    if let Some((_, line, snippet)) = best {
-        return Some(format!("Closest match is near line {line}: {snippet:?}."));
-    }
-    if let Some(first) = content.lines().next().map(str::trim).filter(|line| !line.is_empty()) {
-        let snippet = if first.chars().count() > 120 {
-            format!("{}...", first.chars().take(120).collect::<String>())
-        } else {
-            first.to_string()
-        };
-        return Some(format!("Closest location is line 1: {snippet:?}."));
-    }
-    None
-}
-
-fn longest_common_substring_len(left: &str, right: &str) -> usize {
-    let left = left.chars().collect::<Vec<_>>();
-    let right = right.chars().collect::<Vec<_>>();
-    let mut previous = vec![0usize; right.len() + 1];
-    let mut best = 0usize;
-    for left_char in left {
-        let mut current = vec![0usize; right.len() + 1];
-        for (index, right_char) in right.iter().enumerate() {
-            if left_char == *right_char {
-                current[index + 1] = previous[index] + 1;
-                best = best.max(current[index + 1]);
+    // Normalization never changes the number of newlines. Reuse the text
+    // built by apply_edit. Only the selected snippet needs the original bytes.
+    let indexed = normalized.split('\n').map(str::trim);
+    let best = indexed.clone().position(|line| line == target).or_else(|| {
+        let index = Substrings::new(target);
+        let mut selected = None;
+        let mut score = 0;
+        for (i, line) in indexed.enumerate() {
+            // The score counts chars; byte length is a safe upper bound.
+            if line.len() <= score {
+                continue;
+            }
+            let candidate = index.longest(line);
+            if candidate > score {
+                score = candidate;
+                selected = Some(i);
             }
         }
-        previous = current;
+        selected
+    });
+    let snippet = |line: &str| {
+        let mut chars = line.trim().chars();
+        let mut s = chars.by_ref().take(120).collect::<String>();
+        if chars.next().is_some() {
+            s.push_str("...");
+        }
+        s
+    };
+    if let Some(index) = best {
+        let text = snippet(content.split('\n').nth(index)?);
+        return Some(format!(
+            "Closest match is near line {}: {text:?}.",
+            index + 1
+        ));
     }
-    best
+    let first = content.lines().next()?.trim();
+    (!first.is_empty()).then(|| format!("Closest location is line 1: {:?}.", snippet(first)))
+}
+
+// Suffix automaton for the first nonblank query line. Built only on a miss.
+// Scan all source lines without a query-sized DP pass for every source char.
+// Scores are Unicode scalar counts. This index has no say in what is written.
+#[derive(Clone, Default)]
+struct State {
+    longest: usize,
+    suffix: Option<usize>,
+    edges: std::collections::BTreeMap<char, usize>,
+}
+
+struct Substrings(Vec<State>);
+
+impl Substrings {
+    fn new(text: &str) -> Self {
+        let mut states = vec![State::default()];
+        let mut last = 0;
+        for ch in text.chars() {
+            let current = states.len();
+            states.push(State {
+                longest: states[last].longest + 1,
+                suffix: Some(0),
+                ..State::default()
+            });
+            let mut parent = Some(last);
+            while let Some(p) = parent {
+                if let Some(&q) = states[p].edges.get(&ch) {
+                    let length = states[p].longest + 1;
+                    if states[q].longest == length {
+                        states[current].suffix = Some(q);
+                    } else {
+                        // Split a state shared by the new shorter suffix and
+                        // an existing longer one. Both retain its continuations.
+                        let clone = states.len();
+                        states.push(State {
+                            longest: length,
+                            ..states[q].clone()
+                        });
+                        states[q].suffix = Some(clone);
+                        states[current].suffix = Some(clone);
+                        while let Some(i) = parent {
+                            if states[i].edges.get(&ch) != Some(&q) {
+                                break;
+                            }
+                            states[i].edges.insert(ch, clone);
+                            parent = states[i].suffix;
+                        }
+                    }
+                    break;
+                }
+                states[p].edges.insert(ch, current);
+                parent = states[p].suffix;
+            }
+            last = current;
+        }
+        Self(states)
+    }
+
+    fn longest(&self, line: &str) -> usize {
+        let (mut at, mut length, mut best) = (0, 0, 0);
+        for ch in line.chars() {
+            loop {
+                if let Some(&next) = self.0[at].edges.get(&ch) {
+                    at = next;
+                    length += 1;
+                    best = best.max(length);
+                    break;
+                }
+                let Some(parent) = self.0[at].suffix else {
+                    length = 0;
+                    break;
+                };
+                at = parent;
+                length = self.0[at].longest;
+            }
+        }
+        best
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn substring_index_agrees_with_the_character_dp_reference() {
+        fn longest_common_substring_len(left: &str, right: &str) -> usize {
+            let left = left.chars().collect::<Vec<_>>();
+            let right = right.chars().collect::<Vec<_>>();
+            let mut previous = vec![0usize; right.len() + 1];
+            let mut best = 0usize;
+            for left_char in left {
+                let mut current = vec![0usize; right.len() + 1];
+                for (index, right_char) in right.iter().enumerate() {
+                    if left_char == *right_char {
+                        current[index + 1] = previous[index] + 1;
+                        best = best.max(current[index + 1]);
+                    }
+                }
+                previous = current;
+            }
+            best
+        }
+
+        let mut words = vec![String::new()];
+        for _ in 0..4 {
+            let earlier = std::mem::take(&mut words);
+            words.push(String::new());
+            for s in earlier {
+                for ch in ['a', 'é', '🌗'] {
+                    words.push(format!("{s}{ch}"));
+                }
+            }
+        }
+        words.extend(
+            [
+                "mississippi",
+                "abcbcababcb",
+                "aaaaaaab",
+                "aaéaaa🌗",
+                "e\u{301}b",
+            ]
+            .map(String::from),
+        );
+        for target in &words {
+            let index = Substrings::new(target);
+            for line in &words {
+                assert_eq!(
+                    index.longest(line),
+                    longest_common_substring_len(line, target),
+                    "target={target:?}, line={line:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn closest_hints_keep_first_ties_and_original_unicode_without_changing_match_policy() {
+        let miss = |text, old| {
+            let EditFailure::NotFound { hint } = apply_edit(text, old, "!", false).unwrap_err()
+            else {
+                panic!("expected no match");
+            };
+            hint
+        };
+        assert_eq!(
+            miss("A 東京🌘\r\nB 東京🌘\r\nC", "東京🌗"),
+            Some("Closest match is near line 1: \"A 東京🌘\".".to_owned())
+        );
+        assert_eq!(
+            miss(
+                "Re-run\r\n   “run”\u{a0}again \t\r\n    “run” again",
+                "\n\"run\" again\nmissing"
+            ),
+            Some(format!(
+                "Closest match is near line 2: {:?}.",
+                "“run”\u{a0}again"
+            ))
+        );
+        assert_eq!(
+            miss("bar", "xy"),
+            Some("Closest location is line 1: \"bar\".".to_owned())
+        );
+        assert_eq!(miss("\nbar", "xy"), None);
+        assert_eq!(miss("\nbar", "   "), None);
+        let long = "🌘".repeat(121);
+        assert_eq!(
+            miss(&long, "🌘!"),
+            Some(format!(
+                "Closest match is near line 1: \"{}...\".",
+                "🌘".repeat(120)
+            ))
+        );
+    }
+
+    #[test]
+    fn duplicate_hints_only_show_distinct_exact_start_rows() {
+        let source = "\u{feff}αα\r\n标题\r\nα\r\n标题\r\nα";
+        assert_eq!(
+            duplicate_hint(source, "α"),
+            " Exact match lines: [1, 3, 5]."
+        );
+        assert_eq!(
+            duplicate_hint(source, "α\r\n标题"),
+            " Exact match lines: [1, 3]."
+        );
+        assert!(duplicate_hint(source, "α\n标题").is_empty());
+        assert!(duplicate_hint("“quoted” and “quoted”", "\"quoted\"").is_empty());
+        assert!(duplicate_hint(source, "\r\n").is_empty());
+        assert!(duplicate_hint(source, "").is_empty());
+        assert_eq!(
+            duplicate_hint(&"x x\n".repeat(30), "x"),
+            " Exact match lines: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] (more omitted)."
+        );
+        assert!(!duplicate_hint(&"x x\n".repeat(12), "x").contains("omitted"));
+    }
 
     #[test]
     fn exact_match_takes_priority_over_normalization() {

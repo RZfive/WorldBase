@@ -3,7 +3,12 @@
 //! These tools preserve the public Electron contracts so prompts and persisted
 //! tool calls continue to work while the underlying services migrate to Rust.
 
+mod change_review;
+mod definition_ranges;
+mod source_outline;
 mod windows_admin;
+
+pub use change_review::workspace_change_review;
 
 use crate::host_tools::{interact_page_actions, normalize_page_actions};
 use crate::{require_str, Tool, ToolServices};
@@ -1419,12 +1424,18 @@ fn update_command_output(
     }
 }
 
+// Verification may need the final test summary and failures past the preview.
+// Keep this temporary copy local to the foreground verifier. Command history,
+// spill limits and ordinary shell requests retain their existing behavior.
+const MAX_VERIFICATION_BYTES: usize = 1024 * 1024;
+
 async fn capture_command_output<R>(
     reader: R,
     id: String,
     field: &'static str,
     limit: usize,
     spill_dir: Option<PathBuf>,
+    mut verification: Option<&mut Vec<u8>>,
 ) where
     R: AsyncRead + Unpin,
 {
@@ -1435,8 +1446,18 @@ async fn capture_command_output<R>(
     let mut spilled_bytes = 0;
     loop {
         match reader.read(&mut buffer).await {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
+            Err(_) => {
+                if let Some(bytes) = verification.as_deref_mut() {
+                    bytes.clear();
+                }
+                break;
+            }
             Ok(size) => {
+                if let Some(bytes) = verification.as_deref_mut() {
+                    let take = size.min((MAX_VERIFICATION_BYTES + 1).saturating_sub(bytes.len()));
+                    bytes.extend_from_slice(&buffer[..take]);
+                }
                 update_command_output(
                     &id,
                     field,
@@ -1680,8 +1701,24 @@ pub(crate) async fn run_managed_command(
     let stderr = child.stderr.take();
     let output_id = command_id.clone();
     let spill_root = spill_dir.map(|dir| dir.to_path_buf());
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    let capture_tap = policy == CommandPolicy::Verification
+        && command.starts_with("node --test --test-reporter=tap ");
+    let compiled_report = match (policy, command) {
+        (CommandPolicy::Verification, "go test ./...") => Some("go test"),
+        (CommandPolicy::Verification, "cargo test") => Some("cargo test"),
+        (CommandPolicy::Verification, "gradle test" | "./gradlew test") => Some("gradle test"),
+        _ => None,
+    };
+    let capture_pytest = policy == CommandPolicy::Verification
+        && worldbase_coding::verification::is_pytest_invocation(command);
+    let capture_unittest = policy == CommandPolicy::Verification
+        && (command.starts_with("python3 -B -m unittest ")
+            || command.starts_with("python -B -m unittest "));
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
+        let mut verification =
+            (capture_tap || capture_pytest || compiled_report.is_some()).then(Vec::new);
+        let mut test_errors = capture_unittest.then(Vec::new);
         let pid = child.id();
         // Keep the cancellation listener alive even after the foreground
         // timeout. Scope both pipe readers to this task so cancellation also
@@ -1698,13 +1735,13 @@ pub(crate) async fn run_managed_command(
                     async {
                         if let Some(reader) = stdout {
                             capture_command_output(reader, output_id.clone(), "stdout",
-                                MAX_COMMAND_STDOUT_CHARS, spill_root.clone()).await;
+                                MAX_COMMAND_STDOUT_CHARS, spill_root.clone(), verification.as_mut()).await;
                         }
                     },
                     async {
                         if let Some(reader) = stderr {
                             capture_command_output(reader, output_id.clone(), "stderr",
-                                MAX_COMMAND_STDERR_CHARS, spill_root.clone()).await;
+                                MAX_COMMAND_STDERR_CHARS, spill_root.clone(), test_errors.as_mut()).await;
                         }
                     }
                 );
@@ -1805,16 +1842,43 @@ pub(crate) async fn run_managed_command(
                 }
             }
         }
-        let _ = done_tx.send(());
+        let _ = done_tx.send(verification.or(test_errors));
     });
 
     match tokio::time::timeout(Duration::from_secs(timeout.max(1)), done_rx).await {
-        Ok(_) => command_history()
-            .lock()
-            .unwrap()
-            .get(&command_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("command disappeared: {command_id}")),
+        Ok(result) => {
+            let mut report = command_history()
+                .lock()
+                .unwrap()
+                .get(&command_id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("command disappeared: {command_id}"))?;
+            if capture_tap || capture_pytest || capture_unittest || compiled_report.is_some() {
+                let (stream, tail_key, label) = if capture_unittest {
+                    ("stderr", "stderrTail", "unittest")
+                } else if let Some(label) = compiled_report {
+                    ("stdout", "stdoutTail", label)
+                } else {
+                    ("stdout", "stdoutTail", "pytest")
+                };
+                let complete = result
+                    .ok()
+                    .flatten()
+                    .filter(|v| v.len() <= MAX_VERIFICATION_BYTES && !v.is_empty())
+                    .and_then(|v| String::from_utf8(v).ok());
+                if let Some(text) = complete {
+                    report[stream] = Value::String(text);
+                } else if capture_tap {
+                    report["stdout"] = json!("Incomplete node:test report (missing, invalid UTF-8 or over 1 MiB).");
+                } else if let Some(tail) = report[tail_key].as_str() {
+                    // Test runners print their totals at the end. For
+                    // oversized logs use the existing bounded command tail.
+                    let head = report[stream].as_str().unwrap_or_default();
+                    report[stream] = json!(format!("{head}\n[{label} report clipped]\n{tail}"));
+                }
+            }
+            Ok(report)
+        }
         Err(_) => {
             let mut history = command_history().lock().unwrap();
             let record = history
@@ -2432,7 +2496,7 @@ impl Tool for WorkspaceReadFileTool {
         "Read a selected workspace file with absolute 1-based line numbers. For a specific line N, set start_line=N and max_lines=1 or a small window. Continue with next_start_line when has_more is true. A truncated line is incomplete. Omit line-number prefixes when editing."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"start_line":{"type":"integer","minimum":1,"description":"First line to return, starting at 1."},"max_lines":{"type":"integer","minimum":1,"description":"Maximum lines to read. Default 1000 for large files, maximum 2000."}},"required":["file_path"]})
+        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"start_line":{"type":"integer","minimum":1,"description":"First line to return, starting at 1."},"max_lines":{"type":"integer","minimum":1,"description":"Maximum lines to read. Default 1000 for large files, maximum 2000."},"symbol":{"type":"string","description":"Read one declaration by exact name or Class.method instead of line numbers (up to 256 KiB). Check symbol_range.complete."}},"required":["file_path"]})
     }
     fn electron_native(&self) -> bool {
         true
@@ -2469,9 +2533,36 @@ impl Tool for WorkspaceReadFileTool {
             2000
         };
         let max_lines = positive("max_lines", default_max)?.min(2000);
+        let mut snapshot = source_outline::capture(&input, &path, size);
+        let symbol = source_outline::requested(&input, &path, size)?;
         let mut budget =
             CONTENT_BUDGET.saturating_sub(serde_json::to_string(&rel)?.chars().count());
         let mut file = tokio::fs::File::open(&path).await?;
+        let mut symbol_bytes = None;
+        let mut symbol_range = None;
+        let (start, max_lines) = if let Some(name) = symbol {
+            if services
+                .abort
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+            {
+                anyhow::bail!("Workspace file read cancelled.");
+            }
+            let mut bytes = vec![0u8; size as usize];
+            file.read_exact(&mut bytes).await?;
+            let source = path.clone();
+            let (bytes, bounds) = tokio::task::spawn_blocking(move || {
+                let bounds = source_outline::locate(&source, &bytes, &name);
+                (bytes, bounds)
+            })
+            .await?;
+            let (from, to) = bounds?;
+            symbol_range = Some((from, to));
+            symbol_bytes = Some(bytes);
+            (from, (to - from + 1).min(2000))
+        } else {
+            (start, max_lines)
+        };
         let mut buf = vec![0u8; 64 * 1024];
         let mut line = Vec::new();
         let mut content = String::new();
@@ -2494,7 +2585,14 @@ impl Tool for WorkspaceReadFileTool {
                 anyhow::bail!("Workspace file read cancelled.");
             }
             let n = (size - offset).min(buf.len() as u64) as usize;
-            file.read_exact(&mut buf[..n]).await?;
+            if let Some(bytes) = &symbol_bytes {
+                buf[..n].copy_from_slice(&bytes[offset as usize..offset as usize + n]);
+            } else {
+                file.read_exact(&mut buf[..n]).await?;
+            }
+            if let Some(bytes) = &mut snapshot {
+                bytes.extend_from_slice(&buf[..n]);
+            }
             if offset == 0 {
                 anyhow::ensure!(
                     !buf[..n.min(4096)].contains(&0),
@@ -2558,7 +2656,7 @@ impl Tool for WorkspaceReadFileTool {
         }
         let has_more = offset < size || seen > end;
         services.mark_file_read(&path.canonicalize().unwrap_or(path.clone()));
-        Ok(json!({
+        let mut result = json!({
             "file_path": rel,
             "content": content,
             "truncated": truncated,
@@ -2568,7 +2666,30 @@ impl Tool for WorkspaceReadFileTool {
             "end_line": end,
             "has_more": has_more,
             "next_start_line": has_more.then_some(end + 1),
-        }))
+        });
+        if let Some((from, to)) = symbol_range {
+            result["symbol_range"] =
+                json!({"start_line":from, "end_line":to, "complete": !truncated && end==to});
+        }
+        if let Some(bytes) = snapshot.filter(|_| has_more && !truncated && offset == size) {
+            let hints =
+                tokio::task::spawn_blocking(move || source_outline::index(&path, &bytes)).await;
+            if let Ok(Some(hints)) = hints {
+                source_outline::attach(&mut result, &hints);
+            }
+        }
+        Ok(result)
+    }
+}
+
+fn attach_workspace_diff(result: &mut Value, path: &str, before: Option<&str>, after: &str) {
+    crate::work_file_guard::attach_write_diff(result, path, before, after);
+    // Oversized writes have no embedded diff. Keep their existing verification
+    // status and point a follow-up read at the changed lines, even near EOF.
+    if result["content_truncated"] == true {
+        if let Some(note) = before.and_then(|old| workspace_change_review(path, old, after)) {
+            result["change_review"] = note;
+        }
     }
 }
 
@@ -2670,7 +2791,7 @@ impl Tool for WorkspaceWriteFileTool {
             }
         }
         let mut result = json!({"success": true, "file_path": rel, "bytes_written": content.len(), "overwritten": overwritten});
-        crate::work_file_guard::attach_write_diff(&mut result, &rel, before.as_deref(), &content);
+        attach_workspace_diff(&mut result, &rel, before.as_deref(), &content);
         result["verified"] = json!(workspace_write_verified(root, &path, &result).await);
         Ok(result)
     }
@@ -2683,10 +2804,10 @@ impl Tool for WorkspaceEditFileTool {
         "edit_workspace_file"
     }
     fn description(&self) -> &str {
-        "First read_workspace_file this run. Replace an exact unique old_string without line numbers. verified=true confirms disk bytes match after_content. Check requirements and tests separately. If false, recheck before retrying."
+        "First read_workspace_file this run. Replace an exact unique old_string without line numbers. For repeated code, use symbol to edit just one declaration. verified=true confirms disk bytes match after_content. Check requirements and tests separately. If false, recheck before retrying."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"old_string":{"type":"string","description":"Exact text to replace. Must be unique unless replace_all is true."},"new_string":{"type":"string","description":"Replacement text."},"replace_all":{"type":"boolean","description":"Replace all occurrences instead of requiring a unique match."}},"required":["file_path","old_string","new_string"]})
+        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"symbol":{"type":"string","description":"Optional exact declaration name or Class.method as in read_workspace_file (up to 256 KiB). Require one exact match inside it. Do not set replace_all."},"old_string":{"type":"string","description":"Exact text to replace. Must be unique unless replace_all is true."},"new_string":{"type":"string","description":"Replacement text."},"replace_all":{"type":"boolean","description":"Replace all occurrences instead of requiring a unique match."}},"required":["file_path","old_string","new_string"]})
     }
     fn permission(&self) -> &str {
         "allow"
@@ -2718,23 +2839,33 @@ impl Tool for WorkspaceEditFileTool {
             services.has_read_file(&tracked_path),
             "You must read {rel} with read_workspace_file before editing it."
         );
-        let content = tokio::fs::read_to_string(&path).await?;
-        let outcome = match crate::edit_match::apply_edit(&content, &old, &new, replace_all) {
-            Ok(outcome) => outcome,
-            Err(crate::edit_match::EditFailure::NotUnique { occurrences }) => {
-                anyhow::bail!("old_string is not unique in {rel} ({occurrences} matches). Add context or set replace_all: true.")
-            }
-            Err(crate::edit_match::EditFailure::NotFound { hint }) => {
-                let hint = hint.map(|hint| format!(" {hint}")).unwrap_or_default();
-                anyhow::bail!(
-                    "old_string was not found in {rel}.{hint} Re-read the file and copy the exact snippet without line numbers."
-                )
-            }
+        let (content, outcome) = if input.get("symbol").is_some() {
+            source_outline::scoped::prepare(&path, &input, old, new).await?
+        } else {
+            let content = tokio::fs::read_to_string(&path).await?;
+            let outcome = match crate::edit_match::apply_edit(&content, &old, &new, replace_all) {
+                Ok(outcome) => outcome,
+                Err(crate::edit_match::EditFailure::NotUnique { occurrences }) => {
+                    let hint = crate::edit_match::duplicate_hint(&content, &old);
+                    anyhow::bail!("old_string is not unique in {rel} ({occurrences} matches). Add context or set replace_all: true.{hint} For one declaration in code, use its exact symbol instead.")
+                }
+                Err(crate::edit_match::EditFailure::NotFound { hint }) => {
+                    let hint = hint.map(|hint| format!(" {hint}")).unwrap_or_default();
+                    anyhow::bail!(
+                        "old_string was not found in {rel}.{hint} Re-read the file and copy the exact snippet without line numbers."
+                    )
+                }
+            };
+            (content, outcome)
         };
         let updated = write_workspace_file_atomic(&path, outcome.updated, false).await?;
         services.mark_file_read(&tracked_path);
-        let mut result = json!({"success": true, "file_path": rel, "replacements": outcome.replacements});
-        crate::work_file_guard::attach_write_diff(&mut result, &rel, Some(&content), &updated);
+        let mut result =
+            json!({"success": true, "file_path": rel, "replacements": outcome.replacements});
+        if let Some(symbol) = input.get("symbol") {
+            result["edited_symbol"] = symbol.clone();
+        }
+        attach_workspace_diff(&mut result, &rel, Some(&content), &updated);
         result["verified"] = json!(workspace_write_verified(root, &path, &result).await);
         Ok(result)
     }
@@ -2772,7 +2903,7 @@ impl Tool for WorkspacePatchFileTool {
         let new_content = write_workspace_file_atomic(&path, applied.text, false).await?;
         services.mark_file_read(&path.canonicalize().unwrap_or(path.clone()));
         let mut result = json!({"success": true, "file_path": rel, "patches_applied": applied.count, "original_lines": applied.original_lines, "new_lines": applied.new_lines});
-        crate::work_file_guard::attach_write_diff(&mut result, &rel, Some(&content), &new_content);
+        attach_workspace_diff(&mut result, &rel, Some(&content), &new_content);
         result["verified"] = json!(workspace_write_verified(root, &path, &result).await);
         Ok(result)
     }
@@ -2937,10 +3068,10 @@ impl Tool for WorkspaceGrepTool {
         "grep_workspace"
     }
     fn description(&self) -> &str {
-        "Search workspace lines, list matching files or count hits per file. Set is_regexp=false for literal text."
+        "Search workspace lines, list matching files or count hits per file. Set is_regexp=false for literal text. For code, include_functions=true can show whole matching functions in this search."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"pattern":{"type":"string","description":"Text or regular expression."},"dir_path":{"type":"string","description":"Search directory, relative to the primary folder or absolute in a selected folder."},"include_pattern":{"type":"string","description":"Glob on basename or path relative to dir_path, e.g. \"*.ts\"."},"is_regexp":{"type":"boolean","description":"True for regex, false for literal. Omit to infer regex from metacharacters."},"case_sensitive":{"type":"boolean","default":false,"description":"Whether search is case-sensitive."},"output_mode":{"type":"string","default":"content","enum":["content","files_with_matches","count"]},"max_results":{"type":"integer","description":"Default 50, max 200."},"context_lines":{"type":"integer","description":"Default 2, max 5."}},"required":["pattern"]})
+        json!({"type":"object","properties":{"pattern":{"type":"string","description":"Text or regular expression."},"dir_path":{"type":"string","description":"Search directory, relative to the primary folder or absolute in a selected folder."},"include_pattern":{"type":"string","description":"Glob on basename or path relative to dir_path, e.g. \"*.ts\"."},"is_regexp":{"type":"boolean","description":"True for regex, false for literal. Omit to infer regex from metacharacters."},"case_sensitive":{"type":"boolean","default":false,"description":"Whether search is case-sensitive."},"output_mode":{"type":"string","default":"content","enum":["content","files_with_matches","count"]},"max_results":{"type":"integer","description":"Default 50, max 200."},"context_lines":{"type":"integer","description":"Default 2, max 5."},"include_functions":{"type":"boolean","description":"In content mode, extend nonzero context to complete enclosing functions when they fit. See expanded_functions. For missing bodies, batch read_workspace_file with read_definition. Grep does not mark files as read."}},"required":["pattern"]})
     }
     fn electron_native(&self) -> bool {
         true
@@ -2983,23 +3114,39 @@ impl Tool for WorkspaceGrepTool {
                 .unwrap_or(2)
                 .min(5) as usize,
         };
+        let include_functions = input.get("include_functions").and_then(Value::as_bool)
+            == Some(true)
+            && options.context_lines != 0
+            && output_mode == worldbase_search::GrepOutputMode::Content;
         let query = pattern.clone();
-        let (summary, regex_fallback, root_is_file) =
+        let (summary, regex_fallback, root_is_file, definitions) =
             tokio::task::spawn_blocking(move || -> Result<_> {
                 let root_is_file = base.is_file();
-                match worldbase_search::grep_with_options(&base, &query, options.clone()) {
-                    Ok(summary) => Ok((summary, false, root_is_file)),
+                let mut definitions = definition_ranges::Definitions::new(include_functions);
+                let mut search = |options: worldbase_search::GrepOptions| {
+                    if options.context_lines == 0 {
+                        worldbase_search::grep_with_options(&base, &query, options)
+                    } else {
+                        worldbase_search::grep_with_source_observer(
+                            &base,
+                            &query,
+                            options,
+                            Some(&mut |source, hits| definitions.observe(source, hits)),
+                        )
+                    }
+                };
+                let (summary, fallback) = match search(options.clone()) {
+                    Ok(summary) => (summary, false),
                     Err(error) if auto_regex && !options.literal => {
                         let literal_options = worldbase_search::GrepOptions {
                             literal: true,
                             ..options
                         };
-                        worldbase_search::grep_with_options(&base, &query, literal_options)
-                            .map(|summary| (summary, true, root_is_file))
-                            .map_err(|_| error)
+                        (search(literal_options).map_err(|_| error)?, true)
                     }
-                    Err(error) => Err(error),
-                }
+                    Err(error) => return Err(error),
+                };
+                Ok((summary, fallback, root_is_file, definitions))
             })
             .await??;
         let worldbase_search::GrepSummary {
@@ -3011,7 +3158,17 @@ impl Tool for WorkspaceGrepTool {
             files_matched,
             truncated,
         } = summary;
-        let matches = hits.into_iter().map(|hit| json!({"file": hit.path, "line": hit.line, "content": hit.text, "context_before": hit.context_before, "context_after": hit.context_after})).collect::<Vec<_>>();
+        let matches = hits
+            .iter()
+            .map(|hit| {
+                let mut row = json!({
+                    "file": hit.path, "line": hit.line, "content": hit.text,
+                    "context_before": hit.context_before, "context_after": hit.context_after
+                });
+                definitions.annotate(hit, &mut row);
+                row
+            })
+            .collect::<Vec<_>>();
         let counts = counts
             .into_iter()
             .map(|(file, count)| json!({"file": file, "count": count}))
@@ -3033,6 +3190,7 @@ impl Tool for WorkspaceGrepTool {
         if truncated {
             result["guidance"]=json!("Partial results in walk order. Narrow dir_path or include_pattern (e.g. src/**/*.rs). For many hits use files_with_matches. An omitted file may still match.");
         }
+        definitions.attach_context(&mut result);
         Ok(result)
     }
 }
@@ -3608,6 +3766,7 @@ mod command_status_tests {
                 "stdout",
                 5_000,
                 Some(dir.clone()),
+                None,
             )
             .await;
             let saved = std::fs::read_to_string(dir.join(format!("{id}.stdout.log"))).unwrap();
@@ -10269,6 +10428,213 @@ mod workspace_native_parity_tests {
     }
 
     #[tokio::test]
+    async fn grep_includes_complete_context_on_request_only_and_does_not_register_reads(
+    ) -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let svc = services(tmp.path());
+        let ws = tmp.path().join("ws");
+        let file = "head = 0\r\nclass C:\r\n    @staticmethod\r\n    def render(v):\r\n        if not v:\r\n            return 1\r\n        value = '命中'\r\n        if v:\r\n            return v\r\n        return value\r\n\r\noutside = 5\r\n";
+        std::fs::write(ws.join("lib.py"), file)?;
+        let q = json!({"pattern":"命中","include_functions":true,"context_lines":1});
+        let r = WorkspaceGrepTool.execute(q.clone(), &svc).await?;
+        assert_eq!(
+            r["expanded_functions"],
+            json!([{"file":"lib.py","matched_line":7,"start_line":3,"end_line":10}])
+        );
+        let row = &r["matches"][0];
+        assert_eq!(
+            row["context_before"],
+            json!(file.lines().skip(2).take(4).collect::<Vec<_>>())
+        );
+        assert_eq!(row["content"], "        value = '命中'");
+        assert_eq!(
+            row["context_after"],
+            json!(file.lines().skip(7).take(3).collect::<Vec<_>>())
+        );
+        assert!(!r.to_string().contains("outside"));
+        assert_eq!(
+            row["read_definition"],
+            json!({"start_line":3,"max_lines":8})
+        );
+        for (key, val) in [
+            ("include_functions", json!(false)),
+            ("include_functions", json!("true")),
+            ("context_lines", json!(0)),
+            ("output_mode", json!("count")),
+            ("output_mode", json!("files_with_matches")),
+        ] {
+            let mut req = q.clone();
+            req[key] = val;
+            let r = WorkspaceGrepTool.execute(req, &svc).await?;
+            assert!(r.get("expanded_functions").is_none(), "{key}");
+            assert!(!r.to_string().contains("@staticmethod"));
+        }
+        assert!(svc.read_files.lock().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn grep_context_is_bounded_and_skips_ineligible_matches_without_losing_rows(
+    ) -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let svc = services(tmp.path());
+        let ws = tmp.path().join("ws");
+        // A large first hit may not crowd out a short later body. Byte
+        // accounting must include escape sequences and full-width characters.
+        let huge = format!("    v = '{}'\n", "界".repeat(5200));
+        let long = format!("    v = '{}'\n", r#""\\""#.repeat(2100));
+        let mut source = format!("def check_huge():\n    a=1\n    b=2\n{huge}    return a\n");
+        for i in 0..4 {
+            source.push_str(&format!(
+                "def check_{i}():\n    a=1\n    b=2\n{long}    return a\n"
+            ));
+        }
+        source.push_str("def check_small():\n    a = 2\n    b = 3\n    c = 4\n    return a+b+c\n");
+        std::fs::write(ws.join("bounded.py"), &source)?;
+        let r = WorkspaceGrepTool
+            .execute(
+                json!({"pattern":"def check_", "include_functions":true}),
+                &svc,
+            )
+            .await?;
+        assert_eq!(r["matches"].as_array().unwrap().len(), 6);
+        assert_eq!(r["truncated"], false);
+        assert!(r.to_string().len() <= 26000);
+        let ranges = r["expanded_functions"].as_array().unwrap();
+        assert!(ranges.len() < 6 && ranges.iter().any(|x| x["start_line"] == 26));
+        assert!(ranges.iter().all(|x| x["start_line"] != 1));
+        assert_eq!(r["matches"][0]["read_definition"]["start_line"], 1);
+        for range in ranges {
+            let start = range["start_line"].as_u64().unwrap() as usize;
+            let got = r["matches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["line"] == start)
+                .unwrap();
+            let expect = source.lines().skip(start).take(4).collect::<Vec<_>>();
+            assert_eq!(got["context_after"], json!(expect));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn grep_context_preserves_short_function_neighbors_and_deduplicates_hits(
+    ) -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let svc = services(tmp.path());
+        std::fs::write(
+            tmp.path().join("ws/a.ts"),
+            "const n=1;\nexport const show = (val: string) => val + n;\n// end\n",
+        )?;
+        std::fs::write(
+            tmp.path().join("ws/b.py"),
+            "def one(val):\n    if val:\n        return val\n    return 0\n",
+        )?;
+        let r = WorkspaceGrepTool
+            .execute(json!({"pattern":"val","include_functions":true}), &svc)
+            .await?;
+        let ranges = r["expanded_functions"].as_array().unwrap();
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(r["matches"].as_array().unwrap().len(), 4);
+        let ts = r["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["file"] == "a.ts")
+            .unwrap();
+        assert_eq!(ts["context_before"], json!(["const n=1;"]));
+        assert_eq!(ts["context_after"], json!(["// end"]));
+        let py = r["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["file"] == "b.py" && row["line"] == 1)
+            .unwrap();
+        assert_eq!(py["context_after"].as_array().unwrap().len(), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn grep_context_beyond_twelve_hints_stays_bounded_and_leaves_copyable_ranges(
+    ) -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let svc = services(tmp.path());
+        let text: String = (0..36)
+            .map(|i| {
+                format!(
+            "def f{i}():\n    v = 1\n    if not v:\n        raise ValueError()\n    return '{}'\n",
+            "x".repeat(680))
+            })
+            .collect();
+        std::fs::write(tmp.path().join("ws/repeat.py"), text)?;
+        for on in [false, true] {
+            let result = WorkspaceGrepTool
+                .execute(
+                    json!({"pattern":"raise ValueError", "include_functions":on}),
+                    &svc,
+                )
+                .await?;
+            let rows = result["matches"].as_array().unwrap();
+            assert_eq!(rows.len(), 36);
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| r.get("read_definition").is_some())
+                    .count(),
+                if on { 32 } else { 12 }
+            );
+            if on {
+                let shown = result["expanded_functions"].as_array().unwrap();
+                assert!(shown.len() < 32 && !shown.is_empty());
+                assert_eq!(
+                    rows[31]["read_definition"],
+                    json!({"start_line":156,"max_lines":5})
+                );
+                assert!(result.to_string().len() <= 26000);
+            } else {
+                assert!(result.get("expanded_functions").is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn grep_definition_ranges_round_trip_without_registering_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = services(tmp.path());
+        let src = tmp.path().join("ws/src");
+        std::fs::create_dir_all(&src).unwrap();
+        let file = "unrelated = 4\nclass C:\n    @staticmethod\n    def calc(x):\n        v = x + 2\n        if v > 4:\n            return v\n        return 4\n\nother = 5\n";
+        std::fs::write(src.join("lib.py"), file).unwrap();
+        let query = json!({"dir_path":"src","pattern":"return v"});
+        let found = WorkspaceGrepTool
+            .execute(query.clone(), &svc)
+            .await
+            .unwrap();
+        let mut args = found["matches"][0]["read_definition"].clone();
+        assert_eq!(args, json!({"start_line":3,"max_lines":6}));
+        assert!(!found.to_string().contains("@staticmethod"));
+        assert!(svc.read_files.lock().unwrap().is_empty());
+        args["file_path"] = found["example_read_paths"][0].clone();
+        let read = WorkspaceReadFileTool.execute(args, &svc).await.unwrap();
+        assert_eq!(read["start_line"], 3);
+        assert_eq!(read["end_line"], 8);
+        let text = read["content"].as_str().unwrap();
+        assert!(text.contains("@staticmethod") && text.contains("return 4"));
+        assert!(!text.contains("other ="));
+        for (key, value) in [
+            ("context_lines", json!(0)),
+            ("output_mode", json!("count")),
+            ("output_mode", json!("files_with_matches")),
+        ] {
+            let mut q = query.clone();
+            q[key] = value;
+            let r = WorkspaceGrepTool.execute(q, &svc).await.unwrap();
+            assert!(!r.to_string().contains("read_definition"));
+        }
+    }
+
+    #[tokio::test]
     async fn scoped_search_paths_open_the_right_file_without_moving_the_read_root() {
         let tmp = tempfile::tempdir().unwrap();
         let svc = services(tmp.path());
@@ -10563,6 +10929,155 @@ mod workspace_native_parity_tests {
     }
 
     #[tokio::test]
+    async fn read_workspace_file_offers_later_definition_ranges_only_for_default_code_pages() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let path = temp.path().join("ws/prices.py");
+        // JSON-escaped multibyte lines before the later methods, across a 64 KiB read.
+        let start = "# 价格\n".to_owned() + &"# Reference \"商品\" price\t\\\n".repeat(2600);
+        let source =
+            start + "class Quote:\n    def for_date(self, day):\n        return 'unseen_value'\n";
+        std::fs::write(&path, &source).unwrap();
+        let read = |args| WorkspaceReadFileTool.execute(args, &service);
+        let first = read(json!({"file_path":"prices.py"})).await.unwrap();
+        assert_eq!(first["has_more"], true);
+        assert_eq!(first["truncated"], false);
+        assert!(first.to_string().chars().count() <= 30_000);
+        assert!(!first.to_string().contains("unseen_value"));
+        let rows = first["later_definitions"]["ranges"].as_array().unwrap();
+        assert!(rows.contains(&json!(["Quote.for_date", 2603, 2])));
+        let mut lines = Vec::new();
+        let mut page = first;
+        loop {
+            let first_line = lines.len() + 1;
+            assert_eq!(page["start_line"], first_line);
+            for line in page["content"].as_str().unwrap().lines() {
+                lines.push(line.split_once('\t').unwrap().1.to_string());
+            }
+            assert_eq!(page["end_line"], lines.len());
+            if page["has_more"] != true {
+                break;
+            }
+            let next = &page["next_start_line"];
+            assert_eq!(next, &(lines.len() + 1));
+            page = read(json!({"file_path":"prices.py","start_line":next}))
+                .await
+                .unwrap();
+            assert!(page.get("later_definitions").is_none());
+        }
+        assert_eq!(lines, source.lines().collect::<Vec<_>>());
+        for args in [
+            json!({"file_path":"prices.py","start_line":1}),
+            json!({"file_path":"prices.py","max_lines":2}),
+        ] {
+            let limited = read(args).await.unwrap();
+            assert!(limited.get("later_definitions").is_none());
+            assert!(!limited.to_string().contains("for_date"));
+        }
+        let method = read(json!({"file_path":"prices.py","start_line":2603,"max_lines":2}))
+            .await
+            .unwrap();
+        assert!(method["content"].as_str().unwrap().contains("unseen_value"));
+        assert_eq!(method["has_more"], false);
+    }
+
+    #[tokio::test]
+    async fn read_workspace_file_selects_unique_declarations_without_unlocking_on_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let path = temp.path().join("ws/service.py");
+        let text = "def compute(): return 42\nclass First:\n    def resolve(self): return 123\nclass Second:\n    @staticmethod\n    def resolve():\n        return 456\nother = 789\n";
+        std::fs::write(&path, text).unwrap();
+        let native = WorkspaceReadFileTool;
+        assert!(native.input_schema()["properties"]["symbol"].is_object());
+        let canon = path.canonicalize().unwrap();
+        for args in [
+            json!({"symbol":"absent"}),
+            json!({"symbol":"resolve"}),
+            json!({"symbol":"Second.resolve","start_line":2}),
+            json!({"symbol":"Second.resolve","max_lines":5}),
+            json!({"symbol":"*"}),
+            json!({"symbol":null}),
+            json!({"symbol":"../x"}),
+            json!({"symbol":""}),
+            json!({"symbol":"Second..resolve"}),
+        ] {
+            let mut v = args;
+            v["file_path"] = json!("service.py");
+            let err = native.execute(v, &service).await.unwrap_err().to_string();
+            assert!(!err.contains("456") && !err.contains("123"));
+            assert!(!service.has_read_file(&canon));
+        }
+        let r = native
+            .execute(
+                json!({"file_path":"service.py","symbol":"Second.resolve"}),
+                &service,
+            )
+            .await
+            .unwrap();
+        assert!(service.has_read_file(&canon));
+        assert_eq!(
+            r["content"],
+            "     5\t    @staticmethod\n     6\t    def resolve():\n     7\t        return 456"
+        );
+        assert_eq!(r["start_line"], 5);
+        assert_eq!(r["end_line"], 7);
+        assert_eq!(r["total_lines"], 8);
+        assert_eq!(
+            r["symbol_range"],
+            json!({"start_line":5,"end_line":7,"complete":true})
+        );
+        assert!(r.get("later_definitions").is_none());
+        let r = native
+            .execute(
+                json!({"file_path":"service.py","symbol":"compute"}),
+                &service,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r["content"], "     1\tdef compute(): return 42");
+        assert_eq!(r["symbol_range"]["complete"], true);
+    }
+
+    #[tokio::test]
+    async fn read_workspace_file_symbol_reads_report_incomplete_large_ranges_and_skip_bad_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = services(temp.path());
+        let ws = temp.path().join("ws");
+        let native = WorkspaceReadFileTool;
+        let select = |file: &str| json!({"file_path":file,"symbol":"lookup"});
+        for (file, text) in [
+            ("notes.txt", b"def lookup(): return 42".to_vec()),
+            ("bad.py", b"def lookup(): return\n\xff".to_vec()),
+            ("incomplete.py", b"def lookup(\n".to_vec()),
+            ("big.py", vec![b'\n'; 256 * 1024 + 1]),
+            ("binary.py", b"def lookup(): return 3 # \0".to_vec()),
+        ] {
+            let path = ws.join(file);
+            std::fs::write(&path, text).unwrap();
+            assert!(
+                native.execute(select(file), &service).await.is_err(),
+                "{file}"
+            );
+            assert!(!service.has_read_file(&path.canonicalize().unwrap()));
+        }
+        let text = "before = 8\ndef lookup():\n".to_string()
+            + &"    people = []\n".repeat(2300)
+            + "    return len(people)\nafter = 7\n";
+        std::fs::write(ws.join("huge.py"), &text).unwrap();
+        let r = native.execute(select("huge.py"), &service).await.unwrap();
+        assert!(r.to_string().chars().count() <= 30_000);
+        assert_eq!(
+            r["symbol_range"],
+            json!({"start_line":2,"end_line":2303,"complete":false})
+        );
+        assert_eq!(r["has_more"], true);
+        assert!(r["next_start_line"].as_u64().unwrap() <= 2303);
+        assert!(!r.to_string().contains("before = 8") && !r.to_string().contains("after = 7"));
+        assert!(r.get("later_definitions").is_none());
+    }
+
+    #[tokio::test]
     async fn read_workspace_file_rejects_invalid_or_missing_lines_without_unlocking_edits() {
         let temp = tempfile::tempdir().unwrap();
         let service = services(temp.path());
@@ -10706,6 +11221,52 @@ mod workspace_native_parity_tests {
             std::fs::read_to_string(temp.path().join("ws/dup.txt")).unwrap(),
             "hi and hi"
         );
+    }
+
+    #[tokio::test]
+    async fn edit_workspace_file_by_symbol_still_requires_read_and_fails_closed() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let service = services(temp.path());
+        let path = temp.path().join("ws/cart.py");
+        let src="class First:\n    def total(self): return 1\nclass Second:\n    def total(self): return 1\nother = 2\n";
+        std::fs::write(&path, src)?;
+        let input = json!({"file_path":"cart.py","symbol":"Second.total","old_string":"return 1","new_string":"return 9"});
+        let result = WorkspaceEditFileTool.execute(input.clone(), &service).await;
+        assert!(result.unwrap_err().to_string().contains("must read"));
+        WorkspaceReadFileTool
+            .execute(
+                json!({"file_path":"cart.py","symbol":"Second.total"}),
+                &service,
+            )
+            .await?;
+        for (key, value) in [
+            ("symbol", json!(null)),
+            ("symbol", json!("")),
+            ("symbol", json!("total")),
+            ("symbol", json!("Third.total")),
+            ("replace_all", json!(true)),
+            ("replace_all", json!(1)),
+            ("start_line", json!(1)),
+            ("old_string", json!("other = 2")),
+        ] {
+            let mut bad = input.clone();
+            bad[key] = value;
+            assert!(WorkspaceEditFileTool.execute(bad, &service).await.is_err());
+            assert_eq!(std::fs::read_to_string(&path)?, src);
+        }
+        std::fs::write(&path, format!("# moved\n{src}"))?;
+        let update = WorkspaceEditFileTool.execute(input, &service).await?;
+        assert_eq!(update["edited_symbol"], "Second.total");
+        assert_eq!(update["replacements"], 1);
+        assert_eq!(update["verified"], true);
+        assert_eq!(
+            std::fs::read_to_string(&path)?,
+            format!(
+                "# moved\n{}",
+                src.replace("return 1\nother", "return 9\nother")
+            )
+        );
+        Ok(())
     }
 
     #[tokio::test]
@@ -11013,6 +11574,44 @@ mod workspace_native_parity_tests {
             std::os::unix::fs::symlink(&path, &link).unwrap();
             assert!(!workspace_write_verified(&root, &link, &diff).await);
         }
+    }
+
+    #[tokio::test]
+    async fn change_review_points_into_oversized_edits_but_never_marks_them_verified() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = services(tmp.path());
+        let header = "# padding\n".repeat(7800);
+        let src = tmp.path().join("ws/finance.py");
+        std::fs::write(&src, format!("{header}value = 20\n")).unwrap();
+        let mut args = json!({"file_path":"finance.py","start_line":7801,"max_lines":1});
+        WorkspaceReadFileTool
+            .execute(args.clone(), &svc)
+            .await
+            .unwrap();
+        let edit = WorkspaceEditFileTool.execute(
+            json!({"file_path":"finance.py","old_string":"value = 20","new_string":"value = 30"}),
+            &svc,
+        ).await.unwrap();
+        let patch = WorkspacePatchFileTool.execute(
+            json!({"file_path":"finance.py","patches":[{"start_line":7801,"end_line":7801,"expected_line":"value = 30","content":"value = 40\n"}]}),
+            &svc,
+        ).await.unwrap();
+        for result in [&edit, &patch] {
+            assert_eq!(result["content_truncated"], true);
+            assert_eq!(result["verified"], false);
+            assert!(result.get("after_content").is_none());
+            let hints = &result["change_review"];
+            assert_eq!(
+                hints["read_ranges"],
+                json!([{"start_line":7798,"max_lines":4}])
+            );
+            assert!(!hints.to_string().contains("value ="));
+        }
+        args = patch["change_review"]["read_ranges"][0].clone();
+        args["file_path"] = patch["file_path"].clone();
+        let checked = WorkspaceReadFileTool.execute(args, &svc).await.unwrap();
+        assert_eq!(checked["end_line"], 7801);
+        assert!(checked["content"].as_str().unwrap().contains("value = 40"));
     }
 
     #[tokio::test]

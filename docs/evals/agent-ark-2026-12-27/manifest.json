@@ -1,0 +1,108 @@
+{
+  "provider": {
+    "provider": "volcengine-ark-agent-plan",
+    "base": "https://ark.cn-beijing.volces.com/api/plan/v3",
+    "logical": "deepseek-v4.1-flash",
+    "model": "deepseek-v4.1-flash-1214",
+    "served": "deepseek-v4-1-flash-261214"
+  },
+  "runs": [
+    {
+      "file": "repository-c88-w.jsonl",
+      "suite": "repository",
+      "build": "c88",
+      "agents": [
+        "worldbase"
+      ],
+      "round": 1,
+      "planHash": "f6bcbc263ce6a4cc1d9931218ba379ad7d862fda9e0b587b3288bc663aa0ea26",
+      "sha256": "8575b06001d1e20eeb06919b91956f7606826512af40715275c280f50bcc64bf"
+    },
+    {
+      "file": "repository-c88-po.jsonl",
+      "suite": "repository",
+      "build": "c88",
+      "agents": [
+        "pi",
+        "opencode"
+      ],
+      "round": 1,
+      "planHash": "a9d8442f625d46e6557c27f6b11826ef6a266c916929d9bf3c081397e4fcde33",
+      "sha256": "4012375224339a8f2d0d7b83bd22ac4b88c399d73df2f1f7857907779cb05385"
+    },
+    {
+      "file": "challenge-c47-wpo.jsonl",
+      "suite": "challenge",
+      "build": "c47",
+      "agents": [
+        "worldbase",
+        "pi",
+        "opencode"
+      ],
+      "round": 1,
+      "planHash": "ba7dd5df9293e3bb2352f876d2009d16d7500fd1b7fd30096ec20ee6de004019",
+      "sha256": "27c8966bc51c0301779f660054b1469ba5a5d86ff1effc7eea959030f9c72f25"
+    },
+    {
+      "file": "repository-c90-w.jsonl",
+      "suite": "repository",
+      "build": "c90",
+      "agents": [
+        "worldbase"
+      ],
+      "round": 1,
+      "planHash": "336dd3d6790983b4c7cedc8f1950fe0e8d597d22b551db3c5f9e833d3a6d7f84",
+      "sha256": "4df175445abc880825d03f6c12bb08b070cac15a6a74caf7104ae6029715b173"
+    },
+    {
+      "file": "repository-c88-zcg.jsonl",
+      "suite": "repository",
+      "build": "c88",
+      "agents": [
+        "zcode",
+        "codex",
+        "gemini"
+      ],
+      "round": 1,
+      "planHash": "2b859fc8ec0c3452bc2e69560c6ff473d1e4af13ee4e7400f77d4801810f9c3f",
+      "sha256": "c9f473521ae0bd13819c3dd31dbe6338a8f45782afc2122ae2122773f1e91f54"
+    },
+    {
+      "file": "depth-c47-wpo.jsonl",
+      "suite": "depth",
+      "build": "c47",
+      "agents": [
+        "worldbase",
+        "pi",
+        "opencode"
+      ],
+      "round": 1,
+      "planHash": "14888c048d745cfb087cac3082e7888ae14b0ec7e51cc350ada5407cb1004841",
+      "sha256": "ee8a873322ab8d8b5247b0c94a7a860ce3046cd5c77ef184b29262abcaaa2682"
+    },
+    {
+      "file": "challenge-c91-w.jsonl",
+      "suite": "challenge",
+      "build": "c91",
+      "agents": [
+        "worldbase"
+      ],
+      "round": 1,
+      "planHash": "caf6e5dc54abb2ed6498a08b2feb6cc609e417a9634d2823dac4451c561c2e77",
+      "sha256": "c3b8f8051ac57c28908f440517df962c0b6320a76a11218344ec2b2dd85538f2"
+    },
+    {
+      "file": "repository-c88-kqk.jsonl",
+      "suite": "repository",
+      "build": "c88",
+      "agents": [
+        "kilo",
+        "qwen",
+        "kimi"
+      ],
+      "round": 1,
+      "planHash": "6cdc84f0f37b1f402d289eb2fc29cf361c994695b649b46bc9377312fbe95f24",
+      "sha256": "4b8d1d9c58238d65b6ac7440efb6fd520ad120381283a5c29b5da598db55f1ab"
+    }
+  ]
+}

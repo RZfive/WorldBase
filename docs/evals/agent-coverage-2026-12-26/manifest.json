@@ -1,0 +1,31 @@
+{
+  "protocol": "Identical reference sources per release. Go all, no test files, or GOFLAGS -run=^$. Rust all, no integration test files, or ignore all integration tests. Preserve unit tests and doctests. Separately execute the full planned command chain through its first nonzero exit, compare with the scripted real CLI.",
+  "archive": "331eb06fddbbc145e4a800b34c5afc2209b3664ce9a3267604fd9550b60bc68f",
+  "reference": "Go 1.27.0 darwin/arm64 (-json -count=1 for counts), Rust 1.94.1 aarch64-apple-darwin (libtest summaries); original reference runs replayed against C73 and C74 records.",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "compiled-coverage.mjs": "61fa882f6bfb1c93700a47f56e824c0a69ea8257c5404c5b1c45a5430bc9fb9a",
+    "compiled-cli.mjs": "1461502c9382c8b6e7aa0afa20a1f186bad52adb365bc2300fcb15852491b6a1",
+    "go-check.mjs": "bf882ba964f5e054dae883f39b30267269143a133b8b041b2a2c10de07e4ac50",
+    "go_checks.py": "8ec91ac65ed932c2384682039437f612713a098e8ad09d983754b66b75d6d558",
+    "rust-check.mjs": "52f93d3d01c6af74ef41e6b90a7b8ff6b616c1e79e3d5d719b58aaaca9e28622",
+    "rust_checks.py": "b84e9dec3cdbdd3099ff0dd0d80361334078d7e9bc2ea13baada3e78abc316da",
+    "hard_code.py": "d197aaa0b4e8ff0d23e8a6b752309f868fd2d7c48f1c73448d3daa316ed3f458",
+    "public_cases.py": "5fa7acaccd6fba60ed451227b5c939dbe473b6c7cc204bb2f93f3266ecbb2dfd",
+    "humaneval.py": "72b7dbbda5df614c1ae1836c53b32f89ad6544fdf2be7c0500045f15713294f5",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb"
+  },
+  "records": {
+    "c79": "c19df8fe0936ac591514cb7ca5820563f4e11d887526d37feff66fa2ce341a91",
+    "c80": "f99ce7771605e4663610541ea2b4d74475a0cbd87c9010c7fbc0eebe0f008f9c"
+  },
+  "binaries": {
+    "c79": "0f767ec8148c6a2108797f63d4c0854af4e523fc78aad5083fbe2b3df66b9a93",
+    "c80": "69a235a3ccf971bffa672f7e59879b3976d93c89d0dcae88810c81268b4db781"
+  }
+}

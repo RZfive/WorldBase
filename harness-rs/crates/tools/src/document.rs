@@ -6,8 +6,24 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 pub(crate) mod new_office;
+mod paragraphs;
+mod worksheet;
 pub use new_office::check_extension as check_document_extension;
 use new_office::NewOffice;
+
+const LIMIT: usize = 30_000;
+
+fn fits(value: &Value) -> bool {
+    // Bound serialization itself, even for million-cell matrices. At most
+    // four UTF-8 bytes per character. Compare to the agent's character cap.
+    let mut buffer = vec![0u8; LIMIT * 4];
+    let mut cursor = std::io::Cursor::new(buffer.as_mut_slice());
+    if serde_json::to_writer(&mut cursor, value).is_err() {
+        return false;
+    }
+    let len = cursor.position() as usize;
+    len <= LIMIT || std::str::from_utf8(&buffer[..len]).is_ok_and(|s| s.chars().count() <= LIMIT)
+}
 
 pub struct DocParseTool;
 
@@ -20,27 +36,71 @@ impl Tool for DocParseTool {
         true
     }
     fn description(&self) -> &str {
-        "解析文档（xlsx/pdf/docx/pptx/csv/json/md/txt）为结构化文本"
+        "解析文档（xlsx/pdf/docx/pptx/csv/json/md/txt）。大表按工作表和 A1 区域读取。长 Word、PPT 可用 find_text 定位，或用原 path 加 next 里的参数续读。"
     }
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
-            "properties": { "path": { "type": "string" } },
+            "properties": {
+                "path": { "type": "string" },
+                "find_text": { "type": "string", "description": "docx/pptx 按连续原文查找段落，英文字母不分大小写。返回实际 slide、paragraphIndex，供 doc_draft 使用。" },
+                "slide_start": { "type": "integer", "minimum": 1, "description": "pptx 读取起始页（1 基）。" },
+                "paragraph_start": { "type": "integer", "minimum": 0, "description": "docx 文档内或 pptx 起始页内的源段落索引（0 基，含空段）。" },
+                "char_start": { "type": "integer", "minimum": 0, "description": "超长段落内的 Unicode 字符起点（0 基）。按 next 续读，partial 时勿用片段覆盖整段。" },
+                "paragraph_version": { "type":"string", "description":"docx/pptx 续读时原样传入 next 的版本。段落有变动时舍弃旧页，从头重读。" },
+                "sheet": { "type": "string", "description": "xlsx 实际表名，与 range 一起提供。只读当前文件，不重复导入。" },
+                "range": { "type": "string", "description": "xlsx 单元格或矩形（如 B4:H32），最多 256 列。complete=false 时按 next 续读。formulas 不重算，date_serials 保留日期时间原始数值。" },
+                "cell_start": { "type":"integer", "minimum":1, "description":"xlsx 超长单格按 next 续读。分别拼接 value_fragment 和 formula_fragment，勿用片段覆盖原值。" },
+                "workbook_version": { "type":"string", "description":"xlsx 续读用同一路径和 next 内全部参数。版本变化时舍弃旧页，从头重读。" },
+                "include_layout": { "type":"boolean", "description":"xlsx 与 sheet、range 同用。标出本页相交的合并范围和隐藏行列。合并值看左上角，隐藏数据仍在 rows 中。layout.complete=false 时缩小范围或核对原文件。" },
+                "sheet_start": { "type": "integer", "minimum": 1, "description": "xlsx 仅列工作表目录，从 1 开始。与 sheet、range 互斥。" }
+            },
             "required": ["path"]
         })
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        let path = require_str(&input, "path")?;
-        let full = services.workspace_path(path);
-        services.ensure_workspace_path(&full)?;
-        let mut parsed = worldbase_docs::parse_file(&full)?;
-        let artifact =
-            crate::document_artifacts::import_parsed_document(&services.workspace, &full, &parsed)?;
-        if let Some(result) = parsed.as_object_mut() {
-            result.insert("artifact_id".into(), json!(artifact.id));
-            result.insert("artifactId".into(), json!(artifact.id));
-        }
-        Ok(parsed)
+        let full = services.workspace_path(require_str(&input, "path")?);
+        let services = services.clone();
+        tokio::task::spawn_blocking(move || {
+            services.ensure_workspace_path(&full)?;
+            if let Some(page) = paragraphs::selection(&full, &input)? {
+                return Ok(page);
+            }
+            let workbook = worksheet::Version::start(&full, &input)?;
+            if let Some(result) = worksheet::selection(&full, &input)? {
+                return workbook.finish(result);
+            }
+            let mut parsed = worldbase_docs::parse_file(&full)?;
+            if crate::document_artifacts::is_draft_file(&services.workspace, &full) {
+                // A verification read has no import side effect. An artifact ID
+                // would point to a disposable copy, not the user's document.
+                if let Some(result) = parsed.as_object_mut() {
+                    result.insert("draft_preview".into(), json!(true));
+                }
+            } else {
+                let id = crate::document_artifacts::import_parsed_document(
+                    &services.workspace,
+                    &full,
+                    &parsed,
+                )?
+                .id;
+                if let Some(result) = parsed.as_object_mut() {
+                    result.insert("artifact_id".into(), json!(id));
+                    result.insert("artifactId".into(), json!(id));
+                }
+            }
+            if full
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))
+            {
+                return workbook.finish(worksheet::compact(parsed)?);
+            }
+            if matches!(parsed["kind"].as_str(), Some("docx" | "pptx")) && !fits(&parsed) {
+                return paragraphs::first(&parsed);
+            }
+            Ok(parsed)
+        })
+        .await?
     }
 }
 
@@ -498,7 +558,7 @@ impl Tool for DocDraftTool {
         "doc_draft"
     }
     fn description(&self) -> &str {
-        "为已打开的文档生成修改草稿（不改动原文件）。修改已有 docx/pptx/xlsx 时优先使用 ops 操作列表（保留图片、表格和样式）。更新 Excel 单元格使用 xlsx_set_cell。全文重建（blocks/slides/sheets/rows）会导致原文档图片、样式以及公式丢失，仅限用户明确要求整份重做。用户可在工作区预览草稿和变更清单并决定保存到原文件或另存为副本。"
+        "为已打开的文档生成修改草稿（不改动原文件）。修改已有 docx/pptx/xlsx 时优先使用 ops 操作列表（保留图片、表格和样式）。单格用 xlsx_set_cell，成片数据用 xlsx_set_range，相同规律的公式用 xlsx_fill_formula。全文重建（blocks/slides/sheets/rows）会导致原文档图片、样式以及公式丢失，仅限用户明确要求整份重做。用户可在工作区预览草稿和变更清单并决定保存到原文件或另存为副本。"
     }
     fn input_schema(&self) -> Value {
         json!({
@@ -515,19 +575,22 @@ impl Tool for DocDraftTool {
                         "type": "object",
                         "properties": {
                             "op": { "type": "string", "enum": [
-                                "docx_replace_text", "docx_insert_paragraph_after", "docx_delete_paragraph", "docx_insert_image",
-                                "pptx_replace_text", "pptx_insert_image", "pptx_insert_slide_after", "pptx_delete_slide",
-                                "xlsx_set_cell"
+                                "docx_replace_text", "docx_replace_fragment", "docx_insert_paragraph_after", "docx_delete_paragraph", "docx_insert_image",
+                                "pptx_replace_text", "pptx_replace_fragment", "pptx_insert_image", "pptx_insert_slide_after", "pptx_delete_slide",
+                                "xlsx_set_cell", "xlsx_set_range", "xlsx_fill_formula"
                             ] },
-                            "sheet": { "type": "string", "description": "xlsx_set_cell：实际工作表名称，见 doc_parse 的 sheets[].name" },
+                            "sheet": { "type": "string", "description": "Excel 实际工作表名称，见 doc_parse 的 sheets[].name" },
+                            "range": { "type": "string", "description": "数据或公式矩形，如 B2:D80。区域之间不可重叠，每份草稿合计最多填充 2000 格。" },
+                            "values": { "type": "array", "description": "xlsx_set_range：按行传与 range 等大的二维数组。B2:C3 如 [[\"001\",5],[true,null]]，null 清空，含等号的字符串仍按原文写入。",
+                                "items": { "type": "array", "items": { "type": ["string","number","boolean","null"] } } },
                             "address": { "type": "string", "description": "xlsx_set_cell：A1 格式的单元格地址，例如 B3。参考 doc_parse 的 startRow、startColumn（1 基）。若 sparse 为 true，rows 各行为 [地址, 值]" },
                             "value": { "type": ["string", "number", "boolean", "null"], "description": "xlsx_set_cell：文字、数值、布尔值或 null（清空），与 formula 二选一。字符串按原文写入" },
-                            "formula": { "type": "string", "description": "xlsx_set_cell：不含开头等号的公式，如 SUM(B2:B8)，打开 Excel 时重算" },
+                            "formula": { "type": "string", "description": "不含开头等号，打开 Excel 时重算。xlsx_fill_formula 只写左上角的 A1 公式，如 B2*C2*$F$1，相对引用随行列平移，$ 固定对应行或列。使用普通单元格或连续区域，不用外部引用、结构化引用和数组。" },
                             "paragraphIndex": { "type": "integer", "description": "docx：0 基段落索引；insert_paragraph_after 传 -1 表示追加到文末" },
                             "slide": { "type": "integer", "description": "pptx：1 基页码（演示顺序）" },
                             "index": { "type": "integer", "description": "pptx_insert_slide_after：0=插到最前，N=插到第 N 页之后；pptx_delete_slide：1 基页码" },
-                            "afterText": { "type": "string", "description": "replace 后的新文本" },
-                            "expectBefore": { "type": "string", "description": "可选锚文本：目标段落当前内容需包含它，防改错位置" },
+                            "afterText": { "type": "string", "description": "replace_text 传修改后的整段；replace_fragment 只传要换入的文字，空字符串表示删除该片段" },
+                            "expectBefore": { "type": "string", "description": "replace_fragment 必填，需逐字匹配目标段落内唯一的一处原文，区分大小写和空白。replace_text 可选，用于核对位置" },
                             "text": { "type": "string", "description": "插入的段落文本" },
                             "heading": { "type": "boolean", "description": "docx_insert_paragraph_after：作为标题插入" },
                             "level": { "type": "integer", "description": "heading 层级，默认 1" },
@@ -694,6 +757,10 @@ impl Tool for DocDraftTool {
                 "修改草稿已生成，但工作区通知未送达（用户稍后仍可在文档页看到草稿）。请勿直接覆写原文件。"
             }
         });
+        // Limit only the model's receipt, leaving the desktop preview intact.
+        if kind == "xlsx" {
+            compact_cell_changes(&mut result["changes"], &input);
+        }
         if staged
             .get("dataLossRisk")
             .map(|value| !value.is_null())
@@ -710,6 +777,44 @@ impl Tool for DocDraftTool {
     }
 }
 
+// Only explicit formula fields accept the optional leading "=". A value
+// starting with "=" is still literal text.
+fn excel_expression(raw: &str) -> &str {
+    raw.trim_start().strip_prefix('=').unwrap_or(raw)
+}
+
+fn compact_cell_changes(changes: &mut Value, input: &Value) {
+    let Some(ops) = input.get("ops").and_then(Value::as_array) else {
+        return;
+    };
+    if let Some(items) = changes.get_mut("items").and_then(Value::as_array_mut) {
+        if items.len() > 12 {
+            items.drain(6..items.len() - 6);
+            changes["truncated"] = json!(true);
+        }
+    }
+    // The desktop already caps individual items. Also report the requested
+    // rectangles so the last visible preview item isn't taken as the last edit.
+    for (op_name, receipt) in [
+        ("xlsx_fill_formula", "formula_fills"),
+        ("xlsx_set_range", "value_ranges"),
+    ] {
+        let fills = ops.iter().filter(|op| op["op"] == op_name);
+        let total = fills.clone().count();
+        if total == 0 {
+            continue;
+        }
+        let ranges: Vec<_> = fills
+            .take(12)
+            .map(|op| json!({"sheet":op["sheet"],"range":op["range"]}))
+            .collect();
+        changes[receipt] = json!({"total":total, "truncated":total>ranges.len(), "ranges":ranges});
+        if op_name == "xlsx_fill_formula" {
+            changes[receipt]["recalculated"] = json!(false);
+        }
+    }
+}
+
 /// input.ops → OfficeOp（字段别名与 -1 追加语义在此归一）。
 pub fn office_ops_from_input(input: &Value) -> Result<Vec<worldbase_docs::ops::OfficeOp>> {
     let Some(raw_ops) = input.get("ops").filter(|value| !value.is_null()) else {
@@ -718,10 +823,13 @@ pub fn office_ops_from_input(input: &Value) -> Result<Vec<worldbase_docs::ops::O
     let raw_ops = raw_ops
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("ops must be an array"))?;
-    raw_ops
+    use worldbase_docs::{fill::RangeBatch, ops::OfficeOp};
+    let mut fills = RangeBatch::default();
+    let mut filled = false;
+    let ops = raw_ops
         .iter()
         .enumerate()
-        .map(|(index, value)| {
+        .try_fold(Vec::new(), |mut output, (index, value)| -> Result<Vec<OfficeOp>> {
             let op = value
                 .as_object()
                 .ok_or_else(|| anyhow::anyhow!("ops[{index}] must be an object"))?;
@@ -812,7 +920,40 @@ pub fn office_ops_from_input(input: &Value) -> Result<Vec<worldbase_docs::ops::O
                 Ok(Vec::new())
             };
 
-            match kind {
+            let edit: Result<OfficeOp> = match kind {
+                "xlsx_set_range" => {
+                    anyhow::ensure!(
+                        op.keys().all(|k| matches!(k.as_str(), "op" | "sheet" | "range" | "values")),
+                        "ops[{index}] 写入数据区域只接受 sheet、range 和 values"
+                    );
+                    let batch = fills.expand_values(
+                        &text(&["sheet"])?,
+                        &text(&["range"])?,
+                        op.get("values").ok_or_else(|| anyhow::anyhow!("ops[{index}] 缺少 values 二维数组"))?,
+                    ).map_err(|err| anyhow::anyhow!("ops[{index}] {err}"))?;
+                    filled = true;
+                    output.extend(batch);
+                    return Ok(output);
+                }
+                "xlsx_fill_formula" => {
+                    anyhow::ensure!(
+                        !op.contains_key("address") && !op.contains_key("value") && !op.contains_key("values"),
+                        "ops[{index}] 填充只接受 sheet、range 和 formula"
+                    );
+                    let batch = fills.expand(
+                        &text(&["sheet"])?,
+                        &text(&["range"])?,
+                        excel_expression(&text(&["formula"])?),
+                    ).map_err(|err| anyhow::anyhow!("ops[{index}] {err}"))?;
+                    filled = true;
+                    output.extend(batch);
+                    return Ok(output);
+                }
+                "docx_replace_fragment" => Ok(OfficeOp::DocxReplaceFragment {
+                    paragraph_index: paragraph_index(&["paragraphIndex", "paragraph_index"])?,
+                    needle: text(&["expectBefore", "expect_before"])?,
+                    after_text: text(&["afterText", "after_text"])?,
+                }),
                 "docx_replace_text" => Ok(worldbase_docs::ops::OfficeOp::DocxReplaceText {
                     paragraph_index: paragraph_index(&["paragraphIndex", "paragraph_index"])?,
                     after_text: text(&["afterText", "after_text", "text"])?,
@@ -844,6 +985,12 @@ pub fn office_ops_from_input(input: &Value) -> Result<Vec<worldbase_docs::ops::O
                     image_path: image_path(&["image_path", "imagePath", "path"])?,
                     width_inches: optional_number(&["widthInches", "width_inches"])?,
                 }),
+                "pptx_replace_fragment" => Ok(OfficeOp::PptxReplaceFragment {
+                    slide: slide_number(&["slide", "slideIndex", "slide_index"])?,
+                    paragraph_index: paragraph_index(&["paragraphIndex", "paragraph_index"])?,
+                    needle: text(&["expectBefore", "expect_before"])?,
+                    after_text: text(&["afterText", "after_text"])?,
+                }),
                 "pptx_replace_text" => Ok(worldbase_docs::ops::OfficeOp::PptxReplaceText {
                     slide: slide_number(&["slide", "slideIndex", "slide_index"])?,
                     paragraph_index: paragraph_index(&["paragraphIndex", "paragraph_index"])?,
@@ -868,9 +1015,10 @@ pub fn office_ops_from_input(input: &Value) -> Result<Vec<worldbase_docs::ops::O
                     index: slide_number(&["index", "slide"])?,
                 }),
                 "xlsx_set_cell" => {
-                    use worldbase_docs::ops::{CellValue, OfficeOp};
+                    anyhow::ensure!(!op.contains_key("range") && !op.contains_key("values"), "ops[{index}] 单格使用 address，填充区域请用 xlsx_set_range 或 xlsx_fill_formula");
+                    use worldbase_docs::ops::CellValue;
                     let value = match (op.get("value"), op.get("formula")) {
-                        (None, Some(Value::String(formula))) => CellValue::Formula(formula.clone()),
+                        (None, Some(Value::String(formula))) => CellValue::Formula(excel_expression(formula).to_owned()),
                         (Some(Value::String(text)), None) => CellValue::Text(text.clone()),
                         (Some(Value::Number(number)), None) => CellValue::Number(number.clone()),
                         (Some(Value::Bool(boolean)), None) => CellValue::Boolean(*boolean),
@@ -884,11 +1032,24 @@ pub fn office_ops_from_input(input: &Value) -> Result<Vec<worldbase_docs::ops::O
                     })
                 }
                 other => anyhow::bail!(
-                    "ops[{index}].op 不支持: {other}（可用 docx_replace_text / docx_insert_paragraph_after / docx_delete_paragraph / docx_insert_image / pptx_replace_text / pptx_insert_image / pptx_insert_slide_after / pptx_delete_slide / xlsx_set_cell）"
+                    "ops[{index}].op 不支持: {other}（可用 docx_replace_text / docx_replace_fragment / docx_insert_paragraph_after / docx_delete_paragraph / docx_insert_image / pptx_replace_text / pptx_replace_fragment / pptx_insert_image / pptx_insert_slide_after / pptx_delete_slide / xlsx_set_cell / xlsx_set_range / xlsx_fill_formula）"
                 ),
+            };
+            output.push(edit?);
+            Ok(output)
+        })?;
+    if filled {
+        let mut targets = std::collections::HashSet::new();
+        for op in &ops {
+            if let OfficeOp::XlsxSetCell { sheet, address, .. } = op {
+                anyhow::ensure!(
+                    targets.insert((sheet, address)),
+                    "填充区域与其他操作重叠：{sheet}!{address}。请分成不相交的区域。"
+                );
             }
-        })
-        .collect()
+        }
+    }
+    Ok(ops)
 }
 
 #[cfg(test)]
@@ -1263,6 +1424,488 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn paragraph_page_reads_use_current_source_and_only_import_the_default_read() -> Result<()>
+    {
+        use crate::document_artifacts::{get_document, list_documents};
+        use worldbase_docs::edit::{write_docx, DocBlock};
+        let temp = tempfile::tempdir()?;
+        let services = e2e_services(temp.path());
+        let root = &services.workspace;
+        let source = root.join("report.docx");
+        let mut blocks = vec![DocBlock::Paragraph(String::new())];
+        for i in 0..490 {
+            blocks.push(DocBlock::Paragraph(format!(
+                "Decision {i:03} {}",
+                "测".repeat(68)
+            )));
+        }
+        write_docx(&source, &blocks)?;
+        let parse = |input| DocParseTool.execute(input, &services);
+        let schema = DocParseTool.input_schema();
+        for field in [
+            "slide_start",
+            "paragraph_start",
+            "char_start",
+            "find_text",
+            "paragraph_version",
+        ] {
+            assert!(schema["properties"][field].is_object());
+        }
+        let mut request = json!({"path":"report.docx","find_text":"decision 301"});
+        let item = parse(request.clone()).await?;
+        assert!(list_documents(root)?.is_empty());
+        assert_eq!(item["matchedParagraphs"], 1);
+        assert_eq!(item["paragraphItems"][0]["paragraphIndex"], 302);
+        let first = parse(json!({"path":"report.docx"})).await?;
+        let mut stale = first["next"].clone();
+        stale["path"] = json!("report.docx");
+        let id = first["artifact_id"].as_str().unwrap();
+        assert_eq!(
+            get_document(root, id)?.unwrap().parsed["paragraphs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            490
+        );
+        let mut page = first;
+        let mut seen = 0;
+        loop {
+            assert!(fits(&page));
+            for item in page["paragraphItems"].as_array().unwrap() {
+                seen += 1;
+                assert_eq!(item["paragraphIndex"], seen);
+            }
+            if page["complete"] == true {
+                break;
+            }
+            let mut more = page["next"].clone();
+            more["path"] = json!("report.docx");
+            page = parse(more).await?;
+        }
+        assert_eq!(seen, 490);
+        write_docx(&source, &[DocBlock::Paragraph("New decision".into())])?;
+        let err = parse(stale).await.unwrap_err();
+        assert!(err.to_string().contains("restart doc_parse"));
+        assert_eq!(parse(request.clone()).await?["matchedParagraphs"], 0);
+        request["find_text"] = json!("new");
+        assert_eq!(
+            parse(request.clone()).await?["paragraphItems"][0]["text"],
+            "New decision"
+        );
+        assert_eq!(list_documents(root)?.len(), 1);
+        request["path"] = json!("../report.docx");
+        assert!(parse(request).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inspecting_a_staged_workbook_does_not_import_a_temporary_source() -> Result<()> {
+        use crate::document_artifacts::{get_document, list_documents, save_document_draft_as};
+        let temp = tempfile::tempdir()?;
+        let services = e2e_services(temp.path());
+        let root = &services.workspace;
+        let source = root.join("original.xlsx");
+        worldbase_docs::edit::write_xlsx(
+            &source,
+            &[worldbase_docs::edit::Sheet {
+                name: "Review".to_string(),
+                rows: vec![vec!["before".to_string()]],
+            }],
+        )?;
+        let original = std::fs::read(&source)?;
+        let parse = |input| DocParseTool.execute(input, &services);
+        let opened = parse(json!({"path":"original.xlsx"})).await?;
+        let id = opened["artifact_id"].as_str().unwrap();
+        let staged = DocDraftTool
+            .execute(
+                json!({"kind":"xlsx","artifact_id":id,
+            "ops":[{"op":"xlsx_set_cell","sheet":"Review","address":"A1","value":"after"}]}),
+                &services,
+            )
+            .await?;
+        let draft = std::path::PathBuf::from(staged["draftPath"].as_str().unwrap());
+        let bytes = std::fs::read(&draft)?;
+        for path in [draft.clone(), draft.strip_prefix(root)?.to_path_buf()] {
+            let preview = parse(json!({"path":path})).await?;
+            assert_eq!(preview["draft_preview"], true);
+            assert!(preview.get("artifactId").is_none() && preview.get("artifact_id").is_none());
+            assert_eq!(preview["sheets"][0]["rows"][0][0], "after");
+        }
+        let range = parse(json!({"path":draft,"sheet":"Review","range":"A1"})).await?;
+        assert_eq!(range["sheets"][0]["rows"][0][0], "after");
+        assert_eq!(list_documents(root)?.len(), 1);
+        assert_eq!(std::fs::read(&source)?, original);
+        assert_eq!(std::fs::read(&draft)?, bytes);
+        assert_eq!(
+            get_document(root, id)?.unwrap().draft.unwrap()["path"],
+            staged["draftPath"]
+        );
+        let copy = root.join("published.xlsx");
+        save_document_draft_as(root, id, &copy)?;
+        assert_eq!(std::fs::read(&copy)?, bytes);
+        let saved = parse(json!({"path":copy})).await?;
+        assert!(saved["artifact_id"].is_string());
+        assert_ne!(saved["artifact_id"], id);
+        assert_ne!(saved["draft_preview"], true);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reading_a_draft_by_alias_keeps_the_original_pending() -> Result<()> {
+        use crate::document_artifacts::list_documents;
+        let temp = tempfile::tempdir()?;
+        let services = e2e_services(temp.path());
+        let root = &services.workspace;
+        std::fs::write(root.join("report.md"), "begin")?;
+        let staged = DocDraftTool
+            .execute(
+                json!({
+                    "kind":"markdown","file_path":"report.md","content":"revised"
+                }),
+                &services,
+            )
+            .await?;
+        let path = std::path::PathBuf::from(staged["draftPath"].as_str().unwrap());
+        #[cfg(unix)]
+        let path = {
+            let alias = root.join("preview.md");
+            std::os::unix::fs::symlink(path, &alias)?;
+            alias
+        };
+        let preview = DocParseTool
+            .execute(json!({"path":path}), &services)
+            .await?;
+        assert_eq!(preview["draft_preview"], true);
+        assert_eq!(preview["text"], "revised");
+        assert_eq!(list_documents(root)?.len(), 1);
+        assert_eq!(std::fs::read_to_string(root.join("report.md"))?, "begin");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn doc_parse_worksheet_directory_ranges_and_draft_share_coordinates() -> Result<()> {
+        use crate::document_artifacts::{get_document, list_documents};
+        use worldbase_docs::edit::{write_xlsx, Sheet};
+        let temp = tempfile::tempdir()?;
+        let services = e2e_services(temp.path());
+        let root = &services.workspace;
+        let source = root.join("quarter.xlsx");
+        let rows = (1..=1500)
+            .map(|n| vec![format!("{n:05}"), format!("item {n}"), "内部".to_owned()])
+            .collect();
+        write_xlsx(
+            &source,
+            &[
+                Sheet {
+                    name: "Header".into(),
+                    rows: vec![vec!["other-sheet".into()]],
+                },
+                Sheet {
+                    name: "Orders".into(),
+                    rows,
+                },
+            ],
+        )?;
+        let before = std::fs::read(&source)?;
+        let schema = DocParseTool.input_schema();
+        assert_eq!(schema["required"], json!(["path"]));
+        for field in ["sheet", "range", "sheet_start", "include_layout"] {
+            assert!(schema["properties"][field].is_object());
+        }
+        let parse = |input| DocParseTool.execute(input, &services);
+        let mut explicit = json!({"path":"quarter.xlsx","sheet":"Orders","range":"A1499:B1500"});
+        let slice = parse(explicit.clone()).await?;
+        assert_eq!(
+            slice["sheets"][0]["rows"],
+            json!([["01499", "item 1499"], ["01500", "item 1500"]])
+        );
+        assert_eq!(slice["sheets"][0]["visibility"], "visible");
+        assert!(slice["sheets"][0].get("layout").is_none());
+        let mut details = explicit.clone();
+        details["include_layout"] = json!(true);
+        let detailed = parse(details).await?;
+        assert_eq!(detailed["sheets"][0]["layout"]["complete"], true);
+        assert_eq!(detailed["sheets"][0]["layout"]["merged_ranges"], json!([]));
+        assert_eq!(detailed["sheets"][0]["rows"], slice["sheets"][0]["rows"]);
+        assert!(!slice.to_string().contains("other-sheet"));
+        assert!(!slice.to_string().contains("内部"));
+        assert!(list_documents(root)?.is_empty());
+        let dir = parse(json!({"path":"quarter.xlsx","sheet_start":2})).await?;
+        assert_eq!(dir["sheets"].as_array().unwrap().len(), 1);
+        assert_eq!(dir["sheets"][0]["name"], "Orders");
+        assert!(list_documents(root)?.is_empty());
+        let book = parse(json!({"path":"quarter.xlsx"})).await?;
+        assert_eq!(book["sheet_count"], 2);
+        assert_eq!(book["sheets"][1]["used_range"], "A1:C1500");
+        let id = book["artifact_id"].as_str().unwrap();
+        let artifact = get_document(root, id)?.unwrap();
+        assert_eq!(artifact.parsed["sheets"][1]["rows"][1499][0], "01500");
+        assert_eq!(artifact.parsed["sheets"][0]["rows"][0][0], "other-sheet");
+        explicit["range"] = json!("A1:C1500");
+        let mut rows = vec![];
+        for _ in 0..10 {
+            let result = parse(explicit.clone()).await?;
+            assert!(result.to_string().chars().count() <= 30_000);
+            assert_eq!(result["sheets"][0]["startRow"], rows.len() + 1);
+            let cells = result["sheets"][0]["rows"].as_array().unwrap();
+            assert!(!cells.is_empty());
+            rows.extend(cells.iter().cloned());
+            if result["complete"] == true {
+                assert!(result["next_range"].is_null());
+                break;
+            }
+            explicit["range"] = result["next_range"].clone();
+        }
+        assert_eq!(rows.len(), 1500);
+        assert_eq!(
+            rows,
+            artifact.parsed["sheets"][1]["rows"]
+                .as_array()
+                .unwrap()
+                .as_slice()
+        );
+        let draft = DocDraftTool
+            .execute(
+                json!({
+                    "artifact_id":id,"kind":"xlsx","ops":[
+                        {"op":"xlsx_set_cell","sheet":"Orders","address":"B1500","value":"revised"}
+                    ]
+                }),
+                &services,
+            )
+            .await?;
+        assert_eq!(draft["artifactId"], id);
+        assert_eq!(list_documents(root)?.len(), 1);
+        assert_eq!(before, std::fs::read(&source)?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn doc_parse_worksheet_rejects_ambiguous_or_outside_selections() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let services = e2e_services(temp.path());
+        let root = &services.workspace;
+        worldbase_docs::edit::write_xlsx(
+            &root.join("source.xlsx"),
+            &[worldbase_docs::edit::Sheet {
+                name: "Data".to_owned(),
+                rows: vec![vec!["private".to_string()]],
+            }],
+        )?;
+        std::fs::write(root.join("a.txt"), "private")?;
+        let outside = temp.path().join("outside.xlsx");
+        std::fs::copy(root.join("source.xlsx"), &outside)?;
+        for input in [
+            json!({"path":"source.xlsx","range":"A1"}),
+            json!({"path":"source.xlsx","sheet":"Data"}),
+            json!({"path":"source.xlsx","sheet":null,"range":"A1"}),
+            json!({"path":"source.xlsx","sheet":"data","range":"A1"}),
+            json!({"path":"source.xlsx","sheet":"Data","range":"A1","sheet_start":1}),
+            json!({"path":"source.xlsx","sheet_start":0}),
+            json!({"path":"source.xlsx","include_layout":true}),
+            json!({"path":"source.xlsx","include_layout":"yes","sheet":"Data","range":"A1"}),
+            json!({"path":"source.xlsx","include_layout":null,"sheet_start":1}),
+            json!({"path":"source.xlsx","sheet_start":null}),
+            json!({"path":"a.txt","sheet":"Data","range":"A1"}),
+            json!({"path":outside,"sheet":"Data","range":"A1"}),
+            json!({"path":"../outside.xlsx","sheet_start":1}),
+        ] {
+            let error = DocParseTool.execute(input, &services).await.unwrap_err();
+            assert!(!error.to_string().contains("private"));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside, root.join("link.xlsx"))?;
+            assert!(DocParseTool
+                .execute(
+                    json!({"path":"link.xlsx","sheet":"Data","range":"A1"}),
+                    &services
+                )
+                .await
+                .is_err());
+        }
+        assert!(crate::document_artifacts::list_documents(root)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn doc_draft_range_checks_shape_and_all_intersections() -> Result<()> {
+        let spec = DocDraftTool.input_schema();
+        let fields = &spec["properties"]["ops"]["items"]["properties"];
+        assert!(fields["op"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("xlsx_set_range")));
+        assert_eq!(fields["values"]["items"]["type"], "array");
+        let block = json!({"op":"xlsx_set_range","sheet":"X","range":"b4:C5","values":[["001",null],[true,4]]});
+        let other = json!({"op":"xlsx_set_range","sheet":"Y","range":"b4:C5","values":[["001",null],[true,4]]});
+        let fill = json!({"op":"xlsx_fill_formula","sheet":"X","range":"C5:D5","formula":"A1"});
+        let cell = json!({"op":"xlsx_set_cell","sheet":"X","address":"c5","value":"x"});
+        assert_eq!(
+            office_ops_from_input(&json!({"ops":[block,other]}))?.len(),
+            8
+        );
+        for op in [block.clone(), cell.clone(), fill.clone()] {
+            for ops in [json!([block, op]), json!([op, block])] {
+                assert!(office_ops_from_input(&json!({"ops":ops})).is_err());
+            }
+        }
+        for key in ["value", "address", "formula", "extra"] {
+            let mut op = block.clone();
+            op[key] = json!(null);
+            assert!(office_ops_from_input(&json!({"ops":[op]})).is_err());
+        }
+        for mut op in [cell, fill] {
+            op["values"] = json!([[1]]);
+            assert!(office_ops_from_input(&json!({"ops":[op]})).is_err());
+        }
+        for key in ["sheet", "range", "values"] {
+            let mut op = block.clone();
+            op.as_object_mut().unwrap().remove(key);
+            assert!(office_ops_from_input(&json!({"ops":[op]})).is_err());
+        }
+        let mut op = block;
+        op["values"] = json!([[1, 2], [3]]);
+        let msg = office_ops_from_input(&json!({"ops":[other,op]}))
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("ops[1]") && msg.contains("第 5 行"));
+        Ok(())
+    }
+
+    #[test]
+    fn range_receipts_are_bounded_and_do_not_echo_input_tables() {
+        let rows:Vec<_>=(1..=13).map(|i|json!({"op":"xlsx_set_range","sheet":"Y","range":format!("B{i}:B{i}"),"values":[["private"]]})).collect();
+        let mut result = json!({"items":[]});
+        compact_cell_changes(&mut result, &json!({"ops":rows}));
+        assert_eq!(result["value_ranges"]["total"], 13);
+        assert_eq!(
+            result["value_ranges"]["ranges"].as_array().unwrap().len(),
+            12
+        );
+        assert_eq!(result["value_ranges"]["truncated"], true);
+        assert!(result.get("formula_fills").is_none());
+        assert!(!result.to_string().contains("private"));
+    }
+
+    #[test]
+    fn doc_draft_formula_uses_disjoint_targets_and_one_budget() -> Result<()> {
+        let tests = json!({"ops":[
+            {"op":"xlsx_set_cell","sheet":"A","address":"B1","formula":" =A1+2"},
+            {"op":"xlsx_set_cell","sheet":"A","address":"B2","value":"=A1+2"}
+        ]});
+        let edits = office_ops_from_input(&tests)?;
+        use worldbase_docs::ops::{CellValue, OfficeOp};
+        assert!(
+            matches!(&edits[0],OfficeOp::XlsxSetCell {value:CellValue::Formula(f),..} if f=="A1+2")
+        );
+        assert!(
+            matches!(&edits[1],OfficeOp::XlsxSetCell {value:CellValue::Text(t),..} if t=="=A1+2")
+        );
+        let def = DocDraftTool.input_schema();
+        let spec = &def["properties"]["ops"]["items"]["properties"];
+        assert!(spec["op"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("xlsx_fill_formula")));
+        assert_eq!(spec["range"]["type"], "string");
+        let fill = json!({"op":"xlsx_fill_formula","sheet":"Q1","range":"b2:b3","formula":"A2+1"});
+        let cell = json!({"op":"xlsx_set_cell","sheet":"Q1","address":"b3","value":5});
+        for ops in [
+            json!([fill, cell]),
+            json!([cell, fill]),
+            json!([fill, fill]),
+        ] {
+            assert!(office_ops_from_input(&json!({"ops":ops})).is_err());
+        }
+        for (field, value) in [
+            ("address", json!("D7")),
+            ("value", Value::Null),
+            ("sheet", json!("")),
+            ("range", json!("B2")),
+            ("formula", Value::Null),
+        ] {
+            let mut bad = fill.clone();
+            bad[field] = value;
+            assert!(
+                office_ops_from_input(&json!({"ops":[bad]})).is_err(),
+                "{field}"
+            );
+        }
+        let mut other = cell.clone();
+        other["sheet"] = json!("Q2");
+        assert_eq!(
+            office_ops_from_input(&json!({"ops":[fill,other]}))?.len(),
+            3
+        );
+        let mut large = fill.clone();
+        large["range"] = json!("D1:D1999");
+        assert!(office_ops_from_input(&json!({"ops":[large,fill]})).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn doc_draft_formula_fill_keeps_desktop_changes_and_returns_brief_receipt() -> Result<()>
+    {
+        use crate::document_artifacts::save_document_draft_as;
+        let temp = tempfile::tempdir()?;
+        let services = e2e_services(temp.path());
+        let workspace = &services.workspace;
+        let source = workspace.join("sales.xlsx");
+        let copy = workspace.join("revised.xlsx");
+        worldbase_docs::edit::write_xlsx(
+            &source,
+            &[
+                worldbase_docs::edit::Sheet {
+                    name: "Q1".into(),
+                    rows: vec![vec!["Unit price".into(), "Units".into()]],
+                },
+                worldbase_docs::edit::Sheet {
+                    name: "税率".into(),
+                    rows: vec![vec!["0.2".into()]],
+                },
+            ],
+        )?;
+        let original = std::fs::read(&source)?;
+        let result=DocDraftTool.execute(json!({
+            "kind":"xlsx","file_path":source,"ops":[
+                {"op":"xlsx_set_cell","sheet":"Q1","address":"C1","value":"Cost"},
+                {"op":"xlsx_fill_formula","sheet":"Q1","range":"C2:D81","formula":"=$A2*B2*(1+'税率'!$A$1)"}
+            ]
+        }),&services).await?;
+        assert_eq!(result["changes"]["counts"]["total"], 161);
+        assert_eq!(
+            result["changes"]["formula_fills"],
+            json!({
+                "total":1,"truncated":false,"ranges":[{"sheet":"Q1","range":"C2:D81"}],"recalculated":false
+            })
+        );
+        assert_eq!(result["changes"]["truncated"], true);
+        let items = result["changes"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 12);
+        assert_eq!(items[0]["address"], "C1");
+        assert_eq!(items.last().unwrap()["address"], "D81");
+        let artifact = std::fs::read_dir(workspace.join(".worldbase/document-artifacts"))?
+            .next()
+            .unwrap()?
+            .path();
+        let raw: Value = serde_json::from_slice(&std::fs::read(artifact)?)?;
+        assert_eq!(
+            raw["draft"]["changes"]["items"].as_array().unwrap().len(),
+            161
+        );
+        save_document_draft_as(workspace, result["artifactId"].as_str().unwrap(), &copy)?;
+        let parsed = worldbase_docs::parse_file(&copy)?;
+        let tab = &parsed["sheets"][0];
+        assert_eq!(tab["formulas"]["C2"], "$A2*B2*(1+'税率'!$A$1)");
+        assert_eq!(tab["formulas"]["D81"], "$A81*C81*(1+'税率'!$A$1)");
+        assert_eq!(tab["formulas"].as_object().unwrap().len(), 160);
+        assert_eq!(tab["rows"][0], json!(["Unit price", "Units", "Cost", null]));
+        assert_eq!(std::fs::read(&source)?, original);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn doc_draft_xlsx_edits_round_trip_through_copy_and_apply() {
         use crate::document_artifacts::{
             apply_document_draft, edit_source_state, save_document_draft_as, stage_office_edits,
@@ -1347,6 +1990,126 @@ mod tests {
                 .extend(fields.as_object().unwrap().clone());
             assert!(office_ops_from_input(&json!({"ops": [op]})).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn two_fragment_edits_update_the_right_slide_and_show_the_literal_in_review() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let services = e2e_services(temp.path());
+        let source = services.workspace.join("deck.pptx");
+        write_media_pptx(&source);
+        let old = std::fs::read(&source)?;
+        let result=DocDraftTool.execute(json!({
+            "file_path":source,"kind":"pptx","ops":[
+                {"op":"pptx_replace_fragment","paragraphIndex":0,"slide":2,"expectBefore":"页 原","afterText":"页 新"},
+                {"op":"pptx_replace_fragment","paragraphIndex":0,"slide":2,"expectBefore":"新文","afterText":"文档"}
+            ]}),&services).await?;
+        let preview = &result["changes"]["items"][1];
+        assert_eq!(result["changes"]["counts"]["modified"], 2);
+        assert_eq!(preview["before"], "新文");
+        assert_eq!(preview["after"], "文档");
+        assert_eq!(preview["pageIndex"], 2);
+        assert_eq!(preview["opIndex"], 0);
+        assert_eq!(preview["fragment"], true);
+        let draft = Path::new(result["draftPath"].as_str().unwrap());
+        assert_eq!(
+            worldbase_docs::parse_file(draft)?["items"][1]["paragraphs"][0],
+            "第二页 文档"
+        );
+        assert_eq!(
+            worldbase_docs::ops::count_media_parts(draft)?,
+            worldbase_docs::ops::count_media_parts(&source)?
+        );
+        assert_eq!(std::fs::read(&source)?, old);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn match_beyond_the_current_page_can_be_edited_without_retyping_the_paragraph(
+    ) -> Result<()> {
+        use worldbase_docs::edit::{write_docx, DocBlock};
+        let temp = tempfile::tempdir()?;
+        let services = e2e_services(temp.path());
+        let source = services.workspace.join("report.docx");
+        let text = format!(
+            "{}Pending-X{}",
+            "🙂已审核".repeat(9200),
+            "之后".repeat(20000)
+        );
+        write_docx(&source, &[DocBlock::Paragraph(text.clone())])?;
+        let original = std::fs::read(&source)?;
+        let page = DocParseTool
+            .execute(
+                json!({"path":"report.docx","find_text":"pending-x"}),
+                &services,
+            )
+            .await?;
+        let row = &page["paragraphItems"][0];
+        assert_eq!(row["matchText"], "Pending-X");
+        assert_eq!(row["uniqueMatch"], true);
+        assert!(row["matchChar"].as_u64().unwrap() > row["charEnd"].as_u64().unwrap());
+        assert!(!row["text"].as_str().unwrap().contains("Pending-X"));
+        let op = json!({"op":"docx_replace_fragment","paragraphIndex":row["paragraphIndex"],
+            "expectBefore":row["matchText"],"afterText":"approved"});
+        let output = DocDraftTool
+            .execute(
+                json!({"file_path":source,"kind":"docx","ops":[op]}),
+                &services,
+            )
+            .await?;
+        let draft = Path::new(output["draftPath"].as_str().unwrap());
+        assert_eq!(
+            worldbase_docs::parse_file(draft)?["paragraphs"][0],
+            text.replace("Pending-X", "approved")
+        );
+        assert_eq!(std::fs::read(&source)?, original);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ambiguous_or_stale_fragments_cannot_publish_partial_output_or_displace_a_review(
+    ) -> Result<()> {
+        use worldbase_docs::edit::{write_docx, DocBlock};
+        let temp = tempfile::tempdir()?;
+        let services = e2e_services(temp.path());
+        let source = services.workspace.join("note.docx");
+        write_docx(&source, &[DocBlock::Paragraph("pre aaa post".to_string())])?;
+        let before = std::fs::read(&source)?;
+        let op = |needle: &str| {
+            json!({"op":"docx_replace_fragment","paragraphIndex":0,
+            "expectBefore":needle,"afterText":""})
+        };
+        let good = DocDraftTool
+            .execute(
+                json!({"file_path":source,"kind":"docx","ops":[op(" post")]}),
+                &services,
+            )
+            .await?;
+        let draft = Path::new(good["draftPath"].as_str().unwrap());
+        let draft_bytes = std::fs::read(draft)?;
+        assert_eq!(
+            worldbase_docs::parse_file(draft)?["paragraphs"][0],
+            "pre aaa"
+        );
+        for needle in ["aa", "stale", "  ", "", "PRE"] {
+            let result=DocDraftTool.execute(json!({"artifact_id":good["artifactId"],"kind":"docx","ops":[op("post"),op(needle)]}),&services).await;
+            let message = result.unwrap_err().to_string();
+            assert!(
+                message.contains("paragraphIndex=0") && !message.contains("pre aaa"),
+                "{message}"
+            );
+            assert!(message.contains("原文"), "{message}");
+            assert_eq!(std::fs::read(draft)?, draft_bytes);
+            assert_eq!(std::fs::read_dir(draft.parent().unwrap())?.count(), 1);
+        }
+        assert_eq!(std::fs::read(&source)?, before);
+        for key in ["afterText", "expectBefore"] {
+            let mut bad = op("pre");
+            bad.as_object_mut().unwrap().remove(key);
+            assert!(office_ops_from_input(&json!({"ops":[bad]})).is_err());
+        }
+        Ok(())
     }
 
     #[tokio::test]

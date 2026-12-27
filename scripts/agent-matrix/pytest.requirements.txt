@@ -1,0 +1,5 @@
+-r maintenance.requirements.txt
+atomicwrites==1.4.0
+more-itertools==8.14.0
+toml==0.10.2
+wcwidth==0.2.13

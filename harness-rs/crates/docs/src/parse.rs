@@ -5,6 +5,11 @@ use calamine::Reader;
 use serde_json::{json, Value};
 use std::io::Read;
 
+pub(crate) mod paragraph;
+mod spaces;
+pub mod worksheet;
+mod worksheet_xml;
+
 pub fn xlsx(path: &std::path::Path) -> Result<Value> {
     let mut workbook = calamine::open_workbook_auto(path)
         .with_context(|| format!("open xlsx {}", path.display()))?;
@@ -13,33 +18,28 @@ pub fn xlsx(path: &std::path::Path) -> Result<Value> {
         if let calamine::Sheets::Xlsx(book) = &mut workbook {
             let mut cells = std::collections::BTreeMap::new();
             let mut formulas = serde_json::Map::new();
+            let visibility = worksheet::visibility(book.sheets_metadata(), &name);
             let mut reader = match book.worksheet_cells_reader(&name) {
                 Ok(reader) => reader,
                 Err(calamine::XlsxError::NotAWorksheet(_)) => continue,
                 Err(error) => return Err(error.into()),
             };
-            while let Some(cell) = reader.next_cell()? {
-                if cell.get_value() != &calamine::DataRef::Empty {
-                    cells.insert(
-                        cell.get_position(),
-                        excel_json(&cell.get_value().clone().into()),
-                    );
+            // Read both fields in the same pass. A shared formula can use
+            // mixed references (fixed row, moving column or vice versa).
+            let mut shared = worksheet::Formulas::default();
+            let spaces = spaces::InlineSpaces::new(path, &name);
+            while let Some(cell) = reader.next_cell_with_formula_metadata()? {
+                let formula = shared.resolve(cell.pos, cell.formula, true)?;
+                let value = xlsx_value(cell.value, formula.as_deref());
+                let value = spaces.restore(cell.pos, value, formula.is_some());
+                if !value.is_null() {
+                    cells.insert(cell.pos, value);
+                }
+                if let Some(expression) = formula {
+                    formulas.insert(excel_address(cell.pos)?, Value::String(expression));
                 }
             }
-            drop(reader);
-            // An uncalculated formula has no cached value. Keep it visible to
-            // doc_parse/read_document and expose formulas even when cached.
-            let mut reader = book.worksheet_cells_reader(&name)?;
-            while let Some(cell) = reader.next_formula()? {
-                let expression = cell.get_value();
-                if !expression.is_empty() {
-                    let pos = cell.get_position();
-                    formulas.insert(excel_address(pos)?, json!(expression));
-                    cells
-                        .entry(pos)
-                        .or_insert_with(|| json!(format!("={expression}")));
-                }
-            }
+
             let first_row = cells.keys().next().map_or(0, |pos| pos.0);
             let first_col = cells.keys().map(|pos| pos.1).min().unwrap_or(0);
             let height = cells
@@ -69,6 +69,7 @@ pub fn xlsx(path: &std::path::Path) -> Result<Value> {
                 rows.into_iter().map(Value::Array).collect()
             };
             let mut sheet = json!({ "name": name, "startRow": first_row+1, "startColumn": first_col+1, "sparse": sparse });
+            sheet["visibility"] = visibility;
             sheet["rows"] = Value::Array(rows);
             sheet["formulas"] = Value::Object(formulas);
             sheets.push(sheet);
@@ -84,6 +85,15 @@ pub fn xlsx(path: &std::path::Path) -> Result<Value> {
     Ok(json!({ "kind": "xlsx", "sheets": sheets, "text": sheets_text(&sheets) }))
 }
 
+// Keep cached formula values, including the empty string. A formula
+// without a cached value must still be visible to document tools.
+fn xlsx_value(value: calamine::DataRef<'_>, formula: Option<&str>) -> Value {
+    if value == calamine::DataRef::Empty {
+        return formula.map_or(Value::Null, |text| Value::String(format!("={text}")));
+    }
+    excel_json(&value.into())
+}
+
 fn excel_json(cell: &calamine::Data) -> Value {
     match cell {
         calamine::Data::Empty => Value::Null,
@@ -93,6 +103,26 @@ fn excel_json(cell: &calamine::Data) -> Value {
         calamine::Data::Float(f) => json!(f),
         calamine::Data::Int(i) => json!(i),
         calamine::Data::Bool(b) => json!(b),
+        // An elapsed duration may be negative or longer than a day.
+        // Do not interpret it as a date or wrap it modulo 24 hours.
+        calamine::Data::DateTime(date)
+            if date.is_duration() && date.as_f64().abs() < 2_958_466.0 =>
+        {
+            let ms = (date.as_f64() * 86_400_000.0).round() as i64;
+            let t = ms.unsigned_abs();
+            let mut text = format!(
+                "{}{:02}:{:02}:{:02}",
+                if ms < 0 { "-" } else { "" },
+                t / 3_600_000,
+                (t / 60_000) % 60,
+                (t / 1_000) % 60
+            );
+            let fraction = t % 1_000;
+            if fraction != 0 {
+                text.push_str(&format!(".{fraction:03}"));
+            }
+            json!(text)
+        }
         calamine::Data::DateTime(date)
             if date.is_datetime() && (0.0..2_958_466.0).contains(&date.as_f64()) =>
         {
@@ -114,6 +144,23 @@ fn excel_address((row, col): (u32, u32)) -> Result<String> {
         crate::edit::column_name(col as usize)?,
         row + 1
     ))
+}
+
+#[cfg(test)]
+#[test]
+fn xlsx_worksheet_elapsed_duration_does_not_wrap_at_midnight() {
+    use calamine::{Data, ExcelDateTime, ExcelDateTimeType};
+    let elapsed = |days| {
+        excel_json(&Data::DateTime(ExcelDateTime::new(
+            days,
+            ExcelDateTimeType::TimeDelta,
+            false,
+        )))
+    };
+    assert_eq!(elapsed(1.25), "30:00:00");
+    assert_eq!(elapsed(-0.5), "-12:00:00");
+    assert_eq!(elapsed(3661.045 / 86_400.0), "01:01:01.045");
+    assert_eq!(elapsed(0.0), "00:00:00");
 }
 
 #[cfg(test)]
@@ -268,7 +315,7 @@ fn extract_docx_paragraph_details(xml: &str) -> Vec<DocxParagraph> {
             continue;
         }
         let paragraph_xml = &xml[start..end];
-        let text = extract_xml_tag_text(paragraph_xml, "w:t");
+        let text = paragraph_text(paragraph_xml, "w");
         let style = find_xml_tag_fragment(paragraph_xml, "w:pStyle")
             .and_then(|tag| extract_xml_attribute(tag, &["w:val", "val"]));
         let level = style.as_deref().and_then(docx_heading_level).unwrap_or(0);
@@ -378,16 +425,18 @@ pub(crate) fn extract_xml_attribute(tag: &str, names: &[&str]) -> Option<String>
     None
 }
 
-pub(crate) fn extract_xml_tag_text(xml: &str, tag_name: &str) -> String {
+pub(crate) fn paragraph_text(xml: &str, ns: &str) -> String {
     let mut text = String::new();
-    for (start, end) in scan_ooxml_elements(xml, &format!("<{tag_name}"), &format!("</{tag_name}>"))
-    {
+    for (start, end) in paragraph::spans(xml, ns) {
         text.push_str(&text_element_value(&xml[start..end]));
     }
     text
 }
 
 pub(crate) fn text_element_value(element: &str) -> String {
+    if let Some(ch) = paragraph::separator(element) {
+        return ch.to_string();
+    }
     if element.ends_with("/>") {
         return String::new();
     }
@@ -433,10 +482,12 @@ pub fn pptx(path: &std::path::Path) -> Result<Value> {
             .with_context(|| format!("read slide part {name}"))?;
         let rels_name = slide_rels_name(name);
         let rels_xml = read_zip_entry(&mut archive, &rels_name).unwrap_or_default();
-        let items = extract_pptx_paragraph_items(&xml);
-        let paragraphs: Vec<&str> = items.iter().map(|(_, text)| text.as_str()).collect();
-        let paragraph_items = items.iter()
-            .into_iter()
+        // Keep the display summary trimmed. An edit needs the exact
+        // source text, including significant edge spaces.
+        let items = slide_items(&xml, false);
+        let paragraphs: Vec<&str> = items.iter().map(|(_, text)| text.trim()).collect();
+        let paragraph_items = items
+            .iter()
             .map(|(paragraph_index, item_text)| {
                 json!({ "paragraphIndex": paragraph_index, "text": item_text })
             })
@@ -462,7 +513,10 @@ pub fn pptx(path: &std::path::Path) -> Result<Value> {
             "images": images,
         }));
     }
-    anyhow::ensure!(!slides.is_empty(), "pptx contains no slides");
+    anyhow::ensure!(
+        !slides.is_empty() || paragraph::empty_presentation(&presentation, &rels),
+        "pptx contains no slides"
+    );
     Ok(json!({
         "kind": "pptx",
         "text": text.trim(),
@@ -694,14 +748,18 @@ pub(crate) fn scan_ooxml_elements(
 /// paragraphs consume an index but are not emitted, so the indices stay stable
 /// for source-aware (surgical) editing.
 pub fn extract_pptx_paragraph_items(xml: &str) -> Vec<(usize, String)> {
+    slide_items(xml, true)
+}
+
+fn slide_items(xml: &str, trim: bool) -> Vec<(usize, String)> {
     let mut items = Vec::new();
     for (index, (start, end)) in scan_ooxml_elements(xml, "<a:p", "</a:p>")
         .into_iter()
         .enumerate()
     {
-        let text = extract_xml_tag_text(&xml[start..end], "a:t");
+        let text = paragraph_text(&xml[start..end], "a");
         if !text.trim().is_empty() {
-            items.push((index, text.trim().to_string()));
+            items.push((index, if trim { text.trim().to_owned() } else { text }));
         }
     }
     items

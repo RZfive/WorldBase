@@ -1,7 +1,8 @@
-//! Compare direct imports between consecutive, verified Python saves. This
+//! Compare direct imports between consecutive, verified module saves. This
 //! is a check of saved snapshots, never an import, a disk read or a reason
 //! to treat a dynamic package as broken. Retain only bounded symbol indexes.
 mod calls;
+mod esm;
 use super::{ContentBlock, LlmMessage, LlmRole, Value, TOOL_RESULT_INLINE_THRESHOLD_CHARS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -161,6 +162,7 @@ impl Modules {
             return;
         }
         let mut batch = BTreeMap::new();
+        let mut family = None;
         for (i, part) in content.iter().enumerate() {
             let ContentBlock::ToolResult {
                 tool_use_id,
@@ -170,7 +172,7 @@ impl Modules {
             else {
                 return;
             };
-            if !pending.remove(tool_use_id.as_str()) || !content.contains(".py") {
+            if !pending.remove(tool_use_id.as_str()) {
                 return;
             }
             let Ok(r) = serde_json::from_str::<Value>(content) else {
@@ -179,16 +181,28 @@ impl Modules {
             if r["success"] != true || r["verified"] != true || r["content_truncated"] != false {
                 return;
             }
-            let Some(name) = r["file_path"]
-                .as_str()
-                .and_then(|p| p.strip_suffix(".py"))
-                .filter(|s| identifier(s) && *s != "__init__")
+            let (Some(path), Some(source)) = (r["file_path"].as_str(), r["after_content"].as_str())
             else {
                 return;
             };
-            let Some(module) = r["after_content"].as_str().and_then(index) else {
+            // Python keys are bare module identifiers. ECMAScript keys always
+            // include their extension. Never bridge an unrelated save.
+            let python = path.ends_with(".py");
+            if family.replace(python).is_some_and(|last| last != python) {
+                return;
+            }
+            let (name, entry) = if let Some(stem) = path.strip_suffix(".py") {
+                if !identifier(stem) || stem == "__init__" {
+                    return;
+                }
+                (stem, index(source))
+            } else {
+                (path, esm::index(path, source))
+            };
+            let Some(module) = entry else {
                 return;
             };
+            prior.retain(|key, _| key.contains('.') != python);
             if batch.insert(name.to_owned(), i).is_some() {
                 return;
             }
@@ -215,9 +229,12 @@ impl Modules {
                 if path == target || exports.contains(symbol) {
                     continue;
                 }
-                if advise(&mut content[slot], format!(
-                    "Check the import on line {line} of {path}.py. A requested name has no direct top-level binding in the saved snapshot of {target}.py. Verify aliases, module resolution or dynamic exports before changing it. No code ran."
-                )) {
+                let note = if path.contains('.') {
+                    esm::reminder(path, target, symbol, *line)
+                } else {
+                    format!("Check the import on line {line} of {path}.py. A requested name has no direct top-level binding in the saved snapshot of {target}.py. Verify aliases, module resolution or dynamic exports before changing it. No code ran.")
+                };
+                if advise(&mut content[slot], note) {
                     return;
                 }
             }
@@ -281,6 +298,48 @@ mod tests {
                     .map(String::from)
             })
             .collect()
+    }
+
+    #[test]
+    fn esm_review_uses_only_complete_saved_pairs_and_never_includes_imported_names() {
+        let caller = || {
+            receipt(
+                "a",
+                "src/cart.mjs",
+                "// cart\nimport {private_token as get} from '../rates.mjs';",
+            )
+        };
+        let wrong = || receipt("b", "rates.mjs", "export const tax=1;");
+        let fixed = || receipt("c", "rates.mjs", "export const private_token=1;");
+        let mut modules = Modules::default();
+        let note = observations(&mut modules, vec![caller(), wrong()], &["b", "a"]);
+        assert_eq!(note.len(), 1);
+        assert!(note[0].contains("line 2 of src/cart.mjs") && !note[0].contains("private_token"));
+        assert!(observations(&mut modules, vec![fixed()], &["c"]).is_empty());
+        for middle in [
+            receipt("x", "notes.md", "text"),
+            receipt("x", "calc.py", "def price(): pass"),
+            receipt("x", "rates.mjs", "export const rate=;"),
+        ] {
+            let mut modules = Modules::default();
+            assert!(observations(&mut modules, vec![wrong()], &["b"]).is_empty());
+            assert!(observations(&mut modules, vec![middle], &["x"]).is_empty());
+            assert!(observations(&mut modules, vec![caller()], &["a"]).is_empty());
+        }
+        let mut batch = Modules::default();
+        assert!(observations(
+            &mut batch,
+            vec![caller(), wrong(), fixed()],
+            &["a", "b", "c"]
+        )
+        .is_empty());
+        assert!(batch.0.is_empty());
+        let mut cut = wrong();
+        if let ContentBlock::ToolResult { content, .. } = &mut cut {
+            *content = content.replace("\"content_truncated\":false", "\"content_truncated\":true");
+        }
+        assert!(observations(&mut batch, vec![caller(), cut], &["a", "b"]).is_empty());
+        assert!(batch.0.is_empty());
     }
 
     #[test]

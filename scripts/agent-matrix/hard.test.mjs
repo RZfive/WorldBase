@@ -187,7 +187,9 @@ test('split first attempts, late artifacts, repairs, service failures and known 
   assert.equal(hardCosts(rows, agents), '| WorldBase | — | — | — | — | — | — | — |')
 })
 
-const report = readFileSync(new URL('../../docs/agent-challenge.md', import.meta.url), 'utf8')
+const currentReport = readFileSync(new URL('../../benchmarks/results/agent-challenge.md', import.meta.url), 'utf8')
+const archive = readFileSync(new URL('../../benchmarks/archive/challenge-history.md', import.meta.url), 'utf8')
+const report = currentReport + '\n' + archive
 
 function documented (rows, agents = participants) {
   for (const render of [hardTable, hardBreakdown, hardCosts, hardMisses]) {
@@ -207,11 +209,13 @@ test('published challenge cohorts include every revision, failure and protocol i
     assert.equal(rows.length, 180)
     documented(rows)
     assert.ok(report.includes('comparison-' + b + '.csv'))
+    const source = b === current ? currentReport : archive
+    assert.ok(source.includes(hardTable(rows)), b)
+    assert.ok(source.includes(folder + 'comparison-' + b + '.csv'), b)
     if (b !== current) continue
     for (const path of ['README.md', 'README.en.md']) {
       const text = readFileSync(new URL('../../' + path, import.meta.url), 'utf8')
-      assert.ok(text.includes(hardTable(rows)), path)
-      assert.ok(text.includes(folder + 'comparison-' + b + '.csv'), path)
+      assert.ok(text.includes('](benchmarks/results/agent-challenge.md)'), path)
     }
   }
 })

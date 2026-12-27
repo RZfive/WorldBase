@@ -2,6 +2,7 @@
 //! repairs, new file access or untrusted strings in the advice.
 mod boundaries;
 mod digits;
+pub(super) mod error_examples;
 use super::{ContentBlock, LlmMessage, LlmRole, TOOL_RESULT_INLINE_THRESHOLD_CHARS};
 pub(super) use boundaries::signed_lines;
 pub(super) use digits::probe;

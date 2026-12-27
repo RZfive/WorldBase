@@ -32,3 +32,56 @@ test('a late fix counts once, and all earlier submissions and failed tasks remai
   assert.deepEqual(partial.byAttempt, t.byAttempt)
   assert.equal(partial.size, 7)
 })
+
+test('rebuild the public one-shot and maintenance tables including failures and any missing meters', async () => {
+  const { readFileSync } = await import('node:fs')
+  for (const family of ['files', 'unseen', 'maintenance']) {
+    const source = family === 'unseen' ? 'unseen-report' : family
+    const { audit, table, misses } = await import('./' + source + '.mjs')
+    const rows = audit()
+    const doc = readFileSync(new URL('../../benchmarks/' + (family === 'files' ? 'datasets' : 'results') + '/agent-' + family + '.md', import.meta.url), 'utf8')
+    const expected = { files: 99, unseen: 108, maintenance: 45 }
+    assert.equal(rows.length, expected[family])
+    assert.ok(doc.includes(table(rows)), family)
+    if (misses) assert.ok(doc.includes(misses(rows)), family)
+    for (const file of ['first.jsonl', 'comparison.csv', 'manifest.json']) {
+      assert.ok(doc.includes('/agent-' + family + '-2026-12-26/' + file + ')'), file)
+    }
+  }
+})
+
+test('later multi-client repeats report exact launcher identities separately from the early runs', async () => {
+  const { snapshot } = await import('./client-versions.mjs')
+  const { readFileSync } = await import('node:fs')
+  const { clients } = snapshot()
+  assert.equal(clients.codex.version, '0.175.0')
+  assert.equal(clients.opencode.sha256.length, 2)
+  const explanation = readFileSync(new URL('../../benchmarks/METHODOLOGY.md', import.meta.url), 'utf8')
+  assert.ok(explanation.includes('agent-clients-2026-12-26.json'))
+  assert.ok(explanation.includes('0.180.0'))
+})
+
+test('the benchmark index and reproduction commands follow the latest complete published runs', async () => {
+  const { overview } = await import('./overview.mjs')
+  const { readFileSync } = await import('node:fs')
+  const read = path => readFileSync(new URL('../../benchmarks/' + path, import.meta.url), 'utf8')
+  const index = read('README.md').split('\n')
+  const method = read('METHODOLOGY.md')
+  const { versions, results } = overview()
+  const wb = results.find(r => r.agent === 'worldbase')
+  for (const [key, family, command] of [
+    ['standard', 'reliability', 'reliability.mjs --clients 100'],
+    ['challenge', 'challenge', 'hard-report.mjs'],
+    ['depth', 'depth', 'depth-report.mjs']
+  ]) {
+    const name = versions[key]
+    const rows = index.filter(s => s.startsWith('| [') && s.includes('](results/agent-' + family + '.md)'))
+    assert.equal(rows.length, 1, family)
+    const size = key === 'standard' ? 100 : wb[key].size
+    const start = key === 'standard' ? wb[key].passed : wb[key].first
+    const end = key === 'standard' ? '只计首次' : wb[key].final + '/' + size
+    assert.ok(rows[0].includes('| ' + name.toUpperCase() + ' · ' + start + '/' + size + ' | ' + end + ' |'), family)
+    assert.ok(rows[0].includes('/comparison-' + name + '.csv)'), family)
+    assert.ok(method.includes('node scripts/agent-matrix/' + command + ' ' + name + '\n'), family)
+  }
+})

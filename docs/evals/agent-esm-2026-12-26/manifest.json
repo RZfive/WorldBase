@@ -1,0 +1,36 @@
+{
+  "protocol": "scripted CLI replay",
+  "model": null,
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v22.18.0",
+  "archive": "331eb06fddbbc145e4a800b34c5afc2209b3664ce9a3267604fd9550b60bc68f",
+  "archivePairs": 49,
+  "excluded": [
+    "grep",
+    "parallel-letter-frequency",
+    "word-search"
+  ],
+  "pairs": 46,
+  "oracle": "node:vm SourceTextModule.link",
+  "sources": {
+    "esm-pairs.mjs": "fcad4ae823d2d823ddc3663adfae38b66977a97917fdac3e50b0a3beec2c5e79",
+    "esm_pairs.py": "4916717b08ef2c83f318cedfd56d340eb9bf7a05dbfa56355078b90078b32a9f",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "public_cases.py": "5fa7acaccd6fba60ed451227b5c939dbe473b6c7cc204bb2f93f3266ecbb2dfd",
+    "hard_code.py": "d197aaa0b4e8ff0d23e8a6b752309f868fd2d7c48f1c73448d3daa316ed3f458"
+  },
+  "runs": {
+    "c65": {
+      "binary": "7eafa183de18d19fe0109a330a41ba46bbfe401b52b905ebfd5f4bf8b69e97dd",
+      "rows": "87477f5d6bf4c2e07c78942fa37455136b8ca80d1ccf8f584d60f736481b85fb"
+    },
+    "c66": {
+      "binary": "69d5fe7413f6990297b454008bbe28d2c70f3ccbe8a6897fe79406342bf01086",
+      "rows": "2271161e9b171186deae4cb93527f4456fdf600e160fa263b4ea48178c1fb2a4"
+    }
+  }
+}

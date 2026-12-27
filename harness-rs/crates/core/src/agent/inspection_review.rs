@@ -1,4 +1,4 @@
-//! Detect a run of inspection-only calls during a requested repair.
+//! Detect a run of inspection-only calls and a final decision after an edit.
 //! Report progress, never permission. No extra file access or new execution.
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -34,6 +34,11 @@ fn repair(request: &str) -> bool {
         "review only",
         "just explain",
         "do not edit",
+        "do not fix",
+        "do not implement",
+        "don't fix",
+        "不要修复",
+        "只解释",
         "do not change",
         "do not modify",
         "don't edit",
@@ -59,16 +64,89 @@ fn source_file(path: &str) -> bool {
         .is_some_and(|(_, ext)| TYPES.iter().any(|t| ext.eq_ignore_ascii_case(t)))
 }
 
-fn inspection(messages: &[LlmMessage], native: impl Fn(&str) -> bool) -> Option<Value> {
+// This is a planning aid for explicit limits in the user's instructions,
+// never a quota, authorization, or inference from a tool result. Ignore
+// examples and ambiguous limits. The host still enforces its own limits.
+fn request_limit(request: &str) -> Option<usize> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static LIMIT: OnceLock<Regex> = OnceLock::new();
+    let pattern = LIMIT.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:\b(?:up to|at most|no more than)\s+([1-9][0-9]?)\s+(?:model|llm)\s+(?:calls?|requests?)\b",
+            r"|(?:最多|至多|不超过)\s*([1-9][0-9]?)\s*(?:次|轮)\s*(?:模型|llm)\s*(?:调用|请求))"
+        ))
+        .expect("static model request limit regex")
+    });
+    let head = request.chars().take(2048).collect::<String>();
+    let mut limit = None;
+    for line in head.lines().map(str::trim) {
+        if line.is_empty()
+            || line.starts_with(['>', '#'])
+            || line.contains("~~~")
+            || line.contains("```")
+            || line.ends_with([':', '：'])
+        {
+            break;
+        }
+        for hit in pattern.captures_iter(line) {
+            let count: usize = hit.get(1).or_else(|| hit.get(2))?.as_str().parse().ok()?;
+            if !(4..=64).contains(&count) || limit.replace(count).is_some_and(|n| n != count) {
+                return None;
+            }
+        }
+    }
+    limit
+}
+
+// Leave at least two decisions for validating the change and closing the task.
+// This is a planning suggestion, never a hard stop or authority to edit.
+fn edit_target(limit: usize) -> usize {
+    (limit * 3 / 5).min(limit.saturating_sub(2)).max(2)
+}
+
+fn planning_note(limit: usize, rounds: usize, reads: usize) -> Option<&'static str> {
+    let remaining = limit.checked_sub(rounds)?;
+    if remaining == 0 {
+        return None;
+    }
+    if remaining == 1 {
+        return Some("No edit observed in this inspection sequence. Report any blocker or uncompleted change accurately. Do not claim a repair or verification without evidence.");
+    }
+    if rounds == 1 {
+        return Some("Group independent lookups in the next batch. Locate where the failing value is created, updated and read. Use read_definition line ranges when available. Contrast the failing example with one case that must keep working. Reserve time for a permitted edit, a check and the final answer.");
+    }
+    if (remaining <= 3 || rounds + 1 >= edit_target(limit)) && reads > 0 {
+        return Some("If the evidence supports a fix, apply the smallest permitted edit on this turn. Use the saved result to recheck the failing case and a nearby regression. Leave a turn to finish. If blocked, report the specific gap instead of guessing.");
+    }
+    if remaining <= 3 || rounds + 1 >= edit_target(limit) || rounds == 2 || rounds == limit / 2 {
+        return Some(if reads == 0 {
+            "Open the exact implementation and related callers now. Batch independent source reads together using the search locations, then use the remaining turns for the change and review."
+        } else {
+            "Trace the failing value from creation to use. Compare the expected behavior with the code you read. When supported, make the smallest permitted change early enough to check it. Batch any still-needed independent lookups in one turn."
+        });
+    }
+    None
+}
+
+fn inspection(
+    messages: &[LlmMessage],
+    native: impl Fn(&str) -> bool,
+    completed: usize,
+    limit: Option<usize>,
+) -> Option<Value> {
     let mut rounds = 0;
     let mut searches = 0;
     let mut reads = 0;
+    let mut attempted_change = false;
     let mut files = HashSet::new();
+    let mut ranges = HashSet::new();
     let mut ids = HashSet::new();
     // A batch of simultaneous lookups is one decision. Stop at the current
-    // user request. A write, denied call, override or unrelated tool must
-    // never be mistaken for progress towards an authorized edit.
-    for pair in messages.rchunks_exact(2).take(7) {
+    // user request. A write ends inspection. Only on an explicitly bounded
+    // last turn may it lead to a separate, neutral reporting reminder.
+    let depth = limit.map_or(7, |n| n.max(7));
+    for pair in messages.rchunks_exact(2).take(depth) {
         let [assistant, results] = pair else {
             return None;
         };
@@ -104,11 +182,30 @@ fn inspection(messages: &[LlmMessage], native: impl Fn(&str) -> bool) -> Option<
                     READ => {
                         let path = input.get("file_path")?.as_str()?;
                         if source_file(path) {
-                            files.insert(path.trim_start_matches("./"));
+                            let file = path.trim_start_matches("./");
+                            files.insert(file);
+                            let number = |key: &str| match input.get(key) {
+                                None => Some(None),
+                                Some(n) => Some(Some(
+                                    n.as_u64().or_else(|| n.as_str()?.trim().parse().ok())?,
+                                )),
+                            };
+                            ranges.insert((
+                                file,
+                                number("start_line")?,
+                                number("max_lines")?,
+                                input.get("symbol").and_then(Value::as_str),
+                            ));
                             reads += 1;
                         }
                     }
                     LIST => {}
+                    EDIT | "write_workspace_file" | "patch_workspace_file"
+                        if limit.is_some_and(|n| n.checked_sub(completed) == Some(1))
+                            && source_file(input.get("file_path")?.as_str()?) =>
+                    {
+                        attempted_change = true;
+                    }
                     _ => return None,
                 }
             }
@@ -131,22 +228,48 @@ fn inspection(messages: &[LlmMessage], native: impl Fn(&str) -> bool) -> Option<
         }
         rounds += 1;
     }
-    if searches == 0 || reads == 0 || !matches!(rounds, 3 | 6) {
+    let available = limit.filter(|&n| completed == rounds && completed < n);
+    if attempted_change {
+        // A successful tool call is not proof of correct code, a verified
+        // write or passing tests. Never change the host's completion checks.
+        return Some(json!({
+            "user_model_request_limit": available?,
+            "estimated_remaining_including_next": 1,
+            "review": "This appears to be the last response within the requested limit. Check the changes against the reported case and nearby behavior using the evidence already available. Report the outcome, any unresolved work and what remains unverified. A tool call is not a passing test.",
+            "scope": "Advisory only. Existing instructions, permissions and required checks still apply."
+        }));
+    }
+    let bounded = available.and_then(|n| planning_note(n, rounds, reads));
+    if (searches == 0 && reads == 0)
+        || (bounded.is_none() && (searches == 0 || reads == 0 || !matches!(rounds, 3 | 6)))
+    {
         return None;
     }
-    let next = if rounds == 3 {
+    let next = if let Some(advice) = bounded {
+        advice
+    } else if rounds == 3 {
         "Trace the reported case through the implementation and callers. Include where state is written and where it is consumed. Batch any missing targeted reads. Reserve time for a focused edit and verification."
     } else {
         "Check the smallest failing example against the evidence already gathered. If the cause is clear and a change was requested and allowed, make the minimal edit now, then verify affected callers and edge cases. Otherwise identify the missing fact and target only that gap. Avoid repeating broad searches."
     };
-    Some(json!({
+    let mut note = json!({
         "inspection_rounds": rounds,
         "searches": searches,
         "source_reads": reads,
         "distinct_source_paths": files.len(),
         "review": next,
         "scope": "Advisory only. No change to instructions or permissions. Never edit a read-only target or guess."
-    }))
+    });
+    if reads > ranges.len() {
+        note["repeated_source_ranges"] = json!(reads - ranges.len());
+        note["reuse"] = json!("Some source read arguments repeated. Reuse complete evidence if still current. Narrow any missing read to the relevant lines.");
+    }
+    if let Some(n) = available {
+        note["suggested_edit_by_request_if_supported"] = json!(edit_target(n));
+        note["user_model_request_limit"] = json!(n);
+        note["estimated_remaining_including_next"] = json!(n - completed);
+    }
+    Some(note)
 }
 
 pub(super) fn prepare(
@@ -154,6 +277,7 @@ pub(super) fn prepare(
     request: &str,
     tools: &[Arc<dyn Tool>],
     overrides: &HashSet<String>,
+    completed: usize,
 ) {
     let native = |name: &str| {
         !overrides.contains(name)
@@ -161,10 +285,11 @@ pub(super) fn prepare(
                 .iter()
                 .any(|t| t.name() == name && t.electron_native())
     };
-    if messages.len() < 6 || !native(EDIT) || !repair(request) {
+    if messages.len() < 2 || !native(EDIT) || !repair(request) {
         return;
     }
-    let Some(note) = inspection(messages, native) else {
+    let limit = request_limit(request);
+    let Some(note) = inspection(messages, native, completed, limit) else {
         return;
     };
     let Some(ContentBlock::ToolResult { content, .. }) =
@@ -239,7 +364,7 @@ mod tests {
         for i in 1..=10 {
             let original = history(i);
             let mut wire = original.clone();
-            prepare(&mut wire, "请修复这个错误", &tools(), &HashSet::new());
+            prepare(&mut wire, "请修复这个错误", &tools(), &HashSet::new(), i);
             let note = super::super::request_annotations::extract(&original, &wire).unwrap();
             assert_eq!(note.is_some(), matches!(i, 3 | 6));
             if let Some(note) = note {
@@ -259,6 +384,152 @@ mod tests {
     }
 
     #[test]
+    fn different_declarations_are_separate_reads_with_no_symbol_text_in_the_advice() {
+        let mut wire = history(3);
+        let mut names = ["secret.first", "secret.second", "secret.second"].into_iter();
+        for msg in &mut wire {
+            for block in &mut msg.content {
+                if let ContentBlock::ToolUse { name, input, .. } = block {
+                    if name == READ {
+                        input.as_object_mut().unwrap().remove("start_line");
+                        input["symbol"] = json!(names.next().unwrap());
+                    }
+                }
+            }
+        }
+        let note = inspection(&wire, |_| true, 3, Some(10)).unwrap();
+        assert_eq!(note["repeated_source_ranges"], 1);
+        assert!(!note.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn repeated_windows_are_counted_without_promoting_source_data_or_failed_calls() {
+        let mut wire = history(3);
+        for msg in &mut wire {
+            for block in &mut msg.content {
+                if let ContentBlock::ToolUse { name, input, .. } = block {
+                    if name == READ {
+                        input["start_line"] = json!("25");
+                        input["max_lines"] = json!(40);
+                    }
+                }
+            }
+        }
+        let note = inspection(&wire, |_| true, 3, Some(10)).unwrap();
+        assert_eq!(note["repeated_source_ranges"], 2);
+        assert_eq!(note["suggested_edit_by_request_if_supported"], 6);
+        assert!(!note.to_string().contains("private"));
+        let mut early = history(1);
+        let before = serde_json::to_value(&early).unwrap();
+        for request in [
+            "Fix a bug.",
+            "Do not fix the issue. Up to 8 LLM calls.",
+            "只解释，不要修复。最多 8 次模型调用",
+        ] {
+            prepare(&mut early, request, &tools(), &HashSet::new(), 1);
+            assert_eq!(serde_json::to_value(&early).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn budgets_are_explicit_and_unambiguous() {
+        for (text, expected) in [
+            ("Resolve the bug. You have up to 9 model requests.", Some(9)),
+            (
+                "fix the parser\nAt most 14 LLM calls for this job.",
+                Some(14),
+            ),
+            ("修复问题，至多 12 次模型请求。", Some(12)),
+            ("实现功能，最多6轮模型调用", Some(6)),
+            (
+                "Fix this. At most 4 LLM requests, up to 16 model requests",
+                None,
+            ),
+            ("Resolve this. Up to 10 files. Limit 8 KB.", None),
+            ("Review\nIssue text:\nAt most 8 model calls.", None),
+            ("Fix it.\n> up to 10 model requests", None),
+            ("Fix it.\n~~~\nup to 12 model calls", None),
+            ("Fix it. Up to 130 model calls", None),
+        ] {
+            assert_eq!(request_limit(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn bounded_repair_observations_count_completed_turns_and_need_the_whole_sequence() {
+        for limit in [6, 9, 16, 24] {
+            let prompt = format!("Fix our importer. At most {limit} model requests.");
+            for n in 1..limit {
+                let mut wire = history(n);
+                prepare(&mut wire, &prompt, &tools(), &HashSet::new(), n);
+                let ContentBlock::ToolResult { content, .. } =
+                    wire.last().unwrap().content.last().unwrap()
+                else {
+                    panic!()
+                };
+                let v: Value = serde_json::from_str(content).unwrap();
+                let hint = &v["inspection_review"];
+                let expected =
+                    n <= 2 || n == limit / 2 || n + 1 >= edit_target(limit) || matches!(n, 3 | 6);
+                assert_eq!(hint.is_object(), expected, "limit={limit}, n={n}");
+                if expected {
+                    assert_eq!(hint["estimated_remaining_including_next"], limit - n);
+                    assert_eq!(hint["inspection_rounds"], n);
+                    assert_eq!(
+                        hint["suggested_edit_by_request_if_supported"],
+                        edit_target(limit)
+                    );
+                    assert!(edit_target(limit) + 2 <= limit);
+                    assert!(!hint.to_string().contains("private"));
+                }
+            }
+        }
+        let mut compacted = history(2);
+        prepare(
+            &mut compacted,
+            "Fix. At most 9 model calls.",
+            &tools(),
+            &HashSet::new(),
+            7,
+        );
+        let wire = serde_json::to_string(&compacted).unwrap();
+        assert!(!wire.contains("estimated_remaining"));
+    }
+
+    #[test]
+    fn the_last_decision_after_a_change_only_reviews_evidence() {
+        let mut wire = history(5);
+        let ContentBlock::ToolUse { name, .. } = &mut wire[7].content[0] else {
+            panic!()
+        };
+        *name = EDIT.to_owned();
+        let last = |m: &[LlmMessage]| inspection(m, |_| true, 5, Some(6));
+        let note = last(&wire).expect("room for one evidence-based response");
+        assert_eq!(note["estimated_remaining_including_next"], 1);
+        assert_eq!(note["user_model_request_limit"], 6);
+        assert!(note["review"].as_str().unwrap().contains("unverified"));
+        assert!(note.get("inspection_rounds").is_none());
+        assert!(note.get("suggested_edit_by_request_if_supported").is_none());
+        assert!(!note.to_string().contains("private"));
+        for n in [None, Some(4), Some(5), Some(7), Some(24)] {
+            assert_eq!(inspection(&wire, |_| true, 5, n), None);
+        }
+        assert_eq!(inspection(&wire, |name| name != EDIT, 5, Some(6)), None);
+        assert_eq!(last(&wire[2..]), None);
+        let mut unrelated = wire.clone();
+        let ContentBlock::ToolUse { input, .. } = &mut unrelated[7].content[0] else {
+            panic!()
+        };
+        input["file_path"] = json!("review-notes.txt");
+        assert_eq!(last(&unrelated), None);
+        let ContentBlock::ToolResult { is_error, .. } = &mut wire[8].content[0] else {
+            panic!()
+        };
+        *is_error = true;
+        assert_eq!(last(&wire), None);
+    }
+
+    #[test]
     fn a_review_needs_a_repair_request_native_tools_and_an_unbroken_inspection_sequence() {
         let original = history(3);
         let unchanged = |mut messages: Vec<LlmMessage>,
@@ -266,7 +537,7 @@ mod tests {
                          tools: &[Arc<dyn Tool>],
                          overrides: HashSet<String>| {
             let before = serde_json::to_value(&messages).unwrap();
-            prepare(&mut messages, request, tools, &overrides);
+            prepare(&mut messages, request, tools, &overrides, 3);
             assert_eq!(serde_json::to_value(messages).unwrap(), before);
         };
         for request in [

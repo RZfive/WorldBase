@@ -1,0 +1,197 @@
+{
+  "provider": {
+    "provider": "opencode-go",
+    "directory": "https://opencode.ai/inference/go/v1/models",
+    "base": "https://opencode.ai/inference/go/openai/v1",
+    "model": "deepseek-v4.1-flash",
+    "title": "DeepSeek V4.1 Flash 1214",
+    "canonical": "deepseek/deepseek-v4.1-flash-1214",
+    "release": "2026-12-14"
+  },
+  "runs": [
+    {
+      "file": "xlsx-c92-w.jsonl",
+      "suite": "xlsx",
+      "build": "c92",
+      "agents": [
+        "worldbase"
+      ],
+      "round": 1,
+      "parallel": 2,
+      "current": false,
+      "planHash": "46fc125d85d965d499417c7bbb84fdf8bdafb64077f2c70b4c3278357740996d",
+      "sha256": "c53856287333da033fb3a05270695e2d5dacb989d943ebbf5ec795d0375c35f6"
+    },
+    {
+      "file": "repository-c47-w.jsonl",
+      "suite": "repository",
+      "build": "c47",
+      "agents": [
+        "worldbase"
+      ],
+      "round": 1,
+      "parallel": 2,
+      "current": false,
+      "planHash": "00c74b88a18693eaff773de3d22e5942130bf235e178fe4dd7f69446cf1f1c95",
+      "sha256": "102df0d233e243756218ed34c9409138b97dd13bc6687a24788eb4f52dd4fa78"
+    },
+    {
+      "file": "challenge-c93-w.jsonl",
+      "suite": "challenge",
+      "build": "c93",
+      "agents": [
+        "worldbase"
+      ],
+      "round": 1,
+      "parallel": 2,
+      "current": false,
+      "planHash": "5402253bea2ac87111cb22b469c89c0b20226002282c63c80bee21e00962585f",
+      "sha256": "f65784f2e413e997b690dfd2df46be92cdc06a7426d8d47a4425f205d718edb6"
+    },
+    {
+      "file": "challenge-c93-p.jsonl",
+      "suite": "challenge",
+      "build": "c93",
+      "agents": [
+        "pi"
+      ],
+      "round": 1,
+      "parallel": 2,
+      "current": false,
+      "planHash": "eacabd974d3e59c0437605cf4c3966009aa725f314f96a3bda6b9bdfe147724c",
+      "sha256": "1e09aadd4fff28beb33843337d56d667a3aed5ff32d2b0a3b4fa8be606b72f1e"
+    },
+    {
+      "file": "challenge-c93-o.jsonl",
+      "suite": "challenge",
+      "build": "c93",
+      "agents": [
+        "opencode"
+      ],
+      "round": 1,
+      "parallel": 2,
+      "current": false,
+      "planHash": "9a883257d857b5897451226d929bed6c796dc4bd160187af99cf97604b19de2b",
+      "sha256": "ff1de899b8f33d5b034faed6f9a9019878a3c837e74a2367af19f441fa50cee6"
+    },
+    {
+      "file": "xlsx-c94-w.jsonl",
+      "suite": "xlsx",
+      "build": "c94",
+      "agents": [
+        "worldbase"
+      ],
+      "round": 1,
+      "parallel": 2,
+      "current": false,
+      "planHash": "7b311823103ec276b1105c61269d8c9c836b61275cc72fd59e03b71fca7a12be",
+      "sha256": "9e9aefd5a94a349c101fa0fead51349881d3fbcacf7a8b4ed840540e90f9236d"
+    },
+    {
+      "file": "standard-c93-w.jsonl",
+      "suite": "standard",
+      "build": "c93",
+      "agents": [
+        "worldbase"
+      ],
+      "round": 1,
+      "parallel": 2,
+      "current": false,
+      "planHash": "57fa03bc298c20ea7b0e402a4a3e475e10fa70fc6c8a62f10716ab9f46486418",
+      "sha256": "07255914fe7c1eaa22f04feeec982a14248f57eda796a4e352fcd534096d5041"
+    },
+    {
+      "file": "standard-c93-p.jsonl",
+      "suite": "standard",
+      "build": "c93",
+      "agents": [
+        "pi"
+      ],
+      "round": 1,
+      "parallel": 2,
+      "current": false,
+      "planHash": "8d22dc42bde29fc8415382b432b4793050613a91c07487305379e8e382503ad6",
+      "sha256": "1271cc0c67c2d4cccfde6f1988a90ca960e1c571ee9d71ebfbdd9867afcc9332"
+    },
+    {
+      "file": "repository-c93-wpo.jsonl",
+      "suite": "repository",
+      "build": "c93",
+      "agents": [
+        "worldbase",
+        "pi",
+        "opencode"
+      ],
+      "round": 1,
+      "parallel": 1,
+      "current": false,
+      "planHash": "2d969feb9ce5868dfb4b075c0993f48cc0127b575a33515e6689601dee603f3f",
+      "sha256": "cbbacdac2c63c667dbd9d1446f72d568959af23fa1d85aff57553f98731832b4"
+    },
+    {
+      "file": "standard-c93-o.jsonl",
+      "suite": "standard",
+      "build": "c93",
+      "agents": [
+        "opencode"
+      ],
+      "round": 1,
+      "parallel": 2,
+      "current": false,
+      "planHash": "1d35f1221ba68d1c0eb3aaebbc4003cb2a1242219bd3e5e19554380bdc979e9b",
+      "sha256": "7e71729f217b0012e74b712b62b1b0891659d22832e07aa0a15ef40cb188dd73"
+    },
+    {
+      "file": "json-c93-wpozcg.jsonl",
+      "suite": "json",
+      "build": "c93",
+      "agents": [
+        "worldbase",
+        "pi",
+        "opencode",
+        "zcode",
+        "codex",
+        "gemini"
+      ],
+      "round": 1,
+      "parallel": 1,
+      "current": false,
+      "planHash": "06d4266aab37ad7d19af9302e3991c6c345d3ac51b78acd82d462e628d7be95d",
+      "sha256": "e990f7e31c3872e2eb2b2eb73a1d15866bc32a4640c65e38859f0acb66b66595"
+    },
+    {
+      "file": "json-c93-kqkgcca.jsonl",
+      "suite": "json",
+      "build": "c93",
+      "agents": [
+        "kilo",
+        "qwen",
+        "kimi",
+        "goose",
+        "cline",
+        "crush",
+        "aider"
+      ],
+      "round": 1,
+      "parallel": 1,
+      "current": false,
+      "planHash": "d1af23b6c30fa9e019220bcb584b79db61874f07ab3194a3d67ef2c7ffe0b1ef",
+      "sha256": "35249a8f0ee46e9cac8ecd967ecc09f740a28fb484328cb63d20d8874a55760a"
+    },
+    {
+      "file": "challenge-c93-zcg.jsonl",
+      "suite": "challenge",
+      "build": "c93",
+      "agents": [
+        "zcode",
+        "codex",
+        "gemini"
+      ],
+      "round": 1,
+      "parallel": 1,
+      "current": false,
+      "planHash": "555849ea29361a02a9eb8ef8a986844a0615ab2092b9f38eacd5a9a56888f101",
+      "sha256": "f1ca28a3979e6d54b53020dc675c7d2fc44345cbf52fdf68ee2e4de75e326653"
+    }
+  ]
+}

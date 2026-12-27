@@ -199,14 +199,13 @@ impl Learning {
             else {
                 return;
             };
-            if matches!(
-                stop_reason.as_str(),
-                "length" | "max_tokens" | "content_filter" | "reasoning_deadline_exceeded"
-            ) || !assistant.content.iter().any(|block| match block {
-                ContentBlock::Text { text } => !text.is_empty(),
-                ContentBlock::ToolUse { .. } | ContentBlock::OpenAiResponseId { .. } => true,
-                _ => false,
-            }) {
+            if crate::is_incomplete_stop_reason(stop_reason)
+                || !assistant.content.iter().any(|block| match block {
+                    ContentBlock::Text { text } => !text.is_empty(),
+                    ContentBlock::ToolUse { .. } | ContentBlock::OpenAiResponseId { .. } => true,
+                    _ => false,
+                })
+            {
                 return;
             }
             let mut cache = LEARNED.lock().unwrap();

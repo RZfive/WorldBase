@@ -1,0 +1,21 @@
+{
+  "input": "https://raw.githubusercontent.com/RUCKBReasoning/SpreadsheetBench/main/data/sample_data_200.tar.gz",
+  "sha256": "d5f97936a348aa84bbd4db818fc261adee1aa0429e21080b3157f98737da50d4",
+  "reference": "openpyxl 3.1.5 + XML checks for cached empty strings",
+  "sources": {
+    "worksheet_samples.py": "7d2c90046398d34146acf89f32ca3f3efbd7a4c42fbd72d3f9bdb31ea7baf65e",
+    "worksheet-check.mjs": "c96807abe3a9d73d247d1f6f191127e400333c68164263183707e1abcc55b959",
+    "sheets.py": "3d178a91df0ced859265ad5e57de9452fe11ab6d6f73e7ee344127fc09ee29bc",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb"
+  },
+  "records": {
+    "c61": "5ec4fb7f3df53335f5e5a1a8f0d4d0420254f73edd8ad1a84fa0c8d8e2f648fa",
+    "c62": "7eaa2fa70d2796e051d335c5ad72f7703a852f0af480505cd29b36fe575cab4e"
+  },
+  "cli": {
+    "c61": "fff0b02bc82c6c1c67f06b5025426c14f7fdf93f2e3ddef649cb85977498d029",
+    "c62": "36c0887100315834520aebb5322329460fe53fdd326360170e315348771033a9"
+  }
+}

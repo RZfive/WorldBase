@@ -575,7 +575,13 @@ impl OpenAIProvider {
         if let Some(reasoning_effort) =
             resolve_reasoning_effort(&self.base_url, &self.model, options)
         {
-            body["reasoning_effort"] = json!(reasoning_effort);
+            if self.model == "deepseek-v4.1-flash" && reasoning_effort == "none" {
+                // This chat API uses a separate switch for a direct answer.
+                // Do not send both controls or set it on an unspecified turn.
+                body["thinking"] = json!({ "type": "disabled" });
+            } else {
+                body["reasoning_effort"] = json!(reasoning_effort);
+            }
         }
         if !tools.is_empty() {
             body["tools"] = json!(tools
@@ -939,6 +945,34 @@ mod tests {
         );
         assert_eq!(enabled["reasoning_effort"], "high");
         assert!(enabled.get("temperature").is_none());
+    }
+
+    #[test]
+    fn deepseek_direct_step_is_opt_in_and_model_specific() {
+        for (model, enabled, effort, disabled) in [
+            ("deepseek-v4.1-flash", true, Some("none"), true),
+            ("deepseek-v4.1-flash", false, Some("none"), false),
+            ("deepseek-v4.1-flash", true, Some("low"), false),
+            ("deepseek-v4.1-flash", false, None, false),
+            ("deepseek-v4-pro", true, Some("none"), false),
+        ] {
+            let provider = OpenAIProvider::new("key".into(), model.into(), None);
+            let options = ChatOptions {
+                enable_thinking: enabled,
+                reasoning_effort: effort.map(str::to_owned),
+                ..ChatOptions::default()
+            };
+            let body = provider.request_body(None, &[], &[], &options);
+            assert_eq!(body.get("thinking").is_some(), disabled);
+            if disabled {
+                assert_eq!(body["thinking"], json!({"type":"disabled"}));
+                assert!(body.get("reasoning_effort").is_none());
+            } else if enabled {
+                assert_eq!(body["reasoning_effort"], effort.unwrap());
+            } else {
+                assert!(body.get("reasoning_effort").is_none());
+            }
+        }
     }
 
     #[test]

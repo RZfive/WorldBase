@@ -50,14 +50,28 @@ struct ScopeState {
 #[derive(Default)]
 pub(crate) struct RequestAnnotations(Mutex<VecDeque<([u8; 32], ScopeState)>>);
 
+/// Exact aliases shared by compatible chat and Responses endpoints.
+pub(super) fn flash_revision(provider: &str, model: &str) -> bool {
+    matches!(provider, "openai" | "openai-responses")
+        && model.rsplit('/').next().is_some_and(|name| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "deepseek-v4.1-flash" | "deepseek-v4.1-flash-1214" | "deepseek-v4-1-flash-261214"
+            )
+        })
+}
+
 /// Enable only for the provider family whose append-only prefix behavior
 /// is being tested. Other protocols keep their existing receipt handling.
 pub(super) fn enabled(provider: &str, model: &str) -> bool {
-    provider == "openai"
-        && model
+    match provider {
+        "openai" => model
             .rsplit('/')
             .next()
-            .is_some_and(|name| name.to_ascii_lowercase().starts_with("deepseek-"))
+            .is_some_and(|name| name.to_ascii_lowercase().starts_with("deepseek-")),
+        "openai-responses" => flash_revision(provider, model),
+        _ => false,
+    }
 }
 
 pub(super) fn scope(parts: &Value) -> [u8; 32] {
@@ -352,6 +366,28 @@ fn append_current(mut base: Vec<LlmMessage>, note: Option<LlmMessage>) -> Vec<Ll
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responses_support_is_limited_to_confirmed_revisions() {
+        for name in [
+            "deepseek-v4.1-flash",
+            "deepseek-v4-1-flash-261214",
+            "ark/DeepSeek-V4.1-Flash-1214",
+        ] {
+            assert!(enabled("openai-responses", name));
+            assert!(enabled("openai", name));
+            assert!(!enabled("other", name));
+        }
+        for name in [
+            "unrelated-model",
+            "deepseek-chat",
+            "deepseek-v4.1-flash-1214-small",
+            "deepseek-v4.1-flash-1234",
+        ] {
+            assert!(!enabled("openai-responses", name));
+        }
+        assert!(enabled("openai", "deepseek-chat"));
+    }
 
     fn tool(content: Value) -> LlmMessage {
         LlmMessage {

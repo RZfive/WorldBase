@@ -1,0 +1,6 @@
+{"name":"book-store","cases":17,"starter":"failed","reference":"passed","throws":17,"assertions":0}
+{"name":"wordy","cases":23,"starter":"failed","reference":"passed","throws":15,"assertions":8}
+{"name":"connect","cases":10,"starter":"failed","reference":"passed","throws":10,"assertions":0}
+{"name":"ocr-numbers","cases":16,"starter":"failed","reference":"passed","throws":16,"assertions":0}
+{"name":"state-of-tic-tac-toe","cases":27,"starter":"failed","reference":"passed","throws":23,"assertions":4}
+{"name":"variable-length-quantity","cases":26,"starter":"failed","reference":"passed","throws":24,"assertions":2}

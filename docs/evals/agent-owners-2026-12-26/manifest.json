@@ -1,0 +1,28 @@
+{
+  "protocol": "For each eligible CPython module, grep for a repeated declaration, try a short name, then read known qualified names independently. No model.",
+  "url": "https://www.python.org/ftp/python/3.13.1/Python-3.13.1.tar.xz",
+  "archive": "9cf9427bee9e2242e3877dd0f6b641c1853ca461f39d6503ce260a59c80bf0d9",
+  "reference": "Python 3.9.6 AST, CPython 3.13.1 Lib. macOS arm64.",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "method-owners.mjs": "af7d912b67be174c13428a298f790e02b02979c51d0b71785fde1f14c8016d83",
+    "method_owners.py": "2747591d0e699a4f03169fcbea81176329a71a915b898a01c1e28dd757fb7bc2",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45",
+    "python-project-tools.mjs": "41302fb576f7e2225ea9d904e76c3a7dc19a89f5667c3545e5a0160970342d47"
+  },
+  "records": {
+    "c85": "aa2746c6cf7a6a7233b2eefcd0c0aedfd5ffc7cd98ed22cfb76e2a5eafbbfbfc",
+    "c86": "28331cf147324dc189c4c7cba992192cef9519293245a9f26afa01eee35518db"
+  },
+  "binaries": {
+    "c85": "043577069660988f40b3b45ee2fe54fe415332454bea8d304e7e72e0c7d33ce4",
+    "c86": "f65cf248711da71dc23fa41df0315ea5b0419a33a9fe0336a2f382943bab85da"
+  }
+}

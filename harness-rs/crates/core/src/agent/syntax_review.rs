@@ -1,10 +1,18 @@
 //! In-memory checks on a complete file. Never run a program, read from
 //! disk or copy source text into a diagnostic. A clean parse is not a test.
+mod acceptance;
+mod bindings;
 mod exceptions;
+mod grouping;
+mod iteration;
 mod javascript;
+mod placeholder;
+mod python_guards;
+mod returns;
 mod state;
 mod trace;
 use super::output_review::Review;
+pub(super) use placeholder::single_placeholder;
 use std::{collections::BTreeMap, path::Path};
 use worldbase_coding::smart_editor::{parse_file, LanguageId, ParsedFile};
 
@@ -170,6 +178,10 @@ pub(super) fn check(path: &str, before: &str, after: &str) -> Option<Review> {
     exceptions::wording(&current, before)
         .map(Review::Advisory)
         .or_else(|| interface(&current, before))
+        .or_else(|| iteration::review(&current, before).map(Review::Advisory))
+        .or_else(|| bindings::review(&current, before).map(Review::Advisory))
+        .or_else(|| python_guards::review(&current, before).map(Review::Advisory))
+        .or_else(|| grouping::review(&current, before).map(Review::Advisory))
         .or_else(|| state::aliasing(&current, before).map(Review::Advisory))
         .or_else(|| trace::repeated_result(&current, before).map(Review::Advisory))
 }
@@ -220,10 +232,14 @@ fn interface(current: &ParsedFile, before: &str) -> Option<Review> {
     }
     if old.values().any(|f| f.stub) {
         return exceptions::guards(current, &old)
+            .or_else(|| returns::wrong_type(&original, current, &old))
             .or_else(|| trace::lookup(current, false))
             .map(Review::Advisory);
     }
     if before != current.source {
+        if let Some(note) = acceptance::narrowing(&original, current) {
+            return Some(Review::Advisory(note));
+        }
         if let Some(note) = trace::lookup(current, true) {
             if trace::lookup(&original, true).is_none() {
                 return Some(Review::Advisory(note));

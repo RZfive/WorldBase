@@ -1,0 +1,38 @@
+{
+  "protocol": "scripted CLI replay against pytest reports, 14 projects in 6 conditions",
+  "archive": "331eb06fddbbc145e4a800b34c5afc2209b3664ce9a3267604fd9550b60bc68f",
+  "dependencies": "b32936ec124a2d3d59fba61c9a49b5a27433bc87cbd43aa3a163df89cdee6b5a",
+  "reference": "pytest 7.2.2, pytest_runtest_logreport + pytest_collectreport",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "pytest-check.mjs": "43b8e15ad0d43c4cc1cf492cd306ed53dc1c07632c34eee57e3c8745359f66a6",
+    "pytest_checks.py": "ef13bfc009f54d56647f0a9eda2ab9ffdb8fd394f1531c1daa76fa03d7bb8993",
+    "python_projects.py": "baf6fed11b6439da64dd5ae420a6f765f71d6304b89ff0d663e9e2f75b900ac5",
+    "hard_code.py": "d197aaa0b4e8ff0d23e8a6b752309f868fd2d7c48f1c73448d3daa316ed3f458",
+    "hard_projects.py": "79a15aac38f447ab61238b64dcaa882746de9d0f21b68c4fbdc8037b85ec0c66",
+    "public_cases.py": "5fa7acaccd6fba60ed451227b5c939dbe473b6c7cc204bb2f93f3266ecbb2dfd",
+    "humaneval.py": "72b7dbbda5df614c1ae1836c53b32f89ad6544fdf2be7c0500045f15713294f5",
+    "python-project-tools.mjs": "41302fb576f7e2225ea9d904e76c3a7dc19a89f5667c3545e5a0160970342d47",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "maintenance.py": "5a8a9e5ed35e3df81bc1ce7bc47b9a3447b3bddba2589e6095e1a178c99d4e30",
+    "maintenance_sandbox.py": "4fac521bad7fe88b57f20741b38280c638e6dce43a7700c98974c0f929fdd49f",
+    "maintenance.lock.json": "1c68060dbd57976c490d56fb7d0d915c40ba292ddbb4ce3a6d2eb77e1e2b48e5",
+    "pytest.lock.json": "a40ff6bf4ff05e929e5c5c60967c236b4944f6fd03fb014ada0ec2334a904db1",
+    "pytest.requirements.txt": "afb9fe178708197498e38fb6c779810968f65243f7275b05fa6f26af3829b6da"
+  },
+  "records": {
+    "c68": "ecfe1d5c6e635bbabca92b47833dfa1e8a9a34e408f6e0fa2bf7039d2589147b",
+    "c69": "5f2f048687b6e89910caee41ead600786d88623f68ffa982a1b92d3cfb873f9c"
+  },
+  "binaries": {
+    "c68": "a9968a66552b2e8f4753ac60ab6bc430f2f2980e451e3e7603e0dbb0eea7dc36",
+    "c69": "da4a6e3610abadf24bc19055b345a82cce73d287f29a8720cb472d703de86cbe"
+  }
+}

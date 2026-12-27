@@ -2,6 +2,7 @@
 //! bytes or granting edit access. Native receipt fingerprints are session-local.
 mod checks;
 mod exports;
+mod repeated;
 use super::{
     mcp_skills, table_calc, worldbase_policy_for, ContentBlock, Hub, LlmMessage, LlmRole,
     TOOL_RESULT_INLINE_THRESHOLD_CHARS,
@@ -645,6 +646,28 @@ pub(super) async fn prepare(
     abort: &CancellationToken,
     messages: &mut [LlmMessage],
 ) {
+    // Look only at the original receipts. Existing table checks can then
+    // enrich the same request copy without changing the historical evidence.
+    let observation = repeated::observe(messages, &hub.read_origins, services);
+    prepare_sources(hub, services, tools, stream_id, abort, messages).await;
+    if let Some((id, rounds)) = observation {
+        if tools
+            .iter()
+            .any(|t| t.name() == READ && t.electron_native())
+        {
+            repeated::attach(messages, &id, rounds);
+        }
+    }
+}
+
+async fn prepare_sources(
+    hub: &Hub,
+    services: &ToolServices,
+    tools: &[Arc<dyn Tool>],
+    stream_id: &str,
+    abort: &CancellationToken,
+    messages: &mut [LlmMessage],
+) {
     let Some(root) = services
         .folder_workspace
         .as_ref()
@@ -925,6 +948,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_reads_need_identical_native_full_receipts_in_a_read_only_sequence() {
+        let (_dir, hub, services) = fixture();
+        let mut history = vec![LlmMessage::text(LlmRole::User, "Review the reports")];
+        let add = |mut pair: Vec<LlmMessage>, id: &str| {
+            let ContentBlock::ToolUse { id: key, .. } = &mut pair[0].content[0] else {
+                panic!()
+            };
+            *key = id.to_owned();
+            let ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                ..
+            } = &mut pair[1].content[0]
+            else {
+                panic!()
+            };
+            *tool_use_id = id.to_owned();
+            hub.read_origins.record(&services, id, content);
+            pair
+        };
+        let first = read(&hub, &services, "a.csv", "code,qty\nX,3\n").await;
+        let second = read(&hub, &services, "b.md", "testing\n").await;
+        let last = read(&hub, &services, "a.csv", "code,qty\nX,9\n").await;
+        let observe = |rows: &[LlmMessage]| repeated::observe(rows, &hub.read_origins, &services);
+        history.extend(add(first.clone(), "one"));
+        history.extend(add(second, "two"));
+        assert_eq!(observe(&history), None);
+        history.extend(add(first.clone(), "three"));
+        assert_eq!(observe(&history), Some(("three".to_owned(), 3)));
+        let mut changed = history[..5].to_vec();
+        changed.extend(add(last, "three-b"));
+        assert_eq!(observe(&changed), None);
+        let mut untrusted = history.clone();
+        let ContentBlock::ToolResult { content, .. } = &mut untrusted[2].content[0] else {
+            panic!()
+        };
+        content.push(' ');
+        assert!(observe(&untrusted).is_none());
+        for mode in ["edited", "failure", "steer", "duplicate", "unknown"] {
+            let mut rows = history.clone();
+            let ContentBlock::ToolUse { id, name, .. } = &mut rows[3].content[0] else {
+                panic!()
+            };
+            match mode {
+                "edited" => *name = "write_workspace_file".into(),
+                "duplicate" => *id = "one".to_owned(),
+                "unknown" => *id = "none".to_owned(),
+                "steer" => rows[4].content.push(ContentBlock::Text {
+                    text: "stop".into(),
+                }),
+                _ => {
+                    if let ContentBlock::ToolResult { is_error, .. } = &mut rows[4].content[0] {
+                        *is_error = true
+                    }
+                }
+            }
+            assert!(observe(&rows).is_none(), "{mode}");
+        }
+        history.extend(add(first, "four"));
+        assert_eq!(observe(&history), Some(("four".to_owned(), 4)));
+    }
+
+    #[tokio::test]
     async fn exports_require_matching_native_saves_and_all_three_fresh_files() {
         use crate::agent::PendingSave;
 
@@ -1053,6 +1139,13 @@ mod tests {
                 "Digit check",
             ),
             (
+                "contract.md",
+                "~~~python\nraise KeyError('Missing key')\n~~~\n",
+                "access.py",
+                "def read(key): raise KeyError(f'Missing key: {key}')\n",
+                "specification line 2",
+            ),
+            (
                 "data.csv",
                 "uid,rate_pct\n1,20\n02,10\nA,30\n",
                 "rows.json",
@@ -1107,8 +1200,11 @@ mod tests {
                     companions: vec![],
                     clean_history: true,
                 };
-                let receipt = json!({"success":true,"verified":bad!="rejected","file_path":file,
+                let mut receipt = json!({"success":true,"verified":bad!="rejected","file_path":file,
                     "content_truncated":bad=="truncated","after_content":text});
+                if path == "contract.md" {
+                    receipt["output_review"] = json!("Earlier interface check.");
+                }
                 messages.extend([
                     LlmMessage::text(LlmRole::Assistant, "save"),
                     LlmMessage {
@@ -1148,6 +1244,12 @@ mod tests {
                 };
                 if bad.is_empty() {
                     assert!(content.contains(mark));
+                    if path == "contract.md" {
+                        let value: Value = serde_json::from_str(content).unwrap();
+                        let note = value["output_review"].as_str().unwrap();
+                        assert!(note.starts_with("Earlier interface check."));
+                        assert!(!note.contains("Missing key"));
+                    }
                 } else {
                     assert_eq!(content, &receipt.to_string());
                 }

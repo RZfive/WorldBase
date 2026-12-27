@@ -1,0 +1,29 @@
+{
+  "protocol": "scripted CLI replay, three inputs per workbook",
+  "input": "https://raw.githubusercontent.com/RUCKBReasoning/SpreadsheetBench/main/data/sample_data_200.tar.gz",
+  "sha256": "d5f97936a348aa84bbd4db818fc261adee1aa0429e21080b3157f98737da50d4",
+  "reference": "openpyxl 3.1.5 + XML checks for cached empty strings",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "worksheet-variants.mjs": "ec7f96dd5690a91ebf2b76a64aafb23c0b731ce85675bfae9b9cff71fa5baff0",
+    "worksheet_variants.py": "95c685ecbcc3dc897999ca1b9b7ea4035f3a270c4ed22177e415e13b3709d98b",
+    "worksheet-check.mjs": "c96807abe3a9d73d247d1f6f191127e400333c68164263183707e1abcc55b959",
+    "worksheet_samples.py": "7d2c90046398d34146acf89f32ca3f3efbd7a4c42fbd72d3f9bdb31ea7baf65e",
+    "sheets.py": "3d178a91df0ced859265ad5e57de9452fe11ab6d6f73e7ee344127fc09ee29bc",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d"
+  },
+  "records": {
+    "c66": "b6c9ae9d642330770c3fc8f3db2840bfcb78d9e55b5b2dcb0024ebe22e6ce3e1",
+    "c67": "a42a0643634722704745a75408ef8b4a9b6f2b71028172844d937ad6a773b03a"
+  },
+  "binaries": {
+    "c66": "69d5fe7413f6990297b454008bbe28d2c70f3ccbe8a6897fe79406342bf01086",
+    "c67": "9b693c3e285fd9427ed12c77cdfb17a927830b14e042cffcaeea406ef2c826e2"
+  }
+}

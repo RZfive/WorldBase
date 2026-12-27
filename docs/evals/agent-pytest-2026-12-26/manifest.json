@@ -1,0 +1,192 @@
+{
+  "build": "c51",
+  "binary": "0e922bed3ac211e9449e8e6b9fe8354b872ce89972ac55098e35289700345c30",
+  "config": {
+    "model": "deepseek-v4.1-flash",
+    "plan": [
+      {
+        "task": "pytest-dev__pytest-5787",
+        "agent": "worldbase"
+      },
+      {
+        "task": "pytest-dev__pytest-5787",
+        "agent": "pi"
+      },
+      {
+        "task": "pytest-dev__pytest-5787",
+        "agent": "opencode"
+      },
+      {
+        "task": "pytest-dev__pytest-5787",
+        "agent": "zcode"
+      },
+      {
+        "task": "pytest-dev__pytest-5787",
+        "agent": "codex"
+      },
+      {
+        "task": "pytest-dev__pytest-5787",
+        "agent": "gemini"
+      },
+      {
+        "task": "pytest-dev__pytest-5787",
+        "agent": "kilo"
+      },
+      {
+        "task": "pytest-dev__pytest-5787",
+        "agent": "qwen"
+      },
+      {
+        "task": "pytest-dev__pytest-5787",
+        "agent": "kimi"
+      },
+      {
+        "task": "pytest-dev__pytest-7432",
+        "agent": "pi"
+      },
+      {
+        "task": "pytest-dev__pytest-7432",
+        "agent": "opencode"
+      },
+      {
+        "task": "pytest-dev__pytest-7432",
+        "agent": "zcode"
+      },
+      {
+        "task": "pytest-dev__pytest-7432",
+        "agent": "codex"
+      },
+      {
+        "task": "pytest-dev__pytest-7432",
+        "agent": "gemini"
+      },
+      {
+        "task": "pytest-dev__pytest-7432",
+        "agent": "kilo"
+      },
+      {
+        "task": "pytest-dev__pytest-7432",
+        "agent": "qwen"
+      },
+      {
+        "task": "pytest-dev__pytest-7432",
+        "agent": "kimi"
+      },
+      {
+        "task": "pytest-dev__pytest-7432",
+        "agent": "worldbase"
+      },
+      {
+        "task": "pytest-dev__pytest-7490",
+        "agent": "opencode"
+      },
+      {
+        "task": "pytest-dev__pytest-7490",
+        "agent": "zcode"
+      },
+      {
+        "task": "pytest-dev__pytest-7490",
+        "agent": "codex"
+      },
+      {
+        "task": "pytest-dev__pytest-7490",
+        "agent": "gemini"
+      },
+      {
+        "task": "pytest-dev__pytest-7490",
+        "agent": "kilo"
+      },
+      {
+        "task": "pytest-dev__pytest-7490",
+        "agent": "qwen"
+      },
+      {
+        "task": "pytest-dev__pytest-7490",
+        "agent": "kimi"
+      },
+      {
+        "task": "pytest-dev__pytest-7490",
+        "agent": "worldbase"
+      },
+      {
+        "task": "pytest-dev__pytest-7490",
+        "agent": "pi"
+      },
+      {
+        "task": "pytest-dev__pytest-7571",
+        "agent": "zcode"
+      },
+      {
+        "task": "pytest-dev__pytest-7571",
+        "agent": "codex"
+      },
+      {
+        "task": "pytest-dev__pytest-7571",
+        "agent": "gemini"
+      },
+      {
+        "task": "pytest-dev__pytest-7571",
+        "agent": "kilo"
+      },
+      {
+        "task": "pytest-dev__pytest-7571",
+        "agent": "qwen"
+      },
+      {
+        "task": "pytest-dev__pytest-7571",
+        "agent": "kimi"
+      },
+      {
+        "task": "pytest-dev__pytest-7571",
+        "agent": "worldbase"
+      },
+      {
+        "task": "pytest-dev__pytest-7571",
+        "agent": "pi"
+      },
+      {
+        "task": "pytest-dev__pytest-7571",
+        "agent": "opencode"
+      }
+    ],
+    "rules": {
+      "attempts": 2,
+      "budget": null,
+      "requests": 24,
+      "timeoutMs": 720000,
+      "maxOutput": 32768
+    },
+    "sources": {
+      "maintenance.mjs": "6dd08dd8c6fd1a2b993961bda1bf1b26fa3a632ac1ff02caf862c216f96c1458",
+      "run-maintenance.mjs": "058754643e42d1b2c98ccf59564ab654decf419d729ef2d81de5e4cf90d156e6",
+      "maintenance.lock.json": "1c68060dbd57976c490d56fb7d0d915c40ba292ddbb4ce3a6d2eb77e1e2b48e5",
+      "maintenance.requirements.txt": "432f060df712513986157626a085ef0e827fa801b73deac7186d049bf0cffd48",
+      "maintenance.py": "5a8a9e5ed35e3df81bc1ce7bc47b9a3447b3bddba2589e6095e1a178c99d4e30",
+      "maintenance_sandbox.py": "4fac521bad7fe88b57f20741b38280c638e6dce43a7700c98974c0f929fdd49f",
+      "maintenance_child.py": "bbe505482790cbe666d88bfe9d51253ace25119b6aa48d8553f39554abf344eb",
+      "humaneval.py": "72b7dbbda5df614c1ae1836c53b32f89ad6544fdf2be7c0500045f15713294f5",
+      "hard.mjs": "128f8f85d08cb1d3faec4a56b7310d2e4d92de06ab21d2f3962f565c946f7199",
+      "hard_code.py": "d197aaa0b4e8ff0d23e8a6b752309f868fd2d7c48f1c73448d3daa316ed3f458",
+      "hard_office.mjs": "e497f3e905c9a369684249619b050279fe7d617bf61da798fdab66023cf5b95a",
+      "hard_projects.py": "79a15aac38f447ab61238b64dcaa882746de9d0f21b68c4fbdc8037b85ec0c66",
+      "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+      "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+      "summary.mjs": "3cb347f8a51f8dabc952a5f857afc45ece1824ef05a95c5b5c0bbd3c95f72c74",
+      "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+      "gemini.mjs": "d29d591c7354d71dae4d106239048e2babe4c57a797d3007ce7e74fa19c5e307",
+      "gemini-wire.mjs": "0426d4fde9450a7947a636353dd53b22c78fe7f58f7d107bbad43f53e7673263",
+      "zcode.mjs": "aebecc515cd88455c6abb30753497028bb64e5e688c9c2a6f56fa9b8a9510196",
+      "kimi.mjs": "8205cd0f2caf697036a98a0e290db16b818657da3a7eb202d952418379cae9f1",
+      "qwen.mjs": "87c699802d593620f972d99d430c46b2db13848b18937ad28b5ad12f7c48cbf9",
+      "extended.mjs": "402bd6e5d3f12e147d9745ce5a0481f62b6a244c1566735acde45c6609054803",
+      "run-extended.mjs": "d9fd917a825ec35340d7cdeee618e1003fc7ccd8eec164fccc2b2111bbe61636",
+      "relay-long.mjs": "7aad62496cec489346a6a91426a96f023e63d213b9d4ecbd10c5d145f160cf21",
+      "pytest.mjs": "40cc4f1ca4dd18e6e922e0025bf1e77f45edff207d20da3a812ca57b9fcde8d3",
+      "run-pytest.mjs": "18bda9cf3cdce5e6068a6ca52827d9459c2b3ef291bb2607d9b26e979753f9ef",
+      "pytest_suite.py": "44580d4ce29bb68a5eeceeb1d6f99603f5851954bb03b7c6f4a4a1e56a6d6a7e",
+      "pytest.lock.json": "a40ff6bf4ff05e929e5c5c60967c236b4944f6fd03fb014ada0ec2334a904db1",
+      "pytest.requirements.txt": "afb9fe178708197498e38fb6c779810968f65243f7275b05fa6f26af3829b6da",
+      "hard-report.mjs": "7d13fb2a9996dc3454fbef9ec78e2f647e4ebc55e9ec1708da3a6218807c992d"
+    }
+  }
+}

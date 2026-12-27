@@ -1,0 +1,8 @@
+{"lang":"go","mode":"first","passed":true,"test":true,"done":true,"calls":3,"seen":true,"shortened":true,"bounded":true}
+{"lang":"go","mode":"middle","passed":true,"test":true,"done":true,"calls":3,"seen":true,"shortened":true,"bounded":true}
+{"lang":"go","mode":"last","passed":true,"test":true,"done":true,"calls":3,"seen":true,"shortened":true,"bounded":true}
+{"lang":"go","mode":"none","passed":false,"test":false,"done":false,"calls":4,"seen":false,"shortened":true,"bounded":true}
+{"lang":"rust","mode":"first","passed":true,"test":true,"done":true,"calls":3,"seen":true,"shortened":true,"bounded":true}
+{"lang":"rust","mode":"middle","passed":true,"test":true,"done":true,"calls":3,"seen":true,"shortened":true,"bounded":true}
+{"lang":"rust","mode":"last","passed":true,"test":true,"done":true,"calls":3,"seen":true,"shortened":true,"bounded":true}
+{"lang":"rust","mode":"none","passed":false,"test":false,"done":false,"calls":4,"seen":false,"shortened":true,"bounded":true}

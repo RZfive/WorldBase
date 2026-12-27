@@ -74,6 +74,16 @@ test('recorded supplemental cohort is bound to the same no-feedback protocol', (
   }
   if (existsSync(folder + 'first.jsonl')) {
     const rows = audit()
-    assert.ok(readFileSync('docs/agent-additional.md', 'utf8').includes(table(rows)))
+    assert.ok(readFileSync('benchmarks/datasets/agent-additional.md', 'utf8').includes(table(rows)))
   }
+})
+
+test('the published additional counts and per-client outcomes reproduce from complete records', async () => {
+  const { audit, table } = await import('./additional-report.mjs')
+  const { readFileSync } = await import('node:fs')
+  const rows = audit()
+  const text = readFileSync(new URL('../../benchmarks/datasets/agent-additional.md', import.meta.url), 'utf8')
+  assert.equal(rows.length, 48)
+  assert.ok(text.includes(table(rows)))
+  assert.equal(table(rows).split('\n').length, 13)
 })

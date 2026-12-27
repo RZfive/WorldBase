@@ -1,0 +1,3 @@
+task,original_sha256,original,only_1,only_2,only_3,only_4,only_5,run_2_then_3,carry_over_observed,offline_input_guard_passed
+bcb-800,d3b727aa53349c765dc0831374782d2fa6249dceaea6ce8717efd6046bbb5b27,0,1,1,1,1,1,0,1,
+bcb-854,24ba30f85364f0fffeff06017a3febf9b92f28ee41e8fd5a039431f3524fb514,0,1,1,1,0,1,,,1

@@ -1,0 +1,21 @@
+{
+  "mode": "scripted, no model",
+  "cli": {
+    "c63": "e2a2386a2e2ee87bedf5350684a79476c347bdc58309404347f1e8004bd2c8de",
+    "c64": "3b39e5fbb3cce0358e40b74fccdfda7b3dd53b03bf23fcea6018993f02fe63f9"
+  },
+  "sources": {
+    "function-context.mjs": "9511cc6e88dadd19c3feb8741239e29b06b9f5ecd730cb25b2a5e5ddfc9c9a15",
+    "function_context_cases.py": "86c31431096bcb5237837b93b58ad7cf74725d17b07ea3494b247b5164f80eab",
+    "function-sources.json": "ea3f92a93c767eef448e4fe83b5a262cce2784b80a0aa7e6bd637413ac5c3255",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb"
+  },
+  "records": {
+    "c63-names": "5a069f63a3a06262084e7b17cac21e3021bad1a3e425d2f1a44fc691bec78c59",
+    "c64-names": "5c8d0401357e5bc43bdde49dddf4db271aadadbf0843c754a2f6b9005051152c",
+    "c63-keywords": "a5aab79efb84fe8aecc9a3c7ec6c15098f91494e1c323329633baf01e6176072",
+    "c64-keywords": "f9d81c0ad5feac8fbead1c23dbf927a88ed025f1c32057b3f8b2bf8a34d68407"
+  }
+}

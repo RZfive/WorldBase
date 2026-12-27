@@ -4,7 +4,7 @@ import test from 'node:test'
 import { file, publishedRows, tableRows } from './published.mjs'
 import { summarize } from './summary.mjs'
 
-test('both README tables reproduce the full published cohort and the Pi comparison', () => {
+test('the original comparison archive reproduces the full published cohort and the Pi comparison', () => {
   const rows = publishedRows()
   const table = tableRows(rows)
   const result = summarize(rows, { checkPi: true })
@@ -12,11 +12,9 @@ test('both README tables reproduce the full published cohort and the Pi comparis
   assert.equal(result.piDelta.samples, 26)
   assert.equal(result.piDelta.passed, 2)
   assert.equal(result.piDelta.tokensPercent.toFixed(2), '-6.82')
-  for (const name of ['README.md', 'README.en.md']) {
-    const text = readFileSync(new URL('../../' + name, import.meta.url), 'utf8')
-    assert.ok(text.includes(table), name)
-    assert.ok(text.includes(file), name)
-  }
+  const archive = readFileSync(new URL('../../benchmarks/archive/agent-matrix.md', import.meta.url), 'utf8')
+  assert.ok(archive.includes(table))
+  assert.ok(archive.includes(file))
 })
 
 test('a whole missing task or participant cannot silently change the published sample', () => {

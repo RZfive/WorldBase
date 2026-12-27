@@ -167,7 +167,7 @@ test('every published round, per-file outcome and cost matches the recorded atte
   const { records } = JSON.parse(read(folder + 'manifest.json'))
   const builds = Object.keys(records).filter(k => k.endsWith('.jsonl')).map(s => s.split('.')[0])
   assert.ok(builds.includes('c36'))
-  const doc = read('docs/agent-depth.md')
+  const doc = read('benchmarks/results/agent-depth.md')
   for (const build of builds) {
     const rows = audit(build)
     assert.equal(rows.length, 72)

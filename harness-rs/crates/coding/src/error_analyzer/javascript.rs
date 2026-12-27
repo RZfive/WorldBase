@@ -1,5 +1,6 @@
 //! Recognize V8/Node exceptions without treating every stack frame as a
 //! separate JVM error. Locations come from the log only, never the filesystem.
+pub(super) mod tap;
 use super::{strip_ansi, Diagnostic, DiagnosticSeverity};
 use regex::Regex;
 use std::{path::PathBuf, str::Lines, sync::LazyLock};

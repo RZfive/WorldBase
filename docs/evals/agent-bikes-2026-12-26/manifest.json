@@ -1,0 +1,31 @@
+{
+  "protocol": "UCI Bike Sharing day.csv, chronological monthly drafts. One ops request with 8N single writes or one rectangular write, then one identical SUM fill in the same request.",
+  "url": "https://archive.ics.uci.edu/static/public/275/bike+sharing+dataset.zip",
+  "archive": "b70182d0d0508e9abbb79306ce5c0cec34869000f8220175ac83d11dbe845401",
+  "reference": "H. Fanaee-T (2013), UCI Bike Sharing, CC BY 4.0, doi:10.24432/C5W894. openpyxl 3.1.5; sandboxed LibreOffice recalculates only allowlisted formulas rebuilt from validated cells.",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "bike-months.mjs": "9d91709c7dfc79a185966b949549e3c65c9d90c8742ec4f093d1e902ae9d0054",
+    "bike_months.py": "21f28142e5c3ff89400da0b529cb1a8bec1c62f1d99a3600e38d096b2271da3f",
+    "formula_calc.py": "22398714d5d01f90a9382a5f5af5ff55534156dcc26405494296bdddfe6b7b13",
+    "formula_cases.py": "5d5ece37c11cbbb5f8c41d8e0be6ab4d766c3352ffc409b35f41044629dadf32",
+    "public_cases.py": "5fa7acaccd6fba60ed451227b5c939dbe473b6c7cc204bb2f93f3266ecbb2dfd",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45",
+    "python-project-tools.mjs": "41302fb576f7e2225ea9d904e76c3a7dc19a89f5667c3545e5a0160970342d47"
+  },
+  "records": {
+    "c87": "5a1a43de5c649ffcf0b0dfaa579d628cd18d54912c20afcde115c91960242647",
+    "c88": "f62e8778497337aea50543103154504b001290cca66d143a0878eed7aa92481f"
+  },
+  "binaries": {
+    "c87": "6e8cda62c8597b15f3e0179f8464f9822e24e21dab0b8f36fcd64c2c705e3ef0",
+    "c88": "9ce8a68e459e16bf4dd4699076f0d871fdb128c9cfc251604684afa0accff389"
+  }
+}

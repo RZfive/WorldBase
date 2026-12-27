@@ -223,6 +223,95 @@ async fn a_persistent_image_loop_closes_with_one_visible_blocker_and_no_error() 
 }
 
 #[test]
+fn draft_guidance_requires_visible_editing_tools_and_keeps_saving_with_the_user() {
+    let prompt = |names: &[&str]| {
+        let tools = names
+            .iter()
+            .map(|name| prompt_tool(name, ""))
+            .collect::<Vec<_>>();
+        document_tools_prompt(&PromptToolContext { tools: &tools }).unwrap_or_default()
+    };
+    for names in [&["doc_parse"][..], &["doc_write"], &["read_document"], &[]] {
+        let text = prompt(names);
+        assert!(!text.contains("doc_draft"));
+        assert!(!text.contains("xlsx_fill_formula"));
+    }
+    let text = prompt(&["doc_parse", "doc_draft"]);
+    for term in [
+        "artifact_id",
+        "original file_path",
+        "replacement draft",
+        "draftPath",
+        "saving to the user",
+        "xlsx_fill_formula",
+        "top-left formula",
+        "recalculated",
+    ] {
+        assert!(text.contains(term));
+    }
+}
+
+#[test]
+fn draft_recovery_uses_fixed_categories_and_clears_after_success() {
+    let tools = [prompt_tool("doc_draft", "")];
+    let call = tool_turn("id", "doc_draft", json!({"kind":"xlsx","ops":[]}));
+    for (error, advice) in [
+        ("invalid document artifact id", "artifact_id"),
+        ("文档不存在: PRIVATE", "file_path"),
+        (
+            "doc_draft 需要 artifact_id 或 file_path 之一",
+            "artifact_id",
+        ),
+        ("ops[0] PRIVATE", "xlsx_fill_formula"),
+        ("draftConflict: PRIVATE", "Stop editing"),
+        ("draftSourceChanged: PRIVATE", "Stop editing"),
+    ] {
+        let mut state = tool_recovery::ToolRecovery::default();
+        state.observe(
+            &call.tool_uses(),
+            &[tool_execution("id", "doc_draft", error, true)],
+        );
+        let reply = state.nudge(&tools).unwrap().text_view();
+        assert!(reply.contains(advice));
+        assert!(!reply.contains("PRIVATE"));
+        assert!(!state.repeats(&call));
+        let hidden = state.nudge(&[]).unwrap().text_view();
+        assert!(!hidden.contains("doc_draft") && !hidden.contains("xlsx_"));
+        state.observe(
+            &call.tool_uses(),
+            &[tool_execution("id", "doc_draft", error, false)],
+        );
+        assert!(state.nudge(&tools).is_none());
+    }
+}
+
+#[test]
+fn draft_recovery_preserves_denial_priority_and_ignores_unrelated_diagnostics() {
+    let tools = [prompt_tool("doc_draft", "")];
+    for (tool, kind, error) in [
+        ("doc_draft", "pptx", "ops[0] missing slide"),
+        ("doc_draft", "xlsx", "unexpected failure"),
+        ("doc_parse", "xlsx", "ops[0] invalid"),
+        ("other", "xlsx", "invalid document artifact id"),
+    ] {
+        let mut state = tool_recovery::ToolRecovery::default();
+        state.observe(
+            &tool_turn("id", tool, json!({"kind":kind})).tool_uses(),
+            &[tool_execution("id", tool, error, true)],
+        );
+        assert!(state.nudge(&tools).is_none());
+    }
+    let mut state = tool_recovery::ToolRecovery::default();
+    state.observe(
+        &tool_turn("id", "doc_draft", json!({"kind":"xlsx"})).tool_uses(),
+        &[tool_execution("id", "doc_draft", "ops[0] 权限被拒绝", true)],
+    );
+    let reply = state.nudge(&tools).unwrap().text_view();
+    assert!(reply.contains("Leave the denied operation alone"));
+    assert!(!reply.contains("xlsx_"));
+}
+
+#[test]
 fn failed_page_receipts_ignore_timestamps_but_keep_new_http_evidence() {
     let mut recovery = tool_recovery::ToolRecovery::default();
     let fetch = |id| {

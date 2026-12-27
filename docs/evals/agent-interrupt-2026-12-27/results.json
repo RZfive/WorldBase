@@ -1,0 +1,209 @@
+{
+  "model": null,
+  "sources": {
+    "interrupted-output.mjs": "0080980eb7493eca262c35546d04edcde0b97ee2bc1dda5b2b96807b675372e8",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5"
+  },
+  "binaries": {
+    "c88": "9ce8a68e459e16bf4dd4699076f0d871fdb128c9cfc251604684afa0accff389",
+    "c89": "3685f25bd19b93441eeb36bccbf7dd05c9c4b455577e46003bfd316d9c0e5d63"
+  },
+  "rows": {
+    "c88": [
+      {
+        "protocol": "responses",
+        "reason": "max_output_tokens",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "max_output_tokens",
+        "interruptions": 2,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "max_output_tokens",
+        "interruptions": 3,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "content_filter",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "reasoning_deadline_exceeded",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "budget_exceeded",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "max_duration",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "unrecognized",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": null,
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "max_output_tokens",
+        "interruptions": 1,
+        "model": "unrelated-model",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "chat",
+        "reason": "length",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 4,
+        "done": true
+      },
+      {
+        "protocol": "chat",
+        "reason": "content_filter",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      }
+    ],
+    "c89": [
+      {
+        "protocol": "responses",
+        "reason": "max_output_tokens",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 4,
+        "done": true
+      },
+      {
+        "protocol": "responses",
+        "reason": "max_output_tokens",
+        "interruptions": 2,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 5,
+        "done": true
+      },
+      {
+        "protocol": "responses",
+        "reason": "max_output_tokens",
+        "interruptions": 3,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 4,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "content_filter",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "reasoning_deadline_exceeded",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "budget_exceeded",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "max_duration",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "unrecognized",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": null,
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "responses",
+        "reason": "max_output_tokens",
+        "interruptions": 1,
+        "model": "unrelated-model",
+        "requests": 2,
+        "done": false
+      },
+      {
+        "protocol": "chat",
+        "reason": "length",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 4,
+        "done": true
+      },
+      {
+        "protocol": "chat",
+        "reason": "content_filter",
+        "interruptions": 1,
+        "model": "deepseek-v4.1-flash-1214",
+        "requests": 2,
+        "done": false
+      }
+    ]
+  }
+}

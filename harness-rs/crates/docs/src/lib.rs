@@ -6,6 +6,7 @@ use anyhow::Result;
 use serde_json::Value;
 
 pub mod edit;
+pub mod fill;
 pub mod ops;
 pub mod parse;
 

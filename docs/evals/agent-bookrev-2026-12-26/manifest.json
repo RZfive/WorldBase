@@ -1,0 +1,30 @@
+{
+  "protocol": "Real CLI with scripted doc_parse. Follow the original continuation on another copy, then after edits to A1 and F850. Re-read both complete revisions.",
+  "sha256": "d5f97936a348aa84bbd4db818fc261adee1aa0429e21080b3157f98737da50d4",
+  "input": "https://raw.githubusercontent.com/RUCKBReasoning/SpreadsheetBench/main/data/sample_data_200.tar.gz",
+  "reference": "SpreadsheetBench top 20 first inputs by size, first worksheet >= 1000 rows and 6 columns. openpyxl 3.1.5 and original XML. macOS arm64.",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "worksheet-versions.mjs": "c52f3ccc685dc296de2cb5afd04ccfe6672d04bdac9eb8037fc2751d0a62df9e",
+    "worksheet_versions.py": "13bf4698fae78b0dd569bf4e4ec3f0b4696610c5d8769837299cc89b5c08ef8f",
+    "worksheet_samples.py": "7d2c90046398d34146acf89f32ca3f3efbd7a4c42fbd72d3f9bdb31ea7baf65e",
+    "sheets.py": "3d178a91df0ced859265ad5e57de9452fe11ab6d6f73e7ee344127fc09ee29bc",
+    "offline-cli.mjs": "ffc0e15d1a8b23b27743e23fdae8122e28227a96cb63c52ef0654a967663803f",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb",
+    "project-tools.mjs": "a193c55498a8de599b0508f3f3eadbf978421273187445be20c1e576e8d25f45",
+    "python-project-tools.mjs": "41302fb576f7e2225ea9d904e76c3a7dc19a89f5667c3545e5a0160970342d47"
+  },
+  "records": {
+    "c83": "a7a534db474ec93925da07a7174799c56a757f76f5fa69139dbd54d3f5fa252e",
+    "c84": "045812ab31695d68a5027d92e94fadcdbe49756e1098561a495fe50bf6359aa9"
+  },
+  "binaries": {
+    "c83": "a269db402b6045535beed6b75ae9c9164f85a6b5380b5b8547928c81243afd33",
+    "c84": "761ca6a07798e8b3f26e23f7e0a8542ecddaffbcd828463bc6f702d4d9546c21"
+  }
+}

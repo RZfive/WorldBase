@@ -1,24 +1,151 @@
 //! Project verification profile detection and command execution planning.
 
+#[path = "verification/compiled_tests.rs"]
+mod compiled_tests;
 #[path = "verification/go.rs"]
 mod go;
+#[path = "verification/gradle.rs"]
+pub(crate) mod gradle;
+pub use gradle::fresh_gradle_root_test;
 #[path = "verification/java.rs"]
 mod java;
+#[path = "verification/node_test.rs"]
+pub(crate) mod node_test;
+#[path = "verification/pytest.rs"]
+pub(crate) mod pytest;
+pub use pytest::is_pytest_invocation;
 #[path = "verification/python.rs"]
 mod python;
 #[path = "verification/rust.rs"]
 mod rust;
+#[path = "verification/unittest.rs"]
+pub(crate) mod unittest;
+pub use unittest::project_stderr;
 
 use crate::model::{
-    PackageManager, ProjectKind, VerificationCheckKind, VerificationCommand, VerificationProfile,
+    CommandOutcome, PackageManager, ProjectKind, VerificationCheckKind, VerificationCommand,
+    VerificationProfile,
 };
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     fs,
     path::{Component, Path, PathBuf},
 };
+
+/// An outcome is checked again when a receipt reaches the completion
+/// gate. Preserve a real nonempty result even if the first and last
+/// packages had nothing to run. Never infer a pass from a shortened log.
+fn active_line<'a>(text: &'a str, runner: &str) -> Option<&'a str> {
+    let parse = match runner {
+        "go test" => compiled_tests::go_result,
+        "cargo test" => compiled_tests::rust_result,
+        "gradle test" => gradle::task_result,
+        _ => return None,
+    };
+    text.lines()
+        .find(|line| line.len() <= 1024 && parse(line) == Some(true))
+}
+
+fn edges(text: &str, mut end: usize, keep_tail: usize) -> (&str, &str) {
+    let mut start = text.len() - keep_tail;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    (&text[..end], &text[start..])
+}
+
+/// Preserve the end of the run as well as its beginning. The full private
+/// buffer is only used for diagnostics, never sent as tool content.
+fn test_excerpt<'a>(stdout: &'a str, runner: &str) -> Cow<'a, str> {
+    let text = crate::error_analyzer::strip_ansi(stdout);
+    if text.len() <= 4096 {
+        return text;
+    }
+    let (head, tail) = edges(&text, 1800, 2000);
+    if let Some(line) = active_line(&text, runner) {
+        if !head.lines().chain(tail.lines()).any(|part| part == line) {
+            // Leave room for one complete line and both omission markers.
+            let (head, tail) = edges(&text, 1350, 1450);
+            return format!(
+                "{head}\n[{runner} output shortened. Retained test result.]\n{line}\n[…]\n{tail}"
+            )
+            .into();
+        }
+    }
+    format!(
+        "{head}\n[{runner} output shortened. See verification diagnostics and final summary.]\n{tail}"
+    )
+    .into()
+}
+
+pub(crate) fn planned_cargo_test(cmd: &VerificationCommand) -> bool {
+    cmd.kind == VerificationCheckKind::Test && cmd.program == "cargo" && cmd.args == ["test"]
+}
+
+pub(crate) fn planned_go_test(cmd: &VerificationCommand) -> bool {
+    cmd.kind == VerificationCheckKind::Test && cmd.program == "go" && cmd.args == ["test", "./..."]
+}
+
+/// The verdict and its diagnostic use the same evidence. A runner can
+/// exit zero after filtering out every test or ignoring test failures.
+pub(crate) fn test_rejection(outcome: &CommandOutcome) -> Option<(&'static str, &'static str)> {
+    if outcome.command.kind != VerificationCheckKind::Test
+        || outcome.exit_code != Some(0)
+        || outcome.cancelled
+        || outcome.timed_out
+    {
+        return None;
+    }
+    if unittest::missing_run(outcome) {
+        Some((
+            "unittest_no_coverage",
+            "No regular passing unittest case confirmed. Check discovery, skipped cases, expected failures and the test summary before reporting success.",
+        ))
+    } else if node_test::missing_run(outcome) {
+        Some((
+            "node_test_no_coverage",
+            "No confirmed node:test run. Check registration, skipped or TODO tests and the final TAP summary. A file-only pass is insufficient.",
+        ))
+    } else {
+        pytest::rejection(outcome)
+            .or_else(|| gradle::rejection(outcome))
+            .or_else(|| compiled_tests::rejection(outcome))
+    }
+}
+
+/// Keep large test logs private while preserving the summary in the receipt.
+pub fn verification_stdout(outcome: &CommandOutcome) -> Cow<'_, str> {
+    if planned_cargo_test(&outcome.command) {
+        test_excerpt(&outcome.stdout, "cargo test")
+    } else if planned_go_test(&outcome.command) {
+        test_excerpt(&outcome.stdout, "go test")
+    } else if gradle::planned(&outcome.command) {
+        gradle::preview(&outcome.stdout)
+    } else if pytest::planned(&outcome.command) {
+        test_excerpt(&outcome.stdout, "pytest")
+    } else if unittest::planned(&outcome.command) {
+        test_excerpt(&outcome.stdout, "unittest")
+    } else {
+        node_test::verification_stdout(outcome)
+    }
+}
+
+/// unittest writes test summaries to stderr, independently of stdout.
+pub fn verification_stderr(outcome: &CommandOutcome) -> Cow<'_, str> {
+    if unittest::planned(&outcome.command) {
+        test_excerpt(&outcome.stderr, "unittest")
+    } else if gradle::planned(&outcome.command) {
+        test_excerpt(&outcome.stderr, "gradle test")
+    } else {
+        outcome.stderr.as_str().into()
+    }
+}
 
 /// Explain why a detected profile cannot run verification safely, if the
 /// profile deliberately skipped its commands instead of finding no project.
@@ -71,8 +198,7 @@ fn has_declared_dependencies(package: &Value) -> bool {
 
 /// Plan verification commands for a project without executing anything.
 ///
-/// Frontend/Node is currently the only implemented profile. A missing
-/// `package.json` is a normal result, not a detection failure.
+/// Explicit project commands take priority over standalone test suites.
 pub fn detect_profile(root: &Path) -> Result<VerificationProfile> {
     let package_json_path = root.join("package.json");
     if !package_json_path.is_file() {
@@ -80,6 +206,9 @@ pub fn detect_profile(root: &Path) -> Result<VerificationProfile> {
             if let Some(profile) = detector(root)? {
                 return Ok(profile);
             }
+        }
+        if let Some(profile) = unittest::detect(root).or_else(|| node_test::detect(root)) {
+            return Ok(profile);
         }
         return Ok(VerificationProfile {
             project_kind: ProjectKind::Unknown,
@@ -97,6 +226,16 @@ pub fn detect_profile(root: &Path) -> Result<VerificationProfile> {
     let package: Value = serde_json::from_str(&package_json)
         .with_context(|| format!("parse {}", package_json_path.display()))?;
     let scripts = package.get("scripts").and_then(Value::as_object);
+    if package.is_object()
+        && (package.get("scripts").is_none() || scripts.is_some_and(|v| v.is_empty()))
+        && package.get("workspaces").is_none()
+        && !has_declared_dependencies(&package)
+        && !package_json_path.is_symlink()
+    {
+        if let Some(profile) = node_test::detect(root) {
+            return Ok(profile);
+        }
+    }
     let (package_manager, lockfile) = detect_package_manager(root);
 
     let missing_dependencies =

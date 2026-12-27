@@ -143,3 +143,107 @@ fn strict_equality_diffs_are_kept_near_their_source_until_a_new_failure() {
         "AssertionError [ERR_ASSERTION]: stopped\nnext failure\n    at other (/src/wrong.js:4:1)";
     assert_eq!(parse(text)[0].file, None);
 }
+
+const NODE_TAP: &str = r#"TAP version 13
+# Subtest: shop
+    # Subtest: sum
+    not ok 1 - sum
+      ---
+      duration_ms: 0.123
+      type: 'test'
+      location: '/work/sample.test.mjs:5:3'
+      failureType: 'testCodeFailure'
+      error: |-
+        Expected values to be strictly equal:
+
+        -1 !== 5
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: 5
+      actual: -1
+      operator: 'strictEqual'
+      stack: |-
+        TestContext.<anonymous> (file:///work/sample.test.mjs:5:25)
+        Test.runInAsyncScope (node:async_hooks:214:14)
+      ...
+    # Subtest: type
+    not ok 2 - type
+      ---
+      type: 'test'
+      location: '/work/sample.test.mjs:6:3'
+      failureType: 'testCodeFailure'
+      error: 'bad price'
+      code: 'ERR_TEST_FAILURE'
+      name: 'TypeError'
+      stack: |-
+        Object.fn (node:fs:1:3)
+        helper (/work/node_modules/helper/index.js:9:8)
+        other (file:///work/sum.mjs:2:32)
+        TestContext.<anonymous> (file:///work/sample.test.mjs:6:19)
+      ...
+    1..2
+not ok 1 - shop
+  ---
+  type: 'suite'
+  location: '/work/sample.test.mjs:4:1'
+  failureType: 'subtestsFailed'
+  error: '2 subtests failed'
+  ...
+1..1"#;
+
+#[test]
+fn node_tap_uses_application_frames_and_keeps_the_expected_and_actual_values() {
+    let errors = parse(NODE_TAP);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    let (a, b) = (&errors[0], &errors[1]);
+    assert_eq!(a.code.as_deref(), Some("NODE_TEST_FAILURE"));
+    assert_eq!(a.file.as_deref(), Some(Path::new("/work/sample.test.mjs")));
+    assert_eq!((a.line, a.column), (Some(5), Some(25)));
+    assert!(a
+        .message
+        .contains("sum (AssertionError). Expected 5, received -1"));
+    assert_eq!(b.code, a.code);
+    assert_eq!(b.file.as_deref(), Some(Path::new("/work/sum.mjs")));
+    assert_eq!((b.line, b.column), (Some(2), Some(32)));
+    assert!(b.message.contains("type (TypeError). bad price"));
+    assert_eq!(
+        analyze_diagnostics(&errors).primary_category,
+        ErrorCategory::Test
+    );
+}
+
+#[test]
+fn node_tap_ignores_unrelated_reports_todos_and_parent_suites() {
+    let valid = "not ok 1 - slow\n  ---\n  type: 'test'\n  location: 'test/slow.cjs:9:5'\n  failureType: 'testTimeoutFailure'\n  error: 'too slow'\n  ...";
+    let error = &parse(valid)[0];
+    assert_eq!(error.file.as_deref(), Some(Path::new("test/slow.cjs")));
+    assert_eq!((error.line, error.column), (Some(9), Some(5)));
+    for report in [
+        valid.replace("not ok 1 - slow", "not ok 1 - slow # TODO"),
+        valid.replace("not ok 1 - slow", "not ok 1 - slow # SKIP"),
+        valid.replace("testTimeoutFailure", "subtestsFailed"),
+        valid.replace("type: 'test'", "type: 'suite'"),
+        valid.replace("test/slow.cjs:9:5", "node:internal:2:1"),
+        valid.replace("  ---", ""),
+        "not ok 1 - compiler failed\n  ---\n  error: 'bad build'\n  ...".into(),
+    ] {
+        assert!(
+            parse(&report)
+                .iter()
+                .all(|e| e.code.as_deref() != Some("NODE_TEST_FAILURE")),
+            "{report}"
+        );
+    }
+    let mixed = format!("{valid}\nsrc/index.ts(2,3): error TS2304: Cannot find name 'n'.");
+    let errors = parse(&mixed);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[1].code.as_deref(), Some("TS2304"));
+    let todo = valid.replace("slow\n", "slow # TODO\n");
+    assert!(parse(&todo)
+        .iter()
+        .all(|e| e.code.as_deref() != Some("RUSTC")));
+    let noisy = valid.replace("too slow", &"慢".repeat(1000));
+    let bounded = &parse(&noisy)[0];
+    assert!(bounded.message.chars().count() < 220);
+    assert!(bounded.message.ends_with('…'));
+}

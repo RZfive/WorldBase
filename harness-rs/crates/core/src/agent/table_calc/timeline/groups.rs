@@ -60,6 +60,39 @@ fn compatible(a: &str, b: &str) -> bool {
         .is_none_or(|(left, right)| left == right)
 }
 
+// Compare spellings after the exact join, never as part of that join.
+// Keep original row indexes and omit the key values. Do not parse IDs as
+// numbers: a padded identifier may be longer than any machine integer.
+fn variants(base: &Table<'_>, id: usize) -> Option<Value> {
+    let mut digits = BTreeMap::new();
+    let mut letters = BTreeMap::new();
+    for (i, row) in base.rows.iter().enumerate() {
+        let value = row[id].as_ref();
+        if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+            digits
+                .entry(value.trim_start_matches('0'))
+                .or_insert_with(Vec::new)
+                .push(i + 2);
+        } else if value.is_ascii() && value.bytes().any(|b| b.is_ascii_alphabetic()) {
+            letters
+                .entry(value.to_ascii_lowercase())
+                .or_insert_with(Vec::new)
+                .push(i + 2);
+        }
+    }
+    let collisions = |mut rows: Vec<Vec<usize>>| {
+        rows.retain(|r| r.len() > 1);
+        rows.sort_unstable_by_key(|r| r[0]);
+        rows
+    };
+    let zeros = collisions(digits.into_values().collect());
+    let case = collisions(letters.into_values().collect());
+    (!zeros.is_empty() || !case.is_empty()).then(|| json!({
+        "leading_zeros":zeros, "ascii_case":case,
+        "check":"These groups of base rows have different exact keys. Removing leading zeros or ignoring case would merge histories. Respect the requested key rules. Check intermediate events for each row separately, including changes within one period."
+    }))
+}
+
 fn changes(base: &Table<'_>, events: &Table<'_>) -> Option<Value> {
     if !(2..=64).contains(&base.rows.len())
         || !(3..=160).contains(&events.rows.len())
@@ -149,11 +182,19 @@ fn changes(base: &Table<'_>, events: &Table<'_>) -> Option<Value> {
         .enumerate()
         .map(|(i, [before, at, after])| (i + 2, before, at, after))
         .collect::<Vec<_>>();
-    Some(json!({
+    let mut result = json!({
         "files":[base.path,events.path],"key_columns":[id+1,fk+1],"time_columns":[start+1,time+1],
         "sequence_column":seq+1,"relative_to_start":groups,
         "note":"Data only. One-based [base line, event lines before, exactly at, after start], per exact key, sorted by time then sequence in the given units. Check whether initialization precedes events at the start. Apply the requested cutoff and carry rules."
-    }))
+    });
+    if let Some(candidates) = variants(base, id) {
+        result["distinct_base_rows"] = candidates;
+        // Do not lose the primary timeline when a supplemental note cannot fit.
+        if result.to_string().len() > 2048 {
+            result.as_object_mut()?.remove("distinct_base_rows");
+        }
+    }
+    Some(result)
 }
 
 fn spans(t: &Table<'_>) -> Option<Value> {
@@ -251,6 +292,35 @@ mod tests {
             assert!(index(&[base, ("h.csv", &data)]).is_none());
         }
         assert!(index(&[base, ("d.csv", log)]).is_none());
+    }
+
+    #[test]
+    fn warn_about_distinct_exact_keys_without_reprinting_or_normalizing_them() {
+        let base = ("roster.tsv", "1\tref\tstart\n2\tA07\t1\n3\t0009\t1\n4\t9\t3\n5\ta07\t2\n6\t00\t3\n7\t0\t4\n8\t09\t3\n9\tA7\t2");
+        let changes = (
+            "deltas.csv",
+            "1\tref,day,seq\n2\tA07,1,1\n3\t9,1,1\n4\t0009,1,1\n5\t09,3,1\n6\ta07,5,8",
+        );
+        let info = index(&[changes, base]).unwrap();
+        assert_eq!(info["distinct_base_rows"]["ascii_case"], json!([[2, 5]]));
+        assert_eq!(
+            info["distinct_base_rows"]["leading_zeros"],
+            json!([[3, 4, 8], [6, 7]])
+        );
+        assert_eq!(info["relative_to_start"][1], json!([3, [], [4], []]));
+        assert_eq!(info["relative_to_start"][2], json!([4, [3], [], []]));
+        assert!(!info.to_string().contains("A07"));
+        assert!(!info.to_string().contains("0009"));
+        let other = (
+            "different.csv",
+            "1\tid,start\n2\tA7,1\n3\tA07,3\n4\t0001x,2",
+        );
+        let log = (
+            "orders.csv",
+            "1\tday,id,seq\n2\t1,A7,2\n3\t1,A07,2\n4\t2,0001x,3",
+        );
+        let separate = index(&[other, log]).unwrap();
+        assert!(separate.get("distinct_base_rows").is_none());
     }
 
     #[test]

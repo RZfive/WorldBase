@@ -6,13 +6,41 @@ use crate::agent::table_calc::grouped::review as grouped;
 use crate::agent::{output_review, table_calc::rates::Unit, PendingSave};
 use std::path::PathBuf;
 
+// Different contract checks can have different sources. Two distinct
+// sources for the same check are ambiguous for the rest of the turn.
+#[derive(Clone, Copy, Default)]
+enum Evidence {
+    #[default]
+    Absent,
+    One([u8; 32]),
+    Ambiguous,
+}
+
+impl Evidence {
+    fn add(&mut self, id: [u8; 32]) {
+        match self {
+            Self::Absent => *self = Self::One(id),
+            Self::One(old) if *old != id => *self = Self::Ambiguous,
+            _ => {}
+        }
+    }
+
+    fn find<'a>(&self, services: &ToolServices, sources: &'a [Source]) -> Option<(usize, &'a str)> {
+        let Self::One(proof) = self else { return None };
+        sources.iter().enumerate().find_map(|(idx, source)| {
+            (identity(services, &source.path, &source.original) == Some(*proof))
+                .then_some((idx, source.original.as_str()))
+        })
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 pub(in super::super) struct Rules {
     rates: Option<Unit>,
     column_sums: bool,
     missing_as_zero: bool,
-    grammar: Option<[u8; 32]>,
-    ambiguous: bool,
+    grammar: Evidence,
+    errors: Evidence,
 }
 
 pub(in super::super) struct Pending {
@@ -35,31 +63,30 @@ impl Rules {
     // an intervening user-role message. Only reuse this exact source in the
     // same request. Real user steering constructs a fresh SaveReview.
     pub(in super::super) fn read(&mut self, services: &ToolServices, name: &str, receipt: &str) {
-        if self.ambiguous
-            || receipt.len() > 24_576
-            || !matches!(extension(name).as_str(), "md" | "txt" | "rst")
-        {
+        if receipt.len() > 24_576 || !matches!(extension(name).as_str(), "md" | "txt" | "rst") {
             return;
         }
         let Some(source) = read_text(name, receipt) else {
             return;
         };
-        if output_review::signed_lines(&source).is_none() {
+        let signed = output_review::signed_lines(&source).is_some();
+        let errors = output_review::error_examples::hint(&source).is_some();
+        if !signed && !errors {
             return;
         }
         if let Some(proof) = identity(services, name, &source) {
-            if self.grammar.is_some_and(|last| last != proof) {
-                self.ambiguous = true;
-                self.grammar = None;
-            } else {
-                self.grammar = Some(proof);
+            if signed {
+                self.grammar.add(proof);
+            }
+            if errors {
+                self.errors.add(proof);
             }
         }
     }
 
     pub(in super::super) fn pending(&self, save: Option<&PendingSave>) -> Option<Pending> {
         let save = save?;
-        if (self.grammar.is_none() && self.rates.is_none() && !self.column_sums)
+        if (!self.has_source_check() && self.rates.is_none() && !self.column_sums)
             || !save.companions.is_empty()
             || !(1..=8).contains(&save.ids.len())
         {
@@ -69,6 +96,36 @@ impl Rules {
             rules: *self,
             ids: save.ids.clone(),
         })
+    }
+
+    fn has_source_check(&self) -> bool {
+        matches!(self.grammar, Evidence::One(_)) || matches!(self.errors, Evidence::One(_))
+    }
+
+    fn source_check(
+        &self,
+        services: &ToolServices,
+        sources: &[Source],
+        path: &str,
+        saved: &str,
+        verify: &mut HashSet<usize>,
+    ) -> Option<String> {
+        let mut notes = Vec::new();
+        if let Some((idx, source)) = self.grammar.find(services, sources) {
+            if let Some(note) = output_review::signed_lines(source)
+                .and_then(|lines| output_review::probe(path, saved, lines))
+            {
+                verify.insert(idx);
+                notes.push(note);
+            }
+        }
+        if let Some((idx, source)) = self.errors.find(services, sources) {
+            if let Some(note) = output_review::error_examples::compare(path, saved, source) {
+                verify.insert(idx);
+                notes.push(note);
+            }
+        }
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 }
 
@@ -125,10 +182,14 @@ impl Pending {
             if path.len() > 192 || !paths.insert(root.join(path)) {
                 return None;
             }
+            let ext = extension(path);
+            let code = matches!(ext.as_str(), "py" | "js" | "mjs" | "ts" | "tsx");
             if receipt["success"] != true
                 || receipt["verified"] != true
                 || receipt["content_truncated"] == true
-                || receipt.get("output_review").is_some()
+                || receipt
+                    .get("output_review")
+                    .is_some_and(|v| !code || !v.is_string())
             {
                 continue;
             }
@@ -138,7 +199,7 @@ impl Pending {
             else {
                 continue;
             };
-            let hint = match extension(path).as_str() {
+            let hint = match ext.as_str() {
                 "json" if self.rules.rates.is_some() => {
                     let tables: Vec<_> = sources
                         .iter()
@@ -182,19 +243,18 @@ impl Pending {
                     };
                     json!({"column_comparison":diff,"check":check})
                 }
-                "py" | "js" | "mjs" | "ts" | "tsx" if self.rules.grammar.is_some() => {
-                    let Some((idx, source)) = sources.iter().enumerate().find(|(_, s)| {
-                        identity(services, &s.path, &s.original) == self.rules.grammar
-                    }) else {
-                        continue;
-                    };
-                    let Some(note) = output_review::signed_lines(&source.original)
-                        .and_then(|lines| output_review::probe(path, saved, lines))
+                _ if code && self.rules.has_source_check() => {
+                    let Some(note) =
+                        self.rules
+                            .source_check(services, &sources, path, saved, &mut verify)
                     else {
                         continue;
                     };
-                    verify.insert(idx);
-                    Value::String(note)
+                    // Keep the earlier native syntax or interface finding.
+                    match receipt["output_review"].as_str() {
+                        Some(prior) => Value::String(format!("{prior} {note}")),
+                        None => Value::String(note),
+                    }
                 }
                 _ => continue,
             };
@@ -245,5 +305,26 @@ impl Pending {
             }
         }
         Some(disputes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflicting_examples_disable_only_their_own_check_even_if_a_source_reappears() {
+        let mut rules = Rules::default();
+        assert!(!rules.has_source_check());
+        rules.errors.add([1; 32]);
+        rules.errors.add([1; 32]);
+        assert!(rules.has_source_check());
+        rules.errors.add([2; 32]);
+        rules.errors.add([1; 32]);
+        assert!(!rules.has_source_check());
+        rules.grammar.add([3; 32]);
+        assert!(rules.has_source_check());
+        rules.grammar.add([4; 32]);
+        assert!(!rules.has_source_check());
     }
 }

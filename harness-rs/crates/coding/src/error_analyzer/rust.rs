@@ -175,6 +175,49 @@ fn parse_panic(text: &str, raw: &str) -> Option<Diagnostic> {
     })
 }
 
+/// Scan large test logs once, before the normal output excerpt is made.
+/// Each repeated panic keeps a representative thread and a short reason.
+pub(super) fn test_panics(output: &str) -> Vec<Diagnostic> {
+    let text = super::strip_ansi(output);
+    let mut lines = text.lines().peekable();
+    let mut found = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut bytes = 0;
+    while let Some(raw) = lines.next() {
+        let line = raw.trim();
+        if line.len() > 2048 || !line.starts_with("thread '") {
+            continue;
+        }
+        let Some(mut error) = parse_panic(line, line) else {
+            continue;
+        };
+        let Some(file) = error.file.as_ref() else {
+            continue;
+        };
+        if !seen.insert((file.clone(), error.line, error.column)) {
+            continue;
+        }
+        if let Some(reason) = lines
+            .peek()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && !s.starts_with("thread '") && !s.starts_with("note: "))
+        {
+            error.message.push_str(": ");
+            error.message.extend(reason.chars().take(240));
+        }
+        bytes += error.message.len() + file.as_os_str().len();
+        if bytes > 12000 {
+            break;
+        }
+        error.raw = None;
+        found.push(error);
+        if found.len() == 32 {
+            break;
+        }
+    }
+    found
+}
+
 fn parse_test_failure(text: &str, raw: &str) -> Option<Diagnostic> {
     let captures = test_failure_regex().captures(text)?;
     let name = captures.name("name")?.as_str();
@@ -277,7 +320,7 @@ fn panic_regex() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
     REGEX.get_or_init(|| {
         Regex::new(
-            r"^thread '(?P<thread>[^']*)' panicked at (?P<file>.+?):(?P<line>\d+):(?P<column>\d+):?$",
+            r"^thread '(?P<thread>[^']*)'(?: \([0-9]+\))? panicked at (?P<file>.+?):(?P<line>\d+):(?P<column>\d+):?$",
         )
         .expect("valid rust panic regex")
     })

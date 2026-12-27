@@ -1,0 +1,30 @@
+{
+  "protocol": "Scripted project verification for 35 Go modules with starter and reference code",
+  "archive": "331eb06fddbbc145e4a800b34c5afc2209b3664ce9a3267604fd9550b60bc68f",
+  "reference": "go1.27.0 darwin/arm64, independent vet and build, go test -json with line-specific messages on the separate starter copy",
+  "model": null,
+  "node": "v22.18.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "sources": {
+    "go-check.mjs": "bf882ba964f5e054dae883f39b30267269143a133b8b041b2a2c10de07e4ac50",
+    "go_checks.py": "8ec91ac65ed932c2384682039437f612713a098e8ad09d983754b66b75d6d558",
+    "compiled-cli.mjs": "1461502c9382c8b6e7aa0afa20a1f186bad52adb365bc2300fcb15852491b6a1",
+    "hard_code.py": "d197aaa0b4e8ff0d23e8a6b752309f868fd2d7c48f1c73448d3daa316ed3f458",
+    "public_cases.py": "5fa7acaccd6fba60ed451227b5c939dbe473b6c7cc204bb2f93f3266ecbb2dfd",
+    "humaneval.py": "72b7dbbda5df614c1ae1836c53b32f89ad6544fdf2be7c0500045f15713294f5",
+    "tasks.mjs": "da82b93febc164af5378975920c4486060b15920d264ebf8ba33f2f2fbdc534d",
+    "agents.mjs": "ffbba8706994fd83b1b235cf1f4011ef785a247b3b99151a2e29db64e696d4a5",
+    "relay.mjs": "43229e33eebaa62c53735d93a4878f127b6995ad5672253a840abdf4ce6b78eb"
+  },
+  "records": {
+    "c71": "25d4d93a15c104636a7811b461670c2ae2bc2494cbb5c58448c1864e414e38ae",
+    "c72": "597af7e34e3b994dc210d1ca1f8e7dfbc26a89006ed86ecff07542141b797b13",
+    "c73": "597af7e34e3b994dc210d1ca1f8e7dfbc26a89006ed86ecff07542141b797b13"
+  },
+  "binaries": {
+    "c71": "dc35a70f6af621e175c431a3d670fd5815d01e0d3e835124a86033735467b73c",
+    "c72": "bcdd7586a61e402e7a4feaee570af2042f6016bf987729009776723dd811df2c",
+    "c73": "6a986ce4adee5e0c35f4e59e879649b18be4d4068ec87bf0b4424ccba619547d"
+  }
+}

@@ -1,71 +1,17 @@
 // Offline integration only. The fake upstream sends known tool calls and
 // never makes a model request. Nothing here is counted as an agent score.
 import assert from 'node:assert/strict'
-import { execFile, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { launch } from './agents.mjs'
-import { enableChecks } from './project-tools.mjs'
-import { model, relay } from './relay.mjs'
+import { finish, replay } from './offline-cli.mjs'
 import { data, grade, tasks } from './tasks.mjs'
 import { bundleFiles, bundlePrompt, bundles, bundleTools, checkBundle } from './office-bundles.mjs'
 
 const skip = (process.platform !== 'darwin' || !process.env.WORLDBASE_BENCH_BIN) &&
   'set WORLDBASE_BENCH_BIN on macOS to run the offline CLI fixture'
-const finish = ['finish_task', { task_summary: 'Checked.' }]
 const read = file => ['read_workspace_file', { file_path: file }]
-
-async function replay (t, task, script) {
-  const root = mkdtempSync('/private/tmp/wb-replay-')
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const workspace = join(root, 'work')
-  const home = join(root, 'home')
-  mkdirSync(workspace)
-  mkdirSync(home)
-  for (const [file, content] of Object.entries(task.files)) writeFileSync(join(workspace, file), content)
-  const calls = script(workspace)
-  const requests = []
-  const send = async (_, options) => {
-    const i = requests.length
-    requests.push(JSON.parse(options.body))
-    const action = calls[i] ?? finish
-    const [name, input, reason = 'tool_calls'] = action.batch ? [] : action
-    const batch = action.batch ?? [[name, input]]
-    const delta = name === null ? { role: 'assistant', content: input }
-      : { role: 'assistant', tool_calls: batch.map(([name, args], index) => ({
-          index, id: 'call' + i + (index ? '-' + index : ''), type: 'function',
-          function: { name, arguments: JSON.stringify(args) }
-        })) }
-    if (action.syntheticLongTurn) delta.reasoning_content = ' test for review'.repeat(5500)
-    const usage = { prompt_tokens: 120, completion_tokens: 32, prompt_tokens_details: { cached_tokens: 80 },
-      opencode: { tokens: { input: 36, output: 32, cache_read: 80, cache_write_5m: 2, cache_write_1h: 2 } } }
-    const frames = [{ choices: [{ index: 0, delta, finish_reason: null }] },
-      { choices: [{ index: 0, delta: {}, finish_reason: reason }] }, { choices: [], usage }]
-    return new Response(frames.map(f => 'data: ' + JSON.stringify(f) + '\n\n').join('') + 'data: [DONE]\n\n')
-  }
-  const proxy = await relay({ apiKey: 'offline', agent: 'worldbase', budget: 60000, maxOutput: 8192, send,
-    officeWorkspace: task.nativeTool ? workspace : undefined })
-  let result, usage
-  try {
-    const { command, args, ...opts } = launch('worldbase', {
-      home, workspace, model, prompt: task.prompt, nativeTool: task.nativeTool, ...proxy
-    })
-    if (task.requireVerification) args.push('--require-verification')
-    if (task.projectChecks) enableChecks(args, opts.env)
-    result = await new Promise(resolve => execFile(command, args, { ...opts, timeout: 20000 },
-      (error, stdout) => resolve({ code: error?.code ?? 0, stdout })))
-  } finally { usage = await proxy.close() }
-  assert.equal(usage.failure, undefined)
-  assert.equal(requests.length, calls.length, task.id)
-  const report = JSON.parse(result.stdout)
-  assert.equal(report.requests, usage.requests)
-  assert.equal(report.usage.input, usage.input)
-  assert.equal(report.usage.output, usage.output)
-  assert.equal(report.usage.cache_read, usage.cached)
-  assert.equal(report.usage.cache_creation, 4 * calls.length)
-  return { report, code: result.code, workspace, requests, steps: usage.steps }
-}
 
 function fields (task) {
   const rows = task.expected
@@ -1295,6 +1241,41 @@ test('require verification uses a real local test after the repair and reports t
   assert.equal(JSON.parse(requests[5].messages.at(-1).content).passed, true)
 })
 
+test('standalone Python unittest runs again after a repair and refuses an all-skipped suite', { skip }, async t => {
+  const unit = 'import unittest\nfrom ops import add\nclass Calc(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(4), 5)\n'
+  const task = { id: 'standalone-unittest', files: { 'test_change.py': unit },
+    prompt: 'Implement add in ops.py and verify the result with the project tests.', requireVerification: true, pythonChecks: true }
+  const save = n => ['write_workspace_file', { file_path: 'ops.py', content: 'def add(x):\n    return x + ' + n + '\n' }]
+  const verify = ['coding_verify', {}]
+  const { report, requests, workspace, code } = await replay(t, task, () => [
+    save(2), verify, finish, save(1), verify, finish
+  ])
+  assert.equal(code, 0)
+  assert.equal(report.done, true)
+  assert.equal(readFileSync(join(workspace, 'ops.py'), 'utf8'), save(1)[1].content)
+  assert.equal(existsSync(join(workspace, '__pycache__')), false)
+  const failure = JSON.parse(requests[2].messages.at(-1).content)
+  assert.equal(failure.passed, false)
+  assert.equal(failure.outcomes[0].passed, false)
+  assert.match(failure.outcomes[0].stderr, /AssertionError: 6 != 5/)
+  const fixed = JSON.parse(requests[5].messages.at(-1).content)
+  assert.equal(fixed.passed, true)
+  assert.equal(fixed.outcomes[0].passed, true)
+  assert.match(fixed.outcomes[0].stderr, /Ran 1 test in/)
+  const skipped = unit.replace('def test_add', '@unittest.skip("deferred")\n    def test_add')
+  const partial = ['finish_task', { status: 'partial', task_summary: 'All tests were skipped.' }]
+  const blocked = await replay(t, { ...task, files: { 'test_change.py': skipped } }, () => [
+    save(1), verify, finish, partial
+  ])
+  assert.equal(blocked.report.done, false)
+  assert.equal(blocked.report.stop_reason, 'partial')
+  const receipt = JSON.parse(blocked.requests[2].messages.at(-1).content)
+  assert.equal(receipt.passed, false)
+  assert.equal(receipt.outcomes[0].exitCode, 0)
+  assert.equal(receipt.outcomes[0].passed, false)
+  assert.equal(receipt.diagnostics[0].code, 'unittest_no_coverage')
+})
+
 test('two independent event streams retain their simultaneous boundary rows in either read order', { skip }, async t => {
   const task = { id: 'same-time', files: {
     'alerts.csv': 'alert,team,time,kind\nA,Q,10,send\nB,Q,3,send\nC,S,10,queue\n',
@@ -1469,6 +1450,8 @@ test('per-key timeline separates earlier events from ties at activation', { skip
     const info = JSON.parse(note.slice(note.indexOf('\n')+1)).tool_result_annotations.find(n => n.fields.local_timeline).fields.local_timeline
     assert.deepEqual(info.relative_to_start, [[2,[],[3,2],[7]],[3,[4],[6],[]],[4,[],[],[]],[5,[],[],[5]]])
     assert.deepEqual(info.files, ['members.tsv','feed.csv'])
+    assert.deepEqual(info.distinct_base_rows.leading_zeros, [[4, 5]])
+    assert.deepEqual(info.distinct_base_rows.ascii_case, [[2, 3]])
     assert.doesNotMatch(JSON.stringify(info.relative_to_start), /S|s|amount|group/)
     assert.equal(r.report.done,true)
   }
@@ -1642,4 +1625,623 @@ test('repository inspections preserve the prefix and leave room for a verifiable
     assert.deepEqual(requests[n + 1].messages.slice(0, prefix.length), prefix)
   }
   for (const n of [1, 2, 4, 5, 7]) assert.doesNotMatch(requests[n].messages.at(-1).content, /inspection_rounds/)
+})
+
+test('an API error example and a delegated validation path both survive a repair turn', { skip }, async t => {
+  const file = 'catalog.py'
+  const stub = 'class Catalog:\n    def lookup(self, n): pass\n'
+  const spec = 'Failures\n~~~python\nraise IndexError("Bad position")\n~~~\nDo not expose marker_154.'
+  const task = { id: 'error-example', prompt: 'Read api.md and implement the catalog.py lookup. Change only catalog.py.',
+    files: { 'api.md': spec, [file]: stub } }
+  const wrong = [
+    'class Catalog:',
+    '    def lookup(self, n):',
+    '        self._validate(n)',
+    '        return self.items[n]',
+    '    def _validate(self, n):',
+    '        if n < 0 or n >= len(self.items): raise IndexError(f"Bad position: {n}")',
+    '        item = self.items[n]',
+    '        if not item: raise IndexError("Missing item")', ''
+  ].join('\n')
+  const fixed = wrong.split('        item =')[0].replace('f"Bad position: {n}"', '"Bad position"')
+  const save = content => ['write_workspace_file', { file_path: file, content }]
+  for (const reads of [[read(file), read('api.md')], [{ batch: [read('api.md'), read(file)] }]]) {
+    const r = await replay(t, task, () => [...reads, save(wrong), save(fixed), finish])
+    const note = r.requests[reads.length + 1].messages.at(-1).content
+    assert.match(note, /helper called on line 3/)
+    assert.match(note, /guards on lines 6 and 8/)
+    assert.match(note, /saved line 6.*specification line 3/)
+    assert.doesNotMatch(note, /marker_154|_validate|self\.items|IndexError|Bad position/)
+    assert.doesNotMatch(r.requests.at(-1).messages.at(-1).content, /saved line 6/)
+    assert.equal(r.report.done, true)
+    assert.equal(readFileSync(join(r.workspace, file), 'utf8'), fixed)
+    for (let i = 1; i < r.requests.length; ++i) {
+      const previous = r.requests[i - 1].messages
+      assert.deepEqual(r.requests[i].messages.slice(0, previous.length), previous)
+    }
+  }
+  const other = { ...task, files: { ...task.files, 'other.md': spec.replace('Bad position', 'Bad position: stale') } }
+  const ambiguous = await replay(t, other, () => [read('api.md'), read('other.md'), read(file), save(wrong), finish])
+  assert.doesNotMatch(ambiguous.requests.at(-1).messages.at(-1).content, /saved line 6/)
+})
+
+test('time-limited repairs count a batch once, never move prior receipts and stop nudging after an edit', { skip }, async t => {
+  const task = {
+    id: 'pricing-limit',
+    prompt: 'Resolve the unit price bug. Existing tests are read-only. You have at most 8 model requests.\nProblem:\nPrices use the wrong rate.',
+    files: { 'price.py': 'def price(a):\n    return a * 3\n', 'cart.py': 'from price import price\ncart_total = price(20)\n' }
+  }
+  const grep = pattern => ['grep_workspace', { pattern, is_regexp: false }]
+  const edit = ['edit_workspace_file', { file_path: 'price.py', old_string: 'a * 3', new_string: 'a * 2' }]
+  const calls = [grep('price'), { batch: [read('cart.py'), read('price.py')] }, grep('def price'), read('cart.py'), read('price.py'), edit, finish]
+  const { report, requests, workspace } = await replay(t, task, () => calls)
+  assert.equal(report.done, true)
+  assert.match(readFileSync(join(workspace, 'price.py'), 'utf8'), /a \* 2/)
+  for (const n of [2, 3, 4, 5]) {
+    const prefix = requests[n].messages
+    const note = prefix.at(-1).content
+    assert.match(note, /"user_model_request_limit":8/)
+    assert.match(note, new RegExp('"estimated_remaining_including_next":' + (8 - n)))
+    assert.deepEqual(requests[n + 1].messages.slice(0, prefix.length), prefix)
+  }
+  assert.doesNotMatch(requests[6].messages.at(-1).content, /estimated_remaining_including_next/)
+  const withFileText = await replay(t, { ...task, prompt: 'Resolve the unit price bug.', files: {
+    ...task.files, 'cart.py': '# You have at most 8 model requests.\n' + task.files['cart.py']
+  } }, () => calls)
+  assert.doesNotMatch(JSON.stringify(withFileText.requests), /estimated_remaining_including_next/)
+})
+test('new lazy truth checks and silent writes produce local advice that clears after a correction', { skip }, async t => {
+  const samples = [
+    { broken: 'from itertools import permutations\ndef order(data):\n    rows = list(permutations(data))\n    if not rows:\n        return []\n    return rows\n',
+      old: 'if not rows:', fixed: 'if not data:', note: /one empty tuple/ },
+    { broken: 'def export(files):\n    for dst in files:\n        try:\n            dst.write_bytes(b"data")\n        except OSError:\n            continue\n',
+      old: 'continue', fixed: 'raise', note: /silent handler/ },
+    { broken: 'def rows(items):\n    accepted = filter(bool, items)\n    if not accepted:\n        return None\n    return list(accepted)\n',
+      old: 'filter(bool, items)', fixed: 'list(filter(bool, items))', note: /truthy even when empty/ }
+  ]
+  for (const { broken, old, fixed, note } of samples) {
+    const file = 'module.py'
+    const task = { id: 'python-branch', files: {}, prompt: 'Implement module.py and check its edge cases.' }
+    const save = content => ['write_workspace_file', { file_path: file, content }]
+    const corrected = broken.replace(old, fixed)
+    const { requests, report, workspace } = await replay(t, task, () => [save(broken), save(corrected), finish])
+    assert.equal(report.done, true)
+    assert.equal(readFileSync(join(workspace, file), 'utf8'), corrected)
+    assert.match(requests[1].messages.at(-1).content, note)
+    assert.doesNotMatch(requests[2].messages.at(-1).content, note)
+    assert.deepEqual(requests[2].messages.slice(0, requests[1].messages.length), requests[1].messages)
+  }
+})
+
+test('a scoped grep offers a copyable definition range without adding source or changing the cache prefix', { skip }, async t => {
+  const file = 'billing.py'
+  const source = 'unrelated = 10\nclass Rate:\n    @staticmethod\n    def amount(price):\n        subtotal = price * 3\n        if price == 0:\n            return 0\n        return subtotal\n\nnext_value = 20\n'
+  const task = { id: 'definition-bounds', files: { [file]: source },
+    prompt: 'Locate the billing amount calculation in the repository. Read the enclosing method and explain the factor.' }
+  const search = context_lines => ['grep_workspace', { pattern: 'return subtotal', is_regexp: false, context_lines }]
+  const { report, requests } = await replay(t, task, () => [
+    search(0), search(1), ['read_workspace_file', { file_path: file, start_line: 3, max_lines: 6 }], finish
+  ])
+  assert.equal(report.done, true)
+  assert.doesNotMatch(requests[1].messages.at(-1).content, /read_definition/)
+  const receipt = requests[2].messages.at(-1).content
+  assert.match(receipt, /"read_definition":\{/)
+  assert.match(receipt, /"start_line":3/)
+  assert.match(receipt, /"max_lines":6/)
+  assert.doesNotMatch(receipt, /@staticmethod|price \* 3/)
+  assert.deepEqual(requests[3].messages.slice(0, requests[2].messages.length), requests[2].messages)
+  const body = requests[3].messages.findLast(m => m.role === 'tool').content
+  assert.match(body, /@staticmethod/)
+  assert.match(body, /price \* 3/)
+  assert.doesNotMatch(body, /unrelated|next_value/)
+})
+
+test('large saved changes keep the next read targeted through a syntax repair and never imply a full verification', { skip }, async t => {
+  for (const count of [3800, 7600]) {
+    const file_path = 'summary.py'
+    const prefix = '# preface\n'.repeat(count)
+    const before = prefix + 'def subtotal(qty):\n    return qty + 2\n'
+    const task = { id: 'large-patch', files: { [file_path]: before },
+      prompt: 'Fix the multiplier in summary.py. Recheck the edited part.' }
+    const line = count + 2
+    const portion = ['read_workspace_file', { file_path, start_line: line - 3, max_lines: 4 }]
+    const broken = ['patch_workspace_file', { file_path, patches: [
+      { start_line: line, end_line: line, expected_line: '    return qty + 2', content: '    return qty * )\n' }
+    ] }]
+    const fixed = ['edit_workspace_file', { file_path, old_string: 'qty * )', new_string: 'qty * 2' }]
+    const { report, requests, workspace } = await replay(t, task, () => [
+      portion, broken, portion, fixed, portion, finish
+    ])
+    assert.equal(report.done, true)
+    for (const index of [2, 4]) {
+      const receipt = requests[index].messages.findLast(m => m.role === 'tool').content
+      assert.match(receipt, /"change_review":\{/)
+      assert.match(receipt, new RegExp('"start_line":' + (line - 3)))
+      assert.match(receipt, /"max_lines":4/)
+      assert.doesNotMatch(receipt, /"verified":true|preface|return qty/)
+      assert.match(receipt, /"content_truncated":true/)
+      if (index === 2) assert.match(receipt, new RegExp('"new_parse_error_near_line":' + line))
+      else assert.doesNotMatch(receipt, /new_parse_error_near_line/)
+      const prefix = requests[index].messages
+      assert.deepEqual(requests[index + 1].messages.slice(0, prefix.length), prefix)
+    }
+    assert.equal(readFileSync(join(workspace, file_path), 'utf8'), before.replace('+ 2', '* 2'))
+    assert.match(requests[5].messages.findLast(m => m.role === 'tool').content, /return qty \* 2/)
+  }
+})
+
+test('a broad repository search retains complete matches and an early repair plan in a bounded receipt', { skip }, async t => {
+  const file_path = 'rates.py'
+  const values = Array.from({ length: 96 }, (_, n) => [
+    '# prior ' + 'x'.repeat(220), 'price_' + n + ' = calculate(' + n + ')',
+    '# after ' + 'z'.repeat(210)
+  ].join('\n')).join('\n')
+  const task = { id: 'broad-search', files: { [file_path]: values + '\n', 'calc.py': 'def calculate(v):\n    return v + 1\n' },
+    prompt: 'Fix the price calculation in this project. Use up to 10 model requests.' }
+  const { requests, workspace, report } = await replay(t, task, () => [
+    ['grep_workspace', { pattern: 'calculate(', is_regexp: false, max_results: 150, context_lines: 4 }],
+    read('calc.py'),
+    ['edit_workspace_file', { file_path: 'calc.py', old_string: 'v + 1', new_string: 'v * 2' }], finish
+  ])
+  assert.equal(report.done, true)
+  const first = requests[1].messages
+  const tool = JSON.parse(first.findLast(m => m.role === 'tool').content)
+  assert.equal(tool.total_matches, 97)
+  const groups = tool.files_with_context
+  assert.equal(groups.reduce((n, g) => n + g.matches_line_before_after.length, 0), 97)
+  assert.equal(tool.outputTruncated, true)
+  assert.ok(tool.omitted_context_lines > 0)
+  assert.equal(groups[0].file, 'calc.py')
+  assert.equal(groups.at(-1).ranges.at(-1).lines.at(-1), 'price_95 = calculate(95)')
+  const plan = first.at(-1).content
+  assert.match(plan, /"suggested_edit_by_request_if_supported":6/)
+  assert.match(plan, /"estimated_remaining_including_next":9/)
+  assert.deepEqual(requests[2].messages.slice(0, first.length), first)
+  assert.doesNotMatch(requests[3].messages.at(-1).content, /suggested_edit_by_request/)
+  assert.match(readFileSync(join(workspace, 'calc.py'), 'utf8'), /v \* 2/)
+})
+
+test('packed multi-file grep results keep each follow-up definition bound to its own file and match line', { skip }, async t => {
+  const make = (prefix, offset) => '\n'.repeat(offset) + Array.from({ length: 5 }, (_, n) => [
+    'def ' + prefix + n + '(x):',
+    '    y = x + 3',
+    '    if y < 0:',
+    '        return 0',
+    '    return y * 4',
+    ''
+  ].join('\n')).join('\n')
+  const task = { id: 'packed-ranges', files: { 'a.py': make('first', 0), 'b.py': make('second', 3) },
+    prompt: 'Find the places that multiply y by four in the repository.' }
+  const { requests } = await replay(t, task, () => [
+    ['grep_workspace', { pattern: 'return y * 4', is_regexp: false, context_lines: 1 }], finish
+  ])
+  const receipt = JSON.parse(requests[1].messages.findLast(m => m.role === 'tool').content)
+  assert.equal(receipt.total_matches, 10)
+  assert.equal(receipt.files_with_context.length, 2)
+  for (const [i, group] of receipt.files_with_context.entries()) {
+    assert.equal(group.file, i ? 'b.py' : 'a.py')
+    const start = i ? 4 : 1
+    assert.equal(group.matches_line_before_after.length, 5)
+    for (let j = 0; j < 5; j++) {
+      const anchor = start + 6 * j
+      assert.deepEqual(group.read_definition_by_line[anchor + 4], { start_line: anchor, max_lines: 5 })
+    }
+  }
+})
+
+test('only the last explicitly limited decision after an edit asks for a calibrated result', { skip }, async t => {
+  const task = {
+    id: 'discount-cap',
+    prompt: 'Fix the discount cap. You have at most 5 model requests.',
+    files: { 'pricing.py': 'def total(n):\n    return min(400, n)\n' }
+  }
+  const edit = ['edit_workspace_file', { file_path: 'pricing.py', old_string: '400', new_string: '450' }]
+  const search = ['grep_workspace', { pattern: 'total' }]
+  for (const sequence of [[search, read('pricing.py'), search, edit], [search, read('pricing.py'), edit, read('pricing.py')]]) {
+    const { report, requests, workspace } = await replay(t, task, () => [...sequence, finish])
+    assert.equal(report.done, true)
+    assert.equal(requests.length, 5)
+    assert.match(readFileSync(join(workspace, 'pricing.py'), 'utf8'), /450/)
+    const history = requests[3].messages
+    assert.deepEqual(requests[4].messages.slice(0, history.length), history)
+    const note = requests[4].messages.at(-1).content
+    assert.match(note, /"estimated_remaining_including_next":1/)
+    assert.match(note, /what remains unverified/)
+    assert.doesNotMatch(note, /suggested_edit|inspection_rounds/)
+    assert.doesNotMatch(JSON.stringify(history), /what remains unverified/)
+    const unbounded = await replay(t, { ...task, prompt: 'Fix the discount cap.' }, () => [...sequence, finish])
+    assert.doesNotMatch(JSON.stringify(unbounded.requests), /what remains unverified/)
+  }
+})
+
+test('a shared mapping and signed input can be reviewed together without rewriting prior messages', { skip }, async t => {
+  const path = 'routes.py'
+  const task = { id: 'routes', files: {
+    'spec.md': 'Use signed decimal integers. The magnitude consists of ASCII digits. Keep confidential_data private.',
+    [path]: 'def resolve(changes, key): pass\n'
+  }, prompt: 'Implement routes.py per spec.md. A reference must keep its meaning when its target is later changed.' }
+  const draft = [
+    'PRIVATE_SYMBOLS = "0123456789"',
+    'def _is_value(s):',
+    '    return len(s) > 0 and all(c in PRIVATE_SYMBOLS for c in s)',
+    'def _expand(k, mapping):',
+    '    if k in mapping: return _expand(mapping[k], mapping)',
+    '    return int(k) if _is_value(k) else k',
+    'def _insert(d, row):',
+    '    d[row[0]] = row[1]',
+    'def resolve(changes, key):',
+    '    private_links = {}',
+    '    for row in changes[1:]: _insert(private_links, row)',
+    '    return _expand(key, private_links)', ''
+  ].join('\n')
+  const changed = draft
+    .replace('return len(s)', 's = s[1:] if s.startswith("-") else s\n    return len(s)')
+    .replace('return _expand(mapping[k], mapping)', 'return mapping[k]')
+    .replace('= row[1]', '= _expand(row[1], d)')
+  const save = content => ['write_workspace_file', { file_path: path, content }]
+  for (const files of [[read('spec.md'), read(path)], [{ batch: [read(path), read('spec.md')] }]]) {
+    const { requests, report, workspace } = await replay(t, task, () => [...files, save(draft), save(changed), finish])
+    const prefix = requests[files.length + 1].messages
+    const note = prefix.at(-1).content
+    assert.match(note, /line 8.*recursive lookup at line 5/)
+    assert.match(note, /Digit check on line 3/)
+    assert.doesNotMatch(note, /PRIVATE_SYMBOLS|private_links|confidential_data|_expand/)
+    const after = requests.at(-1).messages
+    assert.deepEqual(after.slice(0, prefix.length), prefix)
+    assert.doesNotMatch(after.at(-1).content, /recursive lookup|Digit check/)
+    assert.equal(report.done, true)
+    assert.equal(readFileSync(join(workspace, path), 'utf8'), changed)
+  }
+})
+
+test('a recursive closure and immutable digits get a local advisory, never a forced code change', { skip }, async t => {
+  const file = 'catalog.py'
+  const task = { id: 'catalog', files: {
+    'policy.txt': 'Process signed integers. Magnitudes are decimal digits.',
+    [file]: 'def merge(entries, key): pass\n'
+  }, prompt: 'Read policy.txt and implement merge in catalog.py. Use the most recent mapping and preserve the hop limit.' }
+  const code = [
+    'LIBRARY = frozenset("0123456789")',
+    'def merge(entries, key):',
+    '    lookup = {}',
+    '    def visit(item, left=3):',
+    '        if left and item in lookup:',
+    '            return visit(lookup[item], left-1)',
+    '        return int(item) if all(x in LIBRARY for x in item) else item',
+    '    for label, item in entries:',
+    '        lookup[label] = item',
+    '    return visit(key)', ''
+  ].join('\n')
+  const result = await replay(t, task, () => [read('policy.txt'), read(file),
+    ['write_workspace_file', { file_path: file, content: code }], finish])
+  const note = result.requests.at(-1).messages.at(-1).content
+  assert.match(note, /line 9.*recursive lookup at line 6/)
+  assert.match(note, /Digit check on line 7/)
+  assert.doesNotMatch(note, /LIBRARY|visit\(|lookup\[/)
+  assert.equal(result.report.done, true)
+  assert.equal(readFileSync(join(result.workspace, file), 'utf8'), code)
+})
+
+test('a repeated full data read offers a delivery check while preserving evidence and prior messages', { skip }, async t => {
+  const task = { id: 'audit-logs', files: {
+    'locations.csv': 'code,start\nA,4\na,5\n02,6\n2,7\n',
+    'events.csv': 'code,day,seq\nA,4,3\na,5,1\n2,7,2\n02,7,1\n',
+    'input.md': '# Sample records\nClassified_marker\n'
+  }, prompt: 'Compare locations.csv with events.csv and input.md. Do not change files.' }
+  const a = read('locations.csv')
+  const b = read('events.csv')
+  const memo = read('input.md')
+  const prefix = [a, memo, b]
+  for (const last of [a, { batch: [a, b] }, ['read_workspace_file', { file_path: 'locations.csv', max_lines: 1 }]]) {
+    const { requests, report } = await replay(t, task, () => [...prefix, last, finish])
+    const before = requests.at(-2).messages
+    const after = requests.at(-1).messages
+    assert.deepEqual(after.slice(0, before.length), before)
+    assert.doesNotMatch(JSON.stringify(before), /complete read matches/)
+    const note = after.at(-1).content
+    if (last === a || last.batch) {
+      assert.equal(note.match(/complete read matches/g)?.length, 1)
+      assert.match(note, /4 read-only rounds/)
+      assert.match(note, /distinct_base_rows/)
+      assert.doesNotMatch(note, /Classified_marker/)
+    } else {
+      assert.doesNotMatch(note, /complete read matches|distinct_base_rows/)
+    }
+    assert.equal(report.done, true)
+  }
+})
+
+test('a delimiter scan checks both increments and retires the advisory after a correction', { skip }, async t => {
+  const file = 'markup.py'
+  const task = { id: 'scan-markup', files: { [file]: 'def plain(values): pass\n' },
+    prompt: 'Read markup.py and implement plain. Discard bracketed groups. Keep characters immediately after each group.' }
+  const code = [
+    'def plain(values):',
+    '    kept, offset = [], 0',
+    '    while offset < len(values):',
+    "        if values[offset] == '[':",
+    '            offset += 1',
+    "            while offset < len(values) and values[offset] != ']':",
+    '                offset += 1',
+    '            offset += 1',
+    '        else:',
+    '            kept.append(values[offset])',
+    '        offset += 1',
+    "    return ''.join(kept)", ''
+  ].join('\n')
+  const corrected = code.replace('\n            offset += 1\n        else:', '\n        else:')
+  const write = content => ['write_workspace_file', { file_path: file, content }]
+  const { requests, report, workspace } = await replay(t, task, () => [
+    read(file), write(code), write(corrected), finish
+  ])
+  const first = requests[2].messages
+  const last = requests[3].messages
+  assert.match(first.at(-1).content, /double advance.*line 6.*lines 8 and 11/)
+  assert.doesNotMatch(first.at(-1).content, /offset|values\[/)
+  assert.deepEqual(last.slice(0, first.length), first)
+  assert.doesNotMatch(JSON.stringify(last.slice(first.length)), /double advance/)
+  assert.equal(report.done, true)
+  assert.equal(readFileSync(join(workspace, file), 'utf8'), corrected)
+})
+
+test('only consecutive stalls enable a direct final recovery, never a partial tool dispatch', { skip }, async t => {
+  const task = { id: 'repeated-limit', files: { 'in.txt': 'seven' }, prompt: 'Read in.txt and copy the value into out.txt.' }
+  const write = file => ['write_workspace_file', { file_path: file, content: 'seven' }]
+  const lost = Object.assign([...write('discarded.txt'), 'length'], { syntheticLongTurn: true })
+  const { report, requests, workspace } = await replay(t, task, () => [
+    read('in.txt'), [null, 'Private unused draft', 'length'], lost, write('out.txt'), finish
+  ])
+  assert.deepEqual(requests.map(r => r.reasoning_effort), [undefined, undefined, 'low', undefined, undefined])
+  assert.deepEqual(requests.map(r => r.thinking?.type), [undefined, undefined, undefined, 'disabled', undefined])
+  assert.equal(report.done, true)
+  assert.equal(existsSync(join(workspace, 'discarded.txt')), false)
+  assert.equal(readFileSync(join(workspace, 'out.txt'), 'utf8'), 'seven')
+  for (const request of requests.slice(2)) {
+    assert.doesNotMatch(JSON.stringify(request.messages), /discarded\.txt|Private unused draft| test for review/)
+    assert.equal(request.max_tokens, 8192)
+  }
+  const spaced = await replay(t, task, () => [
+    read('in.txt'), [null, 'Draft 1', 'length'], read('in.txt'), [null, 'Draft 2', 'length'], write('out.txt'), finish
+  ])
+  assert.ok(spaced.requests.every(r => r.thinking == null))
+  assert.deepEqual(spaced.requests.map(r => r.reasoning_effort), [undefined, undefined, 'low', undefined, 'low', undefined])
+  assert.equal(spaced.report.done, true)
+  const exhausted = await replay(t, task, () => [
+    read('in.txt'), [null, 'Draft 1', 'length'], lost, [...write('out.txt'), 'length']
+  ])
+  assert.equal(exhausted.requests.length, 4)
+  assert.equal(exhausted.report.done, false)
+  assert.equal(existsSync(join(exhausted.workspace, 'discarded.txt')), false)
+  assert.equal(existsSync(join(exhausted.workspace, 'out.txt')), false)
+})
+
+test('a direct implementation requires more than a read of an unchanged placeholder', { skip }, async t => {
+  const file = 'duration.py'
+  const task = { id: 'missing-implementation',
+    files: { [file]: 'def days(hours):\n    "Whole days in a duration."\n    pass\n' },
+    prompt: 'Implement the function in duration.py. Preserve its signature and modify only duration.py.' }
+  const code = 'def days(hours):\n    return hours // 24\n'
+  const edit = ['write_workspace_file', { file_path: file, content: code }]
+  for (const close of [[null, 'All done.', 'stop'], finish]) {
+    const r = await replay(t, task, () => [read(file), close, edit, finish])
+    assert.equal(r.report.done, true)
+    assert.ok(r.requests[2].messages.some(m => m.role === 'user' && /duration\.py.*placeholder function/.test(m.content)))
+    assert.deepEqual(r.requests[2].messages.slice(0, r.requests[1].messages.length), r.requests[1].messages)
+    assert.equal(readFileSync(join(r.workspace, file), 'utf8'), code)
+  }
+  const stillMissing = await replay(t, task, () => [read(file), finish, read(file), finish])
+  assert.equal(stillMissing.report.stop_reason, 'partial')
+  assert.equal(stillMissing.report.done, false)
+  assert.equal(readFileSync(join(stillMissing.workspace, file), 'utf8'), task.files[file])
+  for (const other of [
+    { ...task, prompt: 'Review duration.py only. Do not change files.' },
+    { ...task, files: { [file]: code } }
+  ]) {
+    const r = await replay(t, other, () => [read(file), finish])
+    assert.equal(r.report.done, true)
+    assert.equal(r.requests.length, 2)
+  }
+})
+
+test('type feedback targets the saved return branch and stays out of corrected and formatted text receipts', { skip }, async t => {
+  const file = 'counter.py'
+  const task = { id: 'check-return-contract', files: { [file]: 'def actual(xs) -> int:\n    pass\n' },
+    prompt: 'Implement the counter in counter.py. Modify only counter.py.' }
+  const save = content => ['write_workspace_file', { file_path: file, content }]
+  const wrong = "def actual(xs) -> int:\n    if not xs:\n        return '0'\n    return len(xs)\n"
+  const fixed = wrong.replace("'0'", '0')
+  const r = await replay(t, task, () => [read(file), save(wrong), save(fixed), finish])
+  assert.ok(r.report.done)
+  const note = r.requests[2].messages.at(-1).content
+  assert.ok(note.includes('Return type check at line 3.'))
+  assert.doesNotMatch(r.requests[3].messages.at(-1).content, /Return type check/)
+  assert.deepEqual(r.requests[3].messages.slice(0, r.requests[2].messages.length), r.requests[2].messages)
+  assert.equal(readFileSync(join(r.workspace, file), 'utf8'), fixed)
+  for (const [before, code] of [
+    ['def actual(xs) -> int: pass', "def actual(xs) -> int: return int(''.join(xs))"],
+    ["def actual(xs):\n    'Return an integer identifier as a string with leading zeros.'\n    pass",
+      "def actual(xs): return ''.join(xs)"],
+    ['def actual(xs) -> int | str: pass', "def actual(xs): return '7' if not xs else len(xs)"]
+  ]) {
+    const result = await replay(t, { ...task, files: { [file]: before } }, () => [read(file), save(code), finish])
+    assert.ok(result.report.done)
+    assert.doesNotMatch(result.requests.at(-1).messages.at(-1).content, /Return type check/)
+  }
+})
+
+test('only explicit placeholder bodies trigger a narrow implementation reminder across languages', { skip }, async t => {
+  for (const [file, stub, done] of [
+    ['answer.ts', 'export function size(s: string){throw new Error("not implemented")}', 'export function size(s: string){return s.length}'],
+    ['answer.rs', 'pub fn size(s: &str) -> usize {todo!()}', 'pub fn size(s: &str) -> usize {s.len()}'],
+    ['answer.go', 'package work\nfunc Size(s string) int {panic("TODO")}\n', 'package work\nfunc Size(s string) int {return len(s)}\n']
+  ]) {
+    const task = { id: 'unfinished-' + file, files: { [file]: stub },
+      prompt: '请实现计算长度的函数，只修改 ' + file + '。' }
+    const saved = ['write_workspace_file', { file_path: file, content: done }]
+    const r = await replay(t, task, () => [read(file), finish, saved, finish])
+    assert.ok(r.report.done)
+    assert.ok(r.requests[2].messages.some(m => m.role === 'user' && m.content.includes('placeholder function')))
+    assert.equal(readFileSync(join(r.workspace, file), 'utf8'), done)
+  }
+  const file = 'answer.js'
+  const prompt = 'Complete the function and modify only answer.js.'
+  const files = { [file]: "export function check() { throw new Error('invalid data') }" }
+  const r = await replay(t, { id: 'intentional-exception', files, prompt }, () => [read(file), finish])
+  assert.ok(r.report.done)
+  assert.equal(readFileSync(join(r.workspace, file), 'utf8'), files[file])
+})
+
+test('a default source preview carries usable later locations through the CLI without altering the previous prefix', { skip }, async t => {
+  const file = 'package.py'
+  const text = '# Introductory material\n'.repeat(1400) +
+    'class Series:\n    def count(self):\n        return 508193\n'
+  const task = { id: 'navigate-omitted-definitions', files: { [file]: text },
+    prompt: 'Read package.py, locate the Series count method and describe its result. Do not edit.' }
+  const get = request => request.messages.findLast(m => m.role === 'tool').content
+  const metadata = request => JSON.parse(get(request).split('\n')[0])
+  const next = ['read_workspace_file', { file_path: file, start_line: 1402, max_lines: 2 }]
+  const r = await replay(t, task, () => [read(file), next, finish])
+  assert.ok(r.report.done)
+  const first = metadata(r.requests[1])
+  assert.equal(first.has_more, true)
+  assert.deepEqual(first.later_definitions.ranges.at(-1), ['Series.count', 1402, 2])
+  assert.equal(first.next_start_line, first.end_line + 1)
+  assert.doesNotMatch(get(r.requests[1]), /508193/)
+  assert.deepEqual(r.requests[2].messages.slice(0, r.requests[1].messages.length), r.requests[1].messages)
+  assert.match(get(r.requests[2]), /508193/)
+  assert.equal(metadata(r.requests[2]).later_definitions, undefined)
+  assert.equal(readFileSync(join(r.workspace, file), 'utf8'), text)
+})
+
+const indexedSources = [
+  ['pallets__flask-5014', 'src/flask/app.py'],
+  ['pytest-dev__pytest-10051', 'src/_pytest/logging.py'],
+  ['pytest-dev__pytest-10356', 'src/_pytest/python.py'],
+  ['django__django-12262', 'django/db/models/query.py'],
+  ['django__django-11815', 'django/db/models/fields/__init__.py']
+]
+const sourceSkip = skip || !indexedSources.every(([id]) =>
+  ['.tgz', '.json'].every(ext => existsSync(join(data, 'maintenance', id + ext))))
+
+// Read the same pinned file the CLI receives. Avoid a synchronous stdin
+// pipe for long sources, and never let a stalled parser block the suite.
+function parseSnapshot (oracle, path) {
+  const code = "import pathlib, sys\nsource = pathlib.Path(sys.argv[1]).read_bytes().decode('utf-8')\n" + oracle
+  return spawnSync('/usr/bin/python3', ['-I', '-B', '-c', code, path], { encoding: 'utf8', timeout: 15000 })
+}
+
+// No model behind the relay. Check ranges against a different parser on
+// unmodified public code. Neither test patches nor solutions are inputs.
+test('default source pages agree with Python AST on five repository snapshots', { skip: sourceSkip }, async t => {
+  const { py } = await import('./maintenance.mjs')
+  const oracle = [
+    'import ast, json, sys',
+    'tree = ast.parse(source)',
+    'print(json.dumps([[n.name, n.lineno, n.end_lineno - n.lineno + 1] for n in ast.walk(tree)',
+    '  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]))'
+  ].join('\n')
+  let offered = 0
+  let eligible = 0
+  for (const [id, path] of indexedSources) {
+    const dir = mkdtempSync('/private/tmp/wb-matrix-')
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    py('unpack', id, dir)
+    const source = readFileSync(join(dir, path), 'utf8')
+    const parsed = parseSnapshot(oracle, join(dir, path))
+    assert.equal(parsed.status, 0)
+    const file = 'source.py'
+    const task = { id, files: { [file]: source }, prompt: 'Read source.py and describe its structure. No edits.' }
+    const r = await replay(t, task, () => [read(file), finish])
+    assert.equal(r.report.done, true)
+    const receipt = r.requests.at(-1).messages.findLast(m => m.role === 'tool').content
+    const { end_line: end, has_more: more, later_definitions: later } = JSON.parse(receipt.split('\n')[0])
+    assert.ok(more)
+    const targets = JSON.parse(parsed.stdout).filter(([, start, length]) => start + length - 1 > end && length <= 2000)
+    assert.equal(later.ranges.length + later.omitted_ranges, targets.length, id)
+    assert.ok(later.ranges.length > 0 && later.ranges.length <= 48)
+    for (const [qualified, start, count] of later.ranges) {
+      const match = targets.find(([name, s, n]) => name === qualified.split('.').at(-1) && s === start && n === count)
+      assert.ok(match, [id, qualified, start, count].join('/'))
+    }
+    offered += later.ranges.length
+    eligible += targets.length
+    t.diagnostic(id + ' ' + later.ranges.length + '/' + targets.length)
+  }
+  t.diagnostic('independently checked ' + offered + '/' + eligible + ' positions')
+})
+
+test('an exact declaration lookup can feed a scoped edit and remains stable in later requests', { skip }, async t => {
+  const file = 'price.py'
+  const contents = 'class Order:\n    def total(self): return 28\nclass Cart:\n    @staticmethod\n    def total(): return 19\nother = 300\n'
+  const task = { id: 'read-by-symbol', files: { [file]: contents },
+    prompt: 'Fix Cart.total in price.py to return 29. Keep Order.total and unrelated behavior unchanged.' }
+  const symbol = ['read_workspace_file', { file_path: file, symbol: 'Cart.total' }]
+  const replace = ['edit_workspace_file', { file_path: file, old_string: 'return 19', new_string: 'return 29' }]
+  const r = await replay(t, task, () => [symbol, replace, finish])
+  const schema = r.requests[0].tools.find(s => s.function.name === 'read_workspace_file').function.parameters
+  assert.equal(schema.properties.symbol.type, 'string')
+  assert.ok(!schema.required.includes('symbol'))
+  const result = r.requests[1].messages.findLast(m => m.role === 'tool').content
+  assert.match(result, /@staticmethod/)
+  assert.match(result, /return 19/)
+  assert.doesNotMatch(result, /return 28|other = 300/)
+  assert.deepEqual(JSON.parse(result.split('\n')[0]).symbol_range, { start_line: 4, end_line: 5, complete: true })
+  assert.deepEqual(r.requests[2].messages.slice(0, r.requests[1].messages.length), r.requests[1].messages)
+  assert.equal(r.report.done, true)
+  assert.equal(readFileSync(join(r.workspace, file), 'utf8'), contents.replace('return 19', 'return 29'))
+})
+
+test('exact name reads return independent AST ranges on 25 regularly spaced declarations', { skip: sourceSkip }, async t => {
+  const { py } = await import('./maintenance.mjs')
+  const oracle = String.raw`import ast, collections, json, sys
+tree = ast.parse(source)
+methods=[]
+for node in tree.body:
+    if isinstance(node, ast.ClassDef):
+        prefix=node.name + '.'
+        bodies=node.body
+    else:
+        prefix=''
+        bodies=[node]
+    for child in bodies:
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            begin=min([child.lineno]+[d.lineno for d in child.decorator_list])
+            methods.append([prefix+child.name,begin,child.end_lineno])
+counts=collections.Counter(name for name,s,e in methods)
+unique=[m for m in methods if counts[m[0]]==1]
+print(json.dumps([unique[i*(len(unique)-1)//4] for i in range(5)]))`
+  let count = 0
+  let firstPage = 0
+  for (const [id, path] of indexedSources) {
+    const dir = mkdtempSync('/private/tmp/wb-matrix-')
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    py('unpack', id, dir)
+    const source = readFileSync(join(dir, path), 'utf8')
+    const lines = source.split('\n')
+    const parsed = parseSnapshot(oracle, join(dir, path))
+    assert.equal(parsed.status, 0)
+    const targets = JSON.parse(parsed.stdout)
+    assert.equal(new Set(targets.map(([n]) => n)).size, 5)
+    const file = 'source.py'
+    const task = { id, files: { [file]: source }, prompt: 'Read the named declarations in source.py. Do not change anything.' }
+    const byName = targets.map(([symbol]) => ['read_workspace_file', { file_path: file, symbol }])
+    const r = await replay(t, task, () => [read(file), { batch: byName }, finish])
+    assert.equal(r.report.done, true)
+    const before = r.requests[1].messages
+    const end = JSON.parse(before.findLast(m => m.role === 'tool').content.split('\n')[0]).end_line
+    assert.deepEqual(r.requests[2].messages.slice(0, before.length), before)
+    const receipts = r.requests[2].messages.slice(before.length).filter(m => m.role === 'tool')
+    assert.equal(receipts.length, targets.length)
+    for (const [i, [symbol, start, last]] of targets.entries()) {
+      const [header, ...body] = receipts[i].content.split('\n')
+      const meta = JSON.parse(header)
+      assert.deepEqual(meta.symbol_range, { start_line: start, end_line: last, complete: true }, id + '/' + symbol)
+      const text = meta.content ?? body.join('\n')
+      assert.deepEqual(text.split('\n').map(line => line.slice(line.indexOf('\t') + 1)), lines.slice(start - 1, last))
+      count++
+      if (last <= end) firstPage++
+    }
+  }
+  assert.equal(count, 25)
+  t.diagnostic('Known names. Whole bodies returned ' + count + '/' + count + ', visible on default first page ' + firstPage + '/' + count)
 })

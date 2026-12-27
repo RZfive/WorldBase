@@ -89,8 +89,14 @@ fn part<'a>(package: &'a ZipPackage, name: &str) -> Result<&'a str> {
 }
 
 fn sheets(package: &ZipPackage) -> Result<BTreeMap<String, String>> {
-    let book = Document::parse(part(package, BOOK)?)?;
-    let rels = Document::parse(part(package, RELS)?)?;
+    worksheet_parts(part(package, BOOK)?, part(package, RELS)?)
+}
+
+/// Resolve worksheet names through the workbook's internal relationships.
+/// Both reading and patching must agree on hidden or reordered sheet parts.
+pub(crate) fn worksheet_parts(book: &str, rels: &str) -> Result<BTreeMap<String, String>> {
+    let book = Document::parse(book)?;
+    let rels = Document::parse(rels)?;
     let mut result = BTreeMap::new();
     for sheet in book
         .root_element()

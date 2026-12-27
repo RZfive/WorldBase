@@ -12,6 +12,10 @@ use std::sync::{mpsc, Arc};
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_LINE_CHARS: usize = 500;
 
+/// Keep match observers and exact symbol reads on the same per-file limit.
+/// The bounded channel retains at most four queued source buffers.
+pub const MAX_SOURCE_SNAPSHOT_BYTES: usize = 256 * 1024;
+
 fn walk_threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
 }
@@ -350,6 +354,21 @@ fn search_relative<'a>(root: &Path, path: &'a Path) -> &'a Path {
 
 /// Search with the full Electron-compatible option set.
 pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Result<GrepSummary> {
+    grep_with_source_observer(root, pattern, options, None)
+}
+
+/// Inspect the exact UTF-8 snapshot responsible for a returned group of
+/// content matches. The consumer runs synchronously on the receiver and
+/// may miss large files. Metadata-only searches never offer source bytes.
+pub type SourceObserver<'a> = dyn FnMut(&str, &[GrepHit]) + 'a;
+
+pub fn grep_with_source_observer(
+    root: &Path,
+    pattern: &str,
+    options: GrepOptions,
+    mut observer: Option<&mut SourceObserver<'_>>,
+) -> Result<GrepSummary> {
+    let capture = observer.is_some() && options.output_mode == GrepOutputMode::Content;
     let max_results = options.max_results.max(1);
     let context_lines = options.context_lines.min(5);
     let expression = if options.literal {
@@ -442,14 +461,20 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
                                 || (literal_byte_check
                                     && !content_contains_literal(&content, &pattern))
                             {
-                                if tx.send((path.to_path_buf(), 0usize, Vec::new())).is_err() {
+                                if tx
+                                    .send((path.to_path_buf(), 0usize, Vec::new(), None))
+                                    .is_err()
+                                {
                                     return WalkState::Quit;
                                 }
                                 return WalkState::Continue;
                             }
                             let text = String::from_utf8_lossy(&content);
                             if literal && !re.is_match(&text) {
-                                if tx.send((path.to_path_buf(), 0usize, Vec::new())).is_err() {
+                                if tx
+                                    .send((path.to_path_buf(), 0usize, Vec::new(), None))
+                                    .is_err()
+                                {
                                     return WalkState::Quit;
                                 }
                                 return WalkState::Continue;
@@ -476,7 +501,16 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
                             } else {
                                 Vec::new()
                             };
-                            if tx.send((path.to_path_buf(), count, pending)).is_err() {
+                            // Move the existing bytes through the bounded channel.
+                            // Never reopen a path after searching or retain all files.
+                            let source = (capture
+                                && !pending.is_empty()
+                                && content.len() <= MAX_SOURCE_SNAPSHOT_BYTES)
+                                .then_some(content);
+                            if tx
+                                .send((path.to_path_buf(), count, pending, source))
+                                .is_err()
+                            {
                                 return WalkState::Quit;
                             }
                         }
@@ -485,7 +519,7 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
                 })
             });
         });
-        for (path, count, pending) in rx {
+        for (path, count, pending, source) in rx {
             files_searched += 1;
             if count == 0 {
                 continue;
@@ -513,6 +547,7 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
                     if count > max_results - hits.len() {
                         truncated = true;
                     }
+                    let first = hits.len();
                     for hit in pending {
                         if hits.len() >= max_results {
                             truncated = true;
@@ -525,6 +560,11 @@ pub fn grep_with_options(root: &Path, pattern: &str, options: GrepOptions) -> Re
                             context_before: hit.context_before,
                             context_after: hit.context_after,
                         });
+                    }
+                    if let (Some(visit), Some(bytes)) = (observer.as_deref_mut(), source) {
+                        if let Ok(text) = std::str::from_utf8(&bytes) {
+                            visit(text, &hits[first..]);
+                        }
                     }
                     if truncated && hits.len() >= max_results {
                         break;
@@ -569,6 +609,83 @@ mod tests {
 
         let all = glob(dir.path(), "**/*", 100).unwrap();
         assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn grep_observer_gets_only_the_returned_hits_and_the_matching_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.py");
+        let src = "needle one\nunchanged\nneedle two\n";
+        std::fs::write(&path, src).unwrap();
+        let opts = GrepOptions {
+            literal: true,
+            max_results: 1,
+            ..Default::default()
+        };
+        let mut snapshots = 0;
+        let r = grep_with_source_observer(
+            &path,
+            "needle",
+            opts.clone(),
+            Some(&mut |content, hits| {
+                std::fs::write(&path, "a later version").unwrap();
+                assert_eq!(content, src);
+                assert_eq!(hits.len(), 1);
+                assert_eq!(hits[0].line, 1);
+                snapshots += 1;
+            }),
+        )
+        .unwrap();
+        assert_eq!(snapshots, 1);
+        assert_eq!(r.hits[0].text, "needle one");
+        assert_eq!(r.total_matches, 2);
+        assert!(r.truncated);
+
+        for (mode, data) in [
+            (GrepOutputMode::Count, src.as_bytes().to_vec()),
+            (GrepOutputMode::FilesWithMatches, src.as_bytes().to_vec()),
+            (GrepOutputMode::Content, b"needle\xff\n".to_vec()),
+            (GrepOutputMode::Content, src.repeat(9000).into_bytes()),
+        ] {
+            std::fs::write(&path, data).unwrap();
+            let summary = grep_with_source_observer(
+                &path,
+                "needle",
+                GrepOptions {
+                    output_mode: mode,
+                    ..opts.clone()
+                },
+                Some(&mut |_, _| panic!("unexpected source")),
+            )
+            .unwrap();
+            assert!(summary.total_matches > 0);
+        }
+    }
+
+    #[test]
+    fn snapshot_and_symbol_reads_share_a_strict_per_file_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.py");
+        let mut text = String::from("needle\n");
+        text.push_str(&" ".repeat(MAX_SOURCE_SNAPSHOT_BYTES - text.len()));
+        for extra in ["", "!"] {
+            text.push_str(extra);
+            std::fs::write(&path, &text).unwrap();
+            let mut seen = 0;
+            let found = grep_with_source_observer(
+                &path,
+                "needle",
+                GrepOptions::default(),
+                Some(&mut |source, hits| {
+                    assert_eq!(source, text);
+                    assert_eq!(hits.len(), 1);
+                    seen += 1;
+                }),
+            )
+            .unwrap();
+            assert_eq!(found.hits.len(), 1);
+            assert_eq!(seen, usize::from(extra.is_empty()));
+        }
     }
 
     #[test]

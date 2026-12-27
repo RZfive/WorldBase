@@ -4,6 +4,8 @@
 //! planned commands through the existing managed-command policy, and returns
 //! structured evidence. It does not implement a second command runtime.
 
+mod gradle;
+
 use crate::compat_tools::{
     resolve_coding_workspace, run_managed_command, CodingWorkspace, CommandPolicy,
 };
@@ -201,6 +203,7 @@ async fn verify_workspace(
         services,
         workspace,
         root,
+        junit: std::sync::OnceLock::new(),
     };
     let evidence = run_profile_with_timeout(
         &selected,
@@ -210,7 +213,7 @@ async fn verify_workspace(
     )
     .await;
 
-    Ok(json!({
+    let mut report = json!({
         "passed": evidence.passed,
         "projectId": workspace.project_id.as_deref(),
         "workspaceKind": workspace_kind(workspace),
@@ -218,7 +221,17 @@ async fn verify_workspace(
         "profile": profile_payload(&evidence.profile),
         "outcomes": evidence.outcomes.iter().map(outcome_payload).collect::<Vec<_>>(),
         "diagnostics": evidence.diagnostics
-    }))
+    });
+    if let Some(counts) = executor.junit.into_inner() {
+        if let Some(index) = evidence
+            .outcomes
+            .iter()
+            .position(worldbase_coding::verification::fresh_gradle_root_test)
+        {
+            counts.attach(&mut report, index);
+        }
+    }
+    Ok(report)
 }
 
 fn changed_files_from_input(input: &Value, root: &Path) -> Result<Vec<PathBuf>> {
@@ -289,6 +302,7 @@ struct ProjectCommandExecutor<'a> {
     services: &'a ToolServices,
     workspace: &'a CodingWorkspace,
     root: &'a Path,
+    junit: std::sync::OnceLock<gradle::Counts>,
 }
 
 #[async_trait]
@@ -324,6 +338,7 @@ impl VerificationExecutor for ProjectCommandExecutor<'_> {
         let started = std::time::Instant::now();
         let project_id = self.workspace.project_id.as_deref();
         let policy = CommandPolicy::Verification;
+        let report_start = std::time::SystemTime::now();
         let value = run_managed_command(
             &program,
             self.root,
@@ -338,7 +353,7 @@ impl VerificationExecutor for ProjectCommandExecutor<'_> {
         )
         .await?;
 
-        Ok(CommandOutcome {
+        let outcome = CommandOutcome {
             command: command.clone(),
             exit_code: value
                 .get("exitCode")
@@ -350,11 +365,11 @@ impl VerificationExecutor for ProjectCommandExecutor<'_> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string(),
-            stderr: value
-                .get("stderr")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
+            stderr: worldbase_coding::verification::project_stderr(
+                command,
+                self.root,
+                value.get("stderr").and_then(Value::as_str).unwrap_or_default(),
+            ),
             timed_out: value
                 .get("timedOut")
                 .or_else(|| value.get("timed_out"))
@@ -367,7 +382,18 @@ impl VerificationExecutor for ProjectCommandExecutor<'_> {
                 .as_ref()
                 .is_some_and(|abort| abort.is_cancelled()),
             duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-        })
+        };
+        // Read before another command (e.g. build) can replace the reports.
+        // The Java verification profile runs at most one root test task.
+        if worldbase_coding::verification::fresh_gradle_root_test(&outcome) {
+            let root = self.root.to_path_buf();
+            if let Ok(Some(counts)) =
+                tokio::task::spawn_blocking(move || gradle::read(&root, report_start)).await
+            {
+                let _ = self.junit.set(counts);
+            }
+        }
+        Ok(outcome)
     }
 }
 
@@ -397,6 +423,7 @@ fn profile_payload(profile: &VerificationProfile) -> Value {
 fn outcome_payload(outcome: &CommandOutcome) -> Value {
     json!({
         "kind": outcome.command.kind,
+        "passed": outcome.succeeded(),
         "required": outcome.command.required,
         "program": outcome.command.program,
         "args": outcome.command.args,
@@ -404,8 +431,8 @@ fn outcome_payload(outcome: &CommandOutcome) -> Value {
         "timedOut": outcome.timed_out,
         "cancelled": outcome.cancelled,
         "durationMs": outcome.duration_ms,
-        "stdout": outcome.stdout,
-        "stderr": outcome.stderr
+        "stdout": worldbase_coding::verification::verification_stdout(outcome),
+        "stderr": worldbase_coding::verification::verification_stderr(outcome)
     })
 }
 
@@ -599,6 +626,8 @@ mod tests {
             ".venv/bin/flake8 datadog_lambda/",
             ".venv/bin/python -m compileall -q .",
             "python3 -m compileall -q .",
+            "python3 -B -m unittest test_inventory",
+            "python3 -B -m unittest discover -s tests",
         ] {
             assert!(
                 validate_verification_command(command).is_ok(),

@@ -1,0 +1,16 @@
+{"kind":"py","mode":"correct","boundaries":3,"matches":3,"exact":true,"packed":true,"contentBytes":5051,"requestBytes":42702}
+{"kind":"py","mode":"guards","boundaries":6,"matches":6,"exact":true,"ambiguous":true,"moved":true}
+{"kind":"ts","mode":"correct","boundaries":3,"matches":3,"exact":true,"packed":true,"contentBytes":6714,"requestBytes":46552}
+{"kind":"ts","mode":"guards","boundaries":6,"matches":6,"exact":true,"ambiguous":true,"moved":true}
+{"kind":"go","mode":"correct","boundaries":3,"matches":3,"exact":true,"packed":true,"contentBytes":5436,"requestBytes":43534}
+{"kind":"go","mode":"guards","boundaries":6,"matches":6,"exact":true,"ambiguous":true,"moved":true}
+{"kind":"java","mode":"correct","boundaries":3,"matches":3,"exact":true,"packed":true,"contentBytes":7371,"requestBytes":48002}
+{"kind":"java","mode":"guards","boundaries":6,"matches":6,"exact":true,"ambiguous":true,"moved":true}
+{"kind":"rs","mode":"correct","boundaries":3,"matches":3,"exact":true,"packed":true,"contentBytes":6330,"requestBytes":45460}
+{"kind":"rs","mode":"guards","boundaries":6,"matches":6,"exact":true,"ambiguous":true,"moved":true}
+{"kind":"md","mode":"correct","boundaries":3,"matches":3,"exact":true,"packed":true,"contentBytes":4280,"requestBytes":40200}
+{"kind":"md","mode":"guards","boundaries":6,"matches":6,"exact":true,"ambiguous":true,"moved":true}
+{"kind":"csv","mode":"correct","boundaries":3,"matches":3,"exact":true,"packed":true,"contentBytes":4294,"requestBytes":39980}
+{"kind":"csv","mode":"guards","boundaries":6,"matches":6,"exact":true,"ambiguous":true,"moved":true}
+{"kind":"js","mode":"correct","boundaries":3,"matches":3,"exact":true,"packed":true,"contentBytes":5821,"requestBytes":44630}
+{"kind":"js","mode":"guards","boundaries":6,"matches":6,"exact":true,"ambiguous":true,"moved":true}
