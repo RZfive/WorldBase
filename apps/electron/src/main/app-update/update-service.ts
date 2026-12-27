@@ -1250,7 +1250,7 @@ export class UpdateService extends EventEmitter {
   }
 
   /**
-   * 应用已下载的热更新包（docs/desktop-hot-update-design.md 5.5.3）：
+   * 应用已下载的热更新包（docs/development/desktop-hot-update-design.md 5.5.3）：
    * 解压到 staging → manifest ed25519 验签 → 逐文件 sha256/size 白名单校验
    * → 原子 rename 生效 → 写 current.json → 重置 boot-state。
    * 任何一步失败都删掉 staging、上报 failed，并把状态退回安装包流程。

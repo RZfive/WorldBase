@@ -5,7 +5,7 @@ import path from 'node:path'
 import HOT_PAYLOAD_PUBLIC_KEYS from './hot-payload-keys.json'
 
 /**
- * 热更新包的本地状态管理（docs/desktop-hot-update-design.md 5.1/5.3/5.4）。
+ * 热更新包的本地状态管理（docs/development/desktop-hot-update-design.md 5.1/5.3/5.4）。
  *
  * 目录固定在 %LOCALAPPDATA%/WorldBase/hot 而不是 userData（Roaming）：
  * 每版热包 100MB 上下，不能进漫游配置。bootstrap（build-main.mjs 生成的

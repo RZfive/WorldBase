@@ -1,6 +1,6 @@
 # WorldBase 评测
 
-[项目首页](../README.md) · [产品与开发文档](../docs/) · [评分与复算](METHODOLOGY.md) · [题组说明](datasets/README.md) · [历史实验](archive/README.md)
+[项目首页](../README.md) · [产品与开发文档](../docs/README.md) · [评分与复算](METHODOLOGY.md) · [题组说明](datasets/README.md) · [历史实验](archive/README.md)
 
 这些评测比较各客户端在相同模型下交付的文件和程序。最新测试使用 OpenCode Go，保留各自的提示、工具和工作流程。[火山方舟 Agent Plan 1214](results/agent-ark.md)与早期未核验快照的记录独立列出。题组的任务、预算和重试规则不同，阅读成绩时需核对分母。
 

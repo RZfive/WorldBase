@@ -23,7 +23,7 @@
 [![Vue 3](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)](apps/electron/src/renderer/)
 [![Flutter 移动端](https://img.shields.io/badge/Flutter-移动端-02569B?logo=flutter&logoColor=white)](apps/mobile/)
 
-[快速开始](#快速开始) · [移动端](#移动端) · [交互演示](https://worldbase.world/#features) · [创作案例](#用-worldbase-做一部短片) · [Agent 评测](#agent-评测) · [源码运行](#从源码运行) · [贡献](#参与-worldbase)
+[快速开始](#快速开始) · [文档](docs/README.md) · [移动端](#移动端) · [交互演示](https://worldbase.world/#features) · [创作案例](#用-worldbase-做一部短片) · [Agent 评测](#agent-评测) · [源码运行](#从源码运行) · [贡献](#参与-worldbase)
 
 ![WorldBase 桌面端。左侧提出周末徒步需求，右侧运行生成的旅行清单，已打包 4 件，共 9 件。](docs/assets/readme/zh-workspace.webp)
 
@@ -39,7 +39,7 @@
 
 ### 在应用和对话里使用同一份数据
 
-打开当前源码构建的桌面版，在「启动台」添加「项目预算」。已有应用时，先点「模板库」。记一笔支出，关掉应用，在聊天框里点拼图图标选「项目预算 → 查询余额」，再问「项目还剩多少钱？」。记账和查余额都在本机执行，对话需要已配置的模型。[查看轻应用示例和开发指南](docs/ai-native-lightapps.md)。
+打开当前源码构建的桌面版，在「启动台」添加「项目预算」。已有应用时，先点「模板库」。记一笔支出，关掉应用，在聊天框里点拼图图标选「项目预算 → 查询余额」，再问「项目还剩多少钱？」。记账和查余额都在本机执行，对话需要已配置的模型。[查看轻应用示例和开发指南](docs/guides/ai-native-lightapps.md)。
 
 ### 做一个能记住进度的旅行清单
 
@@ -80,7 +80,7 @@
 
 - **Android** · [从 GitHub 下载 ARM64 APK](https://github.com/RZfive/WorldBase/releases/latest/download/app-arm64-v8a-release.apk)，也可在 [Releases](https://github.com/RZfive/WorldBase/releases/latest) 的 **Assets** 中选择 `app-arm64-v8a-release.apk`。
 - **iOS** · 官方安装版即将推出。现在可以在 Mac 上[自行编译](#ios)，用模拟器运行，或给应用签名后装到 iPhone。
-- **跨端协作（源码版）** · 用当前 `main` 构建两端，按[协作指南](docs/mobile-workbench-plan.md)连接同一中继。电脑授权后，可在手机上查看电脑任务。获得操作权限后，还可以补充要求或停止对话。
+- **跨端协作（源码版）** · 用当前 `main` 构建两端，按[协作指南](docs/mobile/mobile-workbench-plan.md)连接同一中继。电脑授权后，可在手机上查看电脑任务。获得操作权限后，还可以补充要求或停止对话。
 
 ## 用 WorldBase 做一部短片
 
@@ -103,7 +103,7 @@
 
 </details>
 
-[创作工作台指南](packages/creative-canvas/README.md) · [文档编辑与格式支持](docs/office-workbench-iteration.md) · [更多示例和提示词](https://worldbase.world/use-cases/ai-project-workflow)
+[创作工作台指南](packages/creative-canvas/README.md) · [文档编辑与格式支持](docs/guides/office-workbench-iteration.md) · [更多示例和提示词](https://worldbase.world/use-cases/ai-project-workflow)
 
 ## 让 Agent 参与你已有的工作
 
@@ -114,7 +114,7 @@
 | 改一份交付文档 | 选中 Word 段落或 PowerPoint 文本，让 AI 精简措辞。点「预览修改」对照原稿，再另存为副本。PDF 可以划选引用、高亮和批注。 |
 | 处理重复的网页操作 | 在内置浏览器里让 Agent 读取页面、点击或填写表单。将常用步骤写成 Skill，通过 MCP 接入自己的工具和数据源。 |
 | 培养专属助手 | 在「设置 → Agent 工作台」创建一个审稿助手，为它选择模型、技能、工具和记忆范围。在「设置 → 记忆」查看、置顶或删除记录。 |
-| 和同事的 Agent 一起工作 | 在[局域网群组](docs/lan-online-groups.md)里聊天、传文件，邀请本机已安装的 Codex CLI、Claude Code 或 OpenCode。用 `@名字` 把任务交给同事的 Agent，对方批准后才会执行。 |
+| 和同事的 Agent 一起工作 | 在[局域网群组](docs/guides/lan-online-groups.md)里聊天、传文件，邀请本机已安装的 Codex CLI、Claude Code 或 OpenCode。用 `@名字` 把任务交给同事的 Agent，对方批准后才会执行。 |
 
 ### 数据、权限与费用
 
@@ -308,7 +308,7 @@ pnpm run test:e2e:macos  # Flutter macOS 端到端测试
 | [apps/mobile](apps/mobile/) | Flutter 客户端，通过 Dart FFI 在进程内运行 Rust 核心 |
 | [packages](packages/) | 插件 SDK 与内置创作画布，包含 PixiJS 画布和 Three.js 导演台 |
 
-[用户手册](docs/user-manual.md) · [早期桌面演示（30 秒 GIF）](docs/assets/demo.gif) · [项目结构](docs/project-structure.md) · [核心架构](docs/rust-harness-architecture.md) · [开发指南](docs/rust-harness-development.md) · [全部文档](docs/)
+[用户手册](docs/guides/user-manual.md) · [早期桌面演示（30 秒 GIF）](docs/assets/demo.gif) · [项目结构](docs/development/project-structure.md) · [核心架构](docs/architecture/rust-harness-architecture.md) · [开发指南](docs/development/rust-harness-development.md) · [全部文档](docs/README.md)
 
 ## 参与 WorldBase
 

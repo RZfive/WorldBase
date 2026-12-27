@@ -112,7 +112,7 @@ const { pathToFileURL } = require('node:url');
 const bytecodeEntry = join(__dirname, 'main.jsc');
 const moduleEntry = join(__dirname, 'main.js');
 
-// ---- Hot payload bootstrap (docs/desktop-hot-update-design.md 5.2) ----
+// ---- Hot payload bootstrap (docs/development/desktop-hot-update-design.md 5.2) ----
 // This is the only code that decides which asar to load. It must stay tiny,
 // dependency-free and never crash: any failure falls back to a valid hot payload
 // or the installed app.

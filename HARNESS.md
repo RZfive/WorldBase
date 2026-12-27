@@ -38,7 +38,7 @@
 
 若指定输入未读到，或写后核对仍有差异，助手需要纠正问题或解释例外。重复同一完成声明会保留未完成状态。多目标交付逐个跟踪。在单一工作区内，对于明确列出的文本输出，未完成时会提示缺少证据的文件。核对仅依据本轮实际文件操作，无法代替业务验收。不同文件即使内容相同，也要有明确的备用路径要求和一致的字节回执，才可按替代交付处理。这些检查无法验证所有自然语言要求或保证一份新解释必然正确。
 
-[OpenCode 缓存与用量核验](./docs/opencode-cache.md)说明了如何对比开启脱敏前后的请求前缀、区分缓存读写口径，以及复测设置里的用量热力图。
+[OpenCode 缓存与用量核验](docs/agents/opencode-cache.md)说明了如何对比开启脱敏前后的请求前缀、区分缓存读写口径，以及复测设置里的用量热力图。
 
 [本地记忆设计与实测](benchmarks/archive/local-memory-eval.md)记录了 LongMemEval-S、LoCoMo 的新旧版逐题比较、隐私与容量边界，以及桌面和移动端复测入口。
 
@@ -213,10 +213,10 @@ harness-rs/cli -- in-process -------------------> harness-rs/core
 - ✅ **跨端文档能力已迁移**：`docs` crate 已提供 xlsx/xls、pdf、docx、pptx、csv、md、json、txt 等解析，以及 docx/xlsx/pptx/csv/文本的基础写入；Electron 复杂展示、原文件打开、Office 兼容和桌面 UI 语义仍可由宿主层实现。
 - ✅ **Rust workspace 验证通过**：`cargo test --manifest-path harness-rs/Cargo.toml --workspace` 通过；core 单元/E2E、provider、tools、docs、project-runtime、IM connector 等均有测试覆盖。
 - ✅ **协议新增（对齐桌面端）**：`provider.list/save/delete/setActive`（多供应商）、`agent.list/get/save/delete`（Agent 绑定人设/供应商/模型）、`studio.generate/list/delete`（绘图）、`conversation.fork`（分叉 fork 模式 / 就地编辑 inplace 模式）、`group.inject`（HITL 澄清注入）、`group.board.update`（黑板操作）、`skill.save/delete`、`host.respond`（反向请求应答）、`ask_user`/`read_current_page`/`interact_current_page` 宿主域工具。
-- ✅ **在线群聊**由 `worldbase-online-groups` 和 `worldbase-lan` 处理身份、成员、消息、附件、表情、已读和跨设备委派。桌面可用局域网发现，手机通过受信任的邀请或中继加入已有群聊，使用独立设备身份。助手所有者保留批准权。详见 [lan-online-groups.md](docs/lan-online-groups.md)。
+- ✅ **在线群聊**由 `worldbase-online-groups` 和 `worldbase-lan` 处理身份、成员、消息、附件、表情、已读和跨设备委派。桌面可用局域网发现，手机通过受信任的邀请或中继加入已有群聊，使用独立设备身份。助手所有者保留批准权。详见 [lan-online-groups.md](docs/guides/lan-online-groups.md)。
 - ✅ **Electron 默认走 Rust**：`ai:chat`、`ai:chatStream`、`ai:updateSessionAuthMode`、`ai:stopStream` 按设置选择后端；缺失或非法配置归一化为 Rust，只有显式 `ts` 才进入冻结兼容实现。Rust 不可用或握手失败会向调用方报错，不会静默启动 Node Agent Loop。
 - ✅ **Electron 工具 ownership 已明确**：现有 68 个 Node 宿主工具是冻结兼容子集，名称、description 和 JSON Schema 由快照检查保持一致。新 Rust 工具可通过 `electron_native()` 进入 Electron 目录，无需新增 Node placeholder，且不能被同名 host override 覆盖。
-- ✅ **移动端**进入本机对话，顶部切换协作。Flutter 负责视图、交互、平台能力与草稿。优先复用现有 Rust Harness 服务与协议，在现有服务补齐缺少的能力。具体范围见[移动端实现与规划](docs/mobile-workbench-plan.md)。
+- ✅ **移动端**进入本机对话，顶部切换协作。Flutter 负责视图、交互、平台能力与草稿。优先复用现有 Rust Harness 服务与协议，在现有服务补齐缺少的能力。具体范围见[移动端实现与规划](docs/mobile/mobile-workbench-plan.md)。
   - **对话**使用 Rust 的会话分页、检索、分叉、运行时事件、权限与问答。模型协议由 `provider.detectProtocol`、`provider.fetchModels` 和供应商设置处理，支持 OpenAI Chat、Responses 和 Anthropic。
   - **记忆**在 `chat.send` 的 `localMemoryText` 中单独提供本轮原始文字，由 [Rust 运行上下文](harness-rs/crates/core/src/agent/local_memory.rs) 应用助手权限和范围、采集有效补充和成功工具。`memory.compactWithModel` 与 `memory.compactStatus` 统一由 Harness 发起模型整理、记录进度和校验写入。Flutter 只选择模型和显示进度。
   - **本机助手群聊**复用 `agentGroup.*`，以 `group.openRoom` 打开持久会话。点名、默认回复、全员回复、助手咨询和运行中补充由 Rust 处理。手机显示群聊消息与成员列表。
@@ -270,7 +270,7 @@ Electron Agent 的既有 68 个公开工具名构成冻结的 Node 宿主目录�
 
 Flutter/FFI 不依赖 Electron host handler，使用 Rust 原生实现，并在握手时按移动端 capability 和显式白名单隐藏子进程、端口和 Electron-only 工具。TS `AIEngine`/provider 只作为冻结兼容代码保留；不能删除仍被 Rust host bridge 调用的 Electron 工具与平台服务。
 
-详细边界见 [docs/rust-harness-architecture.md](docs/rust-harness-architecture.md)；新增 provider、工具、RPC、事件或文档能力按 [docs/rust-harness-development.md](docs/rust-harness-development.md) 执行。
+详细边界见 [docs/architecture/rust-harness-architecture.md](docs/architecture/rust-harness-architecture.md)；新增 provider、工具、RPC、事件或文档能力按 [docs/development/rust-harness-development.md](docs/development/rust-harness-development.md) 执行。
 
 ## Windows 管理员授权
 
@@ -336,4 +336,4 @@ Android 与 iOS 交叉编译统一通过 `scripts/build_rust_android.sh` 和
    返回 `{queued: true}` 表示已入队，收到同一流的 `steered {content}` 事件后再按顺序显示用户消息。若未入队，保留草稿。
    模型生成中会保留已输出的文字并按新要求继续。已开始的工具会先执行完，尚未执行的旧调用会跳过。
 
-迁移映射详见 [docs/project-structure.md](docs/project-structure.md)；架构决策详见 [docs/rust-harness-architecture.md](docs/rust-harness-architecture.md)。
+迁移映射详见 [docs/development/project-structure.md](docs/development/project-structure.md)；架构决策详见 [docs/architecture/rust-harness-architecture.md](docs/architecture/rust-harness-architecture.md)。

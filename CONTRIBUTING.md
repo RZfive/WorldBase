@@ -18,7 +18,7 @@ Monorepo 包含三个独立 workspace：
 - `harness-rs/` — Rust Agent Loop 核心（providers、工具编排、会话/记忆、跨端协议）
 - `apps/mobile/` — Flutter 移动端，经 FFI 进程内运行 harness
 
-目录边界与各目录职责见 [docs/project-structure.md](docs/project-structure.md)，核心架构见 [docs/rust-harness-architecture.md](docs/rust-harness-architecture.md)。
+目录边界与各目录职责见 [docs/development/project-structure.md](docs/development/project-structure.md)，核心架构见 [docs/architecture/rust-harness-architecture.md](docs/architecture/rust-harness-architecture.md)。
 
 ## 开发与调试
 

@@ -56,7 +56,7 @@ interface ChatMessageBranchingOptions {
 }
 
 /**
- * Message-level branching (PRD docs/message-fork-edit-prd.md): fork a new
+ * Message-level branching (PRD docs/archive/design/message-fork-edit-prd.md): fork a new
  * conversation from any user message, or edit a sent user message and resend
  * it - either as a fork (source preserved) or in place (tail truncated).
  */

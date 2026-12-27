@@ -13,7 +13,7 @@ const { ZipArchive } = require('archiver')
 // 自检复用客户端同一把 extract-zip：解包结果与用户机器上 apply 看到的完全一致。
 const extractZip = require('extract-zip')
 
-// 产出 docs/desktop-hot-update-design.md 第 3 节定义的 Hot Payload：
+// 产出 docs/development/desktop-hot-update-design.md 第 3 节定义的 Hot Payload：
 // release/win-unpacked/resources 里的 app.asar、app.asar.unpacked、harness，
 // 加上签好名的 manifest.json / manifest.sig，打成一个 zip 并输出整体 sha256。
 

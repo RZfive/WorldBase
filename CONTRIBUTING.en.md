@@ -18,7 +18,7 @@ The monorepo has three independent workspaces:
 - `harness-rs/` — the Rust agent-loop core (providers, tool orchestration, sessions/memory, cross-client protocol)
 - `apps/mobile/` — Flutter app running the harness in-process via FFI
 
-Directory boundaries and responsibilities are documented in [docs/project-structure.md](docs/project-structure.md); the core architecture in [docs/rust-harness-architecture.md](docs/rust-harness-architecture.md).
+Directory boundaries and responsibilities are documented in [docs/development/project-structure.md](docs/development/project-structure.md); the core architecture in [docs/architecture/rust-harness-architecture.md](docs/architecture/rust-harness-architecture.md).
 
 ## Development
 

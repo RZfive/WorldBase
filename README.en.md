@@ -23,7 +23,7 @@ Build apps and edit films on your computer. Ask about a document, check expenses
 [![Vue 3](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)](apps/electron/src/renderer/)
 [![Flutter mobile](https://img.shields.io/badge/Flutter-Mobile-02569B?logo=flutter&logoColor=white)](apps/mobile/)
 
-[Quick start](#getting-started) · [Mobile](#mobile) · [Demo](https://worldbase.world/en#features) · [Studio](#make-a-short-film-with-worldbase) · [Agent evaluation](#agent-evaluation) · [Build](#run-from-source) · [Contribute](#get-involved)
+[Quick start](#getting-started) · [Docs (中文)](docs/README.md) · [Mobile](#mobile) · [Demo](https://worldbase.world/en#features) · [Studio](#make-a-short-film-with-worldbase) · [Agent evaluation](#agent-evaluation) · [Build](#run-from-source) · [Contribute](#get-involved)
 
 ![WorldBase running a packing list beside the chat that requested it. Four of nine items are packed.](docs/assets/readme/en-workspace.webp)
 
@@ -39,7 +39,7 @@ The walkthrough below uses the desktop app. Download it for Windows, macOS (Appl
 
 ### Use the same data in an app and in chat
 
-In a desktop build from this source, open **Launchpad** and add **Project budget**. If you already have apps installed, click **Templates** first. Record an expense, close the app, click the puzzle icon in chat and choose **Project budget → Check balance**. Ask “How much do I have left?” The app keeps its own local data. Chat requires a configured model. See the [light app guide and examples (Chinese)](docs/ai-native-lightapps.md).
+In a desktop build from this source, open **Launchpad** and add **Project budget**. If you already have apps installed, click **Templates** first. Record an expense, close the app, click the puzzle icon in chat and choose **Project budget → Check balance**. Ask “How much do I have left?” The app keeps its own local data. Chat requires a configured model. See the [light app guide and examples (Chinese)](docs/guides/ai-native-lightapps.md).
 
 ### Build a packing list that remembers your progress
 
@@ -82,7 +82,7 @@ Chat, ask about PDFs, consult agents and open mini apps without connecting to a 
 
 - **Android** · [Download the ARM64 APK from GitHub](https://github.com/RZfive/WorldBase/releases/latest/download/app-arm64-v8a-release.apk) or choose `app-arm64-v8a-release.apk` under **Assets** in [Releases](https://github.com/RZfive/WorldBase/releases/latest).
 - **iOS** · Official release coming soon. [Build from source on a Mac](#ios) to run in the simulator or sign the app for your iPhone.
-- **Desktop collaboration (source builds)** · Build both apps from `main` and connect them to the same relay using the [collaboration guide (中文)](docs/mobile-workbench-plan.md). Authorize your phone on the computer to view tasks. With control permission you can also send follow-up instructions or stop a conversation.
+- **Desktop collaboration (source builds)** · Build both apps from `main` and connect them to the same relay using the [collaboration guide (中文)](docs/mobile/mobile-workbench-plan.md). Authorize your phone on the computer to view tasks. With control permission you can also send follow-up instructions or stop a conversation.
 
 ## Make a short film with WorldBase
 
@@ -105,7 +105,7 @@ Lens rental and lighting each ran ¥150 over budget. The ¥300 equipment overrun
 
 </details>
 
-[Studio guide (中文)](packages/creative-canvas/README.md) · [Supported document edits (中文)](docs/office-workbench-iteration.md) · [More examples and prompts](https://worldbase.world/en/use-cases/ai-project-workflow)
+[Studio guide (中文)](packages/creative-canvas/README.md) · [Supported document edits (中文)](docs/guides/office-workbench-iteration.md) · [More examples and prompts](https://worldbase.world/en/use-cases/ai-project-workflow)
 
 ## Bring an agent into your existing work
 
@@ -116,7 +116,7 @@ Lens rental and lighting each ran ¥150 over budget. The ¥300 equipment overrun
 | Revise a document | Select a Word paragraph or text on a PowerPoint slide and ask AI to tighten it. Use **Review changes** to compare the draft with the original, then save a copy. In PDFs, quote selections, highlight text and add notes. |
 | Repeat a browser task | Let the agent read pages, click and fill forms in the built-in browser. Save repeatable steps as a Skill and connect tools and data sources through MCP. |
 | Set up a personal editor | In **Settings → Agent Workspace**, create an editing agent and choose its model, skills, tools and memory scope. Review, pin or delete entries in **Settings → Memory**. |
-| Collaborate with teammates and agents | Chat and share files in [LAN groups](docs/lan-online-groups.md). Invite local installations of Codex CLI, Claude Code or OpenCode. Use `@name` to delegate to a teammate’s agent. The owner approves the request before it runs. |
+| Collaborate with teammates and agents | Chat and share files in [LAN groups](docs/guides/lan-online-groups.md). Invite local installations of Codex CLI, Claude Code or OpenCode. Use `@name` to delegate to a teammate’s agent. The owner approves the request before it runs. |
 
 ### Data, permissions and costs
 
@@ -310,7 +310,7 @@ Desktop, mobile and CLI share the [Rust harness](HARNESS.md). Each client expose
 | [apps/mobile](apps/mobile/) | Flutter client running the Rust core in-process through Dart FFI |
 | [packages](packages/) | Plugin SDK and built-in studio with a PixiJS canvas and Three.js director view |
 
-[User manual](docs/user-manual.md) · [Earlier desktop demo (30s GIF)](docs/assets/demo.gif) · [Project layout](docs/project-structure.md) · [Core architecture](docs/rust-harness-architecture.md) · [Development guide](docs/rust-harness-development.md) · [All docs](docs/)
+[User manual](docs/guides/user-manual.md) · [Earlier desktop demo (30s GIF)](docs/assets/demo.gif) · [Project layout](docs/development/project-structure.md) · [Core architecture](docs/architecture/rust-harness-architecture.md) · [Development guide](docs/development/rust-harness-development.md) · [All docs](docs/README.md)
 
 ## Get involved
 

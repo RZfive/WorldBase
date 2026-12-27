@@ -8,7 +8,7 @@
 
 **先修模型实际收到的请求，以及客户端如何判断完成。** 同一个 GPT-5.4 名称在旧版并不保证相同的推理档位。开启思考并指定 `high`，旧版实际发出 `medium`。即使让模型每次都给出同一个正确答案，旧版在一次成功读取后仍多问两次，另外还发了一次辅助请求。桌面端也有独立问题，包括当前对象漏传、记忆索引定位错误、把输出截断当作任务成功。
 
-第一阶段使用本机回放，未使用用户会话或真实模型。后续[第二阶段桌面实测](desktop-intelligence-eval.md)使用 OpenCode Go 账户的 DeepSeek V4.1 Flash 做新旧版对照，并检查真实 Electron 窗口与应用状态。两阶段都无法据此估算多少用户反馈由这些问题引起，也无法给出通用任务胜率。旧版[对标文档](../../docs/coding-capability-enhancement-benchmark-detailed.md)中的 95 和 58 是内部估计。既有[真实模型冒烟用例](../../harness-rs/crates/core/tests/real_model_e2e.rs)把缺陷答案、工具和步骤都告诉模型，适合检查接线，不足以比较自主完成能力。
+第一阶段使用本机回放，未使用用户会话或真实模型。后续[第二阶段桌面实测](desktop-intelligence-eval.md)使用 OpenCode Go 账户的 DeepSeek V4.1 Flash 做新旧版对照，并检查真实 Electron 窗口与应用状态。两阶段都无法据此估算多少用户反馈由这些问题引起，也无法给出通用任务胜率。旧版[对标文档](../../docs/archive/coding/coding-capability-enhancement-benchmark-detailed.md)中的 95 和 58 是内部估计。既有[真实模型冒烟用例](../../harness-rs/crates/core/tests/real_model_e2e.rs)把缺陷答案、工具和步骤都告诉模型，适合检查接线，不足以比较自主完成能力。
 
 ### 同一读文件任务，三个运行时各三次
 
