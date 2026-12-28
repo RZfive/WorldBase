@@ -54,11 +54,14 @@ jobs:
         run: |
           set -euo pipefail
           bin=harness-rs/target/release/worldbase
-          if [[ -z "$CERT" ]]; then
-            echo "::notice::No Developer ID configured. Checking the native Apple silicon signature."
-            codesign --verify --strict "$bin"
-            exit 0
-          fi
+          for name in CERT CERT_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z "${!name//[[:space:]]/}" ]]; then
+              echo "::warning::Missing $name. Checking the native Apple silicon signature only."
+              echo "macOS CLI uses ad-hoc signing only and is not notarized." >> "$GITHUB_STEP_SUMMARY"
+              codesign --verify --strict "$bin"
+              exit 0
+            fi
+          done
           keychain="$RUNNER_TEMP/cli-sign.keychain-db"
           password=$(openssl rand -hex 24)
           security create-keychain -p "$password" "$keychain"
@@ -125,10 +128,64 @@ jobs:
 
           Standalone terminal client for Apple silicon Macs, Windows x64 and Linux x64. Run `worldbase --version` to verify your installation, then start `worldbase` in your project. [Installation guide](https://worldbase.world/en/downloads#cli).
           END
-          gh release create "$tag" --draft --verify-tag --title "WorldBase CLI ${tag#cli-}" --notes-file "$RUNNER_TEMP/notes.md" --latest=false "${files[@]}" SHA256SUMS
-          release_id=$(gh release view "$tag" --json databaseId --jq .databaseId)
-          for f in "${files[@]}" SHA256SUMS; do
-            digest=$(gh api "repos/$GH_REPO/releases/$release_id/assets" --jq ".[] | select(.name==\"$f\") | .digest")
-            test "$digest" = "sha256:$(sha256sum "$f" | cut -d' ' -f1)"
-          done
-          gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -F draft=false -f make_latest=false --jq .html_url
+          python3 - "$tag" "$RUNNER_TEMP/notes.md" "${files[@]}" SHA256SUMS <<'PY'
+          import hashlib, json, os, subprocess, sys
+          from pathlib import Path
+
+          tag, notes, *files = sys.argv[1:]
+          title = "WorldBase CLI " + tag.removeprefix("cli-")
+          body = Path(notes).read_text().rstrip("\n")
+          expected = {f: "sha256:" + hashlib.sha256(Path(f).read_bytes()).hexdigest() for f in files}
+
+          def gh(*args):
+              return subprocess.check_output(["gh", *args], text=True)
+
+          def api(path, *args):
+              response = gh("api", "repos/" + os.environ["GH_REPO"] + "/" + path, *args)
+              return json.loads(response) if response else None
+
+          view = ["release", "view", tag, "--json", "databaseId"]
+          result = subprocess.run(["gh", *view], capture_output=True, text=True)
+          if result.returncode:
+              if "release not found" not in result.stderr.lower():
+                  raise SystemExit(result.stderr)
+              gh("release", "create", tag, "--draft", "--verify-tag", "--latest=false",
+                 "--title", title, "--notes-file", notes)
+          release_id = int(json.loads(gh(*view))["databaseId"])
+          path = f"releases/{release_id}"
+
+          def inspect(allow_starters=False):
+              if api(f"git/ref/tags/{tag}")["object"]["sha"] != os.environ["GITHUB_SHA"]:
+                  raise SystemExit("CLI tag moved")
+              release = api(path)
+              if (release["tag_name"] != tag or release["prerelease"] or release["name"] != title or
+                      (release["body"] or "").replace("\r\n", "\n").rstrip("\n") != body):
+                  raise SystemExit("Unexpected CLI release metadata")
+              missing = expected.copy()
+              starters = {}
+              for asset in release["assets"]:
+                  name = asset["name"]
+                  if name not in missing or name in starters:
+                      raise SystemExit(f"Unexpected or duplicate asset: {name}")
+                  if (allow_starters and release["draft"] and asset["state"] == "starter" and
+                          asset["size"] == 0 and isinstance(asset["id"], int) and asset["id"] > 0):
+                      starters[name] = asset["id"]
+                  elif asset["state"] != "uploaded" or asset["digest"] != missing.pop(name):
+                      raise SystemExit(f"Conflicting asset: {name}")
+              if not release["draft"]:
+                  if missing:
+                      raise SystemExit("Existing public release is incomplete")
+                  print("Verified existing release", release["html_url"])
+                  raise SystemExit(0)
+              # Only discard failed zero-byte upload placeholders on a validated draft.
+              for asset_id in starters.values():
+                  api(f"releases/assets/{asset_id}", "--method", "DELETE")
+              return list(missing)
+
+          missing = inspect(allow_starters=True)
+          if missing:
+              gh("release", "upload", tag, *missing)
+          if inspect():
+              raise SystemExit("Incomplete CLI upload")
+          print(api(path, "--method", "PATCH", "-F", "draft=false", "-f", "make_latest=false")["html_url"])
+          PY
