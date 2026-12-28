@@ -126,6 +126,9 @@ struct Row {
     review: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ticket: Option<String>,
+    // Only the desktop's browser projection can produce this identifier.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    thread_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -310,6 +313,7 @@ pub(super) struct TaskLink {
     pub(super) authority: Option<Arc<dyn TaskAuthority>>,
     grant: Mutex<Option<Grant>>,
     busy: tokio::sync::Mutex<()>,
+    browser_threads: Option<ring::hmac::Key>,
 }
 
 impl TaskLink {
@@ -319,6 +323,7 @@ impl TaskLink {
             authority: None,
             grant: Mutex::default(),
             busy: tokio::sync::Mutex::new(()),
+            browser_threads: None,
         }
     }
     pub(super) fn revoke(&self) {
@@ -622,6 +627,16 @@ impl TaskLink {
                         continue;
                     }
                     row.actions.retain(|&a| g.control && row.kind.allows(a));
+                    // Separate from tickets: stable across list refreshes,
+                    // scoped to one tab, and never inserted into a grant map.
+                    let thread_id = self.browser_threads.as_ref().map(|key| {
+                        let target = json!([row.kind, &row.id]).to_string();
+                        let tag = ring::hmac::sign(key, target.as_bytes());
+                        Uuid::from_slice(&tag.as_ref()[..16])
+                            .expect("SHA-256 tag")
+                            .simple()
+                            .to_string()
+                    });
                     let ticket = if row.actions.is_empty() {
                         None
                     } else {
@@ -647,6 +662,7 @@ impl TaskLink {
                             None
                         },
                         ticket,
+                        thread_id,
                     });
                 }
                 ok(json!(Snapshot {
@@ -745,7 +761,11 @@ impl BrowserTasks {
         code: String,
         expires: std::time::SystemTime,
     ) -> Self {
-        let tasks = TaskLink::new(host);
+        let mut tasks = TaskLink::new(host);
+        tasks.browser_threads = Some(ring::hmac::Key::new(
+            ring::hmac::HMAC_SHA256,
+            Uuid::new_v4().as_bytes(),
+        ));
         *util::lock(&tasks.grant) = Some(Grant {
             generation: id,
             project: None,
@@ -767,6 +787,22 @@ impl BrowserTasks {
     }
     pub fn revoke(&self) {
         self.tasks.revoke();
+    }
+    /// Only a live, already-approved browser can advance its short deadline.
+    /// Do not replace the grant, repopulate tickets or renew a phone grant.
+    pub fn renew(&self, expires: std::time::SystemTime) -> bool {
+        let mut slot = util::lock(&self.tasks.grant);
+        let Some(grant) = slot.as_mut().filter(|g| g.remaining() > 0) else {
+            return false;
+        };
+        if expires <= std::time::SystemTime::now() {
+            return false;
+        }
+        if expires > grant.expires {
+            grant.issued = Instant::now();
+        }
+        grant.expires = expires;
+        true
     }
     pub async fn answer(&self, body: Value) -> Value {
         let allowed = matches!(
@@ -1036,6 +1072,90 @@ mod tests {
             Ok(json!(true))
         }
         async fn notify(&self, _: &str, _: Value) {}
+    }
+
+    #[tokio::test]
+    async fn browser_thread_survives_refresh_but_is_not_a_ticket_or_a_phone_identifier() {
+        let host = Arc::new(BrowserHost::default());
+        let phone = authorized(host.clone());
+        let tab = || {
+            BrowserTasks::new(
+                host.clone(),
+                Uuid::new_v4(),
+                "1234".into(),
+                std::time::SystemTime::now() + Duration::from_secs(60),
+            )
+        };
+        let browser = tab();
+        let first = browser.answer(json!({"op":"list"})).await;
+        let task = &first["result"]["tasks"][0];
+        let thread = task["threadId"].as_str().unwrap();
+        assert_eq!(thread.len(), 32);
+        assert!(!first.to_string().contains("private-id"));
+        let second = browser.answer(json!({"op":"list"})).await;
+        let current = &second["result"]["tasks"][0];
+        assert_eq!(current["threadId"], thread);
+        assert_ne!(current["ticket"], task["ticket"]);
+        let other = tab().answer(json!({"op":"list"})).await;
+        assert_ne!(other["result"]["tasks"][0]["threadId"], thread);
+        let command = |ticket: &Value| json!({"op":"command","action":"stop","ticket":ticket});
+        for unusable in [
+            &task["threadId"],
+            &task["ticket"],
+            &other["result"]["tasks"][0]["ticket"],
+        ] {
+            assert_eq!(browser.answer(command(unusable)).await["status"], 409);
+        }
+        let mobile = phone.answer(listing()).await;
+        assert!(!mobile.body.to_string().contains("threadId"));
+        assert_eq!(
+            phone
+                .answer(PeerRequest {
+                    body: Some(command(&current["ticket"])),
+                    ..listing()
+                })
+                .await
+                .status,
+            409
+        );
+        assert!(util::lock(&host.0).is_empty());
+        assert!(browser.renew(std::time::SystemTime::now() + Duration::from_secs(300)));
+        assert_eq!(
+            browser.answer(command(&current["ticket"])).await["status"],
+            200
+        );
+        assert_eq!(
+            browser.answer(command(&current["ticket"])).await["status"],
+            409
+        );
+        assert_eq!(util::lock(&host.0).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn renewing_a_live_tab_resets_only_its_clock_and_never_recreates_a_grant() {
+        let host = Arc::new(BrowserHost::default());
+        let phone = authorized(host.clone());
+        let expires = std::time::SystemTime::now() + Duration::from_secs(50);
+        let tab = BrowserTasks::new(host.clone(), Uuid::new_v4(), "code".into(), expires);
+        let late = Instant::now() - (LIFETIME - Duration::from_secs(12));
+        util::lock(&tab.tasks.grant).as_mut().unwrap().issued = late;
+        util::lock(&phone.grant).as_mut().unwrap().issued = late;
+        let extended = expires + Duration::from_secs(200);
+        assert!(tab.renew(extended));
+        let list = tab.answer(json!({"op":"list"})).await;
+        assert!(list["result"]["remainingSeconds"].as_u64().unwrap() > 230);
+        assert!(util::lock(&phone.grant).as_ref().unwrap().remaining() <= 12);
+        tab.revoke();
+        assert!(!tab.renew(extended));
+        assert_eq!(tab.answer(json!({"op":"list"})).await["status"], 403);
+        let expired = BrowserTasks::new(
+            host,
+            Uuid::new_v4(),
+            "code".into(),
+            std::time::SystemTime::now(),
+        );
+        assert!(!expired.renew(extended));
+        assert_eq!(expired.answer(json!({"op":"list"})).await["status"], 403);
     }
 
     #[tokio::test]

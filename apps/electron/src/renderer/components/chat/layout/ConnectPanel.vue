@@ -54,6 +54,7 @@ let mounted = true
 let revision = 0
 let tick: ReturnType<typeof setInterval> | undefined
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
+let nextControlCheck = 0
 let remove: (() => void) | undefined
 
 function report (error: unknown) {
@@ -166,6 +167,14 @@ onMounted(() => {
   tick = setInterval(() => {
     now.value = Math.floor(Date.now() / 1000)
     if (link.value && link.value.expiresAt <= now.value) link.value = undefined
+    // Renewal updates the lease without broadcasting a directory change.
+    // Keep the local End control action available as the deadline moves.
+    if (!busy.value && now.value >= nextControlCheck && directory.value?.webControls?.some(
+      item => item.approved && item.renewable && item.expiresAt - now.value <= 60
+    )) {
+      nextControlCheck = now.value + 30
+      void refresh()
+    }
   }, 1000)
   if (failed.value) void load()
 })
@@ -233,11 +242,11 @@ onBeforeUnmount(() => { mounted = false; revision++; clearInterval(tick); clearT
         <p v-else-if="!directory?.connected" class="warn">{{ t('connect.offlineInfo') }}</p>
         <section v-if="webControls.length" class="card">
           <h3>{{ t('connect.browserControl') }}</h3>
-          <p>{{ t('connect.controlDetails') }}</p>
+          <p>{{ t(webControls.some(c => c.renewable) ? 'connect.controlDetails' : 'connect.controlFixed') }}</p>
           <div v-for="item in webControls" :key="item.id" class="line row">
             <div class="grow">
               <strong>{{ t(item.approved ? 'connect.controlLive' : 'connect.controlPending') }}</strong>
-              <p><code>{{ item.safetyCode }}</code> · {{ t('connect.expires', { time: time(item.expiresAt) }) }}</p>
+              <p><code>{{ item.safetyCode }}</code> · {{ item.approved && item.renewable ? t('connect.controlConnected') : t('connect.expires', { time: time(item.expiresAt) }) }}</p>
             </div>
             <UiButton size="sm" variant="secondary" :disabled="busy" @click="decideWeb(item, false)">{{ t(item.approved ? 'connect.endControl' : 'connect.deny') }}</UiButton>
             <UiButton v-if="!item.approved" size="sm" :disabled="busy || !directory?.connected || webControls.some(c => c.approved)" @click="decideWeb(item, true)">{{ t('connect.allowControl') }}</UiButton>

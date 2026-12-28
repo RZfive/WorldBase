@@ -2,7 +2,9 @@
 // the real Electron RPC client and native approval boundary against ephemeral
 // app-server processes. Never touch the user's workspace or cloud service.
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import fs from 'node:fs/promises'
+import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
@@ -14,9 +16,10 @@ import { connectHandler } from '../electron/main-process/connect.ts'
 assert.match(process.env.WORLDBASE_CONNECT_ORIGIN ?? '', /^http:\/\/127\.0\.0\.1:\d+$/)
 process.env.WORLDBASE_RUST_HARNESS = fileURLToPath(new URL('../../../harness-rs/target/debug/worldbase-app-server', import.meta.url))
 async function testSite () {
-  assert.equal(process.env.WORLDBASE_CONNECT_ORIGIN, 'http://127.0.0.1:18791')
+  const port = Number(new URL(process.env.WORLDBASE_CONNECT_ORIGIN).port)
+  assert.ok(port > 0)
   const { startWorker, localMailbox } = await import('../../../../worldbase-admin/scripts/connect-fixture.mjs')
-  const { mf } = await startWorker(18791, {
+  const { mf } = await startWorker(port, {
     mailbox: process.env.WB_FIXTURE_MAILBOX ? localMailbox(process.env.WB_FIXTURE_MAILBOX) : undefined,
     bindings: {
       SITE_ORIGIN: 'http://127.0.0.1:18889', PUBLIC_ORIGIN: process.env.WORLDBASE_CONNECT_ORIGIN,
@@ -28,8 +31,62 @@ async function testSite () {
 
 const site = process.argv.includes('--website') ? await testSite() : null
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-connect-desktops-'))
+if (site) {
+  process.env.HOME = root
+  process.env.NO_PROXY = process.env.no_proxy = '127.0.0.1,localhost'
+}
 const hosts = new Map()
 const write = line => process.stdout.write(JSON.stringify(line) + '\n')
+
+// Hold a real interactive Rust run at a local provider boundary. A correction
+// interrupts that stream and starts the next one on the same loopback server.
+async function startTestChat (client) {
+  const title = '网页协作验收'
+  const session = 'website-steer'
+  const texts = []
+  const provider = createServer((req, res) => {
+    req.resume()
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
+      res.writeHead(404).end()
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(': waiting\n\n')
+    const interval = setInterval(() => res.write(': waiting\n\n'), 10_000)
+    res.once('close', () => clearInterval(interval))
+    provider.emit('stream-open')
+  })
+  const stop = async () => {
+    if (client.isRunning()) await client.stopSession(session).catch(() => {})
+    provider.close()
+    provider.closeAllConnections()
+  }
+  try {
+    provider.listen(0, '127.0.0.1')
+    await once(provider, 'listening')
+    const model = 'fixture-model'
+    await client.call('provider.save', { provider: {
+      id: session, name: 'Local test stream', apiProtocol: 'openai-chat',
+      baseUrl: 'http://127.0.0.1:' + provider.address().port + '/v1',
+      apiKey: 'fixture-only', activeModel: model, models: [{ id: model }]
+    } })
+    const conversation = await client.call('conversation.create', { title })
+    const ready = once(provider, 'stream-open', { signal: AbortSignal.timeout(15_000) })
+    await Promise.all([
+      ready,
+      client.chatStream(session, conversation.id, '等待补充指令。', { providerId: session, model }, frame => {
+        // The Rust agent emits this event after committing the user message.
+        if (frame.kind === 'steered') texts.push(frame.content)
+      })
+    ])
+    assert.ok(client.hasSession(session))
+    return { title, texts, stop }
+  } catch (error) {
+    await stop()
+    throw error
+  }
+}
+
 async function start (id) {
   assert.match(id, /^[a-d]$/)
   const workspace = path.join(root, id)
@@ -95,7 +152,19 @@ try {
         continue
       }
       const host = hosts.get(id) ?? await start(id)
+      if (site && (input.op === 'startTestChat' || input.op === 'receivedSteer')) {
+        const { accounts } = await host.connect({ op: 'accounts' }, () => true)
+        assert.ok(accounts.some(account => account.spaceId === input.spaceId), 'Desktop not bound')
+        if (input.op === 'startTestChat') {
+          host.testChat ??= await startTestChat(host.client)
+          write({ result: { title: host.testChat.title } })
+        } else {
+          write({ result: { texts: host.testChat?.texts ?? [] } })
+        }
+        continue
+      }
       if (site && input.op === 'restartPending') {
+        await host.testChat?.stop()
         await host.client.callRunning('onlineGroups.stop', {})
         host.client.dispose()
         hosts.delete(id)
@@ -116,7 +185,8 @@ try {
     }
   }
 } finally {
-  for (const { client } of hosts.values()) {
+  for (const { client, testChat } of hosts.values()) {
+    await testChat?.stop()
     if (client.isRunning()) await client.callRunning('onlineGroups.stop', {}).catch(() => {})
     client.dispose()
   }

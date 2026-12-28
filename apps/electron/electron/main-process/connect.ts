@@ -75,7 +75,7 @@ export function connectHandler (call: Call, t: Translate, vault?: VaultStore) {
         if (!item || typeof req.approved !== 'boolean' || table.device.kind !== 'desktop') return invalid()
         if (req.approved) {
           if (item.approved || !table.connected || item.expiresAt * 1000 <= Date.now()) return invalid()
-          await confirm(t('connect.controlTitle', { code: item.safetyCode }), t('connect.controlDetails'), t('connect.allowControl'))
+          await confirm(t('connect.controlTitle', { code: item.safetyCode }), t(item.renewable ? 'connect.controlDetails' : 'connect.controlFixed'), t('connect.allowControl'))
           if (item.expiresAt * 1000 <= Date.now()) return invalid()
         }
         return call({ op, spaceId, requestId: item.id, safetyCode: item.safetyCode, approved: req.approved })

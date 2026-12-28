@@ -93,6 +93,12 @@ test('web control requires a matching live request and separate, default-deny na
     assert.equal(opts.defaultId, 0)
     assert.equal(opts.cancelId, 0)
     assert.equal(opts.buttons[1], 'connect.allowControl')
+    assert.equal(opts.detail, 'connect.controlFixed')
+    return { response: 0 }
+  }), /cancelled/)
+  web.renewable = true
+  await assert.rejects(invoke(request, ok, async opts => {
+    assert.equal(opts.detail, 'connect.controlDetails')
     return { response: 0 }
   }), /cancelled/)
   assert.deepEqual(await invoke({ ...request, shell: 'not-an-action', key: 'ignored' }, ok, yes), request)

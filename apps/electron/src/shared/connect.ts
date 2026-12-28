@@ -91,7 +91,7 @@ export type LinkRequest = Omit<Member, 'owner' | 'groupId' | 'accountId' | 'acco
   accountId: string | null
   accountName: string | null
 }
-export type WebControl = { id: string, safetyCode: string, expiresAt: number, approved: boolean }
+export type WebControl = { id: string, safetyCode: string, expiresAt: number, approved: boolean, renewable?: boolean }
 export type Directory = Binding & {
   webControls?: WebControl[]
   connected: boolean

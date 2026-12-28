@@ -35,7 +35,7 @@ async function click (text, selector = 'button') {
 async function fill (selector, value) {
   await js(`(() => {
     const el = document.querySelector(${JSON.stringify(selector)})
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${JSON.stringify(value)})
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,${JSON.stringify(value)})
     el.dispatchEvent(new Event('input',{bubbles:true}))
   })()`)
 }
@@ -63,8 +63,8 @@ async function run () {
   })
   const end = once(server, 'exit')
   const lines = readline.createInterface({ input: server.stdout })[Symbol.asyncIterator]()
-  async function command (op, data = {}, decision = 0) {
-    server.stdin.write(JSON.stringify({ id: 'a', input: { op, spaceId, ...data }, decision }) + '\n')
+  async function command (op, data = {}, decision = 0, id = 'a') {
+    server.stdin.write(JSON.stringify({ id, input: { op, spaceId, ...data }, decision }) + '\n')
     const raw = await lines.next()
     assert.ok(!raw.done, 'desktop fixture closed')
     const reply = JSON.parse(raw.value)
@@ -185,6 +185,129 @@ async function run () {
     await see('绑定时间')
     await see('安全码')
     await click('关闭')
+    if (!subscriptions) {
+      // Return to a public route with this same cookie, then approve a second
+      // native process. No extra OTP or server-side web login may be created.
+      const signedIn = 'document.querySelector(".account-link")?.dataset.signedIn === "true"'
+      await window.loadURL(site + '/')
+      await wait(signedIn, 'Chinese header identity')
+      assert.ok((await js('document.querySelector(".account-link").title')).includes(desktop.account.name))
+      await size(1440, 'home-signed-in')
+      await size(1280, 'home-compact')
+      await size(390, 'home-phone')
+      await window.loadURL(site + '/en')
+      await wait(signedIn, 'English header identity')
+      await size(320, 'home-english-phone')
+      const before = fs.readdirSync(mailbox).length
+      const second = await command('login', { spaceId: undefined, name: 'Second desktop', region: 'apac' }, 0, 'b')
+      await window.loadURL(second.loginUrl)
+      await see('确认并连接此设备')
+      await see('Second desktop')
+      assert.equal(await js('location.hash.length'), 0)
+      assert.equal(await js('!!document.querySelector("#wb-email, #wb-otp")'), false)
+      assert.equal(await js('document.querySelector("output").innerText.trim()'), second.safetyCode)
+      await size(390, 'confirm-app-phone')
+      await size(1280, 'confirm-app')
+      assert.equal((await command('finish', { spaceId: second.spaceId }, 0, 'b')).pending, true)
+      await click('确认并连接此设备')
+      await see('已确认登录')
+      const linked = await command('finish', { spaceId: second.spaceId }, 0, 'b')
+      assert.equal(linked.account.id, accountId)
+      assert.equal((await command('directory')).webSessions, 1)
+      assert.equal(fs.readdirSync(mailbox).length, before)
+      await click('刷新状态')
+      console.log('Public navigation and second device reused the same verified session without mail')
+      const { title } = await command('startTestChat')
+      const requestControl = async (en = false) => {
+        await wait(`(() => {
+          const card = [...document.querySelectorAll("article")].find(e => e.querySelector("h2")?.innerText === "Studio Mac")
+          const button = [...(card?.querySelectorAll("button") ?? [])].find(e => e.innerText.trim() === ${JSON.stringify(en ? 'Request control' : '申请控制')})
+          if (!button || button.disabled) return false
+          button.click()
+          return true
+        })()`, 'request Studio Mac control')
+        await see(en ? 'Waiting for approval' : '等待电脑批准')
+        const [pending] = (await command('directory')).webControls
+        assert.equal(pending.renewable, true)
+        assert.equal(await js('document.querySelector("article output").innerText.trim()'), pending.safetyCode)
+        const decision = { requestId: pending.id, safetyCode: pending.safetyCode, approved: true }
+        await command('webControl', decision, 1)
+        await wait('!!document.querySelector("dialog[open] textarea")', 'chat composer')
+        await see(title)
+        assert.equal(await js('document.body.innerText.includes("限时授权")'), false)
+        return decision
+      }
+      const checkWidth = async (width, name) => {
+        await size(width, name)
+        assert.ok(await js(`(() => {
+          const dialog = document.querySelector("dialog[open]")
+          const composer = dialog?.querySelector("textarea")?.getBoundingClientRect()
+          return dialog && dialog.scrollWidth <= dialog.clientWidth + 1 && composer &&
+            composer.width > 130 && composer.bottom <= innerHeight && composer.right < innerWidth
+        })()`), name)
+      }
+      const grant = await requestControl()
+      const text = '请先核对本次更新的改动，再整理验证结果。'
+      await fill('dialog[open] textarea', text)
+      await js('document.querySelector("dialog[open] textarea").dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"Enter",isComposing:true}))')
+      assert.equal((await command('receivedSteer')).texts.length, 0)
+      await click('收起会话')
+      await click('云同步')
+      await see('尚未备份密钥')
+      await click('我的设备')
+      await click('打开会话')
+      await wait('!!document.querySelector("dialog[open] textarea")', 'restored composer')
+      assert.equal(await js('document.querySelector("dialog[open] textarea").value'), text)
+      await click('刷新任务')
+      await wait('!!document.querySelector("dialog[open] button[aria-label=发送消息]:enabled")', 'reload without losing draft')
+      await click('发送消息')
+      await see('电脑已接收')
+      for (let i = 0; i < 30 && !(await command('receivedSteer')).texts.length; i++) await delay(150)
+      assert.deepEqual((await command('receivedSteer')).texts, [text])
+      await checkWidth(1280, 'conversation')
+      await checkWidth(390, 'conversation-phone')
+      await checkWidth(320, 'conversation-small')
+      await js('document.documentElement.dataset.siteTheme = "dark"')
+      await checkWidth(1280, 'conversation-dark')
+      await js('document.documentElement.dataset.siteTheme = "light"')
+      const soak = Number(process.env.WB_SITE_CONTROL_SOAK_MS || 0)
+      if (soak > 0) {
+        const until = Date.now() + soak
+        console.log('Control soak started', new Date().toISOString())
+        while (Date.now() < until) {
+          await delay(Math.min(120000, until - Date.now()))
+          const live = (await command('directory')).webControls.find(c => c.id === grant.requestId && c.approved)
+          assert.ok(live && live.expiresAt * 1000 > Date.now(), 'original control grant is active')
+          console.log('Control still live', new Date().toISOString(), live.expiresAt - Math.floor(Date.now() / 1000))
+        }
+      }
+      const again = '整理好后给我一份简短的摘要。'
+      await fill('dialog[open] textarea', again)
+      await js('document.querySelector("dialog[open] textarea").dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"Enter"}))')
+      await wait('document.body.innerText.split("电脑已接收").length === 3', 'second native receipt')
+      for (let i = 0; i < 30 && (await command('receivedSteer')).texts.length < 2; i++) await delay(150)
+      assert.deepEqual((await command('receivedSteer')).texts, [text, again])
+      await click('Shared name', 'dialog nav button strong')
+      await click('暂停', 'dialog button')
+      await wait('!!document.querySelector("dialog[open] button[data-action=resume]:enabled")', 'paused state confirmed')
+      assert.equal(await command('executions'), 1)
+      await click('恢复', 'dialog button')
+      await wait('!!document.querySelector("dialog[open] button[data-action=pause]:enabled")', 'resumed state confirmed')
+      assert.equal(await command('executions'), 2)
+      await click('结束控制', 'dialog button')
+      await wait('!document.querySelector("dialog[open]")', 'control ended')
+      await wait('document.body.innerText.includes("申请控制")', 'control available')
+      for (let n = 0; n < 20 && (await command('directory')).webControls.length; n++) await delay(150)
+      assert.equal((await command('directory')).webControls.length, 0)
+      await window.loadURL(site + '/en/account')
+      await requestControl(true)
+      await checkWidth(390, 'conversation-english-phone')
+      await window.loadURL(site + '/account')
+      await see('Studio Mac')
+      for (let n = 0; n < 30 && (await command('directory')).webControls.length; n++) await delay(150)
+      assert.equal((await command('directory')).webControls.length, 0)
+      console.log('Real web chat steering, task receipts, draft isolation, navigation and page-close verified')
+    }
     if (subscriptions) {
       await click('订阅与额度')
       await see('申请体验')
