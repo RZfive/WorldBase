@@ -3,7 +3,7 @@ name: Retry macOS runner allocation
 # Mac 未接单时无法在打包步骤里重试。由默认分支上的独立工作流处理，不检出发布代码。
 on:
   workflow_run:
-    workflows: [Release]
+    workflows: [Release, Standalone CLI]
     types: [completed]
 
 permissions:
@@ -25,13 +25,18 @@ jobs:
         with:
           script: |
             const run = context.payload.workflow_run
-            if (!/^v\d+\.\d+\.\d+$/.test(run.head_branch)) return
+            const cli = run.name === 'Standalone CLI'
+            const workflow = cli ? '.github/workflows/cli-release.yml' : '.github/workflows/release.yml'
+            const tagPattern = cli ? /^cli-v\d+\.\d+\.\d+$/ : /^v\d+\.\d+\.\d+$/
+            if (!tagPattern.test(run.head_branch)) return
 
             const repo = context.repo
             const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
               ...repo, run_id: run.id, attempt_number: run.run_attempt
             })
-            const mac = jobs.find(job => job.name === 'build / build-mac-arm')
+            const mac = jobs.find(job => cli
+              ? /^build \(macos-[^,]+, darwin-arm64, aarch64-apple-darwin\)$/.test(job.name)
+              : job.name === 'build / build-mac-arm')
             if (!mac || !['cancelled', 'failure'].includes(mac.conclusion) ||
                 mac.runner_id || mac.runner_name || mac.steps?.length !== 0 ||
                 jobs.some(job => job !== mac && !['success', 'skipped'].includes(job.conclusion))) {
@@ -49,7 +54,7 @@ jobs:
 
             // 排队期间可能重打了同名 tag，或有人已手动重跑。
             const { data: latest } = await github.rest.actions.getWorkflowRun({ ...repo, run_id: run.id })
-            if (latest.path !== '.github/workflows/release.yml' || latest.run_attempt !== run.run_attempt ||
+            if (latest.path !== workflow || latest.run_attempt !== run.run_attempt ||
                 latest.status !== 'completed' || latest.conclusion !== 'failure') {
               return core.info('Skipping stale or unrelated release attempt.')
             }
@@ -57,7 +62,7 @@ jobs:
             if (tag.sha !== run.head_sha) return core.info('Release tag moved. Skipping stale retry.')
 
             // 每次未分配到机器约等 15 分钟，48 次约 12 小时，给手动重跑留余量。
-            const maxAttempts = 48
+            const maxAttempts = cli ? 3 : 48
             if (run.run_attempt >= maxAttempts) {
               return core.warning(`Release ${run.id} reached the ${maxAttempts}-attempt limit.`)
             }
