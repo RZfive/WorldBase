@@ -50,6 +50,13 @@ pnpm test:flutter
 (cd apps/mobile && flutter test integration_test/app_e2e.dart -d "$DEVICE_ID")
 ```
 
+iOS 发布前，从仓库根目录运行以下命令，检查归档中的可执行文件是否仍然导出启动、停止和读取访问令牌所需的三个原生函数。无签名归档可用于本地检查。要导出可安装的 IPA，还需配置签名证书和描述文件。
+
+```sh
+(cd apps/mobile && flutter build ipa --release --no-codesign)
+bash scripts/verify-ios-archive.sh
+```
+
 `pnpm test:flutter` 会重建开发机的 Rust 动态库。整机测试前把 `DEVICE_ID` 设为专用模拟器或测试设备的标识，Android 先准备匹配 ABI 的原生库。测试使用临时数据目录、真实 FFI 和 Mock 模型，检查本机对话、群聊、工具与设置。整机测试会安装测试入口，交付前须重新构建普通应用。
 
 [双端回环测试](../../harness-rs/crates/mobile-ffi/src/groups/roundtrip.rs) 使用两套独立设备身份和本地转发服务，可以在允许回环通信的环境验证邀请、消息、设备授权与撤销。
