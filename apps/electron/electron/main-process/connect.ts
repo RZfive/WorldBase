@@ -154,18 +154,24 @@ export function connectHandler (call: Call, t: Translate, vault?: VaultStore) {
         ? (await call({ op: 'projects', spaceId }) as Project[]).find(p => p.project === project)
         : null
       if ((scoped && !target) || !trusted()) return invalid()
-      const buttons = [t('common.cancel'), t('onlineGroups.taskRead'), t('onlineGroups.taskControl')]
-      if (!scoped) buttons.push(t('onlineGroups.teamControl'))
+      // The window can request a disclosure, never silently extend a task
+      // grant. Label each affirmative native button with its actual scope.
+      const chats = req.shareChats === true
+      const buttons = [t('common.cancel'), t(chats ? 'connect.phoneRead' : 'onlineGroups.taskRead'),
+        t(chats ? 'connect.phoneSend' : 'onlineGroups.taskControl')]
+      if (!scoped) buttons.push(t(chats ? 'connect.phoneTeam' : 'onlineGroups.teamControl'))
       const { response, checkboxChecked } = await show({
         type: 'question', defaultId: 0, cancelId: 0, noLink: true,
         message: t(persistent ? 'connect.trustTitle' : 'onlineGroups.shareTasksTitle', { code: peer.safetyCode }),
         detail: [title, target ? t('connect.scope', { title: printable(target.title) }) : t('connect.allTasks'),
+          ...(chats ? [t('connect.phoneChatDetail')] : []),
           t(persistent ? 'connect.trustDetail' : 'connect.grantDetail'), ...(!scoped ? [t('onlineGroups.teamControlDetail')] : [])].join('\n\n'),
         ...(!scoped ? { checkboxLabel: t('onlineGroups.shareLocalRooms'), checkboxChecked: false } : {}),
         buttons
       })
       if (!trusted() || ![1, 2, 3].includes(response) || response >= buttons.length) throw new Error(t('connect.cancelled'))
       return call({ op, peerId, safetyCode, spaceId, project: target?.project ?? null,
+        ...(chats ? { shareChats: true } : {}),
         control: response >= 2, shareTeam: !scoped && response === 3, shareRooms: !scoped && checkboxChecked === true })
     } finally {
       asking = false

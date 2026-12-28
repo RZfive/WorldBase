@@ -16,6 +16,10 @@ export async function webChatFixture (client, dir, { empty = false } = {}) {
   const providerId = 'web-chat-fixture'
   const model = 'fixture-chat'
   const calls = []
+  const selectedModels = []
+  const projectTools = []
+  let managedProjectId
+  let projectRead = false
   const violations = []
   const worker = path.join(dir, 'chat-history-worker.cjs')
   const entry = fileURLToPath(new URL('../src/main/settings/chat-history-worker.ts', import.meta.url))
@@ -32,12 +36,19 @@ export async function webChatFixture (client, dir, { empty = false } = {}) {
       for await (const part of req) parts.push(part)
       const body = JSON.parse(Buffer.concat(parts))
       const prompts = body.messages.filter(m => m.role === 'user' || m.role === 'assistant')
-      const text = JSON.stringify(prompts.at(-1)?.content)
+      const text = JSON.stringify(prompts.at(-1)?.content ?? '')
       const fromDesktop = text.includes(desktopQuestion)
-      if (!fromDesktop && (body.tools?.length || /fixture-secret|hidden-tool|hidden-project/.test(JSON.stringify(body)))) {
-        violations.push('unexpected private data or tool definitions')
+      const tools = (body.tools ?? []).map(t => t.function?.name)
+      const projectRequest = prompts.some(p => p.role === 'user' && JSON.stringify(p.content).includes('只读检查当前应用项目'))
+      if (projectRequest) projectTools.push(tools)
+      const unexpected = tools.some(name => !projectRequest || !['list_project_files', 'read_project_file'].includes(name))
+      if (!fromDesktop && (unexpected || /fixture-secret|hidden-tool|hidden-project/.test(JSON.stringify(body)))) {
+        violations.push(unexpected ? 'unexpected tools: ' + tools.filter(s => /^[\w-]+$/.test(s)).join(', ') : 'unexpected private data')
       }
-      if (!fromDesktop) calls.push(prompts)
+      if (!fromDesktop) {
+        calls.push(prompts)
+        selectedModels.push(body.model)
+      }
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
       const chunk = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({
         id: 'reply-' + calls.length, object: 'chat.completion.chunk', created: 123, model,
@@ -52,6 +63,17 @@ export async function webChatFixture (client, dir, { empty = false } = {}) {
           res.end('data: [DONE]\n\n')
         }
         return
+      }
+      if (projectRequest) {
+        const result = body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'fixture-project-list')
+        if (!result && projectTools.length === 1 && managedProjectId) {
+          assert.ok(body.messages.some(m => m.role === 'system' && JSON.stringify(m.content).includes(managedProjectId)))
+          chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'fixture-project-list', type: 'function',
+            function: { name: 'list_project_files', arguments: JSON.stringify({ project_id: managedProjectId }) } }] })
+          chunk({}, 'tool_calls')
+          return res.end('data: [DONE]\n\n')
+        }
+        projectRead = !!result && JSON.stringify(result.content).includes('entries')
       }
       chunk({ role: 'assistant', content: '先核对了三个步骤。' })
       if (text.includes('等待停止')) {
@@ -77,11 +99,11 @@ export async function webChatFixture (client, dir, { empty = false } = {}) {
   await client.call('provider.save', { provider: {
     id: providerId, name: 'Local text provider', apiProtocol: 'openai-chat',
     baseUrl: 'http://127.0.0.1:' + http.address().port + '/v1',
-    apiKey: 'fixture-secret', activeModel: model, models: [{ id: model }]
+    apiKey: 'fixture-secret', activeModel: model, models: [{ id: model }, { id: 'fixture-fast' }]
   } })
   const createdAt = new Date().toISOString()
   const msg = (role, content) => ({ id: crypto.randomUUID(), role, content })
-  if (!empty) await db.save({ id: 'chat-history', createdAt, title: '电脑上的已有对话', workspaceRootPath: '/hidden-project',
+  if (!empty) await db.save({ id: 'chat-history', createdAt, title: '电脑上的已有对话', workspaceRootPath: '/hidden-project', workspaceRootName: '验收清单',
     messages: [
       msg('user', '帮我列一份检查清单'), msg('assistant', '先测试新建，再测试追问。'),
       ...Array.from({ length: 20 }, (_, n) => [msg('user', '第 ' + (n + 1) + ' 个问题'), msg('assistant', '已检查第 ' + (n + 1) + ' 项。')]).flat(),
@@ -91,13 +113,29 @@ export async function webChatFixture (client, dir, { empty = false } = {}) {
   const engine = new RustHarnessEngine({ client, services: {} })
   const changes = []
   const api = new WebConversations({
-    history: () => db, provider: () => ({ providerId, model }),
+    history: () => db, provider: (id, requested) => ({ providerId, model: requested || model }),
+    devices: {
+      projects: async () => (await client.call('project.list', {})).projects,
+      models: () => [model, 'fixture-fast'].map(name => ({ providerId, model: name, provider: 'Local text provider' }))
+    },
     desktopRun: id => id === desktopId ? nativeRun : undefined,
     streamId: (session, id) => client.chatTaskStream(session, id),
     stream: (messages, options) => engine.chatStream(messages, undefined, options),
     changed: id => changes.push(id)
   })
   return {
+    async seedChats () {
+      const { projects } = await client.call('project.list', {})
+      const shared = projects.find(p => p.name === 'Shared project')
+      assert.ok(shared)
+      managedProjectId = shared.id
+      for (let i = 1; i <= 47; ++i) {
+        await db.save({ id: 'history-' + i, createdAt, title: '电脑历史第 ' + i + ' 条',
+          ...(i === 1 ? { projectId: shared.id, targetProjectId: shared.id } : {}),
+          messages: [msg('user', '检查第 ' + i + ' 份记录'), msg('assistant', '完成了第 ' + i + ' 份记录。')] })
+      }
+      return true
+    },
     async beginDesktopChat () {
       const sessionId = 'native-desktop-chat'
       const row = { id: desktopId, createdAt, title: '电脑发起的对话', messages: [
@@ -141,6 +179,11 @@ export async function webChatFixture (client, dir, { empty = false } = {}) {
         messages: [msg('user', '整理一下' + name), msg('assistant', name + '已更新。')] })
       return title
     },
+    deviceRequest (req) {
+      assert.match(req.streamId, /^lan\.request:taskLink\.deviceChat:[0-9a-f-]{36}$/)
+      assert.ok(!req.conversationId)
+      return api.deviceRequest(req.payload)
+    },
     request (req) {
       assert.match(req.streamId, /^lan\.request:taskLink\.webChat:[0-9a-f-]{36}$/)
       assert.ok(!req.conversationId)
@@ -149,7 +192,11 @@ export async function webChatFixture (client, dir, { empty = false } = {}) {
     inspect () {
       const stored = new ChatHistoryStorage(dir)
       return {
-        calls, violations, changes,
+        calls, violations, changes, selectedModels, projectTools, projectRead,
+        deviceRows: stored.list().filter(r => /^(phone|web)-/.test(r.id)).map(r => {
+          const { title, projectId, workspaceRootName, selectedModel, messages } = stored.get(r.id)
+          return { title, projectId, workspaceRootName, selectedModel, turns: messages.length }
+        }),
         rows: stored.list().filter(r => r.id.startsWith('web-')).map(r =>
           stored.get(r.id).messages.map(m => ({ role: m.role, content: m.content })))
       }

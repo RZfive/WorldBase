@@ -3,10 +3,12 @@ import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import type { AIConfigInput, AIRequestOptions, ChatMessage as Prompt, StreamEvent } from '../../src/main/ai-harness/types.js'
 import type { ChatHistoryStore, ChatMessage, Conversation, ConversationListEntry } from '../../src/main/settings/chat-history.js'
 import { eligible, plain, projectHistory, visible, type Text, type WebHistory } from '../../src/main/settings/web-chat-history.js'
+import { DeviceOptions, type DeviceProject, type DeviceSource, type DeviceSelection } from './device-chat-options.js'
 
 type Status = 'idle' | 'running' | 'failed' | 'completed' | 'stopped'
 type PartialTurn = { user: string, answer: string }
 interface Services {
+  devices?: DeviceSource
   history(): Pick<ChatHistoryStore, 'readWebChat' | 'list' | 'save' | 'appendIfCurrent'>
   provider(id?: string, model?: string): AIConfigInput | undefined
   stream(messages: Prompt[], options: AIRequestOptions): AsyncIterable<StreamEvent>
@@ -68,6 +70,7 @@ export class WebConversations {
   private readonly runs = new Map<string, Run>()
   private readonly starting = new Set<string>()
   private readonly results = new Map<string, { status: Status, updatedAt: string }>()
+  private projects: Awaited<ReturnType<DeviceSource['projects']>> = []
   constructor (host: Services) { this.host = host }
 
   busy (id: string) { return this.starting.has(id) || this.runs.has(id) }
@@ -104,7 +107,8 @@ export class WebConversations {
     }
     const state = status === 'idle' ? row.outcome ?? (messages.at(-1)?.role === 'assistant' ? 'completed' : 'idle') : status
     const revision = createHash('sha256').update(JSON.stringify([
-      row.updatedAt, row.title, row.providerId, row.selectedModel, row.count, row.lastId, state, streamId, messages
+      row.updatedAt, row.title, row.providerId, row.selectedModel, row.count, row.lastId, state, streamId, messages,
+      row.projectId, row.targetProjectId, row.workspaceRootPath
     ])).digest('hex')
     return { messages, status: state, streamId, revision }
   }
@@ -115,6 +119,45 @@ export class WebConversations {
   }
 
   async request (input: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    return this.execute(input)
+  }
+
+  // Native provenance, project scope and grant checks originate in the
+  // task link. The legacy browser request above cannot opt itself in.
+  async deviceRequest (input: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    const source = this.host.devices
+    if (!source) return null
+    if (input.op !== 'read') this.projects = await source.projects().catch(() => [])
+    const options = new DeviceOptions(input.scope, this.projects, source.models())
+    if (input.op === 'choices' && input.kind === 'models') return options.choices('models', input.offset, this.host.provider())
+    if (input.op === 'catalog' || input.op === 'choices' || (input.op === 'send' && input.project != null)) {
+      const rows = (await this.host.history().list()).filter(eligible)
+      options.includeFolders(rows)
+      if (input.op === 'choices') return input.kind === 'projects' ? options.choices('projects', input.offset) : null
+      if (input.op === 'catalog') {
+        const filter = options.filter(input.project)
+        if (filter === false) return null
+        const query = typeof input.search === 'string' ? input.search.toLowerCase().trim() : ''
+        const chats = rows.filter(row => options.permits(row) && (!query || row.title.toLowerCase().includes(query)))
+          .map(row => this.deviceSummary(row, options))
+          .filter(row => !filter || row.project === filter)
+          .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'))
+        const { page, total, next } = options.page(chats, input.offset)
+        const selected = options.resolve(input)
+        const provider = this.host.provider()
+        const names = options.modelLabel(provider?.providerId, provider?.model)
+        return { chats: page, total, next, projectName: 'project' in selected ? selected.project?.title : undefined,
+          defaultProvider: names.provider, defaultModel: names.model }
+      }
+    }
+    return this.execute(input, options)
+  }
+
+  private deviceSummary (row: WebHistory | ConversationListEntry, options: DeviceOptions) {
+    return { ...this.summary(row), ...options.describe(row), updatedAt: Math.max(0, Date.parse(row.updatedAt) || 0) }
+  }
+
+  private async execute (input: Record<string, unknown>, phone?: DeviceOptions): Promise<Record<string, unknown> | null> {
     if (input.op === 'catalog') {
       const rows = (await this.host.history().list()).filter(eligible)
       const chats = rows.map(row => this.summary(row))
@@ -123,15 +166,16 @@ export class WebConversations {
     }
     if (input.op === 'read' && typeof input.id === 'string') {
       const row = await this.current(input.id)
-      if (!row) return null
+      if (!row || (phone && !phone.permits(row))) return null
       const { messages, ...snapshot } = this.snapshot(row)
       const page = textPage(messages, input.before as Cursor | null)
       if (!page) return null
-      return { ...page, ...snapshot, writable: snapshot.status !== 'running' }
+      const details = phone ? { title: row.title, ...phone.describe(row), ...phone.modelLabel(row.providerId, row.selectedModel) } : {}
+      return { ...page, ...snapshot, ...details, writable: snapshot.status !== 'running' }
     }
     if (input.op !== 'send' || typeof input.text !== 'string' || !input.text.trim() || plain(input.text) !== input.text ||
-      Array.from(input.text).length > 1000 || (input.id !== undefined && typeof input.id !== 'string')) return null
-    const id = input.id ?? ('web-' + randomUUID())
+      Array.from(input.text).length > (phone ? 4000 : 1000) || (input.id !== undefined && typeof input.id !== 'string')) return null
+    const id = input.id ?? ((phone && !input.browser ? 'phone-' : 'web-') + randomUUID())
     if (this.busy(id) || this.host.desktopRun(id) || this.runs.size + this.starting.size >= 4) return { reason: 'busy' }
     // Recheck after each asynchronous boundary. There is never a queued
     // future command or an automatic rerun after losing the acknowledgement.
@@ -139,40 +183,50 @@ export class WebConversations {
     try {
       const prior = input.id !== undefined ? await this.current(id) : null
       if (input.id !== undefined) {
-        if (!prior || this.host.desktopRun(id)) return { reason: 'changed' }
+        if (!prior || this.host.desktopRun(id) || (phone && !phone.permits(prior))) return { reason: 'changed' }
         const current = this.snapshot(prior, true)
         if (current.revision !== input.revision) return { reason: 'changed' }
       }
-      const provider = this.host.provider(prior?.providerId, prior?.selectedModel)
-      if (!provider?.model || !provider.providerId || (prior?.providerId && prior.providerId !== provider.providerId) ||
-        (prior?.selectedModel && prior.selectedModel !== provider.model)) return { reason: 'provider' }
+      const selected = phone?.resolve(input, prior) ?? {}
+      if ('reason' in selected) return selected
+      const { model, project }: DeviceSelection = selected
+      const requestedProvider = model?.providerId ?? prior?.providerId
+      const requestedModel = model?.model ?? prior?.selectedModel
+      const provider = this.host.provider(requestedProvider, requestedModel)
+      if (!provider?.model || !provider.providerId || (requestedProvider && requestedProvider !== provider.providerId) ||
+        (requestedModel && requestedModel !== provider.model)) return { reason: 'provider' }
       const now = new Date().toISOString()
       const text = input.text.trim()
       const user: ChatMessage = { id: randomUUID(), role: 'user', content: text,
         blocks: [{ id: randomUUID(), kind: 'content', content: text }] }
       let row: WebHistory
       if (prior) {
-        const saved = await this.append(prior, [user])
+        const selection = model && { providerId: model.providerId, selectedModel: model.model }
+        const saved = await this.host.history().appendIfCurrent(prior.id, prior.updatedAt, prior.count, prior.lastId, [user], undefined, selection)
         if (!saved) return { reason: 'changed' }
-        row = { ...prior, updatedAt: saved.updatedAt, count: prior.count + 1, lastId: user.id,
+        row = { ...prior, ...selection, updatedAt: saved.updatedAt, count: prior.count + 1, lastId: user.id,
           outcome: undefined, messages: [...prior.messages, { role: 'user', text }] }
       } else {
         const created: Conversation = {
           id, title: Array.from(text.replace(/\s+/g, ' ')).slice(0, 50).join(''), messages: [user],
           createdAt: now, updatedAt: now, authMode: 'strict',
+          ...(project?.projectId ? { projectId: project.projectId, targetProjectId: project.projectId } : {}),
+          ...(project?.workspaceRootPath ? { workspaceRootPath: project.workspaceRootPath, workspaceRootName: project.workspaceRootName } : {}),
           providerId: provider.providerId, selectedModel: provider.model
         }
         const saved = await this.host.history().save(created)
         row = projectHistory({ ...created, updatedAt: saved.updatedAt })
       }
       const run: Run = {
-        sessionId: 'web-turn-' + randomUUID(), controller: new AbortController(),
+        sessionId: (phone && !input.browser ? 'phone-turn-' : 'web-turn-') + randomUUID(), controller: new AbortController(),
         turn: { user: text, answer: '' }, added: []
       }
       this.runs.set(id, run)
       this.host.changed(id)
-      void this.generate(row, run, provider)
-      return this.summary(row)
+      // A sidebar grouping alone cannot grant access to the project's files.
+      const bound = !prior || (!prior.workspaceRootPath && prior.targetProjectId === project?.targetProjectId)
+      void this.generate(row, run, provider, input.browser === true || !bound ? undefined : project)
+      return phone ? this.deviceSummary(row, phone) : this.summary(row)
     } finally {
       this.starting.delete(id)
     }
@@ -182,23 +236,27 @@ export class WebConversations {
     return this.host.history().appendIfCurrent(row.id, row.updatedAt, row.count, row.lastId, messages, outcome)
   }
 
-  private async generate (row: WebHistory, run: Run, provider: AIConfigInput) {
+  private async generate (row: WebHistory, run: Run, provider: AIConfigInput, project?: DeviceProject) {
     const { id } = row
     const { signal } = run.controller
     let status: Status = 'failed'
     try {
       const history: Prompt[] = row.messages.map(m => ({ role: m.role, content: m.text }))
-      // Use the harness's isolated-text policy. An empty allow-list would
-      // enable the whole tool catalog. Disable discovery explicitly as well.
+      // Folder groupings do not bind a filesystem. A managed application
+      // selected on a phone can use just its two read-only project tools.
+      const target = project?.targetProjectId
       for await (const event of this.host.stream(history, {
         sessionId: run.sessionId, conversationId: id, sideChat: true,
         providerConfig: { ...provider, enableThinking: false }, abortSignal: signal,
-        targetProjectId: null, workspaceRoot: null, allowedProjectIds: [],
+        targetProjectId: target ?? null, workspaceRoot: null, allowedProjectIds: target ? [target] : [],
         codingMode: false, computerUseEnabled: false, authMode: 'strict', memoryQuery: '', memoryScopes: [],
         persistentReasoning: false, subagents: { mode: 'off', maxParallel: 1 },
         inheritActiveSkills: false, allowedMcpServerIds: [],
-        allowedToolNames: ['__electron_policy_denied_all_tools__'], deniedToolNames: ['search_tools'],
-        systemPromptSections: ['Reply to this WorldBase text conversation in the user’s language. No tools, files or desktop controls are available.']
+        allowedToolNames: target ? ['list_project_files', 'read_project_file'] : ['__electron_policy_denied_all_tools__'],
+        deniedToolNames: ['search_tools'],
+        systemPromptSections: [target
+          ? 'Respond in the user’s language. You may inspect only this WorldBase project, read-only. Use project_id ' + JSON.stringify(target) + '.'
+          : 'Reply to this WorldBase text conversation in the user’s language. No tools, files or desktop controls are available.']
       })) {
         if (signal.aborted) break
         if (event.type === 'error') {

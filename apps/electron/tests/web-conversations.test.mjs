@@ -226,3 +226,146 @@ test('pages reassemble large CJK, emoji, quotes and newlines within the encrypte
   assert.equal(textPage(rows, { index: 2, offset: 93 }), null)
   assert.equal(textPage(rows, { index: -1, offset: 0 }), null)
 })
+
+function devices () {
+  const apps = [{ id: 'app-id-alpha', name: 'Alpha' }, { id: 'app-id-beta', name: 'Beta' }]
+  const models = [
+    { providerId: 'default', provider: 'Studio', model: 'demo' },
+    { providerId: 'another', provider: 'Personal', model: 'demo', apiKey: 'not-for-controller' }
+  ]
+  return { projects: async () => apps, models: () => models }
+}
+
+test('the device directory pages beyond 40 and never projects paths, providers or unrelated chat kinds', async t => {
+  const { api, db, ask } = system(t, { devices: devices() })
+  for (let n = 0; n < 75; ++n) db.save(chat('ordinary-' + n, { title: 'Example ' + n }))
+  db.save(chat('group', { groupId: 'secret' }))
+  db.save(chat('channel', { channelBindingId: 'secret' }))
+  db.save(chat('side-chat-hidden'))
+  db.save(chat('local-folder', { workspaceRootPath: '/Users/hidden/work', workspaceRootName: 'Work' }))
+  const catalog = (offset, search) => api.deviceRequest({ op: 'catalog', offset, search })
+  const first = await catalog(0)
+  const middle = await catalog(first.next)
+  const last = await catalog(middle.next)
+  assert.equal(first.total, 76)
+  assert.equal(last.next, null)
+  assert.equal(new Set([...first.chats, ...middle.chats, ...last.chats].map(c => c.id)).size, 76)
+  assert.equal((await catalog(0, 'EXAMPLE 73')).chats[0].id, 'ordinary-73')
+  assert.doesNotMatch(JSON.stringify([first, middle, last]), /Users|hidden|not-for-controller/)
+  assert.equal((await ask('catalog')).chats.length, 40)
+  const projects = await api.deviceRequest({ op: 'choices', kind: 'projects', offset: 0 })
+  const work = projects.choices.find(p => p.title === 'Work')
+  assert.ok(work)
+  assert.doesNotMatch(JSON.stringify(projects), /Users|hidden|app-id-alpha/)
+  const filtered = await api.deviceRequest({ op: 'catalog', project: work.id, offset: 0 })
+  assert.deepEqual(filtered.chats.map(r => r.id), ['local-folder'])
+})
+
+test('one desktop record follows the chosen model between web, mobile and the desktop', async t => {
+  const { api, db, runs, wait, dir, ask } = system(t, { devices: devices() })
+  const query = (op, rest) => api.deviceRequest({ op, ...rest })
+  const { choices } = await query('choices', { kind: 'models', offset: 0 })
+  assert.notEqual(choices[0].id, choices[1].id)
+  assert.doesNotMatch(JSON.stringify(choices), /not-for-controller|another/)
+  const { choices: [alpha] } = await query('choices', { kind: 'projects', offset: 0 })
+  const created = await query('send', { project: alpha.id, model: choices[1].id, text: 'First question' })
+  assert.match(created.id, /^phone-/)
+  const { id } = created
+  await wait(id)
+  assert.equal(db.get(id).targetProjectId, 'app-id-alpha')
+  assert.equal(runs[0].options.providerConfig.providerId, 'another')
+  assert.deepEqual(runs[0].options.allowedProjectIds, ['app-id-alpha'])
+  assert.deepEqual(runs[0].options.allowedToolNames, ['list_project_files', 'read_project_file'])
+  assert.equal(runs[0].options.workspaceRoot, null)
+  assert.equal(runs[0].options.authMode, 'strict')
+  const web = await query('read', { id, browser: true })
+  assert.equal(web.projectName, 'Alpha')
+  assert.equal(web.provider, 'Personal')
+  assert.equal(web.messages.at(-1).text, 'answer')
+  db.updateMetadata(id, { selectedModel: 'demo', providerId: 'another' })
+  const current = await query('read', { id, browser: true })
+  const changed = await query('send', { id, browser: true, revision: current.revision, model: choices[0].id, text: 'Follow up' })
+  assert.equal(changed.id, id)
+  await wait(id)
+  assert.equal(runs[1].options.providerConfig.providerId, 'default')
+  assert.deepEqual(runs[1].options.allowedProjectIds, [])
+  assert.deepEqual(runs[1].options.allowedToolNames, ['__electron_policy_denied_all_tools__'])
+  const saved = new ChatHistoryStorage(dir).get(id)
+  assert.equal(saved.providerId, 'default')
+  assert.equal(saved.messages.length, 4)
+  assert.equal(saved.projectId, 'app-id-alpha')
+  assert.equal((await query('read', { id })).provider, 'Studio')
+  assert.equal((await ask('read', { id })).messages.length, 4)
+  assert.equal((await query('send', { id, revision: web.revision, text: 'stale' })).reason, 'changed')
+  assert.equal(runs.length, 2)
+})
+
+test('a scoped phone never sees an unrelated, moved, conflicting or folder-bound project', async t => {
+  const { api, db, runs, wait } = system(t, { devices: devices() })
+  const { choices: [alpha, beta] } = await api.deviceRequest({ op: 'choices', kind: 'projects', offset: 0 })
+  const query = (op, fields = {}) => api.deviceRequest({ op, scope: alpha.id, offset: 0, ...fields })
+  db.save(chat('one', { projectId: 'app-id-alpha' }))
+  db.save(chat('two', { projectId: 'app-id-beta' }))
+  db.save(chat('conflict', { projectId: 'app-id-alpha', targetProjectId: 'app-id-beta' }))
+  db.save(chat('folder', { projectId: 'app-id-alpha', workspaceRootPath: '/private' }))
+  assert.deepEqual((await query('catalog')).chats.map(r => r.id), ['one'])
+  assert.equal((await query('choices', { kind: 'projects' })).choices.length, 1)
+  assert.equal(await query('catalog', { project: beta.id }), null)
+  for (const id of ['two', 'conflict', 'folder']) assert.equal(await query('read', { id }), null)
+  const old = await query('read', { id: 'one' })
+  db.updateMetadata('one', { projectId: 'app-id-beta' })
+  assert.equal((await query('send', { id: 'one', revision: old.revision, text: 'gone' })).reason, 'changed')
+  assert.equal((await query('send', { text: 'wrong project', project: beta.id })).reason, 'project')
+  assert.equal((await query('send', { text: 'bad model', model: 'unissued' })).reason, 'provider')
+  const created = await query('send', { text: 'scoped' })
+  assert.equal(created.project, alpha.id)
+  await wait(created.id)
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0].options.targetProjectId, 'app-id-alpha')
+})
+
+test('a grouping is not a grant to inspect files on a follow-up', async t => {
+  const { api, db, runs, wait } = system(t, { devices: devices() })
+  for (const [id, fields] of [
+    ['grouped', {}], ['moved', { targetProjectId: 'app-id-beta' }],
+    ['folder-bound', { targetProjectId: 'app-id-alpha', workspaceRootPath: '/secret' }],
+    ['bound', { targetProjectId: 'app-id-alpha' }]
+  ]) {
+    db.save(chat(id, { projectId: 'app-id-alpha', ...fields }))
+    const { revision } = await api.deviceRequest({ op: 'read', id })
+    const result = await api.deviceRequest({ op: 'send', id, revision, text: 'Follow up' })
+    assert.equal(result.id, id)
+    await wait(id)
+    assert.deepEqual(runs.at(-1).options.allowedProjectIds, id === 'bound' ? ['app-id-alpha'] : [])
+  }
+})
+
+test('same-name project and provider choices are distinct without exposing local ids or paths', async t => {
+  const source = devices()
+  source.models()[1].provider = 'Studio'
+  const projects = await source.projects()
+  projects[1].name = 'Alpha'
+  const { api, db } = system(t, { devices: source })
+  db.save(chat('folder', { workspaceRootPath: '/Users/hidden/Alpha' }))
+  db.save(chat('unavailable', { projectId: 'hidden-project-id' }))
+  const query = kind => api.deviceRequest({ op: 'choices', offset: 0, kind })
+  const { choices: apps } = await query('projects')
+  const { choices: models } = await query('models')
+  const { chats } = await api.deviceRequest({ op: 'catalog', offset: 0 })
+  assert.equal(new Set(apps.map(p => p.title)).size, 3)
+  assert.equal(new Set(models.map(p => p.provider)).size, 2)
+  assert.doesNotMatch(JSON.stringify([apps, models, chats]), /app-id|hidden|Users|not-for-controller|another/)
+})
+
+test('removed choices cannot silently fall back or write a conversation', async t => {
+  const source = devices()
+  const { api, db, runs } = system(t, { devices: source })
+  const { choices: [model] } = await api.deviceRequest({ op: 'choices', offset: 0, kind: 'models' })
+  const { choices: [project] } = await api.deviceRequest({ op: 'choices', offset: 0, kind: 'projects' })
+  source.models = () => []
+  source.projects = async () => { throw new Error('temporarily unavailable') }
+  assert.equal((await api.deviceRequest({ op: 'send', text: 'wrong', model: model.id })).reason, 'provider')
+  assert.equal((await api.deviceRequest({ op: 'send', text: 'wrong', project: project.id })).reason, 'project')
+  assert.equal(runs.length, 0)
+  assert.equal(db.list().length, 0)
+})

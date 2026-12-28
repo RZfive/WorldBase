@@ -7,19 +7,30 @@ import '../../core/connect.dart';
 import '../../core/glass.dart';
 import '../../core/ios_ui.dart';
 import '../../core/workbench.dart';
-import '../chat/desktop_tasks.dart';
+import '../chat/computer_workspace.dart';
 import 'account.dart';
 import 'sign_in.dart';
 
 class ConnectDashboard extends ConsumerStatefulWidget {
-  const ConnectDashboard({super.key}) : inline = false;
-  const ConnectDashboard.inline({super.key}) : inline = true;
+  const ConnectDashboard({super.key})
+    : inline = false,
+      picking = false,
+      onAccounts = null;
+  const ConnectDashboard.inline({super.key, this.onAccounts})
+    : inline = true,
+      picking = false;
+  const ConnectDashboard._picker()
+    : inline = true,
+      picking = true,
+      onAccounts = null;
   final bool inline;
+  final bool picking;
+  final ValueChanged<bool>? onAccounts;
   @override
-  ConsumerState<ConnectDashboard> createState() => _DashboardState();
+  ConsumerState<ConnectDashboard> createState() => ConnectDashboardState();
 }
 
-class _DashboardState extends ConsumerState<ConnectDashboard>
+class ConnectDashboardState extends ConsumerState<ConnectDashboard>
     with WidgetsBindingObserver {
   late final _client = ref.read(connectClientProvider);
   final _directories = <String, GroupJson>{};
@@ -106,6 +117,7 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
     try {
       final index = await _client.accounts();
       if (!mounted || generation != _loadGeneration) return;
+      widget.onAccounts?.call(index.accounts.isNotEmpty);
       setState(() {
         if (index.accounts.length <= 1 ||
             !index.accounts.any((a) => a.spaceId == _filter)) {
@@ -125,6 +137,7 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
       await Future.wait(index.accounts.map(_refresh));
     } catch (e) {
       if (mounted && generation == _loadGeneration) {
+        if (_index == null) widget.onAccounts?.call(false);
         setState(() {
           _error = connectError(e);
           _directories.clear();
@@ -217,7 +230,100 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
     }
   }
 
-  Future<void> _host(ConnectAccount account, GroupJson row) async {
+  Future<ConnectTarget?> _chooseComputer(BuildContext context) {
+    return showCupertinoModalPopup<ConnectTarget>(
+      context: context,
+      builder: (sheet) {
+        final p = DawnPalette.of(sheet);
+        return CupertinoPopupSurface(
+          isSurfacePainted: false,
+          child: ColoredBox(
+            color: p.groupedBg,
+            child: SafeArea(
+              top: false,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(sheet).height * .75,
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      Container(
+                        margin: const EdgeInsets.symmetric(vertical: 10),
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: p.ink3.withValues(alpha: .42),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      DefaultTextStyle(
+                        style: CupertinoTheme.of(sheet).textTheme.textStyle
+                            .copyWith(
+                              decoration: TextDecoration.none,
+                              color: p.ink,
+                            ),
+                        child: const ConnectDashboard._picker(),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// The collaboration + action can skip a picker for exactly one writable
+  /// host. Never auto-select a different account when the user filtered it.
+  bool openComposer() {
+    final accounts = _index?.accounts ?? const <ConnectAccount>[];
+    // While account restoration is pending the top + must not drop the
+    // user into the separate self-hosted project connection flow.
+    if (_index == null && _reading) {
+      unawaited(_newOnComputer());
+      return true;
+    }
+    if (accounts.isEmpty) return false;
+    final hosts = [
+      for (final account in accounts)
+        if (_filter == null || account.spaceId == _filter)
+          for (final row in groupRows(
+            _directories[account.spaceId]?['devices'],
+          ))
+            if (row['kind'] == 'desktop') (account, row),
+    ];
+    if (hosts.length == 1 && !_reading) {
+      unawaited(_host(hosts.single.$1, hosts.single.$2, startNew: true));
+    } else {
+      unawaited(_newOnComputer());
+    }
+    return true;
+  }
+
+  Future<void> _newOnComputer() async {
+    final target = await _chooseComputer(context);
+    if (mounted && _foreground && target != null) {
+      await _workspace(target, true);
+    }
+  }
+
+  Future<void> _workspace(ConnectTarget target, bool startNew) => _open(
+    ComputerWorkspace(
+      target: target,
+      startNew: startNew,
+      chooseComputer: _chooseComputer,
+    ),
+  );
+
+  Future<void> _host(
+    ConnectAccount account,
+    GroupJson row, {
+    bool startNew = false,
+  }) async {
     if (_opening != null || !_foreground) return;
     final key = (account.spaceId, row['id'] as String);
     final current = _directories[account.spaceId];
@@ -274,13 +380,12 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
         }
       }
     }
-    await _open(
-      DesktopTasksPage(
-        key: ValueKey((account.spaceId, target.id, target.version)),
-        target: target,
-      ),
-      account: account,
-    );
+    if (!mounted || !_foreground) return;
+    if (widget.picking) {
+      Navigator.of(context).pop(target);
+    } else {
+      await _workspace(target, startNew);
+    }
   }
 
   Widget _guide(ConnectAccount account, GroupJson host, bool online) {
@@ -350,16 +455,17 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
               : null),
       children: [
         for (final host in hosts) _row(account, host, connected),
-        IosRow(
-          icon: requests > 0
-              ? CupertinoIcons.bell_fill
-              : CupertinoIcons.person_crop_circle,
-          iconColor: requests > 0 ? iosOrange : iosIndigo,
-          title: '账号管理与群聊',
-          subtitle: requests > 0 ? '$requests 个请求待确认' : '设备管理、接受邀请与设置同步',
-          trailing: const Icon(CupertinoIcons.chevron_forward, size: 15),
-          onTap: () => _open(ConnectAccountPage(account, initial: data)),
-        ),
+        if (!widget.picking)
+          IosRow(
+            icon: requests > 0
+                ? CupertinoIcons.bell_fill
+                : CupertinoIcons.person_crop_circle,
+            iconColor: requests > 0 ? iosOrange : iosIndigo,
+            title: '账号管理与群聊',
+            subtitle: requests > 0 ? '$requests 个请求待确认' : '设备管理、接受邀请与设置同步',
+            trailing: const Icon(CupertinoIcons.chevron_forward, size: 15),
+            onTap: () => _open(ConnectAccountPage(account, initial: data)),
+          ),
       ],
     );
   }
@@ -386,8 +492,9 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
       owner,
       if (trusted) '已信任',
       if ((ready || trusted) && scope['project'] != null) '单个项目',
-      if (trusted && online && !usable) '轻点连接',
-      if (usable)
+      if (ready && widget.inline) '打开对话与任务',
+      if (!widget.inline && trusted && online && !usable) '轻点连接',
+      if (usable && !widget.inline)
         trusted
             ? '本次连接至 ${displayTime(grant['expiresAt'])}'
             : '${displayTime(grant['expiresAt'])} 到期',
@@ -557,7 +664,7 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
               Text(
                 pending
                     ? '确认账号后，手机会自动连接。'
-                    : '使用同一账号，电脑会自动出现在这里。授权后就能查看进度、补充要求或停止任务。',
+                    : '用同一账号连接电脑，查看历史对话、选择项目和模型，在手机上继续工作。',
                 style: TextStyle(fontSize: 14, height: 1.5, color: p.ink2),
               ),
               const SizedBox(height: 12),
@@ -596,7 +703,11 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
             children: [
               Expanded(
                 child: Text(
-                  widget.inline ? '账号与主机' : '我的电脑',
+                  widget.picking
+                      ? '切换电脑'
+                      : widget.inline
+                      ? '账号与主机'
+                      : '我的电脑',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w600,
@@ -604,7 +715,7 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
                   ),
                 ),
               ),
-              if (index != null && accounts.isNotEmpty)
+              if (index != null && accounts.isNotEmpty && !widget.picking)
                 CupertinoButton(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   onPressed: () =>
@@ -615,6 +726,12 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
                   ),
                 ),
               if (widget.inline) refresh,
+              if (widget.picking)
+                WorkbenchIcon(
+                  label: '关闭',
+                  icon: CupertinoIcons.xmark,
+                  onTap: () => Navigator.of(context).pop(),
+                ),
             ],
           ),
         ),

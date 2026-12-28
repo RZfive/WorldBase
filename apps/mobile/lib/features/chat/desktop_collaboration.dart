@@ -40,6 +40,8 @@ class DesktopCollaboration extends StatefulWidget {
 class DesktopCollaborationState extends State<DesktopCollaboration>
     with WidgetsBindingObserver {
   final _focus = FocusNode();
+  final _dashboard = GlobalKey<ConnectDashboardState>();
+  bool? _signedIn;
   final _threads = <_Thread>[];
   _Thread? _current;
   DesktopProject? _client;
@@ -98,6 +100,9 @@ class DesktopCollaborationState extends State<DesktopCollaboration>
   }
 
   void newConversation() {
+    if (_client == null && _dashboard.currentState?.openComposer() == true) {
+      return;
+    }
     final thread =
         _threads
             .where((item) => !item.pending && item.title.isEmpty)
@@ -350,7 +355,15 @@ class DesktopCollaborationState extends State<DesktopCollaboration>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (widget.visible) const ConnectDashboard.inline(),
+          if (widget.visible)
+            ConnectDashboard.inline(
+              key: _dashboard,
+              onAccounts: (value) {
+                if (mounted && value != _signedIn) {
+                  setState(() => _signedIn = value);
+                }
+              },
+            ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Column(
@@ -380,73 +393,88 @@ class DesktopCollaborationState extends State<DesktopCollaboration>
                             Navigator.of(context)
                                 .push(cupertinoRoute(const DesktopTasksPage())),
                       ),
+                      if (_signedIn == true && _client == null) ...[
+                        const WorkbenchDivider(inset: 58),
+                        IosRow(
+                          icon: CupertinoIcons.link,
+                          iconColor: p.ink2,
+                          title: '自建项目服务',
+                          subtitle: '使用独立的 HTTPS 地址',
+                          onTap: _connect,
+                        ),
+                      ],
                     ],
                   ),
                 ),
                 const SizedBox(height: 18),
-                Row(
-                  children: [
-                    Icon(CupertinoIcons.device_laptop, size: 25, color: p.ink),
-                    const SizedBox(width: 11),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            name,
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                              color: p.ink,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                            maxLines: 1,
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _client == null
-                                ? '使用项目链接查看对话、进程与文件'
-                                : '${_online ? '在线' : '离线'} · $syncLabel',
-                            style: TextStyle(color: p.ink2, fontSize: 12),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
+                if (_signedIn == false || _client != null)
+                  Row(
+                    children: [
+                      Icon(
+                        CupertinoIcons.device_laptop,
+                        size: 25,
+                        color: p.ink,
                       ),
-                    ),
-                    if (_client == null)
-                      CupertinoButton(
-                        padding: const EdgeInsets.symmetric(horizontal: 5),
-                        onPressed: _connect,
-                        child: const Text(
-                          '连接项目',
-                          style: TextStyle(fontSize: 14),
-                        ),
-                      )
-                    else ...[
-                      WorkbenchButton(
-                        label: '同步',
-                        onTap: _syncing ? null : _sync,
-                        child: _syncing
-                            ? const CupertinoActivityIndicator()
-                            : Icon(
-                                CupertinoIcons.arrow_clockwise,
-                                size: 18,
-                                color: p.ink2,
+                      const SizedBox(width: 11),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              name,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: p.ink,
                               ),
-                      ),
-                      WorkbenchButton(
-                        label: '断开项目',
-                        onTap: _disconnect,
-                        child: Icon(
-                          CupertinoIcons.ellipsis_circle,
-                          size: 19,
-                          color: p.ink2,
+                              overflow: TextOverflow.ellipsis,
+                              maxLines: 1,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _client == null
+                                  ? '使用项目链接查看对话、进程与文件'
+                                  : '${_online ? '在线' : '离线'} · $syncLabel',
+                              style: TextStyle(color: p.ink2, fontSize: 12),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
                         ),
                       ),
+                      if (_client == null)
+                        CupertinoButton(
+                          padding: const EdgeInsets.symmetric(horizontal: 5),
+                          onPressed: _connect,
+                          child: const Text(
+                            '连接项目',
+                            style: TextStyle(fontSize: 14),
+                          ),
+                        )
+                      else ...[
+                        WorkbenchButton(
+                          label: '同步',
+                          onTap: _syncing ? null : _sync,
+                          child: _syncing
+                              ? const CupertinoActivityIndicator()
+                              : Icon(
+                                  CupertinoIcons.arrow_clockwise,
+                                  size: 18,
+                                  color: p.ink2,
+                                ),
+                        ),
+                        WorkbenchButton(
+                          label: '断开项目',
+                          onTap: _disconnect,
+                          child: Icon(
+                            CupertinoIcons.ellipsis_circle,
+                            size: 19,
+                            color: p.ink2,
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
-                ),
+                  ),
                 if (_client != null ||
                     _threads.any((t) => t.title.isNotEmpty)) ...[
                   const SizedBox(height: 14),

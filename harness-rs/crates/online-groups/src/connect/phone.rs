@@ -40,10 +40,14 @@ impl Trust {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Consent {
     trust: Trust,
+    // Only the native desktop confirmation may add chat history. This is
+    // intentionally absent from the cloud directory and old approvals.
+    #[serde(default)]
+    share_chats: bool,
     account: String,
     host_fingerprint: String,
     phone_fingerprint: String,
@@ -87,7 +91,7 @@ impl PhonePolicy {
         }
     }
 
-    fn approved(&self, channel: &Channel, peer: &str) -> Option<Trust> {
+    fn approved(&self, channel: &Channel, peer: &str) -> Option<Consent> {
         let bytes = std::fs::read(self.path(peer)).ok()?;
         let record: Consent = serde_json::from_slice(&bytes).ok()?;
         let host = channel.identity();
@@ -96,12 +100,17 @@ impl PhonePolicy {
             && self.account.get() == Some(&record.account)
             && record.host_fingerprint == host.fingerprint
             && record.phone_fingerprint == channel.connect_peer_fingerprint(peer)?)
-        .then_some(record.trust)
+        .then_some(record)
+    }
+
+    pub(super) fn shares_chats(&self, channel: &Channel, peer: &str, version: &Value) -> bool {
+        self.approved(channel, peer)
+            .is_some_and(|r| r.share_chats && r.trust.version == *version)
     }
 
     pub fn permits(&self, channel: &Channel, peer: &str, grant: &Value) -> bool {
         self.approved(channel, peer)
-            .is_some_and(|t| t.permits(grant, now()))
+            .is_some_and(|r| r.trust.permits(grant, now()))
     }
 
     pub async fn activate(
@@ -114,15 +123,16 @@ impl PhonePolicy {
     ) -> bool {
         let _guard = self.guard.lock().await;
         // Do not spend a directory read on an untrusted inbound peer.
-        let Some(trust) = self.approved(channel, peer) else {
+        let Some(record) = self.approved(channel, peer) else {
             return false;
         };
+        let trust = &record.trust;
         let Ok(grant) = api.get(&format!("/v1/grants/{peer}")).await else {
             return false;
         };
         if grant["version"] != version
             || !trust.permits(&grant, now())
-            || self.approved(channel, peer).as_ref() != Some(&trust)
+            || self.approved(channel, peer).as_ref() != Some(&record)
         {
             return false;
         }
@@ -146,6 +156,7 @@ impl PhonePolicy {
                         "version":version, "expiresAt":expiry,
                         "control":trust.control, "shareTeam":trust.share_team,
                         "shareRooms":trust.share_rooms, "project":trust.project,
+                        "shareChats":record.share_chats,
                     })
                 )
                 .await,
@@ -236,6 +247,7 @@ impl Space {
             }
             let record = Consent {
                 trust,
+                share_chats: input["shareChats"] == true,
                 account,
                 host_fingerprint: self.channel.identity().fingerprint.clone(),
                 phone_fingerprint: fingerprint,

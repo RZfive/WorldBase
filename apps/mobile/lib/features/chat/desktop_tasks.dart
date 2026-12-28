@@ -20,6 +20,8 @@ class DesktopTasksPage extends ConsumerStatefulWidget {
     this.target,
     this.rooms = false,
     this.roomTicket,
+    this.conversationBuilder,
+    this.onSwitchHost,
   }) : assert(device == null || target == null),
        assert(
          roomTicket == null || (rooms && (device != null || target != null)),
@@ -28,6 +30,8 @@ class DesktopTasksPage extends ConsumerStatefulWidget {
   final bool rooms;
   final String? roomTicket;
   final GroupJson? device;
+  final Widget Function(bool control, VoidCallback expire)? conversationBuilder;
+  final VoidCallback? onSwitchHost;
   @override
   ConsumerState<DesktopTasksPage> createState() => _TasksState();
 }
@@ -63,6 +67,12 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   String get _contextLabel =>
       widget.target == null ? '' : '${widget.target!.label}\n';
   bool get _picker => device == null;
+  bool get _showChats =>
+      widget.conversationBuilder != null &&
+      widget.target != null &&
+      !widget.rooms &&
+      !_retired &&
+      _data?['shareChats'] == true;
   bool get _control =>
       !widget.rooms &&
       _data?['control'] == true &&
@@ -170,6 +180,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
 
   void _schedule() {
     _timer?.cancel();
+    if (_showChats) return;
     if (_current && !_changing && (_picker || _data != null)) {
       final active = groupRows(_data?['tasks']).any(
         (r) => const {
@@ -263,6 +274,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
       if (!_picker &&
           !widget.rooms &&
           !team &&
+          !(widget.conversationBuilder != null && data['shareChats'] == true) &&
           (widget.target?.shareTeam ?? true) &&
           (widget.target?.control ?? true) &&
           data['shareTeam'] == true &&
@@ -795,6 +807,8 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
                   padding: EdgeInsets.zero,
                   onPressed: _changing
                       ? null
+                      : !_retired && widget.onSwitchHost != null
+                      ? widget.onSwitchHost
                       : () => Navigator.of(context).maybePop(),
                   child: Text(
                     _retired ? '返回主机列表' : '切换电脑',
@@ -846,6 +860,14 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
           sliver: SliverList.list(
             children: [
               _devicePanel(),
+              if (widget.conversationBuilder != null &&
+                  !_retired &&
+                  _data != null)
+                _note(
+                  _data!.containsKey('shareChats')
+                      ? '当前只共享了任务。要查看对话，请在电脑的「用户设置 → 设备与授权」勾选「共享对话」，再确认手机权限。'
+                      : '这台电脑暂不支持对话同步。请更新电脑端，在「用户设置 → 设备与授权」开启「共享对话」。',
+                ),
               if (widget.target case final target? when !_retired)
                 _note(target.modelSource),
               if (_message != null) _note(_message!, accent: true),
@@ -1055,6 +1077,9 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   @override
   Widget build(BuildContext context) {
     final p = DawnPalette.of(context);
+    if (_showChats) {
+      return widget.conversationBuilder!(_control, () => _expire('电脑授权已失效。'));
+    }
     return PopScope(
       canPop: !_changing,
       child: WorkbenchPage(

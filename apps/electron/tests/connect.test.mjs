@@ -112,6 +112,28 @@ test('web control requires a matching live request and separate, default-deny na
   assert.deepEqual(await invoke(end, ok, () => assert.fail()), end)
 })
 
+test('phone conversations require an explicit native read or control choice', async () => {
+  const { invoke } = fixture()
+  const request = { ...grant, shareChats: true, project: 'known' }
+  const read = await invoke(request, ok, async opts => {
+    assert.equal(opts.defaultId, 0)
+    assert.equal(opts.cancelId, 0)
+    assert.deepEqual(opts.buttons, ['common.cancel', 'connect.phoneRead', 'connect.phoneSend'])
+    assert.ok(opts.detail.includes('connect.phoneChatDetail'))
+    assert.ok(opts.detail.includes('Shared'))
+    return { response: 1 }
+  })
+  assert.equal(read.shareChats, true)
+  assert.equal(read.control, false)
+  assert.equal(read.shareTeam, false)
+  assert.equal(read.project, 'known')
+  const control = await invoke(request, ok, async () => ({ response: 2 }))
+  assert.deepEqual(control, { ...read, control: true })
+  await assert.rejects(invoke(request, ok, async () => ({ response: 0 })), /cancelled/)
+  const legacy = await invoke({ ...grant, shareChats: 'true' }, ok, yes)
+  assert.equal(legacy.shareChats, undefined)
+})
+
 test('the main process reconstructs authority exclusively from a native choice', async () => {
   const { invoke } = fixture()
   const result = await invoke(grant, ok, async opts => {

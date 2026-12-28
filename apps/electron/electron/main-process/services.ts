@@ -1028,6 +1028,19 @@ function handleRustHostEvent (event: string, payload: unknown): void {
 }
 
 export const webConversations = new WebConversations({
+  devices: {
+    async projects () {
+      const result = await mainState.rustHarness!.call<Record<string, unknown>>('project.list', {})
+      return recordsFromRustValue(result.projects).map(project => ({
+        id: optionalString(project, 'id') || '', name: optionalString(project, 'name') || ''
+      }))
+    },
+    models () {
+      const settings = mainState.settingsStore!.getProviders()
+      return settings.providers.filter(p => settings.enabledProviderIds.includes(p.id)).flatMap(p =>
+        languageModels(p).map(model => ({ providerId: p.id, provider: p.name, model })))
+    }
+  },
   history: () => mainState.chatHistory!,
   provider: (id, model) => {
     const provider = resolveProviderConfig(id, model)
@@ -1053,6 +1066,10 @@ export const webConversations = new WebConversations({
 })
 
 export async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpcResult> {
+  if (request.requestKind === 'taskLink.deviceChat') {
+    if (request.conversationId || !/^lan\.request:taskLink\.deviceChat:[0-9a-f-]{36}$/.test(request.streamId)) return null
+    return webConversations.deviceRequest(request.payload)
+  }
   if (request.requestKind === 'taskLink.webChat') {
     if (request.conversationId || !/^lan\.request:taskLink\.webChat:[0-9a-f-]{36}$/.test(request.streamId)) return null
     return webConversations.request(request.payload)

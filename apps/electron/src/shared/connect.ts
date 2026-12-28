@@ -52,6 +52,8 @@ export type Device = {
   routeEpoch: number
 }
 export type PhoneTrust = Pick<TaskSharing, 'control' | 'shareTeam' | 'shareRooms'> & {
+  /** Set locally by the computer that approved history access. */
+  shareChats?: boolean
   version: string
   phone: string
   host: string

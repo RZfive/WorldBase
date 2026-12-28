@@ -258,8 +258,8 @@ export class ChatHistoryStore {
   readWebChat (id: string): Promise<WebHistory | null> { return this.call('readWebChat', id) }
   storageDetails (id: string): Promise<ConversationStorageDetails | null> { return this.call('storageDetails', id) }
   save (conversation: Conversation): Promise<ConversationListEntry> { return this.call('save', conversation) }
-  appendIfCurrent (id: string, updatedAt: string, count: number, lastId: string | undefined, messages: ChatMessage[], outcome?: ChatMessage['webReplyStatus']): Promise<ConversationListEntry | null> {
-    return this.call('appendIfCurrent', id, updatedAt, count, lastId, messages, outcome)
+  appendIfCurrent (id: string, updatedAt: string, count: number, lastId: string | undefined, messages: ChatMessage[], outcome?: ChatMessage['webReplyStatus'], selection?: { providerId: string, selectedModel: string }): Promise<ConversationListEntry | null> {
+    return this.call('appendIfCurrent', id, updatedAt, count, lastId, messages, outcome, selection)
   }
   updateMetadata (id: string, patch: ConversationMetadataPatch): Promise<ConversationListEntry | null> {
     return this.call('updateMetadata', id, patch)

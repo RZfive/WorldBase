@@ -49,13 +49,17 @@
 - 免费账号默认可创建 3 个官方在线群，额度取服务端返回值。加入别人的群、局域网、自建服务器及本地 AI 群独立计算。单群最多 512 台设备，额外设备排队期间保留历史并暂停同步。新版连接发送 `X-WorldBase-Group-Roster: 2`，仅官方账号的首次名单与增量更新后的完整名单可达 5 MiB，数据帧和其他控制消息仍限制在 65,572 字节。
 - 迁移时保留旧群 ID 和本机历史，群主首次读取可补全旧群名称。完成迁移后，参与群聊的设备应一并升级，以便按账号恢复成员和轮换凭据。手机原有的免账号连接只允许受信任的 HTTPS 邀请和 WSS 自建服务器地址，不主动启动局域网广播。
 
-### 网页查看和发起对话
+### 手机与网页共用电脑对话
 
-桌面主进程从原生确认框取得授权范围。只有可续期的网页连接选择「对话与控制」时，[当前标签页的会话处理器](../../harness-rs/crates/lan/src/channel/task_link/web_chats.rs)才接受 `conversations`、`messages` 和 `prompt`。它们通过现有的加密 `/web/control/send` 通道传输。手机授权、账号登录、群成员身份或「仅控制任务」都不提供这个权限。旧主机没有能力标志，官网保留任务模式。
+电脑通过[对话授权处理器](../../harness-rs/crates/lan/src/channel/task_link/device_chats.rs)提供目录、历史、可选项目、模型和发送能力。手机和网页分别取得授权，不能互用标识或凭据。Connect 沿用现有加密通道，无需增加云端对话库或迁移 D1。
 
-- 会话和运行中任务通过标签页专属标识关联。标题相同也不能合并。只列最近 40 条普通会话，运行中的优先。按可见消息分页，较长的一条按字符边界切分。页面收起、后台和回复结束时停止持续读取正文。
+- 手机通过任务列表里的 `shareChats` 判断是否能发送 `phoneChat`。电脑本地保存的信任记录默认按无对话权限解析，用户需要重新确认才开放。临时授权只在本次连接有效。整机可浏览全部普通对话，限定项目时同时检查分组、执行目标和工作目录。只读授权不提供模型选项和写票据。
+- 只有可续期的网页控制选择「对话与控制」后，标签页才能通过加密 `/web/control/send` 发送 `workspace`。官网先检查 `list` 中的 `workspace` 标记。旧版网页协议的 `conversations`、`messages` 和 `prompt` 继续由[兼容处理器](../../harness-rs/crates/lan/src/channel/task_link/web_chats.rs)接收，只列最近 40 条。仅授权任务的连接仍只能操作任务。
+
+- [电脑选择项](../../apps/electron/electron/main-process/device-chat-options.ts)用临时标识映射本机项目、历史文件夹和已启用的语言模型。项目路径、供应商密钥和原始 ID 不作为选项传输。目录按标题搜索和项目筛选，每页最多 30 条，运行中的优先。正文按可见消息分页，长消息用 UTF-16 偏移拆分，合并时检查相邻片段或重叠内容。不同设备或同名对话不能共用草稿。
+- 手机或网页只在前台跟进回复，空闲时降低读取频率。列表翻页不轮换正在编辑的消息票据。网页收起时暂停读取，手机切到后台会隐藏正文，回到前台重新校验。
 - [桌面会话服务](../../apps/electron/electron/main-process/web-conversations.ts)读取普通会话中的用户显示文字和助手回答。用户模型输入可能拼接了附件正文，优先使用显示块。群聊、外部渠道、临时窗口、工具调用和内部推理不在投影中。消息本身仍可能包含敏感文字，授权前需核对目标浏览器。
-- 每次新建或追问需要一次性许可。已有对话还要核对用户最近读取的版本。本机使用配置的模型和隔离文字模式，禁止工具发现。向正在执行的任务补充要求沿用原任务授权。历史工作线程校验版本后追加，遇到本机修改或删除放弃覆盖。未确认的写操作不能自动重试。
+- 每次新建或追问需要一次性许可。已有对话还要核对用户最近读取的版本。网页发起的消息使用隔离文字模式。手机只有在目标明确绑定到选中的应用项目时，才允许列出、读取该项目文件。普通文件夹和仅用于分组的项目不授予文件权限。向正在执行的任务补充要求沿用原任务授权。历史工作线程校验版本后追加，遇到本机修改或删除放弃覆盖。未确认的写操作不能自动重试。
 - 在本地联合验收中使用隔离账号、实际历史工作线程和回环模型，分别覆盖两种批准范围、电脑发起的活跃对话、查看历史、新建、继续、停止、重连，以及手机窄屏。不得用生产会话运行此用例。
 
 ## 设置同步与密钥备份
@@ -91,7 +95,7 @@ pnpm --dir apps/electron test:ui --connect --screenshots
 pnpm --dir apps/electron test:ui --sidebar --screenshots
 pnpm --dir apps/electron build:electron
 pnpm --dir apps/electron build
-(cd apps/mobile && dart analyze lib test integration_test && flutter test test/connect_test.dart test/official_groups_test.dart)
+(cd apps/mobile && dart analyze lib test integration_test && flutter test test/connect_test.dart test/computer_workspace_test.dart test/official_groups_test.dart)
 ```
 
 桌面 UI 测试使用模拟 IPC，检查用户菜单、浏览器继续、自动绑定回显、折叠详情、跨账号邀请、同步与退出。真实浏览器跳转、邮件投递和设备签名要另行核验。
@@ -122,7 +126,7 @@ cargo test --manifest-path harness-rs/Cargo.toml --locked -p worldbase-online-gr
 1. 重新启动临时 Worker。编译调试版 Rust 库时设置 `WORLDBASE_CONNECT_ORIGIN=http://127.0.0.1:18791`，按[移动端说明](../../apps/mobile/README.md)准备对应平台的原生库。先确认应用连接回环地址。
 2. Android 用 `adb -s "$DEVICE_ID" reverse tcp:18791 tcp:18791`，多主机测试另转发端口 `18792`。iOS 模拟器直接使用回环地址。
 3. 在 `apps/mobile` 运行 `flutter test integration_test/connect_e2e.dart -d "$DEVICE_ID"`。该用例包含旧设备流程、群消息、备份恢复与撤销，不能替代正式登录验收。
-4. 多主机用例先在 `the-world` 根目录另开终端运行 `node scripts/connect-phone-fixture.mjs`。再在 `apps/mobile` 运行 `flutter test integration_test/connect_hosts.dart -d "$DEVICE_ID" --dart-define-from-file=.dart_tool/worldbase-connect-e2e.json`。临时文件仅供当次测试，禁止提交。
+4. 多主机用例先在 `the-world` 根目录另开终端运行 `node scripts/connect-phone-fixture.mjs`。再在 `apps/mobile` 运行 `flutter test integration_test/connect_hosts.dart -d "$DEVICE_ID" --dart-define-from-file=.dart_tool/worldbase-connect-e2e.json`。临时文件仅供当次测试，禁止提交。该用例实际打开两台同名电脑，查阅历史后切换目标，在手机选择项目和模型发消息，最后从电脑的历史文件核对回复。Android 测试数据放在应用支持目录下的独立临时子目录，避免继承缓存组的权限。
 5. 验收后停止临时服务、撤销测试端口转发，清除测试参数并恢复正式原生库。发布构建使用 `lib/main.dart`，核查产物不含测试地址、临时凭据或测试入口。
 
 ## 成本观察与发布

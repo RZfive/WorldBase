@@ -55,7 +55,7 @@ function install (restart) {
       case 'projects': return [{ project: 'example', title: '演示项目' }]
       case 'grant': return {}
       case 'trustPhone':
-        phone.trust = { host: device.id, phone: phone.id, version: 'trust', project: req.project, control: false }
+        phone.trust = { host: device.id, phone: phone.id, version: 'trust', project: req.project, control: false, shareChats: req.shareChats }
         return phone.trust
       case 'unshare': delete phone.trust; return { ok: true }
       case 'link': {
@@ -261,14 +261,16 @@ export async function verifyConnect ({ call, evaluate, clickElement, waitFor, ca
   await press('关闭', '.wb-connect .content')
   await toggleSharing(false)
   await evaluate("(() => {const select = document.querySelector('.access-scope select'); select.value='example'; select.dispatchEvent(new Event('change', {bubbles:true}))})()")
+  assert.equal(await evaluate("document.querySelector('.access-scope input[type=checkbox]').checked"), true)
   await press('信任手机')
-  await waitFor("window.__connectCalls.some(c=>c.op==='trustPhone' && c.peerId==='phone' && c.safetyCode==='F45B 84AC 9B34' && c.project==='example')")
-  await waitFor("document.querySelector('.wb-connect .device-row')?.innerText.includes('已信任 · 仅查看 · 演示项目')")
+  await waitFor("window.__connectCalls.some(c=>c.op==='trustPhone' && c.peerId==='phone' && c.safetyCode==='F45B 84AC 9B34' && c.project==='example' && c.shareChats===true)")
+  await waitFor("document.querySelector('.wb-connect .device-row')?.innerText.includes('已信任 · 查看对话和任务 · 演示项目')")
   await checkFit()
   await press('取消信任')
   await waitFor("window.__connectCalls.some(c=>c.op==='unshare' && c.peerId==='phone')")
+  await evaluate("document.querySelector('.access-scope input[type=checkbox]').click()")
   await press('临时授权')
-  await waitFor("window.__connectCalls.some(c=>c.op==='grant' && c.peerId==='phone' && c.safetyCode==='F45B 84AC 9B34' && c.project==='example')")
+  await waitFor("window.__connectCalls.some(c=>c.op==='grant' && c.peerId==='phone' && c.safetyCode==='F45B 84AC 9B34' && c.project==='example' && c.shareChats===false)")
   await press('官方在线群', '.wb-connect')
   for (const name of ['产品设计', '技术同步']) {
     await press('创建在线群')

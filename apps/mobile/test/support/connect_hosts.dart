@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:worldbase_mobile/core/connect.dart';
 import 'package:worldbase_mobile/core/harness_client.dart';
 import 'package:worldbase_mobile/core/harness_ffi.dart';
@@ -102,9 +103,20 @@ class _Desktops {
 Future<void> checkConnectHosts({
   required String origin,
   String? deviceProof,
+  Future<void> Function(ConnectClient, ConnectTarget, ConnectTarget)?
+  exerciseWorkspace,
 }) async {
   expect(origin, matches(RegExp(r'^http://127\.0\.0\.1:\d+$')));
-  final home = await Directory.systemTemp.createTemp('wb-connect-ffi-');
+  // Mirror the Android app's private files directory. Children of cache/
+  // can inherit a separate cache group and cannot host provider storage.
+  final sandbox =
+      await (Platform.isAndroid
+              ? await getApplicationSupportDirectory()
+              : Directory.systemTemp)
+          .createTemp('wb-connect-ffi-');
+  final home = Platform.isAndroid
+      ? await Directory('${sandbox.path}/files').create()
+      : sandbox;
   final port = HarnessFfi.start(dataDir: home.path);
   final container = ProviderContainer();
   final harness = HarnessClient.instance;
@@ -113,7 +125,7 @@ Future<void> checkConnectHosts({
     harness.dispose();
     HarnessFfi.stop();
     await Future<void>.delayed(const Duration(milliseconds: 200));
-    await home.delete(recursive: true);
+    await sandbox.delete(recursive: true);
   });
   harness.configure(
     host: '127.0.0.1',
@@ -356,6 +368,7 @@ Future<void> checkConnectHosts({
       'control': true,
       'shareTeam': true,
       'shareRooms': true,
+      if (id == 'a' || id == 'b') 'shareChats': true,
     }, project == null ? 2 : 1);
     expect(result['control'], project == null);
     expect(result['shareRooms'], isFalse);
@@ -380,6 +393,148 @@ Future<void> checkConnectHosts({
     return groupRows(list['tasks']).singleWhere((t) => t['kind'] == 'bot');
   }
 
+  await task(mac);
+  await task(pc);
+  await task(linux);
+  // Both desktops have the same display name, but a chat handle and a
+  // provider choice are valid only on the computer that issued them.
+  Future<GroupJson> chat(ConnectTarget target, GroupJson query) =>
+      phone.task(target, {'op': 'phoneChat', 'query': query});
+  await expectLater(chat(linux, {'op': 'catalog'}), throwsA(anything));
+  for (final id in ['a', 'b']) {
+    expect(await host.command(id, 'seedChats'), isTrue);
+  }
+  expect((await phone.task(mac, {'op': 'list'}))['shareChats'], isTrue);
+  final firstPage = await chat(mac, {'op': 'catalog'});
+  expect(firstPage['total'], 48);
+  expect(firstPage['next'], 30);
+  expect(firstPage.toString(), isNot(contains('hidden-')));
+  final rest = await chat(mac, {'op': 'catalog', 'offset': firstPage['next']});
+  expect(rest['next'], isNull);
+  expect(groupRows(rest['chats']), hasLength(18));
+  final archived = groupRows(rest['chats'])
+      .singleWhere((row) => row['title'] == '电脑上的已有对话');
+  final readArchive = {'op': 'messages', 'threadId': archived['threadId']};
+  final messages = await chat(mac, readArchive);
+  expect(messages.toString(), contains('这条回复来自电脑保存的历史记录。'));
+  expect(messages.toString(), isNot(contains('hidden-')));
+  expect(
+    (await chat(mac, {
+      ...readArchive,
+      'known': messages['stamp'],
+    }))['unchanged'],
+    isTrue,
+  );
+  final older = await chat(mac, {
+    ...readArchive,
+    'before': messages['before'],
+    'known': messages['stamp'],
+  });
+  expect(older.toString(), contains('帮我列一份检查清单'));
+  await chat(pc, {'op': 'catalog', 'offset': 30});
+  await expectLater(chat(pc, readArchive), throwsA(anything));
+  final projectsOnMac = groupRows(
+    (await chat(mac, {'op': 'choices', 'kind': 'projects'}))['choices'],
+  );
+  final folder = projectsOnMac.singleWhere((row) => row['title'] == '验收清单');
+  final app = projectsOnMac.singleWhere(
+    (row) => row['title'] == 'Shared project',
+  );
+  final filteredChats = await chat(mac, {
+    'op': 'catalog',
+    'search': '电脑历史',
+    'project': app['key'],
+  });
+  expect(groupRows(filteredChats['chats']).single['title'], '电脑历史第 1 条');
+  final models = groupRows(
+    (await chat(mac, {'op': 'choices', 'kind': 'models'}))['choices'],
+  );
+  final fast = models.singleWhere((row) => row['title'] == 'fixture-fast');
+  expect(fast['provider'], 'Local text provider');
+  expect(models.toString(), isNot(contains('fixture-secret')));
+  const ask = '手机发起的对话';
+  final prompt = {
+    'op': 'prompt',
+    'ticket': firstPage['createTicket'],
+    'project': folder['key'],
+    'model': fast['key'],
+    'text': ask,
+  };
+  final created = await chat(mac, prompt);
+  expect(created['ok'], true);
+  final id = created['chat']['threadId'];
+  final pageQuery = {'op': 'messages', 'threadId': id};
+  await expectLater(chat(mac, prompt), throwsA(anything));
+  Future<GroupJson> completed([GroupJson? query]) async {
+    for (var i = 0; i < 45; i++) {
+      final page = await chat(mac, query ?? pageQuery);
+      if (page['status'] != 'running') {
+        expect(page['status'], 'completed', reason: page.toString());
+        return page;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+    }
+    throw StateError('No desktop result');
+  }
+
+  final result = await completed();
+  expect(result.toString(), contains('3 / 3 passed'));
+  expect(result['model'], 'fixture-fast');
+  expect(result['projectName'], '验收清单');
+  expect(
+    (await chat(mac, {
+      'op': 'prompt',
+      'ticket': result['ticket'],
+      'text': '上一个问题的结果呢？',
+      'threadId': id,
+    }))['ok'],
+    isTrue,
+  );
+  expect((await completed()).toString(), contains('保留在同一段对话里'));
+  final saved = await host.command('a', 'inspectWebChats');
+  expect(saved['violations'], isEmpty);
+  expect(saved['selectedModels'], ['fixture-fast', 'fixture-fast']);
+  final savedRow = groupRows(saved['deviceRows']).single;
+  expect(savedRow['turns'], 4);
+  expect(savedRow['workspaceRootName'], '验收清单');
+  expect((await host.command('b', 'inspectWebChats'))['deviceRows'], isEmpty);
+  expect((await chat(pc, {'op': 'catalog', 'search': ask}))['total'], 0);
+  expect((await chat(mac, {'op': 'catalog', 'search': ask}))['total'], 1);
+  if (exerciseWorkspace != null) {
+    await exerciseWorkspace(phone, mac, pc);
+    final b = await host.command('b', 'inspectWebChats');
+    expect(b['violations'], isEmpty);
+    final reply = groupRows(b['deviceRows']).single;
+    expect(reply['workspaceRootName'], '验收清单');
+    expect(reply['selectedModel'], 'fixture-fast');
+    expect(reply['turns'], 2);
+  }
+  // A conversation actually bound to a managed project also works with
+  // the native agent. It receives exactly the two project read tools.
+  final appQuery = {
+    'op': 'messages',
+    'threadId': groupRows(filteredChats['chats']).single['threadId'],
+  };
+  final fromProject = await chat(mac, appQuery);
+  expect(fromProject['projectName'], 'Shared project');
+  final followed = await chat(mac, {
+    'op': 'prompt',
+    'threadId': appQuery['threadId'],
+    'ticket': fromProject['ticket'],
+    'model': fast['key'],
+    'text': '只读检查当前应用项目，列出文件',
+  });
+  expect(followed['ok'], true);
+  expect(followed['chat']['threadId'], appQuery['threadId']);
+  expect((await completed(appQuery)).toString(), contains('3 / 3 passed'));
+  final appRun = await host.command('a', 'inspectWebChats');
+  expect(appRun['violations'], isEmpty);
+  expect(
+    appRun['projectTools'],
+    everyElement(unorderedEquals(['list_project_files', 'read_project_file'])),
+  );
+  expect(appRun['projectRead'], true);
+  // Bring up the existing command list after the directory reads.
   final macRow = await task(mac);
   final pcRow = await task(pc);
   final linuxRow = await task(linux);
@@ -602,6 +757,7 @@ Future<void> checkConnectHosts({
     'peerId': personal.deviceId,
     'safetyCode': personal.safetyCode,
     'project': sharedProject['project'],
+    'shareChats': true,
     'control': true,
   }, 1);
   Future<GroupJson> computer() async =>
@@ -620,6 +776,15 @@ Future<void> checkConnectHosts({
   final only = await phone.task(firstSession, {'op': 'listWithTeam'});
   expect(groupRows(only['tasks']).single['title'], 'Shared project');
   expect(only.toString(), isNot(contains('Private project')));
+  expect(only['shareChats'], true);
+  final scoped = await chat(firstSession, {'op': 'catalog'});
+  expect(scoped['createTicket'], isNull);
+  expect(groupRows(scoped['chats']).single['title'], '电脑历史第 1 条');
+  await expectLater(
+    chat(firstSession, {'op': 'choices', 'kind': 'models'}),
+    throwsA(anything),
+  );
+  await expectLater(chat(firstSession, pageQuery), throwsA(anything));
   expect(firstSession.matches(await computer()), isTrue);
   await phone.task(firstSession, {'op': 'disconnect'});
   expect((await computer())['trust'], approved);
@@ -630,6 +795,14 @@ Future<void> checkConnectHosts({
     throwsA(anything),
   );
   await phone.task(nextSession, {'op': 'list'});
+  expect((await chat(nextSession, {'op': 'catalog'}))['total'], 1);
+  await expectLater(
+    chat(nextSession, {
+      'op': 'messages',
+      'threadId': groupRows(scoped['chats']).single['threadId'],
+    }),
+    throwsA(anything),
+  );
   await phone.call('unshare', personal.input({'peerId': mac.id}));
   expect((await computer())['trust'], isNull);
   await expectLater(phone.task(nextSession, {'op': 'list'}), throwsA(anything));

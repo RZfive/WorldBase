@@ -67,6 +67,13 @@ impl Space {
             row["grant"] = grants.iter().find(pair).cloned().unwrap_or_default();
             if row["accountId"] == account {
                 row["trust"] = trusts.iter().find(pair).cloned().unwrap_or_default();
+                if row["trust"]["host"] == me && row["trust"]["phone"] == peer {
+                    row["trust"]["shareChats"] = json!(self.api.phones.shares_chats(
+                        &self.channel,
+                        &peer,
+                        &row["trust"]["version"],
+                    ));
+                }
             }
         }
         data["connected"] = json!(connected);
@@ -75,6 +82,15 @@ impl Space {
             data["activeGrant"] = self
                 .transport("lan.channel.taskAccess", json!({"op":"status"}))
                 .await?;
+            let active = data["activeGrant"].clone();
+            for row in data["devices"].as_array_mut().into_iter().flatten() {
+                if row["grant"].is_object()
+                    && row["id"] == active["peerId"]
+                    && row["grant"]["version"] == active["version"]
+                {
+                    row["grant"]["shareChats"] = json!(active["shareChats"] == true);
+                }
+            }
         }
         Ok(data)
     }
@@ -92,9 +108,15 @@ impl Space {
         // The server atomically releases a prior controller, without deleting
         // any other phone's standing approval.
         let local = async {
+            if grant["phone"] != peer || grant["host"] != self.groups.instance_id()
+                || grant["project"] != input["project"]
+                || grant["control"] != (input["control"] == true) {
+                return Err(invalid());
+            }
             self.clear_phone(peer).await?;
             self.transport("lan.channel.taskAccess", json!({
                 "op":"grant","peerId":peer,"safetyCode":code,"control":grant["control"],
+                "shareChats":input["shareChats"] == true,
                 "shareRooms":grant["shareRooms"],"shareTeam":grant["shareTeam"],
                 "project":grant["project"],"version":grant["version"],"expiresAt":grant["expiresAt"],
             })).await

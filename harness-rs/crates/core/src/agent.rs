@@ -6869,6 +6869,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_side_chat_keeps_only_the_named_read_tools_and_one_project() {
+        let (hub, provider, workspace, _) =
+            protocol_test_hub(vec![protocol_assistant("reply", vec![])]);
+        let request = |ids: serde_json::Value| -> ChatRunContext {
+            serde_json::from_value(json!({
+                "sideChatHistory": [],
+                "targetProjectId": "chosen",
+                "allowedProjectIds": ids,
+                "allowedToolNames": ["list_project_files", "read_project_file"],
+                "deniedToolNames": ["search_tools"],
+                "activeSkillContents": ["private skill"],
+                "activeSurface": {"page": "private page"},
+                "workspaceRoot": workspace,
+                "inheritedToolNames": ["write_project_file", "search_tools"],
+                "systemPromptSections": ["approved project"]
+            }))
+            .unwrap()
+        };
+        for ids in [json!([]), json!(["other"]), json!(["chosen", "other"])] {
+            let events = collect_protocol_chat(hub.clone(), "bad-scope", request(ids), None).await;
+            assert!(matches!(events.last(), Some(EventKind::Error { .. })));
+        }
+        assert!(provider.requests().is_empty());
+        run_protocol_chat_with_context(hub.clone(), "project-read", request(json!(["chosen"])))
+            .await;
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 1);
+        let first = &requests[0];
+        assert_eq!(first.system, "approved project");
+        assert_eq!(first.tools.len(), 2);
+        assert!(has_tool(first, "list_project_files"));
+        assert!(has_tool(first, "read_project_file"));
+        assert!(hub
+            .store
+            .get_conversation("project-read")
+            .unwrap()
+            .is_none());
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
     async fn side_chat_reads_host_history_and_tools_without_recording_a_conversation() {
         let (hub, provider, workspace, main_id) = protocol_test_hub(vec![
             tool_turn(
@@ -12457,16 +12499,46 @@ async fn run_chat_inner(
             )
         });
 
-    // Light apps opt into a one-shot, in-memory text task. The normal agent
-    // catalog deliberately keeps discovery available even under an allowlist.
-    // Here the host has explicitly disabled both tools and discovery.
-    let isolated_text = context.side_chat_history.is_some()
-        && context.allowed_tool_names == ["__electron_policy_denied_all_tools__"]
+    // Ordinary agents keep discovery even under an allowlist. A host-owned
+    // side chat can explicitly opt out: either text only, or read access to
+    // exactly one project. Do not inherit host overrides or ambient context.
+    let no_discovery = context.side_chat_history.is_some()
         && context
             .denied_tool_names
             .iter()
             .any(|t| t == "search_tools");
-    if isolated_text {
+    let isolated_text =
+        no_discovery && context.allowed_tool_names == ["__electron_policy_denied_all_tools__"];
+    let project_reader = no_discovery
+        && !context.allowed_tool_names.is_empty()
+        && context
+            .allowed_tool_names
+            .iter()
+            .all(|name| matches!(name.as_str(), "list_project_files" | "read_project_file"));
+    let isolated = isolated_text || project_reader;
+    if isolated {
+        let mut restricted = ChatRunContext::default();
+        if project_reader {
+            let target = context.target_project_id.filter(|id| {
+                !id.trim().is_empty()
+                    && context.allowed_project_ids.as_deref() == Some(std::slice::from_ref(id))
+            });
+            let Some(target) = target else {
+                let message = "Project access does not match the selected project";
+                publish(
+                    &hub,
+                    &channel,
+                    &stream_id,
+                    EventKind::Error {
+                        message: message.into(),
+                    },
+                )
+                .await;
+                anyhow::bail!(message);
+            };
+            restricted.target_project_id = Some(target);
+            restricted.allowed_project_ids = context.allowed_project_ids;
+        }
         context = ChatRunContext {
             side_chat_history: Some(Vec::new()),
             allowed_tool_names: context.allowed_tool_names,
@@ -12476,7 +12548,7 @@ async fn run_chat_inner(
             temperature: context.temperature,
             persistent_reasoning: Some(false),
             enable_thinking: Some(false),
-            ..Default::default()
+            ..restricted
         };
     }
     // 会话绑定 agent：persona + provider/model override
@@ -12491,7 +12563,7 @@ async fn run_chat_inner(
         .filter(|agent_id| !agent_id.is_empty())
         .map(ToOwned::to_owned)
         .or(conversation_agent_id)
-        .filter(|_| !isolated_text);
+        .filter(|_| !isolated);
     let agent = agent_id
         .as_deref()
         .and_then(|id| hub.store.get_agent(id).ok().flatten());
@@ -12514,7 +12586,7 @@ async fn run_chat_inner(
     )
     .map(str::to_owned)
     .collect();
-    let subagents_enabled = !isolated_text
+    let subagents_enabled = !isolated
         && subagent_nesting_depth < MAX_SUBAGENT_NESTING_DEPTH
         && context.subagents.unwrap_or_default().mode != SubagentMode::Off;
     if !subagents_enabled {
@@ -12655,8 +12727,9 @@ async fn run_chat_inner(
     // MCP server configuration comes from Electron, but discovery and the
     // resulting call path are native to this Rust run. Dynamic names follow
     // Electron's historic mcp__... format so saved allow lists still apply.
-    if isolated_text {
-        catalog_tools.clear();
+    if isolated {
+        catalog_tools
+            .retain(|tool| project_reader && tool_allowed_for_run(tool.name(), &tool_policy));
     } else {
         let allowed_mcp_servers = services.allowed_mcp_server_ids();
         let discovered_mcp_tools = worldbase_tools::dynamic_mcp_tools(
@@ -12698,7 +12771,7 @@ async fn run_chat_inner(
         .as_deref()
         .is_some_and(|root| !root.trim().is_empty());
 
-    let application_entries = if isolated_text {
+    let application_entries = if isolated {
         Vec::new()
     } else {
         application_catalog_entries(&hub, &caps)
@@ -12741,7 +12814,7 @@ async fn run_chat_inner(
     // Applications are looked up against the live registry during discovery.
     // A frozen copy in base_entries could revive old code after an edit or
     // removal and prevents the same run from using an app it just created.
-    let mut skills = if isolated_text {
+    let mut skills = if isolated {
         Vec::new()
     } else {
         skill_catalog_entries(&hub)
@@ -12753,7 +12826,7 @@ async fn run_chat_inner(
     let can_run_skills = base_entries
         .iter()
         .any(|entry| entry.descriptor.name == "run_skill");
-    let (mcp_skills, remote_skill_data) = if isolated_text {
+    let (mcp_skills, remote_skill_data) = if isolated {
         (Default::default(), None)
     } else {
         mcp_skills::prepare(
@@ -12776,7 +12849,7 @@ async fn run_chat_inner(
         base_entries,
         skills,
         caps.clone(),
-        Arc::new(move |name: &str| !isolated_text && tool_allowed_for_run(name, &app_policy)),
+        Arc::new(move |name: &str| !isolated && tool_allowed_for_run(name, &app_policy)),
         mcp_skills,
     );
     hub.register_run_catalog(&stream_id, &run_capability_token, catalog.clone());
@@ -12846,6 +12919,11 @@ async fn run_chat_inner(
     } else {
         tools_meta_from_snapshot(&initial_snapshot, &[])
     };
+    if project_reader {
+        // The completion signal is synthetic. Expose only the two explicit
+        // project operations to the controller's model.
+        tools_meta.retain(|tool| tool_allowed_for_run(&tool.name, &tool_policy));
+    }
     trim_workspace_tool_hints(&context, &mut tools_meta, has_skills);
     let memory_query_vector = resolve_memory_query_vector(&hub, &context).await;
     let recalled_memory =
@@ -12868,7 +12946,7 @@ async fn run_chat_inner(
             }
         }
     }
-    let mut prompt = if isolated_text {
+    let mut prompt = if isolated {
         // Keep even the host environment and normal conversation formatting
         // rules out of a generated app's task (which may require raw JSON).
         SystemPromptBuild {
@@ -13170,7 +13248,7 @@ async fn run_chat_inner(
         // directly. Either way the next request must use the new snapshot.
         catalog.refresh_from_registry();
         let turn_snapshot = catalog.snapshot();
-        if !isolated_text && (turn_snapshot.version != last_catalog_version || scene_changed) {
+        if !isolated && (turn_snapshot.version != last_catalog_version || scene_changed) {
             let mut next = tools_meta_from_snapshot(&turn_snapshot, &tools_meta);
             next.retain(|tool| tool_allowed_in_catalog(&tool.name, &tool_policy));
             trim_workspace_tool_hints(&context, &mut next, has_skills);

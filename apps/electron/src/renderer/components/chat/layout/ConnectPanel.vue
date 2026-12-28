@@ -42,6 +42,7 @@ const visibleLink = computed(() => {
 const code = ref('')
 const audience = ref('')
 const project = ref('')
+const shareChats = ref(true)
 const now = ref(Math.floor(Date.now() / 1000))
 const devices = computed(() => (directory.value?.devices || []).filter(d => d.id !== binding.value?.device.id))
 function displayName (peer: Device) {
@@ -89,6 +90,7 @@ watch(() => binding.value?.spaceId, (id, previous) => {
   link.value = undefined
   showDetails.value = sharingOpen.value = false
   code.value = project.value = audience.value = ''
+  shareChats.value = true
   projects.value = []
   problem.value = notice.value = ''
   if (previous) tab.value = 'devices'
@@ -152,7 +154,9 @@ function accessSummary (peer: Directory['devices'][number]) {
   const projectName = projects.value.find(p => p.project === scope.project)?.title
   return [
     peer.trust && t('connect.trusted'),
-    t(scope.shareTeam ? 'onlineGroups.teamControl' : scope.control ? 'onlineGroups.taskControl' : 'onlineGroups.taskRead'),
+    scope.shareChats
+      ? t(scope.shareTeam ? 'connect.phoneTeam' : scope.control ? 'connect.phoneSend' : 'connect.phoneRead')
+      : t(scope.shareTeam ? 'onlineGroups.teamControl' : scope.control ? 'onlineGroups.taskControl' : 'onlineGroups.taskRead'),
     projectName || (scope.project ? scope.project.slice(-6) : t('connect.allTasks')),
     scope.shareRooms && t('connect.trustedRooms'),
     active && peer.grant && t('connect.expires', { time: time(peer.grant.expiresAt) })
@@ -160,7 +164,8 @@ function accessSummary (peer: Directory['devices'][number]) {
 }
 function manage (op: 'grant' | 'trustPhone' | 'revoke' | 'unshare', device: Device) {
   void run(async () => {
-    await api.connect({ op, spaceId: binding.value!.spaceId, peerId: device.id, safetyCode: device.safetyCode, project: project.value || null })
+    await api.connect({ op, spaceId: binding.value!.spaceId, peerId: device.id, safetyCode: device.safetyCode,
+      project: project.value || null, ...((op === 'grant' || op === 'trustPhone') ? { shareChats: shareChats.value } : {}) })
     await refresh()
   })
 }
@@ -293,6 +298,10 @@ onBeforeUnmount(() => { mounted = false; revision++; clearInterval(tick); remove
           <section class="card device-list">
             <div class="line device-heading">
               <h3>{{ t('connect.devices') }}</h3>
+              <label v-if="devices.some(d => d.kind === 'mobile')" class="line access-scope">
+                <input v-model="shareChats" type="checkbox" />
+                {{ t('connect.shareChats') }}
+              </label>
               <label v-if="devices.some(d => d.kind === 'mobile')" class="line access-scope">{{ t('connect.scopeLabel') }}
                 <UiNativeSelect v-model="project">
                   <option value="">{{ t('connect.allTasks') }}</option>

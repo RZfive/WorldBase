@@ -12,7 +12,7 @@ pub const HOST_WEB_CHAT: &str = "taskLink.webChat";
 #[cfg(test)]
 mod tests;
 
-fn handle(key: &hmac::Key, value: Value) -> String {
+pub(super) fn handle(key: &hmac::Key, value: Value) -> String {
     let tag = hmac::sign(key, value.to_string().as_bytes());
     Uuid::from_slice(&tag.as_ref()[..16])
         .expect("SHA-256 tag")

@@ -3,7 +3,8 @@ import type { ChatMessage, Conversation, ConversationListEntry } from './chat-hi
 // Internal worker-to-main data. Local ids, provider selection and update
 // guards never form part of the encrypted answer sent to the browser.
 export type Text = { role: 'assistant' | 'user', text: string }
-export type WebHistory = Pick<Conversation, 'id' | 'title' | 'updatedAt' | 'providerId' | 'selectedModel'> & {
+export type WebHistory = Pick<Conversation, 'id' | 'title' | 'updatedAt' | 'providerId' | 'selectedModel'
+  | 'projectId' | 'targetProjectId' | 'workspaceRootPath' | 'workspaceRootName'> & {
   count: number
   lastId?: string
   outcome?: ChatMessage['webReplyStatus']
@@ -44,6 +45,8 @@ export function projectHistory (row: Conversation): WebHistory {
   return {
     id: row.id, title: row.title, updatedAt: row.updatedAt,
     providerId: row.providerId, selectedModel: row.selectedModel,
+    projectId: row.projectId, targetProjectId: row.targetProjectId,
+    workspaceRootPath: row.workspaceRootPath, workspaceRootName: row.workspaceRootName,
     count: row.messages.length, lastId: last?.id,
     outcome: last?.webReplyStatus === 'failed' || last?.webReplyStatus === 'stopped' ? last.webReplyStatus : undefined,
     messages: visible(row.messages)

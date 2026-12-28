@@ -404,7 +404,7 @@ export class ChatHistoryStorage {
       if (this.webRead?.stamp === stamp) return this.webRead.snapshot
       const row = this.get(id)
       if (!row || row.id !== id || !Array.isArray(row.messages) || !eligible(row)) return null
-      const snapshot = projectHistory(row)
+      const snapshot = projectHistory({ ...row, ...resolveWorkspaceRoot(row) })
       // Keep only one recent text projection. A new file, metadata change
       // or delete is checked before every read, including same-size edits.
       clearTimeout(this.webRead?.timer)
@@ -482,7 +482,7 @@ export class ChatHistoryStorage {
    * browser reply must not undo a local edit, undo a delete, or replace
    * attachments and workspace metadata with its text-only projection.
    */
-  appendIfCurrent (id: string, updatedAt: string, count: number, lastId: string | undefined, messages: ChatMessage[], outcome?: ChatMessage['webReplyStatus']): ConversationListEntry | null {
+  appendIfCurrent (id: string, updatedAt: string, count: number, lastId: string | undefined, messages: ChatMessage[], outcome?: ChatMessage['webReplyStatus'], selection?: { providerId: string, selectedModel: string }): ConversationListEntry | null {
     const current = this.get(id)
     if (!current || current.id !== id || current.groupId || current.channelBindingId ||
         current.updatedAt !== updatedAt || current.messages.length !== count ||
@@ -490,10 +490,12 @@ export class ChatHistoryStorage {
     current.messages.push(...messages)
     const last = current.messages.at(-1)
     if (outcome && last) last.webReplyStatus = outcome
-    return this.save(current)
+    // Apply a confirmed phone model change in the same serialized write as
+    // its prompt. A newer desktop selection will have failed the guard above.
+    return this.save(current, selection)
   }
 
-  save (conversation: Conversation): ConversationListEntry {
+  save (conversation: Conversation, selection?: { providerId: string, selectedModel: string }): ConversationListEntry {
     // The last desktop write may have been queued *before* the worker
     // imported a newer CLI turn. Preserve that turn under the same sibling
     // id we would have chosen if the two writes arrived in reverse order.
@@ -516,6 +518,10 @@ export class ChatHistoryStorage {
       }
     }
     this.applyMetadata(conversation, this.readMetadata(conversation.id))
+    if (selection) {
+      conversation.providerId = selection.providerId
+      conversation.selectedModel = selection.selectedModel
+    }
     conversation.updatedAt = new Date().toISOString()
     const summary = this.summary(conversation)
     if (!summary.workspaceRootPath) {

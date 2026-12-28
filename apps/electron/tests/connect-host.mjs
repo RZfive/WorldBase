@@ -107,6 +107,7 @@ async function start (id) {
     onPermissionRequest: () => false,
     onHostRequest: async request => {
       const { requestKind, payload } = request
+      if (requestKind === 'taskLink.deviceChat' && host.webChats) return host.webChats.deviceRequest(request)
       if (requestKind === 'taskLink.webChat' && site && host.webChats) return host.webChats.request(request)
       if (requestKind === 'taskLink.list') return desktopTaskRows(sources)
       if (requestKind === 'taskLink.command') return controlDesktopBot(sources, payload)
@@ -162,8 +163,14 @@ try {
         write({ result: true })
         continue
       }
-      if (site && input.op === 'inspectWebChats') { write({ result: host.webChats.inspect() }); continue }
-      if (site && ['beginDesktopChat', 'finishDesktopChat', 'addDesktopChat'].includes(input.op)) {
+      if (input.op === 'seedChats') {
+        const { webChatFixture } = await import('./web-chat-fixture.mjs')
+        host.webChats ??= await webChatFixture(host.client, path.join(root, id, 'web-chats'))
+        write({ result: await host.webChats.seedChats() })
+        continue
+      }
+      if (input.op === 'inspectWebChats') { write({ result: host.webChats.inspect() }); continue }
+      if (['beginDesktopChat', 'finishDesktopChat', 'addDesktopChat'].includes(input.op)) {
         write({ result: await host.webChats[input.op](input.name) })
         continue
       }

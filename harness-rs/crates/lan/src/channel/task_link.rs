@@ -15,7 +15,9 @@ use uuid::Uuid;
 
 use super::{util, Channel, LanError, PeerChannel, PeerLink, PeerRequest, PeerResponse};
 use crate::bridge::HostBridge;
+mod device_chats;
 mod web_chats;
+pub use device_chats::HOST_DEVICE_CHAT;
 pub use web_chats::HOST_WEB_CHAT;
 
 pub(super) const PATH: &str = "/api/online-groups/task-link/v1";
@@ -142,6 +144,10 @@ struct Row {
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
     control: bool,
+    // None is a pre-chat desktop or a non-account channel. False is an
+    // up-to-date desktop with a task-only consent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    share_chats: Option<bool>,
     #[serde(default)]
     share_rooms: bool,
     #[serde(default)]
@@ -219,6 +225,7 @@ struct Target {
 
 struct Grant {
     generation: Uuid,
+    chats: Option<Arc<device_chats::Session>>,
     project: Option<String>,
     id: String,
     name: String,
@@ -249,6 +256,7 @@ impl Grant {
     }
     fn info(&self) -> Value {
         json!({"peerId":self.id,"name":self.name,"safetyCode":self.code,
+            "shareChats":self.chats.is_some(),
             "version":self.generation,"project":self.project,
             "control":self.control,"shareRooms":self.rooms.is_some(),"shareTeam":self.share_team,"remainingSeconds":self.remaining()})
     }
@@ -258,6 +266,9 @@ impl Grant {
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Query {
     List,
+    PhoneChat {
+        query: device_chats::Query,
+    },
     // Legacy task monitors do not know how to render full disclosures.
     // Only a newer phone that explicitly requests them can receive them.
     ListWithTeam {
@@ -407,6 +418,8 @@ impl TaskLink {
                 };
                 let grant = Grant {
                     generation,
+                    chats: (self.authority.is_some() && params["shareChats"] == true)
+                        .then(|| Arc::new(device_chats::Session::new())),
                     project,
                     id: id.into(),
                     name: clean(&peer.peer.display_name),
@@ -553,6 +566,34 @@ impl TaskLink {
         let valid = |g: &Grant| g.generation == generation && g.remaining() > 0;
         match op {
             Query::Disconnect | Query::Receipt { .. } => unreachable!(),
+            Query::PhoneChat { query } => {
+                let (chats, control, scope) = {
+                    let slot = util::lock(&self.grant);
+                    let Some(g) = slot.as_ref().filter(|g| valid(g)) else {
+                        return failure(403);
+                    };
+                    let Some(chats) = g.chats.clone().filter(|_| self.authority.is_some()) else {
+                        return failure(403);
+                    };
+                    (chats, g.control, g.project.clone())
+                };
+                let live = || {
+                    util::lock(&self.grant).as_ref().is_some_and(|g| {
+                        valid(g) && g.chats.as_ref().is_some_and(|c| Arc::ptr_eq(c, &chats))
+                    })
+                };
+                let result = chats
+                    .answer(self, query, control, scope.as_deref(), &live)
+                    .await;
+                if !live() {
+                    return failure(403);
+                }
+                match result {
+                    Ok(body) if body.to_string().len() <= device_chats::MAX_REPLY => ok(body),
+                    Ok(_) => failure(503),
+                    Err(code) => failure(code),
+                }
+            }
             Query::Rooms => {
                 if !util::lock(&self.grant)
                     .as_ref()
@@ -680,9 +721,10 @@ impl TaskLink {
                     row.actions.retain(|&a| g.control && row.kind.allows(a));
                     // Separate from tickets: stable across list refreshes,
                     // scoped to one tab, and never inserted into a grant map.
-                    let thread_id = self.browser_threads.as_ref().map(|key| {
-                        web_chats::task_handle(key, row.kind, &row.id)
-                    });
+                    let thread_id = self
+                        .browser_threads
+                        .as_ref()
+                        .map(|key| web_chats::task_handle(key, row.kind, &row.id));
                     let ticket = if row.actions.is_empty() {
                         None
                     } else {
@@ -713,6 +755,7 @@ impl TaskLink {
                 }
                 ok(json!(Snapshot {
                     control: g.control,
+                    share_chats: self.authority.as_ref().map(|_| g.chats.is_some()),
                     share_rooms: g.rooms.is_some(),
                     share_team: g.control && g.share_team,
                     remaining_seconds: g.remaining(),
@@ -815,6 +858,7 @@ impl BrowserTasks {
         ));
         *util::lock(&tasks.grant) = Some(Grant {
             generation: id,
+            chats: None,
             project: None,
             id: id.to_string(),
             name: "WorldBase Web".into(),
@@ -837,6 +881,9 @@ impl BrowserTasks {
     /// This is not part of the phone or task-link permission set.
     pub fn with_conversations(mut self) -> Self {
         self.chats = Some(web_chats::Chats::default());
+        if let Some(grant) = util::lock(&self.tasks.grant).as_mut() {
+            grant.chats = Some(Arc::new(device_chats::Session::new()));
+        }
         self
     }
     pub fn revoke(&self) {
@@ -863,7 +910,47 @@ impl BrowserTasks {
     }
     pub async fn answer(&self, body: Value) -> Value {
         if let Some(chats) = &self.chats {
-            if matches!(body["op"].as_str(), Some("conversations" | "messages" | "prompt")) {
+            if body["op"] == "workspace" {
+                let Ok(envelope) = serde_json::from_value::<device_chats::Envelope>(body) else {
+                    return json!({"status":400});
+                };
+                if envelope.op != "workspace" {
+                    return json!({"status":400});
+                }
+                let Ok(_guard) = self.tasks.busy.try_lock() else {
+                    return json!({"status":409});
+                };
+                let session = util::lock(&self.tasks.grant)
+                    .as_ref()
+                    .filter(|g| g.control && g.remaining() > 0)
+                    .and_then(|g| g.chats.clone());
+                let Some(session) = session else {
+                    return json!({"status":403});
+                };
+                let live = || {
+                    util::lock(&self.tasks.grant).as_ref().is_some_and(|g| {
+                        g.remaining() > 0
+                            && g.chats.as_ref().is_some_and(|c| Arc::ptr_eq(c, &session))
+                    })
+                };
+                let reply = session
+                    .answer(&self.tasks, envelope.query, true, None, &live)
+                    .await;
+                if !live() {
+                    return json!({"status":403});
+                }
+                return match reply {
+                    Ok(data) if data.to_string().len() <= device_chats::MAX_REPLY => {
+                        json!({"status":200,"result":data})
+                    }
+                    Ok(_) => json!({"status":503}),
+                    Err(status) => json!({"status":status}),
+                };
+            }
+            if matches!(
+                body["op"].as_str(),
+                Some("conversations" | "messages" | "prompt")
+            ) {
                 return chats.answer(&self.tasks, body).await;
             }
         }
@@ -883,6 +970,7 @@ impl BrowserTasks {
         let mut reply = self.tasks.answer(request).await;
         if self.chats.is_some() && reply.status == 200 && reply.body["tasks"].is_array() {
             reply.body["conversations"] = Value::Bool(true);
+            reply.body["workspace"] = Value::Bool(true);
         }
         if let Some(tasks) = reply.body["tasks"].as_array_mut() {
             // Only actionable task types are visible. Cap the projection so a
@@ -953,9 +1041,20 @@ pub async fn request(channel: &dyn PeerChannel, input: &Value) -> Result<Value, 
         .filter(|s| !s.is_empty())
         .ok_or(invalid)?;
     let op = serde_json::from_value::<Query>(input["request"].clone()).map_err(|_| invalid)?;
+    if let Query::PhoneChat { query } = &op {
+        if !channel.is_connect() || !query.valid() {
+            return Err(invalid);
+        }
+    }
     let room_read = matches!(op, Query::Rooms | Query::Room { .. });
     let list = matches!(op, Query::List | Query::ListWithTeam { .. });
-    let offline = if room_read || list {
+    let offline = if let Query::PhoneChat { query } = &op {
+        if query.writes() {
+            "未收到电脑回执，请先刷新对话核实结果，避免重复发送。"
+        } else {
+            "暂时无法读取电脑对话，请检查电脑是否在线。"
+        }
+    } else if room_read || list {
         "电脑暂时无法连接，请检查两端的中继。"
     } else {
         "未收到回执，请先在电脑上核实结果。"
@@ -994,6 +1093,16 @@ pub async fn request(channel: &dyn PeerChannel, input: &Value) -> Result<Value, 
         return Err(denied);
     }
     match reply.status {
+        200 if matches!(op, Query::PhoneChat { .. }) => {
+            if reply.body.to_string().len() > device_chats::MAX_REPLY || !reply.body.is_object() {
+                return Err(invalid);
+            }
+            Ok(reply.body)
+        }
+        409 if matches!(op, Query::PhoneChat { .. }) => Err("对话或选项已变更，请刷新后再试。"),
+        400 | 404 if matches!(op, Query::PhoneChat { .. }) => {
+            Err("当前电脑不支持手机对话，请更新电脑端。")
+        }
         200 if matches!(op, Query::Receipt { .. }) && channel.is_connect() => {
             let status = reply.body["status"]
                 .as_str()
@@ -1073,6 +1182,7 @@ mod tests {
         let link = TaskLink::new(host);
         *util::lock(&link.grant) = Some(Grant {
             generation: Uuid::new_v4(),
+            chats: None,
             project: None,
             id: "phone".into(),
             name: "mobile".into(),
