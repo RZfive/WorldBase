@@ -31,6 +31,7 @@
 - 四端安装包随 GitHub Release 提供。Admin 同时接收三个桌面安装包和三个已验签热更新包。Android APK 只在 GitHub 分发，热更新包只发往 Admin。
 - 缺文档、版本不符、字段为空或遗留模板占位符都会在打包前失败。修正文档并提交后，用新的版本标签发布。只重跑原工作流仍会读取原提交。
 - 网络中断时重跑失败的任务。GitHub 会复用校验通过的附件，Admin 会复用同次运行已传完的文件。草稿内容或文件冲突时先核对原草稿和提交，工作流不会覆盖已发布版本。
+- 若旧版工作流的 `gh release create` 返回 403，先核对标签提交和发布作业的 `contents: write`。构建期间默认分支的工作流有改动时，显式传 `--target` 可能触发 [GitHub 的额外权限检查](https://docs.github.com/en/rest/releases/releases#create-a-release)。新版仅使用已存在的标签，并在操作附件前重新校验提交。恢复旧任务时，可在该标签的检出目录运行 `node scripts/release-notes.mjs vX.Y.Z`，将首行去掉 `# ` 作为标题，其余作为正文。在 GitHub 选择原标签保存草稿，核对提交后选择 **Re-run failed jobs**。待 Admin 复核附件后再公开。
 - 如果 Admin 报 GitHub 校验失败，官网和客户端尚未发布。核对令牌、标签、草稿和附件后重新确认。如果已出现「GitHub 待同步」，点击「重试同步 GitHub」即可，无需重打标签或再发一次客户端。
 - 首次启用先完成[服务端配置](../development/desktop-hot-update-design.md#46-actions-上传admin-确认发布)。未配置 Admin 同步的仓库仍可在 GitHub 手动公开双语草稿。
 

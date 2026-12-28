@@ -58,7 +58,7 @@ export async function prepareGithubDraft (env, root, run = gh, project) {
   const { title, body } = await readReleaseNotes(tag, project)
   const files = await collectInstallers(root)
   const repo = 'repos/{owner}/{repo}'
-  const head = checkReleaseTag(tag, env.GITHUB_SHA, run)
+  checkReleaseTag(tag, env.GITHUB_SHA, run)
 
   const view = () => JSON.parse(run(['release', 'view', tag, '--json', 'databaseId,isDraft,isPrerelease,name,body,tagName']))
   let release
@@ -66,7 +66,9 @@ export async function prepareGithubDraft (env, root, run = gh, project) {
     release = view()
   } catch (error) {
     if (!/release not found/i.test(error.stderr ?? '')) throw error
-    run(['release', 'create', tag, '--draft', '--verify-tag', '--target', head, '--title', title, '--notes-file', '-'], body)
+    // The push already created the tag. --target is for creating a new ref and
+    // can require workflow write access if main changed while CI was building.
+    run(['release', 'create', tag, '--draft', '--verify-tag', '--title', title, '--notes-file', '-'], body)
     release = view()
   }
   const releaseId = release.databaseId
@@ -76,6 +78,8 @@ export async function prepareGithubDraft (env, root, run = gh, project) {
   if (release.name !== title || release.body?.replace(/\r\n/g, '\n').trim() !== body) {
     throw new Error(`Draft differs from docs/releases/${tag}.md. Check the existing draft before retrying.`)
   }
+  // Recheck the exact ref after resolving the draft, before touching any assets.
+  checkReleaseTag(tag, env.GITHUB_SHA, run)
 
   // Resume interrupted uploads. Do not overwrite a reviewed build on rerun.
   const expected = new Map(files.map(file => [file.ext, file]))

@@ -61,10 +61,12 @@ function fixture (t) {
     remote.writes.push(verb)
     if (verb === 'create') {
       assert.ok(rest.includes('--draft') && rest.includes('--verify-tag'))
+      assert.ok(!rest.some(arg => arg === '--target' || arg.startsWith('--target=')))
       assert.equal(rest[rest.indexOf('--title') + 1], title)
       assert.equal(rest[rest.indexOf('--notes-file') + 1], '-')
       assert.equal(input, body)
       remote.draft = { ...draft, body: input.replaceAll('\n', '\r\n') + '\r\n' }
+      if (remote.moveDuringCreate) remote.head = 'b'.repeat(40)
       return
     }
     assert.equal(verb, 'upload')
@@ -86,6 +88,14 @@ test('creates a bilingual draft via stdin, uploads only four installers and repo
   assert.deepEqual(remote.writes, ['create', 'upload'])
   assert.deepEqual(remote.paths, files)
   assert.equal(readFileSync(output, 'utf8'), `release_id=42\napk_sha256=${apkSha256}\n`)
+})
+
+test('a tag moved during draft creation cannot receive assets or an Admin handoff', async t => {
+  const { prepare, remote, output } = fixture(t)
+  remote.moveDuringCreate = true
+  await assert.rejects(prepare(), /moved/)
+  assert.deepEqual(remote.writes, ['create'])
+  assert.equal(existsSync(output), false)
 })
 
 test('reruns upload only missing installers and leave a complete draft untouched', async t => {
