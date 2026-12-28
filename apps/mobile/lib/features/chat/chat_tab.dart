@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../core/display_preferences.dart';
 import '../../core/glass.dart';
 import '../../core/ios_ui.dart';
 import '../../core/markdown_renderer.dart';
@@ -1354,11 +1355,16 @@ class _DawnBubble extends StatelessWidget {
                   !text.contains(RegExp(r'(^#|\*\*|\n|\x60|\]\()')))
                 Text(
                   text,
-                  style: TextStyle(color: p.ink, fontSize: 16, height: 1.45),
+                  style: TextStyle(
+                    color: p.ink,
+                    fontSize: ChatFontSize.of(context),
+                    height: 1.45,
+                  ),
                 )
               else if (text.isNotEmpty)
                 MarkdownMessage(
                   data: text,
+                  bodyFontSize: ChatFontSize.of(context),
                   isUser: false,
                   isStreaming: isStreaming,
                 ),

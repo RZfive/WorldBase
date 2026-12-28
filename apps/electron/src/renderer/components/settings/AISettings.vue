@@ -8,6 +8,7 @@ import { providePageInteraction } from '../ui/page-interaction'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLocalStorage, useResizeObserver } from '@vueuse/core'
 import SettingsNavigation from './SettingsNavigation.vue'
+import ConnectPanel from '../chat/layout/ConnectPanel.vue'
 import { settingsDestination, settingsPages, type CategoryId, type GeneralSectionId, type SettingsDestination } from './settings-navigation'
 import { appUpdateState } from '../../utils/app-update-state'
 import SkillManager from './SkillManager.vue'
@@ -28,6 +29,7 @@ import UsagePanel from './UsagePanel.vue'
 const props = withDefaults(defineProps<{
   /** Category to open on mount / when it changes; unknown ids are ignored. */
   initialCategory?: string | null
+  visit?: number
   /** Provider template id to open straight into "use this template". */
   providerTemplate?: string | null
   reviewProviderId?: string
@@ -60,6 +62,7 @@ const menuOpen = ref(false)
 const pageInteractive = providePageInteraction(() => props.interactive !== false)
 watch(pageInteractive, interactive => { if (!interactive) menuOpen.value = false })
 const activeCategoryId = ref<CategoryId>('general')
+const accountTab = ref<'devices' | 'models' | 'groups' | 'preferences' | 'vault'>('devices')
 const generalSection = ref<GeneralSectionId>('appearance')
 const current = computed(() => ({ id: activeCategoryId.value, section: generalSection.value }))
 const activePage = computed(() => settingsPages.find(page => page.id === activeCategoryId.value)!)
@@ -73,18 +76,19 @@ const editorSection = computed(() => {
   }
 })
 
-function navigate ({ id, section }: SettingsDestination, fromSearch = false) {
+function navigate ({ id, section, accountTab: tab }: SettingsDestination, fromSearch = false) {
   if (id !== activeCategoryId.value && (editor.value?.canLeave() === false || providers.value?.canLeave() === false || mcp.value?.canLeave() === false || memory.value?.canLeave() === false)) return
   if (id !== 'skills') initialSkillId.value = ''
   if (id !== 'mcp') initialServerId.value = ''
   activeCategoryId.value = id
+  if (id === 'connect') accountTab.value = tab || 'devices'
   if (section) generalSection.value = section
   menuOpen.value = false
   nav.value?.revealCurrent()
   if (fromSearch && !compact.value) void nextTick(() => content.value?.focus({ preventScroll: true }))
 }
 
-watch(() => props.initialCategory, category => {
+watch([() => props.initialCategory, () => props.visit], ([category]) => {
   const target = category && settingsDestination(category)
   if (target) navigate(target)
 }, { immediate: true })
@@ -142,6 +146,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
     <div ref="content" class="cat-content" role="region" tabindex="-1" :aria-label="$t(activePage.label)" :data-page="activeCategoryId">
       <GeneralSettingsPanel v-if="activeCategoryId === 'general'" :section="generalSection"
         @section-change="generalSection = $event" @open-web-link="emit('openWebLink', $event)" />
+      <ConnectPanel v-else-if="activeCategoryId === 'connect' && pageInteractive" standalone v-model:tab="accountTab" />
       <ProviderPanel
         v-else-if="activeCategoryId === 'providers'"
         ref="providers"

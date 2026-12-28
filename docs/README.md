@@ -11,6 +11,7 @@
 | 创建和调用轻应用 | [轻应用指南](guides/ai-native-lightapps.md) · [拍摄日程示例](examples/shoot-days.wbapp.json) |
 | 处理文档、编辑选区 | [文档工作区](guides/office-workbench-iteration.md) · [草稿架构](architecture/document-edit-draft-architecture.md) |
 | 邀请同事和 Agent | [在线群组](guides/lan-online-groups.md) · [分级协作与本机 CLI](agents/agent-swarm-workspace.md) |
+| 管理多台电脑、账号群与跨设备同步 | [账号与设备](guides/worldbase-connect.md) · [联调与上线](development/worldbase-connect.md) · [P1 验收记录](development/worldbase-connect-production.md) |
 | 用手机连接电脑 | [移动工作台](mobile/mobile-workbench-plan.md) · [外网连接方案](mobile/mobile-remote-connectivity-plan.md) · [移动端构建](../apps/mobile/README.md) |
 | 设置电脑操作权限 | [macOS 辅助功能与屏幕录制](guides/macos-computer-use-permissions.md) |
 

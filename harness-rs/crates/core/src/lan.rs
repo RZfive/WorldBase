@@ -303,6 +303,7 @@ fn kind(value: &Value) -> &'static str {
 #[derive(Clone)]
 struct Opened {
     service: OnlineGroups,
+    connect: Arc<worldbase_online_groups::connect::Connect>,
     data_dir: PathBuf,
 }
 
@@ -505,6 +506,14 @@ impl Lan {
         }
         if let Some(name) = method.strip_prefix("onlineGroups.") {
             return match name {
+                "connect" => {
+                    let opened = self.opened().await.ok_or_else(not_started)?;
+                    let input = params
+                        .get(0)
+                        .cloned()
+                        .ok_or_else(|| ErrorObject::invalid_params("连接参数无效"))?;
+                    opened.connect.call(input).await.map_err(group_error)
+                }
                 "start" => {
                     let started = self.start(params).await?;
                     // From here on discovery is started again whenever it
@@ -574,6 +583,11 @@ impl Lan {
             .await;
 
         groups.start();
+        if let Some(opened) = self.opened().await {
+            if let Err(problem) = opened.connect.restore().await {
+                tracing::warn!(code=%problem.code,"account profiles could not be restored");
+            }
+        }
 
         Ok(json!({
             "instanceId": groups.instance_id(),
@@ -601,6 +615,7 @@ impl Lan {
         self.stop_keeper();
         if let Some(opened) = self.opened().await {
             opened.service.stop();
+            opened.connect.shutdown().await;
         }
         let channel = self.channel.stop().await;
         let interface = self.interface.stop().await;
@@ -626,6 +641,7 @@ impl Lan {
         }
         if let Some(previous) = slot.take() {
             previous.service.stop();
+            previous.connect.shutdown().await;
         }
         let service = OnlineGroups::open(OpenOptions {
             data_dir: data_dir.to_path_buf(),
@@ -637,6 +653,11 @@ impl Lan {
         service.attach_channel(self.channel.clone());
         let opened = Opened {
             service: service.clone(),
+            connect: Arc::new(worldbase_online_groups::connect::Connect::new(
+                data_dir,
+                self.host.clone(),
+                true,
+            )),
             data_dir: data_dir.to_path_buf(),
         };
         *slot = Some(opened.clone());
@@ -818,6 +839,9 @@ impl HostBridge for LanHost {
         });
         // What the online groups say this instance is may have changed with
         // whatever this is about.
+        if event == "connect.changed" {
+            return;
+        }
         let lan = Arc::clone(&hub.lan);
         tokio::spawn(async move { lan.publish(Publish::Current).await });
     }

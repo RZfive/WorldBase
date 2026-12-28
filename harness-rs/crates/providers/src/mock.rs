@@ -42,9 +42,17 @@ impl MockProvider {
     }
 
     fn default_turn(&self, messages: &[LlmMessage], tools: &[LlmTool]) -> MockTurn {
-        let last_user = messages.iter().rev().find(|m| m.role == LlmRole::User);
+        let mut users = messages.iter().rev().filter(|m| m.role == LlmRole::User);
+        let last_user = users.next();
+        // A denial may append recovery advice after the result. Keep the
+        // result as the demo's final status, without echoing the advice or
+        // triggering a second attempt.
+        let result = match last_user {
+            Some(m) if m.text_view().starts_with("[TOOL_LOOP_NUDGE]\n") => users.next(),
+            _ => last_user,
+        };
         if let Some(ContentBlock::ToolResult { is_error, .. }) =
-            last_user.and_then(|m| m.content.first())
+            result.and_then(|m| m.content.first())
         {
             let summary = if *is_error {
                 "未创建演示小工具。"

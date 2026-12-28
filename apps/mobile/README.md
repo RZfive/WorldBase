@@ -7,7 +7,8 @@
 - 在「工具库」写下用途，点「发送给 AI」启动单独的本机对话。也可以从助手回复的「… → 做成小工具」带入内容，编辑后再发送。使用支持工具调用的模型，按当前权限设置确认创建。成功后点「打开小工具」，或在「我的小工具」里再次打开。长按可删除。
 - 工具库不预装表单。原有清单、记账和分账数据可在「旧版小工具记录」中查看和复制。手动添加的网页单独列出。
 - 从「我的对话 → 群聊」或「协作 → 群聊」收发群消息。「任务」查看本机执行记录、定时任务和绘图队列。电脑群聊记录从群聊页查看，需电脑另行授权。
-- [手机在外网连接电脑的规划](../../docs/mobile/mobile-remote-connectivity-plan.md)说明如何沿用中继、配对设备和逐步开放项目访问。
+- 在「协作」或「设置 → 账号与主机」点「连接电脑」。浏览器验证后，手机会自动绑定并列出同一账号的电脑。使用「添加账号」管理其他账号的主机和群聊。操作权限由电脑单独批准。
+- 本机新保存的个人 API Key 会加密存储。旧版数据在重新保存供应商配置时转换。可选的云端备份使用后量子加密，在另一台可信设备上用独立恢复码解锁并导入。详见[用户指南](../../docs/guides/worldbase-connect.md)和[联调与上线](../../docs/development/worldbase-connect.md)。
 
 ## 开发原则
 
@@ -56,3 +57,21 @@ pnpm test:flutter
 ```sh
 cargo test --manifest-path harness-rs/Cargo.toml -p worldbase-mobile-ffi --lib
 ```
+
+### Connect 账号与跨设备测试
+
+按[本地验收步骤](../../docs/development/worldbase-connect.md#本地联调)启动临时 Worker 并构建调试版桌面 app-server。普通工作站测试设置 `WORLDBASE_CONNECT_ORIGIN=http://127.0.0.1:18791` 后可运行 `flutter test test/connect_ffi_test.dart`。集成测试需使用专用模拟器和指向回环服务的 Rust 库，客户端启动后会先核对地址。禁止打包测试库用于真实分发。
+
+- iOS 模拟器在运行 Flutter 构建命令前设置 `WORLDBASE_CONNECT_ORIGIN=http://127.0.0.1:18791`，使用 Debug。恢复普通应用时清除变量，重新构建 `lib/main.dart`。
+- Android 脚本默认使用 release 配置。仅做本地测试时，在仓库根目录运行下面的命令，为账号模块开启调试检查并复制测试库。请先保存原有的应用库，验证完成后还原，或按本文「运行」部分重新编译并复制正式库。
+
+```sh
+WORLDBASE_CONNECT_ORIGIN=http://127.0.0.1:18791 \
+  bash scripts/build_rust_android.sh --locked \
+  --config 'profile.release.package.worldbase-online-groups.debug-assertions=true'
+mkdir -p apps/mobile/android/app/src/main/jniLibs/arm64-v8a
+cp harness-rs/target/aarch64-linux-android/release/libworldbase_mobile_ffi.so \
+   apps/mobile/android/app/src/main/jniLibs/arm64-v8a/
+```
+
+`integration_test/connect_e2e.dart` 覆盖手机 UI、双账号、网站批准、群消息和后量子备份恢复。`integration_test/connect_hosts.dart` 用一次性本机夹具复用工作站端相同的四主机权限和密钥互通断言。运行完请重新构建普通安装包。

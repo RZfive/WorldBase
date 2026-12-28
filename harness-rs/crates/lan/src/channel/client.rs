@@ -270,7 +270,7 @@ pub struct PeerClient {
     /// connection, made the first time one asks for that. A client's time for
     /// connecting is settled when it is made, and [`connect_time`] is settled
     /// per request.
-    http: Mutex<HashMap<Duration, Client>>,
+    http: Mutex<HashMap<(Duration, bool), Client>>,
     last_refusal: Arc<Mutex<Option<(Instant, Fault)>>>,
     /// How many bytes of answers were read off connections, whole. The tests
     /// look at it to see that an answer is let go of where it passes the limit.
@@ -311,9 +311,9 @@ impl PeerClient {
     /// The client for requests whose connection may take `connect_timeout`.
     /// Made on the first request that allows that, and the same one for every
     /// later request that does, with the connections it keeps.
-    fn http(&self, connect_timeout: Duration) -> anyhow::Result<Client> {
+    fn http(&self, connect_timeout: Duration, account_relay: bool) -> anyhow::Result<Client> {
         let mut clients = util::lock(&self.http);
-        if let Some(client) = clients.get(&connect_timeout) {
+        if let Some(client) = clients.get(&(connect_timeout, account_relay)) {
             return Ok(client.clone());
         }
         let client = Client::builder()
@@ -325,10 +325,17 @@ impl PeerClient {
             .http1_only()
             .https_only(true)
             .connect_timeout(connect_timeout)
-            .pool_idle_timeout(IDLE_TIMEOUT)
+            // Retire pooled relay sockets before an idle shard can lose
+            // ephemeral stream state. LAN clients keep their usual timeout.
+            .pool_idle_timeout(if account_relay {
+                // The idle reaper itself can run one interval late.
+                Duration::from_secs(4)
+            } else {
+                IDLE_TIMEOUT
+            })
             .tcp_nodelay(true)
             .build()?;
-        clients.insert(connect_timeout, client.clone());
+        clients.insert((connect_timeout, account_relay), client.clone());
         Ok(client)
     }
 
@@ -351,8 +358,17 @@ impl PeerClient {
         body: Option<&Value>,
         timeout: Duration,
     ) -> Result<PeerResponse, NoAnswer> {
-        self.send_route(target, method, path, access_token, body, timeout, true)
-            .await
+        self.send_route(
+            target,
+            method,
+            path,
+            access_token,
+            body,
+            timeout,
+            true,
+            false,
+        )
+        .await
     }
 
     pub async fn send_relay(
@@ -361,6 +377,7 @@ impl PeerClient {
         method: Method,
         request: &super::PeerRequest,
         timeout: Duration,
+        pooled: bool,
     ) -> Result<PeerResponse, NoAnswer> {
         self.send_route(
             target,
@@ -370,6 +387,7 @@ impl PeerClient {
             request.body.as_ref(),
             timeout,
             false,
+            !pooled,
         )
         .await
     }
@@ -384,18 +402,28 @@ impl PeerClient {
         body: Option<&Value>,
         timeout: Duration,
         record_address: bool,
+        close_after: bool,
     ) -> Result<PeerResponse, NoAnswer> {
-        let http = self.http(connect_time(timeout)).map_err(|error| NoAnswer {
-            said: LanError::Internal {
-                message: format!("无法建立到 {} 的加密连接：{error:#}", self.peer_id),
-            },
-            never_left: true,
-        })?;
+        // A pooled relay request has no fallback address. One client per
+        // peer also allows short roster updates to reuse the message tunnel.
+        let connect_timeout = if !record_address && !close_after {
+            CONNECT_TIMEOUT
+        } else {
+            connect_time(timeout)
+        };
+        let http = self
+            .http(connect_timeout, !record_address && !close_after)
+            .map_err(|error| NoAnswer {
+                said: LanError::Internal {
+                    message: format!("无法建立到 {} 的加密连接：{error:#}", self.peer_id),
+                },
+                never_left: true,
+            })?;
         let mut outgoing = http
             .request(method, format!("{}{path}", target.origin()))
             .header(ACCEPT, "application/json")
             .timeout(timeout);
-        if !record_address {
+        if close_after {
             // A relay proxy is private to one request. Do not keep its ephemeral
             // loopback port in the HTTP idle pool or hold a tunnel afterwards.
             outgoing = outgoing.header("Connection", "close");
@@ -1172,7 +1200,10 @@ mod tests {
     fn a_maximum_file_has_room_for_base64_and_metadata() {
         assert!(answer_limit("/api/online-groups/g/files/f") > 6 * 1024 * 1024 / 3 * 4);
         assert_eq!(answer_limit("/api/online-groups/g/snapshot"), ANSWER_LIMIT);
-        assert_eq!(answer_limit("/api/online-groups/g/snapshot?file=/files/f"), ANSWER_LIMIT);
+        assert_eq!(
+            answer_limit("/api/online-groups/g/snapshot?file=/files/f"),
+            ANSWER_LIMIT
+        );
     }
 
     #[tokio::test]

@@ -27,6 +27,7 @@
 //! kinds of request this crate makes of the host are named by
 //! [`worldbase_lan::bridge::request`].
 
+pub mod connect;
 mod error;
 mod mentions;
 mod messages;

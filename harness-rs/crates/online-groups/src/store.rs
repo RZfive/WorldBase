@@ -453,7 +453,7 @@ fn read_json(path: &Path) -> io::Result<Value> {
 
 /// Writes beside the file and renames over it. The temporary name carries the
 /// process and the moment, so two writers never share one.
-fn write_json_atomic(path: &Path, value: &impl Serialize) -> io::Result<()> {
+pub(crate) fn write_json_atomic(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let text = serde_json::to_string_pretty(value)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     write_atomic(path, text.as_bytes())

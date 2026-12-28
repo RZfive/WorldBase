@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/glass.dart';
+import '../../core/connect.dart';
 import '../../core/ios_ui.dart';
 import '../../core/online_groups.dart';
 import 'room_chat.dart';
@@ -16,9 +17,14 @@ class DesktopTasksPage extends ConsumerStatefulWidget {
   const DesktopTasksPage({
     super.key,
     this.device,
+    this.target,
     this.rooms = false,
     this.roomTicket,
-  }) : assert(roomTicket == null || (rooms && device != null));
+  }) : assert(device == null || target == null),
+       assert(
+         roomTicket == null || (rooms && (device != null || target != null)),
+       );
+  final ConnectTarget? target;
   final bool rooms;
   final String? roomTicket;
   final GroupJson? device;
@@ -29,10 +35,16 @@ class DesktopTasksPage extends ConsumerStatefulWidget {
 class _TasksState extends ConsumerState<DesktopTasksPage>
     with WidgetsBindingObserver {
   Timer? _timer, _expiry;
+  Timer? _rosterTimer;
+  ConnectClient? _client;
+  StreamSubscription<GroupJson>? _roster;
+  int _check = 0;
   final _pages = <int?>[null];
   GroupJson? _data;
   bool _reading = false, _changing = false, _foreground = true;
   String? _message;
+  String? _pendingTicket;
+  bool _retired = false;
   String _query = '';
   int _generation = 0;
   BuildContext? _reviewContext;
@@ -47,8 +59,22 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
     _reviewContext = null;
   }
 
-  GroupJson? get device => widget.device;
+  GroupJson? get device => widget.target?.device ?? widget.device;
+  String get _contextLabel =>
+      widget.target == null ? '' : '${widget.target!.label}\n';
   bool get _picker => device == null;
+  bool get _control =>
+      !widget.rooms &&
+      _data?['control'] == true &&
+      (widget.target?.control ?? true);
+  bool get _team =>
+      _control &&
+      _data?['shareTeam'] == true &&
+      (widget.target?.shareTeam ?? true);
+  Duration? get _remaining => widget.target == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(widget.target!.expiresAt * 1000)
+            .difference(DateTime.now());
   bool get _current =>
       mounted && _foreground && ModalRoute.of(context)?.isCurrent == true;
   OnlineGroupsController get _service =>
@@ -58,6 +84,24 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    final target = widget.target;
+    if (target != null) {
+      final client = ref.read(connectClientProvider);
+      _client = client;
+      _roster = client.events
+          .where(
+            (e) =>
+                e['spaceId'] == target.account.spaceId &&
+                e['directory'] == true,
+          )
+          .listen((_) {
+            _rosterTimer?.cancel();
+            _rosterTimer = Timer(
+              const Duration(milliseconds: 220),
+              () => _verifyTarget(target),
+            );
+          });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_refresh());
     });
@@ -65,16 +109,47 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
 
   @override
   void dispose() {
+    _check++;
+    _rosterTimer?.cancel();
+    _roster?.cancel();
+    _release();
     _timer?.cancel();
     _expiry?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
+  void _release() {
+    if (widget.target case final target?) unawaited(_client!.release(target));
+  }
+
+  Future<void> _verifyTarget(ConnectTarget target) async {
+    final stamp = ++_check;
+    if (!_foreground || !mounted || _retired) return;
+    try {
+      final data = await _client!.directory(target.account);
+      final device = groupRows(data['devices'])
+          .where((d) => d['id'] == target.id)
+          .firstOrNull;
+      if (data['connected'] == true &&
+          device != null &&
+          target.matches(device)) {
+        return;
+      }
+    } catch (_) {
+      // Fail closed on a directory change that cannot be verified.
+    }
+    if (mounted && stamp == _check) {
+      _expire('设备离线或授权已变更。');
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
+      _check++;
+      _release();
       _closeReview();
       _timer?.cancel();
       _generation++;
@@ -84,56 +159,85 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
           _data = null;
           _query = '';
           _reading = false;
-          _message = null;
+          _changing = false;
+          if (!_retired) _message = null;
         });
       }
-    } else if (_current) {
-      unawaited(_refresh());
+    } else if (_current && !_retired) {
+      unawaited(_pendingTicket != null ? _checkReceipt() : _refresh());
     }
   }
 
   void _schedule() {
     _timer?.cancel();
     if (_current && !_changing && (_picker || _data != null)) {
-      _timer = Timer(Duration(seconds: _picker ? 5 : 8), _refresh);
+      final active = groupRows(_data?['tasks']).any(
+        (r) => const {
+          'running',
+          'queued',
+          'starting',
+          'waiting',
+          'retrying',
+        }.contains(r['status']),
+      );
+      final seconds = widget.target != null
+          ? (active ? 15 : 60)
+          : (_picker ? 5 : 8);
+      _timer = Timer(Duration(seconds: seconds), _refresh);
     }
   }
 
-  Future<GroupJson> _request(GroupJson request) async => groupMap(
-    await _service.call('taskLink', [
-      {
-        'peerId': device!['peerId'],
-        'safetyCode': device!['safetyCode'],
-        'request': request,
-      },
-    ]),
-  );
+  Future<GroupJson> _request(GroupJson request) async => widget.target != null
+      ? _client!.task(widget.target!, request)
+      : groupMap(
+          await _service.call('taskLink', [
+            {
+              'peerId': device!['peerId'],
+              'safetyCode': device!['safetyCode'],
+              'request': request,
+            },
+          ]),
+        );
 
-  void _expire() {
-    if (!mounted) return;
+  bool _grantDenied(Object error) =>
+      widget.target != null && connectError(error).startsWith('授权已失效');
+
+  void _expire([String reason = '电脑授权已到期。']) {
+    if (!mounted || _retired) return;
+    _release();
     _closeReview();
     _generation++;
     _timer?.cancel();
+    _expiry?.cancel();
     setState(() {
       _data = null;
       _reading = false;
+      _changing = false;
+      _retired = widget.target != null;
+      final unconfirmed = _pendingTicket != null;
+      _pendingTicket = null;
       _query = '';
-      _message = '电脑授权已到期，请重新授权。';
+      _message = widget.target == null
+          ? '$reason请重新授权。'
+          : '$reason\n请在电脑「$connectDesktopSettings」重新授权这部手机，再从主机列表打开电脑。'
+                '${unconfirmed ? '\n请在电脑核实上次操作，避免重复执行。' : ''}';
     });
   }
 
   Future<void> _refresh({String? notice}) async {
-    if (!_current || _reading || _changing) return;
+    if (!_current || _reading || _changing || _retired) return;
+    if (_remaining?.isNegative == true) return _expire();
     final generation = ++_generation;
     _timer?.cancel();
     setState(() {
       _reading = true;
+      _pendingTicket = null;
       _message = notice;
     });
     try {
       // First negotiate with the ordinary task list. Older desktops never
       // advertise the optional review scope and only receive 'list'.
-      final team = !_picker && !widget.rooms && _data?['shareTeam'] == true;
+      final team = !_picker && _team;
       var data = _picker
           ? groupMap(await _service.call('taskDevices'))
           : await _request(
@@ -155,32 +259,42 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
       if (!_picker &&
           !widget.rooms &&
           !team &&
+          (widget.target?.shareTeam ?? true) &&
+          (widget.target?.control ?? true) &&
           data['shareTeam'] == true &&
           data['control'] == true) {
         data = await _request({'op': 'listWithTeam'});
         if (!mounted || generation != _generation) return;
       }
       _expiry?.cancel();
-      if (!_picker && data['remainingSeconds'] is int) {
-        final seconds = data['remainingSeconds'] as int;
-        if (seconds <= 0) return _expire();
-        _expiry = Timer(Duration(seconds: seconds), _expire);
+      if (!_picker) {
+        var limit = _remaining;
+        if (data['remainingSeconds'] case final int seconds) {
+          final lease = Duration(seconds: seconds);
+          if (limit == null || limit > lease) limit = lease;
+        }
+        if (limit != null) {
+          if (limit <= Duration.zero) return _expire();
+          _expiry = Timer(limit, _expire);
+        }
       }
       setState(() => _data = data);
     } catch (error) {
       if (!mounted || generation != _generation) return;
+      if (_grantDenied(error)) return _expire('电脑授权已失效。');
       _expiry?.cancel();
       final why = error.toString().replaceFirst('Exception: ', '');
       setState(() {
         _data = null;
         _query = '';
-        _message = _picker
+        final reason = _picker
             ? '无法读取设备，请检查中继连接。'
             : RegExp(r'^[\u4e00-\u9fff]').hasMatch(why)
             ? why
             : widget.rooms
             ? '未能读取群聊，请在电脑上核对共享授权。'
             : '未能读取任务，请在电脑上核对授权。';
+        _message = notice == null ? reason : '$notice\n$reason';
       });
     } finally {
       if (mounted && generation == _generation) {
@@ -213,22 +327,28 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
     _timer?.cancel();
     final approved = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('结束电脑授权？'),
-        content: const Text('电脑上的任务会继续运行。再次查看需要在电脑上重新授权。'),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
+      builder: (ctx) {
+        _reviewContext = ctx;
+        return CupertinoAlertDialog(
+          title: const Text('结束电脑授权？'),
+          content: Text(
+            '$_contextLabel电脑上的任务会继续运行。再次查看需要在电脑${widget.target == null ? '上' : '「$connectDesktopSettings」'}重新授权。',
           ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('结束授权'),
-          ),
-        ],
-      ),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            CupertinoDialogAction(
+              isDestructiveAction: true,
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('结束授权'),
+            ),
+          ],
+        );
+      },
     );
+    _reviewContext = null;
     if (!mounted) return;
     if (approved != true || _data == null || !_foreground) {
       _schedule();
@@ -238,16 +358,26 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   }
 
   Future<void> _submit(GroupJson request) async {
-    if (_changing || !_foreground) return;
+    if (_changing || !_foreground || _retired) return;
+    if (_remaining?.isNegative == true) return _expire();
+    if (request['op'] == 'command' && !_control) return;
+    final generation = _generation;
+    bool active() => mounted && _foreground && generation == _generation;
     _timer?.cancel();
     setState(() {
       _changing = true;
       _message = null;
+      if (widget.target != null && request['op'] == 'command') {
+        _pendingTicket = request['ticket'] as String;
+      }
     });
     try {
       await _request(request);
-      if (!mounted || !_foreground) return;
-      setState(() => _changing = false);
+      if (!mounted || !_foreground || generation != _generation) return;
+      setState(() {
+        _pendingTicket = null;
+        _changing = false;
+      });
       if (request['op'] == 'disconnect') {
         Navigator.of(context).pop();
         return;
@@ -259,17 +389,60 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
           _ => '电脑已接收操作。',
         },
       );
-    } catch (_) {
-      if (!mounted) return;
-      // A lost receipt does not imply that the desktop did nothing.
+    } catch (error) {
+      if (!active()) return;
+      if (_grantDenied(error)) return _expire('电脑授权已失效。');
+      if (_pendingTicket != null) {
+        _changing = false;
+        await _checkReceipt();
+        return;
+      }
       setState(() {
         _changing = false;
         _data = null;
         _query = '';
         _message = '未确认操作结果。请刷新或在电脑上核实，避免重复执行。';
       });
-    } finally {
-      if (mounted && _changing) setState(() => _changing = false);
+    }
+  }
+
+  // Keep only the original ticket. A lost response is never a reason to
+  // replay a command, including after a foreground transition.
+  Future<void> _checkReceipt() async {
+    final ticket = _pendingTicket;
+    if (!_current || ticket == null || _retired || _reading || _changing) {
+      return;
+    }
+    if (_remaining?.isNegative == true) return _expire();
+    final generation = ++_generation;
+    setState(() {
+      _reading = true;
+      _message = '正在核对操作回执…';
+      _data = null;
+      _query = '';
+    });
+    String? status;
+    try {
+      final receipt = await _request({'op': 'receipt', 'ticket': ticket});
+      status = receipt['status'] as String?;
+    } catch (error) {
+      if (generation == _generation && _grantDenied(error)) {
+        return _expire('电脑授权已失效。');
+      }
+      // The same ticket may still be checked when the connection recovers.
+    }
+    if (!mounted || generation != _generation) return;
+    setState(() {
+      _reading = false;
+      if (status == 'accepted' || status == 'rejected') _pendingTicket = null;
+      _message = switch (status) {
+        'rejected' => '电脑已拒绝此次操作，请刷新任务状态。',
+        'pending' => '电脑已收到请求，结果待确认。请勿重复执行。',
+        _ => '未确认操作结果。请查询回执或在电脑上核实，避免重复执行。',
+      };
+    });
+    if (status == 'accepted') {
+      await _refresh(notice: '已核对回执，电脑已接收操作。');
     }
   }
 
@@ -314,8 +487,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
     if (!_current ||
         _changing ||
         _reading ||
-        snapshot?['control'] != true ||
-        snapshot?['shareTeam'] != true ||
+        !_team ||
         row['kind'] != 'team' ||
         row['status'] != 'waiting' ||
         row['ticket'] is! String ||
@@ -334,7 +506,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
           title: const Text('蜂群材料授权'),
           content: Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text(review, textAlign: TextAlign.left),
+            child: Text('$_contextLabel$review', textAlign: TextAlign.left),
           ),
           actions: [
             CupertinoDialogAction(
@@ -372,32 +544,44 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
     });
   }
 
-  Future<void> _choose(GroupJson row, List<String> actions) async {
-    if (_changing || _reading || actions.isEmpty) return;
+  Future<void> _choose(
+    GroupJson row,
+    List<String> actions, {
+    String? shortcut,
+  }) async {
+    if (!_current || !_control || _changing || _reading || actions.isEmpty) {
+      return;
+    }
     FocusScope.of(context).unfocus();
     _timer?.cancel();
     final snapshot = _data;
     final title = row['title'] as String;
-    final action = await showCupertinoModalPopup<String>(
-      context: context,
-      builder: (ctx) => CupertinoActionSheet(
-        title: Text(title),
-        actions: [
-          for (final a in actions)
-            CupertinoActionSheetAction(
-              isDestructiveAction: a == 'stop',
-              onPressed: () => Navigator.pop(ctx, a),
-              child: Text(_actionNames[a]!),
-            ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('取消'),
-        ),
-      ),
-    );
+    final action =
+        shortcut ??
+        await showCupertinoModalPopup<String>(
+          context: context,
+          builder: (ctx) {
+            _reviewContext = ctx;
+            return CupertinoActionSheet(
+              title: Text('$_contextLabel$title'),
+              actions: [
+                for (final a in actions)
+                  CupertinoActionSheetAction(
+                    isDestructiveAction: a == 'stop',
+                    onPressed: () => Navigator.pop(ctx, a),
+                    child: Text(_actionNames[a]!),
+                  ),
+              ],
+              cancelButton: CupertinoActionSheetAction(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+            );
+          },
+        );
+    _reviewContext = null;
     if (!mounted) return;
-    if (action == null || _data != snapshot) {
+    if (action == null || !actions.contains(action) || _data != snapshot) {
       _schedule();
       return;
     }
@@ -405,48 +589,57 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
     final steer = action == 'steer';
     final accepted = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => CupertinoAlertDialog(
-          title: Text(steer ? '补充要求' : '${_actionNames[action]}「$title」？'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (steer) ...[
-                Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
-                const SizedBox(height: 9),
-                CupertinoTextField(
-                  placeholder: '追加到当前任务',
-                  autofocus: true,
-                  minLines: 2,
-                  maxLines: 5,
-                  maxLength: 2400,
-                  onChanged: (s) => update(() => text = s.trim()),
-                ),
-                const SizedBox(height: 6),
+      builder: (ctx) {
+        _reviewContext = ctx;
+        return StatefulBuilder(
+          builder: (ctx, update) => CupertinoAlertDialog(
+            title: Text(steer ? '补充要求' : '${_actionNames[action]}「$title」？'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.target != null) ...[
+                  Text(widget.target!.label),
+                  Text(widget.target!.modelSource),
+                  const SizedBox(height: 9),
+                ],
+                if (steer) ...[
+                  Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  const SizedBox(height: 9),
+                  CupertinoTextField(
+                    placeholder: '追加到当前任务',
+                    autofocus: true,
+                    minLines: 2,
+                    maxLines: 5,
+                    maxLength: 2400,
+                    onChanged: (s) => update(() => text = s.trim()),
+                  ),
+                  const SizedBox(height: 6),
+                ],
+                Text(switch (action) {
+                  'stop' => '只停止电脑上的这项任务，已经执行的操作会保留。',
+                  'pause' => '暂停这个 Bot 的执行和后续计划。',
+                  _ => '使用电脑当前的权限和模型，可能产生费用。',
+                }),
               ],
-              Text(switch (action) {
-                'stop' => '只停止电脑上的这项任务，已经执行的操作会保留。',
-                'pause' => '暂停这个 Bot 的执行和后续计划。',
-                _ => '使用电脑当前的权限和模型，可能产生费用。',
-              }),
+            ),
+            actions: [
+              CupertinoDialogAction(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              CupertinoDialogAction(
+                onPressed: steer && text.isEmpty
+                    ? null
+                    : () => Navigator.pop(ctx, true),
+                isDestructiveAction: action == 'stop',
+                child: Text(steer ? '发送' : _actionNames[action]!),
+              ),
             ],
           ),
-          actions: [
-            CupertinoDialogAction(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消'),
-            ),
-            CupertinoDialogAction(
-              onPressed: steer && text.isEmpty
-                  ? null
-                  : () => Navigator.pop(ctx, true),
-              isDestructiveAction: action == 'stop',
-              child: Text(steer ? '发送' : _actionNames[action]!),
-            ),
-          ],
-        ),
-      ),
+        );
+      },
     );
+    _reviewContext = null;
     if (!mounted) return;
     if (accepted != true || _data != snapshot || !_foreground) {
       _schedule();
@@ -554,42 +747,75 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
       '电脑';
 
   Widget _devicePanel() {
-    final control = !widget.rooms && _data?['control'] == true;
+    final target = widget.target;
     final remaining = (_data?['remainingSeconds'] as num? ?? 0) / 60;
+    final deviceRow = IosRow(
+      icon: CupertinoIcons.device_laptop,
+      iconColor: iosIndigo,
+      title: widget.target?.label ?? _deviceName(device!),
+      subtitle: _data == null
+          ? device!['safetyCode']
+          : '${_team
+                ? "操作及蜂群确认"
+                : _control
+                ? "允许操作"
+                : "仅查看"} · 剩余 ${remaining.ceil()} 分钟',
+      trailing: _data == null
+          ? null
+          : CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: _changing || _reading ? null : _confirmEnd,
+              child: const Text(
+                '结束授权',
+                style: TextStyle(color: iosRed, fontSize: 13),
+              ),
+            ),
+    );
+    if (target == null || widget.rooms) return WorkbenchPanel(child: deviceRow);
     return WorkbenchPanel(
-      child: IosRow(
-        icon: CupertinoIcons.device_laptop,
-        iconColor: iosIndigo,
-        title: _deviceName(device!),
-        subtitle: _data == null
-            ? device!['safetyCode']
-            : '${control && _data?["shareTeam"] == true
-                  ? "操作及蜂群确认"
-                  : control
-                  ? "允许操作"
-                  : "仅查看"} · 剩余 ${remaining.ceil()} 分钟',
-        trailing: _data == null
-            ? null
-            : CupertinoButton(
-                padding: EdgeInsets.zero,
-                onPressed: _changing || _reading ? null : _confirmEnd,
-                child: const Text(
-                  '结束授权',
-                  style: TextStyle(color: iosRed, fontSize: 13),
+      child: Column(
+        children: [
+          deviceRow,
+          const WorkbenchDivider(),
+          Row(
+            children: [
+              Expanded(
+                child: CupertinoButton(
+                  padding: EdgeInsets.zero,
+                  onPressed: _changing
+                      ? null
+                      : () => Navigator.of(context).maybePop(),
+                  child: Text(
+                    _retired ? '返回主机列表' : '切换电脑',
+                    style: const TextStyle(fontSize: 14),
+                  ),
                 ),
               ),
+              if (target.shareRooms && !_retired)
+                Expanded(
+                  child: CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: _changing || _reading
+                        ? null
+                        : () => _open(
+                            DesktopTasksPage(target: target, rooms: true),
+                          ),
+                    child: const Text('电脑群聊', style: TextStyle(fontSize: 14)),
+                  ),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
 
   Widget _monitor(DawnPalette p) {
-    final control = _data?['control'] == true;
     final rows = groupRows(_data?['tasks'])
         .where(
           (r) =>
               r['kind'] != 'team' ||
-              (control &&
-                  _data?['shareTeam'] == true &&
+              (_team &&
                   r['status'] == 'waiting' &&
                   r['review'] is String &&
                   (r['review'] as String).trim().isNotEmpty &&
@@ -609,8 +835,15 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
           sliver: SliverList.list(
             children: [
               _devicePanel(),
+              if (widget.target case final target? when !_retired)
+                _note(target.modelSource),
               if (_message != null) _note(_message!, accent: true),
-              if (_data == null && !_reading)
+              if (_pendingTicket != null && !_reading && !_changing)
+                CupertinoButton(
+                  onPressed: _checkReceipt,
+                  child: const Text('查询回执'),
+                ),
+              if (_data == null && !_reading && !_retired)
                 CupertinoButton(onPressed: _refresh, child: const Text('重新读取')),
               if (_data != null) ...[
                 const SizedBox(height: 12),
@@ -635,7 +868,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
               final row = selected[i];
               final kind = _kinds[row['kind']] ?? ('任务', CupertinoIcons.bolt);
               final team = row['kind'] == 'team';
-              final actions = control && row['ticket'] != null
+              final actions = _control && row['ticket'] is String
                   ? (row['actions'] as List? ?? const [])
                         .whereType<String>()
                         .where(
@@ -645,6 +878,13 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
                         )
                         .toList()
                   : <String>[];
+              final shortcut = widget.target == null || team
+                  ? null
+                  : actions.contains('steer')
+                  ? 'steer'
+                  : actions.length == 1
+                  ? actions.single
+                  : null;
               return Column(
                 children: [
                   if (i != 0) const WorkbenchDivider(inset: 57),
@@ -667,6 +907,24 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
                         : () => _choose(row, actions),
                     trailing: actions.isEmpty
                         ? null
+                        : shortcut != null
+                        ? CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 5),
+                            onPressed: _changing || _reading
+                                ? null
+                                : () =>
+                                      _choose(row, actions, shortcut: shortcut),
+                            child: Text(
+                              shortcut == 'steer'
+                                  ? '补充指令'
+                                  : '${_actionNames[shortcut]}任务',
+                              style: TextStyle(
+                                color: shortcut == 'stop' ? iosRed : p.indigo,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          )
                         : Icon(
                             CupertinoIcons.ellipsis,
                             color: p.ink2,
@@ -706,7 +964,8 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
             mainAxisSize: MainAxisSize.min,
             children: [
               _note(_message ?? '请检查电脑端共享授权。'),
-              CupertinoButton(onPressed: _refresh, child: const Text('重新读取')),
+              if (!_retired)
+                CupertinoButton(onPressed: _refresh, child: const Text('重新读取')),
             ],
           ),
         ),
@@ -768,7 +1027,8 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
                     ? null
                     : () => _open(
                         DesktopTasksPage(
-                          device: device,
+                          device: widget.device,
+                          target: widget.target,
                           rooms: true,
                           roomTicket: row['ticket'],
                         ),
@@ -792,7 +1052,9 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
             : _picker
             ? '电脑任务'
             : '任务监看',
-        action: _reading || _changing
+        action: _retired
+            ? null
+            : _reading || _changing
             ? const SizedBox(
                 width: 44,
                 height: 44,

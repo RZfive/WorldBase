@@ -237,6 +237,7 @@ pub struct ChannelStatus {
 /// service sees it: [`PeerChannel`] is what it is asked for, and the rest is
 /// what the host asks of it.
 pub struct Channel {
+    connect: bool,
     tasks: Option<Arc<super::task_link::TaskLink>>,
     discovery: Arc<DiscoveryService>,
     /// Start and stop one at a time.
@@ -342,6 +343,7 @@ impl Channel {
     /// A channel for this instance, reading who is announcing off `discovery`.
     pub fn new(discovery: Arc<DiscoveryService>) -> Self {
         Self {
+            connect: false,
             discovery,
             tasks: None,
             lifecycle: tokio::sync::Mutex::new(()),
@@ -359,6 +361,79 @@ impl Channel {
     pub fn with_task_host(mut self, host: Arc<dyn crate::bridge::HostBridge>) -> Self {
         self.tasks = Some(Arc::new(super::task_link::TaskLink::new(host)));
         self
+    }
+
+    /// Official account channels have a separate, loopback-only listener.
+    /// They never load legacy relay.json or fall back to a remote LAN hint.
+    pub fn for_connect(mut self) -> Self {
+        self.connect = true;
+        self
+    }
+
+    pub fn with_account_tasks(
+        mut self,
+        host: Arc<dyn crate::bridge::HostBridge>,
+        authority: Arc<dyn super::task_link::TaskAuthority>,
+    ) -> Self {
+        let mut tasks = super::task_link::TaskLink::new(host);
+        tasks.authority = Some(authority);
+        self.tasks = Some(Arc::new(tasks));
+        self
+    }
+
+    pub fn connect_proof(&self, nonce: &str, payload: &str) -> anyhow::Result<Value> {
+        anyhow::ensure!(self.connect && nonce.len() == 43 && payload.len() <= 4096);
+        let r = self.running().ok_or_else(|| anyhow::anyhow!(NOT_STARTED))?;
+        super::relay::proof(&r.identity, nonce, payload)
+    }
+
+    pub async fn connect_account(&self, url: &str) -> anyhow::Result<()> {
+        let _lock = self.lifecycle.lock().await;
+        let r = self.running().ok_or_else(|| anyhow::anyhow!(NOT_STARTED))?;
+        anyhow::ensure!(self.connect && r.options.bind.is_loopback());
+        let config = RelayConfig {
+            url: url.to_string(),
+            token: format!("worldbase-connect-{}", r.identity.instance_id()),
+            force_relay: true,
+        };
+        config.validate()?;
+        let mut slot = util::lock(&r.relay);
+        if slot.as_ref().is_some_and(|relay| relay.config().url == url) {
+            return Ok(());
+        }
+        *slot = Some(Arc::new(Relay::start(
+            config,
+            r.identity.clone(),
+            self.discovery.clone(),
+            r.local_port,
+            self.updates.clone(),
+            true,
+            self.tasks
+                .as_ref()
+                .and_then(|tasks| tasks.authority.clone()),
+        )));
+        Ok(())
+    }
+
+    /// Break the channel/handler ownership cycle when removing an account.
+    pub fn detach_handler(&self) {
+        *util::write(&self.handler) = None;
+    }
+
+    pub fn account_memberships(&self) -> Option<HashMap<String, Vec<String>>> {
+        if !self.connect {
+            return None;
+        }
+        let running = self.running()?;
+        let relay = util::lock(&running.relay).clone()?;
+        relay.memberships()
+    }
+    pub fn release_task_tunnel(&self, peer: &str, version: Option<&str>) {
+        if let Some(r) = self.running() {
+            if let Some(relay) = util::lock(&r.relay).as_ref() {
+                relay.release_task(peer, version);
+            }
+        }
     }
 
     /// Listen, so that the other instances can reach this one.
@@ -504,7 +579,9 @@ impl Channel {
             }
             STOP => Some(Ok(as_json(self.stop().await))),
             STATUS => Some(Ok(as_json(self.status()))),
-            "lan.channel.taskAccess" => self.tasks.as_ref().map(|tasks| tasks.manage(self, &params)),
+            "lan.channel.taskAccess" => {
+                self.tasks.as_ref().map(|tasks| tasks.manage(self, &params))
+            }
             "lan.channel.relayStatus" => {
                 let status = self
                     .running()
@@ -512,7 +589,13 @@ impl Channel {
                     .unwrap_or_default();
                 Some(Ok(serde_json::to_value(status).unwrap_or(Value::Null)))
             }
-            "lan.channel.previewInvite" => Some(super::invite::preview(params["link"].as_str().unwrap_or("")).await.map_err(|e| LanError::Internal { message: e.to_string() })),
+            "lan.channel.previewInvite" => Some(
+                super::invite::preview(params["link"].as_str().unwrap_or(""))
+                    .await
+                    .map_err(|e| LanError::Internal {
+                        message: e.to_string(),
+                    }),
+            ),
             "lan.channel.redeemInvite" => Some(self.redeem_invite(params, false).await),
             "lan.channel.configureRelay" => Some(self.configure_relay(params).await),
             _ => None,
@@ -522,14 +605,30 @@ impl Channel {
     /// Redeem against this device identity. A relay-only host has no public
     /// listener and must not dial the LAN hints in a remote roster.
     pub async fn redeem_invite(&self, params: Value, relay_only: bool) -> Result<Value, LanError> {
-        let running = self.running().ok_or_else(|| LanError::Internal { message: NOT_STARTED.into() })?;
-        let (mut config, data) = super::invite::redeem(params["link"].as_str().unwrap_or(""), params["groupId"].as_str().unwrap_or(""), &running.identity).await.map_err(|e| LanError::Internal { message: e.to_string() })?;
+        let running = self.running().ok_or_else(|| LanError::Internal {
+            message: NOT_STARTED.into(),
+        })?;
+        let (mut config, data) = super::invite::redeem(
+            params["link"].as_str().unwrap_or(""),
+            params["groupId"].as_str().unwrap_or(""),
+            &running.identity,
+        )
+        .await
+        .map_err(|e| LanError::Internal {
+            message: e.to_string(),
+        })?;
         config.force_relay = relay_only;
-        self.configure_relay(serde_json::to_value(config).unwrap()).await?;
+        self.configure_relay(serde_json::to_value(config).unwrap())
+            .await?;
         Ok(data)
     }
 
     async fn configure_relay(&self, params: Value) -> Result<Value, LanError> {
+        if self.connect {
+            return Err(LanError::Internal {
+                message: "账号通道不能切换私有中继".into(),
+            });
+        }
         let _lifecycle = self.lifecycle.lock().await;
         let running = self.running().ok_or_else(|| LanError::Internal {
             message: NOT_STARTED.into(),
@@ -567,6 +666,8 @@ impl Channel {
             self.discovery.clone(),
             running.local_port,
             self.updates.clone(),
+            false,
+            None,
         ));
         let status = relay.status();
         *current = Some(relay);
@@ -619,9 +720,13 @@ impl Channel {
             ))
         })?;
         let local_port = server.local_addr().port();
-        let base_url = interfaces::preferred_lan_ipv4().map_or_else(String::new, |address| {
-            format!("https://{address}:{local_port}")
-        });
+        let base_url = if self.connect {
+            "https://127.0.0.1:19529".to_owned()
+        } else {
+            interfaces::preferred_lan_ipv4().map_or_else(String::new, |address| {
+                format!("https://{address}:{local_port}")
+            })
+        };
         self.publish(identity.lan_identity(&base_url));
         if let Some(problem) = identity.problem_at(now) {
             // The channel starts all the same, and nothing else will say it: so it is said here for the log too.
@@ -629,20 +734,26 @@ impl Channel {
         }
         let record_task = tokio::spawn(keep_record(pins.clone()));
         let identity = Arc::new(identity);
-        let relay = match storage::read(&options.data_dir.join("relay.json")) {
-            Ok(bytes) => serde_json::from_slice::<RelayConfig>(&bytes)
-                .ok()
-                .filter(|c| c.validate().is_ok())
-                .map(|c| {
-                    Arc::new(Relay::start(
-                        c,
-                        identity.clone(),
-                        self.discovery.clone(),
-                        local_port,
-                        self.updates.clone(),
-                    ))
-                }),
-            Err(_) => None,
+        let relay = if self.connect {
+            None
+        } else {
+            match storage::read(&options.data_dir.join("relay.json")) {
+                Ok(bytes) => serde_json::from_slice::<RelayConfig>(&bytes)
+                    .ok()
+                    .filter(|c| c.validate().is_ok())
+                    .map(|c| {
+                        Arc::new(Relay::start(
+                            c,
+                            identity.clone(),
+                            self.discovery.clone(),
+                            local_port,
+                            self.updates.clone(),
+                            false,
+                            None,
+                        ))
+                    }),
+                Err(_) => None,
+            }
         };
         Ok(Running {
             options,
@@ -983,6 +1094,17 @@ fn somewhere(raw: &str) -> Result<LanUrl, NoAnswer> {
     })
 }
 
+// Reopen an expired mobile stream once, without replaying a command, a
+// disconnect or a group mutation. A failed certificate check is final.
+fn retry_task_read(request: &PeerRequest, failure: &NoAnswer) -> bool {
+    request.path == super::task_link::PATH
+        && matches!(failure.said, LanError::Unreachable { .. })
+        && matches!(
+            request.body.as_ref().and_then(|body| body["op"].as_str()),
+            Some("list" | "listWithTeam" | "rooms" | "room" | "receipt")
+        )
+}
+
 async fn deliver_relay(
     relay: &Relay,
     client: &PeerClient,
@@ -995,17 +1117,77 @@ async fn deliver_relay(
             message: METHOD_UNSUPPORTED.into(),
         });
     }
-    let proxy = relay
-        .proxy(&request.peer_id)
-        .await
-        .map_err(|e| LanError::Unreachable {
-            message: e.to_string(),
-        })?;
+    let for_tasks = request.path == super::task_link::PATH;
+    let busy = || LanError::Unreachable {
+        message: "账号通道繁忙，请稍后再试。".into(),
+    };
+    let _sending = if relay.official && !for_tasks {
+        Some(
+            tokio::time::timeout(timeout, relay.sends.acquire())
+                .await
+                .map_err(|_| busy())?
+                .map_err(|_| busy())?,
+        )
+    } else {
+        None
+    };
+    let (proxy, pooled) = if relay.official {
+        let version = if for_tasks {
+            Some(
+                request
+                    .body
+                    .as_ref()
+                    .and_then(|b| b["grantVersion"].as_str())
+                    .ok_or_else(|| LanError::Internal {
+                        message: "缺少主机授权版本。".into(),
+                    })?,
+            )
+        } else {
+            None
+        };
+        relay.account_proxy(&request.peer_id, version).await
+    } else {
+        relay
+            .proxy(&request.peer_id)
+            .await
+            .map(|p| (Arc::new(p), false))
+    }
+    .map_err(|e| LanError::Unreachable {
+        message: e.to_string(),
+    })?;
     let target = address::assert_lan_url(&format!("https://127.0.0.1:{}", proxy.port))?;
-    client
-        .send_relay(&target, method.clone(), request, timeout)
-        .await
-        .map_err(Into::into)
+    let _serial = if pooled && !for_tasks {
+        Some(
+            tokio::time::timeout(timeout, proxy.serial.lock())
+                .await
+                .map_err(|_| busy())?,
+        )
+    } else {
+        None
+    };
+    let started = tokio::time::Instant::now();
+    let result = client
+        .send_relay(&target, method.clone(), request, timeout, pooled)
+        .await;
+    if relay.official
+        && pooled
+        && result
+            .as_ref()
+            .is_err_and(|failure| retry_task_read(request, failure))
+        && timeout.saturating_sub(started.elapsed()) > Duration::from_secs(2)
+    {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        // Do not take back a tunnel if the phone already selected a different
+        // device or the session was closed. Keep the original time budget.
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if !remaining.is_zero() && relay.current_task_proxy(&proxy) {
+            return client
+                .send_relay(&target, method.clone(), request, remaining, pooled)
+                .await
+                .map_err(Into::into);
+        }
+    }
+    result.map_err(Into::into)
 }
 
 /// One place an announcing instance is asked for.
@@ -1104,6 +1286,19 @@ fn as_json(status: ChannelStatus) -> Value {
 
 #[async_trait]
 impl PeerChannel for Channel {
+    fn is_connect(&self) -> bool {
+        self.connect
+    }
+
+    fn allows_group(&self, peer: &str, group: &str) -> bool {
+        !self.connect
+            || self.running().is_some_and(|r| {
+                util::lock(&r.relay)
+                    .as_ref()
+                    .is_some_and(|relay| relay.allows_group(peer, group))
+            })
+    }
+
     fn identity(&self) -> &LanIdentity {
         self.identities.get().map_or(&EMPTY_IDENTITY, Link::newest)
     }
@@ -1187,6 +1382,11 @@ impl PeerChannel for Channel {
         address::assert_request_path(&request.path)?;
         let client = running.client_for(peer_id)?;
         let relay = util::lock(&running.relay).clone();
+        if self.connect && relay.is_none() {
+            return Err(LanError::Unreachable {
+                message: "账号未连接".into(),
+            });
+        }
         if relay
             .as_ref()
             .is_some_and(|r| r.force() || r.hosts(peer_id))
@@ -1540,6 +1740,47 @@ mod tests {
             owner_name: "somebody".to_string(),
             join_policy: "open".to_string(),
         }
+    }
+
+    #[test]
+    fn mobile_stream_retry_is_read_only_and_does_not_retry_identity_errors() {
+        let req = |op| {
+            PeerRequest::post(
+                "host",
+                "",
+                super::super::task_link::PATH,
+                serde_json::json!({"op":op}),
+            )
+        };
+        let lost = NoAnswer {
+            said: LanError::Unreachable {
+                message: "closed".into(),
+            },
+            never_left: false,
+        };
+        for op in ["list", "listWithTeam", "rooms", "room", "receipt"] {
+            assert!(retry_task_read(&req(op), &lost));
+        }
+        for op in ["command", "disconnect", "unknown"] {
+            assert!(!retry_task_read(&req(op), &lost));
+        }
+        for said in [
+            LanError::Untrusted {
+                message: "changed".into(),
+            },
+            LanError::Timeout,
+        ] {
+            assert!(!retry_task_read(
+                &req("list"),
+                &NoAnswer {
+                    said,
+                    never_left: true
+                }
+            ));
+        }
+        let mut other = req("list");
+        other.path = "/api/online-groups/other".into();
+        assert!(!retry_task_read(&other, &lost));
     }
 
     /// The answer of a handler that gives up with `error`, whatever it is asked.

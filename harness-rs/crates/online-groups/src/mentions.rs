@@ -152,7 +152,11 @@ pub fn address_room<'a>(
 ) -> RoomAddress {
     let roster: Vec<_> = members
         .into_iter()
-        .map(|(id, name)| RoomMember { id, name, also_called: None })
+        .map(|(id, name)| RoomMember {
+            id,
+            name,
+            also_called: None,
+        })
         .collect();
     resolve_room_address(text, &roster, coordinator_id, &AGENT_ALL_TOKENS)
 }

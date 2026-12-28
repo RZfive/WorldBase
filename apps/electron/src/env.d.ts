@@ -1429,6 +1429,8 @@ interface ElectronAPI {
   redeemServerInvite: (link: string, groupId: string) => Promise<{ groupId: string; peerId: string; name: string }>
   getRelayStatus: () => Promise<RelayStatus>
   configureRelay: (config: RelayConfig) => Promise<RelayStatus>
+  connect: import('./shared/connect.js').ConnectCall
+  onConnectChanged: import('./shared/connect.js').OnConnectChanged
   getOnlineGroupState: () => Promise<OnlineGroupState>
   getOnlineGroup: (groupId: string) => Promise<{ group: OnlineGroup; identity: OnlineGroupIdentity }>
   saveOnlineGroupIdentity: (identity: Partial<Pick<OnlineGroupIdentity, 'displayName' | 'role' | 'avatar' | 'background' | 'tags' | 'discoveryEnabled' | 'advertiseGroups'>>) => Promise<OnlineGroupState>

@@ -76,6 +76,9 @@ impl Shared {
         let Some(channel) = self.channel() else {
             return Err(unanswered(msg::CHANNEL_NOT_STARTED.to_string()));
         };
+        if !crate::routes::authorized(channel.as_ref(), &request) {
+            return Err(unanswered("对方已离线或不在该群的设备授权范围".to_string()));
+        }
         let response = channel
             .send(request)
             .await

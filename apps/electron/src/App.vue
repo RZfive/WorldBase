@@ -1924,12 +1924,15 @@ function openSettings () {
 
 /** Settings category to land on when opened from a deep link (e.g. the chat empty state). */
 const settingsInitialCategory = ref<string | null>(null)
+// A second dock request must refocus its page even after internal navigation.
+const settingsVisit = ref(0)
 /** Provider template to open straight into "use this template"; consumed once by the provider panel. */
 const settingsProviderTemplate = ref<string | null>(null)
 const reviewProviderId = ref<string>()
 const settingsCreateAgent = ref(false)
 
 function openSettingsCategory (category?: string, options?: OpenSettingsOptions) {
+  settingsVisit.value++
   settingsInitialCategory.value = category || null
   settingsProviderTemplate.value = options?.useProviderTemplate || null
   reviewProviderId.value = options?.reviewProviderId
@@ -2946,7 +2949,7 @@ onUnmounted(() => {
           @open-studio="openStudio"
           @open-automation="openAutomation"
           @toggle-launchpad="toggleLaunchpad"
-          @open-settings="openSettingsCategory('general')"
+          @open-settings="openSettingsCategory($event)"
           @switch-to-app="switchToApp"
           @close-app="closeDockApp"
           @context-menu="showDockCtx"
@@ -3062,6 +3065,7 @@ onUnmounted(() => {
             v-show="!showLaunchpad"
             :interactive="!showLaunchpad"
             :initial-category="settingsInitialCategory"
+            :visit="settingsVisit"
             :provider-template="settingsProviderTemplate"
             :review-provider-id="reviewProviderId"
             :create-agent="settingsCreateAgent"

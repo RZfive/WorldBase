@@ -171,7 +171,10 @@ impl Shared {
                     }
                 }
                 // One that is being read right now is left to that reading.
-                if peer.link == PeerLink::Secure && !state.profile_loads.contains_key(&id) {
+                if !channel.is_connect()
+                    && peer.link == PeerLink::Secure
+                    && !state.profile_loads.contains_key(&id)
+                {
                     reading.push(PeerKey {
                         id,
                         base_url: peer.peer.base_url.clone(),

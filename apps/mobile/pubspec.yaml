@@ -47,6 +47,8 @@ dependencies:
   highlight: ^0.7.0
   flutter_math_fork: ^0.7.4
   url_launcher: ^6.3.2
+  mobile_scanner: ^7.5.1
+  qr_flutter: ^4.1.0
   markdown: ^7.3.1
 
 dev_dependencies:

@@ -1004,6 +1004,10 @@ function lanHostOperations (): LanHostOperations {
 
 /** What the harness tells the host about the online groups. Nobody answers it. */
 function handleRustHostEvent (event: string, payload: unknown): void {
+  if (event === 'connect.changed') {
+    broadcastToAppWindows('connect:changed', payload)
+    return
+  }
   if (event === 'onlineGroups.mentionReceived') {
     const mention = payload as { groupId?: unknown; groupName?: unknown } | null
     const groupId = mention?.groupId

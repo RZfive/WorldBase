@@ -2,21 +2,13 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'connect.dart';
 import 'harness_client.dart';
+
+export 'group_json.dart';
 
 /// Read-only projections of the desktop OnlineGroups view. The embedded
 /// harness owns membership, certificates, receipts, history and reconciliation.
-typedef GroupJson = Map<String, dynamic>;
-
-GroupJson groupMap(Object? value) =>
-    value is Map ? value.cast<String, dynamic>() : const {};
-List<GroupJson> groupRows(Object? value) => value is List
-    ? value
-          .whereType<Map>()
-          .map((m) => m.cast<String, dynamic>())
-          .toList(growable: false)
-    : const [];
-
 class OnlineGroup {
   OnlineGroup(GroupJson data)
     : id = data['id'] as String,
@@ -55,12 +47,12 @@ class OnlineGroupIndex {
       reactionEmoji = (data['reactionEmoji'] as List? ?? const [])
           .whereType<String>()
           .toList(growable: false),
-      groups = groupRows(
-        data['groups'],
-      ).map(OnlineGroup.new).toList(growable: false),
-      inbox = groupRows(
-        data['inbox'],
-      ).where((i) => i['status'] == 'pending').toList(growable: false),
+      groups = groupRows(data['groups'])
+          .map(OnlineGroup.new)
+          .toList(growable: false),
+      inbox = groupRows(data['inbox'])
+          .where((i) => i['status'] == 'pending')
+          .toList(growable: false),
       mentions = (data['mentionGroupIds'] as List? ?? const [])
           .whereType<String>()
           .toSet();
@@ -81,27 +73,32 @@ class OnlineGroupIndex {
 /// The event stream is an invalidation signal. Read the authoritative state
 /// again after a burst, without replaying a send or merging divergent copies.
 class OnlineGroupsController extends AsyncNotifier<OnlineGroupIndex> {
+  OnlineGroupsController({this.spaceId});
+  final String? spaceId;
+  ConnectClient? _connect;
   Timer? _debounce;
   int _revision = 0;
-  StreamSubscription<EventFrame>? _events;
+  StreamSubscription<dynamic>? _events;
   bool _reading = false;
   bool _dirty = false;
 
   @override
   Future<OnlineGroupIndex> build() async {
     final client = HarnessClient.instance;
-    _events = client.events
-        .where(
-          (f) =>
-              f.kind == 'host_event' &&
-              f.data['event'] == 'onlineGroups.changed',
-        )
-        .listen((_) {
-          _debounce ??= Timer(const Duration(milliseconds: 120), () {
-            _debounce = null;
-            if (ref.mounted) unawaited(refresh());
-          });
-        });
+    if (spaceId != null) _connect = ref.read(connectClientProvider);
+    final Stream<dynamic> changes = spaceId == null
+        ? client.events.where(
+            (f) =>
+                f.kind == 'host_event' &&
+                f.data['event'] == 'onlineGroups.changed',
+          )
+        : _connect!.events.where((payload) => payload['spaceId'] == spaceId);
+    _events = changes.listen((_) {
+      _debounce ??= Timer(const Duration(milliseconds: 120), () {
+        _debounce = null;
+        if (ref.mounted) unawaited(refresh());
+      });
+    });
     final connections = client.stateStream.listen((status) {
       if (status == HarnessState.connected && ref.mounted) unawaited(refresh());
     });
@@ -115,7 +112,9 @@ class OnlineGroupsController extends AsyncNotifier<OnlineGroupIndex> {
   }
 
   Future<dynamic> call(String action, [List<dynamic> args = const []]) =>
-      HarnessClient.instance.onlineGroups(action, args);
+      spaceId == null
+      ? HarnessClient.instance.onlineGroups(action, args)
+      : _connect!.group(spaceId!, action, args);
 
   Future<OnlineGroupIndex> _read() async =>
       OnlineGroupIndex.fromJson(groupMap(await call('state')));
@@ -132,7 +131,9 @@ class OnlineGroupsController extends AsyncNotifier<OnlineGroupIndex> {
         _dirty = false;
         final snapshot = await AsyncValue.guard(_read);
         if (!ref.mounted || revision != _revision) return;
-        if (snapshot.hasValue || !state.hasValue) state = snapshot;
+        if (spaceId != null || snapshot.hasValue || !state.hasValue) {
+          state = snapshot;
+        }
       } while (_dirty);
     } finally {
       _reading = false;

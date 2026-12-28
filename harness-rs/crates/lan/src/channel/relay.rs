@@ -80,14 +80,26 @@ pub struct RelayStatus {
 struct State {
     status: RelayStatus,
     peers: HashMap<String, DiscoveredPeer>,
+    allowed_groups: HashMap<String, Vec<String>>,
+    memberships: Option<HashMap<String, Vec<String>>>,
     outgoing: Option<mpsc::Sender<Command>>,
+    browser: Option<Arc<dyn super::task_link::TaskAuthority>>,
+    task_proxy: Option<(String, String, Arc<Proxy>)>,
+    group_proxies: HashMap<String, Arc<Proxy>>,
 }
 enum Command {
-    Open { target: String, tcp: TcpStream },
+    Open {
+        target: String,
+        tcp: TcpStream,
+        task: bool,
+    },
+    ReleaseTask,
 }
 
 pub struct Relay {
     config: RelayConfig,
+    pub(super) official: bool,
+    pub(super) sends: Semaphore,
     state: Arc<Mutex<State>>,
     task: JoinHandle<()>,
 }
@@ -103,8 +115,11 @@ impl Relay {
         discovery: Arc<DiscoveryService>,
         port: u16,
         updates: tokio::sync::watch::Sender<u64>,
+        official: bool,
+        browser: Option<Arc<dyn super::task_link::TaskAuthority>>,
     ) -> Self {
         let state = Arc::new(Mutex::new(State {
+            browser,
             status: RelayStatus {
                 url: config.url.clone(),
                 configured: !config.url.is_empty(),
@@ -121,6 +136,7 @@ impl Relay {
             }
             let mut delay = 1;
             loop {
+                let began = tokio::time::Instant::now();
                 let result = session(
                     &options,
                     &identity,
@@ -128,6 +144,7 @@ impl Relay {
                     port,
                     shared.clone(),
                     &updates,
+                    official,
                 )
                 .await;
                 {
@@ -140,14 +157,25 @@ impl Relay {
                             .map_or_else(|| "中继连接已断开".into(), |e| e.to_string()),
                     );
                     s.peers.clear();
+                    s.allowed_groups.clear();
+                    s.memberships = None;
+                    s.task_proxy = None;
+                    s.group_proxies.clear();
                     s.outgoing = None;
                 }
-                tokio::time::sleep(Duration::from_secs(delay)).await;
-                delay = (delay * 2).min(15);
+                updates.send_modify(|n| *n = n.wrapping_add(1));
+                if began.elapsed() > Duration::from_secs(30) {
+                    delay = 1;
+                }
+                let jitter = uuid::Uuid::new_v4().as_u128() as u64 % (delay * 500);
+                tokio::time::sleep(Duration::from_millis(delay * 1000 + jitter)).await;
+                delay = (delay * 2).min(30);
             }
         });
         Self {
             config,
+            official,
+            sends: Semaphore::new(6),
             state,
             task,
         }
@@ -170,6 +198,103 @@ impl Relay {
     pub fn config(&self) -> &RelayConfig {
         &self.config
     }
+    pub fn allows_group(&self, peer: &str, group: &str) -> bool {
+        let s = util::lock(&self.state);
+        s.memberships
+            .as_ref()
+            .and_then(|groups| groups.get(group))
+            .is_some_and(|peers| peers.iter().any(|p| p == peer))
+            && s.allowed_groups
+                .get(peer)
+                .is_some_and(|groups| groups.iter().any(|g| g == group))
+    }
+    pub fn memberships(&self) -> Option<HashMap<String, Vec<String>>> {
+        let s = util::lock(&self.state);
+        if !s.status.connected {
+            return None;
+        }
+        s.memberships.clone()
+    }
+    pub(super) fn current_task_proxy(&self, proxy: &Arc<Proxy>) -> bool {
+        util::lock(&self.state)
+            .task_proxy
+            .as_ref()
+            .is_some_and(|(_, _, active)| Arc::ptr_eq(active, proxy))
+    }
+    pub fn release_task(&self, peer: &str, version: Option<&str>) {
+        let mut s = util::lock(&self.state);
+        // A disposed page or a late response from an older grant cannot
+        // tear down the connection selected by a subsequent page.
+        if !s
+            .task_proxy
+            .as_ref()
+            .is_some_and(|(target, lease, _)| target == peer && version.is_none_or(|v| v == lease))
+        {
+            return;
+        }
+        s.task_proxy = None;
+        if let Some(tx) = &s.outgoing {
+            let _ = tx.try_send(Command::ReleaseTask);
+        }
+    }
+    /// Reuse a bounded set of peer-specific loopback ports. PeerClient
+    /// reuses authenticated connections within a 4-second idle window.
+    /// Switching the selected task host never interrupts group traffic.
+    pub async fn account_proxy(
+        &self,
+        target: &str,
+        version: Option<&str>,
+    ) -> Result<(Arc<Proxy>, bool)> {
+        let for_tasks = version.is_some();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let mut s = util::lock(&self.state);
+        if !s.peers.contains_key(target) {
+            bail!("设备已离线");
+        }
+        if let Some(version) = version {
+            if let Some((peer, lease, proxy)) = &s.task_proxy {
+                if peer == target && version == lease {
+                    return Ok((proxy.clone(), true));
+                }
+            }
+        } else if let Some(proxy) = s.group_proxies.get(target) {
+            return Ok((proxy.clone(), true));
+        }
+        let tx = s.outgoing.clone().ok_or_else(|| anyhow!("中继尚未连接"))?;
+        if for_tasks && s.task_proxy.is_some() {
+            let _ = tx.try_send(Command::ReleaseTask);
+        }
+        let pooled = for_tasks || s.group_proxies.len() < 8;
+        let port = listener.local_addr()?.port();
+        let peer = target.to_owned();
+        let task = tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                if tx
+                    .send(Command::Open {
+                        target: peer.clone(),
+                        tcp,
+                        task: for_tasks,
+                    })
+                    .await
+                    .is_err()
+                    || !pooled
+                {
+                    break;
+                }
+            }
+        });
+        let proxy = Arc::new(Proxy {
+            port,
+            task,
+            serial: tokio::sync::Mutex::new(()),
+        });
+        if let Some(version) = version {
+            s.task_proxy = Some((target.to_owned(), version.to_owned(), proxy.clone()));
+        } else if pooled {
+            s.group_proxies.insert(target.to_owned(), proxy.clone());
+        }
+        Ok((proxy, pooled))
+    }
     /// One private loopback adapter per request. TLS and HTTP remain in PeerClient.
     pub async fn proxy(&self, target: &str) -> Result<Proxy> {
         let tx = {
@@ -186,14 +311,25 @@ impl Relay {
             if let Ok(Ok((tcp, _))) =
                 tokio::time::timeout(Duration::from_secs(10), listener.accept()).await
             {
-                let _ = tx.send(Command::Open { target, tcp }).await;
+                let _ = tx
+                    .send(Command::Open {
+                        target,
+                        tcp,
+                        task: false,
+                    })
+                    .await;
             }
         });
-        Ok(Proxy { port, task })
+        Ok(Proxy {
+            port,
+            task,
+            serial: tokio::sync::Mutex::new(()),
+        })
     }
 }
 pub struct Proxy {
     pub port: u16,
+    pub(super) serial: tokio::sync::Mutex<()>,
     task: JoinHandle<()>,
 }
 impl Drop for Proxy {
@@ -231,16 +367,63 @@ fn put_peer(state: &mut State, mut value: Value, me: &str) {
     value["online"] = json!(true);
     value["lastSeenAt"] = json!(chrono::Utc::now().to_rfc3339());
     value["link"] = Value::Null;
+    let groups = value["allowedGroups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .take(30)
+        .map(String::from)
+        .collect();
     if let Ok(peer) = serde_json::from_value(value) {
+        state.allowed_groups.insert(id.clone(), groups);
         state.peers.insert(id, peer);
     }
     state.status.peer_count = state.peers.len();
 }
 struct Stream {
+    task: bool,
     input: mpsc::Sender<Vec<u8>>,
     opened: Option<oneshot::Sender<()>>,
     credit: Arc<Semaphore>,
 }
+const CREDIT_WINDOW: usize = 256 * 1024;
+const CREDIT_BATCH: usize = 64 * 1024;
+
+// The Connect sender begins with a full window. Grant one quarter back
+// once it has actually drained to TCP, instead of sending an extra RPC
+// for each tiny TLS record. A frame is at most one batch, so the pending
+// remainder always fits in one batch. Preserve legacy per-frame credits.
+fn drained_credit(pending: &mut usize, bytes: usize, official: bool) -> Option<usize> {
+    if !official {
+        return (bytes > 0).then_some(bytes);
+    }
+    *pending += bytes;
+    if *pending < CREDIT_BATCH {
+        return None;
+    }
+    *pending -= CREDIT_BATCH;
+    Some(CREDIT_BATCH)
+}
+
+pub(super) fn proof(identity: &TlsIdentity, nonce: &str, payload: &str) -> Result<Value> {
+    let rng = SystemRandom::new();
+    let key = EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_ASN1_SIGNING,
+        identity.private_key_der(),
+        &rng,
+    )
+    .map_err(|_| anyhow!("设备证书不可用"))?;
+    let message = format!("worldbase-connect-v1\n{nonce}\n{payload}");
+    let sig = key
+        .sign(&rng, message.as_bytes())
+        .map_err(|_| anyhow!("设备证明失败"))?;
+    Ok(
+        json!({"nonce":nonce,"payload":payload,"certificate":identity.certificate_pem(),
+        "signature":base64::engine::general_purpose::STANDARD.encode(sig.as_ref())}),
+    )
+}
+
 async fn session(
     config: &RelayConfig,
     identity: &TlsIdentity,
@@ -248,6 +431,7 @@ async fn session(
     port: u16,
     state: Arc<Mutex<State>>,
     updates: &tokio::sync::watch::Sender<u64>,
+    official: bool,
 ) -> Result<()> {
     let mut request = config.endpoint()?.into_client_request()?;
     request
@@ -287,10 +471,15 @@ async fn session(
     let sig = key
         .sign(&rng, format!("worldbase-relay-v1\n{nonce}").as_bytes())
         .map_err(|_| anyhow!("设备签名失败"))?;
+    let mut last_announcement = if official {
+        json!({"instanceId":identity.instance_id()})
+    } else {
+        announcement(identity, discovery)
+    };
     ws.send(Message::text(
         json!({"type":"auth", "version":3, "certificate":identity.certificate_pem(),
         "signature":base64::engine::general_purpose::STANDARD.encode(sig.as_ref()),
-        "announcement":announcement(identity, discovery)})
+        "announcement":last_announcement})
         .to_string(),
     ))
     .await?;
@@ -301,10 +490,19 @@ async fn session(
     if ready["type"] != "ready" {
         bail!("中继拒绝设备认证");
     }
+    let idle = ready["features"]
+        .as_array()
+        .is_some_and(|v| v.iter().any(|k| k == "idle-v1"));
+    if official && (!idle || !ready["memberships"].is_object()) {
+        bail!("账号中继版本过旧");
+    }
     let (commands_tx, mut commands) = mpsc::channel(16);
     {
         let mut s = util::lock(&state);
         s.peers.clear();
+        if official {
+            s.memberships = Some(serde_json::from_value(ready["memberships"].clone())?);
+        }
         for peer in ready["peers"].as_array().into_iter().flatten() {
             put_peer(&mut s, peer.clone(), identity.instance_id());
         }
@@ -323,26 +521,46 @@ async fn session(
         Ok::<(), anyhow::Error>(())
     });
     let mut streams: HashMap<String, Stream> = HashMap::new();
-    let mut tick = tokio::time::interval(Duration::from_secs(5));
+    // Account relay budgets outgoing and incoming traffic independently.
+    let browser_limit = Arc::new(Semaphore::new(1));
+    let stream_limit = if official { 32 } else { 16 };
+    let mut tick = tokio::time::interval(Duration::from_secs(if idle { 25 } else { 5 }));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_announced = tokio::time::Instant::now();
     let mut last_frame = tokio::time::Instant::now();
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                if last_frame.elapsed() > Duration::from_secs(45) { bail!("中继心跳超时"); }
-                wire.send(Message::text(json!({"type":"announce","peer":announcement(identity, discovery)}).to_string())).await?;
-                wire.send(Message::text("{\"type\":\"ping\"}")).await?;
+                if last_frame.elapsed() > Duration::from_secs(if idle {80} else {45}) { bail!("中继心跳超时"); }
+                if !official {
+                    let next=announcement(identity,discovery);
+                    if next!=last_announcement || (!idle && last_announced.elapsed()>=Duration::from_secs(30)) {
+                        wire.send(Message::text(json!({"type":"announce","peer":next}).to_string())).await?;
+                        last_announcement=next;
+                        last_announced=tokio::time::Instant::now();
+                    }
+                }
+                if idle { wire.send(Message::Ping(Default::default())).await?; }
+                else { wire.send(Message::text("{\"type\":\"ping\"}")).await?; }
             }
             job = jobs.join_next() => {
                 if matches!(job, Some(Ok(Err(_))) | Some(Err(_))) { bail!("中继流连接失败"); }
             }
-            command = commands.recv() => if let Some(Command::Open { target, tcp }) = command {
-                if streams.len() >= 16 { continue; }
+            command = commands.recv() => if let Some(Command::Open { target, tcp, task }) = command {
+                if streams.len() >= stream_limit { continue; }
                 let id = uuid::Uuid::new_v4().to_string();
                 let (opened, ready) = oneshot::channel();
-                let mut stream = spawn_bridge(&mut jobs, tcp, id.clone(), wire.clone(), Some(ready));
+                let mut stream = spawn_bridge(&mut jobs, tcp, id.clone(), wire.clone(), Some(ready), official);
                 stream.opened = Some(opened);
+                stream.task=task;
                 streams.insert(id.clone(), stream);
                 wire.send(Message::text(json!({"type":"open","target":target,"stream":id}).to_string())).await?;
+            } else if matches!(command,Some(Command::ReleaseTask)) {
+                let ids=streams.iter().filter(|(_,s)|s.task).map(|(id,_)|id.clone()).collect::<Vec<_>>();
+                for id in ids {
+                    streams.remove(&id);
+                    wire.send(Message::text(json!({"type":"close","stream":id}).to_string())).await?;
+                }
             },
             frame = source.next() => {
                 let frame = frame.ok_or_else(|| anyhow!("中继连接关闭"))??;
@@ -352,32 +570,66 @@ async fn session(
                         let value: Value = serde_json::from_str(&text)?;
                         let id = value["stream"].as_str().unwrap_or("").to_string();
                         match value["type"].as_str().unwrap_or("") {
+                            "roster" if official => {
+                                let mut s=util::lock(&state);
+                                s.memberships=Some(serde_json::from_value(value["memberships"].clone())?);
+                                s.peers.clear(); s.allowed_groups.clear(); s.status.peer_count=0;
+                                for peer in value["peers"].as_array().into_iter().flatten() {
+                                    put_peer(&mut s,peer.clone(),identity.instance_id());
+                                }
+                                let State {group_proxies,task_proxy,peers,..}=&mut *s;
+                                group_proxies.retain(|id,_|peers.contains_key(id));
+                                if task_proxy.as_ref().is_some_and(|(id,_,_)|!peers.contains_key(id)) {
+                                    *task_proxy=None;
+                                }
+                                updates.send_modify(|n| *n=n.wrapping_add(1));
+                            }
+                            "web_request" if official && text.len() <= 13000 => {
+                                let Some(authority) = util::lock(&state).browser.clone() else {continue};
+                                let Some(nonce) = value["nonce"].as_str().and_then(|v| uuid::Uuid::parse_str(v).ok()) else {continue};
+                                let Ok(permit) = browser_limit.clone().try_acquire_owned() else {continue};
+                                let sender = wire.clone();
+                                jobs.spawn(async move {
+                                    let _permit = permit;
+                                    let packet = authority.browser_request(value).await;
+                                    let frame = json!({"type":"web_reply","nonce":nonce,"packet":packet});
+                                    sender.send(Message::text(frame.to_string())).await?;
+                                    Ok(())
+                                });
+                            }
+                            "directory_changed" if official => { updates.send_modify(|n| *n = n.wrapping_add(1)); },
                             "hosted_changed" => { updates.send_modify(|n| *n = n.wrapping_add(1)); },
                             "presence" => {
                                 put_peer(&mut util::lock(&state), value["peer"].clone(), identity.instance_id());
-                                if value["peer"]["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|v| v == "hosted-groups-v1")) {
+                                if official || value["peer"]["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|v| v == "hosted-groups-v1")) {
                                     updates.send_modify(|n| *n = n.wrapping_add(1));
                                 }
                             },
                             "offline" => {
                                 let mut s = util::lock(&state);
-                                if let Some(id) = value["peerId"].as_str() { s.peers.remove(id); }
+                                if let Some(id) = value["peerId"].as_str() { s.peers.remove(id); s.allowed_groups.remove(id); s.group_proxies.remove(id);
+                                    if s.task_proxy.as_ref().is_some_and(|(peer,_,_)| peer==id) { s.task_proxy=None; }
+                                }
                                 s.status.peer_count = s.peers.len();
+                                if official { updates.send_modify(|n| *n=n.wrapping_add(1)); }
                             }
                             "credit" => if let Some(stream) = streams.get(&id) {
                                 if let Some(bytes) = value["bytes"].as_u64().filter(|n| *n > 0 && *n <= 65536) {
-                                    let room = (256 * 1024usize).saturating_sub(stream.credit.available_permits());
+                                    let room = CREDIT_WINDOW.saturating_sub(stream.credit.available_permits());
                                     stream.credit.add_permits(room.min(bytes as usize));
                                 }
                             },
                             "opened" => if let Some(stream) = streams.get_mut(&id) {
                                 if let Some(opened) = stream.opened.take() { let _ = opened.send(()); }
                             },
-                            "incoming" if id.len() == 36 && streams.len() < 16 => {
+                            "incoming" if id.len() == 36 && streams.len() < stream_limit => {
                                 // Destination is fixed locally, never supplied by the relay (no TCP proxy/SSRF).
                                 let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
-                                let stream = spawn_bridge(&mut jobs, tcp, id.clone(), wire.clone(), None);
+                                let stream = spawn_bridge(&mut jobs, tcp, id.clone(), wire.clone(), None, official);
                                 streams.insert(id, stream);
+                            }
+                            "incoming" if id.len()==36=>{
+                                wire.send(Message::text(json!({"type":"close","stream":id}).to_string())).await?;
                             }
                             "close" => { streams.remove(&id); }
                             _ => {}
@@ -421,9 +673,10 @@ fn spawn_bridge(
     id: String,
     wire: mpsc::Sender<Message>,
     ready: Option<oneshot::Receiver<()>>,
+    official: bool,
 ) -> Stream {
     let (input, mut received) = mpsc::channel::<Vec<u8>>(8);
-    let credit = Arc::new(Semaphore::new(256 * 1024));
+    let credit = Arc::new(Semaphore::new(CREDIT_WINDOW));
     let available = credit.clone();
     jobs.spawn(async move {
         if let Some(ready) = ready {
@@ -431,10 +684,13 @@ fn spawn_bridge(
         }
         let _ = tcp.set_nodelay(true);
         let mut buffer = vec![0u8; 32 * 1024];
+        let mut drained = 0;
         loop {
             let read_size = available.available_permits().min(buffer.len());
             tokio::select! {
-                _ = available.acquire(), if available.available_permits() == 0 => {},
+                // Use the same snapshot for both guards, or a credit arriving
+                // between them could leave both of the read branches disabled.
+                _ = available.acquire(), if read_size == 0 => {},
                 read = tcp.read(&mut buffer[..read_size]), if read_size > 0 => {
                     let Ok(n) = read else { break; };
                     if n == 0 { break; }
@@ -446,16 +702,20 @@ fn spawn_bridge(
                 bytes = received.recv() => match bytes {
                     Some(bytes) => {
                         if tokio::time::timeout(Duration::from_secs(30), tcp.write_all(&bytes)).await.map_or(true, |r| r.is_err()) { break; }
-                        if wire.send(Message::text(json!({"type":"credit","stream":id,"bytes":bytes.len()}).to_string())).await.is_err() { break; }
+                        if let Some(n) = drained_credit(&mut drained, bytes.len(), official) {
+                            if wire.send(Message::text(json!({"type":"credit","stream":id,"bytes":n}).to_string())).await.is_err() { break; }
+                        }
                     },
                     None => break,
                 }
             }
         }
-        let _ = wire.send(Message::text(json!({"type":"close","stream":id}).to_string())).await;
+        // Dropping the receiver wakes the join set. take_finished_stream
+        // sends one close only if the other end hasn't already closed.
         Ok(())
     });
     Stream {
+        task: false,
         input,
         credit,
         opened: None,
@@ -465,6 +725,54 @@ fn spawn_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn credits_cover_drained_bytes_without_acknowledging_every_small_record() {
+        let (mut pending, mut acked, mut sent) = (0, 0, 0);
+        for bytes in [1, 24, 4096, 65536, 32768, 5, 799, 251]
+            .into_iter()
+            .cycle()
+            .take(1000)
+        {
+            sent += bytes;
+            if let Some(n) = drained_credit(&mut pending, bytes, true) {
+                assert_eq!(n, CREDIT_BATCH);
+                acked += n;
+            }
+            assert_eq!(sent, pending + acked);
+            assert!(pending < CREDIT_BATCH && pending < CREDIT_WINDOW);
+        }
+        assert!(sent > CREDIT_WINDOW * 10);
+        assert_eq!(drained_credit(&mut 0, 98, false), Some(98));
+    }
+    #[tokio::test]
+    async fn stale_task_page_cannot_close_the_new_host_or_grant() {
+        let (outgoing, mut commands) = mpsc::channel(2);
+        let proxy = Arc::new(Proxy {
+            port: 0,
+            task: tokio::spawn(async {}),
+            serial: tokio::sync::Mutex::new(()),
+        });
+        let relay = Relay {
+            config: RelayConfig::default(),
+            official: true,
+            sends: Semaphore::new(1),
+            state: Arc::new(Mutex::new(State {
+                task_proxy: Some(("second".into(), "new".into(), proxy.clone())),
+                outgoing: Some(outgoing),
+                ..State::default()
+            })),
+            task: tokio::spawn(async {}),
+        };
+        relay.release_task("first", Some("old"));
+        relay.release_task("second", Some("old"));
+        relay.release_task("first", None);
+        assert!(commands.try_recv().is_err());
+        assert!(relay.current_task_proxy(&proxy));
+        relay.release_task("second", Some("new"));
+        assert!(matches!(commands.try_recv(), Ok(Command::ReleaseTask)));
+        assert!(!relay.current_task_proxy(&proxy));
+    }
+
     #[test]
     fn relay_urls_do_not_relax_lan_addresses() {
         for url in [

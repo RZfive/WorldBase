@@ -9,6 +9,8 @@ import '../../core/providers.dart';
 import '../../core/workbench.dart';
 import '../../core/markdown_renderer.dart';
 import '../common/model_picker.dart';
+import '../connect/dashboard.dart';
+import '../connect/preferences.dart';
 import '../chat/group_page.dart';
 import 'agent_memory_access.dart';
 import 'application_catalog_page.dart';
@@ -44,6 +46,25 @@ class SettingsTab extends ConsumerWidget {
         builder: (context, box) {
           final first = Column(
             children: [
+              const IosSection(
+                header: 'WorldBase',
+                children: [
+                  SettingsEntry(
+                    icon: CupertinoIcons.device_laptop,
+                    iconColor: iosIndigo,
+                    title: '账号与主机',
+                    subtitle: '多账号、远程操作、群聊与密钥同步',
+                    page: ConnectDashboard(),
+                  ),
+                  SettingsEntry(
+                    icon: CupertinoIcons.textformat_size,
+                    iconColor: iosIndigo,
+                    title: '外观与字号',
+                    subtitle: '本机界面主题和聊天字号',
+                    page: ConnectPreferencesPage.local(),
+                  ),
+                ],
+              ),
               IosSection(
                 header: '模型与助手',
                 children: [
@@ -834,9 +855,9 @@ class _AgentGroupsCard extends ConsumerWidget {
               group.coordinatorAgentId,
               ...group.memberAgentIds,
             }.map((id) => names[id]).whereType<String>().join('、'),
-            onTap: () => Navigator.of(
-              context,
-            ).push(cupertinoRoute(GroupPage(initialGroupId: group.id))),
+            onTap: () =>
+                Navigator.of(context)
+                    .push(cupertinoRoute(GroupPage(initialGroupId: group.id))),
             onLongPress: running.contains(group.id)
                 ? null
                 : () => _showActions(context, ref, group),

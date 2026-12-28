@@ -763,6 +763,8 @@ export interface ElectronAPI {
   redeemServerInvite: (link: string, groupId: string) => Promise<{ groupId: string; peerId: string; name: string }>
   getRelayStatus: () => Promise<RelayStatus>
   configureRelay: (config: RelayConfig) => Promise<RelayStatus>
+  connect: import('../src/shared/connect.js').ConnectCall
+  onConnectChanged: import('../src/shared/connect.js').OnConnectChanged
   getOnlineGroupState: () => Promise<OnlineGroupState>
   getOnlineGroup: (groupId: string) => Promise<{ group: import('../src/shared/online-group-types.js').OnlineGroup; identity: OnlineGroupIdentity }>
   saveOnlineGroupIdentity: (identity: Partial<Pick<OnlineGroupIdentity, 'displayName' | 'role' | 'avatar' | 'background' | 'tags' | 'discoveryEnabled' | 'advertiseGroups'>>) => Promise<OnlineGroupState>
@@ -1252,6 +1254,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   redeemServerInvite: (link: string, groupId: string) => ipcRenderer.invoke('relay:redeemInvite', { link, groupId }),
   getRelayStatus: () => ipcRenderer.invoke('relay:status'),
   configureRelay: (config: RelayConfig) => ipcRenderer.invoke('relay:configure', config),
+  connect: request => ipcRenderer.invoke('connect:call', request),
+  onConnectChanged: callback => {
+    const listener = (_event: unknown, payload: import('../src/shared/connect.js').ConnectEvent) => callback(payload)
+    ipcRenderer.on('connect:changed', listener)
+    return () => ipcRenderer.removeListener('connect:changed', listener)
+  },
   getOnlineGroupState: () => ipcRenderer.invoke('onlineGroups:state'),
   getOnlineGroup: (groupId) => ipcRenderer.invoke('onlineGroups:getGroup', groupId),
   saveOnlineGroupIdentity: (identity) => ipcRenderer.invoke('onlineGroups:saveIdentity', identity),

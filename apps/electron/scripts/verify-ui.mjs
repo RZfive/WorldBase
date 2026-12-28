@@ -234,6 +234,13 @@ browserTests: try {
     const shot = await call('Page.captureScreenshot', { format: 'png' });
     await fs.writeFile('/tmp/worldbase-polish-' + name + '.png', Buffer.from(shot.data, 'base64'));
   };
+  if (process.argv.includes('--connect')) {
+    const { verifyConnect } = await import('../tests/ui/connect.mjs');
+    await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
+    await waitFor('Boolean(window.__businessTest)');
+    await verifyConnect({ call, evaluate, waitFor, clickElement, capturePolish });
+    break browserTests;
+  }
   if (process.argv.includes('--team')) {
     const { verifyTeam } = await import('../tests/ui/team.mjs');
     await verifyTeam({ port, call, evaluate, waitFor, clickElement, capturePolish });
@@ -974,8 +981,8 @@ browserTests: try {
   const allSettingsToggle = "document.querySelector('.cat-nav .toggle-all')";
   const settingsCategories = `[...document.querySelectorAll('${settingsItem}')].map(item => item.dataset.category)`;
   const groupHeights = "[...document.querySelectorAll('.group-heading')].map(button => button.offsetHeight)";
-  await waitFor(`${settingsCategories}.length === 3 && document.querySelectorAll('.gs-nav-summary').length === 7`);
-  assert.deepEqual(await evaluate(settingsCategories), ['general', 'providers', 'agent-workspace']);
+  await waitFor(`${settingsCategories}.length === 4 && document.querySelectorAll('.gs-nav-summary').length === 7`);
+  assert.deepEqual(await evaluate(settingsCategories), ['connect', 'general', 'providers', 'agent-workspace']);
   assert.equal(await evaluate("document.querySelectorAll('.group-heading[title][aria-description]').length"), 5);
   const closedHeights = await evaluate(groupHeights);
   assert.deepEqual(closedHeights, Array(5).fill(await evaluate(`${settingsLink('general')}.offsetHeight`)));
@@ -1125,11 +1132,11 @@ browserTests: try {
   assert.equal(await evaluate("document.querySelector('[data-group=intelligence] .nav-pages').offsetHeight"), 0);
   await call('Emulation.setEmulatedMedia', { features: [] });
   await clickElement(allSettingsToggle);
-  await waitFor(`${settingsCategories}.length === 16 && [...document.querySelectorAll('.nav-pages')].every(el => el.offsetHeight && !el.getAnimations().length)`);
-  assert.equal(new Set(await evaluate(settingsCategories)).size, 16);
+  await waitFor(`${settingsCategories}.length === 17 && [...document.querySelectorAll('.nav-pages')].every(el => el.offsetHeight && !el.getAnimations().length)`);
+  assert.equal(new Set(await evaluate(settingsCategories)).size, 17);
   assert.deepEqual(await evaluate(groupHeights), closedHeights, 'expanding keeps all group headings the same height');
   await clickElement(allSettingsToggle);
-  await waitFor(`${settingsCategories}.length === 3 && [...document.querySelectorAll('.nav-pages[inert]')].every(el => !el.offsetHeight)`);
+  await waitFor(`${settingsCategories}.length === 4 && [...document.querySelectorAll('.nav-pages[inert]')].every(el => !el.offsetHeight)`);
   assert.deepEqual(await evaluate(groupHeights), closedHeights);
   const collaborationToggle = settingsGroup('collaboration');
   await evaluate(`${collaborationToggle}.focus()`);
@@ -4643,7 +4650,12 @@ browserTests: try {
   const autoApprovalOption = `${shellAuthPicker}?.querySelector('[data-mode=auto]')`;
   const shellChatDock = "document.querySelector('.app-root .dock-top > .dock-item')";
   const launchpadDock = "document.querySelector('.app-root .dock-bottom > .dock-divider + .dock-item')";
-  const settingsDock = "document.querySelector('.app-root .dock-bottom > .dock-item:last-child')";
+  const settingsDock = "document.querySelector('.app-root .dock-account')";
+  const visitSettings = async () => {
+    await evaluate(`${settingsDock}.click()`);
+    await waitFor("document.querySelector('.dock-account-menu [data-account-action=settings]')");
+    await evaluate("document.querySelector('.dock-account-menu [data-account-action=settings]').click()");
+  };
   const openShellAuth = async () => {
     await evaluate("document.querySelector('.chat-shell-full .chat-input textarea').focus()");
     await waitFor(`${shellAuthTrigger}?.checkVisibility({ opacityProperty:true, visibilityProperty:true }) &&
@@ -4665,7 +4677,8 @@ browserTests: try {
       return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     })()`);
     // Change views without relying on the popover's pointer-down outside dismissal.
-    await evaluate(`${dock}.click()`);
+    if (dock === settingsDock) await visitSettings();
+    else await evaluate(`${dock}.click()`);
     await waitFor(`document.querySelector('${page}') && document.querySelector('.chat-shell-hidden')`);
     assert.ok(await evaluate(`document.elementFromPoint(${point.x}, ${point.y})?.closest('${page}')`),
       `${page} owns the pointer target at the old approval option`);
@@ -4700,7 +4713,7 @@ browserTests: try {
   await clickElement("document.querySelector('.studio-home [data-start=edit]')");
   await waitFor(projectDraftField);
   await setDraftField(projectDraftField, '保留剪辑草稿');
-  await evaluate(`${settingsDock}.click()`);
+  await visitSettings();
   await waitFor(`document.querySelector('.settings-root') && !${projectDraftField}`);
   await clickElement(studioDock, false);
   await waitFor(`${projectDraftField}?.value === '保留剪辑草稿'`);
@@ -4715,7 +4728,7 @@ browserTests: try {
   const automationSelect = "document.querySelector('.st-model-hint').parentElement.querySelector('[data-native-select-trigger]')";
   await clickElement(automationSelect);
   await waitFor("document.querySelector('[data-slot=select-content][data-state=open]')");
-  await evaluate(`${settingsDock}.click()`);
+  await visitSettings();
   await waitFor("document.querySelector('.settings-root') && !document.querySelector('[data-slot=select-content][data-state=open]')");
   await clickElement(automationDock, false);
   await waitFor(`${taskDraftField}?.value === '保留自动化草稿'`);

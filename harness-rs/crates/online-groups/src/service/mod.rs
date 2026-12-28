@@ -486,6 +486,9 @@ impl Shared {
                 "online groups: own roster rows were not refreshed"
             );
         }
+        if self.channel().is_some_and(|ch| ch.is_connect()) {
+            return self.connect_recovery().await;
+        }
         // Wherever the readings stopped, they start again at the shortest
         // wait.
         let mut interval = self.with_state(|state| {

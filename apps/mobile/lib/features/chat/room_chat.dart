@@ -7,6 +7,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/display_preferences.dart';
 import '../../core/glass.dart';
 import '../../core/ios_ui.dart';
 import '../../core/markdown_renderer.dart';
@@ -24,6 +25,7 @@ class RoomDraft {
   String? replyTo;
   String? replyLabel;
   GroupJson? file;
+  int fileSize = 0;
   bool submitting = false;
   String? failure;
 }
@@ -81,7 +83,7 @@ class _RoomChatState extends ConsumerState<RoomChat>
     _foreground = state == AppLifecycleState.resumed;
     if (!room.online) return;
     _view(_foreground ? room.id : null);
-    if (_foreground) unawaited(_sync());
+    if (_foreground) unawaited(_catchUp());
   }
 
   Future<void> _view(String? groupId) async {
@@ -106,7 +108,7 @@ class _RoomChatState extends ConsumerState<RoomChat>
       unawaited(_view(room.id));
       setState(() => _loading = false);
       if (ref.read(onlineGroupsProvider).value?.connected == true) {
-        await _sync();
+        await _catchUp();
       }
       return;
     }
@@ -130,6 +132,12 @@ class _RoomChatState extends ConsumerState<RoomChat>
       if (mounted) setState(() => _loading = false);
     }
   }
+
+  // Connect already follows presence and reconciles missed messages in
+  // Rust. Opening or foregrounding a chat should only read its local copy.
+  // Keep the explicit sync button for an immediate full member refresh.
+  Future<void> _catchUp() =>
+      _online?.spaceId != null ? _online!.refresh() : _sync();
 
   Future<void> _sync() async {
     if (!mounted || _syncing || _online == null) return;
@@ -286,22 +294,21 @@ class _RoomChatState extends ConsumerState<RoomChat>
       final picked = await FilePicker.platform.pickFiles(allowMultiple: false);
       if (!mounted || picked == null) return;
       final file = picked.files.single;
-      if (file.size > maxChatFileAttachmentBytes) {
-        setState(
-          () => draft.failure =
-              '文件过大，请选择小于 ${maxChatFileAttachmentBytes ~/ 1048576} MB 的文件。',
-        );
+      const maxRoomFileBytes = 6 * 1024 * 1024;
+      if (file.size > maxRoomFileBytes) {
+        setState(() => draft.failure = '单个群附件不能超过 6 MB。');
         return;
       }
       final bytes =
           file.bytes ??
           (file.path == null ? null : await File(file.path!).readAsBytes());
-      if (bytes == null || bytes.length > maxChatFileAttachmentBytes) {
+      if (bytes == null || bytes.isEmpty || bytes.length > maxRoomFileBytes) {
         throw const FormatException();
       }
       if (!mounted) return;
       setState(() {
         draft.failure = null;
+        draft.fileSize = bytes.length;
         draft.file = {
           'name': file.name,
           'dataBase64': base64Encode(bytes),
@@ -352,7 +359,13 @@ class _RoomChatState extends ConsumerState<RoomChat>
         );
       }
     } catch (_) {
-      if (mounted) setState(() => draft.failure = '暂时不能预览该附件。');
+      if (mounted) {
+        setState(
+          () => draft.failure = _online?.spaceId != null
+              ? '无法预览附件。请确认格式受支持且发送设备在线。'
+              : '暂时不能预览该附件。',
+        );
+      }
     }
   }
 
@@ -551,7 +564,9 @@ class _RoomChatState extends ConsumerState<RoomChat>
                         : () => Navigator.pop(ctx, 'edit'),
                     child: const Text('管理群成员'),
                   ),
-                if (shared?.canInvite == true && candidates.isNotEmpty) ...[
+                if (_online?.spaceId == null &&
+                    shared?.canInvite == true &&
+                    candidates.isNotEmpty) ...[
                   const WorkbenchCaption('邀请在线成员'),
                   WorkbenchPanel(
                     child: Column(
@@ -877,6 +892,19 @@ class _RoomChatState extends ConsumerState<RoomChat>
                                 draft.file!['name'],
                                 () => setState(() => draft.file = null),
                               ),
+                            if (_online?.spaceId != null &&
+                                draft.file != null &&
+                                draft.fileSize > 64 * 1024)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 4,
+                                ),
+                                child: Text(
+                                  '成员首次下载附件时，请保持本机在线。',
+                                  style: TextStyle(fontSize: 13),
+                                ),
+                              ),
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
@@ -1067,9 +1095,9 @@ String? _time(Object? stamp) {
 }
 
 String? _receipt(GroupJson m) {
-  final statuses = groupRows(
-    m['receipts'],
-  ).map((entry) => entry['status']).toList();
+  final statuses = groupRows(m['receipts'])
+      .map((entry) => entry['status'])
+      .toList();
   if (statuses.isEmpty) return null;
   if (statuses.contains('failed')) return '送达失败';
   final read = statuses.where((v) => v == 'read').length;
@@ -1371,12 +1399,13 @@ class _RoomBubble extends StatelessWidget {
                                   m.body,
                                   style: TextStyle(
                                     color: m.error ? iosRed : p.ink,
-                                    fontSize: 16,
+                                    fontSize: ChatFontSize.of(context),
                                     height: 1.38,
                                   ),
                                 )
                               : MarkdownMessage(
                                   data: m.body,
+                                  bodyFontSize: ChatFontSize.of(context),
                                   isUser: false,
                                   isStreaming: m.streaming,
                                   allowNetworkImages: false,

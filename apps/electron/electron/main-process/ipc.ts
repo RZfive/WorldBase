@@ -93,6 +93,8 @@ import { applyActiveProviderToAiEngine, publishCalibratedProviders, notifyAgentW
 import { toRendererStreamEvent } from './ai/stream-event-contract.js'
 import { startSelectedRustHarness } from './ai/selected-execution-engine.js'
 import { onlineGroupIpcListeners } from './lan-bridge.js'
+import { connectHandler, isTrustedConnectFrame } from './connect.js'
+import { isConnectExternalUrl } from '../../src/shared/connect.js'
 import type { JsonRpcResult, PluginDetail, PluginSaveInput, PluginSummary, PluginTestInput, PluginTestResult } from './rust-harness-client.js'
 import { canRecallOtherConversations, getConversationTitleFromMessages, getLastUserMessageText, getMessageText } from './chat-message-utils.js'
 import { clearNativeRoomContext, deleteNativeRoom, formatRoomReplies, hasNativeRustGroupSession, injectNativeRustGroup, isNativeRoomRunning, runNativeRoom } from './ai/native-rust-room.js'
@@ -2949,6 +2951,26 @@ export function setupIPC (): void {
     })
   }
   ipcMain.handle('relay:status', () => callRelay('relayStatus'))
+  const connect = connectHandler(input => callOnlineGroups('onlineGroups.connect', [input]), t, {
+    load: () => settingsStore!.getProviders(),
+    async save (config) {
+      settingsStore!.saveProviders(config)
+      const normalized = applyActiveProviderToAiEngine()
+      // Refresh the main app's existing local provider state. Never attach
+      // credentials to Connect responses or events sent to group members.
+      getMainWindow()?.webContents.send('settings:providersChanged', normalized)
+      if (mainState.rustHarness?.isAvailable()) {
+        // As with the settings screen, the next chat retries a deferred sync.
+        await mainState.rustHarness.syncProviders().catch(() => {})
+      }
+    }
+  })
+  ipcMain.handle('connect:call', (event, input: unknown) => {
+    const owner = getMainWindow()
+    if (!owner) throw new Error('Main window unavailable')
+    const trusted = () => owner === getMainWindow() && isTrustedConnectFrame(event, owner)
+    return connect(input, trusted, options => dialog.showMessageBox(owner, options))
+  })
   let sharingDialogOpen = false
   ipcMain.handle('tasks:sharing', async (event, input: unknown) => {
     const owner = getMainWindow()
@@ -5386,16 +5408,22 @@ export function setupIPC (): void {
   // (开源仓库所在 GitHub)。The renderer cannot use it as an arbitrary
   // open-URL primitive.
   const openExternalHosts = ['github.com', 'www.github.com']
-  ipcMain.handle('shell:openExternal', async (_event: IpcMainInvokeEvent, url: unknown) => {
+  ipcMain.handle('shell:openExternal', async (event: IpcMainInvokeEvent, url: unknown) => {
     const target = typeof url === 'string' ? url.trim() : ''
-    if (!target || !isAllowedExternalUrl(target, openExternalHosts)) {
+    // Restrict account links to the same main frame as connect:call. Never
+    // grant arbitrary links on either WorldBase domain to other renderers.
+    const accountLink = isConnectExternalUrl(target)
+    const allowed = accountLink
+      ? url === target && isTrustedConnectFrame(event, getMainWindow())
+      : isAllowedExternalUrl(target, openExternalHosts)
+    if (!allowed) {
       return { ok: false, error: 'url-not-allowed' }
     }
     try {
       await shell.openExternal(target)
       return { ok: true }
     } catch (error) {
-      return { ok: false, error: (error as Error).message || 'open-failed' }
+      return { ok: false, error: accountLink ? 'open-failed' : (error as Error).message || 'open-failed' }
     }
   })
 

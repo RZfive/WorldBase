@@ -173,7 +173,7 @@ void main() {
     expect(init['protocolVersion'], '1.0');
     final availableTools = init['availableTools'] as List;
     final toolNames = availableTools.map((t) => (t as Map)['name']).toSet();
-    expect(toolNames, hasLength(57), reason: 'mobile 工具面必须是显式、稳定的可执行集合');
+    expect(toolNames, hasLength(55), reason: 'mobile 工具面必须是显式、稳定的可执行集合');
     expect(
       toolNames,
       containsAll(['create_lightweight_app', 'read_lightweight_app']),
@@ -212,6 +212,12 @@ void main() {
     expect(toolNames, isNot(contains('execute_command')));
     expect(toolNames, isNot(contains('create_project')));
     for (final unavailable in [
+      // Plan control moved off the mobile tool contract. Connection
+      // management also belongs only to the explicit, user-facing RPC.
+      'enter_plan_mode',
+      'exit_plan_mode',
+      'onlineGroups.connect',
+      'mobile.groups',
       'local_read_file',
       'local_write_file',
       'local_run_command',
@@ -646,6 +652,7 @@ void main() {
         (e) => e['kind'] == 'assistant_message',
       )['content'];
       expect(summary, allow ? contains('已创建') : contains('未创建'));
+      expect(summary, isNot(contains('[TOOL_LOOP_NUDGE]')));
       return result;
     }
 

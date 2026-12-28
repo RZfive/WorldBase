@@ -25,6 +25,8 @@ mod embedding_store;
 mod ingest;
 mod lifecycle;
 mod lightapps;
+#[cfg(any(target_os = "android", target_os = "ios", all(test, unix)))]
+mod mobile_providers;
 mod privacy;
 mod room_store;
 mod search;
@@ -2807,6 +2809,10 @@ impl Store {
         let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
         let mut rows = stmt.query_map(params![key], |row| row.get::<_, String>(0))?;
         match rows.next() {
+            #[cfg(any(target_os = "android", target_os = "ios", all(test, unix)))]
+            Some(Ok(raw)) if key == "providers" => {
+                Ok(mobile_providers::decode(self.data_dir(), &raw))
+            }
             Some(Ok(raw)) => Ok(serde_json::from_str(&raw).ok()),
             _ => Ok(None),
         }
@@ -2814,10 +2820,15 @@ impl Store {
 
     pub fn set_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
         let conn = self.conn.lock().unwrap();
+        let serialized = match key {
+            #[cfg(any(target_os = "android", target_os = "ios", all(test, unix)))]
+            "providers" => mobile_providers::encode(self.data_dir(), &conn, value)?,
+            _ => value.to_string(),
+        };
         conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, value.to_string()],
+            params![key, serialized],
         )?;
         drop(conn);
         if key == worldbase_privacy::SETTING && value.as_bool() != Some(true) {

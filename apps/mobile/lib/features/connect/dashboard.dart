@@ -1,0 +1,588 @@
+import 'dart:async';
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/connect.dart';
+import '../../core/glass.dart';
+import '../../core/ios_ui.dart';
+import '../../core/workbench.dart';
+import '../chat/desktop_tasks.dart';
+import 'account.dart';
+import 'sign_in.dart';
+
+class ConnectDashboard extends ConsumerStatefulWidget {
+  const ConnectDashboard({super.key}) : inline = false;
+  const ConnectDashboard.inline({super.key}) : inline = true;
+  final bool inline;
+  @override
+  ConsumerState<ConnectDashboard> createState() => _DashboardState();
+}
+
+class _DashboardState extends ConsumerState<ConnectDashboard>
+    with WidgetsBindingObserver {
+  late final _client = ref.read(connectClientProvider);
+  final _directories = <String, GroupJson>{};
+  final _errors = <String, String>{};
+  final _versions = <String, int>{};
+  final _timers = <String, Timer>{};
+  final _changed = <String>{};
+  late final StreamSubscription<GroupJson> _events;
+  ConnectIndex? _index;
+  String? _filter;
+  (String, String)? _guidance;
+  int _loadGeneration = 0;
+  String? _error;
+  bool _reading = true, _foreground = true;
+  Timer? _expiry;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _events = _client.events.where((e) => e['directory'] == true).listen((e) {
+      if (!mounted || !_foreground) {
+        return;
+      }
+      final account = _index?.accounts
+          .where((a) => a.spaceId == e['spaceId'])
+          .firstOrNull;
+      if (account == null) return;
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        _changed.add(account.spaceId);
+        return;
+      }
+      _timers.remove(account.spaceId)?.cancel();
+      _timers[account.spaceId] = Timer(
+        const Duration(milliseconds: 260),
+        () => _refresh(account),
+      );
+    });
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _events.cancel();
+    _expiry?.cancel();
+    for (final timer in _timers.values) {
+      timer.cancel();
+    }
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) {
+      _loadGeneration++;
+      _versions.clear();
+      setState(() {
+        _directories.clear();
+        _errors.clear();
+        _reading = false;
+      });
+    } else if (ModalRoute.of(context)?.isCurrent == true) {
+      unawaited(_load());
+    }
+  }
+
+  Future<void> _load() async {
+    final generation = ++_loadGeneration;
+    _changed.clear();
+    for (final timer in _timers.values) {
+      timer.cancel();
+    }
+    _timers.clear();
+    setState(() {
+      _error = null;
+      _reading = true;
+    });
+    try {
+      final index = await _client.accounts();
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        if (index.accounts.length <= 1 ||
+            !index.accounts.any((a) => a.spaceId == _filter)) {
+          _filter = null;
+        }
+        _index = index;
+        _directories.removeWhere(
+          (id, data) => !index.accounts.any(
+            (a) =>
+                a.spaceId == id &&
+                groupMap(data['account'])['id'] == a.id &&
+                groupMap(data['device'])['id'] == a.deviceId,
+          ),
+        );
+        _errors.clear();
+      });
+      await Future.wait(index.accounts.map(_refresh));
+    } catch (e) {
+      if (mounted && generation == _loadGeneration) {
+        setState(() {
+          _error = connectError(e);
+          _directories.clear();
+        });
+      }
+    } finally {
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _reading = false);
+      }
+    }
+  }
+
+  Future<void> _refresh(ConnectAccount account) async {
+    if (!mounted || !_foreground) return;
+    final id = account.spaceId;
+    final version = _versions[id] = (_versions[id] ?? 0) + 1;
+    final generation = _loadGeneration;
+    bool current() =>
+        mounted && generation == _loadGeneration && _versions[id] == version;
+    try {
+      final result = await _client.directory(account);
+      if (!current()) return;
+      setState(() {
+        _directories[id] = result;
+        _errors.remove(id);
+        if (_guidance?.$1 == id &&
+            groupRows(result['devices']).any(
+              (host) =>
+                  host['id'] == _guidance?.$2 &&
+                  ConnectTarget.available(account, host),
+            )) {
+          _guidance = null;
+        }
+      });
+      _scheduleExpiry();
+    } catch (e) {
+      if (current()) {
+        setState(() {
+          _directories.remove(id);
+          _errors[id] = connectError(e);
+        });
+      }
+    }
+  }
+
+  void _scheduleExpiry() {
+    _expiry?.cancel();
+    final live = [
+      for (final data in _directories.values)
+        for (final device in groupRows(data['devices']))
+          if (unexpired(groupMap(device['grant'])))
+            device['grant']['expiresAt'] as int,
+    ]..sort();
+    if (live.isNotEmpty) {
+      _expiry = Timer(
+        DateTime.fromMillisecondsSinceEpoch(live.first * 1000 + 10)
+            .difference(DateTime.now()),
+        () {
+          if (mounted) {
+            setState(() {});
+            _scheduleExpiry();
+          }
+        },
+      );
+    }
+  }
+
+  Future<void> _open(Widget next, {ConnectAccount? account}) async {
+    final result = await Navigator.of(context).push(cupertinoRoute(next));
+    if (!mounted) return;
+    if (next is ConnectSignInPage && result is String) {
+      _filter = result;
+      _guidance = null;
+      _directories.remove(result);
+    }
+    if (!_foreground) return;
+    if (account != null && _directories.containsKey(account.spaceId)) {
+      _changed.add(account.spaceId);
+      final toRead = _index!.accounts
+          .where((a) => _changed.contains(a.spaceId))
+          .toList();
+      _changed.clear();
+      await Future.wait(toRead.map(_refresh));
+    } else {
+      await _load();
+    }
+  }
+
+  Future<void> _host(ConnectAccount account, GroupJson row) async {
+    final key = (account.spaceId, row['id'] as String);
+    final current = _directories[account.spaceId];
+    if (current?['connected'] != true ||
+        !ConnectTarget.available(account, row)) {
+      setState(() => _guidance = _guidance == key ? null : key);
+      return;
+    }
+    final target = ConnectTarget(account, row);
+    await _open(
+      DesktopTasksPage(
+        key: ValueKey((account.spaceId, target.id, target.version)),
+        target: target,
+      ),
+      account: account,
+    );
+  }
+
+  Widget _guide(ConnectAccount account, GroupJson host, bool online) {
+    final p = DawnPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 2),
+        decoration: BoxDecoration(
+          color: p.indigo.withValues(alpha: .075),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              online
+                  ? '在电脑上打开「$connectDesktopSettings」，找到「${account.deviceName}」。核对下方安全码后，选择权限并授权。'
+                  : '请在目标电脑上打开 WorldBase，进入「$connectDesktopSettings」检查账号与网络。电脑上线后会自动更新。',
+              style: TextStyle(color: p.ink, fontSize: 13.5, height: 1.55),
+            ),
+            if (online) ...[
+              const SizedBox(height: 8),
+              Text(
+                account.safetyCode,
+                style: TextStyle(
+                  color: p.indigo,
+                  fontSize: 19,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1,
+                ),
+              ),
+            ],
+            CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: () => _refresh(account),
+              child: Text(
+                online ? '已授权，刷新状态' : '重新检查',
+                style: const TextStyle(fontSize: 14),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _section(ConnectAccount account) {
+    final data = _directories[account.spaceId];
+    final hosts = groupRows(data?['devices'])
+        .where((d) => d['kind'] == 'desktop')
+        .toList();
+    final requests = groupRows(data?['requests']).where(unexpired).length;
+    final why = _errors[account.spaceId];
+    final connected = data?['connected'] == true;
+    return IosSection(
+      key: ValueKey(account.spaceId),
+      header: account.label,
+      footer:
+          why ??
+          (data == null
+              ? '正在读取主机…'
+              : !connected
+              ? '正在连接账号，恢复后将自动更新。'
+              : hosts.isEmpty
+              ? '在电脑「$connectDesktopSettings」连接同一账号，电脑就会显示在这里。也可在账号管理中接受共享邀请。'
+              : null),
+      children: [
+        for (final host in hosts) _row(account, host, connected),
+        IosRow(
+          icon: requests > 0
+              ? CupertinoIcons.bell_fill
+              : CupertinoIcons.person_crop_circle,
+          iconColor: requests > 0 ? iosOrange : iosIndigo,
+          title: '账号管理与群聊',
+          subtitle: requests > 0 ? '$requests 个请求待确认' : '设备管理、接受邀请与设置同步',
+          trailing: const Icon(CupertinoIcons.chevron_forward, size: 15),
+          onTap: () => _open(ConnectAccountPage(account, initial: data)),
+        ),
+      ],
+    );
+  }
+
+  Widget _row(ConnectAccount account, GroupJson host, bool connected) {
+    final shared = host['accountId'] != account.id;
+    final grant = groupMap(host['grant']);
+    final online = connected && host['online'] == true;
+    final usable = connected && ConnectTarget.available(account, host);
+    final status = !connected
+        ? '连接中'
+        : !online
+        ? '离线'
+        : !usable
+        ? '待授权'
+        : grant['control'] == true
+        ? '可操作'
+        : '仅查看';
+    final owner = shared ? '共享自 ${suffix(host['accountId'])}' : '本人主机';
+    final detail = [
+      owner,
+      if (usable && grant['project'] != null) '单个项目',
+      if (usable) '${displayTime(grant['expiresAt'])} 到期',
+      if (online && !usable) '点此查看授权步骤',
+    ].join(' · ');
+    final p = DawnPalette.of(context);
+    final tone = !online
+        ? p.ink2
+        : !usable
+        ? (p.isDark ? const Color(0xfff6ba66) : const Color(0xff96540b))
+        : (p.isDark ? const Color(0xff68d5b0) : const Color(0xff13795e));
+    final expanded = !usable && _guidance == (account.spaceId, host['id']);
+    return Column(
+      key: ValueKey((account.spaceId, host['id'])),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        IosRow(
+          icon: CupertinoIcons.device_laptop,
+          iconColor: online ? iosBlue : p.ink2,
+          title: '${host['name']} · ${suffix(host['id'])}',
+          subtitle: detail,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: tone.withValues(alpha: .095),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  child: Text(
+                    status,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: tone,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                usable
+                    ? CupertinoIcons.chevron_right
+                    : expanded
+                    ? CupertinoIcons.chevron_up
+                    : CupertinoIcons.chevron_down,
+                size: 12,
+                color: p.ink3,
+              ),
+            ],
+          ),
+          onTap: () => _host(account, host),
+        ),
+        if (expanded) _guide(account, host, online),
+      ],
+    );
+  }
+
+  Widget _filters(ConnectIndex index) {
+    final p = DawnPalette.of(context);
+    final choices = <String?, String>{
+      null: '全部',
+      for (final a in index.accounts) a.spaceId: a.label,
+    };
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
+          for (final entry in choices.entries)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: WorkbenchButton(
+                key: ValueKey(('account-filter', entry.key)),
+                selected: entry.key == _filter,
+                label: entry.value,
+                onTap: () => setState(() {
+                  _filter = entry.key;
+                  _guidance = null;
+                }),
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 210),
+                  decoration: BoxDecoration(
+                    color: entry.key == _filter ? p.indigo : p.glassFill1,
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 13,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    entry.value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: entry.key == _filter
+                          ? CupertinoColors.white
+                          : p.ink,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _welcome(ConnectIndex index) {
+    final p = DawnPalette.of(context);
+    final pending = index.pending.isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: WorkbenchPanel(
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(18, 18, 18, 10),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topRight,
+              end: Alignment.bottomLeft,
+              colors: [
+                p.indigo.withValues(alpha: .13),
+                p.indigo.withValues(alpha: .01),
+              ],
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      pending ? '继续连接' : '从手机管理电脑',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    CupertinoIcons.device_phone_portrait,
+                    size: 20,
+                    color: p.indigo,
+                  ),
+                  Icon(
+                    CupertinoIcons.arrow_left_right,
+                    size: 16,
+                    color: p.indigo,
+                  ),
+                  Icon(CupertinoIcons.device_laptop, size: 28, color: p.indigo),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                pending
+                    ? '确认账号后，手机会自动连接。'
+                    : '使用同一账号，电脑会自动出现在这里。授权后就能查看进度、补充要求或停止任务。',
+                style: TextStyle(fontSize: 14, height: 1.5, color: p.ink2),
+              ),
+              const SizedBox(height: 12),
+              IosPrimaryButton(
+                label: pending ? '查看确认状态' : '连接电脑',
+                onPressed: () =>
+                    _open(ConnectSignInPage(index, startLogin: true)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final index = _index;
+    final p = DawnPalette.of(context);
+    final refresh = _reading
+        ? const SizedBox.square(
+            dimension: 44,
+            child: CupertinoActivityIndicator(),
+          )
+        : WorkbenchIcon(
+            label: '刷新主机',
+            icon: CupertinoIcons.arrow_clockwise,
+            onTap: _load,
+          );
+    final accounts = index?.accounts ?? const <ConnectAccount>[];
+    final content = [
+      if (widget.inline || accounts.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 12, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  widget.inline ? '账号与主机' : '我的电脑',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                    color: p.ink,
+                  ),
+                ),
+              ),
+              if (index != null && accounts.isNotEmpty)
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  onPressed: () =>
+                      _open(ConnectSignInPage(index, startLogin: true)),
+                  child: Text(
+                    index.pending.isEmpty ? '添加账号' : '继续连接',
+                    style: const TextStyle(fontSize: 14),
+                  ),
+                ),
+              if (widget.inline) refresh,
+            ],
+          ),
+        ),
+      if (_error != null) ...[
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Text(
+            _error!,
+            style: const TextStyle(color: iosRed, fontSize: 13),
+          ),
+        ),
+        CupertinoButton(
+          onPressed: _reading ? null : _load,
+          child: const Text('重试'),
+        ),
+      ],
+      if (index != null) ...[
+        if (accounts.isEmpty) _welcome(index),
+        if (accounts.length > 1) _filters(index),
+        for (final account in accounts)
+          if (_filter == null || account.spaceId == _filter) _section(account),
+      ],
+    ];
+    if (widget.inline) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: content,
+      );
+    }
+    return WorkbenchPage(
+      title: '账号与主机',
+      action: refresh,
+      child: ListView(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        children: content,
+      ),
+    );
+  }
+}

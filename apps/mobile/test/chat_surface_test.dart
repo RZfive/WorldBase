@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:worldbase_mobile/core/display_preferences.dart';
 import 'package:worldbase_mobile/core/glass.dart';
 import 'package:worldbase_mobile/core/ios_ui.dart';
 import 'package:worldbase_mobile/core/markdown_renderer.dart';
@@ -97,6 +98,44 @@ Widget _home({bool dark = false, bool paged = false}) => ProviderScope(
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  testWidgets(
+    'chat font applies to plain and rich messages while keeping system scaling and composer size',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.25;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(ChatFontSize(size: 22, child: _home()));
+      final chat = ProviderScope.containerOf(
+        tester.element(find.byType(ChatTab)),
+        listen: false,
+      ).read(chatProvider.notifier);
+      chat.restoreConversationForTesting('a', [
+        UiMessage(id: 'u', role: 'user', text: '请确认当前任务'),
+        UiMessage(id: 'a', role: 'assistant', text: '**已确认**'),
+      ], select: true);
+      await tester.pumpAndSettle();
+      final body = find.text('请确认当前任务');
+      expect(tester.widget<Text>(body).style!.fontSize, 22);
+      expect(
+        tester
+            .widget<MarkdownMessage>(find.byType(MarkdownMessage))
+            .bodyFontSize,
+        22,
+      );
+      expect(MediaQuery.textScalerOf(tester.element(body)).scale(22), 27.5);
+      final inputs = tester.widgetList<CupertinoTextField>(
+        find.descendant(
+          of: find.byType(ChatComposer),
+          matching: find.byType(CupertinoTextField),
+        ),
+      );
+      expect(inputs, isNotEmpty);
+      expect(
+        inputs.map((input) => input.style?.fontSize),
+        everyElement(isNot(22)),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
   testWidgets(
     'composer icons retain touch targets and actions in both themes',
     (tester) async {
@@ -941,10 +980,8 @@ void main() {
       'openai-responses',
     ]) {
       expect(
-        ProviderEntry.fromJson({
-          'id': 'model',
-          'apiProtocol': value,
-        }).toJson()['apiProtocol'],
+        ProviderEntry.fromJson({'id': 'model', 'apiProtocol': value})
+            .toJson()['apiProtocol'],
         'openai-responses',
       );
     }

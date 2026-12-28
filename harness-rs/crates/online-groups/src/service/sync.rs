@@ -391,6 +391,13 @@ impl Shared {
     /// Only then, and not on every asking: see the module. Nothing is started
     /// where the background is not running, since nothing there is overdue.
     pub(crate) fn read_if_due(self: &Arc<Self>, group_id: &str) {
+        // Only the LAN polling loop advances pace. Connect uses pushed
+        // presence and rotating recovery instead. Treating its never-started
+        // LAN clock as overdue would make each /changes response request
+        // another snapshot from every member, recursively.
+        if self.channel().is_some_and(|ch| ch.is_connect()) {
+            return;
+        }
         let due = self.with_state(|state| state.started && state.pace.overdue(wall_now()));
         if !due {
             return;
@@ -417,18 +424,93 @@ impl Shared {
         self: &Arc<Self>,
         group_id: &str,
     ) -> Result<Read, SyncFailure> {
+        self.sync_from(group_id, None).await
+    }
+
+    /// Connect pushes live changes over mTLS. Recover gaps on reconnect and
+    /// check one rotating member per group at long intervals, without running
+    /// a full mesh of snapshot polls whenever somebody opens the directory.
+    pub(super) async fn connect_recovery(self: Arc<Self>) {
+        let Some(channel) = self.channel() else {
+            return;
+        };
+        let Some(mut incoming) = channel.update_receiver() else {
+            return;
+        };
+        let mut online = HashSet::new();
+        let mut cursor = 0usize;
+        let mut due = tokio::time::Instant::now() + Duration::from_secs(900);
+        loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let reconcile = tokio::time::Instant::now() >= due;
+            if reconcile {
+                due = tokio::time::Instant::now() + Duration::from_secs(900);
+                cursor = cursor.wrapping_add(1);
+            }
+            let current = channel
+                .peers()
+                .into_iter()
+                .map(|p| p.peer.instance_id)
+                .collect::<HashSet<_>>();
+            let mut newcomers = current.difference(&online).cloned().collect::<Vec<_>>();
+            newcomers.sort();
+            for group in self.list_groups() {
+                let allowed = self
+                    .member_peers(&group)
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .filter(|p| channel.allows_group(p, &group.id))
+                    .collect::<Vec<_>>();
+                if allowed.is_empty() {
+                    continue;
+                }
+                if let Some(peer) = allowed.iter().find(|p| newcomers.contains(p)) {
+                    let _ = self.sync_from(&group.id, Some(peer)).await;
+                } else if reconcile {
+                    let _ = self
+                        .sync_from(&group.id, Some(&allowed[cursor % allowed.len()]))
+                        .await;
+                }
+            }
+            online = current;
+            tokio::select! {
+                result=incoming.changed()=>if result.is_err(){return},
+                _=tokio::time::sleep_until(due)=>{}
+            }
+        }
+    }
+
+    async fn sync_from(
+        self: &Arc<Self>,
+        group_id: &str,
+        only: Option<&str>,
+    ) -> Result<Read, SyncFailure> {
         let Some(_syncing) = SyncingGuard::claim(self, group_id) else {
             return Ok(Read::Already);
         };
         let Some(group) = self.stored_group(group_id) else {
             return Ok(Read::Still);
         };
-        let path = Shared::group_path(&group.id, "/snapshot");
+        let connect = self.channel().filter(|c| c.is_connect());
+        let path = Shared::group_path(
+            &group.id,
+            if connect.is_some() {
+                "/changes"
+            } else {
+                "/snapshot"
+            },
+        );
+        let known = connect.as_ref().map(|_| {
+            serde_json::json!({"known":group.messages.iter().map(|m|
+            crate::routes::message_key(&serde_json::json!(m))).collect::<Vec<_>>() })
+        });
         let access_token = group.access_token.clone();
         let answers = join_all(
             self.member_peers(&group)
                 .into_iter()
+                .filter(|(id, _)| only.is_none_or(|peer| peer == id))
                 .map(|(peer_id, base_url)| {
+                    let known = known.clone();
                     let path = path.clone();
                     let access_token = access_token.clone();
                     async move {
@@ -436,15 +518,21 @@ impl Shared {
                         // group is asked of its members in its turn, and
                         // nothing else about it waits on the turn.
                         let _place = self.snapshot_slots.clone().acquire_owned().await.ok();
-                        let answer = self
-                            .read_json(
+                        let answer = if let Some(body) = known {
+                            let mut call = crate::PeerRequest::post(&peer_id, base_url, path, body);
+                            call.access_token = Some(access_token);
+                            call.timeout_ms = Some(SNAPSHOT_TIMEOUT_MS);
+                            self.ask(call).await
+                        } else {
+                            self.read_json(
                                 &base_url,
                                 path,
                                 &peer_id,
                                 Some(&access_token),
                                 Some(SNAPSHOT_TIMEOUT_MS),
                             )
-                            .await;
+                            .await
+                        };
                         (peer_id, answer)
                     }
                 }),

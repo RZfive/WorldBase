@@ -36,6 +36,7 @@ enum Target {
     JoinRequestDecided(String),
     AcceptInvite(String),
     Snapshot(String),
+    Changes(String),
     InviteToken(String),
     AccessRole(String),
     Settings(String),
@@ -50,6 +51,52 @@ enum Target {
     Attachment(String, String),
 }
 
+fn group_scope(target: &Target) -> Option<&String> {
+    match target {
+        Target::AcceptInvite(id)
+        | Target::Snapshot(id)
+        | Target::Changes(id)
+        | Target::InviteToken(id)
+        | Target::AccessRole(id)
+        | Target::Settings(id)
+        | Target::Messages(id)
+        | Target::Receipts(id)
+        | Target::Reactions(id)
+        | Target::Members(id)
+        | Target::MemberRemoval(id)
+        | Target::Delete(id)
+        | Target::Delegations(id)
+        | Target::JoinRequestDecided(id)
+        | Target::DelegationDecision(id, _)
+        | Target::Attachment(id, _) => Some(id),
+        _ => None,
+    }
+}
+
+/// A device may share a computer or a second group with a removed member.
+/// Enforce the authoritative group roster on both directions, including sends.
+pub(crate) fn authorized(channel: &dyn crate::PeerChannel, request: &PeerRequest) -> bool {
+    if !channel.is_connect() {
+        return true;
+    }
+    let Ok(Some(route)) = target(&request.method, &request.path) else {
+        return false;
+    };
+    let id = match &route {
+        Target::Invitations => request.body.as_ref().and_then(|v| v["groupId"].as_str()),
+        _ => group_scope(&route).map(String::as_str),
+    };
+    id.is_some_and(|group| channel.allows_group(&request.peer_id, group))
+}
+
+/// Include mutable receipts and reactions so their changes also reconcile.
+/// This is a bounded change detector, never an authentication credential.
+pub(crate) fn message_key(message: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(message.to_string().as_bytes());
+    format!("{:016x}", u64::from_be_bytes(hash[..8].try_into().unwrap()))
+}
+
 /// Answers one request. Always with an answer: the instance that asked is
 /// waiting, and a dropped request is a connection failure to it with nothing
 /// to go on.
@@ -62,6 +109,21 @@ pub(crate) async fn route(shared: Arc<Shared>, request: PeerRequest) -> PeerResp
             status: 401,
             body: json!({ "error": msg::PEER_UNVERIFIED }),
         };
+    }
+    // A first-time paired device has not yet been pinned by mTLS. Establish
+    // both pins before authorizing tasks without asking for a public profile.
+    if request.method == "GET"
+        && request.path == "/api/online-groups/connect/verify"
+        && shared.channel().is_some_and(|c| {
+            c.is_connect()
+                && c.peers().iter().any(|p| {
+                    p.peer.instance_id == actor
+                        && p.safety_code.is_some()
+                        && p.safety_code == request.sender_safety_code
+                })
+        })
+    {
+        return PeerResponse::ok(json!({"ok":true}));
     }
     let target = match target(&request.method, &request.path) {
         Ok(Some(target)) => target,
@@ -80,24 +142,15 @@ pub(crate) async fn route(shared: Arc<Shared>, request: PeerRequest) -> PeerResp
     };
     // Apply the authority rule after route decoding, including case-insensitive
     // paths and percent-encoded group IDs accepted by the original API.
-    let group_id = match &target {
-        Target::AcceptInvite(id)
-        | Target::Snapshot(id)
-        | Target::InviteToken(id)
-        | Target::AccessRole(id)
-        | Target::Settings(id)
-        | Target::Messages(id)
-        | Target::Receipts(id)
-        | Target::Reactions(id)
-        | Target::Members(id)
-        | Target::MemberRemoval(id)
-        | Target::Delete(id)
-        | Target::Delegations(id)
-        | Target::JoinRequestDecided(id)
-        | Target::DelegationDecision(id, _)
-        | Target::Attachment(id, _) => Some(id),
-        _ => None,
-    };
+    let group_id = group_scope(&target);
+    if let Some(channel) = shared.channel().filter(|c| c.is_connect()) {
+        if !authorized(channel.as_ref(), &request) {
+            return PeerResponse {
+                status: 403,
+                body: json!({"error":"此设备未获准访问该群"}),
+            };
+        }
+    }
     if request.method.eq_ignore_ascii_case("POST")
         && group_id
             .and_then(|id| shared.stored_group(id))
@@ -135,6 +188,23 @@ pub(crate) async fn route(shared: Arc<Shared>, request: PeerRequest) -> PeerResp
         // behind, and the one answer of this instance that needs a status of
         // its own: see [`answer_snapshot`].
         Target::Snapshot(group_id) => return answer_snapshot(&shared, &group_id, token, actor),
+        Target::Changes(group_id) => {
+            let mut result = answer_snapshot(&shared, &group_id, token, actor);
+            if let Some(messages) = result.body["group"]
+                .get_mut("messages")
+                .and_then(Value::as_array_mut)
+            {
+                let known = body["known"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(crate::types::MAX_MESSAGES_PER_GROUP)
+                    .filter_map(Value::as_str)
+                    .collect::<std::collections::HashSet<_>>();
+                messages.retain(|m| !known.contains(message_key(m).as_str()));
+            }
+            return result;
+        }
         Target::InviteToken(group_id) => shared.invite_token_request(&group_id, token, actor),
         Target::AccessRole(group_id) => wrapped(
             "group",
@@ -293,6 +363,9 @@ fn target(method: &str, path: &str) -> Result<Option<Target>, String> {
             return Ok(Some(Target::Attachment(group_id, attachment_id)));
         }
     } else if is("POST") {
+        if let Some(group_id) = one(&[":groupId", "changes"]) {
+            return Ok(Some(Target::Changes(group_id?)));
+        }
         if catch(&segments, &["invitations"]).is_some() {
             return Ok(Some(Target::Invitations));
         }

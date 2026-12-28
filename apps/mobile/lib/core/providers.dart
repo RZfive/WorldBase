@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'chat_attachments.dart';
+import 'connect.dart';
 import 'conversation_activity.dart';
 import 'harness_client.dart';
 import 'harness_ffi.dart';
@@ -38,11 +39,24 @@ export 'harness_client.dart'
 class ConnectionNotifier extends Notifier<HarnessState> {
   @override
   HarnessState build() {
-    final sub = HarnessClient.instance.stateStream.listen((s) {
-      if (ref.mounted && state != s) state = s;
+    final harness = HarnessClient.instance;
+    final sub = harness.stateStream.listen((s) {
+      if (!ref.mounted || state == s) return;
+      state = s;
+      if (s == HarnessState.connected) {
+        unawaited(
+          ref
+              .read(connectClientProvider)
+              .restoreEmbeddedAccounts(
+                host: harness.host,
+                port: harness.port,
+                embeddedPort: HarnessFfi.port,
+              ),
+        );
+      }
     });
     ref.onDispose(sub.cancel);
-    return HarnessClient.instance.state;
+    return harness.state;
   }
 
   Future<void> connect() async {

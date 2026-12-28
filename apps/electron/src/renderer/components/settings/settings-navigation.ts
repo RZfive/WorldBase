@@ -1,4 +1,5 @@
 import type { UiIconName } from '../../lib/ui-icons'
+import { showAccountModels } from '../../../shared/connect'
 
 interface SettingPage {
   id: string
@@ -7,12 +8,13 @@ interface SettingPage {
   terms: string
 }
 
-// One home per destination. The first three are also available without opening a group.
+// One home per destination. Common settings stay visible without opening a group.
 // Only static labels and aliases are searchable, never credentials, values or chat data.
 export const settingsGroups = [
   {
     key: 'common', icon: 'settings',
     pages: [
+      { id: 'connect', label: 'connect.userSettings', icon: 'user', terms: '个人设置 用户设置 我的账号 账号与主机 账户 登录 注册 设备 授权 绑定设备 主机 设置同步 同步设置 密钥同步 account profile sign in login register devices host key sync sync settings' + (showAccountModels ? ' 订阅 subscription' : '') },
       { id: 'general', label: 'settings.nav.general', icon: 'settings', terms: '通用设置 偏好设置 general preferences' },
       { id: 'providers', label: 'settings.nav.providers', icon: 'layers', terms: '模型服务 供应商 提供商 密钥 接口 定价 预算 推理 思考 嵌入 换模型 添加模型 画布 画图 文生图 图生图 绘图 生成图片 图片生成 图片编辑 文生视频 图生视频 视频生成 生成视频 配音 语音合成 ai model provider api key apikey base url pricing budget reasoning embedding image video audio tts' },
       { id: 'agent-workspace', label: 'settings.nav.agentWorkspace', icon: 'bot', terms: 'agent 工作台 智能体 助手 新建 角色 模板 提示词 ai agent workspace assistant template prompt' }
@@ -73,6 +75,7 @@ export type CategoryId = typeof settingsGroups[number]['pages'][number]['id']
 export interface SettingsDestination {
   id: CategoryId
   section?: GeneralSectionId
+  accountTab?: 'models'
 }
 
 export const settingsPages = settingsGroups.flatMap(group => [...group.pages])
@@ -85,6 +88,7 @@ export function isSettingsCategory (id: string): id is CategoryId {
 export function settingsDestination (id: string): SettingsDestination | undefined {
   // Keep bookmarks and window requests from before About moved into General.
   if (id === 'about' || id === 'general-about') return { id: 'general', section: 'about' }
+  if (showAccountModels && id === 'connect-models') return { id: 'connect', accountTab: 'models' }
   if (id === 'general-execution') return { id: 'general', section: 'execution' }
   if (isSettingsCategory(id)) return { id }
 }

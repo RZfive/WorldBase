@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A Connect binding is tied to the current phone. Leave unrelated app
+     data under the OS default backup policy. -->
+<full-backup-content>
+    <exclude domain="file" path="online-groups/connect"/>
+</full-backup-content>

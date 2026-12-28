@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -23,6 +24,23 @@ pub const HOST_HISTORY: &str = "taskLink.history";
 const MAX_ROOMS: usize = 500;
 const MAX_MEMBERS: usize = 128;
 pub const ROOM_PAGE_SIZE: usize = 30;
+
+/// Only official channels install a second, online authorization check. Even
+/// a valid server grant has no effect without a matching native host grant.
+#[async_trait::async_trait]
+pub trait TaskAuthority: Send + Sync {
+    async fn current(&self, peer: &str, version: &str) -> bool;
+    async fn disconnect(&self, peer: &str, version: &str);
+    fn receipt_dir(&self) -> &std::path::Path;
+    /// Encrypted, short-lived web controls have a separate native grant.
+    async fn browser_request(&self, _frame: Value) -> Option<String> {
+        None
+    }
+}
+
+pub fn project_scope(id: &str) -> String {
+    format!("{:x}", Sha256::digest(id.as_bytes()))
+}
 const LIFETIME: Duration = Duration::from_secs(3600);
 const MAX_TASKS: usize = 2000;
 
@@ -191,6 +209,7 @@ struct Target {
 
 struct Grant {
     generation: Uuid,
+    project: Option<String>,
     id: String,
     name: String,
     code: String,
@@ -220,6 +239,7 @@ impl Grant {
     }
     fn info(&self) -> Value {
         json!({"peerId":self.id,"name":self.name,"safetyCode":self.code,
+            "version":self.generation,"project":self.project,
             "control":self.control,"shareRooms":self.rooms.is_some(),"shareTeam":self.share_team,"remainingSeconds":self.remaining()})
     }
 }
@@ -238,6 +258,9 @@ enum Query {
         before: Option<i64>,
     },
     Disconnect,
+    Receipt {
+        ticket: String,
+    },
     Command {
         ticket: String,
         action: Action,
@@ -284,6 +307,7 @@ fn ok(body: Value) -> PeerResponse {
 /// Only a desktop channel gets a task host. The phone has only 'request'.
 pub(super) struct TaskLink {
     host: Arc<dyn HostBridge>,
+    pub(super) authority: Option<Arc<dyn TaskAuthority>>,
     grant: Mutex<Option<Grant>>,
     busy: tokio::sync::Mutex<()>,
 }
@@ -292,6 +316,7 @@ impl TaskLink {
     pub(super) fn new(host: Arc<dyn HostBridge>) -> Self {
         Self {
             host,
+            authority: None,
             grant: Mutex::default(),
             busy: tokio::sync::Mutex::new(()),
         }
@@ -336,15 +361,40 @@ impl TaskLink {
                 if code != known.safety_code {
                     return Err(invalid());
                 }
+                let (generation, expires, project) = if self.authority.is_some() {
+                    let version = params["version"]
+                        .as_str()
+                        .and_then(|s| Uuid::parse_str(s).ok())
+                        .ok_or_else(invalid)?;
+                    let until = params["expiresAt"].as_u64().ok_or_else(invalid)?;
+                    let expiry = std::time::UNIX_EPOCH
+                        .checked_add(Duration::from_secs(until))
+                        .ok_or_else(invalid)?;
+                    if expiry <= std::time::SystemTime::now() {
+                        return Err(invalid());
+                    }
+                    (
+                        version,
+                        expiry,
+                        params["project"].as_str().map(String::from),
+                    )
+                } else {
+                    (
+                        Uuid::new_v4(),
+                        std::time::SystemTime::now() + LIFETIME,
+                        None,
+                    )
+                };
                 let grant = Grant {
-                    generation: Uuid::new_v4(),
+                    generation,
+                    project,
                     id: id.into(),
                     name: clean(&peer.peer.display_name),
                     code,
                     control,
                     share_team: control && params["shareTeam"] == Value::Bool(true),
                     issued: Instant::now(),
-                    expires: std::time::SystemTime::now() + LIFETIME,
+                    expires,
                     tickets: HashMap::new(),
                     rooms: (params["shareRooms"] == Value::Bool(true)).then(HashMap::new),
                 };
@@ -385,15 +435,64 @@ impl TaskLink {
             };
             (g.generation, g.control && g.share_team)
         };
-        let Ok(op) = serde_json::from_value::<Query>(req.body.unwrap_or_default()) else {
+        let mut body = req.body.unwrap_or_default();
+        if self.authority.is_some() {
+            let version = body.as_object_mut().and_then(|m| m.remove("grantVersion"));
+            if version != Some(json!(generation)) {
+                return failure(403);
+            }
+        }
+        let Ok(op) = serde_json::from_value::<Query>(body) else {
             return failure(400);
         };
+        if let Some(authority) = &self.authority {
+            if !authority
+                .current(&req.peer_id, &generation.to_string())
+                .await
+            {
+                return failure(403);
+            }
+        }
         if matches!(op, Query::Disconnect) {
-            let mut slot = util::lock(&self.grant);
-            if slot.as_ref().is_some_and(|g| g.generation == generation) {
-                *slot = None
+            {
+                let mut slot = util::lock(&self.grant);
+                if !slot.as_ref().is_some_and(|g| g.generation == generation) {
+                    return failure(403);
+                }
+                *slot = None;
+            }
+            if let Some(authority) = &self.authority {
+                authority
+                    .disconnect(&req.peer_id, &generation.to_string())
+                    .await;
             }
             return ok(json!({"ok":true}));
+        }
+        // Receipts can be read while the host callback is still running. The
+        // native generation, authenticated phone and task ticket form the key.
+        let receipt_path = |ticket: &str| {
+            self.authority.as_ref().map(|authority| {
+                let key = project_scope(&format!("{}-{}-{}", generation, req.peer_id, ticket));
+                authority.receipt_dir().join(key)
+            })
+        };
+        if let Query::Receipt { ticket } = &op {
+            if Uuid::parse_str(ticket).is_err() {
+                return failure(400);
+            }
+            let Some(path) = receipt_path(ticket) else {
+                return failure(403);
+            };
+            let saved = super::storage::read(&path)
+                .ok()
+                .and_then(|s| serde_json::from_slice::<Value>(&s).ok());
+            let status = match saved {
+                Some(v) if v["ok"] == true => "accepted",
+                Some(v) if v["rejected"] == true => "rejected",
+                Some(_) => "pending",
+                None => "unknown",
+            };
+            return ok(json!({"status":status}));
         }
         // Do not queue/retry writes. Revocation never waits for a callback.
         let Ok(_busy) = self.busy.try_lock() else {
@@ -401,7 +500,7 @@ impl TaskLink {
         };
         let valid = |g: &Grant| g.generation == generation && g.remaining() > 0;
         match op {
-            Query::Disconnect => unreachable!(),
+            Query::Disconnect | Query::Receipt { .. } => unreachable!(),
             Query::Rooms => {
                 if !util::lock(&self.grant)
                     .as_ref()
@@ -502,6 +601,11 @@ impl TaskLink {
                 let rows: Vec<_> = rows
                     .into_iter()
                     .filter(|row| {
+                        g.project.as_ref().is_none_or(|scope| {
+                            row.kind == Kind::Project && &project_scope(&row.id) == scope
+                        })
+                    })
+                    .filter(|row| {
                         row.kind != Kind::Team
                             || (include_team
                                 && g.share_team
@@ -566,6 +670,23 @@ impl TaskLink {
                     (Action::Steer, _) | (_, Some(_)) => return failure(400),
                     (_, None) => None,
                 };
+                // A random ticket identifies one immutable command and doubles
+                // as its receipt id. A duplicate may read the outcome, never run.
+                let receipt = receipt_path(&ticket);
+                let digest = project_scope(&json!([action, text]).to_string());
+                if let Some(path) = &receipt {
+                    if let Ok(bytes) = super::storage::read(path) {
+                        let saved: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                        if saved["digest"] != digest {
+                            return failure(409);
+                        }
+                        return if saved["ok"] == true {
+                            ok(json!({"ok":true}))
+                        } else {
+                            failure(409)
+                        };
+                    }
+                }
                 let command = {
                     let mut slot = util::lock(&self.grant);
                     let Some(g) = slot.as_mut().filter(|g| valid(g) && g.control) else {
@@ -583,13 +704,103 @@ impl TaskLink {
                     }
                     json!({"kind":target.kind,"id":target.id,"action":action,"text":text})
                 };
-                match self.host.request(HOST_COMMAND, command).await {
+                if let Some(path) = &receipt {
+                    let pending = json!({"digest":digest,"ok":false});
+                    if super::storage::write_private(path, pending.to_string().as_bytes()).is_err()
+                    {
+                        return failure(503);
+                    }
+                }
+                let response = match self.host.request(HOST_COMMAND, command).await {
                     Ok(Value::Bool(true)) => ok(json!({"ok":true})),
                     Ok(_) => failure(409),
                     Err(_) => failure(503),
+                };
+                if response.status == 200 || response.status == 409 {
+                    if let Some(path) = &receipt {
+                        let done = json!({"digest":digest,"ok":response.status==200,"rejected":response.status==409});
+                        let _ = super::storage::write_private(path, done.to_string().as_bytes());
+                    }
                 }
+                response
             }
         }
+    }
+}
+
+/// A distinct, memory-only ticket space for one verified browser tab.
+/// The caller authenticates the envelope and checks the live web grant.
+/// No phone ticket, LAN route, room, team review or arbitrary host operation
+/// can be reached from this interface.
+pub struct BrowserTasks {
+    tasks: TaskLink,
+    id: String,
+    code: String,
+}
+
+impl BrowserTasks {
+    pub fn new(
+        host: Arc<dyn HostBridge>,
+        id: Uuid,
+        code: String,
+        expires: std::time::SystemTime,
+    ) -> Self {
+        let tasks = TaskLink::new(host);
+        *util::lock(&tasks.grant) = Some(Grant {
+            generation: id,
+            project: None,
+            id: id.to_string(),
+            name: "WorldBase Web".into(),
+            code: code.clone(),
+            control: true,
+            share_team: false,
+            issued: Instant::now(),
+            expires,
+            tickets: HashMap::new(),
+            rooms: None,
+        });
+        Self {
+            tasks,
+            id: id.to_string(),
+            code,
+        }
+    }
+    pub fn revoke(&self) {
+        self.tasks.revoke();
+    }
+    pub async fn answer(&self, body: Value) -> Value {
+        let allowed = matches!(
+            serde_json::from_value::<Query>(body.clone()),
+            Ok(Query::List
+                | Query::Command {
+                    action: Action::Stop | Action::Steer | Action::Pause | Action::Resume,
+                    ..
+                })
+        );
+        if !allowed {
+            return json!({"status":403});
+        }
+        let mut request = PeerRequest::post(&self.id, "", PATH, body);
+        request.sender_safety_code = Some(self.code.clone());
+        let mut reply = self.tasks.answer(request).await;
+        if let Some(tasks) = reply.body["tasks"].as_array_mut() {
+            // Only actionable task types are visible. Cap the projection so a
+            // single response (including base64 and AEAD overhead) fits a frame.
+            tasks.retain_mut(|task| {
+                if let Some(actions) = task["actions"].as_array_mut() {
+                    actions.retain(|a| {
+                        matches!(a.as_str(), Some("stop" | "steer" | "pause" | "resume"))
+                    });
+                    return !actions.is_empty();
+                }
+                false
+            });
+            if tasks.len() > 40 {
+                tasks.truncate(40);
+                reply.body["truncated"] = Value::Bool(true);
+            }
+        }
+        json!({"status":reply.status,"result":reply.body})
     }
 }
 
@@ -626,7 +837,11 @@ pub fn devices(channel: &dyn PeerChannel) -> Value {
 /// Phone client. Restrict the destination to an authenticated, visible
 /// channel peer and pin the *displayed* identity through the whole request.
 pub async fn request(channel: &dyn PeerChannel, input: &Value) -> Result<Value, &'static str> {
-    let denied = "请在电脑的在线群聊「发现」中核对安全码并授权这台手机。";
+    let denied = if channel.is_connect() {
+        "授权已失效，请在目标电脑左下角点头像，进入「用户设置」重新授权。"
+    } else {
+        "请在电脑的在线群聊「发现」中核对安全码并授权这台手机。"
+    };
     let invalid = "任务请求无效，请刷新后重试。";
     let peer = input["peerId"]
         .as_str()
@@ -654,10 +869,18 @@ pub async fn request(channel: &dyn PeerChannel, input: &Value) -> Result<Value, 
     {
         return Err("设备身份未确认，请等候连接或重新核对安全码。");
     }
+    let mut body = json!(op);
+    if channel.is_connect() {
+        let version = input["version"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or(invalid)?;
+        body["grantVersion"] = json!(version);
+    }
     let reply = channel
         .send(PeerRequest {
             method: "POST".into(),
-            body: Some(json!(op)),
+            body: Some(body),
             timeout_ms: Some(15000),
             ..PeerRequest::get(peer, "", PATH)
         })
@@ -670,6 +893,13 @@ pub async fn request(channel: &dyn PeerChannel, input: &Value) -> Result<Value, 
         return Err(denied);
     }
     match reply.status {
+        200 if matches!(op, Query::Receipt { .. }) && channel.is_connect() => {
+            let status = reply.body["status"]
+                .as_str()
+                .filter(|s| matches!(*s, "accepted" | "rejected" | "pending" | "unknown"))
+                .ok_or(invalid)?;
+            Ok(json!({"status":status}))
+        }
         200 if matches!(op, Query::Rooms) => {
             let mut data: Directory = serde_json::from_value(reply.body).map_err(|_| invalid)?;
             if data.rooms.len() > MAX_ROOMS || data.remaining_seconds > 3600 {
@@ -742,6 +972,7 @@ mod tests {
         let link = TaskLink::new(host);
         *util::lock(&link.grant) = Some(Grant {
             generation: Uuid::new_v4(),
+            project: None,
             id: "phone".into(),
             name: "mobile".into(),
             code: "abcd".into(),
@@ -786,6 +1017,74 @@ mod tests {
         let timed = authorized(Arc::new(NoHost));
         util::lock(&timed.grant).as_mut().unwrap().expires = std::time::SystemTime::now();
         assert_eq!(timed.answer(listing()).await.status, 403);
+    }
+
+    #[derive(Default)]
+    struct BrowserHost(Mutex<Vec<Value>>);
+    #[async_trait::async_trait]
+    impl HostBridge for BrowserHost {
+        async fn request(&self, kind: &str, payload: Value) -> Result<Value, String> {
+            if kind == HOST_LIST {
+                return Ok(json!([
+                    {"kind":"chat","id":"private-id","title":"First","status":"running","actions":["steer","stop"]},
+                    {"kind":"schedule","id":"private-cron","title":"Second","status":"ready","actions":["run"]},
+                    {"kind":"team","id":"private-team","title":"Third","status":"waiting","actions":["approve"]}
+                ]));
+            }
+            assert_eq!(kind, HOST_COMMAND);
+            util::lock(&self.0).push(payload);
+            Ok(json!(true))
+        }
+        async fn notify(&self, _: &str, _: Value) {}
+    }
+
+    #[tokio::test]
+    async fn browser_steering_is_scoped_to_one_tab_and_cannot_spend_mobile_tickets() {
+        let host = Arc::new(BrowserHost::default());
+        let phone = authorized(host.clone());
+        let browser = BrowserTasks::new(
+            host.clone(),
+            Uuid::new_v4(),
+            "1234".into(),
+            std::time::SystemTime::now() + Duration::from_secs(30),
+        );
+        let list = browser.answer(json!({"op":"list"})).await;
+        let tasks = list["result"]["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0]["actions"], json!(["steer", "stop"]));
+        assert!(!list.to_string().contains("private-"));
+        let ticket = &tasks[0]["ticket"];
+        for invalid in [
+            json!({"op":"rooms"}),
+            json!({"op":"listWithTeam"}),
+            json!({"op":"command","action":"run","ticket":ticket}),
+            json!({"op":"command","action":"approve","ticket":ticket}),
+            json!({"op":"command","action":"steer","ticket":ticket,"text":"test","extra":true}),
+        ] {
+            assert_eq!(browser.answer(invalid).await["status"], 403);
+        }
+        let mobile = phone.answer(listing()).await;
+        let steer = |ticket: &Value| json!({"op":"command","action":"steer","ticket":ticket,"text":"  用中文  "});
+        let mobile_command = steer(&mobile.body["tasks"][0]["ticket"]);
+        assert_eq!(browser.answer(mobile_command.clone()).await["status"], 409);
+        assert_eq!(browser.answer(steer(ticket)).await["status"], 200);
+        assert_eq!(browser.answer(steer(ticket)).await["status"], 409);
+        assert_eq!(
+            *util::lock(&host.0),
+            [json!({"kind":"chat","id":"private-id","action":"steer","text":"用中文"})]
+        );
+        browser.revoke();
+        assert_eq!(browser.answer(json!({"op":"list"})).await["status"], 403);
+        assert_eq!(
+            phone
+                .answer(PeerRequest {
+                    body: Some(mobile_command),
+                    ..listing()
+                })
+                .await
+                .status,
+            200
+        );
     }
 
     struct ReviewHost;

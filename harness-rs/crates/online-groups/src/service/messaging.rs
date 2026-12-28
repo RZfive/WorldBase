@@ -289,7 +289,16 @@ impl Shared {
         group.messages = merge_messages(&group.messages, std::slice::from_ref(&message));
         let saved = self.persist(&group)?;
         self.emit("message", Some(&saved.id));
-        let carried: Vec<CarriedFile> = prepared.iter().map(PreparedAttachment::carried).collect();
+        // A multi-megabyte blob sent to every device can exhaust a relay's
+        // entire burst allowance for one message. Keep the original on its
+        // sender. Other members can pull and verify it on first access.
+        // Small attachments, LAN groups and hosted groups stay self-contained.
+        let relay = !group.hosted && self.channel().is_some_and(|ch| ch.is_connect());
+        let carried: Vec<CarriedFile> = prepared
+            .iter()
+            .filter(|item| !relay || item.metadata.size <= 64 * 1024)
+            .map(PreparedAttachment::carried)
+            .collect();
         let delivery_errors = self.broadcast_message(&saved, &message, &carried).await;
         // Not waited for: the message is sent whether or not an Agent can be
         // asked to take it on.
@@ -345,7 +354,11 @@ impl Shared {
                         ),
                         &source.peer_id,
                         Some(&group.access_token),
-                        if group.hosted { Some(60_000) } else { None },
+                        if group.hosted || self.channel().is_some_and(|ch| ch.is_connect()) {
+                            Some(60_000)
+                        } else {
+                            None
+                        },
                     )
                     .await
                     .map_err(remote)?;

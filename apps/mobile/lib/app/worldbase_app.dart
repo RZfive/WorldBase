@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/daily_suggestions_provider.dart';
+import '../core/display_preferences.dart';
 import '../core/ios_ui.dart';
 import '../core/providers.dart';
 import '../features/chat/chat_tab.dart';
@@ -49,13 +50,26 @@ class _WorldBaseAppState extends ConsumerState<WorldBaseApp>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      const WorldBaseAppearance(home: GlobalDialogHost(child: ChatTab()));
+}
+
+/// The material theme and message text size share one device preference.
+class WorldBaseAppearance extends ConsumerWidget {
+  const WorldBaseAppearance({super.key, required this.home});
+  final Widget home;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final display =
+        ref.watch(displayPreferencesProvider).value ??
+        defaultDisplayPreferences;
     return MaterialApp(
       title: 'WorldBase',
       debugShowCheckedModeBanner: false,
       theme: buildIosTheme(),
       darkTheme: buildDawnDarkTheme(),
-      themeMode: ThemeMode.system,
+      themeMode: display.theme,
       // 全局默认文字样式:覆盖所有弹层/对话框(Cupertino 弹层无 Material 祖先时
       // 文字会退化为红色+黄色下划线的调试样式),统一为普通正文样式。
       builder: (context, child) {
@@ -71,10 +85,13 @@ class _WorldBaseAppState extends ConsumerState<WorldBaseApp>
               'Helvetica Neue',
             ],
           ),
-          child: child ?? const SizedBox.shrink(),
+          child: ChatFontSize(
+            size: display.chatFontSize,
+            child: child ?? const SizedBox.shrink(),
+          ),
         );
       },
-      home: const GlobalDialogHost(child: ChatTab()),
+      home: home,
     );
   }
 }

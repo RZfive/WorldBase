@@ -23,3 +23,16 @@ async-trait = { workspace = true }
 reqwest = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+base64 = { workspace = true }
+libc = "0.2"
+ring = "0.17"
+zeroize = "1"
+
+# Exercise the phone storage path on a host without enabling it in desktop builds.
+[target.'cfg(unix)'.dev-dependencies]
+base64 = { workspace = true }
+libc = "0.2"
+ring = "0.17"
+zeroize = "1"

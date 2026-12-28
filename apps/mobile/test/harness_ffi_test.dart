@@ -174,7 +174,7 @@ void main() {
     final tools = availableTools.map((t) => (t as Map)['name']).toSet();
     expect(
       tools,
-      hasLength(53),
+      hasLength(51),
       reason:
           'without webview automation only the mobile executable surface remains',
     );
@@ -208,6 +208,12 @@ void main() {
     expect(tools, isNot(contains('execute_command')), reason: 'FFI 移动端能力协商过滤');
     expect(tools, isNot(contains('read_current_page')));
     for (final unavailable in [
+      // Plan control moved off the mobile tool contract. Connection
+      // management also belongs only to the explicit, user-facing RPC.
+      'enter_plan_mode',
+      'exit_plan_mode',
+      'onlineGroups.connect',
+      'mobile.groups',
       'local_read_file',
       'local_write_file',
       'local_run_command',

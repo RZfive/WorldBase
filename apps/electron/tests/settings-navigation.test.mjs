@@ -11,12 +11,12 @@ const translate = locale => key => key.split('.').reduce((obj, part) => obj?.[pa
 const zh = translate('zh-CN')
 const en = translate('en-US')
 
-test('three direct links and five expandable groups retain every original settings destination once', () => {
-  assert.deepEqual(settingsGroups[0].pages.map(item => item.id), ['general', 'providers', 'agent-workspace'])
+test('four direct links and five expandable groups retain every original settings destination once', () => {
+  assert.deepEqual(settingsGroups[0].pages.map(item => item.id), ['connect', 'general', 'providers', 'agent-workspace'])
   assert.equal(expandableGroups.length, 5)
   const ids = settingsPages.map(page => page.id)
   assert.deepEqual(ids.sort(), [
-    'general', 'daily-suggestions', 'providers', 'agent-workspace', 'memory', 'skills', 'plugins', 'mcp', 'applications',
+    'connect', 'general', 'daily-suggestions', 'providers', 'agent-workspace', 'memory', 'skills', 'plugins', 'mcp', 'applications',
     'group-chats', 'im-bindings', 'usage', 'storage', 'database', 'logs', 'processes',
   ].sort())
   assert.equal(isSettingsCategory('other'), false)
@@ -33,6 +33,7 @@ test('three direct links and five expandable groups retain every original settin
 
 test('search understands tasks, words from either locale, and deep links into general settings', () => {
   for (const [query, target] of Object.entries({
+    绑定设备: 'connect', 'sign in': 'connect', 设置同步: 'connect', 'sync settings': 'connect', 订阅: undefined, 账号: 'connect',
     画图: 'providers', 换模型: 'providers', 生视频: 'providers', apikey: 'providers', 'API key': 'providers',
     账单: 'usage', 清理空间: 'storage', 'clear cache': 'storage', 检查更新: 'general-about', 关于和更新: 'general-about', 'check for updates': 'general-about', 报错: 'logs',
     数据库管理: 'database', 轻应用数据: 'database', 'app.sqlite': 'database', lightapp_bundles: 'database',
@@ -79,6 +80,7 @@ test('About has one home in General, including release notes search and legacy d
   for (const key of ['about', 'general-about']) {
     assert.deepEqual(settingsDestination(key), { id: 'general', section: 'about' })
   }
+  assert.equal(settingsDestination('connect-models'), undefined)
   assert.deepEqual(settingsDestination('providers'), { id: 'providers' })
   assert.equal(settingsDestination('unknown'), undefined)
   for (const t of [zh, en]) {

@@ -62,15 +62,35 @@ if [ -z "$TARGET" ]; then
 fi
 
 echo "==> cargo build -p worldbase-mobile-ffi --target $TARGET ($PROFILE)"
-BUILD_ARGS=(--manifest-path "$MANIFEST" -p worldbase-mobile-ffi --target "$TARGET" --no-default-features)
+BUILD_ARGS=(--manifest-path "$MANIFEST" -p worldbase-mobile-ffi --target "$TARGET" --no-default-features --message-format=json-render-diagnostics)
 if [ "$PROFILE" = "release" ]; then
   BUILD_ARGS+=(--release)
 fi
-if [ -n "$RUSTC_BIN" ]; then
-  (cd "$HARNESS_DIR" && RUSTC="$RUSTC_BIN" "$CARGO_BIN" build "${BUILD_ARGS[@]}")
-else
-  (cd "$HARNESS_DIR" && "$CARGO_BIN" build "${BUILD_ARGS[@]}")
-fi
+# mlua-sys uses static:-bundle for the vendored Lua archive. Cargo links
+# it into cdylibs, but the staticlib consumed by Xcode needs it explicitly.
+# Use this build's exact archive, never a glob into a stale target directory.
+LUA_ARCHIVE="$(
+  (
+    cd "$HARNESS_DIR"
+    if [ -n "$RUSTC_BIN" ]; then export RUSTC="$RUSTC_BIN"; fi
+    "$CARGO_BIN" build "${BUILD_ARGS[@]}"
+  ) | python3 -c '
+import json, pathlib, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("reason") != "build-script-executed" or "mlua-sys" not in message["package_id"]:
+        continue
+    for link in message["linked_libs"]:
+        if not link.startswith("static:-bundle=lua"):
+            continue
+        name = "lib" + link.split("=", 1)[1] + ".a"
+        choices = [pathlib.Path(p.split("=", 1)[-1]) / name for p in message["linked_paths"]]
+        selected = next((p for p in choices if p.is_file()), None)
+        if selected is None:
+            sys.exit("missing vendored iOS archive " + name)
+        print(selected)
+'
+)"
 
 TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 case "$TARGET_DIR" in
@@ -80,5 +100,9 @@ esac
 SRC="$TARGET_DIR/$TARGET/$PROFILE/libworldbase_mobile_ffi.a"
 OUT_DIR="${RUST_OUT_DIR:-${BUILT_PRODUCTS_DIR:-.}}"
 mkdir -p "$OUT_DIR"
-cp "$SRC" "$OUT_DIR/libworldbase_mobile_ffi.a"
+if [ -n "$LUA_ARCHIVE" ]; then
+  xcrun libtool -static -no_warning_for_no_symbols -o "$OUT_DIR/libworldbase_mobile_ffi.a" "$SRC" "$LUA_ARCHIVE"
+else
+  cp "$SRC" "$OUT_DIR/libworldbase_mobile_ffi.a"
+fi
 echo "==> Rust 静态库已复制到 $OUT_DIR/libworldbase_mobile_ffi.a"

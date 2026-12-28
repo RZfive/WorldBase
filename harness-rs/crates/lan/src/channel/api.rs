@@ -377,6 +377,16 @@ pub trait PeerChannel: Send + Sync {
     /// for a peer have been read over the channel or not at all.
     fn peers(&self) -> Vec<AnnouncedPeer>;
 
+    /// A Connect profile uses its own identity and a private, restricted roster.
+    /// Ordinary LAN/private-relay channels keep their existing discovery rules.
+    fn is_connect(&self) -> bool {
+        false
+    }
+
+    fn allows_group(&self, _peer: &str, _group: &str) -> bool {
+        !self.is_connect()
+    }
+
     /// A transport notification only prompts authenticated snapshot reads.
     fn update_receiver(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None

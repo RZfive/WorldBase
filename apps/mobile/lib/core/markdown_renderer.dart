@@ -30,6 +30,7 @@ class MarkdownMessage extends StatefulWidget {
   const MarkdownMessage({
     required this.data,
     required this.isUser,
+    this.bodyFontSize = 16,
     this.isStreaming = false,
     this.allowNetworkImages = true,
     super.key,
@@ -37,6 +38,7 @@ class MarkdownMessage extends StatefulWidget {
 
   final String data;
   final bool isUser;
+  final double bodyFontSize;
   final bool isStreaming;
   final bool allowNetworkImages;
 
@@ -85,8 +87,13 @@ class _MarkdownMessageState extends State<MarkdownMessage> {
     final muted = widget.isUser ? Colors.white70 : p.ink2;
     final accent = widget.isUser ? Colors.white : p.indigo;
 
+    final ratio = widget.bodyFontSize / 16;
     final styleSheet = MarkdownStyleSheet(
-      p: TextStyle(fontSize: 16, height: 1.58, color: foreground),
+      p: TextStyle(
+        fontSize: widget.bodyFontSize,
+        height: 1.58,
+        color: foreground,
+      ),
       h1Padding: const EdgeInsets.only(top: 6),
       h2Padding: const EdgeInsets.only(top: 5),
       h3Padding: const EdgeInsets.only(top: 3),
@@ -96,37 +103,37 @@ class _MarkdownMessageState extends State<MarkdownMessage> {
         decorationColor: accent.withValues(alpha: .5),
       ),
       h1: TextStyle(
-        fontSize: 22,
+        fontSize: 22 * ratio,
         height: 1.38,
         fontWeight: FontWeight.w700,
         color: foreground,
       ),
       h2: TextStyle(
-        fontSize: 19,
+        fontSize: 19 * ratio,
         height: 1.4,
         fontWeight: FontWeight.w700,
         color: foreground,
       ),
       h3: TextStyle(
-        fontSize: 17.5,
+        fontSize: 17.5 * ratio,
         height: 1.35,
         fontWeight: FontWeight.w700,
         color: foreground,
       ),
       h4: TextStyle(
-        fontSize: 16.5,
+        fontSize: 16.5 * ratio,
         height: 1.35,
         fontWeight: FontWeight.w700,
         color: foreground,
       ),
       h5: TextStyle(
-        fontSize: 16,
+        fontSize: widget.bodyFontSize,
         height: 1.35,
         fontWeight: FontWeight.w700,
         color: foreground,
       ),
       h6: TextStyle(
-        fontSize: 15.5,
+        fontSize: 15.5 * ratio,
         height: 1.35,
         fontWeight: FontWeight.w700,
         color: muted,
@@ -134,7 +141,7 @@ class _MarkdownMessageState extends State<MarkdownMessage> {
       em: TextStyle(fontStyle: FontStyle.italic, color: foreground),
       strong: TextStyle(fontWeight: FontWeight.w700, color: foreground),
       del: TextStyle(decoration: TextDecoration.lineThrough, color: muted),
-      blockquote: TextStyle(fontSize: 15, height: 1.55, color: muted),
+      blockquote: TextStyle(fontSize: 15 * ratio, height: 1.55, color: muted),
       blockquoteDecoration: BoxDecoration(
         color: accent.withValues(alpha: .055),
         borderRadius: const BorderRadius.horizontal(right: Radius.circular(10)),
@@ -152,7 +159,7 @@ class _MarkdownMessageState extends State<MarkdownMessage> {
       code: TextStyle(
         fontFamily: 'monospace',
         fontFamilyFallback: const ['Menlo', 'PingFang SC', 'Noto Sans CJK SC'],
-        fontSize: 13.5,
+        fontSize: 13.5 * ratio,
         height: 1.45,
         color: widget.isUser
             ? Colors.white
@@ -164,12 +171,16 @@ class _MarkdownMessageState extends State<MarkdownMessage> {
       codeblockDecoration: const BoxDecoration(),
       codeblockPadding: EdgeInsets.zero,
       tableHead: TextStyle(
-        fontSize: 14,
+        fontSize: 14 * ratio,
         height: 1.45,
         fontWeight: FontWeight.w600,
         color: foreground,
       ),
-      tableBody: TextStyle(fontSize: 14, height: 1.48, color: foreground),
+      tableBody: TextStyle(
+        fontSize: 14 * ratio,
+        height: 1.48,
+        color: foreground,
+      ),
       tableColumnWidth: const _ReadingColumn(),
       tableVerticalAlignment: TableCellVerticalAlignment.middle,
       tableBorder: TableBorder.all(
@@ -196,7 +207,7 @@ class _MarkdownMessageState extends State<MarkdownMessage> {
       ),
       listIndent: 19,
       listBulletPadding: const EdgeInsets.only(right: 5),
-      listBullet: TextStyle(fontSize: 15, height: 1.55, color: muted),
+      listBullet: TextStyle(fontSize: 15 * ratio, height: 1.55, color: muted),
       checkbox: TextStyle(
         fontSize: 17,
         color: widget.isUser ? Colors.white : p.indigo,
@@ -846,9 +857,9 @@ class MathElementBuilder extends MarkdownElementBuilder {
 }
 
 String _normalizeMathExpression(String expression) {
-  final normalized = _decodeHtmlEntities(
-    expression,
-  ).replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  final normalized = _decodeHtmlEntities(expression)
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n');
   return normalized
       .split('\n')
       .map((line) {
@@ -2265,9 +2276,7 @@ String _cssPreviewColor(Color color) {
 Map<String, String> _htmlPreviewVariables(DawnPalette p, bool isUser) {
   final dark = isUser || p.isDark;
   return {
-    '--wb-bg': _cssPreviewColor(
-      isUser ? const Color(0xFF1F2937) : p.cardBg,
-    ),
+    '--wb-bg': _cssPreviewColor(isUser ? const Color(0xFF1F2937) : p.cardBg),
     '--wb-surface': _cssPreviewColor(
       dark ? const Color(0xFF2A2D37) : const Color(0xFFF3F5FA),
     ),
@@ -2390,11 +2399,7 @@ class _HtmlPreviewCardState extends State<HtmlPreviewCard> {
                     isUser: widget.isUser,
                     darkMode: dark,
                     variables: vars,
-                    fallback: _codeFallback(
-                      widget.code,
-                      'html',
-                      widget.isUser,
-                    ),
+                    fallback: _codeFallback(widget.code, 'html', widget.isUser),
                   ),
                 ),
               ),
@@ -2435,9 +2440,7 @@ class _HtmlPreviewCardState extends State<HtmlPreviewCard> {
       margin: const EdgeInsets.symmetric(vertical: 4),
       decoration: BoxDecoration(
         color: widget.isUser ? const Color(0xFF1F2937) : p.cardBg,
-        border: Border.all(
-          color: widget.isUser ? Colors.white24 : p.separator,
-        ),
+        border: Border.all(color: widget.isUser ? Colors.white24 : p.separator),
         borderRadius: BorderRadius.circular(12),
       ),
       clipBehavior: Clip.antiAlias,
@@ -2464,8 +2467,7 @@ class _HtmlPreviewCardState extends State<HtmlPreviewCard> {
                       ? Icons.visibility_outlined
                       : Icons.code_rounded,
                   tooltip: _showingCode ? '查看预览' : '查看代码',
-                  onPressed: () =>
-                      setState(() => _showingCode = !_showingCode),
+                  onPressed: () => setState(() => _showingCode = !_showingCode),
                   color: muted,
                 ),
                 _action(
@@ -2496,9 +2498,7 @@ class _HtmlPreviewCardState extends State<HtmlPreviewCard> {
               child: SizedBox(
                 height: _height,
                 child: _HtmlPreviewWebView(
-                  key: ValueKey(
-                    'inline-${widget.code.hashCode}-$_reloadSeed',
-                  ),
+                  key: ValueKey('inline-${widget.code.hashCode}-$_reloadSeed'),
                   code: widget.code,
                   isUser: widget.isUser,
                   darkMode: dark,
@@ -2637,11 +2637,11 @@ class _HtmlPreviewWebViewState extends State<_HtmlPreviewWebView> {
     }
     _failed = false;
     unawaited(
-      _controllerReady
-          .then((_) => mounted ? _loadDocument() : null)
-          .catchError((Object _) {
-            if (mounted) setState(() => _failed = true);
-          }),
+      _controllerReady.then((_) => mounted ? _loadDocument() : null).catchError(
+        (Object _) {
+          if (mounted) setState(() => _failed = true);
+        },
+      ),
     );
   }
 

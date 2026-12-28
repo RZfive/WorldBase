@@ -23,6 +23,8 @@ use worldbase_protocol::{
     rpc::{ErrorObject, SERVER_ERROR},
 };
 
+mod vault;
+
 type Reply = Result<Value, ErrorObject>;
 
 struct MobileHost(Weak<Hub>);
@@ -51,6 +53,9 @@ impl HostBridge for MobileHost {
 }
 
 pub(crate) struct MobileGroups {
+    hub: Weak<Hub>,
+    vault_lock: Mutex<()>,
+    connect: worldbase_online_groups::connect::Connect,
     host: Arc<dyn HostBridge>,
     directory: PathBuf,
     discovery: Arc<DiscoveryService>,
@@ -93,8 +98,17 @@ impl MobileGroups {
 
     fn with_store(host: Weak<Hub>, directory: PathBuf) -> Self {
         let discovery = Arc::new(DiscoveryService::new());
+        let hub = host.clone();
+        let host = Arc::new(MobileHost(host));
         Self {
-            host: Arc::new(MobileHost(host)),
+            hub,
+            vault_lock: Mutex::new(()),
+            connect: worldbase_online_groups::connect::Connect::new(
+                &directory,
+                host.clone(),
+                false,
+            ),
+            host,
             directory,
             channel: Arc::new(Channel::new(discovery.clone())),
             discovery,
@@ -172,6 +186,7 @@ impl MobileGroups {
             return Err(ErrorObject::invalid_params("群聊参数格式错误。"));
         }
         match action {
+            "connect" => self.connect_call(args[0].clone()).await,
             "previewInvite" => {
                 let link = secure_link(&args[0], "https")?;
                 self.channel_call("lan.channel.previewInvite", json!({"link":link}))

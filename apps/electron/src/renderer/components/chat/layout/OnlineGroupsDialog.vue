@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import UiPageTeleport from '../../ui/PageTeleport.vue'
 import ServerInviteJoin from './ServerInviteJoin.vue'
+import ConnectPanel from './ConnectPanel.vue'
 import UiIconPicker from '../../ui/icon/UiIconPicker.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
@@ -63,7 +64,7 @@ async function manageTasks (op: 'grant' | 'status' | 'revoke', peer?: LanDiscove
     if (op !== 'status') busy.value = false
   }
 }
-type TabKey = 'discover' | 'groups' | 'inbox'
+type TabKey = 'discover' | 'groups' | 'inbox' | 'connect'
 
 const state = ref<OnlineGroupState | null>(null)
 const loading = ref(false)
@@ -537,7 +538,7 @@ watch(
   (open) => {
     if (open) {
       void loadState()
-      pollTimer = setInterval(() => { void loadState(true) }, 4000)
+      pollTimer = setInterval(() => { if (activeTab.value !== 'connect') void loadState(true) }, 4000)
       changeCleanup?.()
       changeCleanup = api.onOnlineGroupsChanged?.(() => { void loadState(true) }) || null
     } else {
@@ -572,7 +573,7 @@ onBeforeUnmount(() => {
           </UiButton>
         </header>
 
-        <div class="online-profile-strip">
+        <div v-if="activeTab !== 'connect'" class="online-profile-strip">
           <OnlineIdentityCard tone="plain"
             :profile="{
               displayName: identityForm.displayName || $t('onlineGroups.displayName'),
@@ -615,13 +616,16 @@ onBeforeUnmount(() => {
           </section>
         </div>
 
-        <div v-if="error" class="online-banner error">
+        <div v-if="error && activeTab !== 'connect'" class="online-banner error">
           <span>{{ error }}</span>
           <UiButton variant="secondary" size="sm" type="button" @click="error = ''">✕</UiButton>
         </div>
-        <div v-else-if="notice" class="online-banner notice">{{ notice }}</div>
+        <div v-else-if="notice && activeTab !== 'connect'" class="online-banner notice">{{ notice }}</div>
 
         <UiButtonGroup variant="segmented" class="online-tabs" :aria-label="$t('onlineGroups.title')">
+          <UiButton v-if="api.connect" variant="secondary" size="sm" type="button" :class="{ active: activeTab === 'connect' }" :aria-pressed="activeTab === 'connect'" @click="activeTab = 'connect'">
+            {{ $t('connect.title') }}
+          </UiButton>
           <UiButton variant="secondary" size="sm" type="button" :class="{ active: activeTab === 'discover' }" :aria-pressed="activeTab === 'discover'" @click="activeTab = 'discover'">
             {{ $t('onlineGroups.tabDiscover') }}<span class="online-tab-count">{{ peers.length }}</span>
           </UiButton>
@@ -659,7 +663,8 @@ onBeforeUnmount(() => {
               <small v-if="state?.discovery.error">{{ state.discovery.error }}</small>
             </p>
 
-        <div v-if="loading" class="online-loading">{{ $t('onlineGroups.loading') }}</div>
+        <ConnectPanel v-if="activeTab === 'connect'" />
+        <div v-else-if="loading" class="online-loading">{{ $t('onlineGroups.loading') }}</div>
 
         <main v-else class="online-content">
           <section v-if="activeTab === 'discover'" class="online-discover">
