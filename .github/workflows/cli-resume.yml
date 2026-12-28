@@ -1,20 +1,48 @@
-name: Verify CLI v2.1.0 release assets
+name: Verify public CLI install
 on:
   push:
     branches: [ci/cli-resume-2.1.0]
 permissions: {}
 jobs:
-  verify:
-    runs-on: ubuntu-latest
+  linux:
+    runs-on: ubuntu-22.04
     timeout-minutes: 7
     steps:
-      - name: Verify public CLI bytes against the reviewed manifest
+      - name: Verify the published shell script, install twice and try a new shell
         shell: bash
         run: |
           set -euo pipefail
-          base='https://github.com/RZfive/WorldBase/releases/download/cli-v2.1.0'
-          for file in SHA256SUMS worldbase-cli-darwin-arm64.tar.gz worldbase-cli-win32-x64.exe worldbase-cli-linux-x64.tar.gz; do
-            curl --retry 3 --proto '=https' --proto-redir '=https' -fsSL "$base/$file" -o "$file"
+          export HOME="$(mktemp -d)" SHELL=/bin/bash
+          curl -qfsSL --proto '=https' --proto-redir '=https' https://worldbase.world/install.sh -o "$HOME/install.sh"
+          echo "8a59efe5e2113a855057eb3ff8eaaf5dfd27c32986e64fba6a1a46c3b047fcf1  $HOME/install.sh" | sha256sum -c -
+          for round in 1 2; do
+            sh "$HOME/install.sh" || { echo "::error::Installation failed on pass $round"; exit 1; }
+            test "$("$HOME/.local/bin/worldbase" --version)" = 'worldbase 2.1.0'
           done
-          echo '1496b0582bb2014c5b87818791e23dc25d569f131ce7fc51875a23a4c5ebbbf7  SHA256SUMS' | sha256sum -c -
-          sha256sum --strict -c SHA256SUMS
+          . "$HOME/.profile"
+          test "$(worldbase --version)" = 'worldbase 2.1.0'
+          worldbase --help
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 7
+    steps:
+      - name: Verify the exact website script and install twice with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $script = irm https://worldbase.world/install.ps1
+          $sha = [Security.Cryptography.SHA256]::Create()
+          $hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($script))).Replace('-','').ToLowerInvariant()
+          if ($hash -cne '0a252cfbf99ab9f73eb91858f35f9878b853691859bf45d2427533676a5969f5') { throw 'Unexpected installer' }
+          foreach ($round in 1,2) {
+            try {
+              $script | iex
+              if ((worldbase --version) -cne 'worldbase 2.1.0') { throw 'Wrong version' }
+              if ((Get-Command worldbase).Source -ne (Join-Path $HOME '.local\bin\worldbase.exe')) { throw 'Wrong path' }
+              worldbase --help
+              if ($LASTEXITCODE -ne 0) { throw 'Invalid command' }
+            } catch {
+              Write-Host "::error::Pass $round failed at $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.Message)"
+              throw
+            }
+          }
