@@ -196,7 +196,7 @@ jobs:
               check(retry["run_id"] == cli[0] and retry["status"] == "queued" and not retry.get("runner_id")
                     and not retry.get("runner_name") and retry["steps"] == [], "Mac runner already started")
               print("Verified macOS binary available. Retiring only the unassigned CLI retry.")
-              gh("api", "--method", "POST", f"{runpath}/cancel")
+              gh("api", "--method", "POST", f"repos/{repo}/{runpath}/cancel")
               import time
               for _ in range(30):
                   time.sleep(2)
