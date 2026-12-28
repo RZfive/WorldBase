@@ -32,6 +32,21 @@ node scripts/probe-cache-prefix.mjs
 
 另用桌面原生回调测试关闭并重新启动 app-server。旧命中记录已清空，继续同一会话时测试密码仍得到相同标记，开新会话则获得不同标记。数据库测试覆盖删除后重建同名会话的密钥隔离。
 
+## 脱敏任务回放
+
+在仓库根目录运行以下检查。脚本使用临时工作区和本机回环服务，输入均为合成数据。
+
+```sh
+cargo build --manifest-path harness-rs/Cargo.toml -p worldbase-app-server
+node scripts/probe-redaction-task.mjs
+cargo test --manifest-path harness-rs/Cargo.toml -p worldbase-privacy
+cargo test --manifest-path harness-rs/Cargo.toml -p worldbase-core --test harness_eval offline_replay_and_negative_controls -- --nocapture
+```
+
+读写脚本在开关两种状态下，分别从模型实际收到的 TypeScript 文件内容构造编辑参数，检查工具回执、再次读取的源码、最终磁盘内容及测试凭据的遮盖情况。`lostLines` 列出首次读取时被改写的行号。脚本也可按顺序传入旧版、新版两个 app-server 路径，允许旧版开启脱敏时复现误判。
+
+离线任务集对同一组不含敏感字段的任务逐请求比对系统提示、动态后缀、消息及工具定义，并检查最终文件。离线回放使用固定模型响应，能发现输入或执行结果的变化。实测模型成功率需要另外运行会产生费用的 `live_harness_eval`，用同一模型、题目和次数分别设置 `WORLDBASE_EVAL_REDACTION=false` 和 `true`，按输出记录中的 `redaction` 分组。
+
 ## 用量页
 
 缓存命中率为缓存读取量除以完整输入量。聚合时先合并各项 token 再求比值。输入包括未缓存输入、缓存读取和缓存写入。输出不参与命中率分母。当供应商未返回缓存计数时，现有接口无法区分未上报和确实零命中。历史只保留汇总数据，无法事后重建漏报的缓存读取。

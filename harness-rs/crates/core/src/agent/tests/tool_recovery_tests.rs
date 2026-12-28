@@ -428,6 +428,129 @@ async fn missing_image_gets_one_private_path_hint_then_recovers_with_a_listing()
 }
 
 #[tokio::test]
+async fn masked_writes_can_recover_without_dispatching_or_saving_the_bad_proposals() {
+    let tag = "[WB_token_0123456789abcdef_123]";
+    let (hub, provider, workspace, id) = protocol_test_hub(vec![
+        tool_turn(
+            "masked-write",
+            "write_workspace_file",
+            json!({"file_path":"bad.txt","content":tag}),
+        ),
+        tool_turn(
+            "masked-command",
+            "run_shell_command",
+            json!({"command":format!("cat > bad.txt <<'END'\n{tag}\nEND")}),
+        ),
+        tool_turn(
+            "read",
+            "read_workspace_file",
+            json!({"file_path":"notes.txt"}),
+        ),
+        tool_turn(
+            "repair",
+            "edit_workspace_file",
+            json!({"file_path":"notes.txt","old_string":"fixture","new_string":"checked"}),
+        ),
+        finish_turn(),
+    ]);
+    hub.store
+        .set_setting(worldbase_privacy::SETTING, &json!(true))
+        .unwrap();
+    let context = ChatRunContext {
+        workspace_root: Some(workspace.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let events = run_protocol_chat_with_context(hub.clone(), &id, context).await;
+    assert_eq!(
+        tool_result_order(&events),
+        vec![("read".into(), false), ("repair".into(), false)]
+    );
+    assert!(!workspace.join("bad.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),
+        "protocol checked"
+    );
+    let requests = provider.requests();
+    for request in &requests[1..=2] {
+        let wire = json!(request.messages).to_string();
+        assert!(wire.contains("unmasked fragment"));
+        assert!(!wire.contains("invalid placeholder") && !wire.contains("Check the selected root"));
+    }
+    let visible = json!([
+        events,
+        hub.store.list_messages(&id, 20).unwrap(),
+        requests[3].messages
+    ])
+    .to_string();
+    for marker in [
+        tag,
+        "masked-write",
+        "masked-command",
+        "unmasked fragment",
+        NUDGE,
+    ] {
+        assert!(!visible.contains(marker), "{marker}");
+    }
+    drop(hub);
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[tokio::test]
+async fn stale_alias_blocks_only_the_bad_write_in_a_mixed_batch() {
+    let tag = "[WB_email_0123456789abcdef_42]";
+    let (hub, _, workspace, id) = protocol_test_hub(vec![
+        protocol_assistant(
+            "",
+            vec![
+                protocol_tool_call(
+                    "invalid",
+                    "write_workspace_file",
+                    json!({"file_path":"bad.txt","content":tag}),
+                ),
+                protocol_tool_call(
+                    "valid",
+                    "read_workspace_file",
+                    json!({"file_path":"notes.txt"}),
+                ),
+            ],
+        ),
+        tool_turn(
+            "corrected",
+            "write_workspace_file",
+            json!({"file_path":"report.txt","content":"checked"}),
+        ),
+        finish_turn(),
+    ]);
+    let events = run_protocol_chat_with_context(
+        hub.clone(),
+        &id,
+        ChatRunContext {
+            workspace_root: Some(workspace.to_string_lossy().into_owned()),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        tool_result_order(&events),
+        vec![
+            ("invalid".into(), true),
+            ("valid".into(), false),
+            ("corrected".into(), false),
+        ]
+    );
+    assert!(!workspace.join("bad.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("report.txt")).unwrap(),
+        "checked"
+    );
+    let visible = json!([events, hub.store.list_messages(&id, 20).unwrap()]).to_string();
+    assert!(visible.contains("unmasked fragment") && visible.contains("protocol fixture"));
+    assert!(!visible.contains(tag));
+    drop(hub);
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+#[tokio::test]
 async fn consecutive_masked_paths_are_corrected_without_dispatch_or_history() {
     let bad = |id| {
         tool_turn(

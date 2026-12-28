@@ -124,6 +124,7 @@ async fn exchange_with_options(
 
 async fn check_protocol(protocol: &str, path: &str, reply: &str) {
     let (_temp, hub, listener) = relay(protocol).await;
+    const CODE: &str = "type State = { token: string }; if (typeof body.token === 'string') return JSON.stringify({ token: randomUUID(), previous: saved.token })";
     let mut assistant = LlmMessage::text(LlmRole::Assistant, "history agent@example.com");
     assistant.content.push(ContentBlock::ToolUse {
         id: CALL_ID.into(),
@@ -143,7 +144,7 @@ async fn check_protocol(protocol: &str, path: &str, reply: &str) {
             role: LlmRole::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: CALL_ID.into(),
-                content: "result password=OutputSecret42".into(),
+                content: format!("{CODE}\nresult password=OutputSecret42"),
                 is_error: false,
             }],
         },
@@ -183,6 +184,10 @@ async fn check_protocol(protocol: &str, path: &str, reply: &str) {
         );
         let wire = body.to_string();
         assert_eq!(wire.matches(CALL_ID).count(), 2, "{protocol}: {wire}");
+        assert!(
+            wire.contains(CODE),
+            "{protocol} changed the code in a tool result"
+        );
         let recent = hub.store.recent_redactions();
         if setting == Some(true) {
             assert_eq!(recent.as_array().unwrap().len(), 8);

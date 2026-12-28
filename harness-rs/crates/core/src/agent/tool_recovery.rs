@@ -3,6 +3,7 @@ use super::{
     tool_iteration_fingerprint, ContentBlock, LlmMessage, LlmRole, LlmTool, PromptToolContext,
     RunToolExecution, FINISH_TASK_TOOL_NAME,
 };
+use crate::privacy::PlaceholderError;
 use serde_json::Value;
 
 // Bound discarded proposals, never the number of different approaches.
@@ -19,6 +20,7 @@ pub(super) struct ToolRecovery {
 
 enum Advice {
     File { image: bool, project: bool },
+    MaskedOutput,
     Address,
     Access,
     UnknownTool,
@@ -161,13 +163,19 @@ impl ToolRecovery {
                 .eq(self.stalled.iter().map(|(name, input)| (name, input)))
     }
 
-    pub(super) fn redirect(&mut self, masked: bool) -> bool {
+    pub(super) fn redirect(&mut self, issue: Option<PlaceholderError>) -> bool {
         self.redirects += 1;
-        if masked && self.redirects > 1 {
-            self.advice = Some(Advice::File {
-                image: false,
-                project: false,
-            });
+        match issue {
+            Some(PlaceholderError::Output) => {
+                self.advice = (self.redirects > 1).then_some(Advice::MaskedOutput);
+            }
+            Some(PlaceholderError::Path) if self.redirects > 1 => {
+                self.advice = Some(Advice::File {
+                    image: false,
+                    project: false,
+                });
+            }
+            _ => {}
         }
         self.redirects <= MAX_REDIRECTS
     }
@@ -205,6 +213,7 @@ impl ToolRecovery {
                     text.push_str("For view_image use one source only. For a screenshot use the returned file_path (add project_id only for a project-relative file). For a chat attachment verify message_id and zero-based image_index. For a library image use only image_library_id. ");
                 }
             }
+            Advice::MaskedOutput => text.push_str("Preserve masked values at their source. Use a smaller edit or a local field reference. Do not send placeholders to a different writer or shell. "),
             Advice::Address => text.push_str("Keep successful pages. Check failed URLs against the original link or a verified public source. For public pages use an available browser fallback when suggested. Never bypass a policy block. "),
             Advice::Access => text.push_str("Leave the denied operation alone. Continue independent work using already authorized information. "),
             Advice::DraftConflict => text.push_str("Preserve the pending draft and source. Stop editing this file until the user has reviewed the conflict. Report what remains unresolved. "),
@@ -231,6 +240,9 @@ impl ToolRecovery {
             }
             Some(Advice::File { .. }) => {
                 "我还没能确认文件位置。请提供文件在已选目录里的相对路径，或直接附上文件。"
+            }
+            Some(Advice::MaskedOutput) => {
+                "待写入的内容或命令仍含脱敏占位符。为避免把占位符写进文件或当作命令执行，我已跳过这一步。"
             }
             Some(Advice::Address) => "我还没能读取目标页面。请核对链接，或直接发来需要处理的内容。",
             Some(Advice::Access) => "这一步需要当前范围以外的访问权限，我没有执行该操作。",

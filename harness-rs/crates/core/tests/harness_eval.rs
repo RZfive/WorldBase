@@ -1,6 +1,8 @@
-//! End-state checks for chat.send. Offline replay tests the runner and graders only.
+//! End-state checks for chat.send. Offline replay checks provider inputs and
+//! tool outcomes with fixed replies. It cannot measure model reasoning quality.
 //! The ignored live test needs WORLDBASE_E2E_{API_KEY,MODEL,PROTOCOL} and optionally
-//! WORLDBASE_E2E_BASE_URL, WORLDBASE_EVAL_EFFORT and WORLDBASE_EVAL_TRIALS (1..=10).
+//! WORLDBASE_E2E_BASE_URL, WORLDBASE_EVAL_EFFORT, WORLDBASE_EVAL_TRIALS (1..=10)
+//! and WORLDBASE_EVAL_REDACTION (true/false, default false).
 //! Each trial uses synthetic files, its own store and a fresh conversation.
 
 #[path = "harness_eval/local_ledger.rs"]
@@ -13,6 +15,7 @@ mod trace;
 mod worksets;
 use futures::StreamExt;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -191,6 +194,7 @@ struct TrialProvider {
     fixtures: Arc<Vec<&'static str>>,
     trace: trace::Trace,
     origin: std::sync::OnceLock<Instant>,
+    replay_inputs: std::sync::Mutex<Vec<[u8; 32]>>,
 }
 
 #[async_trait::async_trait]
@@ -219,6 +223,16 @@ impl Provider for TrialProvider {
             "unexpected eval tool"
         );
         let prompt = system.map(|s| s.replace(&self.root, "."));
+        // Compare every post-guard request, including tool schemas, arguments
+        // and results, without printing or retaining the underlying text.
+        if self.name() == "mock" {
+            let input =
+                serde_json::to_vec(&(&prompt, &options.dynamic_system_suffix, &messages, &tools))?;
+            self.replay_inputs
+                .lock()
+                .unwrap()
+                .push(Sha256::digest(input).into());
+        }
         let trace = self.trace.clone();
         let fixtures = self.fixtures.clone();
         let index = trace::begin(&trace, prompt.as_deref(), &messages, &tools);
@@ -255,12 +269,16 @@ async fn trial(
     provider: Arc<dyn Provider>,
     effort: Option<&str>,
     index: usize,
-) -> bool {
+    redact: bool,
+) -> (bool, Vec<[u8; 32]>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("files");
     fs::create_dir(&root).unwrap();
     case.seed(&root);
     let store = Arc::new(Store::open(&tmp.path().join("store.sqlite")).unwrap());
+    store
+        .set_setting(worldbase_privacy::SETTING, &json!(redact))
+        .unwrap();
     let hub =
         Hub::new_with_plugins_root(tmp.path().into(), store, tmp.path().join("plugins")).unwrap();
     let limit = if matches!(
@@ -281,6 +299,7 @@ async fn trial(
                 .collect(),
         ),
         trace: Default::default(),
+        replay_inputs: Default::default(),
         origin: Default::default(),
         root: root.canonicalize().unwrap().to_string_lossy().into_owned(),
         inner: provider,
@@ -466,13 +485,14 @@ async fn trial(
         "harness_eval {}",
         json!({
             "suite":"workspace_v3","tool_event_ms":tool_ms, "case":case.id, "trial":index, "protocol":protocol, "model":model.model(),
-            "requested_effort":effort, "scores":scores, "mismatches":mismatches, "passed":passed, "metrics":metrics,
+            "redaction":redact, "requested_effort":effort, "scores":scores, "mismatches":mismatches, "passed":passed, "metrics":metrics,
             "provider_requests":requests.min(limit), "limit_exceeded":requests > limit,
             "trace":*model.trace.lock().unwrap(), "results":results,"turn_offsets":turns,"steered":steered,
             "elapsed_ms":start.elapsed().as_millis()
         })
     );
-    passed
+    let inputs = std::mem::take(&mut *model.replay_inputs.lock().unwrap());
+    (passed, inputs)
 }
 
 // The integration-test binary owns WORLDBASE_HOME. Serialize the two entry points
@@ -484,6 +504,7 @@ async fn offline_replay_and_negative_controls() {
     let _lock = HOME.lock().await;
     let home = tempfile::tempdir().unwrap();
     std::env::set_var("WORLDBASE_HOME", home.path());
+    let (mut tasks, mut requests) = (0, 0);
     for case in cases().into_iter().chain(extended_cases()) {
         let mut script = Vec::new();
         let mut call = |name: &str, args| {
@@ -534,9 +555,27 @@ async fn offline_replay_and_negative_controls() {
                 json!({"task_summary":"已处理","status":"completed"}),
             );
         }
-        let replay = Arc::new(MockProvider::new("replay", script));
-        assert!(trial(&case, replay, None, 1).await);
+        let replay = || Arc::new(MockProvider::new("replay", script.clone()));
+        let (plain, baseline) = trial(&case, replay(), None, 1, false).await;
+        let (protected, actual) = trial(&case, replay(), None, 1, true).await;
+        assert!(plain && protected, "{} failed end-state checks", case.id);
+        assert!(
+            !baseline.is_empty() && baseline.len() == actual.len(),
+            "{} request count",
+            case.id
+        );
+        for (i, (a, b)) in baseline.iter().zip(&actual).enumerate() {
+            assert!(
+                a == b,
+                "{} provider input changed at request {}",
+                case.id,
+                i + 1
+            );
+        }
+        tasks += 1;
+        requests += actual.len();
     }
+    println!("redaction replay: {tasks} tasks passed in both modes, {requests} matching provider requests");
     let [case, revision, ..] = cases();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -577,6 +616,8 @@ async fn live_harness_eval() {
         _ => panic!("set WORLDBASE_E2E_PROTOCOL to openai-responses, openai-chat or anthropic"),
     };
     let effort = env("WORLDBASE_EVAL_EFFORT");
+    let redact = env("WORLDBASE_EVAL_REDACTION")
+        .map_or(false, |flag| flag.parse().expect("expected true or false"));
     assert!(
         matches!(
             effort.as_deref(),
@@ -597,7 +638,10 @@ async fn live_harness_eval() {
     let mut failures = 0;
     for index in 1..=trials {
         for case in &tasks {
-            if !trial(case, provider.clone(), effort.as_deref(), index).await {
+            if !trial(case, provider.clone(), effort.as_deref(), index, redact)
+                .await
+                .0
+            {
                 failures += 1;
             }
         }

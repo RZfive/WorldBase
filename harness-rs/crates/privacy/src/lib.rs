@@ -2,13 +2,14 @@
 //! Only the in-memory, per-store history retains recent values. Never log them.
 
 pub mod history;
+mod syntax;
 
 use aho_corasick::{AhoCorasick, MatchKind};
 use hmac::{Hmac, Mac};
 use regex::{Captures, Regex};
 use serde_json::Value;
 use sha2::Sha256;
-use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
+use std::{collections::HashMap, sync::LazyLock};
 
 pub const SETTING: &str = "privacy.redactionEnabled";
 pub const FIELDS: &[&str] = &[
@@ -43,10 +44,10 @@ static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     let assigned = format!(
         r#"(?x)
         (?:
-          {SECRET_NAME}["']?[\x20\t]*(?:[:=：]|是|为)[\x20\t]*
+          (?P<name>{SECRET_NAME})["']?[\x20\t]*(?P<sep>[:=：]|是|为)[\x20\t]*
           | --(?i:(?P<flag_password>password|passphrase)|(?P<flag_key>api-key)|token|access-token)[\x20\t]+
         )
-        (?i:(?:bearer|basic)[\x20\t]+)?
+        (?i:(?P<scheme>bearer|basic)[\x20\t]+)?
         (?:
           ["']?(?P<key_block>{PEM})
           | "(?P<double>(?:\\.|[^"\\\r\n])+)(?:"|\z)
@@ -87,6 +88,18 @@ fn kind(c: &Captures<'_>) -> &'static str {
 static TAG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\[WB_[a-zA-Z]+_[0-9a-f]{16}_[0-9]+\]|\[REDACTED_[a-zA-Z]+\]").unwrap()
 });
+
+/// A complete chat alias, as distinct from a literal marker in a log or a glob.
+pub fn has_chat_alias(text: &str) -> bool {
+    text.contains("[WB_") && TAG.find_iter(text).any(|m| m.as_str().starts_with("[WB_"))
+}
+
+fn is_tag(value: &str) -> bool {
+    value.starts_with('[')
+        && TAG
+            .find(value)
+            .is_some_and(|m| m.range() == (0..value.len()))
+}
 
 // Also recognize generic masks supplied by a relay and damaged/old chat tags.
 // They have no trustworthy inverse and must never become filesystem targets.
@@ -345,7 +358,7 @@ impl Redactor {
                     self.field(secret, item);
                 }
             }
-            Value::String(text) if !text.is_empty() => {
+            Value::String(text) if !text.is_empty() && !is_tag(text) => {
                 if let Some(field) = secret {
                     *text = self.substitute(field, text, false);
                 } else {
@@ -356,8 +369,17 @@ impl Redactor {
                 let mut text = number.to_string();
                 if let Some(field) = secret {
                     *value = Value::String(self.substitute(field, &text, false));
-                } else if self.mask(&mut text) {
-                    *value = Value::String(text);
+                } else {
+                    // Decimal digits alone cannot identify a phone or card.
+                    // Check known literals too, except tiny unlabeled counts.
+                    let check = if self.secrets.is_some() {
+                        text.len() > 2
+                    } else {
+                        !number.as_f64().is_some_and(|n| n.fract() != 0.0)
+                    };
+                    if check && self.mask(&mut text) {
+                        *value = Value::String(text);
+                    }
                 }
             }
             _ => {}
@@ -426,14 +448,24 @@ impl Redactor {
             self.secrets = Some(secrets);
             return self.substitutions != before;
         }
-        let result = PATTERN.replace_all(text, |c: &Captures| {
-            let field = kind(c);
+        let mut result = String::new();
+        let mut copied = 0;
+        let mut search = 0;
+        while let Some(c) = PATTERN.captures_at(text, search) {
+            let field = kind(&c);
             let matched = c.get(0).unwrap();
+            search = matched.end();
+            if let Some(resume) = syntax::skip_assignment(text, &c) {
+                // Skip the syntax only. An operand, environment path or nested
+                // object can still contain a standalone credential or contact.
+                search = resume;
+                continue;
+            }
             if matches!(field, "idCard" | "phone" | "bankCard")
                 && (text[..matched.start()].ends_with(|ch: char| ch.is_ascii_digit())
                     || text[matched.end()..].starts_with(|ch: char| ch.is_ascii_digit()))
             {
-                return c[0].to_owned();
+                continue;
             }
             let value = [
                 "key_block",
@@ -446,20 +478,20 @@ impl Redactor {
             .iter()
             .find_map(|name| c.name(name))
             .unwrap_or(matched);
-            let start = value.start() - matched.start();
-            format!(
-                "{}{}{}",
-                &c[0][..start],
-                self.substitute(
-                    field,
-                    value.as_str(),
-                    value.start() == matched.start() && in_path(text, value.start(), value.end())
-                ),
-                &c[0][start + value.len()..]
-            )
-        });
-        if let Cow::Owned(masked) = result {
-            *text = masked;
+            if is_tag(value.as_str()) {
+                continue;
+            }
+            result.push_str(&text[copied..value.start()]);
+            result.push_str(&self.substitute(
+                field,
+                value.as_str(),
+                value.start() == matched.start() && in_path(text, value.start(), value.end()),
+            ));
+            copied = value.end();
+        }
+        if copied != 0 {
+            result.push_str(&text[copied..]);
+            *text = result;
         }
         self.substitutions != before
     }
@@ -501,10 +533,7 @@ impl Secrets {
             if tags.peek().is_some_and(|tag| tag.start() < m.end()) {
                 continue;
             }
-            if m.len() < 6
-                && (text[..m.start()].ends_with(|c: char| c.is_ascii_alphanumeric())
-                    || text[m.end()..].starts_with(|c: char| c.is_ascii_alphanumeric()))
-            {
+            if !syntax::literal_boundary(text, m.start(), m.end()) {
                 continue;
             }
             out.push_str(&text[last..m.start()]);

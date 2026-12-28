@@ -7,7 +7,7 @@ use futures::{stream, StreamExt};
 use serde_json::Value;
 use std::sync::Arc;
 use worldbase_memory::Store;
-use worldbase_privacy::{has_masked_command_path, Redactor, ReplyBuffer, Restorer};
+use worldbase_privacy::{has_chat_alias, has_masked_command_path, Redactor, ReplyBuffer, Restorer};
 use worldbase_providers::{
     ChatOptions, ChunkStream, ContentBlock, LlmMessage, LlmTool, Provider, StreamChunk,
 };
@@ -16,7 +16,8 @@ const PLACEHOLDER_GUIDANCE: &str = "Copy each [WB_…] placeholder from this req
 including brackets, case and digits, in replies and local file paths (root_path, file_path, cwd). \
 For local memory_search.query, copy contact placeholders from this request exactly. \
 The client restores these locally. Never guess, shorten, or replace them with generic masks. \
-Use cwd and relative paths instead of embedding placeholders in shell commands.\n\n";
+Never put placeholders in commands or file contents. Use cwd and relative paths, \
+and make narrow edits that leave masked values intact.\n\n";
 
 const UNRESOLVED_MEMORY: &str = "This memory identifier cannot be verified. Use an exact contact placeholder from this request or ask for clarification. Do not guess or browse other records.";
 
@@ -26,8 +27,76 @@ In an idle terminal, check pwd before using relative paths. Never put placeholde
 Copy paths verbatim from the current request or a successful directory listing. \
 If unavailable, ask the user to select the folder.";
 
-fn masked_command(name: &str, input: &Value) -> bool {
-    let masked = |value: &Value| value.as_str().is_some_and(has_masked_command_path);
+const MASKED_OUTPUT: &str = "Skipped this call. A privacy placeholder would be written or executed literally. \
+Do not guess its value or copy it into code, files or commands. Re-read the source and edit only the \
+unmasked fragment, or use an authorized local operation that preserves the original field in place. \
+For a directory use cwd and relative paths. Verify the result before claiming success.";
+
+// Only inspect built-in writes. Searches and match-only fields
+// must still work when repairing a file containing old tags.
+fn writes_chat_alias(name: &str, input: &Value) -> bool {
+    fn contains(value: &Value) -> bool {
+        match value {
+            Value::String(text) => has_chat_alias(text),
+            Value::Array(items) => items.iter().any(contains),
+            Value::Object(fields) => fields
+                .iter()
+                .any(|(key, value)| has_chat_alias(key) || contains(value)),
+            _ => false,
+        }
+    }
+    fn patches(value: &Value) -> bool {
+        value
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| contains(&item["content"])))
+    }
+    fn doc_op(op: &Value) -> bool {
+        op.as_object().is_some_and(|fields| {
+            fields.iter().any(|(key, value)| {
+                !matches!(key.as_str(), "expectBefore" | "expect_before") && contains(value)
+            })
+        })
+    }
+    fn code(edit: &Value) -> bool {
+        contains(&edit["replacement"]) || contains(&edit["new_name"])
+    }
+    match name {
+        "write_file" | "write_workspace_file" | "write_project_file" => contains(&input["content"]),
+        "local_write_file" => contains(&input["content"]) || contains(&input["office_data"]),
+        "edit_file" | "edit_workspace_file" | "edit_project_file" => contains(&input["new_string"]),
+        "patch_file" | "patch_workspace_file" | "patch_project_file" => match &input["patches"] {
+            // line_patch also accepts JSON-encoded arrays.
+            Value::String(raw) => serde_json::from_str::<Value>(raw).is_ok_and(|v| patches(&v)),
+            items => patches(items),
+        },
+        "doc_draft" | "doc_write" => {
+            [
+                "content",
+                "header",
+                "blocks",
+                "rows",
+                "slides",
+                "sheets",
+                "sheet_name",
+                "sheetName",
+            ]
+            .iter()
+            .any(|key| contains(&input[*key]))
+                || input["ops"]
+                    .as_array()
+                    .is_some_and(|ops| ops.iter().any(doc_op))
+        }
+        "coding_edit" => code(input),
+        "coding_apply" => input["edits"]
+            .as_array()
+            .is_some_and(|edits| edits.iter().any(code)),
+        "create_lightweight_app" => contains(input),
+        _ => false,
+    }
+}
+
+fn command_matches(name: &str, input: &Value, check: fn(&str) -> bool) -> bool {
+    let masked = |value: &Value| value.as_str().is_some_and(check);
     match crate::permissions::canonical_tool_name(name) {
         "write_active_terminal" => masked(&input["text"]),
         "run_shell_command" => {
@@ -39,6 +108,18 @@ fn masked_command(name: &str, input: &Value) -> bool {
         }
         _ => false,
     }
+}
+
+// A slash inside a script may be division, a regexp or a URL. This distinction
+// is for feedback only. Direct path operands still go through the path guard.
+fn command_body_alias(text: &str) -> bool {
+    has_chat_alias(text)
+        && (!has_masked_command_path(text)
+            || text.trim_end().contains(['\n', '\r', '(', '=', '{'])
+            || text.contains("<<")
+            || text
+                .split_whitespace()
+                .any(|word| matches!(word, "-e" | "--eval" | "sed" | "awk")))
 }
 
 // Reading the PTY or polling a previous write can bring back an old command
@@ -104,7 +185,7 @@ pub(crate) fn prepare_path_history(calls: &mut [ContentBlock], results: &mut [Co
                 let invalid = if *is_error {
                     !restore_tool(&empty, name, input)
                 } else {
-                    masked_command(name, input)
+                    command_matches(name, input, has_masked_command_path)
                 };
                 if invalid {
                     *input = serde_json::json!({});
@@ -121,29 +202,44 @@ pub(crate) fn prepare_path_history(calls: &mut [ContentBlock], results: &mut [Co
     }
 }
 
-/// A turn containing only unusable paths can be corrected before publishing
+#[derive(Clone, Copy)]
+pub(crate) enum PlaceholderError {
+    Path,
+    Output,
+}
+
+/// A turn containing only invalid placeholders can be corrected before publishing
 /// tool events. Mixed batches still run their valid calls through the scheduler.
-pub(crate) fn path_correction(message: &LlmMessage) -> Option<LlmMessage> {
+pub(crate) fn placeholder_correction(
+    message: &LlmMessage,
+) -> Option<(PlaceholderError, LlmMessage)> {
     let mut content = Vec::new();
+    let mut kind = PlaceholderError::Path;
     for block in &message.content {
         if let ContentBlock::ToolUse {
             id, input_error, ..
         } = block
         {
-            if input_error.as_deref() != Some(UNRESOLVED_PATH) {
-                return None;
+            let error = input_error.as_deref()?;
+            match error {
+                MASKED_OUTPUT => kind = PlaceholderError::Output,
+                UNRESOLVED_PATH => {}
+                _ => return None,
             }
             content.push(ContentBlock::ToolResult {
                 tool_use_id: id.clone(),
-                content: UNRESOLVED_PATH.into(),
+                content: error.into(),
                 is_error: true,
             });
         }
     }
-    (!content.is_empty()).then_some(LlmMessage {
-        role: worldbase_providers::LlmRole::User,
-        content,
-    })
+    (!content.is_empty()).then_some((
+        kind,
+        LlmMessage {
+            role: worldbase_providers::LlmRole::User,
+            content,
+        },
+    ))
 }
 
 struct GuardedProvider {
@@ -343,7 +439,7 @@ fn restore_tool(restore: &Restorer, name: &str, input: &mut Value) -> bool {
             _ => false,
         };
     }
-    if masked_command(name, input) {
+    if command_matches(name, input, has_masked_command_path) {
         return false;
     }
     let fields: &[&str] = match crate::permissions::canonical_tool_name(name) {
@@ -424,19 +520,23 @@ fn restore_completed(
                 raw_input: None,
                 ..
             } if input_error.is_none() => {
-                if !restore_tool(restore, name, input) {
-                    // Never publish a partial expansion or forward it to a host.
-                    tracing::warn!(tool = %name, local_substitutions, prior_mask, "blocked unresolved placeholder in provider tool call");
-                    *input = serde_json::json!({});
-                    *input_error = Some(
-                        if name == "memory_search" {
-                            UNRESOLVED_MEMORY
-                        } else {
-                            UNRESOLVED_PATH
-                        }
-                        .into(),
-                    );
-                }
+                let reason = if writes_chat_alias(name, input)
+                    || command_matches(name, input, command_body_alias)
+                {
+                    MASKED_OUTPUT
+                } else if !restore_tool(restore, name, input) {
+                    if name == "memory_search" {
+                        UNRESOLVED_MEMORY
+                    } else {
+                        UNRESOLVED_PATH
+                    }
+                } else {
+                    continue;
+                };
+                // Never publish a partial expansion or forward it to a host.
+                tracing::warn!(tool = %name, local_substitutions, prior_mask, "blocked unresolved placeholder in provider tool call");
+                *input = serde_json::json!({});
+                *input_error = Some(reason.into());
             }
             // Signed thoughts, malformed calls, protocol IDs and URLs stay opaque.
             _ => {}
@@ -718,6 +818,133 @@ mod tests {
     }
 
     #[test]
+    fn complete_aliases_cannot_become_file_contents_or_executable_text() {
+        let mut mask = Redactor::for_chat();
+        let mut path = "/Users/me@example.org/work".to_owned();
+        let mut secret = "password=secret-fixture".to_owned();
+        mask.mask(&mut path);
+        mask.mask(&mut secret);
+        let tag = secret.strip_prefix("password=").unwrap();
+        let restore = mask.into_restorer().unwrap();
+        let script = format!("cat > report.js <<'END'\nconst r = /{tag}/g;\nEND");
+        let mut assistant = LlmMessage::text(LlmRole::Assistant, "");
+        for (name, input) in [
+            ("write_file", json!({"path":"report.txt","content":tag})),
+            (
+                "write_workspace_file",
+                json!({"file_path":path,"content":tag}),
+            ),
+            (
+                "write_project_file",
+                json!({"file_path":"a.js","content":format!("const a = '{tag}'")}),
+            ),
+            (
+                "local_write_file",
+                json!({"office_data":{"sheets":[{"rows":[[tag]]}]}}),
+            ),
+            ("edit_workspace_file", json!({"new_string":tag})),
+            (
+                "patch_project_file",
+                json!({"patches":json!([{"content":tag}]).to_string()}),
+            ),
+            ("patch_workspace_file", json!({"patches":[{"content":tag}]})),
+            ("coding_edit", json!({"replacement":tag})),
+            (
+                "coding_apply",
+                json!({"edits":[{"file_path":path,"replacement":path}]}),
+            ),
+            ("doc_write", json!({"blocks":[{"text":tag}]})),
+            ("doc_draft", json!({"ops":[{"afterText":tag}]})),
+            ("create_lightweight_app", json!({"actions":[{"code":tag}]})),
+            (
+                "write_active_terminal",
+                json!({"text":script,"execute":false}),
+            ),
+            ("run_shell_command", json!({"command":script,"cwd":path})),
+            (
+                "run_shell_command",
+                json!({"command":format!("sed 's/from/{tag}/g' file")}),
+            ),
+            ("run_project_command", json!({"command":script})),
+            ("run_workspace_command", json!({"command":script})),
+            ("local_run_command", json!({"command":script})),
+            (
+                "execute_command",
+                json!({"program":"sh","args":["-c",script]}),
+            ),
+            ("execute_command", json!({"program":tag})),
+        ] {
+            assistant.content.push(ContentBlock::ToolUse {
+                id: name.into(),
+                name: name.into(),
+                input,
+                raw_input: None,
+                input_error: None,
+            });
+        }
+        restore_completed(Some(&restore), &mut assistant, "none");
+        for block in &assistant.content {
+            if let ContentBlock::ToolUse {
+                name,
+                input,
+                input_error,
+                ..
+            } = block
+            {
+                assert_eq!(input, &json!({}), "{name}");
+                assert_eq!(input_error.as_deref(), Some(MASKED_OUTPUT), "{name}");
+            }
+        }
+        let Some((PlaceholderError::Output, correction)) = placeholder_correction(&assistant)
+        else {
+            panic!("expected an output-specific correction");
+        };
+        assert_eq!(correction.content.len(), assistant.tool_uses().len());
+        assert!(!json!([assistant, correction])
+            .to_string()
+            .contains("secret-fixture"));
+    }
+
+    #[test]
+    fn literal_search_and_repair_of_existing_markers_still_work() {
+        let tag = "[WB_email_0123456789abcdef_42]";
+        for command in [format!("cd /tmp/{tag}\n"), format!("cat ./{tag}/notes.txt")] {
+            assert!(!command_body_alias(&command) && has_masked_command_path(&command));
+        }
+        for (name, input) in [
+            (
+                "run_shell_command",
+                json!({"command":"rg -F '[redacted]' /tmp/log"}),
+            ),
+            (
+                "write_project_file",
+                json!({"content":"[REDACTED_token] [WB_…] [redacted]"}),
+            ),
+            ("grep_workspace", json!({"pattern":tag})),
+            (
+                "doc_draft",
+                json!({"ops":[{"expectBefore":tag,"afterText":"fixed"}]}),
+            ),
+            (
+                "edit_workspace_file",
+                json!({"old_string":tag,"new_string":"restored"}),
+            ),
+            (
+                "patch_project_file",
+                json!({"patches":[{"expected_line":tag,"content":"fixed"}]}),
+            ),
+            ("mcp_call", json!({"arguments":{"content":tag}})),
+        ] {
+            assert!(restore_tool(&Restorer::default(), name, &mut input.clone()));
+            assert!(
+                !writes_chat_alias(name, &input)
+                    && !command_matches(name, &input, command_body_alias),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn polling_omits_only_masked_echo_lines_from_the_provider_copy() {
         let mut content = json!({"ok":true,"output":{
             "cwd":"/Users/test",
@@ -752,7 +979,7 @@ mod tests {
             ("run_shell_command", json!({"cwd":path, "command":"pwd"})),
             (
                 "coding_apply",
-                json!({"edits":[{"file_path":path, "replacement":path}]}),
+                json!({"edits":[{"file_path":path, "replacement":"valid edit"}]}),
             ),
             (
                 "finish_task",
@@ -781,7 +1008,7 @@ mod tests {
         assert_eq!(calls[0].2["url"], url);
         assert_eq!(calls[1].2["cwd"], original);
         assert_eq!(calls[2].2["edits"][0]["file_path"], original);
-        assert_eq!(calls[2].2["edits"][0]["replacement"], path);
+        assert_eq!(calls[2].2["edits"][0]["replacement"], "valid edit");
         assert_eq!(calls[3].2["task_summary"], original);
         assert_eq!(calls[3].2["final_response"], url);
         assert_eq!(calls[4].2["path"], path);
@@ -795,7 +1022,7 @@ mod tests {
         };
         assert_eq!(input, &json!({}));
         assert_eq!(input_error.as_deref(), Some(UNRESOLVED_PATH));
-        assert!(path_correction(&assistant).is_none());
+        assert!(placeholder_correction(&assistant).is_none());
     }
 
     #[tokio::test]

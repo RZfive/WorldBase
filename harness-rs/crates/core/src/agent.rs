@@ -12974,7 +12974,7 @@ async fn run_chat_inner(
         }
     };
     let mut recovery = tool_recovery::ToolRecovery::default();
-    let mut path_correction: Option<[LlmMessage; 2]> = None;
+    let mut placeholder_correction: Option<[LlmMessage; 2]> = None;
     let mut delivery_request =
         std::borrow::Cow::Borrowed(current_request.map_or("", |message| message.content.as_str()));
     let mut finish_task_state = FinishTaskState {
@@ -13086,7 +13086,7 @@ async fn run_chat_inner(
             }
             drop(extraction_guard.take());
             pending_evidence = None;
-            path_correction = None;
+            placeholder_correction = None;
             commentary_continuations = 0;
             finish_task_state.nudge_count = 0;
             finish_task_state.pending_workspace_save = None;
@@ -13162,7 +13162,7 @@ async fn run_chat_inner(
             deferred.activate_scene(&catalog, &context);
             scene_changed = true;
             recovery = Default::default();
-            path_correction = None;
+            placeholder_correction = None;
         }
         // Refresh the run catalog before every model turn. Registry changes
         // (application enabled/disabled, grants, MCP reload) invalidate active
@@ -13659,10 +13659,10 @@ async fn run_chat_inner(
         if let Some(data) = remote_skill_data.as_deref() {
             mcp_skills::attach(&mut request_messages[..prefix], data);
         }
-        if let Some(correction) = &path_correction {
+        if let Some(correction) = &placeholder_correction {
             request_messages.extend_from_slice(correction);
             if persistent_reasoning {
-                // Replay the current path aliases rather than referring to a
+                // Replay the current aliases rather than referring to a
                 // saved response that can only see an earlier request's tags.
                 for message in &mut request_messages {
                     message
@@ -13678,7 +13678,7 @@ async fn run_chat_inner(
         let cache_annotations = direct_chat
             && !persistent_reasoning
             && context.side_chat_history.is_none()
-            && path_correction.is_none()
+            && placeholder_correction.is_none()
             && !context.coding_mode
             && context.workspace_root.is_some()
             && context.additional_workspace_roots.is_empty()
@@ -14342,15 +14342,15 @@ async fn run_chat_inner(
 
         // Discard only a wholly invalid or stalled proposal. Retain the last
         // genuine call/result pair, including the evidence needed to recover.
-        let feedback = crate::privacy::path_correction(&assistant_msg);
+        let feedback = crate::privacy::placeholder_correction(&assistant_msg);
         let stalled = feedback.is_some() || recovery.repeats(&assistant_msg);
         if stalled {
             if !partial.is_empty() {
                 publish(&hub, &channel, &stream_id, EventKind::Reset).await;
                 partial.clear();
             }
-            if recovery.redirect(feedback.is_some()) {
-                path_correction = feedback.map(|reply| [assistant_msg, reply]);
+            if recovery.redirect(feedback.as_ref().map(|(kind, _)| *kind)) {
+                placeholder_correction = feedback.map(|(_, reply)| [assistant_msg, reply]);
                 continue;
             }
         } else if hold_draft {
@@ -14376,7 +14376,7 @@ async fn run_chat_inner(
                 .await;
             }
         }
-        path_correction = None;
+        placeholder_correction = None;
 
         // Responses can end a sampling step with a progress update and no
         // call. Replay its phase within this run, keeping it out of the final
