@@ -210,6 +210,7 @@ export interface OpenSettingsOptions {
   useProviderTemplate?: string
   reviewProviderId?: string
   createAgent?: boolean
+  createGroup?: boolean
 }
 
 export type {

@@ -2,6 +2,7 @@ import type { ToolRunDetails } from '../../shared/tool-run-details.js'
 import type { SubagentTask } from '../../shared/subagents.js'
 import type { GeneratedMedia } from '../../shared/generated-media.js'
 import type { ConversationStorageDetails } from '../../shared/storage-management.js'
+import type { WebHistory } from './web-chat-history.js'
 import { Worker } from 'node:worker_threads'
 import type { ConversationMetadataPatch } from '../../shared/conversation-metadata.js'
 import { t } from '../i18n/main-i18n.js'
@@ -81,6 +82,8 @@ export type ChatMessageBlock =
 export interface ChatMessage {
   role: string
   content: ChatMessageContent
+  /** Preserve an interrupted text reply across desktop restarts. */
+  webReplyStatus?: 'failed' | 'stopped'
   /** Stable message identity; set on new writes, absent on legacy history. */
   id?: string
   thinking?: string
@@ -247,8 +250,12 @@ export class ChatHistoryStore {
 
   list (): Promise<ConversationListEntry[]> { return this.call('list') }
   get (id: string): Promise<Conversation | null> { return this.call('get', id) }
+  readWebChat (id: string): Promise<WebHistory | null> { return this.call('readWebChat', id) }
   storageDetails (id: string): Promise<ConversationStorageDetails | null> { return this.call('storageDetails', id) }
   save (conversation: Conversation): Promise<ConversationListEntry> { return this.call('save', conversation) }
+  appendIfCurrent (id: string, updatedAt: string, count: number, lastId: string | undefined, messages: ChatMessage[], outcome?: ChatMessage['webReplyStatus']): Promise<ConversationListEntry | null> {
+    return this.call('appendIfCurrent', id, updatedAt, count, lastId, messages, outcome)
+  }
   updateMetadata (id: string, patch: ConversationMetadataPatch): Promise<ConversationListEntry | null> {
     return this.call('updateMetadata', id, patch)
   }

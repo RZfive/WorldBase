@@ -7,6 +7,7 @@ import { botWorkspaceId } from '../../../../shared/bot-workspace.js'
 import { conversationGroupingProject } from '../../../../shared/conversation-metadata.js'
 import { isBotRunning } from './bot-settings'
 import type { ConversationActivity, ConversationResult, PendingRequests } from '../layout/conversation-activity'
+import type { SidebarNoticeSource } from '../layout/ConversationSidebar.types'
 import { onlineGroupCatalog } from './online-group-catalog'
 import { roomLocalWorkerName } from '../../../../shared/local-agent-types.js'
 import { ONLINE_GROUP_EVERYONE_TOKENS, onlineGroupAgentNamings } from '../../../../shared/online-group-mentions'
@@ -156,8 +157,20 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     return pending
   })
 
-  function activityFor (id?: string, approvals = 0, goal?: LongTermGoalDefinition): ConversationActivity {
+  function notificationRequest (id: string): SidebarNoticeSource['notificationRequest'] {
+    // Mirror the visible head of each queue. Selecting a notification must
+    // never reorder pending decisions, collect command text or read answers.
+    const auth = pendingAuthRequestsByConversation.get(id)?.[0]
+    if (auth?.requestId && auth.reviewStatus !== 'reviewing') return { kind: 'request', panel: 'auth', id: auth.requestId, conversationId: id }
+    const sudo = pendingSudoPasswordRequestsByConversation.get(id)?.[0]
+    if (sudo?.requestId) return { kind: 'request', panel: 'sudo', id: sudo.requestId, conversationId: id }
+    const ask = pendingAskUserRequestsByConversation.get(id)?.[0]
+    if (ask?.requestId) return { kind: 'request', panel: 'ask', id: ask.requestId, conversationId: id }
+  }
+
+  function activityFor (id?: string, approvals = 0, goal?: LongTermGoalDefinition): ConversationActivity & SidebarNoticeSource {
     let pending = id ? pendingById.value.get(id) : undefined
+    let notificationInterventions: SidebarNoticeSource['notificationInterventions']
     if (approvals) pending = { ...pending, auth: (pending?.auth || 0) + approvals }
     if (goal) {
       for (const item of goal.openInterventions) {
@@ -165,12 +178,18 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
         const kind = item.severity === 'authorization' ? 'auth' : item.questions?.length ? 'ask' : 'intervention'
         const count = kind === 'ask' ? item.questions.length : 1
         pending = { ...pending, [kind]: (pending?.[kind] || 0) + count }
+        if (item.id) {
+          notificationInterventions ??= []
+          notificationInterventions.push({ id: item.id, kind, count, title: item.title, createdAt: item.createdAt })
+        }
       }
     }
     const result = id ? conversationResults.get(id) : undefined
     return {
       isStreaming: Boolean(id && (streamingConversationIds.has(id) || options.observingTeams?.value.some(run => run.conversationId === id))),
       pending,
+      ...(pending && id ? { notificationRequest: notificationRequest(id) } : {}),
+      ...(notificationInterventions ? { notificationInterventions } : {}),
       pendingAuthCount: pending ? Object.values(pending).reduce((sum, count) => sum + count, 0) : 0,
       unreadCount: result?.unread ? 1 : 0,
       outcome: result?.outcome
@@ -194,6 +213,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
         return {
           id: agent.id,
           conversationId: conversation?.id || null,
+          updatedAt: conversation?.updatedAt,
           title: agent.name,
           subtitle: [
             agent.description?.trim(),
@@ -239,6 +259,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
         id: group.id,
         conversationId: conversation?.id || null,
         title: group.name,
+        updatedAt: online?.updatedAt || conversation?.updatedAt || group.updatedAt,
         subtitle: online
           ? t('onlineGroups.sidebarMemberSummary', {
               humans: onlineHumans.length,
@@ -302,6 +323,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
       return {
         id: goal.id,
         title: goal.title,
+        updatedAt: goal.lastRunAt || goal.updatedAt,
         subtitle: formatGoalSubtitle(goal),
         searchText: buildSidebarSearchText([
           goal.title,

@@ -116,13 +116,14 @@ class ConnectField extends StatelessWidget {
     this.maxLength = 60,
     this.numeric = false,
     this.scan = false,
+    this.groupInvite = false,
     this.enabled = true,
     super.key,
   });
   final TextEditingController controller;
   final String label;
   final int maxLength;
-  final bool numeric, scan, enabled;
+  final bool numeric, scan, groupInvite, enabled;
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 14),
@@ -132,7 +133,9 @@ class ConnectField extends StatelessWidget {
           child: CupertinoTextField(
             controller: controller,
             placeholder: label,
-            autofillHints: scan ? const [AutofillHints.oneTimeCode] : null,
+            autofillHints: scan && !groupInvite
+                ? const [AutofillHints.oneTimeCode]
+                : null,
             decoration: null,
             autocorrect: false,
             enableSuggestions: false,
@@ -153,7 +156,9 @@ class ConnectField extends StatelessWidget {
             onPressed: () async {
               if (!enabled) return;
               final result = await Navigator.of(context).push<String>(
-                CupertinoPageRoute(builder: (_) => const _ScanPage()),
+                CupertinoPageRoute(
+                  builder: (_) => _ScanPage(groupInvite: groupInvite),
+                ),
               );
               if (context.mounted && result != null) controller.text = result;
             },
@@ -163,8 +168,20 @@ class ConnectField extends StatelessWidget {
   );
 }
 
-// The QR payload is just the one-time code. Never open a URL, change origins,
-// sign in or accept an invitation directly from a camera result.
+// Never open a URL, change origins, sign in, or submit a claim from a camera
+// callback. Only the dedicated group field recognizes the website fragment.
+const officialGroupPrefix = 'https://worldbase.world/account#group=';
+
+String? parseGroupInvite(String? source) {
+  final value = source?.trim();
+  if (value == null || value.length > 128) return null;
+  return parseConnectCode(
+    value.startsWith(officialGroupPrefix)
+        ? value.substring(officialGroupPrefix.length)
+        : value,
+  );
+}
+
 String? parseConnectCode(String? source) {
   final code = source?.trim().replaceAll(RegExp(r'[-\s]'), '').toUpperCase();
   if (code == null || !RegExp(r'^[0-9A-F]{20}$').hasMatch(code)) return null;
@@ -187,8 +204,8 @@ Future<String?> scanRecoveryCode(BuildContext context) => Navigator.of(context)
     );
 
 class _ScanPage extends StatefulWidget {
-  const _ScanPage({this.recovery = false});
-  final bool recovery;
+  const _ScanPage({this.recovery = false, this.groupInvite = false});
+  final bool recovery, groupInvite;
   @override
   State<_ScanPage> createState() => _ScanState();
 }
@@ -214,6 +231,8 @@ class _ScanState extends State<_ScanPage> {
                 if (value.format != BarcodeFormat.qrCode) continue;
                 final code = widget.recovery
                     ? parseRecoveryCode(value.rawValue)
+                    : widget.groupInvite
+                    ? parseGroupInvite(value.rawValue)
                     : parseConnectCode(value.rawValue);
                 if (code == null) continue;
                 _finished = true;
@@ -226,6 +245,8 @@ class _ScanState extends State<_ScanPage> {
         ConnectText(
           widget.recovery
               ? '仅扫描自己设备上显示的 WorldBase 恢复码。'
+              : widget.groupInvite
+              ? '扫描 WorldBase 官方在线群二维码，返回后确认加入。'
               : '仅识别 WorldBase 的一次性邀请码，扫码后还需要确认。',
         ),
       ],

@@ -34,12 +34,14 @@ const props = withDefaults(defineProps<{
   providerTemplate?: string | null
   reviewProviderId?: string
   createAgent?: boolean
+  createGroup?: boolean
   interactive?: boolean
 }>(), { interactive: true })
 
 const emit = defineEmits<{
   (e: 'providerTemplateConsumed'): void
   (e: 'createAgentConsumed'): void
+  (e: 'createGroupConsumed'): void
   (e: 'startChat', agentId: string): void
   (e: 'openWebLink', url: string): void
   (e: 'authorPlugin', request: { id: string | null; name: string | null }): void
@@ -117,6 +119,7 @@ function onMenuEscape (event: KeyboardEvent) {
 
 onMounted(() => {
   if (props.createAgent) emit('createAgentConsumed')
+  if (props.createGroup) emit('createGroupConsumed')
   window.addEventListener('keydown', onSearchShortcut, true)
 })
 onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, true))
@@ -168,6 +171,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
         ref="editor"
         :section="editorSection"
         :create-agent="editorSection === 'agents' && props.createAgent"
+        :create-group="editorSection === 'groups' && props.createGroup"
         @start-chat="emit('startChat', $event)"
       />
       <ApplicationsPanel v-else-if="activeCategoryId === 'applications'" />

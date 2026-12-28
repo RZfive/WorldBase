@@ -617,6 +617,19 @@ const zhCN = {
     save: '保存'
   },
   chatUi: {
+    sidebar: {
+      uploading: '正在上传附件，请在上传完成后再切换对话。',
+      title: '对话', views: '视图', sections: '全部中的常用分区', configure: '自定义侧栏',
+      show: '显示{label}标签', hide: '隐藏{label}标签', pinned: '已固定', recent: '最近',
+      all: '全部', agents: 'Agent', groups: '群聊', longTermGoals: 'Bot',
+      time: '时间', project: '项目', folders: '文件夹', back: '返回', open: '打开', choose: '选择',
+      quick: '搜索或快速切换', search: '搜索会话、群聊、Agent 或 Bot', last: '上次打开', visits: '最近访问',
+      found: '搜索结果', none: '没有找到相关内容', noVisits: '打开过的对话会显示在这里',
+      listSearch: '在列表中筛选', more: '更多结果', chat: '对话', agent: 'Agent', group: '群聊', online: '在线群', bot: 'Bot',
+      newAgent: '新建 Agent', myAgents: '我的 Agent', idle: '空闲', working: '工作中', emptyAgents: '还没有 Agent',
+      newBot: '新建 Bot 任务', emptyBots: '还没有 Bot 任务', running: '进行中', waiting: '待确认', paused: '已暂停', done: '已完成',
+      pin: '固定到全部', unpin: '取消固定', manage: '管理 Agent', returnAll: '返回全部'
+    },
     subagents: {
       locate: '在工作区查看子智能体',
       title: '子智能体',

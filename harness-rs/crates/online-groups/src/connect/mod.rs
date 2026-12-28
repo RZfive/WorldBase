@@ -1,9 +1,12 @@
 //! Shared native WorldBase Connect client. One independent certificate,
 //! loopback channel, group store and event namespace per cloud identity.
 //! Legacy LAN and private relay files are never imported or rewritten.
+mod account_groups;
 mod api;
 mod browser;
 mod operations;
+mod phone;
+mod profiles;
 mod vault;
 
 use crate::{GroupError, GroupResult, HostBridge, OnlineGroups, OpenOptions, PeerChannel};
@@ -153,6 +156,7 @@ impl Space {
                 host: hub.host.clone(),
             }),
         })?;
+        groups.shared.with_state(|s| s.awaiting_directory = true);
         groups.set_host_facts(
             if hub.desktop {
                 "WorldBase Desktop"
@@ -198,13 +202,19 @@ impl Space {
         }
         Ok(json!({"spaceId":self.key,"account":binding["account"],"device":binding["device"]}))
     }
-    async fn activate(&self, hub: &Connect, binding: Value, persist: bool) -> GroupResult<Value> {
+    async fn activate(
+        self: &Arc<Self>,
+        hub: &Connect,
+        binding: Value,
+        persist: bool,
+    ) -> GroupResult<Value> {
         if binding["device"]["id"] != self.groups.instance_id()
             || binding["device"]["accountId"] != binding["account"]["id"]
             || binding["device"]["safetyCode"] != safety_code(&self.channel.identity().fingerprint)
         {
             return Err(GroupError::forbidden("设备证书已变化，请重新绑定。"));
         }
+        self.api.phones.bind(id(&binding["account"], "id")?)?;
         if persist {
             self.groups
                 .dispatch(
@@ -227,8 +237,17 @@ impl Space {
         if let Some(mut updates) = self.channel.update_receiver() {
             let host = hub.host.clone();
             let id = self.key.clone();
+            let weak = Arc::downgrade(self);
             let watcher = tokio::spawn(async move {
-                while updates.changed().await.is_ok() {
+                loop {
+                    if let Some(space) = weak.upgrade() {
+                        space.restore_changed_groups().await;
+                    } else {
+                        break;
+                    }
+                    if updates.changed().await.is_err() {
+                        break;
+                    }
                     host.notify("connect.changed", json!({"spaceId":id,"directory":true}))
                         .await;
                 }
@@ -266,7 +285,7 @@ pub struct Connect {
     origin: String,
     host: Arc<dyn HostBridge>,
     spaces: RwLock<BTreeMap<String, Arc<Space>>>,
-    initialized: Mutex<bool>,
+    initialized: Mutex<Option<profiles::Lease>>,
     lifecycle: Mutex<()>,
 }
 
@@ -303,54 +322,30 @@ impl Connect {
             origin,
             host,
             spaces: RwLock::new(BTreeMap::new()),
-            initialized: Mutex::new(false),
+            initialized: Mutex::new(None),
             lifecycle: Mutex::new(()),
         }
     }
 
     /// Reopen known profiles locally. Never block startup on a remote request.
     pub async fn restore(&self) -> GroupResult<()> {
+        self.initialize(false).await
+    }
+
+    async fn initialize(&self, enrolling: bool) -> GroupResult<()> {
         let mut initialized = self.initialized.lock().await;
-        if *initialized {
+        if initialized.is_some() {
             return Ok(());
         }
+        // An idle desktop with no login must not prevent a CLI sign-in.
+        if self.desktop && !enrolling && self.saved_profiles()?.is_empty() {
+            return Ok(());
+        }
+        let lease = profiles::Lease::acquire(self)?;
         if self.root.exists() {
-            let mut entries = Vec::new();
-            let mut pending = None;
-            for dir in std::fs::read_dir(&self.root)
-                .map_err(GroupError::io)?
-                .flatten()
-            {
-                if !dir.file_type().is_ok_and(|ty| ty.is_dir()) {
-                    continue;
-                }
-                let key = dir.file_name().to_string_lossy().to_string();
-                if Uuid::parse_str(&key).is_err() {
-                    continue;
-                }
-                let path = dir.path().join("binding.json");
-                if !path.is_file() {
-                    if let Some(login) = PendingLogin::read(&dir.path()) {
-                        pending = Some((key, login.expires_at, login.request()));
-                        continue;
-                    }
-                    let file = dir.path().join("pending-pair.json");
-                    if let Some(expiry) = std::fs::read(file)
-                        .ok()
-                        .and_then(|s| serde_json::from_slice::<i64>(&s).ok())
-                        .filter(|t| *t > 0 && *t <= now() + 86400)
-                    {
-                        pending = Some((key, expiry, json!({"op":"resume"})));
-                    }
-                    continue;
-                }
-                let binding = std::fs::read(path)
-                    .ok()
-                    .and_then(|s| serde_json::from_slice::<Value>(&s).ok());
-                if let Some(binding) = binding {
-                    entries.push((key, binding));
-                }
-            }
+            let profiles = self.saved_profiles()?;
+            let entries = profiles.entries;
+            let pending = profiles.pending;
             for (key, binding) in entries.into_iter().take(MAX_PROFILES) {
                 if let Ok(space) = Space::open(self, &key).await {
                     if space.activate(self, binding, false).await.is_ok() {
@@ -372,17 +367,25 @@ impl Connect {
                 }
             }
         }
-        *initialized = true;
+        *initialized = Some(lease);
         Ok(())
     }
+
+    async fn release_if_empty(&self) {
+        let mut init = self.initialized.lock().await;
+        if self.desktop && self.spaces.read().await.is_empty() {
+            *init = None;
+        }
+    }
+
     pub async fn shutdown(&self) {
         let _guard = self.lifecycle.lock().await;
         let mut init = self.initialized.lock().await;
-        *init = false;
         let entries = std::mem::take(&mut *self.spaces.write().await);
         for space in entries.into_values() {
             space.stop().await
         }
+        *init = None;
     }
     async fn lookup(&self, key: &str) -> GroupResult<Arc<Space>> {
         self.spaces
@@ -392,8 +395,29 @@ impl Connect {
             .cloned()
             .ok_or_else(invalid)
     }
+    /// A one-shot client must wait for the initial authenticated roster
+    /// before its first group command. Never retry a write to infer readiness.
+    pub async fn wait_for_roster(&self, key: &str) -> GroupResult<()> {
+        let space = self.lookup(key).await?;
+        space.local()?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while space.channel.account_memberships().is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            }
+        })
+        .await
+        .map_err(|_| GroupError::unavailable("账号通道连接超时，未发送操作。"))
+    }
+
     async fn start(&self, input: &Value) -> GroupResult<Value> {
         let _guard = self.lifecycle.lock().await;
+        self.initialize(true).await?;
+        let result = self.enroll(input).await;
+        self.release_if_empty().await;
+        result
+    }
+
+    async fn enroll(&self, input: &Value) -> GroupResult<Value> {
         // One pending attempt is sufficient for a device. A second attempt
         // never replaces an already signed-in profile.
         let previous: Vec<_> = self
@@ -432,7 +456,7 @@ impl Connect {
             }
         }
     }
-    async fn advance(&self, space: &Space, mut payload: Value) -> GroupResult<Value> {
+    async fn advance(&self, space: &Arc<Space>, mut payload: Value) -> GroupResult<Value> {
         let answer = space.api.enroll(&payload).await?;
         if answer.get("account").is_some() {
             let account = &answer["account"]["id"];
@@ -579,6 +603,7 @@ impl Connect {
             }
             if op == "cancel" {
                 self.cancel_pending(&space).await?;
+                self.release_if_empty().await;
                 return Ok(json!({"ok":true}));
             }
             space.local()?;
@@ -589,6 +614,7 @@ impl Connect {
                 true
             };
             self.forget(&space).await?;
+            self.release_if_empty().await;
             return Ok(json!({"ok":true,"revoked":remote}));
         }
         space.local()?;

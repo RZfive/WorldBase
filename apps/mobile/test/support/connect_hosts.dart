@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:worldbase_mobile/core/connect.dart';
 import 'package:worldbase_mobile/core/harness_client.dart';
 import 'package:worldbase_mobile/core/harness_ffi.dart';
+import 'package:worldbase_mobile/features/connect/controls.dart';
 
 class _Desktops {
   _Desktops(Stream<List<int>> output, this.input, this.exit)
@@ -382,19 +383,19 @@ Future<void> checkConnectHosts({
   final macRow = await task(mac);
   final pcRow = await task(pc);
   final linuxRow = await task(linux);
-  final request = {
+  final taskRequest = {
     'op': 'command',
     'ticket': macRow['ticket'],
     'action': 'pause',
   };
-  await expectLater(phone.task(pc, request), throwsA(anything));
+  await expectLater(phone.task(pc, taskRequest), throwsA(anything));
   for (final target in [mac, pc, linux]) {
     final row = target == mac
         ? macRow
         : target == pc
         ? pcRow
         : linuxRow;
-    final op = {...request, 'ticket': row['ticket']};
+    final op = {...taskRequest, 'ticket': row['ticket']};
     expect((await phone.task(target, op))['ok'], true);
     expect((await phone.task(target, op))['ok'], true);
     expect(
@@ -423,7 +424,7 @@ Future<void> checkConnectHosts({
   expect(restricted['control'], false);
   expect(groupRows(restricted['tasks']).single['title'], 'Shared project');
   expect(restricted.toString(), isNot(contains('Private project')));
-  await expectLater(phone.task(shared, request), throwsA(anything));
+  await expectLater(phone.task(shared, taskRequest), throwsA(anything));
 
   final config = groupMap(
     (await phone.call('models', work.input()))['profile'],
@@ -466,20 +467,113 @@ Future<void> checkConnectHosts({
     'groupId': group['id'],
     'audience': work.id,
   });
-  await phone.call('claim', work.input({'code': link['code']}));
-  final delivered = await host.approve('a', link);
-  expect(delivered['delivery']['invited'], 1);
+  final request = await phone.call(
+    'claim',
+    work.input({
+      'code': parseGroupInvite('$officialGroupPrefix${link['code']}'),
+      'purpose': 'group',
+    }),
+  );
+  expect(request['pending'], isTrue);
+  final delivered = await host.approve('a', request);
+  expect(delivered['accountMembership'], isTrue);
+  final restored = await phone.directory(work);
+  expect(restored.toString(), isNot(contains('accessToken')));
+  expect(
+    groupRows(restored['officialGroups'])
+        .singleWhere((m) => m['groupId'] == group['id'])['role'],
+    'member',
+  );
   final inbox = groupMap(await phone.group(work.spaceId, 'state', []));
   expect(inbox.toString(), isNot(contains('inviteToken')));
-  final item = groupRows(inbox['inbox'])
-      .singleWhere((m) => m['groupId'] == group['id']);
-  await phone.group(work.spaceId, 'acceptInvitation', [item['id']]);
-  await phone.group(work.spaceId, 'sendMessage', [group['id'], 'From Flutter']);
+  expect(groupRows(inbox['inbox']), isEmpty);
+  expect(groupRows(inbox['groups']).single['id'], group['id']);
+  await phone.group(work.spaceId, 'sendMessage', [
+    group['id'],
+    '@all From Flutter',
+  ]);
   final copy = await host.command('a', 'groups', {
     'action': 'getGroup',
     'args': [group['id']],
   });
   expect(copy['group']['messages'].toString(), contains('From Flutter'));
+  Future<GroupJson> summary() async => groupRows(
+    await host.command('a', 'groups', {
+      'action': 'sidebar',
+      'args': [group['id']],
+    }),
+  ).single;
+  final row = await summary();
+  expect(row['unreadCount'], 1);
+  expect(row['mentioned'], true);
+  expect(row['notificationMention']['text'], '@all From Flutter');
+  expect(row.containsKey('messages'), false);
+  expect(row.containsKey('accessToken'), false);
+  await host.command('a', 'groups', {
+    'action': 'setViewedGroup',
+    'args': [group['id']],
+  });
+  await host.command('a', 'groups', {
+    'action': 'markMessagesRead',
+    'args': [
+      group['id'],
+      [row['notificationMention']['messageId']],
+    ],
+  });
+  final read = await summary();
+  expect(read['unreadCount'], 0);
+  expect(read['mentioned'], false);
+  expect(read['notificationMention'], isNull);
+  // Use the same signed-in phone's other account to issue one multi-use
+  // invitation. A desktop and the phone then join using that same payload.
+  final mobileRoom = groupMap(
+    await phone.group(personal.spaceId, 'create', [
+      {'name': 'From mobile'},
+    ]),
+  );
+  final invite = await phone.call(
+    'link',
+    personal.input({
+      'purpose': 'group',
+      'groupId': mobileRoom['id'],
+      'maxUses': 2,
+      'approvalRequired': false,
+      'seconds': 3600,
+    }),
+  );
+  final sharedUrl = '$officialGroupPrefix${invite['code']}';
+  final payload = {'purpose': 'group', 'code': parseGroupInvite(sharedUrl)};
+  final desktopJoin = groupMap(await host.command('d', 'claim', payload));
+  expect(desktopJoin['groupId'], mobileRoom['id']);
+  expect(desktopJoin['pending'], isFalse);
+  final mobileJoin = await phone.call('claim', work.input(payload));
+  expect(mobileJoin['groupId'], mobileRoom['id']);
+  expect(mobileJoin['pending'], isFalse);
+  final table = groupMap(await host.command('b', 'directory'));
+  expect(
+    groupRows(table['groupInvites'])
+        .singleWhere((i) => i['id'] == invite['id'])['used'],
+    2,
+  );
+  expect(table.toString(), isNot(contains(invite['code'])));
+  expect(groupMap((await phone.directory(work))['groupQuota'])['used'], 0);
+  await host.command('b', 'revokeGroupLink', {
+    'groupId': mobileRoom['id'],
+    'linkId': invite['id'],
+  });
+  await expectLater(
+    phone.call('claim', work.input(payload)),
+    throwsA(anything),
+  );
+  await host.command('a', 'removeMember', {
+    'groupId': mobileRoom['id'],
+    'accountId': work.id,
+  }, 1);
+  expect(
+    groupRows((await phone.directory(work))['officialGroups'])
+        .single['groupId'],
+    group['id'],
+  );
   expect((await task(linux))['status'], 'paused');
   expect(
     changes.any((e) => e['spaceId'] == work.spaceId && e['directory'] == true),
@@ -489,8 +583,61 @@ Future<void> checkConnectHosts({
     changes.any((e) => e['spaceId'] == work.spaceId && e['directory'] != true),
     true,
   );
+  // An external shared computer must not remember the phone permanently.
+  await expectLater(
+    host.command('d', 'trustPhone', {
+      'peerId': work.deviceId,
+      'safetyCode': work.safetyCode,
+    }, 1),
+    throwsStateError,
+  );
   await host.command('d', 'unshare', {'peerId': work.deviceId});
   await expectLater(phone.task(shared, {'op': 'list'}), throwsA(anything));
+
+  // One native choice persists, while control sessions and task tickets do
+  // not. Project and rights come from the real Electron confirmation.
+  final sharedProject = groupRows(await host.command('a', 'projects'))
+      .singleWhere((p) => p['title'] == 'Shared project');
+  final approved = await host.command('a', 'trustPhone', {
+    'peerId': personal.deviceId,
+    'safetyCode': personal.safetyCode,
+    'project': sharedProject['project'],
+    'control': true,
+  }, 1);
+  Future<GroupJson> computer() async =>
+      groupRows((await phone.directory(personal))['devices'])
+          .singleWhere((row) => row['id'] == mac.id);
+  final idle = await computer();
+  expect(idle['grant'], isNull);
+  expect(idle['trust'], approved);
+  expect(ConnectTarget.trusted(personal, idle), isTrue);
+  expect(ConnectTarget.trusted(work, idle), isFalse);
+  await expectLater(phone.task(mac, {'op': 'list'}), throwsA(anything));
+  final firstSession = await phone.openTrustedSession(personal, idle);
+  expect(firstSession.isTrusted, isTrue);
+  expect(firstSession.control, isFalse);
+  expect(firstSession.project, sharedProject['project']);
+  final only = await phone.task(firstSession, {'op': 'listWithTeam'});
+  expect(groupRows(only['tasks']).single['title'], 'Shared project');
+  expect(only.toString(), isNot(contains('Private project')));
+  expect(firstSession.matches(await computer()), isTrue);
+  await phone.task(firstSession, {'op': 'disconnect'});
+  expect((await computer())['trust'], approved);
+  final nextSession = await phone.openTrustedSession(personal, idle);
+  expect(nextSession.version, isNot(firstSession.version));
+  await expectLater(
+    phone.task(firstSession, {'op': 'list'}),
+    throwsA(anything),
+  );
+  await phone.task(nextSession, {'op': 'list'});
+  await phone.call('unshare', personal.input({'peerId': mac.id}));
+  expect((await computer())['trust'], isNull);
+  await expectLater(phone.task(nextSession, {'op': 'list'}), throwsA(anything));
+  await expectLater(
+    phone.openTrustedSession(personal, idle),
+    throwsA(anything),
+  );
+  expect((await task(pc))['status'], 'paused');
   await phone.call('logout', personal.input());
   await expectLater(phone.task(mac, {'op': 'list'}), throwsA(anything));
   expect((await phone.accounts()).accounts.single.id, work.id);

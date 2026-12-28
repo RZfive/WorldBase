@@ -96,6 +96,7 @@ import PluginWorkbench from '../../src/renderer/plugins/PluginWorkbench.vue';
 import { creativeCanvasManifest } from '@worldbase/creative-canvas/manifest';
 import ScheduledTasksPanel from '../../src/renderer/components/settings/ScheduledTasksPanel.vue';
 import OnlineGroupsDialog from '../../src/renderer/components/chat/layout/OnlineGroupsDialog.vue';
+import GroupEntries from './GroupEntries.vue';
 import Input from '../../src/renderer/components/ui/input/Input.vue';
 import UiIconText from '../../src/renderer/components/ui/icon/UiIconText.vue';
 import UiIcon from '../../src/renderer/components/ui/icon/UiIcon.vue';
@@ -594,6 +595,7 @@ onMounted(() => {
     </template>
   </PluginWorkbench>
   <ScheduledTasksPanel v-else-if="polishPage === 'scheduled'" />
+  <GroupEntries v-else-if="polishPage === 'group-entries'" />
   <OnlineGroupsDialog v-else-if="polishPage === 'online'" :open="modalOpen" @close="modalOpen=false" />
   <div v-else-if="suggestions" class="suggestion-regression">
     <EmptyStateSuggestions :snapshot="snapshot" @pick="item => picked = item.id" />

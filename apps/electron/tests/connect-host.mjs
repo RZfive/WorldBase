@@ -14,7 +14,7 @@ import { desktopTaskRows, controlDesktopBot } from '../electron/main-process/tas
 import { connectHandler } from '../electron/main-process/connect.ts'
 
 assert.match(process.env.WORLDBASE_CONNECT_ORIGIN ?? '', /^http:\/\/127\.0\.0\.1:\d+$/)
-process.env.WORLDBASE_RUST_HARNESS = fileURLToPath(new URL('../../../harness-rs/target/debug/worldbase-app-server', import.meta.url))
+process.env.WORLDBASE_RUST_HARNESS = process.env.WB_FIXTURE_APP_SERVER || fileURLToPath(new URL('../../../harness-rs/target/debug/worldbase-app-server', import.meta.url))
 async function testSite () {
   const port = Number(new URL(process.env.WORLDBASE_CONNECT_ORIGIN).port)
   assert.ok(port > 0)
@@ -94,7 +94,7 @@ async function start (id) {
   const goal = { id: 'test-bot', title: 'Shared name', status: 'active' }
   let executions = 0
   const sources = { longTermGoalService: {
-    listGoals: () => [goal],
+    listGoals: () => host.noGoals ? [] : [goal],
     getGoal: key => key === goal.id ? goal : null,
     setGoalStatus: (key, status) => {
       assert.equal(key, goal.id)
@@ -105,7 +105,9 @@ async function start (id) {
   const client = new RustHarnessClient({
     workspace, dataDir: path.join(workspace, 'storage'), onEvent () {},
     onPermissionRequest: () => false,
-    onHostRequest: async ({ requestKind, payload }) => {
+    onHostRequest: async request => {
+      const { requestKind, payload } = request
+      if (requestKind === 'taskLink.webChat' && site && host.webChats) return host.webChats.request(request)
       if (requestKind === 'taskLink.list') return desktopTaskRows(sources)
       if (requestKind === 'taskLink.command') return controlDesktopBot(sources, payload)
       throw new Error('Unexpected host callback: ' + requestKind)
@@ -152,11 +154,26 @@ try {
         continue
       }
       const host = hosts.get(id) ?? await start(id)
+      if (site && input.op === 'prepareEmptyDesktop') {
+        assert.ok(!host.webChats && !host.testChat)
+        const { webChatFixture } = await import('./web-chat-fixture.mjs')
+        host.noGoals = true
+        host.webChats = await webChatFixture(host.client, path.join(root, id, 'web-chats'), { empty: true })
+        write({ result: true })
+        continue
+      }
+      if (site && input.op === 'inspectWebChats') { write({ result: host.webChats.inspect() }); continue }
+      if (site && ['beginDesktopChat', 'finishDesktopChat', 'addDesktopChat'].includes(input.op)) {
+        write({ result: await host.webChats[input.op](input.name) })
+        continue
+      }
       if (site && (input.op === 'startTestChat' || input.op === 'receivedSteer')) {
         const { accounts } = await host.connect({ op: 'accounts' }, () => true)
         assert.ok(accounts.some(account => account.spaceId === input.spaceId), 'Desktop not bound')
         if (input.op === 'startTestChat') {
           host.testChat ??= await startTestChat(host.client)
+          const { webChatFixture } = await import('./web-chat-fixture.mjs')
+          host.webChats ??= await webChatFixture(host.client, path.join(root, id, 'web-chats'))
           write({ result: { title: host.testChat.title } })
         } else {
           write({ result: { texts: host.testChat?.texts ?? [] } })
@@ -164,6 +181,7 @@ try {
         continue
       }
       if (site && input.op === 'restartPending') {
+        await host.webChats?.close()
         await host.testChat?.stop()
         await host.client.callRunning('onlineGroups.stop', {})
         host.client.dispose()
@@ -185,7 +203,8 @@ try {
     }
   }
 } finally {
-  for (const { client, testChat } of hosts.values()) {
+  for (const { client, testChat, webChats } of hosts.values()) {
+    await webChats?.close()
     await testChat?.stop()
     if (client.isRunning()) await client.callRunning('onlineGroups.stop', {}).catch(() => {})
     client.dispose()

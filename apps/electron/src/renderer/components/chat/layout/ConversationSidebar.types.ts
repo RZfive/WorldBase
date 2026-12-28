@@ -1,6 +1,20 @@
 import type { ConversationActivity } from './conversation-activity'
+import type { NotificationFocus } from './sidebar-notification-focus'
 
-export interface AgentSidebarItem extends ConversationActivity {
+export interface SidebarNoticeSource {
+  /** Non-sensitive locator for the existing attention panel; never a command or answer. */
+  notificationRequest?: Extract<NotificationFocus, { kind: 'request' }>
+  notificationInterventions?: Array<{
+    id: string
+    kind: 'auth' | 'ask' | 'intervention'
+    count: number
+    title: string
+    createdAt: string
+  }>
+  updatedAt?: string
+}
+
+export interface AgentSidebarItem extends ConversationActivity, SidebarNoticeSource {
   id: string
   conversationId: string | null
   title: string
@@ -13,7 +27,7 @@ export interface AgentSidebarItem extends ConversationActivity {
   isActive: boolean
 }
 
-export interface GroupSidebarItem extends ConversationActivity {
+export interface GroupSidebarItem extends ConversationActivity, SidebarNoticeSource {
   humanCount?: number
   agentCount?: number
   id: string
@@ -28,7 +42,7 @@ export interface GroupSidebarItem extends ConversationActivity {
   mentioned?: boolean
 }
 
-export interface ConversationSidebarItem extends ConversationActivity {
+export interface ConversationSidebarItem extends ConversationActivity, SidebarNoticeSource {
   id: string
   groupId?: string
   title: string
@@ -42,13 +56,12 @@ export interface ConversationSidebarItem extends ConversationActivity {
   /** Launchpad 项目归属（项目聚合分组；time/folder 模式渲染归属徽标用）。 */
   projectId?: string
   createdAt?: string
-  updatedAt?: string
   /** 会话工作过的代码目录（无 Launchpad 归属时代替分组）。 */
   workspaceRootPath?: string
   workspaceRootName?: string
 }
 
-export interface LongTermGoalSidebarItem extends ConversationActivity {
+export interface LongTermGoalSidebarItem extends ConversationActivity, SidebarNoticeSource {
   id: string
   title: string
   subtitle: string

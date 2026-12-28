@@ -2,6 +2,7 @@
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import { Building2, ChartGantt, Files, Network } from '@lucide/vue'
 import { subagentRoot } from '../../../../shared/subagents.js'
+import { botWorkspaceId } from '../../../../shared/bot-workspace.js'
 import type { TeamRun, TeamInboxItem } from '../../../../shared/team.js'
 import type { TeamTab } from '../../workspace/subagent-workspace'
 import { useElementSize } from '@vueuse/core'
@@ -31,7 +32,8 @@ import { botModelTuning, botSettings, canRunBot, isBotRunning, type BotModelProv
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
 import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
-import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch, watchPostEffect } from 'vue'
+import { revealNotificationTarget, sidebarNotificationFocus } from './sidebar-notification-focus'
 import { useI18n } from 'vue-i18n'
 import GoalConversationDialog from './GoalConversationDialog.vue'
 import GoalCreationConfirmCard from './GoalCreationConfirmCard.vue'
@@ -381,6 +383,24 @@ const latestDecision = computed(() => {
 const draftChangeSets = computed(() => (props.snapshot?.changeSets || []).filter(item => item.goalId === props.goal?.id && item.status === 'draft'))
 const latestReview = computed(() => reviews.value[0] || null)
 const openInterventions = computed(() => (props.goal?.openInterventions || []).filter(item => item.status === 'open'))
+watchPostEffect(cleanup => {
+  const target = sidebarNotificationFocus.value
+  if (!target || !props.goal || activeDialog.value || preview.value || settingsOpen.value) return
+  const decision = target.kind === 'intervention' && target.goalId === props.goal.id &&
+    openInterventions.value.some(item => item.id === target.id)
+  const dock = target.kind === 'request' && target.conversationId === botWorkspaceId(props.goal.id)
+  if (!decision && !dock) return
+  // A narrow auxiliary drawer can hide the decision list. Leave any open
+  // answer dialog, its unsent inputs and the visible team dock untouched.
+  if (drawerOpen.value && !(dock && teamRequest.value)) {
+    detailsOpen.value = workspaceOpen.value = false
+    teamRequest.value = undefined
+  }
+  if (!decision || props.streamingReplan) return
+  const rows = root.value?.querySelectorAll<HTMLElement>('[data-notification-intervention]')
+  const row = Array.from(rows || []).find(el => el.dataset.notificationIntervention === target.id)
+  cleanup(revealNotificationTarget(target, row))
+})
 const selectedIntervention = computed(() => openInterventions.value.find(item => item.id === activeInterventionId.value))
 watch([activeInterventionId, selectedIntervention], ([id, selected]) => {
   if (id && !selected && activeDialog.value === 'intervention') closeDialog()
@@ -946,10 +966,12 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
           <div v-if="openInterventions.length || streamingReplan" class="decisions">
             <p v-if="streamingReplan" role="status">{{ t('chatUi.botDesk.replanning') }}</p>
             <template v-else>
-              <UiButton v-for="item in openInterventions" :key="item.id" variant="ghost" size="row" class="decision" @click="openInterventionDialog(item.id)">
-                <UiIcon name="alert" /><span><strong>{{ item.title }}</strong><small>{{ item.summary }}</small></span>
-                <b>{{ t('chatUi.botDesk.answer') }}</b><UiIcon name="chevron-right" />
-              </UiButton>
+              <div v-for="item in openInterventions" :key="item.id" tabindex="-1" :data-notification-intervention="item.id">
+                <UiButton variant="ghost" size="row" class="decision" @click="openInterventionDialog(item.id)">
+                  <UiIcon name="alert" /><span><strong>{{ item.title }}</strong><small>{{ item.summary }}</small></span>
+                  <b>{{ t('chatUi.botDesk.answer') }}</b><UiIcon name="chevron-right" />
+                </UiButton>
+              </div>
             </template>
           </div>
           <div v-if="teamRun && !teamRequest && view === 'chat'" class="bot-team-line column">

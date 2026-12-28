@@ -62,6 +62,7 @@ import { activeChatSessions, mainState } from './state.js'
 import { onRendererGone } from '../../src/main/renderer-lifetime.js'
 import { waitForToolAuthorization } from '../../src/main/ai-host/agent/tools/user-auth.js'
 import { controlDesktopBot, desktopTaskRows } from './task-link.js'
+import { WebConversations } from './web-conversations.js'
 import { answerTeamReview, teamReviewRows } from '../../src/main/teams/phone.js'
 import { TerminalManager } from './terminal/terminal-manager.js'
 import { handleTerminalAutomationRequest } from './terminal/terminal-automation.js'
@@ -1026,7 +1027,36 @@ function handleRustHostEvent (event: string, payload: unknown): void {
   broadcastToAppWindows('onlineGroups:changed', payload)
 }
 
-async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpcResult> {
+export const webConversations = new WebConversations({
+  history: () => mainState.chatHistory!,
+  provider: (id, model) => {
+    const provider = resolveProviderConfig(id, model)
+    return provider && mainState.settingsStore?.getProviders().enabledProviderIds.includes(provider.providerId)
+      ? provider : undefined
+  },
+  desktopRun: id => {
+    for (const [sessionId, active] of activeChatSessions) {
+      if (active.conversationId === id && active.webText) return { sessionId, text: active.webText }
+    }
+  },
+  streamId: (sessionId, id) => mainState.rustHarness?.chatTaskStream(sessionId, id),
+  async *stream (messages, options) {
+    const engine = await startSelectedRustHarness()
+    yield *engine.chatStream(messages, undefined, options)
+  },
+  changed: id => {
+    broadcastToAppWindows('desktop:history', id)
+    void mainState.chatHistory?.get(id).then(row => {
+      if (row) scheduleConversationCatalogSave(row)
+    }).catch(() => {})
+  }
+})
+
+export async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpcResult> {
+  if (request.requestKind === 'taskLink.webChat') {
+    if (request.conversationId || !/^lan\.request:taskLink\.webChat:[0-9a-f-]{36}$/.test(request.streamId)) return null
+    return webConversations.request(request.payload)
+  }
   if (request.requestKind === 'taskLink.list') {
     const tasks = await desktopTaskRows(mainState)
     return request.payload.shareTeam === true ? [...teamReviewRows(), ...tasks] : tasks

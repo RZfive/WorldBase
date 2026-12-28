@@ -300,27 +300,21 @@ async fn connect_stack() {
             json!({"op":"link","purpose":"group","audience":n["account"]["id"],"groupId":gid}),
         )
         .await;
-        call(&phone, &n, json!({"op":"claim","code":invitation["code"]})).await;
-        let delivery = decide(&a, &u, &invitation).await;
-        assert_eq!(
-            delivery["delivery"]["invited"], 1,
-            "{:?}",
-            delivery["delivery"]["errors"]
-        );
-        let state = call(&phone, &n, json!({"op":"groups","action":"state"})).await;
-        assert!(!state.to_string().contains("inviteToken"));
-        let item = state["inbox"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["groupId"] == gid)
-            .unwrap();
-        call(
+        let request = call(
             &phone,
             &n,
-            json!({"op":"groups","action":"acceptInvitation","args":[item["id"]]}),
+            json!({"op":"claim","purpose":"group","code":invitation["code"]}),
         )
         .await;
+        assert_eq!(request["pending"], true);
+        let delivery = decide(&a, &u, &request).await;
+        assert_eq!(delivery["accountMembership"], true);
+        wait_room(&phone, &n, &gid, "member").await;
+        let state = call(&phone, &n, json!({"op":"groups","action":"state"})).await;
+        assert!(!state.to_string().contains("inviteToken"));
+        assert_eq!(state["inbox"], json!([]));
+        wait_room(&b, &v, &gid, "owner").await;
+        wait_room(&c, &w, &gid, "member").await;
         rooms.push(gid);
     }
     call(
@@ -446,33 +440,25 @@ async fn connect_stack() {
     }
 }
 
-async fn join_room(owner: &Connect, u: &Value, peer: &Connect, v: &Value, gid: &Value) {
-    let invitation = call(
-        owner,
-        u,
-        json!({"op":"link","purpose":"group","audience":v["account"]["id"],"groupId":gid}),
-    )
-    .await;
-    call(peer, v, json!({"op":"claim","code":invitation["code"]})).await;
-    let delivery = decide(owner, u, &invitation).await;
-    assert_eq!(
-        delivery["delivery"]["invited"], 1,
-        "{:?}",
-        delivery["delivery"]["errors"]
-    );
-    let state = call(peer, v, json!({"op":"groups","action":"state"})).await;
-    let item = state["inbox"]
+async fn wait_room(peer: &Connect, v: &Value, gid: &Value, role: &str) {
+    let data = directory(peer, v, "").await;
+    assert!(!data.to_string().contains("accessToken"));
+    let entry = data["officialGroups"]
         .as_array()
         .unwrap()
         .iter()
         .find(|r| r["groupId"] == *gid)
         .unwrap();
-    call(
-        peer,
-        v,
-        json!({"op":"groups","action":"acceptInvitation","args":[item["id"]]}),
-    )
-    .await;
+    assert_eq!(entry["role"], role);
+    let space = peer.lookup(v["spaceId"].as_str().unwrap()).await.unwrap();
+    space.await_roster(gid.as_str().unwrap()).await;
+    let state = call(peer, v, json!({"op":"groups","action":"state"})).await;
+    assert!(state["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g["id"] == *gid));
+    assert!(!state.to_string().contains("accessToken"));
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires local worldbase-admin/scripts/connect-fixture.mjs 18791"]
@@ -520,10 +506,44 @@ async fn ten_devices_two_groups() {
             json!({"op":"groups","action":"create","args":[{"name":title}]}),
         )
         .await;
-        for (peer, v) in &peers {
-            join_room(&host, &owner, peer, v, &created["id"]).await;
+        let invite = call(
+            &host,
+            &owner,
+            json!({"op":"link","purpose":"group","groupId":created["id"],
+            "seconds":3600,"maxUses":7,"approvalRequired":false}),
+        )
+        .await;
+        for (i, (peer, v)) in peers.iter().enumerate() {
+            if i == 0 {
+                continue;
+            }
+            let claim = call(
+                peer,
+                v,
+                json!({"op":"claim","purpose":"group","code":invite["code"]}),
+            )
+            .await;
+            assert_eq!(claim["pending"], false);
+            assert_eq!(claim["alreadyMember"] == true, i == 2);
+        }
+        for (i, (peer, v)) in peers.iter().enumerate() {
+            wait_room(
+                peer,
+                v,
+                &created["id"],
+                if i == 0 { "owner" } else { "member" },
+            )
+            .await;
         }
         let data = directory(&host, &owner, "").await;
+        let entry = data["groupInvites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == invite["id"])
+            .unwrap();
+        assert_eq!(entry["used"], 7);
+        assert_eq!(entry.get("code"), None);
         let members: Vec<_> = data["members"]
             .as_array()
             .unwrap()
@@ -571,7 +591,8 @@ async fn ten_devices_two_groups() {
     .await;
     let (other, other_id) = &peers[2];
     let state = call(other, other_id, json!({"op":"groups","action":"state"})).await;
-    assert_eq!(state["groups"].as_array().unwrap().len(), 2);
+    assert_eq!(state["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(state["groups"][0]["id"], gids[1]);
     directory(offline, offline_id, "").await;
     let state = call(offline, offline_id, json!({"op":"groups","action":"state"})).await;
     assert_eq!(state["groups"].as_array().unwrap().len(), 1);
@@ -854,3 +875,6 @@ async fn connect_vault_sync() {
         &[mock, code.as_str().unwrap(), replacement.as_str().unwrap()],
     );
 }
+
+mod official;
+mod phone_consent;

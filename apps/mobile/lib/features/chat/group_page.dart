@@ -4,10 +4,14 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show Scaffold;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/connect.dart';
 import '../../core/glass.dart';
 import '../../core/ios_ui.dart';
 import '../../core/online_groups.dart';
 import '../../core/providers.dart';
+import '../connect/account.dart';
+import '../connect/controls.dart';
+import '../connect/sign_in.dart';
 import 'desktop_tasks.dart';
 import 'room_chat.dart';
 import 'room_join.dart';
@@ -100,6 +104,48 @@ class _GroupPageState extends ConsumerState<GroupPage>
       ),
     );
     if (mounted && result != null) _pick(result);
+  }
+
+  Future<void> _official() async {
+    if (_resolving) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _resolving = true;
+      _error = null;
+    });
+    try {
+      final client = ref.read(connectClientProvider);
+      var index = await client.accounts();
+      if (!mounted) return;
+      String? selected;
+      if (index.accounts.isEmpty) {
+        final result = await Navigator.of(context)
+            .push(CupertinoPageRoute(builder: (_) => ConnectSignInPage(index)));
+        if (!mounted || result is! String) return;
+        selected = result;
+        index = await client.accounts();
+      } else if (index.accounts.length == 1) {
+        selected = index.accounts.single.spaceId;
+      } else {
+        selected = await chooseConnectOption(context, '选择群聊账号', {
+          for (final user in index.accounts) user.spaceId: user.label,
+        });
+      }
+      if (!mounted || selected == null) return;
+      final account = index.accounts
+          .where((a) => a.spaceId == selected)
+          .firstOrNull;
+      if (account == null) throw StateError('账号已变化，请重新选择。');
+      await Navigator.of(context).push(
+        CupertinoPageRoute(
+          builder: (_) => ConnectAccountPage(account, groupsOnly: true),
+        ),
+      );
+    } catch (error) {
+      if (mounted) setState(() => _error = connectError(error));
+    } finally {
+      if (mounted) setState(() => _resolving = false);
+    }
   }
 
   Future<void> _answer(GroupJson entry, bool accept) async {
@@ -330,9 +376,18 @@ class _GroupPageState extends ConsumerState<GroupPage>
     }
 
     final connected = index?.connected == true;
+    items.add(
+      IosRow(
+        icon: CupertinoIcons.person_2_fill,
+        iconColor: p.indigo,
+        title: '官方在线群',
+        subtitle: '创建、扫码加入或邀请成员',
+        onTap: _resolving ? null : _official,
+      ),
+    );
     final joinLabel = index?.configured == true
-        ? (connected ? '已连接中继' : '中继离线')
-        : '邀请链接或中继服务器';
+        ? (connected ? '已连接自建服务器' : '自建服务器离线')
+        : '免账号 · 使用自建邀请或服务器地址';
     items.add(
       CupertinoButton(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -351,7 +406,7 @@ class _GroupPageState extends ConsumerState<GroupPage>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '加入桌面群聊',
+                    '加入自建群聊',
                     style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w500,
@@ -468,7 +523,7 @@ class _GroupPageState extends ConsumerState<GroupPage>
     for (final room in shared) {
       final who = room.members.map(OnlineGroup.displayName).join('、');
       if (!'${room.name} $who'.toLowerCase().contains(query)) continue;
-      if (results.isEmpty) results.add(label('在线群聊'));
+      if (results.isEmpty) results.add(label('自建群聊'));
       final last = room.messages.lastOrNull;
       final summary = last == null
           ? who

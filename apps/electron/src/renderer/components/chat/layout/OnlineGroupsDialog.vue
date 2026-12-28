@@ -15,7 +15,9 @@ import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
 import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
 import UiTextarea from '../../ui/textarea/Textarea.vue'
-import { computed, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
+import type { GroupEntry } from './sidebar-groups'
+import { markNotificationTarget } from './sidebar-notification-focus'
 import { useI18n } from 'vue-i18n'
 import type {
   LanDiscoveredPeer,
@@ -38,7 +40,8 @@ import {
 } from './online-group-join'
 import type { OnlineIdentityDraft } from './online-group-profile'
 
-const props = defineProps<{ open: boolean }>()
+const props = defineProps<{ open: boolean, entry?: GroupEntry }>()
+const dialog = ref<HTMLElement>()
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'openGroup', groupId: string, warning: string, snapshot: OnlineGroupState | null): void
@@ -175,10 +178,16 @@ async function loadState (quiet = false): Promise<void> {
     state.value = await api.getOnlineGroupState()
     if (!quiet || sharing.value) void manageTasks('status')
     syncIdentity()
-    if (!inviteTargetGroupId.value || !manageableGroups.value.some(group => group.id === inviteTargetGroupId.value)) {
+    error.value = bannerAfterRead(error.value, { quiet, failureBefore, failureAfter: discoveryFailure.value })
+    const target = inviteTargetGroupId.value
+    const available = manageableGroups.value.some(group => group.id === target)
+    if (target && !available && props.entry?.action === 'invite-lan') {
+      // A removed group or changed role must never default to a different room.
+      inviteTargetGroupId.value = ''
+      error.value = t('connect.roomUnavailable')
+    } else if (!available && props.entry?.action !== 'invite-lan') {
       inviteTargetGroupId.value = manageableGroups.value[0]?.id || ''
     }
-    error.value = bannerAfterRead(error.value, { quiet, failureBefore, failureAfter: discoveryFailure.value })
   } catch (caught) {
     if (!quiet) error.value = errorMessage(caught)
   } finally {
@@ -533,15 +542,41 @@ function groupOwnerProfile (group: OnlineGroup): {
   }
 }
 
+async function enter (entry?: GroupEntry) {
+  if (entry) {
+    const online = entry.action.endsWith('-online')
+    activeTab.value = online ? 'connect' : entry.action === 'inbox-lan' ? 'inbox' : 'discover'
+    createDialogOpen.value = entry.action === 'create-lan'
+    selectedPeerIds.value = []
+    inviteTargetGroupId.value = entry.action === 'invite-lan' ? entry.groupId || '' : ''
+    error.value = notice.value = ''
+  }
+  if (activeTab.value === 'connect') return
+  await loadState()
+  if (!entry?.itemId && entry?.action !== 'invite-lan') return
+  await nextTick()
+  if (typeof requestAnimationFrame === 'function') await new Promise(requestAnimationFrame)
+  if (!props.open || props.entry !== entry) return
+  if (entry?.action === 'inbox-lan' && entry.itemId) {
+    const node = Array.from(dialog.value?.querySelectorAll<HTMLElement>('[data-inbox]') ?? [])
+      .find(el => el.dataset.inbox === entry.itemId && (!entry.groupId || entry.groupId === el.dataset.groupId))
+    if (!markNotificationTarget(node)) setNotice(t('connect.entryExpired'))
+  }
+  if (entry?.action === 'invite-lan' && inviteTargetGroupId.value) {
+    markNotificationTarget(dialog.value?.querySelector<HTMLElement>('.online-invite-existing'))
+  }
+}
 watch(
   () => props.open,
   (open) => {
     if (open) {
-      void loadState()
+      void enter(props.entry)
       pollTimer = setInterval(() => { if (activeTab.value !== 'connect') void loadState(true) }, 4000)
       changeCleanup?.()
       changeCleanup = api.onOnlineGroupsChanged?.(() => { void loadState(true) }) || null
     } else {
+      activeTab.value = 'discover'
+      selectedPeerIds.value = []
       identityEditorOpen.value = false
       createDialogOpen.value = false
       if (pollTimer) clearInterval(pollTimer)
@@ -552,6 +587,12 @@ watch(
   },
   { immediate: true }
 )
+watch(() => props.entry, (value, prior) => {
+  if (props.open && prior && value) void enter(value)
+})
+watch(activeTab, (tab, previous) => {
+  if (props.open && tab !== 'connect' && previous === 'connect') void loadState()
+})
 
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)
@@ -562,7 +603,7 @@ onBeforeUnmount(() => {
 <template>
   <UiPageTeleport>
     <UiDialogFrame :escape-dismiss="false" :open="Boolean(props.open)" @close="emit('close')"><template #title v-if="props.open">{{ $t('onlineGroups.title') }}</template><div v-if="props.open" class="online-groups-backdrop" @click.self="emit('close')">
-      <UiDialogSurface><section class="online-groups-dialog" role="dialog" :aria-label="$t('onlineGroups.title')">
+      <UiDialogSurface><section ref="dialog" class="online-groups-dialog" role="dialog" :aria-label="$t('onlineGroups.title')">
         <header class="online-groups-header">
           <div class="online-groups-heading">
             <span class="online-groups-logo" aria-hidden="true">◎</span>
@@ -624,13 +665,13 @@ onBeforeUnmount(() => {
 
         <UiButtonGroup variant="segmented" class="online-tabs" :aria-label="$t('onlineGroups.title')">
           <UiButton v-if="api.connect" variant="secondary" size="sm" type="button" :class="{ active: activeTab === 'connect' }" :aria-pressed="activeTab === 'connect'" @click="activeTab = 'connect'">
-            {{ $t('connect.title') }}
+            {{ $t('connect.groups') }}
           </UiButton>
           <UiButton variant="secondary" size="sm" type="button" :class="{ active: activeTab === 'discover' }" :aria-pressed="activeTab === 'discover'" @click="activeTab = 'discover'">
-            {{ $t('onlineGroups.tabDiscover') }}<span class="online-tab-count">{{ peers.length }}</span>
+            {{ $t('connect.lanDiscover') }}<span class="online-tab-count">{{ peers.length }}</span>
           </UiButton>
           <UiButton variant="secondary" size="sm" type="button" :class="{ active: activeTab === 'groups' }" :aria-pressed="activeTab === 'groups'" @click="activeTab = 'groups'">
-            {{ $t('onlineGroups.tabGroups') }}<span class="online-tab-count">{{ groups.length }}</span>
+            {{ $t('connect.lanGroups') }}<span class="online-tab-count">{{ groups.length }}</span>
           </UiButton>
           <UiButton variant="secondary" size="sm" type="button" :class="{ active: activeTab === 'inbox' }" :aria-pressed="activeTab === 'inbox'" @click="activeTab = 'inbox'">
             {{ $t('onlineGroups.tabInbox') }}<span v-if="inboxCount" class="online-tab-badge">{{ inboxCount }}</span>
@@ -654,7 +695,7 @@ onBeforeUnmount(() => {
               <div class="online-status-meta">
                 <span>{{ $t('onlineGroups.multicast', { address: state?.discovery.multicastAddress || '239.255.76.87' }) }}</span>
                 <ServerInviteJoin @joined="group => { void loadState(true); openGroup(group) }" />
-                <UiButton variant="default" size="sm" class="online-create-trigger" type="button" :disabled="busy" @click="createDialogOpen = true"><UiIcon name="message-plus" />{{ $t('onlineGroups.createAction') }}</UiButton>
+                <UiButton variant="default" size="sm" class="online-create-trigger" type="button" :disabled="busy" @click="createDialogOpen = true"><UiIcon name="message-plus" />{{ $t('connect.lanCreate') }}</UiButton>
                 <UiButton variant="secondary" size="sm" class="online-btn small" type="button" :disabled="busy" @click="refresh">{{ $t('onlineGroups.refresh') }}</UiButton>
               </div>
             </div>
@@ -663,7 +704,7 @@ onBeforeUnmount(() => {
               <small v-if="state?.discovery.error">{{ state.discovery.error }}</small>
             </p>
 
-        <ConnectPanel v-if="activeTab === 'connect'" />
+        <ConnectPanel v-if="activeTab === 'connect'" tab="groups" :entry="entry" />
         <div v-else-if="loading" class="online-loading">{{ $t('onlineGroups.loading') }}</div>
 
         <main v-else class="online-content">
@@ -830,7 +871,7 @@ onBeforeUnmount(() => {
             <div class="online-panel">
               <h3>{{ $t('onlineGroups.pendingInvitations') }}</h3>
               <p v-if="pendingInvitations.length === 0" class="online-empty-inline">{{ $t('onlineGroups.noInvitations') }}</p>
-              <article v-for="item in pendingInvitations" :key="item.id" class="online-inbox-card">
+              <article v-for="item in pendingInvitations" :key="item.id" class="online-inbox-card" tabindex="-1" :data-inbox="item.id" :data-group-id="item.groupId">
                 <!-- Who sent it, and how well that device is known: the marker and code are here to decide by, not to act on. -->
                 <div class="online-inbox-who">
                   <OnlineIdentityCard
@@ -863,7 +904,7 @@ onBeforeUnmount(() => {
             <div class="online-panel">
               <h3>{{ $t('onlineGroups.pendingJoinRequests') }}</h3>
               <p v-if="pendingJoinRequests.length === 0" class="online-empty-inline">{{ $t('onlineGroups.noJoinRequests') }}</p>
-              <article v-for="item in pendingJoinRequests" :key="item.id" class="online-inbox-card">
+              <article v-for="item in pendingJoinRequests" :key="item.id" class="online-inbox-card" tabindex="-1" :data-inbox="item.id" :data-group-id="item.groupId">
                 <div class="online-inbox-who">
                   <OnlineIdentityCard
                     compact
@@ -908,14 +949,15 @@ onBeforeUnmount(() => {
       </section></UiDialogSurface>
     </div>
     <UiDialogFrame :open="props.open && createDialogOpen" :escape-dismiss="!busy" @close="createDialogOpen = false">
-      <template #title>{{ $t('onlineGroups.createTitle') }}</template>
+      <template #title>{{ $t('connect.lanCreate') }}</template>
       <div v-if="props.open && createDialogOpen" class="online-create-backdrop" @click.self="!busy && (createDialogOpen = false)">
         <UiDialogSurface>
           <form class="online-create-dialog" @submit.prevent="createGroup">
             <header class="online-panel-title-row">
-              <h3>{{ $t('onlineGroups.createTitle') }}</h3>
+              <h3>{{ $t('connect.lanCreate') }}</h3>
               <UiButton variant="ghost" size="icon-sm" type="button" :disabled="busy" :aria-label="$t('common.close')" @click="createDialogOpen = false"><span aria-hidden="true">✕</span></UiButton>
             </header>
+            <p>{{ $t('connect.lanHint') }}</p>
             <p v-if="error" class="online-create-error" role="alert">{{ error }}</p>
 
 

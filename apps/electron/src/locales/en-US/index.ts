@@ -617,6 +617,19 @@ const enUS: MessageSchema = {
     save: 'Save'
   },
   chatUi: {
+    sidebar: {
+      uploading: 'Wait for attachments to finish uploading before switching chats.',
+      title: 'Chats', views: 'Views', sections: 'Sections in All', configure: 'Customize sidebar',
+      show: 'Show the {label} tab', hide: 'Hide the {label} tab', pinned: 'Pinned', recent: 'Recent',
+      all: 'All', agents: 'Agent', groups: 'Groups', longTermGoals: 'Bot',
+      time: 'Time', project: 'Project', folders: 'Folders', back: 'Back', open: 'Open', choose: 'Select',
+      quick: 'Search or switch', search: 'Chats, groups, agents and bots', last: 'Last opened', visits: 'Recently visited',
+      found: 'Results', none: 'No matching results', noVisits: 'Chats you open will appear here',
+      listSearch: 'Filter in sidebar', more: 'More results', chat: 'Chat', agent: 'Agent', group: 'Group', online: 'Online group', bot: 'Bot',
+      newAgent: 'New agent', myAgents: 'My agents', idle: 'Idle', working: 'Working', emptyAgents: 'No agents yet',
+      newBot: 'New Bot task', emptyBots: 'No Bot tasks yet', running: 'In progress', waiting: 'Needs attention', paused: 'Paused', done: 'Completed',
+      pin: 'Pin to All', unpin: 'Unpin', manage: 'Manage agents', returnAll: 'Back to All'
+    },
     subagents: {
       locate: 'View subagents in the workspace',
       title: 'Subagents',

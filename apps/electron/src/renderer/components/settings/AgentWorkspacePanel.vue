@@ -26,7 +26,7 @@ interface ToolCatalogEntry {
 type WorkspaceSection = 'agents' | 'groups' | 'bindings'
 type WorkspaceEntity = 'agent' | 'group' | 'binding'
 
-const props = defineProps<{ section?: WorkspaceSection; createAgent?: boolean }>()
+const props = defineProps<{ section?: WorkspaceSection; createAgent?: boolean; createGroup?: boolean }>()
 const emit = defineEmits<{ 'start-chat': [agentId: string] }>()
 const { t } = useI18n()
 // AISettings keys each page by category. Drafts and subscriptions belong to
@@ -38,6 +38,7 @@ const page = {
   bindings: { title: 'settings.nav.imBindings', create: 'settings.agentWorkspace.newBinding' }
 }[section]
 const showBuilder = ref(section === 'agents' && !!props.createAgent)
+const newGroupOnOpen = section === 'groups' && !!props.createGroup
 const brief = ref('')
 const query = ref('')
 const busy = ref(false)
@@ -780,7 +781,10 @@ function selectInitialAgent () {
 onMounted(() => {
   void runAction(loadPage).then(() => {
     if (section === 'agents' && !showBuilder.value) selectInitialAgent()
-    if (section === 'groups') loadGroupIntoDraft(groups.value[0])
+    if (section === 'groups') {
+      if (newGroupOnOpen) resetGroupDraft()
+      else loadGroupIntoDraft(groups.value[0])
+    }
     if (section === 'bindings') loadBindingIntoDraft(bindings.value[0])
     loading.value = false
   })

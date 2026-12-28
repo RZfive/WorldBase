@@ -427,6 +427,10 @@ impl Shared {
         self.sync_from(group_id, None).await
     }
 
+    pub(crate) fn wake_group_recovery(&self) {
+        self.hasten.notify_one();
+    }
+
     /// Connect pushes live changes over mTLS. Recover gaps on reconnect and
     /// check one rotating member per group at long intervals, without running
     /// a full mesh of snapshot polls whenever somebody opens the directory.
@@ -438,6 +442,7 @@ impl Shared {
             return;
         };
         let mut online = HashSet::new();
+        let mut known_groups = HashSet::new();
         let mut cursor = 0usize;
         let mut due = tokio::time::Instant::now() + Duration::from_secs(900);
         loop {
@@ -454,17 +459,24 @@ impl Shared {
                 .collect::<HashSet<_>>();
             let mut newcomers = current.difference(&online).cloned().collect::<Vec<_>>();
             newcomers.sort();
+            let mut seen = HashSet::new();
             for group in self.list_groups() {
                 let allowed = self
                     .member_peers(&group)
                     .into_iter()
                     .map(|(id, _)| id)
-                    .filter(|p| channel.allows_group(p, &group.id))
+                    .filter(|p| current.contains(p) && channel.allows_group(p, &group.id))
                     .collect::<Vec<_>>();
                 if allowed.is_empty() {
                     continue;
                 }
-                if let Some(peer) = allowed.iter().find(|p| newcomers.contains(p)) {
+                // The first authenticated roster may arrive after peers came
+                // online. Pull once when this particular group becomes ready.
+                seen.insert(group.id.clone());
+                if let Some(peer) = allowed
+                    .iter()
+                    .find(|p| !known_groups.contains(&group.id) || newcomers.contains(p))
+                {
                     let _ = self.sync_from(&group.id, Some(peer)).await;
                 } else if reconcile {
                     let _ = self
@@ -473,8 +485,10 @@ impl Shared {
                 }
             }
             online = current;
+            known_groups = seen;
             tokio::select! {
                 result=incoming.changed()=>if result.is_err(){return},
+                _=self.hasten.notified()=>{},
                 _=tokio::time::sleep_until(due)=>{}
             }
         }
@@ -561,7 +575,9 @@ impl Shared {
                     })
                 )
         });
-        if dissolved {
+        // An account group survives the owner's original device. A peer's
+        // missing local history cannot dissolve or remove it.
+        if dissolved && connect.is_none() {
             return Ok(match self.archive_and_forget(group_id, "group-deleted") {
                 true => Read::Changed,
                 false => Read::Still,
@@ -583,7 +599,7 @@ impl Shared {
                     })
                 )
         });
-        if taken_out {
+        if taken_out && connect.is_none() {
             return Ok(match self.archive_and_forget(group_id, "group-left") {
                 true => Read::Changed,
                 false => Read::Still,

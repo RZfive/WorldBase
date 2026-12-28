@@ -187,9 +187,8 @@ class _RoomSetupState extends ConsumerState<RoomSetupPage> {
   }
 
   Future<void> _manageAgents() async {
-    await Navigator.of(
-      context,
-    ).push(cupertinoRoute(const AgentWorkspacePage()));
+    await Navigator.of(context)
+        .push(cupertinoRoute(const AgentWorkspacePage()));
     if (mounted) await ref.read(agentsProvider.notifier).refresh();
   }
 
@@ -240,7 +239,7 @@ class _RoomSetupState extends ConsumerState<RoomSetupPage> {
               if (widget.existing == null && (hasRelay || _online)) ...[
                 CupertinoSlidingSegmentedControl<bool>(
                   groupValue: _online,
-                  children: const {false: Text('本机助手'), true: Text('在线群聊')},
+                  children: const {false: Text('本机助手'), true: Text('自建群聊')},
                   onValueChanged: (value) {
                     if (value != null) {
                       setState(() {
@@ -302,7 +301,7 @@ class _RoomSetupState extends ConsumerState<RoomSetupPage> {
                     criteria.isNotEmpty
                         ? '没找到匹配的成员'
                         : _online
-                        ? '连接同一中继后，可以邀请在线的桌面端加入。'
+                        ? '无需账号。请先在「加入自建群聊」中连接同一台服务器，即可邀请在线的电脑。'
                         : '还没有助手。添加后即可在这里选择群成员。',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: p.ink2, height: 1.55, fontSize: 14),

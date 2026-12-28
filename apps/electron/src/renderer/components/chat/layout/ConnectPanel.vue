@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useSidebarAccountGroups, type GroupEntry } from './sidebar-groups'
+import { markNotificationTarget } from './sidebar-notification-focus'
 import { useI18n } from 'vue-i18n'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
@@ -15,9 +17,10 @@ import { showAccountModels, type Directory, type Device, type Link, type LinkReq
 
 const api = window.electronAPI!
 const { t } = useI18n()
-defineProps<{ standalone?: boolean }>()
+const props = defineProps<{ standalone?: boolean, entry?: GroupEntry }>()
+const body = ref<HTMLElement>()
 const { binding, ready, failed, load: loadAccount } = useConnectAccount()
-const directory = shallowRef<Directory>()
+const { directory, refresh: readDirectory, problem: loadError } = useSidebarAccountGroups()
 const projects = shallowRef<Project[]>([])
 const busy = ref(false)
 const showDetails = ref(false)
@@ -34,7 +37,6 @@ const tab = defineModel<typeof tabs[number]>('tab', { default: 'devices' })
 watch(tab, () => { showDetails.value = sharingOpen.value = false })
 const link = shallowRef<Link>()
 const visibleLink = computed(() => {
-  if (tab.value === 'groups' && link.value?.purpose === 'group') return link.value
   if (tab.value === 'devices' && sharingOpen.value && link.value?.purpose === 'host') return link.value
 })
 const code = ref('')
@@ -53,7 +55,6 @@ const time = (at: number) => new Date(at * 1000).toLocaleTimeString()
 let mounted = true
 let revision = 0
 let tick: ReturnType<typeof setInterval> | undefined
-let refreshTimer: ReturnType<typeof setTimeout> | undefined
 let nextControlCheck = 0
 let remove: (() => void) | undefined
 
@@ -67,32 +68,43 @@ async function run (fn: () => Promise<void>) {
   busy.value = true
   try { await fn() } catch (e) { report(e) } finally { busy.value = false }
 }
-async function refresh (manual = false) {
+async function refresh (manual = false, reuse = false) {
   if (!binding.value) return
   const which = ++revision
   const spaceId = binding.value.spaceId
   if (manual) { problem.value = ''; notice.value = ''; groupRefresh.value++; settingsRefresh.value++ }
   try {
-    const next = await api.connect({ op: 'directory', spaceId })
-    if (which !== revision || !mounted || next.spaceId !== binding.value?.spaceId) return
-    directory.value = next
+    if (!reuse || !directory.value || !directory.value.connected) await readDirectory(!reuse)
+    if (which !== revision || !mounted || directory.value?.spaceId !== binding.value?.spaceId) return
     if (manual || projects.value.length === 0 && devices.value.some(d => d.kind === 'mobile')) {
       const list = await api.connect({ op: 'projects', spaceId })
       if (which === revision && mounted) projects.value = list
     }
   } catch (e) {
-    if (which === revision && mounted) { directory.value = undefined; report(e) }
+    if (which === revision && mounted) report(e)
   }
 }
 watch(() => binding.value?.spaceId, (id, previous) => {
   revision++
-  directory.value = link.value = undefined
+  link.value = undefined
   showDetails.value = sharingOpen.value = false
   code.value = project.value = audience.value = ''
   projects.value = []
   problem.value = notice.value = ''
   if (previous) tab.value = 'devices'
-  if (id) void refresh()
+  if (id) void refresh(false, true)
+}, { immediate: true })
+watch(loadError, error => { if (error) report(error) }, { immediate: true })
+let focused: GroupEntry | undefined
+watch([() => props.entry, directory], async ([entry, data]) => {
+  if (entry?.action !== 'inbox-online' || !entry.itemId || !data || focused === entry) return
+  await nextTick()
+  if (typeof requestAnimationFrame === 'function') await new Promise(requestAnimationFrame)
+  if (!mounted || entry !== props.entry || data !== directory.value) return
+  const node = Array.from(body.value?.querySelectorAll<HTMLElement>('[data-request]') ?? [])
+    .find(el => el.dataset.request === entry.itemId && (!entry.groupId || entry.groupId === el.dataset.groupId))
+  if (node && markNotificationTarget(node)) focused = entry
+  else if (!entry.groupId) notice.value = t('connect.entryExpired')
 }, { immediate: true })
 async function load () {
   problem.value = notice.value = ''
@@ -100,10 +112,10 @@ async function load () {
   await loadAccount()
   if (mounted && previous && previous === binding.value?.spaceId) await refresh(true)
 }
-function newCode (purpose: Exclude<Purpose, 'device'>, groupId?: string, target?: string) {
+function newCode (purpose: Extract<Purpose, 'host'>) {
   void run(async () => {
     const result = await api.connect({ op: 'link', spaceId: binding.value!.spaceId, purpose,
-      audience: (target || audience.value).trim(), groupId })
+      audience: audience.value.trim() })
     link.value = result
     audience.value = ''
   })
@@ -127,12 +139,26 @@ function decide (item: LinkRequest, approved: boolean) {
   void run(async () => {
     const result = await api.connect({ op: 'decide', spaceId: binding.value!.spaceId, linkId: item.id, safetyCode: item.safetyCode, approved })
     if (link.value?.id === item.id) link.value = undefined
-    if (approved) notice.value = t(item.purpose === 'web' ? 'connect.webApproved' : result.delivery ? result.delivery.invited ? 'connect.group' : 'connect.retryLater' : 'connect.approved')
+    if (approved) notice.value = t(item.purpose === 'web' ? 'connect.webApproved' : result.accountMembership ? 'connect.memberAdded' : result.delivery ? result.delivery.invited ? 'connect.group' : 'connect.retryLater' : 'connect.approved')
     groupRefresh.value++
     await refresh()
   })
 }
-function manage (op: 'grant' | 'revoke' | 'unshare', device: Device) {
+function accessSummary (peer: Directory['devices'][number]) {
+  const active = peer.grant && peer.grant.expiresAt > now.value &&
+    (peer.grant.trustVersion === peer.trust?.version && (peer.trust || other.value?.version === peer.grant.version))
+  const scope = peer.trust || (active ? peer.grant : null)
+  if (!scope) return t('connect.noAccess')
+  const projectName = projects.value.find(p => p.project === scope.project)?.title
+  return [
+    peer.trust && t('connect.trusted'),
+    t(scope.shareTeam ? 'onlineGroups.teamControl' : scope.control ? 'onlineGroups.taskControl' : 'onlineGroups.taskRead'),
+    projectName || (scope.project ? scope.project.slice(-6) : t('connect.allTasks')),
+    scope.shareRooms && t('connect.trustedRooms'),
+    active && peer.grant && t('connect.expires', { time: time(peer.grant.expiresAt) })
+  ].filter(Boolean).join(' · ')
+}
+function manage (op: 'grant' | 'trustPhone' | 'revoke' | 'unshare', device: Device) {
   void run(async () => {
     await api.connect({ op, spaceId: binding.value!.spaceId, peerId: device.id, safetyCode: device.safetyCode, project: project.value || null })
     await refresh()
@@ -140,9 +166,9 @@ function manage (op: 'grant' | 'revoke' | 'unshare', device: Device) {
 }
 function claim () {
   void run(async () => {
-    await api.connect({ op: 'claim', spaceId: binding.value!.spaceId, code: code.value.trim() })
+    const result = await api.connect({ op: 'claim', spaceId: binding.value!.spaceId, code: code.value.trim() })
     code.value = ''
-    notice.value = t('connect.claimed')
+    notice.value = t(result.groupId && !result.pending ? 'connect.joinedGroup' : 'connect.claimed')
     await refresh()
   })
 }
@@ -160,9 +186,7 @@ function copy (value: string) {
 onMounted(() => {
   remove = api.onConnectChanged?.(event => {
     if (event.spaceId !== binding.value?.spaceId) return
-    if (!event.directory) { groupRefresh.value++; return }
-    clearTimeout(refreshTimer)
-    refreshTimer = setTimeout(() => { void refresh() }, 300)
+    if (!event.directory) groupRefresh.value++
   })
   tick = setInterval(() => {
     now.value = Math.floor(Date.now() / 1000)
@@ -178,11 +202,11 @@ onMounted(() => {
   }, 1000)
   if (failed.value) void load()
 })
-onBeforeUnmount(() => { mounted = false; revision++; clearInterval(tick); clearTimeout(refreshTimer); remove?.() })
+onBeforeUnmount(() => { mounted = false; revision++; clearInterval(tick); remove?.() })
 </script>
 
 <template>
-  <div class="wb-connect" :class="{ standalone }">
+  <div ref="body" class="wb-connect" :class="{ standalone }">
     <h2 v-if="standalone" class="user-title">{{ t('connect.userSettings') }}</h2>
     <div v-if="problem || notice || failed" class="line feedback" role="status">
       <span class="grow" :class="{ warn: !!problem || failed }">{{ problem || notice || t('connect.error') }}</span>
@@ -243,7 +267,7 @@ onBeforeUnmount(() => { mounted = false; revision++; clearInterval(tick); clearT
         <section v-if="webControls.length" class="card">
           <h3>{{ t('connect.browserControl') }}</h3>
           <p>{{ t(webControls.some(c => c.renewable) ? 'connect.controlDetails' : 'connect.controlFixed') }}</p>
-          <div v-for="item in webControls" :key="item.id" class="line row">
+          <div v-for="item in webControls" :key="item.id" class="line row" tabindex="-1" :data-request="item.id">
             <div class="grow">
               <strong>{{ t(item.approved ? 'connect.controlLive' : 'connect.controlPending') }}</strong>
               <p><code>{{ item.safetyCode }}</code> · {{ item.approved && item.renewable ? t('connect.controlConnected') : t('connect.expires', { time: time(item.expiresAt) }) }}</p>
@@ -254,9 +278,9 @@ onBeforeUnmount(() => { mounted = false; revision++; clearInterval(tick); clearT
         </section>
         <section v-if="directory?.requests.length" class="card">
           <h3>{{ t('connect.pending') }}</h3>
-          <div v-for="item in directory.requests" :key="item.id" class="line row">
+          <div v-for="item in directory.requests" :key="item.id" class="line row" tabindex="-1" :data-request="item.id" :data-group-id="item.groupId">
             <div class="grow">
-              <strong>{{ t('connect.' + item.purpose) }} · {{ item.name }}</strong>
+              <strong>{{ item.purpose === 'group' ? t('connect.approveGroupRequest', { group: item.groupName || item.groupId }) : t('connect.' + item.purpose) }} · {{ item.name }}</strong>
               <p v-if="item.purpose === 'web'">{{ t('connect.webDetail') }}</p>
               <p v-else>{{ item.accountName }} {{ item.accountId }} · {{ time(item.expiresAt) }}</p>
               <code>{{ item.safetyCode }}</code>
@@ -284,19 +308,15 @@ onBeforeUnmount(() => { mounted = false; revision++; clearInterval(tick); clearT
                   <small class="line"><span class="status" :class="{ live: peer.online }" />{{ t(peer.online ? 'connect.online' : 'connect.offline') }}</small>
                 </div>
                 <p v-if="peer.accountId !== binding.account.id">{{ t('connect.guest') }}</p>
-                <p v-if="other?.peerId === peer.id && peer.grant && other.version === peer.grant.version && peer.grant.expiresAt > now">
-                  {{ t(other.shareTeam ? 'onlineGroups.teamControl' : other.control ? 'onlineGroups.taskControl' : 'onlineGroups.taskRead') }} ·
-                  {{ projects.find(p => p.project === other?.project)?.title || (other.project ? other.project.slice(-6) : t('connect.allTasks')) }} ·
-                  {{ t('connect.expires', { time: time(peer.grant.expiresAt) }) }}
-                </p>
-                <p v-else-if="peer.kind === 'mobile'">{{ t('connect.noAccess') }}</p>
+                <p v-if="peer.kind === 'mobile'">{{ accessSummary(peer) }}</p>
               </div>
-              <UiButton v-if="peer.kind === 'mobile'" size="sm" variant="secondary" :disabled="busy || !peer.online" @click="manage('grant', peer)">{{ t(other?.peerId === peer.id ? 'connect.renew' : 'connect.grant') }}</UiButton>
-              <UiButton v-if="peer.grant || other?.peerId === peer.id || peer.accountId !== binding.account.id" size="sm" variant="secondary" :disabled="busy" @click="manage('unshare', peer)">{{ t('connect.unshare') }}</UiButton>
+              <UiButton v-if="peer.kind === 'mobile' && peer.accountId === binding.account.id" size="sm" variant="secondary" :disabled="busy || !peer.online" @click="manage('trustPhone', peer)">{{ t(peer.trust ? 'connect.editTrust' : 'connect.trustPhone') }}</UiButton>
+              <UiButton v-if="peer.kind === 'mobile' && !peer.trust" size="sm" variant="secondary" :disabled="busy || !peer.online" @click="manage('grant', peer)">{{ t(peer.grant && other?.peerId === peer.id ? 'connect.renew' : 'connect.grant') }}</UiButton>
+              <UiButton v-if="peer.trust || peer.grant || peer.accountId !== binding.account.id" size="sm" variant="secondary" :disabled="busy" @click="manage('unshare', peer)">{{ t(peer.trust ? 'connect.forgetPhone' : 'connect.unshare') }}</UiButton>
             </div>
           </section>
         </template>
-        <details v-if="(tab === 'devices' || tab === 'groups') && directory" :key="tab" class="sharing" @toggle="onSharingToggle">
+        <details v-if="tab === 'devices' && directory" :key="tab" class="sharing" @toggle="onSharingToggle">
           <summary><Users :size="16" aria-hidden="true" /><span class="grow">{{ t(tab === 'devices' ? 'connect.otherAccounts' : 'connect.join') }}</span><ChevronDown :size="16" aria-hidden="true" /></summary>
           <div class="stack row">
             <form v-if="tab === 'devices'" class="stack" @submit.prevent="newCode('host')">
@@ -323,7 +343,7 @@ onBeforeUnmount(() => { mounted = false; revision++; clearInterval(tick); clearT
             </div>
           </div>
         </div>
-        <ConnectGroups v-if="tab === 'groups' && directory?.connected" :key="binding.spaceId" :directory="directory" :revision="groupRefresh" @invite="(id, target) => newCode('group', id, target)" @refresh="refresh()" @error="report" />
+        <ConnectGroups v-if="tab === 'groups' && directory?.connected" :key="binding.spaceId" :entry="entry" :directory="directory" :revision="groupRefresh" :now="now" @refresh="refresh()" @error="report" />
         <ConnectVault v-if="tab === 'vault' && directory" :key="binding.spaceId" :binding="binding" :revision="settingsRefresh" />
         <ConnectPreferences v-if="tab === 'preferences'" :key="binding.spaceId" :space-id="binding.spaceId" :revision="settingsRefresh" />
         <ConnectModels v-if="showAccountModels && tab === 'models' && directory" :key="binding.spaceId" :directory="directory" :revision="settingsRefresh" @error="report" />
@@ -332,4 +352,8 @@ onBeforeUnmount(() => { mounted = false; revision++; clearInterval(tick); clearT
   </div>
 </template>
 
-<style src="./connect.css"></style>
+<style>
+@import './connect.css';
+@reference '../../../../tailwind.css';
+.wb-connect [data-request] { @apply scroll-my-4; }
+</style>

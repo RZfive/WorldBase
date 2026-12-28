@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ref, watchPostEffect } from 'vue'
+import { revealNotificationTarget, sidebarNotificationFocus } from './sidebar-notification-focus'
 import AskUserPanel, { type AskUserPanelRequest } from './AskUserPanel.vue'
 import PinnedTodoPanel from './PinnedTodoPanel.vue'
 import AuthPermissionPanel from './AuthPermissionPanel.vue'
@@ -11,7 +13,7 @@ const props = defineProps<{
   authCount?: number
   sudoRequest?: SudoPasswordRequestPayload | null
   sudoCount?: number
-  requests: AskUserPanelRequest[]
+  requests: (AskUserPanelRequest & { conversationId?: string })[]
   items: TodoItem[]
   isLoading: boolean
 }>()
@@ -34,12 +36,25 @@ const { expandedPanel, togglePanel } = createAttentionAccordion(() => {
   props.authRequest?.requestId, props.authRequest?.reviewStatus, props.sudoRequest?.requestId,
   props.requests.map(request => request.requestId), Boolean(props.items.length)
 ]))
+
+const attention = ref<HTMLElement>()
+watchPostEffect(cleanup => {
+  const target = sidebarNotificationFocus.value
+  if (target?.kind !== 'request' || !attention.value) return
+  const request = target.panel === 'auth' ? props.authRequest
+    : target.panel === 'sudo' ? props.sudoRequest : props.requests.find(q => q.requestId === target.id)
+  if (!request || request.requestId !== target.id || request.conversationId !== target.conversationId) return
+  if (target.panel === 'auth' && props.authRequest?.reviewStatus === 'reviewing') return
+  cleanup(revealNotificationTarget(target, attention.value, () => {
+    if (expandedPanel.value !== target.panel) togglePanel(target.panel)
+  }))
+})
 </script>
 
 <template>
   <!-- The controls stay mounted when switching details so a new approval
        or a manual review handoff never discards an unfinished answer. -->
-  <div v-if="authRequest || sudoRequest || requests.length || items.length" class="task-panel">
+  <div v-if="authRequest || sudoRequest || requests.length || items.length" ref="attention" tabindex="-1" class="task-panel">
     <AuthPermissionPanel
       v-if="authRequest"
       :request="authRequest"

@@ -42,8 +42,9 @@ String displayTime(int seconds, {bool date = false}) {
 }
 
 bool unexpired(GroupJson object) =>
-    (object['expiresAt'] as int? ?? 0) >
-    DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    object['expiresAt'] is int &&
+    (object['expiresAt'] as int) >
+        DateTime.now().millisecondsSinceEpoch ~/ 1000;
 const connectDesktopSettings = '左下角用户头像 → 用户设置';
 
 /// Use the current offset first, then the system region to distinguish
@@ -187,6 +188,32 @@ class ConnectClient {
         'args': args,
       });
 
+  /// Only a deliberate tap on an online, trusted computer opens a session.
+  /// Access flags, project scope and lifetime all come from the desktop.
+  Future<ConnectTarget> openTrustedSession(
+    ConnectAccount account,
+    GroupJson device,
+  ) async {
+    if (device['online'] != true || !ConnectTarget.trusted(account, device)) {
+      throw StateError('电脑离线或尚未信任这部手机。');
+    }
+    final trust = groupMap(device['trust']);
+    final grant = await call(
+      'openTrustedSession',
+      account.input({
+        'peerId': device['id'],
+        'safetyCode': device['safetyCode'],
+        'trustVersion': trust['version'],
+      }),
+    );
+    final updated = {...device, 'grant': grant};
+    if (grant['trustVersion'] != trust['version'] ||
+        !ConnectTarget.available(account, updated)) {
+      throw StateError('电脑授权已变化，请刷新主机列表。');
+    }
+    return ConnectTarget(account, updated);
+  }
+
   Future<GroupJson> task(ConnectTarget target, GroupJson request) =>
       call('task', {
         'spaceId': target.account.spaceId,
@@ -240,10 +267,51 @@ class ConnectAccount {
 /// A task page can never retarget itself after a refresh or account switch.
 /// This snapshot contains no bearer, project path or billing credential.
 class ConnectTarget {
+  static bool trusted(ConnectAccount account, GroupJson device) {
+    final trust = groupMap(device['trust']);
+    final project = trust['project'];
+    return device['kind'] == 'desktop' &&
+        device['accountId'] == account.id &&
+        device['id'] is String &&
+        (device['id'] as String).isNotEmpty &&
+        device['name'] is String &&
+        device['id'] != account.deviceId &&
+        device['safetyCode'] is String &&
+        RegExp(r'^[0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}$')
+            .hasMatch(device['safetyCode']) &&
+        trust['host'] == device['id'] &&
+        trust['phone'] == account.deviceId &&
+        trust['version'] is String &&
+        (trust['version'] as String).isNotEmpty &&
+        trust['control'] is bool &&
+        trust['shareTeam'] is bool &&
+        trust['shareRooms'] is bool &&
+        (trust['shareTeam'] != true || trust['control'] == true) &&
+        (project == null ||
+            (project is String &&
+                RegExp(r'^[a-f0-9]{64}$').hasMatch(project) &&
+                trust['shareTeam'] == false &&
+                trust['shareRooms'] == false));
+  }
+
   /// A directory may list a computer while its grant belongs to a different
   /// phone. Only show actions for the exact pair the user will operate.
   static bool available(ConnectAccount account, GroupJson device) {
     final grant = groupMap(device['grant']);
+    final trust = groupMap(device['trust']);
+    if (grant['trustVersion'] != null || trust.isNotEmpty) {
+      if (!trusted(account, device) ||
+          grant['trustVersion'] != trust['version'] ||
+          grant['control'] != trust['control'] ||
+          grant['shareTeam'] != trust['shareTeam'] ||
+          grant['shareRooms'] != trust['shareRooms'] ||
+          grant['project'] != trust['project'] ||
+          grant['expiresAt'] is! int ||
+          grant['expiresAt'] >
+              DateTime.now().millisecondsSinceEpoch ~/ 1000 + 930) {
+        return false;
+      }
+    }
     return device['kind'] == 'desktop' &&
         device['online'] == true &&
         grant['host'] == device['id'] &&
@@ -259,6 +327,7 @@ class ConnectTarget {
       name = device['name'] as String,
       safetyCode = device['safetyCode'] as String,
       version = groupMap(device['grant'])['version'] as String,
+      trustVersion = groupMap(device['grant'])['trustVersion'] as String?,
       control = groupMap(device['grant'])['control'] == true,
       shareTeam = groupMap(device['grant'])['shareTeam'] == true,
       shareRooms = groupMap(device['grant'])['shareRooms'] == true,
@@ -270,7 +339,8 @@ class ConnectTarget {
   }
   final ConnectAccount account;
   final String id, owner, name, safetyCode, version;
-  final String? project;
+  final String? project, trustVersion;
+  bool get isTrusted => trustVersion != null;
   final bool control, shareTeam, shareRooms;
   final int expiresAt;
   bool matches(GroupJson device) {
@@ -280,6 +350,7 @@ class ConnectTarget {
         device['accountId'] == owner &&
         device['safetyCode'] == safetyCode &&
         grant['version'] == version &&
+        grant['trustVersion'] == trustVersion &&
         grant['project'] == project &&
         (grant['control'] == true) == control &&
         (grant['shareTeam'] == true) == shareTeam &&

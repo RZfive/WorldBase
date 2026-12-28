@@ -31,6 +31,8 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
   ConnectIndex? _index;
   String? _filter;
   (String, String)? _guidance;
+  (String, String)? _opening;
+  int _openAttempt = 0;
   int _loadGeneration = 0;
   String? _error;
   bool _reading = true, _foreground = true;
@@ -79,6 +81,7 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
       _loadGeneration++;
       _versions.clear();
       setState(() {
+        _opening = null;
         _directories.clear();
         _errors.clear();
         _reading = false;
@@ -97,6 +100,7 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
     _timers.clear();
     setState(() {
       _error = null;
+      _opening = null;
       _reading = true;
     });
     try {
@@ -150,7 +154,9 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
             groupRows(result['devices']).any(
               (host) =>
                   host['id'] == _guidance?.$2 &&
-                  ConnectTarget.available(account, host),
+                  (ConnectTarget.available(account, host) ||
+                      (host['online'] == true &&
+                          ConnectTarget.trusted(account, host))),
             )) {
           _guidance = null;
         }
@@ -189,6 +195,8 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
   }
 
   Future<void> _open(Widget next, {ConnectAccount? account}) async {
+    _openAttempt++;
+    if (_opening != null) setState(() => _opening = null);
     final result = await Navigator.of(context).push(cupertinoRoute(next));
     if (!mounted) return;
     if (next is ConnectSignInPage && result is String) {
@@ -210,14 +218,62 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
   }
 
   Future<void> _host(ConnectAccount account, GroupJson row) async {
+    if (_opening != null || !_foreground) return;
     final key = (account.spaceId, row['id'] as String);
     final current = _directories[account.spaceId];
+    final available = ConnectTarget.available(account, row);
     if (current?['connected'] != true ||
-        !ConnectTarget.available(account, row)) {
+        row['online'] != true ||
+        (!available && !ConnectTarget.trusted(account, row))) {
       setState(() => _guidance = _guidance == key ? null : key);
       return;
     }
-    final target = ConnectTarget(account, row);
+    final ConnectTarget target;
+    if (available) {
+      target = ConnectTarget(account, row);
+    } else {
+      final generation = _loadGeneration;
+      final attempt = ++_openAttempt;
+      bool active() =>
+          mounted &&
+          _foreground &&
+          _loadGeneration == generation &&
+          attempt == _openAttempt &&
+          ModalRoute.of(context)?.isCurrent == true;
+      setState(() {
+        _opening = key;
+        _errors.remove(account.spaceId);
+      });
+      try {
+        target = await _client.openTrustedSession(account, row);
+        if (!active()) return;
+        // Directory updates can arrive while the lease request is in flight.
+        final latest = _directories[account.spaceId];
+        final host = groupRows(latest?['devices'])
+            .where((d) => d['id'] == target.id)
+            .firstOrNull;
+        if (latest?['connected'] != true ||
+            host == null ||
+            host['online'] != true ||
+            host['safetyCode'] != target.safetyCode ||
+            !ConnectTarget.trusted(account, host) ||
+            groupMap(host['trust'])['version'] != target.trustVersion ||
+            (unexpired(groupMap(host['grant'])) && !target.matches(host))) {
+          throw StateError('电脑状态已变化，请重新连接。');
+        }
+      } catch (error) {
+        if (!active()) return;
+        await _refresh(account);
+        if (active()) {
+          setState(() => _errors[account.spaceId] = connectError(error));
+        }
+        return;
+      } finally {
+        if (mounted && _opening == key && attempt == _openAttempt) {
+          setState(() => _opening = null);
+        }
+      }
+    }
     await _open(
       DesktopTasksPage(
         key: ValueKey((account.spaceId, target.id, target.version)),
@@ -242,7 +298,7 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
           children: [
             Text(
               online
-                  ? '在电脑上打开「$connectDesktopSettings」，找到「${account.deviceName}」。核对下方安全码后，选择权限并授权。'
+                  ? '在电脑上打开「$connectDesktopSettings」，找到「${account.deviceName}」。核对下方安全码后，可选择${host['accountId'] == account.id ? '「信任手机」或' : ''}「临时授权」。'
                   : '请在目标电脑上打开 WorldBase，进入「$connectDesktopSettings」检查账号与网络。电脑上线后会自动更新。',
               style: TextStyle(color: p.ink, fontSize: 13.5, height: 1.55),
             ),
@@ -313,29 +369,37 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
     final grant = groupMap(host['grant']);
     final online = connected && host['online'] == true;
     final usable = connected && ConnectTarget.available(account, host);
-    final status = !connected
+    final trusted = ConnectTarget.trusted(account, host);
+    final ready = usable || (online && trusted);
+    final scope = trusted ? groupMap(host['trust']) : grant;
+    final status = !connected || _opening == (account.spaceId, host['id'])
         ? '连接中'
         : !online
         ? '离线'
-        : !usable
+        : !ready
         ? '待授权'
-        : grant['control'] == true
+        : scope['control'] == true
         ? '可操作'
         : '仅查看';
     final owner = shared ? '共享自 ${suffix(host['accountId'])}' : '本人主机';
     final detail = [
       owner,
-      if (usable && grant['project'] != null) '单个项目',
-      if (usable) '${displayTime(grant['expiresAt'])} 到期',
-      if (online && !usable) '点此查看授权步骤',
+      if (trusted) '已信任',
+      if ((ready || trusted) && scope['project'] != null) '单个项目',
+      if (trusted && online && !usable) '轻点连接',
+      if (usable)
+        trusted
+            ? '本次连接至 ${displayTime(grant['expiresAt'])}'
+            : '${displayTime(grant['expiresAt'])} 到期',
+      if (online && !ready) '点此查看授权步骤',
     ].join(' · ');
     final p = DawnPalette.of(context);
     final tone = !online
         ? p.ink2
-        : !usable
+        : !ready
         ? (p.isDark ? const Color(0xfff6ba66) : const Color(0xff96540b))
         : (p.isDark ? const Color(0xff68d5b0) : const Color(0xff13795e));
-    final expanded = !usable && _guidance == (account.spaceId, host['id']);
+    final expanded = !ready && _guidance == (account.spaceId, host['id']);
     return Column(
       key: ValueKey((account.spaceId, host['id'])),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -370,7 +434,7 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
               ),
               const SizedBox(width: 4),
               Icon(
-                usable
+                ready
                     ? CupertinoIcons.chevron_right
                     : expanded
                     ? CupertinoIcons.chevron_up
@@ -406,6 +470,10 @@ class _DashboardState extends ConsumerState<ConnectDashboard>
                 selected: entry.key == _filter,
                 label: entry.value,
                 onTap: () => setState(() {
+                  if (_filter != entry.key) {
+                    _openAttempt++;
+                    _opening = null;
+                  }
                   _filter = entry.key;
                   _guidance = null;
                 }),

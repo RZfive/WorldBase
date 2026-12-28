@@ -1228,6 +1228,12 @@ export class RustHarnessClient {
     }
   }
 
+  /** Native correlation only. The web task projection replaces this id with a per-tab handle. */
+  chatTaskStream (sessionId: string, conversationId: string): string | undefined {
+    if (this.sessionToConversation.get(sessionId) !== conversationId || this.nativeGroups.has(sessionId)) return
+    return this.sessionToStream.get(sessionId)
+  }
+
   async steerSession (sessionId: string, text: string): Promise<boolean> {
     const streamId = this.sessionToStream.get(sessionId)
     if (!streamId || this.nativeGroups.has(sessionId) || this.stopRequested.has(sessionId) || !text.trim()) return false

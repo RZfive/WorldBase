@@ -5,6 +5,12 @@ import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConversationSidebar from '../layout/ConversationSidebar.vue'
+import SidebarNotifications from '../layout/SidebarNotifications.vue'
+import SidebarQuickSwitch from '../layout/SidebarQuickSwitch.vue'
+import type { GroupEntry, SidebarGroupAction } from '../layout/sidebar-groups'
+import type { ActivityFilter } from '../layout/conversation-activity'
+import { recordVisit } from '../layout/sidebar-views'
+import { consumeNotificationFocus, sidebarNotificationFocus } from '../layout/sidebar-notification-focus'
 import ConversationTitleMenu from '../layout/ConversationTitleMenu.vue'
 import { useConversationSidebarLayout } from '../layout/useConversationSidebarFolders'
 import ConversationActivityLabel from '../layout/ConversationActivityLabel.vue'
@@ -134,7 +140,22 @@ watch(() => [...sharedChatPanelState.streamingConversationIds], () => {
     if (!sharedChatPanelState.streamingConversationIds.has(id)) autoFocusedCodingDiff.delete(id)
   }
 })
+const parkingSidebarDraft = ref(false)
+let draftParking: Promise<boolean> | undefined
+let sidebarAction = 0
 const onlineGroupsOpen = ref(false)
+const groupEntry = ref<GroupEntry>()
+watch(onlineGroupsOpen, open => { if (!open) groupEntry.value = undefined })
+
+function onGroupAction (action: SidebarGroupAction, groupId?: string, itemId?: string) {
+  if (action === 'create-ai') {
+    emit('openSettings', 'group-chats', { createGroup: true })
+    return
+  }
+  if (action === 'open-online' && groupId) recordVisit('online:' + groupId)
+  groupEntry.value = { action, groupId, itemId }
+  onlineGroupsOpen.value = true
+}
 const groupSettingsOpen = ref(false)
 // The pencil on one's own card in an online group: the card, and the admins.
 // Its own dialog, not the LAN discovery one.
@@ -400,6 +421,12 @@ function loadGroupMembersCollapsed (): boolean {
 }
 
 const groupMembersCollapsed = ref(loadGroupMembersCollapsed())
+// Revealing a requested approval does not override the user's saved fold preference.
+const revealingGroupMembers = ref('')
+const membersFolded = computed(() => groupMembersCollapsed.value && !revealingGroupMembers.value)
+watch(selectedGroupId, group => {
+  if (revealingGroupMembers.value !== group) revealingGroupMembers.value = ''
+})
 // Hovering the member list is what reveals its fold toggle in the title row.
 const groupMembersHovered = ref(false)
 // Headcount for that toggle; same reckoning as the member list's own heading.
@@ -414,8 +441,9 @@ function toggleGroupMembers (): void {
     void closeWorkspace()
     groupMembersCollapsed.value = false
   } else {
-    groupMembersCollapsed.value = !groupMembersCollapsed.value
+    groupMembersCollapsed.value = !membersFolded.value
   }
+  revealingGroupMembers.value = ''
   try {
     window.localStorage.setItem(GROUP_MEMBERS_COLLAPSED_STORAGE_KEY, String(groupMembersCollapsed.value))
   } catch {
@@ -591,10 +619,10 @@ watch([desktopChatOpenRequest, conversationsLoaded, isUploadingFiles], async ([r
 
 // Saving a new agent can finish before the workspace change notification
 // refreshes the chat catalog. Keep the request until the agent is available.
-watch([() => props.agentOpenRequest, conversationsLoaded, availableAgents], ([agentId, loaded, agents]) => {
-  if (!agentId || !loaded || !agents.some(agent => agent.id === agentId)) return
+watch([() => props.agentOpenRequest, conversationsLoaded, availableAgents, isUploadingFiles], ([agentId, loaded, agents, uploading]) => {
+  if (!agentId || !loaded || uploading || !agents.some(agent => agent.id === agentId)) return
   emit('agentOpenRequestConsumed')
-  void openAgentWorkspaceConversation(agentId)
+  void runSidebarAction(() => openAgentWorkspaceConversation(agentId))
 }, { immediate: true })
 
 // Launchpad, canvas and file selections all start an editable draft. Never
@@ -1086,25 +1114,88 @@ const capsuleFlyoutSections = computed<CapsuleFlyoutSection[]>(() => {
 
 const hasCapsuleFlyoutRows = computed(() => capsuleFlyoutSections.value.some(section => section.rows.length > 0))
 
-function openSidebarRow (key: CapsuleFlyoutSection['key'], id: string): void {
-  const conversationId = key === 'agents' ? agentSidebarItems.value.find(item => item.id === id)?.conversationId
+// A new composer with unsent content has no history destination yet. Use the
+// same local draft parking as a desktop notification before leaving it. Never
+// serialize the draft text into the sidebar, an account or the public title.
+async function runSidebarAction (action: (request: number) => void | Promise<unknown>) {
+  const request = ++sidebarAction
+  const version = navigationVersion.value
+  const target = sidebarNotificationFocus.value
+  function blocked () {
+    if (!isUploadingFiles.value) return false
+    if (target) consumeNotificationFocus(target)
+    uploadFeedback.value = t('chatUi.sidebar.uploading')
+    return true
+  }
+  if (blocked()) return
+  try {
+    if (draftParking || (!currentConversationId.value && !goalMode.value &&
+      (inputText.value || pendingImages.value.length || pendingFiles.value.length))) {
+      if (!draftParking) {
+        parkingSidebarDraft.value = true
+        draftParking = preserveNotificationDraft().finally(() => {
+          parkingSidebarDraft.value = false
+          draftParking = undefined
+        })
+      }
+      if (!await draftParking || request !== sidebarAction || version !== navigationVersion.value || blocked()) {
+        if (target) consumeNotificationFocus(target)
+        return
+      }
+    }
+    await action(request)
+  } catch (error) {
+    if (target) consumeNotificationFocus(target)
+    if (request === sidebarAction) uploadFeedback.value = error instanceof Error ? error.message : t('chatUi.conversationLoadFailed')
+  }
+}
+
+function startSidebarConversation () {
+  void runSidebarAction(() => {
+    conversationSidebarRef.value?.showView('all')
+    newConversation()
+  })
+}
+
+function openSidebarRow (key: CapsuleFlyoutSection['key'], id: string, revealMembers = false): void {
+  const linkedChat = () => key === 'agents' ? agentSidebarItems.value.find(item => item.id === id)?.conversationId
     : key === 'groups' ? groupSidebarItems.value.find(item => item.id === id)?.conversationId
       : key === 'conversations' ? id : null
-  if (conversationId && conversationId === currentConversationId.value &&
-    (sharedChatPanelState.conversationResults.get(conversationId)?.unread ||
-      conversationSidebarItems.value.some(row => row.id === conversationId && row.unreadCount))) {
-    messageListRef.value?.scrollToBottom?.()
-  }
-  if (key === 'agents') void openAgentWorkspaceConversation(id)
-  else if (key === 'groups') void openGroupWorkspaceConversation(id)
-  else if (key === 'goals') {
-    const goal = longTermGoalSidebarItems.value.find(item => item.id === id)
-    const reportId = unreadBotReport(id)
-    if (reportId && !goal?.needsUserInput && !sharedChatPanelState.conversationResults.get('bot:' + id)?.unread) {
-      desktopChatOpenRequest.value = { kind: 'bot', id, reportId }
-    } else if (goal?.isActive && (goal.unreadCount || goal.needsUserInput)) botPanelRef.value?.showLatest()
-    else void openLongTermGoal(id)
-  } else void loadConversation(id)
+  const conversationId = linkedChat()
+  const locating = sidebarNotificationFocus.value
+  void runSidebarAction(async request => {
+    // Pin the clicked branch across a delayed draft save or catalog refresh.
+    if (conversationId && conversationId !== linkedChat()) {
+      if (sharedChatPanelState.conversations.value.some(row => row.id === conversationId)) await loadConversation(conversationId)
+      else if (locating) consumeNotificationFocus(locating)
+      return
+    }
+    if (!locating && conversationId && conversationId === currentConversationId.value &&
+        (sharedChatPanelState.conversationResults.get(conversationId)?.unread ||
+          sharedChatPanelState.streamingConversationIds.has(conversationId) ||
+          conversationSidebarItems.value.some(row => row.id === conversationId && row.unreadCount))) {
+      messageListRef.value?.scrollToBottom?.()
+    }
+    if (key === 'agents') await openAgentWorkspaceConversation(id)
+    else if (key === 'groups') {
+      await openGroupWorkspaceConversation(id)
+      if (request !== sidebarAction || !revealMembers || selectedGroupId.value !== id) return
+      const version = navigationVersion.value
+      if (workspaceVisible.value) await closeWorkspace()
+      if (request === sidebarAction && version === navigationVersion.value && selectedGroupId.value === id) {
+        revealingGroupMembers.value = id
+      }
+    } else if (key === 'goals') {
+      const goal = longTermGoalSidebarItems.value.find(item => item.id === id)
+      if (goal?.isActive && locating) return
+      const reportId = unreadBotReport(id)
+      if (reportId && !goal?.needsUserInput && !sharedChatPanelState.conversationResults.get('bot:' + id)?.unread) {
+        desktopChatOpenRequest.value = { kind: 'bot', id, reportId }
+      } else if (goal?.isActive && (goal.unreadCount || goal.needsUserInput || goal.isRunning || goal.isStreaming)) {
+        botPanelRef.value?.showLatest()
+      } else await openLongTermGoal(id)
+    } else await loadConversation(id)
+  })
 }
 
 // ── Sidebar grouping (time / project / folders) ────────────────────────────
@@ -1271,6 +1362,18 @@ async function handleOpenProjectCode (group: Extract<ConversationSidebarEntry, {
 
 // ── Folder-mode housekeeping: attach creation + AI organize ────────────────
 const conversationSidebarRef = ref<InstanceType<typeof ConversationSidebar> | null>(null)
+const compactSources = computed(() => ({
+  agentItems: agentSidebarItems.value, groupItems: groupSidebarItems.value,
+  longTermGoalItems: longTermGoalSidebarItems.value, conversationItems: conversationSidebarItems.value
+}))
+function openCompactFilter (value: ActivityFilter | null) {
+  conversationSidebarCollapsed.value = false
+  void nextTick(() => conversationSidebarRef.value?.applyActivity(value))
+}
+function openCompactSearch (query: string) {
+  conversationSidebarCollapsed.value = false
+  void nextTick(() => conversationSidebarRef.value?.applyInlineSearch(query))
+}
 
 async function handleNewConversationInFolder (folderId: string): Promise<void> {
   await startBlankConversation(conversationId => {
@@ -2636,8 +2739,10 @@ watch(
     >
       <Transition name="conv-morph">
         <ConversationSidebar
-          v-if="!conversationSidebarCollapsed"
+          v-show="!conversationSidebarCollapsed"
           key="conv-list"
+          :collapsed="conversationSidebarCollapsed"
+          :parking-draft="parkingSidebarDraft"
           ref="conversationSidebarRef"
           :agent-items="agentSidebarItems"
           :group-items="groupSidebarItems"
@@ -2651,14 +2756,16 @@ watch(
           :grouping-mode="sidebarGroupingMode"
           :adding-project-folder="addingProjectFolder"
           :show-online-groups="true"
-          @new-conversation="newConversation"
-          @new-long-term-goal="startLongTermGoalCreation"
+          @new-conversation="startSidebarConversation"
+          @new-long-term-goal="runSidebarAction(() => startLongTermGoalCreation())"
           @toggle-collapse="toggleConversationSidebar"
           @select-conversation="openSidebarRow('conversations', $event)"
           @open-agent="openSidebarRow('agents', $event)"
           @new-agent="emit('openSettings', 'agent-workspace', { createAgent: true })"
           @manage-agents="emit('openSettings', 'agent-workspace')"
-          @open-group="openSidebarRow('groups', $event)"
+          @open-group="(id, members) => openSidebarRow('groups', id, members)"
+          @group-action="onGroupAction"
+          @open-notification-settings="emit('openSettings', 'general-execution')"
           @open-online-groups="onlineGroupsOpen = true"
           @open-long-term-goal="openSidebarRow('goals', $event)"
           @delete-long-term-goal="deleteLongTermGoalById"
@@ -2668,17 +2775,19 @@ watch(
           @assign-conversation-project="handleAssignConversationProject"
           @update-project-group-name="setProjectGroupName"
           @edit-workspace="editWorkspace"
-          @new-conversation-in-project="handleNewConversationInProject"
-          @new-conversation-in-workspace="handleNewConversationInWorkspace"
+          @new-conversation-in-project="(id, rootPath) => runSidebarAction(() => handleNewConversationInProject(id, rootPath))"
+          @new-conversation-in-workspace="(rootPath, name) => runSidebarAction(() => handleNewConversationInWorkspace(rootPath, name))"
           @add-project-folder="handleAddProjectFolder"
           @open-project="handleOpenProject"
           @open-project-code="handleOpenProjectCode"
-          @new-conversation-in-folder="handleNewConversationInFolder"
+          @new-conversation-in-folder="id => runSidebarAction(() => handleNewConversationInFolder(id))"
           @organize-conversations="handleOrganizeConversations"
         />
 
 
-        <div v-else key="conv-capsule" class="conversation-sidebar-capsule-wrap">
+      </Transition>
+      <Transition name="conv-morph">
+        <div v-if="conversationSidebarCollapsed" key="conv-capsule" class="conversation-sidebar-capsule-wrap">
           <UiButtonGroup orientation="vertical" size="sm" class="conversation-sidebar-capsule" :aria-label="$t('chatUi.quickSwitch')">
             <UiButton variant="ghost" size="icon-sm"
               class="conversation-capsule-btn"
@@ -2689,6 +2798,12 @@ watch(
             >
               <SidebarIcon name="panel" :size="14" />
             </UiButton>
+            <SidebarQuickSwitch compact v-bind="compactSources" :labels="conversationSidebarRef?.searchLabels"
+              @choose="conversationSidebarRef?.chooseTarget($event)" @filter="openCompactSearch" />
+            <SidebarNotifications collapsed v-bind="compactSources" :selected-activity="conversationSidebarRef?.selectedActivity"
+              @select-conversation="openSidebarRow('conversations', $event)" @open-agent="openSidebarRow('agents', $event)"
+              @open-group="(id, members) => openSidebarRow('groups', id, members)" @open-long-term-goal="openSidebarRow('goals', $event)"
+              @open-settings="emit('openSettings', 'general-execution')" @filter="openCompactFilter" @group-action="onGroupAction" />
             <span class="conversation-capsule-av" aria-hidden="true">
               <SidebarIcon :name="collapsedCapsuleIcon" :size="12" />
               <span v-if="capsuleIndicator" :class="['capsule-indicator', capsuleIndicator]" />
@@ -2698,7 +2813,7 @@ watch(
               type="button"
               :title="$t('chatUi.newConversation')"
               :aria-label="$t('chatUi.newConversation')"
-              @click="newConversation"
+              @click="startSidebarConversation"
             >
               <SidebarIcon name="plus" :size="13" />
             </UiButton>
@@ -2785,7 +2900,7 @@ watch(
         :online-group-mode="isOnlineGroupConversation"
         :pending-approval-count="groupPendingApprovalCount"
         :group-member-count="groupMemberCount"
-        :group-members-collapsed="groupMembersCollapsed || workspaceVisible"
+        :group-members-collapsed="membersFolded || workspaceVisible"
         :group-members-hovered="groupMembersHovered"
         :group-settings-open="groupSettingsDrawerOpen"
         :coding-status="currentCodingStatus"
@@ -3055,7 +3170,7 @@ watch(
         v-if="groupMembersPanelVisible && currentGroupDefinition"
         :inert="!conversationReady"
         class="chat-panel-members"
-        :collapsed="groupMembersCollapsed"
+        :collapsed="membersFolded"
         :group="currentGroupDefinition"
         :agents="availableAgents"
         :local-workers="roomLocalWorkers"
@@ -3070,6 +3185,7 @@ watch(
         @approve-delegation="delegationId => decideOnlineDelegation(delegationId, true)"
         @reject-delegation="delegationId => decideOnlineDelegation(delegationId, false)"
         @decide-join="decideOnlineJoin"
+        @invite-group="id => onGroupAction('invite-lan', id)"
         @remove-agent="removeOnlineAgent"
         @local-group-updated="handleLocalGroupSettingsChanged"
         @local-agent-updated="agent => availableAgents = availableAgents.map(item => item.id === agent.id ? agent : item)"
@@ -3160,8 +3276,9 @@ watch(
       />
       <OnlineGroupsDialog
         :open="onlineGroupsOpen"
+        :entry="groupEntry"
         @close="onlineGroupsOpen = false"
-        @open-group="openOnlineGroupConversation"
+        @open-group="(id, warning, snapshot) => runSidebarAction(() => openOnlineGroupConversation(id, warning, snapshot))"
       />
     </div>
   </div>
@@ -3404,6 +3521,11 @@ watch(
   transform: translateY(-50%) translateX(0);
 }
 
+.conversation-sidebar-capsule-wrap:has([aria-expanded="true"]) .conversation-capsule-flyout {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
 .capsule-flyout-head {
   padding: 10px 13px 6px;
   @apply text-ui-caption font-bold;

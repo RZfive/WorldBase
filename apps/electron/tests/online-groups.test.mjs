@@ -924,6 +924,29 @@ test('the member list marks admins, tags CLI Agents, and counts join requests am
   assert.equal(state.memberBadge(byName('Mac A')), words.roleOwner)
 })
 
+test('LAN owners and admins can invite into this room without exposing the action to hosted or regular members', async t => {
+  const rendered = renderedFixture(t)
+  const decisions = []
+  for (const [role, self, hosted, allowed] of [
+    ['owner', 'worldbase-self', false, true],
+    ['admin', 'worldbase-b', false, true],
+    ['member', 'worldbase-c', false, false],
+    ['owner', 'worldbase-self', true, false]
+  ]) {
+    const group = rosterGroup({ accessRole: role, hosted })
+    rendered.mount(await shownMembersPanel(), {
+      group: onlineConversation(group, self), agents: [], onlineGroup: group, onlineIdentity: selfIdentity(self),
+      onInviteGroup: id => decisions.push(id)
+    })
+    await flush()
+    const panel = withClass(rendered.shown, 'group-members-panel').at(-1)
+    const actions = withClass(panel, 'group-invite-members')
+    assert.equal(actions.length, allowed ? 1 : 0)
+    actions[0]?.props.onClick()
+  }
+  assert.deepEqual(decisions, ['online_design', 'online_design'])
+})
+
 test('“添加 Agent” in the member list only opens the dialog for it, and not while something else is being done', async t => {
   const fixture = rendererFixture(t)
   const events = []

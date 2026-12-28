@@ -250,7 +250,7 @@ Object.assign(window, {
     openEmbeddedPage?.({ url: 'https://example.test/' });
     return Boolean(openEmbeddedPage);
   },
-  async __mountChatShell() {
+  async __mountChatShell(prepare?: () => void | Promise<void>) {
     const { default: App } = await import("../../src/App.vue");
     localStorage.setItem("chat-conversation-sidebar-collapsed", "false");
     businessApp.unmount();
@@ -262,6 +262,7 @@ Object.assign(window, {
         return chat ? { ...chat, messages: [{ role: 'user', content: chat.title + '的历史消息' }] } : null;
       },
     });
+    await prepare?.();
     createApp(App).use(i18n).mount("#app");
   },
 });

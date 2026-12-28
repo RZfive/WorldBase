@@ -217,9 +217,15 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
       final unconfirmed = _pendingTicket != null;
       _pendingTicket = null;
       _query = '';
+      final retry = widget.target?.isTrusted == true
+          ? '请返回主机列表重新连接。如果已取消信任，请在电脑上重新确认。'
+          : '请在电脑「$connectDesktopSettings」重新授权这部手机，再从主机列表打开电脑。';
+      if (widget.target?.isTrusted == true && reason == '电脑授权已到期。') {
+        reason = '本次连接已结束。';
+      }
       _message = widget.target == null
           ? '$reason请重新授权。'
-          : '$reason\n请在电脑「$connectDesktopSettings」重新授权这部手机，再从主机列表打开电脑。'
+          : '$reason\n$retry'
                 '${unconfirmed ? '\n请在电脑核实上次操作，避免重复执行。' : ''}';
     });
   }
@@ -324,15 +330,18 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
 
   Future<void> _confirmEnd() async {
     if (_changing || _reading) return;
+    final trusted = widget.target?.isTrusted == true;
     _timer?.cancel();
     final approved = await showCupertinoDialog<bool>(
       context: context,
       builder: (ctx) {
         _reviewContext = ctx;
         return CupertinoAlertDialog(
-          title: const Text('结束电脑授权？'),
+          title: Text(trusted ? '结束本次连接？' : '结束电脑授权？'),
           content: Text(
-            '$_contextLabel电脑上的任务会继续运行。再次查看需要在电脑${widget.target == null ? '上' : '「$connectDesktopSettings」'}重新授权。',
+            trusted
+                ? '$_contextLabel电脑上的任务会继续运行。这台电脑仍信任本手机，可从主机列表重新连接。'
+                : '$_contextLabel电脑上的任务会继续运行。再次查看需要在电脑${widget.target == null ? '上' : '「$connectDesktopSettings」'}重新授权。',
           ),
           actions: [
             CupertinoDialogAction(
@@ -342,7 +351,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
             CupertinoDialogAction(
               isDestructiveAction: true,
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('结束授权'),
+              child: Text(trusted ? '结束连接' : '结束授权'),
             ),
           ],
         );
@@ -765,9 +774,9 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
           : CupertinoButton(
               padding: EdgeInsets.zero,
               onPressed: _changing || _reading ? null : _confirmEnd,
-              child: const Text(
-                '结束授权',
-                style: TextStyle(color: iosRed, fontSize: 13),
+              child: Text(
+                widget.target?.isTrusted == true ? '结束连接' : '结束授权',
+                style: const TextStyle(color: iosRed, fontSize: 13),
               ),
             ),
     );

@@ -13,7 +13,19 @@ import ConversationSidebarFolder from './ConversationSidebarFolder.vue'
 import ConversationSidebarItemCard from './ConversationSidebarItemCard.vue'
 import SidebarIcon from './SidebarIcon.vue'
 import { activityFilter, activityFilters, countActivity, type ActivityFilter, type ConversationActivity } from './conversation-activity'
-import { isMacPlatform } from './online-group-discovery'
+import Popover from '../../ui/popover/Popover.vue'
+import PopoverContent from '../../ui/popover/PopoverContent.vue'
+import PopoverTrigger from '../../ui/popover/PopoverTrigger.vue'
+import { Check, Eye, EyeOff, Settings } from '@lucide/vue'
+import SidebarQuickSwitch from './SidebarQuickSwitch.vue'
+import SidebarNotifications from './SidebarNotifications.vue'
+import SidebarShortcutRow from './SidebarShortcutRow.vue'
+import SidebarGroups from './SidebarGroups.vue'
+import { useSidebarAccountGroups, type SidebarGroupAction } from './sidebar-groups'
+import {
+  botBucket, botBuckets, commonSections, loadSidebarPreferences, normalizeQuery, recordVisit, saveSidebarPreferences,
+  shortcuts, sidebarViews, type SidebarTarget, type SidebarView
+} from './sidebar-views'
 import {
   type AgentSidebarItem,
   type ConversationGroupingMode,
@@ -31,6 +43,8 @@ import {
 } from './useConversationSidebarGrouping'
 
 const props = defineProps<{
+  collapsed?: boolean
+  parkingDraft?: boolean
   agentItems: AgentSidebarItem[]
   groupItems: GroupSidebarItem[]
   longTermGoalItems: LongTermGoalSidebarItem[]
@@ -53,7 +67,9 @@ const emit = defineEmits<{
   (e: 'openAgent', agentId: string): void
   (e: 'newAgent'): void
   (e: 'manageAgents'): void
-  (e: 'openGroup', groupId: string): void
+  (e: 'openGroup', groupId: string, revealMembers?: boolean): void
+  (e: 'groupAction', action: SidebarGroupAction, groupId?: string, itemId?: string): void
+  (e: 'openNotificationSettings'): void
   (e: 'openOnlineGroups'): void
   (e: 'openLongTermGoal', goalId: string): void
   (e: 'newLongTermGoal'): void
@@ -94,7 +110,9 @@ function filterHint (key: ActivityFilter): string {
 
 const searchInputEl = ref<HTMLInputElement | null>(null)
 const listEl = ref<HTMLElement | null>(null)
-const searchShortcut = isMacPlatform(navigator.platform) ? '⌘K' : 'Ctrl+K'
+const inlineSearch = ref(false)
+const quickSwitch = ref<InstanceType<typeof SidebarQuickSwitch>>()
+const bell = ref<InstanceType<typeof SidebarNotifications>>()
 const searchAnnouncement = ref('')
 let currentResult: HTMLElement | null = null
 const renamingConversationId = ref<string | null>(null)
@@ -104,30 +122,25 @@ const projectGroupRenameInput = ref('')
 const projectGroupRenameInputs = ref<HTMLInputElement[]>([])
 const defaultFolderName = computed(() => t('launchpad.newFolder'))
 
-// ⌘K / Ctrl+K focuses the list search — the hint is rendered in the search
-// shell, so the shortcut must exist wherever the hint shows.
+// List search remains available for filtering in place inside the existing
+// grouping. Quick switch owns the shortcut unless this field is mounted.
 function onSearchShortcut (event: KeyboardEvent): void {
-  if (event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey) return
-  const searchInput = searchInputEl.value
-  if (!searchInput || searchInput.closest('[inert]') || !searchInput.checkVisibility({ visibilityProperty: true })) return
+  if (event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey || props.collapsed) return
   if (event.key === 'Escape' && contextMenuState.value) {
     event.preventDefault()
     closeConversationMenu()
     return
   }
-  if ((event.metaKey || event.ctrlKey) && (event.key === 'k' || event.key === 'K')) {
+  const field = searchInputEl.value
+  if (!field || field.closest('[inert]') || !field.checkVisibility({ visibilityProperty: true })) return
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !document.querySelector('[aria-modal="true"], [role="alertdialog"]')) {
     event.preventDefault()
-    void nextTick(focusSearch)
+    focusSearch()
   }
 }
 
-onMounted(() => {
-  window.addEventListener('keydown', onSearchShortcut)
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onSearchShortcut)
-})
+onMounted(() => window.addEventListener('keydown', onSearchShortcut))
+onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut))
 
 function focusSearch (): void {
   searchInputEl.value?.focus()
@@ -136,7 +149,7 @@ function focusSearch (): void {
 
 function clearSearch (): void {
   searchQuery.value = ''
-  focusSearch()
+  inlineSearch.value = false
 }
 
 function resetResult (): void {
@@ -145,15 +158,17 @@ function resetResult (): void {
   searchAnnouncement.value = ''
 }
 
-watch(searchQuery, resetResult)
 let unfilteredScrollTop = 0
-watch(selectedActivity, async (filter, previous) => {
+let lastHistoryScroll = 0
+watch([searchQuery, selectedActivity], async ([query, filter], [oldQuery, previous]) => {
   resetResult()
   if (!listEl.value) return
-  if (!previous) unfilteredScrollTop = listEl.value.scrollTop
+  if (!previous && !oldQuery) {
+    unfilteredScrollTop = listEl.value.clientHeight ? listEl.value.scrollTop : lastHistoryScroll
+  }
   await nextTick()
-  if (listEl.value && selectedActivity.value === filter) {
-    listEl.value.scrollTop = filter || searchQuery.value ? 0 : unfilteredScrollTop
+  if (listEl.value && selectedActivity.value === filter && searchQuery.value === query) {
+    listEl.value.scrollTop = filter || query ? 0 : unfilteredScrollTop
   }
 })
 
@@ -161,10 +176,10 @@ watch(selectedActivity, async (filter, previous) => {
 // cards share the same selection path as a click, including folder results.
 function handleSearchKeydown (event: KeyboardEvent): void {
   if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
-  if (event.key === 'Escape' && (searchQuery.value || selectedActivity.value)) {
+  if (event.key === 'Escape' && (inlineSearch.value || searchQuery.value || selectedActivity.value)) {
     event.preventDefault()
     event.stopPropagation()
-    if (searchQuery.value) clearSearch()
+    if (inlineSearch.value || searchQuery.value) clearSearch()
     else selectedActivity.value = null
     return
   }
@@ -232,12 +247,7 @@ watch(collapsedSections, () => {
   }
 })
 
-function normalizeSearchValue (value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim()
-}
+const normalizeSearchValue = normalizeQuery
 
 function filterItems<T extends ConversationActivity & { title: string; subtitle: string; searchText: string }> (items: T[]): T[] {
   const query = normalizeSearchValue(searchQuery.value)
@@ -301,6 +311,112 @@ const {
 )
 
 const isSearching = computed(() => hasSearchQuery.value || Boolean(selectedActivity.value))
+const view = ref<SidebarView>('all')
+const preferences = reactive(loadSidebarPreferences())
+const configuring = ref(false)
+const tabs = computed(() => sidebarViews.filter(key => !preferences.hidden.includes(key)))
+const hiddenView = computed(() => !tabs.value.includes(view.value))
+const secondary = ref<HTMLElement>()
+const positions = new Map<SidebarView, number>()
+const { items: onlineGroups } = useSidebarAccountGroups()
+const specialRows = computed(() => shortcuts(props, props.showOnlineGroups === false ? [] : onlineGroups.value))
+const pinnedShortcuts = computed(() => {
+  if (!preferences.shortcuts.length || isSearching.value) return []
+  const rows = new Map(specialRows.value.map(target => [target.key, target]))
+  return preferences.shortcuts.flatMap(key => {
+    const row = rows.get(key)
+    return row ? [row] : []
+  })
+})
+const agentRows = computed(() => specialRows.value.filter(row => row.kind === 'agent'))
+const botSections = computed(() => botBuckets.map(bucket => ({
+  bucket,
+  rows: specialRows.value.filter(row => row.kind === 'bot' && 'status' in row.item && botBucket(row.item) === bucket)
+})).filter(section => section.rows.length))
+const sources = computed(() => ({
+  agentItems: props.agentItems, groupItems: props.groupItems, longTermGoalItems: props.longTermGoalItems,
+  conversationItems: props.conversationItems
+}))
+watch(preferences, saveSidebarPreferences, { deep: true })
+watch(() => {
+  const goal = props.longTermGoalItems.find(item => item.isActive)
+  if (goal) return 'bot:' + goal.id
+  const agent = props.agentItems.find(item => item.isActive)
+  if (agent) return 'agent:' + agent.id
+  const group = props.groupItems.find(item => item.isActive)
+  if (group) return 'group:' + group.id
+  const chat = props.conversationItems.find(item => item.isActive)
+  return chat ? 'chat:' + chat.id : null
+}, key => { if (key) recordVisit(key) }, { immediate: true })
+
+function showView (next: SidebarView) {
+  configuring.value = false
+  if (view.value === next) return
+  // The history stays mounted while a secondary view is active. Its folder
+  // editor, scroll position, draft filter and drop state all remain intact.
+  if (view.value === 'all' && listEl.value && !isSearching.value) lastHistoryScroll = listEl.value.scrollTop
+  if (secondary.value && view.value !== 'all') positions.set(view.value, secondary.value.scrollTop)
+  view.value = next
+  closeConversationMenu()
+  void nextTick(() => {
+    if (secondary.value && view.value === next) secondary.value.scrollTop = positions.get(next) || 0
+  })
+}
+function toggleTab (key: SidebarView) {
+  if (key === 'all') return
+  if (preferences.hidden.includes(key)) preferences.hidden = preferences.hidden.filter(item => item !== key)
+  else preferences.hidden.push(key)
+}
+function toggleCommon (key: typeof commonSections[number]) {
+  if (preferences.sections.includes(key)) preferences.sections = preferences.sections.filter(item => item !== key)
+  else preferences.sections.push(key)
+}
+function toggleShortcut (key: string) {
+  if (preferences.shortcuts.includes(key)) preferences.shortcuts = preferences.shortcuts.filter(item => item !== key)
+  else {
+    preferences.shortcuts.push(key)
+    if (!preferences.sections.includes('pinned')) preferences.sections.push('pinned')
+    preferences.foldedPins = false
+  }
+}
+function chooseTarget (target: SidebarTarget) {
+  if (target.kind === 'chat') emit('selectConversation', target.item.id)
+  if (target.kind === 'agent') emit('openAgent', target.item.id)
+  if (target.kind === 'bot') emit('openLongTermGoal', target.item.id)
+  if (target.kind === 'group') emit('openGroup', target.item.id)
+  if (target.kind === 'online') groupAction('open-online', target.item.id)
+}
+function groupAction (action: SidebarGroupAction, groupId?: string, itemId?: string) {
+  if (action === 'open-online' && groupId) recordVisit('online:' + groupId)
+  emit('groupAction', action, groupId, itemId)
+}
+function removeShortcutHistory (target: SidebarTarget) {
+  if (target.kind === 'bot') emit('deleteLongTermGoal', target.item.id)
+  else if ('conversationId' in target.item && target.item.conversationId) emit('deleteConversation', target.item.conversationId)
+}
+function applyActivity (filter: ActivityFilter | null) {
+  showView('all')
+  selectedActivity.value = filter
+}
+function applyInlineSearch (query: string) {
+  showView('all')
+  inlineSearch.value = true
+  searchQuery.value = query
+  void nextTick(focusSearch)
+}
+function createChat () {
+  showView('all')
+  emit('newConversation')
+}
+watch(() => props.collapsed, collapsed => {
+  if (collapsed) {
+    configuring.value = false
+    closeConversationMenu()
+    quickSwitch.value?.dismiss()
+    bell.value?.close()
+  }
+})
+
 const AGENT_PREVIEW_LIMIT = 4
 const showAllAgents = ref(false)
 const agentsExpanded = computed(() => isSectionExpanded('agents', filteredAgentItems.value.length))
@@ -362,10 +478,61 @@ watch(() => props.groupingMode, (mode) => {
   if (mode && mode !== groupingMode.value) applyGroupingMode(mode)
 }, { immediate: true })
 
+// Split the existing leading pins for display. Never reorder or duplicate the
+// user's folders. In project mode a pinned conversation belongs to its project.
+const historySections = computed(() => {
+  const entries = groupedEntries.value
+  if (isSearching.value && !entries.length) return []
+  let boundary = 0
+  const showPins = preferences.sections.includes('pinned') && !isSearching.value
+  if (showPins) {
+    for (const entry of entries) {
+      if (entry.kind === 'group' || !(entry.kind === 'folder' ? entry.isPinned : entry.item.isPinned)) break
+      boundary++
+    }
+  }
+  const sections = [{
+    pinned: false, entries: boundary ? entries.slice(boundary) : entries,
+    expanded: isSectionExpanded('conversations', entries.length)
+  }]
+  if (showPins && (boundary || pinnedShortcuts.value.length)) {
+    sections.unshift({ pinned: true, entries: entries.slice(0, boundary), expanded: !preferences.foldedPins })
+  }
+  return sections
+})
+
+function searchLabels () {
+  const labels = new Map<string, string>()
+  for (const folder of conversationFolders.value) {
+    for (const id of folder.conversationIds) labels.set('chat:' + id, folder.name)
+  }
+  const names = new Map(props.projectItems?.map(item => [item.id, item.name]))
+  for (const chat of props.conversationItems) {
+    const key = 'chat:' + chat.id
+    const projectName = chat.projectId && (props.projectGroupNames?.['proj:' + chat.projectId] || names.get(chat.projectId))
+    const workspaceName = chat.workspaceRootPath && props.projectGroupNames?.['ws:' + chat.workspaceRootPath]
+    labels.set(key, [labels.get(key), projectName, workspaceName, chat.workspaceRootName, chat.workspaceRootPath].filter(Boolean).join(' '))
+  }
+  return labels
+}
+
+function switchTab (event: KeyboardEvent) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return
+  const options = tabs.value
+  const index = options.indexOf(view.value)
+  const next = event.key === 'ArrowRight' ? (index + 1) % options.length
+    : event.key === 'ArrowLeft' ? (index + options.length - 1) % options.length
+      : event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : -1
+  if (next < 0) return
+  event.preventDefault()
+  showView(options[next])
+  ;(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+}
+
 const groupingModes = computed(() => [
-  { key: 'time' as const, title: t('chatUi.groupingModeTime') },
-  { key: 'project' as const, title: t('chatUi.groupingModeProject') },
-  { key: 'folders' as const, title: t('chatUi.groupingModeFolders') }
+  { key: 'time' as const, title: t('chatUi.sidebar.time') },
+  { key: 'project' as const, title: t('chatUi.sidebar.project') },
+  { key: 'folders' as const, title: t('chatUi.sidebar.folders') }
 ])
 
 function requestGroupingMode (value: unknown): void {
@@ -517,15 +684,22 @@ function getFolderNames (): Array<{ id: string; name: string }> {
 }
 
 function revealGroup (groupId: string): void {
+  showView('all')
+  inlineSearch.value = false
   searchQuery.value = ''
   selectedActivity.value = null
   collapsedSections.conversations = false
   if (isGroupCollapsed(groupId)) toggleGroupCollapsed(groupId)
 }
 
+let catalogReady = props.conversationListLoaded
+watch(() => props.conversationListLoaded, loaded => { catalogReady = loaded }, { flush: 'post' })
 watch(() => props.conversationItems, async (items, previousItems) => {
+  if (!catalogReady || !props.conversationListLoaded || props.parkingDraft) return
   const active = items.find(item => item.isActive)
   if (!active || previousItems.some(item => item.id === active.id)) return
+  showView('all')
+  inlineSearch.value = false
 
   searchQuery.value = ''
   selectedActivity.value = null
@@ -545,6 +719,12 @@ watch(() => props.conversationItems, async (items, previousItems) => {
 })
 
 defineExpose({
+  applyActivity,
+  applyInlineSearch,
+  chooseTarget,
+  searchLabels,
+  showView,
+  selectedActivity,
   addNewConversationToFolder,
   addConversationToFolder,
   ensureFolder: (name: string) => ensureFolder(name)?.id ?? null,
@@ -609,17 +789,53 @@ function cancelRenameConversation () {
         >
           <SidebarIcon name="panel" :size="15" />
         </UiButton>
-        <h2 class="conv-toolbar-title">{{ $t('chatUi.conversations') }}</h2>
+        <Popover v-model:open="configuring">
+          <PopoverTrigger as-child>
+            <UiButton variant="ghost" size="sm" class="conv-toolbar-title" type="button"
+              :aria-label="$t('chatUi.sidebar.configure')" :title="$t('chatUi.sidebar.configure')">
+              {{ $t('chatUi.sidebar.title') }}
+              <SidebarIcon name="chevron" :size="13" />
+            </UiButton>
+          </PopoverTrigger>
+          <PopoverContent align="start" class="conv-customize" :aria-label="$t('chatUi.sidebar.configure')">
+            <h4>{{ $t('chatUi.sidebar.views') }}</h4>
+            <div v-for="option in sidebarViews" :key="option" class="conv-custom-view">
+              <UiButton type="button" size="row" variant="ghost" :aria-pressed="option === view" :data-open-view="option"
+                @click="showView(option)">
+                <SidebarIcon :name="option === 'all' ? 'bubble' : option === 'agents' ? 'robot' : option === 'groups' ? 'people' : 'target'" :size="16" />
+                {{ $t('chatUi.sidebar.' + option) }}
+                <Check v-if="option === view" :size="14" />
+              </UiButton>
+              <UiButton v-if="option !== 'all'" type="button" size="icon-sm" variant="ghost" :data-toggle-tab="option"
+                :aria-pressed="!preferences.hidden.includes(option)"
+                :aria-label="$t(preferences.hidden.includes(option) ? 'chatUi.sidebar.show' : 'chatUi.sidebar.hide', { label: $t('chatUi.sidebar.' + option) })"
+                @click="toggleTab(option)">
+                <component :is="preferences.hidden.includes(option) ? EyeOff : Eye" :size="15" />
+              </UiButton>
+            </div>
+            <h4>{{ $t('chatUi.sidebar.sections') }}</h4>
+            <UiButton v-for="key in commonSections" :key="key" class="common-toggle" type="button" size="row" variant="ghost"
+              :data-toggle-common="key" role="checkbox" :aria-checked="preferences.sections.includes(key)" @click="toggleCommon(key)">
+              <span><Check v-if="preferences.sections.includes(key)" :size="12" /></span>{{ $t('chatUi.sidebar.' + key) }}
+            </UiButton>
+          </PopoverContent>
+        </Popover>
+        <SidebarNotifications v-if="!collapsed" ref="bell" v-bind="sources" :selected-activity="selectedActivity"
+          @select-conversation="emit('selectConversation', $event)" @open-agent="emit('openAgent', $event)"
+          @open-group="(id, members) => emit('openGroup', id, members)" @open-long-term-goal="emit('openLongTermGoal', $event)"
+          @open-settings="emit('openNotificationSettings')" @group-action="groupAction" @filter="applyActivity" />
         <UiButton variant="default" size="sm"
           class="conv-new-btn"
           type="button"
-          @click="emit('newConversation')"
+          @click="createChat"
         >
           <SidebarIcon name="plus" :size="14" />
           {{ $t('chatUi.newConversation') }}
         </UiButton>
       </div>
-      <UiInput variant="search" as-child class="conv-search-shell">
+      <SidebarQuickSwitch v-if="!(inlineSearch && view === 'all') && !collapsed" ref="quickSwitch" v-bind="sources"
+        :show-online-groups="showOnlineGroups" :labels="searchLabels" @choose="chooseTarget" @filter="applyInlineSearch" />
+      <UiInput v-else-if="inlineSearch && view === 'all'" variant="search" as-child class="conv-search-shell">
         <input
           ref="searchInputEl"
           v-model="searchQuery"
@@ -634,7 +850,6 @@ function cancelRenameConversation () {
         >
         <template #trailing>
           <UiButton variant="ghost" size="icon-sm"
-            v-if="searchQuery"
             class="conv-search-clear"
             type="button"
             :title="$t('chatUi.clearSearch')"
@@ -643,10 +858,19 @@ function cancelRenameConversation () {
           >
             <SidebarIcon name="close" :size="10" />
           </UiButton>
-          <kbd v-else class="conv-search-kbd">{{ searchShortcut }}</kbd>
         </template>
       </UiInput>
-      <div v-if="visibleFilters.length" class="conv-activity-filters" role="group" :aria-label="activitySummary">
+      <div v-if="tabs.length > 1" class="conv-view-tabs" role="tablist" :aria-label="$t('chatUi.sidebar.views')" @keydown="switchTab">
+        <UiButton size="inline" variant="ghost" v-for="key in tabs" :key="key" role="tab" type="button" :data-view="key"
+          :aria-selected="view === key" :tabindex="view === key || (hiddenView && key === 'all') ? 0 : -1" @click="showView(key)">
+          {{ $t('chatUi.sidebar.' + key) }}
+        </UiButton>
+      </div>
+      <UiButton v-if="hiddenView" type="button" size="sm" variant="ghost" class="conv-view-back" @click="showView('all')">
+        <SidebarIcon name="chevronLeft" :size="14" />{{ $t('chatUi.sidebar.returnAll') }}
+        <span>{{ $t('chatUi.sidebar.' + view) }}</span>
+      </UiButton>
+      <div v-if="view === 'all' && (selectedActivity || inlineSearch) && visibleFilters.length" class="conv-activity-filters" role="group" :aria-label="activitySummary">
         <UiButton
           v-for="key in visibleFilters" :key="key"
           variant="ghost" size="xs" type="button"
@@ -663,8 +887,39 @@ function cancelRenameConversation () {
     </header>
     <span class="sr-only" role="status">{{ visibleFilters.length ? activitySummary : '' }}</span>
     <span class="sr-only" role="status">{{ searchAnnouncement }}</span>
-    <div ref="listEl" class="conv-list" :class="{ searching: isSearching }">
-      <section v-if="!isSearching || filteredAgentItems.length" class="conv-section conv-agents">
+    <div v-if="view !== 'all'" ref="secondary" class="conv-secondary" :data-current-view="view">
+      <SidebarGroups v-if="view === 'groups' && !collapsed" :group-items="groupItems" :show-online-groups="showOnlineGroups"
+        :pinned-ids="preferences.shortcuts" @pin="toggleShortcut" @open-group="emit('openGroup', $event)"
+        @group-action="groupAction" @delete-conversation="emit('deleteConversation', $event)" />
+      <template v-else-if="view === 'agents'">
+        <UiButton type="button" variant="secondary" size="sm" class="new-secondary new-agent" @click="emit('newAgent')">
+          <SidebarIcon name="plus" :size="15" />{{ $t('chatUi.sidebar.newAgent') }}
+        </UiButton>
+        <div class="secondary-heading">
+          <h3>{{ $t('chatUi.sidebar.myAgents') }}</h3>
+          <UiButton variant="ghost" size="icon-sm" class="conv-agent-manage" type="button"
+            :aria-label="$t('chatUi.sidebar.manage')" :title="$t('chatUi.sidebar.manage')" @click="emit('manageAgents')">
+            <Settings :size="16" />
+          </UiButton>
+        </div>
+        <SidebarShortcutRow v-for="row in agentRows" :key="row.key" :target="row" :pinned="preferences.shortcuts.includes(row.key)"
+          @choose="chooseTarget" @pin="toggleShortcut" @remove="removeShortcutHistory" />
+        <p v-if="!agentRows.length" class="conv-history-empty">{{ $t('chatUi.sidebar.emptyAgents') }}</p>
+      </template>
+      <template v-else-if="view === 'longTermGoals'">
+        <UiButton type="button" variant="secondary" size="sm" class="new-secondary new-bot" @click="emit('newLongTermGoal')">
+          <SidebarIcon name="plus" :size="15" />{{ $t('chatUi.sidebar.newBot') }}
+        </UiButton>
+        <section v-for="part in botSections" :key="part.bucket" :data-bot-bucket="part.bucket">
+          <h3 class="secondary-heading">{{ $t('chatUi.sidebar.' + part.bucket) }}</h3>
+          <SidebarShortcutRow v-for="row in part.rows" :key="row.key" :target="row" :pinned="preferences.shortcuts.includes(row.key)"
+            @choose="chooseTarget" @pin="toggleShortcut" @remove="removeShortcutHistory" />
+        </section>
+        <p v-if="!botSections.length" class="conv-history-empty">{{ $t('chatUi.sidebar.emptyBots') }}</p>
+      </template>
+    </div>
+    <div v-show="view === 'all'" ref="listEl" class="conv-list" :class="{ searching: isSearching }">
+      <section v-if="isSearching ? filteredAgentItems.length : preferences.sections.includes('agents')" class="conv-section conv-agents">
         <div class="conv-section-toggle-shell">
           <UiButton variant="ghost" size="row"
             class="conv-section-toggle conv-section-toggle-embedded"
@@ -744,7 +999,7 @@ function cancelRenameConversation () {
         </div>
       </section>
 
-      <section v-if="filteredGroupItems.length > 0 || (!isSearching && props.showOnlineGroups !== false)" class="conv-section">
+      <section v-if="isSearching ? filteredGroupItems.length : preferences.sections.includes('groups') && (groupItems.length || showOnlineGroups !== false)" class="conv-section">
         <div class="conv-section-toggle-shell">
           <UiButton variant="ghost" size="row"
             class="conv-section-toggle conv-section-toggle-embedded"
@@ -807,7 +1062,7 @@ function cancelRenameConversation () {
         </div>
       </section>
 
-      <section v-if="!isSearching || filteredLongTermGoalItems.length" class="conv-section">
+      <section v-if="isSearching ? filteredLongTermGoalItems.length : preferences.sections.includes('longTermGoals')" class="conv-section">
         <div class="conv-section-toggle-shell">
           <UiButton variant="ghost" size="row"
             class="conv-section-toggle conv-section-toggle-embedded"
@@ -869,22 +1124,24 @@ function cancelRenameConversation () {
         </div>
       </section>
 
-      <section v-if="!isSearching || groupedEntries.length > 0" class="conv-section conv-history">
+      <section v-for="part of historySections" :key="part.pinned ? 'pinned' : 'history'" class="conv-section conv-history"
+        :class="{ 'conv-pinned': part.pinned }">
         <div class="conv-section-toggle-shell conv-grouping-header">
           <UiButton variant="ghost" size="row"
             class="conv-section-toggle conv-section-toggle-embedded"
-            :class="{ collapsed: !isSectionExpanded('conversations', groupedEntries.length) }"
-            :aria-expanded="isSectionExpanded('conversations', groupedEntries.length)"
+            :class="{ collapsed: !part.expanded }"
+            :aria-expanded="part.expanded"
             :aria-disabled="isSearching"
             type="button"
-            @click="toggleSection('conversations')"
+            @click="part.pinned ? preferences.foldedPins = !preferences.foldedPins : toggleSection('conversations')"
           >
             <span class="conv-section-toggle-copy">
-              <SidebarIcon name="chevron" class="conv-section-caret conv-history-caret" :size="14" />
-              <span class="conv-section-title">{{ $t('chatUi.conversationHistory') }}</span>
+              <SidebarIcon v-if="part.pinned" name="pin" :size="16" />
+              <span class="conv-section-title">{{ $t(part.pinned ? 'chatUi.sidebar.pinned' : groupingMode === 'time' ? 'chatUi.sidebar.recent' : 'chatUi.conversationHistory') }}</span>
+              <SidebarIcon name="chevron" class="conv-section-caret conv-history-caret" :size="13" />
             </span>
           </UiButton>
-          <div v-if="!selectedActivity" class="conv-grouping-controls">
+          <div v-if="!part.pinned && !selectedActivity" class="conv-grouping-controls">
             <UiSelect :model-value="groupingMode" @update:model-value="requestGroupingMode">
               <UiSelectTrigger class="conv-mode-select" :aria-label="$t('chatUi.conversationGrouping')">
                 <UiSelectValue>{{ groupingModes.find(mode => mode.key === groupingMode)?.title }}</UiSelectValue>
@@ -930,8 +1187,8 @@ function cancelRenameConversation () {
         </div>
         <div
           class="conv-section-body"
-          :class="{ collapsed: !isSectionExpanded('conversations', groupedEntries.length) }"
-          :inert="!isSectionExpanded('conversations', groupedEntries.length)"
+          :class="{ collapsed: !part.expanded }"
+          :inert="!part.expanded"
         >
           <div
             :class="['conv-section-body-inner', 'conv-section-body-conversations', conversationSectionDropClass()]"
@@ -939,10 +1196,14 @@ function cancelRenameConversation () {
             @dragleave.self="onDragLeave"
             @drop.self="onConversationSectionDrop"
           >
-            <div v-if="props.conversationListLoaded && !groupedEntries.length" class="conv-history-empty">
+            <template v-if="part.pinned">
+              <SidebarShortcutRow v-for="row in pinnedShortcuts" :key="row.key" :target="row" pinned compact
+                @choose="chooseTarget" @pin="toggleShortcut" />
+            </template>
+            <div v-if="!part.pinned && props.conversationListLoaded && !groupedEntries.length" class="conv-history-empty">
               {{ $t('chatUi.noConversationRecords') }}
             </div>
-            <template v-for="entry in groupedEntries" :key="entry.kind === 'group' ? `group-${entry.groupId}` : entry.kind === 'folder' ? `folder-${entry.folder.id}` : entry.item.id">
+            <template v-for="entry in part.entries" :key="entry.kind === 'group' ? `group-${entry.groupId}` : entry.kind === 'folder' ? `folder-${entry.folder.id}` : entry.item.id">
               <ConversationSidebarItemCard
                 v-if="entry.kind === 'conversation'"
                 :item="entry.item"
@@ -1013,7 +1274,7 @@ function cancelRenameConversation () {
               <div v-else class="conv-group" :class="{ collapsed: entry.collapsed, 'has-active-conversation': entry.items.some(item => item.isActive) }">
                 <div
                   class="conv-group-head"
-                  :class="{ 'conv-group-head-project': entry.groupKind === 'project' || entry.groupKind === 'workspace' }"
+                  :class="{ 'conv-group-head-project': entry.groupKind === 'project' || entry.groupKind === 'workspace', 'conv-time-head': entry.groupKind === 'time' }"
                   role="button"
                   tabindex="0"
                   :aria-expanded="!entry.collapsed"
@@ -1218,6 +1479,8 @@ function cancelRenameConversation () {
 @reference '../../../../tailwind.css';
 
 .conv-sidebar {
+  --sidebar-primary:#414aeb;
+  --sidebar-highlight:var(--ui-accent-ink);
   --conv-folder-surface: color-mix(in srgb, var(--ui-field) 72%, transparent);
   --conv-folder-hover: var(--ui-field-hover);
   box-sizing: border-box;
@@ -1232,37 +1495,110 @@ function cancelRenameConversation () {
   flex-shrink: 0;
 }
 
+:global([data-theme="light"] .conv-sidebar) { --sidebar-highlight:#3845d9; }
+
 .conv-toolbar {
-  padding: 12px 12px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  border-bottom: 1px solid var(--app-border);
+  display:flex;
+  flex:none;
+  flex-direction:column;
+  gap:8px;
+  padding:10px 10px 0;
 }
-
 .conv-toolbar-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+  display:flex;
+  align-items:center;
+  gap:4px;
+  min-width:0;
+  min-height:31px;
 }
-
+.conv-toolbar :deep(button), .conv-toolbar :deep(input), .conv-customize {
+  -webkit-app-region:no-drag;
+}
 .conv-tool-btn {
   @apply size-7;
-  margin-left: -3px;
+  margin-left:-3px;
+  color:var(--ui-ink);
 }
-
 .conv-toolbar-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  margin: 0;
-  @apply text-ellipsis whitespace-nowrap text-ui-section font-semibold text-ui-ink;
+  margin-right:auto;
+  min-width:0;
+  gap:4px;
+  padding:0 2px;
+  color:var(--ui-ink);
+  font-size:15px;
+  font-weight:650;
 }
-
-.conv-new-btn {
-  @apply h-7 px-2.5 text-ui-caption font-semibold;
+.conv-new-btn[data-slot="button"] {
+  height:31px;
+  margin-left:2px;
+  padding:0 9px;
+  gap:4px;
+  border:0;
+  border-radius:9px;
+  background:var(--sidebar-primary);
+  color:white;
+  font-size:13px;
+  font-weight:600;
+  box-shadow:none;
 }
+.conv-new-btn[data-slot="button"]:hover { background:color-mix(in srgb,var(--sidebar-primary) 90%,black); }
+.conv-view-tabs {
+  display:flex;
+  margin-top:-5px;
+  border-bottom:1px solid var(--ui-stroke);
+}
+.conv-view-tabs button[data-slot="button"] {
+  position:relative;
+  background:transparent;
+  border:0;
+  flex:1;
+  padding:7px 0 10px;
+  color:var(--ui-muted);
+  font-size:13px;
+  font-weight:550;
+  cursor:pointer;
+}
+.conv-view-tabs button[data-slot="button"]:hover { color:var(--ui-ink); }
+.conv-view-tabs button[data-slot="button"][aria-selected="true"] { background:transparent; color:var(--sidebar-highlight); font-weight:650; }
+.conv-view-tabs button[aria-selected="true"]::after {
+  content:""; position:absolute; bottom:-1px; left:50%; transform:translateX(-50%);
+  width:31px; height:3px; border-radius:3px; background:currentColor;
+}
+.conv-view-back { justify-content:flex-start; }
+.conv-view-back span { margin-left:auto; font-weight:600; }
+:global(.conv-customize[data-slot="popover-content"]) { width:224px; max-height:var(--reka-popover-content-available-height); overflow-y:auto; padding:7px; background:var(--ui-floating); color:var(--ui-ink); }
+.conv-customize h4 { padding:6px 8px; font-weight:550; color:var(--ui-muted); font-size:12px; }
+.conv-customize h4:not(:first-child) { border-top:1px solid var(--ui-stroke); padding-top:10px; margin-top:5px; }
+.conv-custom-view { display:flex; align-items:center; gap:4px; }
+.conv-custom-view button:first-child, .common-toggle {
+  flex:1; min-width:0; width:100%; height:32px; display:flex; align-items:center;
+  justify-content:flex-start; gap:9px; font-size:13px; border-radius:var(--ui-radius-sm);
+}
+.conv-custom-view button[aria-pressed=true]:first-child { color:var(--ui-accent-ink); }
+.conv-custom-view button[aria-pressed=true]:first-child :last-child { margin-left:auto; }
+.common-toggle span {
+  display:grid; place-items:center; width:15px; height:15px; border-radius:4px;
+  border:1px solid var(--ui-check-border);
+}
+.common-toggle[aria-checked=true] span { background:var(--ui-primary); border-color:var(--ui-primary); color:white; }
+.conv-secondary {
+  -webkit-app-region:no-drag; min-height:0; flex:1; overflow-y:auto; overflow-x:hidden;
+  padding:13px 10px 20px; overscroll-behavior:contain;
+}
+.conv-secondary .new-secondary, .conv-secondary :deep(.start-room) {
+  width:100%; height:32px; display:flex; gap:6px; align-items:center; justify-content:center;
+  color:var(--sidebar-highlight); background:color-mix(in srgb, var(--sidebar-primary) 11%, transparent);
+  font-weight:600; font-size:13px;
+}
+.conv-secondary .new-secondary:hover,.conv-secondary :deep(.start-room:hover) {
+  background:color-mix(in srgb,var(--sidebar-primary) 17%,transparent);
+}
+.conv-secondary :deep(.start-room) { width:auto; }
+.secondary-heading {
+  display:flex; align-items:center; justify-content:space-between;
+  min-height:28px; margin:12px 1px 6px 5px; color:var(--ui-muted); font-size:12px; font-weight:600;
+}
+.conv-secondary .conv-history-empty { margin-top:16px; }
 
 .conv-search-shell[data-slot='search-field'] {
   height: 34px;
@@ -1279,7 +1615,7 @@ function cancelRenameConversation () {
   flex-wrap: wrap;
   align-items: center;
   gap: 2px;
-  margin: -4px -4px -5px;
+  margin: -3px -4px 0;
   -webkit-app-region: no-drag;
 }
 
@@ -1312,8 +1648,7 @@ function cancelRenameConversation () {
   cursor: default;
 }
 
-.conv-list.searching :is(.conv-section-caret-shell, .conv-section-caret-btn, .conv-history-caret),
-.conv-search-shell:focus-within .conv-search-kbd {
+.conv-list.searching :is(.conv-section-caret-shell, .conv-section-caret-btn, .conv-history-caret) {
   display: none;
 }
 
@@ -1321,16 +1656,6 @@ function cancelRenameConversation () {
   background: color-mix(in srgb, var(--app-accent-soft) 68%, var(--app-panel));
   outline: 1px solid color-mix(in srgb, var(--app-accent) 66%, transparent);
   outline-offset: -1px;
-}
-
-.conv-search-kbd {
-  flex-shrink: 0;
-  font-family: inherit;
-  @apply text-ui-caption text-(--app-text-faint);
-  border: 1px solid var(--app-border);
-  @apply rounded-[var(--ui-radius-xs)];
-  padding: 1px 4px;
-  line-height: 1.3;
 }
 
 .conv-search-clear {
@@ -1367,7 +1692,7 @@ function cancelRenameConversation () {
 
 .conv-section + .conv-section {
   padding-top: 8px;
-  border-top: 1px solid color-mix(in srgb, var(--app-border) 74%, transparent);
+  border-top: 1px solid var(--ui-stroke);
 }
 
 .conv-section-toggle {
@@ -1501,7 +1826,10 @@ function cancelRenameConversation () {
 
 .conv-mode-select[data-slot='select-trigger'] {
   width: auto;
-  @apply h-7 shrink-0 gap-1.5 rounded-[var(--ui-radius-sm)] px-2 py-0 text-ui-caption font-medium;
+  @apply h-7 shrink-0 gap-1.5 rounded-[var(--ui-radius-sm)] px-1 py-0 text-ui-caption font-medium;
+  background:transparent;
+  border:0;
+  box-shadow:none;
 }
 
 .conv-mode-select :deep(svg) {
@@ -1861,6 +2189,21 @@ function cancelRenameConversation () {
   }
 }
 
+.conv-grouping-header .conv-section-title { color:var(--ui-ink); font-size:13px; font-weight:620; }
+.conv-time-head .conv-group-caret { order:2; margin-left:auto; }
+.conv-time-head:not(:hover):not(:focus-visible) .conv-group-count,
+.conv-time-head:not(:hover):not(:focus-visible) .conv-group-caret,
+.conv-grouping-header:not(:hover):not(:focus-within) .conv-history-caret { opacity:0; }
+.conv-time-head + .conv-group-body { border-left:0; padding-left:0; margin-left:0; gap:2px; }
+.conv-time-head + .conv-group-body :deep(.conv-item), .conv-pinned :deep(.conversation-item-compact) {
+  min-height:35px;
+  border-radius:var(--ui-radius-control);
+}
+.conv-time-head + .conv-group-body :deep(.active::before) {
+  left:-3px; width:3px; background:var(--sidebar-highlight);
+}
+.conv-time-head + .conv-group-body :deep(.conv-item.active) { background:color-mix(in srgb,var(--sidebar-primary) 9%,transparent); }
+.conv-history :deep(.conv-item.active .history-icon) { color:var(--sidebar-highlight); }
 /* Section headers are labels with separate actions, not one large hover card. */
 .conv-section-toggle-shell:hover { background:transparent; }
 .conv-section-toggle[data-slot='button']:hover, .conv-section-toggle[data-slot='button']:active { background:transparent; color:var(--ui-ink); }

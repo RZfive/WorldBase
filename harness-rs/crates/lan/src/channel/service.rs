@@ -387,6 +387,15 @@ impl Channel {
         super::relay::proof(&r.identity, nonce, payload)
     }
 
+    /// The full mTLS pin, for native same-account phone consent only.
+    /// It is intentionally unavailable over channel dispatch / IPC.
+    pub fn connect_peer_fingerprint(&self, peer: &str) -> Option<String> {
+        if !self.connect {
+            return None;
+        }
+        self.running()?.pins.fingerprint_of(peer)
+    }
+
     pub async fn connect_account(&self, url: &str) -> anyhow::Result<()> {
         let _lock = self.lifecycle.lock().await;
         let r = self.running().ok_or_else(|| anyhow::anyhow!(NOT_STARTED))?;

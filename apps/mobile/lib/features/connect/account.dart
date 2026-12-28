@@ -11,12 +11,19 @@ import '../../core/workbench.dart';
 import '../chat/room_chat.dart';
 import 'controls.dart';
 import 'models.dart';
+import 'official_groups.dart';
 import 'preferences.dart';
 import 'vault.dart';
 
 class ConnectAccountPage extends ConsumerStatefulWidget {
-  const ConnectAccountPage(this.account, {this.initial, super.key});
+  const ConnectAccountPage(
+    this.account, {
+    this.initial,
+    this.groupsOnly = false,
+    super.key,
+  });
   final ConnectAccount account;
+  final bool groupsOnly;
   final GroupJson? initial;
   @override
   ConsumerState<ConnectAccountPage> createState() => _AccountState();
@@ -30,8 +37,7 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
   late GroupJson? _data = widget.initial;
   OnlineGroupIndex? _groups;
   final _drafts = <String, RoomDraft>{};
-  GroupJson? _code;
-  Timer? _updates, _expiry;
+  Timer? _updates;
   String? _error, _notice;
   final _claim = TextEditingController();
   bool _busy = false, _foreground = true, _needDirectory = false;
@@ -39,8 +45,38 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
   List<GroupJson> get _members => groupRows(_data?['members']);
   List<GroupJson> _roster(String groupId) =>
       _members.where((m) => m['groupId'] == groupId).toList();
-  bool _hasGroup(String groupId) =>
-      _roster(groupId).any((m) => m['peerId'] == account.deviceId);
+  GroupJson? _official(String groupId) =>
+      groupRows(_data?['officialGroups'])
+          .where((group) => group['groupId'] == groupId)
+          .firstOrNull;
+  bool _hasGroup(String groupId) => _data?['officialGroups'] != null
+      ? _official(groupId) != null
+      : _roster(groupId).any((m) => m['peerId'] == account.deviceId);
+  bool _owns(String id) {
+    if (_data?['officialGroups'] != null) {
+      return _official(id)?['role'] == 'owner';
+    }
+    return _roster(id).any((m) => m['owner'] == account.deviceId);
+  }
+
+  GroupJson get _quota => groupMap(_data?['groupQuota']);
+  bool get _full =>
+      _quota['limit'] is int &&
+      _quota['used'] is int &&
+      _quota['used'] >= _quota['limit'];
+
+  String _summary(String id) {
+    final official = _official(id);
+    final members = groupRows(official?['members']);
+    final count = official == null
+        ? _roster(id).map((m) => m['accountId']).toSet().length
+        : members.length;
+    final total = official == null
+        ? _roster(id).length
+        : members.fold<int>(0, (n, p) => n + groupRows(p['devices']).length);
+    return '${_owns(id) ? "群主" : "成员"} · $count 个账号 · $total 台设备';
+  }
+
   Future<GroupJson> _call(String op, [GroupJson values = const {}]) =>
       _client.call(op, account.input(values));
   Future<dynamic> _group(String action, List<dynamic> args) =>
@@ -73,7 +109,6 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
   void dispose() {
     _events.cancel();
     _updates?.cancel();
-    _expiry?.cancel();
     _claim.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -145,29 +180,6 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
     }
   }
 
-  void _newLink(String purpose, {String? groupId, String? audience}) {
-    unawaited(
-      _run(() async {
-        final result = await _call('link', {
-          'purpose': purpose,
-          'groupId': ?groupId,
-          'audience': ?audience,
-        });
-        if (!mounted) return;
-        _code = result;
-        _expiry?.cancel();
-        _expiry = Timer(
-          DateTime.fromMillisecondsSinceEpoch(
-            (result['expiresAt'] as int) * 1000,
-          ).difference(DateTime.now()),
-          () {
-            if (mounted) setState(() => _code = null);
-          },
-        );
-      }, reload: false),
-    );
-  }
-
   Future<void> _signOutWeb() async {
     final choice = await chooseConnectOption(
       context,
@@ -191,12 +203,15 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
         '${request['name']} · ${request['kind'] == 'mobile' ? '手机' : '电脑'}',
       if (request['accountName'] != null)
         '${request['accountName']} · ${request['accountId']}',
-      if (group != null) group.name,
+      if (purpose == 'group')
+        '申请加入 ${group?.name ?? request['groupName'] ?? request['groupId']}',
       '安全码 ${request['safetyCode']}',
       if (purpose == 'web')
         '仅在你本人正在官网登录且安全码一致时确认。浏览器将获得一小时的账号管理权限，可管理账号设置和其他设备，任务控制需由目标电脑另行授权。'
       else if (purpose == 'device')
         '这会让该设备登录你的账号。请先核对两端安全码。'
+      else if (purpose == 'group')
+        '此账号的设备可在群内通信，不会获得主机控制权。'
       else
         '请确认账号和设备安全码一致。',
     ].join('\n');
@@ -212,13 +227,16 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
         'approved': decision == 'yes',
         if (purpose == 'web') 'browser': true,
       });
-      if (_code?['id'] == request['id']) _code = null;
       _notice = decision == 'no'
           ? '已拒绝申请。'
           : purpose == 'web'
           ? '已确认网页登录，请返回官网。'
           : purpose == 'device'
           ? '已批准，请在对方设备上完成登录。'
+          : r['accountMembership'] == true
+          ? '已同意该账号加入群聊。'
+          : purpose == 'host'
+          ? '已确认共享，操作权限需由目标电脑另行授权。'
           : groupMap(r['delivery'])['invited'] == 1
           ? '已发送群邀请。'
           : '对方未收到邀请，请等设备上线后在群成员中重发。';
@@ -232,19 +250,24 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
       return;
     }
     await _run(() async {
-      await _call('claim', {'code': code});
+      final result = await _call('claim', {'code': code});
+      if (!mounted) return;
       _claim.clear();
-      _notice = '已申请。请向邀请人核对手机安全码 ${account.safetyCode}，等待批准。';
+      _notice = result['accountMembership'] == true
+          ? '已加入群聊。'
+          : '已申请。请向邀请人核对手机安全码 ${account.safetyCode}，等待批准。';
     });
   }
 
   Future<void> _device(GroupJson peer) async {
     final own = peer['accountId'] == account.id;
+    final trusted = ConnectTarget.trusted(account, peer);
+    final stop = trusted ? '取消信任' : '停止共享';
     final action = await chooseConnectOption(
       context,
       '${peer['name']} · ${peer['safetyCode']}',
       {
-        if (peer['grant'] != null || !own) 'unshare': '停止共享',
+        if (trusted || peer['grant'] != null || !own) 'unshare': stop,
         if (own) 'revoke': '解绑设备',
       },
     );
@@ -253,8 +276,12 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
     final approved = await connectConfirm(
       context,
       peer['name'],
-      revoke ? '这台设备会退出账号，失去远程权限，并解散它创建的账号群。' : '将结束这台主机对本手机的授权，已接收的任务继续运行。',
-      revoke ? '解绑' : '停止共享',
+      revoke
+          ? '这台设备会退出账号并失去远程权限。在线群和角色仍保留在账号中，重新登录可恢复群关系。聊天记录需另行同步。'
+          : trusted
+          ? '这台电脑将不再信任本手机，当前连接也会结束。电脑上的任务继续运行。再次连接需在电脑上确认。'
+          : '将结束这台主机对本手机的授权，已接收的任务继续运行。',
+      revoke ? '解绑' : stop,
       destructive: true,
     );
     if (approved && mounted) {
@@ -269,8 +296,8 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
       context,
       '退出 ${account.label}？',
       local
-          ? '仅删除手机上此账号的凭证和群记录。服务器端的设备仍然绑定，请在其他已登录设备上解绑。'
-          : '将解绑本手机、解散它创建的账号群，并删除本机此账号的群记录。若这是最后一台设备，请确认可用其他方式访问此账号。其他账号不受影响。',
+          ? '仅删除本机凭证和此账号的本地群记录。请在其他设备上解绑本机。在线群和角色仍保留在账号中，聊天记录需另行同步。'
+          : '将解绑本手机并删除此账号的本地群记录。重新登录可恢复在线群关系和角色，聊天记录需另行同步。请确认仍可访问此账号。其他账号不受影响。',
       local ? '仅清理本机' : '退出账号',
       destructive: true,
     );
@@ -285,19 +312,67 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
   }
 
   Future<void> _create() async {
+    if (_full || _busy) return;
     final name = await askConnectText(
       context,
-      '新建账号群',
+      '创建在线群',
       hint: '群名称',
-      submit: '创建',
+      maxLength: 80,
+      submit: '创建并邀请',
     );
     if (mounted && name != null && name.isNotEmpty) {
+      String? id;
       await _run(() async {
-        await _group('create', [
-          {'name': name},
-        ]);
+        final result = groupMap(
+          await _group('create', [
+            {'name': name},
+          ]),
+        );
+        id = result['id'] as String?;
+        if (result['refreshRequired'] == true) _notice = '群聊已创建，刷新后即可邀请成员。';
       });
+      if (mounted && id != null && _owns(id!)) {
+        await _invite(id!, name, created: true);
+      }
     }
+  }
+
+  Future<void> _invite(String id, String name, {bool created = false}) async {
+    await Navigator.of(context).push(
+      cupertinoRoute(
+        OfficialGroupInvites(
+          account: account,
+          groupId: id,
+          name: name,
+          created: created,
+        ),
+      ),
+    );
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) await _load();
+  }
+
+  Future<void> _join() async {
+    final code = await Navigator.of(context).push<String>(
+      CupertinoPageRoute(builder: (_) => JoinOfficialGroup(account)),
+    );
+    if (!mounted) return;
+    if (code == null) {
+      await _load();
+      return;
+    }
+    String? id;
+    await _run(() async {
+      final result = await _call('claim', {'code': code, 'purpose': 'group'});
+      if (result['pending'] == true) {
+        _notice = '已提交申请。群主同意后，群聊会自动出现在列表中。';
+      } else {
+        id = result['groupId'] as String?;
+        _notice = result['alreadyMember'] == true ? '你已在该群。' : '已加入群聊。';
+      }
+    });
+    if (!mounted || id == null) return;
+    final room = _groups?.room(id!);
+    if (room != null && _hasGroup(room.id)) await _openChat(room);
   }
 
   Future<void> _respond(GroupJson invitation) async {
@@ -323,7 +398,12 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
               () => OnlineGroupsController(spaceId: account.spaceId),
             ),
           ],
-          child: _AccountChat(account: account, room: room, draft: draft),
+          child: _AccountChat(
+            account: account,
+            room: room,
+            draft: draft,
+            onInvite: _owns(room.id) ? () => _invite(room.id, room.name) : null,
+          ),
         ),
       ),
     );
@@ -332,32 +412,58 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
 
   Future<void> _manageGroup(OnlineGroup room) async {
     final roster = _roster(room.id);
-    final owner = roster.any((m) => m['owner'] == account.deviceId);
-    final sender = roster.firstWhere((r) => r['peerId'] == account.deviceId);
+    final owner = _owns(room.id);
+    final official = _official(room.id);
+    final members = groupRows(official?['members']);
     final choices = <String, String>{
-      if (owner) 'link': '邀请指定账号',
-      for (final m in roster)
-        if (m['peerId'] != sender['peerId'])
-          m['peerId']:
-              '${m['accountName']} · ${m['name']} · ${m['safetyCode']}',
+      if (owner) 'link': '邀请成员',
+      if (official != null)
+        for (final m in members)
+          'person:${m['accountId']}':
+              '${m['accountName']} · ${suffix(m['accountId'])} · ${m['role'] == "owner" ? "群主" : "成员"} · ${groupRows(m['devices']).length} 台设备',
+      if (official == null)
+        for (final m in roster)
+          if (m['peerId'] != account.deviceId)
+            m['peerId']:
+                '${m['accountName']} · ${m['name']} · ${m['safetyCode']}',
       if (owner) 'delete': '解散群聊' else 'leave': '退出群聊',
     };
     final action = await chooseConnectOption(
       context,
-      '${room.name} · ${roster.map((m) => m['accountId']).toSet().length} 个账号，${roster.length} 台设备',
+      '${room.name} · ${_summary(room.id)}',
       choices,
     );
     if (!mounted || action == null) return;
     if (action == 'link') {
-      final id = await askConnectText(
+      await _invite(room.id, room.name);
+      return;
+    }
+    if (action.startsWith('person:')) {
+      final id = action.substring('person:'.length);
+      final person = members.firstWhere((m) => m['accountId'] == id);
+      final devices = groupRows(person['devices']);
+      final details = [
+        choices[action]!,
+        if (devices.isEmpty) '暂无已绑定设备',
+        for (final d in devices) "${d['name']} · ${d['safetyCode']}",
+      ].join('\n');
+      final canRemove = owner && person['role'] == 'member' && id != account.id;
+      final command = await chooseConnectOption(context, details, {
+        if (canRemove) 'remove': '移除成员',
+        'done': '完成',
+      });
+      if (!mounted || !canRemove || command != 'remove') return;
+      final confirmed = await connectConfirm(
         context,
-        '邀请指定账号',
-        hint: '对方的账号 ID',
-        maxLength: 36,
-        submit: '生成邀请码',
+        '移除成员？',
+        '${person['accountName']}（${suffix(id)}）的所有设备都将退出「${room.name}」。',
+        '移除',
+        destructive: true,
       );
-      if (mounted && id != null && id.isNotEmpty) {
-        _newLink('group', groupId: room.id, audience: id);
+      if (mounted && confirmed) {
+        await _run(() async {
+          await _call('removeMember', {'groupId': room.id, 'accountId': id});
+        });
       }
       return;
     }
@@ -365,7 +471,9 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
       final confirmed = await connectConfirm(
         context,
         '${choices[action]}？',
-        room.name,
+        action == 'delete'
+            ? '解散「${room.name}」后，所有成员将失去访问权限。'
+            : '当前账号的所有设备都将退出「${room.name}」。',
         choices[action]!,
         destructive: true,
       );
@@ -377,7 +485,7 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
       }
       return;
     }
-    if (!owner) return;
+    if (!owner || official != null) return;
     final command = await chooseConnectOption(context, choices[action]!, {
       if (!room.members.any((m) => m['peerId'] == action)) 'invite': '重发邀请',
       'removeMember': '移除此设备',
@@ -411,7 +519,10 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
     final data = _data;
     final devices = groupRows(data?['devices'])
         .where((d) => d['id'] != account.deviceId);
-    final requests = groupRows(data?['requests']).where(unexpired);
+    final requests = groupRows(data?['requests']).where(
+      (r) => unexpired(r) && (!widget.groupsOnly || r['purpose'] == 'group'),
+    );
+    final waiting = groupRows(data?['groupWaitlist']);
     final rooms =
         _groups?.groups.where((r) => _hasGroup(r.id)) ?? const <OnlineGroup>[];
     return PopScope(
@@ -431,42 +542,42 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
           () => setState(() => _error = _notice = null),
         ),
         child: ListView(
-          key: PageStorageKey(account.spaceId),
+          key: PageStorageKey((account.spaceId, widget.groupsOnly)),
           padding: const EdgeInsets.symmetric(vertical: 10),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           children: [
-            IosSection(
-              header: '账号与设备',
-              children: [
-                IosRow(
-                  icon: CupertinoIcons.person_crop_circle,
-                  iconColor: iosBlue,
-                  title: account.name,
-                  subtitle: '账号 ID · ${account.id}',
-                  trailing: const Icon(CupertinoIcons.doc_on_doc, size: 18),
-                  onTap: () async {
-                    await Clipboard.setData(ClipboardData(text: account.id));
-                    if (mounted) setState(() => _notice = '已复制账号 ID。');
-                  },
-                ),
-                IosRow(
-                  icon: CupertinoIcons.shield,
-                  iconColor: iosTeal,
-                  title: account.deviceName,
-                  subtitle: '本机安全码 ${account.safetyCode}',
-                  trailing: Text(data?['connected'] == true ? '在线' : '离线'),
-                ),
-                if ((data?['webSessions'] as int? ?? 0) > 0)
+            if (!widget.groupsOnly)
+              IosSection(
+                header: '账号与设备',
+                children: [
                   IosRow(
-                    icon: CupertinoIcons.globe,
+                    icon: CupertinoIcons.person_crop_circle,
                     iconColor: iosBlue,
-                    title: '退出所有网页',
-                    subtitle: '当前账号有 ${data?['webSessions']} 个官网登录会话',
-                    onTap: _busy ? null : _signOutWeb,
+                    title: account.name,
+                    subtitle: '账号 ID · ${account.id}',
+                    trailing: const Icon(CupertinoIcons.doc_on_doc, size: 18),
+                    onTap: () async {
+                      await Clipboard.setData(ClipboardData(text: account.id));
+                      if (mounted) setState(() => _notice = '已复制账号 ID。');
+                    },
                   ),
-              ],
-            ),
-            if (_code != null && unexpired(_code!)) ConnectCodeCard(_code!),
+                  IosRow(
+                    icon: CupertinoIcons.shield,
+                    iconColor: iosTeal,
+                    title: account.deviceName,
+                    subtitle: '本机安全码 ${account.safetyCode}',
+                    trailing: Text(data?['connected'] == true ? '在线' : '离线'),
+                  ),
+                  if ((data?['webSessions'] as int? ?? 0) > 0)
+                    IosRow(
+                      icon: CupertinoIcons.globe,
+                      iconColor: iosBlue,
+                      title: '退出所有网页',
+                      subtitle: '当前账号有 ${data?['webSessions']} 个官网登录会话',
+                      onTap: _busy ? null : _signOutWeb,
+                    ),
+                ],
+              ),
             if (requests.isNotEmpty)
               IosSection(
                 header: '待确认的请求',
@@ -475,33 +586,66 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
                     IosRow(
                       icon: CupertinoIcons.lock_shield,
                       iconColor: iosOrange,
-                      title: '${linkPurposes[r['purpose']]} · ${r['name']}',
+                      title: r['purpose'] == 'group'
+                          ? "${r['accountName']} 申请加入 ${r['groupName'] ?? r['groupId']}"
+                          : '${linkPurposes[r['purpose']]} · ${r['name']}',
                       subtitle: '请核对 ${r['safetyCode']}',
                       onTap: _busy ? null : () => _decide(r),
                     ),
                 ],
               ),
             if (data != null) ...[
+              if (!widget.groupsOnly)
+                IosSection(
+                  header: '接受主机共享',
+                  children: [
+                    ConnectField(
+                      _claim,
+                      '输入邀请码',
+                      scan: true,
+                      maxLength: 50,
+                      enabled: !_busy,
+                    ),
+                    CupertinoButton(
+                      onPressed: _busy ? null : _submitCode,
+                      child: const Text('使用当前账号提交申请'),
+                    ),
+                  ],
+                ),
               IosSection(
-                header: '接受群聊或主机共享',
+                header: _quota.isEmpty
+                    ? '官方在线群'
+                    : "官方在线群 · 已创建 ${_quota['used']} / ${_quota['limit']}",
+                footer: '仅自己创建的在线群占名额，加入别人的群、局域网群和本地 AI 群均不计。换机可恢复群关系和角色，历史消息需从保留记录的设备同步。',
                 children: [
-                  ConnectField(
-                    _claim,
-                    '输入邀请码',
-                    scan: true,
-                    maxLength: 50,
-                    enabled: !_busy,
+                  IosRow(
+                    icon: CupertinoIcons.add_circled,
+                    iconColor: iosIndigo,
+                    title: '创建在线群',
+                    subtitle: _full
+                        ? '已达建群上限。原有群会保留，仍可加入其他群。'
+                        : data['connected'] == true
+                        ? null
+                        : '连接成功后可用',
+                    onTap: _busy || _full || data['connected'] != true
+                        ? null
+                        : _create,
                   ),
-                  CupertinoButton(
-                    onPressed: _busy ? null : _submitCode,
-                    child: const Text('使用当前账号提交申请'),
+                  IosRow(
+                    icon: CupertinoIcons.qrcode_viewfinder,
+                    iconColor: iosBlue,
+                    title: '加入群聊',
+                    subtitle: '粘贴链接或扫描群二维码',
+                    onTap: _busy ? null : _join,
                   ),
-                ],
-              ),
-              IosSection(
-                header: '账号群聊',
-                footer: '群权限按设备生效。入群不会授予电脑操作或模型使用权限。',
-                children: [
+                  for (final group in waiting)
+                    IosRow(
+                      icon: CupertinoIcons.clock,
+                      iconColor: iosOrange,
+                      title:
+                          "${group['name'] == '' ? suffix(group['groupId']) : group['name']} · 本机等待空位",
+                      subtitle: '该群已达到 512 台设备上限，可解绑旧设备。',
+                    ),
                   for (final i in _groups?.inbox ?? const <GroupJson>[])
                     if (i['direction'] == 'incoming' &&
                         i['type'] == 'invitation' &&
@@ -520,7 +664,7 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
                       iconColor: iosTeal,
                       title: room.name,
                       subtitle:
-                          '${_roster(room.id).map((m) => m['accountId']).toSet().length} 个账号 · ${_roster(room.id).length} 台设备${_groups?.mentions.contains(room.id) == true ? ' · 有人提到你' : ''}',
+                          '${_summary(room.id)}${_groups?.mentions.contains(room.id) == true ? ' · 有人提到你' : ''}',
                       onTap: _busy ? null : () => _openChat(room),
                       trailing: IosIconButton(
                         icon: CupertinoIcons.ellipsis_circle,
@@ -528,16 +672,9 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
                         onPressed: _busy ? null : () => _manageGroup(room),
                       ),
                     ),
-                  IosRow(
-                    icon: CupertinoIcons.add_circled,
-                    iconColor: iosIndigo,
-                    title: '新建账号群',
-                    subtitle: data['connected'] == true ? null : '通道连接后可用',
-                    onTap: _busy || data['connected'] != true ? null : _create,
-                  ),
                 ],
               ),
-              if (devices.isNotEmpty)
+              if (!widget.groupsOnly && devices.isNotEmpty)
                 IosSection(
                   header: '设备授权',
                   children: [
@@ -551,68 +688,70 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
                             : CupertinoColors.systemGrey,
                         title: d['name'],
                         subtitle:
-                            '${d['accountId'] == account.id ? '本人设备' : '共享主机'} · ${d['safetyCode']}',
+                            '${d['accountId'] == account.id ? '本人设备' : '共享主机'} · ${ConnectTarget.trusted(account, d) ? '已信任 · ' : ''}${d['safetyCode']}',
                         trailing: const Icon(CupertinoIcons.ellipsis, size: 18),
                         onTap: _busy ? null : () => _device(d),
                       ),
                   ],
                 ),
-              IosSection(
-                header: '账号数据',
-                children: [
-                  IosRow(
-                    icon: CupertinoIcons.slider_horizontal_3,
-                    iconColor: iosTeal,
-                    title: '设置同步',
-                    subtitle: '界面主题和聊天字号',
-                    onTap: _busy
-                        ? null
-                        : () async {
-                            await Navigator.of(context).push(
-                              cupertinoRoute(ConnectPreferencesPage(account)),
-                            );
-                            if (mounted) await _load();
-                          },
-                  ),
-                  IosRow(
-                    icon: CupertinoIcons.lock_shield,
-                    iconColor: iosIndigo,
-                    title: '密钥同步',
-                    subtitle: '加密备份或导入自己的 API Key',
-                    onTap: _busy
-                        ? null
-                        : () async {
-                            await Navigator.of(
-                              context,
-                            ).push(cupertinoRoute(ConnectVaultPage(account)));
-                            if (mounted) await _load();
-                          },
-                  ),
-                  if (connectPlansEnabled)
+              if (!widget.groupsOnly)
+                IosSection(
+                  header: '账号数据',
+                  children: [
                     IosRow(
-                      icon: CupertinoIcons.cloud,
-                      iconColor: iosBlue,
-                      title: '模型与订阅',
-                      subtitle: '模型来源、Token 上限与主机范围',
+                      icon: CupertinoIcons.slider_horizontal_3,
+                      iconColor: iosTeal,
+                      title: '设置同步',
+                      subtitle: '界面主题和聊天字号',
                       onTap: _busy
                           ? null
                           : () async {
                               await Navigator.of(context).push(
-                                cupertinoRoute(
-                                  ConnectModelsPage(account, data),
-                                ),
+                                cupertinoRoute(ConnectPreferencesPage(account)),
                               );
                               if (mounted) await _load();
                             },
                     ),
-                ],
-              ),
+                    IosRow(
+                      icon: CupertinoIcons.lock_shield,
+                      iconColor: iosIndigo,
+                      title: '密钥同步',
+                      subtitle: '加密备份或导入自己的 API Key',
+                      onTap: _busy
+                          ? null
+                          : () async {
+                              await Navigator.of(
+                                context,
+                              ).push(cupertinoRoute(ConnectVaultPage(account)));
+                              if (mounted) await _load();
+                            },
+                    ),
+                    if (connectPlansEnabled)
+                      IosRow(
+                        icon: CupertinoIcons.cloud,
+                        iconColor: iosBlue,
+                        title: '模型与订阅',
+                        subtitle: '模型来源、Token 上限与主机范围',
+                        onTap: _busy
+                            ? null
+                            : () async {
+                                await Navigator.of(context).push(
+                                  cupertinoRoute(
+                                    ConnectModelsPage(account, data),
+                                  ),
+                                );
+                                if (mounted) await _load();
+                              },
+                      ),
+                  ],
+                ),
             ],
-            CupertinoButton(
-              onPressed: _busy ? null : () => _logout(),
-              child: const Text('退出此账号', style: TextStyle(color: iosRed)),
-            ),
-            if (data == null && _error != null)
+            if (!widget.groupsOnly)
+              CupertinoButton(
+                onPressed: _busy ? null : () => _logout(),
+                child: const Text('退出此账号', style: TextStyle(color: iosRed)),
+              ),
+            if (!widget.groupsOnly && data == null && _error != null)
               CupertinoButton(
                 onPressed: _busy ? null : () => _logout(local: true),
                 child: const Text('仅清理本机'),
@@ -631,17 +770,25 @@ class _AccountChat extends ConsumerWidget {
     required this.account,
     required this.room,
     required this.draft,
+    this.onInvite,
   });
   final ConnectAccount account;
   final OnlineGroup room;
   final RoomDraft draft;
+  final VoidCallback? onInvite;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final value = ref.watch(onlineGroupsProvider);
     return IosScreen(
       child: Column(
         children: [
-          ConnectText(account.label),
+          Row(
+            children: [
+              Expanded(child: ConnectText(account.label)),
+              if (onInvite != null && value.value?.room(room.id) != null)
+                CupertinoButton(onPressed: onInvite, child: const Text('邀请成员')),
+            ],
+          ),
           Expanded(
             child: value.isLoading && !value.hasValue
                 ? const Center(child: CupertinoActivityIndicator())

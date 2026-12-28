@@ -15,8 +15,8 @@ export function isTrustedConnectFrame (event: IpcMainInvokeEvent, owner?: Browse
 // endpoint is exposed. Positive decisions use fresh identities from the host.
 const allowed = new Set<ConnectOp>([
   'accounts', 'register', 'login', 'pair', 'finish', 'cancel', 'directory',
-  'link', 'claim', 'decide', 'invite', 'groups', 'removeMember', 'projects',
-  'grant', 'unshare', 'revoke', 'models', 'vault', 'saveProfile', 'logout', 'signOutWeb', 'webControl',
+  'link', 'claim', 'decide', 'invite', 'groups', 'removeMember', 'revokeGroupLink', 'projects',
+  'grant', 'trustPhone', 'unshare', 'revoke', 'models', 'vault', 'saveProfile', 'logout', 'signOutWeb', 'webControl',
   'preferences', 'savePreferences'
 ])
 function printable (name: string): string {
@@ -43,7 +43,7 @@ export function connectHandler (call: Call, t: Translate, vault?: VaultStore) {
     }
     const groupAction = op === 'groups' && typeof req.action === 'string' ? req.action.trim() : ''
     const destructive = ['leave', 'delete'].includes(groupAction)
-    if (op !== 'grant' && op !== 'revoke' && op !== 'logout' && op !== 'signOutWeb' && op !== 'webControl' && op !== 'removeMember' &&
+    if (op !== 'grant' && op !== 'trustPhone' && op !== 'revoke' && op !== 'logout' && op !== 'signOutWeb' && op !== 'webControl' && op !== 'removeMember' &&
         op !== 'decide' && op !== 'vault' && !destructive) return call(req)
     if (asking || !spaceId || typeof spaceId !== 'string') return invalid()
     asking = true
@@ -73,12 +73,25 @@ export function connectHandler (call: Call, t: Translate, vault?: VaultStore) {
       if (op === 'webControl') {
         const item = table.webControls?.find(item => item.id === req.requestId && item.safetyCode === safetyCode)
         if (!item || typeof req.approved !== 'boolean' || table.device.kind !== 'desktop') return invalid()
+        let conversations = false
         if (req.approved) {
           if (item.approved || !table.connected || item.expiresAt * 1000 <= Date.now()) return invalid()
-          await confirm(t('connect.controlTitle', { code: item.safetyCode }), t(item.renewable ? 'connect.controlDetails' : 'connect.controlFixed'), t('connect.allowControl'))
+          const message = t('connect.controlTitle', { code: item.safetyCode })
+          if (item.renewable) {
+            const choice = await show({
+              type: 'warning', defaultId: 0, cancelId: 0, noLink: true, message,
+              detail: t('connect.controlDetails'),
+              buttons: [t('common.cancel'), t('connect.allowConversations'), t('connect.allowTasksOnly')]
+            })
+            if (![1, 2].includes(choice.response) || !trusted()) throw new Error(t('connect.cancelled'))
+            // The renderer cannot choose text access on the user's behalf.
+            conversations = choice.response === 1
+          } else {
+            await confirm(message, t('connect.controlFixed'), t('connect.allowControl'))
+          }
           if (item.expiresAt * 1000 <= Date.now()) return invalid()
         }
-        return call({ op, spaceId, requestId: item.id, safetyCode: item.safetyCode, approved: req.approved })
+        return call({ op, spaceId, requestId: item.id, safetyCode: item.safetyCode, approved: req.approved, ...(conversations ? { conversations: true } : {}) })
       }
       if (op === 'decide') {
         const item = table.requests.find(r => r.id === linkId && r.safetyCode === safetyCode)
@@ -86,12 +99,36 @@ export function connectHandler (call: Call, t: Translate, vault?: VaultStore) {
         const browser = item.kind === 'browser'
         if (browser !== (item.purpose === 'web')) return invalid()
         if (!req.approved) return call({ op, spaceId, safetyCode, linkId, approved: false, browser })
+        if (item.purpose === 'group' && table.officialGroups) {
+          const group = table.officialGroups.find(room => room.groupId === item.groupId && room.role === 'owner')
+          if (!group || !item.accountId || item.accountId === table.account.id) return invalid()
+          await confirm(t('connect.approveGroupRequest', { group: printable(group.name) }),
+            [printable(item.accountName || item.name), item.accountId, item.safetyCode, t('connect.inviteHint')].join('\n'),
+            t('connect.approve'))
+          return call({ op, spaceId, safetyCode, linkId, approved: true })
+        }
         const details = [printable(item.name), item.accountId, item.groupId, t(browser ? 'connect.webDetail' : 'connect.compare')].filter(Boolean).join('\n')
         await confirm(t('connect.approveRequest', { code: item.safetyCode }), details, t('connect.' + item.purpose))
         return call({ op, spaceId, safetyCode, linkId, approved: true, ...(browser ? { browser } : {}) })
       }
       if (destructive || op === 'removeMember') {
         const groupId = destructive && Array.isArray(req.args) ? req.args[0] : req.groupId
+        if (table.officialGroups) {
+          const group = table.officialGroups.find(room => room.groupId === groupId)
+          if (!group) return invalid()
+          if (destructive) {
+            if ((group.role === 'owner') !== (groupAction === 'delete')) return invalid()
+            const action = t('connect.' + groupAction)
+            await confirm(action, [printable(group.name), group.groupId, t(groupAction === 'delete' ? 'connect.disbandGroup' : 'connect.leaveGroup')].join('\n'), action)
+            return call({ op: 'groups', spaceId, action: groupAction, args: [group.groupId] })
+          }
+          const member = group.members.find(person => person.accountId === req.accountId)
+          if (group.role !== 'owner' || !member || member.role === 'owner' || member.accountId === table.account.id) return invalid()
+          const action = t('connect.removeMember')
+          await confirm(action, [printable(group.name), printable(member.accountName), member.accountId, t('connect.removeAccount')].join('\n'), action)
+          return call({ op, spaceId, groupId: group.groupId, accountId: member.accountId })
+        }
+        if (req.accountId !== undefined) return invalid()
         const id = destructive ? table.device.id : peerId
         const member = table.members.find(m => m.peerId === id && m.groupId === groupId)
         if (!member) return invalid()
@@ -107,7 +144,10 @@ export function connectHandler (call: Call, t: Translate, vault?: VaultStore) {
         await confirm(t('connect.revoke'), title + '\n\n' + t('connect.revokeWarning'), t('connect.revoke'))
         return call({ op, spaceId, peerId })
       }
-      if (peer.kind !== 'mobile' || !peer.online || peer.safetyCode !== safetyCode ||
+      if (op !== 'grant' && op !== 'trustPhone') return invalid()
+      const persistent = op === 'trustPhone'
+      if (persistent && (peer.accountId !== table.account.id || table.device.accountId !== table.account.id)) return invalid()
+      if (table.device.kind !== 'desktop' || peer.kind !== 'mobile' || !peer.online || peer.safetyCode !== safetyCode ||
           !/^[0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}$/.test(peer.safetyCode)) return invalid()
       const scoped = project != null
       const target = scoped
@@ -118,14 +158,14 @@ export function connectHandler (call: Call, t: Translate, vault?: VaultStore) {
       if (!scoped) buttons.push(t('onlineGroups.teamControl'))
       const { response, checkboxChecked } = await show({
         type: 'question', defaultId: 0, cancelId: 0, noLink: true,
-        message: t('onlineGroups.shareTasksTitle', { code: peer.safetyCode }),
+        message: t(persistent ? 'connect.trustTitle' : 'onlineGroups.shareTasksTitle', { code: peer.safetyCode }),
         detail: [title, target ? t('connect.scope', { title: printable(target.title) }) : t('connect.allTasks'),
-          t('connect.grantDetail'), ...(!scoped ? [t('onlineGroups.teamControlDetail')] : [])].join('\n\n'),
+          t(persistent ? 'connect.trustDetail' : 'connect.grantDetail'), ...(!scoped ? [t('onlineGroups.teamControlDetail')] : [])].join('\n\n'),
         ...(!scoped ? { checkboxLabel: t('onlineGroups.shareLocalRooms'), checkboxChecked: false } : {}),
         buttons
       })
       if (!trusted() || ![1, 2, 3].includes(response) || response >= buttons.length) throw new Error(t('connect.cancelled'))
-      return call({ op: 'grant', peerId, safetyCode, spaceId, project: target?.project ?? null,
+      return call({ op, peerId, safetyCode, spaceId, project: target?.project ?? null,
         control: response >= 2, shareTeam: !scoped && response === 3, shareRooms: !scoped && checkboxChecked === true })
     } finally {
       asking = false

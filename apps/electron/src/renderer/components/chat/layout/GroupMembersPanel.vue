@@ -2,7 +2,9 @@
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiButton from '../../ui/button/Button.vue'
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { UserPlus } from '@lucide/vue'
+import { computed, onBeforeUnmount, reactive, ref, watch, watchPostEffect } from 'vue'
+import { revealNotificationTarget, sidebarNotificationFocus } from './sidebar-notification-focus'
 import { useI18n } from 'vue-i18n'
 import type { RoomLocalWorker } from '../../../../shared/local-agent-types'
 import { roomLocalWorkerName } from '../../../../shared/local-agent-types'
@@ -55,6 +57,7 @@ const emit = defineEmits<{
   (e: 'online-group-updated'): void
   (e: 'auth-mode-change', value: AIExecutionAuthMode): void
   (e: 'decide-join', requestId: string, approved: boolean): void
+  (e: 'invite-group', groupId: string): void
   /**
    * “添加 Agent” was pressed and the dialog for it is opening. Whether a
    * command-line platform is installed changes while the app runs, so that is
@@ -96,6 +99,10 @@ const isOnline = computed(() => Boolean(props.group.online))
 const editing = ref<{ onlineMember?: OnlineGroupMember; agent?: AgentDefinition; worker?: RoomLocalWorker } | null>(null)
 watch(() => props.group.id, () => { editing.value = null })
 const selfPeerId = computed(() => props.group.online?.selfPeerId || props.onlineIdentity?.instanceId || '')
+const canInvite = computed(() => {
+  const group = props.onlineGroup
+  return group && !group.hosted && (group.ownerPeerId === selfPeerId.value || group.accessRole === 'admin')
+})
 
 const humanSections = computed(() => {
   const group = props.onlineGroup
@@ -141,6 +148,14 @@ const approvalCount = computed(() => (
 const onlineUserIds = computed(() => new Set(props.onlineUserIds || []))
 
 const rootEl = ref<HTMLElement | null>(null)
+watchPostEffect(cleanup => {
+  const target = sidebarNotificationFocus.value
+  if (target?.kind !== 'delegation' || props.collapsed || props.onlineGroup?.id !== target.groupId ||
+      !props.pendingApprovals?.some(row => row.id === target.id)) return
+  const rows = rootEl.value?.querySelectorAll<HTMLElement>('[data-notification-delegation]')
+  const row = Array.from(rows || []).find(el => el.dataset.notificationDelegation === target.id)
+  cleanup(revealNotificationTarget(target, row))
+})
 /**
  * Width the sheet is held at while the panel folds or unfolds. At rest it is
  * null and the sheet simply follows the panel, so a narrow window squeezes the
@@ -277,6 +292,12 @@ function openAgentPicker (): void {
                 {{ approvalCount }}
               </span>
             </h4>
+            <UiButton v-if="onlineGroup && canInvite" variant="ghost" size="icon-xs"
+              class="group-invite-members" type="button" :disabled="busy"
+              :title="$t('onlineGroups.inviteMembers')" :aria-label="$t('onlineGroups.inviteMembers')"
+              @click="emit('invite-group', onlineGroup.id)">
+              <UserPlus aria-hidden="true" class="size-4" />
+            </UiButton>
             <UiButton variant="ghost" size="row"
               v-if="onlineGroup && !onlineGroup.hosted"
               class="group-add-agent-toggle"
@@ -415,7 +436,7 @@ function openAgentPicker (): void {
             </h4>
             <span class="group-section-count">{{ approvalCount }}</span>
           </div>
-          <article v-for="delegation in pendingApprovals" :key="delegation.id" class="group-approval-item">
+          <article v-for="delegation in pendingApprovals" :key="delegation.id" :data-notification-delegation="delegation.id" tabindex="-1" class="group-approval-item">
             <div class="group-approval-route">
               <span>{{ delegation.fromAgentName ? `${delegation.fromAgentName} · ${delegation.fromName}` : delegation.fromName }}</span>
               <span aria-hidden="true">@</span>
@@ -636,6 +657,8 @@ function openAgentPicker (): void {
   padding: 0 8px;
   @apply cursor-pointer;
 }
+.group-section-heading:has(.group-invite-members) { flex-wrap:wrap; gap:4px; }
+.group-invite-members { margin-left:auto; }
 .group-member-tree {
   display: flex;
   flex-direction: column;

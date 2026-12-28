@@ -1,6 +1,6 @@
 //! The renderer and Dart never see a session credential or get a generic
 //! authenticated HTTP proxy. Only the operations in this module issue HTTP.
-use super::{browser::BrowserControl, invalid, now, offline};
+use super::{browser::BrowserControl, invalid, now, offline, phone::PhonePolicy};
 use crate::{GroupError, GroupResult};
 use reqwest::{Client, Method};
 use serde_json::{json, Value};
@@ -18,6 +18,7 @@ pub(super) struct Api {
     channel: OnceLock<Weak<Channel>>,
     credentials: Mutex<Option<(String, i64)>>,
     receipts: PathBuf,
+    pub(super) phones: PhonePolicy,
     pub(super) browser: BrowserControl,
 }
 
@@ -63,6 +64,7 @@ impl Api {
             credentials: Mutex::new(None),
             channel: OnceLock::new(),
             receipts,
+            phones: PhonePolicy::new(path),
             browser: BrowserControl::new(host),
         })
     }
@@ -93,13 +95,20 @@ impl Api {
             }
         })?;
         let status = res.status();
+        // An account roster can contain several large groups. Keep the
+        // narrower response bound on all other calls, including vault reads.
+        let limit = if super::account_groups::directory_path(path) && status.is_success() {
+            8 * 1024 * 1024
+        } else {
+            1024 * 1024
+        };
         let mut data = Vec::new();
         while let Some(bytes) = res
             .chunk()
             .await
             .map_err(|_| GroupError::unavailable("账号响应传输中断。"))?
         {
-            if data.len() + bytes.len() > 1024 * 1024 {
+            if data.len() + bytes.len() > limit {
                 return Err(GroupError::unavailable("账号响应过大。"));
             }
             data.extend_from_slice(&bytes);
@@ -157,6 +166,7 @@ impl Api {
             .ok_or_else(offline)?;
         if v["device"]["id"] != channel.identity().instance_id
             || v["device"]["accountId"] != v["account"]["id"]
+            || !self.phones.account_matches(&v["account"]["id"])
         {
             return Err(invalid());
         }
@@ -312,6 +322,15 @@ impl Api {
 
 #[async_trait::async_trait]
 impl TaskAuthority for Api {
+    async fn activate_trusted(&self, peer: &str, code: &str, version: &str) -> bool {
+        let Some(channel) = self.channel.get().and_then(Weak::upgrade) else {
+            return false;
+        };
+        self.phones
+            .activate(self, &channel, peer, code, version)
+            .await
+    }
+
     async fn current(&self, peer: &str, version: &str) -> bool {
         self.get(&format!("/v1/grants/{peer}"))
             .await
@@ -319,6 +338,12 @@ impl TaskAuthority for Api {
                 g["phone"] == peer
                     && g["version"] == version
                     && g["expiresAt"].as_i64().unwrap_or(0) > now()
+                    && (g["trustVersion"].is_null()
+                        || self
+                            .channel
+                            .get()
+                            .and_then(Weak::upgrade)
+                            .is_some_and(|ch| self.phones.permits(&ch, peer, &g)))
             })
     }
     async fn disconnect(&self, peer: &str, version: &str) {

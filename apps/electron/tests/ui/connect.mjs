@@ -7,7 +7,7 @@ function install (restart) {
   const device = { kind: 'desktop', id: 'host', accountId: account.id, safetyCode: '1B70 9285 7B96', name: '工作室 Mac', relayRegion: 'apac' }
   const phone = { kind: 'mobile', id: 'phone', accountId: account.id, safetyCode: 'F45B 84AC 9B34', name: '随身手机', relayRegion: 'weur', online: true }
   const binding = { spaceId: 'space', device, account }
-  const members = [], groups = [], calls = []
+  const members = [], groups = [], calls = [], groupInvites = []
   const fake = { name: 'Example', baseUrl: 'https://example.test/v1', apiProtocol: 'openai-chat', activeModel: 'demo' }
   let revision = 0
   let joined = false
@@ -43,10 +43,30 @@ function install (restart) {
         joined = true
         return binding
       case 'logout': joined = false; return { ok: true, revoked: true }
-      case 'directory': return structuredClone({ ...binding, devices: [device, phone], connected: true, requests: [], members })
+      case 'directory': return structuredClone({
+        ...binding, devices: [device, phone], connected: true, requests: window.__groupRequests ?? [], members, groupInvites,
+        groupQuota: { used: groups.length, limit: 3 },
+        officialGroups: groups.map(g => ({
+          groupId: g.id, role: 'owner', name: g.name, ownerAccountId: account.id, ownerPeerId: phone.id,
+          members: [{ accountId: account.id, accountName: account.name, role: 'owner',
+            devices: [device, phone].map(d => ({ ...d, peerId: d.id })) }]
+        }))
+      })
       case 'projects': return [{ project: 'example', title: '演示项目' }]
       case 'grant': return {}
-      case 'link': return { id: 'code', purpose: req.purpose, code: '0123-ABCD-EF01-2345-ABCD', expiresAt: Math.floor(Date.now() / 1000) + 120 }
+      case 'trustPhone':
+        phone.trust = { host: device.id, phone: phone.id, version: 'trust', project: req.project, control: false }
+        return phone.trust
+      case 'unshare': delete phone.trust; return { ok: true }
+      case 'link': {
+        const entry = { ...req, id: 'code-' + req.groupId, used: 0, expiresAt: Math.floor(Date.now() / 1000) + (req.seconds || 120) }
+        if (req.purpose === 'group') groupInvites.push(entry)
+        return { ...entry, code: '0123-ABCD-EF01-2345-ABCD' }
+      }
+      case 'revokeGroupLink':
+        groupInvites.splice(groupInvites.findIndex(item => item.id === req.linkId), 1)
+        return { ok: true }
+      case 'claim': return { pending: true, purpose: 'group', groupId: 'new-group' }
       case 'vault': {
         if (req.action === 'generate') return { code: 'WBPQ1-' + 'A'.repeat(86) }
         if (req.action === 'sources') return { sources: [{ ...fake, id: 'from-local' }] }
@@ -65,14 +85,26 @@ function install (restart) {
         window.__prefs = { ...req.preferences, revision: window.__prefs.revision + 1, updatedAt: Math.floor(Date.now() / 1000) }
         return structuredClone(window.__prefs)
       case 'groups':
+        if (req.action === 'sidebar') return groups.map(g => ({
+          id: g.id, name: g.name, unreadCount: g.id === 'group-0' ? 3 : 0, mentioned: false
+        }))
         if (req.action === 'create') {
           const id = 'group-' + groups.length
           members.push({ ...device, peerId: device.id, groupId: id, accountName: account.name, owner: device.id })
-          const group = { id, name: req.args[0].name, ownerPeerId: device.id, messages: [], members: [{ peerId: device.id }] }
+          const group = { id, name: req.args[0].name, ownerPeerId: phone.id, messages: [], members: [{ peerId: device.id }] }
           groups.push(group)
           return structuredClone(group)
         }
-        if (req.action === 'state') return structuredClone({ groups, inbox: [] })
+        if (req.action === 'state') {
+          const state = structuredClone({ groups, inbox: [] })
+          if (window.__groupRequests && state.groups.length > 1) {
+            state.groups[1].messages = Array.from({ length: 91 }, (_, index) => ({
+              id: 'incoming-' + index, senderPeerId: 'phone', senderName: '随身手机',
+              content: '消息 ' + index, createdAt: new Date().toISOString()
+            }))
+          }
+          return state
+        }
         if (req.action === 'sendMessage') {
           groups.find(g => g.id === req.args[0]).messages.push({
             id: req.args[3].messageId, content: req.args[1], senderPeerId: device.id, senderName: device.name, createdAt: new Date().toISOString()
@@ -84,6 +116,86 @@ function install (restart) {
     }
   }
   if (!restart) window.__businessTest.polish('online')
+}
+
+async function verifyGroupEntries ({ evaluate, waitFor, clickElement, capturePolish }) {
+  await evaluate(`window.__groupRequests = [{ id:'request-1', purpose:'group', groupName:'技术同步', groupId:'group-1',
+    accountId:'guest', name:'手机', safetyCode:'FF00 1212 3333', expiresAt:Math.floor(Date.now()/1000)+100 }]
+    window.__businessTest.polish('group-entries')`)
+  const target = selector => 'document.querySelector(' + JSON.stringify(selector) + ')'
+  const click = async selector => {
+    await waitFor('!!' + target(selector))
+    await clickElement(target(selector))
+  }
+  const close = async () => {
+    await click('.online-groups-close')
+    await waitFor("!document.querySelector('.online-groups-dialog')")
+  }
+  const jump = async detail => {
+    await evaluate("window.dispatchEvent(new CustomEvent('test-group-entry', { detail:" + JSON.stringify(detail) + " }))")
+  }
+  await waitFor("document.querySelectorAll('[data-room-type=official]').length === 2")
+  await waitFor("document.querySelector('.room-count')?.textContent === '3'")
+  const reads = () => evaluate("window.__connectCalls.filter(c=>c.op==='directory').length")
+  const before = await reads()
+  await click('[data-menu=create]')
+  await waitFor("document.querySelectorAll('.room-menu [role=menuitem]').length === 3")
+  await capturePolish('group-entries-create')
+  await click('[data-action=create-online]')
+  await waitFor("!!document.querySelector('.wb-connect input[placeholder=群名称]')")
+  assert.equal(await reads(), before)
+  await close()
+  await click('[data-menu=join]')
+  await click('[data-action=join-online]')
+  await waitFor(`!!document.querySelector('.wb-connect input[placeholder^="粘贴群邀"]')`)
+  await close()
+  await click('[data-room-type=official] .room-invite')
+  await waitFor("document.querySelector('.wb-connect')?.innerText.includes('生成邀请')")
+  assert.equal(await evaluate("document.querySelector('.wb-connect select').value"), 'group-0')
+  await close()
+  await click('[data-room-type=official] + [data-room-type=official] .room-name')
+  await waitFor("document.querySelector('.wb-connect select')?.value === 'group-1'")
+  await close()
+  await jump({ action: 'open-online', groupId: 'group-1', itemId: 'incoming-3' })
+  await waitFor("document.activeElement?.dataset.incoming === 'incoming-3'")
+  await close()
+  await jump({ action: 'inbox-online', groupId: 'group-1', itemId: 'request-1' })
+  await waitFor("document.activeElement?.dataset.request === 'request-1'")
+  assert.equal(await evaluate("window.__connectCalls.some(c => c.op === 'decide')"), false)
+  await close()
+  await jump({ action: 'invite-online', groupId: 'removed' })
+  await waitFor("document.querySelector('.wb-connect')?.innerText.includes('无法访问这个群聊')")
+  assert.equal(await evaluate("document.querySelector('.wb-connect').innerText.includes('生成邀请')"), false)
+  await close()
+  await click('[data-menu=join]')
+  await click('[data-action=join-lan]')
+  await waitFor("!!document.querySelector('.online-status-card')")
+  assert.equal(await evaluate("!!document.querySelector('.wb-connect')"), false)
+  await close()
+  await click('[data-menu=create]')
+  await click('[data-action=create-lan]')
+  await waitFor("!!document.querySelector('.online-create-backdrop')")
+  await evaluate("document.querySelector('.online-create-backdrop').click()")
+  await waitFor("!document.querySelector('.online-create-backdrop')")
+  await close()
+  await click('[data-menu=create]')
+  await click('[data-action=create-ai]')
+  await waitFor("document.querySelector('.group-entries-fixture').dataset.last === 'create-ai'")
+  await click('[data-room-type=lan] .room-name')
+  await waitFor("document.querySelector('.group-entries-fixture').dataset.last === 'online:local'")
+  await evaluate("document.querySelector('[data-room-type=official] .room-more button').click()")
+  await waitFor("document.querySelector('.group-entries-fixture').dataset.pin === 'online:group-0'")
+  await evaluate("document.querySelector('[data-room-type=ai] .room-delete').click()")
+  await waitFor("document.querySelector('.group-entries-fixture').dataset.last === 'chat-agent'")
+  await evaluate("window.__applyWorkspaceTheme('dark'); import('/src/renderer/i18n.ts').then(({i18n}) => {i18n.global.locale.value = 'en-US'})")
+  await click('[data-menu=join]')
+  await waitFor("document.querySelector('.room-menu')?.innerText.includes('Use an invitation')")
+  assert.equal(await evaluate("(()=>{const el=document.querySelector('.sidebar-groups'); return el.scrollWidth <= el.clientWidth+1})()"), true)
+  await capturePolish('group-entries-join-dark')
+  await evaluate("window.__applyWorkspaceTheme('light'); import('/src/renderer/i18n.ts').then(({i18n}) => {i18n.global.locale.value = 'zh-CN'})")
+  assert.equal(await reads(), before)
+  await evaluate("delete window.__groupRequests; window.__businessTest.polish('online')")
+  console.log('Sidebar groups passed create/join routes, owner invites, scoped notifications, pin, history deletion and shared reads')
 }
 
 export async function verifyConnect ({ call, evaluate, clickElement, waitFor, capturePolish }) {
@@ -123,7 +235,7 @@ export async function verifyConnect ({ call, evaluate, clickElement, waitFor, ca
       for (const value of ['000000518703', '1B70 9285 7B96', 'F45B 84AC 9B34', '退出此账号', '解绑']) assert.ok(text.includes(value))
     }
   }
-  await press('账号与主机')
+  await press('官方在线群')
   await waitFor("document.querySelector('.wb-connect .login')?.innerText.includes('上次连接尚未完成')")
   await evaluate("window.dispatchEvent(new Event('focus'))")
   assert.equal(await evaluate("window.__connectCalls.some(c=>c.op==='finish')"), false)
@@ -131,6 +243,8 @@ export async function verifyConnect ({ call, evaluate, clickElement, waitFor, ca
   await press('通过浏览器继续', '.wb-connect')
   await waitFor("document.querySelector('.wb-connect .verification')")
   await evaluate("window.__approved = true; window.dispatchEvent(new Event('focus'))")
+  await waitFor("document.querySelector('.wb-connect .content')?.innerText.includes('已创建 0 / 3')")
+  await press('设备与授权', '.wb-connect')
   await waitFor("document.querySelector('.wb-connect .content')?.innerText.includes('随身手机')")
   await checkFit()
   await checkCollapsed()
@@ -147,24 +261,66 @@ export async function verifyConnect ({ call, evaluate, clickElement, waitFor, ca
   await press('关闭', '.wb-connect .content')
   await toggleSharing(false)
   await evaluate("(() => {const select = document.querySelector('.access-scope select'); select.value='example'; select.dispatchEvent(new Event('change', {bubbles:true}))})()")
-  await press('选择权限')
+  await press('信任手机')
+  await waitFor("window.__connectCalls.some(c=>c.op==='trustPhone' && c.peerId==='phone' && c.safetyCode==='F45B 84AC 9B34' && c.project==='example')")
+  await waitFor("document.querySelector('.wb-connect .device-row')?.innerText.includes('已信任 · 仅查看 · 演示项目')")
+  await checkFit()
+  await press('取消信任')
+  await waitFor("window.__connectCalls.some(c=>c.op==='unshare' && c.peerId==='phone')")
+  await press('临时授权')
   await waitFor("window.__connectCalls.some(c=>c.op==='grant' && c.peerId==='phone' && c.safetyCode==='F45B 84AC 9B34' && c.project==='example')")
-  await press('账号群聊')
+  await press('官方在线群', '.wb-connect')
   for (const name of ['产品设计', '技术同步']) {
+    await press('创建在线群')
     await input('input[placeholder="群名称"]', name)
-    await press('建群')
+    await press('创建并邀请')
     await waitFor(`document.querySelector('.wb-connect select')?.selectedOptions[0]?.textContent.includes('${name}')`)
+    await press('生成邀请')
+    await waitFor("document.querySelector('.wb-connect img[alt=群邀请二维码]')?.naturalWidth > 0")
+    assert.equal(await evaluate("document.querySelector('.wb-connect code.link').textContent"), 'https://worldbase.world/account#group=0123-ABCD-EF01-2345-ABCD')
+    await waitFor("window.__connectCalls.some(c=>c.op==='link' && c.purpose==='group' && c.maxUses===10 && c.seconds===86400 && c.approvalRequired===false)")
+    if (name === '产品设计') {
+      await capturePolish('connect-group-invite')
+      await press('加入群聊', '.wb-connect')
+      await evaluate(`(() => {
+        const img = document.querySelector('.wb-connect img[alt=群邀请二维码]')
+        const canvas = document.createElement('canvas')
+        canvas.width = img.naturalWidth
+        canvas.height = img.naturalHeight
+        canvas.getContext('2d').drawImage(img, 0, 0)
+        const field = document.querySelector('.wb-connect input[placeholder^="粘贴群邀"]')
+        canvas.toBlob(blob => {
+          const transfer = new DataTransfer()
+          transfer.items.add(new File([blob], 'invitation.png', { type: 'image/png' }))
+          field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }))
+        })
+      })()`)
+      await waitFor(`document.querySelector('.wb-connect input[placeholder^="粘贴群邀"]')?.value === '0123-ABCD-EF01-2345-ABCD'`)
+      assert.equal(await evaluate("window.__connectCalls.some(c=>c.op==='claim')"), false)
+      await press('加入群聊', '.wb-connect')
+    }
+    await press('撤销邀请')
+    await press('确认撤销')
+    await waitFor("!document.querySelector('.wb-connect img[alt=群邀请二维码]')")
+    await press('关闭', '.wb-connect .content')
     await input('textarea', '来自桌面 · ' + name)
     await press('发送')
     await waitFor(`document.querySelector('.wb-connect .bubble')?.textContent==='来自桌面 · ${name}'`)
   }
   await checkFit()
   await capturePolish('connect-groups')
+  await press('加入群聊', '.wb-connect')
+  await input('input[placeholder^="粘贴群邀"]', 'https://worldbase.world/account#group=1234-5678-ABCD-ABCD-0123')
+  await press('加入群聊', '.wb-connect form')
+  await waitFor("window.__connectCalls.some(c=>c.op==='claim' && c.purpose==='group' && c.code==='1234-5678-ABCD-ABCD-0123')")
+  await waitFor("document.querySelector('.wb-connect').innerText.includes('已提交申请')")
   await call('Emulation.setDeviceMetricsOverride', { width: 700, height: 560, deviceScaleFactor: 1, mobile: false })
   await checkFit()
   await capturePolish('connect-narrow')
   await call('Emulation.clearDeviceMetricsOverride')
   assert.equal(await evaluate("document.querySelector('.wb-connect').innerText.match(/订阅|Token|APAC|WEUR|中继|添加设备|配对|扫码/)"), null)
+  await verifyGroupEntries({ evaluate, waitFor, clickElement, capturePolish })
+  await press('官方在线群')
   await press('密钥同步')
   await press('创建恢复码')
   await press('显示恢复码二维码')
@@ -195,7 +351,7 @@ export async function verifyConnect ({ call, evaluate, clickElement, waitFor, ca
   await press('退出此账号')
   await waitFor("document.querySelector('.wb-connect .login')")
   await evaluate('window.__approved = false; window.__opened.length = window.__connectCalls.length = 0')
-  await evaluate('window.__mountChatShell()')
+  await evaluate('window.__chatShellReady = window.__mountChatShell()')
   const dock = "document.querySelector('.app-root .dock-account')"
   const chat = "document.querySelector('.app-root .dock-top > .dock-item')"
   const login = "document.querySelector('[data-page=connect] .wb-connect.standalone .login')"
@@ -342,7 +498,7 @@ export async function verifyConnect ({ call, evaluate, clickElement, waitFor, ca
     await call('Page.reload')
     await waitFor('!!window.__businessTest && !window.__connectCalls')
     await evaluate('(' + install.toString() + ')(' + JSON.stringify(status) + ')')
-    await evaluate('window.__mountChatShell()')
+    await evaluate('window.__chatShellReady = window.__mountChatShell()')
     await waitFor(`${dock}?.classList.contains('is-pending')`)
     await menu()
     await select('user')

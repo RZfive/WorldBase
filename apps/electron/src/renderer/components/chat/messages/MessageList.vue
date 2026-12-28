@@ -5,7 +5,8 @@ import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
-import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provide, inject } from 'vue'
+import { ref, reactive, computed, watch, watchPostEffect, nextTick, onMounted, onUnmounted, provide, inject } from 'vue'
+import { consumeNotificationFocus, sidebarNotificationFocus, type NotificationFocus } from '../layout/sidebar-notification-focus'
 import { messageFilePath, openWorkspaceFileKey } from '../../workspace/workspace-file'
 import { useI18n } from 'vue-i18n'
 import { buildMessageBlocks, getContentExcerpt, getContentParts } from '../message-utils'
@@ -773,8 +774,35 @@ function handleWheel (event: WheelEvent): void {
   }
 }
 
-function jumpToMessageIndex (payload: { messageIndex: number; annotationId?: string }): void {
-  const index = payload.messageIndex
+// A group may finish opening after its mention read mark has cleared.
+// Match both IDs before reusing the existing virtual-history jump.
+const canRevealNotification = usePageInteraction()
+watchPostEffect(onCleanup => {
+  const target = sidebarNotificationFocus.value
+  if (target?.kind !== 'mention' || !canRevealNotification.value || !viewportVisible.value || !props.groupMode ||
+      props.sideChat || !messagesContainer.value) return
+  const matches = (row: ChatMessage) => row.online?.groupId === target.groupId && row.online.messageId === target.id
+  const index = props.messages.findIndex(matches)
+  if (index < 0) return
+  const frame = window.requestAnimationFrame(() => {
+    jumpToMessageIndex({ messageIndex: index, notification: target })
+  })
+  onCleanup(() => window.cancelAnimationFrame(frame))
+})
+
+function jumpToMessageIndex (payload: { messageIndex: number; annotationId?: string; notification?: NotificationFocus }): void {
+  let index = payload.messageIndex
+  const notice = payload.notification
+  // The virtual history can re-render between revealing a batch and placing
+  // its highlight. Resolve by both IDs again after each render, never by a
+  // stale array offset, and keep a newer user selection authoritative.
+  if (notice) {
+    if (notice.kind !== 'mention' || notice !== sidebarNotificationFocus.value || !canRevealNotification.value || !hasVisibleViewport()) return
+    const online = props.messages[index]?.online
+    if (online?.groupId !== notice.groupId || online.messageId !== notice.id) {
+      index = props.messages.findIndex(row => row.online?.groupId === notice.groupId && row.online.messageId === notice.id)
+    }
+  }
   const element = messagesContainer.value
   const message = props.messages[index]
   if (!element || !message) return
@@ -786,7 +814,7 @@ function jumpToMessageIndex (payload: { messageIndex: number; annotationId?: str
     return
   }
   const target = element.querySelector<HTMLElement>(`[data-message-index="${index}"]`)
-  if (!target) return
+  if (!target || (notice && !consumeNotificationFocus(notice))) return
   autoStickEnabled.value = false
   bottomScrollScheduled = false
   historyWindow.measureForJump()

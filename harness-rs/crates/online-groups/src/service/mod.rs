@@ -35,6 +35,7 @@ mod dispatch;
 // Open to the crate for the limits it keeps, which the tests name.
 pub(crate) mod discovery;
 mod groups;
+pub(crate) use groups::human_row;
 mod join;
 mod messaging;
 mod sync;
@@ -127,10 +128,27 @@ pub(crate) struct Shared {
     hasten: Notify,
 }
 
+/// Membership for groups owned by an account rather than a device. This
+/// exists only in a Connect profile. LAN groups keep their own authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AccountGroup {
+    pub owner: bool,
+    pub devices: HashMap<String, String>,
+    pub accounts: HashSet<String>,
+    pub stamp: [u8; 32],
+}
+
 /// Everything under the lock.
 pub(crate) struct State {
     pub identity: Identity,
     pub store: Store,
+    pub account_groups: Option<HashMap<String, AccountGroup>>,
+    /// A Connect profile may contain records from a previous session. Do
+    /// not serve or rewrite those records until this binding is verified.
+    pub awaiting_directory: bool,
+    /// The account still belongs to these groups but this device has no
+    /// active seat. Keep the local history, suspending all reads and sync.
+    pub account_waitlist: HashSet<String>,
     /// Groups in which someone @-named this person and they have not opened
     /// it since, in the order they were marked.
     pub unread_mentions: Vec<String>,
@@ -236,6 +254,9 @@ impl OnlineGroups {
                 state: Mutex::new(State {
                     identity,
                     store,
+                    account_groups: None,
+                    awaiting_directory: false,
+                    account_waitlist: HashSet::new(),
                     unread_mentions: Vec::new(),
                     viewed_group: None,
                     peer_profiles: HashMap::new(),
@@ -572,6 +593,7 @@ impl Shared {
                     .store
                     .list_groups()
                     .iter()
+                    .filter(|g| !state.account_waitlist.contains(&g.id))
                     .map(GroupRecord::view)
                     .collect::<Vec<_>>(),
                 state.store.list_inbox(),
@@ -646,11 +668,19 @@ impl Shared {
 
     /// A group by id, with this instance's own role read off its row.
     pub(crate) fn require_group(&self, group_id: &str) -> GroupResult<GroupRecord> {
-        let mut group = self
-            .with_state(|state| state.store.get_group(group_id))
-            .ok_or_else(|| GroupError::not_found(msg::to_peer::GROUP_NOT_FOUND))?;
-        group.access_role = self_access_role(&group, &self.instance_id);
-        Ok(group)
+        self.with_state(|state| {
+            if state.awaiting_directory {
+                return None;
+            }
+            let mut group = state.store.get_group(group_id)?;
+            if let Some(groups) = &state.account_groups {
+                groups.get(group_id)?;
+            } else {
+                group.access_role = self_access_role(&group, &self.instance_id);
+            }
+            Some(group)
+        })
+        .ok_or_else(|| GroupError::not_found(msg::to_peer::GROUP_NOT_FOUND))
     }
 
     /// Saves a group with the local role brought in line with the roster.
@@ -672,16 +702,28 @@ impl Shared {
         let mut next = group.clone();
         next.access_role = self_access_role(&next, &self.instance_id);
         let self_id = self.instance_id.as_str();
-        let mut saved = self
-            .with_state(|state| {
-                // The record as it is on the disk, so that a change is told
-                // from what was there and not from what a handler remembers.
-                let before = state.store.get_group(&next.id);
+        let saved = self.with_state(|state| -> GroupResult<GroupRecord> {
+            if state.awaiting_directory {
+                return Err(GroupError::forbidden(msg::to_peer::ACCESS_TOKEN_INVALID));
+            }
+            // The record as it is on the disk, so that a change is told
+            // from what was there and not from what a handler remembers.
+            let before = state.store.get_group(&next.id);
+            if let Some(scopes) = &state.account_groups {
+                // Only the authenticated account directory can replace a
+                // roster. A stale peer sync cannot undo a removal, rotate
+                // credentials back, promote itself or revive a left room.
+                let mut current = before
+                    .filter(|g| scopes.contains_key(&g.id) && g.access_token == next.access_token)
+                    .ok_or_else(|| GroupError::forbidden(msg::to_peer::ACCESS_TOKEN_INVALID))?;
+                current.messages = next.messages;
+                current.delegations = next.delegations;
+                next = current;
+            } else {
                 retire_invite_token(before.as_ref(), &mut next, self_id);
-                state.store.save_group(&next)
-            })
-            .map_err(GroupError::io)?;
-        saved.access_role = self_access_role(&saved, &self.instance_id);
+            }
+            state.store.save_group(&next).map_err(GroupError::io)
+        })?;
         // A group written down is a group another copy may be behind in.
         self.read_sooner();
         Ok(saved)
@@ -689,12 +731,24 @@ impl Shared {
 
     /// Reads a group straight off the disk, the role as it was saved.
     pub(crate) fn stored_group(&self, group_id: &str) -> Option<GroupRecord> {
-        self.with_state(|state| state.store.get_group(group_id))
+        self.with_state(|state| {
+            if state.awaiting_directory || state.account_waitlist.contains(group_id) {
+                return None;
+            }
+            state.store.get_group(group_id)
+        })
     }
 
     /// Every group that reads, off the disk.
     pub(crate) fn list_groups(&self) -> Vec<GroupRecord> {
-        self.with_state(|state| state.store.list_groups())
+        self.with_state(|state| {
+            if state.awaiting_directory {
+                return vec![];
+            }
+            let mut groups = state.store.list_groups();
+            groups.retain(|g| !state.account_waitlist.contains(&g.id));
+            groups
+        })
     }
 
     pub(crate) fn save_inbox(&self, item: &InboxItem) -> GroupResult<InboxItem> {

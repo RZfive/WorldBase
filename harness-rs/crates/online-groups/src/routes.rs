@@ -144,7 +144,21 @@ pub(crate) async fn route(shared: Arc<Shared>, request: PeerRequest) -> PeerResp
     // paths and percent-encoded group IDs accepted by the original API.
     let group_id = group_scope(&target);
     if let Some(channel) = shared.channel().filter(|c| c.is_connect()) {
-        if !authorized(channel.as_ref(), &request) {
+        // Account membership and roles come only from the authenticated
+        // directory. A peer may exchange messages, never edit that roster.
+        let membership_change = !matches!(
+            target,
+            Target::Snapshot(_)
+                | Target::Changes(_)
+                | Target::Messages(_)
+                | Target::Receipts(_)
+                | Target::Reactions(_)
+                | Target::Attachment(_, _)
+        ) && shared.with_state(|s| s.account_groups.is_some());
+        if membership_change
+            || shared.with_state(|s| s.awaiting_directory)
+            || !authorized(channel.as_ref(), &request)
+        {
             return PeerResponse {
                 status: 403,
                 body: json!({"error":"此设备未获准访问该群"}),

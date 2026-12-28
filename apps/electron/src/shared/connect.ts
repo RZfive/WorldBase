@@ -51,12 +51,15 @@ export type Device = {
   relayRegion: Region
   routeEpoch: number
 }
-export type Grant = Pick<TaskSharing, 'control' | 'shareTeam' | 'shareRooms'> & {
+export type PhoneTrust = Pick<TaskSharing, 'control' | 'shareTeam' | 'shareRooms'> & {
   version: string
-  expiresAt: number
   phone: string
   host: string
   project: string | null
+}
+export type Grant = PhoneTrust & {
+  expiresAt: number
+  trustVersion?: string
 }
 export type Binding = {
   spaceId: string
@@ -71,7 +74,33 @@ export type Pending = {
   expiresAt: number
   safetyCode: string
 }
-export type Link = { id: string, code: string, expiresAt: number, purpose: Purpose }
+export type GroupInvite = {
+  id: string
+  groupId: string
+  purpose: 'group'
+  expiresAt: number
+  maxUses: number
+  used: number
+  pendingCount?: number
+  approvalRequired: boolean
+  audience?: string | null
+}
+export type Link = { code: string } & (GroupInvite | { id: string, expiresAt: number, purpose: 'device' | 'host' })
+export type GroupPerson = {
+  accountId: string
+  accountName: string
+  role: 'owner' | 'member'
+  devices: Array<{ peerId: string, name: string, safetyCode: string }>
+}
+export type OfficialGroup = {
+  groupId: string
+  name: string
+  ownerPeerId: string
+  ownerAccountId: string
+  role: GroupPerson['role']
+  createdAt: number
+  members: GroupPerson[]
+}
 export type Project = { project: string, title: string }
 export type Member = {
   groupId: string
@@ -88,17 +117,22 @@ export type LinkRequest = Omit<Member, 'owner' | 'groupId' | 'accountId' | 'acco
   kind: Device['kind'] | 'browser'
   purpose: Purpose | 'web'
   groupId: string | null
+  groupName?: string
   accountId: string | null
   accountName: string | null
 }
 export type WebControl = { id: string, safetyCode: string, expiresAt: number, approved: boolean, renewable?: boolean }
 export type Directory = Binding & {
+  officialGroups?: OfficialGroup[]
+  groupWaitlist?: Array<{ groupId: string, name: string, reason: 'device_capacity' }>
+  groupQuota?: { used: number, limit: number }
+  groupInvites?: GroupInvite[]
   webControls?: WebControl[]
   connected: boolean
   webSessions?: number
   requests: LinkRequest[]
   members: Member[]
-  devices: Array<Device & { online: boolean, grant?: Grant | null }>
+  devices: Array<Device & { online: boolean, grant?: Grant | null, trust?: PhoneTrust | null }>
   activeGrant?: (TaskSharing & Pick<Grant, 'version' | 'project'>) | null
 }
 export type Policy = {
@@ -175,11 +209,13 @@ type OpResults = {
   vault: VaultResult
   saveProfile: Policy
   link: Link
-  claim: { pending: true }
-  decide: { approved: boolean, delivery?: Delivery }
+  claim: { pending: boolean, groupId?: string, name?: string, alreadyMember?: boolean, accountMembership?: boolean }
+  revokeGroupLink: { ok: boolean }
+  decide: { approved: boolean, accountMembership?: boolean, delivery?: Delivery }
   invite: Delivery
   unshare: { ok: boolean }
   grant: TaskSharing
+  trustPhone: PhoneTrust
   revoke: { ok: boolean }
   removeMember: { ok: boolean }
   groups: OnlineGroupState | OnlineGroup | OnlineGroupSendResult | unknown

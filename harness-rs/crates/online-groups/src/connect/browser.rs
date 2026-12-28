@@ -301,13 +301,21 @@ impl BrowserControl {
         }
         let until = deadline(&result, renewable, now()).ok_or_else(invalid)?;
         let expires = UNIX_EPOCH + Duration::from_secs(until as u64);
+        let tasks = BrowserTasks::new(host, id, code.into(), expires);
+        // Old approval screens only promised access to task metadata.
+        // A renewable lease alone must never enlarge those permissions.
+        let tasks = if renewable && input["conversations"] == true {
+            tasks.with_conversations()
+        } else {
+            tasks
+        };
         let access = Arc::new(Access {
             id,
             code: code.into(),
             renewable,
             until: AtomicI64::new(until),
             secret,
-            tasks: BrowserTasks::new(host, id, code.into(), expires),
+            tasks,
             checks: tokio::sync::Mutex::new(if renewable {
                 Replay::Sequence(0)
             } else {

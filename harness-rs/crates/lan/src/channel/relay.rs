@@ -372,7 +372,7 @@ fn put_peer(state: &mut State, mut value: Value, me: &str) {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .take(30)
+        .take(if state.memberships.is_some() { 512 } else { 30 })
         .map(String::from)
         .collect();
     if let Ok(peer) = serde_json::from_value(value) {
@@ -424,6 +424,21 @@ pub(super) fn proof(identity: &TlsIdentity, nonce: &str, payload: &str) -> Resul
     )
 }
 
+const FRAME_BYTES: usize = 65_572;
+const ACCOUNT_ROSTER_BYTES: usize = 5 * 1024 * 1024;
+
+// The transport must allow a large roster as a single WebSocket message.
+// Keep data, proxy commands, challenges and self-hosted traffic under the
+// original cap. Only authenticated account snapshots have a larger budget.
+fn check_frame_size(official: bool, kind: &str, size: usize) -> Result<()> {
+    if size > FRAME_BYTES
+        && (!official || !matches!(kind, "ready" | "roster") || size > ACCOUNT_ROSTER_BYTES)
+    {
+        bail!("连接消息过大");
+    }
+    Ok(())
+}
+
 async fn session(
     config: &RelayConfig,
     identity: &TlsIdentity,
@@ -434,6 +449,14 @@ async fn session(
     official: bool,
 ) -> Result<()> {
     let mut request = config.endpoint()?.into_client_request()?;
+    let frame_limit = if official {
+        request
+            .headers_mut()
+            .insert("X-WorldBase-Group-Roster", "2".parse()?);
+        ACCOUNT_ROSTER_BYTES
+    } else {
+        FRAME_BYTES
+    };
     request
         .headers_mut()
         .insert("Authorization", format!("Bearer {}", config.token).parse()?);
@@ -443,8 +466,8 @@ async fn session(
             request,
             Some(
                 WebSocketConfig::default()
-                    .max_message_size(Some(65_572))
-                    .max_frame_size(Some(65_572)),
+                    .max_message_size(Some(frame_limit))
+                    .max_frame_size(Some(frame_limit)),
             ),
             true,
         ),
@@ -453,6 +476,7 @@ async fn session(
     let challenge = tokio::time::timeout(Duration::from_secs(10), ws.next())
         .await?
         .ok_or_else(|| anyhow!("中继未返回认证挑战"))??;
+    check_frame_size(official, "challenge", challenge.len())?;
     let challenge: Value = serde_json::from_str(challenge.to_text()?)?;
     if challenge["version"] != 3 {
         bail!("客户端与服务器传输版本不一致，请更新到兼容版本。");
@@ -486,6 +510,11 @@ async fn session(
     let ready = tokio::time::timeout(Duration::from_secs(10), ws.next())
         .await?
         .ok_or_else(|| anyhow!("中继拒绝设备认证"))??;
+    check_frame_size(
+        official,
+        if ready.is_text() { "ready" } else { "binary" },
+        ready.len(),
+    )?;
     let ready: Value = serde_json::from_str(ready.to_text()?)?;
     if ready["type"] != "ready" {
         bail!("中继拒绝设备认证");
@@ -568,6 +597,7 @@ async fn session(
                 match frame {
                     Message::Text(text) => {
                         let value: Value = serde_json::from_str(&text)?;
+                        check_frame_size(official, if value["type"] == "roster" { "roster" } else { "command" }, text.len())?;
                         let id = value["stream"].as_str().unwrap_or("").to_string();
                         match value["type"].as_str().unwrap_or("") {
                             "roster" if official => {
@@ -635,7 +665,8 @@ async fn session(
                             _ => {}
                         }
                     }
-                    Message::Binary(bytes) if bytes.len() >= 36 && bytes.len() <= 65_572 => {
+                    Message::Binary(bytes) if bytes.len() > FRAME_BYTES => bail!("连接数据过大"),
+                    Message::Binary(bytes) if bytes.len() >= 36 => {
                         let id = std::str::from_utf8(&bytes[..36])?;
                         if let Some(stream) = streams.get(id) {
                             if !matches!(tokio::time::timeout(Duration::from_secs(5), stream.input.send(bytes[36..].to_vec())).await, Ok(Ok(()))) {
@@ -725,6 +756,19 @@ fn spawn_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn expanded_limit_is_only_for_official_account_rosters() {
+        for kind in ["ready", "roster"] {
+            assert!(check_frame_size(true, kind, ACCOUNT_ROSTER_BYTES).is_ok());
+            assert!(check_frame_size(true, kind, ACCOUNT_ROSTER_BYTES + 1).is_err());
+            assert!(check_frame_size(false, kind, FRAME_BYTES + 1).is_err());
+        }
+        for kind in ["command", "binary", "challenge"] {
+            assert!(check_frame_size(true, kind, FRAME_BYTES + 1).is_err());
+            assert!(check_frame_size(true, kind, FRAME_BYTES).is_ok());
+        }
+    }
+
     #[test]
     fn credits_cover_drained_bytes_without_acknowledging_every_small_record() {
         let (mut pending, mut acked, mut sent) = (0, 0, 0);

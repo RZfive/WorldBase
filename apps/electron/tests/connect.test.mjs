@@ -101,7 +101,11 @@ test('web control requires a matching live request and separate, default-deny na
     assert.equal(opts.detail, 'connect.controlDetails')
     return { response: 0 }
   }), /cancelled/)
-  assert.deepEqual(await invoke({ ...request, shell: 'not-an-action', key: 'ignored' }, ok, yes), request)
+  assert.deepEqual(await invoke({ ...request, shell: 'not-an-action', key: 'ignored' }, ok, yes), { ...request, conversations: true })
+  assert.deepEqual(await invoke({ ...request, conversations: true }, ok, async opts => {
+    assert.deepEqual(opts.buttons, ['common.cancel', 'connect.allowConversations', 'connect.allowTasksOnly'])
+    return { response: 2 }
+  }), request)
   web.approved = true
   await assert.rejects(invoke(request, ok, yes), /Invalid/)
   const end = { ...request, approved: false }
@@ -127,6 +131,41 @@ test('the main process reconstructs authority exclusively from a native choice',
   })
   assert.deepEqual(single, { ...result, project: 'known', control: true })
   await assert.rejects(invoke({ ...grant, project: 'known' }, ok, async () => ({ response: 3 })), /cancelled/)
+})
+
+test('phone trust is native, scoped, and available only to the current account', async () => {
+  const request = { ...grant, op: 'trustPhone', version: 'renderer-supplied' }
+  const denied = () => assert.fail('must reject before showing any confirmation')
+  await assert.rejects(fixture().invoke(request, ok, denied), /Invalid/)
+  const same = { ...phone, accountId: device.accountId }
+  const invoke = connectHandler(async req => {
+    if (req.op === 'directory') return { ...table, devices: [device, same] }
+    if (req.op === 'projects') return [{ project: 'known', title: 'Shared' }]
+    return req
+  }, key => key)
+  await assert.rejects(invoke({ ...request, op: 'openTrustedSession' }, ok, denied), /Invalid/)
+  await assert.rejects(invoke({ ...request, safetyCode: '0000 0000 0000' }, ok, denied), /Invalid/)
+  await assert.rejects(invoke(request, ok, async () => ({ response: 0 })), /cancelled/)
+  const result = await invoke(request, ok, async opts => {
+    assert.equal(opts.message, 'connect.trustTitle')
+    assert.ok(opts.detail.includes('connect.trustDetail') && opts.detail.includes(phone.safetyCode))
+    assert.equal(opts.cancelId, 0)
+    assert.equal(opts.defaultId, 0)
+    assert.equal(opts.checkboxChecked, false)
+    return yes()
+  })
+  assert.deepEqual(result, { op: 'trustPhone', spaceId: 'A', peerId: phone.id, safetyCode: phone.safetyCode,
+    project: null, control: false, shareTeam: false, shareRooms: false })
+  const project = await invoke({ ...request, project: 'known' }, ok, async opts => {
+    assert.equal(opts.buttons.length, 3)
+    assert.equal(opts.checkboxLabel, undefined)
+    return { response: 2, checkboxChecked: true }
+  })
+  assert.deepEqual(project, { ...result, project: 'known', control: true })
+  const full = await invoke(request, ok, async () => ({ response: 3, checkboxChecked: true }))
+  assert.deepEqual(full, { ...result, control: true, shareTeam: true, shareRooms: true })
+  same.online = false
+  await assert.rejects(invoke(request, ok, denied), /Invalid/)
 })
 
 test('dismissal, overlapping prompts and a replaced window never commit', async () => {

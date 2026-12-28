@@ -234,6 +234,11 @@ browserTests: try {
     const shot = await call('Page.captureScreenshot', { format: 'png' });
     await fs.writeFile('/tmp/worldbase-polish-' + name + '.png', Buffer.from(shot.data, 'base64'));
   };
+  if (process.argv.includes('--sidebar')) {
+    const { verifySidebar } = await import('../tests/ui/sidebar.mjs');
+    await verifySidebar({ port, call, evaluate, waitFor, clickElement, capturePolish, pause });
+    break browserTests;
+  }
   if (process.argv.includes('--connect')) {
     const { verifyConnect } = await import('../tests/ui/connect.mjs');
     await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
@@ -1884,7 +1889,15 @@ browserTests: try {
     }));
     window.__businessTest.polish('sidebar');
   })()`);
-  await waitFor("document.querySelectorAll('.conv-section-toggle-shell').length >= 3");
+  await waitFor("document.querySelectorAll('.conv-section-toggle-shell').length === 1");
+  await (await import('../tests/ui/sidebar-notifications.mjs')).verifySidebarNotifications({ call, evaluate, waitFor, clickElement, capturePolish });
+  await clickElement("document.querySelector('.conv-toolbar-title')");
+  await waitFor("document.querySelector('.conv-customize')");
+  for (const key of ['agents', 'groups', 'longTermGoals']) {
+    await clickElement("document.querySelector('[data-toggle-common=" + key + "]')");
+  }
+  await clickElement("document.querySelector('[data-open-view=all]')");
+  await waitFor("document.querySelectorAll('.conv-section-toggle-shell').length === 4 && !document.querySelector('.conv-customize')");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.conv-toolbar')).webkitAppRegion"), 'drag');
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.conv-list')).webkitAppRegion"), 'no-drag');
   assert.ok(await evaluate("[...document.querySelectorAll('.conv-sidebar .conv-item, .conv-sidebar button, .conv-sidebar [data-slot=search-field]')].every(e=>getComputedStyle(e).webkitAppRegion==='no-drag')"));
@@ -1908,6 +1921,11 @@ browserTests: try {
   await capturePolish('sidebar-flat-hover');
   const activityLabels = "[...document.querySelectorAll('.conv-history .conv-status')].map(e=>e.textContent.trim().replace(/\\s+/g,''))";
   assert.deepEqual(await evaluate(activityLabels), ['待回答2','待审核','已完成·未读','生成中','AI审核中','失败','已停止','待输入密码']);
+  // The compact header exposes the original in-list filters through the bell.
+  await clickElement("document.querySelector('.sidebar-bell')");
+  await waitFor("document.querySelector('.notification-filter')");
+  await clickElement("document.querySelector('.notification-filter')");
+  await waitFor("document.querySelectorAll('.conv-history .conv-item').length === 3");
   const activityButtons = "document.querySelector('.conv-activity-filters')";
   const pendingFilter = `(${activityButtons}).querySelector('.attention')`;
   assert.deepEqual(await evaluate(`[...(${activityButtons}).querySelectorAll('button')].map(e=>e.textContent.trim().replace(/\\s+/g,''))`), ['待处理3','进行中2','未读2']);
@@ -1937,7 +1955,7 @@ browserTests: try {
     await pause(240);
     await captureSidebar(theme);
   }
-  await clickElement(pendingFilter, false);
+  assert.equal(await evaluate(`(${pendingFilter}).getAttribute('aria-pressed')`), 'true');
   await waitFor("document.querySelectorAll('.conv-history .conv-item').length === 3");
   assert.deepEqual(await evaluate(activityLabels), ['待回答2','待审核','待输入密码']);
   await assertActivityFits('ask');
@@ -1960,11 +1978,11 @@ browserTests: try {
   console.log('Conversation activity: decisions, live runs and unseen results filter independently, status labels fit alongside actions');
   const groupingSelect = "document.querySelector('.conv-mode-select')";
   const groupingOptions = "[...document.querySelectorAll('[data-slot=select-content] [role=option]')]";
-  assert.equal(await evaluate(`(${groupingSelect}).textContent.trim()`), '按时间');
+  assert.equal(await evaluate(`(${groupingSelect}).textContent.trim()`), '时间');
   const selectGrouping = async label => {
     await clickElement(groupingSelect);
     await waitFor(`${groupingOptions}.length === 3`);
-    assert.deepEqual(await evaluate(`${groupingOptions}.map(option => option.textContent.trim())`), ['按时间', '按项目', '手动文件夹']);
+    assert.deepEqual(await evaluate(`${groupingOptions}.map(option => option.textContent.trim())`), ['时间', '项目', '文件夹']);
     await clickElement(`${groupingOptions}.find(option => option.textContent.trim() === ${JSON.stringify(label)})`, false);
     await waitFor(`(${groupingSelect}).textContent.trim() === ${JSON.stringify(label)} && !document.querySelector('[data-slot=select-content]')`);
   };
@@ -1984,7 +2002,7 @@ browserTests: try {
       assert.deepEqual(button, { opacity: 1, withinRow: true, background: 'rgba(0, 0, 0, 0)' }, `${selector} are visible and fit the row with transparent backgrounds`);
     }
   };
-  await selectGrouping('按项目');
+  await selectGrouping('项目');
   const projectRow = "document.querySelector('.conv-group-head-project')";
   const workspaceEdit = "document.querySelector('.conv-workspace-edit')";
   const workspaceRow = `(${workspaceEdit})?.closest('.conv-group-head')`;
@@ -2100,7 +2118,7 @@ browserTests: try {
   await waitFor(`!${workspaceEdit}`);
   console.log('Workspace folders: the last chat can be deleted before editing, deduplicating, saving, canceling and removing a workspace');
 
-  await selectGrouping('手动文件夹');
+  await selectGrouping('文件夹');
   const folderRow = "document.querySelector('.conv-folder-shell')";
   await waitFor(folderRow);
   const folderBounds = await groupRowBounds(folderRow);
@@ -2115,11 +2133,11 @@ browserTests: try {
   await hoverElement(`(${folderRow}).querySelector('.conv-folder-ungroup-btn')`, false);
   await verifyGroupActions(folderRow, '.conv-folder-action-btn, .conv-folder-caret-btn');
   await evaluate("(async () => (await import('/src/renderer/i18n.ts')).setLocale('en-US'))()");
-  await waitFor(`(${groupingSelect}).textContent.trim() === 'Manual folders'`);
+  await waitFor(`(${groupingSelect}).textContent.trim() === 'Folders'`);
   await evaluate("(async () => (await import('/src/renderer/i18n.ts')).setLocale('zh-CN'))()");
-  await waitFor(`(${groupingSelect}).textContent.trim() === '手动文件夹'`);
+  await waitFor(`(${groupingSelect}).textContent.trim() === '文件夹'`);
   console.log('Conversation grouping: the dropdown names all three modes, and persistent actions and folder rows stay stable on hover');
-  await evaluate("localStorage.removeItem('conversation-sidebar-layout')");
+  await evaluate("localStorage.removeItem('conversation-sidebar-layout');localStorage.removeItem('conversation-sidebar-views-v1')");
   if (process.argv.includes('--through-sidebar')) break browserTests;
 
   await evaluate(`(() => {
@@ -5143,7 +5161,7 @@ browserTests: try {
 
   await verifyFileOutput({ evaluate, waitFor, clickElement, closeActiveTab, capturePolish });
   await evaluate('window.__projectRequests = window.__mockProjectWorkspace()');
-  await selectGrouping('按项目');
+  await selectGrouping('项目');
   const browseProjectCode = async name => {
     const row = `[...document.querySelectorAll('.chat-shell-full .conv-group-head-project')].find(row =>
       row.querySelector('.conv-group-name')?.textContent.trim() === ${JSON.stringify(name)})`;

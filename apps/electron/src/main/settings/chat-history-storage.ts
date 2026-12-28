@@ -2,6 +2,7 @@ import type { ConversationStorageDetails } from '../../shared/storage-management
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ChatMessage, Conversation, ConversationListEntry } from './chat-history.js'
+import { eligible, projectHistory, type WebHistory } from './web-chat-history.js'
 import { conversationGroupingProject, normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../shared/conversation-metadata.js'
 
 const CATALOG_FILE = 'catalog.json'
@@ -156,6 +157,7 @@ export class ChatHistoryStorage {
   private summaries: Map<string, ConversationListEntry> | null = null
   private readonly metadataDir: string
   private readonly catalogPath: string
+  private webRead?: { stamp: string; snapshot: WebHistory; timer: NodeJS.Timeout }
 
   constructor (userDataPath: string) {
     this.dir = path.join(userDataPath, 'conversations')
@@ -374,6 +376,34 @@ export class ChatHistoryStorage {
     } catch { return null }
   }
 
+  // Project inside the history worker. Polls of a long answer must not
+  // transfer all embedded screenshots and attachment data to the main process.
+  readWebChat (id: string): WebHistory | null {
+    if (id === 'catalog' || !/^[a-z0-9_-]{1,256}$/i.test(id)) return null
+    try {
+      const fp = this.filePath(id)
+      const meta = this.metadataPath(id)
+      const signature = (file: string) => {
+        const stat = fs.lstatSync(file, { bigint: true })
+        if (!stat.isFile()) throw new Error('Not a regular conversation')
+        return [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('-')
+      }
+      if (!fs.lstatSync(this.dir).isDirectory() || !fs.lstatSync(this.metadataDir).isDirectory()) return null
+      const stamp = [id, signature(fp), fs.existsSync(meta) ? signature(meta) : ''].join('/')
+      if (this.webRead?.stamp === stamp) return this.webRead.snapshot
+      const row = this.get(id)
+      if (!row || row.id !== id || !Array.isArray(row.messages) || !eligible(row)) return null
+      const snapshot = projectHistory(row)
+      // Keep only one recent text projection. A new file, metadata change
+      // or delete is checked before every read, including same-size edits.
+      clearTimeout(this.webRead?.timer)
+      const timer = setTimeout(() => { this.webRead = undefined }, 10_000)
+      timer.unref()
+      this.webRead = { stamp, snapshot, timer }
+      return snapshot
+    } catch { return null }
+  }
+
   /** Read only the selected history file, without catalog migration or metadata reconciliation. */
   storageDetails (id: string): ConversationStorageDetails | null {
     const file = this.filePath(id)
@@ -394,6 +424,22 @@ export class ChatHistoryStorage {
     if (!this.summaries) this.list()
     this.summaries!.set(summary.id, summary)
     this.writeCatalog()
+  }
+
+  /**
+   * Compare and append inside the serialized history worker. A delayed
+   * browser reply must not undo a local edit, undo a delete, or replace
+   * attachments and workspace metadata with its text-only projection.
+   */
+  appendIfCurrent (id: string, updatedAt: string, count: number, lastId: string | undefined, messages: ChatMessage[], outcome?: ChatMessage['webReplyStatus']): ConversationListEntry | null {
+    const current = this.get(id)
+    if (!current || current.id !== id || current.groupId || current.channelBindingId ||
+        current.updatedAt !== updatedAt || current.messages.length !== count ||
+        current.messages.at(-1)?.id !== lastId) return null
+    current.messages.push(...messages)
+    const last = current.messages.at(-1)
+    if (outcome && last) last.webReplyStatus = outcome
+    return this.save(current)
   }
 
   save (conversation: Conversation): ConversationListEntry {

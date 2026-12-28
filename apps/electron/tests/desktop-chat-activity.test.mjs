@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { WebConversations } from '../electron/main-process/web-conversations.ts'
+import { ChatHistoryStorage } from '../src/main/settings/chat-history-storage.ts'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 import { desktopChatOpenRequest, syncDesktopResults } from '../src/renderer/components/chat/panel/desktop-activity.ts'
 import { sharedChatPanelState as chat, cleanupSharedChatPanelResources } from '../src/renderer/components/chat/panel/shared-state.ts'
@@ -157,6 +162,56 @@ test('quick history refresh and handoff preserve unsent draft text and attachmen
   assert.equal(state.inputText, 'draft for my main window')
   assert.equal(state.pendingFiles[0].id, 'file')
   assert.equal(state.pendingImages[0].base64, 'photo')
+})
+
+test('the desktop picks up browser chats and replies without changing the active view or leaking unsent drafts', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'wb-chat-handoff-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const db = new ChatHistoryStorage(root)
+  const { state, actions } = await mountChat(t, {
+    listConversations: async () => db.list(),
+    getConversation: async id => db.get(id)
+  })
+  const answer = Promise.withResolvers()
+  const finished = Promise.withResolvers()
+  const calls = []
+  const web = new WebConversations({
+    history: () => db,
+    provider: () => ({ providerId: 'local', model: 'demo' }),
+    desktopRun: () => undefined,
+    streamId: () => 'test-stream',
+    changed: id => {
+      actions.history(id)
+      if (!web.busy(id)) finished.resolve()
+    },
+    async *stream (messages) {
+      calls.push(messages)
+      yield { type: 'token', content: '部分结果' }
+      yield { type: 'done', message: { content: await answer.promise } }
+    }
+  })
+  state.inputText = '未命名的本机草稿'
+  const { id } = await web.request({ op: 'send', text: '网页发起' })
+  await flush()
+  assert.equal(state.currentConversationId, null)
+  assert.equal(state.inputText, '未命名的本机草稿')
+  assert.equal(state.conversationSidebarItems.find(row => row.id === id)?.title, '网页发起')
+  state.inputText = ''
+  await state.loadConversation(id)
+  assert.deepEqual(state.messages.map(m => m.content), ['网页发起'])
+  state.inputText = '电脑上还没有发送的补充'
+  state.pendingFiles.push({ id: 'draft-attachment' })
+  answer.resolve('最后结果')
+  await finished.promise
+  await flush()
+  assert.equal(state.currentConversationId, id)
+  assert.equal(state.inputText, '电脑上还没有发送的补充')
+  assert.equal(state.pendingFiles[0]?.id, 'draft-attachment')
+  assert.deepEqual(state.messages.map(m => m.content), ['网页发起', '最后结果'])
+  const transcript = await web.request({ op: 'read', id })
+  assert.deepEqual(transcript.messages.map(m => m.text), ['网页发起', '最后结果'])
+  assert.deepEqual(calls[0].map(m => m.content), ['网页发起'])
+  assert.doesNotMatch(JSON.stringify([db.get(id), transcript]), /电脑上还没有发送的补充|draft-attachment|未命名的本机草稿/)
 })
 
 test('a failed draft save or deleted notification target preserves the current composer', async t => {

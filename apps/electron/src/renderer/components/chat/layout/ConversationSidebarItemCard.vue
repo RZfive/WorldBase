@@ -134,6 +134,8 @@ watch(
       @keydown.enter.space.self.prevent="emit('click')"
     >
       <AgentAvatar v-if="variant === 'agent'" class="conv-agent-icon" :icon="item.icon" compact />
+      <SidebarIcon v-else-if="isCompactConversation && !nested && !renaming" class="history-icon"
+        :name="'groupId' in item && item.groupId ? 'people' : 'bubble'" :size="17" />
       <div class="conv-copy">
         <div :class="['conv-title-row', { 'conv-title-row-compact': isCompactConversation || variant === 'agent' }]">
           <div class="conv-title-stack">
@@ -308,6 +310,9 @@ watch(
   min-width: 0;
   flex: 1;
 }
+
+.history-icon { flex:none; color:var(--ui-muted); }
+.conv-item.has-status:is(:hover,:focus-within,.pinned) .history-icon { display:none; }
 
 .conv-copy {
   flex: 1;

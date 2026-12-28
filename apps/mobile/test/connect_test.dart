@@ -50,6 +50,22 @@ GroupJson _directory(String name) => {
   'grants': [_host(name)['grant']],
 };
 
+GroupJson _trust() => {
+  'version': 'consent-A',
+  'host': 'desktop-A',
+  'phone': 'phone-A',
+  'control': true,
+  'shareTeam': false,
+  'shareRooms': false,
+  'project': null,
+};
+GroupJson _session() => {
+  ..._trust(),
+  'version': 'session-A',
+  'trustVersion': 'consent-A',
+  'expiresAt': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 900,
+};
+
 class _Fixture {
   final calls = <GroupJson>[];
   final code = 'WBPQ1-${'A' * 86}';
@@ -74,6 +90,9 @@ class _Fixture {
   String? deniedOp;
   List<String> actions = ['start'];
   bool otherPhone = false, rooms = false;
+  bool trusted = false;
+  GroupJson? session;
+  Completer<GroupJson>? opening;
   String receipt = 'accepted';
   GroupJson plan = {};
   Future<dynamic> send(GroupJson message) async {
@@ -108,10 +127,24 @@ class _Fixture {
         final grant = result['devices'].first['grant'];
         if (otherPhone) grant['phone'] = 'other';
         if (rooms) grant['shareRooms'] = true;
+        if (trusted && space == 'space-A') {
+          result['devices'].first['trust'] = _trust();
+          result['devices'].first['grant'] = session;
+        }
         if (revoked) result['devices'] = [];
         return result;
+      case 'openTrustedSession':
+        return session = await (opening?.future ?? Future.value(_session()));
+      case 'unshare':
+        trusted = false;
+        session = null;
+        return {'ok': true};
       case 'task':
         final request = groupMap(message['request']);
+        if (request['op'] == 'disconnect') {
+          session = null;
+          return {'ok': true};
+        }
         if (request['op'] == deniedOp) {
           throw Exception('授权已失效，请在目标电脑左下角点头像，进入「用户设置」重新授权。');
         }
@@ -331,10 +364,11 @@ void main() {
     await f.press(tester, find.text('账号管理与群聊'));
     expect(find.text('密钥同步'), findsOneWidget);
     expect(find.text('设置同步'), findsOneWidget);
-    expect(find.text('新建账号群'), findsOneWidget);
+    expect(find.text('创建在线群'), findsOneWidget);
+    expect(find.text('加入群聊'), findsOneWidget);
     expect(find.text('添加设备'), findsNothing);
     expect(find.textContaining('配对'), findsNothing);
-    expect(find.text('接受群聊或主机共享'), findsOneWidget);
+    expect(find.text('接受主机共享'), findsOneWidget);
     expect(find.byIcon(CupertinoIcons.viewfinder), findsOneWidget);
     expect(
       find.text('模型与订阅'),
@@ -730,6 +764,142 @@ void main() {
     },
   );
 
+  test('a trusted session checks the exact pair, revision and scope', () async {
+    final account = ConnectAccount(_entry('A'));
+    final device = {..._host('A'), 'grant': null, 'trust': _trust()};
+    expect(ConnectTarget.trusted(account, device), isTrue);
+    expect(ConnectTarget.available(account, device), isFalse);
+    expect(ConnectTarget.trusted(ConnectAccount(_entry('B')), device), isFalse);
+    for (final patch in [
+      {'accountId': 'account-B'},
+      {'id': 'another'},
+      {'kind': 'mobile'},
+      {
+        'trust': {..._trust(), 'phone': 'phone-B'},
+      },
+      {
+        'trust': {..._trust(), 'project': 'a' * 64, 'shareTeam': true},
+      },
+    ]) {
+      expect(ConnectTarget.trusted(account, {...device, ...patch}), isFalse);
+    }
+    for (final patch in [
+      {'host': 'another'},
+      {'phone': 'phone-B'},
+      {'control': false},
+      {'shareTeam': true},
+      {'shareRooms': true},
+      {'project': 'f' * 64},
+      {'trustVersion': 'changed'},
+      {'expiresAt': 0},
+      {'expiresAt': _expires},
+    ]) {
+      final client = ConnectClient(
+        (_) async => {..._session(), ...patch},
+        const Stream.empty(),
+      );
+      await expectLater(
+        client.openTrustedSession(account, device),
+        throwsStateError,
+      );
+    }
+    final grant = _session();
+    final active = {...device, 'grant': grant};
+    final target = ConnectTarget(account, active);
+    expect(target.matches(active), isTrue);
+    expect(target.matches({...active, 'trust': null}), isFalse);
+    expect(target.matches({...active, 'safetyCode': 'changed'}), isFalse);
+  });
+
+  testWidgets(
+    'trusted phones connect on tap and disconnect without forgetting',
+    (tester) async {
+      final f = _Fixture()
+        ..trusted = true
+        ..accounts = ['A'];
+      await f.open(tester, size: const Size(320, 568));
+      expect(find.textContaining('轻点连接'), findsOneWidget);
+      expect(f.calls.where((c) => c['op'] == 'openTrustedSession'), isEmpty);
+      await f.press(tester, find.text('同名主机 · ktop-A'));
+      expect(f.calls.singleWhere((c) => c['op'] == 'openTrustedSession'), {
+        'op': 'openTrustedSession',
+        'spaceId': 'space-A',
+        'peerId': 'desktop-A',
+        'safetyCode': 'ABCD 4321 6789',
+        'trustVersion': 'consent-A',
+      });
+      expect(
+        f.calls.lastWhere((c) => c['op'] == 'task')['version'],
+        'session-A',
+      );
+      await f.press(tester, find.text('结束连接'));
+      expect(find.textContaining('仍信任本手机'), findsOneWidget);
+      await f.press(tester, find.text('结束连接').last);
+      expect(find.textContaining('轻点连接'), findsOneWidget);
+      expect(f.calls.any((c) => c['op'] == 'unshare'), isFalse);
+      await f.press(tester, find.text('账号管理与群聊'));
+      await tester.scrollUntilVisible(
+        find.text('同名主机'),
+        160,
+        scrollable: find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      await f.press(tester, find.text('同名主机'));
+      await f.press(tester, find.text('取消信任'));
+      await f.press(tester, find.text('取消信任').last);
+      expect(f.calls.singleWhere((c) => c['op'] == 'unshare'), {
+        'op': 'unshare',
+        'spaceId': 'space-A',
+        'peerId': 'desktop-A',
+      });
+      await f.dispose(tester);
+    },
+  );
+
+  testWidgets('a delayed tap cannot open a different account or a hidden app', (
+    tester,
+  ) async {
+    final f = _Fixture()
+      ..trusted = true
+      ..opening = Completer<GroupJson>();
+    await f.open(tester);
+    final host = find.text('同名主机 · ktop-A');
+    await tester.tap(host);
+    await tester.tap(host);
+    await tester.pump();
+    expect(f.calls.where((c) => c['op'] == 'openTrustedSession'), hasLength(1));
+    await f.press(
+      tester,
+      find.byKey(
+        const ValueKey<(String, String?)>(('account-filter', 'space-B')),
+      ),
+    );
+    f.opening!.complete(_session());
+    await tester.pumpAndSettle();
+    expect(f.calls.where((c) => c['op'] == 'task'), isEmpty);
+    await f.press(
+      tester,
+      find.byKey(
+        const ValueKey<(String, String?)>(('account-filter', 'space-A')),
+      ),
+    );
+    f.opening = Completer<GroupJson>();
+    await tester.tap(host);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    f.opening!.complete(_session());
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(f.calls.where((c) => c['op'] == 'task'), isEmpty);
+    await f.dispose(tester);
+  });
+
   test('unusable or swapped targets are rejected', () async {
     final account = ConnectAccount(_entry('A'));
     expect(() => ConnectTarget(account, _host('B')), throwsStateError);
@@ -798,6 +968,33 @@ void main() {
         f.calls.where((m) => m['op'] == 'task').map((m) => m['request']['op']),
         ['list', 'command', 'receipt', 'list'],
       );
+      await f.dispose(tester);
+    },
+  );
+
+  testWidgets(
+    'expired trusted sessions reopen on demand without new approval',
+    (tester) async {
+      final f = _Fixture()
+        ..accounts = ['A']
+        ..trusted = true
+        ..session = _session()
+        ..remainingSeconds = 0;
+      await f.open(tester);
+      await f.press(tester, find.text('同名主机 · ktop-A'));
+      expect(find.textContaining('本次连接已结束'), findsOneWidget);
+      expect(find.text('待运行的任务'), findsNothing);
+      expect(f.calls.where((c) => c['op'] == 'openTrustedSession'), isEmpty);
+      f.session = {..._session(), 'expiresAt': 0};
+      f.remainingSeconds = 900;
+      await f.press(tester, find.text('返回主机列表'));
+      expect(find.textContaining('轻点连接'), findsOneWidget);
+      await f.press(tester, find.text('同名主机 · ktop-A'));
+      expect(
+        f.calls.where((c) => c['op'] == 'openTrustedSession'),
+        hasLength(1),
+      );
+      expect(find.text('待运行的任务'), findsOneWidget);
       await f.dispose(tester);
     },
   );

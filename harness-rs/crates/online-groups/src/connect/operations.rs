@@ -31,7 +31,7 @@ impl Space {
         Ok(())
     }
 
-    async fn transport(&self, method: &str, value: Value) -> GroupResult<Value> {
+    pub(super) async fn transport(&self, method: &str, value: Value) -> GroupResult<Value> {
         self.channel
             .dispatch(method, value)
             .await
@@ -40,16 +40,17 @@ impl Space {
     }
 
     async fn directory(&self) -> GroupResult<Value> {
-        let mut data = self.api.get("/v1/me").await?;
-        if data["device"]["id"] != self.groups.instance_id()
-            || data["account"]["id"] != self.local()?["account"]["id"]
-        {
-            return Err(invalid());
-        }
+        let mut data = {
+            let _guard = self.group_lock.lock().await;
+            self.account_directory().await?
+        };
         let status = self.transport("lan.channel.relayStatus", json!({})).await?;
         let connected = status["connected"] == true;
         let peers = self.channel.peers();
         let grants = data["grants"].as_array().cloned().unwrap_or_default();
+        let trusts = data["trusts"].as_array().cloned().unwrap_or_default();
+        let me = self.groups.instance_id();
+        let account = self.local()?["account"]["id"].clone();
         for row in data["devices"].as_array_mut().into_iter().flatten() {
             let peer = id(row, "id")?.to_owned();
             row["peerId"] = json!(peer);
@@ -60,10 +61,13 @@ impl Space {
                             && p.peer.instance_id == peer
                             && p.safety_code.as_deref() == row["safetyCode"].as_str()))
             );
-            let grant = grants
-                .iter()
-                .find(|g| g["phone"] == peer || g["host"] == peer);
-            row["grant"] = grant.cloned().unwrap_or_default();
+            let pair = |g: &&Value| {
+                (g["phone"] == peer && g["host"] == me) || (g["host"] == peer && g["phone"] == me)
+            };
+            row["grant"] = grants.iter().find(pair).cloned().unwrap_or_default();
+            if row["accountId"] == account {
+                row["trust"] = trusts.iter().find(pair).cloned().unwrap_or_default();
+            }
         }
         data["connected"] = json!(connected);
         data["spaceId"] = json!(self.key);
@@ -76,49 +80,27 @@ impl Space {
     }
 
     async fn grant(&self, input: &Value) -> GroupResult<Value> {
-        let _guard = self.access_lock.lock().await;
+        let _guard = self.api.phones.guard.lock().await;
         let peer = id(input, "peerId")?;
         let code = field(input, "safetyCode")?;
-        if !self.channel.peers().iter().any(|p| {
-            p.peer.instance_id == peer
-                && p.link == PeerLink::Secure
-                && p.safety_code.as_deref() == Some(code)
-        }) {
-            return Err(GroupError::forbidden("手机未连接，请重新核对安全码。"));
-        }
-        let old = self
-            .transport("lan.channel.taskAccess", json!({"op":"status"}))
-            .await?;
-        let check = self
-            .channel
-            .send(crate::PeerRequest::get(
-                peer,
-                "",
-                "/api/online-groups/connect/verify",
-            ))
-            .await
-            .map_err(|e| GroupError::unavailable(e.to_string()))?;
-        if check.status != 200
-            || !self
-                .channel
-                .known(peer)
-                .is_some_and(|p| p.safety_code == code)
-        {
-            return Err(GroupError::forbidden("设备安全码未通过双向认证。"));
-        }
+        self.verified_peer(peer, code).await?;
         let grant=self.api.post("/v1/grants",&json!({
             "phone":peer,"safetyCode":code,"seconds":3600,"control":input["control"]==true,
             "team":input["shareTeam"]==true,"rooms":input["shareRooms"]==true,"project":input["project"],
         })).await?;
-        let local=self.transport("lan.channel.taskAccess",json!({
-            "op":"grant","peerId":peer,"safetyCode":code,"control":grant["control"],
-            "shareRooms":grant["shareRooms"],"shareTeam":grant["shareTeam"],
-            "project":grant["project"],"version":grant["version"],"expiresAt":grant["expiresAt"],
-        })).await;
+        // Temporary consent for the same device explicitly replaces a trust.
+        // The server atomically releases a prior controller, without deleting
+        // any other phone's standing approval.
+        let local = async {
+            self.clear_phone(peer).await?;
+            self.transport("lan.channel.taskAccess", json!({
+                "op":"grant","peerId":peer,"safetyCode":code,"control":grant["control"],
+                "shareRooms":grant["shareRooms"],"shareTeam":grant["shareTeam"],
+                "project":grant["project"],"version":grant["version"],"expiresAt":grant["expiresAt"],
+            })).await
+        }.await;
         if local.is_err() {
             let _ = self.api.delete(&format!("/v1/grants/{peer}")).await;
-        } else if let Some(other) = old["peerId"].as_str().filter(|s| *s != peer) {
-            let _ = self.api.delete(&format!("/v1/grants/{other}")).await;
         }
         local
     }
@@ -165,6 +147,15 @@ impl Space {
             .channel
             .account_memberships()
             .ok_or_else(|| GroupError::unavailable("账号通道尚未连接，未发送操作。"))?;
+        if action == "sidebar" {
+            return Ok(self.sidebar_groups(&memberships, first));
+        }
+        if !self.matches_roster(&memberships)
+            || (!self.official() && matches!(action, "create" | "state"))
+        {
+            self.account_directory().await?;
+        }
+        let official = self.official();
         let denied = || GroupError::forbidden("此设备已不在该群，请刷新群列表。");
         if !matches!(
             action,
@@ -173,17 +164,23 @@ impl Space {
         {
             let group = first.ok_or_else(invalid)?;
             let members = memberships.get(group).ok_or_else(denied)?;
-            self.reconcile_members(group, members)?;
+            if official {
+                self.group_scope(group).ok_or_else(denied)?;
+            } else {
+                self.reconcile_members(group, members)?;
+            }
         }
         match action {
             "state" => {
-                for group in self.groups.shared.list_groups() {
-                    if let Some(members) = memberships.get(&group.id) {
-                        self.reconcile_members(&group.id, members)?;
-                    } else {
-                        self.groups
-                            .shared
-                            .archive_and_forget(&group.id, "group-left");
+                if !official {
+                    for group in self.groups.shared.list_groups() {
+                        if let Some(members) = memberships.get(&group.id) {
+                            self.reconcile_members(&group.id, members)?;
+                        } else {
+                            self.groups
+                                .shared
+                                .archive_and_forget(&group.id, "group-left");
+                        }
                     }
                 }
                 let mut view = self.groups.state().await?;
@@ -192,16 +189,19 @@ impl Space {
                 view["spaceId"] = json!(self.key);
                 if let Some(groups) = view["groups"].as_array_mut() {
                     groups.retain(|g| {
-                        g["id"]
-                            .as_str()
-                            .is_some_and(|id| memberships.contains_key(id))
+                        g["id"].as_str().is_some_and(|id| {
+                            memberships.contains_key(id)
+                                && (!official || self.group_scope(id).is_some())
+                        })
                     });
                 }
                 if let Some(inbox) = view["inbox"].as_array_mut() {
                     inbox.retain(|i| {
-                        i["groupId"]
-                            .as_str()
-                            .is_some_and(|id| memberships.contains_key(id))
+                        !official && {
+                            i["groupId"]
+                                .as_str()
+                                .is_some_and(|id| memberships.contains_key(id))
+                        }
                     });
                     for item in inbox.iter_mut().filter_map(Value::as_object_mut) {
                         item.remove("inviteToken");
@@ -211,6 +211,9 @@ impl Space {
             }
             "create" => {
                 let name = field(args.first().ok_or_else(invalid)?, "name")?;
+                if official {
+                    return self.create_official(name).await;
+                }
                 let group = self
                     .groups
                     .dispatch("create", json!([{"name":name,"joinPolicy":"invite-only"}]))
@@ -242,14 +245,20 @@ impl Space {
                 let group = first
                     .filter(|id| worldbase_lan::channel::identity::is_valid_instance_id(id))
                     .ok_or_else(invalid)?;
-                let target = self.groups.instance_id();
-                let owner = self
-                    .groups
-                    .shared
-                    .stored_group(group)
-                    .ok_or_else(invalid)?
-                    .owner_peer_id
-                    == target;
+                // Account groups have one membership across devices. Only
+                // legacy groups accept an implicit device-level departure.
+                let (owner, target) = if official {
+                    let scope = self.group_scope(group).ok_or_else(denied)?;
+                    let account = id(&self.local()?["account"], "id")?.to_owned();
+                    if !scope.accounts.contains(&account) {
+                        return Err(denied());
+                    }
+                    (scope.owner, account)
+                } else {
+                    let device = self.groups.instance_id();
+                    let group = self.groups.shared.stored_group(group).ok_or_else(invalid)?;
+                    (group.owner_peer_id == device, device.to_owned())
+                };
                 if owner != (action == "delete") {
                     return Err(invalid());
                 }
@@ -259,9 +268,14 @@ impl Space {
                 self.groups
                     .shared
                     .archive_and_forget(group, if owner { "group-deleted" } else { "group-left" });
+                self.groups.shared.with_state(|s| {
+                    if let Some(scopes) = s.account_groups.as_mut() {
+                        scopes.remove(group);
+                    }
+                });
                 Ok(json!(true))
             }
-            "declineInvitation" | "acceptInvitation" => {
+            "declineInvitation" | "acceptInvitation" if !official => {
                 let view = self.groups.state().await?;
                 let item = view["inbox"]
                     .as_array()
@@ -320,22 +334,9 @@ impl Space {
                     .await
             }
             "saveProfile" => self.api.save_profile(&input["profile"]).await,
-            "link" => {
-                let purpose = field(input, "purpose")?;
-                let mut data = json!({"purpose":purpose});
-                if purpose != "device" {
-                    data["audience"] = json!(id(input, "audience")?);
-                }
-                if purpose == "group" {
-                    data["groupId"] = json!(id(input, "groupId")?);
-                }
-                self.api.post("/v1/links", &data).await
-            }
-            "claim" => {
-                self.api
-                    .post("/v1/links/claim", &json!({"code":field(input,"code")?}))
-                    .await
-            }
+            "link" => self.make_link(input).await,
+            "claim" => self.claim_link(input).await,
+            "revokeGroupLink" => self.revoke_group_link(input).await,
             "decide" => {
                 let link = id(input, "linkId")?;
                 let mut result = self
@@ -350,23 +351,58 @@ impl Space {
                     )
                     .await?;
                 if result["approved"] == true && result["purpose"] == "group" {
-                    result["delivery"] = self
-                        .deliver_invitation(id(&result, "groupId")?, id(&result, "peerId")?)
-                        .await?;
+                    if result["accountMembership"] == true {
+                        let _guard = self.group_lock.lock().await;
+                        let _ = self.account_directory().await;
+                    } else {
+                        result["delivery"] = self
+                            .deliver_invitation(id(&result, "groupId")?, id(&result, "peerId")?)
+                            .await?;
+                    }
                 }
                 Ok(result)
             }
-            "invite" => {
+            "invite" if !self.official() => {
                 self.deliver_invitation(id(input, "groupId")?, id(input, "peerId")?)
                     .await
             }
             "removeMember" => {
                 let group = id(input, "groupId")?;
-                let peer = id(input, "peerId")?;
-                if peer == self.groups.instance_id() {
+                let _guard = self.group_lock.lock().await;
+                if !self.official() {
+                    self.account_directory().await?;
+                }
+                let peer = if let Some(scope) = self.group_scope(group) {
+                    let account = if input.get("accountId").is_some() {
+                        id(input, "accountId")?.to_owned()
+                    } else {
+                        scope
+                            .devices
+                            .get(id(input, "peerId")?)
+                            .cloned()
+                            .ok_or_else(invalid)?
+                    };
+                    if !scope.owner
+                        || !scope.accounts.contains(&account)
+                        || self.local()?["account"]["id"] == account
+                    {
+                        return Err(invalid());
+                    }
+                    let result = self
+                        .api
+                        .delete(&format!("/v1/groups/{group}/members/{account}"))
+                        .await?;
+                    let _ = self.account_directory().await;
+                    return Ok(result);
+                } else {
+                    id(input, "peerId")?
+                };
+                if peer == self.groups.instance_id()
+                    || self.local()?["account"]["id"] == peer
+                    || self.official()
+                {
                     return Err(invalid());
                 }
-                let _guard = self.group_lock.lock().await;
                 let result = self
                     .api
                     .delete(&format!("/v1/groups/{group}/members/{peer}"))
@@ -394,6 +430,8 @@ impl Space {
                     }).collect()))
             }
             "grant" if hub.desktop => self.grant(input).await,
+            "trustPhone" if hub.desktop => self.trust_phone(input).await,
+            "openTrustedSession" if !hub.desktop => self.open_trusted_session(input).await,
             "task" if !hub.desktop => self.task(input).await,
             "releaseTask" => {
                 self.channel
@@ -401,27 +439,34 @@ impl Space {
                 Ok(Value::Null)
             }
             "unshare" => {
-                let _guard = self.access_lock.lock().await;
+                let _guard = self.api.phones.guard.lock().await;
                 let other = id(input, "peerId")?;
-                if hub.desktop {
-                    let local = self
-                        .transport("lan.channel.taskAccess", json!({"op":"status"}))
-                        .await?;
-                    if local["peerId"] == other {
-                        self.transport("lan.channel.taskAccess", json!({"op":"revoke"}))
-                            .await?;
-                    }
+                let local = if hub.desktop {
+                    self.clear_phone(other).await
                 } else {
                     self.channel.release_task_tunnel(other, None);
-                }
-                self.api.delete(&format!("/v1/grants/{other}")).await
+                    Ok(())
+                };
+                // A read-only or damaged local profile must never prevent
+                // revocation in the account service.
+                let result = self.api.delete(&format!("/v1/grants/{other}")).await?;
+                local?;
+                Ok(result)
             }
             "revoke" => {
                 let peer = id(input, "peerId")?;
                 if peer == self.groups.instance_id() {
                     return Err(invalid());
                 }
-                self.api.delete(&format!("/v1/bindings/{peer}")).await
+                let _guard = self.api.phones.guard.lock().await;
+                let local = if hub.desktop {
+                    self.clear_phone(peer).await
+                } else {
+                    Ok(())
+                };
+                let result = self.api.delete(&format!("/v1/bindings/{peer}")).await?;
+                local?;
+                Ok(result)
             }
             _ => Err(invalid()),
         }

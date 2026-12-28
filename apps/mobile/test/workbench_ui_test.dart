@@ -1183,9 +1183,21 @@ void main() {
               tester.element(find.byType(GroupPage)),
             ).read(onlineGroupsProvider.notifier)
             as _Online;
-    await tester.tap(find.text('加入桌面群聊'));
+    expect(find.text('官方在线群'), findsOneWidget);
+    await tester.tap(find.text('加入自建群聊'));
     await tester.pumpAndSettle();
     expect(find.byType(JoinRoomPage), findsOneWidget);
+    await tester.enterText(
+      find.byType(CupertinoTextField).first,
+      'https://worldbase.world/account#group=0123-ABCD-EF01-2345-ABCD',
+    );
+    await tester.tap(find.text('预览邀请'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('这是官方在线群邀请'), findsOneWidget);
+    expect(
+      controller.calls.map((c) => c.action),
+      isNot(contains('previewInvite')),
+    );
     await tester.enterText(
       find.byType(CupertinoTextField).first,
       'https://example.test/invite/${'a' * 43}',

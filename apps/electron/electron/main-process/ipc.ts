@@ -8,8 +8,9 @@ import { executorName, requestedLocalExecutors, runOptions, teamTurn } from '../
 import type { TeamSession } from '../../src/main/teams/journal.js'
 import { TeamLocalHost } from '../../src/main/teams/local.js'
 import { registerTeamRuns } from './ai/team-runs.js'
-import { callRelay, scheduleConversationCatalogSave, scheduleConversationCatalogSync } from './services.js'
+import { callRelay, scheduleConversationCatalogSave, scheduleConversationCatalogSync, webConversations } from './services.js'
 import { trackStudioGeneration } from './task-link.js'
+import { updateWebTurn } from './web-conversations.js'
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { isSideChatId, normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../src/shared/conversation-metadata.js'
@@ -1908,6 +1909,7 @@ export function setupIPC (): void {
     const sender = event.sender
     const senderWindow = getSenderWindow(event) || getMainWindow()
     if (!sessionId?.trim() || activeChatSessions.has(sessionId)) throw new Error('Invalid or duplicate chat session ID')
+    if (conversationId && webConversations.busy(conversationId)) throw new Error(t('connect.webChatBusy'))
     // Resolve the route before registration and before any workspace I/O.
     const runtimeContext = resolveAgentRuntimeContext({
       messages,
@@ -1928,6 +1930,10 @@ export function setupIPC (): void {
     if (conversationId && !sideChat) mainState.desktop?.releaseChat(conversationId)
     const activeSession = {
       conversationId,
+      // Use saved display blocks for user messages. The model input can
+      // contain attachment text and private workspace context.
+      webText: conversationId && !sideChat && !groupId && !channelBindingId
+        ? { user: '', answer: '' } : undefined,
       senderId: sender.id,
       abortController,
       authMode: authModeRef,
@@ -2085,6 +2091,7 @@ export function setupIPC (): void {
     }
     const forwardStreamEvent = (event: StreamEvent | RoomProgressEvent) => {
       if (rendererGone || sender.isDestroyed()) return
+      if (activeSession.webText) updateWebTurn(activeSession.webText, event)
       if ((event.type === 'token' || event.type === 'thinking') && event.content) {
         enqueueBufferedTextEvent(event)
         return

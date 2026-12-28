@@ -7,6 +7,7 @@ import '../../core/glass.dart';
 import '../../core/ios_ui.dart';
 import '../../core/online_groups.dart';
 import '../../core/workbench.dart';
+import '../connect/controls.dart';
 import 'room_setup.dart';
 
 /// Same two entry points as the desktop: a hosted invitation or the user's
@@ -53,8 +54,9 @@ class _JoinRoomState extends ConsumerState<JoinRoomPage> {
     } catch (_) {
       if (mounted) {
         setState(
-          () =>
-              _error = _relay ? '连接失败，请检查中继地址和凭证。' : '未能完成操作，请检查邀请有效期、连接和群聊权限。',
+          () => _error = _relay
+              ? '连接失败，请检查自建服务器地址和凭证。'
+              : '未能完成操作，请检查邀请有效期、连接和群聊权限。',
         );
       }
     } finally {
@@ -98,7 +100,7 @@ class _JoinRoomState extends ConsumerState<JoinRoomPage> {
     return await showCupertinoDialog<bool>(
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
-            title: const Text('切换中继服务器？'),
+            title: const Text('切换自建服务器？'),
             content: Text('连接到 $host 后，原服务器上的群聊将暂停同步。已有记录会保留在手机上。'),
             actions: [
               CupertinoDialogAction(
@@ -120,7 +122,7 @@ class _JoinRoomState extends ConsumerState<JoinRoomPage> {
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: const Text('断开群聊同步？'),
-        content: const Text('清除手机保存的中继凭证，保留本机记录。重新连接需要设备凭证或有效邀请。'),
+        content: const Text('清除手机保存的自建服务器凭证，保留本机记录。重新连接需要设备凭证或有效邀请。'),
         actions: [
           CupertinoDialogAction(
             onPressed: () => Navigator.pop(ctx),
@@ -146,7 +148,7 @@ class _JoinRoomState extends ConsumerState<JoinRoomPage> {
     if (_relay) {
       final url = _server.text.trim();
       if (!url.startsWith('wss://') || _token.text.trim().isEmpty) {
-        setState(() => _error = '请输入 wss:// 中继地址和设备凭证。');
+        setState(() => _error = '请输入 wss:// 自建服务器地址和设备凭证。');
         return;
       }
       if (!await _confirmSwitch(Uri.tryParse(url)?.authority ?? '新服务器') ||
@@ -180,7 +182,7 @@ class _JoinRoomState extends ConsumerState<JoinRoomPage> {
           () =>
               _notice = ref.read(onlineGroupsProvider).value?.connected == true
               ? '已连接。可在下方加入公开群聊，也可以接受桌面端邀请。'
-              : '连接配置已保存，正在等待中继响应。',
+              : '连接配置已保存，正在等待服务器响应。',
         );
       }
       return;
@@ -188,6 +190,10 @@ class _JoinRoomState extends ConsumerState<JoinRoomPage> {
     final link = _link.text.trim();
     final invite = _preview;
     if (invite == null) {
+      if (link.startsWith(officialGroupPrefix)) {
+        setState(() => _error = '这是官方在线群邀请，请返回「官方在线群」并选择「加入群聊」。');
+        return;
+      }
       if (!link.startsWith('https://')) {
         setState(() => _error = '请粘贴完整的 HTTPS 群聊邀请链接。');
         return;
@@ -265,11 +271,11 @@ class _JoinRoomState extends ConsumerState<JoinRoomPage> {
     return PopScope(
       canPop: !_busy,
       child: WorkbenchPage(
-        title: widget.relayOnly ? '连接中继' : '加入群聊',
+        title: widget.relayOnly ? '连接自建服务器' : '加入自建群聊',
         close: true,
         footer: WorkbenchSubmit(
           title: _relay
-              ? '连接中继'
+              ? '连接自建服务器'
               : invite == null
               ? '预览邀请'
               : '确认加入',
@@ -285,7 +291,7 @@ class _JoinRoomState extends ConsumerState<JoinRoomPage> {
               if (!widget.relayOnly)
                 CupertinoSlidingSegmentedControl<bool>(
                   groupValue: _relay,
-                  children: const {false: Text('邀请链接'), true: Text('中继服务器')},
+                  children: const {false: Text('邀请链接'), true: Text('自建服务器')},
                   onValueChanged: (v) => setState(() {
                     _relay = v ?? false;
                     _notice = null;
@@ -353,13 +359,13 @@ class _JoinRoomState extends ConsumerState<JoinRoomPage> {
                   ),
                 ],
               ] else ...[
-                const WorkbenchCaption('与桌面端连接同一中继'),
+                const WorkbenchCaption('与桌面端连接同一台自建服务器'),
                 WorkbenchPanel(
                   child: Column(
                     children: [
                       _field(_server, 'wss://…', url: true),
                       const WorkbenchDivider(),
-                      _field(_token, '此设备的中继凭证', secret: true),
+                      _field(_token, '此设备的接入凭证', secret: true),
                     ],
                   ),
                 ),
@@ -372,10 +378,10 @@ class _JoinRoomState extends ConsumerState<JoinRoomPage> {
                 child: Text(
                   _notice ??
                       (widget.relayOnly
-                          ? '使用电脑连接的中继地址和中继接入凭证。任务授权需在电脑上单独开启。'
+                          ? '使用电脑连接的服务器地址和接入凭证。任务授权需在电脑上单独开启。'
                           : _relay
-                          ? '用手机独立的设备凭证连接。连接后可接收邀请，或申请加入已有群聊。'
-                          : '加入后会同步成员与群消息。只使用你信任的服务器。'),
+                          ? '无需账号。可手动填写局域网内可访问的 wss:// 自建地址和设备凭证。手机不会自动发现局域网设备。'
+                          : '无需账号。只使用受信任的自建群邀请。加入后会同步成员和群消息。'),
                   style: TextStyle(
                     color: _notice == null ? p.ink2 : p.indigo,
                     fontSize: 13,
@@ -392,7 +398,7 @@ class _JoinRoomState extends ConsumerState<JoinRoomPage> {
                       iconColor: iosIndigo,
                       title:
                           Uri.tryParse(data!.relay['url'] ?? '')?.host ??
-                          '中继服务器',
+                          '自建服务器',
                       subtitle: data.connected ? '正在同步群聊' : '已保存连接',
                       trailing: CupertinoButton(
                         padding: EdgeInsets.zero,
@@ -406,7 +412,7 @@ class _JoinRoomState extends ConsumerState<JoinRoomPage> {
                   ),
                 if (!widget.relayOnly)
                   WorkbenchCaption(
-                    data!.connected ? '可加入的群聊' : '等待中继连接',
+                    data!.connected ? '可加入的群聊' : '等待服务器连接',
                     action: WorkbenchButton(
                       label: '刷新',
                       onTap: _groups.refresh,

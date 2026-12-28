@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 use super::{util, Channel, LanError, PeerChannel, PeerLink, PeerRequest, PeerResponse};
 use crate::bridge::HostBridge;
+mod web_chats;
+pub use web_chats::HOST_WEB_CHAT;
 
 pub(super) const PATH: &str = "/api/online-groups/task-link/v1";
 pub const HOST_LIST: &str = "taskLink.list";
@@ -29,6 +31,11 @@ pub const ROOM_PAGE_SIZE: usize = 30;
 /// a valid server grant has no effect without a matching native host grant.
 #[async_trait::async_trait]
 pub trait TaskAuthority: Send + Sync {
+    /// Only a native desktop with persisted, certificate-bound consent can
+    /// install an on-demand session. Legacy and LAN channels never do this.
+    async fn activate_trusted(&self, _peer: &str, _code: &str, _version: &str) -> bool {
+        false
+    }
     async fn current(&self, peer: &str, version: &str) -> bool;
     async fn disconnect(&self, peer: &str, version: &str);
     fn receipt_dir(&self) -> &std::path::Path;
@@ -433,6 +440,33 @@ impl TaskLink {
         if req.method != "POST" || req.access_token.is_some() {
             return failure(403);
         }
+        // Activate only on a fresh directory read. A command, ticket, room
+        // fetch or receipt must never create or replace a controller slot.
+        if let (Some(authority), Some(code), Some(body)) = (
+            &self.authority,
+            req.sender_safety_code.as_deref(),
+            req.body.as_ref().and_then(Value::as_object),
+        ) {
+            let op = body.get("op").and_then(Value::as_str);
+            if body.len() == 2 && matches!(op, Some("list" | "listWithTeam" | "rooms")) {
+                let Some(version) = body.get("grantVersion").and_then(Value::as_str) else {
+                    return failure(403);
+                };
+                let Ok(wanted) = Uuid::parse_str(version) else {
+                    return failure(403);
+                };
+                let active = util::lock(&self.grant)
+                    .as_ref()
+                    .is_some_and(|g| g.generation == wanted && g.accepts(&req));
+                if !active
+                    && !authority
+                        .activate_trusted(&req.peer_id, code, version)
+                        .await
+                {
+                    return failure(403);
+                }
+            }
+        }
         let (generation, share_team) = {
             let slot = util::lock(&self.grant);
             let Some(g) = slot.as_ref().filter(|g| g.accepts(&req)) else {
@@ -630,12 +664,7 @@ impl TaskLink {
                     // Separate from tickets: stable across list refreshes,
                     // scoped to one tab, and never inserted into a grant map.
                     let thread_id = self.browser_threads.as_ref().map(|key| {
-                        let target = json!([row.kind, &row.id]).to_string();
-                        let tag = ring::hmac::sign(key, target.as_bytes());
-                        Uuid::from_slice(&tag.as_ref()[..16])
-                            .expect("SHA-256 tag")
-                            .simple()
-                            .to_string()
+                        web_chats::task_handle(key, row.kind, &row.id)
                     });
                     let ticket = if row.actions.is_empty() {
                         None
@@ -752,6 +781,7 @@ pub struct BrowserTasks {
     tasks: TaskLink,
     id: String,
     code: String,
+    chats: Option<web_chats::Chats>,
 }
 
 impl BrowserTasks {
@@ -783,10 +813,20 @@ impl BrowserTasks {
             tasks,
             id: id.to_string(),
             code,
+            chats: None,
         }
+    }
+    /// Only the desktop's separate consent dialog may enable text access.
+    /// This is not part of the phone or task-link permission set.
+    pub fn with_conversations(mut self) -> Self {
+        self.chats = Some(web_chats::Chats::default());
+        self
     }
     pub fn revoke(&self) {
         self.tasks.revoke();
+        if let Some(chats) = &self.chats {
+            chats.clear();
+        }
     }
     /// Only a live, already-approved browser can advance its short deadline.
     /// Do not replace the grant, repopulate tickets or renew a phone grant.
@@ -805,6 +845,11 @@ impl BrowserTasks {
         true
     }
     pub async fn answer(&self, body: Value) -> Value {
+        if let Some(chats) = &self.chats {
+            if matches!(body["op"].as_str(), Some("conversations" | "messages" | "prompt")) {
+                return chats.answer(&self.tasks, body).await;
+            }
+        }
         let allowed = matches!(
             serde_json::from_value::<Query>(body.clone()),
             Ok(Query::List
@@ -819,6 +864,9 @@ impl BrowserTasks {
         let mut request = PeerRequest::post(&self.id, "", PATH, body);
         request.sender_safety_code = Some(self.code.clone());
         let mut reply = self.tasks.answer(request).await;
+        if self.chats.is_some() && reply.status == 200 && reply.body["tasks"].is_array() {
+            reply.body["conversations"] = Value::Bool(true);
+        }
         if let Some(tasks) = reply.body["tasks"].as_array_mut() {
             // Only actionable task types are visible. Cap the projection so a
             // single response (including base64 and AEAD overhead) fits a frame.
@@ -1207,7 +1255,8 @@ mod tests {
         );
     }
 
-    struct ReviewHost;
+    #[derive(Default)]
+    struct ReviewHost(Mutex<Vec<Value>>);
     #[async_trait::async_trait]
     impl HostBridge for ReviewHost {
         async fn request(&self, kind: &str, payload: Value) -> Result<Value, String> {
@@ -1219,6 +1268,7 @@ mod tests {
                 return Ok(json!(true));
             }
             assert_eq!(kind, HOST_LIST);
+            util::lock(&self.0).push(payload);
             // Even if the host sends extras, an ordinary listing must omit
             // them. Reject incomplete disclosures instead of clipping them.
             Ok(json!([
@@ -1234,7 +1284,7 @@ mod tests {
 
     #[tokio::test]
     async fn package_consent_requires_grant_and_capable_phone_then_one_action_only() {
-        let service = authorized(Arc::new(ReviewHost));
+        let service = authorized(Arc::new(ReviewHost::default()));
         let capable = || PeerRequest {
             body: Some(json!({"op":"listWithTeam"})),
             ..listing()

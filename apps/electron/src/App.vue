@@ -1930,6 +1930,7 @@ const settingsVisit = ref(0)
 const settingsProviderTemplate = ref<string | null>(null)
 const reviewProviderId = ref<string>()
 const settingsCreateAgent = ref(false)
+const settingsCreateGroup = ref(false)
 
 function openSettingsCategory (category?: string, options?: OpenSettingsOptions) {
   settingsVisit.value++
@@ -1937,6 +1938,7 @@ function openSettingsCategory (category?: string, options?: OpenSettingsOptions)
   settingsProviderTemplate.value = options?.useProviderTemplate || null
   reviewProviderId.value = options?.reviewProviderId
   settingsCreateAgent.value = options?.createAgent === true
+  settingsCreateGroup.value = options?.createGroup === true
   openSettings()
 }
 
@@ -3069,8 +3071,10 @@ onUnmounted(() => {
             :provider-template="settingsProviderTemplate"
             :review-provider-id="reviewProviderId"
             :create-agent="settingsCreateAgent"
+            :create-group="settingsCreateGroup"
             @provider-template-consumed="settingsProviderTemplate = null"
             @create-agent-consumed="settingsCreateAgent = false"
+            @create-group-consumed="settingsCreateGroup = false"
             @start-chat="startAgentChat"
             @author-plugin="handleAuthorPlugin"
             @open-web-link="openWebLinkInApp"
