@@ -1,0 +1,134 @@
+name: Standalone CLI
+on:
+  push:
+    tags: ['cli-v*']
+
+permissions:
+  contents: read
+concurrency: standalone-${{ github.ref }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux-x64
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            platform: darwin-arm64
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            platform: win32-x64
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      PLATFORM: ${{ matrix.platform }}
+      RUST_TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build only the CLI from the tagged source
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^cli-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          rustc +stable -vV | grep -F "host: $RUST_TARGET"
+          cargo +stable build --locked --release --manifest-path harness-rs/Cargo.toml -p worldbase-cli
+      - name: Sign and notarize the macOS executable when the release identity is configured
+        if: runner.os == 'macOS'
+        env:
+          CERT: ${{ secrets.MAC_CSC_LINK }}
+          CERT_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          bin=harness-rs/target/release/worldbase
+          if [[ -z "$CERT" ]]; then
+            echo "::notice::No Developer ID configured. Checking the native Apple silicon signature."
+            codesign --verify --strict "$bin"
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/cli-sign.keychain-db"
+          password=$(openssl rand -hex 24)
+          security create-keychain -p "$password" "$keychain"
+          trap 'security delete-keychain "$keychain"' EXIT
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$CERT" | base64 -D > "$RUNNER_TEMP/cli.p12"
+          security import "$RUNNER_TEMP/cli.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cli.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/ {print $2;exit}')
+          test -n "$identity"
+          codesign --force --sign "$identity" --keychain "$keychain" --timestamp --options runtime --identifier world.worldbase.cli "$bin"
+          codesign --verify --strict "$bin"
+          codesign -dv --verbose=2 "$bin" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
+          ditto -c -k --keepParent "$bin" "$RUNNER_TEMP/cli.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/cli.zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait --output-format json | jq -e '.status=="Accepted"'
+      - name: Verify the native command and package one executable
+        run: |
+          set -euo pipefail
+          base=harness-rs/target/release
+          bin="$base/worldbase"
+          if [[ "$PLATFORM" == win32-x64 ]]; then bin="$bin.exe"; fi
+          test "$("$bin" --version | tr -d '\r')" = "worldbase ${GITHUB_REF_NAME#cli-v}"
+          "$bin" --help
+          mkdir dist
+          if [[ "$PLATFORM" == win32-x64 ]]; then
+            cp "$bin" "dist/worldbase-cli-$PLATFORM.exe"
+          else
+            COPYFILE_DISABLE=1 tar -czf "dist/worldbase-cli-$PLATFORM.tar.gz" -C "$base" worldbase
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-release-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: cli-release-*
+          merge-multiple: true
+          path: dist
+      - name: Publish a separate CLI release without changing the latest desktop release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^cli-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          files=(worldbase-cli-darwin-arm64.tar.gz worldbase-cli-linux-x64.tar.gz worldbase-cli-win32-x64.exe)
+          for f in "${files[@]}"; do test -s "$f"; done
+          sha256sum "${files[@]}" > SHA256SUMS
+          cat SHA256SUMS
+          cat > "$RUNNER_TEMP/notes.md" <<'END'
+          独立命令行版，支持 macOS Apple 芯片、Windows x64 和 Linux x64。无需桌面版。运行 `worldbase --version` 查看版本，在项目目录中运行 `worldbase` 开始。安装说明见 [官网](https://worldbase.world/downloads#cli)。
+
+          Standalone terminal client for Apple silicon Macs, Windows x64 and Linux x64. Run `worldbase --version` to verify your installation, then start `worldbase` in your project. [Installation guide](https://worldbase.world/en/downloads#cli).
+          END
+          gh release create "$tag" --draft --verify-tag --title "WorldBase CLI ${tag#cli-}" --notes-file "$RUNNER_TEMP/notes.md" --latest=false "${files[@]}" SHA256SUMS
+          release_id=$(gh release view "$tag" --json databaseId --jq .databaseId)
+          for f in "${files[@]}" SHA256SUMS; do
+            digest=$(gh api "repos/$GH_REPO/releases/$release_id/assets" --jq ".[] | select(.name==\"$f\") | .digest")
+            test "$digest" = "sha256:$(sha256sum "$f" | cut -d' ' -f1)"
+          done
+          gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -F draft=false -f make_latest=false --jq .html_url
