@@ -1,8 +1,8 @@
-import { onScopeDispose, reactive, ref, shallowReactive } from 'vue'
+import { computed, onScopeDispose, reactive, ref, shallowReactive } from 'vue'
 import type { AIExecutionAuthMode } from '../../src/shared/conversation-metadata.js'
 import type { SubagentProgress, TeamTurn } from '../../src/shared/subagents.js'
 import {
-  attemptsAt, executorName, requestedDemoCount, teamCounts, teamTurn, type TeamAPI, type TeamInboxItem, type TeamPage, type TeamRecord
+  aiChoosesWorkers, attemptsAt, executorName, teamCounts, teamTurn, type TeamAPI, type TeamInboxItem, type TeamPage, type TeamRecord
 } from '../../src/shared/team.js'
 import { applySubagentUpdate } from '../../src/renderer/components/chat/subagent-progress'
 import type { ChatMessage, ToolRun } from '../../src/renderer/components/chat/types'
@@ -11,7 +11,7 @@ export const examples = [
   ['计算 1 到 100 的和', '5050'], ['计算前 20 个平方数的和', '2870'],
   ['计算 12 的阶乘', '479001600'], ['统计 100 以内的素数', '25']
 ]
-export const invitation = '演示控制4个claudecode并发的演示'
+export const invitation = '请把这四项计算分给不同的成员，最后核对结果。'
 
 /** Offline only. Publish a second root on the same conversation and event
  * channel as the first one. The real reader decides whether to follow it. */
@@ -19,8 +19,8 @@ export function invitationPreview (api: TeamAPI, messages: ChatMessage[], notify
   const history: TeamPage[] = []
   const transcript = shallowReactive(messages)
   const running = ref(false)
-  const pendingCount = ref(0)
   const pending = ref<{ requestId: string; purpose: 'team_package'; title: string; detail: string }>()
+  const pendingCount = computed(() => pending.value ? 1 : 0)
   const original = { ...api }
   const summary = (page: TeamPage): TeamInboxItem => {
     const { rootId, label, status, lastOrder, updatedAt } = page.run
@@ -47,20 +47,15 @@ export function invitationPreview (api: TeamAPI, messages: ChatMessage[], notify
 
   function send (draft: string, selection: TeamTurn | undefined, auth: AIExecutionAuthMode) {
     if (running.value || !draft.trim()) return false
-    const turn = teamTurn({ mode: 'auto', maxParallel: 4 }, selection, draft, true)
+    const turn = teamTurn({ mode: 'auto', maxParallel: 4 }, selection, draft, true, ['codex', 'claude', 'opencode'])
     if (turn.mode === 'off') {
       transcript.push({ id: 'disabled-' + Date.now(), role: 'assistant', content: '本轮协作已关闭，未派出任务。' })
       return true
     }
     mode = auth
-    const kinds = turn.executors.map(e => e.kind)
-    const requested = requestedDemoCount(draft, kinds) ?? examples.length
-    if (requested > 512) {
-      transcript.push({ id: 'limit-' + Date.now(), role: 'assistant', content: '此离线页面最多演示 512 项任务。' })
-      return true
-    }
-    const exercises = Array.from({ length: requested }, (_, i) =>
-      examples[i] ?? ['计算 1 到 ' + (i + 1) + ' 的和', String((i + 1) * (i + 2) / 2)])
+    // The scripted model picks Claude for these four exercises unless the
+    // user supplied a roster. The draft is displayed as written.
+    const kinds = turn.executors.map(e => e.kind).filter(kind => !aiChoosesWorkers(selection) || kind === 'claude')
     const rootId = 'preview-invite-' + (history.length + 1)
     const now = Date.now()
     const page: TeamPage = {
@@ -71,7 +66,7 @@ export function invitationPreview (api: TeamAPI, messages: ChatMessage[], notify
     const tool = reactive<ToolRun>({ id: rootId, name: 'spawn_subagents', status: 'running', progress: [], startedAt: now })
     const note = reactive({ id: rootId + '-note', kind: 'content' as const, content: '' })
     const members = kinds.map(executorName).join('、') || 'WorldBase'
-    note.content = '离线演示 · ' + members + ' 分别完成 ' + exercises.length + ' 项计算，最多同时执行 ' + turn.maxParallel + ' 项。'
+    note.content = '离线演示 · ' + members + ' 分别完成 ' + examples.length + ' 项计算，最多同时执行 ' + turn.maxParallel + ' 项。'
     transcript.push({ id: rootId + '-q', role: 'user', content: draft }, {
       id: rootId + '-a', role: 'assistant', speakerName: 'WorldBase', content: '',
       blocks: [note, { id: rootId + '-tool', kind: 'tool', toolRun: tool }]
@@ -85,7 +80,7 @@ export function invitationPreview (api: TeamAPI, messages: ChatMessage[], notify
       if (event.task) applySubagentUpdate(tool, event.task, order, at)
       notify(rootId)
     }
-    const tasks = exercises.map(([description, result], i) => {
+    const tasks = examples.map(([description, result], i) => {
       const taskId = rootId + ':subagent:1:' + String(i + 1).padStart(32, '0')
       const executor = kinds.length ? kinds[i % kinds.length] : 'worldbase'
       const task: SubagentProgress = {
@@ -106,19 +101,21 @@ export function invitationPreview (api: TeamAPI, messages: ChatMessage[], notify
       push({ owner: job.task.taskId, action, detail: job.name + ' · 只做计算 · 无附带文件' })
     }
     answer = (id, ok) => {
-      const job = tasks.find(j => j.task.taskId === id)
-      if (!job || pending.value?.requestId !== id) return
+      if (pending.value?.requestId !== id) return
       pending.value = undefined
-      if (ok) grant(job, 'granted')
-      else {
-        push({ owner: id, action: 'denied', detail: '本项未授权' })
-        job.update({ status: 'handoff', phase: undefined, result: '未发送任务。' })
+      for (const job of tasks) {
+        if (job.task.phase !== 'awaitingApproval') continue
+        if (ok) grant(job, 'granted')
+        else {
+          push({ owner: job.task.taskId, action: 'denied', detail: '本轮派工未授权' })
+          job.update({ status: 'handoff', phase: undefined, result: '未发送任务。' })
+        }
       }
       tick()
     }
     stop = taskId => {
       if (!running.value || taskId && !tasks.some(job => job.task.taskId === taskId)) return false
-      if (!taskId || pending.value?.requestId === taskId) pending.value = undefined
+      pending.value = undefined
       for (const job of tasks) {
         if (taskId && job.task.taskId !== taskId) continue
         if (job.task.status === 'running' || job.task.status === 'queued') job.update({ status: 'cancelled', phase: undefined })
@@ -127,7 +124,6 @@ export function invitationPreview (api: TeamAPI, messages: ChatMessage[], notify
       return true
     }
     tick = () => {
-      if (mode !== 'strict') pending.value = undefined
       const time = Date.now()
       const active = (j: typeof tasks[number]) => j.task.status === 'running' || j.task.phase === 'reviewingApproval'
       for (const job of tasks) {
@@ -144,8 +140,6 @@ export function invitationPreview (api: TeamAPI, messages: ChatMessage[], notify
             update({ phase: 'awaitingApproval' })
             push({ owner: task.taskId, action: 'requested', detail: name })
           }
-          pending.value ??= { requestId: task.taskId, purpose: 'team_package', title: '允许交给 ' + name + ' 吗？',
-            detail: '离线演示 · ' + task.description + '。只做计算，无附带文件。' }
           continue
         }
         if (!job.granted && task.phase === 'reviewingApproval' && time >= job.due) grant(job, 'reviewGranted')
@@ -160,7 +154,12 @@ export function invitationPreview (api: TeamAPI, messages: ChatMessage[], notify
           update({ status: 'running', phase: undefined, tool: kinds.length ? 'local_agent' : undefined, toolCount: kinds.length ? 1 : 0 })
         }
       }
-      pendingCount.value = tasks.filter(j => j.task.phase === 'awaitingApproval').length
+      const waiting = tasks.filter(j => j.task.phase === 'awaitingApproval')
+      if (mode !== 'strict' || !waiting.length) pending.value = undefined
+      else pending.value ??= {
+        requestId: rootId, purpose: 'team_package', title: '允许本轮派工给 ' + members + ' 吗？',
+        detail: '离线演示 · 本轮只做计算，无附带文件。\n' + waiting.map(j => j.task.description).join('\n')
+      }
       if (tasks.some(j => j.task.status === 'running' || j.task.status === 'queued')) return
       const count = tasks.filter(j => j.task.status === 'completed').length
       page.run.status = count === tasks.length ? 'completed' : 'partial'

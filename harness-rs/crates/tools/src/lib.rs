@@ -580,7 +580,10 @@ pub fn filter_tools<'a>(
                 "computer" => {
                     caps.has("computer_screen_capture") && caps.has("computer_input_injection")
                 }
-                "electron_host" => caps.platform == "electron",
+                "electron_host" => {
+                    caps.platform == "electron"
+                        || (caps.platform == "desktop" && caps.has("cli_desktop_host"))
+                }
                 _ => true,
             };
             if !domain_available {

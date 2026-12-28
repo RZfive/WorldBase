@@ -50,6 +50,9 @@ pub use entry::{
     pixel_size, resolve_protocol, size_for, GeneratedImage, ImageParams,
 };
 pub use http::retry_exhausted;
+/// Internal marker for explicit, keyless local OpenAI-compatible endpoints.
+/// An empty key retains its existing meaning (demo provider).
+pub const LOCAL_NO_AUTH_KEY: &str = "worldbase:local-no-auth";
 pub use lua_provider::LuaChatProvider;
 pub use mock::{MockProvider, MockTurn};
 pub use openai::OpenAIProvider;

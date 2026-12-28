@@ -1,0 +1,31 @@
+{
+  "activeProviderId": "local",
+  "providers": [
+    {
+      "id": "local",
+      "protocol": "openai-chat",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "model": "qwen3",
+      "noAuth": true
+    },
+    {
+      "id": "gw",
+      "protocol": "openai-chat",
+      "baseUrl": "https://gateway.example/v1",
+      "model": "my-model",
+      "apiKeyEnv": "MY_API_KEY"
+    },
+    {
+      "id": "responses",
+      "protocol": "openai-responses",
+      "model": "your-responses-model",
+      "apiKeyEnv": "OPENAI_API_KEY"
+    },
+    {
+      "id": "messages",
+      "protocol": "anthropic",
+      "model": "your-anthropic-model",
+      "apiKeyEnv": "ANTHROPIC_API_KEY"
+    }
+  ]
+}

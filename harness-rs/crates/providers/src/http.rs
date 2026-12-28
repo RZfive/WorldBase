@@ -19,6 +19,14 @@ const CLIENT_USER_AGENT: &str = concat!("WorldBase/", env!("CARGO_PKG_VERSION"))
 
 pub(crate) type ByteStream = Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send + 'static>>;
 
+pub(crate) fn openai_auth(request: RequestBuilder, key: &str) -> RequestBuilder {
+    if key == crate::LOCAL_NO_AUTH_KEY {
+        request
+    } else {
+        request.bearer_auth(key)
+    }
+}
+
 #[cfg(not(test))]
 const RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
 #[cfg(test)]

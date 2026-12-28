@@ -74,7 +74,7 @@ export interface AIRequestOptions {
     teamSession: import('../teams/journal.js').TeamSession
     localTeam?: import('../teams/local.js').TeamExecutor
   }
-  teamSession?: Pick<import('../teams/journal.js').TeamSession, 'observe' | 'finish' | 'root'>
+  teamSession?: Pick<import('../teams/journal.js').TeamSession, 'observe' | 'finish' | 'root' | 'info'>
   /**
    * The selected agent is a run-scoped identity. Keeping it on the request
    * prevents the Rust conversation record from being rebound to a default

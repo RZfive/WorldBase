@@ -19,7 +19,9 @@ export function offerTeamReview (title: string, review: string, decide: Request[
   return () => { pending.delete(id) }
 }
 
-export function teamReviewRows () {
+export function teamReviewRows (access: Record<string, unknown>) {
+  // Older phones describe a single package. Do not offer them turn-wide consent.
+  if (access.shareTeam !== true || access.teamTurnConsent !== true) return []
   return [...pending].flatMap(([id, request]) => request.expires > Date.now() ? [{
     id, kind: 'team' as const, title: request.title, status: 'waiting' as const,
     review: request.review, actions: ['deny', 'approve'] as const

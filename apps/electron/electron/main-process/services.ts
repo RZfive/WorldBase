@@ -1059,7 +1059,7 @@ export async function handleRustHostRequest (request: RustHostRequest): Promise<
   }
   if (request.requestKind === 'taskLink.list') {
     const tasks = await desktopTaskRows(mainState)
-    return request.payload.shareTeam === true ? [...teamReviewRows(), ...tasks] : tasks
+    return [...teamReviewRows(request.payload), ...tasks]
   }
   if (request.requestKind === 'taskLink.command') {
     return request.payload.kind === 'team' ? answerTeamReview(request.payload) : controlDesktopBot(mainState, request.payload)
@@ -1646,6 +1646,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     broadcastToAppWindows('appUpdate:stateChanged', state)
   })
   mainState.chatHistory = new ChatHistoryStore(userDataPath)
+  mainState.chatHistory.onCliConversation = id => broadcastToAppWindows('desktop:history', id)
   mainState.aiLogStore = new AILogStore(userDataPath)
   mainState.skillStore = new SkillStore(userDataPath)
   mainState.agentStore = new AgentStore(userDataPath)

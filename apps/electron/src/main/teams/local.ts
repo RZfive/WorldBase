@@ -1,8 +1,9 @@
 import path from 'node:path'
 import { TeamProcesses } from './processes.js'
+import { TurnConsent } from './turn-consent.js'
 import type { LocalAgentKind } from '../../shared/local-agent-types.js'
-import { normalizeAuthMode, type AIExecutionAuthMode } from '../../shared/conversation-metadata.js'
-import { executorName, requestedDemoCount } from '../../shared/team.js'
+import type { AIExecutionAuthMode } from '../../shared/conversation-metadata.js'
+import { executorName } from '../../shared/team.js'
 import { isAssignment, subagentActive, subagentRoot, type SubagentAssignment, type TeamTurn } from '../../shared/subagents.js'
 import { localAgentId, type LocalAgentRegistry } from '../local-agents/registry.js'
 import { runLocalAgent } from '../local-agents/runtime.js'
@@ -32,7 +33,7 @@ type Package = {
 export interface TeamExecutor {
   executors: LocalAgentKind[]
   requested?: LocalAgentKind[]
-  demoCount?: number
+  readonly aiSelection?: boolean
   proposals: boolean
   setAuthMode?: (mode: AIExecutionAuthMode) => void
   handle: (request: 'subagent.prepare' | 'subagent.run', taskId: string,
@@ -58,54 +59,62 @@ export class TeamLocalHost implements TeamExecutor {
   private readonly session: TeamSession
   private readonly registry: LocalAgentRegistry
   private readonly files: TeamFiles
-  private readonly authorize: Authorize
+  private readonly consent: TurnConsent
   private readonly t: Translate
   private readonly turn: TeamTurn
+  private readonly workspace?: string
   readonly executors: LocalAgentKind[]
   readonly requested: LocalAgentKind[]
-  readonly demoCount?: number
+  readonly aiSelection: boolean
   readonly proposals: boolean
   private readonly used = new Set<string>()
   private readonly pending = new Map<string, Package>()
-  private readonly rejected = new Set<string>()
-  private readonly asking = new Set<string>()
-  private authMode: AIExecutionAuthMode = 'strict'
-  private readonly waiting = new Set<() => void>()
   private readonly versions = new Map<string, { taskId: string; attempt: number; scope: string }>()
   private readonly bindings = new Map<string, string>()
   private readonly writers = new Set<string>()
   private running = 0
 
   constructor (session: TeamSession, turn: TeamTurn, registry: LocalAgentRegistry, files: TeamFiles, authorize: Authorize, translate: Translate, processes = new TeamProcesses(),
-    policy: { requested?: LocalAgentKind[]; authMode?: AIExecutionAuthMode; intent?: string } = {}) {
+    policy: { requested?: LocalAgentKind[]; authMode?: AIExecutionAuthMode; aiSelection?: boolean } = {}) {
     this.processes = processes
     this.session = session
     this.registry = registry
     this.files = files
-    this.authorize = authorize
+    this.consent = new TurnConsent(session, authorize, policy.authMode)
     this.t = translate
-    this.turn = turn
+    this.turn = { ...turn, executors: turn.executors.map(worker => ({ ...worker })) }
+    this.workspace = session.info.workspace
     const installed = new Set(registry.installedNames().map(entry => entry.kind))
-    this.executors = turn.mode === 'team' ? turn.executors.map(item => item.kind).filter(kind => installed.has(kind)) : []
-    this.requested = (policy.requested ?? []).filter(kind => this.executors.includes(kind))
-    this.demoCount = policy.intent ? requestedDemoCount(policy.intent, this.requested) : undefined
-    this.authMode = normalizeAuthMode(policy.authMode)
-    this.proposals = turn.proposals
+    this.aiSelection = policy.aiSelection === true && turn.mode !== 'off'
+    this.executors = turn.mode === 'team' || this.aiSelection
+      ? turn.executors.map(item => item.kind).filter(kind => installed.has(kind)) : []
+    this.requested = this.aiSelection ? [] : (policy.requested ?? []).filter(kind => this.executors.includes(kind))
+    this.proposals = !!this.workspace && turn.proposals
   }
 
   /** Only the owning host can change the mode. The first desktop, phone or
    * mode-change decision wins. A prior refusal cannot be reopened. */
   setAuthMode (mode: AIExecutionAuthMode) {
-    this.authMode = normalizeAuthMode(mode)
-    if (this.authMode === 'auto' && !this.session.closed) {
-      for (const grant of this.waiting) grant()
-    }
+    this.consent.setMode(mode)
+  }
+
+  private liveOwner (parent: string) {
+    if (parent === this.session.root) return true
+    const lead = this.session.lastTask(parent)
+    return this.turn.mode === 'team' && lead?.assignment?.executor === 'worldbase' && subagentActive(lead.status)
+  }
+
+  private active (taskId: string) {
+    const progress = this.session.lastTask(taskId)
+    return !this.consent.denied && !this.session.closed && progress && subagentActive(progress.status) &&
+      (!progress.parentTaskId || this.liveOwner(progress.parentTaskId))
   }
 
   async handle (request: 'subagent.prepare' | 'subagent.run', taskId: string, payload: Record<string, unknown>, signal: AbortSignal) {
-    signal = this.processes.signal(signal)
+    signal = this.processes.signal(AbortSignal.any([signal, this.session.signal]))
     const root = subagentRoot(taskId)
-    if (!root || this.session.closed || signal.aborted || this.session.info.options.mode !== 'team') {
+    const mode = this.session.info.options.mode
+    if (!root || this.session.closed || signal.aborted || mode === 'off' || (!this.aiSelection && mode !== 'team')) {
       return { error: 'Inactive or unknown team.' }
     }
     if (request === 'subagent.prepare') {
@@ -121,8 +130,7 @@ export class TeamLocalHost implements TeamExecutor {
     }
     const job = this.pending.get(taskId)
     this.pending.delete(taskId)
-    const progress = this.session.lastTask(taskId)
-    if (!job || !progress || !subagentActive(progress.status) || root !== this.session.root || Object.keys(payload).length) {
+    if (!job || !this.active(taskId) || root !== this.session.root || Object.keys(payload).length) {
       return { error: 'No valid approved package.' }
     }
     if (this.running >= this.turn.maxParallel || job.directories.some(d => this.writers.has(d))) {
@@ -149,13 +157,12 @@ export class TeamLocalHost implements TeamExecutor {
       return { approved: false, error: 'The selected executor, package or operation is not authorized.' }
     }
     const task = await this.session.pendingPackage(taskId, signal)
-    const owner = this.session.lastTask(String(parent))
     const actual = task?.assignment
     if (!task || !actual || task.status !== 'queued' || actual.id !== assignment.id || actual.attempt !== assignment.attempt ||
       actual.executor !== assignment.executor || actual.scope !== assignment.scope || actual.acceptance !== assignment.acceptance ||
       JSON.stringify(actual.materials ?? []) !== JSON.stringify(assignment.materials ?? []) ||
       task.prompt !== prompt || task.description !== description || this.session.root !== subagentRoot(taskId) ||
-      (parent !== this.session.root && (!owner || owner.assignment?.executor !== 'worldbase' || !subagentActive(owner.status)))) {
+      !this.liveOwner(parent)) {
       return { approved: false, error: 'No matching live assignment.' }
     }
     const previous = this.versions.get(assignment.id)
@@ -171,79 +178,60 @@ export class TeamLocalHost implements TeamExecutor {
     if (publicText(instructions, 16384) !== instructions || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u202a-\u202e\u2066-\u2069]/u.test(instructions)) {
       throw new Error('Invalid instructions.')
     }
-    const materials = await readMaterials(this.session.info.workspace, assignment.materials ?? [])
+    const materials = await readMaterials(this.workspace, assignment.materials ?? [])
     signal.throwIfAborted()
-    const keys = materials.length ? materials.map(m => m.file.normalize('NFC').toLowerCase()) : [digest(prompt)]
-    if (keys.some(key => this.rejected.has(key) || this.asking.has(key))) {
-      return { approved: false, error: 'A request for this material was already denied or is pending.' }
-    }
-    for (const key of keys) this.asking.add(key)
     const modelName = model || this.t('team.defaultModel')
     const files = materials.map(m => m.file + ' · ' + Buffer.byteLength(m.content) + ' B · SHA-256 ' + m.baseline.slice(0, 12))
     const mode = this.t(proposal ? 'team.proposal' : 'team.readOnly')
     const summary = [executorName(kind), modelName, mode, ...files].join('\n')
-    try {
-      const expires = AbortSignal.any([signal, AbortSignal.timeout(300000)])
-      const title = this.t('team.approveTitle', { executor: executorName(kind), model: modelName })
+    const matchesPackage = () => {
+      const current = this.session.lastTask(taskId)
+      return current?.status === 'queued' && current.prompt === prompt && current.description === description && this.liveOwner(parent)
+    }
+    if (!matchesPackage()) return { approved: false, error: 'No matching live assignment.' }
+    // Only a receipt on the authenticated root stream can authorize this
+    // text package. Files and drafts never inherit a model's decision.
+    const reviewed = () => !materials.length && !proposal &&
+      this.session.lastTask(taskId)?.phase === 'reviewApproved' && matchesPackage()
+    const receipt = await this.consent.check(taskId, signal, reviewed, () => {
+      this.session.action(taskId, 'requested', summary)
+      const roster = this.executors.map(executor => {
+        const selected = this.turn.executors.find(worker => worker.kind === executor)
+        return executorName(executor) + ' · ' + (selected?.model || this.t('team.defaultModel'))
+      })
+      const title = this.t('team.approveTitle', { executor: this.executors.map(executorName).join(', ') })
+      const workspace = this.workspace
       const detail = (location?: string) => [
-        this.t('team.externalWarning'), mode,
+        this.t('team.externalWarning', { count: this.turn.maxParallel }), roster.join('\n'),
+        location ? this.t('team.sourceProject') + '\n' + location + '\n' + this.t('team.turnFiles') : this.t('team.textOnly'),
+        this.t(this.proposals ? 'team.proposal' : 'team.readOnly'),
+        this.t('team.examplePackage') + '\n' + executorName(kind) + ' · ' + modelName + '\n' + mode,
         this.bindings.has(assignment.id) ? this.t('team.retryWarning') : '',
-        files.length && location ? this.t('team.sourceProject') + '\n' + location : '',
         files.length ? this.t('team.packageFiles') + '\n' + files.join('\n') : this.t('team.noFiles'),
         this.t('team.instructions') + '\n' + instructions
       ].filter(Boolean).join('\n\n')
-      const workspace = this.session.info.workspace
-      // A phone must see the complete disclosure. Keep requests containing
-      // absolute local paths on the desktop instead of silently eliding text.
-      const desktopOnly = (workspace && instructions.includes(workspace)) ||
+      // Keep absolute local paths on the desktop. The phone gets the same
+      // scope and task example, displaying only the source folder name.
+      const desktopOnly = (workspace && (!path.basename(workspace) || instructions.includes(workspace))) ||
         /(?:^|[\s"'=(\x60])(?:[A-Za-z]:[\\/]|\\\\|~?\/)[^\s/]/u.test(instructions)
-      let mobile = false
-      // A review receipt comes only from the authenticated root stream.
-      // The model cannot add approval fields to the package request.
-      const matchesPackage = () => {
-        const current = this.session.lastTask(taskId)
-        return current?.status === 'queued' && current.prompt === prompt && current.description === description
+      return {
+        purpose: 'team_package', title, detail: detail(workspace),
+        phoneReview: desktopOnly ? undefined : title + '\n\n' + detail(workspace && path.basename(workspace))
       }
-      const approvedByReviewer = () => this.authMode === 'review' && !materials.length && !proposal &&
-        this.session.lastTask(taskId)?.phase === 'reviewApproved' && matchesPackage()
-      let reviewed = approvedByReviewer()
-      let automatic = this.authMode === 'auto'
-      let approved = automatic || reviewed
-      if (!approved) {
-        this.session.action(taskId, 'requested', summary)
-        approved = await this.authorize({
-          purpose: 'team_package', title, detail: detail(workspace),
-          phoneReview: desktopOnly ? undefined : title + '\n\n' + detail(workspace && path.basename(workspace)),
-          fromPhone: () => { mobile = true },
-          onPolicyGrant: grant => {
-            const allow = () => { if (grant()) automatic = true }
-            this.waiting.add(allow)
-            const unsubscribe = this.session.onReviewApproved(taskId, () => {
-              if (approvedByReviewer() && grant()) reviewed = true
-            })
-            return () => { this.waiting.delete(allow); unsubscribe() }
-          }
-        }, expires)
-      }
-      const receipt = mobile ? this.t('team.fromPhone') + '\n' + summary : summary
-      const phase = this.session.lastTask(taskId)?.phase
-      const lead = this.session.lastTask(String(parent))
-      if (!approved || expires.aborted || this.session.closed ||
-        !matchesPackage() || !phase || !['preparing', 'awaitingApproval', 'reviewingApproval', 'reviewApproved'].includes(phase) ||
-        parent !== this.session.root && (!lead || !subagentActive(lead.status))) {
-        for (const key of keys) this.rejected.add(key)
-        this.session.action(taskId, 'denied', receipt)
-        return { approved: false, error: 'Permission denied, cancelled or expired. No package sent. Leave this check unverified.' }
-      }
-      const directories = proposal ? [...new Set(keys.map(key => path.posix.dirname(key)))] : []
-      this.session.action(taskId, automatic ? 'autoGranted' : reviewed ? 'reviewGranted' : 'granted', receipt)
-      this.versions.set(assignment.id, { taskId, scope, attempt: assignment.attempt })
-      this.pending.set(taskId, { assignment, kind, model, proposal, instructions, materials, directories })
-      signal.addEventListener('abort', () => this.pending.delete(taskId), { once: true })
-      return { approved: true, model: kind + (model ? ' · ' + model : '') }
-    } finally {
-      for (const key of keys) this.asking.delete(key)
+    })
+    const record = this.consent.mobile ? this.t('team.fromPhone') + '\n' + summary : summary
+    const phase = this.session.lastTask(taskId)?.phase
+    if (receipt === 'denied' || this.consent.denied || signal.aborted || this.session.closed ||
+      !matchesPackage() || !phase || !['preparing', 'awaitingApproval', 'reviewingApproval', 'reviewApproved'].includes(phase)) {
+      this.session.action(taskId, 'denied', record)
+      return { approved: false, error: 'Permission denied, cancelled or expired. No package sent. Leave this check unverified.' }
     }
+    const directories = proposal ? [...new Set(materials.map(m => path.posix.dirname(m.file.normalize('NFC').toLowerCase())))] : []
+    this.session.action(taskId, receipt, record)
+    this.versions.set(assignment.id, { taskId, scope, attempt: assignment.attempt })
+    this.pending.set(taskId, { assignment, kind, model, proposal, instructions, materials, directories })
+    signal.addEventListener('abort', () => this.pending.delete(taskId), { once: true })
+    return { approved: true, model: kind + (model ? ' · ' + model : '') }
   }
 
   private async run (root: string, taskId: string, job: Package, signal: AbortSignal): Promise<Record<string, unknown>> {
@@ -252,7 +240,7 @@ export class TeamLocalHost implements TeamExecutor {
     try {
       const workspaceRoot = await this.files.workingDirectory(root, id)
       signal.throwIfAborted()
-      if (this.session.closed) return { error: 'The team is no longer active.' }
+      if (!this.active(taskId)) return { error: 'The team is no longer active.' }
       if (this.bindings.has(id)) this.session.unbind(id)
       result = await runLocalAgent({
         groupId: 'team:' + root, agentId: localAgentId(job.kind), workspaceRoot, modelId: job.model,

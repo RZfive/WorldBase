@@ -194,6 +194,7 @@ export interface ConversationListEntry extends Omit<Conversation, 'messages'> {
 
 /** All history JSON/IO/index work runs in one serialized worker, never the UI thread. */
 export class ChatHistoryStore {
+  onCliConversation?: (id: string) => void
   private readonly worker: Worker
   private nextId = 0
   private readonly timeoutMs: number
@@ -204,7 +205,11 @@ export class ChatHistoryStore {
   constructor (userDataPath: string, workerUrl = new URL('./chat-history-worker.cjs', import.meta.url), timeoutMs = 30_000) {
     this.timeoutMs = timeoutMs
     this.worker = new Worker(workerUrl, { workerData: { userDataPath }, execArgv: [] })
-    this.worker.on('message', ({ id, result, error }) => {
+    this.worker.on('message', ({ id, result, error, cliConversation }) => {
+      if (cliConversation) {
+        this.onCliConversation?.(cliConversation)
+        return
+      }
       const request = this.pending.get(id)
       if (!request) return
       this.pending.delete(id)

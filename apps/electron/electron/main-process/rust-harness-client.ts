@@ -1113,7 +1113,8 @@ export class RustHarnessClient {
         conversationId: options.hostConversationId,
         signal: options.abortSignal,
         sideChat: options.sideChat,
-        localTeam: !options.sideChat && options.subagents?.mode === 'team' ? options.localTeam : undefined,
+        localTeam: !options.sideChat && options.subagents && options.subagents.mode !== 'off' &&
+          (options.subagents.mode === 'team' || options.localTeam?.aiSelection) ? options.localTeam : undefined,
         authSync: options.approvalIntent !== undefined ? Promise.resolve() : undefined,
         runInContext: AsyncLocalStorage.snapshot()
       })
@@ -1149,16 +1150,17 @@ export class RustHarnessClient {
       const enableThinking = options?.enableThinking
       const reasoningEffort = enableThinking === false ? undefined : options?.reasoningEffort
       const authMode = this.sessionAuthModes.get(sessionId) ?? 'strict'
-      this.sessionHostContexts.get(sessionId)?.localTeam?.setAuthMode?.(authMode)
+      const localTeam = this.sessionHostContexts.get(sessionId)?.localTeam
+      localTeam?.setAuthMode?.(authMode)
       const streamId = await this.openStream(sessionId, 'chat.send', {
         conversationId,
         text,
         subagents: options?.subagents,
-        ...(this.sessionHostContexts.get(sessionId)?.localTeam ? {
-          subagentExecutors: options?.localTeam?.executors,
-          subagentRequestedExecutors: options?.localTeam?.requested,
-          subagentDemoCount: options?.localTeam?.demoCount,
-          subagentProposals: options?.localTeam?.proposals
+        ...(localTeam ? {
+          subagentExecutors: localTeam.executors,
+          subagentRequestedExecutors: localTeam.requested,
+          subagentAiSelection: localTeam.aiSelection,
+          subagentProposals: localTeam.proposals
         } : {}),
         ...(options?.sideChat ? { sideChatHistory: normalizeSyncMessages(options.history ?? []) } : {}),
         ...(options?.hostConversationId && options.approvalIntent !== undefined

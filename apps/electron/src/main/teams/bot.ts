@@ -1,7 +1,7 @@
 import { botWorkspaceId } from '../../shared/bot-workspace.js'
 import type { LongTermGoalDefinition } from '../../shared/long-term-goal-types.js'
 import { normalizeSubagentOptions, subagentActive, type SubagentOptions, type TeamTurn } from '../../shared/subagents.js'
-import { executorName, requestedLocalExecutors, runOptions, teamTurn } from '../../shared/team.js'
+import { runOptions, teamTurn } from '../../shared/team.js'
 import type { AIRequestOptions } from '../ai-harness/types.js'
 import type { LocalAgentRegistry } from '../local-agents/registry.js'
 import type { TeamJournal, TeamSession } from './journal.js'
@@ -24,7 +24,7 @@ interface BotTeamServices {
 
 type BotDelegation = Pick<AIRequestOptions, 'openTeam' | 'subagents'>
 
-/** Only the saved opt-in and fresh, direct user text can activate a team.
+/** Fresh messages can use the Bot’s saved roster. Background team runs require opt-in.
  * Scheduled prompts, quoted messages, and webhook payloads are never intent. */
 export class BotTeamHost {
   private readonly active = new Map<string, TeamSession>()
@@ -34,11 +34,9 @@ export class BotTeamHost {
   prepare (goal: LongTermGoalDefinition, workspace: string | null, intent?: string, signal?: AbortSignal): BotDelegation {
     const defaults = normalizeSubagentOptions(this.services.preferences())
     const base: SubagentOptions = { ...defaults, mode: defaults.mode === 'off' ? 'off' : 'auto' }
-    if (base.mode === 'off' && intent && requestedLocalExecutors(intent).length) {
-      throw new Error(this.services.translate('team.disabled'))
-    }
-    const direct = teamTurn(base, undefined, intent ?? '', true)
-    if (base.mode === 'off' || (goal.teamEnabled !== true && direct.mode !== 'team')) return { subagents: base }
+    if (base.mode === 'off') return { subagents: base }
+    const explicitTeam = goal.teamEnabled === true || teamTurn(base, undefined, intent ?? '', true).mode === 'team'
+    if (!explicitTeam && !intent?.trim()) return { subagents: base }
     const selected = new Set(goal.selectedLocalAgentIds ?? [])
     const turn: TeamTurn = teamTurn(base, {
       mode: 'team', maxParallel: goal.teamMaxParallel ?? base.maxParallel,
@@ -46,9 +44,10 @@ export class BotTeamHost {
       executors: (this.services.registry()?.installedNames() ?? [])
         .filter(profile => selected.has(profile.agentId)).map(({ kind }) => ({ kind }))
     }, '', true)
-    const requested = direct.executors.map(item => item.kind)
-    const missing = requested.filter(kind => !turn.executors.some(item => item.kind === kind))
-    if (missing.length) throw new Error(this.services.translate('team.botExecutorMissing', { executor: missing.map(executorName).join(', ') }))
+    if (!explicitTeam) {
+      if (!turn.executors.length) return { subagents: base }
+      turn.mode = 'auto'
+    }
     const options = runOptions(defaults, turn)
     const conversationId = botWorkspaceId(goal.id)
     const label = intent?.trim() || goal.objective || goal.title
@@ -66,7 +65,7 @@ export class BotTeamHost {
           ? new TeamLocalHost(teamSession, turn, registry, this.services.files, (approval, abort) => {
             if (teamSession.closed || signal?.aborted) return Promise.resolve(false)
             return this.services.authorize(sessionId, conversationId, approval, abort)
-          }, this.services.translate, this.services.processes, { requested, authMode: goal.authMode, intent })
+          }, this.services.translate, this.services.processes, { aiSelection: true, authMode: goal.authMode })
           : undefined
         this.active.set(sessionId, teamSession)
         teamSession.detach = () => { this.active.delete(sessionId) }

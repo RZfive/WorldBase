@@ -251,18 +251,32 @@ pnpm run electron:install
 pnpm run electron:dev
 ```
 
-<details>
-<summary><strong>Rust CLI 与环境变量</strong></summary>
+### 终端 CLI
 
-在仓库根目录运行。省略消息即可进入交互模式。
+在 **设置 → 通用设置 → 命令行** 勾选 **安装 WorldBase CLI**，再打开新终端。应用会更新它安装的命令，CLI 和桌面端默认共用本机账号、模型配置和会话。也可在仓库根目录用 Rust 独立安装，把 `~/.cargo/bin` 加入 `PATH`。
 
 ```bash
-pnpm run harness:cli chat "帮我梳理这个仓库的目录结构"
+cargo install --locked --path harness-rs/crates/cli
+worldbase status
+worldbase models
+worldbase
 ```
 
-CLI 优先读取已保存的供应商配置。没有配置时，依次检查 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY`，都没有时使用开发用的模拟回复。可用 `WORLDBASE_MODEL` 指定模型，用 `ANTHROPIC_BASE_URL` 或 `OPENAI_BASE_URL` 指定服务地址。
+直接执行 `worldbase` 打开全屏 TUI，**无需登录**。输入 `/` 用中文或英文搜索命令，输入 `/next` 查看当前可做的操作。用 `/provider add` 接入供应商，`/m` 切换模型。需要行式交互时用 `worldbase --no-tui`。
 
-</details>
+可用 `worldbase models init ./providers.json` 创建外部配置模板。修改模型名称和地址后，运行 `worldbase tui --config ./providers.json`。支持从环境变量读取密钥和本机免密服务。
+
+未指定外部配置时，CLI 默认复用已有桌面端的模型配置。也可以用 `worldbase models add work --model 模型名` 按提示输入密钥，或设置 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`。测试回复需要显式指定 `--provider mock`。
+
+`worldbase login` 打开本机浏览器。SSH 或无图形环境会显示一次性链接，也可直接用 `worldbase login --headless`。使用手机或另一台电脑核对安全码并确认后，原终端自动登录。账号登录和模型密钥分别配置。
+
+```bash
+worldbase --plan "梳理这个仓库，给出修改计划"
+worldbase resume --last
+( echo "审查以下改动" && git diff ) | worldbase exec --json -
+```
+
+输入 `/` 打开命令列表，Tab 补全 `@路径`。运行中按 Tab 补充指令，按 Esc 中断。详见[终端指南](docs/guides/cli.md)，包括桌面宿主、权限、会话分支和脚本事件流。
 
 ### iOS
 

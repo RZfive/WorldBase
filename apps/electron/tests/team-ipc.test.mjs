@@ -100,6 +100,8 @@ test('only the current main frame can reclaim detached work, no control while st
   assert.equal(session.closed, true)
 })
 
+const phoneAccess = { shareTeam: true, teamTurnConsent: true }
+
 test('desktop and phone race for one consent, revoke the losing action, and never expose ordinary approvals', async () => {
   const ipcMain = new EventEmitter()
   const { requestRoomWorkspaceApproval } = await load('room-workspace-approval', { ipcMain, offerTeamReview })
@@ -115,12 +117,15 @@ test('desktop and phone race for one consent, revoke the losing action, and neve
     const resolved = requestRoomWorkspaceApproval(event.sender, 'stream', 'chat', approval, controller.signal)
     const request = messages[0][1]
     assert.equal('phoneReview' in request || 'fromPhone' in request, false)
-    const rows = teamReviewRows()
+    const rows = teamReviewRows(phoneAccess)
     if (['ordinary', 'oversized'].includes(step)) {
       assert.equal(rows.length, 0)
       controller.abort()
       assert.equal(await resolved, false)
       continue
+    }
+    for (const legacy of [{}, { shareTeam: true }, { teamTurnConsent: true }, { shareTeam: true, teamTurnConsent: 'true' }]) {
+      assert.deepEqual(teamReviewRows(legacy), [])
     }
     const [row] = rows
     assert.equal(row.review, 'One file')
@@ -133,7 +138,7 @@ test('desktop and phone race for one consent, revoke the losing action, and neve
     if (step === 'desktop') ipcMain.emit('auth:response', event, { requestId: request.requestId, approved: true })
     assert.equal(answer(step === 'deny' ? 'deny' : 'approve'), step === 'phone' || step === 'deny')
     assert.equal(answer('approve'), false)
-    assert.deepEqual(teamReviewRows(), [])
+    assert.deepEqual(teamReviewRows(phoneAccess), [])
     ipcMain.emit('auth:response', event, { requestId: request.requestId, approved: false })
     assert.equal(await resolved, step === 'desktop' || step === 'phone')
     assert.equal(mobile, step === 'phone' || step === 'deny')
@@ -142,7 +147,28 @@ test('desktop and phone race for one consent, revoke the losing action, and neve
   }
 })
 
-test('switching a live team to auto resolves pending desktop and phone requests once, and switching back restores confirmation', async t => {
+test('a late review can close the only open card but cannot grant a later file or expose a private path to the phone', async t => {
+  const ipcMain = new EventEmitter()
+  const { requestRoomWorkspaceApproval } = await load('room-workspace-approval', { ipcMain, offerTeamReview })
+  const { event, messages } = windowFixture(17)
+  const job = await fixture(t, (approval, signal) =>
+    requestRoomWorkspaceApproval(event.sender, info.sessionId, info.conversationId, approval, signal))
+  const task = { ...makeTask(1, root, 'claude'), prompt: 'Check the file at ' + job.workspace + '/note.md' }
+  const pending = job.prepare(task)
+  for (let i = 0; i < 100 && !messages.length; i++) await delay(5)
+  assert.equal(messages.length, 1)
+  assert.ok(messages[0][1].detail.includes(job.workspace))
+  assert.deepEqual(teamReviewRows(phoneAccess), [])
+  job.host.setAuthMode('review')
+  job.send({ ...task, phase: 'reviewApproved' })
+  assert.equal((await pending).approved, true)
+  assert.equal(messages[1][0], 'auth:resolved')
+  assert.equal((await job.prepare(makeTask(2, root, 'codex', ['note.md']))).approved, false)
+  assert.equal(messages.length, 2)
+  assert.equal(ipcMain.listenerCount('auth:response'), 0)
+})
+
+test('switching to automatic approval resolves the shared card, and reverting to strict never reuses that grant', async t => {
   const ipcMain = new EventEmitter()
   const { requestRoomWorkspaceApproval } = await load('room-workspace-approval', { ipcMain, offerTeamReview })
   const { event, messages } = windowFixture(17)
@@ -152,66 +178,63 @@ test('switching a live team to auto resolves pending desktop and phone requests 
   const pending = job.prepare(first)
   for (let i = 0; i < 100 && !messages.length; i++) await delay(5)
   assert.equal(messages.length, 1)
-  const [phone] = teamReviewRows()
+  const [phone] = teamReviewRows(phoneAccess)
   assert.ok(phone)
   job.host.setAuthMode('auto')
   assert.equal((await pending).approved, true)
   assert.equal(messages[1][0], 'auth:resolved')
   assert.equal(messages[1][1].approved, true)
   assert.equal(answerTeamReview({ id: phone.id, kind: 'team', action: 'deny' }), false)
-  assert.deepEqual(teamReviewRows(), [])
+  assert.deepEqual(teamReviewRows(phoneAccess), [])
   assert.equal(ipcMain.listenerCount('auth:response'), 0)
   assert.equal((await job.prepare(makeTask(2, root, 'claude'))).approved, true)
   assert.equal(messages.length, 2)
   job.host.setAuthMode('strict')
-  const next = job.prepare(makeTask(3, root, 'claude'))
-  for (let i = 0; i < 100 && messages.length < 3; i++) await delay(5)
-  ipcMain.emit('auth:response', event, { requestId: messages[2][1].requestId, approved: false })
-  assert.equal((await next).approved, false)
-  job.host.setAuthMode('auto')
-  assert.equal((await job.prepare(makeTask(4, root, 'claude'))).approved, false, 'a rejected package remains rejected')
-  assert.equal(messages.length, 4)
+  assert.equal((await job.prepare(makeTask(3, root, 'claude'))).approved, false)
+  assert.equal(messages.length, 2, 'no second prompt in the same turn')
   assert.equal(job.journal.read(info.conversationId, root, 17).records.filter(r => r.action === 'autoGranted').length, 2)
   assert.deepEqual(await job.invoked(), [])
 })
 
-test('a late review closes just its own card and cannot overturn a phone refusal or a switch back to strict', { timeout: 5000 }, async t => {
-  const ipcMain = new EventEmitter()
-  const { requestRoomWorkspaceApproval } = await load('room-workspace-approval', { ipcMain, offerTeamReview })
-  const { event, messages } = windowFixture(17)
-  const job = await fixture(t, (approval, signal) =>
-    requestRoomWorkspaceApproval(event.sender, info.sessionId, info.conversationId, approval, signal))
-  const tasks = ['claude', 'codex', 'opencode'].map((kind, i) => ({
-    ...makeTask(i + 1, root, kind), prompt: 'Check the sample ' + i
-  }))
-  const pending = tasks.map(task => job.prepare(task))
-  for (let i = 0; i < 100 && messages.length < 3; i++) await delay(5)
-  assert.equal(messages.length, 3)
-  const phones = teamReviewRows()
-  assert.equal(phones.length, 3)
-  job.host.setAuthMode('review')
-  for (const task of tasks) job.send({ ...task, phase: 'reviewingApproval' })
-  const declined = phones.find(row => row.review.includes(tasks[1].prompt))
-  assert.ok(answerTeamReview({ id: declined.id, kind: 'team', action: 'deny' }))
-  job.send({ ...tasks[1], phase: 'reviewApproved' })
-  job.send({ ...tasks[0], phase: 'reviewApproved' })
-  assert.equal((await pending[1]).approved, false)
-  assert.equal((await pending[0]).approved, true)
-  assert.equal(teamReviewRows().length, 1)
-  job.host.setAuthMode('strict')
-  job.send({ ...tasks[2], phase: 'reviewApproved' })
-  job.host.setAuthMode('review')
-  job.send({ ...tasks[0], status: 'running' })
-  assert.equal(teamReviewRows().length, 1, 'an unrelated frame must not replay the stale review')
-  const last = messages.find(([channel, req]) => channel === 'auth:request' && req.detail.includes(tasks[2].prompt))[1]
-  ipcMain.emit('auth:response', event, { requestId: last.requestId, approved: false })
-  assert.equal((await pending[2]).approved, false)
-  assert.equal(teamReviewRows().length, 0)
-  assert.equal(ipcMain.listenerCount('auth:response'), 0)
-  const records = job.journal.read(info.conversationId, root, 17).records
-  assert.deepEqual(records.filter(r => r.action === 'reviewGranted').map(r => r.owner), [tasks[0].taskId])
-  assert.equal(records.filter(r => r.action === 'denied').length, 2)
-})
+for (const answer of ['approve', 'deny']) {
+  test('one phone decision covers parallel workers and later batches: ' + answer, async t => {
+    const ipcMain = new EventEmitter()
+    const { requestRoomWorkspaceApproval } = await load('room-workspace-approval', { ipcMain, offerTeamReview })
+    const { event, messages } = windowFixture(17)
+    const job = await fixture(t, (approval, signal) =>
+      requestRoomWorkspaceApproval(event.sender, info.sessionId, info.conversationId, approval, signal))
+    const tasks = ['claude', 'codex', 'opencode'].map((kind, i) => ({
+      ...makeTask(i + 1, root, kind), prompt: 'Check the sample ' + i
+    }))
+    const pending = tasks.map(task => job.prepare(task))
+    for (let i = 0; i < 100 && !messages.length; i++) await delay(5)
+    assert.equal(messages.length, 1)
+    assert.equal(teamReviewRows(phoneAccess).length, 1)
+    job.host.setAuthMode('review')
+    for (const task of tasks) job.send({ ...task, phase: 'reviewingApproval' })
+    job.send({ ...tasks[0], phase: 'reviewApproved' })
+    assert.equal((await pending[0]).approved, true)
+    assert.equal(teamReviewRows(phoneAccess).length, 1, 'review approval of one task cannot accept its siblings')
+    job.host.setAuthMode('strict')
+    job.send({ ...tasks[2], phase: 'reviewApproved' })
+    job.host.setAuthMode('review')
+    job.send({ ...tasks[0], status: 'running' })
+    assert.equal(teamReviewRows(phoneAccess).length, 1, 'unrelated frames must not replay stale review')
+    assert.ok(answerTeamReview({ id: teamReviewRows(phoneAccess)[0].id, kind: 'team', action: answer }))
+    job.send({ ...tasks[1], phase: 'reviewApproved' })
+    const approved = answer === 'approve'
+    for (const item of pending.slice(1)) assert.equal((await item).approved, approved)
+    job.host.setAuthMode(approved ? 'strict' : 'auto')
+    assert.equal((await job.prepare(makeTask(4, root, 'claude', ['note.md']))).approved, approved)
+    assert.equal(teamReviewRows(phoneAccess).length, 0)
+    assert.equal(messages.length, 2)
+    assert.equal(ipcMain.listenerCount('auth:response'), 0)
+    const records = job.journal.read(info.conversationId, root, 17).records
+    assert.deepEqual(records.filter(r => r.action === 'reviewGranted').map(r => r.owner), [tasks[0].taskId])
+    assert.equal(records.filter(r => r.action === (approved ? 'granted' : 'denied')).length, 3)
+    assert.ok(records.filter(r => r.action === (approved ? 'granted' : 'denied')).every(r => r.detail.includes('team.fromPhone')))
+  })
+}
 
 test('a team approval ignores sibling frames and expires on renderer navigation, cancellation or the first valid response', async () => {
   const ipcMain = new EventEmitter()

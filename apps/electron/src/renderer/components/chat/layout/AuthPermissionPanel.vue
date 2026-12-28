@@ -87,7 +87,7 @@ function toggleCollapsed (): void {
         <div :key="props.request.requestId" class="auth-actions">
           <span v-if="reviewing" class="auth-review-hint">{{ t('chatUi.authReviewHint') }}</span>
           <UiButton variant="destructive" size="sm" class="auth-btn deny" type="button" @click="deny">
-            {{ $t('chatUi.deny') }}
+            {{ $t(props.request.purpose === 'team_package' ? 'team.denyPackage' : 'chatUi.deny') }}
           </UiButton>
           <UiButton variant="default" size="sm" class="auth-btn allow" type="button" @click="approve">
             {{ $t(props.request.purpose === 'team_package' ? 'team.allowPackage' : props.request.windowsElevation ? 'mainDialog.permissionWindowsElevationAllow' : 'chatUi.allowExecution') }}

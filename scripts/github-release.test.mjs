@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { test } from 'node:test'
-import { prepareGithubDraft } from './github-release.mjs'
+import { checkReleaseTag, prepareGithubDraft } from './github-release.mjs'
 import { readReleaseNotes } from './release-notes.mjs'
 
 const tag = 'v1.7.14'
@@ -45,7 +45,9 @@ function fixture (t) {
         remote.writes.push('delete-starter')
         return
       }
-      if (verb.endsWith(`/commits/tags/${tag}`)) return remote.head + '\n'
+      if (verb.endsWith(`/git/ref/tags/${tag}`)) {
+        return JSON.stringify({ ref: `refs/tags/${tag}`, object: { type: 'commit', sha: remote.head } })
+      }
       assert.match(verb, /\/releases\/42\/assets\b/)
       return JSON.stringify(remote.assets)
     }
@@ -94,6 +96,33 @@ test('reruns upload only missing installers and leave a complete draft untouched
   assert.deepEqual(remote.paths, [files[1], files[3]])
   assert.equal((await prepare()).releaseId, 42)
   assert.deepEqual(remote.writes, ['upload'])
+})
+
+test('an annotated tag resolves through its exact Git object, including nested tags', () => {
+  const first = 'b'.repeat(40)
+  const second = 'c'.repeat(40)
+  const responses = {
+    [`ref/tags/${tag}`]: { ref: `refs/tags/${tag}`, object: { type: 'tag', sha: first } },
+    [`tags/${first}`]: { sha: first, object: { type: 'tag', sha: second } },
+    [`tags/${second}`]: { sha: second, object: { type: 'commit', sha } }
+  }
+  const run = ([cmd, path]) => {
+    assert.equal(cmd, 'api')
+    assert.ok(path.startsWith('repos/{owner}/{repo}/git/'))
+    return JSON.stringify(responses[path.slice('repos/{owner}/{repo}/git/'.length)])
+  }
+  assert.equal(checkReleaseTag(tag, sha, run), sha)
+  assert.throws(() => checkReleaseTag(tag, second, run), /moved/)
+  responses[`tags/${second}`].object = { type: 'tree', sha }
+  assert.throws(() => checkReleaseTag(tag, sha, run), /commit/)
+  responses[`tags/${second}`].object = { type: 'tag', sha: first }
+  assert.throws(() => checkReleaseTag(tag, sha, run), /commit/)
+  responses[`tags/${first}`].sha = second
+  assert.throws(() => checkReleaseTag(tag, sha, run), /Unexpected tag object/)
+  responses[`ref/tags/${tag}`].object.sha = '../other'
+  assert.throws(() => checkReleaseTag(tag, sha, run), /Invalid tag object/)
+  responses[`ref/tags/${tag}`].ref = `refs/heads/${tag}`
+  assert.throws(() => checkReleaseTag(tag, sha, run), /Unexpected release ref/)
 })
 
 test('moved tags, service errors, public releases and edited drafts cannot be replaced by a rerun', async t => {

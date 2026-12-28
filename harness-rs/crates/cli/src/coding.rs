@@ -111,7 +111,7 @@ impl Default for CodingUsage {
     }
 }
 
-fn completion_status(stop_reason: String) -> (bool, String, Option<String>) {
+pub(crate) fn completion_status(stop_reason: String) -> (bool, String, Option<String>) {
     match stop_reason.as_str() {
         "length"
         | "max_tokens"

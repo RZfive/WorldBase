@@ -9,7 +9,8 @@ import { APP_DISPLAY_NAME } from './main-process/constants.js'
 import { mainState } from './main-process/state.js'
 import { DesktopService } from './main-process/desktop-service.js'
 import { minimizeOnClose } from './main-process/desktop-native.js'
-import { initializeServices, warmDesktopServices, scheduleConversationCatalogSave } from './main-process/services.js'
+import { handleRustHostRequest, initializeServices, warmDesktopServices, scheduleConversationCatalogSave } from './main-process/services.js'
+import { startCliHost } from './main-process/cli-host.js'
 import { setupIPC } from './main-process/ipc.js'
 import { startSelectedRustHarness } from './main-process/ai/selected-execution-engine.js'
 import { botAskUserBroker } from '../src/main/long-term-goals/bot-ask-user-broker.js'
@@ -58,6 +59,35 @@ protocol.registerSchemesAsPrivileged([
 
 let startupWindow: BrowserWindow | undefined
 let desktopReady = false
+let closeCliHost: (() => void) | undefined
+
+async function enableCliHost (): Promise<void> {
+  const chinese = app.getLocale().toLowerCase().startsWith('zh')
+  const stop = await startCliHost({
+    userData: app.getPath('userData'),
+    dispatch: handleRustHostRequest,
+    async confirm (request, detail) {
+      const win = mainState.mainWindow
+      if (!win || win.isDestroyed() || mainState.isQuitCleanupRunning || request.signal?.aborted) return false
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'warning',
+        title: 'WorldBase CLI',
+        message: chinese ? '允许终端助手执行这一次桌面操作？' : 'Allow this desktop operation from WorldBase CLI?',
+        detail: (chinese
+          ? '请核对下方操作。它可能读取敏感内容、提交网页表单、执行命令或调用付费服务。结果会返回终端助手。'
+          : 'Check the action below. It may read private data, submit a form, execute a command or use a paid service. Results go to the CLI agent.') + '\n\n' + detail,
+        buttons: chinese ? ['拒绝', '允许本次'] : ['Deny', 'Allow once'],
+        defaultId: 0, cancelId: 0, noLink: true, signal: request.signal
+      })
+      return response === 1 && !win.isDestroyed() && win === mainState.mainWindow && !mainState.isQuitCleanupRunning
+    }
+  })
+  if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) stop()
+  else closeCliHost = stop
+}
 
 function showStartupWindow (): BrowserWindow {
   const chinese = app.getLocale().toLowerCase().startsWith('zh')
@@ -153,6 +183,9 @@ async function bootDesktop (): Promise<void> {
   }
   markRendererReady()
   splash.destroy()
+  if (process.argv.includes('--cli-host')) {
+    void enableCliHost().catch(() => console.warn('[main] Unable to start the local CLI host'))
+  }
 
   // Fresh profiles can open Settings and the desktop even if Rust is still
   // initializing. Never confirm a hot boot from the startup window alone.
@@ -296,6 +329,8 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', (event) => {
+  closeCliHost?.()
+  closeCliHost = undefined
   mainState.desktop?.dispose()
   mainState.desktop = null
   // Partial startup has no renderer writes to drain. Do not block quitting

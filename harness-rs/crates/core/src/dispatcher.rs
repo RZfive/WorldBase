@@ -6199,7 +6199,7 @@ fn prompt_optimization_provider(
     requested_provider: Option<&str>,
     requested_model: Option<&str>,
 ) -> Result<worldbase_protocol::types::ProviderEntry> {
-    let config = hub.providers_config();
+    let config = hub.runtime_providers_config();
     let candidates: Vec<_> = if let Some(provider_id) = requested_provider
         .map(str::trim)
         .filter(|id| !id.is_empty())

@@ -171,7 +171,7 @@ const App = defineComponent({
     const demoPage = params.get('view') || (team === 'invite' ? 'office' : '')
     const agents = !!team || params.get('subagents') === '1'
     if (team) {
-      conversationItems[0].title = fleet?.current.project || (team === 'invite' ? '邀请 Claude Code' : team === 'claude' ? 'Claude Code · 并发演示' : team === 'interrupted' ? 'Queue Bot · 重启恢复'
+      conversationItems[0].title = fleet?.current.project || (team === 'invite' ? 'AI 分配计算任务' : team === 'claude' ? 'Claude Code · 并发演示' : team === 'interrupted' ? 'Queue Bot · 重启恢复'
         : team === 'approved' ? 'Atlas Bot · 交付验收' : 'Bot 联合升级 · 交互预览')
       agentItems[0].title = 'WorldBase'
       agentItems[0].subtitle = 'Bot 联合升级'
@@ -300,8 +300,8 @@ const App = defineComponent({
         h('div',{class:'preview-attention'},[
           h(ChatAttentionPanel, {
             authRequest: trial ? trial.pending.value ?? null : demo?.waiting.value ? {
-              requestId: 'demo-package', purpose: 'team_package', title: '允许交给 OpenCode · CLI 默认模型吗？',
-              detail: '演示样例，允许或拒绝均不会调用真实模型。\n\n只读分析 · examples/extra-root.json · 64 B\n核对样例是否仅允许读取额外目录。'
+              requestId: 'demo-package', purpose: 'team_package', title: '允许本轮派工给 OpenCode 吗？',
+              detail: '离线演示 · 本轮只需确认一次，不会调用真实模型。\n\n只读分析 · examples/extra-root.json · 64 B\n核对样例是否仅允许读取额外目录。'
             } : auth ? { requestId: 'r1', title: '运行命令', detail: 'pnpm run test:ui', reviewStatus: 'manual' } : null,
             authCount: trial ? trial.pendingCount.value : demo ? 1 : 2,
             onRespondAuth: (id: string, ok: boolean) => {

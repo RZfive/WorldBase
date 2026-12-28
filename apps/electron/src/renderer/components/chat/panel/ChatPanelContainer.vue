@@ -197,7 +197,6 @@ const {
   createLongTermGoal,
   teamArchive,
   nextTeamTurn,
-  pendingDemo,
   currentAuthMode,
   currentAskUserRequests,
   currentAssistantIcon,
@@ -3115,7 +3114,6 @@ watch(
             @update:temperature="handleTemperatureChange"
             :auth-mode="currentAuthMode"
             v-model:team-turn="nextTeamTurn"
-            :pending-demo="pendingDemo?.draft"
             :team-enabled="!selectedChannelBindingId && !isGroupConversation && workspaceAvailable"
             :computer-use-enabled="computerUseEnabled"
             :computer-use-pending-grant="computerUsePendingGrant"

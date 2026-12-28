@@ -1609,6 +1609,8 @@ interface ElectronAPI {
   saveLocalePreference: (preference: LanguagePreference) => Promise<{ success: boolean }>
   getAIExecutionPreferences: () => Promise<AIExecutionPreferences>
   saveAIExecutionPreferences: (preferences: AIExecutionPreferences) => Promise<{ success: boolean }>
+  getCliInstallStatus: () => Promise<import('./shared/cli-install.js').CliInstallStatus>
+  setCliInstalled: (enabled: boolean) => Promise<import('./shared/cli-install.js').CliInstallStatus>
   getPrivacyRedaction: () => Promise<import('./shared/privacy-redaction.js').PrivacyRedaction>
   savePrivacyRedaction: (enabled: boolean) => Promise<void>
   listPrivacyRedactions: () => Promise<import('./shared/privacy-redaction.js').RecentRedaction[]>

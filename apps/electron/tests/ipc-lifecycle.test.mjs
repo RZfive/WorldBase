@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import path from 'node:path'
 import test from 'node:test'
 import { transform } from 'esbuild'
 import './register-ts-hooks.mjs'
@@ -10,10 +11,10 @@ import { DocumentFileWatcher } from '../electron/main-process/document-file-watc
 import { activeSurfaceContext } from '../src/main/ai-harness/active-surface.ts'
 import { fixture as teamFixture, makeTask, reviewed, root } from './team-fixture.mjs'
 import { subagentActive } from '../src/shared/subagents.ts'
-import { executorName, requestedLocalExecutors, runOptions, teamTurn } from '../src/shared/team.ts'
+import { aiChoosesWorkers, executorName, runOptions, teamTurn } from '../src/shared/team.ts'
 import { TeamLocalHost } from '../src/main/teams/local.ts'
 import { isSideChatId, normalizeAuthMode } from '../src/shared/conversation-metadata.ts'
-import { canRecallOtherConversations } from '../electron/main-process/chat-message-utils.ts'
+import { canRecallOtherConversations, getLastUserMessageText } from '../electron/main-process/chat-message-utils.ts'
 import { resolvePluginAuthoringAccess } from '../electron/main-process/ai/plugin-authoring.ts'
 
 // Run the real IPC registrations with isolated Electron services. Inspect the
@@ -33,7 +34,7 @@ function fixture (startSelectedRustHarness, surface = activeSurfaceContext, over
   const network = {}
   const activeChatSessions = new Map()
   const stubs = {
-    app: { getPath: () => '/tmp' },
+    app: { getPath: () => '/tmp', getAppPath: () => '/tmp/worldbase' },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler), on () {} },
     mainState: { settingsStore: { getAIExecutionPreferences: () => ({}) } },
     webContents: { fromId: id => guests.get(id) },
@@ -44,11 +45,18 @@ function fixture (startSelectedRustHarness, surface = activeSurfaceContext, over
     } }) },
     getHotRoot () {},
     onlineGroupIpcListeners: () => [],
+    connectHandler: () => () => assert.fail('Unexpected Connect request'),
+    webConversations: { busy: () => false }, updateWebTurn () {},
+    getLastUserMessageText,
     registerTeamRuns: () => ({ journal: { session () {} }, async remove () {} }),
-    executorName, requestedLocalExecutors, teamTurn, runOptions, TeamLocalHost,
+    aiChoosesWorkers, executorName, teamTurn, runOptions, TeamLocalHost,
     registerCreativeCanvasAgentIpc () {},
     registerLightAppAgentIpc () {},
     registerComputerUsePermissionIpc () {},
+    registerCliInstallIpc (_ipc, host) {
+      assert.equal(host.resources, path.join('/tmp/worldbase', 'resources'))
+      assert.equal(host.rendererUrl, 'http://localhost/')
+    },
     registerProjectOpenIpc () {},
     createComputerUsePermissionService: () => ({ initialize () {} }),
     buildRendererWindowUrl: () => ({ devUrl: 'http://localhost/' }),
@@ -212,7 +220,7 @@ test('the page queue keeps its newest operation and invalidates running and queu
   await assert.rejects(last, /superseded/)
 })
 
-test('fresh main chat invites Claude Code directly, respects picker overrides and fails closed before an unavailable dispatch', async t => {
+test('fresh main chat offers installed CLIs to the AI and honors manual limits', async t => {
   const job = await teamFixture(t)
   const sent = []
   const page = Object.assign(sender(17), { mainFrame: {}, send: (_, value) => sent.push(value) })
@@ -251,36 +259,47 @@ test('fresh main chat invites Claude Code directly, respects picker overrides an
     assert.equal(activeChatSessions.size, 0)
     return executions.at(0)
   }
-  const live = await run()
-  assert.deepEqual(live.subagents, { ...prefs, mode: 'team' })
-  assert.deepEqual(live.localTeam.executors, ['claude'])
-  assert.deepEqual(live.localTeam.requested, ['claude'])
-  assert.equal(live.localTeam.proposals, false)
-  assert.equal(live.approvalIntent, draft)
-  assert.equal(live.authMode, 'auto')
-  const numbered = '演示控制4个claudecode并发的演示'
-  for (const intent of [numbered, numbered + '\n用自己的能力']) {
-    const batch = await run(intent)
-    assert.equal(batch.localTeam.demoCount, 4)
-    assert.deepEqual(batch.localTeam.requested, ['claude'])
-    assert.equal(batch.subagents.maxParallel, 2)
+  for (const text of [draft, '多排几个claudecode不同角度去找一下这次改动有什么风险', '继续派一下调查',
+    '不要使用 OpenCode', '演示控制4个claudecode并发的演示', '解释一下为什么报错']) {
+    const live = await run(text)
+    assert.deepEqual(live.subagents, prefs)
+    assert.deepEqual(live.localTeam.executors, ['codex', 'claude', 'opencode'])
+    assert.deepEqual(live.localTeam.requested, [])
+    assert.equal(live.localTeam.aiSelection, true)
+    assert.equal(live.localTeam.proposals, false)
+    assert.equal(live.approvalIntent, text)
+    assert.equal(live.authMode, 'auto')
   }
-  assert.equal((await run(numbered, turn)).localTeam, undefined)
-  assert.equal((await run('用自己的能力')).localTeam, undefined)
+  const explicit = { ...turn, executors: [{ kind: 'claude' }] }
+  const byAI = await run('接着查', { ...turn, aiSelection: true })
+  assert.equal(byAI.subagents.mode, 'team')
+  assert.deepEqual(byAI.localTeam.executors, ['codex', 'claude', 'opencode'])
+  assert.deepEqual(byAI.localTeam.requested, [])
+  const manual = await run('检查下结果', { ...explicit, aiSelection: true })
+  assert.deepEqual(manual.localTeam.requested, ['claude'])
+  assert.equal(manual.localTeam.aiSelection, false)
+  assert.equal(manual.subagents.mode, 'team')
+  const managed = await run('/team 自行分配')
+  assert.equal(managed.subagents.mode, 'team')
+  assert.deepEqual(managed.localTeam.requested, [])
+  assert.deepEqual(managed.localTeam.executors, ['codex', 'claude', 'opencode'])
   assert.equal((await run('')).localTeam, undefined, 'never infer from a prior message')
   assert.equal((await run(draft, turn)).localTeam, undefined, 'deselected')
-  assert.deepEqual((await run('检查下结果', { ...turn, executors: [{ kind: 'claude' }] })).localTeam.requested, ['claude'])
   assert.equal((await run(draft, undefined, {})).localTeam, undefined, 'subframe')
   deniedToolNames.push('spawn_subagents')
-  assert.equal(await run(), undefined)
+  assert.equal((await run()).localTeam, undefined)
+  assert.equal(await run(draft, explicit), undefined)
   assert.equal(sent.at(-1).error, 'team.delegationUnavailable')
   deniedToolNames.pop()
   job.registry.installedNames = () => []
-  assert.equal(await run(), undefined)
+  assert.equal((await run()).localTeam, undefined)
+  assert.equal(await run(draft, explicit), undefined)
   assert.equal(sent.at(-1).error, 'team.executorMissing')
   prefs.mode = 'off'
-  assert.equal(await run(), undefined)
+  assert.equal((await run()).localTeam, undefined)
+  assert.equal(await run(draft, explicit), undefined)
   assert.equal(sent.at(-1).error, 'team.disabled')
+  assert.deepEqual(await job.invoked(), [])
 })
 
 test('a managed chat survives a committed navigation, ignores the old sender and finishes in the journal', async t => {

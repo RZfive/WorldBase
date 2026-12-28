@@ -26,7 +26,9 @@ use worldbase_tools::{
 mod slots;
 mod team;
 pub(crate) use slots::SharedSlots;
-pub(crate) use team::{local_demo, team_prompt};
+pub(crate) use team::{
+    local_executors, local_prompt, scope_executor_schema, team_prompt, REVIEW_INSTRUCTIONS,
+};
 use team::{Attempt, Submission};
 
 pub(crate) const MAX_SUBAGENT_NESTING_DEPTH: u8 = 2;
@@ -232,7 +234,9 @@ impl CoreSubagentRuntime {
             self.nesting_depth + 1,
             uuid::Uuid::new_v4().simple()
         );
-        let assignment = self.managed().then(|| attempt.assignment(&task_id));
+        let assignment = self
+            .needs_assignment(task)
+            .then(|| attempt.assignment(&task_id));
         let mut progress = SubagentProgress {
             assignment,
             phase: None,
@@ -348,7 +352,7 @@ impl CoreSubagentRuntime {
             }
         };
         self.update(call_id, &progress).await;
-        let task_id = if self.managed() {
+        let task_id = if progress.assignment.is_some() {
             let id = progress.task_id.clone();
             self.submissions.lock().unwrap().insert(
                 id.clone(),
@@ -402,7 +406,6 @@ impl CoreSubagentRuntime {
         // One invitation covers the whole tree. A lead may satisfy it, but
         // each lead must not independently recruit the same worker again.
         context.subagent_requested_executors.clear();
-        context.subagent_demo_count = None;
         // Prefer parallel work on the root only.
         if let Some(options) = context
             .subagents
@@ -775,7 +778,6 @@ impl SubagentRuntime for CoreSubagentRuntime {
         for task in &request.tasks {
             self.validate_assignment(task)?;
         }
-        self.claim_demo_batch(&request.tasks)?;
         let results =
             join_all(
                 request.tasks.into_iter().enumerate().map(|(index, task)| {

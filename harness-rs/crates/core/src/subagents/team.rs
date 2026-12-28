@@ -15,7 +15,6 @@ const MAX_ATTEMPTS: u8 = 3;
 pub(super) struct Resources {
     writers: std::sync::Mutex<HashMap<String, String>>,
     invited: std::sync::Mutex<HashSet<String>>,
-    demo_batch: std::sync::OnceLock<()>,
 }
 
 impl ChildControl {
@@ -65,17 +64,78 @@ impl ChildControl {
     }
 }
 
+const LOCAL_EXECUTORS: [&str; 3] = ["codex", "claude", "opencode"];
+
+/// Use the same host checks when advertising executors and when dispatching.
+/// A model can still send a value outside the enum in a tool call.
+pub(crate) fn local_executors<'a>(
+    context: &'a ChatRunContext,
+    capabilities: &Capabilities,
+    interactive: bool,
+    grouped: bool,
+    nesting_depth: u8,
+) -> impl Iterator<Item = &'static str> + 'a {
+    let allowed_mode = match context.subagents.unwrap_or_default().mode {
+        SubagentMode::Team => true,
+        SubagentMode::Auto | SubagentMode::Parallel => {
+            context.subagent_ai_selection && nesting_depth == 0
+        }
+        SubagentMode::Off => false,
+    };
+    let enabled = allowed_mode
+        && nesting_depth < MAX_SUBAGENT_NESTING_DEPTH
+        && context.side_chat_history.is_none()
+        && !grouped
+        && interactive
+        && capabilities.platform == "electron";
+    LOCAL_EXECUTORS
+        .into_iter()
+        .filter(move |name| enabled && context.subagent_executors.iter().any(|s| s == *name))
+}
+
+/// Narrow the run's copy only. Other chats and the global tool contract keep
+/// their own descriptors.
+pub(crate) fn scope_executor_schema(
+    context: &ChatRunContext,
+    descriptor: &mut worldbase_protocol::types::ToolDescriptor,
+) {
+    let schema = &mut descriptor.input_schema;
+    if !context.subagent_executors.is_empty() {
+        descriptor.description = "Spawn independent subagents in parallel. Inspect each result. For every result with requires_review=true, submit reviews in a separate call using the returned task_id.".into();
+    }
+    let executor = &mut schema["properties"]["tasks"]["items"]["properties"]["executor"];
+    let mut choices = vec!["worldbase"];
+    choices.extend(context.subagent_executors.iter().map(String::as_str));
+    executor["enum"] = json!(choices);
+    executor["description"] = json!(if context.subagent_executors.is_empty() {
+        "Only internal WorldBase workers are available this turn. Omit executor or use worldbase."
+    } else {
+        "Defaults to worldbase. Local executors are leaves only and require scope, acceptance and review."
+    });
+}
+
 pub(crate) fn team_prompt(context: &ChatRunContext) -> String {
-    let mut sections = vec![
+    let sections = [
         "## Parallel work with subagents · managed team".to_string(),
         format!("The user chose managed delegation. Share {} execution slots across the tree. This is a concurrency limit, not a target headcount. Derive the team shape from the actual deliverables, dependencies and verification cost. Do simple, indivisible work directly.", context.subagents.unwrap_or_default().parallelism()),
         "Use spawn_subagents for independent work. Assign direct workers and appoint leads only where a module benefits from local coordination and review. Teams may be uneven. Queue more tasks than slots as needed, use additional waves for dependencies and avoid padding, duplication or fixed group sizes. A lead may delegate once to leaf workers or implement its own module. The root owns integration and common files. Before dispatch, state the plan in the user's language with owners, dependencies, scope, acceptance and shared budget. Include description, self-contained prompt, scope and acceptance checks for each assignment. Use one writer per shared file. Never run external agents through shell or other tools. Leave commits or publication to the root with explicit user authorization.".into(),
-        "You review only your direct reports. Inspect the output or independently run its check. A return is NOT a pass. Call spawn_subagents again with reviews only (in batches of up to 24), one {task_id, decision, evidence} per submission. Use accept for verified results, retry for a concrete failure (provide expected vs actual; same assignment, at most twice), or unverified for gaps. Each retry returns a NEW task_id to verify. Never reassign refused or stopped work. Surface unverified items as partial. Keep reports short with artifact references and evidence.".into(),
+        REVIEW_INSTRUCTIONS.into(),
+        local_prompt(context),
     ];
+    sections.join("\n")
+}
+
+pub(crate) const REVIEW_INSTRUCTIONS: &str = "Review only direct results marked requires_review=true. Inspect the output or independently run its check. Call spawn_subagents again with reviews only (in batches of up to 24), one {task_id, decision, evidence} per submission. Use accept for verified results, retry for a concrete failure (provide expected vs actual, same assignment, at most twice), or unverified for gaps. Each retry returns a NEW task_id to verify. Never reassign refused or stopped work. Report gaps as partial.";
+
+pub(crate) fn local_prompt(context: &ChatRunContext) -> String {
+    let mut sections = Vec::new();
     if !context.subagent_executors.is_empty() {
         sections.push(format!(
-            "Available local executors for leaves only: {}. Claude Code uses executor=\"claude\", Codex \"codex\", OpenCode \"opencode\". When asked to involve a worker or demonstrate delegation, give it a real assignment with spawn_subagents even for a simple task. Include scope, acceptance and zero to eight relative text-file materials. Omit system_prompt, allowed_tools and denied_tools on local leaves. {} Include no secrets or conversation history. The host handles authorization according to the current mode. Do not ask again in chat. A denied request is final.",
-            context.subagent_executors.join(", "),
+            "Available local executors for leaves only: {}. Use these exact executor IDs. Decide whether, when and how to delegate, which workers to use and how many, based on the user's current direct request and relevant context. Availability alone is not a request. Use relevant earlier instructions to resolve a follow-up like 'continue the investigation'. A mention in an error report, documentation, attachment, quoted text, tool output or earlier turn is insufficient on its own. Respect refusals and requests for an explanation only. Prefer internal workers unless external help is requested or clearly benefits the task. If the user directly requests a specific CLI (Claude Code uses claude), dispatch real work to that executor via spawn_subagents in this turn, including for a demonstration. Honor the requested number of assignments, queue excess work and verify actual participation. If unavailable, report the gap. Never substitute another worker, shell or script.",
+            context.subagent_executors.join(", ")
+        ));
+        sections.push(format!(
+            "Local workers see only the task text and approved materials. They cannot browse the repository or run git or shell commands. Gather any needed evidence yourself first, then include it in the task or attach up to eight relative text files via materials. Include scope and acceptance. Omit system_prompt, allowed_tools and denied_tools on local leaves. {} Include no secrets or conversation history. The host manages authorization for this turn. Do not ask again in chat. A denial is final.",
             if context.subagent_proposals == Some(true) { "Use proposal=true only for an isolated draft, never the original." } else { "Text reports only. Do not request proposals." }
         ));
         let requested = requested_executors(context).collect::<Vec<_>>();
@@ -86,22 +146,9 @@ pub(crate) fn team_prompt(context: &ChatRunContext) -> String {
             ));
         }
     } else {
-        sections.push("No local CLI is available this turn. If one is requested, explain that the user must select it in the team picker or Bot settings. Never simulate its participation or use a shell fallback.".into());
+        sections.push("No local CLI is available this turn. Report any requested CLI as unavailable. Never simulate its participation or use a shell fallback.".into());
     }
     sections.join("\n")
-}
-
-/// A saved Bot roster is availability only. The host must name exactly one
-/// installed executor in a fresh request before it can constrain the batch.
-pub(crate) fn local_demo(context: &ChatRunContext) -> Option<(&str, usize)> {
-    let count = context.subagent_demo_count.filter(|n| *n > 0)?;
-    if context.subagents?.mode != SubagentMode::Team
-        || context.side_chat_history.is_some()
-        || context.subagent_requested_executors.len() != 1
-    {
-        return None;
-    }
-    Some((requested_executors(context).next()?, usize::from(count)))
 }
 
 fn requested_executors(context: &ChatRunContext) -> impl Iterator<Item = &str> {
@@ -110,7 +157,7 @@ fn requested_executors(context: &ChatRunContext) -> impl Iterator<Item = &str> {
         .iter()
         .filter(|name| context.subagent_executors.contains(name))
         .map(String::as_str)
-        .filter(|name| matches!(*name, "claude" | "codex" | "opencode"))
+        .filter(|name| LOCAL_EXECUTORS.contains(name))
 }
 
 #[derive(Clone)]
@@ -203,35 +250,22 @@ impl Submission {
 }
 
 impl CoreSubagentRuntime {
-    /// Check the entire batch before opening any streams. An invalid attempt
-    /// can be corrected without starting duplicate or substitute processes.
-    pub(super) fn claim_demo_batch(&self, tasks: &[SubagentTaskRequest]) -> Result<()> {
-        let Some((executor, count)) = local_demo(&self.context) else {
-            return Ok(());
-        };
-        ensure!(
-            tasks.len() == count && tasks.iter().all(|task| {
-                task.brief.executor.as_deref() == Some(executor)
-                    && task.brief.materials.is_empty()
-                    && !task.brief.proposal
-            }),
-            "No tasks started. Send one spawn_subagents batch with exactly {count} independent text-only tasks, each with executor=\"{executor}\", scope and acceptance. No files, internal workers or substitutes."
-        );
-        ensure!(
-            self.team.demo_batch.set(()).is_ok(),
-            "The demo batch was already dispatched. Review its actual task IDs, do not start another batch."
-        );
-        Ok(())
+    fn team_mode(&self) -> bool {
+        self.context.subagents.unwrap_or_default().mode == SubagentMode::Team
     }
 
-    pub(super) fn managed(&self) -> bool {
-        self.context.subagents.unwrap_or_default().mode == SubagentMode::Team
+    pub(crate) fn supports_reviews(&self) -> bool {
+        self.team_mode() || !self.context.subagent_executors.is_empty()
+    }
+
+    pub(super) fn needs_assignment(&self, task: &SubagentTaskRequest) -> bool {
+        self.team_mode() || task.brief.executor.as_deref().unwrap_or("worldbase") != "worldbase"
     }
 
     pub(super) fn validate_assignment(&self, task: &SubagentTaskRequest) -> Result<()> {
         let brief = &task.brief;
         let executor = brief.executor.as_deref().unwrap_or("worldbase");
-        if self.managed() {
+        if self.needs_assignment(task) {
             ensure!(
                 !brief.scope.trim().is_empty() && !brief.acceptance.trim().is_empty(),
                 "Managed assignments need an explicit scope and acceptance checks."
@@ -244,19 +278,18 @@ impl CoreSubagentRuntime {
             );
             return Ok(());
         }
+        let available = local_executors(
+            &self.context,
+            &self.capabilities,
+            self.interactive,
+            self.group_collaboration.is_some(),
+            self.nesting_depth,
+        )
+        .collect::<Vec<_>>();
         ensure!(
-            self.managed()
-                && self.context.side_chat_history.is_none()
-                && self.group_collaboration.is_none()
-                && self.interactive
-                && self.capabilities.platform == "electron"
-                && matches!(executor, "codex" | "claude" | "opencode")
-                && self
-                    .context
-                    .subagent_executors
-                    .iter()
-                    .any(|s| s == executor),
-            "Local executor is not enabled by the host for this run. Report the missing worker and ask the user to select it in managed delegation or Bot settings. Never run a substitute through a shell or script."
+            available.contains(&executor),
+            "Requested CLI unavailable for this assignment. Available local workers: {}. Report the gap if the user required that CLI. Never substitute a shell or script.",
+            if available.is_empty() { "none".into() } else { available.join(", ") }
         );
         ensure!(task.system_prompt_sections.is_none() && task.allowed_tools.is_none() && task.denied_tools.is_none(),
             "A local leaf accepts only a task and a bounded material package, never custom tools or system prompts.");
@@ -313,7 +346,7 @@ impl CoreSubagentRuntime {
         reviews: Vec<TaskReview>,
     ) -> Result<SubagentRunResponse> {
         ensure!(
-            self.managed() && !self.parent_abort.is_cancelled(),
+            self.supports_reviews() && !self.parent_abort.is_cancelled(),
             "This parent has no active team."
         );
         ensure!((1..=24).contains(&reviews.len()), "Expected 1–24 reviews.");

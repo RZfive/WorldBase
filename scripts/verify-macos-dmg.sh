@@ -28,14 +28,18 @@ hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$dmg"
 mounted=true
 app="$mount_dir/WorldBase.app"
 harness="$app/Contents/Resources/harness/worldbase-app-server"
+cli="$app/Contents/Resources/harness/worldbase"
 test -x "$app/Contents/MacOS/WorldBase"
+test -x "$cli"
+file "$cli" | grep 'arm64'
 test -x "$harness"
 file "$harness" | grep 'arm64'
 if [[ $mode == unsigned ]]; then exit 0; fi
 
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign --verify --strict --verbose=2 "$harness"
-for target in "$app" "$harness"; do
+codesign --verify --strict --verbose=2 "$cli"
+for target in "$app" "$harness" "$cli"; do
   signature=$(codesign --display --verbose=2 "$target" 2>&1)
   if ! grep -q '^Authority=Developer ID Application:' <<< "$signature" ||
      ! grep -Fxq "TeamIdentifier=$APPLE_TEAM_ID" <<< "$signature"; then

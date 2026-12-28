@@ -1,7 +1,7 @@
 {
   "name": "the-world-monorepo",
   "private": true,
-  "version": "2.0.3",
+  "version": "2.1.0",
   "description": "WorldBase monorepo workspace orchestrator",
   "license": "Apache-2.0",
   "repository": {
@@ -33,7 +33,9 @@
     "test:agent-matrix": "node --test --test-concurrency=1 scripts/agent-matrix/*.test.mjs",
     "test:memory-bench": "node scripts/benchmark-memory.mjs",
     "harness:test": "cargo test --manifest-path harness-rs/Cargo.toml",
-    "harness:cli": "cargo run --manifest-path harness-rs/Cargo.toml --bin worldbase --",
+    "harness:cli": "cargo run --quiet --locked --manifest-path harness-rs/Cargo.toml --bin worldbase --",
+    "cli:install": "cargo install --locked --path harness-rs/crates/cli",
+    "cli:test": "cargo test --locked --manifest-path harness-rs/Cargo.toml -p worldbase-cli",
     "dev:macos": "bash scripts/dev_macos.sh",
     "dev:android": "bash scripts/dev_android.sh",
     "dev:ios": "bash scripts/dev_ios.sh",

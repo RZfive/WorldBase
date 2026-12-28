@@ -508,8 +508,7 @@ pub async fn generate_images(
             };
             // These POSTs can be billable. A timeout, 5xx or interrupted
             // connection does not establish whether the job was accepted.
-            let resp = request
-                .bearer_auth(&entry.api_key)
+            let resp = crate::http::openai_auth(request, &entry.api_key)
                 .timeout(IMAGE_REQUEST_TIMEOUT)
                 .send()
                 .await

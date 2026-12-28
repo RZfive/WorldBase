@@ -663,9 +663,7 @@ impl OpenAIProvider {
         headers: &HeaderMap,
     ) -> Result<Value> {
         let response = crate::http::send_with_retry_timeout(label, IMAGE_REQUEST_TIMEOUT, || {
-            self.client
-                .post(url.clone())
-                .bearer_auth(&self.api_key)
+            crate::http::openai_auth(self.client.post(url.clone()), &self.api_key)
                 .headers(headers.clone())
                 .json(body)
                 .timeout(IMAGE_REQUEST_TIMEOUT)
@@ -1838,9 +1836,7 @@ impl Provider for OpenAIProvider {
             max_tokens,
             &options,
             || {
-                self.client
-                    .post(url.clone())
-                    .bearer_auth(&self.api_key)
+                crate::http::openai_auth(self.client.post(url.clone()), &self.api_key)
                     .headers(headers.clone())
             },
         )

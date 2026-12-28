@@ -8,6 +8,7 @@ import { fixture, info, makeTask, payload, reviewed, root, taskId } from './team
 import { TeamFiles, material, proposedEdits, readMaterials } from '../src/main/teams/files.ts'
 import { BotTeamHost } from '../src/main/teams/bot.ts'
 import { TeamJournal } from '../src/main/teams/journal.ts'
+import { TeamLocalHost } from '../src/main/teams/local.ts'
 import { TeamFollowups } from '../src/main/teams/followups.ts'
 import { invalidLeafEvent, leafCommand, leafEnvironment } from '../src/main/teams/leaf-command.ts'
 
@@ -32,7 +33,7 @@ for (const kind of ['codex', 'claude', 'opencode']) {
     const task = worker(1, kind)
     const query = { ...request(task), question: 'What did you check?' }
     assert.equal((await prepare(task)).approved, true)
-    assert.match(approvals[0].title, new RegExp('mock-' + kind))
+    assert.match(approvals[0].detail, new RegExp('mock-' + kind))
     assert.match(approvals[0].detail, /note\.md/)
     assert.match(approvals[0].detail, /Check the text/)
     assert.doesNotMatch(approvals[0].detail, /Original content/)
@@ -140,15 +141,151 @@ test('untrusted package cannot change owner, prompt, executor, operation or role
   assert.deepEqual(await invoked(), [])
 })
 
-test('denying material denies a repeat by another worker, including a different CLI', async t => {
-  const { journal, prepare, run, approvals, invoked } = await fixture(t, () => false)
+test('a refusal ends local dispatch for the turn, including different files, executors and later automatic mode', async t => {
+  const { host, journal, prepare, run, approvals, invoked } = await fixture(t, () => false)
   const task = worker()
   assert.equal((await prepare(task)).approved, false)
   assert.equal((await prepare(worker(2, 'claude'))).approved, false)
+  host.setAuthMode('auto')
+  assert.equal((await prepare(makeTask(3, root, 'opencode'))).approved, false)
   assert.equal(approvals.length, 1)
   assert.ok((await run(task)).error)
   assert.ok(read(journal).records.some(r => r.action === 'denied'))
   assert.deepEqual(await invoked(), [])
+})
+
+test('AI can pick eligible workers in automatic and parallel turns without enabling nested leads or overriding off', async t => {
+  for (const mode of ['auto', 'parallel', 'off']) {
+    const { session, registry, files, processes, send } = await fixture(t)
+    session.info.options = { mode, maxParallel: 3 }
+    const turn = { ...session.info.options, executors: [{ kind: 'claude' }], proposals: false }
+    let prompts = 0
+    const host = new TeamLocalHost(session, turn, registry, files, async request => {
+      prompts++
+      assert.match(request.detail, /team.readOnly/)
+      assert.doesNotMatch(request.detail, /team.proposal/)
+      return true
+    }, key => key, processes, { aiSelection: true })
+    assert.deepEqual(host.requested, [])
+    assert.deepEqual(host.executors, mode === 'off' ? [] : ['claude'])
+    const prepare = async task => {
+      send({ ...task, phase: 'awaitingApproval' })
+      return host.handle('subagent.prepare', task.taskId, payload(task), new AbortController().signal)
+    }
+    assert.equal(!!(await prepare(worker(1, 'claude'))).approved, mode !== 'off')
+    assert.equal(!!(await prepare(worker(2, 'codex'))).approved, false)
+    const lead = makeTask(3)
+    send({ ...lead, status: 'running' })
+    assert.equal(!!(await prepare(worker(4, 'claude', lead.taskId))).approved, false)
+    assert.equal(prompts, mode === 'off' ? 0 : 1)
+    assert.equal(turn.mode, mode)
+    assert.equal(session.info.options.mode, mode === 'off' ? 'off' : 'team')
+  }
+})
+
+test('a lead that has already returned cannot launch an approved package', async t => {
+  const { send, prepare, run, invoked } = await fixture(t)
+  const lead = makeTask(1)
+  const child = worker(2, 'claude', lead.taskId)
+  send({ ...lead, status: 'running' })
+  assert.equal((await prepare(child)).approved, true)
+  send(done(lead))
+  assert.ok((await run(child)).error)
+  assert.deepEqual(await invoked(), [])
+})
+
+test('a single consent covers simultaneous assignments, shared inputs, later batches and valid retries', async t => {
+  const decision = Promise.withResolvers()
+  const { prepare, send, approvals, journal, host, workspace } = await fixture(t, () => decision.promise, {
+    aiSelection: true, requested: ['codex']
+  })
+  assert.equal(host.aiSelection, true)
+  assert.deepEqual(host.requested, [])
+  const initial = worker()
+  const batch = [prepare(initial), prepare(worker(2, 'claude')), prepare(makeTask(3, root, 'opencode'))]
+  await until(() => approvals.length > 0)
+  const [approval] = approvals
+  for (const detail of [approval.detail, approval.phoneReview]) {
+    assert.match(detail, /team.externalWarning .*"count":4/)
+    assert.match(detail, /team.turnFiles/)
+    assert.match(detail, /team.proposal/)
+    assert.match(detail, /team.examplePackage/)
+    for (const model of ['mock-claude', 'mock-opencode', 'mock-codex']) assert.ok(detail.includes(model))
+  }
+  assert.ok(approval.detail.includes(workspace))
+  assert.ok(!approval.phoneReview.includes(workspace))
+  decision.resolve(true)
+  for (const result of await Promise.all(batch)) assert.equal(result.approved, true)
+  check(send, initial, 'retry')
+  const retry = { ...worker(4), assignment: { ...initial.assignment, attempt: 2 } }
+  assert.equal((await prepare(retry)).approved, true)
+  await fs.writeFile(path.join(workspace, 'next.md'), 'other material')
+  assert.equal((await prepare(makeTask(5, root, 'claude', ['next.md']), true)).approved, true)
+  assert.equal((await prepare(makeTask(6, root, 'codex', ['.env']))).approved, false)
+  assert.equal(approvals.length, 1)
+  const records = read(journal).records
+  assert.equal(records.filter(r => r.action === 'requested').length, 1)
+  assert.equal(records.filter(r => r.action === 'granted').length, 5)
+})
+
+test('stopping one child leaves the shared decision pending, while closing the turn releases all waiters', async t => {
+  const decision = Promise.withResolvers()
+  let signal
+  const { prepare, session, approvals } = await fixture(t, (_, abort) => { signal = abort; return decision.promise })
+  const cancel = new AbortController()
+  const one = prepare(makeTask(1, root, 'claude'), false, cancel.signal)
+  const two = prepare(makeTask(2, root, 'codex'))
+  await until(() => !!signal)
+  cancel.abort()
+  assert.equal((await one).approved, false)
+  assert.equal(signal.aborted, false)
+  session.finish('stopped')
+  assert.equal((await two).approved, false)
+  assert.equal(signal.aborted, true)
+  assert.equal(approvals.length, 1)
+  decision.resolve(true)
+})
+
+test('a failed human request closes this turn without sharing permission with the next one', async t => {
+  const job = await fixture(t, () => { throw new Error('no approval route') })
+  const next = await fixture(t)
+  assert.equal((await job.prepare(worker())).approved, false)
+  assert.equal((await job.prepare(worker(2, 'claude'))).approved, false)
+  assert.equal((await next.prepare(worker())).approved, true)
+  assert.equal(job.approvals.length, 1)
+  assert.equal(next.approvals.length, 1)
+})
+
+test('a single timeout expires all waiters, late responses and later dispatches', async t => {
+  const deadline = new AbortController()
+  const original = AbortSignal.timeout
+  t.mock.method(AbortSignal, 'timeout', ms => ms === 300000 ? deadline.signal : original(ms))
+  const decision = Promise.withResolvers()
+  const { prepare, host, approvals, invoked } = await fixture(t, () => decision.promise)
+  const batch = [prepare(makeTask(1, root, 'claude')), prepare(makeTask(2, root, 'codex'))]
+  await until(() => approvals.length > 0)
+  deadline.abort()
+  decision.resolve(true)
+  for (const result of await Promise.all(batch)) assert.equal(result.approved, false)
+  host.setAuthMode('auto')
+  assert.equal((await prepare(worker(3))).approved, false)
+  assert.equal(approvals.length, 1)
+  assert.deepEqual(await invoked(), [])
+})
+
+test('model review grants only the authenticated text task, leaving the first file for human approval', async t => {
+  const { host, send, approvals, journal } = await fixture(t, () => false, { authMode: 'review', aiSelection: true })
+  const reviewedPackage = task => {
+    send({ ...task, phase: 'reviewApproved' })
+    return host.handle('subagent.prepare', task.taskId, payload(task), new AbortController().signal)
+  }
+  assert.equal((await reviewedPackage(makeTask(1, root, 'claude'))).approved, true)
+  assert.equal(approvals.length, 0)
+  assert.equal((await reviewedPackage(worker(2))).approved, false)
+  assert.equal(approvals.length, 1)
+  assert.equal((await reviewedPackage(makeTask(3, root, 'opencode'))).approved, false)
+  assert.equal(approvals.length, 1)
+  assert.equal(read(journal).records.filter(r => r.action === 'reviewGranted').length, 1)
 })
 
 test('authorization never widens a package, accepts a forged review, or bypasses protected materials', async t => {
@@ -175,7 +312,7 @@ test('authorization never widens a package, accepts a forged review, or bypasses
   const file = worker(4, 'claude')
   send({ ...file, phase:'reviewApproved' })
   assert.equal((await tryPrepare(file, {})).approved, false)
-  assert.equal(approvals.length, 2)
+  assert.equal(approvals.length, 1)
   assert.equal(read(journal).records.filter(r => r.action === 'autoGranted' || r.action === 'reviewGranted').length, 0)
   assert.deepEqual(await invoked(), [])
 })
@@ -192,7 +329,7 @@ test('once only approval and launch, cancelled or changed operation never starts
   assert.equal((await prepare(task2, false, cancel.signal)).approved, true)
   cancel.abort()
   assert.ok((await run(task2)).error)
-  assert.equal(approvals.length, 2)
+  assert.equal(approvals.length, 1)
   assert.deepEqual(await invoked(), [])
 })
 
@@ -411,7 +548,7 @@ test('shutdown drains both new work and retained sessions, including a CLI that 
   assert.ok((await active.prepare(worker(3))).error)
 })
 
-test('Bot delegation requires a direct request or saved opt-in, selected CLI and one approval per package', async t => {
+test('Bot planning uses only saved CLIs, with explicit opt-in for background teams', async t => {
   const job = await fixture(t)
   const approvals = []
   const preferences = { mode: 'team', maxParallel: 9, sharedMaxParallel: 4 }
@@ -425,14 +562,19 @@ test('Bot delegation requires a direct request or saved opt-in, selected CLI and
     translate: key => key, stop () {}, purge: id => job.journal.remove(id)
   })
   assert.equal(host.prepare(goal, job.workspace).openTeam, undefined)
-  assert.equal(host.prepare(goal, job.workspace, '不要开启分级协作').openTeam, undefined)
-  assert.throws(() => host.prepare(goal, job.workspace, '加入claudecode演示一下'), /team.botExecutorMissing/)
-  const invitation = host.prepare({ ...goal, selectedLocalAgentIds: ['local_cli_claude'] }, job.workspace, '加入claudecode演示一下')
-  const invited = invitation.openTeam('invite-bot')
-  assert.deepEqual(invited.localTeam.executors, ['claude'])
-  assert.deepEqual(invited.localTeam.requested, ['claude'])
+  assert.equal(host.prepare(goal, job.workspace, '  ').openTeam, undefined)
+  assert.equal(host.prepare({ ...goal, selectedLocalAgentIds: [] }, job.workspace, '加入claudecode演示一下').openTeam, undefined)
+  for (const text of ['不要开启分级协作', '加入claudecode演示一下', '继续查一下']) {
+    const auto = host.prepare(goal, job.workspace, text)
+    assert.equal(auto.subagents.mode, 'auto')
+    const invited = auto.openTeam('invite-bot')
+    assert.deepEqual(invited.localTeam.executors, ['codex'])
+    assert.deepEqual(invited.localTeam.requested, [])
+    assert.equal(invited.localTeam.aiSelection, true)
+    invited.teamSession.finish('completed')
+  }
   assert.equal(approvals.length, 0)
-  invited.teamSession.finish('completed')
+  assert.deepEqual(await job.invoked(), [])
   const direct = host.prepare(goal, job.workspace, '/team verify')
   assert.deepEqual(direct.subagents, preferences)
   const { teamSession, localTeam } = direct.openTeam('bot-stream')
@@ -470,5 +612,5 @@ test('Bot delegation requires a direct request or saved opt-in, selected CLI and
   host.shutdown()
   preferences.mode = 'off'
   assert.equal(host.prepare({ ...goal, teamEnabled: true }, job.workspace, '/team work').openTeam, undefined)
-  assert.throws(() => host.prepare(goal, job.workspace, '加入 Claude Code'), /team.disabled/)
+  assert.equal(host.prepare(goal, job.workspace, '加入 Claude Code').openTeam, undefined)
 })

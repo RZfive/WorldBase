@@ -36,7 +36,8 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            const artifactNames = ['windows-build', 'mac-arm-build', 'linux-build', 'android-arm64-apk'];
+            const artifactNames = ['windows-build', 'mac-arm-build', 'linux-build', 'android-arm64-apk',
+              'worldbase-cli-win32-x64', 'worldbase-cli-darwin-arm64', 'worldbase-cli-linux-x64'];
             const keepCount = 5;
 
             for (const name of artifactNames) {
@@ -70,6 +71,12 @@ jobs:
         run: |
           node scripts/bump-version.mjs --check "$GITHUB_REF_NAME"
           node scripts/release-notes.mjs "$GITHUB_REF_NAME"
+
+      - name: Verify the release tag points to the build commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/github-release.mjs --check-tag
 
   build-windows:
     needs: [cleanup, version-check]
@@ -118,6 +125,10 @@ jobs:
           if (-not (Test-Path -Path $harness -PathType Leaf)) {
             throw "Packaged Rust harness not found: $harness"
           }
+          $cli = 'apps/electron/release/win-unpacked/resources/harness/worldbase.exe'
+          if (-not (Test-Path -Path $cli -PathType Leaf)) { throw "Packaged CLI not found: $cli" }
+          & $cli --version
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged CLI failed to start' }
 
       - name: Build hot payload
         shell: pwsh
@@ -133,6 +144,13 @@ jobs:
           if (@(Get-ChildItem 'apps/electron/release/WorldBase-hot-*.zip.sha256' -ErrorAction SilentlyContinue).Count -eq 0) {
             throw 'Hot payload sha256 file not found in apps/electron/release'
           }
+
+      - name: Standalone Windows CLI
+        uses: actions/upload-artifact@v7
+        with:
+          name: worldbase-cli-win32-x64
+          path: apps/electron/release/win-unpacked/resources/harness/worldbase.exe
+          if-no-files-found: error
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
@@ -254,6 +272,16 @@ jobs:
           test -n "$(ls apps/electron/release/WorldBase-hot-*.zip 2>/dev/null)" || { echo 'Hot payload zip not found'; exit 1; }
           test -n "$(ls apps/electron/release/WorldBase-hot-*.zip.sha256 2>/dev/null)" || { echo 'Hot payload sha256 not found'; exit 1; }
 
+      - name: Archive standalone macOS CLI with executable permissions
+        run: tar -czf worldbase-cli-darwin-arm64.tar.gz -C apps/electron/release/mac-arm64/WorldBase.app/Contents/Resources/harness worldbase
+
+      - name: Standalone macOS CLI
+        uses: actions/upload-artifact@v7
+        with:
+          name: worldbase-cli-darwin-arm64
+          path: worldbase-cli-darwin-arm64.tar.gz
+          if-no-files-found: error
+
       - name: Upload macOS ARM artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -312,6 +340,10 @@ jobs:
           test -x "$harness"
           file "$harness"
           file "$harness" | grep -q 'x86-64'
+          cli='apps/electron/release/linux-unpacked/resources/harness/worldbase'
+          test -x "$cli"
+          file "$cli" | grep -q 'x86-64'
+          "$cli" --version
 
       - name: Build hot payload
         env:
@@ -327,6 +359,16 @@ jobs:
         run: |
           test -n "$(ls apps/electron/release/WorldBase-hot-*.zip 2>/dev/null)" || { echo 'Hot payload zip not found'; exit 1; }
           test -n "$(ls apps/electron/release/WorldBase-hot-*.zip.sha256 2>/dev/null)" || { echo 'Hot payload sha256 not found'; exit 1; }
+
+      - name: Archive standalone Linux CLI with executable permissions
+        run: tar -czf worldbase-cli-linux-x64.tar.gz -C apps/electron/release/linux-unpacked/resources/harness worldbase
+
+      - name: Standalone Linux CLI
+        uses: actions/upload-artifact@v7
+        with:
+          name: worldbase-cli-linux-x64
+          path: worldbase-cli-linux-x64.tar.gz
+          if-no-files-found: error
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v7

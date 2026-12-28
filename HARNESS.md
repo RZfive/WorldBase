@@ -180,7 +180,7 @@ the-world/
 │   │   ├── docs/                  # 跨端文档解析与基础编辑（xlsx/pdf/docx/pptx/csv/md）
 │   │   ├── search/                # Glob/Grep（ignore crate，尊重 gitignore）
 │   │   ├── app-server/            # stdio NDJSON JSON-RPC（Electron 接入）
-│   │   ├── cli/                   # worldbase chat/run/projects
+│   │   ├── cli/                   # worldbase 交互终端、登录、会话、工具、RPC 与脚本接口
 │   │   ├── exec/                  # 命令执行 + macOS Seatbelt 沙箱（desktop 域）
 │   │   ├── project-runtime/       # Node/pnpm 全栈项目运行时（desktop 域）
 │   │   ├── im-gateway/            # IM webhook（通用/飞书/Slack 适配，desktop 域）
@@ -303,13 +303,16 @@ Flutter/FFI 不依赖 Electron host handler，使用 Rust 原生实现，并在�
 # Rust Harness
 cargo build --manifest-path harness-rs/Cargo.toml
 cargo test --manifest-path harness-rs/Cargo.toml --workspace
-cargo run --manifest-path harness-rs/Cargo.toml -p worldbase-cli -- chat "你好"   # in-process CLI
+cargo install --locked --path harness-rs/crates/cli
+worldbase status
+worldbase exec --provider mock "你好"      # 显式使用离线测试模型
 
 # 提交前主门禁（Rust fmt/test + Electron typecheck/test）
 pnpm harness:check
 
-# 真实模型（可选；缺省 mock provider）
-export ANTHROPIC_API_KEY=sk-...          # 或 OPENAI_API_KEY / settings.set provider
+# 复用桌面模型，或通过终端添加供应商。也支持 OPENAI_API_KEY 和 ANTHROPIC_API_KEY
+worldbase models
+worldbase                               # 在当前目录启动交互终端
 
 # Flutter 移动端（根脚本先重建当前 FFI 库，避免加载旧 dylib）
 pnpm test:flutter                                             # 无默认 feature 的 dylib + Flutter 全量测试
@@ -318,6 +321,23 @@ cd apps/mobile
 flutter test                                                  # Flutter 全量 unit/widget/E2E
 flutter test integration_test/app_e2e.dart -d macos            # GUI E2E
 flutter run -d macos                                           # 桌面预览（移动端 UI）
+```
+
+账号登录、权限、桌面宿主、会话恢复与脚本用法见[终端指南](docs/guides/cli.md)。
+
+在 macOS 或 Linux 上，可以用本地模拟模型验证真实 CLI 进程和终端行为。以下命令在仓库根目录执行，使用临时配置，不需要模型密钥。桌面集成测试还会验证应用安装、历史同步和宿主回调。
+
+```bash
+pnpm cli:test
+cargo build --locked --manifest-path harness-rs/Cargo.toml -p worldbase-cli
+python3 scripts/test-cli-tty.py harness-rs/target/debug/worldbase
+python3 scripts/test-cli-tui.py harness-rs/target/debug/worldbase
+python3 scripts/test-cli-slash.py harness-rs/target/debug/worldbase
+python3 scripts/test-cli-external.py harness-rs/target/debug/worldbase
+WORLDBASE_CLI="$PWD/harness-rs/target/debug/worldbase" pnpm --dir apps/electron test:cli
+pnpm --dir apps/electron test:ui --cli-settings
+# 需要相邻的 worldbase-admin 仓库和其依赖，仅使用本地 Connect 和模拟账号
+node scripts/test-cli-headless.mjs harness-rs/target/debug/worldbase
 ```
 
 Android 与 iOS 交叉编译统一通过 `scripts/build_rust_android.sh` 和

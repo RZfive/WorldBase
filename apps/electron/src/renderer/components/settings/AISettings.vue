@@ -65,7 +65,7 @@ const pageInteractive = providePageInteraction(() => props.interactive !== false
 watch(pageInteractive, interactive => { if (!interactive) menuOpen.value = false })
 const activeCategoryId = ref<CategoryId>('general')
 const accountTab = ref<'devices' | 'models' | 'groups' | 'preferences' | 'vault'>('devices')
-const generalSection = ref<GeneralSectionId>('appearance')
+const generalSection = ref<GeneralSectionId>()
 const current = computed(() => ({ id: activeCategoryId.value, section: generalSection.value }))
 const activePage = computed(() => settingsPages.find(page => page.id === activeCategoryId.value)!)
 const { updateAvailable } = appUpdateState
@@ -84,7 +84,7 @@ function navigate ({ id, section, accountTab: tab }: SettingsDestination, fromSe
   if (id !== 'mcp') initialServerId.value = ''
   activeCategoryId.value = id
   if (id === 'connect') accountTab.value = tab || 'devices'
-  if (section) generalSection.value = section
+  if (id === 'general') generalSection.value = section
   menuOpen.value = false
   nav.value?.revealCurrent()
   if (fromSearch && !compact.value) void nextTick(() => content.value?.focus({ preventScroll: true }))
@@ -194,6 +194,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
 }
 
 .settings-root.compact { flex-direction: column; }
+.settings-root.compact :deep(.gs-header) { display: none; }
 
 .compact-bar {
   flex: none;

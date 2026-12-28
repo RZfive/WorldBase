@@ -2,6 +2,7 @@ import type { ToolRunDetails } from '../src/shared/tool-run-details.js'
 import type { TeamAPI } from '../src/shared/team.js'
 import type { TeamTurn, SubagentAction, SubagentTask, SubagentProgress } from '../src/shared/subagents.js'
 import type { ProjectOpenTarget } from '../src/shared/project-open-targets.js'
+import type { CliInstallStatus } from '../src/shared/cli-install.js'
 import type { SkillInfo, SkillImportResult } from '../src/shared/skill-types.js'
 import type { LocalFileAction, LocalFileRequest, LocalFileResult } from '../src/shared/local-file-link.js'
 import type { RelayConfig, RelayStatus } from '../src/shared/relay-types.js'
@@ -962,6 +963,8 @@ export interface ElectronAPI {
   saveLocalePreference: (preference: LanguagePreference) => Promise<{ success: boolean }>
   getAIExecutionPreferences: () => Promise<AIExecutionPreferences>
   saveAIExecutionPreferences: (preferences: AIExecutionPreferences) => Promise<{ success: boolean }>
+  getCliInstallStatus: () => Promise<CliInstallStatus>
+  setCliInstalled: (enabled: boolean) => Promise<CliInstallStatus>
   getPrivacyRedaction: () => Promise<PrivacyRedaction>
   savePrivacyRedaction: (enabled: boolean) => Promise<void>
   listPrivacyRedactions: () => Promise<RecentRedaction[]>
@@ -1564,6 +1567,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveLocalePreference: (preference: LanguagePreference) => ipcRenderer.invoke('settings:saveLanguagePreference', preference),
   getAIExecutionPreferences: () => ipcRenderer.invoke('settings:getAIExecutionPreferences'),
   saveAIExecutionPreferences: (preferences: AIExecutionPreferences) => ipcRenderer.invoke('settings:saveAIExecutionPreferences', preferences),
+  getCliInstallStatus: () => ipcRenderer.invoke('settings:getCliInstallStatus'),
+  setCliInstalled: enabled => ipcRenderer.invoke('settings:setCliInstalled', enabled),
   getPrivacyRedaction: () => ipcRenderer.invoke('settings:getPrivacyRedaction'),
   savePrivacyRedaction: (enabled: boolean) => ipcRenderer.invoke('settings:savePrivacyRedaction', enabled),
   listPrivacyRedactions: () => ipcRenderer.invoke('settings:listPrivacyRedactions'),

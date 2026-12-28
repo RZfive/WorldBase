@@ -301,7 +301,7 @@ fn resolve_studio_image_target(
     hub: &Hub,
     params: &ImageGenerateParams,
 ) -> Result<(worldbase_protocol::types::ProviderEntry, String)> {
-    let providers = hub.providers_config();
+    let providers = hub.runtime_providers_config();
     let edit = params.mode.trim().eq_ignore_ascii_case("edit");
     let requested_provider = params
         .provider_id

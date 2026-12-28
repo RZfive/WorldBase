@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, Columns2, Network, ShieldCheck } from '@lucide/vue'
 import { DEFAULT_SUBAGENT_OPTIONS, normalizeSubagentOptions, SUBAGENT_MODES, type SubagentOptions, type TeamTurn } from '../../../../shared/subagents.js'
-import { executorName, requestedLocalExecutors, type TeamAPI } from '../../../../shared/team.js'
+import { aiChoosesWorkers, executorName, type TeamAPI } from '../../../../shared/team.js'
 import type { LocalAgentKind, LocalCliModelCatalog } from '../../../../shared/local-agent-types.js'
 import type { AIExecutionAuthMode } from '../../../../shared/conversation-metadata.js'
 import Button from '../../ui/button/Button.vue'
@@ -13,36 +13,37 @@ import { Checkbox } from '../../ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
 
-const props = defineProps<{ turn?: TeamTurn; open: boolean; draft?: string; authMode?: AIExecutionAuthMode }>()
+const props = defineProps<{ turn?: TeamTurn; open: boolean; authMode?: AIExecutionAuthMode }>()
 const emit = defineEmits<{ 'update:turn': [value?: TeamTurn]; 'update:open': [open: boolean]; compare: []; close: [] }>()
 const { t } = useI18n()
 const defaults = ref<SubagentOptions>({ ...DEFAULT_SUBAGENT_OPTIONS })
 const installed = ref<Awaited<ReturnType<TeamAPI['installed']>>>([])
 const catalogs = ref<Partial<Record<LocalAgentKind, LocalCliModelCatalog | null>>>({})
 const loading = ref(false)
-const invites = computed(() => props.turn ? [] : requestedLocalExecutors(props.draft ?? ''))
-const inferred = computed(() => !!invites.value.length)
 const locked = computed(() => defaults.value.mode === 'off')
-const turn = computed<TeamTurn>(() => props.turn ?? {
-  mode: !locked.value && inferred.value ? 'team' : defaults.value.mode,
+const turn = computed<TeamTurn>(() => !locked.value && props.turn ? props.turn : {
+  mode: defaults.value.mode,
   maxParallel: defaults.value.maxParallel, proposals: false,
-  executors: locked.value ? [] : invites.value.map(kind => ({ kind }))
+  executors: [], aiSelection: true
 })
 const modeLabel = (mode: string) => t('settings.general.execution.modes.' + mode)
+const aiSelection = computed(() => aiChoosesWorkers(turn.value))
 const names = computed(() => turn.value.executors.map(w => executorName(w.kind)))
 const policy = computed(() => t(props.authMode === 'auto' ? 'team.policyAuto' : props.authMode === 'review' ? 'team.policyReview' : 'team.policy'))
 const missing = computed(() => turn.value.executors.filter(w => !installed.value.some(p => p.kind === w.kind)))
 const note = computed(() => {
   if (locked.value) return t('team.disabled')
   if (!loading.value && missing.value.length) return t('team.executorMissing', { executor: missing.value.map(w => executorName(w.kind)).join(', ') })
-  return inferred.value ? t('team.requestedLocal', { executor: names.value.join(', ') }) : ''
+  if (turn.value.mode === 'off' || names.value.length) return ''
+  if (props.open && !installed.value.length) return t('team.noneInstalled')
+  return t(aiSelection.value ? 'team.aiSelection' : 'team.internalOnly')
 })
 const label = computed(() => [t('team.title'), modeLabel(turn.value.mode), note.value || names.value.join(', '), names.value.length && policy.value].filter(Boolean).join(' · '))
 const worker = (kind: LocalAgentKind) => turn.value.executors.find(item => item.kind === kind)
-watch(() => props.open || inferred.value, async (visible, _, invalidate) => {
+watch(() => props.open, async (visible, _, invalidate) => {
   if (!visible) return
   let current = true
-  invalidate(() => { current = false })
+  invalidate(() => { current = false; loading.value = false })
   loading.value = true
   try {
     if (!window.electronAPI?.teams) throw new Error('Not available')
@@ -53,20 +54,21 @@ watch(() => props.open || inferred.value, async (visible, _, invalidate) => {
     if (!current) return
     defaults.value = normalizeSubagentOptions(settings.subagents)
     installed.value = profiles
-    if (locked.value) emit('update:turn')
-    else if (props.turn) update({ maxParallel: Math.min(turn.value.maxParallel, defaults.value.maxParallel) })
+    if (!locked.value && props.turn) update({ maxParallel: Math.min(turn.value.maxParallel, defaults.value.maxParallel) })
   } catch {
-    if (current) {
-      defaults.value = { mode: 'off', maxParallel: 1 }
-      emit('update:turn')
-    }
+    if (current) defaults.value = { mode: 'off', maxParallel: 1 }
   } finally { if (current) loading.value = false }
 }, { immediate: true })
 onBeforeUnmount(() => { if (props.open) emit('update:open', false) })
 
 function update (patch: Partial<TeamTurn>) {
   const next = { ...turn.value, ...patch }
-  if (next.mode !== 'team') next.executors = []
+  if (next.mode !== 'team') {
+    next.executors = []
+    next.aiSelection = true
+  } else if (patch.executors) {
+    next.aiSelection = patch.aiSelection === true
+  }
   if (!next.executors.length) next.proposals = false
   emit('update:turn', next)
 }
@@ -112,6 +114,9 @@ defineExpose({ turn, label, missing, loading, toggle })
           </Button>
         </div>
         <p class="text-xs leading-[18px] text-ui-muted">{{ t('settings.general.execution.hints.' + turn.mode) }}</p>
+        <p v-if="turn.mode !== 'team' && aiSelection" class="text-xs leading-[18px] text-ui-muted">
+          {{ installed.length ? installed.map(item => executorName(item.kind)).join(' · ') : note }}
+        </p>
         <div v-if="turn.mode !== 'off'" class="flex items-center justify-between">
           <span>{{ t('team.parallel') }}</span>
           <NumberStepper editable :model-value="turn.maxParallel" :max="defaults.maxParallel" :label="t('team.parallel')"
@@ -127,8 +132,11 @@ defineExpose({ turn, label, missing, loading, toggle })
             <Columns2 />{{ t('team.addComparison') }}
           </Button>
           <h4 class="font-semibold">{{ t('team.optionalLocal') }}</h4>
-          <p v-if="note" class="text-xs leading-[18px] text-ui-muted">{{ note }}</p>
-          <p v-else-if="!installed.length" class="text-xs text-ui-muted">{{ t('team.noneInstalled') }}</p>
+          <label v-if="installed.length" class="flex min-h-8 items-center gap-2.5">
+            <Checkbox :model-value="aiSelection" @update:model-value="update({ aiSelection: $event === true, executors: [] })" />
+            {{ t('team.aiSelection') }}
+          </label>
+          <p v-if="note && (!aiSelection || !installed.length)" class="text-xs leading-[18px] text-ui-muted">{{ note }}</p>
           <label v-for="item in missing" :key="item.kind" class="flex min-h-8 items-center gap-2.5">
             <Checkbox :model-value="true" @update:model-value="toggle(item.kind, false)" />
             {{ executorName(item.kind) }}
@@ -158,8 +166,10 @@ defineExpose({ turn, label, missing, loading, toggle })
             <Checkbox :model-value="turn.proposals" @update:model-value="update({ proposals: $event === true })" />
             {{ t('team.enableDrafts') }}
           </label>
-          <p class="flex gap-2 text-xs leading-[18px] text-ui-muted"><ShieldCheck class="mt-px size-4 shrink-0" />{{ policy }}</p>
         </template>
+        <p v-if="turn.executors.length || (aiSelection && installed.length)" class="flex gap-2 text-xs leading-[18px] text-ui-muted">
+          <ShieldCheck class="mt-px size-4 shrink-0" />{{ policy }}
+        </p>
       </template>
     </PopoverContent>
   </Popover>

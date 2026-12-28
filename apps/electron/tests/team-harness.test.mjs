@@ -13,13 +13,16 @@ import { RustHarnessClient } from '../electron/main-process/rust-harness-client.
 import { info, fixture } from './team-fixture.mjs'
 import { currentAssignments, attemptsAt, runOptions, teamTurn } from '../src/shared/team.ts'
 
-for (const [surface, mode, verdict, count, switchTo] of [
-  ['chat', 'auto', '', 4], ['chat', 'strict', '', 1], ['chat', 'review', 'APPROVE', 4],
-  ['chat', 'review', 'MANUAL', 1], ['bot', 'auto', '', 2], ['bot', 'review', 'APPROVE', 1],
+for (const [surface, mode, verdict, count, switchTo, workDraft] of [
+  ['chat', 'auto', '', 4], ['chat', 'strict', '', 9], ['chat', 'review', 'APPROVE', 4],
+  ['chat', 'review', 'MANUAL', 4], ['bot', 'auto', '', 2], ['bot', 'review', 'APPROVE', 1],
   ['chat', 'strict', 'APPROVE', 1, 'review'], ['chat', 'review', 'APPROVE', 1, 'strict'],
-  ['chat', 'review', 'APPROVE', 1, 'auto']
+  ['chat', 'review', 'APPROVE', 1, 'auto'],
+  ['chat', 'auto', '', 2, undefined, '多排几个claudecode不同角度去找一下这次改动有什么风险']
 ]) {
-  test(surface + ' → Claude Code follows ' + mode + (switchTo ? ' → ' + switchTo : '') + (verdict ? ' ' + verdict : '') + ' from the first assignment through review', {
+  const title = workDraft ? 'chat → an informal request dispatches multiple Claude Code risk reviews without demo mode'
+    : surface + ' → Claude Code follows ' + mode + (switchTo ? ' → ' + switchTo : '') + (verdict ? ' ' + verdict : '') + ' from the first assignment through review'
+  test(title, {
     skip: !process.env.WORLDBASE_RUST_HARNESS, timeout: 30000
   }, async t => {
     const job = await fixture(t)
@@ -33,13 +36,14 @@ for (const [surface, mode, verdict, count, switchTo] of [
       job.registry = new LocalAgentRegistry(job.data)
       assert.ok(job.registry.installedNames().some(item => item.kind === 'claude'))
     }
-    const demo = count > 1
-    const correction = demo && mode === 'review'
-    const original = demo ? '演示控制' + count + '个claudecode并发的演示' : '加入claudecode演示一下'
-    const draft = original + (correction ? '\n用自己的能力' : '')
+    const demo = !workDraft && count > 1
+    const continuation = verdict === 'MANUAL'
+    const original = workDraft ?? (demo ? '演示控制' + count + '个claudecode并发的演示' : '加入claudecode演示一下')
+    const draft = continuation ? '继续派一下调查' : original
     const maxParallel = mode === 'auto' ? 4 : 2
     const prefs = { mode: 'auto', maxParallel, sharedMaxParallel: maxParallel }
-    const selected = teamTurn(prefs, undefined, draft, true)
+    const selected = teamTurn(prefs, undefined, draft, true, job.registry.installedNames().map(item => item.kind))
+    job.session = job.journal.start({ ...info, workspace: job.workspace, options: prefs })
     const manual = []
     const reviews = []
     let reviewing = 0
@@ -64,27 +68,22 @@ for (const [surface, mode, verdict, count, switchTo] of [
       : {
           subagents: runOptions(prefs, selected), teamSession: job.session,
           localTeam: new TeamLocalHost(job.session, selected, job.registry, job.files, authorize,
-            (key, p) => p?.executor || key, job.processes, { requested: selected.executors.map(item => item.kind), intent: draft })
+            (key, p) => p?.executor || key, job.processes, { aiSelection: true, authMode: mode })
         }
     const client = new RustHarnessClient({
       workspace: job.dir, dataDir: path.join(job.dir, 'harness'), onEvent () {},
       onPermissionRequest: () => false, onHostRequest: () => ({ error: 'Unexpected general callback' })
     })
-    const tasks = Array.from({ length: count }, (_, i) => ({
+    const tasks = workDraft ? ['兼容性', '性能'].map(scope => ({
+      executor: 'claude', description: scope + '风险', prompt: '从' + scope + '角度审查移除缓存的改动。',
+      scope, acceptance: '说明风险和验证方法'
+    })) : Array.from({ length: count }, (_, i) => ({
       executor: 'claude', description: '计算 ' + (i + 1), prompt: '计算 ' + (i + 1) + ' + 2。',
       scope: '只做计算，不读写任何文件', acceptance: '只返回数字', allowed_tools: []
     }))
     let calls = 0
     let rootPrompt = ''
     let advertised
-    const rejected = []
-    // Replay the failed route and two invalid rosters. None may start a
-    // process or count as an attempt before the corrected batch arrives.
-    const mistakes = correction ? [
-      ['search_tools', { query: 'herdr skill' }],
-      ['spawn_subagents', { tasks: tasks.slice(0, 1) }],
-      ['spawn_subagents', { tasks: tasks.map((task, i) => i ? { ...task, executor: 'worldbase' } : task) }]
-    ] : []
     const server = createServer(async (req, res) => {
       let body = ''
       for await (const chunk of req) body += chunk
@@ -102,19 +101,16 @@ for (const [surface, mode, verdict, count, switchTo] of [
         if (switchTo && mode === 'review') await client.setSessionAuthMode(info.sessionId, switchTo)
         reviewing--
         delta = { content: verdict || 'MANUAL' }
-      } else if (++calls <= mistakes.length) {
-        if (calls > 1) rejected.push(result?.content)
-        delta = invoke(...mistakes[calls - 1])
-      } else if (calls === mistakes.length + 1) {
-        if (mistakes.length) rejected.push(result?.content)
+      } else if (++calls === 1) {
         rootPrompt = system
-        advertised = tools.map(item => item.function.name).sort()
+        const spawn = tools.find(item => item.function.name === 'spawn_subagents')
+        advertised = spawn?.function.parameters.properties.tasks.items.properties.executor.enum
         delta = invoke('spawn_subagents', { tasks })
-      } else if (calls === mistakes.length + 2 && result) {
+      } else if (calls === 2 && result) {
         const items = JSON.parse(result.content).results ?? []
         delta = invoke('spawn_subagents', { reviews: items.map((task, i) => ({
-          task_id: task.task_id, decision: task.status === 'completed' && (!smoke || task.result.trim() === String(i + 3))
-            ? 'accept' : 'unverified', evidence: 'Checked isolated response for ' + (i + 1) + ' + 2'
+          task_id: task.task_id, decision: task.status === 'completed' && (!smoke || task.result.trim() === (workDraft ? 'Looked.' : String(i + 3)))
+            ? 'accept' : 'unverified', evidence: workDraft ? 'Checked ' + task.description : 'Checked isolated response for ' + (i + 1) + ' + 2'
         })) })
       } else delta = invoke('finish_task', { status: 'completed', final_response: 'Done.' })
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -134,25 +130,18 @@ for (const [surface, mode, verdict, count, switchTo] of [
         builderService: {}, apiClient: {}, dataAccess: {}, asyncTaskManager: {}
       } })
       const conversation = [{ role: 'user', content: original }]
-      if (correction) conversation.push({ role: 'assistant', content: '先看一下放羊和 herdr 的状态。' }, { role: 'user', content: '用自己的能力' })
+      if (continuation) conversation.push({ role: 'assistant', content: '上次任务没有派出。' }, { role: 'user', content: draft })
       const stream = engine.chatStream(conversation, undefined, {
         ...deployment, authMode: mode, approvalIntent: draft, sessionId: bot ? 'bot-demo' : info.sessionId,
-        activeSkillContents: ['STALE_SKILL: use Herdr instead'],
         conversationId: owner, hostConversationId: owner, workspaceRoot: job.workspace
       })
       const frames = []
       for await (const event of stream) if (event.type === 'subagent_update') frames.push(event.task)
       if (!bot) job.session.finish('completed', 'Done.')
-      assert.match(rootPrompt, /explicitly requested these executors this turn: claude/)
+      assert.match(rootPrompt, /Available local executors for leaves only:/)
+      assert.doesNotMatch(rootPrompt, /explicitly requested these executors this turn|Current native delegation demo/)
+      assert.deepEqual(advertised?.sort(), ['worldbase', ...(bot ? ['claude'] : selected.executors.map(item => item.kind))].sort())
       if (demo) {
-        assert.deepEqual(advertised, ['finish_task', 'spawn_subagents'])
-        assert.ok(rootPrompt.includes('exactly ' + count + ' distinct'))
-        assert.doesNotMatch(rootPrompt, /STALE_SKILL/)
-        if (correction) {
-          assert.match(rejected[0], /spawn_subagents/)
-          assert.match(rejected[1], /exactly 4/)
-          assert.match(rejected[2], /exactly 4/)
-        }
         const running = new Set()
         let peak = 0
         for (const task of frames) {
@@ -168,13 +157,13 @@ for (const [surface, mode, verdict, count, switchTo] of [
       for (const { input, tools } of reviews) {
         assert.deepEqual(input.userIntents, [draft])
         assert.equal(input.arguments.executor, 'claude')
-        assert.equal(input.arguments.invitedThisTurn, true)
+        assert.equal(input.arguments.invitedThisTurn, false)
         assert.equal(input.tool, 'team_package')
         assert.ok(!tools?.length)
       }
       const human = mode === 'strict' || verdict === 'MANUAL' || switchTo === 'strict'
-      assert.equal(manual.length, human ? count : 0)
-      if (human) assert.equal(manual[0].title, 'Claude Code')
+      assert.equal(manual.length, human ? 1 : 0)
+      if (human) assert.match(manual[0].title, /Claude Code/)
       assert.equal(frames.some(task => task.phase === 'awaitingApproval'), human)
       assert.equal(frames.some(task => task.phase === 'reviewingApproval'), checked)
       const runs = job.journal.list(owner, info.senderId)
@@ -187,7 +176,10 @@ for (const [surface, mode, verdict, count, switchTo] of [
       const roster = currentAssignments(attemptsAt(page.records))
       assert.equal(roster.length, count)
       assert.ok(roster.every(t => t.assignment.executor === 'claude' && t.assignment.review.decision === 'accept'))
+      if (workDraft) assert.ok(roster.every(t => t.status === 'completed' && t.result.trim() === (smoke ? 'Looked.' : 'Checked.')))
       assert.equal(page.run.status, 'completed')
+      assert.equal(page.run.mode, 'team')
+      assert.equal(prefs.mode, 'auto')
       if (smoke) {
         const sessions = roster.map(item => job.journal.binding(owner, runs[0].rootId, item.taskId)?.sessionId)
         assert.ok(sessions.every(Boolean))
@@ -321,7 +313,7 @@ for (const [mode, authMode = 'strict', textOnly = false] of [
       const invocations = await job.invoked()
       assert.equal(roster.length, 2, debug())
       const automatic = authMode === 'auto' || textOnly
-      assert.equal(job.approvals.length, automatic ? 0 : allowed ? 2 : 1, debug())
+      assert.equal(job.approvals.length, automatic ? 0 : 1, debug())
       assert.equal(policyInputs.length, textOnly ? 2 : 0, 'never send project materials to the review model')
       for (const input of policyInputs) {
         assert.deepEqual(input.userIntents, [intent])

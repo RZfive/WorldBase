@@ -43,6 +43,8 @@ test('search understands tasks, words from either locale, and deep links into ge
     屏幕录制: 'general-execution', 关闭通知: 'general-execution', 'Dark mode': 'general-appearance',
     脱敏: 'general-privacy', 隐私保护: 'general-privacy', redaction: 'general-privacy', Privacy: 'general-privacy',
     导出配置: 'general-transfer', '  ＭＣＰ  ': 'mcp', 'new message unknown': undefined,
+    命令行: 'general-cli', '安装 CLI': 'general-cli', CLI: 'general-cli', 终端: 'general-cli',
+    'install worldbase': 'general-cli', 'command line': 'general-cli', PATH: 'general-cli',
   })) {
     for (const t of [zh, en]) assert.equal(searchSettings(query, t)[0]?.key, target, query)
   }
@@ -50,6 +52,7 @@ test('search understands tasks, words from either locale, and deep links into ge
   assert.equal(searchSettings('屏幕录制', zh)[0].path, '通用设置')
   assert.equal(searchSettings('记忆', zh)[0].id, 'memory')
   assert.deepEqual(searchSettings(' ', zh), [])
+  assert.deepEqual(settingsDestination('general-cli'), { id: 'general', section: 'cli' })
 })
 
 test('plugins live under intelligence, own plugin searches, and applications no longer claim them', () => {

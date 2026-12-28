@@ -14,10 +14,6 @@ import type { PrivacyRedaction } from "../../../shared/privacy-redaction";
 import UiSwitch from "../ui/switch/Switch.vue";
 import UiButton from "../ui/button/Button.vue";
 import UiInput from "../ui/input/Input.vue";
-import UiTabs from "../ui/tabs/Tabs.vue";
-import UiTabsList from "../ui/tabs/TabsList.vue";
-import UiTabsTrigger from "../ui/tabs/TabsTrigger.vue";
-import UiTabsContent from "../ui/tabs/TabsContent.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { computerUsePermissions as permissionState } from "../../utils/computer-use-permissions";
@@ -56,6 +52,9 @@ import { DEFAULT_CHAT_FONT_SIZE } from "../../../shared/chat-font-preferences";
 
 import { generalSections as sections, type GeneralSectionId } from './settings-navigation'
 import AboutUpdatesPanel from './AboutUpdatesPanel.vue'
+import GeneralSettingsList from './GeneralSettingsList.vue'
+import { useCliInstall } from './use-cli-install'
+import CliInstallPanel from './CliInstallPanel.vue'
 import { appUpdateState } from '../../utils/app-update-state'
 
 interface ThemeOption {
@@ -73,7 +72,7 @@ interface LanguageOption {
 }
 
 const props = defineProps<{ section?: GeneralSectionId }>();
-const emit = defineEmits<{ sectionChange: [id: GeneralSectionId]; openWebLink: [url: string] }>();
+const emit = defineEmits<{ sectionChange: [id: GeneralSectionId | undefined]; openWebLink: [url: string] }>();
 const { updateAvailable, state: updateState } = appUpdateState;
 
 const FEEDBACK_DISPLAY_DURATION_MS = 2200;
@@ -121,10 +120,11 @@ const languageOptions: LanguageOption[] = [
   },
 ];
 
-const activeSectionId = ref<GeneralSectionId>(props.section ?? "appearance");
+const activeSectionId = ref<GeneralSectionId | undefined>(props.section);
 const themePreference = ref<ThemePreference>("system");
 const languagePreference = ref<LanguagePreference>("system");
 const pageInteractive = usePageInteraction();
+const cliInstaller = useCliInstall();
 const redaction = ref<PrivacyRedaction | null>(null);
 const redactionBusy = ref(false);
 const executionPreferences = ref<AIExecutionPreferences>(DEFAULT_AI_EXECUTION_PREFERENCES);
@@ -223,15 +223,19 @@ const sectionSummaries = computed<Record<GeneralSectionId, string>>(() => ({
     : importing.value
       ? t("settings.general.transfer.summaryImporting")
       : t("settings.general.transfer.summaryIdle"),
+  cli: t("settings.general.cli." + cliInstaller.state.value),
   about: updateAvailable.value
     ? t("appShell.updateAvailable")
     : updateState.value?.currentVersion ? `v${updateState.value.currentVersion}` : "WorldBase",
 }));
 
 watch(() => props.section, (section) => {
-  activeSectionId.value = section ?? "appearance";
+  activeSectionId.value = section;
 });
-watch(activeSectionId, closeFontDropdown);
+watch(activeSectionId, () => {
+  closeFontDropdown();
+  computerPermissionDialogOpen.value = false;
+});
 
 function sectionHint(id: GeneralSectionId) {
   const value = sectionSummaries.value[id];
@@ -240,7 +244,12 @@ function sectionHint(id: GeneralSectionId) {
     : value;
 }
 
-function selectSection(value: string | number) {
+function selectSection(value: string | number | undefined) {
+  if (value === undefined) {
+    activeSectionId.value = undefined;
+    emit("sectionChange", undefined);
+    return;
+  }
   const id = sections.find(item => item.id === value)?.id;
   if (!id || activeSectionId.value === id) return;
   activeSectionId.value = id;
@@ -653,36 +662,14 @@ function handleFontReposition() {
 </script>
 
 <template>
-  <UiTabs class="gs-root" :model-value="activeSectionId" @update:model-value="selectSection">
+  <div class="gs-root">
     <header class="gs-header ui-window-drag">
       <h2 class="gs-title">{{ $t("settings.nav.general") }}</h2>
     </header>
-    <UiTabsList class="gs-nav-list" :aria-label="$t('settings.nav.general')">
-      <UiTabsTrigger
-        v-for="item in sections"
-        :key="item.id"
-        :value="item.id"
-        :data-section="item.id"
-        class="gs-nav-item"
-        :class="{ active: activeSectionId === item.id }"
-        :aria-label="$t(`settings.general.${item.id}.navLabel`)"
-        :aria-description="sectionHint(item.id)"
-        :title="sectionHint(item.id)"
-        @click="selectSection(item.id)"
-      >
-        <span class="gs-nav-label">
-          <span v-if="item.id === 'font'" class="gs-type-icon" aria-hidden="true">Aa</span>
-          <UiIcon v-else :name="item.icon" aria-hidden="true" />
-          {{ $t(`settings.general.${item.id}.navLabel`) }}
-          <span v-if="item.id === 'about' && updateAvailable" class="gs-update-dot" aria-hidden="true" />
-        </span>
-        <span class="gs-nav-summary" aria-hidden="true">{{ sectionSummaries[item.id] }}</span>
-      </UiTabsTrigger>
-    </UiTabsList>
-
     <p v-if="feedback" class="gs-feedback" role="status">{{ feedback }}</p>
-    <UiTabsContent value="appearance" class="gs-detail">
-      <div class="gs-detail-shell">
+    <GeneralSettingsList :active-section-id="activeSectionId" :section-summaries="sectionSummaries"
+      :section-hint="sectionHint" :update-available="updateAvailable" @select="selectSection">
+      <div v-if="activeSectionId === 'appearance'" class="gs-detail-shell">
         <p class="gs-detail-desc">{{ $t("settings.general.appearance.description") }}</p>
           <div class="gs-theme-grid">
             <UiButton
@@ -717,10 +704,7 @@ function handleFontReposition() {
             </UiButton>
           </div>
       </div>
-    </UiTabsContent>
-
-    <UiTabsContent value="font" class="gs-detail">
-      <div class="gs-detail-shell">
+      <div v-else-if="activeSectionId === 'font'" class="gs-detail-shell">
         <p class="gs-detail-desc">{{ $t("settings.general.font.description") }}</p>
           <section class="gs-control-card gs-font-family-card">
             <div class="gs-control-copy">
@@ -885,10 +869,7 @@ function handleFontReposition() {
             </div>
           </section>
       </div>
-    </UiTabsContent>
-
-    <UiTabsContent value="privacy" class="gs-detail">
-      <div class="gs-detail-shell" :aria-busy="redactionBusy">
+      <div v-else-if="activeSectionId === 'privacy'" class="gs-detail-shell" :aria-busy="redactionBusy">
         <section class="gs-control-card">
           <div class="gs-control-copy">
             <span class="gs-control-title">{{ $t("settings.general.privacy.title") }}</span>
@@ -921,10 +902,7 @@ function handleFontReposition() {
           v-if="redaction?.enabled && !redactionBusy && activeSectionId === 'privacy' && pageInteractive"
         />
       </div>
-    </UiTabsContent>
-
-    <UiTabsContent value="execution" class="gs-detail">
-      <div class="gs-detail-shell">
+      <div v-else-if="activeSectionId === 'execution'" class="gs-detail-shell">
         <p class="gs-detail-desc">{{ $t("settings.general.execution.description") }}</p>
           <section class="gs-control-card gs-subagents">
             <div class="gs-control-copy">
@@ -1017,10 +995,7 @@ function handleFontReposition() {
             <ComputerUsePermissionDialog v-if="computerPermissionDialogOpen" @close="computerPermissionDialogOpen = false" />
           </section>
       </div>
-    </UiTabsContent>
-
-    <UiTabsContent value="language" class="gs-detail">
-      <div class="gs-detail-shell">
+      <div v-else-if="activeSectionId === 'language'" class="gs-detail-shell">
         <p class="gs-detail-desc">{{ $t("settings.general.language.description") }}</p>
           <div class="gs-language-grid">
             <UiButton
@@ -1045,10 +1020,7 @@ function handleFontReposition() {
             </UiButton>
           </div>
       </div>
-    </UiTabsContent>
-
-    <UiTabsContent value="transfer" class="gs-detail">
-      <div class="gs-detail-shell">
+      <div v-else-if="activeSectionId === 'transfer'" class="gs-detail-shell">
         <p class="gs-detail-desc">{{ $t("settings.general.transfer.description") }}</p>
           <div class="gs-transfer-grid">
             <UiButton
@@ -1109,11 +1081,10 @@ function handleFontReposition() {
             </article>
           </div>
       </div>
-    </UiTabsContent>
-    <UiTabsContent value="about" class="gs-detail">
-      <AboutUpdatesPanel :active="activeSectionId === 'about'" @open-web-link="emit('openWebLink', $event)" />
-    </UiTabsContent>
-  </UiTabs>
+      <CliInstallPanel v-else-if="activeSectionId === 'cli'" :installer="cliInstaller" />
+      <AboutUpdatesPanel v-else-if="activeSectionId === 'about'" active @open-web-link="emit('openWebLink', $event)" />
+    </GeneralSettingsList>
+  </div>
 </template>
 
 <style scoped>
@@ -1126,8 +1097,8 @@ function handleFontReposition() {
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  gap: 16px;
-  padding: 20px 24px;
+  gap: 14px;
+  padding: 20px clamp(14px, 3vw, 28px) 0;
   color: var(--ui-ink);
 }
 
@@ -1142,64 +1113,6 @@ function handleFontReposition() {
   @apply text-ui-title font-semibold;
 }
 
-.gs-nav-list {
-  display: grid;
-  grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.35fr) repeat(2, minmax(max-content, 1fr)) repeat(3, minmax(max-content, 1.5fr));
-  width: 100%;
-  max-width: 980px;
-  height: auto;
-  flex: none;
-  gap: 4px;
-  padding: 0 0 10px;
-  background: transparent;
-  border-radius: 0;
-  border-bottom: 1px solid var(--ui-stroke);
-}
-
-.gs-nav-item {
-  min-width: 0;
-  align-items: flex-start;
-  flex-direction: column;
-  gap: 3px;
-  padding: 8px 12px;
-  text-align: left;
-  color: var(--ui-ink);
-  cursor: pointer;
-}
-
-.gs-nav-item:hover {
-  background: var(--ui-field);
-}
-
-.gs-nav-item.active {
-  font-weight: 600;
-  color: var(--ui-accent-ink);
-  background: color-mix(in srgb, var(--ui-accent-ink) 11%, transparent);
-}
-
-.gs-nav-label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.gs-nav-summary {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  @apply text-ui-caption text-ui-muted font-normal;
-}
-
-.gs-type-icon {
-  font-weight: 600;
-  letter-spacing: -0.03em;
-}
-
-.gs-update-dot {
-  @apply size-2 shrink-0 rounded-full;
-  background: var(--app-success);
-}
-
 .gs-feedback {
   position: absolute;
   z-index: 2;
@@ -1211,20 +1124,6 @@ function handleFontReposition() {
   margin: 0;
   padding: 10px 14px;
   @apply text-ui-body rounded-[var(--ui-radius-control)] bg-ui-floating shadow-(--ui-shadow-floating);
-}
-
-.gs-detail {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  /* Leave room for the keyboard focus ring at the edges of each row. */
-  margin: -4px;
-  padding: 4px;
-}
-
-.gs-detail:focus-visible {
-  outline: 2px solid var(--ui-focus);
-  border-radius: var(--ui-radius-control);
 }
 
 .gs-detail-shell {
@@ -1690,35 +1589,6 @@ function handleFontReposition() {
   margin-top: 22px;
   @apply text-ui-caption text-(--app-text-faint);
   font-variant-numeric: tabular-nums;
-}
-
-@container general (max-width: 940px) {
-  .gs-nav-item {
-    padding-inline: 9px;
-  }
-
-  .gs-nav-item :deep(svg),
-  .gs-type-icon {
-    display: none;
-  }
-}
-
-@container general (max-width: 800px) {
-  .gs-nav-list {
-    display: flex;
-    justify-content: flex-start;
-    flex-wrap: wrap;
-  }
-
-  .gs-nav-item {
-    flex: none;
-    height: 32px;
-    padding-block: 6px;
-  }
-
-  .gs-nav-summary {
-    display: none;
-  }
 }
 
 @container general (max-width: 650px) {

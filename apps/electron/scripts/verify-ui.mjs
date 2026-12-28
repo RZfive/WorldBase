@@ -251,6 +251,13 @@ browserTests: try {
     await verifyTeam({ port, call, evaluate, waitFor, clickElement, capturePolish });
     break browserTests;
   }
+  if (process.argv.includes('--cli-settings')) {
+    const { verifyCliSettings } = await import('../tests/ui/cli-settings.mjs');
+    await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
+    await waitFor('Boolean(window.__businessTest)');
+    await verifyCliSettings({ call, evaluate, waitFor, clickElement, capturePolish });
+    break browserTests;
+  }
   if (process.argv.includes('--usage-settings')) {
     const { verifyUsageSettings } = await import('../tests/ui/usage-settings.mjs');
     await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
@@ -986,7 +993,7 @@ browserTests: try {
   const allSettingsToggle = "document.querySelector('.cat-nav .toggle-all')";
   const settingsCategories = `[...document.querySelectorAll('${settingsItem}')].map(item => item.dataset.category)`;
   const groupHeights = "[...document.querySelectorAll('.group-heading')].map(button => button.offsetHeight)";
-  await waitFor(`${settingsCategories}.length === 4 && document.querySelectorAll('.gs-nav-summary').length === 7`);
+  await waitFor(`${settingsCategories}.length === 4 && document.querySelectorAll('.gs-nav-summary').length === 8`);
   assert.deepEqual(await evaluate(settingsCategories), ['connect', 'general', 'providers', 'agent-workspace']);
   assert.equal(await evaluate("document.querySelectorAll('.group-heading[title][aria-description]').length"), 5);
   const closedHeights = await evaluate(groupHeights);

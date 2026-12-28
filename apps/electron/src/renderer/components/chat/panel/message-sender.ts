@@ -1,5 +1,5 @@
 import { applySubagentUpdate, settleSubagents } from '../subagent-progress'
-import { demoIntent, requestedDemoCount } from '../../../../shared/team.js'
+import type { TeamTurn } from '../../../../shared/subagents.js'
 import { LIGHT_APP_ACTION, actionReferences } from '../../lightapps/action-ref'
 import { lightAppResult } from '../../lightapps/links'
 import { isLightAppId } from '../../../../shared/lightapps.js'
@@ -100,8 +100,7 @@ import type {
 export interface ChatMessageSenderOptions {
   /** Only temporary side chats prepend a live main thread. Never mutate the source. */
   mainThread?: Ref<ChatMessage[]>
-  nextTeamTurn?: Ref<import('../../../../shared/subagents.js').TeamTurn | undefined>
-  pendingDemo?: Ref<{ conversationId: string; draft: string } | undefined>
+  nextTeamTurn?: Ref<TeamTurn | undefined>
   t: ComposerTranslation
   isWorkspaceVisible?: () => boolean
   getActivePageContext: () => ChatPanelProps['activePageContext']
@@ -482,18 +481,6 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     if (teamTurn && options.nextTeamTurn) options.nextTeamTurn.value = undefined
     const convId = currentConversationId.value || generateId()
     currentConversationId.value = convId
-    // Keep only the immediately interrupted, unassigned demo. Never rebuild
-    // an invitation from chat history, a replay, quoted material or a file.
-    const pending = options.pendingDemo?.value
-    if (options.pendingDemo) options.pendingDemo.value = undefined
-    const plainChat = !mainThread && !prepared && !selectedGroupId.value && !selectedChannelBindingId.value &&
-      !pendingFiles.value.length && !pendingImages.value.length && approvalIntent === inputText.value.trim()
-    const demoDraft = plainChat && !teamTurn && requestedDemoCount(approvalIntent) ? approvalIntent : undefined
-    if (plainChat && pending?.conversationId === convId &&
-        (!teamTurn || (teamTurn.mode === 'team' && requestedDemoCount(pending.draft, teamTurn.executors.map(item => item.kind))))) {
-      approvalIntent = demoIntent(approvalIntent, pending.draft)
-    }
-    let assigned = false
     // Saving a replacement and resolving documents can both outlive navigation.
     // A background turn must keep the originating chat's route and surfaces.
     const { rootPath, additionalRoots } = surface
@@ -767,10 +754,6 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           if (!roomReplyCount) positionGroupMetaBlocks(assistantMessage)
         }
       } finally {
-        if (options.pendingDemo && demoDraft && !assigned && currentConversationId.value === convId &&
-            (event.type === 'stopped' || event.type === 'error' || event.teamPartial)) {
-          options.pendingDemo.value = { conversationId: convId, draft: demoDraft }
-        }
         clearPendingStreamSave()
         if (!mainThread) flushCodingStateSave(convId)
         releaseStreamSession(convId, sessionId)
@@ -920,7 +903,6 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               applyToolDetails(startTool(event.name, event), event, toolRuns)
               syncAssistantToolRuns()
             } else if (event.type === 'subagent_update' && event.callId && event.task && event.seq != null) {
-              assigned = true
               const run = runningCalls.get(event.callId) ?? (event.task.assignment && assignmentCalls.get(event.callId))
               if (run) applySubagentUpdate(run, event.task, event.seq)
             } else if (event.type === 'todo_update' && Array.isArray(event.items)) {

@@ -15,6 +15,7 @@ use worldbase_providers::{
 #[derive(Default)]
 struct Team {
     cues: Mutex<Vec<String>>,
+    executor_choices: Mutex<HashMap<String, Value>>,
 }
 
 fn task(prompt: &str) -> Value {
@@ -43,6 +44,20 @@ impl Provider for Team {
             .map(LlmMessage::text_view)
             .find(|s| !s.is_empty())
             .unwrap_or_default();
+        if let Some(tool) = tools.iter().find(|tool| tool.name == "spawn_subagents") {
+            let choices = &tool.input_schema["properties"]["tasks"]["items"]["properties"]
+                ["executor"]["enum"];
+            self.executor_choices
+                .lock()
+                .unwrap()
+                .insert(cue.clone(), choices.clone());
+        }
+        if cue.starts_with("ai ") {
+            let prompt = system.unwrap_or_default();
+            anyhow::ensure!(prompt.contains("Available local executors for leaves only"));
+            anyhow::ensure!(!prompt.contains("The user chose managed delegation"));
+            anyhow::ensure!(!prompt.contains("explicitly requested these executors"));
+        }
         let corrected = messages.iter().any(|m| {
             m.text_view()
                 .contains("Correction requested by the direct reviewer")
@@ -76,10 +91,30 @@ impl Provider for Team {
         } else if last.is_none() && cue.starts_with("lead ") {
             Some(json!({"tasks":[task(&format!("{cue} A")),task(&format!("{cue} B"))]}))
                 .filter(|_| cue.len() == 6)
-        } else if last.is_none() && matches!(cue.as_str(), "local" | "no grant" | "denied") {
+        } else if last.is_none()
+            && (matches!(
+                cue.as_str(),
+                "local" | "no grant" | "denied" | "ai unlisted"
+            ) || cue.starts_with("restricted "))
+        {
             Some(
                 json!({"tasks":[{"description":"check","prompt":"inspect this","scope":"sample","acceptance":"one delivery","materials":["demo.md"],"executor":"codex"}]}),
             )
+        } else if last.is_none() && cue.starts_with("ai ") && cue != "ai skip" {
+            let mut local = task("calculate");
+            local["executor"] = json!("claude");
+            if cue == "ai missing scope" {
+                local["scope"] = json!("");
+            }
+            if matches!(cue.as_str(), "ai auto" | "ai parallel") {
+                // A normal internal child has no scope/acceptance requirement.
+                // Even this deliberately misbehaving one cannot recruit a CLI.
+                Some(
+                    json!({"tasks":[{"description":"internal","prompt":"restricted nested"},local]}),
+                )
+            } else {
+                Some(json!({"tasks":[local]}))
+            }
         } else if last.is_none() && cue == "no review" {
             Some(json!({"tasks":[task("solo")]}))
         } else if last.is_none() && cue == "forgot claude" && invited {
@@ -87,10 +122,10 @@ impl Provider for Team {
                 "description":"calculate","prompt":"2+2","scope":"text only",
                 "acceptance":"one number","executor":"Claude Code"
             }]}))
-        } else if cue != "no review"
+        } else if !cue.ends_with("no review")
             && last.is_some_and(|v| v["results"].as_array().is_some_and(|rs| !rs.is_empty()))
         {
-            let reviews = last.unwrap()["results"].as_array().unwrap().iter().map(|r| {
+            let reviews = last.unwrap()["results"].as_array().unwrap().iter().filter(|r| r["requires_review"] == true).map(|r| {
                 let decision = if r["status"]!="completed" {"unverified"}
                     else if r["result"]=="two deliveries" {"retry"} else {"accept"};
                 json!({"task_id": r["task_id"], "decision":decision, "evidence":if decision=="retry" {"expected 1, observed 2"} else {"checked replay receipt"}})
@@ -105,10 +140,10 @@ impl Provider for Team {
                 "spawn_subagents".into(),
                 input,
             ));
-        } else if cue == "no review" {
+        } else if cue.ends_with("no review") {
             answer = "premature success".into();
         } else if !outputs.is_empty() {
-            let status = if cue == "denied" {
+            let status = if cue.ends_with("denied") {
                 "partial"
             } else {
                 "completed"
@@ -151,16 +186,41 @@ async fn scenario(text: &str, limit: u8) -> (Vec<Value>, Vec<String>, Vec<String
     let provider = Arc::new(Team::default());
     hub.set_custom_provider(provider.clone());
     let mut caps = Capabilities::desktop();
-    caps.platform = "electron".into();
+    if text != "restricted desktop" {
+        caps.platform = "electron".into();
+    }
+    if text == "restricted unattended" {
+        caps.features.retain(|feature| feature != "interactive");
+    }
     let ctx = ConnectionContext::new(caps);
     let mut events = hub.event_tx.subscribe();
+    let side_chat = text == "restricted side chat";
+    let ai_selection = text.starts_with("ai ")
+        || matches!(
+            text,
+            "restricted side chat" | "restricted desktop" | "restricted unattended"
+        );
+    let mode = match text {
+        "restricted parallel" | "ai parallel" => "parallel",
+        "restricted auto" => "auto",
+        _ if ai_selection => "auto",
+        _ => "team",
+    };
+    let roster = match text {
+        "no grant" => vec![],
+        "ai auto" | "ai parallel" => vec!["codex", "unknown", "claude", "opencode", "claude"],
+        _ if text.starts_with("ai ") || text.ends_with("claude") => vec!["claude"],
+        _ => vec!["codex"],
+    };
     let root = dispatch(
         &hub,
         &ctx,
         "chat.send",
         json!({
-            "conversationId":id,"text":text, "subagents":{"mode":"team","maxParallel":limit},
-            "subagentExecutors":if text == "no grant" {vec![]}else if text.ends_with("claude") {vec!["claude"]} else {vec!["codex"]},
+            "conversationId":id,"text":text, "subagents":{"mode":mode,"maxParallel":limit},
+            "sideChatHistory": side_chat.then(Vec::<Value>::new),
+            "subagentExecutors":roster, "subagentAiSelection":ai_selection,
+            "subagentDemoCount":(text=="forgot claude").then_some(9),
             "subagentRequestedExecutors":if text.ends_with("claude") {vec!["claude"]}else if text=="denied" {vec!["codex"]} else {vec![]}
         }),
     )
@@ -170,9 +230,13 @@ async fn scenario(text: &str, limit: u8) -> (Vec<Value>, Vec<String>, Vec<String
         .unwrap()
         .to_owned();
     let mut callbacks = Vec::new();
+    let mut side_events = vec![];
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let frame = events.recv().await.unwrap();
+            if side_chat && frame.stream_id == root {
+                side_events.push(json!(&frame));
+            }
             match frame.kind {
                 EventKind::HostRequest {
                     request_id,
@@ -183,11 +247,14 @@ async fn scenario(text: &str, limit: u8) -> (Vec<Value>, Vec<String>, Vec<String
                     let value = match request_kind.as_str() {
                         "subagent.prepare" => {
                             assert_eq!(payload["parent"], root);
-                            assert_eq!(payload["assignment"]["id"], frame.stream_id);
-                            json!({"approved":text!="denied","model":"local-test"})
+                            if payload["assignment"]["attempt"] == 1 {
+                                assert_eq!(payload["assignment"]["id"], frame.stream_id);
+                            }
+                            json!({"approved":!text.ends_with("denied"),"model":"local-test"})
                         }
                         "subagent.run" => {
-                            json!({"text":"one delivery","exitCode":0,"artifact":"demo.md"})
+                            let retry = text == "ai retry" && callbacks.len() == 2;
+                            json!({"text":if retry {"two deliveries"} else {"one delivery"},"exitCode":0,"artifact":"demo.md"})
                         }
                         _ => panic!("unexpected host request {request_kind}"),
                     };
@@ -201,20 +268,129 @@ async fn scenario(text: &str, limit: u8) -> (Vec<Value>, Vec<String>, Vec<String
     })
     .await
     .unwrap();
-    let replay = dispatch(
-        &hub,
-        &ctx,
-        "chat.resume",
-        json!({"streamId":root,"afterSeq":-1}),
-    )
-    .await
-    .unwrap();
+    // Side chats discard their stream when they finish.
+    let replay = if side_chat {
+        side_events
+    } else {
+        dispatch(
+            &hub,
+            &ctx,
+            "chat.resume",
+            json!({"streamId":root,"afterSeq":-1}),
+        )
+        .await
+        .unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
     let cues = provider.cues.lock().unwrap().clone();
-    (
-        replay["events"].as_array().unwrap().clone(),
+    let choices = provider.executor_choices.lock().unwrap();
+    let expected = if text == "no grant" || text.starts_with("restricted ") {
+        json!(["worldbase"])
+    } else if matches!(text, "ai auto" | "ai parallel") {
+        assert_eq!(
+            choices.get("restricted nested"),
+            Some(&json!(["worldbase"]))
+        );
+        json!(["worldbase", "codex", "claude", "opencode"])
+    } else if text.starts_with("ai ") || text.ends_with("claude") {
+        json!(["worldbase", "claude"])
+    } else {
+        json!(["worldbase", "codex"])
+    };
+    assert_eq!(choices.get(text), Some(&expected), "{text}");
+    if text == "four teams" {
+        assert_eq!(choices.get("lead 1"), Some(&expected));
+    }
+    (replay, callbacks, cues)
+}
+
+#[tokio::test]
+async fn ai_selection_in_auto_and_parallel_manages_only_external_leaves() {
+    for scenario_name in ["ai auto", "ai parallel"] {
+        let (events, callbacks, cues) = scenario(scenario_name, 1).await;
+        assert_eq!(callbacks, ["subagent.prepare", "subagent.run"]);
+        assert!(!cues.contains(&"invite nudge".into()));
+        assert!(events.iter().any(|event| {
+            let assignment = &event["task"]["assignment"];
+            assignment["executor"] == "claude" && assignment["review"]["decision"] == "accept"
+        }));
+        let result = events
+            .iter()
+            .find(|event| event["kind"] == "tool_result" && event["name"] == "spawn_subagents")
+            .unwrap();
+        let payload: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+        let tasks = &payload["results"];
+        assert!(tasks[0].get("task_id").is_none());
+        assert!(tasks[0].get("requires_review").is_none());
+        assert!(tasks[1]["task_id"].is_string());
+        assert_eq!(tasks[1]["requires_review"], true);
+    }
+    let (events, callbacks, cues) = scenario("ai skip", 1).await;
+    assert!(callbacks.is_empty());
+    assert!(!cues.contains(&"invite nudge".into()));
+    assert!(!events
+        .iter()
+        .any(|event| event["kind"] == "subagent_update"));
+}
+
+#[tokio::test]
+async fn ai_selected_workers_keep_assignment_checks_approval_and_review() {
+    for (cue, error) in [
+        ("ai missing scope", "explicit scope"),
+        ("ai unlisted", "Available local workers: claude"),
+    ] {
+        let (events, callbacks, _) = scenario(cue, 1).await;
+        assert!(callbacks.is_empty());
+        assert!(events.iter().any(|event| event["kind"] == "tool_result"
+            && event["content"].as_str().is_some_and(|s| s.contains(error))));
+    }
+    let (events, callbacks, _) = scenario("ai denied", 1).await;
+    assert_eq!(callbacks, ["subagent.prepare"]);
+    assert!(events
+        .iter()
+        .any(|e| e["task"]["assignment"]["review"]["decision"] == "unverified"));
+    let (events, _, cues) = scenario("ai no review", 1).await;
+    assert!(cues.contains(&"review nudge".into()));
+    assert_eq!(events.last().unwrap()["stopReason"], "blocked");
+
+    let (events, callbacks, _) = scenario("ai retry", 1).await;
+    assert_eq!(
         callbacks,
-        cues,
-    )
+        [
+            "subagent.prepare",
+            "subagent.run",
+            "subagent.prepare",
+            "subagent.run"
+        ]
+    );
+    let reviewed = events
+        .iter()
+        .filter(|event| event["task"]["assignment"]["review"].is_object())
+        .collect::<Vec<_>>();
+    assert_eq!(reviewed.len(), 2);
+    let first = &reviewed[0]["task"];
+    let retry = &reviewed[1]["task"];
+    assert_ne!(first["taskId"], retry["taskId"]);
+    assert_eq!(first["assignment"]["id"], retry["assignment"]["id"]);
+    assert_eq!(first["assignment"]["review"]["decision"], "retry");
+    assert_eq!(retry["assignment"]["review"]["decision"], "accept");
+}
+
+#[tokio::test]
+async fn restricted_runs_neither_offer_nor_execute_a_supplied_local_worker() {
+    for case in ["auto", "parallel", "desktop", "unattended", "side chat"] {
+        let (events, callbacks, _) = scenario(&format!("restricted {case}"), 1).await;
+        assert!(callbacks.is_empty(), "{case}");
+        assert!(
+            events.iter().any(|event| event["kind"] == "tool_result"
+                && event["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("Available local workers: none"))),
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]

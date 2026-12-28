@@ -47,9 +47,14 @@ const server = createServer(async (req, res) => {
     seen.push({
       route: req.url.split('?')[0],
       model: data.model,
-      tools: data.tools?.map((t) => t.name || t.function?.name || t.type) ?? [],
+      // Codex can wrap request_user_input in a message_user namespace.
+      // Inspect each member so other functions cannot pass under that name.
+      tools: data.tools?.flatMap(t => t.type === 'namespace' && t.name === 'message_user' && t.tools?.length
+        ? t.tools.map(member => member.type === 'function' ? member.name : member.type)
+        : [t.name || t.function?.name || t.type]) ?? [],
       original: body.includes('fixture material'),
       calculation: body.match(/计算 (\d+) \+ 2/)?.[1],
+      review: body.match(/从(兼容性|性能)角度审查移除缓存的改动/)?.[1],
       followup: body.includes('fixture followup')
     })
   if (req.url.includes('models')) {
@@ -141,7 +146,7 @@ async function managedClaude (env) {
   const args = [
     '-p', profile, process.execPath, '--experimental-strip-types',
     '--import', new URL('./register-ts-hooks.mjs', import.meta.url).href, '--test',
-    '--test-name-pattern=chat → Claude Code follows auto|bot → Claude Code follows review APPROVE',
+    '--test-name-pattern=chat → Claude Code follows auto|bot → Claude Code follows review APPROVE|chat → an informal request',
     path.join(import.meta.dirname, 'team-harness.test.mjs')
   ]
   const child = spawn('/usr/bin/sandbox-exec', args, {
@@ -157,8 +162,10 @@ async function managedClaude (env) {
   assert.ok(concurrentChat, 'Four distinct Claude Code model requests must overlap')
   const tasks = seen.filter(s => s.calculation && s.route.endsWith('/messages'))
   assert.deepEqual(tasks.map(s => s.calculation).sort(), ['1', '1', '2', '3', '4'])
-  assert.ok(tasks.every(s => !s.tools.length))
-  console.log('Managed Claude Code: four simultaneous chat requests and one Bot assignment reached the local model. No tools.')
+  const reviews = seen.filter(s => s.review && s.route.endsWith('/messages'))
+  assert.deepEqual(reviews.map(s => s.review).sort(), ['兼容性', '性能'])
+  assert.ok([...tasks, ...reviews].every(s => !s.tools.length))
+  console.log('Managed Claude Code: four simultaneous requests, two risk reviews and one Bot assignment reached the local model. No tools.')
   seen.length = 0
 }
 

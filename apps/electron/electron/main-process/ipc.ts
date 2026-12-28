@@ -4,7 +4,7 @@ import { readLightAppText } from './lightapp-network.js'
 import { skillPreviewText } from '../../src/main/settings/skill-store.js'
 import { mcpSkillIds } from '../../src/shared/skill-types.js'
 import { subagentActive, type SubagentAction, type TeamTurn } from '../../src/shared/subagents.js'
-import { executorName, requestedLocalExecutors, runOptions, teamTurn } from '../../src/shared/team.js'
+import { aiChoosesWorkers, executorName, runOptions, teamTurn } from '../../src/shared/team.js'
 import type { TeamSession } from '../../src/main/teams/journal.js'
 import { TeamLocalHost } from '../../src/main/teams/local.js'
 import { registerTeamRuns } from './ai/team-runs.js'
@@ -17,6 +17,7 @@ import { isSideChatId, normalizeAuthMode, validateConversationMetadata, type Con
 import { createComputerUsePermissionService } from './permissions/computer-use.js'
 import { registerComputerUsePermissionIpc } from './permissions/computer-use-ipc.js'
 import { registerProjectOpenIpc } from './project-open.js'
+import { cliResources, registerCliInstallIpc } from './cli-install.js'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -2216,15 +2217,17 @@ export function setupIPC (): void {
         if (ordinary && teams.journal.live().some(team => team.conversationId === conversationId)) {
           throw new Error(t('team.alreadyActive'))
         }
-        const selected = teamTurn(executionPreferences.subagents, turn, draftText, ordinary)
-        // An explicit one-turn picker selection is itself an invitation.
-        // A saved Bot roster, by contrast, is only a list of available CLIs.
-        const requested = selected.executors.map(item => item.kind)
-        const disabledInvitation = ordinary && !turn && selected.mode === 'off' && requestedLocalExecutors(draftText).length > 0
-        const subagents = runOptions(executionPreferences.subagents, selected)
         const allowed = runtimeContext.allowedToolNames
         const canDelegate = (!allowed?.length || allowed.includes('spawn_subagents')) &&
           !pluginAuthoring.deniedToolNames?.includes('spawn_subagents')
+        // An installed CLI is a candidate, not a request. Only an explicit
+        // picker roster requires the model to dispatch every named worker.
+        const aiSelection = aiChoosesWorkers(turn)
+        const available = ordinary && canDelegate && aiSelection && draftText.trim() && executionPreferences.subagents?.mode !== 'off'
+          ? mainState.localAgentRegistry?.installedNames().map(profile => profile.kind) : undefined
+        const selected = teamTurn(executionPreferences.subagents, turn, draftText, ordinary, available)
+        const requested = aiSelection ? [] : selected.executors.map(item => item.kind)
+        const subagents = runOptions(executionPreferences.subagents, selected)
         let localTeam: TeamLocalHost | undefined
         if (ordinary && conversationId && selected.mode !== 'off') {
           let workspace: string | undefined
@@ -2246,16 +2249,16 @@ export function setupIPC (): void {
                 const owner = getMainWindow()?.webContents
                 if (!owner || teamSession?.detached || owner.id !== activeSession.senderId) return Promise.resolve(false)
                 return requestRoomWorkspaceApproval(owner, sessionId, conversationId, approval, signal)
-              }, t, teams.processes, { requested, authMode: authModeRef.current, intent: draftText })
+              }, t, teams.processes, { requested, aiSelection, authMode: authModeRef.current })
           }
         }
         // Fail before the provider can substitute a shell process or report
         // success for an executor the host cannot actually dispatch.
-        const missing = selected.executors.filter(item => !localTeam?.executors.includes(item.kind))
-        if (missing.length || disabledInvitation) {
+        const missing = requested.filter(kind => !localTeam?.executors.includes(kind))
+        if (missing.length || (ordinary && executionPreferences.subagents?.mode === 'off' && turn?.mode === 'team' && turn.executors?.length)) {
           const error = selected.mode === 'off' ? t('team.disabled') : t(
             canDelegate ? 'team.executorMissing' : 'team.delegationUnavailable',
-            { executor: missing.map(item => executorName(item.kind)).join(', ') }
+            { executor: missing.map(executorName).join(', ') }
           )
           aiLogger?.finish('failed')
           sendEventToRenderer({ type: 'error', error })
@@ -4526,6 +4529,13 @@ export function setupIPC (): void {
 
   const renderer = buildRendererWindowUrl()
   const rendererUrl = renderer.devUrl ?? pathToFileURL(renderer.filePath!).href
+  registerCliInstallIpc(ipcMain, {
+    getMainWindow,
+    rendererUrl,
+    resources: app.isPackaged
+      ? cliResources(__dirname, process.resourcesPath, getHotRoot())
+      : path.join(app.getAppPath(), 'resources')
+  }, { platform: process.platform, home: app.getPath('home'), env: process.env })
   registerProjectOpenIpc(ipcMain, {
     getMainWindow,
     rendererUrl,

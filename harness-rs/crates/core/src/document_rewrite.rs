@@ -120,11 +120,16 @@ pub(crate) async fn rewrite(hub: &Hub, params: Value) -> Result<Value, ErrorObje
     let request = Request::parse(params)?;
     // Do not fall back to another provider if settings changed mid-request.
     // A missing key would otherwise select the harness's echo-only demo provider.
-    let Some(mut entry) = hub.providers_config().providers.into_iter().find(|entry| {
-        entry.id == request.provider_id
-            && !entry.api_key.trim().is_empty()
-            && entry.models.iter().any(|model| model.id == request.model)
-    }) else {
+    let Some(mut entry) = hub
+        .runtime_providers_config()
+        .providers
+        .into_iter()
+        .find(|entry| {
+            entry.id == request.provider_id
+                && !entry.api_key.trim().is_empty()
+                && entry.models.iter().any(|model| model.id == request.model)
+        })
+    else {
         return Ok(json!({ "error": "provider" }));
     };
     entry.active_model = request.model.clone();

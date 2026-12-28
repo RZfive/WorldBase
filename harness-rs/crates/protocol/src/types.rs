@@ -361,15 +361,18 @@ pub struct ChatRunContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<SubagentOptions>,
     /// Host-selected, per-turn capabilities. The model cannot add executors.
-    /// The desktop still confirms each outgoing package independently.
+    /// The desktop still authorizes outbound work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagent_executors: Vec<String>,
+    /// Allow the root model to choose from this roster in Auto or Parallel
+    /// mode. This does not grant an executor or approve a transfer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagent_ai_selection: bool,
     /// Subset of the host selection explicitly requested by the user. This
     /// affects completion checks on the root only, never authorization.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagent_requested_executors: Vec<String>,
-    /// Exact number of independent leaves for a standalone local demo. This
-    /// never selects an executor, changes approvals or raises a slot limit.
+    /// Legacy hosts may send this hint. It no longer controls scheduling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_demo_count: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

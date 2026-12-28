@@ -11,7 +11,7 @@ import {
 import Popover from '../../ui/popover/Popover.vue'
 import TeamPicker from './TeamPicker.vue'
 import TeamExecutorTag from '../../workspace/tabs/TeamExecutorTag.vue'
-import { demoIntent, executorName, requestedDemoCount } from '../../../../shared/team.js'
+import { executorName } from '../../../../shared/team.js'
 import type { TeamTurn } from '../../../../shared/subagents.js'
 import PopoverContent from '../../ui/popover/PopoverContent.vue'
 import PopoverTrigger from '../../ui/popover/PopoverTrigger.vue'
@@ -125,7 +125,6 @@ const props = withDefaults(defineProps<{
   authDisabled?: boolean
   teamEnabled?: boolean
   teamTurn?: TeamTurn
-  pendingDemo?: string
   authModeHints?: Partial<Record<AIExecutionAuthMode, string>>
   computerUseEnabled?: boolean
   computerUsePendingGrant?: boolean
@@ -573,9 +572,6 @@ const plainDraftText = computed(() => {
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/^\n+/, '')
 })
-const teamDraft = computed(() => props.pendingImages.length || props.pendingFiles.length ||
-  props.modelValue.trim() !== plainDraftText.value.trim() ? plainDraftText.value : demoIntent(plainDraftText.value, props.pendingDemo))
-const demoCount = computed(() => requestedDemoCount(teamDraft.value, teamPicker.value?.turn.executors.map(item => item.kind)))
 const hasDraftContent = computed(() => {
   return props.hasContent || draftWithoutProjects.value.trim().length > 0 || attachmentsView.pendingImages.length > 0 || attachmentsView.pendingFiles.length > 0
 })
@@ -1319,7 +1315,7 @@ onUnmounted(() => {
         <span v-for="item in teamPicker.turn.executors" :key="item.kind" class="inline-flex items-center">
           <UiButton variant="ghost" type="button" size="xs" class="px-0.5" :title="teamPicker.label"
             @mousedown.prevent @click="teamPickerOpen = true">
-            <TeamExecutorTag :kind="item.kind" :count="demoCount" />
+            <TeamExecutorTag :kind="item.kind" />
           </UiButton>
           <UiButton variant="ghost" type="button" size="icon-xs" class="size-5"
             :title="t('team.removeWorker', { name: executorName(item.kind) })"
@@ -1543,7 +1539,7 @@ onUnmounted(() => {
             </UiButton>
           </template>
           <TeamPicker v-if="teamEnabled && !isGroupChat && !embedded && !sideChat && pageInteractive && !isLoading" ref="teamPicker"
-            :key="conversationId ?? 'new'" v-model:open="teamPickerOpen" :turn="teamTurn" :draft="teamDraft" :auth-mode="authMode"
+            :key="conversationId ?? 'new'" v-model:open="teamPickerOpen" :turn="teamTurn" :auth-mode="authMode"
             @update:turn="emit('update:team-turn', $event)" @compare="appendComparisonBrief" @close="handleFocusComposerRequest" />
           <Popover v-if="showAuthPicker && pageInteractive" v-model:open="authPickerOpen">
             <PopoverTrigger as-child>

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { register } from 'node:module'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
+import { useCliInstall } from '../src/renderer/components/settings/use-cli-install.ts'
 import { messages } from '../src/locales/index.ts'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 
@@ -12,8 +13,87 @@ register('data:text/javascript,' + encodeURIComponent(`
   }
 `))
 const GeneralSettingsPanel = await loadSetupComponent(new URL('../src/renderer/components/settings/GeneralSettingsPanel.vue', import.meta.url))
+const CliInstallFixture = { setup: () => useCliInstall(), render: () => null }
 const RecentRedactions = await loadSetupComponent(new URL('../src/renderer/components/settings/RecentRedactions.vue', import.meta.url))
 const copy = messages['zh-CN'].settings.general
+
+const cliState = { path: '/home/test/.worldbase/bin/worldbase', installed: false, managed: false, available: true, pathReady: false }
+
+test('the desktop CLI checkbox waits for the installer and locks out duplicate requests and focus refreshes', async t => {
+  const fixture = rendererFixture(t)
+  let finish
+  const read = t.mock.fn(async () => cliState)
+  const write = t.mock.fn(() => new Promise(resolve => { finish = resolve }))
+  fixture.window.electronAPI = { getCliInstallStatus: read, setCliInstalled: write }
+  const { state, app } = fixture.mount(CliInstallFixture)
+  await flush()
+  assert.equal(state.state, 'absent')
+  assert.equal(write.mock.callCount(), 0)
+  const installing = state.update(true)
+  assert.equal(state.state, 'installing')
+  assert.equal(state.canToggle, false)
+  await state.update(true)
+  fixture.window.dispatchEvent({ type: 'focus' })
+  assert.equal(read.mock.callCount(), 1)
+  finish({ ...cliState, managed: true, installed: true })
+  await installing
+  assert.equal(state.state, 'pending')
+  assert.equal(state.directory, '/home/test/.worldbase/bin')
+  const removing = state.update(false)
+  finish(cliState)
+  await removing
+  assert.equal(state.state, 'absent')
+  assert.deepEqual(write.mock.calls.map(call => call.arguments[0]), [true, false])
+  app.unmount()
+  fixture.window.dispatchEvent({ type: 'focus' })
+  assert.equal(read.mock.callCount(), 1)
+})
+
+test('a CLI installed outside the app is never replaced or removed, even when found after refocus', async t => {
+  const fixture = rendererFixture(t)
+  let snapshot = { ...cliState, available: false }
+  const write = t.mock.fn(async () => cliState)
+  fixture.window.electronAPI = { getCliInstallStatus: async () => snapshot, setCliInstalled: write }
+  const { state } = fixture.mount(CliInstallFixture)
+  await flush()
+  assert.equal(state.state, 'unavailable')
+  await state.update(true)
+  snapshot = { ...cliState, installed: true, conflict: '/usr/bin/worldbase' }
+  fixture.window.dispatchEvent({ type: 'focus' })
+  await flush()
+  assert.equal(state.state, 'external')
+  await state.update(false)
+  await state.update(true)
+  assert.equal(write.mock.callCount(), 0)
+  snapshot = { ...snapshot, managed: true, available: false }
+  await state.update()
+  assert.equal(state.state, 'conflict')
+  assert.equal(state.canToggle, true)
+  await state.update(false)
+  assert.equal(write.mock.callCount(), 1)
+})
+
+test('an unknown CLI install outcome requires a fresh check before any further mutation', async t => {
+  const fixture = rendererFixture(t)
+  const write = t.mock.fn(async () => { throw new Error('IPC failure') })
+  fixture.window.electronAPI = { setCliInstalled: write }
+  const { state } = fixture.mount(CliInstallFixture)
+  await flush()
+  assert.equal(state.failure, 'checkFailed')
+  fixture.window.electronAPI.getCliInstallStatus = async () => cliState
+  await state.update()
+  await state.update(true)
+  assert.equal(state.failure, 'changeFailed')
+  assert.equal(state.canToggle, false)
+  await state.update(false)
+  assert.equal(write.mock.callCount(), 1)
+  fixture.window.electronAPI.getCliInstallStatus = async () => ({
+    ...cliState, installed: true, managed: true, path: 'C:\\Users\\test\\.worldbase\\bin\\worldbase.exe'
+  })
+  await state.update()
+  assert.equal(state.failure, '')
+  assert.equal(state.directory, 'C:\\Users\\test\\.worldbase\\bin')
+})
 
 async function mountGeneral (t, api = {}, props = {}) {
   const fixture = rendererFixture(t)
@@ -36,12 +116,14 @@ test('general settings shows live values without opening or changing the individ
   const calls = []
   const writes = []
   const { state, props } = await mountGeneral(t, {
+    getCliInstallStatus: async () => cliState,
     getComputerUsePermissions: () => calls.push('probe'),
     exportAppConfig: () => calls.push('export'),
     importAppConfig: () => calls.push('import'),
     saveAIExecutionPreferences: values => writes.push(values),
   }, { section: 'execution', onSectionChange: value => calls.push(value) })
   assert.equal(state.activeSectionId, 'execution')
+  assert.equal(state.sectionSummaries.cli, copy.cli.absent)
   assert.equal(state.sectionSummaries.appearance, copy.appearance.themeSystem)
   assert.ok(state.sectionHint('appearance').includes(copy.appearance.statusLight))
   assert.equal(state.sectionSummaries.font, '苹方 · 17px')

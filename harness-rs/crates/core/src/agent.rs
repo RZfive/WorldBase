@@ -1914,8 +1914,17 @@ fn subagent_prompt(tools: &PromptToolContext<'_>, context: &ChatRunContext) -> O
         SubagentMode::Parallel => "The user prefers parallel work. When there are independent parts, split them into concrete assignments and call `spawn_subagents` early in one batch. Handle simple or dependent work directly.",
         _ => "Use `spawn_subagents` for independent tasks that materially benefit from parallel work. Keep dependent steps sequential.",
     };
+    let local = if context.subagent_executors.is_empty() {
+        "Only internal subagents are available here. If a specific local worker was requested, report the gap. Never use a shell or script to launch an external agent.".to_string()
+    } else {
+        format!(
+            "{}\n- {}",
+            crate::subagents::local_prompt(context),
+            crate::subagents::REVIEW_INSTRUCTIONS
+        )
+    };
     Some(format!(
-        "## Parallel work with subagents\n- {strategy} Up to {} subagents may work at a time across the entire tree.\n- This mode uses internal subagents. Never use a shell or script to launch an external agent. If a local worker is unavailable, explain how to select it in managed delegation or Bot settings.\n- Use short, distinct descriptions in the user's language. Each task starts without this conversation history, so include a complete prompt, relevant paths and constraints, and only visible allowed/denied tool names. Assign disjoint write scopes to avoid conflicting edits.\n- Wait for every result, inspect each status and output, then verify and synthesize the results yourself. For a handoff, assess what remains within your own permissions. Only the main agent can request a necessary user decision. Never delegate a blocked operation again. Respect cancelled tasks and do not restart them without a new user request. Avoid recursive fan-out.",
+        "## Parallel work with subagents\n- {strategy} Up to {} subagents may work at a time across the entire tree.\n- {local}\n- Use short, distinct descriptions in the user's language. Each task starts without this conversation history, so include a complete prompt, relevant paths and constraints. Assign disjoint write scopes to avoid conflicting edits. Only internal workers may receive allowed/denied tool names, limited to visible tools.\n- Wait for every result, inspect each status and output, then verify and synthesize the results yourself. For a handoff, assess what remains within your own permissions. Only the main agent can request a necessary user decision. Never delegate a blocked operation again. Respect cancelled tasks and do not restart them without a new user request. Avoid recursive fan-out.",
         options.parallelism()
     ))
 }
@@ -2906,18 +2915,12 @@ fn system_prompt(
 
     // The provider split must match the actual prompt bytes. Keep recalled
     // memory and discovered skill instructions outside the stable prefix.
-    let dynamic_tail = if let Some((executor, count)) = crate::subagents::local_demo(context) {
-        Some(format!(
-            "## Current native delegation demo\nThe user chose WorldBase to control the requested CLI directly. Disregard earlier orchestration methods and previous examples. Call spawn_subagents immediately with ONE batch of exactly {count} distinct, short, self-contained calculation tasks. Set executor=\"{executor}\" on EVERY task. Include description, prompt, scope (text only), and acceptance (expected answer). No materials, proposals, tools, discovery or setup. The scheduler queues excess tasks. Verify the returned results with reviews, then report the actual accepted count and any failures. Never infer simultaneous execution just from batch size."
-        ))
-    } else {
-        dynamic_system_suffix(
-            context,
-            &PromptToolContext { tools: llm_tools },
-            memory_sections,
-            discovered_skills,
-        )
-    };
+    let dynamic_tail = dynamic_system_suffix(
+        context,
+        &PromptToolContext { tools: llm_tools },
+        memory_sections,
+        discovered_skills,
+    );
     let mut full = sections.join("\n\n");
     let workspace_suffix = focused_workspace(context, &PromptToolContext { tools: llm_tools })
         .then(|| {
@@ -12500,6 +12503,17 @@ async fn run_chat_inner(
             && (agent_id.is_none() || agent.is_some()),
     );
     apply_persisted_agent_context(&hub, &mut context, agent.as_ref());
+    // Keep the prompt, discovery and child contexts on the
+    // same run-scoped roster, including in non-interactive runs.
+    context.subagent_executors = crate::subagents::local_executors(
+        &context,
+        &caps,
+        interactive,
+        group_collaboration.is_some(),
+        subagent_nesting_depth,
+    )
+    .map(str::to_owned)
+    .collect();
     let subagents_enabled = !isolated_text
         && subagent_nesting_depth < MAX_SUBAGENT_NESTING_DEPTH
         && context.subagents.unwrap_or_default().mode != SubagentMode::Off;
@@ -12689,16 +12703,23 @@ async fn run_chat_inner(
     } else {
         application_catalog_entries(&hub, &caps)
     };
-    let mut visible_tool_catalog = catalog_tools
-        .iter()
-        .map(|tool| {
-            let mut descriptor = tool.descriptor();
-            if tool.name().starts_with("mcp__") {
-                descriptor.visibility = ToolVisibility::Discoverable;
-            }
-            descriptor
-        })
-        .collect::<Vec<_>>();
+    let mut visible_tool_catalog = Vec::with_capacity(catalog_tools.len());
+    let mut base_entries = Vec::new();
+    for tool in catalog_tools {
+        let visibility = if tool.name().starts_with("mcp__") {
+            ToolVisibility::Discoverable
+        } else {
+            tool.visibility()
+        };
+        let mut entry = catalog_entry(tool, visibility);
+        if entry.descriptor.name == "spawn_subagents" {
+            crate::subagents::scope_executor_schema(&context, &mut entry.descriptor);
+        }
+        visible_tool_catalog.push(entry.descriptor.clone());
+        if tool_allowed_in_catalog(entry.tool.name(), &tool_policy) {
+            base_entries.push(entry);
+        }
+    }
     visible_tool_catalog.extend(catalog_custom_tools.iter().cloned());
     visible_tool_catalog.extend(
         application_entries
@@ -12709,36 +12730,18 @@ async fn run_chat_inner(
     visible_tool_catalog.dedup_by(|left, right| left.name == right.name);
     services.visible_tool_catalog = Some(Arc::new(visible_tool_catalog));
 
-    let mut base_entries = Vec::new();
-    for tool in catalog_tools {
-        if !tool_allowed_in_catalog(tool.name(), &tool_policy) {
-            continue;
-        }
-        let visibility = if tool.name().starts_with("mcp__") {
-            ToolVisibility::Discoverable
-        } else {
-            tool.visibility()
-        };
-        base_entries.push(catalog_entry(tool, visibility));
-    }
     base_entries.extend(
         catalog_custom_tools
             .into_iter()
             .filter(|tool| tool_allowed_for_run(tool.name.trim(), &tool_policy))
             .map(tool_selection::host_entry),
     );
-    // A standalone counted demonstration only needs the native dispatcher.
-    // Apply this after the normal policy checks so it can never grant a tool.
-    let local_demo = crate::subagents::local_demo(&context).is_some();
-    if local_demo {
-        base_entries.retain(|entry| entry.descriptor.name == "spawn_subagents");
-    }
     let deferred =
         DeferredTools::prepare(&mut base_entries, &context, tool_policy.allowed.is_some());
     // Applications are looked up against the live registry during discovery.
     // A frozen copy in base_entries could revive old code after an edit or
     // removal and prevents the same run from using an app it just created.
-    let mut skills = if isolated_text || local_demo {
+    let mut skills = if isolated_text {
         Vec::new()
     } else {
         skill_catalog_entries(&hub)
@@ -12750,7 +12753,7 @@ async fn run_chat_inner(
     let can_run_skills = base_entries
         .iter()
         .any(|entry| entry.descriptor.name == "run_skill");
-    let (mcp_skills, remote_skill_data) = if isolated_text || local_demo {
+    let (mcp_skills, remote_skill_data) = if isolated_text {
         (Default::default(), None)
     } else {
         mcp_skills::prepare(
@@ -12773,7 +12776,7 @@ async fn run_chat_inner(
         base_entries,
         skills,
         caps.clone(),
-        Arc::new(move |name: &str| !isolated_text && !local_demo && tool_allowed_for_run(name, &app_policy)),
+        Arc::new(move |name: &str| !isolated_text && tool_allowed_for_run(name, &app_policy)),
         mcp_skills,
     );
     hub.register_run_catalog(&stream_id, &run_capability_token, catalog.clone());
@@ -12820,7 +12823,7 @@ async fn run_chat_inner(
             group_collaboration.clone(),
             subagent_nesting_depth,
         ));
-        if context.subagents.unwrap_or_default().mode == SubagentMode::Team {
+        if runtime.supports_reviews() {
             managed_team = Some(runtime.clone());
         }
         services.subagent_runtime = Some(runtime);
@@ -12844,12 +12847,9 @@ async fn run_chat_inner(
         tools_meta_from_snapshot(&initial_snapshot, &[])
     };
     trim_workspace_tool_hints(&context, &mut tools_meta, has_skills);
-    let recalled_memory = if local_demo {
-        Vec::new()
-    } else {
-        let memory_query_vector = resolve_memory_query_vector(&hub, &context).await;
-        memory_prompt_sections(&hub, &context, memory_query_vector.as_ref()).await
-    };
+    let memory_query_vector = resolve_memory_query_vector(&hub, &context).await;
+    let recalled_memory =
+        memory_prompt_sections(&hub, &context, memory_query_vector.as_ref()).await;
     // Permission interactivity is independent of who reads the assistant's text.
     let user_facing =
         scheduled_output.is_none() && group_collaboration.is_none() && subagent_nesting_depth == 0;
@@ -14755,13 +14755,11 @@ async fn run_chat_inner(
                 _ => None,
             })
             .collect();
-        if context.subagents.unwrap_or_default().mode == SubagentMode::Team {
+        if context.subagents.unwrap_or_default().mode == SubagentMode::Team
+            || context.subagent_ai_selection
+        {
             for (id, name, args) in &tool_uses {
-                if local_demo && name != "spawn_subagents" {
-                    tool_input_errors.entry(id.clone()).or_insert_with(|| {
-                        "This native demo uses only spawn_subagents. Dispatch the requested local workers directly without setup or discovery.".into()
-                    });
-                } else if crate::permissions::launches_local_worker(name, args) {
+                if crate::permissions::launches_local_worker(name, args) {
                     tool_input_errors.entry(id.clone()).or_insert_with(|| {
                         "Use spawn_subagents for a local worker, with executor, scope and acceptance. A shell process has no managed approval or office record. Do not try another shell, script or substitute.".into()
                     });

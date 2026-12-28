@@ -10,7 +10,9 @@ use tokio_util::sync::CancellationToken;
 use worldbase_mcp_client::McpManager;
 use worldbase_memory::Store;
 use worldbase_protocol::event::StreamChannel;
-use worldbase_protocol::types::{Capabilities, ChatRunContext, ProviderConfig, ScheduleEntry};
+use worldbase_protocol::types::{
+    Capabilities, ChatRunContext, ProviderConfig, ProvidersConfig, ScheduleEntry,
+};
 use worldbase_scheduler::Scheduler;
 use worldbase_skills::SkillRegistry;
 use worldbase_tools::{filter_tools, Tool, ToolCatalogRuntime, ToolServices};
@@ -207,6 +209,9 @@ pub struct Hub {
     /// 直接注入的 provider（测试/特殊部署覆盖 settings 配置）。
     pub custom_provider:
         std::sync::Mutex<Option<std::sync::Arc<dyn worldbase_providers::Provider>>>,
+    // Host-supplied credentials are for execution only. In particular,
+    // provider.list/save must never expose or persist environment keys.
+    runtime_providers: std::sync::Mutex<Option<ProvidersConfig>>,
     /// 宿主反向请求挂起表（host.request → host.respond）。
     pub pending_host_requests:
         std::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
@@ -248,10 +253,27 @@ impl Hub {
         plugins_root: PathBuf,
     ) -> Result<Arc<Self>> {
         Self::built(
+            workspace.clone(),
             workspace,
             store,
             worldbase_tools::builtin_tools(),
             plugins_root,
+        )
+    }
+
+    /// Keep project/document storage at the desktop location while discovering
+    /// local skills in the folder selected by the terminal user.
+    pub fn new_with_folder_workspace(
+        projects: PathBuf,
+        store: Arc<Store>,
+        folder: PathBuf,
+    ) -> Result<Arc<Self>> {
+        Self::built(
+            projects,
+            folder,
+            store,
+            worldbase_tools::builtin_tools(),
+            worldbase_plugins::worldbase_default_plugins_dir(),
         )
     }
 
@@ -265,11 +287,18 @@ impl Hub {
         store: Arc<Store>,
         tools: Vec<Arc<dyn Tool>>,
     ) -> Result<Arc<Self>> {
-        Self::built(workspace.clone(), store, tools, workspace.join("plugins"))
+        Self::built(
+            workspace.clone(),
+            workspace.clone(),
+            store,
+            tools,
+            workspace.join("plugins"),
+        )
     }
 
     fn built(
         workspace: PathBuf,
+        skill_root: PathBuf,
         store: Arc<Store>,
         tools: Vec<Arc<dyn Tool>>,
         plugins_root: PathBuf,
@@ -287,7 +316,7 @@ impl Hub {
             }
         });
         let (event_tx, _rx) = tokio::sync::broadcast::channel(4096);
-        let skills = Arc::new(SkillRegistry::new(SkillRegistry::default_dirs(&workspace)));
+        let skills = Arc::new(SkillRegistry::new(SkillRegistry::default_dirs(&skill_root)));
         let plugins = Arc::new(
             worldbase_plugins::PluginRegistry::new(store.clone(), plugins_root)
                 .map_err(|error| anyhow::anyhow!("failed to open plugin registry: {error}"))?,
@@ -336,6 +365,7 @@ impl Hub {
             lan,
             event_tx,
             custom_provider: std::sync::Mutex::new(None),
+            runtime_providers: Default::default(),
             pending_host_requests: std::sync::Mutex::new(HashMap::new()),
             application_registry,
             run_tool_catalogs: std::sync::Mutex::new(HashMap::new()),
@@ -572,9 +602,22 @@ impl Hub {
             .unwrap_or_default()
     }
 
+    /// Override provider routing for this host without changing shared settings.
+    pub fn set_runtime_providers(&self, config: ProvidersConfig) {
+        *self.runtime_providers.lock().unwrap() = Some(config);
+    }
+
+    pub(crate) fn runtime_providers_config(&self) -> ProvidersConfig {
+        self.runtime_providers
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| self.providers_config())
+    }
+
     /// 解析当前生效的 provider 配置：active entry > 环境变量 > mock。
     pub fn active_provider_entry(&self) -> Option<worldbase_protocol::types::ProviderEntry> {
-        let cfg = self.providers_config();
+        let cfg = self.runtime_providers_config();
         let active_id = cfg.active_provider_id.clone();
         let found = cfg
             .providers
@@ -635,7 +678,7 @@ impl Hub {
         // through whichever other provider happens to be active.
         let entry = match provider_id.filter(|id| !id.trim().is_empty()) {
             Some(id) => Some(
-                self.providers_config()
+                self.runtime_providers_config()
                     .providers
                     .into_iter()
                     .find(|entry| entry.id == id)

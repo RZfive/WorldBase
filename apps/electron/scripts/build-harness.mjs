@@ -8,7 +8,7 @@ function runCargoCommand (args, cwd) {
   return new Promise((resolve, reject) => {
     const child = spawn('cargo', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     const lines = createInterface({ input: child.stdout })
-    let executable
+    const binaries = {}
     let stderr = ''
     lines.on('line', line => {
       let message
@@ -18,8 +18,8 @@ function runCargoCommand (args, cwd) {
         console.log(line)
         return
       }
-      if (message.reason === 'compiler-artifact' && message.target?.name === 'worldbase-app-server' && message.target.kind.includes('bin')) {
-        executable = message.executable || undefined
+      if (message.reason === 'compiler-artifact' && message.target?.kind?.includes('bin') && message.executable) {
+        binaries[message.target.name] = message.executable
       }
     })
     child.stderr.setEncoding('utf8').on('data', chunk => {
@@ -29,7 +29,7 @@ function runCargoCommand (args, cwd) {
     child.once('error', reject)
     child.once('close', (code, signal) => {
       lines.close()
-      if (code === 0) resolve({ executable })
+      if (code === 0) resolve(binaries)
       else reject(Object.assign(new Error(`Cargo exited (${code ?? signal}).`), { stderr, code }))
     })
   })
@@ -51,7 +51,7 @@ export async function buildHarness ({
   runCargo = runCargoCommand
 } = {}) {
   const manifest = path.join(repoRoot, 'harness-rs', 'Cargo.toml')
-  const args = ['build', '--manifest-path', manifest, '--release', '-p', 'worldbase-app-server', '--message-format=json-render-diagnostics']
+  const args = ['build', '--manifest-path', manifest, '--release', '-p', 'worldbase-app-server', '-p', 'worldbase-cli', '--message-format=json-render-diagnostics']
   let artifact
   try {
     artifact = await runCargo(args, repoRoot)
@@ -62,19 +62,31 @@ export async function buildHarness ({
     await runCargo(['clean', '--manifest-path', manifest, '--release', ...packages.flatMap(name => ['-p', name])], repoRoot)
     artifact = await runCargo(args, repoRoot)
   }
-  if (!artifact.executable) throw new Error('Cargo did not report a worldbase-app-server executable.')
+  const targets = ['worldbase-app-server', 'worldbase']
+  for (const name of targets) {
+    if (!artifact[name]) throw new Error(`Cargo did not report a ${name} executable.`)
+  }
   const outputDir = path.join(electronDir, 'resources', 'harness')
-  const executable = process.platform === 'win32' ? 'worldbase-app-server.exe' : 'worldbase-app-server'
-  const temporary = path.join(outputDir, `.${executable}.${process.pid}.tmp`)
+  const outputs = targets.map(name => {
+    const dest = process.platform === 'win32' ? name + '.exe' : name
+    return {
+      source: artifact[name], dest,
+      temporary: path.join(outputDir, `.${dest}.${process.pid}.tmp`),
+      other: process.platform === 'win32' ? name : name + '.exe'
+    }
+  })
   await mkdir(outputDir, { recursive: true })
   try {
-    await copyFile(artifact.executable, temporary)
-    await rename(temporary, path.join(outputDir, executable))
+    // Stage both before replacing either. A missing CLI must fail the build.
+    for (const file of outputs) await copyFile(file.source, file.temporary)
+    for (const file of outputs) {
+      await rename(file.temporary, path.join(outputDir, file.dest))
+      await rm(path.join(outputDir, file.other), { force: true })
+      console.log(`[build-harness] copied ${file.dest} to ${path.relative(repoRoot, outputDir)}`)
+    }
   } finally {
-    await rm(temporary, { force: true })
+    for (const file of outputs) await rm(file.temporary, { force: true })
   }
-  await rm(path.join(outputDir, process.platform === 'win32' ? 'worldbase-app-server' : 'worldbase-app-server.exe'), { force: true })
-  console.log(`[build-harness] copied ${executable} to ${path.relative(repoRoot, outputDir)}`)
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

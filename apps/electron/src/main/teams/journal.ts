@@ -155,6 +155,13 @@ export class TeamJournal {
     this.active.set(root, session)
   }
 
+  // An automatic run can start with internal work and add a local assignment
+  // later. Expose it in the managed inbox only when the first one arrives.
+  markManaged (root: string, session: TeamSession): void {
+    if (this.active.get(root) !== session) return
+    this.db.prepare("UPDATE team_runs SET mode='team' WHERE root=? AND status='live'").run(root)
+  }
+
   append (root: string, record: Omit<TeamRecord, 'order'>): void {
     const { at, seq, ...item } = record
     // Keep the event and its pagination cursor together across a crash.
@@ -423,6 +430,8 @@ export class TeamJournal {
 
 export class TeamSession {
   private readonly journal: TeamJournal
+  private readonly lifetime = new AbortController()
+  get signal (): AbortSignal { return this.lifetime.signal }
   readonly info: SessionInfo
   private readonly last = new Map<string, SubagentProgress>()
   private readonly seen = new Map<string, number>()
@@ -438,7 +447,7 @@ export class TeamSession {
   detach?: () => void
   constructor (journal: TeamJournal, info: SessionInfo) {
     this.journal = journal
-    this.info = info
+    this.info = { ...info }
   }
 
   observe (frame: PublicFrame): void {
@@ -459,6 +468,11 @@ export class TeamSession {
         if (attempt === 1 ? id !== task.taskId || prior :
           !prior || prior.parentTaskId !== task.parentTaskId || prior.assignment?.attempt !== attempt - 1 ||
           prior.assignment.review?.decision !== 'retry' || prior.assignment.executor !== task.assignment.executor) return
+        if (task.assignment.executor !== 'worldbase' && (this.info.options.mode === 'auto' || this.info.options.mode === 'parallel')) {
+          // Do not change the model's original run policy or the saved settings.
+          this.info.options = { ...this.info.options, mode: 'team' }
+          if (this.root) this.journal.markManaged(this.root, this)
+        }
       }
       if (!this.root) {
         this.journal.begin(frame.streamId, this)
@@ -550,8 +564,10 @@ export class TeamSession {
   }
 
   close (): void {
+    if (this.closed) return
     this.detach?.()
     this.closed = true
+    this.lifetime.abort()
     for (const check of this.watchers) check()
   }
 }

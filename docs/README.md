@@ -8,6 +8,7 @@
 
 | 想做什么 | 从这里开始 |
 |---|---|
+| 在终端使用 Agent、接入自己的模型 | [CLI 与全屏 TUI](guides/cli.md) · [外部供应商配置示例](examples/providers.example.json) |
 | 创建和调用轻应用 | [轻应用指南](guides/ai-native-lightapps.md) · [拍摄日程示例](examples/shoot-days.wbapp.json) |
 | 处理文档、编辑选区 | [文档工作区](guides/office-workbench-iteration.md) · [草稿架构](architecture/document-edit-draft-architecture.md) |
 | 邀请同事和 Agent | [在线群组](guides/lan-online-groups.md) · [分级协作与本机 CLI](agents/agent-swarm-workspace.md) |

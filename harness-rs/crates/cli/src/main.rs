@@ -1,55 +1,97 @@
-//! worldbase CLI：chat / run / projects / coding / app。
-//!
-//! chat、run 与 coding 走 in-process dispatcher（全能力）。
-
+//! The terminal is a host of the same in-process harness as Electron.
+mod account;
+mod capabilities;
+mod chat;
 mod coding;
+mod commands;
+mod desktop;
+mod profiles;
+mod session;
+mod terminal;
+mod tui;
+mod turn;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use worldbase_core::dispatcher::ConnectionContext;
 use worldbase_core::Hub;
 use worldbase_project_runtime::{list_manifests, load_manifest, validate_manifest};
-use worldbase_protocol::event::{EventFrame, EventKind, SubagentStatus};
 use worldbase_protocol::types::{AppManifest, Capabilities};
 
 #[derive(Parser)]
-#[command(name = "worldbase")]
-#[command(about = "WorldBase Rust Harness CLI", long_about = None)]
+#[command(
+    name = "worldbase",
+    version,
+    about = "WorldBase · 在当前目录和智能体一起工作",
+    after_help = "直接运行 worldbase 进入全屏终端，无需登录即可使用模型。\n  worldbase tui --config ./providers.json\n  worldbase models init           生成外部供应商模板\n  worldbase models                查看可用模型\n  worldbase -C ./repo \"解释代码结构\"\n  worldbase exec --json \"检查构建\"\n  worldbase resume --last          继续上次会话\n  worldbase login                 登录 Connect 在线服务（可选）"
+)]
 struct Cli {
+    /// 选择工作目录，可放在子命令前后
+    #[arg(short = 'C', long = "cd", global = true, value_name = "DIR")]
+    directory: Option<PathBuf>,
+    /// 指定独立数据目录，覆盖 WORLDBASE_HOME
+    #[arg(long, global = true, value_name = "DIR")]
+    home: Option<PathBuf>,
+    /// 外部供应商 JSON 文件，覆盖 WORLDBASE_CONFIG。仅加载可信配置
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
+    #[command(flatten)]
+    chat: chat::Args,
 }
 
 #[derive(Subcommand)]
 enum Commands {
-    /// 对话（一次性消息或交互 REPL）
-    Chat {
-        /// 消息（省略则进入交互模式）
-        message: Option<String>,
-        /// 工作区目录
-        #[arg(short, long, default_value = ".")]
-        workspace: PathBuf,
-        /// 会话标题（交互模式下复用）
-        #[arg(short, long, default_value = "CLI 会话")]
-        title: String,
-    },
-    /// 立即运行一个任务（独立会话）
+    /// 全屏终端，可带初始消息，Ctrl+P 命令面板
+    Tui(chat::Args),
+    /// 对话，省略消息进入交互模式
+    Chat(chat::Args),
+    /// 执行一轮，支持从管道读取多行提示词
+    Exec(chat::Args),
+    /// 立即执行任务（兼容 run --task）
     Run {
         #[arg(long)]
         task: String,
-        #[arg(short, long, default_value = ".")]
-        workspace: PathBuf,
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
     },
+    /// 列出本机历史，可按标题或内容搜索
+    Sessions {
+        query: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 选择会话继续，支持 ID 前缀和 --last
+    Resume {
+        #[arg(conflicts_with = "last")]
+        id: Option<String>,
+        #[arg(long)]
+        last: bool,
+        #[arg(long, short = 'p')]
+        prompt: Option<String>,
+        #[command(flatten)]
+        options: chat::Options,
+    },
+    /// 显示账号、模型、数据目录与工作区
+    Status,
+    #[command(flatten)]
+    Account(account::Command),
+    #[command(flatten)]
+    Models(profiles::Command),
+    #[command(flatten)]
+    Resources(capabilities::Command),
     /// 无人值守编码/基准运行（headless coding）
     Coding(coding::CodingArgs),
-    /// 项目管理
+    /// 受管项目列表，默认读取桌面项目目录
     Projects {
         #[arg(default_value = "ls")]
         action: String,
-        #[arg(short, long, default_value = ".")]
-        workspace: PathBuf,
+        #[arg(short, long)]
+        workspace: Option<PathBuf>,
     },
     /// 应用能力清单
     App {
@@ -66,71 +108,155 @@ enum AppCommand {
     List { dir: PathBuf },
 }
 
+fn cli_capabilities(interactive: bool) -> Capabilities {
+    // Keep desktop platform semantics for folder tools and AGENTS.md.
+    let mut caps = Capabilities::cli();
+    caps.features.retain(|feature| match feature.as_str() {
+        "webview_automation" | "webhook_receiver" => false,
+        "interactive" => interactive,
+        _ => true,
+    });
+    caps
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::from_default_env()
-                .add_directive(tracing::Level::WARN.into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
+        .with_ansi(terminal::color())
         .with_writer(std::io::stderr)
         .init();
-
-    let cli = Cli::parse();
-    match cli.command {
-        Commands::Chat {
-            message,
-            workspace,
-            title,
-        } => match message {
-            Some(msg) => one_shot(&workspace, &title, &msg).await?,
-            None => repl(&workspace, &title).await?,
-        },
-        Commands::Run { task, workspace } => {
-            one_shot(&workspace, "[任务]", &task).await?;
+    match run(Cli::parse()).await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("worldbase · {}", terminal::clean(&format!("{error:#}")));
+            if error.is::<turn::Interrupted>() {
+                std::process::ExitCode::from(130)
+            } else {
+                std::process::ExitCode::FAILURE
+            }
         }
-        Commands::Coding(args) => {
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    use Commands::*;
+    if let Some(config) = &cli.config {
+        anyhow::ensure!(!config.as_os_str().is_empty(), "配置路径不能为空");
+        std::env::set_var("WORLDBASE_CONFIG", std::path::absolute(config)?);
+    }
+    let home = cli.home.unwrap_or_else(profiles::home);
+    anyhow::ensure!(!home.as_os_str().is_empty(), "数据目录不能为空");
+    let home = std::path::absolute(home)?;
+    std::env::set_var("WORLDBASE_HOME", &home);
+    let directory = cli.directory.as_deref().unwrap_or(Path::new("."));
+    let Some(mut command) = cli.command else {
+        return chat::start(cli.chat, directory, false, None).await;
+    };
+    anyhow::ensure!(cli.chat.message.is_none(), "请将消息放在子命令后");
+    let mut outer = cli.chat.options;
+    match &mut command {
+        Chat(args) | Exec(args) | Tui(args) => args.options.inherit(std::mem::take(&mut outer))?,
+        Resume { options, .. } => options.inherit(std::mem::take(&mut outer))?,
+        Run { .. } | Status => {}
+        _ => anyhow::ensure!(
+            outer == Default::default(),
+            "请将参数放在相应子命令之后，如 worldbase tools --json"
+        ),
+    }
+    match command {
+        Account(command) => account::execute(command, &home).await?,
+        Models(command) => profiles::execute(&build_hub(directory).await?, command).await?,
+        Resources(command) => {
+            capabilities::execute(&build_hub(directory).await?, command, directory).await?
+        }
+        Status => {
+            let root = outer.workspace.as_deref().unwrap_or(directory);
+            chat::status(&*build_hub(root).await?, root, &outer)?;
+        }
+        Run { task, workspace } => {
+            outer.workspace = workspace.or(outer.workspace);
+            outer.title.get_or_insert_with(|| "[任务]".into());
+            chat::start(
+                chat::Args {
+                    message: Some(task),
+                    options: outer,
+                },
+                directory,
+                true,
+                None,
+            )
+            .await?
+        }
+        Sessions { query, limit, json } => {
+            let store = worldbase_memory::Store::open_default()?;
+            session::list(&store, query.as_deref().unwrap_or(""), limit, json)?;
+        }
+        Tui(mut args) => {
+            args.options.tui = true;
+            chat::start(args, directory, false, None).await?
+        }
+        Chat(args) => chat::start(args, directory, false, None).await?,
+        Exec(args) => chat::start(args, directory, true, None).await?,
+        Resume {
+            id,
+            last,
+            prompt,
+            options,
+        } => {
+            let resume = if last {
+                "last".to_owned()
+            } else {
+                id.unwrap_or_default()
+            };
+            chat::start(
+                chat::Args {
+                    message: prompt,
+                    options,
+                },
+                directory,
+                false,
+                Some(resume),
+            )
+            .await?
+        }
+        Coding(mut args) => {
+            if let Some(root) = cli.directory {
+                args.workspace = root;
+            }
             let report = coding::execute(&args).await?;
             coding::write_report(&args, &report)?;
             if !report.done {
-                use std::io::Write;
-                let _ = std::io::stdout().flush();
-                eprintln!(
+                anyhow::bail!(
                     "worldbase coding failed: {}",
                     report.error.as_deref().unwrap_or("unknown error")
                 );
-                std::process::exit(1);
             }
         }
-        Commands::Projects { action, workspace } => {
-            let hub = build_hub(&workspace).await?;
-            match action.as_str() {
-                "ls" => {
-                    let projects = hub.projects.list_projects()?;
-                    if projects.is_empty() {
-                        println!("（无项目）");
-                    }
-                    for p in &projects {
-                        println!("{}\t{}\t{}", p.id, p.kind, p.path);
-                    }
-                }
-                other => anyhow::bail!("unknown projects action: {other}"),
+        Projects { action, workspace } => {
+            anyhow::ensure!(
+                action == "ls" || action == "list",
+                "unknown projects action: {action}"
+            );
+            let root = workspace
+                .or(cli.directory)
+                .unwrap_or_else(|| home.join("projects"));
+            let projects = worldbase_project_runtime::ProjectRuntime::new(root).list_projects()?;
+            if projects.is_empty() {
+                println!("（无项目）");
+            }
+            for p in projects {
+                println!("{}\t{}\t{}", p.id, p.kind, terminal::clean(&p.path));
             }
         }
-        Commands::App { command } => match command {
-            AppCommand::Validate { path } => match validate_app(&path) {
-                Ok(errors) if errors.is_empty() => println!("valid\t{}", path.display()),
-                Ok(errors) => {
-                    for error in errors {
-                        eprintln!("error: {error}");
-                    }
-                    std::process::exit(1);
-                }
-                Err(error) => {
-                    eprintln!("error: {error:#}");
-                    std::process::exit(1);
-                }
-            },
+        App { command } => match command {
+            AppCommand::Validate { path } => {
+                let errors = validate_app(&path)?;
+                anyhow::ensure!(errors.is_empty(), "{}", errors.join("\n"));
+                println!("valid\t{}", path.display());
+            }
             AppCommand::List { dir } => {
                 for entry in collect_app_entries(&dir)? {
                     println!(
@@ -145,6 +271,17 @@ async fn main() -> Result<()> {
         },
     }
     Ok(())
+}
+
+async fn build_hub(directory: &Path) -> Result<Arc<Hub>> {
+    let folder = directory
+        .canonicalize()
+        .with_context(|| format!("找不到工作目录 {}", directory.display()))?;
+    anyhow::ensure!(folder.is_dir(), "工作区必须是目录");
+    let store = Arc::new(worldbase_memory::Store::open_default()?);
+    let hub = Hub::new_with_folder_workspace(store.data_dir().join("projects"), store, folder)?;
+    capabilities::restore_mcp(&hub).await?;
+    Ok(hub)
 }
 
 fn manifest_path(path: &Path) -> Result<PathBuf> {
@@ -197,163 +334,6 @@ fn collect_app_entries(dir: &Path) -> Result<Vec<AppListEntry>> {
             path: dir.join(project_id),
         })
         .collect())
-}
-
-async fn build_hub(workspace: &PathBuf) -> Result<Arc<Hub>> {
-    let workspace = workspace
-        .canonicalize()
-        .unwrap_or_else(|_| workspace.clone());
-    // 运行时数据不入工作区：`$WORLDBASE_HOME/app.sqlite` 或 `~/.the-world/app.sqlite`
-    let store = Arc::new(worldbase_memory::Store::open_default()?);
-    Hub::new(workspace, store)
-}
-
-async fn one_shot(workspace: &PathBuf, title: &str, message: &str) -> Result<()> {
-    let hub = build_hub(workspace).await?;
-    let ctx = ConnectionContext::new(Capabilities::cli());
-    let conv = hub.store.create_conversation(title, None)?;
-
-    let mut events = hub.event_tx.subscribe();
-    let result = worldbase_core::dispatcher::dispatch(
-        &hub,
-        &ctx,
-        worldbase_protocol::method::CHAT_SEND,
-        serde_json::json!({ "conversationId": conv.id, "text": message }),
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("{}", e.message))?;
-    let stream_id = result["streamId"]
-        .as_str()
-        .or_else(|| result["stream_id"].as_str())
-        .unwrap_or_default()
-        .to_string();
-
-    // 等待流结束（Done/Error 事件）
-    loop {
-        let frame = match events.recv().await {
-            Ok(f) => f,
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(_) => break,
-        };
-        if frame.stream_id != stream_id {
-            continue;
-        }
-        print_event(&frame);
-        if matches!(frame.kind, EventKind::Done { .. } | EventKind::Error { .. }) {
-            break;
-        }
-    }
-    Ok(())
-}
-
-async fn repl(workspace: &PathBuf, title: &str) -> Result<()> {
-    let hub = build_hub(workspace).await?;
-    let ctx = ConnectionContext::new(Capabilities::cli());
-    let conv = hub.store.create_conversation(title, None)?;
-    println!(
-        "🤖 WorldBase CLI（会话 {}）— 输入 /quit 退出",
-        &conv.id[..8]
-    );
-
-    let mut events = hub.event_tx.subscribe();
-    loop {
-        print!("> ");
-        use std::io::Write;
-        std::io::stdout().flush()?;
-        let mut line = String::new();
-        if std::io::stdin().read_line(&mut line)? == 0 {
-            break;
-        }
-        let text = line.trim();
-        if text.is_empty() {
-            continue;
-        }
-        if text == "/quit" || text == "/exit" {
-            break;
-        }
-
-        let result = worldbase_core::dispatcher::dispatch(
-            &hub,
-            &ctx,
-            worldbase_protocol::method::CHAT_SEND,
-            serde_json::json!({ "conversationId": conv.id, "text": text }),
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e.message))?;
-        let stream_id = result["streamId"]
-            .as_str()
-            .or_else(|| result["stream_id"].as_str())
-            .unwrap_or_default()
-            .to_string();
-
-        loop {
-            let frame = match events.recv().await {
-                Ok(f) => f,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
-            };
-            if frame.stream_id != stream_id {
-                continue;
-            }
-            print_event(&frame);
-            if matches!(frame.kind, EventKind::Done { .. } | EventKind::Error { .. }) {
-                break;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn print_event(frame: &EventFrame) {
-    match &frame.kind {
-        EventKind::Delta { text } => {
-            print!("{text}");
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-        }
-        EventKind::ToolCall { name, .. } => println!("\n[工具调用] {name}"),
-        EventKind::ToolResult {
-            name,
-            content,
-            is_error,
-            ..
-        } => {
-            let tag = if *is_error { "错误" } else { "完成" };
-            let short: String = content.chars().take(120).collect();
-            println!("[工具{name} {tag}] {short}");
-        }
-        EventKind::PermissionRequest {
-            tool_name,
-            args_summary,
-            ..
-        } => {
-            println!("[权限询问] {tool_name} {args_summary}（CLI 模式按拒绝处理）");
-        }
-        EventKind::AssistantMessage { .. } => println!(),
-        EventKind::Usage {
-            total_cost,
-            total_input_tokens,
-            total_output_tokens,
-            ..
-        } => println!(
-            "[用量] input={total_input_tokens} output={total_output_tokens} cost={total_cost:.6}"
-        ),
-        EventKind::Done { .. } => println!(),
-        EventKind::Error { message } => println!("\n[错误] {message}"),
-        EventKind::Start { model } => println!("[模型] {model}"),
-        EventKind::Notice { text } => println!("[通知] {text}"),
-        EventKind::SubagentUpdate { task, .. } => {
-            let state = match task.status {
-                SubagentStatus::Queued => "排队",
-                SubagentStatus::Completed => "完成",
-                SubagentStatus::Failed => "失败",
-                SubagentStatus::Cancelled => "已停止",
-                _ => return,
-            };
-            println!("[子任务 {} · {state}] {}", task.index + 1, task.description);
-        }
-        _ => {}
-    }
 }
 
 #[cfg(test)]
@@ -442,7 +422,7 @@ mod tests {
             ".",
         ])
         .unwrap();
-        let Commands::Coding(args) = cli.command else {
+        let Some(Commands::Coding(args)) = cli.command else {
             panic!("expected coding command");
         };
         assert_eq!(args.prompt.as_deref(), Some("hello"));
@@ -471,7 +451,7 @@ mod tests {
             "--json",
         ])
         .unwrap();
-        let Commands::Coding(args) = cli.command else {
+        let Some(Commands::Coding(args)) = cli.command else {
             panic!("expected coding command");
         };
         assert_eq!(args.protocol, coding::CodingProtocol::Anthropic);

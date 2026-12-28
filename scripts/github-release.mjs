@@ -33,13 +33,32 @@ function gh (args, input) {
   return execFileSync('gh', args, { encoding: 'utf8', input, stdio: 'pipe' })
 }
 
+// Read the exact ref. GitHub's commits/tags/<name> can return 422 for an
+// annotated tag, and looking up a bare name could match a same-named branch.
+export function checkReleaseTag (tag, expected, run = gh) {
+  if (!/^v\d+\.\d+\.\d+$/.test(tag) || !/^[a-f0-9]{40}$/.test(expected)) {
+    throw new Error('Invalid release tag or commit')
+  }
+  const get = path => JSON.parse(run(['api', `repos/{owner}/{repo}/git/${path}`]))
+  const ref = get(`ref/tags/${tag}`)
+  if (ref.ref !== `refs/tags/${tag}`) throw new Error('Unexpected release ref')
+  let target = ref.object
+  for (let i = 0; i < 5 && target?.type === 'tag'; i++) {
+    if (!/^[a-f0-9]{40}$/.test(target.sha)) throw new Error('Invalid tag object ID')
+    const annotation = get(`tags/${target.sha}`)
+    if (annotation.sha !== target.sha) throw new Error('Unexpected tag object')
+    target = annotation.object
+  }
+  if (target?.type !== 'commit' || target.sha !== expected) throw new Error(`Release tag ${tag} moved or does not resolve to the build commit`)
+  return target.sha
+}
+
 export async function prepareGithubDraft (env, root, run = gh, project) {
   const tag = env.GITHUB_REF_NAME
   const { title, body } = await readReleaseNotes(tag, project)
   const files = await collectInstallers(root)
   const repo = 'repos/{owner}/{repo}'
-  const head = run(['api', `${repo}/commits/tags/${tag}`, '--jq', '.sha']).trim()
-  if (head !== env.GITHUB_SHA) throw new Error(`Release tag ${tag} moved`)
+  const head = checkReleaseTag(tag, env.GITHUB_SHA, run)
 
   const view = () => JSON.parse(run(['release', 'view', tag, '--json', 'databaseId,isDraft,isPrerelease,name,body,tagName']))
   let release
@@ -90,5 +109,10 @@ export async function prepareGithubDraft (env, root, run = gh, project) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await prepareGithubDraft(process.env, resolve('dist-artifacts'))
+  if (process.argv[2] === '--check-tag') {
+    checkReleaseTag(process.env.GITHUB_REF_NAME, process.env.GITHUB_SHA)
+    console.log('Validated release tag against the workflow commit')
+  } else {
+    await prepareGithubDraft(process.env, resolve('dist-artifacts'))
+  }
 }

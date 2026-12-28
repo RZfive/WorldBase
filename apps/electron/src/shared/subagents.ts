@@ -38,6 +38,8 @@ export type LocalSelection = { kind: LocalAgentKind; model?: string }
 export interface TeamTurn {
   mode: SubagentMode
   maxParallel: number
+  /** Managed mode can use an AI roster too. An explicit empty list alone stays internal. */
+  aiSelection?: boolean
   executors: LocalSelection[]
   proposals: boolean
 }

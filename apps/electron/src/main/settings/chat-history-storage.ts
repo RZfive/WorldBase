@@ -55,6 +55,17 @@ function buildConversationIndex (messages: ChatMessage[]): Pick<ConversationList
   return { previewText }
 }
 
+function sharedMessages (a: ChatMessage[], b: ChatMessage[]): number {
+  let count = 0
+  while (count < a.length && count < b.length) {
+    const left = a[count]
+    const right = b[count]
+    if (left.id !== right.id || left.role !== right.role || left.content !== right.content) break
+    count++
+  }
+  return count
+}
+
 
 function measureAttachments (messages: ChatMessage[]): ConversationStorageDetails {
   const details = { messageCount: messages.length, attachmentCount: 0, attachmentBytes: 0 }
@@ -426,6 +437,46 @@ export class ChatHistoryStorage {
     this.writeCatalog()
   }
 
+  // The terminal owns the original Rust transcript. The desktop copy follows
+  // it until the user continues or edits messages here. If both clients add
+  // messages, keep the desktop branch and route subsequent CLI turns to a
+  // stable sibling identified by the first divergent terminal message.
+  importCli (incoming: Conversation): string | undefined {
+    if (!this.summaries) this.list()
+    let id = incoming.id
+    let start = 0
+    while (true) {
+      const file = this.filePath(id)
+      if (!fs.existsSync(file)) {
+        const fresh = { ...incoming, id }
+        this.write(fresh)
+        this.upsertSummary(this.summary(fresh))
+        return id
+      }
+      if (!fs.lstatSync(file).isFile()) throw new Error('Invalid desktop transcript')
+      const current = this.get(id)
+      if (!current || current.id !== id || !Array.isArray(current.messages)) throw new Error('Unreadable desktop transcript')
+      const shared = sharedMessages(incoming.messages, current.messages)
+      if (shared === current.messages.length) {
+        // Retain any desktop-specific settings, annotations and titles.
+        const extended = {
+          ...current,
+          messages: [...current.messages, ...incoming.messages.slice(shared)],
+          title: current.manualTitle ? current.title : incoming.title,
+          updatedAt: incoming.updatedAt > current.updatedAt ? incoming.updatedAt : current.updatedAt
+        }
+        this.write(extended)
+        this.upsertSummary(this.summary(extended))
+        return id
+      }
+      if (shared === incoming.messages.length) return // Already continued on desktop.
+      const next = Math.max(shared, start)
+      if (next >= incoming.messages.length) return
+      id = incoming.id + '_' + incoming.messages[next].id!.slice(4)
+      start = next + 1
+    }
+  }
+
   /**
    * Compare and append inside the serialized history worker. A delayed
    * browser reply must not undo a local edit, undo a delete, or replace
@@ -443,6 +494,27 @@ export class ChatHistoryStorage {
   }
 
   save (conversation: Conversation): ConversationListEntry {
+    // The last desktop write may have been queued *before* the worker
+    // imported a newer CLI turn. Preserve that turn under the same sibling
+    // id we would have chosen if the two writes arrived in reverse order.
+    if (/^cli-[0-9a-f-]{36}(?:_\d+)?$/.test(conversation.id)) {
+      const prior = this.get(conversation.id)
+      if (prior?.messages.length && prior.messages.every(m => /^cli-\d+$/.test(m.id ?? ''))) {
+        const shared = sharedMessages(prior.messages, conversation.messages)
+        const first = prior.messages[shared]
+        if (first && shared < conversation.messages.length) {
+          const id = prior.id.split('_')[0] + '_' + first.id!.slice(4)
+          if (id !== prior.id && !fs.existsSync(this.filePath(id))) {
+            const preserved = { ...prior, id }
+            this.write(preserved)
+            this.upsertSummary(this.summary(preserved))
+          }
+        } else if (first) {
+          // A delayed settings-only save had not seen the new messages.
+          conversation.messages = [...conversation.messages, ...prior.messages.slice(shared)]
+        }
+      }
+    }
     this.applyMetadata(conversation, this.readMetadata(conversation.id))
     conversation.updatedAt = new Date().toISOString()
     const summary = this.summary(conversation)

@@ -260,7 +260,15 @@ enum Query {
     List,
     // Legacy task monitors do not know how to render full disclosures.
     // Only a newer phone that explicitly requests them can receive them.
-    ListWithTeam,
+    ListWithTeam {
+        // This is a display capability only. It never grants task control.
+        #[serde(
+            rename = "teamTurnConsent",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        team_turn_consent: bool,
+    },
     Rooms,
     Room {
         ticket: String,
@@ -448,7 +456,12 @@ impl TaskLink {
             req.body.as_ref().and_then(Value::as_object),
         ) {
             let op = body.get("op").and_then(Value::as_str);
-            if body.len() == 2 && matches!(op, Some("list" | "listWithTeam" | "rooms")) {
+            let with_consent_flag = op == Some("listWithTeam")
+                && body.len() == 3
+                && body.get("teamTurnConsent").is_some_and(Value::is_boolean);
+            if (body.len() == 2 || with_consent_flag)
+                && matches!(op, Some("list" | "listWithTeam" | "rooms"))
+            {
                 let Some(version) = body.get("grantVersion").and_then(Value::as_str) else {
                     return failure(403);
                 };
@@ -619,12 +632,16 @@ impl TaskLink {
                 page.remaining_seconds = g.remaining();
                 ok(json!(page))
             }
-            Query::List | Query::ListWithTeam => {
-                let include_team = share_team && matches!(op, Query::ListWithTeam);
-                let params = if include_team {
-                    json!({"shareTeam":true})
-                } else {
-                    json!({})
+            Query::List | Query::ListWithTeam { .. } => {
+                let (include_team, params) = match op {
+                    Query::ListWithTeam { team_turn_consent } if share_team => {
+                        let mut params = json!({"shareTeam":true});
+                        if team_turn_consent {
+                            params["teamTurnConsent"] = json!(true);
+                        }
+                        (true, params)
+                    }
+                    _ => (false, json!({})),
                 };
                 let Ok(data) = self.host.request(HOST_LIST, params).await else {
                     return failure(503);
@@ -937,7 +954,7 @@ pub async fn request(channel: &dyn PeerChannel, input: &Value) -> Result<Value, 
         .ok_or(invalid)?;
     let op = serde_json::from_value::<Query>(input["request"].clone()).map_err(|_| invalid)?;
     let room_read = matches!(op, Query::Rooms | Query::Room { .. });
-    let list = matches!(op, Query::List | Query::ListWithTeam);
+    let list = matches!(op, Query::List | Query::ListWithTeam { .. });
     let offline = if room_read || list {
         "电脑暂时无法连接，请检查两端的中继。"
     } else {
@@ -1014,7 +1031,7 @@ pub async fn request(channel: &dyn PeerChannel, input: &Value) -> Result<Value, 
             for t in &mut data.tasks {
                 if t.kind == Kind::Team {
                     if !data.share_team
-                        || !matches!(op, Query::ListWithTeam)
+                        || !matches!(op, Query::ListWithTeam { .. })
                         || t.status != Status::Waiting
                         || !valid_review(t.review.as_deref())
                     {
@@ -1225,6 +1242,7 @@ mod tests {
         for invalid in [
             json!({"op":"rooms"}),
             json!({"op":"listWithTeam"}),
+            json!({"op":"listWithTeam","teamTurnConsent":true}),
             json!({"op":"command","action":"run","ticket":ticket}),
             json!({"op":"command","action":"approve","ticket":ticket}),
             json!({"op":"command","action":"steer","ticket":ticket,"text":"test","extra":true}),
@@ -1313,6 +1331,47 @@ mod tests {
         let view = service.answer(capable()).await;
         assert_eq!(view.body["shareTeam"], false);
         assert_eq!(view.body["tasks"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn turn_consent_capability_reaches_host_only_with_a_team_control_grant() {
+        let host = Arc::new(ReviewHost::default());
+        let service = authorized(host.clone());
+        let send = |body| PeerRequest {
+            body: Some(body),
+            ..listing()
+        };
+        let capable = json!({"op":"listWithTeam","teamTurnConsent":true});
+        let legacy = json!({"op":"listWithTeam"});
+        let opted_out = json!({"op":"listWithTeam","teamTurnConsent":false});
+        // The mobile client parses and reserializes Query before sending.
+        for (input, wire) in [
+            (&capable, &capable),
+            (&legacy, &legacy),
+            (&opted_out, &legacy),
+        ] {
+            let query = serde_json::from_value::<Query>(input.clone()).unwrap();
+            assert_eq!(json!(query), *wire);
+        }
+        assert_eq!(service.answer(send(capable.clone())).await.status, 200);
+        util::lock(&service.grant).as_mut().unwrap().share_team = true;
+        for body in [legacy, opted_out, capable.clone()] {
+            assert_eq!(service.answer(send(body)).await.status, 200);
+        }
+        let invalid = json!({"op":"listWithTeam","teamTurnConsent":"true"});
+        assert_eq!(service.answer(send(invalid)).await.status, 400);
+        util::lock(&service.grant).as_mut().unwrap().control = false;
+        assert_eq!(service.answer(send(capable)).await.status, 200);
+        assert_eq!(
+            *util::lock(&host.0),
+            [
+                json!({}),
+                json!({"shareTeam":true}),
+                json!({"shareTeam":true}),
+                json!({"shareTeam":true,"teamTurnConsent":true}),
+                json!({}),
+            ]
+        );
     }
 
     #[derive(Default)]

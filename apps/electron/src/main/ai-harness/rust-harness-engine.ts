@@ -385,7 +385,7 @@ export class RustHarnessEngine implements AIHarness {
         // partial text, but keep these runs out of success logs and memory.
         const incomplete = incompleteResponseMessage(frame.stopReason)
         if (incomplete) {
-          if (options?.teamSession?.root && options.subagents?.mode === 'team' &&
+          if (options?.teamSession?.root && options.teamSession.info.options.mode === 'team' &&
               (frame.stopReason === 'partial' || frame.stopReason === 'blocked')) {
             options.teamSession.finish('partial', textFromContent(assistantContent).trim() || incomplete)
           }

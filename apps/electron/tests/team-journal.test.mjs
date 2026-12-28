@@ -4,7 +4,7 @@ import { effectScope, shallowRef, nextTick } from 'vue'
 import './register-ts-hooks.mjs'
 import { fixture, info, makeTask, options, reviewed, root, taskId } from './team-fixture.mjs'
 import { TeamJournal, publicText } from '../src/main/teams/journal.ts'
-import { runOptions, teamTurn, teamCounts, avatarState, quietWorker, attemptsAt, createTeamProjection, currentAssignments, tasksForRun, reduceTask, requestedDemoCount } from '../src/shared/team.ts'
+import { runOptions, teamTurn, teamCounts, avatarState, quietWorker, attemptsAt, createTeamProjection, currentAssignments, tasksForRun, reduceTask } from '../src/shared/team.ts'
 import { appendSubagentDraft, applySubagentUpdate } from '../src/renderer/components/chat/subagent-progress.ts'
 import { bindTeamSessions, useTeamPage } from '../src/renderer/components/workspace/team-archive.ts'
 import { teamWorkspaceWidth, workspaceWidths } from '../src/renderer/components/workspace/workspace-width.ts'
@@ -101,7 +101,7 @@ test('link directions distinguish return, review, permission, rework, and silenc
 test('team mode is per turn, bounded, never derived from untrusted surfaces or an executor mentioned in text', () => {
   const prefs = { mode: 'auto', maxParallel: 3 }
   const turn = { ...options, maxParallel: 6, executors: [{ kind: 'codex', model: 'gpt-5.4' }, {kind: 'codex'}, { kind: 'unknown' }], proposals: true }
-  for (const text of ['按放羊的方式做', '开启分级协作', '放羊了，修复测试', '/team check the docs']) {
+  for (const text of ['/team check the docs', '  /TEAM 核验']) {
     assert.deepEqual(teamTurn(prefs, undefined, text + ' with codex', true), { ...options, maxParallel: 3, executors: [], proposals: false })
   }
   const continued = appendSubagentDraft('保留这个要求', 'retry', '/team 只核对未完成项')
@@ -117,58 +117,49 @@ test('team mode is per turn, bounded, never derived from untrusted surfaces or a
   assert.throws(() => teamTurn(prefs, { ...turn, executors: [{kind: 'codex', model: '--unsafe'}] }, 'test', true))
 })
 
-test('only a direct invitation preselects local members, with manual overrides, limits and approval intact', () => {
+test('installed candidates never depend on wording, history, counts or mentioned CLI names', () => {
   const prefs = { mode: 'auto', maxParallel: 2, sharedMaxParallel: 5 }
-  const claude = { mode: 'team', maxParallel: 2, executors: [{ kind: 'claude' }], proposals: false }
-  for (const text of ['加入claudecode演示一下', '请让 Claude Code 也参与', '把 Claude-code 加进来', 'Claude Code 也加入',
-    '请用 claude code 并发执行任务', '让 Claude Code 帮我看看', '这次加入 Claude Code 做演示，不要写文件',
-    '演示控制4个claudecode并发的演示', '给我演示一下控制本机的 4 路 Claude Code 并发执行任务',
-    '帮我调用 4 个 Claude Code 并发', '请同时启动四个本地 Claude Code', '调度 ４ 个 Claude Code 并发运行',
-    '运行 4 个 Claude Code，分别执行不同任务', '演示4个claudecode同时工作', '并发执行四个 Claude Code 任务',
-    '演示一下让四个 Claude Code 同时工作', '4个claudecode一起跑', 'Run 4 Claude Code agents in parallel',
-    '加上本机的 Claude Code CLI 一起跑', '/team 请用 Claude_Code 并行处理', 'Invite Claude Code to the team', 'use claude code to check the tests']) {
-    assert.deepEqual(teamTurn(prefs, undefined, text, true), claude, text)
-    assert.equal(teamTurn(prefs, undefined, text, false).executors.length, 0)
-    assert.equal(teamTurn({ ...prefs, mode: 'off' }, undefined, text, true).mode, 'off')
-    for (const mode of ['team', 'off', 'auto']) {
-      const manual = { ...claude, mode, executors: [] }
-      assert.deepEqual(teamTurn(prefs, manual, text, true), manual)
+  const available = ['claude', 'opencode', 'codex', 'claude']
+  const executors = [{ kind: 'claude' }, { kind: 'opencode' }, { kind: 'codex' }]
+  for (const text of ['继续派一下调查', '请帮我看看', '多排几个claudecode不同角度去找一下这次改动有什么风险',
+    '放羊了，修复测试', '不要用 Claude Code', '演示控制4个claudecode并发的演示', '又出现了subagent使用claudecode之类的出错的问题解决一下']) {
+    for (const mode of ['auto', 'parallel', 'team']) {
+      const turn = teamTurn({ ...prefs, mode }, undefined, text, true, available)
+      assert.deepEqual(turn, { mode, maxParallel: 2, executors, proposals: false })
+      assert.equal(runOptions(prefs, turn).sharedMaxParallel, 5)
     }
+    const picker = { mode: 'team', maxParallel: 2, executors: [], proposals: false }
+    assert.deepEqual(teamTurn(prefs, picker, text, true, available), picker)
+    assert.deepEqual(teamTurn(prefs, { ...picker, mode: 'parallel' }, text, true, available).executors, executors)
+    assert.deepEqual(teamTurn(prefs, { ...picker, executors: [{ kind: 'codex' }] }, text, true, available).executors, [{ kind: 'codex' }])
+    assert.deepEqual(teamTurn(prefs, undefined, text, false, available).executors, [])
+    assert.deepEqual(teamTurn({ ...prefs, mode: 'off' }, undefined, text, true, available).executors, [])
+    assert.deepEqual(teamTurn(prefs, { ...picker, mode: 'off' }, text, true, available).executors, [])
   }
-  assert.deepEqual(teamTurn(prefs, undefined, '请加入 Claude Code、Codex 和 OpenCode 一起做', true).executors,
-    [{kind:'claude'}, {kind:'codex'}, {kind:'opencode'}])
-  assert.deepEqual(teamTurn(prefs, undefined, '并发调度 2 个 Codex、两位本机的 OpenCode 和 1 个 Codex', true).executors,
-    [{kind:'codex'}, {kind:'opencode'}])
-  for (const text of ['不要加入claudecode', '请别让 Claude Code 参与', '看看 Claude Code 的文档', '怎么加入claudecode',
-    'Claude Code 没有加入办公室', '加入 Claude Code 的说明', '请解释“加入claudecode演示一下”', '> 加入claudecode演示一下',
-    '请检查以下文字\n加入 Claude Code', 'use Claude Code docs', 'Do not use Claude Code', 'Use codex-tools',
-    'Claude Code 也没有加入办公室', 'Claude Code 也有类似功能', '使用 Claude Code 时为什么没反应',
-    '加入 Claude Code 后遇到问题', '我之前用了 Claude Code', '用 Claude Code 这个词写文案',
-    '不需要加入 Claude Code', 'Use Claude Code as an example', 'Use Claude CodeX',
-    '如何控制4个claudecode并发', '演示控制4个claudecode并发的原理', '演示控制4个claudecode并发的演示还是失败了',
-    '演示控制4个claudecode并发，不要实际执行', '演示一下控制4个 Claude Code，只做说明', '控制 4 个 Claude Code 的并发数',
-    '演示控制4个claudecode并发，不要真的调用', '启动4个Claude Code失败', '运行 Claude Code --version',
-    '“演示控制4个claudecode并发的演示”', '请翻译以下内容\n演示控制4个claudecode并发的演示',
-    '启动 0 个 Claude Code', '演示控制4个claudecoder并发', '给我演示一下控制4个 Claude Code 并发的示例代码',
-    'Use Claude Code?', '加入claudecoder', '/team 介绍 Claude Code', '', '继续']) {
-    assert.deepEqual(teamTurn(prefs, undefined, text, true).executors, [], text)
-  }
+  assert.deepEqual(teamTurn(prefs, undefined, '  ', true, available).executors, [])
+  assert.deepEqual(teamTurn(prefs, undefined, '/team 继续', true, available).executors, executors)
 })
 
-test('only explicit counted local demos constrain the native batch', () => {
-  const demo = '演示控制4个claudecode并发的演示'
-  assert.equal(requestedDemoCount(demo, ['claude']), 4)
-  assert.equal(requestedDemoCount(demo + '\n用自己的能力', ['claude']), 4)
-  assert.equal(requestedDemoCount('请演示一下控制本机的 ４ 路 Claude Code 并发执行任务'), 4)
-  assert.equal(requestedDemoCount('演示一下让四个 Claude Code 同时工作'), 4)
-  assert.equal(requestedDemoCount('演示三十六个 Codex 并行执行'), 36)
-  assert.equal(requestedDemoCount('演示调用 512 个 OpenCode 并发'), 512)
-  for (const kinds of [[], ['codex'], ['claude', 'codex']]) assert.equal(requestedDemoCount(demo, kinds), undefined)
-  for (const text of ['加入claudecode演示一下', '用自己的能力', '调用4个Claude Code审查项目并演示结果',
-    '演示调度4个Claude Code和2个Codex执行', demo + '\n检查这个文件', demo + '，不要执行']) {
-    assert.equal(requestedDemoCount(text), undefined, text)
-  }
-})
+for (const mode of ['auto', 'parallel']) {
+  test(mode + ' exposes a managed run only after the first real local assignment', async t => {
+    const { journal } = await fixture(t)
+    const prefs = { ...options, mode }
+    const session = journal.start({ ...info, options: prefs })
+    const emit = (seq, task) => session.observe({ streamId: root, seq, callId: 'wave', kind: 'subagent_update', task })
+    if (mode === 'auto') emit(1, { ...makeTask(1), assignment: undefined })
+    assert.deepEqual(journal.live(), [])
+    assert.deepEqual(journal.inbox(), [])
+    emit(2, makeTask(2, root, 'claude'))
+    assert.equal(journal.live()[0].rootId, root)
+    assert.equal(journal.inbox()[0].rootId, root)
+    assert.equal(session.info.options.mode, 'team')
+    assert.equal(prefs.mode, mode)
+    assert.equal(session.signal.aborted, false)
+    session.finish('completed')
+    assert.equal(session.signal.aborted, true)
+    assert.equal(journal.list(info.conversationId, info.senderId)[0].mode, 'team')
+  })
+}
 
 test('connection ownership, private data, ordering, exact tool receipts, immutable historical replay and deletion', async t => {
   const { journal, send, session } = await fixture(t)

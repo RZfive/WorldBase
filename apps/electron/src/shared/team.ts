@@ -4,104 +4,32 @@ import {
 } from './subagents.js'
 import type { LocalAgentKind } from './local-agent-types.js'
 
-// A demo can be continued only from the immediately preceding, unsent
-// assignment. This is deliberately narrower than ordinary conversation repair.
-const nativeCorrection = /^(?:请|直接|就)?用(?:你|你们|WorldBase)?自己(?:的)?(?:原生|内置)?能力(?:来|再)?(?:执行|演示|做|跑)?(?:一次|一下)?[。！!]?$/iu
-
-export function demoIntent (draft: string, pending?: string): string {
-  return pending && nativeCorrection.test(draft.trim()) ? pending + '\n' + draft.trim() : draft
+export function aiChoosesWorkers (turn?: TeamTurn): boolean {
+  return !turn || turn.mode === 'auto' || turn.mode === 'parallel' ||
+    (turn.mode === 'team' && turn.aiSelection === true && turn.executors?.length === 0)
 }
 
-function workerNumber (raw: string): number | undefined {
-  const value = raw.normalize('NFKC').replace(/两/g, '二')
-  if (/^\d+$/u.test(value)) return Number(value)
-  const digits = '零一二三四五六七八九'
-  const n = /^([一二三四五六七八九]百)?零?([一二三四五六七八九]?十)?([一二三四五六七八九])?$/u.exec(value)
-  if (!n) return
-  return (n[1] ? digits.indexOf(n[1][0]) * 100 : 0) +
-    (n[2] ? (n[2] === '十' ? 1 : digits.indexOf(n[2][0])) * 10 : 0) +
-    (n[3] ? digits.indexOf(n[3]) : 0)
-}
-
-/** A direct invitation in the fresh composer draft can preselect a worker.
- * This is one turn only. Package authorization uses the host's current mode.
- * Match a command at the start, not names in prose, examples or logs. */
-function invitation (draft: string): { kinds: LocalAgentKind[]; demoCount?: number } | undefined {
-  const [command, correction, ...more] = draft.trim().replace(/^\/team\s+/iu, '').trimStart().split(/\r?\n/u)
-  if (!command || /[?？]|(?:为什么|如何|怎么|能否|不需要|不用|无需|不让|禁止|取消|停止|避免|关闭)|\b(?:never|without|don['’]t|not)\b/iu.test(command)) return
-  if (/(?:不要?|(?<!分)别)\s*(?:再|真[正的]?|实际)?\s*(?:使用|用|让|加|调|派|启|开|控制|拉起|执行|运行|参与)|(?:只|仅)(?:需|要|做)?(?:说明|讲解|解释|模拟)/u.test(command)) return
-  const start = command.replace(/^(?:(?:请|帮我|给我|麻烦|也|再|同时|这次|这轮|本轮|直接|试着|一起|并行|并发|演示(?:一?下)?)\s*)+/u, '')
-  const verb = /^(?:加入|加上|叫上|带上|拉上|邀请|派给|交给|调用|调度|控制|指挥|启动|运行|执行|拉起|派出|启用|使用|用|让|请|把|(?:please\s+)?(?:add|invite|include|use|ask|run|launch|spawn|start|assign\s+to|delegate\s+to|bring\s+in)\s+)\s*/iu.exec(start)
-  let rest = start.slice(verb?.[0].length ?? 0)
-  // Count belongs to the assignment request. Enable each kind once, without
-  // interpreting a requested number of workers as a new concurrency limit.
-  const local = /^(?:本地|本机)的?\s*/u
-  const count = /^([1-9１-９][\d０-９]*|[一二两三四五六七八九十百千][零一二两三四五六七八九十百千]*)\s*(?:[个路位名台]\s*)?/u
-  const kinds = new Set<LocalAgentKind>()
-  let quantity: number | undefined
-  let mentions = 0
-  while (rest) {
-    const target = rest.replace(local, '')
-    const requested = count.exec(target)
-    const candidate = target.slice(requested?.[0].length ?? 0).replace(local, '')
-    const name = /^@?(claude[ _-]*code|claude(?![ _-]*code)|codex|open[ _-]*code)(?:[ _-]*cli)?(?![a-z0-9_.\/-])\s*/iu.exec(candidate)
-    if (!name) break
-    mentions++
-    quantity = requested && workerNumber(requested[1]) || undefined
-    const kind = name[1].toLowerCase().replace(/[ _-]/g, '')
-    kinds.add(kind === 'claudecode' || kind === 'claude' ? 'claude' : kind === 'codex' ? 'codex' : 'opencode')
-    rest = candidate.slice(name[0].length)
-    const separator = /^(?:、|，|,|和|与|及|还有|以及|\+|&|and\b)\s*/iu.exec(rest)
-    if (!separator) break
-    rest = rest.slice(separator[0].length)
-  }
-  // A name followed by an explanation or a problem report is not an invitation.
-  const action = rest.replace(/^(?:(?:也|都|一并|一起|同时|来|给我|帮我)\s*)+/u, '')
-  const context = action.replace(/^(?:并发|并行)(?:执行|运行)?(?:的?演示)?\s*/u, '')
-  if (!kinds.size || /^(?:还是|仍然|依然|又)?(?:没有|没能|失败|报错|出错|无法|不)/u.test(context)) return
-  if (/^(?:的|时|后|之前|之后|这个词|这个名字|为例|作为例|文档|教程|配置|说明|是|支持|插件|选项|按钮|功能|接入|命令|安装|登录|版本|参数|--|API\b|SDK\b|docs?\b|as (?:an? )?example\b)/iu.test(context)) return
-  if ((!verb || verb[0].trim() === '把') && !/^(?:拉进|加进|加到|加入|参与|协作|工作|运行|执行|负责|并行|并发|跑|演示|做|处理|检查|看看|审查|复核|验证|分析|完成|写|修复|测试|实现)/u.test(action)) return
-  // Only a standalone, explicitly numbered demonstration has an exact roster.
-  // A real task ("演示控制4个 Claude Code 审查项目") keeps the general planner.
-  const demo = mentions === 1 && quantity && quantity <= 65535 && !more.length &&
-    (correction === undefined || nativeCorrection.test(correction)) &&
-    /演示|展示|demo\b/iu.test(command) &&
-    /^(?:并行|并发|同时|执行|运行|工作|任务|的|演示|展示|做|跑|一下|一次|协作|[。！!\s])*$/u.test(action)
-  return { kinds: [...kinds], demoCount: demo ? quantity : undefined }
-}
-
-export function requestedLocalExecutors (draft: string): LocalAgentKind[] {
-  return invitation(draft)?.kinds ?? []
-}
-
-export function requestedDemoCount (draft: string, selected?: LocalAgentKind[]): number | undefined {
-  const request = invitation(draft)
-  if (selected && (selected.length !== 1 || request?.kinds[0] !== selected[0])) return
-  return request?.demoCount
-}
-
-/** Only a fresh, ordinary user turn can request a local package. A manual
- * selection (including an explicit deselection) always wins over the draft. */
+/** The picker can explicitly constrain a team. Otherwise supply installed
+ * candidates to the planner, without interpreting names, counts or intent. */
 export function teamTurn (
-  settings: SubagentOptions, input: TeamTurn | undefined, originalDraft: string, ordinary: boolean
+  settings: SubagentOptions, input: TeamTurn | undefined, originalDraft: string, ordinary: boolean,
+  available: readonly LocalAgentKind[] = []
 ): TeamTurn {
   const defaults = normalizeSubagentOptions(settings)
   const base: TeamTurn = { mode: defaults.mode, maxParallel: defaults.maxParallel, proposals: false, executors: [] }
   if (!ordinary || defaults.mode === 'off') {
     return { ...base, mode: defaults.mode === 'team' ? 'auto' : defaults.mode }
   }
-  if (!input) {
-    const requested = requestedLocalExecutors(originalDraft)
-    if (requested.length) return { ...base, mode: 'team', executors: requested.map(kind => ({ kind })) }
-    if (!/(?:不要?|无需|别|避免|禁止|取消|停止|关闭)(?:再|按|使用|开启|用|启用|以|进入|采用|走|进行|执行|的|这种|方式|做|来|模式|\s){0,6}(?:放羊|分级协作)/u.test(originalDraft) &&
-      /按放羊|放羊了|开启分级协作|用分级协作|^放羊[，,。！!：:\s]|^\/team(?:\s|$)/iu.test(originalDraft.trim())) {
-      base.mode = 'team'
-    }
-    return base
-  }
-  const options = normalizeSubagentOptions(input)
+  const options = input ? normalizeSubagentOptions(input) : defaults
   const turn = { ...base, mode: options.mode, maxParallel: Math.min(defaults.maxParallel, options.maxParallel) }
-  if (turn.mode !== 'team' || !Array.isArray(input.executors)) return turn
+  // /team is a mode switch. It neither names a worker nor authorizes execution.
+  if (!input && /^\/team(?:\s|$)/iu.test(originalDraft.trimStart())) turn.mode = 'team'
+  if (turn.mode === 'off') return turn
+  if (!input || aiChoosesWorkers(input)) {
+    if (originalDraft.trim()) turn.executors = [...new Set(available)].map(kind => ({ kind }))
+    return turn
+  }
+  if (!Array.isArray(input.executors)) return turn
   for (const worker of input.executors) {
     if (!worker || !['codex', 'claude', 'opencode'].includes(worker.kind) ||
         turn.executors.some(entry => entry.kind === worker.kind)) continue

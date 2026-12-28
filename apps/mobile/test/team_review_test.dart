@@ -30,7 +30,12 @@ class _Phone extends OnlineGroupsController {
       offered = false;
       return {'ok': true};
     }
-    if (request['op'] == 'listWithTeam') negotiated++;
+    if (request['op'] == 'listWithTeam') {
+      expect(request['teamTurnConsent'], isTrue);
+      negotiated++;
+    } else {
+      expect(request, {'op': 'list'});
+    }
     return {
       'control': true,
       'shareTeam': share,
@@ -39,11 +44,11 @@ class _Phone extends OnlineGroupsController {
         if (offered)
           {
             'kind': 'team',
-            'title': '允许交给 Codex 吗？',
+            'title': '允许 AI 在本轮使用 Codex 吗？',
             'status': 'waiting',
             'ticket': 'single-use',
             'actions': ['deny', 'approve'],
-            'review': '只读检查\nexample.md · 64 B\n核对重启后仅投递一次',
+            'review': '当前派工示例\n只读检查\nexample.md · 64 B\n核对重启后仅投递一次',
           },
       ],
     };
@@ -66,8 +71,11 @@ Future<void> _mount(WidgetTester tester, _Phone host) async {
 }
 
 Future<void> _open(WidgetTester tester) async {
-  await tester.tap(find.text('允许交给 Codex 吗？'));
+  await tester.tap(find.text('允许 AI 在本轮使用 Codex 吗？'));
   await tester.pumpAndSettle();
+  expect(find.text('蜂群派工授权'), findsOneWidget);
+  expect(find.textContaining('一次确认覆盖本轮派工和返工，下轮不沿用'), findsOneWidget);
+  expect(find.textContaining('采用草稿或追问原会话需另行确认'), findsOneWidget);
   expect(find.textContaining('example.md'), findsOneWidget);
 }
 
@@ -76,7 +84,7 @@ void main() {
     final host = _Phone()..share = false;
     await _mount(tester, host);
     expect(host.negotiated, 0);
-    expect(find.textContaining('蜂群授权'), findsNothing);
+    expect(find.textContaining('蜂群派工授权'), findsNothing);
     expect(find.textContaining('Codex'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -93,11 +101,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(host.commands, isEmpty);
       await _open(tester);
-      await tester.tap(find.text(action == 'approve' ? '仅允许本次发送' : '拒绝本次发送'));
+      await tester.tap(find.text(action == 'approve' ? '允许本轮派工' : '拒绝本轮派工'));
       await tester.pumpAndSettle();
       expect(host.commands, [
         {'op': 'command', 'action': action, 'ticket': 'single-use'},
       ]);
+      expect(host.negotiated, 2, reason: 'refresh keeps turn consent enabled');
+      expect(
+        find.text(action == 'approve' ? '已允许本轮派工和返工。' : '已拒绝本轮派工。'),
+        findsOneWidget,
+      );
       expect(find.textContaining('Codex'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });
@@ -107,7 +120,7 @@ void main() {
     final host = _Phone()..fail = true;
     await _mount(tester, host);
     await _open(tester);
-    await tester.tap(find.text('仅允许本次发送'));
+    await tester.tap(find.text('允许本轮派工'));
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 10));
     expect(host.commands, hasLength(1));

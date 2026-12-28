@@ -622,14 +622,11 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   })
 
   const nextTeamTurn = ref<import('../../../../shared/subagents.js').TeamTurn>()
-  const pendingDemo = ref<{ conversationId: string; draft: string }>()
   watch([currentConversationId, selectedGroupId, selectedAgentId, selectedChannelBindingId], () => {
     nextTeamTurn.value = undefined
-    pendingDemo.value = undefined
   }, { flush: 'sync' })
   const senderOptions: ChatMessageSenderOptions = {
     nextTeamTurn,
-    pendingDemo,
     t,
     isWorkspaceVisible: bindings.isWorkspaceVisible,
     getActivePageContext: () => props.activePageContext,
@@ -835,7 +832,6 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   return {
     teamArchive,
     nextTeamTurn,
-    pendingDemo,
     activeStreamSessionId,
     activeGroupSessionId,
     activeProviderId,

@@ -72,7 +72,6 @@ function createStreamFixture (context, groupId = 'room', surfaces = {}) {
   const options = {
     t: key => key,
     nextTeamTurn: ref(),
-    pendingDemo: ref(),
     mainThread: surfaces.sideChat ? ref([]) : undefined,
     isWorkspaceVisible: () => surfaces.visible !== false && workspaceStore.visible.value,
     getActivePageContext: () => surfaces.page ?? null,
@@ -408,16 +407,21 @@ test('approval intent excludes references, attachment contents and replayed mess
   await replay.finished
 })
 
-const demoRequest = '演示控制4个claudecode并发的演示'
-const nativeFollowup = '用自己的能力'
-
-for (const outcome of ['stopped', 'error']) {
-  test(`a native follow-up recovers the Claude Code demo only in approval intent (${outcome})`, async context => {
+for (const [outcome, original, followup] of [
+  ['failed dispatch', '多排几个claudecode不同角度去找一下这次改动有什么风险', '继续派一下调查'],
+  ['stopped', '演示控制4个claudecode并发的演示', '用自己的能力'],
+  ['error', '派几个 Codex 和 OpenCode 并行检查', '继续']
+]) {
+  test(`the composer sends only fresh intent and leaves executor selection to the model after ${outcome}`, async context => {
     const chat = createStreamFixture(context, '')
-    chat.currentAuthMode.value = 'auto'
-    const first = await chat.sendDraft(demoRequest)
-    assert.equal(first.options[17], demoRequest)
-    if (outcome === 'stopped') {
+    const first = await chat.sendDraft(original)
+    assert.equal(first.options[17], original)
+    assert.equal(first.options[20], undefined)
+    if (outcome === 'failed dispatch') {
+      first.emit({ type: 'tool_start', name: 'spawn_subagents', callId: 'batch' })
+      first.emit({ type: 'tool_end', name: 'spawn_subagents', callId: 'batch', error: 'Local executor unavailable.' })
+      first.emit({ type: 'done', message: { role: 'assistant', content: 'No workers started.' } })
+    } else if (outcome === 'stopped') {
       first.emit({ type: 'token', content: '查询本机状态' })
       await chat.sender.stopCurrentStream()
     } else {
@@ -427,50 +431,30 @@ for (const outcome of ['stopped', 'error']) {
     await first.finished
 
     chat.currentAuthMode.value = 'review'
-    const next = await chat.sendDraft(nativeFollowup)
+    const next = await chat.sendDraft(followup)
     assert.equal(next.options[4], 'review')
-    assert.equal(next.options[17], `${demoRequest}\n${nativeFollowup}`)
-    assert.deepEqual(next.outgoing.at(-1), { role: 'user', content: nativeFollowup })
+    assert.equal(next.options[17], followup)
+    assert.equal(next.options[20], undefined)
+    assert.deepEqual(next.outgoing.at(-1), { role: 'user', content: followup })
     next.emit({ type: 'done', message: { role: 'assistant', content: 'OK' } })
     next.resolve()
     await next.finished
-    assert.deepEqual(chat.saves.at(-1).filter(m => m.role === 'user').map(m => m.content), [demoRequest, nativeFollowup])
+    assert.deepEqual(chat.saves.at(-1).filter(m => m.role === 'user').map(m => m.content), [original, followup])
   })
 }
 
-for (const reason of ['already dispatched', 'generic continuation', 'deselected at start', 'deselected on follow-up', 'retry', 'different conversation']) {
-  test(`a stopped Claude Code demo cannot supply approval intent (${reason})`, async context => {
-    const chat = createStreamFixture(context, '')
-    const deselection = { mode: 'auto', maxParallel: 4, proposals: false, executors: [] }
-    if (reason === 'deselected at start') chat.options.nextTeamTurn.value = deselection
-    const first = await chat.sendDraft(demoRequest)
-    if (reason === 'already dispatched') {
-      first.emit({ type: 'tool_start', name: 'spawn_subagents', callId: 'batch' })
-      first.emit(childFrame('batch', 'worker', 1, 'running'))
-    }
-    first.emit({ type: 'stopped' })
-    first.resolve()
-    await first.finished
-
-    if (reason === 'different conversation') {
-      chat.currentConversationId.value = 'other'
-      chat.messages.value = []
-    } else if (reason === 'deselected on follow-up') {
-      chat.options.nextTeamTurn.value = deselection
-    } else if (reason === 'generic continuation' || reason === 'retry') {
-      const intervening = reason === 'retry' ? await chat.retry() : await chat.sendDraft('继续')
-      assert.equal(intervening.options[17], reason === 'retry' ? '' : '继续')
-      intervening.emit({ type: 'stopped' })
-      intervening.resolve()
-      await intervening.finished
-    }
-    const next = await chat.sendDraft(nativeFollowup)
-    assert.equal(next.options[17], nativeFollowup)
-    assert.deepEqual(next.options[20]?.executors ?? [], [])
-    next.resolve()
-    await next.finished
-  })
-}
+test('a manual empty roster reaches the host even when the draft names a local worker', async context => {
+  const chat = createStreamFixture(context, '')
+  const selection = { mode: 'team', maxParallel: 2, executors: [], proposals: false }
+  chat.options.nextTeamTurn.value = selection
+  const draft = '让子代理使用 Claude Code 审查项目'
+  const stream = await chat.sendDraft(draft)
+  assert.equal(stream.options[17], draft)
+  assert.deepEqual(stream.options[20], selection)
+  assert.equal(chat.options.nextTeamTurn.value, undefined)
+  stream.resolve()
+  await stream.finished
+})
 
 test('a direct chat sends its mode independently from fixed effort, and groups inherit member settings', async context => {
   const direct = createStreamFixture(context, '')

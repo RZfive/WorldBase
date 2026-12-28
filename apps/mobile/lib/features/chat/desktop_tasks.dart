@@ -244,6 +244,8 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
       // First negotiate with the ordinary task list. Older desktops never
       // advertise the optional review scope and only receive 'list'.
       final team = !_picker && _team;
+      // The phone can disclose a whole turn's scope before the user decides.
+      const teamQuery = {'op': 'listWithTeam', 'teamTurnConsent': true};
       var data = _picker
           ? groupMap(await _service.call('taskDevices'))
           : await _request(
@@ -253,13 +255,9 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
                       'ticket': widget.roomTicket,
                       'before': ?_pages.last,
                     }
-                  : {
-                      'op': widget.rooms
-                          ? 'rooms'
-                          : team
-                          ? 'listWithTeam'
-                          : 'list',
-                    },
+                  : team
+                  ? teamQuery
+                  : {'op': widget.rooms ? 'rooms' : 'list'},
             );
       if (!mounted || generation != _generation) return;
       if (!_picker &&
@@ -269,7 +267,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
           (widget.target?.control ?? true) &&
           data['shareTeam'] == true &&
           data['control'] == true) {
-        data = await _request({'op': 'listWithTeam'});
+        data = await _request(teamQuery);
         if (!mounted || generation != _generation) return;
       }
       _expiry?.cancel();
@@ -393,8 +391,8 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
       }
       await _refresh(
         notice: switch (request['action']) {
-          'approve' => '电脑已收到本次授权。',
-          'deny' => '已拒绝本次发送。',
+          'approve' => '已允许本轮派工和返工。',
+          'deny' => '已拒绝本轮派工。',
           _ => '电脑已接收操作。',
         },
       );
@@ -482,7 +480,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
     'group': ('群组任务', CupertinoIcons.person_2_fill),
     'schedule': ('定时任务', CupertinoIcons.calendar),
     'bot': ('Bot', CupertinoIcons.bolt),
-    'team': ('蜂群授权', CupertinoIcons.shield_lefthalf_fill),
+    'team': ('蜂群派工授权', CupertinoIcons.shield_lefthalf_fill),
     'studio': ('绘图', CupertinoIcons.photo),
     'video': ('视频', CupertinoIcons.video_camera),
     'project': ('项目', CupertinoIcons.square_grid_2x2),
@@ -512,10 +510,14 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
       builder: (ctx) {
         _reviewContext = ctx;
         return CupertinoAlertDialog(
-          title: const Text('蜂群材料授权'),
+          title: const Text('蜂群派工授权'),
           content: Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text('$_contextLabel$review', textAlign: TextAlign.left),
+            child: Text(
+              '$_contextLabel一次确认覆盖本轮派工和返工，下轮不沿用。'
+              '采用草稿或追问原会话需另行确认。\n\n$review',
+              textAlign: TextAlign.left,
+            ),
           ),
           actions: [
             CupertinoDialogAction(
@@ -525,13 +527,13 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
             if (actions.contains('deny'))
               CupertinoDialogAction(
                 onPressed: () => Navigator.pop(ctx, 'deny'),
-                child: const Text('拒绝本次发送'),
+                child: const Text('拒绝本轮派工'),
               ),
             if (actions.contains('approve'))
               CupertinoDialogAction(
                 isDestructiveAction: true,
                 onPressed: () => Navigator.pop(ctx, 'approve'),
-                child: const Text('仅允许本次发送'),
+                child: const Text('允许本轮派工'),
               ),
           ],
         );
@@ -907,7 +909,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
                     },
                     title: row['title'],
                     subtitle: team
-                        ? '蜂群授权 · 待你确认'
+                        ? '${kind.$1} · 待你确认'
                         : '${kind.$1} · ${_statuses[row['status']] ?? '状态未知'}',
                     onTap: actions.isEmpty
                         ? null

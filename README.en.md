@@ -253,18 +253,32 @@ pnpm run electron:install
 pnpm run electron:dev
 ```
 
-<details>
-<summary><strong>Rust CLI and environment variables</strong></summary>
+### Terminal CLI
 
-Run from the repository root. Omit the message for an interactive session.
+In **Settings → General → CLI**, select **Install WorldBase CLI** and open a new terminal. The desktop app updates the CLI it installs. Both clients share local accounts, desktop model settings and conversations by default. For a standalone installation, run the following from the repository root and add `~/.cargo/bin` to your `PATH`.
 
 ```bash
-pnpm run harness:cli chat "Walk me through the structure of this repository"
+cargo install --locked --path harness-rs/crates/cli
+worldbase status
+worldbase models
+worldbase
 ```
 
-The CLI uses the saved provider configuration first. Otherwise it checks `ANTHROPIC_API_KEY`, then `OPENAI_API_KEY`, and falls back to mock replies for development. Set `WORLDBASE_MODEL` to select a model and `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` to override the endpoint.
+Run `worldbase` to open the full-screen TUI. **No WorldBase login is required.** Type `/` to search commands in English or Chinese, or `/next` for suggestions based on your session. Use `/provider add` to add a provider and `/m` to switch models. Use `worldbase --no-tui` for inline mode.
 
-</details>
+Use `worldbase models init ./providers.json` to create a configuration template. Edit the model and endpoint, then run `worldbase tui --config ./providers.json`. You can supply credentials via environment variables or use a keyless OpenAI Chat server on loopback.
+
+Without an external file, the CLI picks up existing desktop providers. You can also enter a key at the hidden prompt with `worldbase models add work --model MODEL`, or set `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`. Test replies require an explicit `--provider mock`.
+
+Use `worldbase login` to open the local browser. SSH and headless sessions automatically display a one-time link. You can also use `worldbase login --headless` anywhere. Verify the safety code and approve on your phone or another computer. Sign-in completes automatically in the original terminal. Configure model credentials separately.
+
+```bash
+worldbase --plan "Explore the repository and propose a plan"
+worldbase resume --last
+( echo "Review these changes" && git diff ) | worldbase exec --json -
+```
+
+Type `/` to browse commands. Tab completes `@paths` while editing and adds instructions during a run. Press Esc to interrupt. See the [terminal guide (Chinese)](docs/guides/cli.md) for desktop integration, permissions, session branches and JSON events.
 
 ### iOS
 

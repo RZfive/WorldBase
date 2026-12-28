@@ -22,7 +22,10 @@ async function fixture (context) {
   await mkdir(path.dirname(customBuild), { recursive: true })
   await writeFile(bundled, 'previous executable')
   await writeFile(customBuild, 'rebuilt executable')
-  return { repoRoot, electronDir, bundled, customBuild }
+  const cli = process.platform === 'win32' ? 'worldbase.exe' : 'worldbase'
+  const cliBuild = path.join(path.dirname(customBuild), cli)
+  await writeFile(cliBuild, 'rebuilt CLI')
+  return { repoRoot, electronDir, bundled, customBuild, cliBuild, cliBundled: path.join(outputDir, cli) }
 }
 
 test('missing build outputs identify only affected Cargo packages', () => {
@@ -44,13 +47,26 @@ test('the harness build repairs generated outputs once and copies the Cargo-repo
         assert.equal(await readFile(options.bundled, 'utf8'), 'previous executable')
         return {}
       }
-      return { executable: options.customBuild }
+      return { 'worldbase-app-server': options.customBuild, worldbase: options.cliBuild }
     }
   })
   assert.equal(calls.length, 3)
   assert.deepEqual(calls[1], ['clean', '--manifest-path', path.join(options.repoRoot, 'harness-rs', 'Cargo.toml'), '--release', '-p', 'libsqlite3-sys', '-p', 'tree-sitter'])
   assert.deepEqual(calls[2], calls[0])
+  assert.ok(calls[0].includes('worldbase-cli'))
   assert.equal(await readFile(options.bundled, 'utf8'), 'rebuilt executable')
+  assert.equal(await readFile(options.cliBundled, 'utf8'), 'rebuilt CLI')
+})
+
+test('incomplete CLI artifacts never replace an existing bundled server', async context => {
+  const options = await fixture(context)
+  for (const worldbase of [undefined, options.cliBuild + '.missing']) {
+    await assert.rejects(buildHarness({
+      ...options,
+      runCargo: async () => ({ 'worldbase-app-server': options.customBuild, worldbase })
+    }), /did not report a worldbase executable|ENOENT/)
+    assert.equal(await readFile(options.bundled, 'utf8'), 'previous executable')
+  }
 })
 
 test('source failures preserve the bundled harness and are not retried', async context => {
