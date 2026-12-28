@@ -1,0 +1,224 @@
+name: Recover CLI 2.1.0 from verified release jobs
+on:
+  push:
+    branches: [ci/cli-resume-2.1.0]
+permissions:
+  actions: write
+  checks: read
+  contents: write
+
+# Serialize recovery attempts. Only an unassigned retry of this specific tag can be superseded.
+concurrency:
+  group: verify-cli-resume-210
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    if: github.repository == 'RZfive/WorldBase' && github.ref == 'refs/heads/ci/cli-resume-2.1.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check tagged trees, source runs, artifacts and release digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: RZfive/WorldBase
+        shell: python
+        run: |
+          import hashlib, io, json, os, pathlib, re, stat, subprocess, tarfile, zipfile
+
+          repo = os.environ["GH_REPO"]
+          tag = "cli-v2.1.0"
+          cli = (52255910706, tag, "88b0a9d3098e9033d8d08baf994d2ecc08db6e47", "cli-release")
+          desktop = (52255726471, "v2.1.0", "23dabba3b84b02187c097fdb19517e2ef4187138", "release")
+          rust_tree = "f0f59797e164a7bbab7a1c3694724350c469c776"
+          mac_job = "build (macos-15, darwin-arm64, aarch64-apple-darwin)"
+          out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "cli-recovery"
+          out.mkdir()
+          os.chdir(out)
+
+          import sys, traceback
+          def report(t, error, trace):
+              line = traceback.extract_tb(trace)[-1]
+              print(f"::error::Verification stopped at line {line.lineno}: {t.__name__}")
+              sys.__excepthook__(t, error, trace)
+          sys.excepthook = report
+
+          def check(ok, message):
+              if not ok:
+                  print("::error::" + str(message).splitlines()[0][:190])
+                  raise SystemExit(message)
+
+          def gh(*args):
+              return subprocess.check_output(["gh", *args])
+
+          def api(path, *args):
+              return json.loads(gh("api", f"repos/{repo}/{path}", *args))
+
+          def sha(data):
+              return "sha256:" + hashlib.sha256(data).hexdigest()
+
+          def check_run(source):
+              rid, ref, commit, workflow = source
+              obj = api(f"git/ref/tags/{ref}")["object"]
+              check(obj["type"] == "commit" and obj["sha"] == commit, f"Unexpected tag {ref}")
+              run = api(f"actions/runs/{rid}")
+              check(run["id"] == rid and run["event"] == "push" and run["head_sha"] == commit and
+                    run["head_branch"] == ref and run["path"] == f".github/workflows/{workflow}.yml" and
+                    run["repository"]["full_name"] == run["head_repository"]["full_name"] == repo,
+                    f"Unexpected source run {rid}")
+              if source == cli:
+                  if run["status"] not in ("queued", "completed") or run["conclusion"] == "success":
+                      print("Original CLI run active or already successful. Nothing to recover.")
+                      raise SystemExit(0)
+                  check(run["run_attempt"] in (2, 3) and run["conclusion"] in (None,"failure","cancelled"), "Unexpected CLI retry")
+              return run["run_attempt"]
+
+          def jobs_for(source):
+              attempt = check_run(source)
+              tree = api(f"git/commits/{source[2]}")["tree"]["sha"]
+              root = api(f"git/trees/{tree}")
+              check(not root["truncated"] and any(entry["path"] == "harness-rs" and
+                    entry["type"] == "tree" and entry["sha"] == rust_tree for entry in root["tree"]),
+                    "Tagged Rust tree differs")
+              data = api(f"actions/runs/{source[0]}/jobs?filter=all&per_page=100")
+              check(data["total_count"] == len(data["jobs"]), "Incomplete jobs list")
+              jobs = {job["name"]: job for job in sorted(data["jobs"], key=lambda j: j["run_attempt"])}
+              if source == cli:
+                  mac = jobs[mac_job]
+                  check(mac["run_attempt"] == attempt and mac["conclusion"] in (None, "cancelled", "failure")
+                        and not mac.get("runner_id") and not mac.get("runner_name") and mac["steps"] == [],
+                        "No isolated macOS allocation failure")
+                  initial = next(job for job in data["jobs"] if job["name"] == mac_job and job["run_attempt"] == 1)
+                  check(initial["id"] == 161597827627 and initial["conclusion"] == "cancelled", "Original job changed")
+                  cid = initial["check_run_url"].split("/")[-1]
+                  notes = api(f"check-runs/{cid}/annotations")
+                  check(any(n["annotation_level"] == "failure" and
+                            "not acquired by runner of type hosted" in n["message"].lower() for n in notes),
+                        "No hosted runner allocation error")
+              return attempt, jobs
+
+          attempt, builds = jobs_for(cli)
+          _, desktop_builds = jobs_for(desktop)
+
+          def artifact(source, job, name, filename):
+              rid = source[0]
+              check(job["run_id"] == rid and job["head_sha"] == source[2] and
+                    job["status"] == "completed" and job["conclusion"] == "success",
+                    f"Required job failed or still running: {job['name']}")
+              records = api(f"actions/runs/{rid}/artifacts?per_page=100&name={name}")
+              check(records["total_count"] == 1 and len(records["artifacts"]) == 1, f"Missing or ambiguous {name}")
+              item = records["artifacts"][0]
+              # Run-scoped listings may omit the nested workflow_run object.
+              origin = item.get("workflow_run")
+              if origin:
+                  check(origin["id"] == rid and origin["head_sha"] == source[2], "Wrong run metadata")
+              check(item["name"] == name and not item["expired"] and 0 < item["size_in_bytes"] <= 150_000_000,
+                    f"Wrong artifact provenance: {name}")
+              archive = gh("api", f"repos/{repo}/actions/artifacts/{item['id']}/zip")
+              check(sha(archive) == item["digest"], f"Invalid artifact digest: {name}")
+              with zipfile.ZipFile(io.BytesIO(archive)) as z:
+                  check(z.namelist() == [filename], f"Unexpected files: {name}")
+                  info = z.getinfo(filename)
+                  check(0 < info.file_size <= 150_000_000 and not stat.S_ISLNK(info.external_attr >> 16),
+                        "Invalid archive member")
+                  return z.read(info)
+
+          mac = "worldbase-cli-darwin-arm64.tar.gz"
+          linux = "worldbase-cli-linux-x64.tar.gz"
+          win = "worldbase-cli-win32-x64.exe"
+          raw_mac = artifact(desktop, desktop_builds["build / build-mac-arm"], "worldbase-cli-darwin-arm64", mac)
+          raw_linux = artifact(cli, builds["build (ubuntu-22.04, linux-x64, x86_64-unknown-linux-gnu)"],
+                               "cli-release-linux-x64", linux)
+          raw_win = artifact(cli, builds["build (windows-latest, win32-x64, x86_64-pc-windows-msvc)"],
+                             "cli-release-win32-x64", win)
+
+          # Read the exact executable bytes only. Do not extract archive paths or execute artifacts.
+          def executable(data, apple=False):
+              with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+                  members = tar.getmembers()
+                  names = [m.name for m in members]
+                  allowed = ["worldbase"] + (["._worldbase"] if apple else [])
+                  check(names.count("worldbase") == 1 and all(m.name in allowed and m.isfile() and
+                        0 < m.size <= 150_000_000 for m in members), "Unexpected tar members")
+                  return tar.extractfile("worldbase").read()
+
+          def verify_format(data, pattern):
+              kind = subprocess.check_output(["file", "-b", "-"], input=data).decode()
+              print(kind.strip())
+              check(re.search(pattern, kind), "Wrong executable architecture")
+
+          binary = executable(raw_mac, True)
+          verify_format(binary, r"Mach-O 64-bit (?:arm64 executable|executable arm64)")
+          verify_format(executable(raw_linux), r"ELF 64-bit .*x86-64")
+          verify_format(raw_win, r"PE32\+ executable .*x86-64")
+          pathlib.Path("worldbase").write_bytes(binary)
+          subprocess.run(["tar", "--format=ustar", "--mtime=@0", "--owner=0", "--group=0", "--mode=0755",
+                          "-czf", mac, "worldbase"], check=True)
+          check(executable(pathlib.Path(mac).read_bytes()) == binary, "Repacked macOS executable changed")
+          pathlib.Path(linux).write_bytes(raw_linux)
+          pathlib.Path(win).write_bytes(raw_win)
+          files = [mac, linux, win]
+          sums = subprocess.check_output(["sha256sum", *files])
+          print(sums.decode())
+          pathlib.Path("SHA256SUMS").write_bytes(sums)
+          files.append("SHA256SUMS")
+          expected = {name: sha(pathlib.Path(name).read_bytes()) for name in files}
+          title = "WorldBase CLI v2.1.0"
+          notes = """独立命令行版，支持 macOS Apple 芯片、Windows x64 和 Linux x64。无需桌面版。运行 `worldbase --version` 查看版本，在项目目录中运行 `worldbase` 开始。安装说明见 [官网](https://worldbase.world/downloads#cli)。
+
+          Standalone terminal client for Apple silicon Macs, Windows x64 and Linux x64. Run `worldbase --version` to verify your installation, then start `worldbase` in your project. [Installation guide](https://worldbase.world/en/downloads#cli)."""
+
+          def guard():
+              check(check_run(cli) == attempt, "CLI retry detected")
+              check_run(desktop)
+
+          guard()
+          # Only supersede our redundant, still-unassigned Mac retry after checking
+          # all three release binaries from the identical tagged source.
+          runpath = f"actions/runs/{cli[0]}"
+          status = api(runpath)
+          if status["status"] == "queued":
+              check(status["run_attempt"] == attempt, "CLI attempt changed")
+              retry = api(f"actions/jobs/{builds[mac_job]['id']}")
+              check(retry["run_id"] == cli[0] and retry["status"] == "queued" and not retry.get("runner_id")
+                    and not retry.get("runner_name") and retry["steps"] == [], "Mac runner already started")
+              print("Verified macOS binary available. Retiring only the unassigned CLI retry.")
+              gh("api", "--method", "POST", f"{runpath}/cancel")
+              import time
+              for _ in range(30):
+                  time.sleep(2)
+                  if api(runpath)["status"] == "completed":
+                      break
+          status = api(runpath)
+          check(status["status"] == "completed" and status["conclusion"] in ("failure","cancelled"), "Original CLI still running")
+          guard()
+          # Resume only a matching draft. Do not replace, delete or overwrite any asset.
+          view = subprocess.run(["gh", "release", "view", tag, "--json", "databaseId"], capture_output=True, text=True)
+          if view.returncode:
+              check("release not found" in view.stderr.lower(), view.stderr)
+              pathlib.Path("notes.md").write_text(notes)
+              gh("release", "create", tag, "--draft", "--verify-tag", "--latest=false", "--target", cli[2],
+                 "--title", title, "--notes-file", "notes.md")
+          rid = json.loads(gh("release", "view", tag, "--json", "databaseId"))["databaseId"]
+          def missing():
+              release = api(f"releases/{rid}")
+              check(release["tag_name"] == tag and release["name"] == title and not release["prerelease"]
+                    and release["body"].replace("\r\n", "\n").strip() == notes, "Unexpected release metadata")
+              pending = expected.copy()
+              for asset in release["assets"]:
+                  check(asset["state"] == "uploaded" and asset["name"] in pending and
+                        asset["digest"] == pending.pop(asset["name"]), f"Conflicting asset: {asset['name']}")
+              if not release["draft"]:
+                  check(not pending, "Existing public release is incomplete")
+                  print("Already published, verified exact contents.")
+                  raise SystemExit(0)
+              return list(pending)
+
+          pending = missing()
+          if pending:
+              gh("release", "upload", tag, *pending)
+          guard()
+          check(not missing(), "Incomplete draft")
+          published = api(f"releases/{rid}", "--method", "PATCH", "-F", "draft=false", "-f", "make_latest=false")
+          check(not published["draft"] and published["tag_name"] == tag, "Publication failed")
+          print(published["html_url"])
