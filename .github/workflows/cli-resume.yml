@@ -3,14 +3,11 @@ on:
   push:
     branches: [ci/cli-resume-2.1.0]
 permissions:
-  actions: write
+  actions: read
   checks: read
   contents: write
 
-# Serialize recovery attempts. Only an unassigned retry of this specific tag can be superseded.
-concurrency:
-  group: verify-cli-resume-210
-  cancel-in-progress: false
+concurrency: standalone-refs/tags/cli-v2.1.0
 
 jobs:
   recover:
@@ -80,10 +77,10 @@ jobs:
                     run["repository"]["full_name"] == run["head_repository"]["full_name"] == repo,
                     f"Unexpected source run {rid}")
               if source == cli:
-                  if run["status"] not in ("queued", "completed") or run["conclusion"] == "success":
+                  if run["status"] != "completed" or run["conclusion"] == "success":
                       print("Original CLI run active or already successful. Nothing to recover.")
                       raise SystemExit(0)
-                  check(run["run_attempt"] in (2, 3) and run["conclusion"] in (None,"failure","cancelled"), "Unexpected CLI retry")
+                  check(run["run_attempt"] == 3 and run["conclusion"] == "failure", "Unexpected CLI state")
               return run["run_attempt"]
 
           def jobs_for(source):
@@ -98,16 +95,12 @@ jobs:
               jobs = {job["name"]: job for job in sorted(data["jobs"], key=lambda j: j["run_attempt"])}
               if source == cli:
                   mac = jobs[mac_job]
-                  check(mac["run_attempt"] == attempt and mac["conclusion"] in (None, "cancelled", "failure")
-                        and not mac.get("runner_id") and not mac.get("runner_name") and mac["steps"] == [],
-                        "No isolated macOS allocation failure")
-                  initial = next(job for job in data["jobs"] if job["name"] == mac_job and job["run_attempt"] == 1)
-                  check(initial["id"] == 161597827627 and initial["conclusion"] == "cancelled", "Original job changed")
-                  cid = initial["check_run_url"].split("/")[-1]
-                  notes = api(f"check-runs/{cid}/annotations")
-                  check(any(n["annotation_level"] == "failure" and
-                            "not acquired by runner of type hosted" in n["message"].lower() for n in notes),
-                        "No hosted runner allocation error")
+                  check(mac["run_attempt"] == attempt and mac["id"] == 161613033665 and mac["conclusion"] == "failure",
+                        "Unexpected macOS job")
+                  steps = {s["name"]:s["conclusion"] for s in mac["steps"]}
+                  check(steps.get("Build only the CLI from the tagged source") == "success" and
+                        steps.get("Sign and notarize the macOS executable when the release identity is configured") == "failure",
+                        "The Mac build failed outside the optional signing stage")
               return attempt, jobs
 
           attempt, builds = jobs_for(cli)
@@ -139,6 +132,11 @@ jobs:
           mac = "worldbase-cli-darwin-arm64.tar.gz"
           linux = "worldbase-cli-linux-x64.tar.gz"
           win = "worldbase-cli-win32-x64.exe"
+          original = desktop_builds["build / build-mac-arm"]
+          steps = {s["name"]:s["conclusion"] for s in original["steps"]}
+          check(steps.get("Build Electron and DMG without Developer ID (macOS ARM)") == "success" and
+                steps.get("Verify macOS disk image and generate final checksums") == "success" and
+                steps.get("Standalone macOS CLI") == "success", "Unexpected macOS verification steps")
           raw_mac = artifact(desktop, desktop_builds["build / build-mac-arm"], "worldbase-cli-darwin-arm64", mac)
           raw_linux = artifact(cli, builds["build (ubuntu-22.04, linux-x64, x86_64-unknown-linux-gnu)"],
                                "cli-release-linux-x64", linux)
@@ -177,40 +175,21 @@ jobs:
           files.append("SHA256SUMS")
           expected = {name: sha(pathlib.Path(name).read_bytes()) for name in files}
           title = "WorldBase CLI v2.1.0"
-          notes = """独立命令行版，支持 macOS Apple 芯片、Windows x64 和 Linux x64。无需桌面版。运行 `worldbase --version` 查看版本，在项目目录中运行 `worldbase` 开始。安装说明见 [官网](https://worldbase.world/downloads#cli)。
+          notes = """独立命令行版，支持 macOS Apple 芯片、Windows x64 和 Linux x64。无需桌面版。Mac 版未经过 Developer ID 签名或 Apple 公证。运行 `worldbase --version` 查看版本，在项目目录中运行 `worldbase` 开始。安装说明见 [官网](https://worldbase.world/downloads#cli)。
 
-          Standalone terminal client for Apple silicon Macs, Windows x64 and Linux x64. Run `worldbase --version` to verify your installation, then start `worldbase` in your project. [Installation guide](https://worldbase.world/en/downloads#cli)."""
+          Standalone terminal client for Apple silicon Macs, Windows x64 and Linux x64. The Mac build is not Developer ID signed or notarized. Run `worldbase --version` to verify your installation, then start `worldbase` in your project. [Installation guide](https://worldbase.world/en/downloads#cli)."""
 
           def guard():
               check(check_run(cli) == attempt, "CLI retry detected")
               check_run(desktop)
 
           guard()
-          # Only supersede our redundant, still-unassigned Mac retry after checking
-          # all three release binaries from the identical tagged source.
-          runpath = f"actions/runs/{cli[0]}"
-          status = api(runpath)
-          if status["status"] == "queued":
-              check(status["run_attempt"] == attempt, "CLI attempt changed")
-              retry = api(f"actions/jobs/{builds[mac_job]['id']}")
-              check(retry["run_id"] == cli[0] and retry["status"] == "queued" and not retry.get("runner_id")
-                    and not retry.get("runner_name") and retry["steps"] == [], "Mac runner already started")
-              print("Verified macOS binary available. Retiring only the unassigned CLI retry.")
-              gh("api", "--method", "POST", f"repos/{repo}/{runpath}/cancel")
-              import time
-              for _ in range(30):
-                  time.sleep(2)
-                  if api(runpath)["status"] == "completed":
-                      break
-          status = api(runpath)
-          check(status["status"] == "completed" and status["conclusion"] in ("failure","cancelled"), "Original CLI still running")
-          guard()
           # Resume only a matching draft. Do not replace, delete or overwrite any asset.
           view = subprocess.run(["gh", "release", "view", tag, "--json", "databaseId"], capture_output=True, text=True)
           if view.returncode:
               check("release not found" in view.stderr.lower(), view.stderr)
               pathlib.Path("notes.md").write_text(notes)
-              gh("release", "create", tag, "--draft", "--verify-tag", "--latest=false", "--target", cli[2],
+              gh("release", "create", tag, "--draft", "--verify-tag", "--latest=false",
                  "--title", title, "--notes-file", "notes.md")
           rid = json.loads(gh("release", "view", tag, "--json", "databaseId"))["databaseId"]
           def missing():
@@ -227,6 +206,7 @@ jobs:
                   raise SystemExit(0)
               return list(pending)
 
+          guard()
           pending = missing()
           if pending:
               gh("release", "upload", tag, *pending)
