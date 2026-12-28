@@ -13,6 +13,7 @@ export const DEFAULT_SUBAGENT_OPTIONS: Readonly<SubagentOptions> = { mode: 'auto
 // Matches the u8 transported by the native run protocol. This only limits
 // simultaneous executions. Queued assignments and the roster are independent.
 export const MAX_SUBAGENT_PARALLELISM = 255
+export const MAX_REVIEW_FILES = 24
 
 export function optionalTeamLimit (value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value)

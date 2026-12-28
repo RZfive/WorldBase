@@ -1,6 +1,6 @@
 import { app, shell } from 'electron'
 import { spawn } from 'node:child_process'
-import { createHash, createPublicKey, randomUUID, verify as cryptoVerify } from 'node:crypto'
+import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -19,6 +19,8 @@ import type {
   AppUpdateWebsiteLinks
 } from '../../shared/app-update-types.js'
 import { t } from '../i18n/main-i18n.js'
+import { getOrCreateInstallId } from '../app-start-report/install-id.js'
+import { UpdateEventQueue, type UpdateEventPhase } from './update-events.js'
 import type { SettingsStore } from '../settings/settings-store.js'
 import {
   HOT_PAYLOAD_PUBLIC_KEYS,
@@ -32,8 +34,7 @@ import {
   resetBootState,
   writeCurrentPointer,
   pruneHotVersions,
-  type HotPayloadManifest,
-  type HotPendingEvent
+  type HotPayloadManifest
 } from './hot-payload-store.js'
 
 const APP_ID = 'com.theworld.app'
@@ -41,7 +42,6 @@ const DEFAULT_UPDATE_WEBSITE_BASE_URL = 'https://worldbase.world'
 const DEFAULT_UPDATE_API_BASE_URL = 'https://api.worldbase.world'
 const DEFAULT_UPDATE_API_PATH = '/api/app-update/latest'
 const LEGACY_UPDATE_API_BASE_PATH = '/api/releases'
-const INSTALL_ID_FILE = 'install-id.json'
 const CHECK_TIMEOUT_MS = 15000
 const DOWNLOADS_SUBDIR = 'updates'
 const PROGRESS_EMIT_INTERVAL_MS = 120
@@ -53,11 +53,8 @@ const INSTALLER_SPAWN_CONFIRM_TIMEOUT_MS = 5_000
 const UPDATER_LOG_FILE = 'updater.log'
 const UPDATE_CONFIG_ERROR_KEY = 'mainDialog.updateConfigRequired'
 const HOT_STAGING_PREFIX = 'staging-'
-const UPDATE_EVENT_TIMEOUT_MS = 8000
 // extract-zip 挂死兜底；100MB 级热包在慢盘上也远用不了这么久
 const HOT_EXTRACT_TIMEOUT_MS = 180_000
-
-type UpdateEventPhase = 'downloaded' | 'verified' | 'applied' | 'boot_ok' | 'rolled_back' | 'failed'
 
 interface RemoteUpdateResponse {
   status?: string
@@ -867,6 +864,7 @@ export class UpdateService extends EventEmitter {
   private pendingInstallerLaunch: Promise<boolean> | null = null
   private installQuitGuard: NodeJS.Timeout | null = null
   private disposed = false
+  private updateEvents: UpdateEventQueue | null = null
 
   constructor (settingsStore: SettingsStore) {
     super()
@@ -877,6 +875,9 @@ export class UpdateService extends EventEmitter {
     this.updatesDir = path.join(app.getPath('userData'), DOWNLOADS_SUBDIR)
     this.logFilePath = path.join(app.getPath('userData'), UPDATER_LOG_FILE)
     this.state = this.restorePersistedState()
+    // A rollback starts the base app, so confirmHotBoot may never run.
+    // Resume pending receipts even if automatic update checks are disabled.
+    queueMicrotask(() => { void this.getUpdateEvents()?.flush() })
   }
 
   /**
@@ -957,6 +958,7 @@ export class UpdateService extends EventEmitter {
 
   async checkForUpdates (channel = inferChannelFromVersion(getEffectiveVersion())): Promise<AppUpdateState> {
     if (this.disposed) return this.getState()
+    void this.getUpdateEvents()?.flush()
     // 重启前运行的仍是旧版。重复检查不能把已就绪的新包降回待下载状态。
     if (this.state.asset?.kind === 'hot_payload' &&
       (this.state.status === 'applied' || this.state.status === 'install_triggered') &&
@@ -974,9 +976,6 @@ export class UpdateService extends EventEmitter {
       error: null,
       progress: null
     })
-
-    // bootstrap 里记下的回滚事件（网络栈没起来时写盘的）在这里补发。
-    void this.flushPendingRollbackEvents()
 
     const timeoutController = new AbortController()
     const timeout = setTimeout(() => {
@@ -999,7 +998,7 @@ export class UpdateService extends EventEmitter {
       } else {
         url.searchParams.set('installed', getInstalledVersion())
         url.searchParams.set('electron', process.versions.electron)
-        const deviceId = await this.getInstallId()
+        const deviceId = await getOrCreateInstallId().catch(() => null)
         if (deviceId) url.searchParams.set('device', deviceId)
       }
       return url
@@ -1128,15 +1127,10 @@ export class UpdateService extends EventEmitter {
       if (fs.existsSync(targetPath)) {
         const existing = await hashFile(targetPath, asset)
         if ((!asset.sha256 || existing.sha256 === asset.sha256) && (!asset.sha512 || existing.sha512 === asset.sha512)) {
-          this.updateState({
-            status: 'downloaded',
-            downloadedFilePath: targetPath,
-            progress: asset.size != null
-              ? { bytesDownloaded: asset.size, totalBytes: asset.size, percent: 100 }
-              : null,
-            error: null
-          })
-          return this.getState()
+          const progress = asset.size != null
+            ? { bytesDownloaded: asset.size, totalBytes: asset.size, percent: 100 }
+            : null
+          return await this.finishDownload(asset, version, targetPath, progress)
         }
 
         await ensureDeleted(targetPath)
@@ -1226,27 +1220,29 @@ export class UpdateService extends EventEmitter {
 
       await fsp.rename(tempPath, targetPath)
 
-      this.updateState({
-        status: 'downloaded',
-        downloadedFilePath: targetPath,
-        progress: this.createProgress(bytesDownloaded, totalBytes),
-        error: null
-      })
-
-      // 热更新包：校验过的 zip 直接进入应用阶段（解压/验签/逐文件校验），
-      // 成功后状态为 applied（重启生效），失败自动退回安装包流程。
-      if (asset.kind === 'hot_payload') {
-        void this.reportUpdateEvent('downloaded', version, 'hot_payload')
-        return await this.applyHotPayload()
-      }
-
-      return this.getState()
+      return await this.finishDownload(asset, version, targetPath, this.createProgress(bytesDownloaded, totalBytes))
     } catch (error) {
       await ensureDeleted(tempPath)
+      if (asset.kind === 'hot_payload') {
+        const message = (error as Error).message
+        const checksum = message === t('mainDialog.updateSha256Failed') || message === t('mainDialog.updateSha512Failed')
+        this.reportUpdateEvent('failed', version, 'hot_payload', checksum ? 'checksum_failed' : 'download_failed')
+      }
       return this.fail((error as Error).message || t('mainDialog.updateDownloadFailed'))
     } finally {
       this.activeDownloadAbortController = null
     }
+  }
+
+  private async finishDownload (
+    asset: AppUpdateAssetInfo, version: string, targetPath: string, progress: AppUpdateProgress | null
+  ): Promise<AppUpdateState> {
+    this.updateState({ status: 'downloaded', downloadedFilePath: targetPath, progress, error: null })
+    if (asset.kind !== 'hot_payload') return this.getState()
+    // Reusing an already downloaded ZIP must go through the same full
+    // verification and activation as a fresh download.
+    this.reportUpdateEvent('downloaded', version, 'hot_payload')
+    return this.applyHotPayload()
   }
 
   /**
@@ -1281,7 +1277,10 @@ export class UpdateService extends EventEmitter {
       await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {})
       const message = (error as Error).message || t('mainDialog.hotApplyFailed')
       this.log(`hot payload apply failed: ${message}`)
-      void this.reportUpdateEvent('failed', version, 'hot_payload', message)
+      // Filesystem exceptions can contain profile paths. Keep the detailed
+      // message in the local log and only report a bounded failure reason.
+      const reason = message === t('mainDialog.hotSignatureFailed') ? 'signature_failed' : 'apply_failed'
+      this.reportUpdateEvent('failed', version, 'hot_payload', reason)
       // 绝不能让用户卡住：退回安装包流程
       this.updateState({
         status: this.state.installerAsset ? 'update_available' : 'failed',
@@ -1307,17 +1306,23 @@ export class UpdateService extends EventEmitter {
     await fsp.mkdir(stagingDir, { recursive: true })
     this.log(`hot payload v${version}: extracting ${asset.fileName}`)
     // extract-zip 在个别环境下会挂死，兜底超时强制走失败回退。
-    await Promise.race([
-    extract(zipPath, { dir: stagingDir }),
-    new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error(t('mainDialog.hotApplyTimeout'))), HOT_EXTRACT_TIMEOUT_MS)
-    })
-    ])
+    let timer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([
+        extract(zipPath, { dir: stagingDir }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(t('mainDialog.hotApplyTimeout'))), HOT_EXTRACT_TIMEOUT_MS)
+        })
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
     this.log(`hot payload v${version}: extracted, verifying signature`)
 
     // 非 Windows：兜底保证 harness 可执行位（zip 的 unix 权限元数据可能丢失）。
     if (process.platform !== 'win32') {
       await fsp.chmod(path.join(stagingDir, 'harness', 'worldbase-app-server'), 0o755).catch(() => {})
+      await fsp.chmod(path.join(stagingDir, 'harness', 'worldbase'), 0o755).catch(() => {})
     }
 
     // manifest 完整性：ed25519 签名对 manifest.json 原始字节验证
@@ -1336,8 +1341,6 @@ export class UpdateService extends EventEmitter {
     if (compareVersions(manifest.version, getEffectiveVersion()) <= 0) {
       throw new Error(t('mainDialog.hotVersionNotNewer'))
     }
-
-    await this.reportUpdateEvent('verified', version, 'hot_payload')
 
     // 逐文件校验：路径白名单（拒绝绝对路径与 ..），sha256 与 size 必须一致
     const listedFiles = new Set<string>(['manifest.json', 'manifest.sig'])
@@ -1371,6 +1374,8 @@ export class UpdateService extends EventEmitter {
       throw new Error(t('mainDialog.hotExtraFile', { file: extraFile }))
     }
 
+    this.reportUpdateEvent('verified', version, 'hot_payload')
+
     // 原子生效：rename 同盘目录，写指针，重置启动计数，清理旧版本
     await fsp.rm(targetDir, { recursive: true, force: true })
     await fsp.rename(stagingDir, targetDir)
@@ -1385,7 +1390,7 @@ export class UpdateService extends EventEmitter {
       error: null
     })
     this.log(`hot payload v${version} applied; restart to activate`)
-    void this.reportUpdateEvent('applied', version, 'hot_payload')
+    this.reportUpdateEvent('applied', version, 'hot_payload')
   }
 
   async installDownloadedUpdate (): Promise<{ success: boolean; state: AppUpdateState; error?: string }> {
@@ -1525,77 +1530,48 @@ export class UpdateService extends EventEmitter {
     const effectiveVersion = markHotBootOk()
     if (!effectiveVersion) return
     this.log(`hot payload v${effectiveVersion} boot confirmed ok`)
-    await this.reportUpdateEvent('boot_ok', effectiveVersion, 'hot_payload')
+    this.reportUpdateEvent('boot_ok', effectiveVersion, 'hot_payload')
   }
 
-  /** 安装-id 与 startup-report-service 共用；见 getInstallId 的灰度桶说明。 */
-  private async getInstallId (): Promise<string | null> {
-    const filePath = path.join(app.getPath('userData'), INSTALL_ID_FILE)
-    try {
-      const parsed = JSON.parse(await fsp.readFile(filePath, 'utf8')) as { id?: unknown }
-      if (typeof parsed.id === 'string' && parsed.id.trim()) return parsed.id.trim()
-    } catch {
-      // 首次启动没有该文件
-    }
-    try {
-      const id = randomUUID()
-      await fsp.mkdir(path.dirname(filePath), { recursive: true })
-      await fsp.writeFile(filePath, JSON.stringify({ id }, null, 2), 'utf8')
-      return id
-    } catch {
-      return null
-    }
-  }
-
-  private async reportUpdateEvent (
+  private reportUpdateEvent (
     phase: UpdateEventPhase,
     toVersion: string,
-    kind: 'installer' | 'hot_payload',
-    error?: string,
-    channel = this.state.channel
-  ): Promise<void> {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), UPDATE_EVENT_TIMEOUT_MS)
-    try {
-      const deviceId = await this.getInstallId()
-      await fetch(`${resolveApiBaseUrl(this.updateApiUrl)}/api/app-update/events`, {
-        method: 'POST',
-        signal: controller.signal,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...(deviceId ? { deviceId } : {}),
-          platform: process.platform,
-          arch: process.arch,
-          channel,
-          kind,
-          fromVersion: getInstalledVersion(),
-          toVersion,
-          phase,
-          ...(error ? { error: String(error).slice(0, 500) } : {})
-        })
-      })
-    } catch {
-      // 埋点失败不影响更新流程
-    } finally {
-      clearTimeout(timer)
-    }
+    kind: 'hot_payload',
+    error?: string
+  ): void {
+    this.getUpdateEvents()?.enqueue({
+      phase, toVersion, kind, error, fromVersion: getInstalledVersion(),
+      channel: phase === 'boot_ok' ? inferChannelFromVersion(toVersion) : this.state.channel
+    })
   }
 
-  /** bootstrap 回滚时网络栈还没起，事件落盘在 pending-events.json，这里补发。 */
-  private async flushPendingRollbackEvents (): Promise<void> {
-    const pending = await readPendingEvents()
-    if (pending.length === 0) return
-    for (const event of pending as HotPendingEvent[]) {
-      await this.reportUpdateEvent(
-        'rolled_back',
-        event.toVersion,
-        'hot_payload',
-        event.error,
-        inferChannelFromVersion(event.toVersion)
-      )
+  private getUpdateEvents (): UpdateEventQueue | null {
+    if (this.disposed) return null
+    if (this.updateEvents) return this.updateEvents
+    if (!isValidHttpUrl(this.updateApiUrl)) return null
+    const api = resolveApiBaseUrl(this.updateApiUrl)
+    const origin = api === DEFAULT_UPDATE_API_BASE_URL ? DEFAULT_UPDATE_WEBSITE_BASE_URL : api
+    const queue = new UpdateEventQueue(`${origin}/api/app-update/events`, message => this.log(message))
+    this.updateEvents = queue
+
+    // Existing installer bootstraps can only write rollback events to disk.
+    // Retire that file only after the replacement queue is durable.
+    const pending = readPendingEvents()
+    let saved = true
+    for (const event of pending) {
+      const { kind, fromVersion, toVersion, phase, error } = event
+      // Released installers also emit this diagnostic when a newer full
+      // install supersedes the old payload. No rollback happened in that case.
+      if (error === 'hot payload is missing or incompatible' && compareVersions(toVersion, fromVersion) <= 0) continue
+      const reason = typeof error === 'string' && /^hot payload (is missing or incompatible|failed to boot \d+ times)$/.test(error)
+        ? error
+        : 'boot_failed'
+      if (!queue.enqueue({
+        kind, fromVersion, toVersion, phase, error: reason, channel: inferChannelFromVersion(toVersion)
+      })) saved = false
     }
-    await clearPendingEvents()
-    this.log(`flushed ${pending.length} pending rollback event(s)`)
+    if (saved && pending.length) clearPendingEvents()
+    return queue
   }
 
   /**
@@ -1624,6 +1600,7 @@ export class UpdateService extends EventEmitter {
 
   dispose (): void {
     this.disposed = true
+    this.updateEvents?.dispose()
     this.activeDownloadAbortController?.abort()
     // Keep pendingInstallerPath and the quit guard: dispose() runs during quit
     // cleanup, and launchPendingInstaller() is called right after it.
@@ -1653,7 +1630,12 @@ export class UpdateService extends EventEmitter {
 
   private refreshResolvedConfig (): void {
     this.website = createWebsiteLinks(this.config)
-    this.updateApiUrl = createUpdateApiUrl(this.config, this.website)
+    const url = createUpdateApiUrl(this.config, this.website)
+    if (url !== this.updateApiUrl) {
+      this.updateEvents?.dispose()
+      this.updateEvents = null
+      this.updateApiUrl = url
+    }
   }
 
   private resolveFallbackStatus (): AppUpdateStatus {
@@ -1723,8 +1705,16 @@ export class UpdateService extends EventEmitter {
       restored.status = restored.downloadedFilePath ? 'downloaded' : (restored.asset ? 'update_available' : 'idle')
     }
 
+    if (restored.asset?.kind === 'hot_payload' && restored.status === 'downloaded') {
+      restored.status = 'update_available'
+    }
     return restored
-  }  private async reconcileRestoredDownload (state: AppUpdateState): Promise<AppUpdateState> {
+  }
+
+  private async reconcileRestoredDownload (state: AppUpdateState): Promise<AppUpdateState> {
+    // A ZIP is not restart-ready. Keep the normal download action available
+    // so the user can resume verification from cache.
+    if (state.asset?.kind === 'hot_payload') return { ...state, downloadedFilePath: null }
     if (!state.asset || !state.downloadedFilePath || !fs.existsSync(state.downloadedFilePath)) {
       return state
     }

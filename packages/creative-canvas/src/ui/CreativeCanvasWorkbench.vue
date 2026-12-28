@@ -2985,7 +2985,7 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, focusA
         <CreativeCanvasAgent :key="activeProject.id" :project="activeProject" :selected-id="assistantPrimary" :selected-ids="assistantSelection"
           :space="assistantSpace" :anchor="!storyboardNode && nodeAgentNode?.id === nodeAnchor?.id ? nodeAnchor : null"
           :workflow="activeWorkflow"
-          :language-model="agentLanguageModelValue" :language-models="agentLanguageModels"
+          :provider-order="providers?.providers" :language-model="agentLanguageModelValue" :language-models="agentLanguageModels"
           :image-references="nodeAgentReferences" :image-edit-models="imageEditModels"
           :image-models="nodeAgentNode ? imageGenerationModels : agentImageModels" :video-models="nodeVideoModels" :audio-models="audioOptions"
           :load-vision-images="loadAgentVisionImages" :import-media="importAgentMedia"

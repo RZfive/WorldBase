@@ -295,6 +295,7 @@ export interface RustChatOptions {
   customTools?: RustCustomToolRegistration[]
   workspaceRoot?: string | null
   additionalWorkspaceRoots?: string[]
+  documentPaths?: string[]
   targetProjectId?: string | null
   /** Enable the Rust coding verification gate for project/workspace edits. */
   codingMode?: boolean
@@ -1179,6 +1180,7 @@ export class RustHarnessClient {
         customTools: (options?.customTools || []).map(toRustToolDescriptor),
         workspaceRoot: normalizeOptionalString(options?.workspaceRoot),
         additionalWorkspaceRoots: normalizeStringArray(options?.additionalWorkspaceRoots),
+        documentPaths: normalizeStringArray(options?.documentPaths),
         targetProjectId: normalizeOptionalString(options?.targetProjectId),
         codingMode: options?.codingMode === true,
         // Electron treats an empty MCP selection as unrestricted. Keep Rust

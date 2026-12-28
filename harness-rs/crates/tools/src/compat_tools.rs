@@ -8932,6 +8932,36 @@ fn normalize_subagent_tasks(input: &Value) -> Vec<crate::SubagentTaskRequest> {
         .unwrap_or_default()
 }
 
+/// A filename in prose is never permission to read it. Ask for an explicit
+/// choice before launching even the first sibling of a malformed batch.
+fn missing_materials(input: &Value, tasks: &[crate::SubagentTaskRequest]) -> Vec<usize> {
+    static FILE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?i)[\w-]+\.(?:diff|patch|mdx?|txt|json|csv|tsv|ya?ml|toml|xml|jsx?|mjs|cjs|tsx?|css|scss|html?|vue|svelte|py|rb|go|java|rs|c|cpp|h|swift|kt|dart|sql|sh)(?:$|[^a-z0-9_])").unwrap()
+    });
+    tasks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, task)| {
+            let brief = &task.brief;
+            let external = matches!(
+                brief.executor.as_deref(),
+                Some("codex" | "claude" | "opencode")
+            );
+            (external
+                && input["tasks"][i].get("materials").is_none()
+                && [
+                    &task.description,
+                    &task.prompt,
+                    &brief.scope,
+                    &brief.acceptance,
+                ]
+                .iter()
+                .any(|text| FILE.is_match(text)))
+            .then_some(i)
+        })
+        .collect()
+}
+
 fn subagent_result_value(result: crate::SubagentTaskResult) -> Value {
     let mut value = json!({
         "description": result.description,
@@ -8977,7 +9007,7 @@ impl Tool for SpawnSubagentsTool {
                             "scope": {"type":"string","description":"Owned files or responsibility. Keep assignments disjoint."},
                             "acceptance": {"type":"string","description":"Observable checks required for acceptance."},
                             "executor": {"type":"string","enum":["worldbase","codex","claude","opencode"],"description":"Defaults to worldbase. Claude Code uses claude. Only use local executors explicitly offered this turn, for leaves only."},
-                            "materials": {"type":"array","maxItems":8,"items":{"type":"string"},"description":"For local leaves only. Relative paths of specific text files to request, no globs or directories."},
+                            "materials": {"type":"array","maxItems":24,"items":{"type":"string"},"description":"Local leaves cannot read paths in prompts. Attach up to 24 unique relative UTF-8 files for reports. No hidden paths, links, secrets or globs. Read-only accepts .diff, .patch, whole files or ranges like src/main.rs#L20-L90 (source <=1 MiB). Up to 512 KiB total automatically split into up to 8 calls to the same worker. Drafts require up to 8 whole files <=48 KiB each, <=96 KiB total. Use [] for intentionally self-contained text."},
                             "proposal": {"type":"boolean","description":"Request edits in an isolated copy of the listed materials. Never writes to the original."},
                             "allowed_tools": {
                                 "type": "array",
@@ -9000,6 +9030,7 @@ impl Tool for SpawnSubagentsTool {
                         "properties":{
                             "task_id":{"type":"string","description":"Exact latest task_id issued to you."},
                             "decision":{"type":"string","enum":["accept","retry","unverified"]},
+                            "materials":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"string"},"description":"Only when an unsent preflight offers correction. Retry with fewer original files or narrower #Lstart-Lend ranges."},
                             "evidence":{"type":"string","description":"Independent check and outcome, or the concrete gap and expected correction."}
                         },
                         "required":["task_id","decision","evidence"],
@@ -9025,14 +9056,40 @@ impl Tool for SpawnSubagentsTool {
             }));
         };
         let parent_stream_id = services.current_stream.lock().unwrap().clone();
-        if let Some(raw) = input.get("reviews").filter(|v| !v.is_null()) {
+        if let Some(raw) = input.get("read_result").filter(|v| !v.is_null()) {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Page {
+                task_id: String,
+                #[serde(default)]
+                offset: usize,
+            }
             anyhow::ensure!(
-                input.get("tasks").is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty)),
+                ["tasks", "reviews"].iter().all(|key| input[*key].is_null()
+                    || input[*key].as_array().is_some_and(Vec::is_empty)),
+                "Read a result separately from assignments and reviews."
+            );
+            let page: Page = serde_json::from_value(raw.clone())?;
+            return runtime.result_page(&parent_stream_id, &page.task_id, page.offset);
+        }
+        // Some providers include an empty array for each unused operation.
+        if let Some(raw) = input
+            .get("reviews")
+            .filter(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty))
+        {
+            anyhow::ensure!(
+                input
+                    .get("tasks")
+                    .is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty)),
                 "Submit reviews separately from new tasks."
             );
             let reviews: Vec<crate::TaskReview> = serde_json::from_value(raw.clone())?;
             let response = runtime.review(&parent_stream_id, reviews).await?;
-            let retries = response.results.into_iter().map(subagent_result_value).collect::<Vec<_>>();
+            let retries = response
+                .results
+                .into_iter()
+                .map(subagent_result_value)
+                .collect::<Vec<_>>();
             return Ok(json!({
                 "status": "reviewed", "reviews": raw, "results": retries,
                 "next_step": "Independently check and review each NEW task_id returned in results. Preserve any unverified gaps."
@@ -9045,6 +9102,13 @@ impl Tool for SpawnSubagentsTool {
             }));
         }
 
+        let missing = missing_materials(&input, &tasks);
+        if !missing.is_empty() {
+            return Ok(json!({
+                "error": "Local tasks mention files but omit materials. No tasks started. Attach each task's necessary workspace-relative files in materials, e.g. [\"review.diff#L1-L80\"]. Use materials: [] only if all evidence is already in that task. Resubmit the corrected batch.",
+                "missing_materials_indices": missing,
+            }));
+        }
         let task_count = tasks.len();
         let started_at = Instant::now();
         let response = runtime

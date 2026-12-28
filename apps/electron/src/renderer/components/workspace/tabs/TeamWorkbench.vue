@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeft, Bot, Building2, ChartGantt, Check, ChevronRight, Clock3, CornerDownRight, Files, Info, ListTree, Maximize, Minimize, Network, Rows2, Rows3, Search, Settings2, TriangleAlert, X } from '@lucide/vue'
+import { useElementSize } from '@vueuse/core'
+import { ArrowLeft, Bot, Building2, ChartGantt, Check, ChevronRight, Clock3, CornerDownRight, Files, Info, ListChecks, ListTree, Maximize, Minimize, Network, Rows2, Rows3, Search, Settings2, TriangleAlert, X } from '@lucide/vue'
 import { subagentActive, type SubagentTask } from '../../../../shared/subagents.js'
 import { isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 import { executorName, localTeamCounts, teamStatus, teamStatusLabel } from '../../../../shared/team.js'
@@ -36,7 +37,7 @@ const archive = workspace.archive
 const team = useTeamView(props.reader, archive)
 const {
   root, runs, conversation, choose, page, run, records, artifacts, retainedTasks, loading, error, refresh,
-  replay, live, through, now, clock, date, visible, attempts, roster, counts, identity, name,
+  replay, live, through, now, clock, date, visible, attempts, board, batches, batch, pickBatch, roster, counts, identity, name,
   selected, task, thread, latest, revisions, children, attention, gaps, newRecords, eligible, seek
 } = team
 watch([attempts, replay], ([tasks, replay]) => { workspace.displayed.value = { tasks, replay } }, { immediate: true })
@@ -56,7 +57,21 @@ const authorization = computed(() => {
 })
 const pages = ['roster', 'office', 'timeline', 'deliveries'] as const
 const icons = { roster: Network, office: Building2, timeline: ChartGantt, deliveries: Files }
-const board = computed(() => page.value === 'roster' || page.value === 'office')
+const panel = ref<HTMLElement>()
+const { width } = useElementSize(panel)
+const multiple = computed(() => board.value && batches.value.length > 1)
+const batchChoices = computed(() => batches.value.map(({ members: tasks, number, anchor, attempts }) => {
+  const pending = tasks.filter(attention).length
+  const active = tasks.filter(task => subagentActive(task.status)).length
+  const label = t('team.batchNumber', { n: number })
+  return {
+    value: anchor, pending, active, label, menu: label + ' · ' + t('team.boardMembers', { n: tasks.length }),
+    detail: [label, t('team.boardMembers', { n: tasks.length }), clock(attempts[0].queuedAt ?? attempts[0].updatedAt),
+      pending && t('team.attention', { n: pending }), active && t('team.inProgress', { n: active })].filter(Boolean).join(' · ')
+  }
+}))
+const canResume = computed(() => !live.value && !replay.value && gaps.value.length > 0)
+const gapHint = computed(() => t(run.value?.status === 'interrupted' ? 'team.reconnect' : 'team.ends'))
 const compact = computed(() => props.reader.team.compact ?? roster.value.length > 6)
 const collapsed = ref(new Set<string>())
 const body = ref<HTMLElement>()
@@ -72,14 +87,17 @@ const affected = computed(() => task.value ? children(task.value).filter(c => su
 const todo = computed(() => visible.value.filter(r => r.owner === selected.value && r.todo).at(-1)?.todo)
 const {
   members, issues, query, executor, target: targeted, filter, entries, totals, leads, focused, focusGroup,
-  filtering, filtered, large, overview, current, pageCount, locate
+  filtering, filtered, large, overview, current, pageCount, locate, dispatch
 } = useTeamBoard(team)
+function changeBatch (anchor: string) {
+  player.value?.pause()
+  pickBatch(anchor)
+}
 const locals = computed(() => localTeamCounts(roster.value))
 function toggleExecutor (kind: string) {
   executor.value = executor.value === kind ? '' : kind
   query.value = ''
   filter.value = 'all'
-  searchOpen.value = false
 }
 // A stop on a blocked handoff should show the actual worker, even on a
 // different page. Ordinary progress frames must never move a live reader.
@@ -126,9 +144,17 @@ const rootDetail = computed(() => [
   counts.value.waiting && t('team.waiting', { n: counts.value.waiting }),
   counts.value.queued && t('team.queued', { n: counts.value.queued })
 ].filter(Boolean).join(' · '))
+const summary = computed(() => large.value && board.value
+  ? leads.value ? t('team.boardCount', { leads: leads.value, workers: roster.value.length - leads.value }) : t('team.boardDirect', { n: roster.value.length })
+  : rootDetail.value)
+const stats = computed(() => [
+  t('team.boardMembers', { n: roster.value.length }), rootDetail.value,
+  ...locals.value.map(item => item.name + ' ×' + item.count)
+].join(' · '))
 let lastAnchor: { id: string; top: number } | undefined
-watch([query, filter, executor, current, root, () => focused.value?.id], () => { trace.value = ''; lastAnchor = undefined })
-watch([query, filter, executor, current], () => { if (body.value) body.value.scrollTop = 0 })
+watch([query, filter, executor, current, root, dispatch, () => focused.value?.id], () => { trace.value = ''; lastAnchor = undefined })
+watch([query, filter, executor, current, dispatch], () => { if (body.value) body.value.scrollTop = 0 })
+watch(dispatch, () => { searchOpen.value = false; collapsed.value.clear() })
 function toggleTrace (id: string) {
   player.value?.pause()
   trace.value = trace.value === id ? '' : id
@@ -149,9 +175,13 @@ function replayLink (order: number) {
 }
 function toggleSearch () {
   query.value = ''
+  executor.value = ''
   searchOpen.value = !searchOpen.value
   if (searchOpen.value) void nextTick(() => body.value?.closest('.team-panel')?.querySelector<HTMLInputElement>('.team-search input')?.focus())
 }
+watch(brief, open => {
+  if (open && body.value) body.value.scrollTop = 0
+})
 const turnLabel = (label: string) => label.replace(/\s+/g, ' ').slice(0, 68)
 function inspect (id: string) {
   player.value?.pause()
@@ -161,6 +191,7 @@ function inspect (id: string) {
 function back () {
   if (!selected.value) return
   const id = selected.value
+  if (board.value) pickBatch(id)
   selected.value = ''
   lastAnchor = undefined
   void nextTick(() => {
@@ -328,7 +359,7 @@ function navigate (event: KeyboardEvent) {
   <Dialog v-model:open="expanded">
   <component :is="expanded ? DialogContent : 'div'" v-bind="expanded ? { showCloseButton: false } : {}"
     :class="expanded ? 'h-[93vh] w-[96vw] max-w-[1120px] overflow-hidden rounded-2xl p-0 sm:max-w-[1120px]' : 'h-full min-h-0 min-w-0'">
-  <section class="team-panel" :class="{ 'reduce-motion': paused }" :aria-label="t('team.history')" @keydown="navigate">
+  <section ref="panel" class="team-panel" :class="{ 'reduce-motion': paused }" :aria-label="t('team.history')" @keydown="navigate">
     <DialogTitle v-if="expanded" class="sr-only">{{ t('team.history') }}</DialogTitle>
     <DialogDescription v-if="expanded" class="sr-only">{{ run?.label }}</DialogDescription>
     <header class="team-head">
@@ -362,35 +393,50 @@ function navigate (event: KeyboardEvent) {
             class="ml-1 shrink-0 text-ui-accent-ink" @click="pick(runs[0].rootId)">{{ t('team.live') }}</Button>
         </div>
         <div v-if="!task" class="team-main">
-          <div class="run-overview" :title="date(run.createdAt) + ' · ' + run.label">
-            <strong>{{ t('team.teamName') }} · {{ t('team.people', { n: counts.people }) }}</strong>
-            <span v-if="large && board" class="run-stats">{{ leads ? t('team.boardCount', { leads, workers: roster.length - leads }) : t('team.boardDirect', { n: roster.length }) }} · {{ t('team.boardLimit', { n: run.maxParallel }) }}<template v-if="run.sharedMaxParallel"> · {{ t('team.sharedAtStart', { n: run.sharedMaxParallel }) }}</template></span>
-            <span v-else class="run-stats">{{ rootDetail }}</span>
-            <span v-if="!live" class="run-summary">{{ t('team.' + rootStatus) }}</span>
+          <nav v-if="multiple && batch" class="team-batches" :aria-label="t('team.batchPicker')">
+            <template v-if="batchChoices.length <= 3 && width >= 465">
+              <Button v-for="choice in batchChoices" :key="choice.value" type="button" size="xs" variant="ghost"
+                :title="choice.detail" :aria-label="choice.detail" :aria-pressed="batch.anchor === choice.value"
+                @click="changeBatch(choice.value)">
+                {{ choice.label }}
+                <i v-if="choice.pending || choice.active" :class="{ pending: choice.pending }" />
+              </Button>
+            </template>
+            <template v-else>
+              <TeamChoice :model-value="batch.anchor" :label="t('team.batchPicker')"
+                :options="batchChoices.map(item => ({ value: item.value, label: item.menu, detail: item.detail }))" @update:model-value="changeBatch" />
+              <Button v-if="batch !== batches.at(-1) && width >= 320 && !canResume" variant="ghost" type="button" size="xs"
+                @click="changeBatch(batches.at(-1)!.anchor)">{{ t('team.latestBatch') }}</Button>
+            </template>
+          </nav>
+          <div v-else class="run-overview" :title="[date(run.createdAt), run.label, stats].join(' · ')">
+            <strong v-if="!large || !board">{{ t('team.people', { n: counts.people }) }}</strong>
+            <span class="run-stats">{{ summary }}</span>
+            <span v-if="!live && (!board || rootStatus === 'interrupted')" class="run-summary"
+              :title="rootStatus === 'interrupted' ? gapHint : undefined">{{ t('team.' + rootStatus) }}</span>
           </div>
-          <div v-if="board && locals.length" class="executor-filters">
-            <Button v-for="item in locals" :key="item.kind" size="xs" type="button" variant="ghost"
-              :aria-pressed="executor === item.kind" :data-filter-executor="item.kind"
-              :title="t('team.filterExecutor', { name: item.name, n: item.count })"
-              :aria-label="t('team.filterExecutor', { name: item.name, n: item.count })" @click="toggleExecutor(item.kind)">
-              <TeamExecutorTag :kind="item.kind" :count="item.count" />
-            </Button>
-          </div>
-          <div v-if="board" class="board-actions">
-            <Button v-if="issues.length" size="xs" type="button" variant="ghost" class="issues"
+          <div class="board-actions">
+            <Button v-if="board && issues.length && (!canResume || targeted || issues.length < roster.length)"
+              size="xs" type="button" variant="ghost" class="issues"
               :title="t('team.attention', { n: issues.length })" :aria-label="t('team.attention', { n: issues.length })"
               :aria-pressed="targeted" @click="targeted = !targeted">
               <TriangleAlert /><span>{{ issues.length }}</span>
             </Button>
-            <Button type="button" variant="ghost" size="icon-xs" class="toggle-search" :aria-pressed="searchOpen"
-              :title="t('chatUi.subagents.search')" :aria-label="t('chatUi.subagents.search')" @click="toggleSearch"><Search /></Button>
-            <Button v-if="page === 'roster' && !overview" type="button" variant="ghost" size="icon-xs" class="density"
-              :title="t(compact ? 'team.detailed' : 'team.compact')" :aria-label="t(compact ? 'team.detailed' : 'team.compact')"
-              @click="reader.team.compact = !compact"><Rows2 v-if="compact" /><Rows3 v-else /></Button>
-            <Button type="button" variant="ghost" size="xs" class="brief" :aria-pressed="brief"
-              :title="t('team.dispatchNote')" :aria-label="t('team.dispatchNote')" @click="brief = !brief">
-              <Info /><span>{{ t('team.dispatchNote') }}</span>
+            <Button v-if="canResume" type="button" variant="ghost" size="xs" class="resume-checks"
+              :title="gapHint + ' ' + t('team.resume')" :aria-label="t('team.resumeCount', { n: gaps.length })" @click="resume()">
+              <ListChecks /><span>{{ t('team.resumeCount', { n: gaps.length }) }}</span>
             </Button>
+            <template v-if="board">
+              <Button type="button" variant="ghost" size="icon-xs" class="toggle-search" :aria-pressed="searchOpen"
+                :title="t('chatUi.subagents.search')" :aria-label="t('chatUi.subagents.search')" @click="toggleSearch"><Search /></Button>
+              <Button v-if="page === 'roster' && !overview" type="button" variant="ghost" size="icon-xs" class="density"
+                :title="t(compact ? 'team.detailed' : 'team.compact')" :aria-label="t(compact ? 'team.detailed' : 'team.compact')"
+                @click="reader.team.compact = !compact"><Rows2 v-if="compact" /><Rows3 v-else /></Button>
+              <Button type="button" variant="ghost" size="icon-xs" class="brief" :aria-expanded="brief"
+                :title="t('team.dispatchNote') + ' · ' + stats" :aria-label="t('team.dispatchNote')" @click="brief = !brief">
+                <Info />
+              </Button>
+            </template>
           </div>
         </div>
         <div v-if="board && large && !task" class="roster-tools">
@@ -420,11 +466,19 @@ function navigate (event: KeyboardEvent) {
             <TeamPager v-model="deliveryPage" :pages="deliveryCount" />
           </div>
         </div>
-        <div v-if="searchOpen && board && !task" class="team-search">
+        <div v-if="searchOpen && board && !task" class="team-search" @keydown.esc.stop.prevent="toggleSearch">
           <UiInput as-child variant="search">
-            <input v-model="query" type="search" :aria-label="t('chatUi.subagents.search')" :placeholder="t('chatUi.subagents.search')" @keydown.esc.stop.prevent="toggleSearch">
+            <input v-model="query" type="search" :aria-label="t('chatUi.subagents.search')" :placeholder="t('chatUi.subagents.search')">
           </UiInput>
           <Button type="button" variant="ghost" size="icon-xs" :aria-label="t('team.searchClose')" @click="toggleSearch"><X /></Button>
+          <div v-if="locals.length" class="executor-filters">
+            <Button v-for="item in locals" :key="item.kind" size="xs" type="button" variant="ghost"
+              :aria-pressed="executor === item.kind" :data-filter-executor="item.kind"
+              :title="t('team.filterExecutor', { name: item.name, n: item.count })"
+              :aria-label="t('team.filterExecutor', { name: item.name, n: item.count })" @click="toggleExecutor(item.kind)">
+              <TeamExecutorTag :kind="item.kind" :count="item.count" :compact="width < 440" />
+            </Button>
+          </div>
         </div>
         <div v-if="replay" class="replay-row">
           <time>{{ clock(now) }}</time><span>{{ t('team.replay') }}</span>
@@ -440,10 +494,6 @@ function navigate (event: KeyboardEvent) {
     </div>
     <div v-else-if="loading || !run" class="p-4 text-ui-muted">{{ t('team.loading') }}</div>
     <div v-else ref="body" class="team-scroll">
-      <div v-if="!replay && !live && (run.status === 'interrupted' || gaps.length)" class="gap-note">
-        {{ t(run.status === 'interrupted' ? 'team.reconnect' : 'team.ends') }}
-        <Button v-if="gaps.length" type="button" variant="ghost" size="xs" @click="resume()">{{ t('team.resume') }}</Button>
-      </div>
       <template v-if="task && thread">
         <div v-if="revisions(task).length > 1" class="flex flex-wrap gap-1 px-3">
           <Button v-for="version in revisions(task)" :key="version.taskId" type="button" variant="ghost" size="xs"
@@ -474,6 +524,8 @@ function navigate (event: KeyboardEvent) {
       <template v-else-if="board">
         <section v-if="brief" class="map-note">
           <h3>{{ t('team.currentTurn') }} · {{ date(run.createdAt) }}</h3>
+          <p>{{ stats }}</p>
+          <p v-if="canResume || (!replay && run.status === 'interrupted')" class="needs">{{ gapHint }}</p>
           <p>{{ run.label }}</p>
           <p>{{ t('team.limit', { n: run.maxParallel }) }} · {{ t('team.leadNote') }}</p>
           <p v-if="run.sharedMaxParallel">{{ t('team.sharedStart', { n: run.sharedMaxParallel }) }}</p>
@@ -494,7 +546,7 @@ function navigate (event: KeyboardEvent) {
             <span class="root-icon"><Bot class="size-4" /></span>
             <span class="min-w-0 flex-1">
               <b>WorldBase · {{ t('team.main') }}</b>
-              <span class="root-subtitle">{{ t('team.limit', { n: run.maxParallel }) }} · {{ turnLabel(run.label) }}</span>
+              <span class="root-subtitle">{{ turnLabel(run.label) }}</span>
             </span>
             <span class="root-state" :class="{ accepted: !replay && run.status === 'completed', needs: !replay && (run.status === 'partial' || run.status === 'failed') }">
               <Check v-if="!replay && run.status === 'completed'" /><Clock3 v-else />{{ t('team.' + rootStatus) }}
@@ -605,31 +657,26 @@ function navigate (event: KeyboardEvent) {
 .team-tabs svg, .team-tabs button svg, .team-main button svg { width: 15px; height: 15px; }
 .team-head button[aria-pressed=true], .team-scroll button[aria-pressed=true]:not(.team-wire) { color: var(--ui-accent-ink); background: var(--team-tint); }
 .team-tabs button[aria-pressed=true] { color: var(--ui-ink); font-weight: 600; background: var(--ui-surface); box-shadow: 0 1px 3px rgb(31 41 59 / 7%); }
-.team-main { display:flex; align-items: center; min-width:0; gap: 6px; padding: 9px 13px; border-bottom: 1px solid var(--team-border); }
-.run-overview { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.run-overview strong { font-weight: 600; flex: none; }
-.run-stats { @apply truncate; font-size: 12px; color: var(--ui-muted); }
-.run-summary { flex: none; font-size: 11.5px; color: var(--ui-muted); }
-.executor-filters { display:flex; flex:none; align-items:center; gap:5px; }
+.team-main { display:flex; align-items:center; min-width:0; gap:8px; padding:5px 10px; border-bottom:1px solid var(--team-border); }
+.team-batches { display:flex; min-width:0; align-items:center; gap:3px; }
+.team-batches > button { height:27px; gap:6px; padding-inline:9px; font-size:12px; color:var(--ui-muted); }
+.team-batches :deep(:is([role=combobox],.choice-trigger)) { height:28px; font-size:12px; flex:1 1 auto; min-width:0; max-width:280px; gap:4px; padding-inline:7px; }
+.team-batches i { width:5px; height:5px; border-radius:50%; background:var(--ui-accent-ink); }
+.team-batches i.pending { background:var(--team-amber); }
+.run-overview { display:flex; align-items:baseline; gap:8px; min-width:0; font-size:12px; color:var(--ui-muted); }
+.run-overview strong { font-weight:550; flex:none; color:var(--ui-ink); }
+.run-stats, .run-summary { @apply truncate; }
+.run-summary { flex-shrink:0; max-width:60%; }
+.board-actions { display:flex; align-items:center; flex:none; margin-left:auto; gap:2px; }
+.board-actions button { font-size:12px; }
+.board-actions .issues, .board-actions .resume-checks { color:var(--team-amber); padding-inline:7px; gap:4px; }
+.board-actions .issues[aria-pressed=true], .board-actions .resume-checks { color:var(--team-amber); background:color-mix(in srgb,var(--team-amber) 10%,var(--ui-surface)); }
+.board-actions .resume-checks { margin-inline:2px 6px; }
+.board-actions .resume-checks:hover { background:color-mix(in srgb,var(--team-amber) 18%,var(--ui-surface)); }
+.board-actions .brief[aria-expanded=true] { color:var(--ui-accent-ink); background:var(--team-tint); }
+.executor-filters { display:flex; grid-column:1/-1; flex-wrap:wrap; gap:6px; }
 .executor-filters button { padding:0; height:22px; border-radius:5px; }
 .executor-filters button:is(:hover,[aria-pressed=true]) { box-shadow:0 0 0 1px currentColor; }
-@container task-workspace (min-width:681px) and (max-width:860px) {
-  .team-main:has(.executor-filters button:nth-child(2)) { padding-block:5px; }
-  .team-main:has(.executor-filters button:nth-child(2)) .run-overview {
-    display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 5px; line-height:17px;
-  }
-  .team-main:has(.executor-filters button:nth-child(2)) .run-stats { grid-row:2; grid-column:1/-1; }
-}
-@container task-workspace (max-width: 680px) {
-  .team-main:has(.executor-filters) { flex-wrap:wrap; }
-  .team-main:has(.executor-filters) .run-overview { flex:1 1 0; }
-  .executor-filters { order:3; width:100%; flex-wrap:wrap; }
-}
-.board-actions { display: flex; align-items: center; flex: none; margin-left: auto; gap: 1px; }
-.board-actions button { font-size: 11.5px; }
-.board-actions .issues { color: var(--team-amber); padding-inline: 7px; gap: 4px; }
-.issues[aria-pressed=true] { color: var(--team-amber); background: color-mix(in srgb,var(--app-warning) 13%,var(--ui-surface)); }
-.brief { color: var(--ui-accent-ink); padding-inline: 7px; }
 .roster-tools { display:flex; min-width:0; align-items:center; padding:4px 10px; gap:6px; font-variant-numeric:tabular-nums;
   font-size:11.5px; border-bottom:1px solid var(--team-border); }
 .roster-tools button { height:25px; padding:0 7px; font-size:11.5px; gap:4px; color:var(--ui-muted); flex:none; }
@@ -642,7 +689,7 @@ function navigate (event: KeyboardEvent) {
   .roster-tools button { font-size:11px; padding-inline:5px; }
   .board-pager :deep(button:not(.jump-button)) { width:20px; }
 }
-.team-search { @apply flex items-center gap-1 px-3 py-2; }
+.team-search { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px; padding:7px 10px; border-bottom:1px solid var(--team-border); }
 @media (max-height:680px) {
   .team-tabs { padding-block:3px; }
   .team-tabs button { height:26px; }
@@ -650,12 +697,9 @@ function navigate (event: KeyboardEvent) {
   .team-search { padding-block:3px; }
   .roster-tools .state-filter { max-height:52px; overflow-y:auto; overscroll-behavior:contain; }
 }
-.replay-row, .gap-note { @apply flex flex-wrap items-center gap-1 text-xs; padding: 4px 12px; }
-.replay-row { color: var(--ui-accent-ink); background: var(--team-tint); gap: 8px; }
+.replay-row { @apply flex flex-wrap items-center text-xs; padding: 4px 12px; color: var(--ui-accent-ink); background: var(--team-tint); gap: 8px; }
 .cursor-label { @apply min-w-0 flex-1 truncate; }
 @container task-workspace (max-width: 485px) { .replay-row .later { @apply sr-only; } }
-.gap-note { padding: 7px 12px; color: var(--team-amber); background: color-mix(in srgb,var(--app-warning) 9%,var(--ui-surface)); }
-.gap-note button { margin-left: auto; color: inherit; }
 .team-scroll { min-height: 0; flex: 1; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
 .team-scroll:has(.team-map) { container: roster-space / size; }
 .team-scroll:has(.office) { container: office-space / size; }
@@ -676,24 +720,32 @@ function navigate (event: KeyboardEvent) {
 .map-key span { color: var(--signal); }
 .map-key span::before { content:''; width: 12px; height: 2px; background: currentColor; display: inline-block; margin-right: 4px; vertical-align: middle; }
 .motion { margin-top: 6px; font-size: 12px; }
-@container task-workspace (max-width: 605px) {
-  .brief span { @apply sr-only; }
-  .run-summary { @apply sr-only; }
-  .run-overview { flex-direction: column; gap: 0; }
-  .run-overview .run-stats { max-width: 100%; font-size: 11.5px; line-height: 16px; }
-  .team-main { padding: 7px 11px; }
-}
 @container task-workspace (max-width: 430px) {
-  .team-tabs { padding-inline: 5px; gap: 1px; }
-  .team-tabs button { padding-inline: 6px; gap: 4px; }
-  .team-tabs button[data-page]:not([aria-pressed=true]) svg { display: none; }
-  .team-main { padding-inline: 9px; }
-  .root-state { font-size: 11px; }
+  .team-tabs { padding-inline:5px; gap:1px; }
+  .team-tabs button { padding-inline:6px; gap:4px; }
+  .team-tabs button[data-page]:not([aria-pressed=true]) svg { display:none; }
+  .team-main { padding-inline:6px; gap:4px; }
+  .board-actions { gap:0; }
+  .board-actions .issues, .board-actions .resume-checks { padding-inline:5px; margin-inline:0; }
+  .run-overview { gap:4px; }
+  .run-overview:has(.run-summary) strong { display:none; }
+  .root-state { font-size:11px; }
 }
-@container task-workspace (max-width: 340px) {
-  .team-tabs button[data-page] svg { display: none; }
-  .run-overview strong { font-size: 12px; }
-  .board-actions { gap: 0; }
+@container task-workspace (max-width: 365px) {
+  .team-tabs button[data-page] svg { display:none; }
+  .board-actions button { width:26px; }
+  .board-actions .issues, .board-actions .resume-checks { width:auto; }
+  .board-actions .resume-checks svg { display:none; }
+  .board-actions .resume-checks { margin-right:3px; }
+  .team-batches > button { padding-inline:4px; }
+  .run-overview:has(.run-summary) .run-stats { @apply sr-only; }
+  .run-overview .run-summary { max-width:100%; }
+}
+@container task-workspace (max-width: 300px) {
+  .team-tabs button[data-page]:not([aria-pressed=true]) span { @apply sr-only; }
+  .team-panel .team-tabs button[data-page]:not([aria-pressed=true]) svg { display:inline; }
+  .board-actions .resume-checks span { @apply sr-only; }
+  .board-actions .resume-checks svg { display:inline; }
 }
 .delivery-search { display:grid; grid-template-columns:minmax(0,1fr); padding:7px 12px; gap:5px; border-bottom:1px solid var(--team-border); }
 .delivery-search button { font-size:11.5px; padding-inline:6px; }

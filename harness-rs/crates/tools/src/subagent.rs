@@ -31,6 +31,9 @@ pub struct TaskReview {
     pub task_id: String,
     pub decision: ReviewDecision,
     pub evidence: String,
+    /// Only for a preflight that explicitly offered a smaller selection.
+    #[serde(default)]
+    pub materials: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,6 +117,17 @@ pub trait SubagentRuntime: Send + Sync {
     /// returned results. Task failures belong in `SubagentTaskResult`; return
     /// an error only when the batch itself could not run.
     async fn run_parallel(&self, request: SubagentRunRequest) -> Result<SubagentRunResponse>;
+
+    /// Read a page from this parent's own submission without executing or
+    /// reviewing the assignment. A task ID is never a filesystem path.
+    fn result_page(
+        &self,
+        _parent_stream_id: &str,
+        _task_id: &str,
+        _offset: usize,
+    ) -> Result<serde_json::Value> {
+        anyhow::bail!("This runtime does not retain subagent submissions.")
+    }
 
     /// Validate a whole batch before changing any decisions. Only assignments
     /// returned for rework yield a new execution result.

@@ -72,7 +72,9 @@ export function leafEnvironment (kind: LocalAgentKind, workingDirectory: string)
       OPENCODE_PERMISSION: JSON.stringify(permission),
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         permission, share: 'disabled', snapshot: false,
-        agent: { 'worldbase-leaf': { mode: 'primary', permission, steps: 1 } }
+        // OpenCode injects a forced summary on the last allowed step. Leave
+        // its first text response free of that instruction. Tools stay denied.
+        agent: { 'worldbase-leaf': { mode: 'primary', permission, steps: 2 } }
       })
     })
   }

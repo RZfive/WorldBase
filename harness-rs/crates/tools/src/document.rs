@@ -4,6 +4,7 @@ use super::{require_str, Tool, ToolServices};
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 
 pub(crate) mod new_office;
 mod paragraphs;
@@ -26,6 +27,27 @@ fn fits(value: &Value) -> bool {
 }
 
 pub struct DocParseTool;
+
+fn document_read_path(services: &ToolServices, requested: &str) -> Result<PathBuf> {
+    let full = services.workspace_path(requested);
+    let Err(outside) = services.ensure_workspace_path(&full) else {
+        return Ok(full);
+    };
+    // Relative paths stay in the managed workspace. Recheck the canonical
+    // target at read time so a retargeted link loses access.
+    if !Path::new(requested).is_absolute() {
+        return Err(outside);
+    }
+    let stream = services.current_stream.lock().unwrap().clone();
+    let Ok(canonical) = full.canonicalize() else {
+        return Err(outside);
+    };
+    if !services.host.allows_document(&stream, &canonical) {
+        return Err(outside);
+    }
+    crate::document_artifacts::validate_source_metadata(&canonical)?;
+    Ok(canonical)
+}
 
 #[async_trait]
 impl Tool for DocParseTool {
@@ -59,10 +81,9 @@ impl Tool for DocParseTool {
         })
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        let full = services.workspace_path(require_str(&input, "path")?);
         let services = services.clone();
         tokio::task::spawn_blocking(move || {
-            services.ensure_workspace_path(&full)?;
+            let full = document_read_path(&services, require_str(&input, "path")?)?;
             if let Some(page) = paragraphs::selection(&full, &input)? {
                 return Ok(page);
             }
@@ -1198,6 +1219,69 @@ mod tests {
             properties["blocks"]["items"]["properties"]["type"]["enum"],
             json!(["heading", "paragraph", "bullet", "bold"])
         );
+    }
+
+    #[tokio::test]
+    async fn selected_document_can_be_drafted_but_never_becomes_a_workspace_path() -> Result<()> {
+        struct Selection(PathBuf);
+        #[async_trait]
+        impl crate::host_bridge::HostChannel for Selection {
+            fn allows_document(&self, stream: &str, canonical: &Path) -> bool {
+                stream == "selected" && self.0 == canonical
+            }
+
+            async fn request(
+                &self,
+                _: &str,
+                kind: &str,
+                _: Value,
+                _: std::time::Duration,
+            ) -> Result<Value> {
+                assert_eq!(kind, "document.draftStaged");
+                Ok(json!({"success":true}))
+            }
+        }
+
+        let temp = tempfile::tempdir()?;
+        let services = e2e_services(temp.path());
+        let source = temp.path().join("演示 1.pptx");
+        write_media_pptx(&source);
+        let original = std::fs::read(&source)?;
+        services
+            .host
+            .set(std::sync::Arc::new(Selection(source.canonicalize()?)));
+        services.set_current_stream("selected");
+        let parse = |path: &Path| DocParseTool.execute(json!({"path":path}), &services);
+        let parsed = parse(&source).await?;
+        assert!(services.ensure_workspace_path(&source).is_err());
+        assert!(parse(Path::new("../演示 1.pptx")).await.is_err());
+        let staged = DocDraftTool.execute(json!({
+            "artifact_id":parsed["artifact_id"], "kind":"pptx",
+            "ops":[{"op":"pptx_replace_text","slide":1,"paragraphIndex":0,"afterText":"新封面"}]
+        }), &services).await?;
+        let copy = temp.path().join("副本.pptx");
+        crate::document_artifacts::save_document_draft_as(
+            &services.workspace,
+            staged["artifactId"].as_str().unwrap(),
+            &copy,
+        )?;
+        assert_eq!(
+            worldbase_docs::parse_file(&copy)?["items"][0]["paragraphs"][0],
+            "新封面"
+        );
+        assert_eq!(std::fs::read(&source)?, original);
+        assert!(parse(&copy).await.is_err());
+        services.set_current_stream("different");
+        assert!(parse(&source).await.is_err());
+
+        #[cfg(unix)]
+        {
+            services.set_current_stream("selected");
+            std::fs::remove_file(&source)?;
+            std::os::unix::fs::symlink(&copy, &source)?;
+            assert!(parse(&source).await.is_err());
+        }
+        Ok(())
     }
 
     #[tokio::test]

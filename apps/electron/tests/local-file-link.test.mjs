@@ -25,6 +25,10 @@ test('local Markdown links preserve URL escapes, spaces, drive letters and liter
   }
   assert.notEqual(normalizeDocumentFileKey('/a/Case.md'), normalizeDocumentFileKey('/a/case.md'))
   assert.equal(normalizeDocumentFileKey('C:\\a\\Case.md'), normalizeDocumentFileKey('c:/A/case.md'))
+  assert.equal(normalizeDocumentFileKey('\\\\?\\C:\\Users\\123\\Desktop\\工作簿1.xlsx'),
+    normalizeDocumentFileKey('C:\\Users\\123\\Desktop\\工作簿1.xlsx'))
+  assert.equal(normalizeDocumentFileKey('\\\\?\\UNC\\server\\share\\报告.docx'),
+    normalizeDocumentFileKey('\\\\server\\share\\报告.docx'))
 })
 
 async function fixture (t) {

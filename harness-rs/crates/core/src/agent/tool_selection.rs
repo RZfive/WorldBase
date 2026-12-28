@@ -147,6 +147,7 @@ fn in_scope(family: Family, context: &ChatRunContext) -> bool {
         Family::Coding => context.coding_mode || folder || project,
         Family::Project => project || (context.coding_mode && !folder),
         Family::Create => context.coding_mode && !folder && !project,
+        Family::Documents => !context.document_paths.is_empty(),
         Family::Page => selected(&context.active_surface.page),
         Family::Terminal => selected(&context.active_surface.terminal),
         _ => false,

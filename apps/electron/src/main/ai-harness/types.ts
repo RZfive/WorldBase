@@ -84,6 +84,8 @@ export interface AIRequestOptions {
   targetProjectId?: string | null
   workspaceRoot?: string | null
   additionalWorkspaceRoots?: string[]
+  /** Exact local documents selected in this chat, never their parent folders. */
+  documentPaths?: string[]
   /** Enable the Rust coding verification gate for this run. */
   codingMode?: boolean
   persistentReasoning?: boolean

@@ -159,29 +159,33 @@ export function markHotBootOk (): string | null {
   const pointer = readCurrentPointer()
   if (!pointer || process.env.WORLDBASE_HOT_RESOURCES !== path.join(getHotRoot(), pointer.dir) ||
     pointer.version !== getEffectiveVersion()) return null
-  writeJsonSync(path.join(getHotRoot(), 'boot-state.json'), {
+  const file = path.join(getHotRoot(), 'boot-state.json')
+  const state = readJsonSync<HotBootState>(file)
+  // The bootstrap keeps lastOkAt while incrementing the per-launch attempt
+  // count. A new activation resets it, even if the same version is reapplied.
+  const confirmed = state?.version === pointer.version && Boolean(state.lastOkAt)
+  writeJsonSync(file, {
     version: pointer.version,
     attempts: 0,
     lastOkAt: new Date().toISOString()
   })
-  return pointer.version
+  return confirmed ? null : pointer.version
 }
 
-export async function readPendingEvents (): Promise<HotPendingEvent[]> {
-  try {
-    const raw = await fsp.readFile(path.join(getHotRoot(), 'pending-events.json'), 'utf8')
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
+export function readPendingEvents (): HotPendingEvent[] {
+  const pending = readJsonSync<HotPendingEvent[]>(path.join(getHotRoot(), 'pending-events.json'))
+  return Array.isArray(pending) ? pending.filter(event =>
+    event?.phase === 'rolled_back' && event.kind === 'hot_payload' &&
+    typeof event.toVersion === 'string' && Boolean(event.toVersion) &&
+    typeof event.fromVersion === 'string' && Boolean(event.fromVersion)
+  ) : []
 }
 
-export async function clearPendingEvents (): Promise<void> {
+export function clearPendingEvents (): void {
   try {
-    await fsp.rm(path.join(getHotRoot(), 'pending-events.json'), { force: true })
+    fs.rmSync(path.join(getHotRoot(), 'pending-events.json'), { force: true })
   } catch {
-    // 忽略
+    // A failed cleanup must not interfere with startup.
   }
 }
 

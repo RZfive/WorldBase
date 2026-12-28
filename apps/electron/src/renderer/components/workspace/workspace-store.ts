@@ -150,7 +150,11 @@ function getDocumentFileName (filePath: string, fallback?: string | null): strin
 }
 
 export function normalizeDocumentFileKey (filePath?: string | null): string {
-  return workspacePathKey(filePath || '')
+  // Rust canonicalizes the draft's source to a Windows extended path. Keep
+  // the preview and save actions on the tab opened with the original path.
+  const key = workspacePathKey(filePath || '')
+  if (key.startsWith('//?/unc/')) return '//' + key.slice(8)
+  return /^\/\/\?\/[a-z]:\//.test(key) ? key.slice(4) : key
 }
 
 /** Open document tab for a path, if any (draft-restore fallback uses this). */

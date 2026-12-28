@@ -4,12 +4,12 @@ import TeamWorkbench from './TeamWorkbench.vue'
 import { newReaderState, type TeamTab } from '../subagent-workspace'
 
 defineEmits<{ close: []; settings: [] }>()
-const props = defineProps<{ request: { root: string; page: TeamTab } }>()
+const props = defineProps<{ request: { root: string; page: TeamTab; batchAnchor?: string } }>()
 // Bot drawers are keyed by the saved Bot. Never persist their reader in
 // the ordinary conversation's tab store, even when both use the same project.
 const reader = newReaderState()
-watch(() => props.request, ({ root, page }) => {
-  Object.assign(reader.team, { root, page, selected: '', through: Infinity })
+watch(() => props.request, ({ root, page, batchAnchor = '' }) => {
+  Object.assign(reader.team, { root, page, batchAnchor, selected: '', through: Infinity })
 }, { immediate: true })
 </script>
 

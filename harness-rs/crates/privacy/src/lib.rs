@@ -735,6 +735,27 @@ mod tests {
     }
 
     #[test]
+    fn project_names_and_credentials_in_the_same_sentence() {
+        for label in ["仓库 sample-gateway-token 是一个", "项目 demo_token 为一套"] {
+            let mut text = format!("{label} Go 网关，token 是private-value");
+            assert!(Redactor::default().mask(&mut text));
+            assert_eq!(text, format!("{label} Go 网关，token 是[REDACTED_token]"));
+        }
+        for mut text in [
+            "仓库 sample-token 是private-value Go",
+            "仓库 sample-token 是一个private-value Go",
+            "仓库 sample-token 是一个 Bearer private-value",
+            "项目 demo_token 为'private-value'",
+            "工程 demo-token = private-value",
+        ]
+        .map(String::from)
+        {
+            assert!(Redactor::default().mask(&mut text));
+            assert!(!text.contains("private-value"));
+        }
+    }
+
+    #[test]
     fn matches_raw_secrets_and_adjacent_numbers_but_preserves_ordinary_code() {
         let mut text = "sk-proj-0123456789 ghp_987654321 4111111111111111 13800138000 \
             13901234567 / Bearer abc.DEF-123"

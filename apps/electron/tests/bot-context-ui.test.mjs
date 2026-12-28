@@ -76,6 +76,44 @@ test('Bot settings model page selects provider-model and tunes reasoning strengt
   assert.equal(saved[2].temperature, null)
 })
 
+test('Bot settings follow live catalog order and deletions even during the initial read', async t => {
+  const fixture = rendererFixture(t)
+  const pending = Promise.withResolvers()
+  const saved = []
+  let changed
+  fixture.window.electronAPI = {
+    getProviders: () => pending.promise,
+    onProvidersChanged: listener => { changed = listener; return () => { changed = undefined } }
+  }
+  const a = { id: 'a', name: 'A', models: ['first', 'active'], activeModel: 'active' }
+  const b = { id: 'b', name: 'B', models: ['backup'], activeModel: 'backup' }
+  const { state, app } = fixture.mount(Settings, {
+    value: { ...goal, providerId: 'a', modelId: 'active' }, providers: [a, b],
+    save: async patch => saved.push(patch)
+  })
+  state.setTemperature(0.7)
+  changed({ providers: [b, a], enabledProviderIds: ['a', 'b'], activeProviderId: 'a' })
+  pending.resolve({ providers: [a], enabledProviderIds: ['a'], activeProviderId: 'a' })
+  await flush()
+  assert.deepEqual(state.modelProviders.map(provider => provider.id), ['b', 'a'])
+  assert.deepEqual(state.modelProviders[1].models, ['first', 'active'])
+  assert.equal(state.selectedModelId, 'active')
+  changed({ providers: [b, { ...a, models: ['first'] }], enabledProviderIds: ['a', 'b'], activeProviderId: 'a' })
+  assert.equal(state.selectedModelId, 'first')
+  changed({ providers: [b], enabledProviderIds: ['b'], activeProviderId: 'b' })
+  assert.equal(state.selectedProviderId, 'b')
+  assert.equal(state.selectedModelId, 'backup')
+  changed({ providers: [], enabledProviderIds: [], activeProviderId: '' })
+  assert.deepEqual(state.modelProviders, [])
+  assert.equal(state.selectedModelId, '')
+  await state.commit()
+  assert.equal(saved[0].providerId, null)
+  assert.equal(saved[0].modelId, null)
+  assert.equal(saved[0].temperature, 0.7)
+  app.unmount()
+  assert.equal(changed, undefined)
+})
+
 function mountComposer (fixture, sends) {
   const { state } = fixture.mount(Composer, { onSend: (...args) => sends.push(structuredClone(args)) })
   const input = fixture.mount(ChatInput, {

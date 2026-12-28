@@ -59,6 +59,7 @@ export interface AIProvider {
   /** Last successful auto-detection result (only meaningful while `apiProtocol` is `''`). */
   detectedApiProtocol?: ConcreteApiProtocol
   models: string[]
+  modelOrder?: string[]
   /** Context window per model name */
   modelContextWindows?: Record<string, number>
   modelCalibrations?: Record<string, ModelCalibration>
@@ -299,6 +300,11 @@ function normalizeProvider (input: AIProvider): AIProvider {
   const modelCalibrations = normalizeCalibrations(input.modelCalibrations, modelContextWindows)
   const modelCapabilities = normalizeModelCapabilities(input.modelCapabilities, models)
 
+  const embeddingModels = normalizeEmbeddingModels(input.embeddingModels)
+  // Only mixed catalogs need extra positions for embedding-only rows.
+  const ids = new Set([...models, ...embeddingModels.map(row => row.id)])
+  const modelOrder = Array.isArray(input.modelOrder) && embeddingModels.length
+    ? input.modelOrder.filter(id => ids.delete(id)) : []
   const chatModels = languageModels({ models, modelCapabilities })
   const activeModel = chatModels.includes(input.activeModel) ? input.activeModel : (chatModels[0] || '')
 
@@ -327,7 +333,8 @@ function normalizeProvider (input: AIProvider): AIProvider {
     videoAdapter: resolveVideoGenerationAdapter(input.videoAdapter),
     audioAdapter: normalizeAudioGenerationAdapter(input.audioAdapter),
     activeModel,
-    embeddingModels: normalizeEmbeddingModels(input.embeddingModels),
+    embeddingModels,
+    ...(modelOrder.length ? { modelOrder } : {}),
     embeddingProtocol: input.embeddingProtocol,
     enableThinking: input.enableThinking ?? false,
     temperature: normalizeTemperature(input.temperature),

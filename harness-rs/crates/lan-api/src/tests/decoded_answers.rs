@@ -230,7 +230,9 @@ async fn a_bomb_past_the_real_limit_is_a_502() {
     // Ten megabytes more than the proxy decodes, of the content that compresses best: half
     // a percent of it on the wire.
     let block = vec![0u8; 1024 * KIB];
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    // The workspace can select different flate2 backends. The fastest
+    // encoder does not always fit this fixture under the same wire bound.
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     for _ in 0..(ANSWER_LIMITS.decoded + 10 * 1024 * KIB) / block.len() {
         encoder.write_all(&block).expect("compress");
     }

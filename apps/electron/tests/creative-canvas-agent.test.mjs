@@ -580,6 +580,33 @@ test('the assistant defaults to Auto and keeps Review when switching between nod
   assert.deepEqual(choices, ['auto', 'review', 'auto'])
 })
 
+test('canvas pickers follow catalog order while automatic choices and valid selections stay stable', async t => {
+  const a = { id: 'a', name: 'a', models: ['other', 'gpt-image-1', 'chat'], activeModel: 'chat' }
+  const b = { id: 'b', name: 'b', models: ['chat', 'gpt-image-1'], activeModel: 'chat' }
+  const providers = [b, { ...b, id: 'disabled' }, a]
+  const languageModels = buildCanvasLanguageModelOptions({ providers, enabledProviderIds: ['a', 'b'], activeProviderId: 'a' })
+  const composer = canvasAgentFixture(t).mount({
+    project: canvasProject(), selectedId: 'hero', providerOrder: providers, languageModels,
+    imageModels: [modelOption('a', 'gpt-image-1'), modelOption('b', 'gpt-image-1')]
+  })
+  const { state, props } = composer
+  assert.equal(state.languageModelSelection, 'a::chat')
+  assert.deepEqual(state.modelPicker.providers.map(row => [row.id, row.models]), [['b', ['chat']], ['a', ['other', 'chat']]])
+  assert.deepEqual(state.generationProviders.map(row => [row.id, row.models]), [['b', ['gpt-image-1']], ['a', ['gpt-image-1']]])
+  state.selectGenerationModel({ providerId: 'b', model: 'gpt-image-1' })
+  props.providerOrder = [{ ...a, models: ['chat', 'other', 'gpt-image-1'] }, b]
+  await flush()
+  assert.deepEqual(state.modelPicker.providers.map(row => [row.id, row.models]), [['a', ['chat', 'other']], ['b', ['chat']]])
+  assert.equal(state.languageModelSelection, 'a::chat')
+  assert.equal(state.selectedGenerationModel.providerId, 'b')
+  props.languageModels = []
+  props.imageModels = []
+  props.providerOrder = []
+  await flush()
+  assert.equal(state.languageModelSelection, '')
+  assert.equal(state.generationModelValue, '')
+})
+
 test('the shared canvas toolbar sends separate approval, per-model reasoning and temperature settings', async t => {
   const fixture = canvasAgentFixture(t)
   const requests = []

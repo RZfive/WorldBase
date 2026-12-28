@@ -6,7 +6,8 @@ import type { TeamMember } from './team-connections'
 
 export function useTeamBoard (team: ReturnType<typeof useTeamView>) {
   const { groups, members } = useTeamMembers(team)
-  const { root, roster, attention, page } = team
+  const { root, roster, attention, page, batch } = team
+  const dispatch = computed(() => batch.value?.id)
   const large = computed(() => roster.value.length > 12)
   const query = ref('')
   const executor = ref('')
@@ -60,6 +61,13 @@ export function useTeamBoard (team: ReturnType<typeof useTeamView>) {
     current.value = id ? 0 : previous
   }
   watch([filter, query, root, executor], () => { focus.value = ''; current.value = 0 }, { flush: 'sync' })
+  watch(dispatch, () => {
+    filter.value = 'all'
+    query.value = ''
+    executor.value = ''
+    focus.value = ''
+    current.value = 0
+  }, { flush: 'sync' })
   watch(members, list => {
     if (executor.value && !list.some(m => m.task.assignment?.executor === executor.value)) executor.value = ''
   })
@@ -73,7 +81,7 @@ export function useTeamBoard (team: ReturnType<typeof useTeamView>) {
   })
   watch(focused, member => { if (!member) focus.value = '' })
   watch(issues, list => { if (!list.length && targeted.value) targeted.value = false })
-  return { members, issues, query, executor, target: targeted, filter, entries, totals, leads, focused, focusGroup, filtering, filtered, locate,
+  return { members, issues, query, executor, target: targeted, filter, entries, totals, leads, focused, focusGroup, filtering, filtered, locate, dispatch,
     large, overview, current, pageCount }
 }
 

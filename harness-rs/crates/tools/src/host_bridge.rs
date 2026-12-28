@@ -10,6 +10,12 @@ use std::time::Duration;
 
 #[async_trait::async_trait]
 pub trait HostChannel: Send + Sync {
+    /// Check the host's single-file selection for a live chat. No filesystem
+    /// access is implied by a path in a tool argument or in message text.
+    fn allows_document(&self, _stream_id: &str, _canonical: &std::path::Path) -> bool {
+        false
+    }
+
     async fn request(
         &self,
         stream_id: &str,
@@ -31,6 +37,11 @@ impl HostBridge {
 
     pub fn set(&self, channel: Arc<dyn HostChannel>) {
         *self.inner.lock().unwrap() = Some(channel);
+    }
+
+    pub fn allows_document(&self, stream_id: &str, canonical: &std::path::Path) -> bool {
+        let channel = self.inner.lock().unwrap().clone();
+        channel.is_some_and(|host| host.allows_document(stream_id, canonical))
     }
 
     pub async fn request(

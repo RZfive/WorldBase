@@ -108,7 +108,7 @@ const { height: attentionHeight } = useElementSize(attention)
 const compact = computed(() => width.value < 820)
 const detailsOpen = ref(false)
 const workspaceOpen = ref(false)
-const teamRequest = ref<{ root: string; page: TeamTab }>()
+const teamRequest = ref<{ root: string; page: TeamTab; batchAnchor: string }>()
 const detailsVisible = computed(() => !teamRequest.value && !workspaceOpen.value && (compact.value ? detailsOpen.value : !detailsOpen.value))
 const teamLabel = computed(() => {
   const current = props.teamSummary
@@ -122,7 +122,8 @@ function showTeam (root = props.teamRun?.rootId ?? '', page: TeamTab = 'roster')
   if (!props.goal) return
   workspaceOpen.value = false
   detailsOpen.value = false
-  teamRequest.value = { root, page }
+  const parent = subagentRoot(root)
+  teamRequest.value = { root: parent ?? root, page, batchAnchor: parent ? root : '' }
   void nextTick(() => rail.value?.focus({ preventScroll: true }))
 }
 function closeTeam () {
@@ -1044,7 +1045,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
         </div>
         <div v-else-if="!goal || view === 'chat'" ref="chatViewport" class="chat">
           <MessageList v-if="!goal || adjustMessages.length || pendingCount" ref="messageListRef" :messages="goal ? adjustMessages : createMessages"
-            @open-subagent="(id, _, page) => showTeam(subagentRoot(id) ?? id, page)" @open-subagents="showTeam()"
+            @open-subagent="(id, _, page) => showTeam(id, page)" @open-subagents="showTeam()"
             :file-preview="filePreview" :is-loading="busy" assistant-icon="svg:bot" :assistant-name="goal?.title || 'Bot'"
             @open-link="emit('open-link', $event)" @open-file-path="follow">
             <template #followup>

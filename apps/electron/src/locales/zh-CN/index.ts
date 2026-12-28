@@ -3000,6 +3000,15 @@ const zhCN = {
       run: '开始整理'
     },
     provider: {
+      dragToSort: '拖动排序',
+      deleteProvider: '删除供应商',
+      deleteModel: '删除模型',
+      confirmDeleteProvider: '确定删除供应商「{name}」？',
+      confirmDeleteModel: '确定删除模型「{model}」？',
+      deleteProviderHint: '此设备上该供应商的连接配置、密钥和全部模型都会移除。已有对话会保留。',
+      deleteModelHint: '将从「{name}」移除此模型。供应商配置、其他供应商的同名模型和已有对话都会保留。',
+      enableAfterDelete: '删除后将没有已启用的对话模型，系统会启用供应商「{name}」并将其设为默认。',
+      catalogChanged: '供应商或模型已变更，请重新选择。',
       embeddingSectionTitle: 'Embedding 模型（语义记忆）',
       embeddingSectionHint: '供“记忆”使用的向量模型目录。与聊天模型分开声明；只有在这里声明的模型才会出现在记忆设置中。向量由供应商 API 生成，不会下载到本地。',
       embeddingAddPlaceholder: '模型 ID，如 text-embedding-3-small 或 bge-m3',

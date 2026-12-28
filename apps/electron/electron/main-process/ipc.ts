@@ -84,6 +84,7 @@ import { ChatAttachmentStaging } from './media/chat-attachment-staging.js'
 import { INLINE_CHAT_FILE_BYTES, type StageChatAttachmentRequest } from '../../src/shared/chat-attachments.js'
 import { isToolPreviewId } from '../../src/shared/tool-run-details.js'
 import { readUploadedAttachmentFromBuffer, readUploadedAttachmentFromPath, type UploadedAttachmentBufferPayload } from './media/attachments.js'
+import { isDocumentFile } from '../../src/shared/work-file-kind.js'
 import { ensureDocumentRenderPreview } from './media/document-preview.js'
 import { DocumentFileWatcher } from './document-file-watcher.js'
 import { onRendererGone } from '../../src/main/renderer-lifetime.js'
@@ -1250,6 +1251,9 @@ export function setupIPC (): void {
   const botTriggerService = mainState.botTriggerService
   const botHandoffService = mainState.botHandoffService
   const documentStore = mainState.documentStore!
+  // Only accept explicit turn selections that this window has attached or
+  // the workbench has imported. Never extract permission from prompt text.
+  const chatDocuments = new WeakMap<Electron.WebContents, Set<string>>()
   // 文档文件监听：变化广播给所有应用窗口，由打开对应文档页的渲染层过滤。
   documentFileWatcher.onChange((change) => {
     broadcastToAppWindows('workspace:documentFileChanged', change)
@@ -1900,7 +1904,7 @@ export function setupIPC (): void {
   })
 
   // AI chat streaming — pushes events to renderer via per-session channel
-  ipcMain.handle('ai:chatStream', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string, turn?: TeamTurn) => {
+  ipcMain.handle('ai:chatStream', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string, turn?: TeamTurn, documentPaths?: string[]) => {
     if (sideChat) {
       // The tab ID is the authorization/UI route, never a saved conversation.
       if (!isSideChatId(conversationId)) throw new Error('Invalid side chat ID')
@@ -2214,6 +2218,14 @@ export function setupIPC (): void {
         const pluginAuthoring = resolvePluginAuthoringAccess(runtimeContext, { sideChat, channelBindingId, groupId })
         const ordinary = !!conversationId && !isSideChatId(conversationId) && !sideChat && !channelBindingId && !groupId &&
           sender === getMainWindow()?.webContents && event.senderFrame === sender.mainFrame
+        let selectedDocuments: string[] | undefined
+        if (ordinary && Array.isArray(documentPaths) && documentPaths.length) {
+          const attached = chatDocuments.get(sender)
+          const imported = new Set(documentStore.listSummaries().map(doc => doc.filePath))
+          selectedDocuments = documentPaths.filter(file =>
+            typeof file === 'string' && path.isAbsolute(file) && isDocumentFile(file) &&
+            (attached?.has(file) || imported.has(file)))
+        }
         if (ordinary && teams.journal.live().some(team => team.conversationId === conversationId)) {
           throw new Error(t('team.alreadyActive'))
         }
@@ -2287,6 +2299,7 @@ export function setupIPC (): void {
           targetProjectId: runtimeContext.effectiveTargetProjectId,
           workspaceRoot: effectiveWorkspaceRoot,
           additionalWorkspaceRoots,
+          documentPaths: selectedDocuments,
           // Start neutral; select_work_mode (or the create_project/coding-tool
           // fallback) activates coding mode inside the Rust agent loop.
           codingMode: false,
@@ -3769,8 +3782,14 @@ export function setupIPC (): void {
     return readUploadedAttachmentFromPath(filePath)
   })
 
-  ipcMain.handle('chat:readUploadedAttachmentFile', async (_event: IpcMainInvokeEvent, filePath: string) => {
-    return readUploadedAttachmentFromPath(filePath)
+  ipcMain.handle('chat:readUploadedAttachmentFile', async (event: IpcMainInvokeEvent, filePath: string) => {
+    const file = await readUploadedAttachmentFromPath(filePath)
+    if (event.senderFrame === event.sender.mainFrame && isDocumentFile(file.filePath)) {
+      const attached = chatDocuments.get(event.sender) ?? new Set<string>()
+      attached.add(file.filePath)
+      chatDocuments.set(event.sender, attached)
+    }
+    return file
   })
 
   ipcMain.handle('chat:readUploadedAttachmentBuffer', async (_event: IpcMainInvokeEvent, payload: UploadedAttachmentBufferPayload) => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { effectScope, shallowRef, nextTick } from 'vue'
+import { effectScope, reactive, shallowRef, nextTick } from 'vue'
 import './register-ts-hooks.mjs'
 import { fixture, info, makeTask, options, reviewed, root, taskId } from './team-fixture.mjs'
 import { TeamJournal, publicText } from '../src/main/teams/journal.ts'
@@ -14,6 +14,7 @@ import { matchingGroups, matrixRows, teamPages } from '../src/renderer/component
 import { teamLink, connectionHistory, groupMembers, progressStripes } from '../src/renderer/components/workspace/team-connections.ts'
 import { botBlueprint, comparisonPair, delivered } from '../src/renderer/components/workspace/team-deliveries.ts'
 import { publicEvents, timelineLanes, isIssue } from '../src/renderer/components/workspace/team-timeline.ts'
+import { useTeamView } from '../src/renderer/components/workspace/team-view.ts'
 
 test('a fresh team has room for legible links, respecting host bounds and manual splits', () => {
   assert.equal(teamWorkspaceWidth(480, true, false), 732)
@@ -160,6 +161,36 @@ for (const mode of ['auto', 'parallel']) {
     assert.equal(journal.list(info.conversationId, info.senderId)[0].mode, 'team')
   })
 }
+
+test('material scans preserve long identifiers and redact prefixed keys before clipping public text', () => {
+  const identifier = 'a'.repeat(48 * 1024)
+  assert.equal(publicText(identifier, identifier.length), identifier)
+  assert.equal(publicText(identifier + '_Token=private', identifier.length + 50), identifier + '_Token=[redacted]')
+  for (const key of ['token', 'teamAccessToken', 'db-PASSWORD', 'client_secret', 'X-Api-Key', 'apiKey', 'API_KEY',
+    'Proxy-Authorization', 'Set-Cookie']) {
+    assert.equal(publicText('说明 "' + key + '": "private value", ok'), '说明 "' + key + '": [redacted], ok')
+    assert.equal(publicText(key + '=private; next'), key + '=[redacted]; next')
+  }
+  assert.equal(publicText('secret=private', 9), 'secret=[r')
+  assert.equal(publicText('tokenCount=3 key=value'), 'tokenCount=3 key=value')
+})
+
+test('a token used as a request counter cannot hide a literal on the same line', () => {
+  for (const source of [
+    '+    const token = ++requestId.current;',
+    '-    const token = refreshSeq.current;',
+    '    if (token === requestId.current) finish();'
+  ]) {
+    assert.equal(publicText(source), source)
+    assert.equal(publicText(source + ' token="sample-value"'), source + ' token=[redacted]')
+    assert.equal(publicText(source + ' api_key=sample-value'), source + ' api_key=[redacted]')
+  }
+  for (const source of [
+    'token=sample.current;', 'const token = "sample.current";', 'const token = sample.current + extra;',
+    'const token = sample.current.other;', 'const token = sample.current();', 'TOKEN===sample.current',
+    'if (token === "literal") finish();', '+    const accessToken = sample.current;'
+  ]) assert.match(publicText(source), /\[redacted\]/)
+})
 
 test('connection ownership, private data, ordering, exact tool receipts, immutable historical replay and deletion', async t => {
   const { journal, send, session } = await fixture(t)
@@ -430,6 +461,73 @@ test('live append folds only new records, rewind and host changes never carry ov
   const other = { ...actors[0], description: 'unrelated conversation' }
   assert.deepEqual(read([{ seq: 0, order: 1, at: 1, task: other }], 'live').map(t => t.description), ['unrelated conversation'])
   assert.deepEqual(read([], 'live'), [])
+})
+
+test('dispatches follow first assignment order, keeping nested reports and retries on the original board', () => {
+  const read = createTeamProjection()
+  const lead = makeTask(1)
+  const child = makeTask(2, lead.taskId)
+  const next = { ...makeTask(3), description: lead.description }
+  const failed = { ...child, status: 'failed' }
+  const retry = { ...makeTask(4, lead.taskId), assignment: { ...child.assignment, attempt: 2 } }
+  const events = [
+    [lead, 'first'], [child, 'nested'], [next, 'second'], [failed, 'nested'], [reviewed(failed, 'retry'), 'review'],
+    [retry, 'retry'], [reviewed({ ...retry, status: 'completed' }), 'review']
+  ].map(([task, callId], i) => ({ task, callId, order: i + 1, seq: i + 1, at: i + 1 }))
+  const result = read(events, 'live')
+  assert.deepEqual(currentAssignments(result).map(item => [item.taskId, item.dispatchId]), [
+    [lead.taskId, 'first'], [retry.taskId, 'first'], [next.taskId, 'second']
+  ])
+  assert.deepEqual(read(events, 'live', 2).map(item => item.dispatchId), ['first', 'first'])
+  assert.deepEqual(read(events, 'live'), result)
+  assert.deepEqual(read([{ ...events[0], callId: 'another-run' }], 'live').map(item => item.dispatchId), ['another-run'])
+})
+
+test('live boards follow new dispatches while keeping a pinned batch, detail, or replay in place', async t => {
+  const { rendererFixture, flush } = await import('./helpers/renderer-fixture.mjs')
+  const ui = rendererFixture(t)
+  Object.assign(ui.window, { setInterval, clearInterval })
+  const run = { rootId: root, status: 'live' }
+  const events = []
+  const archive = {
+    conversation: shallowRef('chat'), revision: shallowRef(0), runs: shallowRef([run]),
+    api: { read: async ({ after }) => ({ run, records: events.slice(after), artifacts: [], more: false }) }
+  }
+  const reader = reactive({ team: { root, batchAnchor: '', page: 'office', selected: '', through: Infinity } })
+  const { state } = ui.mount({ setup: () => useTeamView(reader, archive), render: () => null })
+  const dispatch = async (callId, size) => {
+    for (let i = 0; i < size; i++) {
+      const order = events.length + 1
+      events.push({ task: makeTask(order), callId, order, seq: order, at: order })
+    }
+    archive.revision.value++
+    await flush()
+  }
+  await dispatch('first', 8)
+  await dispatch('second', 8)
+  assert.equal(state.batch.number, 2)
+  state.pickBatch(taskId(1))
+  await dispatch('third', 2)
+  assert.equal(state.batch.number, 1)
+  assert.equal(state.roster.length, 8)
+  state.seek(16)
+  assert.equal(state.batch.number, 2)
+  state.seek(8)
+  assert.equal(state.batches.length, 1)
+  await nextTick()
+  state.seek(Infinity)
+  assert.equal(state.batch.number, 1)
+  state.pickBatch(taskId(17))
+  await nextTick()
+  assert.equal(state.roster.length, 2)
+  reader.team.selected = taskId(17)
+  await dispatch('fourth', 4)
+  assert.equal(state.batch.number, 3)
+  reader.team.selected = ''
+  assert.equal(state.batch.number, 4)
+  assert.equal(state.roster.length, 4)
+  reader.team.page = 'timeline'
+  assert.equal(state.roster.length, 22)
 })
 
 test('512 direct reports retain unique identities, totals, order and task links across bounded pages', () => {

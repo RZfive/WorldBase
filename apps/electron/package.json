@@ -1,7 +1,7 @@
 {
   "name": "the-world",
   "productName": "WorldBase",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "AI-powered project generator and manager",
   "license": "Apache-2.0",
   "repository": {
@@ -69,7 +69,7 @@
     "test:page-automation": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/page-automation-builtin.test.mjs tests/page-automation-feedback.test.mjs tests/page-automation-security.test.mjs tests/browser-controls.test.mjs",
     "test:page-automation-security": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/page-automation-security.test.mjs",
     "test:rust-project-log-routing": "node --experimental-strip-types --test tests/rust-project-log-routing.test.mjs",
-    "test:provider-models": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/provider-model-service.test.mjs",
+    "test:provider-models": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/provider-model-service.test.mjs tests/provider-catalog.test.mjs",
     "test:renderer-navigation": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/renderer-navigation-performance.test.mjs tests/settings-navigation.test.mjs tests/general-settings-panel.test.mjs tests/chat-panel-navigation.test.mjs tests/long-term-goal-navigation.test.mjs tests/chat-history-performance.test.mjs tests/sidebar-performance.test.mjs tests/sidebar-views.test.mjs tests/sidebar-notifications.test.mjs tests/desktop-chat-activity.test.mjs tests/attention-panel-layout.test.mjs",
     "test:message-branching": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/message-branching.test.mjs",
     "test:message-render-blocks": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/message-utils-blocks.test.mjs tests/chat-generated-media.test.mjs tests/chat-image-gallery.test.mjs tests/image-lightbox.test.mjs",

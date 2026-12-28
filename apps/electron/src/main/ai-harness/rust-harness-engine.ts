@@ -469,6 +469,7 @@ export class RustHarnessEngine implements AIHarness {
         customTools,
         workspaceRoot: options?.workspaceRoot,
         additionalWorkspaceRoots: options?.additionalWorkspaceRoots,
+        documentPaths: options?.documentPaths,
         targetProjectId: options?.targetProjectId === undefined ? this.defaultTargetProjectId : options.targetProjectId,
         codingMode: codingModeEnabled,
         memoryScopes: options?.memoryScopes,

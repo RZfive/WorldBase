@@ -1096,6 +1096,15 @@ impl Hub {
 /// Hub → HostChannel：把反向请求桥给 tools 层。
 #[async_trait::async_trait]
 impl worldbase_tools::host_bridge::HostChannel for Hub {
+    fn allows_document(&self, stream_id: &str, canonical: &std::path::Path) -> bool {
+        self.runs.lock().unwrap().get(stream_id).is_some_and(|run| {
+            run.context
+                .document_paths
+                .iter()
+                .any(|path| std::path::Path::new(path) == canonical)
+        })
+    }
+
     async fn request(
         &self,
         stream_id: &str,

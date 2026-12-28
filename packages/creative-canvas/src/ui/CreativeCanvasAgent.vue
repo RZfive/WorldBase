@@ -16,7 +16,7 @@ import {
 import type { AgentContextNode, AgentNodeMatch } from '../agent'
 import { DEFAULT_CANVAS_AGENT_PERMISSION } from '../contracts/creative-canvas-agent'
 import type { CanvasAgentPermission, CanvasAgentRequest } from '../contracts/creative-canvas-agent'
-import { useCanvasHost } from '../host-ui'
+import { useCanvasHost, type CanvasProviderOption } from '../host-ui'
 import type { StudioLanguageModelOption, StudioModelOption } from './image-studio-utils'
 import { ChevronDown, Crosshair, GripVertical, MessageSquare, Minus, Pin, Sparkles, X } from '@lucide/vue'
 import type { NodeAnchor } from './CreativeCanvasViewport.vue'
@@ -31,6 +31,7 @@ const props = withDefaults(defineProps<{
   project: CanvasProject | null
   selectedId: string | null
   selectedIds?: string[]
+  providerOrder?: Pick<CanvasProviderOption, 'id' | 'models'>[]
   languageModels?: StudioLanguageModelOption[]
   imageModels?: StudioModelOption[]
   videoModels?: StudioModelOption[]
@@ -381,10 +382,11 @@ watch([visibleTurns, workflowStatus], () => {
 
 watch(
   () => props.languageModels.map(model => model.value).join('\u0000'),
-  () => {
+  (_, previous) => {
     if (props.languageModels.some(model => model.value === languageModelValue.value)) return
     const next = props.languageModels[0]?.value ?? ''
-    if (next) languageModelSelection.value = next
+    // Wait for the initial catalog before clearing a previously saved choice.
+    if (next || previous) languageModelSelection.value = next
   },
   { immediate: true },
 )
@@ -548,7 +550,15 @@ function providersForModels (models: StudioModelOption[]) {
     if (provider) provider.models.push(model)
     else providers.set(providerId, { id: providerId, name: providerName, models: [model] })
   }
-  return [...providers.values()]
+  // Studio puts defaults first for automatic selection. The pickers display
+  // the saved order, restricted to models compatible with the current node.
+  if (!props.providerOrder) return [...providers.values()]
+  return props.providerOrder.flatMap(row => {
+    const provider = providers.get(row.id)
+    if (!provider) return []
+    const available = new Set(provider.models)
+    return [{ ...provider, models: row.models.filter(model => available.has(model)) }]
+  })
 }
 
 function selectLanguageModel ({ providerId, model }: { providerId: string; model: string }) {

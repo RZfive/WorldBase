@@ -63,8 +63,12 @@ const allTasks = computed(() => {
   return stored.value
 })
 function openWorkspace (keyboard: boolean, page?: TeamTab) {
-  if (history.value) emit('openSubagent', history.value.rootId, keyboard, page)
-  else emit('openSubagents', keyboard)
+  if (!history.value) return emit('openSubagents', keyboard)
+  // A run may own several cards. A board destination plus a member ID
+  // selects this card's dispatch, while a member ID alone opens details.
+  const destination = page ?? (history.value.backgroundReport ? 'deliveries' : 'roster')
+  const anchor = destination === 'office' || destination === 'roster' ? stored.value[0]?.taskId : undefined
+  emit('openSubagent', anchor ?? history.value.rootId, keyboard, destination)
 }
 const tasks = computed(() => orderedSubagents(currentAssignments(allTasks.value)))
 const locals = computed(() => localTeamCounts(tasks.value))

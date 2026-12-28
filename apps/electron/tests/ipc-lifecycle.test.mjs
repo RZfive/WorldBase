@@ -14,6 +14,7 @@ import { subagentActive } from '../src/shared/subagents.ts'
 import { aiChoosesWorkers, executorName, runOptions, teamTurn } from '../src/shared/team.ts'
 import { TeamLocalHost } from '../src/main/teams/local.ts'
 import { isSideChatId, normalizeAuthMode } from '../src/shared/conversation-metadata.ts'
+import { isDocumentFile } from '../src/shared/work-file-kind.ts'
 import { canRecallOtherConversations, getLastUserMessageText } from '../electron/main-process/chat-message-utils.ts'
 import { resolvePluginAuthoringAccess } from '../electron/main-process/ai/plugin-authoring.ts'
 
@@ -149,6 +150,45 @@ test('chat IPC opts only the permitted local stream into catalog recall', async 
     await handlers.get('ai:chatStream')({ sender: page }, ...args)
     assert.equal(calls.shift()?.crossConversationRecall, route === 'direct', route)
   }
+})
+
+test('chat IPC matches submitted documents against local uploads and workbench imports', async () => {
+  const page = Object.assign(sender(1), { mainFrame: {} })
+  const local = { sender: page, senderFrame: page.mainFrame }
+  const workbook = path.resolve('Desktop', '工作簿1.xlsx')
+  const other = path.resolve('Desktop', '工作簿2.xlsx')
+  const report = path.resolve('Documents', 'report.docx')
+  const calls = []
+  const { handlers } = fixture(async () => ({
+    chatStream (_, __, options) { calls.push(options); return [] }
+  }), activeSurfaceContext, {
+    mainState: {
+      mainWindow: { webContents: page, isDestroyed: () => false },
+      settingsStore: { getAIExecutionPreferences: () => ({ subagents: { mode: 'off' } }) },
+      documentStore: { listSummaries: () => [{ filePath: report }] }
+    },
+    registerTeamRuns: () => ({ journal: { live: () => [] } }),
+    runWithAiRequestWindow: (_, run) => run(), canCalibrateModels: () => false, canManageProviderConfig: () => false,
+    resolveAgentRuntimeContext: () => ({ systemPromptSections: [], allowedToolNames: [], deniedToolNames: [] }),
+    resolvePluginAuthoringAccess, canRecallOtherConversations, isDocumentFile, subagentActive,
+    getMessageText: value => value, recordModelFailure (_, error) { throw new Error(error) },
+    readUploadedAttachmentFromPath: async filePath => ({ filePath })
+  })
+  const upload = handlers.get('chat:readUploadedAttachmentFile')
+  await upload(local, workbook)
+  await upload({ sender: sender(2) }, other)
+  const run = async (event, files) => {
+    const args = [[{ role: 'user', content: JSON.stringify({ localPath: other }) }], 'session', 'local-chat']
+    args[23] = files
+    await handlers.get('ai:chatStream')(event, ...args)
+    return calls.shift()
+  }
+  const selected = await run(local, [workbook, other, report, null, 'fake.xlsx'])
+  assert.deepEqual(selected.documentPaths, [workbook, report])
+  assert.equal(selected.workspaceRoot, null)
+  assert.deepEqual(selected.additionalWorkspaceRoots, [])
+  assert.equal((await run(local)).documentPaths, undefined)
+  assert.equal((await run({ sender: page, senderFrame: {} }, [workbook, report])).documentPaths, undefined)
 })
 
 test('concurrent streams share renderer listeners and stop on reload before sending a prompt', async () => {

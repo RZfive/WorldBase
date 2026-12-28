@@ -10,6 +10,7 @@ import { BotTeamHost } from '../src/main/teams/bot.ts'
 import { TeamJournal } from '../src/main/teams/journal.ts'
 import { TeamLocalHost } from '../src/main/teams/local.ts'
 import { TeamFollowups } from '../src/main/teams/followups.ts'
+import { attemptsAt } from '../src/shared/team.ts'
 import { invalidLeafEvent, leafCommand, leafEnvironment } from '../src/main/teams/leaf-command.ts'
 
 const read = journal => journal.read(info.conversationId, root, info.senderId)
@@ -359,6 +360,206 @@ test('rejected files never reach a CLI, including links, binary, hidden, credent
 })
 
 
+test('read-only reviews pin exact UTF-8 lines, omit unselected evidence and keep proposals whole', async t => {
+  const { workspace, prepare, run, approvals, invoked, journal } = await fixture(t)
+  const source = 'before\r\n+你好\r\n-after\r\n' + 'outside\n'.repeat(14000)
+  await fs.writeFile(path.join(workspace, 'change.diff'), source)
+  await fs.writeFile(path.join(workspace, 'other.patch'), 'one\ntwo')
+  const files = ['change.diff#L2-L3', 'other.patch#L2-L2']
+  const jobs = ['claude', 'opencode', 'codex'].map((kind, i) => makeTask(i + 1, root, kind, files))
+  for (const job of jobs) assert.ok((await prepare(job)).approved)
+  assert.equal(approvals.length, 1)
+  assert.match(approvals[0].detail, /change\.diff#L2-L3/)
+  await fs.writeFile(path.join(workspace, 'change.diff'), 'new data')
+  for (const job of jobs) assert.equal((await run(job)).text, 'Checked.')
+  for (const call of await invoked()) {
+    const body = JSON.parse(call.input.split('\n\n').at(-1))
+    assert.deepEqual(body.materials, [
+      { file: files[0], content: '+你好\r\n-after\r\n' },
+      { file: files[1], content: 'two' }
+    ])
+    assert.doesNotMatch(JSON.stringify(call.args), /你好|other\.patch/)
+  }
+  assert.doesNotMatch(JSON.stringify(read(journal)), /你好|outside|new data/)
+  for (const file of ['note.md#L1-L1', 'change.diff', 'other.patch']) {
+    await assert.rejects(readMaterials(workspace, [file], 'draft'), /read-only/)
+  }
+})
+
+test('diff text preserves counter code and blocks nearby credentials before inviting a worker', async t => {
+  const { workspace, prepare, run, approvals, invoked } = await fixture(t)
+  const content = '+ const token = ++refreshSeq.current;\n+ if (token === refreshSeq.current) finish();\n'
+  const file = 'views.diff.txt'
+  await fs.writeFile(path.join(workspace, file), content + '+ const token = "secret-value";\n')
+  const blocked = await prepare(makeTask(1, root, 'claude', [file + '#L1-L2']))
+  assert.equal(blocked.approved, false)
+  assert.match(blocked.error, /Sensitive/)
+  assert.equal(approvals.length, 0)
+  assert.deepEqual(await invoked(), [])
+  await fs.writeFile(path.join(workspace, file), content)
+  const task = makeTask(2, root, 'claude', [file])
+  assert.equal((await prepare(task)).approved, true)
+  assert.equal((await run(task)).text, 'Checked.')
+  const [call] = await invoked()
+  assert.equal(JSON.parse(call.input.split('\n\n').at(-1)).materials[0].content, content)
+})
+
+test('range preflight checks the full source, reports safe reasons only and preserves byte limits', async t => {
+  const { workspace, prepare, approvals, invoked, journal } = await fixture(t)
+  const block = '界'.repeat(16384)
+  for (const [file, data] of Object.entries({
+    'big.md': block + '\nend', 'limit.md': 'line\n'.repeat(105000),
+    'unsafe.diff': 'OK\napi_key=hidden-value', 'empty.patch': ' \n\n', 'huge.txt': 'x'.repeat(1024 * 1024 + 1)
+  })) await fs.writeFile(path.join(workspace, file), data)
+  await fs.symlink('big.md', path.join(workspace, 'link.md'))
+  const cases = [
+    [['note.md', 'big.md#L1-L1'], /materials\[1\].*48 KiB/, true],
+    [['limit.md'], /512 KiB/, true],
+    [['big.md#L1-L3'], /exceeds 2 lines/, true],
+    [['unsafe.diff#L1-L1'], /Sensitive/, false],
+    [['big.md', 'unsafe.diff#L1-L1'], /Sensitive/, false],
+    [['empty.patch'], /empty/, false],
+    [['huge.txt#L1-L1'], /1 MiB/, false],
+    [['missing.txt'], /missing or unreadable/, false],
+    [['.hidden.txt#L1-L1'], /Hidden/, false],
+    [['link.md#L1-L1'], /without links/, false],
+    [['note.md#L1-L1', 'note.md'], /unique/, false],
+    [['note.md#L3-L2'], /inclusive/, false]
+  ]
+  for (const [index, [files, hint, canNarrow]] of cases.entries()) {
+    const result = await prepare(makeTask(index + 1, root, 'claude', files))
+    assert.equal(result.approved, false)
+    assert.match(result.error, hint)
+    assert.equal(!!result.canNarrow, canNarrow)
+    assert.ok(!result.error.includes(workspace))
+  }
+  assert.doesNotMatch(JSON.stringify(read(journal)), /hidden-value|ENOENT/)
+  assert.equal(approvals.length, 0)
+  assert.deepEqual(await invoked(), [])
+})
+
+test('large read-only work streams complete lines into one approved session per worker', async t => {
+  const { workspace, prepare, approvals, run, invoked, journal } = await fixture(t)
+  const material = {
+    'overview.md': '编写目的\n'.repeat(8200),
+    'changes.diff': '-old\r\n+更新后的行\r\n'.repeat(6600) + 'last line',
+    'more.patch': 'next\n'.repeat(26000)
+  }
+  for (const [name, data] of Object.entries(material)) await fs.writeFile(path.join(workspace, name), data)
+  const tasks = ['claude', 'codex', 'opencode'].map((kind, i) => makeTask(i + 1, root, kind, Object.keys(material)))
+  const planned = new Map()
+  for (const task of tasks) {
+    const receipt = await prepare(task)
+    assert.equal(receipt.approved, true)
+    planned.set(task.taskId, receipt.parts)
+  }
+  assert.equal(approvals.length, 1)
+  assert.match(approvals[0].detail, /reviewParts/)
+  await fs.writeFile(path.join(workspace, 'changes.diff'), 'changed after approval')
+  for (const task of tasks) assert.equal((await run(task)).text, 'Checked.')
+  const calls = await invoked()
+  const records = read(journal).records
+  for (const { assignment, taskId, prompt } of tasks) {
+    const worker = calls.filter(entry => entry.kind === assignment.executor)
+    assert.ok(worker.length >= 4 && worker.length <= 8)
+    assert.equal(planned.get(taskId), worker.length)
+    const steps = records.filter(record => record.owner === taskId && record.action === 'reviewPart')
+    assert.equal(steps.length, worker.length)
+    assert.equal(new Set(worker.map(entry => entry.cwd)).size, 1)
+    const combined = {}
+    for (const [i, call] of worker.entries()) {
+      assert.match(call.input, new RegExp('Approved review part ' + (i + 1) + ' of ' + worker.length))
+      const final = i === worker.length - 1
+      assert.equal(call.input.includes(prompt), final, 'run the full review only after delivery')
+      assert.equal(call.input.includes('WB_PART_RECEIVED'), !final)
+      const step = steps[i]
+      const projected = attemptsAt(records, step.order).find(entry => entry.taskId === taskId)
+      assert.equal(projected.status, 'running')
+      assert.equal(projected.updatedAt, step.at)
+      assert.equal(projected.toolSummary, 'team.partProgress ' + JSON.stringify({ n: i + 1, total: worker.length }))
+      assert.equal(call.args.some(s => s.startsWith('binding-')), i > 0)
+      const pieces = JSON.parse(call.input.split('\n\n').at(-1)).materials
+      let bytes = 0
+      for (const { file, content } of pieces) {
+        assert.ok(Buffer.byteLength(content) <= 48 * 1024)
+        bytes += Buffer.byteLength(content)
+        const [name, range] = file.split('#')
+        const from = (combined[name] || '').split('\n').length
+        const to = from + content.replace(/\n$/, '').split('\n').length - 1
+        assert.equal(range, 'L' + from + '-L' + to)
+        combined[name] = (combined[name] || '') + content
+      }
+      assert.ok(bytes <= 96 * 1024)
+    }
+    assert.deepEqual(combined, material)
+  }
+  assert.doesNotMatch(JSON.stringify(read(journal)), /更新后的行|changed after approval/)
+})
+
+test('a worker reporting missing evidence in the first part cannot be counted as a completed review', async t => {
+  const { workspace, prepare, run, invoked } = await fixture(t)
+  await fs.writeFile(path.join(workspace, 'large.diff'), 'SIMULATE_MISSING_EVIDENCE\n' + 'diff\n'.repeat(22000))
+  const job = makeTask(1, root, 'claude', ['large.diff'])
+  assert.ok((await prepare(job)).approved)
+  assert.match((await run(job)).error, /missing evidence in part 1 of 2/)
+  assert.equal((await invoked()).length, 1)
+})
+
+test('OpenCode forced step-limit summaries cannot count as a completed review', async t => {
+  const { prepare, run, invoked } = await fixture(t)
+  const task = makeTask(1, root, 'opencode', ['note.md'])
+  task.prompt = 'SIMULATE_STEP_LIMIT'
+  assert.equal((await prepare(task)).approved, true)
+  assert.match((await run(task)).error, /step limit/)
+  assert.equal((await invoked()).length, 1)
+})
+
+test('acknowledging a final delivery is not a review', async t => {
+  const { workspace, prepare, run, invoked } = await fixture(t)
+  await fs.writeFile(path.join(workspace, 'changes.diff'), 'diff\n'.repeat(22000))
+  const task = makeTask(1, root, 'claude', ['changes.diff'])
+  task.prompt = 'SIMULATE_ACK_ONLY'
+  assert.equal((await prepare(task)).parts, 2)
+  assert.match((await run(task)).error, /did not return a review/)
+  assert.equal((await invoked()).length, 2)
+})
+
+test('24 small sources fit one assignment, eight per call. Proposals retain the original limit', async t => {
+  const { workspace, prepare, run, invoked, journal } = await fixture(t)
+  const names = Array.from({ length: 24 }, (_, i) => i + '.md')
+  for (const name of names) await fs.writeFile(path.join(workspace, name), 'checked')
+  const job = makeTask(1, root, 'codex', names)
+  assert.ok((await prepare(job)).approved)
+  assert.equal((await run(job)).text, 'Checked.')
+  const calls = await invoked()
+  assert.equal(calls.length, 3)
+  assert.deepEqual(calls.flatMap(c => JSON.parse(c.input.split('\n\n').at(-1)).materials.map(m => m.file)), names)
+  assert.deepEqual(read(journal).records[0].task.assignment.materials, names)
+  assert.equal((await prepare(makeTask(2, root, 'claude', names), true)).approved, false)
+  assert.equal((await prepare(makeTask(3, root, 'claude', [...names, 'note.md']))).approved, false)
+})
+
+test('only unsent size failures can narrow material selection, and still need authorization', async t => {
+  const { workspace, prepare, approvals, send, run, invoked } = await fixture(t, () => false)
+  await fs.writeFile(path.join(workspace, 'review.diff'), 'line\n'.repeat(110000))
+  const names = ['note.md', 'review.diff#L2-L110000', 'review.diff#L1-L4', 'review.diff#L3-L8']
+  for (const [i, path] of names.entries()) {
+    const first = makeTask(i + 1, root, 'claude', ['review.diff#L2-L110000'])
+    const result = await prepare(first)
+    assert.equal(result.canNarrow, true)
+    const failed = { ...first, status: 'failed', error: result.error }
+    send(failed)
+    send(reviewed(failed, 'retry'))
+    const next = { ...makeTask(i + 10, root, 'claude'), assignment: { ...first.assignment, attempt: 2, materials: [path] } }
+    const retry = await prepare(next)
+    assert.equal(retry.approved, false)
+    assert.match(retry.error, i < 3 ? /Invalid retry/ : /Permission denied/)
+    assert.ok((await run(next)).error)
+  }
+  assert.equal(approvals.length, 1)
+  assert.deepEqual(await invoked(), [])
+})
+
 test('the caller cannot widen a retry or borrow an old approval', async t => {
   const { send, prepare, run, invoked, approvals } = await fixture(t)
   const first = worker()
@@ -450,29 +651,65 @@ test('a returned lead invalidates an otherwise accepted child draft, even after 
   assert.equal(await fs.readFile(file, 'utf8'), 'Original content\n')
 })
 
-test('local workers honor the selected limit above two, free aborted slots and reserve draft directories', async t => {
-  const { workspace, prepare, invoked, run, journal, session } = await fixture(t)
-  const controller = new AbortController()
-  const make = i => ({ ...makeTask(i, root, 'codex', ['f' + i + '.md']), prompt: 'HOLD_OPEN' })
-  const [a, b, c, d, e, f] = [1, 2, 3, 4, 5, 6].map(make)
-  for (const task of [a, b, c, d, e, f]) {
-    await fs.writeFile(path.join(workspace, task.assignment.materials[0]), 'data')
-    assert.equal((await prepare(task, task === a || task === b)).approved, true)
-  }
-  const pending = [run(a, controller.signal)]
+test('local drafts wait for their directory while independent work fills the selected slots', async t => {
+  const { workspace, prepare, invoked, run, journal, session, approvals } = await fixture(t)
+  const writer = { ...makeTask(1, root, 'codex', ['other.md']), prompt: 'HOLD_OPEN' }
+  await fs.writeFile(path.join(workspace, 'other.md'), 'data')
+  const cancelled = { ...worker(2), prompt: 'never started' }
+  const next = worker(3, 'claude')
+  const readers = [4, 5, 6].map(i => ({ ...worker(i), prompt: 'HOLD_OPEN' }))
+  const report = worker(7, 'opencode')
+  for (const task of [writer, cancelled, next]) assert.equal((await prepare(task, true)).approved, true)
+  for (const task of [...readers, report]) assert.equal((await prepare(task)).approved, true)
+  const stopWriter = new AbortController()
+  const stopWaiting = new AbortController()
+  const stopReaders = new AbortController()
+  const first = run(writer, stopWriter.signal)
+  const waiting = run(cancelled, stopWaiting.signal)
+  const second = run(next)
+  const reading = readers.map(task => run(task, stopReaders.signal))
+  const last = run(report)
   try {
-    assert.match((await run(b)).error, /busy/)
-    pending.push(run(c, controller.signal), run(d, controller.signal), run(e, controller.signal))
-    await until(async () => (await invoked()).length === 4)
-    assert.match((await run(f)).error, /busy/)
-  } finally { controller.abort() }
-  for (const result of await Promise.all(pending)) assert.match(result.error, /cancelled/)
-  const task = worker(7)
-  assert.equal((await prepare(task, true)).approved, true)
-  assert.ok((await run(task)).artifact)
-  assert.equal((await invoked()).length, 5)
+    await until(async () => (await invoked()).length >= 4)
+    const active = await invoked()
+    assert.equal(active.length, 4)
+    assert.ok(active.every(call => call.input.includes('HOLD_OPEN')))
+    stopWaiting.abort()
+    assert.match((await waiting).error, /cancelled/)
+    stopReaders.abort()
+    for (const result of await Promise.all(reading)) assert.match(result.error, /cancelled/)
+    assert.equal((await last).text, 'Checked.')
+    assert.equal((await invoked()).length, 5)
+  } finally {
+    stopWaiting.abort()
+    stopWriter.abort()
+    stopReaders.abort()
+    await Promise.allSettled([first, waiting, second, ...reading, last])
+  }
+  assert.match((await first).error, /cancelled/)
+  assert.ok((await second).artifact)
+  const calls = await invoked()
+  assert.equal(calls.length, 6)
+  assert.equal(calls.at(-1).kind, 'claude')
+  assert.ok(!calls.some(call => call.input.includes('never started')))
+  assert.equal(approvals.length, 1)
   session.finish('stopped')
-  assert.equal(read(journal).retainedTasks.length, 1)
+  assert.equal(read(journal).retainedTasks.length, 2)
+})
+
+test('failed and successful drafts release all directories for the next approved package', async t => {
+  const { workspace, prepare, run, invoked } = await fixture(t)
+  await fs.mkdir(path.join(workspace, 'src'))
+  await fs.writeFile(path.join(workspace, 'src', 'other.md'), 'data')
+  const files = ['note.md', 'src/other.md']
+  const first = { ...makeTask(1, root, 'codex', files), prompt: 'CLI_ERROR' }
+  const second = makeTask(2, root, 'claude', [...files].reverse())
+  const third = worker(3, 'opencode')
+  for (const task of [first, second, third]) assert.equal((await prepare(task, true)).approved, true)
+  const results = await Promise.all([first, second, third].map(task => run(task)))
+  assert.equal(results[0].exitCode, 1)
+  assert.ok(results[1].artifact && results[2].artifact)
+  assert.deepEqual((await invoked()).map(call => call.kind), ['codex', 'claude', 'opencode'])
 })
 
 test('stop during a follow-up kills that process, blocks concurrent work and leaves the original verdict intact', async t => {

@@ -4,7 +4,7 @@ import { openSqliteDatabase, type SqliteDatabase } from '../sqlite-database.js'
 import type { LocalAgentKind } from '../../shared/local-agent-types.js'
 import { isSideChatId } from '../../shared/conversation-metadata.js'
 import {
-  isSubagentProgress, subagentActive, subagentRoot, type SubagentOptions, type SubagentProgress
+  isSubagentProgress, MAX_REVIEW_FILES, subagentActive, subagentRoot, type SubagentOptions, type SubagentProgress
 } from '../../shared/subagents.js'
 import {
   acceptedTask, currentAssignments, needsAttention, reviewingPackage, teamBusy, teamQueued, validTransition,
@@ -34,11 +34,26 @@ interface SessionInfo {
   botTitle?: string
 }
 
+// Frontend request counters in source and unified diffs are references, not
+// literal credentials. Match only the expression, never skip a whole line.
+function refCounter (match: string, offset: number, text: string) {
+  if (!match.startsWith('token')) return false
+  const prefix = text.slice(Math.max(0, offset - 80), offset)
+  const tail = text.slice(offset, offset + 160)
+  const declaration = /(?:^|\n)[+ -]?[ \t]*const[ \t]+$/.test(prefix)
+  if (declaration) return /^token[ \t]*=[ \t]*(?:\+\+)?[a-zA-Z_$][\w$]*\.current[ \t]*;/.test(tail)
+  return /(?:^|\n)[+ -]?[ \t]*if[ \t]*\([ \t]*$/.test(prefix) &&
+    /^token[ \t]*===[ \t]+[a-zA-Z_$][\w$]*\.current[ \t]*\)/.test(tail)
+}
+
 export function publicText (value: string, limit = 1024): string {
   return value
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/giu, '[redacted]')
     .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_[\w-]{12,}|github_pat_[\w-]+|AKIA[0-9A-Z]{16}|Bearer\s+\S+)/giu, '[redacted]')
-    .replace(/((?:[\w-]*(?:token|password|secret|api[_-]?key)|authorization|cookie)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu, '$1[redacted]')
+    // Try a variable-length key prefix only at its start. Retrying at each
+    // character of a long identifier blocks the main process during dispatch.
+    .replace(/((?:(?<![\w-])[\w-]*(?:token|password|secret|api[_-]?key)|authorization|cookie)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu,
+      (match, key, offset, text) => refCounter(match, offset, text) ? match : key + '[redacted]')
     .replace(/(https?:\/\/)[^/\s]+@/giu, '$1[redacted]@')
     .slice(0, limit)
 }
@@ -56,7 +71,7 @@ function publicTask (source: SubagentProgress, first: boolean): SubagentProgress
     task.assignment = {
       id: assignment.id, attempt: assignment.attempt, executor: assignment.executor,
       scope: publicText(assignment.scope), acceptance: publicText(assignment.acceptance),
-      materials: assignment.materials?.slice(0, 8).map(s => publicText(s, 512)),
+      materials: assignment.materials?.slice(0, MAX_REVIEW_FILES).map(s => publicText(s, 512)),
       review: review && { reviewer: review.reviewer, decision: review.decision, evidence: publicText(review.evidence, 2048) }
     }
   }
@@ -67,7 +82,7 @@ function publicTask (source: SubagentProgress, first: boolean): SubagentProgress
     }
   }
   if (source.prompt && first) task.prompt = publicText(source.prompt, 6000)
-  if (source.result && !assignment?.review) task.result = publicText(source.result, 12000)
+  if (source.result && !assignment?.review) task.result = publicText(source.result, 24000)
   if (source.error) task.error = publicText(source.error, 2000)
   if (source.instruction) task.instruction = publicText(source.instruction, 2000)
   if (source.tool) task.tool = publicText(source.tool, 120)
@@ -550,7 +565,9 @@ export class TeamSession {
 
   action (owner: string, action: TeamRecord['action'], detail?: string): void {
     if (!this.root || this.closed || owner !== this.root && subagentRoot(owner) !== this.root) return
-    this.journal.append(this.root, { owner, action, callId: '', seq: -1, at: Date.now(), detail: detail && publicText(detail, 1600) })
+    const at = Date.now()
+    if (action === 'reviewPart') this.seen.set(owner, at)
+    this.journal.append(this.root, { owner, action, callId: '', seq: -1, at, detail: detail && publicText(detail, 1600) })
   }
 
   finish (status: Exclude<TeamRunStatus, 'live'>, report?: string): void {

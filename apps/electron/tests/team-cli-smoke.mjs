@@ -47,6 +47,7 @@ const server = createServer(async (req, res) => {
     seen.push({
       route: req.url.split('?')[0],
       model: data.model,
+      forcedSummary: /CRITICAL - MAXIMUM STEPS REACHED/i.test(body),
       // Codex can wrap request_user_input in a message_user namespace.
       // Inspect each member so other functions cannot pass under that name.
       tools: data.tools?.flatMap(t => t.type === 'namespace' && t.name === 'message_user' && t.tools?.length
@@ -54,7 +55,12 @@ const server = createServer(async (req, res) => {
         : [t.name || t.function?.name || t.type]) ?? [],
       original: body.includes('fixture material'),
       calculation: body.match(/计算 (\d+) \+ 2/)?.[1],
-      review: body.match(/从(兼容性|性能)角度审查移除缓存的改动/)?.[1],
+      review: body.match(/从(\S+?)角度审查移除缓存的改动/)?.[1],
+      reviewEvidence: body.includes('仓库 sample-gateway-token 是一个 Go 网关') && body.includes('+review-evidence') && !body.includes('outside-selection'),
+      mixedWorker: body.match(/wb-assignment-(codex|claude|opencode)/)?.[1],
+      hasFirst: body.includes('WB_FIRST_REVIEW_LINE'),
+      hasLast: body.includes('WB_LAST_REVIEW_LINE'),
+      hasFeedback: body.includes('WB_PEER_CHECK'),
       followup: body.includes('fixture followup')
     })
   if (req.url.includes('models')) {
@@ -163,10 +169,43 @@ async function managedClaude (env) {
   const tasks = seen.filter(s => s.calculation && s.route.endsWith('/messages'))
   assert.deepEqual(tasks.map(s => s.calculation).sort(), ['1', '1', '2', '3', '4'])
   const reviews = seen.filter(s => s.review && s.route.endsWith('/messages'))
-  assert.deepEqual(reviews.map(s => s.review).sort(), ['兼容性', '性能'])
+  assert.deepEqual(reviews.map(s => s.review).sort(), ['兼容性', '性能', '可用性', '一致性', '迁移', '计费', '覆盖率', '维护性'].sort())
+  assert.ok(reviews.every(s => s.reviewEvidence), 'Only the requested lines should reach each reviewer')
   assert.ok([...tasks, ...reviews].every(s => !s.tools.length))
-  console.log('Managed Claude Code: four simultaneous requests, two risk reviews and one Bot assignment reached the local model. No tools.')
+  console.log('Managed Claude Code: four simultaneous requests, eight risk reviews and one Bot assignment reached the local model. No tools.')
   seen.length = 0
+}
+
+// The coordinator, CLI executables and session stores are real. Only the
+// model transports go to test servers. The network sandbox covers all descendants.
+async function managedTeam () {
+  const home = path.join(dir, 'team-home')
+  await fs.mkdir(path.join(home, '.codex'), { recursive: true })
+  seen.length = 0
+  const child = spawn('/usr/bin/sandbox-exec', [
+    '-p', profile, process.execPath, '--experimental-strip-types', '--import',
+    new URL('./register-ts-hooks.mjs', import.meta.url).href, '--test', path.join(import.meta.dirname, 'team-installed.test.mjs')
+  ], {
+    env: {
+      PATH: process.env.PATH, HOME: home, TMPDIR: home, USER: 'fixture', LANG: 'en_US.UTF-8',
+      NO_PROXY: '127.0.0.1,localhost', HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1',
+      ANTHROPIC_BASE_URL: base, ANTHROPIC_API_KEY: 'local-test', OPENAI_API_KEY: 'local-only',
+      OPENAI_BASE_URL: base + '/v1', CODEX_HOME: path.join(home, '.codex'), CODEX_API_KEY: 'local-only',
+      WORLDBASE_RUST_HARNESS: path.resolve(process.env.WORLDBASE_RUST_HARNESS),
+      WORLDBASE_TEST_MIXED_CLI: '1'
+    },
+    stdio: ['ignore', 'inherit', 'inherit']
+  })
+  const code = await new Promise((resolve, reject) => child.once('error', reject).once('close', resolve))
+  assert.equal(code, 0, 'Mixed installed team failed')
+  for (const [kind, route] of Object.entries({ claude: '/messages', codex: '/responses', opencode: '/chat/completions' })) {
+    const requests = seen.filter(s => s.mixedWorker === kind && s.route.endsWith(route))
+    assert.ok(requests.some(r => r.hasFirst && !r.hasLast), kind + ' did not receive the first part')
+    assert.ok(requests.some(r => r.hasFirst && r.hasLast), kind + ' did not retain both parts')
+    assert.ok(requests.every(r => r.tools.every(t => kind === 'codex' && t === 'request_user_input')))
+    assert.equal(requests.some(r => r.hasFeedback && r.hasFirst && r.hasLast), kind === 'claude')
+    console.log(kind, 'managed dispatch, first material, continued session and final result OK')
+  }
 }
 
 async function run(kind, session) {
@@ -270,6 +309,9 @@ async function run(kind, session) {
     'Did not receive the expected session context'
   )
   const tools = [...new Set(seen.flatMap((s) => s.tools))]
+  if (kind === 'opencode') {
+    assert.ok(!seen.some(s => s.forcedSummary), 'OpenCode injected a forced summary into a text-only turn')
+  }
   assert.ok(
     tools.every((t) => kind === 'codex' && t === 'request_user_input'),
     'Unexpected declared tools: ' + tools.join(', ')
@@ -279,6 +321,7 @@ async function run(kind, session) {
 }
 
 try {
+  if (!kinds.length && process.env.WORLDBASE_RUST_HARNESS) await managedTeam()
   for (const kind of kinds.length ? kinds : supported) await run(kind, await run(kind))
 } finally {
   server.closeAllConnections()

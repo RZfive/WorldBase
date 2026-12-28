@@ -2,21 +2,22 @@ import { computed, ref, toRefs, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { subagentActive, type SubagentTask } from '../../../shared/subagents.js'
 import {
-  acceptedTask, assignmentKey, createTeamProjection, currentAssignments, needsAttention, teamCounts
+  acceptedTask, assignmentKey, createTeamProjection, currentAssignments, needsAttention, teamCounts, type TeamAttempt
 } from '../../../shared/team.js'
 import { subagentIdentities, subagentIdentity } from '../subagents/identity'
 import { orderedSubagents } from '../chat/subagent-progress'
 import { useTeamPage, type TeamArchive } from './team-archive'
+import { operatorOf } from './team-timeline'
 import type { subagentReader } from './subagent-workspace'
 
 export type TeamReader = ReturnType<typeof subagentReader>
 
 export function useTeamView (reader: TeamReader, archive: TeamArchive) {
   const { t, locale } = useI18n()
-  const { root, selected, through, page } = toRefs(reader.team)
+  const { root, batchAnchor, selected, through, page } = toRefs(reader.team)
   const { runs, conversation } = archive
   function choose (id: string) {
-    Object.assign(reader.team, { root: id, selected: '', through: Infinity, page: 'roster' })
+    Object.assign(reader.team, { root: id, batchAnchor: '', selected: '', through: Infinity, page: 'roster' })
   }
   watch(runs, (list, previous) => {
     if (!root.value && !selected.value) root.value = list[0]?.rootId ?? ''
@@ -24,7 +25,7 @@ export function useTeamView (reader: TeamReader, archive: TeamArchive) {
     // An open board that was following the latest run should follow the
     // next dispatch in place. Never pull someone out of history or detail.
     else if (list[0]?.rootId !== root.value && previous?.[0]?.rootId === root.value &&
-      !previous.some(r => r.rootId === list[0].rootId) && !selected.value && through.value === Infinity &&
+      !previous.some(r => r.rootId === list[0].rootId) && !selected.value && !batchAnchor.value && through.value === Infinity &&
       (page.value === 'office' || page.value === 'roster')) root.value = list[0].rootId
   }, { immediate: true })
   const { run, records, artifacts, retainedTasks, loading, error, refresh } = useTeamPage(archive, root)
@@ -50,13 +51,50 @@ export function useTeamView (reader: TeamReader, archive: TeamArchive) {
   const project = createTeamProjection()
   const attempts = computed(() => project(records.value, run.value?.status ?? 'interrupted', through.value))
   const all = computed(() => new Map(attempts.value.map(task => [task.taskId, task])))
-  const roster = computed(() => orderedSubagents(currentAssignments(attempts.value)))
-  const counts = computed(() => teamCounts(attempts.value))
-  const identities = computed(() => subagentIdentities(attempts.value.map(assignmentKey), locale.value))
+  // Only the boards are scoped. Keep the complete run available to the
+  // timeline, evidence comparison and checks for the latest valid attempt.
+  const board = computed(() => page.value === 'roster' || page.value === 'office')
+  const batches = computed(() => {
+    const byCall = new Map<string, TeamAttempt[]>()
+    for (const task of attempts.value) {
+      if (!byCall.has(task.dispatchId)) byCall.set(task.dispatchId, [])
+      byCall.get(task.dispatchId)!.push(task)
+    }
+    return [...byCall.values()].map((tasks, index) => ({
+      id: tasks[0].dispatchId, anchor: tasks[0].taskId, number: index + 1, attempts: tasks, members: currentAssignments(tasks)
+    }))
+  })
+  const byDispatch = computed(() => new Map(batches.value.map(item => [item.id, item])))
+  const current = computed(() => batches.value.flatMap(item => item.members))
+  const replayAnchor = ref('')
+  watch([through, root], () => { replayAnchor.value = '' }, { flush: 'sync' })
+  // Opening the latest card follows future batches. Picking an older
+  // card pins it until the reader switches back to the latest one.
+  watch([batchAnchor, batches], ([id, list]) => {
+    if (!replay.value && id && list.length && all.value.get(id)?.dispatchId === list.at(-1)?.id) batchAnchor.value = ''
+  }, { immediate: true })
+  const batch = computed(() => {
+    const cursor = replay.value && visible.value.at(-1)
+    const id = selected.value || (cursor ? replayAnchor.value || operatorOf(cursor) : batchAnchor.value)
+    const dispatch = all.value.get(id)?.dispatchId
+    return (dispatch && byDispatch.value.get(dispatch)) || batches.value.at(-1)
+  })
+  function pickBatch (anchor: string) {
+    if (replay.value) replayAnchor.value = anchor
+    else batchAnchor.value = anchor
+  }
+  const roster = computed(() => orderedSubagents(board.value ? batch.value?.members ?? [] : current.value))
+  const counts = computed(() => teamCounts(roster.value))
+  // Allocate names and faces in the same order and scope as the chat card.
+  const identities = computed(() => new Map(batches.value.flatMap(group =>
+    [...subagentIdentities(group.attempts.map(assignmentKey), locale.value)])))
   const identity = (task: SubagentTask) => identities.value.get(assignmentKey(task)) ?? subagentIdentity(assignmentKey(task), locale.value)
   function name (taskId?: string) {
     const task = all.value.get(taskId ?? '')
-    return task ? identity(task).name : 'WorldBase'
+    if (!task) return 'WorldBase'
+    const label = identity(task).name
+    if (board.value || byDispatch.value.size < 2) return label
+    return label + ' · ' + t('team.batchNumber', { n: byDispatch.value.get(task.dispatchId)?.number })
   }
   const task = computed(() => all.value.get(selected.value))
   const thread = computed(() => {
@@ -67,10 +105,10 @@ export function useTeamView (reader: TeamReader, archive: TeamArchive) {
     })
     return reader.threads.get(id)
   })
-  const assigned = computed(() => new Set(roster.value.map(t => t.taskId)))
+  const assigned = computed(() => new Set(current.value.map(t => t.taskId)))
   const reports = computed(() => {
     const index = new Map<string, SubagentTask[]>()
-    for (const item of roster.value) {
+    for (const item of current.value) {
       const id = item.parentTaskId
       if (!id) continue
       if (!index.has(id)) index.set(id, [])
@@ -103,7 +141,7 @@ export function useTeamView (reader: TeamReader, archive: TeamArchive) {
   }
   return {
     root, runs, conversation, choose, page, run, records, artifacts, retainedTasks, loading, error, refresh,
-    replay, live, through, now, clock, date, visible, attempts, all, roster, counts,
+    replay, live, through, now, clock, date, visible, attempts, all, board, batches, batch, pickBatch, roster, counts,
     identity, name, selected, task, thread, latest, revisions, children, attention, gaps,
     newRecords, lastSeen, eligible, seek
   }

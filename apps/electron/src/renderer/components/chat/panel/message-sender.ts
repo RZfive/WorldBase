@@ -15,7 +15,8 @@ import {
   extractProjectTagRefs
 } from './attachment-utils'
 import { DOCFILE_TAG_PATTERN, extractDocfileTagRefs } from '../../../../shared/document-context-tag.js'
-import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
+import { isSideChatId, normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
+import { isDocumentFile } from '../../../../shared/work-file-kind.js'
 import type { ActiveCodeViewContext } from '../../../../shared/folder-workspace-types.js'
 import { confirmSteering, finishSteering } from './steering-queue'
 import { chatSnapshot } from './chat-snapshot'
@@ -75,6 +76,7 @@ import {
   buildOutgoingMessagesWithDocumentWorkspaceContext,
   captureDocumentWorkspaceContext,
   getActiveWorkspaceTab,
+  normalizeDocumentFileKey,
   workspaceStore
 } from '../../workspace/workspace-store'
 import { codingStatusForCancelledRun, type CodingDiffState, type CodingStatus } from '../../../../shared/coding-status-types.js'
@@ -153,6 +155,18 @@ const PROJECT_TAG_PATTERN = /\[\[project:([^\]|]+)(?:\|([^\]]*))?\]\]/g
 const CODE_TAG_PATTERN = /\[\[code:([^\]#|]+)#L(\d+)(?:-L?(\d+))?(?:\|([^\]]*))?\]\]/g
 const STREAM_RENDER_FLUSH_INTERVAL_MS = 50
 const activeStreamStops = new Map<string, () => void>()
+
+// Use the submitted file objects and tab snapshot only. Pasted text and
+// replayed message content can contain arbitrary local paths.
+function documentPathsForTurn (files: PendingAttachment[], tabs: ConversationDocumentReference[]): string[] {
+  const paths = new Map<string, string>()
+  for (const { filePath } of [...files.filter(file => !file.temporaryId), ...tabs]) {
+    if (!/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(filePath) || filePath.includes('\0') || !isDocumentFile(filePath)) continue
+    const key = normalizeDocumentFileKey(filePath)
+    if (!paths.has(key)) paths.set(key, filePath)
+  }
+  return [...paths.values()]
+}
 
 /**
  * A user message built outside the composer - used by edit & resend, so the
@@ -368,6 +382,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     const previousMessages = messages.value
     const previousConversationId = currentConversationId.value
     const surface = captureSurface()
+    const documentPaths = surface.documents
+      ? documentPathsForTurn(prepared ? [] : pendingFiles.value, surface.documents.documents) : []
     // Opt-in is captured at submit time. Later toggles cannot upgrade a pending turn.
     const useComputer = computerUseEnabled.value
     const draft = useComputer && !prepared
@@ -982,9 +998,10 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
         const authMode = currentConversationId.value === convId
           ? currentAuthMode.value
           : backgroundStreamMessages.get(convId)?.authMode ?? run.authMode
-        const surfaceArgs: [sideChat?: boolean, activeLightAppId?: string, team?: typeof teamTurn] = mainThread
+        const surfaceArgs: [sideChat?: boolean, activeLightAppId?: string, team?: typeof teamTurn, documentPaths?: string[]] = mainThread
           ? [true] : surface.lightAppId && !groupId && !run.channelBindingId ? [undefined, surface.lightAppId] : []
         if (teamTurn) surfaceArgs[2] = teamTurn
+        if (documentPaths.length && !isSideChatId(convId) && !groupId && !run.channelBindingId) surfaceArgs[3] = documentPaths
         const result = await window.electronAPI.chatStream(
           chatMessages,
           sessionId,

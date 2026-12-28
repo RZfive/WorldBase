@@ -1,6 +1,7 @@
 //! Run-scoped assignment ownership, versioned review and local leaf execution.
 //! The parent is the authority. A retry rebinds the original assignment to a
-//! new stream, with the same conversation, executor, tools and material set.
+//! new stream, with the same conversation, executor, tools and approved files.
+//! Only an unsent size failure allows the original selection to shrink.
 
 use super::*;
 use crate::approval_review::PendingReview;
@@ -9,6 +10,31 @@ use serde_json::json;
 use std::time::Duration;
 
 const MAX_ATTEMPTS: u8 = 3;
+
+// The desktop enforces its own 20-minute timeout for each CLI process.
+// A multi-part review uses sequential processes under one host request.
+// Only the approved desktop plan can increase this outer deadline.
+fn execution_deadline(prepared: &serde_json::Value) -> Duration {
+    let parts = prepared["parts"]
+        .as_u64()
+        .filter(|n| (1..=8).contains(n))
+        .unwrap_or(1);
+    Duration::from_secs((5 + 20 * parts) * 60)
+}
+
+#[test]
+fn execution_deadline_covers_only_the_approved_parts() {
+    for data in [
+        json!({}),
+        json!({"parts":0}),
+        json!({"parts":9}),
+        json!({"parts":"8"}),
+    ] {
+        assert_eq!(execution_deadline(&data).as_secs(), 1500);
+    }
+    assert_eq!(execution_deadline(&json!({"parts":3})).as_secs(), 3900);
+    assert_eq!(execution_deadline(&json!({"parts":8})).as_secs(), 9900);
+}
 
 /// Shared by all levels of one root run, independently of other chats.
 #[derive(Default)]
@@ -100,6 +126,20 @@ pub(crate) fn scope_executor_schema(
     descriptor: &mut worldbase_protocol::types::ToolDescriptor,
 ) {
     let schema = &mut descriptor.input_schema;
+    if context.subagents.unwrap_or_default().mode == SubagentMode::Team
+        || !context.subagent_executors.is_empty()
+    {
+        schema["properties"]["read_result"] = json!({
+            "type": "object",
+            "description": "Read a truncated direct submission without running it again. Use alone. Start at offset 0 and follow next_offset until null.",
+            "properties": {
+                "task_id": {"type":"string"},
+                "offset": {"type":"integer","minimum":0}
+            },
+            "required":["task_id"],
+            "additionalProperties": false
+        });
+    }
     if !context.subagent_executors.is_empty() {
         descriptor.description = "Spawn independent subagents in parallel. Inspect each result. For every result with requires_review=true, submit reviews in a separate call using the returned task_id.".into();
     }
@@ -135,7 +175,7 @@ pub(crate) fn local_prompt(context: &ChatRunContext) -> String {
             context.subagent_executors.join(", ")
         ));
         sections.push(format!(
-            "Local workers see only the task text and approved materials. They cannot browse the repository or run git or shell commands. Gather any needed evidence yourself first, then include it in the task or attach up to eight relative text files via materials. Include scope and acceptance. Omit system_prompt, allowed_tools and denied_tools on local leaves. {} Include no secrets or conversation history. The host manages authorization for this turn. Do not ask again in chat. A denial is final.",
+            "Local workers see only the task text and approved materials. They cannot browse the repository or run git or shell commands. For file work gather evidence first and attach it in each task's materials array. Paths in prompt do not attach files. Use unique workspace-relative UTF-8 files outside hidden or protected folders. Read-only reviews automatically split up to 24 files (512 KiB total) into at most 8 parts for the same worker. Prefer focused ranges for efficiency (e.g. changes.diff#L20-L90, docs/plan.md#L1-L40), one per file, sources up to 1 MiB. Drafts allow up to 8 whole files only, 48 KiB each, 96 KiB total. Verify coverage and use review evidence for targeted feedback to the same worker. Only when preflight offers a smaller selection use reviews with decision=retry, evidence and narrower materials on the original task_id. Never resend blocked content another way. Include scope and acceptance. Omit system_prompt, allowed_tools and denied_tools on local leaves. {} Include no secrets or conversation history. The host manages authorization for this turn. Do not ask again in chat. A denial is final.",
             if context.subagent_proposals == Some(true) { "Use proposal=true only for an isolated draft, never the original." } else { "Text reports only. Do not request proposals." }
         ));
         let requested = requested_executors(context).collect::<Vec<_>>();
@@ -204,6 +244,37 @@ impl Attempt {
 pub(super) struct Submission {
     pub(super) attempt: Attempt,
     pub(super) progress: SubagentProgress,
+    /// Only the direct reviewer can read staged edits and handoff details.
+    pub(super) private_note: String,
+    pub(super) can_narrow: bool,
+}
+
+// Reject a widened retry before committing *any* reviews in the batch.
+// The desktop checks this again against its own pre-authorization record.
+fn narrower_materials(before: &[String], after: &[String]) -> bool {
+    fn range(value: &str) -> (&str, u32, u32) {
+        static LINES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"#L([1-9][0-9]{0,6})-L([1-9][0-9]{0,6})$").unwrap()
+        });
+        let Some(lines) = LINES.captures(value) else {
+            return (value, 1, u32::MAX);
+        };
+        let file = &value[..lines.get(0).unwrap().start()];
+        (file, lines[1].parse().unwrap(), lines[2].parse().unwrap())
+    }
+    let mut seen = HashSet::new();
+    !after.is_empty()
+        && after.len() <= before.len()
+        && (after.len() < before.len() || after.iter().any(|next| !before.contains(next)))
+        && after.iter().all(|next| {
+            let (path, from, to) = range(next);
+            from <= to
+                && seen.insert(path)
+                && before.iter().any(|prev| {
+                    let (file, start, end) = range(prev);
+                    path == file && from >= start && to <= end
+                })
+        })
 }
 
 impl Submission {
@@ -223,6 +294,15 @@ impl Submission {
             !review.evidence.trim().is_empty() && review.evidence.len() <= 8192,
             "Provide a concise check result, failure reproduction or gap."
         );
+        if let Some(files) = &review.materials {
+            ensure!(
+                self.can_narrow && review.decision == ReviewDecision::Retry
+                    && narrower_materials(&self.brief().materials, files),
+                "Only an oversized, unsent read-only package can be narrowed. Keep the original paths and use shorter line ranges or fewer files."
+            );
+        } else if self.can_narrow && review.decision == ReviewDecision::Retry {
+            anyhow::bail!("Include a smaller materials selection for this retry.");
+        }
         match review.decision {
             ReviewDecision::Accept => {
                 ensure!(
@@ -293,13 +373,18 @@ impl CoreSubagentRuntime {
         );
         ensure!(task.system_prompt_sections.is_none() && task.allowed_tools.is_none() && task.denied_tools.is_none(),
             "A local leaf accepts only a task and a bounded material package, never custom tools or system prompts.");
-        ensure!(
-            brief.materials.len() <= 8
-                && (!brief.proposal
-                    || (self.context.subagent_proposals == Some(true)
-                        && !brief.materials.is_empty())),
-            "A proposal needs explicit host permission and one to eight specific files."
-        );
+        if brief.proposal {
+            ensure!(
+                self.context.subagent_proposals == Some(true)
+                    && (1..=8).contains(&brief.materials.len()),
+                "A proposal needs explicit host permission and one to eight specific files."
+            );
+        } else {
+            ensure!(
+                brief.materials.len() <= 24,
+                "A read-only review supports up to 24 files. Group larger selections by scope."
+            );
+        }
         Ok(())
     }
 
@@ -378,6 +463,9 @@ impl CoreSubagentRuntime {
                 if review.decision == ReviewDecision::Retry {
                     let mut retry = entry.attempt.clone();
                     retry.previous = Some(brief.clone());
+                    if let Some(files) = review.materials {
+                        retry.task.brief.materials = files;
+                    }
                     retry.task.prompt = format!(
                         "{}\n\nCorrection requested by the direct reviewer for attempt {}. Retain the original scope. Reproduce, correct and check only this gap:\n{}",
                         retry.task.prompt, brief.attempt, review.evidence.trim()
@@ -456,6 +544,26 @@ impl CoreSubagentRuntime {
         if let Some(name) = &task.brief.executor {
             self.team.invited.lock().unwrap().insert(name.clone());
         }
+        // Match the public progress stream before requesting authorization.
+        // Raw instructions can also reach the reviewer, whereas the desktop
+        // sees normalized labels and scope. Check both, including retries.
+        let brief = progress.assignment.as_ref().expect("local assignment");
+        for (field, value) in [
+            ("description", &task.description),
+            ("prompt", &task.prompt),
+            ("scope", &task.brief.scope),
+            ("acceptance", &task.brief.acceptance),
+            ("description", &progress.description),
+            ("scope", &brief.scope),
+            ("acceptance", &brief.acceptance),
+        ] {
+            if worldbase_privacy::Redactor::default().mask(&mut value.clone()) {
+                guard.blocked.lock().unwrap().push("local execution".into());
+                return Ok(format!(
+                    "Sensitive text detected in {field}. No package was sent. Leave this assignment unverified. Do not send it via another tool."
+                ));
+            }
+        }
         // Resolve the root's current policy, even for a leaf hired by a lead.
         // The model cannot set a policy or supply its own review receipt.
         let child = ChildControl::lookup(&self.hub, &progress.task_id)
@@ -528,6 +636,18 @@ impl CoreSubagentRuntime {
             }
         };
         if prepared["approved"] != true {
+            if prepared["canNarrow"] == true
+                && !task.brief.proposal
+                && !task.brief.materials.is_empty()
+            {
+                guard.can_narrow = true;
+                anyhow::bail!(
+                    "{}",
+                    prepared["error"]
+                        .as_str()
+                        .unwrap_or("Select fewer files or shorter line ranges via reviews.")
+                );
+            }
             guard.blocked.lock().unwrap().push("local execution".into());
             return Ok(prepared["error"]
                 .as_str()
@@ -559,7 +679,7 @@ impl CoreSubagentRuntime {
         let response = tokio::select! {
             biased;
             _ = guard.abort.cancelled() => anyhow::bail!("subagent was cancelled"),
-            reply = self.hub.host_request(&progress.task_id, "subagent.run", json!({}), Duration::from_secs(1500)) => reply?,
+            reply = self.hub.host_request(&progress.task_id, "subagent.run", json!({}), execution_deadline(&prepared)) => reply?,
         };
         progress.elapsed_ms = guard.elapsed_ms();
         let output = response["text"].as_str().filter(|s| !s.trim().is_empty());

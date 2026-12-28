@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import CatalogDeleteDialog from '../../CatalogDeleteDialog.vue'
+import { deleteCatalogEntry, moveModels, moveProviders, updateCatalog, type CatalogTarget } from '../../provider-catalog'
+import { useCatalogDrag } from '../../useCatalogDrag'
 import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
 import { usePageInteraction } from '../../ui/page-interaction'
 import UiButton from '../../ui/button/Button.vue'
 import ModelTuningBar, { effortLabel } from './ModelTuningBar.vue'
-import { Check, ChevronDown, Infinity as InfinityIcon, Zap } from '@lucide/vue'
+import { Check, ChevronDown, GripVertical, Infinity as InfinityIcon, Trash2, Zap } from '@lucide/vue'
 import type { ReasoningChoice, ReasoningStrength } from '../panel/types'
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -61,7 +64,7 @@ const triggerRef = ref<HTMLButtonElement | null>(null)
 const open = ref(false)
 watch(open, value => emit('update:open', value), { flush: 'sync' })
 watch([pageInteractive, () => props.disabled, () => props.providers.length], ([interactive, disabled, count]) => {
-  if (props.composer && (!interactive || disabled || !count)) open.value = false
+  if (!interactive || disabled || !count) open.value = false
 })
 const expandedProviderId = ref('')
 const panelRef = ref<HTMLElement | null>(null)
@@ -94,14 +97,98 @@ const currentExpandedProvider = computed(() => {
     || null
 })
 
+const canManage = computed(() => !!window.electronAPI?.getProviders && !!window.electronAPI.saveProviders)
+const saving = ref(false)
+const saveError = ref('')
+const pendingDelete = ref<CatalogTarget | null>(null)
+const menu = ref<{ target: CatalogTarget; x: number; y: number } | null>(null)
+const menuRef = ref<HTMLElement | null>(null)
+const draggable = computed(() => canManage.value && !saving.value && !pendingDelete.value)
+
+async function saveChange (change: (config: AIProvidersConfig) => boolean) {
+  if (saving.value) return
+  saving.value = true
+  saveError.value = ''
+  try {
+    await updateCatalog(change, t('settings.provider.title'))
+  } catch (error) {
+    saveError.value = t('common.saveFailed', { message: (error as Error).message })
+  } finally {
+    saving.value = false
+  }
+}
+
+const providerDrag = useCatalogDrag(move => {
+  const visible = props.providers.map(provider => provider.id)
+  void saveChange(config => moveProviders(config, visible, move))
+})
+const modelDrag = useCatalogDrag(move => {
+  const current = currentExpandedProvider.value
+  if (!current) return
+  void saveChange(config => {
+    const provider = config.providers.find(item => item.id === current.id)
+    return !!provider && moveModels(provider, current.models, move)
+  })
+})
+
+function openMenu (event: MouseEvent, provider: ProviderItem, model?: string) {
+  if (!canManage.value || saving.value) return
+  const anchor = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const { clientX, clientY } = event
+  menu.value = {
+    target: { providerId: provider.id, providerName: provider.name, model },
+    x: clientX || anchor.left,
+    y: clientY || anchor.bottom
+  }
+  nextTick(() => {
+    const node = menuRef.value
+    if (!node || !menu.value) return
+    menu.value.x = Math.max(6, Math.min(menu.value.x, window.innerWidth - node.offsetWidth - 6))
+    menu.value.y = Math.max(6, Math.min(menu.value.y, window.innerHeight - node.offsetHeight - 6))
+    node.querySelector('button')?.focus({ preventScroll: true })
+  })
+}
+
+function requestDelete () {
+  pendingDelete.value = menu.value?.target ?? null
+  menu.value = null
+}
+
+function confirmDelete (target: CatalogTarget) {
+  if (!pendingDelete.value) return
+  pendingDelete.value = null
+  void saveChange(config => {
+    if (!deleteCatalogEntry(config, target)) throw new Error(t('settings.provider.catalogChanged'))
+    return true
+  })
+}
+
+watch(open, visible => {
+  saveError.value = ''
+  if (visible) return
+  menu.value = null
+  pendingDelete.value = null
+  providerDrag.reset()
+  modelDrag.reset()
+})
+watch(() => currentExpandedProvider.value?.id, modelDrag.reset)
+
 const modelRangeStart = computed(() => {
   const count = currentExpandedProvider.value?.models.length || 0
   return Math.min(Math.max(0, count - MODEL_WINDOW_SIZE), Math.max(0, Math.floor(modelScrollTop.value / MODEL_ROW_HEIGHT) - 3))
 })
 const visibleModels = computed(() => {
   const start = modelRangeStart.value
-  return (currentExpandedProvider.value?.models || []).slice(start, start + MODEL_WINDOW_SIZE)
+  const models = currentExpandedProvider.value?.models ?? []
+  const rows = models.slice(start, start + MODEL_WINDOW_SIZE)
     .map((model, offset) => ({ model, index: start + offset }))
+  // Keep Chromium's drag source mounted even when scrolling across the catalog.
+  const source = modelDrag.dragging.value
+  if (source && !rows.some(row => row.model === source)) {
+    const index = models.indexOf(source)
+    if (index >= 0) rows.push({ model: source, index })
+  }
+  return rows
 })
 
 function setModelScrollTop (top: number): void {
@@ -116,9 +203,16 @@ function handleModelScroll (event: Event): void {
   modelScrollTop.value = (event.currentTarget as HTMLElement).scrollTop
 }
 
-watch([open, () => currentExpandedProvider.value?.id, () => currentExpandedProvider.value?.models, () => currentExpandedProvider.value?.models.length], () => {
+watch([open, () => currentExpandedProvider.value?.id, () => currentExpandedProvider.value?.models, () => currentExpandedProvider.value?.models.length], (_, [wasOpen, lastId, lastModels]) => {
   if (!open.value) return
   const provider = currentExpandedProvider.value
+  // Catalog broadcasts should not scroll a freshly dropped row out of view.
+  if (wasOpen && provider && provider.id === lastId) {
+    const focused = lastModels?.[focusedModelIndex.value]
+    const index = focused ? provider.models.indexOf(focused) : -1
+    focusedModelIndex.value = index >= 0 ? index : Math.max(0, provider.models.indexOf(props.selectedModel ?? ''))
+    return
+  }
   const selectedIndex = provider && provider.id === props.activeProviderId ? provider.models.indexOf(props.selectedModel || '') : -1
   focusedModelIndex.value = Math.max(0, selectedIndex)
   modelScrollTop.value = focusedModelIndex.value * MODEL_ROW_HEIGHT
@@ -229,6 +323,7 @@ function toggleOpen (event: MouseEvent) {
 }
 
 function expandProvider (providerId: string) {
+  if (providerDrag.dragging.value || modelDrag.dragging.value || menu.value || pendingDelete.value) return
   expandedProviderId.value = providerId
 }
 
@@ -304,6 +399,8 @@ function scrollCurrentIntoView () {
 
 function onDocumentPointerDown (e: MouseEvent) {
   const target = e.target as HTMLElement
+  if (pendingDelete.value || menuRef.value?.contains(target)) return
+  menu.value = null
   if (triggerRef.value?.contains(target)) {
     return
   }
@@ -403,6 +500,8 @@ onBeforeUnmount(() => {
             v-for="provider in providers"
             :key="provider.id"
             class="provider-model-provider"
+            v-bind="providerDrag.row(provider.id, draggable && providers.length > 1)"
+            @contextmenu.stop.prevent="openMenu($event, provider)"
             :class="{ selected: provider.id === resolvedSelectedProvider?.id, active: provider.id === currentExpandedProvider?.id }"
             type="button"
             :title="provider.name"
@@ -413,6 +512,7 @@ onBeforeUnmount(() => {
           >
             <span class="provider-model-provider-name">{{ provider.name }}</span>
             <span class="provider-model-count">{{ provider.models.length }}</span>
+            <span v-if="draggable && providers.length > 1" class="catalog-grip" :title="t('settings.provider.dragToSort')"><GripVertical class="size-3.5" aria-hidden="true" /></span>
           </UiButton>
         </div>
 
@@ -432,6 +532,8 @@ onBeforeUnmount(() => {
                 v-for="{ model, index } in visibleModels"
                 :key="model"
                 class="provider-model-item"
+                v-bind="modelDrag.row(model, draggable && currentExpandedProvider.models.length > 1)"
+                @contextmenu.stop.prevent="openMenu($event, currentExpandedProvider, model)"
                 :style="{ top: `${index * MODEL_ROW_HEIGHT}px`, height: `${MODEL_ROW_HEIGHT}px` }"
                 :data-model-index="index"
                 role="option"
@@ -444,6 +546,7 @@ onBeforeUnmount(() => {
                 @click="selectModel(currentExpandedProvider.id, model)"
               >
                 <span class="provider-model-item-label">{{ model }}</span>
+                <span v-if="draggable && currentExpandedProvider.models.length > 1" class="catalog-grip" :title="t('settings.provider.dragToSort')"><GripVertical class="size-3.5" aria-hidden="true" /></span>
                 <Check v-if="currentExpandedProvider.id === activeProviderId && model === selectedModel" class="provider-model-check size-3.5" aria-hidden="true" />
               </UiButton>
             </div>
@@ -453,6 +556,17 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <div v-if="saveError" class="catalog-error" role="alert">{{ saveError }}</div>
+      <CatalogDeleteDialog v-if="pendingDelete" :target="pendingDelete" @cancel="pendingDelete = null" @confirm="confirmDelete" />
+    </div></UiFloatingSurface>
+
+    <UiFloatingSurface v-if="open && menu"><div ref="menuRef" class="provider-model-menu" role="menu"
+      :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @contextmenu.prevent.stop @click.stop
+      @keydown.esc.prevent.stop="menu = null" @keydown.tab.prevent="menu = null">
+      <UiButton variant="ghost" size="row" role="menuitem" type="button" @click="requestDelete">
+        <Trash2 class="size-3.5" aria-hidden="true" />
+        {{ menu.target.model !== undefined ? t('settings.provider.deleteModel') : t('settings.provider.deleteProvider') }}
+      </UiButton>
     </div></UiFloatingSurface>
   </UiPageTeleport>
 </template>
@@ -606,6 +720,18 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 .provider-model-item.selected { background: var(--app-accent-wash); }
+.provider-model-item-label { margin-right: auto; }
+.catalog-grip { display: none; cursor: grab; color: var(--ui-muted); }
+:is(.provider-model-provider, .provider-model-item):hover .catalog-grip { display: inline-flex; }
+.provider-model-provider:hover:has(.catalog-grip) .provider-model-count { display: none; }
+.provider-model-main [data-dragging] { opacity: 0.45; }
+.provider-model-main [data-drop-side='before'] { box-shadow: inset 0 2px var(--ui-primary); }
+.provider-model-main [data-drop-side='after'] { box-shadow: inset 0 -2px var(--ui-primary); }
+
+.provider-model-menu { position: fixed; z-index: 10001; min-width: 144px; padding: 4px; }
+.provider-model-menu button { width: 100%; color: var(--app-danger); }
+.provider-model-menu button:hover { background: color-mix(in srgb, var(--app-danger) 10%, transparent); }
+.catalog-error { padding: 6px 10px; color: var(--app-danger); overflow-wrap: anywhere; @apply text-ui-caption; }
 .provider-model-count {
   color: var(--ui-muted);
   font-variant-numeric: tabular-nums;

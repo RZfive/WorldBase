@@ -45,6 +45,9 @@ impl Provider for Team {
             .find(|s| !s.is_empty())
             .unwrap_or_default();
         if let Some(tool) = tools.iter().find(|tool| tool.name == "spawn_subagents") {
+            if cue == "ai pages" {
+                assert!(tool.input_schema["properties"]["read_result"].is_object());
+            }
             let choices = &tool.input_schema["properties"]["tasks"]["items"]["properties"]
                 ["executor"]["enum"];
             self.executor_choices
@@ -68,6 +71,10 @@ impl Provider for Team {
         let invited = messages
             .iter()
             .any(|m| m.text_view().contains("No team assignment was recorded"));
+        let gap = messages.iter().any(|m| {
+            m.text_view()
+                .contains("Team reviews are closed with a recorded gap")
+        });
         let outputs = messages
             .iter()
             .flat_map(|m| m.content.iter())
@@ -89,8 +96,10 @@ impl Provider for Team {
         let action = if last.is_none() && cue == "four teams" {
             Some(json!({"tasks":[task("lead 1"),task("lead 2"),task("lead 3"),task("solo")]}))
         } else if last.is_none() && cue.starts_with("lead ") {
-            Some(json!({"tasks":[task(&format!("{cue} A")),task(&format!("{cue} B"))]}))
-                .filter(|_| cue.len() == 6)
+            Some(
+                json!({"tasks":[task(&format!("{cue} A")),task(&format!("{cue} B"))],"reviews":[]}),
+            )
+            .filter(|_| cue.len() == 6)
         } else if last.is_none()
             && (matches!(
                 cue.as_str(),
@@ -106,11 +115,20 @@ impl Provider for Team {
             if cue == "ai missing scope" {
                 local["scope"] = json!("");
             }
+            if cue == "ai protected" {
+                local["scope"] = json!("仓库 sample-token 是一个 Go 网关，令牌是private-sample");
+            }
             if matches!(cue.as_str(), "ai auto" | "ai parallel") {
                 // A normal internal child has no scope/acceptance requirement.
                 // Even this deliberately misbehaving one cannot recruit a CLI.
                 Some(
                     json!({"tasks":[{"description":"internal","prompt":"restricted nested"},local]}),
+                )
+            } else if cue == "ai empty reviews" {
+                Some(json!({"tasks":[local], "reviews":[]}))
+            } else if cue == "ai mixed" {
+                Some(
+                    json!({"tasks":[local], "reviews":[{"task_id":"unknown","decision":"accept","evidence":"unchecked"}]}),
                 )
             } else {
                 Some(json!({"tasks":[local]}))
@@ -122,6 +140,17 @@ impl Provider for Team {
                 "description":"calculate","prompt":"2+2","scope":"text only",
                 "acceptance":"one number","executor":"Claude Code"
             }]}))
+        } else if cue == "ai pages" && outputs.len() == 1 {
+            let result = &outputs[0];
+            assert_eq!(result["outputTruncated"], true);
+            Some(json!({"read_result":{"task_id":result["results"][0]["task_id"], "offset":4096}}))
+        } else if cue == "ai pages" && outputs.len() == 2 {
+            let page = &outputs[1];
+            assert_eq!(page["next_offset"], 8192);
+            assert!(page["text"].as_str().unwrap().starts_with("证据"));
+            Some(
+                json!({"reviews":[{"task_id":page["task_id"],"decision":"accept","evidence":"checked evidence at offset 4096"}]}),
+            )
         } else if !cue.ends_with("no review")
             && last.is_some_and(|v| v["results"].as_array().is_some_and(|rs| !rs.is_empty()))
         {
@@ -143,7 +172,7 @@ impl Provider for Team {
         } else if cue.ends_with("no review") {
             answer = "premature success".into();
         } else if !outputs.is_empty() {
-            let status = if cue.ends_with("denied") {
+            let status = if cue.ends_with("denied") || gap {
                 "partial"
             } else {
                 "completed"
@@ -163,6 +192,9 @@ impl Provider for Team {
         }
         if invited {
             self.cues.lock().unwrap().push("invite nudge".into());
+        }
+        if gap {
+            self.cues.lock().unwrap().push("gap nudge".into());
         }
         MockProvider::new(
             "test",
@@ -250,8 +282,12 @@ async fn scenario(text: &str, limit: u8) -> (Vec<Value>, Vec<String>, Vec<String
                             if payload["assignment"]["attempt"] == 1 {
                                 assert_eq!(payload["assignment"]["id"], frame.stream_id);
                             }
-                            json!({"approved":!text.ends_with("denied"),"model":"local-test"})
+                            json!({"approved":!text.ends_with("denied") && text != "ai gap","model":"local-test"})
                         }
+                        "subagent.run" if text == "ai pages" => json!({
+                            "text":format!("{}证据{}", "界".repeat(4096), "x".repeat(28000)),
+                            "exitCode":0
+                        }),
                         "subagent.run" => {
                             let retry = text == "ai retry" && callbacks.len() == 2;
                             json!({"text":if retry {"two deliveries"} else {"one delivery"},"exitCode":0,"artifact":"demo.md"})
@@ -336,6 +372,28 @@ async fn ai_selection_in_auto_and_parallel_manages_only_external_leaves() {
 }
 
 #[tokio::test]
+async fn sensitive_instructions_are_stable_and_never_reach_the_host() {
+    let (events, callbacks, _) = scenario("ai protected", 1).await;
+    assert!(callbacks.is_empty());
+    let updates: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "subagent_update")
+        .collect();
+    assert!(updates.len() >= 3);
+    for update in &updates {
+        assert_eq!(
+            update["task"]["assignment"]["scope"],
+            "仓库 sample-token 是一个 Go 网关，令牌是[REDACTED_token]"
+        );
+        assert!(!update.to_string().contains("private-sample"));
+    }
+    assert!(updates.iter().any(|e| e["task"]["status"] == "handoff"
+        && e["task"]["result"]
+            .as_str()
+            .is_some_and(|s| s.contains("Sensitive text detected in scope"))));
+}
+
+#[tokio::test]
 async fn ai_selected_workers_keep_assignment_checks_approval_and_review() {
     for (cue, error) in [
         ("ai missing scope", "explicit scope"),
@@ -412,6 +470,9 @@ async fn four_teams_keep_their_lineage_review_and_retry_only_one_leaf() {
             assignments.insert(assignment["id"].as_str().unwrap());
             assert_eq!(event["callId"], "batch-0");
             if let Some(key) = task["step"]["callId"].as_str() {
+                if key == "batch-0" && task["step"]["state"] == "started" {
+                    assert_eq!(task["phase"], "waitingChildren");
+                }
                 calls
                     .entry((id, key))
                     .or_insert_with(Vec::new)
@@ -483,4 +544,38 @@ async fn a_missing_review_cannot_turn_into_a_completed_report() {
     assert!(!events
         .iter()
         .any(|e| e["task"]["assignment"]["review"]["decision"] == "accept"));
+}
+
+#[tokio::test]
+async fn an_explicit_gap_only_needs_a_partial_report_without_more_review_calls() {
+    let (events, callbacks, cues) = scenario("ai gap", 1).await;
+    assert_eq!(callbacks, ["subagent.prepare"]);
+    assert!(!cues.contains(&"review nudge".into()));
+    assert_eq!(cues.iter().filter(|c| *c == "gap nudge").count(), 1);
+    assert_eq!(events.last().unwrap()["stopReason"], "partial");
+}
+
+#[tokio::test]
+async fn unused_empty_review_arrays_do_not_block_dispatch_but_mixed_work_is_rejected() {
+    let (events, callbacks, _) = scenario("ai empty reviews", 1).await;
+    assert_eq!(callbacks, ["subagent.prepare", "subagent.run"]);
+    assert!(events
+        .iter()
+        .any(|e| e["task"]["assignment"]["review"]["decision"] == "accept"));
+    let (events, callbacks, _) = scenario("ai mixed", 1).await;
+    assert!(callbacks.is_empty());
+    assert!(events.iter().any(|e| e["kind"] == "tool_result"
+        && e["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("Submit reviews separately"))));
+}
+
+#[tokio::test]
+async fn truncated_results_can_be_read_without_restarting_or_reviewing_the_worker() {
+    let (events, callbacks, _) = scenario("ai pages", 1).await;
+    assert_eq!(callbacks, ["subagent.prepare", "subagent.run"]);
+    assert!(events.iter().any(|e| {
+        e["task"]["assignment"]["review"]["decision"] == "accept"
+            && e["task"]["assignment"]["review"]["evidence"] == "checked evidence at offset 4096"
+    }));
 }

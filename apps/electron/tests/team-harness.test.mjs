@@ -18,7 +18,7 @@ for (const [surface, mode, verdict, count, switchTo, workDraft] of [
   ['chat', 'review', 'MANUAL', 4], ['bot', 'auto', '', 2], ['bot', 'review', 'APPROVE', 1],
   ['chat', 'strict', 'APPROVE', 1, 'review'], ['chat', 'review', 'APPROVE', 1, 'strict'],
   ['chat', 'review', 'APPROVE', 1, 'auto'],
-  ['chat', 'auto', '', 2, undefined, '多排几个claudecode不同角度去找一下这次改动有什么风险']
+  ['chat', 'auto', '', 8, undefined, '多排几个claudecode不同角度去找一下这次改动有什么风险']
 ]) {
   const title = workDraft ? 'chat → an informal request dispatches multiple Claude Code risk reviews without demo mode'
     : surface + ' → Claude Code follows ' + mode + (switchTo ? ' → ' + switchTo : '') + (verdict ? ' ' + verdict : '') + ' from the first assignment through review'
@@ -74,14 +74,20 @@ for (const [surface, mode, verdict, count, switchTo, workDraft] of [
       workspace: job.dir, dataDir: path.join(job.dir, 'harness'), onEvent () {},
       onPermissionRequest: () => false, onHostRequest: () => ({ error: 'Unexpected general callback' })
     })
-    const tasks = workDraft ? ['兼容性', '性能'].map(scope => ({
-      executor: 'claude', description: scope + '风险', prompt: '从' + scope + '角度审查移除缓存的改动。',
+    if (workDraft) {
+      await fs.writeFile(path.join(job.workspace, 'changes.diff'),
+        '-before\n+review-evidence\n' + 'outside-selection\n'.repeat(30000))
+    }
+    const tasks = workDraft ? ['兼容性', '性能', '可用性', '一致性', '迁移', '计费', '覆盖率', '维护性'].map(scope => ({
+      executor: 'claude', description: scope + '风险',
+      prompt: '背景：仓库 sample-gateway-token 是一个 Go 网关。从' + scope + '角度审查移除缓存的改动。见 changes.diff。',
       scope, acceptance: '说明风险和验证方法'
     })) : Array.from({ length: count }, (_, i) => ({
       executor: 'claude', description: '计算 ' + (i + 1), prompt: '计算 ' + (i + 1) + ' + 2。',
       scope: '只做计算，不读写任何文件', acceptance: '只返回数字', allowed_tools: []
     }))
     let calls = 0
+    let missing, oversized
     let rootPrompt = ''
     let advertised
     const server = createServer(async (req, res) => {
@@ -101,12 +107,25 @@ for (const [surface, mode, verdict, count, switchTo, workDraft] of [
         if (switchTo && mode === 'review') await client.setSessionAuthMode(info.sessionId, switchTo)
         reviewing--
         delta = { content: verdict || 'MANUAL' }
+      } else if (workDraft && !tools?.length) {
+        // A large batch may also ask for a tool-free context checkpoint.
+        // This does not advance the scripted coordinator's dispatch/approval.
+        delta = { content: 'The pending review IDs are in the most recent tool result.' }
       } else if (++calls === 1) {
         rootPrompt = system
         const spawn = tools.find(item => item.function.name === 'spawn_subagents')
         advertised = spawn?.function.parameters.properties.tasks.items.properties.executor.enum
         delta = invoke('spawn_subagents', { tasks })
-      } else if (calls === 2 && result) {
+      } else if (workDraft && calls === 2 && result) {
+        missing = JSON.parse(result.content)
+        delta = invoke('spawn_subagents', { tasks: tasks.map(task => ({ ...task, materials: ['changes.diff'] })) })
+      } else if (workDraft && calls === 3 && result) {
+        oversized = JSON.parse(result.content).results
+        delta = invoke('spawn_subagents', { reviews: oversized.map(task => ({
+          task_id: task.task_id, decision: 'retry', evidence: 'Full file too large. Inspect only the two changed lines.',
+          materials: ['changes.diff#L1-L2']
+        })) })
+      } else if (calls === (workDraft ? 4 : 2) && result) {
         const items = JSON.parse(result.content).results ?? []
         delta = invoke('spawn_subagents', { reviews: items.map((task, i) => ({
           task_id: task.task_id, decision: task.status === 'completed' && (!smoke || task.result.trim() === (workDraft ? 'Looked.' : String(i + 3)))
@@ -136,7 +155,11 @@ for (const [surface, mode, verdict, count, switchTo, workDraft] of [
         conversationId: owner, hostConversationId: owner, workspaceRoot: job.workspace
       })
       const frames = []
-      for await (const event of stream) if (event.type === 'subagent_update') frames.push(event.task)
+      for await (const event of stream) {
+        if (event.type !== 'subagent_update') continue
+        frames.push(event.task)
+        if (workDraft) assert.notEqual(event.task.status, 'handoff', event.task.result)
+      }
       if (!bot) job.session.finish('completed', 'Done.')
       assert.match(rootPrompt, /Available local executors for leaves only:/)
       assert.doesNotMatch(rootPrompt, /explicitly requested these executors this turn|Current native delegation demo/)
@@ -176,7 +199,14 @@ for (const [surface, mode, verdict, count, switchTo, workDraft] of [
       const roster = currentAssignments(attemptsAt(page.records))
       assert.equal(roster.length, count)
       assert.ok(roster.every(t => t.assignment.executor === 'claude' && t.assignment.review.decision === 'accept'))
-      if (workDraft) assert.ok(roster.every(t => t.status === 'completed' && t.result.trim() === (smoke ? 'Looked.' : 'Checked.')))
+      if (workDraft) {
+        assert.deepEqual(missing.missing_materials_indices, tasks.map((_, i) => i))
+        assert.equal(oversized.length, count)
+        assert.ok(oversized.every(t => t.status === 'failed' && t.error.includes('512 KiB')))
+        assert.ok(roster.every(t => t.status === 'completed' && t.result.trim() === (smoke ? 'Looked.' : 'Checked.')))
+        assert.ok(roster.every(t => t.assignment.attempt === 2 && oversized.some(old => t.assignment.id === old.task_id)))
+        assert.equal(new Set(page.records.filter(r => r.task).map(r => r.callId)).size, 1)
+      }
       assert.equal(page.run.status, 'completed')
       assert.equal(page.run.mode, 'team')
       assert.equal(prefs.mode, 'auto')
@@ -188,6 +218,7 @@ for (const [surface, mode, verdict, count, switchTo, workDraft] of [
         const launched = await job.invoked()
         assert.equal(launched.length, count)
         assert.ok(launched.every(entry => entry.kind === 'claude'))
+        if (workDraft) assert.ok(launched.every(entry => entry.input.includes('+review-evidence') && !entry.input.includes('outside-selection')))
         assert.equal(new Set(launched.map(entry => entry.cwd)).size, count)
       }
     } finally {

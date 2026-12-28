@@ -87,7 +87,12 @@ fn expressions_do_not_whitelist_their_operands_or_adjacent_credentials() {
         let mut text = example.to_owned();
         let mut mask = Redactor::for_chat();
         assert!(mask.mask(&mut text), "{example}");
-        assert!(!text.contains(secret), "{example}");
+        // The randomized tag itself can contain a short value such as "42".
+        // Inspect only text outside the exact substitutions for this request.
+        let visible = mask
+            .hits()
+            .fold(text.clone(), |s, (_, _, tag)| s.replace(tag, "…"));
+        assert!(!visible.contains(secret), "{example}");
         let restored = mask.into_restorer().unwrap().restore(&text);
         if example.starts_with("https://") {
             assert_eq!(restored, text, "never restore into remote URLs");

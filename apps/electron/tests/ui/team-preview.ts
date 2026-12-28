@@ -40,19 +40,22 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
   const stress = state === 'stress'
   const flat = state === 'flat'
   const claude = state === 'claude'
+  const unresolved = state === 'unverified-batches'
+  const batches = state === 'batches' || state === 'many-batches' || unresolved
   const invite = state === 'invite'
   const sizes: number[] = queued ? Array(fleet.current.members).fill(0) : flat ? Array(512).fill(0) : large ? [6,6,6,6,6,6] : stress ? [0,2,71,1,0,14,4,0,7,18,0,1] : []
   const scale = sizes.length > 0
-  const parallel = state === 'parallel' || scale || bot || claude
+  const parallel = state === 'parallel' || scale || bot || claude || batches
   const approved = state === 'approved'
   const lost = state === 'interrupted'
   const recovered = state === 'reconnected'
-  const end = state === 'complete' || approved || recovered || invite
+  const end = state === 'complete' || approved || recovered || invite || unresolved
   const waiting = ref(!end && !lost && !parallel)
   const records: TeamRecord[] = []
   const listeners = new Set<Parameters<TeamAPI['onChanged']>[0]>()
   const start = Date.now() - (parallel ? 25700 : 74000)
-  const tool = reactive<ToolRun>({ id: 'batch', name: 'spawn_subagents', status: 'running', progress: [], startedAt: start })
+  let tool = reactive<ToolRun>({ id: 'batch', name: 'spawn_subagents', status: 'running', progress: [], startedAt: start })
+  const cards: ToolRun[] = []
   const run: TeamRun = {
     rootId, label: flat ? '独立检查 512 个客户端的同步结果，每次最多执行 8 项。汇总失败的编号和原因。' : scale ? '对 Bot 工作区做一次上线前回归。按模块自己拆分，每个失败项都留复现步骤，并发最多 8 个。' : parallel ? '按放羊的方式，把 Bot 的触发、记忆、工作区和界面一起升级。你负责分组和总验收，先别提交。'
       : lost ? '检查事件投递和额外目录的只读权限' : approved ? '再次核验重启后的交接与记忆隔离' : '按放羊的方式升级 Bot，先别提交。',
@@ -72,7 +75,7 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
   function push (entry: Partial<TeamRecord>) {
     const order = ++run.lastOrder
     const at = Math.min(Date.now(), start + order * (flat ? 15 : stress ? 58 : large ? 180 : 1300))
-    records.push({ order, at, seq: order, callId: 'batch', ...entry })
+    records.push({ order, at, seq: order, callId: tool.id, ...entry })
     // A reloaded chat has only an early autosave. Later frames and the
     // final summary must be read from the journal, not the saved message.
     if (entry.task && (!recovered || order <= 7)) applySubagentUpdate(tool, entry.task, order, at)
@@ -109,7 +112,26 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
   }
   let files: SubagentProgress | undefined
   let second: SubagentProgress | undefined
-  if (invite) {
+  if (batches) {
+    run.label = '分批审查本次改动，按风险和修复情况分别验收。'
+    const rounds = state === 'many-batches' ? [8, 8, 5, 2] : [8, 8, 2]
+    const scopes = ['接口兼容', '权限校验', '异常处理', '缓存一致性', '数据库迁移', '并发更新', '测试覆盖', '回滚方案']
+    for (const [round, size] of rounds.entries()) {
+      tool = reactive<ToolRun>({ id: 'batch-' + round, name: 'spawn_subagents', status: 'running', progress: [], startedAt: start + round * 8000 })
+      cards.push(tool)
+      const latest = round === rounds.length - 1
+      for (const label of scopes.slice(0, size)) {
+        const item = assign(label, '标明证据及未覆盖项', undefined, 'claude')
+        update(item, { status: 'running' })
+        if (unresolved) {
+          update(item, { status: 'handoff', result: '缺少验证记录。' })
+          review(item, 'unverified', '请补充复测依据。')
+        } else if (!latest) finish(item, '核对完毕。')
+      }
+      if (!latest || unresolved) tool.status = 'completed'
+    }
+    if (unresolved) push({ action: 'finished', detail: run.status })
+  } else if (invite) {
     for (const [description, result] of examples) {
       const task = assign(description, '核对结果为 ' + result)
       update(task, { status: 'running' })
@@ -319,10 +341,12 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
     { id: 'q', role: 'user', content: run.label },
     { id: 'a', role: 'assistant', speakerName: 'WorldBase', content: '', blocks: [
       { id: 'p', kind: 'content', content: claude ? '已按自动授权将 4 项独立计算交给 Claude Code。2 项执行中，1 项已交回，另 1 项已通过验收。' : queued ? '本机 24 个执行名额已满。这批检查已排队，名额释放后会继续。' : flat ? '512 项检查彼此独立，由我直接验收。右侧可以按编号定位，也能筛选失败项。' : scale ? (large ? '6 位组长在等 36 位执行者的回报。同时执行 8 项，2 项需要排查，点右侧的警示图标可直接定位。' : '已按模块拆分，工作区回归有 71 个样例。右侧可以只看执行中或待处理的成员，也能展开一组逐项跟进。') : parallel ? '四组都已接单。现在 4 位在执行，2 位排队。组长等回报时会让出执行名额。' : end || lost ? '四组分别验收，我来核对各组交付。' : '已分四组。触发组发现重复投递，已退回修复。' },
-      { id: 't', kind: 'tool', toolRun: tool },
+      ...(cards.length ? cards : [tool]).map(toolRun => ({ id: batches ? 't-' + toolRun.id : 't', kind: 'tool' as const, toolRun })),
       ...recovered || !run.report ? [] : [{ id: 'r', kind: 'content' as const, content: run.report }]
     ] }
   )
+  if (batches) messages[1].blocks![0] = { id: 'p', kind: 'content', content: unresolved
+    ? '三批审查均缺少复测依据。可以按批次继续核对。' : '前几批已通过验收。最新一批正在复核接口兼容和权限校验。' }
   if (trial) {
     messages[1].blocks![0] = { id: 'p', kind: 'content',
       content: 'WorldBase 已完成四项计算。发送下方消息，观察 Claude Code 如何加入办公室。可切换审批方式对比效果。演示使用模拟事件，不调用真实模型。' }

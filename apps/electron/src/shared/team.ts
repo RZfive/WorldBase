@@ -78,7 +78,7 @@ export interface TeamRecord {
   task?: SubagentProgress
   owner?: string
   todo?: Array<{ title: string; status: string }>
-  action?: 'followup' | 'answered' | 'followupFailed' | 'followupStopped' | 'granted' | 'autoGranted' | 'reviewGranted' | 'denied' | 'requested' | 'stop' | 'steer' | 'received' | 'unavailable' | 'adopted' | 'finished' | 'interrupted'
+  action?: 'followup' | 'answered' | 'followupFailed' | 'followupStopped' | 'granted' | 'autoGranted' | 'reviewGranted' | 'denied' | 'requested' | 'reviewPart' | 'stop' | 'steer' | 'received' | 'unavailable' | 'adopted' | 'finished' | 'interrupted'
   detail?: string
 }
 
@@ -253,17 +253,21 @@ export function reduceTask (
   }
 }
 
+/** Only projected attempts have a dispatch. It comes from the journal's
+ * outer tool call, never an executor-supplied step or a tool argument. */
+export type TeamAttempt = SubagentTask & { dispatchId: string }
+
 /** One reader per open view. The archive only appends immutable records.
  * Keep the prefix already folded so 36 active workers don't replay their
  * entire history on every tool progress frame. Rewind or a different
  * journal invalidates the prefix. Previously returned snapshots stay intact. */
 export function createTeamProjection () {
-  const attempts = new Map<string, SubagentTask>()
+  const attempts = new Map<string, TeamAttempt>()
   let offset = 0
   let first: TeamRecord | undefined
   let last: TeamRecord | undefined
   let finished = false
-  return (records: TeamRecord[], status: TeamRunStatus, through = Infinity): SubagentTask[] => {
+  return (records: TeamRecord[], status: TeamRunStatus, through = Infinity): TeamAttempt[] => {
     if (last && (last.order > through || records[0] !== first || records[offset - 1] !== last)) {
       attempts.clear()
       offset = 0
@@ -275,10 +279,23 @@ export function createTeamProjection () {
       const record = records[offset++]
       last = record
       if (record.action === 'finished' || record.action === 'interrupted') finished = true
+      if (record.action === 'reviewPart' && record.owner) {
+        // Local progress never replaces the Rust status, sequence or tool step.
+        const active = attempts.get(record.owner)
+        if (active?.status === 'running') {
+          attempts.set(record.owner, { ...active, updatedAt: record.at, toolSummary: record.detail })
+        }
+      }
       if (!record.task) continue
       const id = record.task.taskId
-      const task = reduceTask(attempts.get(id), record.task, record.seq, record.at, Infinity)
-      if (task) attempts.set(id, task)
+      const previous = attempts.get(id)
+      const task = reduceTask(previous, record.task, record.seq, record.at, Infinity)
+      if (!task) continue
+      // A review can arrive after a newer dispatch. Neither that receipt,
+      // a retry nor a nested call creates another group of desks.
+      const dispatchId = previous?.dispatchId ?? attempts.get(assignmentKey(task))?.dispatchId ??
+        (task.parentTaskId ? attempts.get(task.parentTaskId)?.dispatchId : undefined) ?? record.callId
+      attempts.set(id, { ...task, dispatchId })
     }
     const result = [...attempts.values()]
     // Before the terminal event, a historical cursor must not inherit a

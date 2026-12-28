@@ -121,6 +121,20 @@ pub(super) fn skip_assignment(text: &str, c: &Captures<'_>) -> Option<usize> {
         }
         ":" if after.starts_with(':') => return resume,
         "是" if after.starts_with('否') => return resume,
+        // "仓库 sample-gateway-token 是一个 Go 网关" describes a named
+        // project. Only the standalone classifier is syntax. Quoted values,
+        // assignments and any following credentials are still scanned.
+        "是" | "为"
+            if c.name("token").is_some()
+                && name.as_str().contains(['-', '_'])
+                && ["仓库", "项目", "工程"]
+                    .iter()
+                    .any(|word| before.trim_end().ends_with(word))
+                && matches!(bare.as_str(), "一个" | "一套" | "一款" | "一项")
+                && text[bare.end()..].starts_with([' ', '\t']) =>
+        {
+            return resume;
+        }
         "=" | ":" => {}
         _ => return None,
     }

@@ -28,7 +28,7 @@ import BotTriggersSection from './BotTriggersSection.vue'
 import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
 import { botModelTuning, botSettings, type BotModelProvider, type BotSettings } from '../panel/bot-settings'
 import { normalizeReasoningEffortLevel, normalizeTemperatureSetting } from '../../../../shared/reasoning-effort'
-import { languageModels } from '../../../../shared/generation-models'
+import { getEnabledProviders } from '../panel/provider-utils'
 import type { BotWorkspaceInfo } from '../../../../shared/bot-workspace'
 import type {
   BotAcceptanceCheck,
@@ -155,7 +155,7 @@ interface Entry {
 const entries = ref<Partial<Record<ListKey, Entry[]>>>({})
 const loading = ref<Partial<Record<ListKey, boolean>>>({})
 const failed = ref<Partial<Record<ListKey, boolean>>>({})
-const providerConfigs = ref<BotModelProvider[]>([])
+const providerConfigs = ref<BotModelProvider[] | null>(null)
 const goalId = computed(() => typeof props.value?.id === 'string' ? props.value.id.trim() : '')
 const { label: actionLabel } = useBotApplicationDisplay()
 const applicationRows = computed(() => {
@@ -206,13 +206,17 @@ const workspaceRows = computed<Array<{ entry: WorkspaceEntry; depth: number }>>(
   return rows
 })
 let alive = true
-onBeforeUnmount(() => { alive = false })
-const modelProviders = computed<BotModelProvider[]>(() => {
-  if (providerConfigs.value.length) {
-    return providerConfigs.value.map(({ id, name, models, activeModel }) => ({ id, name, models, activeModel }))
-  }
-  return props.providers || []
+let unsubscribeProviders: (() => void) | undefined
+onBeforeUnmount(() => {
+  alive = false
+  unsubscribeProviders?.()
 })
+function updateProviders (config: AIProvidersConfig) {
+  providerConfigs.value = getEnabledProviders(config).map(({ id, name, models, activeModel, temperature, modelCapabilities }) =>
+    ({ id, name, models, activeModel, temperature, modelCapabilities }))
+}
+// An empty catalog after deletion must supersede the panel's previous list.
+const modelProviders = computed(() => providerConfigs.value ?? props.providers ?? [])
 // Saved values may point at a provider/model that is no longer available.
 // Only prefer them while they are selectable; otherwise use the active
 // selection the panel already resolved against its own provider list.
@@ -225,14 +229,14 @@ const selectedProviderId = computed(() => {
 })
 const selectedModelId = computed(() => {
   const provider = modelProviders.value.find(item => item.id === selectedProviderId.value)
-  const available = (model?: string | null) => typeof model === 'string' && model.length > 0 &&
-    (!provider || provider.models.includes(model))
+  if (!provider) return ''
+  const available = (model?: string | null) => typeof model === 'string' && provider.models.includes(model)
   if (available(draft.value.modelId)) return draft.value.modelId as string
   if (available(props.selectedModel)) return props.selectedModel as string
-  return provider?.activeModel || provider?.models[0] || ''
+  return provider.activeModel || provider.models[0] || ''
 })
 const tuning = computed(() => botModelTuning(
-  (providerConfigs.value.length ? providerConfigs.value : modelProviders.value).find(item => item.id === selectedProviderId.value),
+  modelProviders.value.find(item => item.id === selectedProviderId.value),
   selectedModelId.value, draft.value.reasoningEffort
 ))
 const effectiveStrength = computed(() => tuning.value.reasoningStrength ?? 'max')
@@ -361,40 +365,12 @@ onMounted(() => {
     if (alive) parallel.value = normalizeSubagentOptions(settings.subagents)
   }).catch(() => {})
   for (const group of groups) void load(group.key)
-  void (async () => {
-    try {
-      const api = window.electronAPI as unknown as {
-        getProviders?: () => Promise<{
-          providers?: BotModelProvider[]
-          enabledProviderIds?: string[]
-          activeProviderId?: string
-        }>
-      } | undefined
-      if (!api?.getProviders) return
-      const config = await api.getProviders()
-      if (!alive) return
-      const providers = (config.providers || [])
-        .map(provider => {
-          const models = languageModels(provider)
-          return {
-            ...provider,
-            models,
-            activeModel: typeof provider.activeModel === 'string' && models.includes(provider.activeModel)
-              ? provider.activeModel
-              : models[0] ?? ''
-          }
-        })
-        .filter(provider => provider.models.length > 0)
-      const enabledIds = new Set(
-        (config.enabledProviderIds?.length ? config.enabledProviderIds : [config.activeProviderId || ''])
-          .filter(Boolean)
-      )
-      const enabled = providers.filter(provider => enabledIds.has(provider.id))
-      providerConfigs.value = enabled.length ? enabled : providers
-    } catch {
-      // Fall back to the provider list supplied by the panel.
-    }
-  })()
+  const api = window.electronAPI
+  unsubscribeProviders = api?.onProvidersChanged?.(updateProviders)
+  void api?.getProviders?.().then(config => {
+    // A broadcast during the initial read is newer than its snapshot.
+    if (alive && providerConfigs.value === null) updateProviders(config)
+  }).catch(() => { /* use the panel's providers */ })
 })
 
 async function loadWorkspace (clearMessages = false): Promise<void> {
@@ -669,11 +645,11 @@ async function commit (): Promise<void> {
     // A saved provider/model that is no longer selectable was shown as the
     // resolved selection; persist what the user actually saw. Unset values
     // keep following the active provider/model.
-    if (changes.providerId && selectedProviderId.value && changes.providerId !== selectedProviderId.value) {
-      changes.providerId = selectedProviderId.value
+    if (changes.providerId && (selectedProviderId.value || providerConfigs.value !== null)) {
+      changes.providerId = selectedProviderId.value || null
     }
-    if (changes.modelId && selectedModelId.value && changes.modelId !== selectedModelId.value) {
-      changes.modelId = selectedModelId.value
+    if (changes.modelId && (selectedModelId.value || providerConfigs.value !== null)) {
+      changes.modelId = selectedModelId.value || null
     }
     if (changes.reasoningEffort) {
       // Persist the level the control actually shows when a saved strength is

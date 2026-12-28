@@ -653,7 +653,12 @@ fn validated_source_file(source_path: &Path) -> Result<(PathBuf, std::fs::Metada
     let canonical = source_path
         .canonicalize()
         .with_context(|| format!("resolve document source {}", source_path.display()))?;
-    let metadata = std::fs::metadata(&canonical)
+    let metadata = validate_source_metadata(&canonical)?;
+    Ok((canonical, metadata))
+}
+
+pub(crate) fn validate_source_metadata(canonical: &Path) -> Result<std::fs::Metadata> {
+    let metadata = std::fs::metadata(canonical)
         .with_context(|| format!("stat document source {}", canonical.display()))?;
     anyhow::ensure!(
         metadata.is_file(),
@@ -665,7 +670,7 @@ fn validated_source_file(source_path: &Path) -> Result<(PathBuf, std::fs::Metada
         "document source is too large (maximum {} bytes)",
         MAX_DOCUMENT_BYTES
     );
-    Ok((canonical, metadata))
+    Ok(metadata)
 }
 
 fn is_virtual_artifact(artifact: &DocumentArtifact) -> bool {

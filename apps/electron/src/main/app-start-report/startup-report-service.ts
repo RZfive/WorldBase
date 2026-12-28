@@ -1,26 +1,19 @@
 import { app } from 'electron'
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
-import fsp from 'node:fs/promises'
 import os from 'node:os'
-import path from 'node:path'
+import { getOrCreateInstallId } from './install-id.js'
 import { getEffectiveVersion } from '../app-update/hot-payload-store.js'
 import type { SettingsStore } from '../settings/settings-store.js'
 import type { SystemService, SystemStatusSnapshot } from '../system-capabilities/system-service.js'
 
 const DEFAULT_UPDATE_API_BASE_URL = 'https://api.worldbase.world'
 const START_REPORT_PATH = '/api/app-starts'
-const INSTALL_ID_FILE = 'install-id.json'
 const REPORT_TIMEOUT_MS = 10000
 
 type StartupReportOptions = {
   settingsStore: SettingsStore
   systemService: SystemService
-}
-
-type InstallIdFile = {
-  id?: unknown
 }
 
 function inferChannelFromVersion (version: string): 'stable' | 'beta' {
@@ -58,27 +51,6 @@ function resolveApiBaseUrl (settingsStore: SettingsStore): string {
 
 function resolveReportUrl (settingsStore: SettingsStore): string {
   return `${resolveApiBaseUrl(settingsStore)}${START_REPORT_PATH}`
-}
-
-async function readInstallId (filePath: string): Promise<string | null> {
-  try {
-    const raw = await fsp.readFile(filePath, 'utf8')
-    const parsed = JSON.parse(raw) as InstallIdFile
-    return typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim() : null
-  } catch {
-    return null
-  }
-}
-
-async function getOrCreateInstallId (): Promise<string> {
-  const filePath = path.join(app.getPath('userData'), INSTALL_ID_FILE)
-  const existing = await readInstallId(filePath)
-  if (existing) return existing
-
-  const id = randomUUID()
-  await fsp.mkdir(path.dirname(filePath), { recursive: true })
-  await fsp.writeFile(filePath, JSON.stringify({ id }, null, 2), 'utf8')
-  return id
 }
 
 function execFileText (command: string, args: string[]): Promise<string> {

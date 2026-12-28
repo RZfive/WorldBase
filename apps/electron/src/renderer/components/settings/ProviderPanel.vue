@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { GripVertical } from '@lucide/vue'
+import CatalogDeleteDialog from '../CatalogDeleteDialog.vue'
+import { catalogModelNames, moveModels, moveProviders, updateCatalog, deleteCatalogEntry, type CatalogTarget } from '../provider-catalog'
+import { useCatalogDrag } from '../useCatalogDrag'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiCheckbox from '../ui/checkbox/Checkbox.vue'
 import UiButton from '../ui/button/Button.vue'
@@ -59,6 +63,7 @@ interface AIProvider {
   /** Last successful probe-based detection result while apiProtocol is ''. */
   detectedApiProtocol?: ConcreteChatApiProtocol
   models: string[]
+  modelOrder?: string[]
   modelContextWindows?: Record<string, number>
   modelCalibrations?: Record<string, ModelCalibration>
   modelPricing?: Record<string, ModelPricingEntry>
@@ -154,10 +159,7 @@ const audioAdapter = computed(() => resolveAudioGenerationAdapter(currentProvide
 
 // Embeddings use a separate storage schema. Present a single editable record
 // even when one endpoint ID serves both chat/generation and embeddings.
-const modelNames = computed(() => [...new Set([
-  ...(currentProvider.value?.models ?? []),
-  ...(currentProvider.value?.embeddingModels ?? []).map(row => row.id)
-])])
+const modelNames = computed(() => currentProvider.value ? catalogModelNames(currentProvider.value) : [])
 const modelRows = computed(() => {
   const provider = currentProvider.value
   if (!provider) return []
@@ -792,6 +794,7 @@ function confirmRenameModel (index: number): void {
   if (draft && oldName && newName && newName !== oldName && !modelNames.value.includes(newName)) {
     const modelIndex = draft.models.indexOf(oldName)
     if (modelIndex >= 0) draft.models[modelIndex] = newName
+    if (draft.modelOrder) draft.modelOrder = draft.modelOrder.map(id => id === oldName ? newName : id)
     const embedding = draft.embeddingModels?.find(row => row.id === oldName)
     if (embedding) {
       embedding.id = newName
@@ -1402,6 +1405,7 @@ function removeModel (model: string) {
   const draft = editDraft.value
   if (!draft) return
   removeEndpoint(draft, model)
+  if (draft.modelOrder) draft.modelOrder = draft.modelOrder.filter(id => id !== model)
   draft.embeddingModels = draft.embeddingModels?.filter(row => row.id !== model)
   delete embeddingTestState.value[model]
   expandedModels.value.delete(model)
@@ -1512,6 +1516,11 @@ function setModelCapability (model: string, field: Exclude<keyof GenerationCapab
   if (!draft.models.includes(model)) {
     if (!value || field === 'visionUnderstanding' || field === 'videoReferenceInput') return
     appendModel(draft, model, [field])
+    // A previously embedding-only row may already have a custom position.
+    if (draft.modelOrder) {
+      const endpoints = new Set(draft.models)
+      draft.models = catalogModelNames(draft).filter(id => endpoints.has(id))
+    }
   } else {
     const next = { ...getModelCapabilities(draft, model), [field]: value }
     if (field !== 'videoGeneration' && row.usages.includes('videoGeneration')) next.videoGeneration = true
@@ -1768,21 +1777,55 @@ async function saveEdit () {
   resetRemoteModels()
 }
 
-async function deleteProvider (id: string) {
-  providers.value = providers.value.filter(provider => provider.id !== id)
-  enabledProviderIds.value = enabledProviderIds.value.filter(providerId => providerId !== id)
-
-  if (defaultProviderId.value === id) {
-    defaultProviderId.value = providers.value.find(provider => enabledProviderIds.value.includes(provider.id) && languageModels(provider).length)?.id
-      ?? providers.value.find(provider => languageModels(provider).length)?.id ?? ''
+async function saveOrder (change: (config: AIProvidersConfig) => boolean) {
+  if (saving.value || !window.electronAPI?.saveProviders) return
+  saving.value = true
+  statusMsg.value = ''
+  const revision = ++settingsRevision
+  try {
+    await updateCatalog(change, t('settings.provider.title'))
+    // The change broadcast normally reloads the panel while the save is in flight.
+    if (settingsRevision === revision) await loadSettings()
+  } catch (err) {
+    statusMsg.value = t('common.saveFailed', { message: (err as Error).message })
+  } finally {
+    saving.value = false
   }
-  if (defaultProviderId.value && !enabledProviderIds.value.includes(defaultProviderId.value)) {
-    enabledProviderIds.value = getOrderedEnabledIds([defaultProviderId.value, ...enabledProviderIds.value])
-  }
-  if (selectedProviderId.value === id) selectedProviderId.value = providers.value[0]?.id || ''
+}
 
-  editing.value = false
-  editDraft.value = null
+const providerDrag = useCatalogDrag(move => {
+  const visible = filteredProviders.value.map(row => row.id)
+  void saveOrder(config => moveProviders(config, visible, move))
+})
+const modelDrag = useCatalogDrag(move => {
+  const provider = currentProvider.value
+  if (!provider || saving.value) return
+  const visible = modelNames.value
+  if (editing.value) {
+    moveModels(provider, visible, move)
+    return
+  }
+  void saveOrder(config => {
+    const saved = config.providers.find(row => row.id === provider.id)
+    return !!saved && moveModels(saved, visible, move)
+  })
+})
+watch([selectedProviderId, editing], modelDrag.reset)
+
+const pendingDelete = ref<CatalogTarget | null>(null)
+async function deleteProvider (target: CatalogTarget) {
+  if (!pendingDelete.value) return
+  pendingDelete.value = null
+  if (saving.value || editing.value) return
+  const config = { providers: providers.value, activeProviderId: defaultProviderId.value, enabledProviderIds: enabledProviderIds.value }
+  if (!deleteCatalogEntry(config, target)) {
+    statusMsg.value = t('settings.provider.catalogChanged')
+    return
+  }
+  providers.value = config.providers
+  defaultProviderId.value = config.activeProviderId
+  enabledProviderIds.value = config.enabledProviderIds
+  if (selectedProviderId.value === target.providerId) selectedProviderId.value = providers.value[0]?.id || ''
   await saveAll(t('settings.provider.deleted'))
 }
 
@@ -1851,6 +1894,7 @@ function formatContextWindow (value: number): string {
 
 <template>
   <div class="pp-root">
+    <CatalogDeleteDialog v-if="pendingDelete" :target="pendingDelete" @cancel="pendingDelete = null" @confirm="deleteProvider" />
     <div class="pp-list">
       <div class="pp-list-top">
         <UiInput as-child><input v-model="searchQuery" type="text" class="pp-search" :placeholder="$t('settings.provider.searchPlaceholder')" /></UiInput>
@@ -1861,6 +1905,7 @@ function formatContextWindow (value: number): string {
         <div
           v-for="provider in filteredProviders"
           :key="provider.id"
+          v-bind="providerDrag.row(provider.id, !saving && filteredProviders.length > 1)"
           :class="['pp-provider-row', { active: selectedProviderId === provider.id && !selectedTemplateId }]"
         >
           <UiButton variant="ghost" size="row" class="pp-provider-pick" type="button"
@@ -1869,6 +1914,7 @@ function formatContextWindow (value: number): string {
             :title="provider.name"
             @click="selectProvider(provider.id)"
           >
+            <span v-if="filteredProviders.length > 1" class="catalog-grip" :title="t('settings.provider.dragToSort')"><GripVertical class="size-3.5" aria-hidden="true" /></span>
             <span class="pp-item-name">{{ provider.name || $t('settings.provider.unnamed') }}</span>
             <span v-if="isDefault(provider.id)" class="pp-default-badge">{{ $t('settings.provider.default') }}</span>
             <span v-else-if="provider.templateId" class="pp-template-badge" :title="$t('settings.provider.templates.badgeHint')">{{ $t('settings.provider.templates.badge') }}</span>
@@ -1925,7 +1971,7 @@ function formatContextWindow (value: number): string {
             </div>
             <div v-else-if="selectedProvider && !selectedTemplate" class="pp-actions">
               <UiButton variant="default" size="sm" class="pp-btn-primary" type="button" :disabled="saving" @click="startEdit">{{ $t('settings.provider.edit') }}</UiButton>
-              <UiButton variant="destructive" size="sm" class="pp-btn-danger" type="button" :disabled="saving" @click="deleteProvider(selectedProvider.id)">{{ $t('common.delete') }}</UiButton>
+              <UiButton variant="destructive" size="sm" class="pp-btn-danger" type="button" :disabled="saving" @click="pendingDelete = { providerId: selectedProvider.id, providerName: selectedProvider.name }">{{ $t('common.delete') }}</UiButton>
             </div>
           </div>
         </header>
@@ -2340,8 +2386,10 @@ function formatContextWindow (value: number): string {
               </div>
               <p v-if="modelRows.length" class="pp-hint">{{ mediaLabel('点击标签可调整模型用途，支持多选。', 'Select one or more uses for each model.') }}</p>
               <div v-if="modelRows.length" class="pp-model-table">
-                <div v-for="({ model, usages, embedding, hasPricing, videoReferenceInput, detailsHint, videoOverride, audioOverride, inheritedVideo, videoAdapterIssue, audioAdapterIssue }, index) in modelRows" :key="model" class="pp-model-row" :class="{ checked: selectedModelNames.includes(model) }">
+                <div v-for="({ model, usages, embedding, hasPricing, videoReferenceInput, detailsHint, videoOverride, audioOverride, inheritedVideo, videoAdapterIssue, audioAdapterIssue }, index) in modelRows" :key="model" class="pp-model-row"
+                  v-bind="modelDrag.row(model, !saving && renamingModelIndex < 0 && modelRows.length > 1)" :class="{ checked: selectedModelNames.includes(model) }">
                   <div class="pp-model-row-top">
+                    <span v-if="modelRows.length > 1" class="catalog-grip" :title="t('settings.provider.dragToSort')"><GripVertical class="size-3.5" aria-hidden="true" /></span>
                     <UiCheckbox as-child><input
                       type="checkbox"
                       class="pp-model-check"
@@ -2544,8 +2592,10 @@ function formatContextWindow (value: number): string {
             <template v-else-if="selectedProvider">
               <h4 class="pp-models-title">{{ $t('settings.provider.models') }} <small>{{ overviewModels.length }}</small></h4>
               <div v-if="overviewModels.length" class="pp-model-table">
-                <article v-for="model in overviewModels" :key="model.name" class="pp-model-row">
+                <article v-for="model in overviewModels" :key="model.name" class="pp-model-row"
+                  v-bind="modelDrag.row(model.name, !saving && overviewModels.length > 1)">
                   <div class="pp-model-row-top">
+                    <span v-if="overviewModels.length > 1" class="catalog-grip" :title="t('settings.provider.dragToSort')"><GripVertical class="size-3.5" aria-hidden="true" /></span>
                     <div class="pp-model-identity">
                       <span class="pp-model-name" :title="model.name">{{ model.name }}</span>
                       <span v-for="tag in model.tags" :key="tag" class="pp-overview-tag">{{ tag }}</span>
@@ -2784,6 +2834,20 @@ function formatContextWindow (value: number): string {
   padding-right: 12px;
   @apply rounded-[var(--ui-radius-control)] transition-colors;
 }
+
+.catalog-grip {
+  display: inline-flex;
+  flex: none;
+  cursor: grab;
+  color: var(--ui-muted);
+  opacity: 0.55;
+}
+.pp-provider-pick:has(.catalog-grip) { padding-left: 6px; }
+.pp-provider-pick .pp-item-name { margin-right: auto; }
+:is(.pp-provider-row, .pp-model-row):hover .catalog-grip { opacity: 1; }
+:is(.pp-provider-row, .pp-model-row)[data-dragging] { opacity: 0.45; }
+:is(.pp-provider-row, .pp-model-row)[data-drop-side='before'] { box-shadow: inset 0 2px var(--ui-primary); }
+:is(.pp-provider-row, .pp-model-row)[data-drop-side='after'] { box-shadow: inset 0 -2px var(--ui-primary); }
 
 .pp-provider-row:hover {
   @apply bg-ui-field;

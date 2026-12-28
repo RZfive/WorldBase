@@ -272,6 +272,13 @@ browserTests: try {
     await verifyMemorySettings({ call, evaluate, waitFor, clickElement, capturePolish });
     break browserTests;
   }
+  if (process.argv.includes('--provider-catalog')) {
+    const { verifyProviderCatalog } = await import('../tests/ui/provider-catalog.mjs');
+    await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
+    await waitFor('Boolean(window.__businessTest)');
+    await verifyProviderCatalog({ call, evaluate, waitFor, clickElement, capturePolish });
+    break browserTests;
+  }
   if (process.argv.includes('--tool-activity')) {
     await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
     await waitFor('Boolean(window.__businessTest)');

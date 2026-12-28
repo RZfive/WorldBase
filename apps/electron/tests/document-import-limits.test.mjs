@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { ref } from 'vue'
 import { createChatMessageSender } from '../src/renderer/components/chat/panel/message-sender.ts'
+import { workspaceStore } from '../src/renderer/components/workspace/workspace-store.ts'
 import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
 import { buildUploadedFilesPrompt, readUploadedAttachment } from '../src/renderer/components/chat/panel/attachment-utils.ts'
@@ -234,29 +235,9 @@ test('adding and sending a large local file never reopens its bytes, even when c
     onStreamEvent: () => () => {},
     chatStream: async messages => { outgoing.push(messages); return { ok: true } }
   })
-  const state = {
-    t: key => key, pendingFiles: ref([]), pendingImages: ref([]),
-    inputText: ref('检查附件'), uploadFeedback: ref(''), isUploadingFiles: ref(false)
-  }
+  const { state, sender } = attachmentChat({ saveConversation: async (_, data) => { snapshots.push(JSON.stringify(data)) } })
   await createChatAttachmentState(state).addAttachments([{ name: 'agenda.txt', type: 'text/plain', size }])
   assert.equal(state.pendingFiles.value[0].mode, 'reference')
-  const messages = ref([])
-  const sender = createChatMessageSender({
-    ...state, messages, isLoading: ref(false), isDeletingConversation: () => false,
-    currentConversationId: ref('test-reference'), targetProjectId: ref(null),
-    currentAuthMode: ref('strict'), reasoningStrength: ref('medium'), conversationTemperature: ref(null),
-    persistentReasoning: ref(false),
-    filePreview: ref({ active: false }), selectedAgentId: ref(''), selectedGroupId: ref(''),
-    selectedChannelBindingId: ref(''), activeProviderId: ref(''), selectedModel: ref(''),
-    shouldUseConversationProviderOverride: ref(false), currentModelLabel: ref('mock'), computerUseEnabled: ref(false),
-    activeComputerUseConversationId: ref(null), verifyComputerUse: async () => true,
-    getActivePageContext: () => null, getActiveTerminalContext: () => null, getActiveCodeContext: () => null,
-    streamingConversationIds: new Set(), activeStreamSessionIds: new Map(), activeCleanups: new Map(),
-    activeGroupSessionIds: new Set(), backgroundStreamMessages: new Map(), conversationResults: new Map(),
-    codingStatusByConversation: new Map(), codingDiffByConversation: new Map(),
-    resolveAssistantSpeaker: () => ({}), saveConversation: async (_, data) => { snapshots.push(JSON.stringify(data)) },
-    resetTransientStreamState: () => {}, clearPendingRequests: () => {}
-  })
   await sender.sendMessage()
   state.inputText.value = '接着处理'
   await sender.sendMessage()
@@ -271,4 +252,85 @@ test('adding and sending a large local file never reopens its bytes, even when c
   assert.ok(snapshots.length > 0)
   assert.deepEqual(reads, [filePath])
   assert.equal(byteReads, 0)
+})
+
+function attachmentChat (options = {}) {
+  const state = {
+    t: key => key, pendingFiles: ref([]), pendingImages: ref([]),
+    inputText: ref('检查附件'), uploadFeedback: ref(''), isUploadingFiles: ref(false),
+    messages: ref([]), isLoading: ref(false), isDeletingConversation: () => false,
+    currentConversationId: ref('test-reference'), targetProjectId: ref(null),
+    currentAuthMode: ref('strict'), reasoningStrength: ref('medium'), conversationTemperature: ref(null),
+    persistentReasoning: ref(false),
+    filePreview: ref({ active: false }), selectedAgentId: ref(''), selectedGroupId: ref(''),
+    selectedChannelBindingId: ref(''), activeProviderId: ref(''), selectedModel: ref(''),
+    shouldUseConversationProviderOverride: ref(false), currentModelLabel: ref('mock'), computerUseEnabled: ref(false),
+    activeComputerUseConversationId: ref(null), verifyComputerUse: async () => true,
+    getActivePageContext: () => null, getActiveTerminalContext: () => null, getActiveCodeContext: () => null,
+    streamingConversationIds: new Set(), activeStreamSessionIds: new Map(), activeCleanups: new Map(),
+    activeGroupSessionIds: new Set(), backgroundStreamMessages: new Map(), conversationResults: new Map(),
+    codingStatusByConversation: new Map(), codingDiffByConversation: new Map(),
+    resolveAssistantSpeaker: () => ({}), saveConversation: async () => {},
+    resetTransientStreamState: () => {}, clearPendingRequests: () => {}, ...options
+  }
+  return { state, sender: createChatMessageSender(state) }
+}
+
+test('direct chat sends only dropped documents and the submitted tab snapshot as separate paths', async context => {
+  const workbook = 'C:\\Users\\123\\Desktop\\工作簿1.xlsx'
+  const report = '\\\\?\\D:\\Quarterly reports\\Q1.docx'
+  const files = [workbook, report, '/files/data.csv', '/files/script.ts', '/files/photo.png', 'relative.pdf']
+  const calls = []
+  const previousTabs = workspaceStore.tabs.value
+  context.after(() => { workspaceStore.tabs.value = previousTabs })
+  workspaceStore.tabs.value = ['c:/Users/123/Desktop/工作簿1.xlsx', '/files/notes.pdf', '/files/another.js']
+    .map((filePath, id) => ({ kind: 'document', id: String(id), state: { filePath } }))
+  mockWindow(context, {
+    getPathForFile: file => file.nativePath,
+    readUploadedAttachmentFile: async filePath => ({
+      filePath, fileName: path.win32.basename(filePath), fileType: path.extname(filePath).slice(1),
+      size: 1024, mode: filePath === report ? 'excerpt' : filePath.endsWith('.csv') ? 'reference' : undefined,
+      content: '{"localPath":"/files/unselected.xlsx"}'
+    }),
+    listDocuments: async () => { workspaceStore.tabs.value = []; return [] },
+    onStreamEvent: () => () => {},
+    chatStream: async (...args) => { calls.push(args); return { ok: true } }
+  })
+  const team = { mode: 'team', maxParallel: 2, executors: [] }
+  const { state, sender } = attachmentChat({ nextTeamTurn: ref(team) })
+  await createChatAttachmentState(state).addAttachments(files.map(filePath => ({
+    name: path.win32.basename(filePath), type: '', nativePath: filePath, size: filePath.endsWith('.png') ? 30 * 1024 * 1024 : 1024
+  })))
+  const [first] = state.pendingFiles.value
+  state.pendingFiles.value.push({ ...first, filePath: '' }, { ...first, filePath: '/tmp/staged.xlsx', temporaryId: 'staged' })
+  await sender.sendMessage()
+  assert.equal(calls[0][19], '检查附件')
+  assert.deepEqual(calls[0][22], team)
+  assert.deepEqual(calls[0][23], [workbook, report, '/files/data.csv', '/files/notes.pdf'])
+  assert.equal(calls[0][13], undefined)
+
+  state.pendingFiles.value = [first]
+  await sender.retryLastUserMessage()
+  assert.equal(calls[1][19], '')
+  assert.equal(calls[1].length, 20)
+  state.inputText.value = '按年度汇总到工作簿'
+  await sender.sendMessage()
+  assert.deepEqual(calls[2].slice(19), ['按年度汇总到工作簿', undefined, undefined, undefined, [workbook]])
+  state.inputText.value = '接着处理'
+  await sender.sendMessage()
+  assert.equal(calls[3].length, 20)
+})
+
+test('side chats, groups and channel turns do not receive document paths', async context => {
+  const calls = []
+  mockWindow(context, {
+    onStreamEvent: () => () => {},
+    chatStream: async (...args) => { calls.push(args); return { ok: true } }
+  })
+  for (const options of [{ mainThread: ref([]) }, { selectedGroupId: ref('group') }, { selectedChannelBindingId: ref('channel') }]) {
+    const { state, sender } = attachmentChat(options)
+    state.pendingFiles.value.push({ name: 'book.xlsx', filePath: '/docs/book.xlsx', fileType: 'xlsx', promptContent: 'data' })
+    await sender.sendMessage()
+  }
+  assert.deepEqual(calls.map(args => args.length), [21, 20, 20])
 })

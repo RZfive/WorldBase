@@ -109,13 +109,15 @@ async function consumeFocus (request: TeamFocus) {
   if (request.taskId) {
     const header = archiveRuns?.value.find(run => run.rootId === request.taskId)
     if (header) {
-      Object.assign(reader.team, { root: header.rootId, selected: '', page: request.page ?? (header.backgroundReport ? 'deliveries' : 'roster'), through: Infinity, legacy: false })
+      Object.assign(reader.team, { root: header.rootId, batchAnchor: '', selected: '', page: request.page ?? (header.backgroundReport ? 'deliveries' : 'roster'), through: Infinity, legacy: false })
       return
     }
     const root = subagentRoot(request.taskId)
     if (root && (archiveRuns?.value.some(run => run.rootId === root) ||
         items.value.some(item => item.task.taskId === request.taskId && item.task.assignment))) {
-      Object.assign(reader.team, { root, selected: request.taskId, through: Infinity, legacy: false })
+      const board = request.page === 'roster' || request.page === 'office'
+      Object.assign(reader.team, { root, batchAnchor: request.taskId, selected: board ? '' : request.taskId,
+        page: request.page ?? reader.team.page, through: Infinity, legacy: false })
       return
     }
     reader.team.legacy = true
@@ -126,7 +128,7 @@ async function consumeFocus (request: TeamFocus) {
   }
   if (hasArchive.value) {
     const latest = archiveRuns?.value[0]
-    Object.assign(reader.team, { root: latest?.rootId ?? '', selected: '', page: request.page ?? (latest?.backgroundReport ? 'deliveries' : 'roster'), through: Infinity, legacy: false })
+    Object.assign(reader.team, { root: latest?.rootId ?? '', batchAnchor: '', selected: '', page: request.page ?? (latest?.backgroundReport ? 'deliveries' : 'roster'), through: Infinity, legacy: false })
     return
   }
   if (selectedId.value) {

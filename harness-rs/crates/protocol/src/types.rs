@@ -414,6 +414,10 @@ pub struct ChatRunContext {
     /// Additional selected folders. Relative tool paths still use workspace_root.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_workspace_roots: Vec<String>,
+    /// Individual local files attached or bound by the desktop host for this
+    /// turn. These never become workspace roots or general filesystem grants.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub document_paths: Vec<String>,
     #[serde(default)]
     pub target_project_id: Option<String>,
     /// Restricts this run to the Electron MCP server IDs explicitly selected

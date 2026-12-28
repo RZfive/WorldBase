@@ -97,7 +97,7 @@ export interface TeamFocus { taskId?: string; keyboard: boolean; page?: TeamTab 
 
 export function newReaderState () {
   return reactive({
-    team: { root: '', selected: '', page: 'roster' as TeamTab, through: Infinity, legacy: false, compact: undefined as boolean | undefined },
+    team: { root: '', batchAnchor: '', selected: '', page: 'roster' as TeamTab, through: Infinity, legacy: false, compact: undefined as boolean | undefined },
     selectedId: '', query: '', attentionOnly: false, limit: 24, listTop: 0,
     visit: [] as string[], positions: new Map<string, number>(), threads: new Map<string, ThreadState>()
   })
