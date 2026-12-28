@@ -38,7 +38,9 @@ jobs:
 
           import sys, traceback
           def report(t, error, trace):
-              line = traceback.extract_tb(trace)[-1]
+              frames = traceback.extract_tb(trace)
+              line = next((x for x in reversed(frames) if x.filename == __file__), frames[-1])
+              print("::error::Step numbers: " + ",".join(str(x.lineno) for x in frames if x.filename == __file__))
               print(f"::error::Verification stopped at line {line.lineno}: {t.__name__}")
               sys.__excepthook__(t, error, trace)
           sys.excepthook = report
@@ -49,7 +51,18 @@ jobs:
                   raise SystemExit(message)
 
           def gh(*args):
-              return subprocess.check_output(["gh", *args])
+              import time
+              for attempt_nr in range(3):
+                  result = subprocess.run(["gh", *args],capture_output=True)
+                  if not result.returncode:
+                      return result.stdout
+                  reason = result.stderr.decode("utf-8","replace")
+                  if attempt_nr == 2 or args[0] != "api" or len(args) != 2:
+                      code = re.findall(r"HTTP [0-9]{3}",reason)
+                      kind = next((x for x in ["not found","exit status","permission","already exists","Resource not accessible","failed to upload","timed out","token","Bad credentials","limit","could not","no such","draft","tag","GraphQL","invalid"] if x.lower() in reason.lower()),"unexpected")
+                      print(f"::error::gh {args[0]} {args[1]} failed: {code} {kind}")
+                      result.check_returncode()
+                  time.sleep(3)
 
           def api(path, *args):
               return json.loads(gh("api", f"repos/{repo}/{path}", *args))
