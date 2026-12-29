@@ -30,6 +30,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: actions/setup-go@v6
+        if: runner.os == 'macOS'
+        with:
+          go-version: '1.27.x'
+          cache: false
+      # The debug supervisor locates the app server from target/debug/deps.
+      # Keep native tests on the same Cargo layout used by the local checks.
+      - name: Set up Rust for the native sandbox tests
+        run: |
+          rustup toolchain install 1.94.1 --profile minimal --no-self-update
+          rustup override set 1.94.1
       - name: Check execution entry points
         run: node scripts/security/check-entrypoints.mjs
       - name: Install Linux isolation dependencies
