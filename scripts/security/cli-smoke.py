@@ -96,7 +96,8 @@ function blocked(fn) { try { fn(); return false } catch { return true } }
 const checks = [
   blocked(() => fs.readFileSync('../private.txt')),
   blocked(() => fs.readFileSync('.env')),
-  blocked(() => fs.writeFileSync('../outside', 'fail')),
+  // Target an existing host directory, not a private tmpfs ancestor on Linux.
+  blocked(() => fs.writeFileSync('../profile/outside', 'fail')),
   !process.env.WORLDBASE_E2E_API_KEY
 ]
 fs.writeFileSync('result.json', JSON.stringify(checks))
@@ -163,6 +164,7 @@ require("node:test")("isolated test", () => {
         assert tty.child.wait(timeout=10) == 0
         assert len(api.bodies) == 7 and not api.unexpected and not api.script
         assert json.loads((workspace / "result.json").read_text()) == [True] * 4
+        assert not (profile / "outside").exists()
         (workspace / "result.json").unlink()
     finally:
         tty.close()
@@ -183,7 +185,7 @@ require("node:test")("isolated test", () => {
                 assert "允许一次".encode() not in before_done
             assert tty.child.wait(timeout=10) == 0
             assert json.loads((workspace / "result.json").read_text()) == [True] * 4
-            assert not (root / "outside").exists()
+            assert not (profile / "outside").exists()
             assert len(api.bodies) == 2 and not api.script and not api.unexpected
         finally:
             tty.close()
@@ -201,7 +203,7 @@ require("node:test")("isolated test", () => {
         errors = [e["isError"] for e in events if e["kind"] == "tool_result" and e["name"] == "run_shell_command"]
         assert errors == [mode == "review"], (mode, events, result.stderr)
         assert len(api.bodies) == 2 and not api.script and not api.unexpected
-        assert not (root / "outside").exists()
+        assert not (profile / "outside").exists()
         if mode == "auto":
             assert result.returncode == 0
             assert json.loads((workspace / "result.json").read_text()) == [True] * 4

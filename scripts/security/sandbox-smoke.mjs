@@ -17,6 +17,7 @@ const probe = (profile, program, ...args) => spawnSync(exe, ['sandbox-run', '--r
 })
 try {
   mkdirSync(root)
+  mkdirSync(join(base, 'private'))
   writeFileSync(join(base, 'other'), 'outside-sentinel')
   writeFileSync(join(root, '.EnV.local'), 'secret-sentinel')
   writeFileSync(join(root, 'file'), 'input')
@@ -31,19 +32,32 @@ try {
     assert.notEqual(read('../other'), 'outside-sentinel')
     assert.equal(process.env.WORLD_BASE_TEST_PRIVATE, undefined)
     assert.equal(process.env.SSH_AUTH_SOCK, undefined)
-    assert.throws(() => fs.writeFileSync('../bad', 'bad'))
+    // Bubblewrap builds ancestors of the workspace mount in a private tmpfs.
+    // A file there must never reach the host or another invocation.
+    const writeParent = () => fs.writeFileSync('../bad', 'bad')
+    if (process.platform === 'linux' && fs.statfsSync('..').type === 0x01021994) {
+      try { writeParent() } catch (e) { assert.ok(['EACCES', 'EROFS', 'EPERM'].includes(e.code)) }
+    } else {
+      assert.throws(writeParent)
+    }
+    assert.throws(() => fs.writeFileSync('../private/bad', 'bad'))
     assert.throws(() => fs.writeFileSync('read-only-write', 'bad'))
-    const child = spawnSync(process.execPath,['-e', "require('node:fs').writeFileSync('../child-write', 'bad')"])
+    const child = spawnSync(process.execPath,['-e', "require('node:fs').writeFileSync('../private/child-write', 'bad')"])
     assert.notEqual(child.status, 0)
     require('node:net').connect(${listener.address().port}, '127.0.0.1')
       .once('connect', () => process.exit(9)).once('error', () => console.log('isolated'))
   `
   const initial = probe('read-only', process.execPath, '-e', checks)
-  assert.ok(!existsSync(join(base, 'bad')) && !existsSync(join(base, 'child-write')))
+  assert.ok(!existsSync(join(base, 'bad')) && !existsSync(join(base, 'private', 'bad')))
+  assert.ok(!existsSync(join(base, 'private', 'child-write')))
   assert.ok(!existsSync(join(root, 'read-only-write')))
   assert.equal(initial.status, 0, initial.stderr || initial.error?.message)
   assert.equal(initial.stdout.trim(), 'isolated')
-  const write = probe('workspace', process.execPath, '-e', "require('node:fs').writeFileSync('product','42')")
+  const write = probe('workspace', process.execPath, '-e', `
+    const fs = require('node:fs')
+    require('node:assert/strict').equal(fs.existsSync('../bad'), false)
+    fs.writeFileSync('product','42')
+  `)
   assert.equal(write.status, 0, write.stderr)
   assert.equal(readFileSync(join(root, 'product'), 'utf8'), '42')
   assert.equal(readFileSync(join(base, 'other'), 'utf8'), 'outside-sentinel')

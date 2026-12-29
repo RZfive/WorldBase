@@ -70,10 +70,19 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.1'
+      - uses: android-actions/setup-android@v3
       - name: Check OS capability boundaries
         working-directory: harness-rs
+        env:
+          ANDROID_NDK_VERSION: '28.2.13676358'
         run: |
           rustup target add aarch64-apple-ios aarch64-linux-android
+          bash ../scripts/install-android-ndk.sh
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          bin="$sdk_root/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android21-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo check --locked -p worldbase-exec --target aarch64-apple-ios --target aarch64-linux-android
       - name: Check mobile authorization and WebView contracts
         working-directory: apps/mobile
