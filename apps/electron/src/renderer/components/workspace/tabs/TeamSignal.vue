@@ -2,21 +2,21 @@
 import { ArrowUpLeft, Check, CircleAlert, Clock3, RotateCcw, ShieldQuestionMark, Square, Unplug } from '@lucide/vue'
 import type { TeamMember } from '../team-connections'
 
-defineProps<{ member: TeamMember }>()
+defineProps<{ member: TeamMember; label?: string }>()
 </script>
 
 <template>
-  <span class="signal" :data-signal="member.state.kind" :title="member.path">
+  <span class="signal" :data-signal="member.state.kind" :title="label || member.state.kind === 'silent' ? member.title : member.path">
     <span v-if="member.state.moving" class="wave" aria-hidden="true"><i /><i /><i /></span>
     <Check v-else-if="member.state.kind === 'accepted'" />
     <ArrowUpLeft v-else-if="member.state.kind === 'returning'" />
     <ShieldQuestionMark v-else-if="member.state.kind === 'approval'" />
     <CircleAlert v-else-if="member.state.kind === 'issue' || member.state.kind === 'unverified'" />
     <RotateCcw v-else-if="member.state.kind === 'rework'" />
-    <Unplug v-else-if="member.state.kind === 'silent'" />
+    <Unplug v-else-if="member.task.interrupted" />
     <Square v-else-if="member.state.kind === 'stopped'" />
     <Clock3 v-else />
-    <span>{{ member.status }}</span>
+    <span>{{ label || member.status }}</span>
   </span>
 </template>
 

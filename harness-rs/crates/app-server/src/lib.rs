@@ -50,9 +50,14 @@ where
                     let params = serde_json::to_value(&frame).unwrap_or(serde_json::Value::Null);
                     let line = worldbase_protocol::rpc::notification(EVENT_METHOD, params);
                     let mut out = writer.lock().await;
-                    let _ = out.write_all(line.as_bytes()).await;
-                    let _ = out.write_all(b"\n").await;
-                    let _ = out.flush().await;
+                    if out.write_all(line.as_bytes()).await.is_err()
+                        || out.write_all(b"\n").await.is_err()
+                        || out.flush().await.is_err()
+                    {
+                        // Drop the host subscription so a pending CLI request
+                        // can detect the broken transport without a deadline.
+                        break;
+                    }
                 }
                 _ = &mut writer_stop_rx => {
                     // Requests are joined before this signal is sent.  Drain

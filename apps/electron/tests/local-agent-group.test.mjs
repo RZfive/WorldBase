@@ -22,20 +22,28 @@ import { roomLocalWorkerName } from '../src/shared/local-agent-types.ts'
 import { localRoomSessionKey, nativeRoomId } from '../src/shared/room-context.ts'
 
 function createFixture (context) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worldbase-local-agent-')))
-  const bin = path.join(root, 'bin')
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worldbase-local-agent-')))
+  const root = path.join(base, 'root')
+  fs.mkdirSync(root)
+  fs.mkdirSync(path.join(root, 'app-data'))
+  const bin = path.join(base, 'bin')
   fs.mkdirSync(bin)
   const previousPath = process.env.PATH
   process.env.PATH = `${bin}${path.delimiter}${previousPath}`
   context.after(() => {
     process.env.PATH = previousPath
-    fs.rmSync(root, { recursive: true, force: true })
+    fs.rmSync(base, { recursive: true, force: true })
   })
   const writeCli = (name, script) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh
 test "$1" = '--version' && { printf '${name} 1.0\n'; exit; }
 ${script}
 `, { mode: 0o755 })
-  return { root, writeCli, registry: new LocalAgentRegistry(path.join(root, 'app-data')) }
+  return { root, writeCli, registry: new LocalAgentRegistry(path.join(base, 'app-data')) }
+}
+
+function onlineState (registry, root, groupId, agentId) {
+  const workspace = path.join(root, 'online-groups', 'cli-workspace', groupId, agentId)
+  return registry.cliState(onlineGroupCliSessionKey(groupId), agentId, workspace)
 }
 
 async function loadRoomAdapter (root) {
@@ -128,14 +136,16 @@ test('OpenCode read-only runs restrict the normal agent without changing writabl
   t.after(() => { process.env = original })
   const { root, registry, writeCli } = createFixture(t)
   writeCli('opencode', `
+cd "$HOME" || exit 11
 printf '%s' "$OPENCODE_CONFIG_CONTENT" > active.json
 printf '%s' "$OPENCODE_PERMISSION" > permissions.json
 printf '%s\\n' '{"type":"text","part":{"text":"Done"}}'
 `)
   const request = { groupId: 'review', agentId: 'local_cli_opencode', workspaceRoot: root, prompt: 'Check' }
   await runLocalAgent({ ...request, allowWorkspaceWrites: false, contextDirectory: '/context' }, registry)
-  const active = JSON.parse(fs.readFileSync(path.join(root, 'active.json'), 'utf8'))
-  const permissions = JSON.parse(fs.readFileSync(path.join(root, 'permissions.json'), 'utf8'))
+  const state = registry.cliState(request.groupId, request.agentId, root)
+  const active = JSON.parse(fs.readFileSync(path.join(state, 'active.json'), 'utf8'))
+  const permissions = JSON.parse(fs.readFileSync(path.join(state, 'permissions.json'), 'utf8'))
   assert.deepEqual(active.agent.build.permission, permissions)
   assert.equal(permissions['*'], 'deny')
   for (const name of ['read', 'glob', 'grep', 'list']) assert.equal(permissions[name], 'allow')
@@ -146,8 +156,8 @@ printf '%s\\n' '{"type":"text","part":{"text":"Done"}}'
   assert.equal(active.agent.reviewer.mode, 'subagent')
   assert.equal(process.env.OPENCODE_CONFIG_CONTENT, config)
   await runLocalAgent({ ...request, allowWorkspaceWrites: true }, registry)
-  assert.equal(fs.readFileSync(path.join(root, 'active.json'), 'utf8'), config)
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'permissions.json'), 'utf8')), { read: 'allow' })
+  assert.equal(fs.readFileSync(path.join(state, 'active.json'), 'utf8'), config)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'permissions.json'), 'utf8')), { read: 'allow' })
 })
 
 test('local Agent task continuity is stored per workspace and cleared with its session', context => {
@@ -167,6 +177,7 @@ test('local Agent task continuity is stored per workspace and cleared with its s
 test('online group CLI settings stay local to a group and reach its read-only run', async context => {
   const { root, writeCli, registry } = createFixture(context)
   writeCli('codex', `
+cd "$HOME" || exit 11
 cat >/dev/null
 printf '%s\n' "$@" > argv
 printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}'
@@ -180,7 +191,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"D
   assert.deepEqual(readOnlineGroupCliOptions(root, 'online-other', agentId), {})
   assert.deepEqual(readOnlineGroupCliOptions(root, groupId, 'local_cli_claude'), {})
   assert.equal(await runOnlineGroupLocalAgent({ groupId, agentId, task: 'Review', context: '' }, registry, root), 'Done')
-  const args = fs.readFileSync(path.join(root, 'online-groups', 'cli-workspace', groupId, agentId, 'argv'), 'utf8')
+  const args = fs.readFileSync(path.join(onlineState(registry, root, groupId, agentId), 'argv'), 'utf8')
   assert.match(args, /sandbox_mode="read-only"/)
   assert.match(args, /--model=review-model\n-c\nmodel_reasoning_effort="high"/)
   releaseOnlineGroupCliRuntime(groupId, registry, root)
@@ -190,6 +201,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"D
 test('online group CLI Agents execute image tool calls synchronously and continue to a final reply', async context => {
   const { root, writeCli, registry } = createFixture(context)
   writeCli('codex', `
+cd "$HOME" || exit 11
 cat >/dev/null
 count=$(cat run-count 2>/dev/null || echo 0)
 count=$((count + 1))
@@ -215,12 +227,13 @@ fi
 
   assert.deepEqual(calls, [{ prompt: 'A paper lantern', n: 2 }])
   assert.equal(reply, 'The paper lantern image is ready.')
-  assert.equal(fs.readFileSync(path.join(root, 'online-groups', 'cli-workspace', 'online-image-room', 'local_cli_codex', 'run-count'), 'utf8'), '2')
+  assert.equal(fs.readFileSync(path.join(onlineState(registry, root, 'online-image-room', 'local_cli_codex'), 'run-count'), 'utf8'), '2')
 })
 
 test('online group CLI turns receive searchable history and readable image files', async context => {
   const { root, writeCli, registry } = createFixture(context)
   writeCli('codex', `
+cd "$HOME" || exit 11
 cat > prompt
 history=$(sed -n 's/^.*只读文件 \\(.*\\/messages.json\\)。.*/\\1/p' prompt)
 image=$(sed -n 's/^图片.*：//p' prompt)
@@ -233,7 +246,7 @@ printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"
   const images = [{ name: 'diagram.png', mimeType: 'image/png', dataBase64: 'aGVsbG8=', attachmentId: 'file-1' }]
   assert.equal(await runOnlineGroupLocalAgent({ groupId, agentId, task: 'Review the image', context: '', history, images }, registry, root), 'Read the attachment')
   const directory = path.join(root, 'online-groups', 'cli-workspace', groupId, agentId)
-  const prompt = fs.readFileSync(path.join(directory, 'prompt'), 'utf8')
+  const prompt = fs.readFileSync(path.join(onlineState(registry, root, groupId, agentId), 'prompt'), 'utf8')
   assert.match(prompt, /messages\.json/)
   assert.match(prompt, /diagram\.png/)
   const archivePath = prompt.match(/只读文件 (.+\/messages\.json)。/)?.[1]
@@ -245,6 +258,7 @@ printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"
 test('overlapping online group requests for one local Agent queue instead of failing as busy', async context => {
   const { root, writeCli, registry } = createFixture(context)
   writeCli('codex', `
+cd "$HOME" || exit 11
 cat >/dev/null
 printf '%s\\n' run >> runs
 sleep 0.05
@@ -255,13 +269,14 @@ printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"
     runOnlineGroupLocalAgent(input, registry, root),
     runOnlineGroupLocalAgent(input, registry, root)
   ]), ['Done', 'Done'])
-  const runsPath = path.join(root, 'online-groups', 'cli-workspace', input.groupId, input.agentId, 'runs')
+  const runsPath = path.join(onlineState(registry, root, input.groupId, input.agentId), 'runs')
   assert.equal(fs.readFileSync(runsPath, 'utf8').trim().split('\n').length, 2)
 })
 
 test('online group CLI runs reuse related sessions and reset explicitly new tasks', async context => {
   const { root, writeCli, registry } = createFixture(context)
   writeCli('codex', `
+cd "$HOME" || exit 11
 printf '%s\n' "$@" > argv
 cat > prompt
 if printf '%s\n' "$@" | grep -qx 'resume'; then
@@ -289,7 +304,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"D
   assert.deepEqual(await Promise.all(entries.map(({ agentId }) => run(agentId))), ['Done', 'Done'])
   for (const { agentId, modelId, reasoningEffort } of entries) {
     const directory = path.join(root, 'online-groups', 'cli-workspace', groupId, agentId)
-    const argv = fs.readFileSync(path.join(directory, 'argv'), 'utf8')
+    const argv = fs.readFileSync(path.join(onlineState(registry, root, groupId, agentId), 'argv'), 'utf8')
     assert.match(argv, /sandbox_mode="read-only"/)
     assert.ok(argv.includes(`--model=${modelId}\n-c\nmodel_reasoning_effort="${reasoningEffort}"`))
     assert.ok(registry.getSession(onlineGroupCliSessionKey(groupId), agentId, directory)?.sessionId)
@@ -298,13 +313,13 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"D
   const reviewerDirectory = path.join(root, 'online-groups', 'cli-workspace', groupId, reviewer)
   const resumedSession = registry.getSession(onlineGroupCliSessionKey(groupId), reviewer, reviewerDirectory)?.sessionId
   assert.ok(resumedSession)
-  assert.match(fs.readFileSync(path.join(reviewerDirectory, 'argv'), 'utf8'), /\nresume\n/)
-  assert.match(fs.readFileSync(path.join(reviewerDirectory, 'prompt'), 'utf8'), /上一轮相关任务\nReview/)
+  assert.match(fs.readFileSync(path.join(onlineState(registry, root, groupId, reviewer), 'argv'), 'utf8'), /\nresume\n/)
+  assert.match(fs.readFileSync(path.join(onlineState(registry, root, groupId, reviewer), 'prompt'), 'utf8'), /上一轮相关任务\nReview/)
 
   assert.equal(await runOnlineGroupLocalAgent({ groupId, agentId: reviewer, task: '新任务：规划周末旅行', context: '' }, registry, root), 'Done')
-  const fresh = fs.readFileSync(path.join(reviewerDirectory, 'argv'), 'utf8')
+  const fresh = fs.readFileSync(path.join(onlineState(registry, root, groupId, reviewer), 'argv'), 'utf8')
   assert.doesNotMatch(fresh, /\nresume\n/)
-  assert.doesNotMatch(fs.readFileSync(path.join(reviewerDirectory, 'prompt'), 'utf8'), /## 上一轮相关任务/)
+  assert.doesNotMatch(fs.readFileSync(path.join(onlineState(registry, root, groupId, reviewer), 'prompt'), 'utf8'), /## 上一轮相关任务/)
   assert.notEqual(registry.getSession(onlineGroupCliSessionKey(groupId), reviewer, reviewerDirectory)?.sessionId, resumedSession)
   assert.deepEqual(readOnlineGroupCliOptions(root, groupId, 'local_cli_codex'), { modelId: 'legacy-model' })
 })
@@ -344,8 +359,8 @@ test('a room prefers its explicit workspace, then task, project, and managed dir
 test('CLI turn resumes the same room session with the current sandbox mode', async context => {
   const { root, writeCli, registry } = createFixture(context)
   writeCli('codex', `
-printf '%s\n' "$@" > argv
-cat > prompt
+printf '%s\n' "$@" > "$HOME/argv"
+cat > "$HOME/prompt"
 printf '%s\n' '{"type":"thread.started","thread_id":"session-42"}'
 printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"CLI evidence: tests passed"}}'
 `)
@@ -355,11 +370,11 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"C
   assert.equal(registry.getSession('room-2', request.agentId, root), null)
   assert.throws(() => registry.bindSession('room-2', request.agentId, root, 'session-42'), /already assigned/)
   await runLocalAgent({ ...request, prompt: 'Continue task', allowWorkspaceWrites: false }, registry)
-  const argv = fs.readFileSync(path.join(root, 'argv'), 'utf8')
+  const argv = fs.readFileSync(path.join(registry.cliState('room-1', 'local_cli_codex', root), 'argv'), 'utf8')
   assert.match(argv, /exec\nresume\n[\s\S]*session-42/)
   assert.match(argv, /sandbox_mode="read-only"/)
   assert.doesNotMatch(argv, /^-s$|--auto|--dangerously-bypass/m)
-  assert.equal(fs.readFileSync(path.join(root, 'prompt'), 'utf8'), 'Continue task')
+  assert.equal(fs.readFileSync(path.join(registry.cliState('room-1', 'local_cli_codex', root), 'prompt'), 'utf8'), 'Continue task')
 })
 
 test('session discovery filters other workspaces and already assigned sessions', async context => {
@@ -368,7 +383,7 @@ test('session discovery filters other workspaces and already assigned sessions',
   registry.bindSession('room-1', 'local_cli_opencode', root, 'ses_claimed')
   assert.deepEqual((await registry.discoverSessions('local_cli_opencode', root)).map(item => item.sessionId), ['ses_here'])
   registry.releaseRoomSessions('room-1')
-  const reopened = new LocalAgentRegistry(path.join(root, 'app-data'))
+  const reopened = new LocalAgentRegistry(path.dirname(registry.cliData))
   assert.equal(reopened.isSessionRetired('ses_claimed'), true)
   assert.deepEqual((await reopened.discoverSessions('local_cli_opencode', root)).map(item => item.sessionId), ['ses_here'])
   assert.throws(() => reopened.bindSession('room-2', 'local_cli_opencode', root, 'ses_claimed'), /cleared/)
@@ -400,11 +415,11 @@ read -r request
 printf '%s\n' '{"id":1,"result":{}}'
 read -r notification
 read -r query
-printf '%s' "$query" > thread-query
+printf '%s' "$query" > "$HOME/thread-query"
 printf '%s\n' '{"id":2,"result":{"data":[{"id":"thread-id","sessionId":"tree-id","cwd":"${root}","name":"Review"},{"id":"child-id","parentThreadId":"thread-id","cwd":"${root}"}]}}'
 `)
   assert.deepEqual((await registry.discoverSessions('local_cli_codex', root)).map(item => item.sessionId), ['thread-id'])
-  const query = JSON.parse(fs.readFileSync(path.join(root, 'thread-query'), 'utf8'))
+  const query = JSON.parse(fs.readFileSync(path.join(registry.cliState('', 'local_cli_codex', root), 'thread-query'), 'utf8'))
   assert.equal(query.method, 'thread/list')
   assert.equal(query.params.cwd, root)
 })
@@ -418,9 +433,9 @@ printf '%s\n' '{"id":1,"result":{}}'
 read -r notification
 read -r query
 case "$query" in
-  *config/read*) printf '%s' "$query" > config-query
+  *config/read*) printf '%s' "$query" > "$HOME/config-query"
     printf '%s\n' '{"id":2,"result":{"config":{"model":"configured-codex","model_provider":"test-provider","privateValue":"internal"}}}' ;;
-  *model/list*) printf '%s' "$query" > models-query
+  *model/list*) printf '%s' "$query" > "$HOME/models-query"
     printf '%s\n' '{"id":2,"result":{"data":[{"model":"codex-option","displayName":"Codex Option"},{"model":"hidden-model","hidden":true}]}}' ;;
 esac
 `)
@@ -438,15 +453,16 @@ esac
   fs.mkdirSync(path.join(workspace, '.claude'), { recursive: true })
   fs.writeFileSync(path.join(userSettings, 'settings.json'), JSON.stringify({ model: 'user-claude', modelPicker: { options: [{ model: 'custom-claude', label: 'Custom Claude' }] } }))
   fs.writeFileSync(path.join(workspace, '.claude', 'settings.local.json'), JSON.stringify({ model: 'workspace-claude', availableModels: ['workspace-claude', 'custom-claude'] }))
+  const state = registry.cliState('', 'local_cli_codex', workspace)
   const profiles = await registry.discover()
   const find = kind => profiles.find(profile => profile.kind === kind)
-  assert.deepEqual(await readLocalCliModels(find('codex'), workspace, root), {
+  assert.deepEqual(await readLocalCliModels(find('codex'), workspace, root, {}, registry.cliData), {
     defaultModelId: 'configured-codex', models: [{ id: 'configured-codex', label: 'configured-codex' }, { id: 'codex-option', label: 'Codex Option' }]
   })
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(workspace, 'config-query'), 'utf8')), {
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'config-query'), 'utf8')), {
     id: 2, method: 'config/read', params: { includeLayers: false, cwd: workspace }
   })
-  assert.equal(JSON.parse(fs.readFileSync(path.join(workspace, 'models-query'), 'utf8')).params.modelProvider, 'test-provider')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(state, 'models-query'), 'utf8')).params.modelProvider, 'test-provider')
   assert.deepEqual(await readLocalCliModels(find('opencode'), workspace, root), {
     defaultModelId: 'local-provider/configured-opencode', models: [
       { id: 'local-provider/configured-opencode', label: 'local-provider/configured-opencode' },
@@ -466,7 +482,7 @@ test('stopping an active CLI turn terminates its child process group', { timeout
   writeCli('codex', `
 cat >/dev/null
 sleep 30 &
-printf '%s\n' "$!" > worker-pid
+printf '%s\n' "$!" > "$HOME/worker-pid"
 printf '%s\n' '{"type":"item.started","item":{"type":"command_execution","command":"wait"}}'
 wait
 `)
@@ -487,7 +503,7 @@ wait
     }
   }, registry), error => error === reason)
   assert.equal(receivedToolEvent, true)
-  const workerPid = Number(fs.readFileSync(path.join(root, 'worker-pid'), 'utf8').trim())
+  const workerPid = Number(fs.readFileSync(path.join(registry.cliState('room-1', 'local_cli_codex', root), 'worker-pid'), 'utf8').trim())
   let alive = true
   for (let attempt = 0; attempt < 20; attempt++) {
     try {
@@ -506,7 +522,7 @@ test('an abort without a reason does not put the AbortSignal text in the room', 
   writeCli('codex', `
 cat >/dev/null
 sleep 30 &
-printf '%s\n' "$!" > worker-pid
+printf '%s\n' "$!" > "$HOME/worker-pid"
 printf '%s\n' '{"type":"item.started","item":{"type":"command_execution","command":"wait"}}'
 wait
 `)

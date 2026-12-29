@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from 'n
 import path from 'node:path'
 import type { TeamArtifact, TeamFilePreview, TeamFileRequest } from '../../shared/team.js'
 import { MAX_REVIEW_FILES } from '../../shared/subagents.js'
-import { publicText, type TeamJournal } from './journal.js'
+import { publicText, sensitiveMaterialLine, type TeamJournal } from './journal.js'
 
 const MAX_PACKAGE = 96 * 1024
 const MAX_FILE = 48 * 1024
@@ -31,14 +31,47 @@ function selection (name: string) {
   return { file: name.slice(0, match.index), start, end }
 }
 
-/** A failed preflight has no approval to reuse. The direct reviewer may
- * remove files or shorten their ranges, never add a path or expand a range. */
+type Selection = ReturnType<typeof selection> & { index: number }
+type MaterialMode = 'draft' | 'single' | 'review'
+
+function groupSelections (files: string[], mode: MaterialMode) {
+  const groups = new Map<string, Selection[]>()
+  for (const [index, name] of files.entries()) {
+    const item = { ...selection(name), index }
+    const key = item.file.normalize('NFC').toLowerCase()
+    const group = groups.get(key)
+    if (!group) groups.set(key, [item])
+    else if (mode !== 'review' || group[0].file !== item.file) {
+      throw new MaterialError('Use unique paths. Multiple ranges require the same exact file name in a read-only review.')
+    } else group.push(item)
+  }
+  return groups
+}
+
+/** Coalesce adjacent and overlapping intervals only. Never fill a gap.
+ * Preserve the original index for diagnostics and package ordering. */
+function union (ranges: Selection[]) {
+  const result: Selection[] = []
+  for (const range of [...ranges].sort((a, b) => a.start - b.start)) {
+    const last = result.at(-1)
+    if (last && range.start <= last.end + 1) {
+      last.end = Math.max(last.end, range.end)
+      last.index = Math.min(last.index, range.index)
+    } else result.push({ ...range })
+  }
+  return result
+}
+
+/** A retry may split an approved interval but cannot add lines or get a
+ * fresh attempt by restating the same coverage in a different order. */
 export function narrowsSelection (before: string[], after: string[]) {
-  const original = before.map(selection)
-  return after.length > 0 && after.length <= before.length && after.every(name => {
-    const next = selection(name)
-    return original.some(item => item.file === next.file && item.start <= next.start && item.end >= next.end)
-  }) && (after.length < before.length || after.some(name => !before.includes(name)))
+  if (!after.length || after.length > MAX_REVIEW_FILES) return false
+  const coverage = (names: string[]) => [...groupSelections(names, 'review').values()].flatMap(union)
+  const contains = (outer: Selection[], inner: Selection[]) => inner.every(next =>
+    outer.some(item => item.file === next.file && item.start <= next.start && item.end >= next.end))
+  const original = coverage(before)
+  const next = coverage(after)
+  return contains(original, next) && !contains(next, original)
 }
 
 export function digest (value: string): string {
@@ -66,14 +99,76 @@ function checkedName (file: string): string[] {
   return parts
 }
 
+class SensitiveSource extends MaterialError {
+  readonly line: number
+  constructor (line: number) {
+    super('Sensitive material at source line ' + line + '. Check the file locally before delegating.')
+    this.line = line
+  }
+}
+
+type CapturedSource = { content: string; size: number; sensitiveLine?: number }
+type ReviewSources = ReadonlyMap<string, CapturedSource>
+
+/** The Rust root may produce evidence before it spawns its first child.
+ * Keep it private to this turn, never in the journal or a workspace file.
+ * Only a handle previously issued on this stream can resolve to text. */
+export class ReviewOutputs {
+  private readonly sources = new Map<string, CapturedSource>()
+  private bytes = 0
+  private owner?: string
+
+  capture (root: string, workspace: string, content: string) {
+    if (!root || (this.owner && root !== this.owner) || content.length > 2 * MAX_SOURCE) return
+    let data
+    try { data = JSON.parse(content) } catch { return }
+    const id = data?.reviewMaterial
+    const text = data?.stdout
+    if (typeof id !== 'string' || !/^wb-output:[0-9a-f]{32}$/.test(id) || this.sources.has(id) ||
+      typeof data.workspace_root !== 'string' || !path.isAbsolute(data.workspace_root) ||
+      path.toNamespacedPath(data.workspace_root) !== path.toNamespacedPath(workspace) ||
+      data.status !== 'completed' || data.exitCode !== 0 || data.error || data.timedOut || data.background ||
+      data.outputTruncated !== false || data.outputFileTruncated || data.stdoutTruncated ||
+      data.truncated || data.stdoutFile != null || data.stdoutTail != null ||
+      typeof text !== 'string' || !text.trim() || /[\0\uFFFD]/.test(text)) return
+    const size = Buffer.byteLength(text)
+    if (size > MAX_SOURCE) return
+    // Scan the complete stdout, including lines outside the requested range.
+    // Keep only the location of a blocked source for the existing gap report.
+    const sensitiveLine = sensitiveMaterialLine(text)
+    const source = sensitiveLine ? { sensitiveLine, size: 0, content: '' } : { size, content: text }
+    this.owner = root
+    this.sources.set(id, source)
+    this.bytes += source.size
+    for (const [key, old] of this.sources) {
+      if (this.sources.size <= 128 && this.bytes <= 2 * MAX_SOURCE) break
+      this.sources.delete(key)
+      this.bytes -= old.size
+    }
+  }
+
+  forRoot (root?: string): ReviewSources | undefined {
+    return root && root === this.owner ? this.sources : undefined
+  }
+
+  clear () {
+    this.sources.clear()
+    this.bytes = 0
+    this.owner = undefined
+  }
+}
+
 /** No directory walking, shell patterns, hidden files, links or devices.
  * Read once. The exact bytes inspected before approval form the outgoing package. */
-export async function material (workspace: string, name: string, mode: 'draft' | 'single' | 'review' = 'draft'): Promise<Material> {
-  const { file, start, end } = selection(name)
-  const readOnly = mode !== 'draft'
-  if (!readOnly && (end !== Infinity || /\.(diff|patch)$/i.test(file))) {
-    throw new MaterialError('Line ranges and diff or patch files are for read-only reports only.')
+async function readSource (workspace: string, file: string, mode: MaterialMode, outputs?: ReviewSources) {
+  if (file.startsWith('wb-output:')) {
+    if (mode !== 'review') throw new MaterialError('Command output is for read-only reports only.')
+    const source = outputs?.get(file)
+    if (!source) throw new MaterialError('Command output is unavailable for this turn. Use a current reviewMaterial reference or existing source lines.')
+    if (source.sensitiveLine) throw new SensitiveSource(source.sensitiveLine)
+    return { content: source.content, mode: 0o400 }
   }
+  const readOnly = mode !== 'draft'
   const parts = checkedName(file)
   if (!workspace || !path.isAbsolute(workspace) || await realpath(workspace) !== workspace) {
     throw new MaterialError('The original workspace is no longer available.')
@@ -104,69 +199,132 @@ export async function material (workspace: string, name: string, mode: 'draft' |
     }
     // Inspect the entire source before extracting lines. A selector must
     // never bypass a blocked file or split a credential across boundaries.
-    if (content.includes('\0') || publicText(content, MAX_SOURCE) !== content) {
-      throw new MaterialError('Sensitive or binary material cannot be delegated.')
-    }
-    if (end !== Infinity || (mode !== 'review' && bytesRead > MAX_FILE)) {
-      let line = 1
-      let from = 0
-      let to = content.length
-      for (let i = 0; i < content.length; i++) {
-        if (content[i] !== '\n' || i === content.length - 1) continue
-        if (line === end) to = i + 1
-        if (++line === start) from = i + 1
-      }
-      if (start > line || (end !== Infinity && end > line)) {
-        throw new MaterialError(`Range exceeds ${line} lines. Select existing lines using #L1-L${line} syntax.`, true)
-      }
-      // Detach a short selection from a potentially large source string.
-      content = Buffer.from(content.slice(from, to)).toString('utf8')
-      const size = Buffer.byteLength(content)
-      if (mode !== 'review' && size > MAX_FILE) {
-        throw new MaterialError(`${size} B exceeds 48 KiB (${line} source lines). Select a smaller #Lstart-Lend range.`, true)
-      }
-    }
-    if (readOnly && !content.trim()) throw new MaterialError('Selected material is empty.')
-    return { file: name, content, baseline: digest(content), mode: info.mode & 0o777 }
+    if (content.includes('\0')) throw new MaterialError('Binary material cannot be delegated.')
+    const blocked = sensitiveMaterialLine(content)
+    if (blocked) throw new SensitiveSource(blocked)
+    return { content, mode: info.mode & 0o777 }
   } finally {
     await handle.close()
   }
 }
 
-export async function readMaterials (workspace: string | undefined, files: string[], mode: 'draft' | 'single' | 'review' = 'single', signal?: AbortSignal): Promise<Material[]> {
+export type ReviewGap = { index: number; reason: 'sensitive' | 'range'; line: number; detail: string }
+
+async function selectedSource (workspace: string, group: Selection[], mode: MaterialMode, gaps?: ReviewGap[], outputs?: ReviewSources) {
+  const { file } = group[0]
+  if (mode === 'draft' && (group[0].end !== Infinity || /\.(diff|patch)$/i.test(file))) {
+    throw new MaterialError('Line ranges and diff or patch files are for read-only reports only.')
+  }
+  const source = await readSource(workspace, file, mode, outputs).catch(error => {
+    if (!(error instanceof SensitiveSource) || !gaps) throw error
+    for (const { index } of group) gaps.push({ index, reason: 'sensitive', line: error.line, detail: error.message })
+  })
+  if (!source) return []
+  // Resolve only requested boundaries in one pass over the immutable source.
+  const offsets = new Map<number, number>([[1, 0]])
+  const boundaries = new Set(group.flatMap(r => [r.start, r.end + 1]))
+  const text = source.content
+  let lines = 1
+  for (let i = 0; i < text.length - 1; i++) {
+    if (text[i] !== '\n') continue
+    lines++
+    if (boundaries.has(lines)) offsets.set(lines, i + 1)
+  }
+  const valid = group.filter(({ index, end }) => {
+    if (end === Infinity || end <= lines) return true
+    const detail = 'Range exceeds ' + lines + ' lines. Select existing lines using #L1-L' + lines + ' syntax.'
+    if (!gaps) throw new MaterialError(detail, true)
+    gaps.push({ index, reason: 'range', line: lines, detail })
+    return false
+  })
+  return union(valid).map(({ start, end, index }) => {
+    const content = end === Infinity ? text : Buffer.from(text.slice(offsets.get(start), offsets.get(end + 1))).toString('utf8')
+    const size = Buffer.byteLength(content)
+    if (mode !== 'review' && size > MAX_FILE) {
+      throw new MaterialError(size + ' B exceeds 48 KiB (' + lines + ' source lines). Select a smaller #Lstart-Lend range.', true)
+    }
+    if (mode !== 'draft' && !content.trim()) throw new MaterialError('Selected material is empty.')
+    const name = end === Infinity ? file : file + '#L' + start + '-L' + end
+    return { index, item: { file: name, content, baseline: digest(content), mode: source.mode } }
+  })
+}
+
+export async function material (workspace: string, name: string, mode: MaterialMode = 'draft'): Promise<Material> {
+  const [result] = await selectedSource(workspace, [{ ...selection(name), index: 0 }], mode)
+  return result.item
+}
+
+/** Only a first, read-only review may explicitly collect gaps. Strict readers,
+ * drafts, retries, invalid paths, links and binary sources still fail closed. */
+export async function readMaterials (workspace: string | undefined, files: string[], mode: MaterialMode = 'single', signal?: AbortSignal, gaps?: ReviewGap[], outputs?: ReviewSources): Promise<Material[]> {
   if (!files.length) return []
   if (!workspace) throw new MaterialError('A workspace is required for materials.')
   const maxFiles = mode === 'review' ? MAX_REVIEW_FILES : 8
-  if (files.length > maxFiles || new Set(files.map(f => selection(f).file.normalize('NFC').toLowerCase())).size !== files.length) {
-    throw new MaterialError(`Select at most ${maxFiles} unique files, one range per file.`)
-  }
-  const items: Material[] = []
+  if (files.length > maxFiles) throw new MaterialError('Select at most ' + maxFiles + ' entries including line ranges.')
+  const items: { index: number; item: Material }[] = []
   const issues: string[] = []
   const limit = mode === 'review' ? MAX_REVIEW : MAX_PACKAGE
   let size = 0
-  for (const [index, file] of files.entries()) {
+  for (const group of groupSelections(files, mode).values()) {
     signal?.throwIfAborted()
     try {
-      const item = await material(workspace, file, mode)
-      size += Buffer.byteLength(item.content)
-      if (size <= limit) items.push(item)
+      const ranges = await selectedSource(workspace, group, mode, mode === 'review' ? gaps : undefined, outputs)
+      for (const entry of ranges) {
+        size += Buffer.byteLength(entry.item.content)
+        if (size <= limit) items.push(entry)
+      }
     } catch (error) {
       const reason = error instanceof MaterialError ? error : new MaterialError('File missing or unreadable in this workspace.')
-      const message = `materials[${index}] ${reason.message}`
+      const message = 'materials[' + group[0].index + '] ' + reason.message
       if (!reason.canNarrow) throw new MaterialError(message)
       issues.push(message)
     }
   }
-  if (size > limit) issues.push(`Selected text exceeds ${limit / 1024} KiB (${size} B). Use fewer files or shorter ranges.`)
+  if (size > limit) issues.push('Selected text exceeds ' + limit / 1024 + ' KiB (' + size + ' B). Use fewer files or shorter ranges.')
   if (issues.length) throw new MaterialError(issues.join(' '), mode !== 'draft')
-  return items
+  gaps?.sort((a, b) => a.index - b.index)
+  if (!items.length && gaps?.length) throw gapError(gaps)
+  return items.sort((a, b) => a.index - b.index).map(entry => entry.item)
+}
+
+export function gapError (gaps: ReviewGap[]) {
+  const gap = gaps.find(g => g.reason === 'sensitive') ?? gaps[0]
+  return new MaterialError('materials[' + gap.index + '] ' + gap.detail, gap.reason === 'range')
 }
 
 export type MaterialPart = Pick<Material, 'file' | 'content'>
 
+/** Render an approved read-only snapshot with source line references. The
+ * selection, consent digest and editable text always use the original bytes.
+ * Only use numbering when it fits the existing call count and size limits. */
+export function numberedReview (materials: Material[], plain: MaterialPart[][]): MaterialPart[][] | undefined {
+  const size = materials.reduce((sum, m) => sum + Buffer.byteLength(m.content), 0)
+  for (const step of [1, 8]) {
+    let overhead = 0
+    const annotated: MaterialPart[] = []
+    for (const { file, content } of materials) {
+      let line = selection(file).start
+      const rendered = content.replace(/(?:^|(?<=\n))(?!$)/g, (_, offset) => {
+        const n = line++
+        return n % step === 0 || offset === 0 ? 'L' + n + '|' : ''
+      })
+      overhead += Buffer.byteLength(rendered) - Buffer.byteLength(content)
+      if (overhead > 0.15 * size || size + overhead > MAX_REVIEW) break
+      annotated.push({ file, content: rendered })
+    }
+    if (annotated.length !== materials.length) continue
+    try {
+      const parts = reviewParts(annotated)
+      if (parts.length <= plain.length) return parts
+    } catch (error) {
+      if (!(error instanceof MaterialError)) throw error
+    }
+  }
+}
+
 /** Pack complete lines without splitting a UTF-8 sequence or losing a byte.
  * The plan is fixed before consent. No more files are opened between turns. */
-export function reviewParts (materials: Material[]): MaterialPart[][] {
+export function reviewParts (materials: MaterialPart[]): MaterialPart[][] {
   const parts: MaterialPart[][] = [[]]
   let used = 0
   function append (piece: MaterialPart) {
@@ -222,7 +380,7 @@ export function proposedEdits (text: string, materials: Material[]) {
     const start = current.indexOf(edit.before)
     if (start < 0 || current.lastIndexOf(edit.before) !== start) throw new Error('A proposed replacement does not match exactly once.')
     const after = current.slice(0, start) + edit.after + current.slice(start + edit.before.length)
-    if (Buffer.byteLength(after) > MAX_FILE || after.includes('\0') || publicText(after, MAX_FILE) !== after) throw new Error('Unsafe proposal.')
+    if (Buffer.byteLength(after) > MAX_FILE || after.includes('\0') || sensitiveMaterialLine(after)) throw new Error('Unsafe proposal.')
     if (current !== after) {
       // Do not forward unaffected material, arbitrary JSON properties, or
       // CLI-generated paths. Line numbers are relative to each successive edit.

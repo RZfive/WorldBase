@@ -16,6 +16,7 @@ import type {
 } from './types'
 
 export interface SaveConversationOptions {
+  version?: import('../../../../shared/conversation-task.js').ConversationVersion
   titleOverride?: string
   targetProjectId?: string | null
   projectId?: string | null
@@ -107,6 +108,37 @@ export function createChatConversationStorage (options: ChatConversationStorageO
   let listRequestId = 0
   function rememberConversationContext (id: string): void {
     backgroundContexts.set(id, captureContext())
+  }
+
+  // An incoming task can start without the user ever visiting the chat.
+  // Preserve its own settings and workspace on the very first checkpoint.
+  function rememberTaskContext (row: ConversationData): void {
+    restoreMissingSummary(row)
+    setConversationTarget(row.id, row.targetProjectId)
+    setConversationProject(row.id, row.projectId)
+    backgroundContexts.set(row.id, {
+      authMode: row.authMode, providerId: row.providerId, selectedModel: row.selectedModel,
+      agentId: row.agentId, reasoningStrength: row.reasoningStrength, persistentReasoning: row.persistentReasoning,
+      temperature: row.temperature, documentWorkspace: row.documentWorkspace, folderWorkspace: row.folderWorkspace,
+      workspace: row.workspace, pinnedTitle: row.title
+    })
+  }
+
+  function applyConversationEdit ({ id, title, updates }: import('../../../../shared/conversation-task.js').ConversationEdit) {
+    const existing = conversations.value.find(row => row.id === id)
+    if (existing) {
+      const next = { ...existing }
+      if (title) Object.assign(next, { title, manualTitle: true })
+      if (updates) {
+        Object.assign(next, updates)
+        if (updates.projectId === null) delete next.projectId
+      }
+      applySummary(next)
+    }
+    if (!updates) return
+    if ('projectId' in updates) setConversationProject(id, updates.projectId)
+    const parked = backgroundContexts.get(id)
+    if (parked) Object.assign(parked, updates)
   }
 
   function releaseConversationContext (id: string): void {
@@ -355,7 +387,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     // Periodic saves during streaming opt out to avoid repainting the sidebar
     // while the user is reading the response.
     const refreshSidebar = saveOptions?.refreshSidebar !== false
-    if (refreshSidebar) {
+    if (refreshSidebar && !saveOptions?.version) {
       applySummary(optimisticSummary)
       pendingSummaries.set(conversationId, optimisticSummary)
     }
@@ -383,8 +415,9 @@ export function createChatConversationStorage (options: ChatConversationStorageO
       documentWorkspace: context?.documentWorkspace,
       folderWorkspace: context?.folderWorkspace,
       workspace: context?.workspace
-    }))
+    }), saveOptions?.version)
 
+    if (result.success === false) throw new Error('Conversation changed before save')
     if (result.summary) {
       if (refreshSidebar) {
         pendingSummaries.delete(conversationId)
@@ -483,6 +516,8 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     getPendingConversationSave: (id: string) => saveQueues.get(id),
     renameConversation,
     rememberConversationContext,
+    rememberTaskContext,
+    applyConversationEdit,
     releaseConversationContext,
     updateBackgroundConversationWorkspace,
     saveConversationMetadata,

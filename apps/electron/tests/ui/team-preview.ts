@@ -40,6 +40,7 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
   const stress = state === 'stress'
   const flat = state === 'flat'
   const claude = state === 'claude'
+  let quiet = claude && new URLSearchParams(window.location.search).has('quiet') ? 2 : 0
   const unresolved = state === 'unverified-batches'
   const batches = state === 'batches' || state === 'many-batches' || unresolved
   const invite = state === 'invite'
@@ -53,7 +54,7 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
   const waiting = ref(!end && !lost && !parallel)
   const records: TeamRecord[] = []
   const listeners = new Set<Parameters<TeamAPI['onChanged']>[0]>()
-  const start = Date.now() - (parallel ? 25700 : 74000)
+  const start = Date.now() - (quiet ? 26 * 60_000 : parallel ? 25700 : 74000)
   let tool = reactive<ToolRun>({ id: 'batch', name: 'spawn_subagents', status: 'running', progress: [], startedAt: start })
   const cards: ToolRun[] = []
   const run: TeamRun = {
@@ -148,6 +149,13 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
       update(task, { status: 'running', phase: undefined, toolCount: 1, tool: 'local_agent',
         step: { callId: task.taskId, name: 'local_agent', state: 'started', summary: 'Claude Code' } })
     }
+    push({ owner: tasks[2].taskId, action: 'workerProgress', detail: '正在生成报告 · 已收到 126 个字符', callId: '', seq: -1 })
+    push({ owner: tasks[3].taskId, action: 'workerProgress', detail: '等待模型响应', callId: '', seq: -1 })
+    Object.assign(window, { __advanceWorker: () => {
+      if (quiet) quiet = 1
+      push({ owner: tasks[2].taskId, action: 'workerProgress', detail: '正在生成报告 · 已收到 256 个字符',
+        callId: '', seq: -1, at: Date.now() })
+    } })
     for (const i of [0, 1]) {
       update(tasks[i], { status: 'completed', result: jobs[i][1], tool: undefined,
         step: { callId: tasks[i].taskId, name: 'local_agent', state: 'succeeded', exitCode: 0 } })
@@ -220,7 +228,8 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
       review(first, 'retry', '复现了同一事件投递两次。仅修正去重条件，并补测连续重启。')
       second = assign(first.description, first.assignment!.acceptance, triggers, 'codex', first)
       push({ owner: second.taskId, action: 'granted', detail: 'codex · src/bot.ts' })
-      update(second, { status: 'running', tool: 'local_agent', toolCount: 1, toolSummary: 'src/bot.ts' })
+      update(second, { status: 'running', tool: 'local_agent', toolCount: 1 })
+      push({ owner: second.taskId, action: 'reviewPart', detail: '第 2/3 段 · src/bot.ts', callId: '', seq: -1 })
       update(storage, { status: 'running', tool: 'run_workspace_command', toolCount: 1, toolSummary: 'pnpm test memory' })
       finish(permission, '拒绝后未再次请求，同一会话权限已撤销。')
       review(receipt, 'accept', '已记录 5 条核验项，额外目录缺样例。')
@@ -262,7 +271,7 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
   const teams: TeamAPI = {
     inbox: async () => fleet?.rows ?? [
       { rootId, conversationId, project: bot ? large ? '验收助手' : 'Atlas · 升级助手' : lost ? 'Queue Bot' : approved ? 'Atlas Bot' : 'WorldBase',
-        status: run.status, label: run.label, attention: scale ? 2 : waiting.value ? 1 : 0, running: scale ? 8 : claude ? 2 : parallel ? 4 : waiting.value ? 2 : 0,
+        status: run.status, label: run.label, attention: scale ? 2 : waiting.value ? 1 : 0, quiet, running: scale ? 8 : claude ? 2 - quiet : parallel ? 4 : waiting.value ? 2 : 0,
         members: workers.size - (parallel ? 0 : 1), queued: scale ? [...workers.values()].filter(t => t.status === 'queued').length : parallel && !claude ? 2 : 0,
         staged: artifacts.filter(a => run.retained && a.status === 'staged').length, updatedAt: run.updatedAt,
         lastOrder: run.lastOrder, pending: scale || !parallel && (waiting.value || seen.get(rootId) !== run.lastOrder) &&
@@ -291,7 +300,7 @@ export function teamPreview (state: string, fleet?: ReturnType<typeof fleetPrevi
     ],
     acknowledge: async req => { seen.set(req.rootId, req.lastOrder); return true },
     installed: async () => (['codex','claude','opencode'] as const).map(kind => ({ kind, name: kind, agentId: kind })),
-    active: async () => end || lost ? [] : [{ rootId, conversationId, label: run.label, attention: queued ? 0 : scale ? 2 : parallel ? 0 : 1, running: queued ? 0 : scale ? 8 : parallel && !claude ? 4 : 2 }],
+    active: async () => end || lost ? [] : [{ rootId, conversationId, label: run.label, attention: queued ? 0 : scale ? 2 : parallel ? 0 : 1, quiet, running: queued ? 0 : scale ? 8 : parallel && !claude ? 4 : 2 - quiet }],
     attach: async () => null,
     list: async () => [{ ...run }],
     read: async req => ({ run: { ...run }, records: records.filter(r => r.order > (req.after ?? 0)), artifacts: structuredClone(artifacts),

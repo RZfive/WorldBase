@@ -1,3 +1,5 @@
+import { protectedAgentPath } from '../system-capabilities/agent-files.js'
+import { fetchPublicEndpoint } from '../system-capabilities/public-endpoint.js'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -16,7 +18,7 @@ import type {
 import type { LongTermGoalDefinition } from '../../shared/long-term-goal-types.js'
 import { normalizeBotTriggerId, normalizeBotTriggerRule } from './bot-trigger-input.js'
 import type { BotTriggerStore } from './bot-trigger-store.js'
-import { botWorkspaceRoot, ensureBotWorkspace } from './bot-workspace-fs.js'
+import { ensureBotWorkspace } from './bot-workspace-fs.js'
 
 export interface BotTriggerServiceOptions {
   store: BotTriggerStore
@@ -294,7 +296,8 @@ function scanPathSnapshot (target: string): Map<string, string> {
   const result = new Map<string, string>()
   let stats: fs.Stats
   try {
-    stats = fs.statSync(target)
+    if (protectedAgentPath(target) || fs.realpathSync(target) !== target) return result
+    stats = fs.lstatSync(target)
   } catch {
     return result
   }
@@ -309,6 +312,7 @@ function scanPathSnapshot (target: string): Map<string, string> {
     const currentDir = currentRel ? path.join(target, ...currentRel.split('/')) : target
     let entries: fs.Dirent[]
     try {
+      if (fs.realpathSync(currentDir) !== currentDir) continue
       entries = fs.readdirSync(currentDir, { withFileTypes: true })
     } catch {
       continue
@@ -318,12 +322,14 @@ function scanPathSnapshot (target: string): Map<string, string> {
       if (count > MAX_SCAN_ENTRIES) return result
       const rel = currentRel ? `${currentRel}/${entry.name}` : entry.name
       const absolute = path.join(currentDir, entry.name)
+      if (entry.isSymbolicLink() || protectedAgentPath(absolute)) continue
       if (entry.isDirectory()) {
         stack.push(rel)
         continue
       }
       try {
-        const fileStat = fs.statSync(absolute)
+        const fileStat = fs.lstatSync(absolute)
+        if (!fileStat.isFile() || fileStat.nlink !== 1) continue
         result.set(rel, `${fileStat.mtimeMs}:${fileStat.size}`)
       } catch {
         // Entry disappeared while scanning.
@@ -717,11 +723,8 @@ export class BotTriggerService {
 
   private async runUrlCheck (trigger: BotUrlTrigger, signal: AbortSignal): Promise<void> {
     try {
-      const fetchFn = this.options.fetchImpl ?? fetch
-      const response = await fetchFn(trigger.url, {
-        method: 'GET',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(URL_FETCH_TIMEOUT_MS)])
-      })
+      const response = await fetchPublicEndpoint(trigger.url, 'GET',
+        AbortSignal.any([signal, AbortSignal.timeout(URL_FETCH_TIMEOUT_MS)]), this.options.fetchImpl)
       if (!response.ok || signal.aborted || !this.canCheckUrl(trigger)) {
         try {
           await (response.body as unknown as { cancel?: () => Promise<void> } | null)?.cancel?.()
@@ -830,9 +833,7 @@ export class BotTriggerService {
   }
 
   private ensureWorkspaceRoot (goalId: string): string {
-    const root = botWorkspaceRoot(this.options.userDataPath, goalId)
-    if (!fs.existsSync(root)) return ensureBotWorkspace(this.options.userDataPath, goalId)
-    return root
+    return ensureBotWorkspace(this.options.userDataPath, goalId)
   }
 
   private clearUrlTimers (active?: Set<string>): void {
@@ -956,7 +957,7 @@ export class BotTriggerService {
       if (this.disposed) return
       for (const item of paths) {
         const normalized = toPosixRelative(item)
-        if (!normalized) continue
+        if (!normalized || protectedAgentPath(path.resolve(root, normalized))) continue
         if (normalized === watchRelative || normalized.startsWith(`${watchRelative}/`)) {
           state.pendingPaths.add(normalized)
         }

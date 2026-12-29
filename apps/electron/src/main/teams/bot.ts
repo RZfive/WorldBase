@@ -64,7 +64,7 @@ export class BotTeamHost {
         const localTeam = registry && turn.executors.length
           ? new TeamLocalHost(teamSession, turn, registry, this.services.files, (approval, abort) => {
             if (teamSession.closed || signal?.aborted) return Promise.resolve(false)
-            return this.services.authorize(sessionId, conversationId, approval, abort)
+            return this.services.authorize(sessionId, conversationId, approval, signal ? AbortSignal.any([abort, signal]) : abort)
           }, this.services.translate, this.services.processes, { aiSelection: true, authMode: goal.authMode })
           : undefined
         this.active.set(sessionId, teamSession)

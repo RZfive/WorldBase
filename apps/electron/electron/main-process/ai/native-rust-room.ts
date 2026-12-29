@@ -34,7 +34,7 @@ export interface NativeRoomInput {
   agents: AgentDefinition[]
   localAgentRegistry?: LocalAgentRegistry | null
   localWorkspace?: RoomLocalWorkspace
-  requestWorkspaceApproval?: (request: RoomApprovalRequest, signal: AbortSignal) => Promise<boolean>
+  requestWorkspaceApproval?: (request: RoomApprovalRequest, signal: AbortSignal, onAutomatic: () => void) => Promise<boolean>
   messages: Array<{ role: string; content: MessageContent }>
   sessionId: string
   abortSignal?: AbortSignal
@@ -357,14 +357,18 @@ async function runRoomTurn (input: NativeRoomInput): Promise<RoomMemberMessage[]
       authorizeWorkspace: async () => {
         signal.throwIfAborted()
         if (!localWorkspace || !input.requestWorkspaceApproval) throw new Error(t('mainDialog.roomApprovalRequired'))
-        if (currentAuthMode() === 'auto') return
         let approval = workspaceGrants.get(agent.id)
         if (!approval) {
+          if (currentAuthMode() === 'auto') return
           approval = input.requestWorkspaceApproval({
             purpose: 'room_workspace',
             title: t('mainDialog.roomWorkspaceApprovalTitle', { name: agent.name }),
             detail: t('mainDialog.roomWorkspaceApprovalDetail', { path: localWorkspace.path })
-          }, signal)
+          }, signal, () => {
+            // A mode change releases current waiters only. It is not a
+            // per-worker user grant if this room later returns to strict.
+            workspaceGrants.delete(agent.id)
+          })
           workspaceGrants.set(agent.id, approval)
         }
         if (!await approval) throw new Error(t('mainDialog.roomWorkspaceDenied'))

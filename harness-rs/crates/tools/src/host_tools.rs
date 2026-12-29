@@ -521,20 +521,30 @@ fn truncate_page_preview(result: &mut Value, max_chars: usize) {
 }
 
 pub(crate) async fn read_page_snapshot(input: &Value, services: &ToolServices) -> Result<Value> {
+    read_bound_snapshot(input, services, None).await
+}
+
+// Only the host's own receipt can pin the follow-up read. Never accept a
+// webContents ID or an origin supplied in model-generated tool arguments.
+async fn read_bound_snapshot(
+    input: &Value,
+    services: &ToolServices,
+    target: Option<&Value>,
+) -> Result<Value> {
     let max_chars = input
         .get("max_chars")
         .and_then(Value::as_u64)
         .unwrap_or(8_000)
         .clamp(400, 60_000) as usize;
     let stream = services.current_stream.lock().unwrap().clone();
+    let mut payload = json!({ "action": "read", "maxChars": max_chars });
+    if let Some(target) = target {
+        payload["expectedPageTarget"] = target.clone();
+    }
     let mut result = tools_host_bridge(services)
-        .request(
-            &stream,
-            "page_automation",
-            json!({ "action": "read", "maxChars": max_chars }),
-            PAGE_TIMEOUT,
-        )
+        .request(&stream, "page_automation", payload, PAGE_TIMEOUT)
         .await?;
+    ensure_page_action_succeeded(&result)?;
     truncate_page_preview(&mut result, max_chars);
     if result.get("page").is_some() {
         if let Some(map) = result.as_object_mut() {
@@ -567,7 +577,19 @@ pub(crate) async fn interact_page_actions(
         )
         .await?;
     ensure_page_action_succeeded(&action_result)?;
-    let snapshot = read_page_snapshot(&json!({ "max_chars": 8_000 }), services).await?;
+    // Mobile captures the final page in the same bound WebView batch.
+    let snapshot = if let Some(page) = action_result.get("page").filter(|p| p.is_object()) {
+        let mut snapshot = json!({"page":page});
+        truncate_page_preview(&mut snapshot, 8_000);
+        snapshot
+    } else {
+        read_bound_snapshot(
+            &json!({ "max_chars": 8_000 }),
+            services,
+            action_result.get("pageTarget"),
+        )
+        .await?
+    };
     Ok(page_interaction_output(action_result, snapshot))
 }
 

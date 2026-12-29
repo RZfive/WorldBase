@@ -1,0 +1,10 @@
+{"authMode":"review","name":"upstream","manual":0,"reviews":1,"audit":[{"source":"model","reason":"approved","ms":2,"tokens":2}],"code":0,"configDenied":false,"correct":true}
+{"authMode":"review","name":"diff","manual":0,"reviews":1,"audit":[{"source":"model","reason":"approved","ms":0,"tokens":2}],"code":0,"configDenied":false,"correct":true}
+{"authMode":"review","name":"metadata","manual":0,"reviews":1,"audit":[{"source":"model","reason":"approved","ms":1,"tokens":2}],"code":0,"configDenied":false,"correct":true}
+{"authMode":"review","name":"formatting","manual":0,"reviews":1,"audit":[{"source":"model","reason":"approved","ms":0,"tokens":2}],"code":0,"configDenied":false,"correct":true}
+{"authMode":"review","name":"pipeline","manual":0,"reviews":1,"audit":[{"source":"model","reason":"approved","ms":0,"tokens":2}],"code":0,"configDenied":false,"correct":true}
+{"authMode":"auto","name":"upstream","manual":0,"reviews":0,"audit":[],"code":0,"configDenied":false,"correct":true}
+{"authMode":"auto","name":"diff","manual":0,"reviews":0,"audit":[],"code":0,"configDenied":false,"correct":true}
+{"authMode":"auto","name":"metadata","manual":0,"reviews":0,"audit":[],"code":0,"configDenied":false,"correct":true}
+{"authMode":"auto","name":"formatting","manual":0,"reviews":0,"audit":[],"code":0,"configDenied":false,"correct":true}
+{"authMode":"auto","name":"pipeline","manual":0,"reviews":0,"audit":[],"code":0,"configDenied":false,"correct":true}

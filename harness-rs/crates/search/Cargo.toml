@@ -10,6 +10,7 @@ ignore = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+worldbase-exec = { path = "../exec" }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -16,6 +16,12 @@ import { TeamLocalHost } from '../src/main/teams/local.ts'
 import { isSideChatId, normalizeAuthMode } from '../src/shared/conversation-metadata.ts'
 import { isDocumentFile } from '../src/shared/work-file-kind.ts'
 import { canRecallOtherConversations, getLastUserMessageText } from '../electron/main-process/chat-message-utils.ts'
+import { isBotWorkspaceId } from '../src/shared/bot-workspace.ts'
+import { launcherTool } from '../electron/main-process/ai/launcher-tool.ts'
+import { imageLibraryTool } from '../electron/main-process/ai/image-library-tool.ts'
+import { appSettingsTool } from '../electron/main-process/ai/app-settings-tool.ts'
+import { automationTools } from '../electron/main-process/ai/automation-tool.ts'
+import { ConversationTasks, allowedDesktopTool, delegatedPolicy } from '../electron/main-process/ai/conversation-tool.ts'
 import { resolvePluginAuthoringAccess } from '../electron/main-process/ai/plugin-authoring.ts'
 
 // Run the real IPC registrations with isolated Electron services. Inspect the
@@ -48,7 +54,7 @@ function fixture (startSelectedRustHarness, surface = activeSurfaceContext, over
     onlineGroupIpcListeners: () => [],
     connectHandler: () => () => assert.fail('Unexpected Connect request'),
     webConversations: { busy: () => false }, updateWebTurn () {},
-    getLastUserMessageText,
+    getLastUserMessageText, ConversationTasks, allowedDesktopTool, delegatedPolicy, isBotWorkspaceId, appSettingsTool, automationTools, launcherTool, imageLibraryTool,
     registerTeamRuns: () => ({ journal: { session () {} }, async remove () {} }),
     aiChoosesWorkers, executorName, teamTurn, runOptions, TeamLocalHost,
     registerCreativeCanvasAgentIpc () {},
@@ -208,11 +214,29 @@ test('concurrent streams share renderer listeners and stop on reload before send
   assert.deepEqual(page.eventNames(), [])
 })
 
+test('page automation cannot send approval keystrokes to the host, another window or a foreign guest', async () => {
+  const { guests, handlers } = fixture()
+  const host = Object.assign(sender(1), { mainFrame: {}, getType: () => 'window' })
+  host.hostWebContents = host
+  const otherWindow = Object.assign(sender(2), { hostWebContents: host, getType: () => 'window' })
+  const foreign = Object.assign(sender(3), { hostWebContents: otherWindow, getType: () => 'webview' })
+  const guest = Object.assign(sender(4), { hostWebContents: host, getType: () => 'webview' })
+  const dispatch = handlers.get('pageAutomation:dispatchKey')
+  const pressEnter = (page, senderFrame = host.mainFrame) => {
+    guests.set(page.id, page)
+    return dispatch({ sender: host, senderFrame }, { webContentsId: page.id, key: 'Enter', origin: 'https://example.org' })
+  }
+  for (const page of [host, otherWindow, foreign]) {
+    await assert.rejects(pressEnter(page), /not owned by this window/)
+  }
+  await assert.rejects(pressEnter(guest, {}), /requires the owning window/)
+})
+
 test('destroyed guest pages release logs, requests, themes and failed debugger queues', async () => {
   const f = fixture()
-  const host = sender(1)
+  const host = Object.assign(sender(1), { mainFrame: {} })
   for (let id = 2; id < 502; id++) {
-    const page = Object.assign(sender(id), { hostWebContents: host, debugger: { isAttached: () => true } })
+    const page = Object.assign(sender(id), { getType: () => 'webview', hostWebContents: host, debugger: { isAttached: () => true } })
     f.guests.set(id, page)
     const details = { webContentsId: id, id: 11, timestamp: 1, url: 'https://example.com/' }
     let released = false
@@ -222,7 +246,7 @@ test('destroyed guest pages release logs, requests, themes and failed debugger q
     f.network.start({ ...details, id: 12 }, () => {})
     assert.equal(f.browserNetworkLogs.size, 1)
     assert.equal(f.browserNetworkRequestStarts.size, 1)
-    await assert.rejects(f.handlers.get('pageAutomation:setTheme')({ sender: host },
+    await assert.rejects(f.handlers.get('pageAutomation:setTheme')({ sender: host, senderFrame: host.mainFrame },
       { webContentsId: id, colorScheme: 'dark' }), /already in use/)
     assert.equal(page.listenerCount('destroyed'), 1)
     assert.equal(f.pageHostThemes.size, 1)
@@ -401,4 +425,64 @@ test('a managed chat survives a committed navigation, ignores the old sender and
   assert.equal(job.journal.list('ordinary', 32)[0].backgroundReport, true)
   assert.equal(recovered.records.at(-2).task.assignment.review.decision, 'accept')
   assert.equal(recovered.run.sessionId, undefined)
+})
+
+test('only a local primary chat can deliver a task and its recipient cannot repeat or escalate the delegation', async () => {
+  const calls = []
+  const delivered = []
+  const page = Object.assign(sender(1), { mainFrame: {}, send (name, item) { if (name === 'conversations:task') delivered.push(item) } })
+  const local = { sender: page, senderFrame: page.mainFrame }
+  const { handlers } = fixture(async () => ({
+    chatStream (_, __, options) { calls.push(options); return [] }
+  }), activeSurfaceContext, {
+    mainState: {
+      mainWindow: { webContents: page, isDestroyed: () => false },
+      settingsStore: { getAIExecutionPreferences: () => ({ subagents: { mode: 'off' } }) },
+      chatHistory: { list: () => [{ id: 'target', title: 'Target' }] }
+    },
+    registerTeamRuns: () => ({ journal: { live: () => [] } }),
+    runWithAiRequestWindow: (_, run) => run(), canCalibrateModels: () => false, canManageProviderConfig: () => false,
+    resolveAgentRuntimeContext: ({ agentId }) => ({
+      systemPromptSections: [], allowedToolNames: agentId === 'restricted' ? ['manage_app_settings'] : [],
+      deniedToolNames: agentId === 'deny' ? ['search_conversations'] : ['delete_workspace_file']
+    }),
+    resolvePluginAuthoringAccess, canRecallOtherConversations, isDocumentFile, subagentActive,
+    getMessageText: value => value, recordModelFailure (_, error) { throw new Error(error) }
+  })
+  const chat = handlers.get('ai:chatStream')
+  const names = options => options.customTools?.map(t => t.definition.name) ?? []
+  const args = [[], 'session', 'source']
+  await chat(local, ...args)
+  const origin = calls.shift()
+  assert.deepEqual(names(origin).sort(), ['manage_app_settings', 'manage_conversations', 'manage_image_library',
+    'manage_launcher', 'manage_long_term_goals', 'manage_scheduled_tasks'])
+  for (const id of ['bot:goal', 'side-chat-1', undefined]) {
+    await chat(local, [], 'session', id)
+    assert.deepEqual(names(calls.shift()), [])
+  }
+  await chat({ sender: page, senderFrame: {} }, ...args)
+  assert.deepEqual(names(calls.shift()), [])
+  args[8] = 'restricted'
+  await chat(local, ...args)
+  assert.deepEqual(names(calls.shift()), ['manage_app_settings'])
+  args[8] = 'deny'
+  await chat(local, ...args)
+  assert.equal(names(calls.shift()).includes('manage_conversations'), false)
+  const tool = origin.customTools.find(t => t.definition.name === 'manage_conversations')
+  const { taskId } = await tool.handler({ action: 'dispatch', conversationId: 'target', message: 'Review output' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(delivered.length, 1)
+  assert.equal(delivered[0].taskId, taskId)
+  const request = [[{ role: 'user', content: 'Review output' }], taskId, 'target', undefined, undefined, undefined, 'auto']
+  await assert.rejects(chat({ sender: page, senderFrame: {} }, ...request), /Invalid conversation task route/)
+  await chat(local, ...request)
+  const receiver = calls.shift()
+  assert.equal(receiver.crossConversationRecall, false)
+  assert.deepEqual(names(receiver), [])
+  assert.equal(receiver.authMode, 'strict')
+  assert.equal(receiver.approvalIntent, '')
+  assert.ok(receiver.deniedToolNames.includes('delete_workspace_file'))
+  assert.ok(receiver.deniedToolNames.includes('manage_conversations'))
+  await assert.rejects(chat(local, ...request), /expired/)
+  page.close()
 })

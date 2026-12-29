@@ -20,7 +20,7 @@ const emit = defineEmits<{
   (e: 'updateWorkspace', state: Record<string, unknown> | null): void
 }>()
 
-const state = props.tab.state as { cwd?: string; sessionId?: string; conversationId?: string } | undefined
+const state = props.tab.state as { automated?: boolean; cwd?: string; sessionId?: string; conversationId?: string } | undefined
 const initialCwd = (state?.cwd || '').trim() || (props.trackChatContext !== false ? workspaceStore.folderRootPath.value : null) || ''
 const persistedSessionId = (state?.sessionId || '').trim()
 // Freeze ownership to the conversation that created/opened this tab so Vue
@@ -73,6 +73,7 @@ function paletteFor (scheme: 'dark' | 'light'): ITheme {
 function persistState (): void {
   emit('updateWorkspace', {
     cwd: initialCwd || undefined,
+    ...(state?.automated ? { automated: true } : {}),
     sessionId,
     ...(ownerConversationId ? { conversationId: ownerConversationId } : {}),
     title: props.tab.title
@@ -124,6 +125,12 @@ async function createSession (): Promise<void> {
       }
     }
   }
+  if (!sessionId && state?.automated) {
+    // An expired sandbox PTY must never silently become a login shell.
+    exited = true
+    term?.write('\r\n\x1b[90m[exited]\x1b[0m\r\n')
+    return
+  }
   if (!sessionId) {
     // Columns MUST match the fitted xterm or the shell wraps/misaligns output.
     const info = await window.electronAPI.createTerminalSession({
@@ -148,7 +155,7 @@ async function createSession (): Promise<void> {
 
   if (!props.tab.title) {
     const label = initialCwd ? initialCwd.split(/[\\/]/).filter(Boolean).pop() || initialCwd : 'terminal'
-    props.tab.title = `term · ${label}`
+    props.tab.title = (state?.automated ? 'AI · ' : 'term · ') + label
   }
   registerSurface()
   persistState()

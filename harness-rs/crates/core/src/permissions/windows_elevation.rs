@@ -245,6 +245,12 @@ mod tests {
         assert!(!check(&hub, "test", "deny", tool, &args, None, true, true, None).await);
         let blocked = json!({"run_as_admin":true, "command":"shutdown /s"});
         assert!(!check(&hub, "test", "allow", tool, &blocked, None, true, true, None).await);
+        // A policy refusal can carry a redacted counter, never an approval prompt.
+        for _ in 0..2 {
+            assert!(matches!(events.try_recv().unwrap().kind,
+                EventKind::ApprovalAudit { source, reason, .. } if source == "policy" && reason == "denied"
+            ));
+        }
         assert!(events.try_recv().is_err());
         for allow in [true, false] {
             let (decision, ()) = tokio::join!(

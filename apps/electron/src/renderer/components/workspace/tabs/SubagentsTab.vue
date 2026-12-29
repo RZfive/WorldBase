@@ -6,7 +6,8 @@ import { subagentActive, subagentRoot } from '../../../../shared/subagents.js'
 import TeamWorkbench from './TeamWorkbench.vue'
 import TeamInlineLink from './TeamInlineLink.vue'
 import { formatElapsedDuration } from '../../chat/message-utils'
-import { describeTool } from '../../chat/tool-labels'
+import { workerActivity } from '../../subagents/activity'
+import { teamStatusLabel } from '../../../../shared/team.js'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
 import type { WorkspaceTabInstance } from '../tab-registry'
@@ -78,9 +79,10 @@ function elapsed ({ task }: WorkspaceTask) {
   return formatElapsedDuration(ms / 1000, t)
 }
 function hint ({ task, sourceLabel }: WorkspaceTask) {
-  let text = t('chatUi.subagents.status.' + task.status)
-  if (task.status === 'running' && task.tool) {
-    text += ' · ' + describeTool({ name: task.tool, id: '', status: 'running', progress: [] }, t).action
+  let text = teamStatusLabel(task, t)
+  const action = workerActivity(task, t)
+  if (action) {
+    text += ' · ' + action
   } else if (task.status === 'completed' && task.result?.trim()) {
     text = task.result.trim().slice(0, 180).replace(/[#*_\x60>]/g, '').replace(/\s+/g, ' ')
   } else if (task.status === 'failed' && task.error) {
@@ -248,7 +250,7 @@ function handleEscape (event: KeyboardEvent) {
                   <span class="agent-name">{{ identityOf(item).name }}</span>
                   <span class="agent-task" :title="item.task.description">{{ item.task.description }}</span>
                 </span>
-                <span class="agent-hint">{{ hint(item) }}</span>
+                <span class="agent-hint" :title="hint(item)">{{ hint(item) }}</span>
               </span>
               <span class="agent-time">{{ elapsed(item) }}</span>
               <ChevronRight class="agent-chevron size-3.5" aria-hidden="true" />

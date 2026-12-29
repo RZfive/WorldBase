@@ -90,11 +90,11 @@ test('native shell is independent of Agent delegation and follows the selected a
 
 test('CLI subprocess runs only approved IDs read-only, reuses a session within one run and isolates Bots', posixOnly, async t => {
   const { root, bin, registry, build } = cliFixture(t, `
-/bin/cat > prompt.txt
+/bin/cat > "$HOME/prompt.txt"
 if [ "$(/usr/bin/basename "$PWD")" = "research" ]; then
   [ "$(/bin/cat evidence.txt)" = "Evidence from the Bot workspace" ] || exit 21
 fi
-printf '%s\\n' "$@" >> args.txt
+printf '%s\\n' "$@" >> "$HOME/args.txt"
 printf '{"type":"thread.started","thread_id":"%s"}\\n' "$(/usr/bin/basename "$PWD")"
 echo '{"type":"item.completed","item":{"type":"command_execution","command":"review checks"}}'
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"Draft ready"}}'
@@ -116,9 +116,9 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"Draft read
   const session = registry.getSession(botWorkspaceId(goal.id), agentId, first)
   assert.equal(session.sessionId, path.basename(first))
   assert.equal(registry.getSession(goal.id, agentId, first), null)
-  assert.match(fs.readFileSync(path.join(first, 'prompt.txt'), 'utf8'), /Review evidence/)
+  assert.match(fs.readFileSync(path.join(registry.cliState(botWorkspaceId(goal.id), agentId, first), 'prompt.txt'), 'utf8'), /Review evidence/)
   await run({ agentId, task: 'Continue' })
-  const args = fs.readFileSync(path.join(first, 'args.txt'), 'utf8')
+  const args = fs.readFileSync(path.join(registry.cliState(botWorkspaceId(goal.id), agentId, first), 'args.txt'), 'utf8')
   assert.match(args, /sandbox_mode="read-only"/)
   assert.ok(args.includes('resume\n') && args.includes(session.sessionId))
   await tool(build({ ...goal, id: '../other' }).customTools, 'run_local_agent')({ agentId, task: 'Other' })
@@ -137,9 +137,9 @@ test('Agent delegation rechecks the managed Bot directory before each assignment
 })
 
 test('localAgentWriteEnabled controls CLI sandbox write access and prompt wording', posixOnly, async t => {
-  const { root, build } = cliFixture(t, `
-/bin/cat > prompt.txt
-printf '%s\\n' "$@" >> args.txt
+  const { root, build, registry } = cliFixture(t, `
+/bin/cat > "$HOME/prompt.txt"
+printf '%s\\n' "$@" >> "$HOME/args.txt"
 printf '{"type":"thread.started","thread_id":"w-%s"}\\n' "$$"
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
 `)
@@ -151,7 +151,7 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
   await tool(writable.customTools, 'run_local_agent')({ agentId, task: 'Write assignment' })
   const base = path.join(root, 'bot-workspaces')
   const snapshots = fs.readdirSync(base).map(name => {
-    const dir = path.join(base, name)
+    const dir = registry.cliState(botWorkspaceId(name), agentId, path.join(base, name))
     return {
       args: fs.readFileSync(path.join(dir, 'args.txt'), 'utf8'),
       prompt: fs.readFileSync(path.join(dir, 'prompt.txt'), 'utf8')
@@ -181,7 +181,7 @@ test('Bot shared memory scopes follow settings and bound projects', () => {
 
 function sessionFixture (t) {
   return cliFixture(t, `
-/bin/cat > prompt.txt
+/bin/cat > "$HOME/prompt.txt"
 case " $* " in
   *" resume "*) state="resumed" ;;
   *)
@@ -189,8 +189,8 @@ case " $* " in
     printf '{"type":"thread.started","thread_id":"cli-%s"}\\n' "$$"
     ;;
 esac
-if /usr/bin/grep -q 'force failure' prompt.txt; then exit 1; fi
-if /usr/bin/grep -q 'large response' prompt.txt; then
+if /usr/bin/grep -q 'force failure' "$HOME/prompt.txt"; then exit 1; fi
+if /usr/bin/grep -q 'large response' "$HOME/prompt.txt"; then
   printf '{"type":"item.completed","item":{"type":"agent_message","text":"%024000d"}}\\n' 1
 else
   printf '{"type":"item.completed","item":{"type":"agent_message","text":"%s"}}\\n' "$state"
@@ -211,7 +211,7 @@ test('Bot runs start fresh in the same CLI directory after a restart, without ch
   const delegate = tool(nextRun(goal).customTools, 'run_local_agent')
   assert.equal((await delegate({ agentId, task: 'current evidence', resumeOnlySessionId: old.sessionId })).text, 'new')
   assert.equal(fs.readdirSync(workspaceBase).length, 1)
-  assert.doesNotMatch(fs.readFileSync(path.join(cwd, 'prompt.txt'), 'utf8'), /obsolete context/)
+  assert.doesNotMatch(fs.readFileSync(path.join(registry.cliState(botWorkspaceId(goal.id), agentId, cwd), 'prompt.txt'), 'utf8'), /obsolete context/)
   assert.ok(registry.isSessionRetired(old.sessionId))
   assert.equal((await delegate({ agentId, task: 'follow-up' })).text, 'resumed')
   assert.deepEqual(await runLocalAgent(room, registry), { text: 'resumed', sessionId: ordinary.sessionId })

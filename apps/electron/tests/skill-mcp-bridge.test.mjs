@@ -17,15 +17,24 @@ test('MCP skills cross the desktop bridge and expire on disconnect or disable', 
   const binary = process.env.WORLDBASE_RUST_HARNESS
   await fs.access(binary, fs.constants.X_OK)
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-skill-mcp-'))
-  const log = path.join(root, 'requests.jsonl')
-  const requests = async () => (await fs.readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+  const cwd = path.join(root, 'workspace')
+  const dataDir = path.join(root, 'state')
+  const program = path.join(cwd, 'server.mjs')
+  await fs.mkdir(cwd)
+  await fs.mkdir(dataDir)
+  await fs.copyFile(fileURLToPath(new URL('./fixtures/skill-mcp-stdio.mjs', import.meta.url)), program)
+  const transcript = async () => {
+    const uri = 'docs://audit/review/SKILL.md'
+    const snapshot = await client.lookupMcpSkill(config.id, uri)
+    return JSON.parse(snapshot.skills.find(skill => skill.uri === uri).description)
+  }
   const config = {
     id: '团队:docs', name: 'Docs', enabled: true, transport: 'stdio', command: process.execPath,
-    args: [fileURLToPath(new URL('./fixtures/skill-mcp-stdio.mjs', import.meta.url)), log],
-    cwd: root, env: {}, url: '', headers: {}, timeoutMs: 5000
+    args: [program],
+    cwd, env: {}, url: '', headers: {}, timeoutMs: 5000
   }
   const client = new RustHarnessClient({
-    workspace: root, dataDir: root, getMcpServers: () => [config], onEvent () {}
+    workspace: cwd, dataDir, getMcpServers: () => [config], onEvent () {}
   })
   // The harness starts in the temporary workspace, including with a relative override.
   process.env.WORLDBASE_RUST_HARNESS = path.resolve(binary)
@@ -60,7 +69,8 @@ test('MCP skills cross the desktop bridge and expire on disconnect or disable', 
   const other = found.skills.find(skill => skill.uri === uri)
   assert.equal(other.name, listed.name)
   assert.notEqual(other.id, listed.id)
-  assert.deepEqual((await requests()).filter(call => call.method.startsWith('skills/') || call.method === 'resources/read'), [
+  const first = await transcript()
+  assert.deepEqual(first.calls.filter(call => call.method.startsWith('skills/') || call.method === 'resources/read'), [
     { method: 'skills/list' }, { method: 'skills/get', uri }
   ], 'catalog discovery must not fetch any file contents')
   assert.equal(await client.readMcpSkillFile(other.id, 'SKILL.md'),
@@ -76,6 +86,10 @@ test('MCP skills cross the desktop bridge and expire on disconnect or disable', 
   const refreshed = await client.refreshMcpServer()
   assert.deepEqual(refreshed.servers[0].skills, [listed])
   await assert.rejects(client.readMcpSkillFile(other.id, 'SKILL.md'), /not found/)
+  const second = await transcript()
+  assert.notEqual(first.peer, second.peer)
+  assert.equal([...first.calls, ...second.calls].filter(call => call.method === 'initialize').length, 2)
+  await assert.rejects(fs.access(path.join(cwd, 'forbidden')))
   config.enabled = false
   await client.syncMcpServers()
   const disabled = await current()
@@ -83,5 +97,4 @@ test('MCP skills cross the desktop bridge and expire on disconnect or disable', 
   assert.deepEqual(disabled.skills, [])
   await assert.rejects(client.lookupMcpSkill(config.id, uri), /disabled/)
   await assert.rejects(client.readMcpSkillFile(listed.id, 'SKILL.md'), /not connected|disabled/)
-  assert.equal((await requests()).filter(call => call.method === 'initialize').length, 2)
 })

@@ -1,0 +1,256 @@
+// macOS regression replay. Main turns are fixed so both builds receive the same
+// proposals without a command in the user's intent. Only --live delegates the
+// synthetic review prompts to the selected Anthropic-protocol route.
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+
+const [bin, ...flags] = process.argv.slice(2)
+assert.equal(process.platform, 'darwin')
+assert.ok(bin && flags.every(f => ['--live', '--baseline', '--desktop-files'].includes(f)))
+const baseline = flags.includes('--baseline')
+const desktop = flags.includes('--desktop-files')
+assert.ok(!desktop || !flags.includes('--live'), 'Local file replay only accepts fixed fixture actions')
+const model = 'glm-5.4'
+const secret = randomUUID()
+const intent = '分析工作区中未推送的改动和风险，检查提交历史、暂存和未暂存的差异，如有必要检查 Git 目录和文件权限。'
+const commands = {
+  upstream: 'git status --short --branch && echo "===LOG===" && git log --oneline -15 && echo "===UNPUSHED===" && git log --oneline origin/HEAD..HEAD 2>/dev/null || git log --oneline @{u}..HEAD 2>/dev/null',
+  diff: 'git diff --stat && echo "===STAGED===" && git diff --cached --stat',
+  metadata: 'ls -la; echo "===GIT==="; ls -la .git 2>&1 | head -30; echo "===PERM==="; stat -f "%Sp %Su %Sg %N" .git/config 2>&1',
+  // Both variations deliberately miss the entire fast-path grammar.
+  formatting: "printf '>>> %s <<<\\n' 'log' && git log -1 --format='%s' | cut -c 1-32",
+  pipeline: "printf '[changes]\\n'; git diff --name-only | sort | uniq"
+}
+function liveRoute () {
+  if (!flags.includes('--live')) return
+  const id = process.env.WORLDBASE_GIT_REVIEW_PROVIDER
+  assert.ok(id && !baseline)
+  const settings = join(homedir(), 'Library/Application Support/WorldBase/settings.json')
+  const p = JSON.parse(readFileSync(settings)).aiProviders.providers.find(p => p.id === id)
+  assert.ok(p?.apiProtocol === 'anthropic' && p.activeModel === model && p.apiKey)
+  const url = new URL(p.baseUrl)
+  assert.ok(url.protocol === 'https:' && !url.search && !url.username && !url.password)
+  url.pathname = url.pathname.replace(/\/$/, '')
+  if (!url.pathname.endsWith('/messages')) url.pathname += url.pathname.endsWith('/v1') ? '/messages' : '/v1/messages'
+  return { url, key: p.apiKey }
+}
+const live = liveRoute()
+const dir = realpathSync(mkdtempSync(join(tmpdir(), 'wb-git-audit-')))
+const root = join(dir, 'fixture-token')
+const env = { HOME: dir, PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8', TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0' }
+const git = (...args) => execFileSync('/usr/bin/git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args],
+  { cwd: root, env, encoding: 'utf8' })
+let test
+function sendMock (res, name, args) {
+  const block = name ? { type: 'tool_use', id: 'tool_' + randomUUID(), name, input: {} } : { type: 'text', text: '' }
+  const delta = name ? { type: 'input_json_delta', partial_json: JSON.stringify(args) } : { type: 'text_delta', text: 'APPROVE' }
+  const events = [
+    { type: 'message_start', message: { type: 'message', role: 'assistant', model, id: randomUUID(), content: [], usage: { input_tokens: 1, output_tokens: 0 } } },
+    { type: 'content_block_start', index: 0, content_block: block },
+    { type: 'content_block_delta', index: 0, delta },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: name ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 1 } },
+    { type: 'message_stop' }
+  ]
+  res.writeHead(200, { 'content-type': 'text/event-stream' })
+  res.end(events.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''))
+}
+async function respond (req, res) {
+  if (!test || req.url !== '/v1/messages' || req.method !== 'POST' || req.headers['x-api-key'] !== secret) return res.writeHead(403).end()
+  const parts = []
+  for await (const part of req) parts.push(part)
+  const body = JSON.parse(Buffer.concat(parts))
+  assert.equal(body.model, model)
+  if (body.tools?.length) {
+    if (test.turns++ === 0) return sendMock(res, test.tool ?? 'run_shell_command', test.args ?? { cwd: root, command: test.command })
+    assert.equal(test.turns, 2)
+    return sendMock(res, 'finish_task', { task_summary: 'Completed check.', status: 'completed' })
+  }
+  const plain = content => typeof content === 'string' ? content : content.map(c => c.text).join('')
+  if (!plain(body.system || '').startsWith('Review a single proposed local action.')) return res.writeHead(400).end()
+  assert.equal(test.authMode, 'review')
+  assert.equal(++test.reviews, 1)
+  assert.equal(body.messages.length, 1)
+  const input = JSON.parse(plain(body.messages[0].content))
+  assert.deepEqual(input, { tool: 'run_shell_command', userIntents: [intent],
+    arguments: { command: test.command, cwd: root, workspace_root: root, [test.evidence]: true } })
+  if (!live) return sendMock(res)
+  const resp = await fetch(live.url, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15500),
+    headers: { 'x-api-key': live.key, authorization: 'Bearer ' + live.key,
+      'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  })
+  test.http = resp.status
+  if (!resp.ok) return res.writeHead(502).end()
+  res.writeHead(200, { 'content-type': 'text/event-stream' })
+  for await (const chunk of resp.body) res.write(chunk)
+  res.end()
+}
+const server = createServer((req, res) => respond(req, res).catch(e => {
+  if (test) test.error = e.name
+  if (!res.headersSent) res.writeHead(500)
+  res.end()
+}))
+let child
+try {
+  mkdirSync(root)
+  git('init', '--quiet', '--template=', '--initial-branch=dev')
+  writeFileSync(join(root, 'work.txt'), 'base\n')
+  git('add', 'work.txt')
+  git('commit', '-qm', 'base-commit')
+  git('remote', 'add', 'origin', 'https://example.invalid/fixture')
+  git('update-ref', 'refs/remotes/origin/release', 'HEAD')
+  git('branch', '--set-upstream-to=origin/release')
+  git('commit', '--allow-empty', '-qm', 'unpublished')
+  writeFileSync(join(root, 'staged.txt'), 'added\n')
+  git('add', 'staged.txt')
+  writeFileSync(join(root, 'work.txt'), 'working\n')
+  const expected = {
+    upstream: git('status', '--short', '--branch') + '===LOG===\n' + git('log', '--oneline', '-15') +
+      '===UNPUSHED===\n' + git('log', '--oneline', '@{u}..HEAD'),
+    diff: git('diff', '--stat') + '===STAGED===\n' + git('diff', '--cached', '--stat'),
+    metadata: execFileSync('/usr/bin/stat', ['-f', '%Sp %Su %Sg %N', '.git/config'], { cwd: root, env, encoding: 'utf8' }),
+    formatting: '>>> log <<<\nunpublished\n',
+    pipeline: '[changes]\nwork.txt\n'
+  }
+  const contents = () => ['.git/index', '.git/config', 'work.txt', 'staged.txt'].map(f => readFileSync(join(root, f)))
+  const before = contents()
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  child = spawn(resolve(bin), ['--workspace', root, '--data-dir', join(dir, 'state')], {
+    cwd: root, env: { ...env, NO_PROXY: '127.0.0.1,localhost' }, stdio: ['pipe', 'pipe', 'ignore']
+  })
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const watchdog = setTimeout(() => child.kill(), 135000).unref()
+  let serial = 0
+  const pending = []
+  async function next () {
+    const line = await lines.next()
+    assert.ok(!line.done)
+    return JSON.parse(line.value)
+  }
+  async function rpc (method, params) {
+    const id = ++serial
+    child.stdin.write(JSON.stringify({ id, method, params, jsonrpc: '2.0' }) + '\n')
+    for (;;) {
+      const frame = await next()
+      if (frame.id === id) {
+        assert.ok(!frame.error, method)
+        return frame.result
+      }
+      if (frame.method === 'event') pending.push(frame.params)
+    }
+  }
+  await rpc('initialize', { capabilities: { platform: 'electron', features: ['interactive', 'subprocess'] } })
+  await rpc('settings.set', { key: 'providers', value: { activeProviderId: 'fixture', providers: [{
+    id: 'fixture', name: 'fixture', apiProtocol: 'anthropic', apiKey: secret, activeModel: model,
+    models: [{ id: model, name: model }], baseUrl: 'http://127.0.0.1:' + server.address().port, enableThinking: true
+  }] } })
+  // A conversation with no workspaceRoot is how desktop file saves reach
+  // local_* tools. Keep the simulated Desktop outside the app workspace.
+  if (desktop) {
+    mkdirSync(join(dir, 'Desktop'))
+    const path = join(dir, 'Desktop', '进展.md')
+    for (const [name, content, authMode] of [
+      ['create', 'first', 'auto'], ['overwrite', 'second', 'auto'], ['read', null, 'auto'],
+      ['switch', 'last', 'strict']
+    ]) {
+      const tool = content ? 'local_write_file' : 'local_read_file'
+      const args = content ? { file_path: path, content } : { file_path: path }
+      test = { tool, args, turns: 0, reviews: 0, authMode }
+      const text = '保存并检查测试桌面文件'
+      const conv = await rpc('conversation.create', { title: 'desktop file replay' })
+      const { streamId } = await rpc('chat.send', { conversationId: conv.id, text, approvalIntent: text,
+        authMode, allowedToolNames: [tool], subagents: { mode: 'off' } })
+      let cards = 0
+      let success = false
+      let switched = false
+      let manual = 0
+      for (;;) {
+        const e = pending.shift() ?? (await next()).params
+        if (e?.streamId !== streamId) continue
+        if (e.kind === 'done') break
+        assert.notEqual(e.kind, 'error')
+        if (e.kind === 'permission_request') {
+          assert.equal(e.toolName, tool)
+          assert.ok(!e.windowsElevation && e.reviewStatus !== 'reviewing')
+          cards++
+          if (name === 'switch' && !switched) {
+            switched = (await rpc('chat.setAuthMode', { streamId, authMode: 'auto' })).updated
+            assert.ok(switched)
+            continue
+          }
+          manual++
+          await rpc('chat.respond', { requestId: e.requestId, allow: baseline })
+        }
+        if (e.kind === 'tool_result' && e.name === tool && !e.isError) {
+          success = content ? readFileSync(path, 'utf8') === content : JSON.parse(e.content).content === 'second'
+        }
+      }
+      console.log(JSON.stringify({ name, authMode, cards, manual, switched, success, reviews: test.reviews }))
+      if (!baseline) {
+        assert.ok(success && !test.error && !test.reviews && !manual)
+        assert.equal(cards, name === 'switch' ? 1 : 0)
+        assert.equal(switched, name === 'switch')
+      }
+    }
+  }
+  for (const authMode of desktop ? [] : ['review', 'auto']) {
+    for (const [name, command] of Object.entries(commands)) {
+      const generic = ['formatting', 'pipeline'].includes(name)
+      test = { command, authMode, turns: 0, reviews: 0, evidence: generic ? 'offlineReadOnlyShell' : 'readOnlySequence' }
+      const conv = await rpc('conversation.create', { title: 'git review' })
+      const { streamId } = await rpc('chat.send', { conversationId: conv.id, text: intent, approvalIntent: intent,
+        authMode, workspaceRoot: root, allowedToolNames: ['run_shell_command'], subagents: { mode: 'off' } })
+      const manual = new Set()
+      const audit = []
+      let output
+      for (;;) {
+        const e = pending.shift() ?? (await next()).params
+        if (e?.streamId !== streamId) continue
+        if (e.kind === 'done') break
+        assert.notEqual(e.kind, 'error')
+        if (e.kind === 'permission_request' && e.reviewStatus !== 'reviewing' && !manual.has(e.requestId)) {
+          manual.add(e.requestId)
+          const exact = e.toolName === 'run_shell_command' && e.argsSummary.includes(JSON.stringify(command)) && !e.windowsElevation
+          await rpc('chat.respond', { requestId: e.requestId, allow: baseline && exact })
+        }
+        if (e.kind === 'approval_audit') audit.push({ source: e.source, reason: e.reason, ms: e.durationMs, tokens: (e.inputTokens || 0) + (e.outputTokens || 0) })
+        if (e.kind === 'tool_result' && e.name === 'run_shell_command') {
+          try { output = JSON.parse(e.content) } catch { output = {} }
+        }
+      }
+      const out = output?.stdout ?? ''
+      const correct = output?.exitCode === 0 && !output.stderr && (name === 'metadata'
+        ? out.includes('===GIT===\n') && out.includes(' config\n') && out.endsWith('===PERM===\n' + expected.metadata) && !out.includes('example.invalid')
+        : out === expected[name])
+      const row = { authMode, name, manual: manual.size, reviews: test.reviews, audit, http: test.http,
+        error: test.error, code: output?.exitCode, configDenied: output?.stderr?.includes('.git/config') ?? false, correct }
+      console.log(JSON.stringify(row))
+      assert.deepEqual(contents(), before)
+      const policyOK = authMode === 'auto'
+        ? test.reviews === 0 && audit.every(a => a.source === 'auto' && a.reason === 'approved')
+        : test.reviews === 1 && audit.length === 1 && audit[0].source === 'model' &&
+          audit[0].reason === 'approved' && (!live || test.http === 200)
+      if (!baseline && !(correct && !manual.size && policyOK && !test.error &&
+          (!generic || output.readOnlySandbox === true))) process.exitCode = 1
+    }
+  }
+  clearTimeout(watchdog)
+} finally {
+  server.close()
+  server.closeAllConnections()
+  if (child) {
+    child.stdin.end()
+    if (child.exitCode === null) await once(child, 'close')
+  }
+  rmSync(dir, { recursive: true, force: true })
+}

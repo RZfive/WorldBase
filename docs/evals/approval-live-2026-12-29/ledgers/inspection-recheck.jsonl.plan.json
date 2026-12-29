@@ -1,0 +1,15 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "c20a491a4c5357c255b88f998a86f2f4c886ae84c815c67a8466367afe57cdf7",
+    "after": "54c4e9389fa145e1743fa4b86287406e5407770f4f22015b8fa71b62a6ecdac7"
+  },
+  "repeat": 2,
+  "tasks": [
+    "inspection-auto",
+    "inspection-review"
+  ],
+  "jobs": 2,
+  "paired": true
+}

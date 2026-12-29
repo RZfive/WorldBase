@@ -32,16 +32,18 @@ const { t } = useI18n()
           <b>{{ member.identity.name }}</b>
           <small v-if="reports">{{ t('team.lead') }}</small>
           <TeamExecutorTag v-if="member.executor !== 'WorldBase'" :kind="member.task.assignment?.executor" />
-          <small v-else-if="!reports" class="executor">{{ member.executor }}</small>
+          <small v-else-if="!reports && !(compact && member.activity)" class="executor">{{ member.executor }}</small>
           <small v-if="(member.task.assignment?.attempt ?? 1) > 1" class="version">v{{ member.task.assignment?.attempt }}</small>
+          <small v-if="compact && member.activity" class="person-subject">{{ member.task.description }}</small>
         </span>
-        <span class="person-title">{{ member.task.description }}</span>
+        <span v-if="compact && member.activity" class="person-title live-action">{{ member.activity }}</span>
+        <span v-else class="person-title">{{ member.task.description }}</span>
       </span>
       <span class="person-meta">
         <TeamSignal :member="member" />
         <time>{{ member.time }}</time>
       </span>
-      <span v-if="!compact && member.hint && member.task.description !== member.hint" class="person-action">{{ member.hint }}</span>
+      <span v-if="!compact && member.hint && member.task.description !== member.hint" class="person-action" :class="{ 'live-action': member.activity }">{{ member.hint }}</span>
       <span v-if="member.attached" class="member-contact">{{ member.attached }}</span>
     </UiButton>
     <UiButton v-if="reports" variant="ghost" type="button" size="xs" class="report-count" :disabled="filtering"
@@ -79,12 +81,14 @@ const { t } = useI18n()
 .person-label { display: flex; align-items: baseline; min-width: 0; gap: 5px; font-size: 12.5px; line-height: 18px; }
 .person-label b { @apply truncate; font-weight: 600; min-width: min(2em,100%); }
 .person-label small { @apply truncate; font-size: 10.5px; color: var(--ui-muted); }
+.person-label .person-subject { font-size: 11.5px; flex: 1; }
 .person-label .version { flex: none; color: var(--ui-accent-ink); }
 .person-title, .person-action, .member-contact, time { @apply truncate; color: var(--ui-muted); font-size: 11.5px; line-height: 17px; }
 .person-meta { @apply flex flex-col items-end; gap: 1px; }
 time { font-size: 11px; white-space: nowrap; }
 .person-action, .member-contact { grid-column: 1 / -1; }
-.member-contact { color: var(--ui-accent-ink); }
+.member-contact, .live-action { color: var(--ui-accent-ink); }
+.person-action.live-action { @apply line-clamp-2; white-space: normal; overflow-wrap: anywhere; }
 .boss .person { grid-template-columns: auto minmax(0,1fr); padding: 9px 10px; gap: 6px 8px; }
 .boss .person-meta { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: space-between; }
 .boss:has(.report-count) time { display: none; }

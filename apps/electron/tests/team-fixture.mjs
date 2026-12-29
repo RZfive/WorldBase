@@ -29,7 +29,7 @@ export function reviewed (task, decision = 'accept') {
   }
 }
 export function payload (task, proposal = false) {
-  return { parent: task.parentTaskId ?? root, assignment: task.assignment, proposal, prompt: task.prompt, description: task.description }
+  return { parent: task.parentTaskId ?? root, assignment: task.assignment, proposal, prompt: task.prompt, description: task.description, supportsPartialReview: true }
 }
 
 export async function fixture (t, approve = () => true, policy = {}) {
@@ -42,8 +42,13 @@ export async function fixture (t, approve = () => true, policy = {}) {
   const files = new TeamFiles(data, journal)
   const session = journal.start({ ...info, workspace })
   const registry = new LocalAgentRegistry(data)
-  const calls = path.join(dir, 'invocations.jsonl')
-  const invoked = async () => (await fs.readFile(calls, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(row => JSON.parse(row))
+  const invoked = async () => {
+    const base = path.join(registry.cliData, 'cli-state')
+    const workers = await fs.readdir(base).catch(() => [])
+    const logs = await Promise.all(workers.map(worker =>
+      fs.readFile(path.join(base, worker, 'invocations.jsonl'), 'utf8').catch(() => '')))
+    return logs.flatMap(log => log.split('\n').filter(Boolean).map(row => JSON.parse(row))).sort((a, b) => a.at - b.at)
+  }
   t.after(async () => {
     journal.close()
     await fs.rm(dir, { recursive: true, force: true })
@@ -60,10 +65,28 @@ export async function fixture (t, approve = () => true, policy = {}) {
       'const args = process.argv.slice(2)',
       'const cwd = process.cwd()',
       "const id = 'binding-' + kind + '-' + require('node:path').basename(cwd)",
-      'fs.appendFileSync(' + JSON.stringify(calls) + ", JSON.stringify({ input, cwd, args, kind, pid: process.pid, files: fs.readdirSync('.'), env: Object.keys(process.env) }) + '\\n')",
+      "fs.appendFileSync(require('node:path').join(process.env.HOME, 'invocations.jsonl'), JSON.stringify({ at: Date.now(), input, cwd, args, kind, pid: process.pid, files: fs.readdirSync('.'), env: Object.keys(process.env) }) + '\\n')",
       "if (input.includes('IGNORE_TERM')) process.on('SIGTERM', () => {})",
       "if (input.includes('HOLD_OPEN')) { setInterval(() => {}, 500); return }",
       "if (input.includes('CLI_ERROR')) { console.error('stderr-is-private'); process.exit(1) }",
+      "if (input.includes('SIMULATE_STREAM')) {",
+      "  const send = event => console.log(JSON.stringify({session_id:id,...event}))",
+      "  const delta = value => send({type:'stream_event',event:{type:'content_block_delta',delta:value}})",
+      "  send({type:'system',subtype:'init',tools:[]})",
+      "  send({type:'system',subtype:'api_retry',attempt:2,error_status:429,retry_delay_ms:1200,error:'private-cause'})",
+      "  delta({type:'thinking_delta',thinking:'private-analysis'})",
+      "  for (let i=0;i<100;i++) delta({type:'text_delta',text:'private-output'})",
+      "  if (input.includes('FAIL_STREAM')) { send({type:'result',is_error:true,result:'private-error'}); return }",
+      "}",
+      "if (input.includes('SIMULATE_BUFFERED')) {",
+      "  const finish = require('node:path').join(process.env.HOME, 'finish-turn')",
+      "  const timer = setInterval(() => {",
+      "    if (!fs.existsSync(finish)) return",
+      "    clearInterval(timer)",
+      "    console.log(JSON.stringify({type:'result',session_id:id,result:'Long report complete.'}))",
+      "  }, 20)",
+      "  return",
+      "}",
       "if (input.includes('SIMULATE_MISSING_EVIDENCE')) { console.log(JSON.stringify({type:'result',session_id:id,result:'MATERIALS EMPTY'})); return }",
       "if (input.includes('SIMULATE_ACK_ONLY')) { console.log(JSON.stringify({type:'result',session_id:id,result:'WB_PART_RECEIVED'})); return }",
       "if (input.includes('SIMULATE_STEP_LIMIT')) { console.log(JSON.stringify({type:'text',part:{sessionID:id,text:'\" \"CRITICAL - MAXIMUM STEPS REACHED\\nThe maximum number of steps allowed for this task has been reached.'}})); return }",

@@ -7,6 +7,13 @@ export function workspacePathKey (path: string): string {
   return trimmed.replace(/\/+$/, '') || (trimmed ? '/' : '')
 }
 
+/** Compare directory boundaries, so /work and /work-data can have different grants. */
+export function workspaceFoldersOverlap (left: string, right: string): boolean {
+  const a = workspacePathKey(left)
+  const b = workspacePathKey(right)
+  return a === b || a.startsWith(b + '/') || b.startsWith(a + '/') || a === '/' || b === '/'
+}
+
 /** Preserve selection order and never turn a relative path into a workspace root. */
 export function normalizeAdditionalRoots (rootPath: string, roots: unknown): string[] {
   if (!rootPath.trim() || !Array.isArray(roots)) return []

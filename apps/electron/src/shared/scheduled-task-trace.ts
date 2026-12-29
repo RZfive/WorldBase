@@ -5,6 +5,14 @@ export type TaskToolDetails = Omit<ToolRunDetails, 'previewId'> & {
   filePath?: string
 }
 
+const taskToolFailures = [
+  'unsupportedQuery', 'notFound', 'denied', 'outsideWorkspace', 'protectedPath', 'workspaceChanged', 'unknownTool'
+] as const
+
+export function taskToolFailureCode (value: unknown) {
+  return taskToolFailures.find(code => code === value)
+}
+
 export interface ScheduledTaskProgressEntry {
   at: string
   stage: string
@@ -12,6 +20,7 @@ export interface ScheduledTaskProgressEntry {
   kind?: 'progress' | 'thinking' | 'tool_start' | 'tool_end' | 'todo' | 'file' | 'web'
   toolName?: string
   toolFailed?: boolean
+  failureCode?: typeof taskToolFailures[number]
   tool?: TaskToolDetails
 }
 

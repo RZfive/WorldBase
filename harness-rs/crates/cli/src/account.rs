@@ -321,14 +321,23 @@ async fn open_browser(url: &str) -> bool {
     {
         return false;
     }
+    // Opening the fixed login origin is an explicit host action. Resolve
+    // the OS handler independently of the current project and its PATH.
     let mut command = if cfg!(target_os = "macos") {
-        tokio::process::Command::new("open")
+        tokio::process::Command::new("/usr/bin/open")
     } else if cfg!(windows) {
-        let mut cmd = tokio::process::Command::new("rundll32.exe");
+        let Some(system) = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+        else {
+            return false;
+        };
+        let mut cmd = tokio::process::Command::new(system.join("System32/rundll32.exe"));
+        cmd.current_dir(system.join("System32"));
         cmd.arg("url.dll,FileProtocolHandler");
         cmd
     } else {
-        tokio::process::Command::new("xdg-open")
+        tokio::process::Command::new("/usr/bin/xdg-open")
     };
     let status = command
         .arg(url)

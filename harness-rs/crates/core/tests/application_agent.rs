@@ -411,6 +411,52 @@ async fn application_agent_search_tools_survives_agent_allow_and_deny_lists() {
 }
 
 #[tokio::test]
+async fn coding_scene_refresh_preserves_finish_task_without_widening_the_allowlist() {
+    // Exercise the same catalog refresh as a first coding_verify call without
+    // depending on an installed project toolchain or running a command.
+    let ctx = setup(vec![
+        assistant_with_tool("select_work_mode", json!({"mode": "coding"})),
+        assistant_with_tool(
+            "finish_task",
+            json!({"status": "completed", "task_summary": "Selected coding mode."}),
+        ),
+    ]);
+    let run = start_chat(
+        ctx.hub.clone(),
+        ctx.conversation_id.clone(),
+        "Select coding mode and stop.".into(),
+        Vec::new(),
+        Capabilities::desktop(),
+        false,
+        None,
+        None,
+        None,
+        ChatRunContext {
+            allowed_tool_names: vec!["select_work_mode".into()],
+            ..Default::default()
+        },
+    )
+    .expect("start chat");
+    wait_for_run_end(&ctx.hub, &run.stream_id).await;
+
+    let requests = ctx.provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[0].system != requests[1].system,
+        "scene did not change"
+    );
+    for (turn, request) in requests.into_iter().enumerate() {
+        let mut names = request.tool_names;
+        names.sort();
+        assert_eq!(
+            names,
+            ["finish_task", "search_tools", "select_work_mode"],
+            "unexpected provider tools in turn {turn}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn application_agent_search_activates_skill_instructions_into_the_dynamic_suffix() {
     let ctx = setup_with_skill(
         vec![
@@ -1299,8 +1345,8 @@ async fn lightapp_writes_follow_live_chat_approval_and_explicit_restrictions() {
                 .set_setting("permissionRules", &json!([{"tool":tool,"decision":"ask"}]))
                 .unwrap();
         }
-        let must_ask = mode != "auto" || restriction.ends_with("_ask");
-        let deleted = mode != "review" && matches!(restriction, "direct" | "searched");
+        let must_ask = mode != "auto";
+        let deleted = mode != "review" && !matches!(restriction, "grant_deny" | "tool_deny");
         let mut turns = vec![];
         if restriction == "searched" {
             turns.push(assistant_with_tool(
@@ -1430,4 +1476,621 @@ async fn lightapp_created_in_run_is_discoverable_before_the_next_user_message() 
     let apps = ctx.hub.store.list_lightapps().unwrap();
     assert_eq!(apps.len(), 1);
     assert_eq!(apps[0].format, "headless");
+}
+
+/// The saved task is the only source of access. Drive both dispatch paths
+/// with the same deterministic model and capture actual execution receipts.
+async fn scheduled_tool(
+    task: &str,
+    selected: &[&std::path::Path],
+    permission: Option<&str>,
+    tool: &str,
+    input: Value,
+    manual: bool,
+) -> (bool, String) {
+    use worldbase_protocol::event::EventKind;
+    let ctx = setup(vec![
+        assistant_with_tool(tool, input),
+        assistant_with_tool(
+            "finish_task",
+            json!({"status":"completed", "task_summary":"done"}),
+        ),
+        assistant_text("done"),
+    ]);
+    let hub = &ctx.hub;
+    if let Some(policy) = permission {
+        hub.store
+            .set_setting("permissions", &json!({(tool):policy}))
+            .unwrap();
+    }
+    let mut entry = hub.scheduler.create("report", "0 18 * * *", task).unwrap();
+    entry.read_only_workspace_roots = selected.iter().map(|p| p.display().to_string()).collect();
+    if manual {
+        entry.tool_policy = worldbase_protocol::types::ScheduleToolPolicy::AutoApprove;
+    }
+    let mut events = hub.event_tx.subscribe();
+    if manual {
+        worldbase_core::agent::start_scheduled_task(hub.clone(), &entry)
+            .await
+            .unwrap();
+    } else {
+        let context = hub.scheduled_task_context(&entry);
+        assert!(context.workspace_root.is_none() && context.additional_workspace_roots.is_empty());
+        // The scheduler returns an error for blocked outcomes. In that case
+        // we still want the tool receipt and the report.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(20),
+            run_scheduled_task_with_context(
+                hub.clone(),
+                &entry.id,
+                &entry.name,
+                task,
+                None,
+                None,
+                context,
+            ),
+        )
+        .await
+        .expect("scheduled operation waited for a user");
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let mut result = None;
+        loop {
+            match events.recv().await.unwrap().kind {
+                EventKind::ToolResult {
+                    name,
+                    content,
+                    is_error,
+                    ..
+                } if name == tool => {
+                    result = Some((is_error, content));
+                }
+                EventKind::HostRequest {
+                    request_id,
+                    request_kind,
+                    payload,
+                } => {
+                    hub.host_respond(&request_id, json!({}));
+                    if request_kind == "scheduler.report" {
+                        assert_eq!(
+                            payload["trigger"],
+                            if manual { "manual" } else { "schedule" }
+                        );
+                        return result.expect("missing tool receipt");
+                    }
+                }
+                EventKind::PermissionRequest { .. } => panic!("unattended task prompted"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn scheduled_read_only_folders_never_become_write_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let one = base.join("one");
+    let two = base.join("two");
+    std::fs::create_dir(&one).unwrap();
+    std::fs::create_dir(&two).unwrap();
+    let file = two.join("readme.txt");
+    std::fs::write(&file, "allowed-data").unwrap();
+    std::fs::write(two.join(".env"), "private").unwrap();
+    std::fs::write(base.join("sibling"), "unrelated").unwrap();
+    let saved = [one.as_path(), two.as_path()];
+    let read = json!({"file_path":file});
+    let (failed, output) =
+        scheduled_tool("read", &saved, None, "local_read_file", read.clone(), false).await;
+    assert!(!failed && output.contains("allowed-data"), "{output}");
+    let (failed, output) =
+        scheduled_tool("list", &saved, None, "list_dir", json!({"path":two}), true).await;
+    assert!(!failed && output.contains("readme.txt"), "{output}");
+    for (tool, args) in [
+        (
+            "local_write_file",
+            json!({"file_path":file,"content":"bad"}),
+        ),
+        (
+            "run_shell_command",
+            json!({"cwd":two,"command":"echo bad > readme.txt"}),
+        ),
+        ("local_read_file", json!({"file_path":base.join("sibling")})),
+        ("local_read_file", json!({"file_path":two.join(".env")})),
+        ("read_file", json!({"path":one.join("../sibling")})),
+    ] {
+        let (failed, output) = scheduled_tool("report", &saved, None, tool, args, true).await;
+        assert!(failed, "{tool}: {output}");
+    }
+    #[cfg(unix)]
+    {
+        let link = two.join("link");
+        std::os::unix::fs::symlink(base.join("sibling"), &link).unwrap();
+        let (failed, output) = scheduled_tool(
+            "read",
+            &saved,
+            None,
+            "local_read_file",
+            json!({"file_path":link}),
+            true,
+        )
+        .await;
+        assert!(failed && !output.contains("unrelated"), "{output}");
+    }
+    for rule in ["ask", "deny"] {
+        let (failed, output) = scheduled_tool(
+            "read",
+            &saved,
+            Some(rule),
+            "local_read_file",
+            read.clone(),
+            true,
+        )
+        .await;
+        assert!(failed && output.contains("权限被拒绝"), "{output}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "allowed-data");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn scheduled_read_only_git_report_across_workspaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("report-token");
+    std::fs::create_dir(&root).unwrap();
+    for args in [
+        vec!["init", "-q", "--template="],
+        vec!["commit", "--allow-empty", "-qm", "weekly-check"],
+    ] {
+        let status = std::process::Command::new("/usr/bin/git")
+            .current_dir(&root)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=reporter",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let task = format!("读取仓库`{}`的提交记录，生成日报", root.display());
+    let args = json!({"cwd":root, "command":r#"git log --since="yesterday 18:00" --author=reporter --pretty=format:"%h|%an|%ad|%s" --numstat --all"#});
+    let plain = format!("工作周报，仓库路径：{}，查询 git log", root.display());
+    let inline = format!(
+        r#"用 git log生成日报，示例 `cd "{}" && git log`"#,
+        root.display()
+    );
+    for (prompt, manual) in [(&task, false), (&plain, true), (&inline, false)] {
+        let (failed, output) =
+            scheduled_tool(prompt, &[], None, "run_shell_command", args.clone(), manual).await;
+        assert!(
+            !failed && output.contains("weekly-check") && output.contains("readOnlySandbox"),
+            "{output}"
+        );
+    }
+    let (failed, output) = scheduled_tool(
+        &task,
+        &[],
+        Some("deny"),
+        "run_shell_command",
+        json!({"cwd":root, "command":"ls"}),
+        false,
+    )
+    .await;
+    assert!(failed && output.contains("权限被拒绝"), "{output}");
+    let offline = root.join("not-mounted");
+    for (prompt, folders) in [
+        ("git log", vec![]),
+        (&task, vec![offline.as_path()]),
+        (&task, vec![dir.path()]),
+    ] {
+        let (failed, output) = scheduled_tool(
+            prompt,
+            &folders,
+            None,
+            "run_shell_command",
+            args.clone(),
+            false,
+        )
+        .await;
+        assert!(failed && !output.contains("weekly-check"), "{output}");
+    }
+    for rule in ["ask", "deny"] {
+        let (failed, output) = scheduled_tool(
+            &task,
+            &[],
+            Some(rule),
+            "run_shell_command",
+            args.clone(),
+            true,
+        )
+        .await;
+        assert!(failed && output.contains("权限被拒绝"), "{output}");
+    }
+    for (tool, input) in [
+        (
+            "local_read_file",
+            json!({"file_path":root.join(".git/HEAD")}),
+        ),
+        ("run_shell_command", json!({"cwd":root,"command":"ls"})),
+        (
+            "run_shell_command",
+            json!({"cwd":root,"command":"git log --since=yesterday && echo bad > out"}),
+        ),
+    ] {
+        let (failed, output) = scheduled_tool(&task, &[], None, tool, input, true).await;
+        assert!(failed, "{output}");
+    }
+    assert!(!root.join("out").exists());
+}
+
+/// One provider turn per step so a later tool call can only rely on grants
+/// acquired by an earlier, completed call in this particular scheduled run.
+async fn scheduled_steps(
+    task: &str,
+    selected: &[&std::path::Path],
+    workspace: Option<&std::path::Path>,
+    auto: bool,
+    steps: &[(&str, Value)],
+) -> Vec<(bool, String)> {
+    use worldbase_protocol::event::EventKind;
+    let mut turns: Vec<_> = steps
+        .iter()
+        .enumerate()
+        .map(|(index, (name, input))| LlmMessage {
+            role: LlmRole::Assistant,
+            content: vec![tool_call(&format!("step-{index}"), name, input.clone())],
+        })
+        .collect();
+    turns.push(assistant_with_tool(
+        "finish_task",
+        json!({"status":"completed", "task_summary":"done"}),
+    ));
+    turns.push(assistant_text("done"));
+    let ctx = setup(turns);
+    let hub = &ctx.hub;
+    let mut entry = hub.scheduler.create("report", "0 18 * * *", task).unwrap();
+    entry.read_only_workspace_roots = selected.iter().map(|p| p.display().to_string()).collect();
+    entry.workspace_root = workspace.map(|p| p.display().to_string());
+    if auto {
+        entry.tool_policy = worldbase_protocol::types::ScheduleToolPolicy::AutoApprove;
+    }
+    let mut events = hub.event_tx.subscribe();
+    let run = run_scheduled_task_with_context(
+        hub.clone(),
+        &entry.id,
+        &entry.name,
+        task,
+        None,
+        None,
+        hub.scheduled_task_context(&entry),
+    );
+    let collect = async {
+        let mut results = Vec::new();
+        loop {
+            match events.recv().await.unwrap().kind {
+                EventKind::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                    ..
+                } if call_id.starts_with("step-") => {
+                    assert_eq!(call_id, format!("step-{}", results.len()));
+                    results.push((is_error, content));
+                }
+                EventKind::HostRequest {
+                    request_id,
+                    request_kind,
+                    payload,
+                } => {
+                    hub.host_respond(&request_id, json!({}));
+                    if request_kind == "scheduler.report" {
+                        assert_eq!(payload["trigger"], "schedule");
+                        assert_eq!(results.len(), steps.len(), "{results:?} {payload}");
+                        return results;
+                    }
+                }
+                EventKind::PermissionRequest { .. } => panic!("unattended task prompted"),
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (outcome, results) = tokio::join!(run, collect);
+        if results.iter().all(|(failed, _)| !failed) {
+            outcome.expect("scheduled run failed with no failed tools");
+        }
+        results
+    })
+    .await
+    .expect("unattended task waited for a user")
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn scheduled_read_only_git_daily_and_weekly_reports_bind_patches_to_verified_log_ids() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let repo = base.join("daily report-token");
+    let other = base.join("weekly mirror");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str], when: u64| {
+        let result = std::process::Command::new("/usr/bin/git")
+            .current_dir(&repo)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &base)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_DATE", format!("@{when} +0000"))
+            .env("GIT_COMMITTER_DATE", format!("@{when} +0000"))
+            .args([
+                "-c",
+                "user.name=reporter",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap().trim().to_string()
+    };
+    let recent = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 120;
+    git(&["init", "-q", "--template="], recent);
+    std::fs::write(repo.join("archive.txt"), "historic-only\n").unwrap();
+    git(&["add", "archive.txt"], recent);
+    git(&["commit", "-qm", "expired"], recent - 30 * 86_400);
+    let old = git(&["rev-parse", "HEAD"], recent);
+    std::fs::write(repo.join("src.txt"), "fresh-patch\n").unwrap();
+    git(&["add", "src.txt"], recent);
+    // Even a full ID on its own line in a commit message cannot grant access.
+    git(&["commit", "-qm", "daily-change", "-m", &old], recent);
+    let head = git(&["rev-parse", "HEAD"], recent);
+    let short = &head[..8];
+    let day = git(
+        &["show", "-s", "--format=%ad", "--date=format:%m-%d", "HEAD"],
+        recent,
+    );
+    // Both repositories contain the exact same commits. A failed cross-repo
+    // check must be caused by authorization, not a missing Git object.
+    git(
+        &[
+            "clone",
+            "-q",
+            "--no-hardlinks",
+            "--template=",
+            ".",
+            other.to_str().unwrap(),
+        ],
+        recent,
+    );
+    std::fs::write(repo.join("src.txt"), "local-draft\n").unwrap();
+
+    let task = format!(
+        "从仓库`{}`和`{}`的提交生成日报与周报。用 git log 查询时间窗口，git status --short 检查状态，git show 核实每条提交的补丁和统计。",
+        repo.display(), other.display()
+    );
+    let shell = "run_shell_command";
+    let at = |cwd: &std::path::Path, command: &str| (shell, json!({"cwd":cwd, "command":command}));
+    let daily = format!(
+        r#"git -C "{}" log --since="yesterday 18:00" --until="now" --pretty=format:"%h|%an|%s|%b" --stat"#,
+        repo.display()
+    );
+    let weekly = r#"git log --all --since="7 days ago" --author='reporter' --no-merges --pretty=format:'%h|%ad|%s' --date=format:'%m-%d'"#;
+    let steps = [
+        (shell, json!({"command":daily})),
+        at(&repo, "git status --short"),
+        at(&repo, &format!("git show {short}")),
+        at(&repo, weekly),
+        (
+            shell,
+            json!({"command":format!("git -C '{}' show {short} --stat", repo.display())}),
+        ),
+        at(&repo, &format!("git show {old}")),
+        at(&other, &format!("git show {short}")),
+    ];
+    let results = scheduled_steps(&task, &[], None, false, &steps).await;
+    for (index, expected) in [
+        "|reporter|daily-change|",
+        "M src.txt",
+        "+fresh-patch",
+        &format!("|{day}|daily-change"),
+        "1 file changed",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (failed, output) = &results[index];
+        assert!(
+            !failed && output.contains(*expected) && output.contains("readOnlySandbox"),
+            "step {index}: {output}"
+        );
+    }
+    assert!(results[0].1.contains(&old), "{}", results[0].1);
+    for (failed, output) in &results[5..] {
+        assert!(
+            *failed && !output.contains("historic-only") && !output.contains("fresh-patch"),
+            "{output}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(repo.join("src.txt")).unwrap(),
+        "local-draft\n"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn scheduled_multi_folder_data_analysis_and_project_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let input = base.join("data source");
+    let work = base.join("report output");
+    std::fs::create_dir(&input).unwrap();
+    std::fs::create_dir(&work).unwrap();
+    let csv = input.join("daily.csv");
+    std::fs::write(&csv, "name,n\npear,6\norange,8\n").unwrap();
+    std::fs::write(input.join(".env"), "secret-pear").unwrap();
+    std::fs::write(
+        work.join("check.py"),
+        "from pathlib import Path\nPath('verified.txt').write_text('passed')\nprint('ok-project')",
+    )
+    .unwrap();
+    let steps = [
+        (
+            "glob_workspace",
+            json!({"dir_path":input,"pattern":"*.csv"}),
+        ),
+        (
+            "grep_workspace",
+            json!({"dir_path":input,"pattern":"pear","is_regexp":false}),
+        ),
+        ("read_workspace_file", json!({"file_path":csv})),
+        (
+            "run_shell_command",
+            json!({"cwd":input, "command":"awk -F, 'NR>1 {print $1}' daily.csv | sort"}),
+        ),
+        (
+            "run_shell_command",
+            json!({"cwd":input, "command":r#"python3 -c "import csv; print('sum',sum(int(r['n']) for r in csv.DictReader(open('daily.csv'))))""#}),
+        ),
+        (
+            "write_workspace_file",
+            json!({"file_path":"report.md","content":"daily totals","create_only":true}),
+        ),
+        ("run_shell_command", json!({"command":"python3 check.py"})),
+        (
+            "write_workspace_file",
+            json!({"file_path":csv,"content":"changed"}),
+        ),
+        (
+            "run_shell_command",
+            json!({"cwd":input,"command":r#"python3 -c "open('should-not-exist','w').write('x')""#}),
+        ),
+    ];
+    let results = scheduled_steps(
+        "核对数据，向工作文件夹写入报告并运行校验脚本。",
+        &[&input],
+        Some(&work),
+        true,
+        &steps,
+    )
+    .await;
+    for (i, expected) in [
+        "daily.csv",
+        "pear",
+        "orange",
+        "orange",
+        "sum 14",
+        "verified",
+        "ok-project",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (failed, output) = &results[i];
+        assert!(
+            !failed && output.contains(expected) && !output.contains("secret-pear"),
+            "step {i}: {output}"
+        );
+    }
+    assert!(results[3].1.contains("readOnlySandbox") && results[4].1.contains("readOnlySandbox"));
+    assert!(results[7].0, "{:?}", results[7]);
+    assert!(
+        results[8].0 || results[8].1.contains("\"status\":\"failed\""),
+        "{:?}",
+        results[8]
+    );
+    assert!(!input.join("should-not-exist").exists());
+    assert!(std::fs::read_to_string(csv).unwrap().starts_with("name,n"));
+    assert_eq!(
+        std::fs::read_to_string(work.join("report.md")).unwrap(),
+        "daily totals"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("verified.txt")).unwrap(),
+        "passed"
+    );
+}
+
+#[tokio::test]
+async fn scheduled_read_only_tool_catalog_includes_native_search_without_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join("data.txt"), "invoice-ID-2368").unwrap();
+    let steps = [
+        ("list_workspace_files", json!({"dir_path":root})),
+        (
+            "grep_workspace",
+            json!({"dir_path":root,"pattern":"invoice-ID"}),
+        ),
+        ("read_workspace_file", json!({"file_path":"data.txt"})),
+        (
+            "write_workspace_file",
+            json!({"file_path":"blocked","content":"no"}),
+        ),
+    ];
+    let results = scheduled_steps("检索文件夹中的发票", &[&root], None, false, &steps).await;
+    for (i, expected) in ["data.txt", "invoice-ID-2368", "invoice-ID-2368"]
+        .iter()
+        .enumerate()
+    {
+        assert!(
+            !results[i].0 && results[i].1.contains(expected),
+            "{:?}",
+            results[i]
+        );
+    }
+    assert!(results[3].0);
+    assert!(!root.join("blocked").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn scheduled_unbound_calculation_uses_private_per_run_scratch() {
+    let steps = [
+        (
+            "run_shell_command",
+            json!({"command":"python3 -c \"print(17*23)\""}),
+        ),
+        (
+            "write_workspace_file",
+            json!({"file_path":"intermediate.txt", "content":"computed"}),
+        ),
+        (
+            "read_workspace_file",
+            json!({"file_path":"intermediate.txt"}),
+        ),
+    ];
+    let results = scheduled_steps("calculate", &[], None, true, &steps).await;
+    assert!(!results[0].0 && results[0].1.contains("391"), "{results:?}");
+    assert!(
+        !results[1].0 && results[2].1.contains("computed"),
+        "{results:?}"
+    );
+    let result: Value = serde_json::from_str(&results[0].1).unwrap();
+    let root = std::path::Path::new(result["cwd"].as_str().unwrap());
+    assert!(root
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("wb-schedule-"));
+    assert!(!root.exists(), "private scratch survived completion");
 }

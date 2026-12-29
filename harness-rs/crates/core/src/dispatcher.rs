@@ -96,7 +96,10 @@ impl ConnectionContext {
 
     fn desktop_allowed(&self) -> bool {
         let capabilities = self.effective_capabilities();
-        !capabilities.excluded("subprocess") && !capabilities.excluded("port_binding")
+        !capabilities.platform.starts_with("mobile")
+            && capabilities.has("subprocess")
+            && !capabilities.excluded("subprocess")
+            && !capabilities.excluded("port_binding")
     }
 }
 
@@ -228,7 +231,7 @@ pub async fn dispatch(
         MCP_LIST => Ok(
             json!({ "servers": hub.mcp.server_names().await, "tools": hub.mcp.list_tools().await }),
         ),
-        MCP_CALL => mcp_call(hub, params).await,
+        MCP_CALL => mcp_call(hub, ctx, params).await,
         MCP_RELOAD => mcp_reload(hub, ctx, params).await,
         MCP_STATUS => Ok(serde_json::to_value(hub.mcp.state_snapshot().await).unwrap()),
         MCP_LOOKUP_SKILL => mcp_lookup_skill(hub, params).await,
@@ -819,23 +822,23 @@ fn conv_sync(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     // retry this bridge call or switch settings repeatedly, so only append a
     // missing host suffix; never duplicate or erase Rust tool history. Rust
     // may have extra empty tool-result rows not represented in Electron JSON.
-    let prefix = hub
-        .store
-        .with_message_history(&sync.id, |rows| {
-            let mut host_index = 0;
-            for row in rows {
-                let stored = row?;
-                if sync.messages.get(host_index).is_some_and(|host| {
-                    stored.role == host.role && stored.content == host.content
-                }) {
-                    host_index += 1;
-                } else if !stored.content.is_empty() || stored.tool_results.is_empty() {
-                    return Ok(None);
+    let prefix =
+        hub.store
+            .with_message_history(&sync.id, |rows| {
+                let mut host_index = 0;
+                for row in rows {
+                    let stored = row?;
+                    if sync.messages.get(host_index).is_some_and(|host| {
+                        stored.role == host.role && stored.content == host.content
+                    }) {
+                        host_index += 1;
+                    } else if !stored.content.is_empty() || stored.tool_results.is_empty() {
+                        return Ok(None);
+                    }
                 }
-            }
-            Ok(Some(host_index))
-        })
-        .map_err(internal)?;
+                Ok(Some(host_index))
+            })
+            .map_err(internal)?;
     let Some(host_index) = prefix else {
         return Ok(json!({
             "id": sync.id,
@@ -909,7 +912,9 @@ fn merge_provider_parts(
                 // canonical provider order, restoring a legacy text-only slot.
                 message.parts = previous.parts;
                 if message.parts.iter().all(is_provider_part) && !previous.content.is_empty() {
-                    message.parts.push(ChatContentPart::Text { text: previous.content });
+                    message.parts.push(ChatContentPart::Text {
+                        text: previous.content,
+                    });
                 }
             }
         }
@@ -934,11 +939,15 @@ enum VisiblePart<'a> {
 }
 
 fn visible_parts(message: &ChatMessage) -> impl Iterator<Item = VisiblePart<'_>> {
-    let mut parts = message.parts.iter().filter_map(|part| match part {
-        ChatContentPart::Text { text } => Some(VisiblePart::Text(text)),
-        ChatContentPart::ImageUrl { image_url } => Some(VisiblePart::Image(&image_url.url)),
-        _ => None,
-    }).peekable();
+    let mut parts = message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            ChatContentPart::Text { text } => Some(VisiblePart::Text(text)),
+            ChatContentPart::ImageUrl { image_url } => Some(VisiblePart::Image(&image_url.url)),
+            _ => None,
+        })
+        .peekable();
     // Legacy snapshots can store visible text solely in content.
     let fallback = (parts.peek().is_none() && !message.content.is_empty())
         .then_some(VisiblePart::Text(message.content.as_str()));
@@ -2452,6 +2461,9 @@ fn schedule_create(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> 
         &["selectedMcpServerIds", "selected_mcp_server_ids"],
         "selectedMcpServerIds",
     )?;
+    // Validate the selection before creating a persistent schedule. Model-created
+    // tasks use ScheduledTaskRequest directly and cannot add folder grants.
+    let (workspace_root, read_only_workspace_roots) = schedule_folders(&params, None)?;
     let retry_policy = parse_retry_policy(&params)?;
     let created_by = optional_string_value(&params, &["createdBy", "created_by"])?
         .unwrap_or("manual")
@@ -2459,7 +2471,7 @@ fn schedule_create(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> 
         .to_string();
     let structured = schedule_value_from_params(&params)?;
 
-    let entry = if let Some(schedule_value) = structured {
+    let mut entry = if let Some(schedule_value) = structured {
         validate_schedule_value(&schedule_value)?;
         let schedule_kind = required_string_param(&schedule_value, &["kind"], "schedule.kind")?;
         if schedule_kind == "cron" {
@@ -2482,8 +2494,7 @@ fn schedule_create(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> 
             entry.selected_mcp_server_ids = selected_mcp_server_ids;
             entry.retry_policy = retry_policy;
             entry.created_by = created_by;
-            apply_schedule_migration_fields(&mut entry, &params);
-            hub.scheduler.update(entry).map_err(internal)?
+            entry
         } else {
             let schedule: ScheduledTaskSchedule = serde_json::from_value(schedule_value)
                 .map_err(|error| params_err(format!("invalid schedule: {error}")))?;
@@ -2498,7 +2509,7 @@ fn schedule_create(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> 
                 retry_policy,
                 created_by: created_by.clone(),
             };
-            let mut entry = match &requested_id {
+            match &requested_id {
                 Some(id) => hub
                     .scheduler
                     .create_task_with_id(id, request)
@@ -2507,9 +2518,7 @@ fn schedule_create(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> 
                     .scheduler
                     .create_task(request)
                     .map_err(|error| params_err(format!("invalid schedule: {error}")))?,
-            };
-            apply_schedule_migration_fields(&mut entry, &params);
-            hub.scheduler.update(entry).map_err(internal)?
+            }
         }
     } else {
         let cron = required_string_param(&params, &["cron"], "cron")?;
@@ -2526,11 +2535,71 @@ fn schedule_create(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> 
         entry.tool_policy = parse_tool_policy(&params)?;
         entry.retry_policy = retry_policy;
         entry.created_by = created_by;
-        apply_schedule_migration_fields(&mut entry, &params);
-        hub.scheduler.update(entry).map_err(internal)?
+        entry
     };
+    entry.read_only_workspace_roots = read_only_workspace_roots;
+    entry.workspace_root = workspace_root;
+    apply_schedule_migration_fields(&mut entry, &params);
+    let entry = hub.scheduler.update(entry).map_err(internal)?;
     let task_view = worldbase_scheduler::electron_task_value(&entry);
     Ok(json!({ "entry": entry, "task": task_view }))
+}
+
+fn schedule_folders(
+    params: &Value,
+    previous: Option<&worldbase_protocol::types::ScheduleEntry>,
+) -> Result<(Option<String>, Vec<String>), ErrorObject> {
+    let read_only = schedule_read_roots(params)?.unwrap_or_else(|| {
+        previous
+            .map(|entry| entry.read_only_workspace_roots.clone())
+            .unwrap_or_default()
+    });
+    // Omission is a patch. Explicit null revokes the folder without requiring
+    // the old disk to be mounted.
+    let root = match params
+        .get("workspaceRoot")
+        .or_else(|| params.get("workspace_root"))
+    {
+        None => previous.and_then(|entry| entry.workspace_root.clone()),
+        Some(Value::Null) => None,
+        Some(Value::String(path)) => Some(path.clone()),
+        _ => return Err(params_err("workspaceRoot must be an absolute path or null")),
+    };
+    if let Some(path) = &root {
+        let unchanged = previous.is_some_and(|entry| {
+            entry.workspace_root == root && entry.read_only_workspace_roots == read_only
+        });
+        if !unchanged {
+            crate::agent::task_reads::validate_workspace_root(path, &read_only)
+                .map_err(|error| params_err(format!("invalid workspaceRoot: {error}")))?;
+        }
+    }
+    Ok((root, read_only))
+}
+
+fn schedule_read_roots(params: &Value) -> Result<Option<Vec<String>>, ErrorObject> {
+    const KEYS: &[&str] = &["readOnlyWorkspaceRoots", "read_only_workspace_roots"];
+    let Some(value) = KEYS.iter().find_map(|key| params.get(*key)) else {
+        return Ok(None);
+    };
+    // Trimming selected paths can silently grant a different local directory.
+    let mut roots = serde_json::from_value::<Vec<String>>(value.clone())
+        .map_err(|_| params_err("readOnlyWorkspaceRoots must be an array of strings"))?;
+    if roots.iter().any(|root| {
+        let path = Path::new(root);
+        !path.is_absolute()
+            || root.contains('\0')
+            || path
+                .components()
+                .any(|p| p == std::path::Component::ParentDir)
+    }) {
+        return Err(params_err(
+            "readOnlyWorkspaceRoots must contain absolute paths without ..",
+        ));
+    }
+    let mut seen = HashSet::new();
+    roots.retain(|root| seen.insert(PathBuf::from(root)));
+    Ok(Some(roots))
 }
 
 fn string_array_alias(
@@ -2718,6 +2787,8 @@ fn schedule_update(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> 
             "selectedMcpServerIds",
         )?;
     }
+    (entry.workspace_root, entry.read_only_workspace_roots) =
+        schedule_folders(&params, Some(&entry))?;
     if params.get("retryPolicy").is_some() || params.get("retry_policy").is_some() {
         entry.retry_policy = parse_retry_policy(&params)?;
     }
@@ -3124,7 +3195,10 @@ fn group_create(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
             return Err(params_err("room context has changed"));
         }
     }
-    if sessions.get(&session.id).is_some_and(|s| s.status == "running") {
+    if sessions
+        .get(&session.id)
+        .is_some_and(|s| s.status == "running")
+    {
         return Err(params_err("group session is already running"));
     }
     let conversation_id = group_conversation_id(&session.id);
@@ -4183,7 +4257,9 @@ fn group_message(
     let live = sessions
         .get_mut(&id)
         .ok_or_else(|| ErrorObject::invalid_params("group session not found"))?;
-    let reply_count = live.earlier_round_records.saturating_add(live.rounds.len() as u64);
+    let reply_count = live
+        .earlier_round_records
+        .saturating_add(live.rounds.len() as u64);
     let default_round = (reply_count / live.members.len().max(1) as u64).saturating_add(1);
     let round = optional_u64_param(&params, &["round"], default_round, "round")?;
     let round =
@@ -4511,7 +4587,11 @@ fn non_empty_string_alias<'a>(
     Ok(None)
 }
 
-async fn mcp_call(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+async fn mcp_call(
+    hub: &Arc<Hub>,
+    ctx: &ConnectionContext,
+    params: Value,
+) -> Result<Value, ErrorObject> {
     // Keep the protocol tolerant of the same camelCase/snake_case spellings
     // accepted by direct `tool.call` requests. Electron's generic MCP tool
     // uses `server`/`tool`/`arguments`, while older mobile callers used the
@@ -4528,12 +4608,31 @@ async fn mcp_call(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     if !args.is_object() {
         return Err(params_err("MCP arguments must be an object"));
     }
-    let result = hub
+    let pending = hub
         .mcp
-        .call_tool(server, tool, args)
+        .prepare_call(server, tool, args, ctx.desktop_allowed())
         .await
         .map_err(internal)?;
-    Ok(result)
+    if !crate::permissions::check_with_risk(
+        hub,
+        "mcp-call",
+        "ask",
+        "mcp_call",
+        &pending.permission_args(),
+        None,
+        ctx.effective_interactive(),
+        false,
+        None,
+        Some(worldbase_protocol::types::CapabilityRisk::ExternalEffect),
+    )
+    .await
+    {
+        return Err(ErrorObject::new(
+            worldbase_protocol::rpc::SERVER_ERROR,
+            "permission denied: mcp_call",
+        ));
+    }
+    hub.mcp.run_approved_call(pending).await.map_err(internal)
 }
 
 async fn mcp_reload(
@@ -4553,7 +4652,7 @@ async fn mcp_reload(
     };
     let mut configs: Vec<worldbase_mcp_client::McpServerConfig> =
         serde_json::from_value(raw_servers).map_err(|e| params_err(e.to_string()))?;
-    let is_mobile = ctx.effective_capabilities().platform.starts_with("mobile");
+    let is_mobile = !ctx.desktop_allowed();
     let mut ignored_unsupported = Vec::new();
     if is_mobile {
         configs.retain(|config| {
@@ -7423,6 +7522,9 @@ async fn exec_run(
     let cwd = optional_string_param_strict(&params, &["cwd"], "cwd")?;
     let timeout_secs = optional_u64_value(&params, &["timeout_secs"], "timeout_secs")?;
     let sandbox = optional_bool_param(&params, &["sandbox"], true, "sandbox")?;
+    if !sandbox {
+        return Err(params_err("sandbox cannot be disabled"));
+    }
     let req = worldbase_exec::ExecRequest {
         program: program.into(),
         args,
@@ -7437,7 +7539,7 @@ async fn exec_run(
         "ask",
         "execute_command",
         &params,
-        None,
+        Some(&hub.workspace),
         ctx.effective_interactive(),
         false,
         None,
@@ -7580,6 +7682,97 @@ mod tests {
     }
 
     #[test]
+    fn schedule_read_roots_round_trip_and_only_change_when_supplied() {
+        use serde_json::json;
+        let (temp, hub) = sync_test_hub();
+        let first = temp.path().join("work repo");
+        let second = temp.path().join("日报 ");
+        let roots = json!([first, second]);
+        let mut request = json!({
+            "id":"report", "title":"Report", "prompt":"Show recent commits",
+            "schedule":{"kind":"daily","timeOfDay":"09:00"},
+            "readOnlyWorkspaceRoots":["relative/path"]
+        });
+        assert!(super::schedule_create(&hub, request.clone()).is_err());
+        assert!(hub.scheduler.list().unwrap().is_empty());
+        request["readOnlyWorkspaceRoots"] = json!([first, second, first, second.join("")]);
+        let saved = super::schedule_create(&hub, request).unwrap();
+        assert_eq!(saved["entry"]["readOnlyWorkspaceRoots"], roots);
+        assert_eq!(saved["task"]["readOnlyWorkspaceRoots"], roots);
+        super::schedule_create(&hub, json!({"id":"report","enabled":false})).unwrap();
+        for invalid in [
+            json!(["."]),
+            json!([first.join("..")]),
+            json!([42]),
+            json!([""]),
+            json!(null),
+        ] {
+            assert!(super::schedule_update(
+                &hub,
+                json!({"id":"report","readOnlyWorkspaceRoots":invalid})
+            )
+            .is_err());
+        }
+        let listed = super::schedule_list(&hub).unwrap();
+        assert_eq!(listed["tasks"][0]["readOnlyWorkspaceRoots"], roots);
+        super::schedule_update(&hub, json!({"id":"report","read_only_workspace_roots":[]}))
+            .unwrap();
+        let listed = super::schedule_list(&hub).unwrap();
+        assert_eq!(listed["tasks"][0]["readOnlyWorkspaceRoots"], json!([]));
+    }
+
+    #[test]
+    fn schedule_workspace_grants_are_explicit_disjoint_and_revocable() {
+        use serde_json::json;
+        let (temp, hub) = sync_test_hub();
+        let work = temp.path().join("daily 输出");
+        let nested = work.join("nested");
+        let read = temp.path().join("sources");
+        let private = temp.path().join(".ssh");
+        for dir in [&nested, &read, &private] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut request = json!({
+            "id":"report", "title":"Report", "prompt":"Save a report",
+            "schedule":{"kind":"daily","timeOfDay":"09:00"},
+            "readOnlyWorkspaceRoots":[read]
+        });
+        for invalid in [
+            json!(true),
+            json!(""),
+            json!("relative"),
+            json!(read),
+            json!(temp.path()),
+            json!(private),
+            json!(work.join("missing")),
+        ] {
+            request["workspaceRoot"] = invalid;
+            assert!(super::schedule_create(&hub, request.clone()).is_err());
+            assert!(hub.scheduler.list().unwrap().is_empty());
+        }
+        request["workspaceRoot"] = json!(work);
+        let saved = super::schedule_create(&hub, request).unwrap();
+        assert_eq!(saved["entry"]["workspaceRoot"], json!(work));
+        assert_eq!(saved["task"]["workspaceRoot"], json!(work));
+        super::schedule_update(&hub, json!({"id":"report","enabled":false})).unwrap();
+        for overlapping in [&nested, &work] {
+            assert!(super::schedule_update(
+                &hub,
+                json!({"id":"report","readOnlyWorkspaceRoots":[overlapping]})
+            )
+            .is_err());
+        }
+        let listed = super::schedule_list(&hub).unwrap();
+        assert_eq!(listed["tasks"][0]["workspaceRoot"], json!(work));
+        assert_eq!(listed["tasks"][0]["readOnlyWorkspaceRoots"], json!([read]));
+        std::fs::remove_dir_all(work).unwrap();
+        super::schedule_create(&hub, json!({"id":"report","workspace_root":null})).unwrap();
+        let listed = super::schedule_list(&hub).unwrap();
+        assert_eq!(listed["tasks"][0]["workspaceRoot"], json!(null));
+        assert_eq!(listed["tasks"][0]["readOnlyWorkspaceRoots"], json!([read]));
+    }
+
+    #[test]
     fn scheduled_task_context_carries_tool_policy_grant() {
         let workspace = std::env::temp_dir().join(format!(
             "worldbase-sched-ctx-{}",
@@ -7601,6 +7794,8 @@ mod tests {
             schedule: None,
             selected_skill_ids: Vec::new(),
             selected_mcp_server_ids: Vec::new(),
+            read_only_workspace_roots: Vec::new(),
+            workspace_root: None,
             tool_policy: worldbase_protocol::types::ScheduleToolPolicy::Standard,
             retry_policy: Default::default(),
             retry_scheduled_at: None,
@@ -7730,29 +7925,46 @@ mod tests {
                 {"type": "text", "text": "early"}
             ]
         })];
-        messages.extend((0..10_000).map(|n| serde_json::json!({
-            "role": "user", "content": n.to_string()
-        })));
-        super::conv_sync(&hub, serde_json::json!({
-            "id": id, "authoritative": true, "messages": messages
-        })).unwrap();
+        messages.extend((0..10_000).map(|n| {
+            serde_json::json!({
+                "role": "user", "content": n.to_string()
+            })
+        }));
+        super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": id, "authoritative": true, "messages": messages
+            }),
+        )
+        .unwrap();
         let tail_id = hub.store.list_messages(id, 1).unwrap()[0].id;
 
         messages[0] = serde_json::json!({"role": "assistant", "content": "early"});
-        let replay = super::conv_sync(&hub, serde_json::json!({
-            "id": id, "authoritative": true, "messages": messages
-        })).unwrap();
+        let replay = super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": id, "authoritative": true, "messages": messages
+            }),
+        )
+        .unwrap();
         assert_eq!(replay["messageCount"], 10_001);
         assert_eq!(hub.store.list_messages(id, 1).unwrap()[0].id, tail_id);
-        let first = hub.store.with_message_history(id, |rows| rows.next().unwrap()).unwrap();
+        let first = hub
+            .store
+            .with_message_history(id, |rows| rows.next().unwrap())
+            .unwrap();
         assert!(matches!(
             &first.parts[0],
             ChatContentPart::Thinking { signature, .. } if signature == "early-signature"
         ));
         messages.push(serde_json::json!({"role": "user", "content": "last"}));
-        let suffix = super::conv_sync(&hub, serde_json::json!({
-            "id": id, "messages": messages
-        })).unwrap();
+        let suffix = super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": id, "messages": messages
+            }),
+        )
+        .unwrap();
         assert_eq!(suffix["messageCount"], 10_002);
         assert_eq!(hub.store.list_messages(id, 1).unwrap()[0].content, "last");
     }
@@ -8098,6 +8310,7 @@ mod tests {
                     name: "read_file".into(),
                     content: "contents".into(),
                     is_error: false,
+                    duration_ms: None,
                 }],
                 created_at: None,
             },
@@ -8238,7 +8451,9 @@ mod tests {
                 id: 0,
                 role: message.role,
                 content: message.content.clone(),
-                parts: vec![ChatContentPart::Text { text: message.content.clone() }],
+                parts: vec![ChatContentPart::Text {
+                    text: message.content.clone(),
+                }],
                 tool_calls: vec![],
                 tool_results: vec![],
                 created_at: None,
@@ -8346,6 +8561,7 @@ mod tests {
                     name: "read_file".into(),
                     content: "old result".into(),
                     is_error: false,
+                    duration_ms: None,
                 }],
                 created_at: None,
             },

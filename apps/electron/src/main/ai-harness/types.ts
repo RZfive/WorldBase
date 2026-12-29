@@ -84,6 +84,8 @@ export interface AIRequestOptions {
   targetProjectId?: string | null
   workspaceRoot?: string | null
   additionalWorkspaceRoots?: string[]
+  /** User-approved Bot folders for fixed, read-only queries only. */
+  readOnlyWorkspaceRoots?: string[]
   /** Exact local documents selected in this chat, never their parent folders. */
   documentPaths?: string[]
   /** Enable the Rust coding verification gate for this run. */

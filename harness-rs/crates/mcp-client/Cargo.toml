@@ -14,6 +14,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 sha2 = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+worldbase-exec = { path = "../exec" }
 worldbase-protocol = { path = "../protocol" }

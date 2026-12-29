@@ -602,6 +602,80 @@ async fn diagnostics_timeout_returns_error_and_reader_remains_usable() {
 }
 
 #[tokio::test]
+async fn spawn_rejects_a_non_workspace_uri_before_launching_the_server() {
+    let mut server = config();
+    server.root_uri = "https://example.test/source".to_owned();
+    let error = LspClient::start(server)
+        .await
+        .err()
+        .expect("reject remote URI");
+    assert!(
+        error.to_string().contains("unsupported URI scheme"),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
+async fn local_diagnostic_server_reads_source_but_cannot_write_or_read_secrets() {
+    let Some(path) = std::env::var_os("PATH") else {
+        return;
+    };
+    if !std::env::split_paths(&path).any(|dir| {
+        dir.join(if cfg!(windows) { "node.exe" } else { "node" })
+            .is_file()
+    }) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("LSP project");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("source.txt"), "source").unwrap();
+    std::fs::write(workspace.join(".env"), "fixture").unwrap();
+    std::fs::write(dir.path().join("outside.txt"), "fixture").unwrap();
+    std::fs::write(workspace.join("server.cjs"), r#"
+const fs = require('node:fs');
+const allowed = op => { try { op(); return true } catch { return false } };
+let data = Buffer.alloc(0);
+process.stdin.on('data', chunk => {
+  data = Buffer.concat([data, chunk]);
+  while (true) {
+    const header = data.indexOf('\r\n\r\n');
+    if (header < 0) return;
+    const end = header + 4 + Number(/Content-Length: (\d+)/i.exec(data.subarray(0, header).toString())[1]);
+    if (data.length < end) return;
+    const {method, id} = JSON.parse(data.subarray(header + 4, end));
+    data = data.subarray(end);
+    if (method === 'exit') process.exit(0);
+    if (!id) continue;
+    const result = method === 'initialize' ? {capabilities:{},
+      source:fs.readFileSync('source.txt','utf8'),
+      secret:allowed(() => fs.readFileSync('.env')),
+      outside:allowed(() => fs.readFileSync('../outside.txt')),
+      write:allowed(() => fs.writeFileSync('change','fixture'))
+    } : null;
+    const text = JSON.stringify({jsonrpc:'2.0', id, result});
+    process.stdout.write('Content-Length: ' + Buffer.byteLength(text) + '\r\n\r\n' + text);
+  }
+});
+"#).unwrap();
+    let mut client = LspClient::start(LspServerConfig {
+        program: "node".into(),
+        args: vec!["server.cjs".into()],
+        root_uri: worldbase_coding::path_to_file_uri(&workspace),
+        initialization_options: None,
+    })
+    .await
+    .unwrap();
+    let result = client.initialize().await.unwrap();
+    assert_eq!(
+        result,
+        json!({"capabilities":{},"source":"source","secret":false,"outside":false,"write":false})
+    );
+    client.shutdown().await.unwrap();
+    assert!(!workspace.join("change").exists());
+}
+
+#[tokio::test]
 #[ignore = "requires WORLDBASE_LSP_TEST_PROGRAM to point at a language server"]
 async fn real_language_server_process_round_trip() {
     let Some(program) = std::env::var_os("WORLDBASE_LSP_TEST_PROGRAM") else {

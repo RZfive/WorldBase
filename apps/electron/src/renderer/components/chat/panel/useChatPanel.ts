@@ -12,7 +12,7 @@ import { isSideChatId } from '../../../../shared/conversation-metadata.js'
 import { createLongTermGoalState } from './long-term-goal-state'
 import { createChatMessageSender, type ChatMessageSenderOptions } from './message-sender'
 import { sideChatHostKey } from './side-chat-sessions'
-import { createChatMessageBranching } from './message-branching'
+import { createChatMessageBranching, ensureMessageIds } from './message-branching'
 import { getAgentIcon } from './provider-utils'
 import { onlineGroupCatalog, rawOnlineGroupId } from './online-group-catalog'
 import { desktopChatOpenRequest, useDesktopChatActivity, withDesktopResults } from './desktop-activity'
@@ -21,7 +21,7 @@ import { createChatProviderState } from './provider-state'
 import { clearCodingState } from './coding-status-storage'
 import { getLatestVisibleTodoItems } from './message-runtime'
 import { addSelectionQuote } from './selection-quote-state'
-import { hydrateCodingStateForConversation, sharedChatPanelState } from './shared-state'
+import { DEFAULT_REASONING_STRENGTH, hydrateCodingStateForConversation, sharedChatPanelState } from './shared-state'
 import { createChatSidebarState } from './sidebar-state'
 import { useConversationReadState } from './conversation-results'
 import { createChatWorkspaceOptionsState } from './workspace-options-state'
@@ -233,6 +233,8 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     renameConversation,
     getPendingConversationSave,
     rememberConversationContext,
+    rememberTaskContext,
+    applyConversationEdit,
     releaseConversationContext,
     updateBackgroundConversationWorkspace,
     saveConversationMetadata,
@@ -728,6 +730,8 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     })
   }, { immediate: true })
 
+  let stopConversationEdits: (() => void) | undefined
+  let stopConversationTasks: (() => void) | undefined
   let stopHistoryUpdates: (() => void) | undefined
   onMounted(async () => {
     sharedChatPanelState.deleteConversationFromStorage.value = deleteConversationFromStorage
@@ -756,6 +760,44 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     // making the renderer appear blank while each store waits for the previous
     // native read to finish.
     initialConversations = loadConversations()
+    // Keep the active stream and draft in place. Only the next turn should
+    // pick up a changed model, even if the chat is currently in the background.
+    stopConversationEdits = window.electronAPI?.onConversationEdit?.(edit => {
+      const { id, updates } = edit
+      applyConversationEdit(edit)
+      if (updates) {
+        const background = backgroundStreamMessages.get(id)
+        if (background) Object.assign(background, updates)
+        if (id === currentConversationId.value) {
+          if (updates.providerId && updates.selectedModel) selectConversationProvider(updates.providerId, updates.selectedModel)
+          if (updates.reasoningStrength) reasoningStrength.value = updates.reasoningStrength
+          if (typeof updates.temperature === 'number') conversationTemperature.value = updates.temperature
+          if (typeof updates.persistentReasoning === 'boolean') conversationPersistentReasoning.value = updates.persistentReasoning
+        }
+      }
+      void loadConversations()
+    })
+    stopConversationTasks = window.electronAPI?.onConversationTask?.(async task => {
+      const { conversationId: id, taskId } = task
+      const reject = () => window.electronAPI?.resolveConversationTask({ taskId, outcome: 'failed' })
+      try {
+        const pending = getPendingConversationSave(id)
+        if (pending) await pending
+        const row = await window.electronAPI!.getConversation(id)
+        if (disposed || !row || row.id !== id || row.groupId || row.channelBindingId || isSideChatId(id) ||
+            isBotWorkspaceId(id) || streamingConvIds.has(id) || isDeletingConversation(id) || getPendingConversationSave(id)) return reject()
+        const here = currentConversationId.value === id
+        if (here && (conversationDetailState.value !== 'ready' || selectedGroupId.value || selectedChannelBindingId.value)) return reject()
+        const version = { updatedAt: row.updatedAt, count: row.messages.length, lastId: row.messages.at(-1)?.id }
+        if (!here) rememberTaskContext(row)
+        const target = here ? messages.value : ref(ensureMessageIds(row.messages)).value
+        await sendMessage({ id: taskId, text: task.message, content: task.message }, {
+          handoff: { task, row, target, version, agentId: row.agentId || getDefaultAgentId(),
+            sourceTitle: conversations.value.find(chat => chat.id === task.sourceId)?.title,
+            reasoningStrength: row.reasoningStrength || DEFAULT_REASONING_STRENGTH }
+        })
+      } catch { reject() }
+    })
     stopHistoryUpdates = window.electronAPI?.desktopNotifications?.onHistoryChanged(id => {
       void loadConversations()
       if (id === currentConversationId.value) void loadConversation(id, true)
@@ -791,6 +833,8 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   onUnmounted(() => {
     disposed = true
     stopHistoryUpdates?.()
+    stopConversationTasks?.()
+    stopConversationEdits?.()
     if (sharedChatPanelState.deleteConversationFromStorage.value === deleteConversationFromStorage) {
       sharedChatPanelState.deleteConversationFromStorage.value = null
     }

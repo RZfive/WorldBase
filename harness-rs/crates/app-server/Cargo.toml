@@ -19,6 +19,7 @@ tracing-subscriber = { workspace = true }
 clap = { workspace = true }
 
 worldbase-core = { path = "../core" }
+worldbase-exec = { path = "../exec" }
 worldbase-protocol = { path = "../protocol" }
 worldbase-memory = { path = "../memory" }
 

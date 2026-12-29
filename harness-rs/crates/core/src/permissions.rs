@@ -1,5 +1,6 @@
 //! 权限引擎：allow 直接执行 / deny 拒绝 / ask 询问宿主（chat.respond 应答）。
 
+use crate::approval_review::LocalRule;
 use crate::hub::Hub;
 use regex::Regex;
 use serde::Deserialize;
@@ -8,9 +9,30 @@ use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 use worldbase_protocol::event::EventKind;
 use worldbase_protocol::types::{CapabilityAvailability, CapabilityRisk, PermissionRequest};
+use worldbase_tools::compat_tools::dependencies;
 
+mod boundary;
 mod mcp_skill;
+mod scheduled;
+pub(crate) use scheduled::ScheduledApproval;
 pub(crate) mod windows_elevation;
+
+/// A candidate for normal permission checks under a mandatory read-only
+/// profile. This is never a grant. In particular interactive callers still
+/// need a session decision for scripts. Unattended jobs need task authorization.
+pub(crate) fn read_only_candidate(args: &Value, root: &Path) -> bool {
+    let Some(cmd) = args["command"].as_str() else {
+        return false;
+    };
+    !cmd.contains('\0')
+        && !launches_local_worker("run_shell_command", args)
+        && !mcp_skill::protected_shell(args, Some(root), false)
+        && boundary::no_output_redirect(cmd)
+        && !matches!(
+            cmd.split_whitespace().next(),
+            Some("touch" | "mkdir" | "mv" | "cp" | "tee" | "truncate")
+        )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum SafetyLevel {
@@ -45,9 +67,8 @@ fn risk_gate(risk: CapabilityRisk, auto_approve: bool, interactive: bool) -> Ris
                 RiskGate::Deny
             }
         }
-        // Destructive and external-effect operations always need a human.
-        // `auto_approve` never covers them, and an unattended run has nobody
-        // to answer, so they are denied outright.
+        // Only interactive sessions may answer these asks. The unattended
+        // job flag cannot grant them.
         CapabilityRisk::WriteDestructive | CapabilityRisk::ExternalEffect => {
             if interactive {
                 RiskGate::Ask
@@ -65,7 +86,6 @@ fn application_gate(
     hub: &Hub,
     name: &str,
     risk: CapabilityRisk,
-    rule: Option<&str>,
     auto_approve: bool,
     interactive: bool,
 ) -> RiskGate {
@@ -92,16 +112,7 @@ fn application_gate(
         return RiskGate::Deny;
     }
     let lightapp_write = app.source_id == "lightapp" && risk == CapabilityRisk::WriteReversible;
-    if grant == Some("ask")
-        || (lightapp_write
-            && (rule == Some("ask")
-                || hub
-                    .store
-                    .get_setting("permissions")
-                    .ok()
-                    .flatten()
-                    .is_some_and(|map| map[name] == "ask")))
-    {
+    if grant == Some("ask") {
         return if interactive {
             RiskGate::Ask
         } else {
@@ -141,10 +152,10 @@ impl Drop for PendingPermissionGuard<'_> {
 }
 
 /// 检查工具执行许可。ask 策略下向流发布 PermissionRequest 事件并等待宿主应答；
-/// 非交互宿主（CLI one-shot / 无应答通道）视为拒绝并发布 Notice。
+/// 非交互宿主（CLI one-shot / 无应答通道）拒绝需要真人确认的请求。
 ///
-/// `auto_approve` 是无人值守运行（定时任务）的任务级授权：没有人能应答询问，
-/// ask 类工具与 shell 改为直接放行，但毁灭性命令（Deny 级分类）仍然拒绝。
+/// `auto_approve` 是定时任务的任务级授权，仅覆盖普通默认询问。
+/// 桌面宿主可单独请求本人确认。显式禁止、危险操作和能力限制仍然生效。
 /// 它只应由任务保存的 toolPolicy 设置，交互式运行永远传 false。
 #[allow(clippy::too_many_arguments)]
 pub async fn check(
@@ -190,11 +201,137 @@ pub async fn check_with_risk(
     abort: Option<&CancellationToken>,
     risk: Option<CapabilityRisk>,
 ) -> bool {
+    check_for_execution(
+        hub,
+        stream_id,
+        policy,
+        tool_name,
+        args,
+        workspace_root,
+        interactive,
+        auto_approve,
+        abort,
+        risk,
+        None,
+    )
+    .await
+}
+
+/// The native agent can carry a narrower one-call grant through to execution.
+/// A boolean-only RPC/legacy caller must never receive that grant as a general allow.
+#[derive(Default)]
+pub(crate) struct ExecutionScope {
+    pub scheduled: Option<std::sync::Arc<ScheduledApproval>>,
+    pub require_confirmation: bool,
+    pub read_only_shell: Option<PathBuf>,
+    pub dependencies: Option<dependencies::Grant>,
+    pub blocked_in_auto: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn check_for_execution(
+    hub: &Hub,
+    stream_id: &str,
+    policy: &str,
+    tool_name: &str,
+    args: &Value,
+    workspace_root: Option<&Path>,
+    interactive: bool,
+    auto_approve: bool,
+    abort: Option<&CancellationToken>,
+    risk: Option<CapabilityRisk>,
+    scope: Option<&mut ExecutionScope>,
+) -> bool {
+    let started = std::time::Instant::now();
     let child = crate::subagents::ChildControl::lookup(hub, stream_id);
+    if abort.is_some_and(CancellationToken::is_cancelled)
+        || child.as_ref().is_some_and(|c| c.abort.is_cancelled())
+    {
+        return false;
+    }
     let approval_owner = child
         .as_ref()
         .map_or(stream_id, |child| child.approval_root.as_str());
+    // An explicitly opted-in CLI can answer tool asks through its live
+    // session even without a TTY. Do not give it a UI, OS elevation or the
+    // separate unattended task shortcut.
+    let session = hub
+        .runs
+        .lock()
+        .unwrap()
+        .get(approval_owner)
+        .and_then(|run| run.approval.as_ref().map(|approval| approval.headless));
+    let session_can_answer = interactive || session == Some(true);
+    let scheduled = scope.as_ref().is_some_and(|s| s.scheduled.is_some());
+    let can_answer = session_can_answer || scheduled;
+    let live_chat = session_can_answer && session.is_some();
+    // A desktop can answer exceptional requests without losing the saved
+    // task-level policy or making this an interactive, privileged session.
+    let auto_approve = auto_approve && !session_can_answer;
     let configured = configured_rule_decision(hub, tool_name, args);
+    let command_safety = is_command_tool(canonical_tool_name(tool_name))
+        .then(|| classify_command_args(args, workspace_root));
+    // Keep the default denial for unbound, unattended and direct tool
+    // calls. A managed chat can present a scoped removal to its owner.
+    let removal = if live_chat
+        && scope.is_some()
+        && tool_name == "run_shell_command"
+        && command_safety == Some(SafetyLevel::Deny)
+        && risk.is_none()
+        && policy != "deny"
+        && configured.as_deref() != Some("deny")
+    {
+        workspace_root.and_then(|root| {
+            boundary::removal_cwd(hub, stream_id, args, root).map(|cwd| (root.to_owned(), cwd))
+        })
+    } else {
+        None
+    };
+    if policy == "deny"
+        || configured.as_deref() == Some("deny")
+        || (command_safety == Some(SafetyLevel::Deny) && removal.is_none())
+        || (command_safety.is_some()
+            && args.get("program").is_some()
+            && args.get("command").is_some())
+    {
+        crate::approval_review::audit(hub, stream_id, tool_name, "policy", "denied", started, None)
+            .await;
+        return false;
+    }
+    // A dependency request must not fall through to an ordinary allow,
+    // a reviewer-approved read-only shell or an elevation request.
+    if tool_name == "run_shell_command" && dependencies::requested(args) {
+        if (!live_chat && !scheduled) || child.is_some() || risk.is_some() || removal.is_some() {
+            return false;
+        }
+        let (Some(root), Some(scope)) = (workspace_root, scope) else {
+            return false;
+        };
+        let resolve = || {
+            let cwd = boundary::shell_cwd(hub, stream_id, args, root)?;
+            dependencies::Grant::resolve(args, root, &cwd)
+        };
+        let Some(grant) = resolve() else { return false };
+        let allowed = ask_host(
+            hub,
+            stream_id,
+            tool_name,
+            args,
+            abort,
+            AskPolicy::Dependencies(grant.summary()),
+            Some(scope),
+        )
+        .await;
+        if !allowed
+            || abort.is_some_and(CancellationToken::is_cancelled)
+            || resolve().as_ref() != Some(&grant)
+            || configured_rule_decision(hub, tool_name, args).as_deref() == Some("deny")
+        {
+            return false;
+        }
+        scope.dependencies = Some(grant);
+        return true;
+    }
     // A grant, a safe-looking interpreter, or a scheduled task's blanket
     // approval must never substitute for consent to run as administrator.
     if windows_elevation::requires_confirmation(tool_name, args, cfg!(windows)) {
@@ -206,8 +343,6 @@ pub async fn check_with_risk(
         }
         if !interactive
             || child.is_some()
-            || policy == "deny"
-            || configured.as_deref() == Some("deny")
             || abort.is_some_and(CancellationToken::is_cancelled)
             || windows_elevation::declined(hub, stream_id)
         {
@@ -229,6 +364,7 @@ pub async fn check_with_risk(
             args,
             abort,
             AskPolicy::WindowsElevation(summary),
+            scope,
         )
         .await;
         if !approved {
@@ -236,21 +372,73 @@ pub async fn check_with_risk(
         }
         return approved && !windows_elevation::declined(hub, stream_id);
     }
-    // An explicit deny always wins, including for application capabilities.
-    if policy == "deny" || configured.as_deref() == Some("deny") {
+    let policy = configured.as_deref().unwrap_or(policy);
+    let gate = risk.map_or(RiskGate::Proceed, |risk| {
+        application_gate(hub, tool_name, risk, auto_approve, can_answer)
+    });
+    if gate == RiskGate::Deny {
         return false;
     }
-    let policy = configured.as_deref().unwrap_or(policy);
-    let live_chat = interactive
-        && !auto_approve
-        && hub
-            .runs
-            .lock()
-            .unwrap()
-            .get(approval_owner)
-            .is_some_and(|run| run.approval.is_some());
-    let command_safety = is_command_tool(canonical_tool_name(tool_name))
-        .then(|| classify_command_args(args, workspace_root));
+    let unbound_project = command_safety.is_some()
+        && args
+            .get("project_id")
+            .or_else(|| args.get("project"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .is_some_and(|id| {
+                hub.runs.lock().unwrap().get(stream_id).is_some_and(|run| {
+                    run.context.target_project_id.as_deref() != Some(id)
+                        && !run
+                            .context
+                            .allowed_project_ids
+                            .as_ref()
+                            .is_some_and(|ids| ids.iter().any(|v| v == id))
+                })
+            });
+    if unbound_project {
+        return can_answer
+            && ask_host(
+                hub,
+                stream_id,
+                tool_name,
+                args,
+                abort,
+                AskPolicy::UnboundProject,
+                scope,
+            )
+            .await;
+    }
+    if let Some((root, cwd)) = removal {
+        return ask_host(
+            hub,
+            stream_id,
+            tool_name,
+            args,
+            abort,
+            AskPolicy::WorkspaceRemoval(root, cwd),
+            scope,
+        )
+        .await;
+    }
+    // An explicit ask must go to the session decision, never the model,
+    // a stored allow, or the unattended job shortcut.
+    if configured.as_deref() == Some("ask")
+        || gate == RiskGate::Ask
+        || scope.as_ref().is_some_and(|s| s.require_confirmation)
+    {
+        return can_answer
+            && ask_host(
+                hub,
+                stream_id,
+                tool_name,
+                args,
+                abort,
+                AskPolicy::ManualReview,
+                scope,
+            )
+            .await;
+    }
     if let Some(ask) = mcp_skill::guard(
         hub,
         stream_id,
@@ -260,172 +448,183 @@ pub async fn check_with_risk(
         workspace_root,
         live_chat,
     ) {
-        if !interactive || command_safety == Some(SafetyLevel::Deny) {
+        if !can_answer || command_safety == Some(SafetyLevel::Deny) {
             return false;
         }
         // Ordinary shell calls keep the usual policy (including explicit
         // rules and live mode changes) even after a skill has been read.
         if command_safety.is_none() || !live_chat || mcp_skill::risky_shell(args, workspace_root) {
-            return ask_host(hub, stream_id, tool_name, args, abort, ask).await;
+            return ask_host(hub, stream_id, tool_name, args, abort, ask, scope).await;
         }
     }
-    if let Some(risk) = risk {
-        match application_gate(
-            hub,
-            tool_name,
-            risk,
-            configured.as_deref(),
-            auto_approve,
-            interactive,
-        ) {
-            RiskGate::Allow => return true,
-            RiskGate::Deny => return false,
-            RiskGate::Session => {
-                return ask_host(hub, stream_id, tool_name, args, abort, AskPolicy::Standard).await
-            }
-            RiskGate::Ask => {
-                return ask_host(hub, stream_id, tool_name, args, abort, AskPolicy::HumanOnly).await
-            }
-            RiskGate::Proceed => {}
+    // TaskReads has already bound the native executor and checked the
+    // complete literal query. As with a compiled inspection, a heuristic
+    // about shell syntax or cwd aliases must not override that proof.
+    // Explicit asks, denials and remote-skill guards still take precedence.
+    if tool_name == "run_shell_command"
+        && risk.is_none()
+        && child.is_none()
+        && workspace_root.is_some()
+        && scope.as_ref().and_then(|s| s.read_only_shell.as_deref()) == workspace_root
+    {
+        return true;
+    }
+    let ordinary = configured.is_none() && risk.is_none() && policy == "ask";
+    let outside = command_safety.is_some() && command_cwd_outside_root(args, workspace_root);
+    // A compiled inspection can override a syntactic warning. An unparsed
+    // proposal can still go to review, but cannot override a hard boundary.
+    let review = if can_answer && ordinary && !outside {
+        review_arguments(hub, stream_id, tool_name, args, workspace_root)
+            .filter(|case| scope.is_some() || !case.fallback())
+    } else {
+        None
+    };
+    if boundary::human_required(tool_name, args, workspace_root, live_chat)
+        && !review.as_ref().is_some_and(|case| case.inspection)
+    {
+        return can_answer
+            && ask_host(
+                hub,
+                stream_id,
+                tool_name,
+                args,
+                abort,
+                AskPolicy::ManualReview,
+                scope,
+            )
+            .await;
+    }
+    match gate {
+        RiskGate::Allow => return true,
+        RiskGate::Session => {
+            return ask_host(
+                hub,
+                stream_id,
+                tool_name,
+                args,
+                abort,
+                AskPolicy::Standard,
+                scope,
+            )
+            .await
         }
+        RiskGate::Proceed => {}
+        RiskGate::Deny | RiskGate::Ask => unreachable!("resolved before skill guard"),
     }
     // An empty-text terminal write types nothing: it is a wait-and-read poll
     // equivalent to read_active_terminal. Without an explicit user rule it
-    // needs no approval; a configured "ask"/"deny" rule still wins below.
-    let wait_only_write = configured.is_none()
-        && tool_name == "write_active_terminal"
-        && is_wait_only_terminal_write(args);
-    match (policy, command_safety) {
-        ("deny", _) => false,
-        ("allow", _) => true,
-        // The command safety classifier governs shell execution: routine
-        // workspace commands (installs, builds, tests, read-only inspection)
-        // run without a prompt, unknown commands ask, and the destructive
-        // class is rejected outright. A `cwd` outside the selected workspace
-        // root escalates even a textually safe command to the ask path.
-        (_, Some(safety)) if is_command_tool(tool_name) => {
-            let cwd_outside = command_cwd_outside_root(args, workspace_root);
-            let review_mode = configured.is_none()
-                && risk.is_none()
-                && policy == "ask"
-                && crate::approval_review::PendingReview::for_run(hub, approval_owner, false)
-                    .is_some_and(|pending| pending.review_mode());
-            match safety {
-                SafetyLevel::Deny => false,
-                SafetyLevel::Safe if !cwd_outside && !review_mode => true,
-                SafetyLevel::Safe | SafetyLevel::Risky => {
-                    if auto_approve {
-                        return true;
-                    }
-                    if !interactive {
-                        return false;
-                    }
-                    let review_args = if configured.is_none()
-                        && risk.is_none()
-                        && policy == "ask"
-                        && !cwd_outside
-                    {
-                        review_arguments(hub, stream_id, tool_name, args, workspace_root)
-                    } else {
-                        None
-                    };
-                    let ask = review_args
-                        .map(AskPolicy::Reviewable)
-                        .unwrap_or(AskPolicy::Standard);
-                    ask_host(hub, stream_id, tool_name, args, abort, ask).await
-                }
-            }
-        }
-        // The local_* file tools accept arbitrary machine paths, so the
-        // decision follows the path: inside the conversation's selected
-        // folder workspace it is auto-approved, outside it (or when no root
-        // is selected) the host is asked. The structurally sandboxed
-        // workspace_*/project_*/bare fs tools never reach this branch —
-        // their execute-time guards confine them to a workspace already.
-        _ if is_path_tool(tool_name) => match path_args_inside_root(args, workspace_root) {
-            Some(true) => true,
-            Some(false) | None => {
-                if auto_approve {
-                    return true;
-                }
-                if !interactive {
-                    return false;
-                }
-                ask_host(hub, stream_id, tool_name, args, abort, AskPolicy::Standard).await
-            }
-        },
-        _ if wait_only_write => true,
-        _ => {
-            if auto_approve {
-                return true;
-            }
-            if !interactive {
-                return false;
-            }
-            let review_args = if policy == "ask" && configured.is_none() && risk.is_none() {
-                review_arguments(hub, stream_id, tool_name, args, workspace_root)
-            } else {
-                None
-            };
-            let ask = review_args
-                .map(AskPolicy::Reviewable)
-                .unwrap_or(AskPolicy::Standard);
-            ask_host(hub, stream_id, tool_name, args, abort, ask).await
+    // needs no approval. Configured ask/deny rules have already run.
+    let wait_only_write = tool_name == "write_active_terminal" && is_wait_only_terminal_write(args);
+    match policy {
+        "deny" => return false,
+        "allow" => return true,
+        _ if auto_approve || is_path_tool(tool_name) || wait_only_write => return true,
+        _ => {}
+    }
+    let pending = crate::approval_review::PendingReview::for_run(hub, approval_owner, false);
+    // Keep strict mode and legacy clients on their original read grammar.
+    if pending.as_ref().is_none_or(|p| p.allows_legacy_read())
+        && ordinary
+        && command_safety == Some(SafetyLevel::Safe)
+        && !outside
+        && tool_name == "run_shell_command"
+        && workspace_root.is_some_and(|root| {
+            let cwd = root.join(args["cwd"].as_str().unwrap_or("."));
+            reviewable_arguments(tool_name, args, root) && boundary::local_read(args, &cwd, root)
+        })
+    {
+        return true;
+    }
+    if !can_answer {
+        return false;
+    }
+    if let (Some(session), Some(case)) = (&pending, &review) {
+        if let Some(rule) = case.rule.filter(|r| session.permits_rule(*r)) {
+            crate::approval_review::audit(
+                hub,
+                stream_id,
+                tool_name,
+                "rule",
+                rule.reason(),
+                started,
+                None,
+            )
+            .await;
+            // Publishing the receipt can yield. Re-read the live policy and
+            // target so a steering update, symlink or new ask cannot race it.
+            return session.permits_rule(rule)
+                && !abort.is_some_and(CancellationToken::is_cancelled)
+                && !child.as_ref().is_some_and(|c| c.abort.is_cancelled())
+                && configured_rule_decision(hub, tool_name, args).is_none()
+                && !boundary::human_required(tool_name, args, workspace_root, live_chat)
+                && review_arguments(hub, stream_id, tool_name, args, workspace_root)
+                    .is_some_and(|now| now.root == case.root && now.rule == Some(rule));
         }
     }
+    let ask = review
+        .map(AskPolicy::Reviewable)
+        .unwrap_or(AskPolicy::Standard);
+    ask_host(hub, stream_id, tool_name, args, abort, ask, scope).await
 }
 
 /// The selected app can suggest schemas, never approve a tool. Before any
 /// arguments exist, omit even conditional ask/deny rules from suggestions.
 /// Execution still uses check_with_risk with the actual arguments.
 pub(crate) fn lightapp_preview_policy(hub: &Hub) -> Option<impl Fn(&str) -> bool> {
-    let permissions = hub
+    let rules = configured_rules(hub)?;
+    Some(move |name: &str| {
+        !rules
+            .iter()
+            .any(|rule| (rule.tool == "*" || rule.tool == name) && rule.decision != "allow")
+    })
+}
+
+fn configured_rules(hub: &Hub) -> Option<Vec<PermissionRule>> {
+    let direct = hub
         .store
         .get_setting("permissions")
         .ok()?
         .unwrap_or_default();
-    let configured = hub
-        .store
-        .get_setting("permissionRules")
-        .ok()?
-        .or_else(|| permissions.get("rules").cloned());
-    let rules = match configured {
-        Some(value) => serde_json::from_value::<Vec<PermissionRule>>(
-            value.get("rules").unwrap_or(&value).clone(),
-        )
-        .ok()?,
-        None => Vec::new(),
-    };
-    Some(move |name: &str| {
-        permissions.get(name).is_none_or(|value| value == "allow")
-            && !rules
-                .iter()
-                .any(|rule| (rule.tool == "*" || rule.tool == name) && rule.decision != "allow")
-    })
+    let extra = hub.store.get_setting("permissionRules").ok()?;
+    let mut rules = Vec::new();
+    if !direct.is_null() {
+        for (tool, value) in direct.as_object()? {
+            if tool != "rules" {
+                rules.push(PermissionRule {
+                    tool: tool.clone(),
+                    arg_pattern: None,
+                    arg_field: None,
+                    decision: value.as_str().unwrap_or("deny").to_owned(),
+                });
+            }
+        }
+    }
+    for list in [extra.as_ref(), direct.get("rules")].into_iter().flatten() {
+        if !list.is_null() {
+            let list = list.get("rules").unwrap_or(list);
+            rules.extend(serde_json::from_value::<Vec<PermissionRule>>(list.clone()).ok()?);
+        }
+    }
+    Some(rules)
 }
 
-fn configured_rule_decision(hub: &Hub, tool_name: &str, args: &Value) -> Option<String> {
-    let setting = hub
-        .store
-        .get_setting("permissionRules")
-        .ok()
-        .flatten()
-        .or_else(|| {
-            hub.store
-                .get_setting("permissions")
-                .ok()
-                .flatten()
-                .and_then(|value| value.get("rules").cloned())
-        })?;
-    let rules_value = setting.get("rules").unwrap_or(&setting);
-    let rules = serde_json::from_value::<Vec<PermissionRule>>(rules_value.clone()).ok()?;
-    rules
-        .iter()
-        .find(|rule| permission_rule_matches(rule, tool_name, args))
-        .and_then(|rule| match rule.decision.as_str() {
-            "allow" | "deny" | "ask" => Some(rule.decision.clone()),
-            _ => None,
-        })
+/// Resolve direct settings, legacy aliases and both rule lists together.
+/// A wildcard allow can never obscure a later deny or an explicit ask.
+pub(crate) fn configured_rule_decision(hub: &Hub, tool_name: &str, args: &Value) -> Option<String> {
+    let Some(rules) = configured_rules(hub) else {
+        return Some("deny".into());
+    };
+    let mut result = None;
+    for rule in rules {
+        if permission_rule_matches(&rule, tool_name, args) {
+            match rule.decision.as_str() {
+                "allow" if result.is_some() => (),
+                "ask" | "allow" => result = Some(rule.decision),
+                _ => return Some("deny".into()),
+            }
+        }
+    }
+    result
 }
 
 fn permission_rule_matches(rule: &PermissionRule, tool_name: &str, args: &Value) -> bool {
@@ -455,9 +654,10 @@ fn permission_rule_matches(rule: &PermissionRule, tool_name: &str, args: &Value)
             };
             Regex::new(&format!("(?i:{pattern})"))
                 .map(|pattern| pattern.is_match(&value))
-                .unwrap_or(false)
+                .unwrap_or(rule.decision != "allow")
         }
-        _ => true,
+        (None, None) => true,
+        _ => rule.decision != "allow",
     }
 }
 
@@ -482,6 +682,24 @@ pub fn canonical_tool_name(tool_name: &str) -> &str {
     }
 }
 
+/// These Electron callbacks default to allow at registration. Only the listed
+/// queries are reads. Unknown or malformed actions must not inherit that default.
+fn desktop_read_actions(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "manage_conversations" => &["list", "status", "tasks"],
+        "manage_app_settings" | "manage_launcher" => &["list"],
+        "manage_scheduled_tasks" => &["list", "get", "reports", "report"],
+        "manage_long_term_goals" => &["list", "get"],
+        "manage_image_library" => &["list", "get", "folders"],
+        _ => return None,
+    })
+}
+
+pub(crate) fn desktop_management_write(name: &str, args: &Value) -> bool {
+    desktop_read_actions(name)
+        .is_some_and(|reads| !reads.contains(&args["action"].as_str().unwrap_or_default()))
+}
+
 /// Machine-scope file tools that take arbitrary absolute paths in their
 /// arguments (unlike the structurally sandboxed workspace_*/project_*/bare
 /// fs tools, whose execute-time guards confine them to a workspace root).
@@ -489,7 +707,7 @@ fn is_path_tool(tool_name: &str) -> bool {
     matches!(tool_name, "local_read_file" | "local_write_file")
 }
 
-const PATH_ARG_FIELDS: &[&str] = &["path", "file_path", "dir_path"];
+const PATH_ARG_FIELDS: &[&str] = &["file_path", "path", "dir_path"];
 
 /// Both agent calls and run-token RPC calls classify against the selected
 /// folder owning the argument, never the common parent of the repositories.
@@ -504,6 +722,25 @@ pub(crate) fn approved_root_for_tool(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    // Use resolve_coding_workspace's precedence. A project created in this
+    // run must never borrow a folder's approval merely because both exist.
+    if matches!(
+        name,
+        "coding_verify" | "coding_lsp" | "coding_fix_dependencies" | "coding_edit" | "coding_apply"
+    ) {
+        let created = services.created_project_id.lock().ok()?;
+        if let Some(project) = explicit_project
+            .or(services.target_project_id.as_deref())
+            .or(created.as_deref())
+        {
+            return services.projects.project_root(project).ok();
+        }
+    }
+    if is_command_tool(name) {
+        if let Some(project) = explicit_project {
+            return services.projects.project_root(project).ok();
+        }
+    }
     if let Some(folders) = &services.folder_workspace {
         if is_path_tool(name) {
             // Local tools interpret relative paths against process.cwd().
@@ -846,7 +1083,7 @@ fn argv_classify_known(program: &str, args: &[&str]) -> SafetyLevel {
 }
 
 fn classify_command(command: &str, workspace_root: Option<&Path>) -> SafetyLevel {
-    let command = command.trim();
+    let command = command.trim_matches([' ', '\t', '\n']);
 
     // Destructive fragments win even when a compound command begins with a
     // read-only executable (for example `cat file; rm -rf dir`).
@@ -865,12 +1102,21 @@ fn classify_command(command: &str, workspace_root: Option<&Path>) -> SafetyLevel
         r"(?i)\bch(?:mod|own)\b[^|;&]*\s-[^\s|;&]*r[^\s|;&]*[^|;&]*\s/(?:\s|$)",
         r"(?i)(?:^|[^\w])\d*>>?\s*(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)?/?\.(?:bashrc|zshrc|profile|bash_profile|ssh(?:/|$))",
     ];
-    if DENY_PATTERNS.iter().any(|pattern| {
-        Regex::new(pattern)
-            .expect("command deny regex")
-            .is_match(command)
-    }) {
+    static DENY: std::sync::LazyLock<regex::RegexSet> = std::sync::LazyLock::new(|| {
+        regex::RegexSet::new(DENY_PATTERNS).expect("command deny regex")
+    });
+    if DENY.is_match(command) {
         return SafetyLevel::Deny;
+    }
+
+    // Shell words are separated by ASCII spaces and tabs. Unicode spaces
+    // can be part of an executable name even when a display trims them.
+    if command.is_empty()
+        || command
+            .chars()
+            .any(|c| c.is_whitespace() && !matches!(c, ' ' | '\t' | '\n'))
+    {
+        return SafetyLevel::Risky;
     }
 
     // Compound commands are judged by their riskiest segment, so
@@ -893,22 +1139,22 @@ fn classify_command(command: &str, workspace_root: Option<&Path>) -> SafetyLevel
 /// stays Risky (asks); long-running dev servers land here on purpose, and
 /// the destructive-class deny list still wins over every entry.
 const SAFE_COMMAND_PATTERNS: &[&str] = &[
-    r"^(?:cat|head|tail|wc|ls|find|grep|rg|echo|pwd|which|type|file|stat|du|df|date|env|printenv|sort|uniq|true|whoami|hostname|uname)\b",
+    r"^(?:cat|head|tail|wc|ls|find|grep|rg|echo|pwd|which|type|file|stat|du|df|date|env|printenv|sort|uniq|true|whoami|hostname|uname)(?:[ \t]|$)",
     // Shell control keywords are structural, not work: a loop is judged by
     // its body segments. `cd`/`pushd` are judged by their target path in
     // `directory_change_safety`; `popd` returns to a directory that was
     // already validated when it was pushed.
-    r"^(?:popd|for|while|until|if|then|else|elif|fi|do|done|case|esac)\b",
-    r"^npm\s+(?:list|ls|outdated|audit|info|view|pack|explain|why)\b",
-    r"^(?:npm|pnpm|yarn|bun)\s+(?:install|i|ci|add|remove|uninstall|update|upgrade)\b",
-    r"^(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:test|build|compile|lint|typecheck|type-check|check|fmt|format))\b",
-    r"^(?:tsc|eslint|prettier|vitest|jest|playwright|tsx)\b",
-    r"^npx\s+(?:tsc|eslint|prettier|vitest|jest|playwright|tsx)\b",
-    r"^node\b",
-    r"^(?:python3?|pip3?)\b",
-    r"^go\s+(?:test|build|vet|fmt|version)\b",
-    r"^cargo\s+(?:test|check|build|clippy|fmt)\b",
-    r"^git\s+(?:status|log|diff|show|branch|tag|remote|stash\s+list|rev-parse|describe|blame|shortlog)\b",
+    r"^(?:popd|for|while|until|if|then|else|elif|fi|do|done|case|esac)(?:[ \t]|$)",
+    r"^npm[ \t]+(?:list|ls|outdated|audit|info|view|pack|explain|why)(?:[ \t]|$)",
+    r"^(?:npm|pnpm|yarn|bun)[ \t]+(?:install|i|ci|add|remove|uninstall|update|upgrade)(?:[ \t]|$)",
+    r"^(?:npm|pnpm|yarn|bun)[ \t]+(?:test|run[ \t]+(?:test|build|compile|lint|typecheck|type-check|check|fmt|format))(?:[ \t]|$)",
+    r"^(?:tsc|eslint|prettier|vitest|jest|playwright|tsx)(?:[ \t]|$)",
+    r"^npx[ \t]+(?:tsc|eslint|prettier|vitest|jest|playwright|tsx)(?:[ \t]|$)",
+    r"^node(?:[ \t]|$)",
+    r"^(?:python3?|pip3?)(?:[ \t]|$)",
+    r"^go[ \t]+(?:test|build|vet|fmt|version)(?:[ \t]|$)",
+    r"^cargo[ \t]+(?:test|check|build|clippy|fmt)(?:[ \t]|$)",
+    r"^git[ \t]+(?:status|log|diff|show|branch|tag|remote|stash[ \t]+list|rev-parse|describe|blame|shortlog)(?:[ \t]|$)",
 ];
 
 fn classify_single_command(segment: &str, workspace_root: Option<&Path>) -> SafetyLevel {
@@ -928,11 +1174,10 @@ fn classify_single_command(segment: &str, workspace_root: Option<&Path>) -> Safe
     if keyword == "cd" || keyword == "pushd" {
         return directory_change_safety(rest, workspace_root);
     }
-    if SAFE_COMMAND_PATTERNS.iter().any(|pattern| {
-        Regex::new(pattern)
-            .expect("command safe regex")
-            .is_match(segment)
-    }) {
+    static SAFE: std::sync::LazyLock<regex::RegexSet> = std::sync::LazyLock::new(|| {
+        regex::RegexSet::new(SAFE_COMMAND_PATTERNS).expect("command safe regex")
+    });
+    if SAFE.is_match(segment) {
         return SafetyLevel::Safe;
     }
     SafetyLevel::Risky
@@ -1072,7 +1317,20 @@ fn split_shell_segments(command: &str) -> Vec<String> {
     segments
 }
 
-const MAX_REVIEW_BYTES: usize = 8 * 1024;
+const MAX_REVIEW_BYTES: usize = 24 * 1024;
+
+struct ReviewCase {
+    args: Value,
+    root: PathBuf,
+    rule: Option<LocalRule>,
+    inspection: bool,
+}
+
+impl ReviewCase {
+    fn fallback(&self) -> bool {
+        self.args["offlineReadOnlyShell"] == true
+    }
+}
 
 /// Only a managed root chat may delegate an ordinary default ask.
 fn review_arguments(
@@ -1081,7 +1339,7 @@ fn review_arguments(
     tool_name: &str,
     args: &Value,
     workspace_root: Option<&Path>,
-) -> Option<Value> {
+) -> Option<ReviewCase> {
     if !args.is_object()
         || !matches!(
             tool_name,
@@ -1096,7 +1354,7 @@ fn review_arguments(
     {
         return None;
     }
-    let target_project = {
+    let (target_project, folders) = {
         let child = crate::subagents::ChildControl::lookup(hub, stream_id);
         let runs = hub.runs.lock().ok()?;
         let run = runs.get(stream_id)?;
@@ -1123,18 +1381,11 @@ fn review_arguments(
         {
             return None;
         }
-        run.context.target_project_id.clone()
+        (
+            run.context.target_project_id.clone(),
+            worldbase_tools::FolderWorkspace::from_context(&run.context),
+        )
     };
-    // Legacy per-tool overrides are resolved in agent::worldbase_policy_for,
-    // before the rule list checked by check_with_risk.
-    if hub
-        .store
-        .get_setting("permissions")
-        .ok()?
-        .is_some_and(|map| map.get(tool_name).is_some())
-    {
-        return None;
-    }
     for key in ["project_id", "project"] {
         if let Some(requested) = args.get(key) {
             // The shell executor treats an empty project_id as no override.
@@ -1153,18 +1404,75 @@ fn review_arguments(
         // doc_write always resolves against ToolServices.workspace.
         hub.workspace.clone()
     } else if let Some(project_id) = target_project.as_deref() {
-        hub.projects.project_root(project_id).ok()?
+        let project = hub.projects.project_root(project_id).ok()?;
+        if workspace_root? != project {
+            return None;
+        }
+        project
     } else {
-        workspace_root?.to_owned()
+        let primary = &folders.as_ref()?.primary;
+        if workspace_root? != primary {
+            return None;
+        }
+        primary.clone()
     };
-    if !root.is_absolute() || !root.is_dir() || !reviewable_arguments(tool_name, args, &root) {
+    let selected = folders.as_ref().filter(|_| target_project.is_none());
+    let shell_cwd = if tool_name == "run_shell_command" {
+        Some(boundary::shell_cwd(hub, stream_id, args, &root)?)
+    } else {
+        None
+    };
+    if !root.is_absolute()
+        || !root.is_dir()
+        || !reviewable_in_folders(tool_name, args, &root, selected, shell_cwd.as_deref())
+    {
         return None;
     }
     let mut review_args = args.clone();
-    if tool_name == "run_shell_command" {
-        review_args["workspace_root"] = json!(root);
+    let mut inspection = false;
+    let rule = match tool_name {
+        "run_shell_command" => {
+            let cwd = shell_cwd?;
+            let command = args["command"].as_str()?;
+            review_args["workspace_root"] = json!(root);
+            if worldbase_exec::sandbox::reviewable_inspection(command, &cwd, &root) {
+                // Only the host can attest to the complete plan. No local
+                // shortcut, even if every individual query would qualify.
+                review_args["readOnlySequence"] = json!(true);
+                inspection = true;
+                None
+            } else if worldbase_exec::sandbox::review_only_query(command, &cwd, &root) {
+                Some(LocalRule::Read)
+            } else if !boundary::reviewable_command(args, &cwd, &root) {
+                // Missing a local parser is not an escalation. The reviewer
+                // sees the original proposal, not a claim that we parsed it.
+                if !boundary::can_review_in_read_only_shell(args, &root) {
+                    return None;
+                }
+                review_args["offlineReadOnlyShell"] = json!(true);
+                None
+            } else if worldbase_tools::compat_tools::isolated_verification(command) {
+                Some(LocalRule::Verification)
+            } else {
+                None
+            }
+        }
+        "coding_verify" => Some(LocalRule::Verification),
+        "coding_lsp" => Some(LocalRule::Diagnostics),
+        "coding_fix_dependencies" => Some(LocalRule::DependencyPlan),
+        _ => None,
+    };
+    // This field is never supplied by tool arguments. The same predicate
+    // selects the executor's disposable workspace for verification.
+    if rule == Some(LocalRule::Verification) {
+        review_args["isolatedVerification"] = json!(true);
     }
-    Some(review_args)
+    Some(ReviewCase {
+        args: review_args,
+        root,
+        rule,
+        inspection,
+    })
 }
 
 /// Only relative, non-hidden paths within the active workspace. Reject even
@@ -1193,15 +1501,27 @@ fn reviewable_path(root: &Path, value: &Value, create_only: bool) -> bool {
             Err(_) => return false,
         }
     }
-    target != root && (!create_only || matches!(target.try_exists(), Ok(false)))
+    target != root
+        && !worldbase_exec::sandbox::sensitive_path(&target)
+        && (!create_only || matches!(target.try_exists(), Ok(false)))
 }
 
 fn reviewable_arguments(tool_name: &str, args: &Value, root: &Path) -> bool {
+    reviewable_in_folders(tool_name, args, root, None, None)
+}
+
+pub(crate) fn reviewable_in_folders(
+    tool_name: &str,
+    args: &Value,
+    root: &Path,
+    folders: Option<&worldbase_tools::FolderWorkspace>,
+    verified_cwd: Option<&Path>,
+) -> bool {
     let Some(fields) = args.as_object() else {
         return false;
     };
     // Refuse oversize JSON without allocating a second unbounded copy of it.
-    let mut bytes = [0_u8; MAX_REVIEW_BYTES];
+    let mut bytes = vec![0_u8; MAX_REVIEW_BYTES];
     let mut remaining = bytes.as_mut_slice();
     if serde_json::to_writer(&mut remaining, args).is_err() {
         return false;
@@ -1220,14 +1540,67 @@ fn reviewable_arguments(tool_name: &str, args: &Value, root: &Path) -> bool {
         .expect("permission review sensitive data pattern")
     });
     if SENSITIVE.is_match(serialized) {
-        return false;
+        // The selected root is already host-provided review context. A
+        // project name like "access-token" mustn't change the decision when
+        // the caller spells out that exact cwd instead of omitting it.
+        // Never exclude a subpath, a command argument or an unverified cwd.
+        if tool_name != "run_shell_command"
+            || args["cwd"].as_str() != root.to_str()
+            || verified_cwd.is_none()
+            || verified_cwd != root.canonicalize().ok().as_deref()
+            || worldbase_exec::sandbox::sensitive_path(root)
+        {
+            return false;
+        }
+        let mut scoped = args.clone();
+        scoped["cwd"] = json!(".");
+        if SENSITIVE.is_match(&scoped.to_string()) {
+            return false;
+        }
     }
     let only = |keys: &[&str]| fields.keys().all(|k| keys.contains(&k.as_str()));
-    let path = |value: &Value| reviewable_path(root, value, false);
+    let path = |value: &Value| {
+        let Some(requested) = value.as_str().map(Path::new) else {
+            return false;
+        };
+        if !requested.is_absolute() {
+            return reviewable_path(root, value, false);
+        }
+        // Match the diagnostic and verification executors. Require both
+        // lexical and resolved membership in the same selected folder.
+        let Some(folders) = folders
+            .filter(|f| f.primary == root && matches!(tool_name, "coding_lsp" | "coding_verify"))
+        else {
+            return false;
+        };
+        let Ok((owner, _)) = folders.resolve(requested) else {
+            return false;
+        };
+        let Some(relative) = requested.strip_prefix(owner).ok().and_then(Path::to_str) else {
+            return false;
+        };
+        reviewable_path(
+            owner,
+            &json!(relative.replace(std::path::MAIN_SEPARATOR, "/")),
+            false,
+        )
+    };
     let paths = |value: &Value| value.as_array().is_some_and(|items| items.iter().all(path));
     let edit = |item: &Value| {
         let text = |key: &str| item[key].as_str().is_some_and(|s| !s.trim().is_empty());
-        path(&item["file_path"])
+        item.as_object().is_some_and(|fields| {
+            fields.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "file_path"
+                        | "operation"
+                        | "selector"
+                        | "replacement"
+                        | "new_name"
+                        | "depends_on"
+                ) || (tool_name == "coding_edit" && matches!(k.as_str(), "project_id" | "project"))
+            })
+        }) && path(&item["file_path"])
             && item.get("depends_on").is_none_or(paths)
             && match item["operation"].as_str() {
                 Some("replace" | "insert_after") => text("replacement"),
@@ -1237,7 +1610,16 @@ fn reviewable_arguments(tool_name: &str, args: &Value, root: &Path) -> bool {
     };
     match tool_name {
         "run_shell_command" => {
-            only(&["command", "cwd", "timeout_seconds", "project_id", "project"])
+            only(&[
+                "command",
+                "cwd",
+                "timeout_seconds",
+                "timeout",
+                "project_id",
+                "project",
+                "run_as_admin",
+            ]) && matches!(args.get("run_as_admin"), None | Some(Value::Bool(false)))
+                && args.get("timeout").is_none_or(Value::is_u64)
                 && args["command"]
                     .as_str()
                     .is_some_and(|s| !s.trim().is_empty())
@@ -1246,9 +1628,12 @@ fn reviewable_arguments(tool_name: &str, args: &Value, root: &Path) -> bool {
                 && !command_cwd_outside_root(args, Some(root))
         }
         "coding_edit" => edit(args),
-        "coding_apply" => args["edits"]
-            .as_array()
-            .is_some_and(|items| (1..=32).contains(&items.len()) && items.iter().all(edit)),
+        "coding_apply" => {
+            only(&["project_id", "project", "edits"])
+                && args["edits"]
+                    .as_array()
+                    .is_some_and(|items| (1..=32).contains(&items.len()) && items.iter().all(edit))
+        }
         "coding_verify" => {
             only(&["project_id", "project", "changed_files", "files"])
                 && args.get("changed_files").is_none_or(paths)
@@ -1263,6 +1648,13 @@ fn reviewable_arguments(tool_name: &str, args: &Value, root: &Path) -> bool {
                 "timeout_ms",
                 "include_raw",
             ]) && path(&args["file_path"])
+                && args.get("language_id").is_none_or(Value::is_string)
+                && args.get("include_raw").is_none_or(Value::is_boolean)
+                && args.get("timeout_ms").is_none_or(Value::is_u64)
+                && worldbase_tools::coding_lsp::standard_diagnostics(
+                    Path::new(args["file_path"].as_str().unwrap_or_default()),
+                    args["language_id"].as_str(),
+                )
         }
         "coding_fix_dependencies" => {
             only(&[
@@ -1272,14 +1664,31 @@ fn reviewable_arguments(tool_name: &str, args: &Value, root: &Path) -> bool {
                 "package_manager_output",
                 "dry_run",
                 "confirm",
-            ]) && matches!(args.get("dry_run"), None | Some(Value::Bool(true)))
+                "timeout_seconds",
+            ]) && args
+                .get("timeout_seconds")
+                .is_none_or(|v| v.as_u64().is_some_and(|n| (1..=300).contains(&n)))
+                && matches!(args.get("dry_run"), None | Some(Value::Bool(true)))
                 && matches!(args.get("confirm"), None | Some(Value::Bool(false)))
         }
         "doc_write" => {
             let extension = args["path"]
                 .as_str()
                 .and_then(|p| Path::new(p).extension()?.to_str());
-            matches!(
+            only(&[
+                "path",
+                "kind",
+                "content",
+                "header",
+                "rows",
+                "sheet_name",
+                "sheetName",
+                "sheets",
+                "expected_slide_count",
+                "expected_body_paragraph_count",
+                "slides",
+                "blocks",
+            ]) && matches!(
                 (args["kind"].as_str(), extension),
                 (Some("markdown"), Some("md" | "markdown"))
                     | (Some("text"), Some("txt"))
@@ -1294,19 +1703,23 @@ fn reviewable_arguments(tool_name: &str, args: &Value, root: &Path) -> bool {
 }
 
 enum AskPolicy {
-    // An explicit grant or high-risk operation requires a person even in Auto.
-    HumanOnly,
+    // Exclude these decisions from AI review. An explicit Auto can answer.
+    ManualReview,
+    Dependencies(String),
+    WorkspaceRemoval(PathBuf, PathBuf),
+    UnboundProject,
     WindowsElevation(String),
     McpSkill(String),
     McpLoad { summary: String, review: Value },
     Standard,
-    Reviewable(Value),
+    Reviewable(ReviewCase),
 }
 
 impl AskPolicy {
     fn into_review_args(self) -> Option<Value> {
         match self {
-            Self::Reviewable(args) | Self::McpLoad { review: args, .. } => Some(args),
+            Self::Reviewable(case) => Some(case.args),
+            Self::McpLoad { review: args, .. } => Some(args),
             _ => None,
         }
     }
@@ -1319,25 +1732,107 @@ async fn ask_host(
     args: &Value,
     abort: Option<&CancellationToken>,
     policy: AskPolicy,
+    mut scope: Option<&mut ExecutionScope>,
 ) -> bool {
-    let human_only = matches!(
+    let manual_review = matches!(
         policy,
-        AskPolicy::HumanOnly | AskPolicy::WindowsElevation(_) | AskPolicy::McpSkill(_)
+        AskPolicy::ManualReview
+            | AskPolicy::Dependencies(_)
+            | AskPolicy::WorkspaceRemoval(..)
+            | AskPolicy::UnboundProject
+            | AskPolicy::WindowsElevation(_)
+            | AskPolicy::McpSkill(_)
     );
+    // A chat mode cannot supply OS elevation, attach another project or
+    // turn model-provided fields into a host inspection proof.
+    let outside_session = matches!(
+        policy,
+        AskPolicy::UnboundProject | AskPolicy::WindowsElevation(_)
+    ) || (tool_name == "run_shell_command"
+        && [
+            "readOnlySequence",
+            "offlineReadOnlyShell",
+            "isolatedVerification",
+        ]
+        .iter()
+        .any(|k| args.get(*k).is_some()));
+    // A provider round trip can outlive a policy change, a moved symlink
+    // or a newly created destination. Recheck the original proposal before
+    // accepting a model verdict. Never silently convert it to a different one.
+    let removal = match &policy {
+        AskPolicy::WorkspaceRemoval(root, cwd) => Some((root.clone(), cwd.clone())),
+        _ => None,
+    };
+    let review_target = match &policy {
+        AskPolicy::Reviewable(case) => Some((
+            case.root.clone(),
+            case.rule,
+            case.args.clone(),
+            case.inspection,
+            case.fallback(),
+        )),
+        _ => None,
+    };
+    let scheduled = scope.as_ref().and_then(|scope| scope.scheduled.clone());
+    let mut still_allowed = |source: &str| {
+        if source == "auto" && outside_session {
+            return false;
+        }
+        match configured_rule_decision(hub, tool_name, args).as_deref() {
+            Some("deny") => return false,
+            Some("ask") if source == "model" => return false,
+            _ => {}
+        }
+        if let Some((root, cwd)) = &removal {
+            return source != "model"
+                && boundary::removal_cwd(hub, stream_id, args, root).as_ref() == Some(cwd);
+        }
+        let Some((root, rule, evidence, inspection, fallback)) = &review_target else {
+            return true;
+        };
+        // A reviewer handoff changes who decides, never how Git sees the
+        // repository. Unparsed model approvals always stay read-only.
+        let restricted = *fallback
+            && (source == "model"
+                || args["command"]
+                    .as_str()
+                    .is_some_and(worldbase_exec::sandbox::shell_uses_git));
+        if source == "manual" && !restricted {
+            return true;
+        }
+        if (!inspection && boundary::human_required(tool_name, args, Some(root), true))
+            || !review_arguments(hub, stream_id, tool_name, args, Some(root)).is_some_and(|case| {
+                case.root == *root && case.rule == *rule && case.args == *evidence
+            })
+        {
+            return false;
+        }
+        if restricted {
+            let Some(scope) = scope.as_deref_mut() else {
+                return false;
+            };
+            scope.read_only_shell = Some(root.clone());
+        }
+        true
+    };
     // Resolve delegated work before allocating a human request ID or
     // publishing any permission frame. Never fall back to the UI on denial.
     if let Some(child) = crate::subagents::ChildControl::lookup(hub, stream_id) {
-        if abort.is_some_and(CancellationToken::is_cancelled) || human_only {
+        if abort.is_some_and(CancellationToken::is_cancelled) || outside_session {
             return false;
         }
-        let Some(owner) =
-            crate::approval_review::PendingReview::for_run(hub, &child.approval_root, false)
-        else {
+        let Some(owner) = crate::approval_review::PendingReview::for_run(
+            hub,
+            &child.approval_root,
+            manual_review,
+        ) else {
             return false;
         };
+        let reviewing = owner.review_mode();
         return owner
             .decide_for_child(hub, &child, tool_name, policy.into_review_args())
             .await
+            && still_allowed(if reviewing { "model" } else { "auto" })
             && !abort.is_some_and(CancellationToken::is_cancelled);
     }
     // Cancellation can remove a child control just before the run exits.
@@ -1353,13 +1848,33 @@ async fn ask_host(
     let request_id = uuid::Uuid::new_v4().to_string();
     let windows_elevation = matches!(policy, AskPolicy::WindowsElevation(_));
     let args_summary = match (&policy, tool_name) {
-        (AskPolicy::WindowsElevation(summary) | AskPolicy::McpLoad { summary, .. }, _) => {
+        (AskPolicy::WindowsElevation(summary) | AskPolicy::Dependencies(summary) | AskPolicy::McpLoad { summary, .. }, _) => {
             summary.clone()
         }
         (_, "computer_action") => computer_action_summary(args).to_string(),
         (_, "computer_observe") => "Share a desktop screenshot with the current model.".to_string(),
         (_, "manage_providers") => provider_config_summary(args).to_string(),
         (_, "manage_plugins") => plugin_action_summary(args).to_string(),
+        (_, name) if desktop_read_actions(name).is_some() => {
+            desktop_management_summary(name, args).to_string()
+        }
+        (_, "run_shell_command" | "execute_command") => {
+            // A suffix may contain a second command. Show every actual
+            // command argument, including the selected directory.
+            [
+                "command",
+                "program",
+                "args",
+                "cwd",
+                "project_id",
+                "project",
+                "timeout_seconds",
+            ]
+            .iter()
+            .filter_map(|k| args.get(k).map(|v| format!("{k}={v}")))
+            .collect::<Vec<_>>()
+            .join(", ")
+        }
         _ => summarize_args(args),
     };
     // Prefix the presentation-safe summary, never raw plugin code or typed text.
@@ -1369,9 +1884,44 @@ async fn ask_host(
         }
         _ => args_summary,
     };
-    let managed = crate::approval_review::PendingReview::for_run(hub, stream_id, human_only);
-    if managed.as_ref().is_some_and(|pending| pending.auto()) {
-        return !abort.is_some_and(CancellationToken::is_cancelled);
+    let managed = crate::approval_review::PendingReview::for_run(hub, stream_id, manual_review);
+    if let Some(allowed) = managed.as_ref().and_then(|pending| pending.auto_decision()) {
+        let allowed =
+            allowed && !abort.is_some_and(CancellationToken::is_cancelled) && still_allowed("auto");
+        if !allowed {
+            if let Some(scope) = scope {
+                scope.blocked_in_auto = true;
+            }
+            crate::approval_review::audit(
+                hub,
+                stream_id,
+                tool_name,
+                "auto",
+                "blocked",
+                std::time::Instant::now(),
+                None,
+            )
+            .await;
+        }
+        return allowed;
+    }
+    // All conversations share the physical display and input devices. Wait
+    // for an in-progress desktop action to finish before publishing any
+    // approval UI. Hold the lease until the pending request is removed,
+    // including a model review or a cancellation. No Hub mutex is held.
+    let barrier = &worldbase_tools::computer_use::APPROVAL_BARRIER;
+    let _approval_lease = match abort {
+        Some(cancel) => tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return false,
+            lease = barrier.read() => lease,
+        },
+        None => barrier.read().await,
+    };
+    if let Some(task) = scheduled {
+        return task.ask(&request_id, tool_name, &args_summary, abort).await
+            && !abort.is_some_and(CancellationToken::is_cancelled)
+            && still_allowed("manual");
     }
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
     hub.pending_permissions
@@ -1393,6 +1943,7 @@ async fn ask_host(
                 args_summary,
                 windows_elevation,
                 policy.into_review_args(),
+                still_allowed,
                 rx,
             )
             .await
@@ -1407,7 +1958,7 @@ async fn ask_host(
         tool_name: tool_name.to_string(),
         args_summary: args_summary.clone(),
         managed: false,
-        review_status: human_only.then(|| "manual".to_owned()),
+        review_status: manual_review.then(|| "manual".to_owned()),
         windows_elevation,
     };
     hub.emit(stream_id, frame_kind).await;
@@ -1426,7 +1977,9 @@ async fn ask_host(
         }
         None => rx.await,
     };
-    result.unwrap_or(false) && !abort.is_some_and(CancellationToken::is_cancelled)
+    result.unwrap_or(false)
+        && !abort.is_some_and(CancellationToken::is_cancelled)
+        && still_allowed("manual")
 }
 
 /// Approval events are also used in chat history. Send display-safe fields
@@ -1472,6 +2025,85 @@ pub(crate) fn computer_action_summary(args: &Value) -> Value {
         }
         _ => json!({}),
     }
+}
+
+/// Only expose typed preferences from the desktop settings schema. Unknown
+/// fields and malformed values can contain arbitrary text before host validation.
+fn app_settings_summary(updates: &serde_json::Map<String, Value>) -> Value {
+    let mut safe = json!({});
+    for (field, value) in updates {
+        let visible = match field.as_str() {
+            "theme" => matches!(value.as_str(), Some("light" | "dark" | "system")),
+            "language" => matches!(value.as_str(), Some("zh-CN" | "en-US" | "system")),
+            "subagentMode" => matches!(value.as_str(), Some("auto" | "parallel" | "team" | "off")),
+            "notifyOnTaskComplete"
+            | "notifyWaiting"
+            | "notifyFailure"
+            | "badge"
+            | "tray"
+            | "quiet" => value.is_boolean(),
+            "fontSize" => matches!(value.as_u64(), Some(12..=24)),
+            "sharedMaxParallel" if value.is_null() => true,
+            "maxParallel" | "sharedMaxParallel" => matches!(value.as_u64(), Some(1..=255)),
+            "fontFamily" => false,
+            _ => continue,
+        };
+        safe[field] = if visible {
+            value.clone()
+        } else {
+            json!("[redacted]")
+        };
+    }
+    safe
+}
+
+/// Approvals can appear outside the originating conversation. Identify the
+/// operation and target without copying chat text, prompts or free-form labels.
+fn desktop_management_summary(name: &str, args: &Value) -> Value {
+    let mut summary = json!({});
+    for key in [
+        "action",
+        "conversationId",
+        "taskId",
+        "reportId",
+        "goalId",
+        "imageId",
+        "id",
+        "folderId",
+    ] {
+        if let Some(value) = args[key].as_str() {
+            summary[key] = json!(truncate_utf8(value.to_owned(), 256));
+        }
+    }
+    for key in ["message", "prompt", "title", "name", "folder", "newFolder"] {
+        if let Some(text) = args[key].as_str() {
+            summary[key] = json!({ "character_count": text.chars().count() });
+        }
+    }
+    if let Some(tags) = args["tags"].as_array() {
+        summary["tagCount"] = json!(tags.len());
+    }
+    if matches!(args["mode"].as_str(), Some("embed" | "window")) {
+        summary["mode"] = args["mode"].clone();
+    }
+    if args.get("url").is_some() {
+        summary["changesUrl"] = json!(true);
+    }
+    if args.get("schedule").is_some() {
+        summary["changesSchedule"] = json!(true);
+    }
+    if let Some(updates) = args["updates"].as_object() {
+        summary["updates"] = if name == "manage_app_settings" {
+            app_settings_summary(updates)
+        } else {
+            json!(updates
+                .keys()
+                .take(32)
+                .map(|field| truncate_utf8(field.clone(), 64))
+                .collect::<Vec<_>>())
+        };
+    }
+    summary
 }
 
 /// Provider configuration approval cards show the action and changed field
@@ -1711,6 +2343,99 @@ mod tests {
     use worldbase_protocol::types::CapabilityRisk;
 
     #[test]
+    fn desktop_management_changes_require_manual_review_without_copying_private_content() {
+        for (tool, read, write) in [
+            ("manage_conversations", "tasks", "dispatch"),
+            ("manage_app_settings", "list", "update"),
+            ("manage_scheduled_tasks", "report", "run_now"),
+            ("manage_long_term_goals", "get", "message"),
+            ("manage_launcher", "list", "add_web"),
+            ("manage_image_library", "folders", "move"),
+        ] {
+            let manual = |args| super::boundary::human_required(tool, &args, None, true);
+            assert!(!manual(json!({ "action": read })), "{tool}");
+            assert!(manual(json!({ "action": write })), "{tool}");
+            assert!(manual(json!({})), "{tool}");
+        }
+        let summary = super::desktop_management_summary(
+            "manage_conversations",
+            &json!({
+                "action": "dispatch", "conversationId": "chat-1", "taskId": "job-2",
+                "goalId": "goal-3", "message": "私密🙂", "title": "private title",
+                "prompt": "secret", "schedule": { "extra": "secret" },
+                "updates": { "theme": "private", "nested": { "text": "secret" } },
+                "extra": "private"
+            }),
+        );
+        assert_eq!(summary["action"], "dispatch");
+        assert_eq!(summary["conversationId"], "chat-1");
+        assert_eq!(summary["taskId"], "job-2");
+        assert_eq!(summary["goalId"], "goal-3");
+        assert_eq!(summary["message"], json!({ "character_count": 3 }));
+        assert!(summary["updates"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("theme")));
+        for secret in ["私密", "private", "secret"] {
+            assert!(!summary.to_string().contains(secret), "{summary}");
+        }
+    }
+
+    #[test]
+    fn desktop_management_summary_shows_typed_preferences_and_omits_free_text() {
+        let summary = super::desktop_management_summary(
+            "manage_app_settings",
+            &json!({
+                "action": "update",
+                "updates": {
+                    "theme": "dark", "language": "en-US", "subagentMode": "team",
+                    "notifyWaiting": false, "badge": true, "fontSize": 16,
+                    "maxParallel": 8, "sharedMaxParallel": null,
+                    "fontFamily": "Private font", "malformed": "Private data",
+                    "quiet": "Private text", "unknownNumber": 42
+                }
+            }),
+        );
+        assert_eq!(
+            summary["updates"],
+            json!({
+                "theme": "dark", "language": "en-US", "subagentMode": "team",
+                "notifyWaiting": false, "badge": true, "fontSize": 16,
+                "maxParallel": 8, "sharedMaxParallel": null,
+                "fontFamily": "[redacted]", "quiet": "[redacted]"
+            })
+        );
+        let invalid = super::desktop_management_summary(
+            "manage_app_settings",
+            &json!({
+                "action": "update",
+                "updates": { "theme": "Private choice", "fontSize": "Private text" }
+            }),
+        );
+        assert!(!invalid.to_string().contains("Private"));
+        let image = super::desktop_management_summary(
+            "manage_image_library",
+            &json!({
+                "action": "set_tags", "imageId": "image-1", "tags": ["Private label"]
+            }),
+        );
+        assert_eq!(
+            image,
+            json!({"action": "set_tags", "imageId": "image-1", "tagCount": 1})
+        );
+        let launcher = super::desktop_management_summary(
+            "manage_launcher",
+            &json!({
+                "action": "edit_web", "id": "web-1", "url": "https://user:secret@site.test/?token=secret"
+            }),
+        );
+        assert_eq!(
+            launcher,
+            json!({"action": "edit_web", "id": "web-1", "changesUrl": true})
+        );
+    }
+
+    #[test]
     fn desktop_approval_summary_excludes_text_and_observation_ids() {
         use super::computer_action_summary;
         assert_eq!(
@@ -1813,6 +2538,14 @@ mod tests {
                 "coding_lsp",
                 json!({"file_path": "a.ts", "server_program": "custom"}),
             ),
+            (
+                "coding_lsp",
+                json!({"file_path":"notes.txt","language_id":"typescript"}),
+            ),
+            (
+                "coding_lsp",
+                json!({"file_path":"src/a.ts","language_id":"python"}),
+            ),
             ("coding_verify", json!({"files": ["src/a.ts", ".env"]})),
             ("coding_verify", json!({"command": "custom"})),
             ("coding_fix_dependencies", json!({"dry_run": false})),
@@ -1821,6 +2554,51 @@ mod tests {
             ("mcp_call", json!({})),
         ] {
             assert!(!eligible(name, args), "{name} should require manual review");
+        }
+    }
+
+    #[test]
+    fn review_checks_each_selected_diagnostic_and_verification_path_individually() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for name in ["primary", "second", "other"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+        }
+        let folders = worldbase_tools::FolderWorkspace {
+            primary: root.join("primary"),
+            additional: vec![root.join("second")],
+        };
+        let eligible = |name, args| {
+            super::reviewable_in_folders(name, &args, &folders.primary, Some(&folders), None)
+        };
+        let second = root.join("second/file.rs");
+        assert!(eligible("coding_lsp", json!({"file_path":second})));
+        assert!(eligible(
+            "coding_verify",
+            json!({"changed_files":["a.rs",second]})
+        ));
+        for path in [
+            "other/file.rs",
+            "second/../other/file.rs",
+            "second/.env",
+            "second/.git/config",
+        ] {
+            assert!(!eligible(
+                "coding_lsp",
+                json!({"file_path":root.join(path)})
+            ));
+            assert!(!eligible(
+                "coding_verify",
+                json!({"files":[second,root.join(path)]})
+            ));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("other"), root.join("second/link")).unwrap();
+            assert!(!eligible(
+                "coding_lsp",
+                json!({"file_path":root.join("second/link/a.rs")})
+            ));
         }
     }
 
@@ -1837,8 +2615,41 @@ mod tests {
             json!({"command": "x".repeat(MAX_REVIEW_BYTES)}),
             json!({"command": "pwd", "cwd": ".."}),
             json!({"command": "pwd", "workspace_root": "/"}),
+            json!({"command": "pwd", "run_as_admin": true}),
+            json!({"command": "pwd", "isolatedVerification": true}),
+            json!({"command": "pwd", "readOnlySequence": true}),
         ] {
             assert!(!eligible(args.clone()), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn selected_project_name_is_not_a_shell_argument_or_a_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("access-token");
+        std::fs::create_dir(&root).unwrap();
+        let eligible = |args| {
+            super::reviewable_in_folders("run_shell_command", &args, &root, None, Some(&root))
+        };
+        let query = json!({"command":"git status --short && git log --oneline -5", "cwd":root});
+        assert!(eligible(query.clone()));
+        // Strict and unmanaged runs keep their original shortcut rules.
+        assert!(!reviewable_arguments("run_shell_command", &query, &root));
+        assert!(!super::reviewable_in_folders(
+            "run_shell_command",
+            &query,
+            &root,
+            None,
+            Some(dir.path())
+        ));
+        for args in [
+            json!({"command":"cat token.txt && pwd", "cwd":root}),
+            json!({"command":"pwd && ls", "cwd":root.join("secret")}),
+            json!({"command":"pwd && ls", "cwd":root, "project_id":"api-key"}),
+            json!({"command":"pwd && ls", "cwd":root, "readOnlySequence":true}),
+            json!({"command":"x".repeat(MAX_REVIEW_BYTES - 30), "cwd":root}),
+        ] {
+            assert!(!eligible(args));
         }
     }
 
@@ -1970,6 +2781,16 @@ mod tests {
     #[test]
     fn command_classifier_judges_compound_commands_by_riskiest_segment() {
         assert_eq!(classify("pnpm test"), SafetyLevel::Safe);
+        for command in [
+            "npm run test:publish",
+            "pnpm run build-unsafe",
+            "git status.fake",
+            "cat.sh sample.txt",
+            "\u{a0}npm test",
+            "node/other",
+        ] {
+            assert_eq!(classify(command), SafetyLevel::Risky, "{command}");
+        }
         assert_eq!(
             classify("pnpm install && pnpm run build"),
             SafetyLevel::Safe
@@ -2376,7 +3197,7 @@ mod tests {
             arg_field: Some("command".into()),
             decision: "deny".into(),
         };
-        assert!(!permission_rule_matches(
+        assert!(permission_rule_matches(
             &invalid,
             "run_workspace_command",
             &json!({ "command": "anything" })

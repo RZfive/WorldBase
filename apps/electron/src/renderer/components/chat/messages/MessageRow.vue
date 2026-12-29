@@ -7,7 +7,7 @@ import UiButton from '../../ui/button/Button.vue'
 import { computed } from 'vue'
 import SidebarIcon from '../layout/SidebarIcon.vue'
 import { useI18n } from 'vue-i18n'
-import { buildMessageBlocks, getContentText, hasRenderableContent } from '../message-utils'
+import { buildMessageBlocks, getContentText, hasRenderableContent, isStreamingAssistant } from '../message-utils'
 import { buildRenderSegments, isMediaBlock, isSubagentBlock } from '../message-segments'
 import type { ChatMessage, ChatMessageBlock, FilePreviewState } from '../types'
 import type { ImageSelection } from '../media/image-gallery'
@@ -35,6 +35,7 @@ const props = defineProps<{
   index: number
   isLoading: boolean
   latestAssistantMessageIndex: number
+  pinnedExportIndex: number
   filePreview: FilePreviewState
   collapsedThinking: Record<string, boolean>
   assistantIcon?: string
@@ -75,10 +76,6 @@ function getBlocks (): ChatMessageBlock[] {
   return buildMessageBlocks(props.msg, props.index, props.filePreview, props.latestAssistantMessageIndex, props.isLoading)
 }
 
-function isStreamingAssistant (): boolean {
-  return !props.msg.roomReplyStatus && props.isLoading && props.msg.role === 'assistant' && props.index === props.latestAssistantMessageIndex
-}
-
 function hasRenderableBlock (block: ChatMessageBlock): boolean {
   if (block.kind === 'content') return hasRenderableContent(block.content)
   if (block.kind === 'thinking') return block.text.trim().length > 0
@@ -104,7 +101,7 @@ function getMessageText (): string {
 }
 
 const blocks = computed(() => getBlocks())
-const isStreamingAssistantMessage = computed(() => isStreamingAssistant())
+const isStreamingAssistantMessage = computed(() => isStreamingAssistant(props.msg, props.index, props.latestAssistantMessageIndex, props.isLoading))
 const streamingContentBlockIndex = computed(() => {
   const last = blocks.value.at(-1)
   if (!isStreamingAssistantMessage.value || last?.kind !== 'content') return -1
@@ -153,7 +150,7 @@ const lastGroupSegmentIndex = computed(() => {
 // A thinking block is only "live" while it is the newest block and still open —
 // message-level streaming alone made every historical thinking block tick.
 function isStreamingThinkingBlock (block: ChatMessageBlock, blockIndex: number): boolean {
-  return isStreamingAssistant() &&
+  return isStreamingAssistantMessage.value &&
     block.kind === 'thinking' &&
     block.endedAt == null &&
     blockIndex === blocks.value.length - 1
@@ -348,6 +345,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                   :message-index="props.index"
                   :block-index="segment.blockIndex"
                   :is-streaming-block="segment.blockIndex === streamingContentBlockIndex"
+                  :pin-export-bar="segment.blockIndex === props.pinnedExportIndex"
                   :message-text="isHumanMessage ? messageText : ''"
                   :annotations="props.msg.annotations"
                   @open-lightbox="(mi, bi, pi) => emit('openLightbox', mi, bi, pi)"

@@ -275,14 +275,14 @@ export interface BrowserAutomationActionResult {
 export type PageAutomationSnapshotMode = 'interactive' | 'article' | 'search_results'
 
 export type PageAutomationRendererRequest =
-  | { type: 'snapshot'; mode?: PageAutomationSnapshotMode; expectedWebContentsId?: number }
-  | { type: 'action'; action: BrowserAutomationAction; expectedWebContentsId?: number }
+  | { type: 'snapshot'; mode?: PageAutomationSnapshotMode; expectedWebContentsId?: number; expectedOrigin?: string }
+  | { type: 'action'; action: BrowserAutomationAction; expectedWebContentsId?: number; expectedOrigin?: string }
   | { type: 'screenshot'; fullPage?: boolean; maxWidth?: number; format?: 'png' | 'jpeg'; quality?: number; timeoutMs?: number }
   | { type: 'diagnostics'; clear?: boolean }
 
 export interface PageAutomationActionReply extends BrowserAutomationActionResult {
   /** Internal binding for subsequent requests within this tool invocation. */
-  pageTarget?: { tabId?: string; webContentsId: number | null }
+  pageTarget?: { tabId?: string; webContentsId: number | null; origin?: string }
 }
 
 export type PageAutomationRendererResult =
@@ -342,6 +342,7 @@ export interface BrowserPageScreenshotResult {
 
 export interface BrowserPageKeyDispatchRequest {
   webContentsId: number
+  origin: string
   key: string
   modifiers?: string[]
 }

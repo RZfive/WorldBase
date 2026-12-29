@@ -1,8 +1,9 @@
 //! Collect missing slash-command arguments. The normal handlers still own
 //! validation and all changes, including attaching images and saving titles.
-use super::Chat;
+use super::{selection, Chat};
+use crate::profiles::{self, EFFORTS};
 use crate::{
-    terminal::{choose, compact, Editor, Input},
+    terminal::{choose, compact, Editor, Input, Picker},
     tui::line,
 };
 use anyhow::Result;
@@ -21,7 +22,6 @@ pub(super) fn argument(chat: &Chat, name: &str) -> Result<Option<String>> {
             prompt(Editor::default(), "新标题 › ", &hint)
         }
         "image" => image(chat),
-        "skill" => skill(chat),
         _ => Ok(None),
     }
 }
@@ -74,7 +74,7 @@ fn image(chat: &Chat) -> Result<Option<String>> {
     }
 }
 
-fn skill(chat: &Chat) -> Result<Option<String>> {
+pub(super) fn skills(chat: &mut Chat) -> Result<bool> {
     let mut skills = chat.hub.skills.list()?;
     skills.retain(|s| s.name != "off" && !s.instructions.trim().is_empty());
     if skills.is_empty() {
@@ -82,30 +82,91 @@ fn skill(chat: &Chat) -> Result<Option<String>> {
         if !chat.opts.skills.is_empty() {
             line("用 /skill off 清除已失效的选择。");
         }
-        return Ok(None);
+        return Ok(false);
     }
-    let mut labels: Vec<_> = skills
+    let labels = skills
         .iter()
         .map(|s| {
-            let mark = if chat.opts.skills.contains(&s.name) {
-                "✓ "
-            } else {
-                ""
-            };
             let name = compact(&s.name, 100);
             if s.description.trim().is_empty() {
-                format!("{mark}{name}")
+                name
             } else {
-                format!("{mark}{name}  ·  {}", compact(&s.description, 100))
+                format!("{name}  ·  {}", compact(&s.description, 100))
             }
         })
+        .collect::<Vec<_>>();
+    let initial = skills
+        .iter()
+        .map(|s| chat.opts.skills.contains(&s.name))
         .collect();
-    labels.push("off  ·  停用全部技能".into());
-    Ok(choose("选择技能", &labels)?.map(|i| {
-        skills
-            .get(i)
-            .map_or_else(|| "off".to_owned(), |s| s.name.clone())
-    }))
+    let Some(checked) = Picker::new("选择技能", &labels)
+        .hint("Enter 切换单项，或空格勾选多项后按 Enter 应用")
+        .check(initial)?
+    else {
+        return Ok(false);
+    };
+    // Preserve the instruction order of skills that were already enabled.
+    let mut names = skills
+        .into_iter()
+        .zip(checked)
+        .filter(|(_, on)| *on)
+        .map(|(s, _)| s.name)
+        .collect::<Vec<_>>();
+    names.sort_by_key(|name| {
+        chat.opts
+            .skills
+            .iter()
+            .position(|s| s == name)
+            .unwrap_or(usize::MAX)
+    });
+    chat.opts.skills = names;
+    Ok(true)
+}
+
+pub(super) fn effort(chat: &mut Chat, args: &str) -> Result<()> {
+    let value = if args.is_empty() {
+        let route = selection(&chat.hub, &chat.opts).ok();
+        let mut levels = profiles::efforts(&chat.hub, route.as_ref())?;
+        levels.insert(0, "auto");
+        let labels = levels
+            .iter()
+            .map(|&level| {
+                let label = match level {
+                    "auto" => "自动，跟随配置",
+                    "none" => "关闭思考",
+                    "minimal" => "最低",
+                    "low" => "低",
+                    "medium" => "中",
+                    "high" => "高",
+                    "xhigh" => "很高",
+                    "max" => "极高",
+                    "ultra" => "超高",
+                    _ => unreachable!(),
+                };
+                format!("{level}  ·  {label}")
+            })
+            .collect::<Vec<_>>();
+        let current = chat.opts.effort.as_deref().unwrap_or("auto");
+        let Some(i) = Picker::new("思考强度", &labels)
+            .clickable()
+            .current(levels.iter().position(|v| *v == current))
+            .hint("从下一条消息生效，实际强度取决于模型和接口")
+            .pick()?
+        else {
+            return Ok(());
+        };
+        levels[i]
+    } else {
+        anyhow::ensure!(
+            args == "auto" || EFFORTS.contains(&args),
+            "用法 /effort [auto|{}]",
+            EFFORTS.join("|")
+        );
+        args
+    };
+    chat.opts.effort = (value != "auto").then(|| value.into());
+    crate::tui::feedback(&format!("思考强度  {value}"));
+    Ok(())
 }
 
 /// Only argument-free queries. Pairing, invitations and access decisions
@@ -183,7 +244,10 @@ pub(super) fn next(context: crate::commands::Context, attached: bool) -> Result<
         .iter()
         .map(|(label, _)| label.to_string())
         .collect::<Vec<_>>();
-    let Some(index) = choose("下一步", &labels)? else {
+    let Some(index) = Picker::new("下一步", &labels)
+        .hint("选中草稿后可以继续编辑，按 Enter 才会发送。")
+        .pick()?
+    else {
         return Ok(None);
     };
     Ok(Some(rows.remove(index).1))

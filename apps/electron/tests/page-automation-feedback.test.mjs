@@ -1,3 +1,4 @@
+import { assertPageAction, requirePageTarget } from '../src/shared/page-automation-security.ts'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { stripTypeScriptTypes } from 'node:module'
@@ -46,6 +47,7 @@ function fixture ({ background = false } = {}) {
   }
   let response
   const context = {
+    assertPageAction, requirePageTarget,
     window: { electronAPI: { respondPageAutomationRequest: data => { response = data } } },
     chatCurrentConversationId: { value: background ? 'other' : 'chat' },
     currentView: { value: 'chat' },
@@ -214,4 +216,17 @@ test('legacy callbacks retain explicit tab and conversation routing', async () =
   }).handler({ ...click, tab_id: ' a ' })
   assert.equal(result.page.textPreview, 'done')
   assert.deepEqual(calls, [['click', 'a', 'legacy'], ['interactive', 'a', 'legacy']])
+})
+
+test('a redirect across origins on the same guest cannot supply post-action feedback', async () => {
+  const f = fixture()
+  f.a.runAutomationAction = async () => {
+    f.a.getURL = () => 'https://other.example/form'
+    return { ok: true, type: 'click' }
+  }
+  const result = await f.interact({ ...click, tab_id: 'a' })
+  assert.equal(result.ok, true)
+  assert.equal(result.page, undefined)
+  assert.match(result.guidance, /read_current_page/)
+  assert.deepEqual(f.calls, [])
 })

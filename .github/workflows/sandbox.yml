@@ -1,0 +1,80 @@
+name: Sandbox and approval checks
+on:
+  pull_request:
+    paths:
+      - 'harness-rs/**'
+      - 'apps/electron/**'
+      - 'apps/mobile/**'
+      - 'scripts/security/**'
+      - 'scripts/test-cli-tty.py'
+      - 'scripts/agent-matrix/**'
+      - '.github/workflows/sandbox.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check execution entry points
+        run: node scripts/security/check-entrypoints.mjs
+      - name: Install Linux isolation dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap slirp4netns libssl-dev iproute2 nftables
+      - name: Build the real supervisor
+        working-directory: harness-rs
+        run: cargo build --locked -p worldbase-app-server -p worldbase-cli
+      - name: Check native file, process, environment, loopback and Git boundaries
+        shell: bash
+        run: |
+          suffix=''
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix='.exe'; fi
+          node scripts/security/approval-smoke.mjs "harness-rs/target/debug/worldbase-app-server${suffix}"
+          for binary in worldbase-app-server worldbase; do
+            node scripts/security/sandbox-smoke.mjs "harness-rs/target/debug/${binary}${suffix}"
+          done
+      - name: Exercise interactive approvals and unattended CLI permissions
+        if: runner.os != 'Windows'
+        run: python3 scripts/security/cli-smoke.py harness-rs/target/debug/worldbase
+      - name: Check local dependencies, offline Go and Rust builds and one-call approvals
+        if: runner.os == 'macOS'
+        run: node scripts/security/local-dependency-smoke.mjs harness-rs/target/debug/worldbase-app-server --go --rust
+      - name: Check sandbox and approval regressions
+        working-directory: harness-rs
+        run: |
+          cargo test --locked -p worldbase-exec --lib
+          cargo test --locked -p worldbase-core --test e2e permission_modes
+  mobile:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+      - name: Check OS capability boundaries
+        working-directory: harness-rs
+        run: |
+          rustup target add aarch64-apple-ios aarch64-linux-android
+          cargo check --locked -p worldbase-exec --target aarch64-apple-ios --target aarch64-linux-android
+      - name: Check mobile authorization and WebView contracts
+        working-directory: apps/mobile
+        run: flutter test test/host_bridge_contract_test.dart

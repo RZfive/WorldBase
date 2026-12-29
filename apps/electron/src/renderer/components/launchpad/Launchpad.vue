@@ -84,6 +84,7 @@ const appearanceDialog = ref<{ visible: boolean; project: Project | null }>({
 })
 
 let projectChangedCleanup: (() => void) | null = null
+let launcherChangedCleanup: (() => void) | undefined
 
 function packageFiles (transfer: DataTransfer | null) {
   return Array.from(transfer?.files ?? []).filter(file => /\.(twapp|wbapp\.json)$/i.test(file.name))
@@ -273,13 +274,13 @@ function persistLayout () {
   }
 }
 
-async function loadLayout () {
+async function loadLayout (fromAgent = false) {
   if (window.electronAPI?.getLaunchpadLayout) {
     try {
       const layout = await window.electronAPI.getLaunchpadLayout()
       folders.value = Array.isArray(layout?.folders) ? layout.folders : []
       topLevelOrder.value = Array.isArray(layout?.topLevelOrder) ? layout.topLevelOrder : []
-      if (folders.value.length > 0 || topLevelOrder.value.length > 0) {
+      if (fromAgent || folders.value.length > 0 || topLevelOrder.value.length > 0) {
         return
       }
     } catch (err) {
@@ -1128,6 +1129,12 @@ function onDocClick () {
 }
 
 async function initializeLaunchpad () {
+  launcherChangedCleanup = window.electronAPI?.onAppPreferencesChanged?.(async section => {
+    if (section !== 'launcher') return
+    generation++
+    await loadLayout(true)
+    if (!disposed) await loadProjects()
+  })
   await loadLayout()
   if (disposed) return
   window.addEventListener('worldbase:lightapps-changed', loadProjects)
@@ -1150,6 +1157,7 @@ onUnmounted(() => {
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('keydown', onKeydown)
   projectChangedCleanup?.()
+  launcherChangedCleanup?.()
   resetProjectPackageDragState()
 })
 </script>

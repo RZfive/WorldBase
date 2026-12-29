@@ -323,6 +323,7 @@ type ScheduledTaskRunStatus = 'running' | 'retrying' | 'completed' | 'failed'
 type ScheduledTaskTrigger = 'manual' | 'schedule'
 
 type ScheduledTaskProgressEntry = import('../src/shared/scheduled-task-trace.js').ScheduledTaskProgressEntry
+type ScheduledTaskPermission = import('../src/shared/scheduled-task-permission.js').ScheduledTaskPermission
 
 interface ScheduledTaskRetryPolicy {
   maxRetries: number
@@ -365,6 +366,8 @@ interface ScheduledTaskDefinition {
   modelId?: string | null
   selectedSkillIds: string[]
   selectedMcpServerIds: string[]
+  readOnlyWorkspaceRoots?: string[]
+  workspaceRoot?: string | null
   toolPolicy?: 'standard' | 'autoApprove'
   retryPolicy: ScheduledTaskRetryPolicy
   createdAt: string
@@ -704,6 +707,9 @@ export interface ElectronAPI {
   desktopNotifications: import('../src/shared/desktop-notifications.js').DesktopNotificationsAPI
   // AI
   chat: (messages: ChatMessage[], providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => Promise<ChatMessage>
+  onConversationEdit: (callback: (edit: import('../src/shared/conversation-task.js').ConversationEdit) => void) => () => void
+  onConversationTask: (callback: (task: import('../src/shared/conversation-task.js').ConversationTask) => void) => () => void
+  resolveConversationTask: (receipt: import('../src/shared/conversation-task.js').ConversationTaskReceipt) => void
   chatStream: (messages: ChatMessage[], sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string, turn?: TeamTurn, documentPaths?: string[]) => Promise<ChatStreamResult>
   teams: TeamAPI
   updateChatSessionAuthMode: (sessionId: string, authMode: AIExecutionAuthMode) => Promise<{ ok: boolean; updated: boolean }>
@@ -735,7 +741,7 @@ export interface ElectronAPI {
   // Conversations
   listConversations: () => Promise<ConversationSummary[]>
   getConversation: (id: string) => Promise<Conversation | null>
-  saveConversation: (conversation: Conversation) => Promise<{ success: boolean; summary?: ConversationSummary }>
+  saveConversation: (conversation: Conversation, version?: import('../src/shared/conversation-task.js').ConversationVersion) => Promise<{ success: boolean; summary?: ConversationSummary }>
   updateConversationMetadata: (id: string, patch: ConversationMetadataPatch) => Promise<{ success: boolean; summary: ConversationSummary | null }>
   renameConversation: (id: string, title: string) => Promise<{ success: boolean }>
   deleteConversation: (id: string, source?: 'storage') => Promise<boolean>
@@ -960,6 +966,7 @@ export interface ElectronAPI {
   saveProviders: (config: AIProvidersConfig) => Promise<{ success: boolean }>
   testEmbeddingModel: (input: { providerId: string; modelId: string }) => Promise<{ ok: boolean; dimensions?: number; latencyMs?: number; error?: string }>
   onProvidersChanged: (callback: (config: AIProvidersConfig) => void) => () => void
+  onAppPreferencesChanged: (callback: (section: 'launcher' | null) => void) => () => void
   getThemePreference: () => Promise<ThemePreference>
   saveThemePreference: (preference: ThemePreference) => Promise<{ success: boolean }>
   getLocalePreference: () => Promise<LanguagePreference>
@@ -1006,6 +1013,8 @@ export interface ElectronAPI {
   onScheduledTasksChanged: (callback: (tasks: ScheduledTaskDefinition[]) => void) => () => void
   onScheduledTaskReportsChanged: (callback: (reports: ScheduledTaskRunReport[]) => void) => () => void
   onScheduledTaskReportRequested: (callback: (report: ScheduledTaskRunReport) => void) => () => void
+  onScheduledTaskPermission: (callback: (card: ScheduledTaskPermission | null) => void) => () => void
+  respondScheduledTaskPermission: (cardId: string, approved: boolean) => void
   listLongTermGoals: () => Promise<LongTermGoalDefinition[]>
   getLongTermGoalSnapshot: (goalId?: string) => Promise<LongTermGoalSnapshot>
   getBotHistoryPage: (goalId: string, before?: number) => Promise<{ snapshot: LongTermGoalSnapshot; next?: number }>
@@ -1180,6 +1189,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   // AI
   chat: (messages: ChatMessage[], providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => ipcRenderer.invoke('ai:chat', messages, providerId, modelId, reasoningStrength, agentId, groupId, channelBindingId, targetProjectId, activePageContext, folderWorkspaceRoot),
+  onConversationEdit: callback => onDesktopEvent('conversations:edited', callback),
+  onConversationTask: callback => onDesktopEvent('conversations:task', callback),
+  resolveConversationTask: receipt => ipcRenderer.send('conversations:taskResult', receipt),
   chatStream: (messages: ChatMessage[], sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string, turn?: TeamTurn, documentPaths?: string[]) => ipcRenderer.invoke('ai:chatStream', messages, sessionId, conversationId, providerId, modelId, targetProjectId, authMode, reasoningStrength, agentId, groupId, channelBindingId, activePageContext, temperature, folderWorkspaceRoot, computerUseEnabled, activeTerminalContext, activeCodeContext, codingWorkspaceRoot, persistentReasoning, approvalIntent, sideChat, activeLightAppId, turn, ...(documentPaths?.length ? [documentPaths] : [])),
   teams: {
     installed: () => ipcRenderer.invoke('team:installed'),
@@ -1243,7 +1255,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Conversations
   listConversations: () => ipcRenderer.invoke('conversations:list'),
   getConversation: (id: string) => ipcRenderer.invoke('conversations:get', id),
-  saveConversation: (conversation: Conversation) => ipcRenderer.invoke('conversations:save', conversation),
+  saveConversation: (conversation: Conversation, version?: import('../src/shared/conversation-task.js').ConversationVersion) => ipcRenderer.invoke('conversations:save', conversation, version),
   updateConversationMetadata: (id: string, patch: ConversationMetadataPatch) => ipcRenderer.invoke('conversations:updateMetadata', id, patch),
   renameConversation: (id: string, title: string): Promise<{ success: boolean }> => ipcRenderer.invoke('conversations:rename', id, title),
   deleteConversation: (id: string, source?: 'storage') => ipcRenderer.invoke('conversations:delete', id, source),
@@ -1564,6 +1576,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('settings:providersChanged', handler)
     return () => { ipcRenderer.removeListener('settings:providersChanged', handler) }
   },
+  onAppPreferencesChanged: callback => {
+    const handler = (_event: Electron.IpcRendererEvent, section: 'launcher' | null) => callback(section)
+    ipcRenderer.on('settings:appPreferencesChanged', handler)
+    return () => { ipcRenderer.removeListener('settings:appPreferencesChanged', handler) }
+  },
   getThemePreference: () => ipcRenderer.invoke('settings:getThemePreference'),
   saveThemePreference: (preference: ThemePreference) => ipcRenderer.invoke('settings:saveThemePreference', preference),
   getLocalePreference: () => ipcRenderer.invoke('settings:getLanguagePreference'),
@@ -1627,6 +1644,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('scheduler:reportRequested', handler)
     return () => { ipcRenderer.removeListener('scheduler:reportRequested', handler) }
   },
+  onScheduledTaskPermission: (callback: (card: ScheduledTaskPermission | null) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, card: ScheduledTaskPermission | null) => callback(card)
+    ipcRenderer.on('scheduler:permissionChanged', handler)
+    ipcRenderer.send('scheduler:permissionListener', true)
+    return () => {
+      ipcRenderer.removeListener('scheduler:permissionChanged', handler)
+      ipcRenderer.send('scheduler:permissionListener', false)
+    }
+  },
+  respondScheduledTaskPermission: (cardId: string, approved: boolean) =>
+    ipcRenderer.send('scheduler:permissionResponse', { cardId, approved }),
   listLongTermGoals: () => ipcRenderer.invoke('longTermGoals:list'),
   getBotHistoryPage: (goalId: string, before?: number) => ipcRenderer.invoke('longTermGoals:historyPage', goalId, before),
   getLongTermGoalSnapshot: (goalId?: string) => ipcRenderer.invoke('longTermGoals:getSnapshot', goalId),

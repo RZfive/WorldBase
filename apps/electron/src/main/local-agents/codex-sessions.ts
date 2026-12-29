@@ -1,8 +1,10 @@
+import { stopProcessTree } from '../system-capabilities/agent-sandbox.js'
+import { cliCommand } from './sandbox.js'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 
-export async function listCodexSessions (executablePath: string, workspaceRoot: string): Promise<string> {
-  return JSON.stringify(await readCodexAppServer(executablePath, workspaceRoot, 'thread/list', {
+export async function listCodexSessions (executablePath: string, workspaceRoot: string, state: string): Promise<string> {
+  return JSON.stringify(await readCodexAppServer(executablePath, workspaceRoot, state, 'thread/list', {
     cwd: workspaceRoot,
     limit: 100,
     modelProviders: [],
@@ -11,10 +13,13 @@ export async function listCodexSessions (executablePath: string, workspaceRoot: 
   }))
 }
 
-export async function readCodexAppServer (executablePath: string, cwd: string, method: string, params: Record<string, unknown>, timeoutMs = 8000): Promise<unknown> {
-  const child = spawn(executablePath, ['app-server', '--listen', 'stdio://'], {
-    cwd,
+export async function readCodexAppServer (executablePath: string, cwd: string, state: string, method: string, params: Record<string, unknown>, timeoutMs = 8000): Promise<unknown> {
+  const command = cliCommand('codex', executablePath, ['app-server', '--listen', 'stdio://'], cwd, state)
+  const child = spawn(command.binary, command.args, {
+    cwd: command.cwd,
+    env: command.env,
     stdio: ['pipe', 'pipe', 'ignore'],
+    detached: process.platform !== 'win32',
     windowsHide: true
   })
   const reader = createInterface({ input: child.stdout })
@@ -26,7 +31,7 @@ export async function readCodexAppServer (executablePath: string, cwd: string, m
       clearTimeout(deadline)
       reader.close()
       child.stdin.end()
-      child.kill()
+      if (process.platform !== 'win32' || child.exitCode === null) stopProcessTree(child)
       if (error) reject(error)
       else resolve(result)
     }

@@ -6,6 +6,7 @@
 mod app_manifest;
 mod app_rpc;
 mod control;
+mod preview_bridge;
 mod runtime_wrapper;
 
 pub use app_manifest::{
@@ -31,6 +32,7 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::TcpStream;
+use worldbase_exec::sandbox::{self, Profile};
 use worldbase_protocol::types::{AppManifest, DevServerInfo, ProjectInfo, RuntimeLease};
 
 const MAX_LOG_ENTRIES: usize = 500;
@@ -38,6 +40,43 @@ const MAX_LOG_ENTRY_BYTES: usize = 16 * 1024;
 const MAX_LOG_BUFFER_BYTES: usize = 1024 * 1024;
 const LAN_SERVER_PORT: u16 = 19527;
 const START_READY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The app controls responses on its assigned port, but is not authorized
+/// to send a probe, invocation body or app token to any other service.
+fn loopback_client(timeout: Duration) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .build()?)
+}
+
+// Host-side metadata access and cleanup must never follow a project's link.
+// These are fixed runtime paths, not user-selected source files.
+fn managed_path(root: &Path, relative: &str) -> Result<PathBuf> {
+    let mut path = root.canonicalize()?;
+    for component in Path::new(relative).components() {
+        let Component::Normal(name) = component else {
+            anyhow::bail!("invalid managed project path");
+        };
+        path.push(name);
+        match path.symlink_metadata() {
+            Ok(metadata) => {
+                anyhow::ensure!(
+                    !metadata.is_symlink() && path.canonicalize()? == path,
+                    "managed project path cannot be a link: {relative}"
+                );
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::ensure!(
+        !sandbox::sensitive_path(&path),
+        "protected managed project path"
+    );
+    Ok(path)
+}
 
 pub struct ProjectRuntime {
     projects_dir: PathBuf,
@@ -60,6 +99,8 @@ pub struct ProjectRuntime {
 struct DevServerHandle {
     info: DevServerInfo,
     child: tokio::process::Child,
+    bridge: Option<preview_bridge::Bridge>,
+    sandbox: Option<(sandbox::ProcessTree, sandbox::Guard)>,
     logs: SharedLogBuffer,
     started_at: String,
     exit_code: Option<i32>,
@@ -83,6 +124,16 @@ impl DevServerHandle {
     fn refresh_lifecycle(&mut self) {
         match self.child.try_wait() {
             Ok(Some(exit_status)) => self.record_exit(exit_status),
+            Ok(None)
+                if self
+                    .bridge
+                    .as_ref()
+                    .is_some_and(preview_bridge::Bridge::is_finished) =>
+            {
+                self.error = Some("Isolated preview bridge closed unexpectedly".into());
+                self.info.status = "crashed".into();
+                let _ = self.child.start_kill();
+            }
             Ok(None) => {}
             Err(error) => {
                 self.info.status = "error".into();
@@ -92,6 +143,8 @@ impl DevServerHandle {
     }
 
     fn record_exit(&mut self, exit_status: std::process::ExitStatus) {
+        self.bridge = None;
+        self.sandbox = None;
         self.exit_code = exit_status.code();
         self.info.status = if self.stop_requested || exit_status.success() {
             "stopped"
@@ -229,34 +282,13 @@ async fn wait_for_port_or_exit(
     }
 }
 
-#[cfg(windows)]
-fn path_candidates(dir: &Path, prog: &str) -> Vec<PathBuf> {
-    let mut candidates = vec![dir.join(prog)];
-    if Path::new(prog).extension().is_none() {
-        // Windows resolves bare commands through PATHEXT. Keep this lookup in
-        // sync so Flutter and packaged Rust processes can find node.exe or
-        // pnpm.cmd even when PATH contains no Unix-style names.
-        candidates.extend([
-            dir.join(format!("{prog}.exe")),
-            dir.join(format!("{prog}.cmd")),
-            dir.join(format!("{prog}.bat")),
-        ]);
-    }
-    candidates
-}
-
-#[cfg(not(windows))]
-fn path_candidates(dir: &Path, prog: &str) -> Vec<PathBuf> {
-    vec![dir.join(prog)]
-}
-
 fn which(prog: &str) -> Option<PathBuf> {
     // 简易 PATH 探测（避免依赖 which crate）。`split_paths` 同时兼容
     // Unix 的 `:` 和 Windows 的 `;`，否则 Flutter/Windows fallback 会把
     // 整个 PATH 当成一个目录而永远找不到 node/pnpm。
     let path = std::env::var_os("PATH")?;
     for dir in env::split_paths(&path) {
-        for candidate in path_candidates(&dir, prog) {
+        for candidate in runtime_binary_candidates(&dir, prog) {
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -284,11 +316,13 @@ fn runtime_binary_candidates(root: &Path, name: &str) -> Vec<PathBuf> {
         if Path::new(name).extension().is_some() {
             vec![base]
         } else {
+            // Node ships extensionless POSIX scripts beside Windows shims.
+            // Prefer native executables or a recognised package-manager shim.
             vec![
-                base,
                 root.join(format!("{name}.exe")),
                 root.join(format!("{name}.cmd")),
                 root.join(format!("{name}.bat")),
+                base,
             ]
         }
     }
@@ -434,6 +468,10 @@ fn is_auto_bundled_node(node: &Path) -> bool {
 }
 
 fn runtime_wrapper_dir(node: &Path) -> Result<Option<PathBuf>> {
+    runtime_wrappers(node, false)
+}
+
+fn runtime_wrappers(node: &Path, prefer_installed_managers: bool) -> Result<Option<PathBuf>> {
     let force_node_wrapper = env::var("WORLDBASE_RUNTIME_NODE_IS_ELECTRON")
         .map(|value| value == "1")
         .unwrap_or(false);
@@ -452,6 +490,7 @@ fn runtime_wrapper_dir(node: &Path) -> Result<Option<PathBuf>> {
         configured_node,
         auto_bundled_node,
         pnpm_cli,
+        prefer_installed_managers,
     )
 }
 
@@ -461,6 +500,7 @@ fn runtime_wrapper_dir_with_options(
     configured_node: bool,
     auto_bundled_node: bool,
     pnpm_cli: Option<PathBuf>,
+    prefer_installed_managers: bool,
 ) -> Result<Option<PathBuf>> {
     if !force_node_wrapper && !configured_node && !auto_bundled_node && pnpm_cli.is_none() {
         return Ok(None);
@@ -484,6 +524,22 @@ fn runtime_wrapper_dir_with_options(
     );
     hasher.update([0]);
     hasher.update([u8::from(force_node_wrapper)]);
+    // An interactive build must see the requested package manager's flags,
+    // lockfile semantics and local cache. Keep the bundled aliases only as
+    // fallbacks. Managed installs still use the host-controlled runtime.
+    let aliases = ["pnpm", "npm", "npx"]
+        .into_iter()
+        .filter(|name| {
+            !prefer_installed_managers
+                || !which(name).is_some_and(|p| {
+                    p.is_absolute() && !p.components().any(|c| c.as_os_str() == "node_modules")
+                })
+        })
+        .collect::<Vec<_>>();
+    if prefer_installed_managers {
+        hasher.update(b"\0command-managers\0");
+        hasher.update(aliases.join(",").as_bytes());
+    }
     let digest = hasher.finalize();
     let digest = format!("{digest:x}");
     // Older clients truncate their wrappers in place. Keep them out of
@@ -510,8 +566,8 @@ fn runtime_wrapper_dir_with_options(
                 node.display(),
                 pnpm_cli.display()
             );
-            for name in ["pnpm.cmd", "npm.cmd", "npx.cmd"] {
-                runtime_wrapper::publish(&dir.join(name), &body)?;
+            for name in aliases {
+                runtime_wrapper::publish(&dir.join(format!("{name}.cmd")), &body)?;
             }
         }
     }
@@ -537,7 +593,7 @@ fn runtime_wrapper_dir_with_options(
                 shell_quote(&node.display().to_string()),
                 shell_quote(&pnpm_cli.display().to_string())
             );
-            for name in ["pnpm", "npm", "npx"] {
+            for name in aliases {
                 runtime_wrapper::publish(&dir.join(name), &body)?;
             }
         }
@@ -569,7 +625,8 @@ fn with_runtime_environment(
     command
         .env("PATH", path)
         .env("PORT", port.to_string())
-        .env("HOSTNAME", "0.0.0.0")
+        .env("HOSTNAME", "127.0.0.1")
+        .env("HOST", "127.0.0.1")
         .env("NODE_ENV", node_env)
         .env("THE_WORLD_PROJECT_ID", project_id)
         .env("THE_WORLD_PROJECT_ROOT", project_root)
@@ -608,12 +665,139 @@ fn with_runtime_environment(
     Ok(())
 }
 
+/// The download phase must not pick a package manager from project-local
+/// node_modules/.bin, run lifecycle scripts, or load per-project credentials.
+/// Compilation and preview use separate, offline profiles.
+fn install_command(root: &Path, node: &Path) -> Result<tokio::process::Command> {
+    for name in [
+        ".npmrc",
+        ".yarnrc",
+        ".yarnrc.yml",
+        ".pnpmfile.cjs",
+        "pnpmfile.cjs",
+    ] {
+        match root.join(name).symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+            Ok(_) => anyhow::bail!(
+                "automatic install cannot load project package manager configuration ({name})"
+            ),
+        }
+    }
+    let manager = if root.join("pnpm-lock.yaml").is_file() {
+        "pnpm"
+    } else if root.join("yarn.lock").is_file() {
+        "yarn"
+    } else {
+        "npm"
+    };
+    anyhow::ensure!(
+        !node.canonicalize()?.starts_with(root),
+        "the package installer cannot use the project's Node executable"
+    );
+    let mut dirs = Vec::new();
+    if let Some(wrapper_dir) = runtime_wrapper_dir(node)? {
+        dirs.push(wrapper_dir);
+    }
+    dirs.extend(env::split_paths(&command_env_path()).filter(|path| {
+        path.is_absolute()
+            && path
+                .canonicalize()
+                .is_ok_and(|resolved| !resolved.starts_with(root))
+    }));
+    // The host wrapper maps both npm and pnpm to bundled pnpm. Call the
+    // trusted script directly: a .cmd wrapper is not an executable on MXC.
+    let bundled = bundled_pnpm_cli().filter(|_| manager != "yarn");
+    let mut command = if let Some(cli) = bundled {
+        anyhow::ensure!(
+            !cli.starts_with(root),
+            "refusing project-local package installer"
+        );
+        let mut command = tokio::process::Command::new(node);
+        command.arg(cli);
+        if env::var("WORLDBASE_RUNTIME_NODE_IS_ELECTRON").as_deref() == Ok("1") {
+            command.env("ELECTRON_RUN_AS_NODE", "1");
+        }
+        command
+    } else {
+        let executable = dirs
+            .iter()
+            .flat_map(|dir| runtime_binary_candidates(dir, manager))
+            .find(|path| {
+                path.is_file()
+                    && path
+                        .canonicalize()
+                        .is_ok_and(|resolved| !resolved.starts_with(root))
+            })
+            .with_context(|| format!("{manager} package manager not found outside this project"))?;
+        tokio::process::Command::new(executable)
+    };
+    command
+        .current_dir(root)
+        .args(["install", "--ignore-scripts"])
+        .env("PATH", env::join_paths(dirs)?)
+        .env("CI", "true")
+        .env("NPM_CONFIG_IGNORE_SCRIPTS", "true")
+        .env("NPM_CONFIG_IGNORE_PNPMFILE", "true")
+        .env("NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS", "false")
+        .env("NPM_CONFIG_AUDIT", "false")
+        .env("NPM_CONFIG_FUND", "false")
+        .env("COREPACK_ENABLE_PROJECT_SPEC", "0")
+        .env("YARN_IGNORE_PATH", "1")
+        .env("YARN_ENABLE_SCRIPTS", "false")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    Ok(command)
+}
+
+/// A build can produce far more output than a tool can display. Drain both
+/// pipes concurrently with the process and keep just the bounded log tail.
+async fn project_output(
+    mut command: tokio::process::Command,
+    root: &Path,
+    profile: Profile,
+) -> Result<(std::process::ExitStatus, String)> {
+    let _sandbox = sandbox::confine(&mut command, root, profile)?;
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("start managed project job")?;
+    let tree = sandbox::ProcessTree::new(child.id());
+    let logs = Arc::new(Mutex::new(RuntimeLogBuffer::default()));
+    let stdout = child.stdout.take().context("project stdout unavailable")?;
+    let stderr = child.stderr.take().context("project stderr unavailable")?;
+    let (status, (), ()) = tokio::time::timeout(Duration::from_secs(900), async {
+        tokio::join!(
+            async move {
+                let result = child.wait().await;
+                drop(tree);
+                result
+            },
+            capture_process_output(stdout, "stdout", logs.clone()),
+            capture_process_output(stderr, "stderr", logs.clone())
+        )
+    })
+    .await
+    .context("managed project job timed out")?;
+    let output = logs
+        .lock()
+        .expect("runtime log lock poisoned")
+        .entries
+        .iter()
+        .map(|entry| entry.text.as_str())
+        .collect();
+    Ok((status?, output))
+}
+
 /// Apply the bundled-runtime environment used by short-lived command tools.
 ///
 /// This is deliberately narrower than [`with_runtime_environment`]: command
-/// tools should inherit the caller's application variables and only add the
-/// runtime PATH plus the non-interactive package-manager defaults that the
-/// Electron `createBundledRuntimeEnv` helper adds. `project_root` is used to
+/// tools only receive the runtime PATH and non-interactive package-manager
+/// defaults before the sandbox clears inherited variables. `project_root` is used to
 /// expose the root `node_modules/.bin` when the command runs from a subdir.
 pub fn apply_command_runtime_environment(
     command: &mut tokio::process::Command,
@@ -628,7 +812,7 @@ pub fn apply_command_runtime_environment(
     // normal child-process "not found" failure instead of rejecting every
     // command before spawn.
     if let Some(node) = bundled_node().or_else(|| which("node")) {
-        if let Some(wrapper_dir) = runtime_wrapper_dir(&node)? {
+        if let Some(wrapper_dir) = runtime_wrappers(&node, true)? {
             path_entries.push(wrapper_dir.into_os_string());
         }
     }
@@ -1137,14 +1321,18 @@ impl ProjectRuntime {
             .projects_dir
             .canonicalize()
             .with_context(|| format!("resolve projects dir {}", self.projects_dir.display()))?;
-        let project = projects_root.join(project_id);
-        let project = project
+        let requested = projects_root.join(project_id);
+        let project = requested
             .canonicalize()
             .with_context(|| format!("project not found: {project_id}"))?;
         anyhow::ensure!(project.is_dir(), "project is not a directory: {project_id}");
         anyhow::ensure!(
-            project.starts_with(&projects_root),
+            project == requested,
             "project path escapes projects directory"
+        );
+        anyhow::ensure!(
+            !sandbox::sensitive_path(&project),
+            "protected project directory"
         );
         Ok(project)
     }
@@ -1178,9 +1366,16 @@ impl ProjectRuntime {
         );
 
         let candidate = project_root.join(relative);
+        anyhow::ensure!(
+            !sandbox::sensitive_path(&candidate),
+            "protected project path"
+        );
         let mut existing = candidate.clone();
         let mut missing = Vec::new();
-        while !existing.exists() {
+        while let Err(error) = existing.symlink_metadata() {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(error.into());
+            }
             let Some(name) = existing.file_name().map(|name| name.to_os_string()) else {
                 anyhow::bail!("invalid project file path")
             };
@@ -1198,6 +1393,10 @@ impl ProjectRuntime {
         anyhow::ensure!(
             resolved.starts_with(&project_root),
             "project file path escapes project"
+        );
+        anyhow::ensure!(
+            !sandbox::sensitive_path(&resolved),
+            "protected project path"
         );
         Ok(resolved)
     }
@@ -1294,6 +1493,10 @@ impl ProjectRuntime {
         );
         normalize_project_id(safe)?;
         let dir = self.projects_dir.join(safe);
+        anyhow::ensure!(
+            !sandbox::sensitive_path(&dir),
+            "protected project directory"
+        );
         anyhow::ensure!(!dir.exists(), "project already exists: {safe}");
         tokio::fs::create_dir_all(&dir).await?;
 
@@ -1403,7 +1606,7 @@ impl ProjectRuntime {
         project_id: &str,
         project_path: &Path,
     ) -> Result<RuntimeLaunch> {
-        let meta_path = project_path.join(".world-meta.json");
+        let meta_path = managed_path(project_path, ".world-meta.json")?;
         let meta = fs::read_to_string(&meta_path)
             .ok()
             .and_then(|contents| serde_json::from_str::<Value>(&contents).ok())
@@ -1462,7 +1665,7 @@ impl ProjectRuntime {
             });
         }
 
-        let package_json = project_path.join("package.json");
+        let package_json = managed_path(project_path, "package.json")?;
         if package_json.is_file() {
             let package: Value = serde_json::from_str(&fs::read_to_string(&package_json)?)
                 .context("parse project package.json")?;
@@ -1525,7 +1728,7 @@ impl ProjectRuntime {
             return Ok(RuntimeLaunch {
                 command: RuntimeCommand::Shell {
                     command: format!(
-                        "npx http-server . -p {} -c-1 --cors",
+                        "npx --no-install http-server . -a 127.0.0.1 -p {} -c-1",
                         runtime_port_placeholder()
                     ),
                 },
@@ -1546,31 +1749,19 @@ impl ProjectRuntime {
         let node = bundled_node()
             .or_else(|| which("node"))
             .context("node runtime not found")?;
-        let mut command = if project_path.join("pnpm-lock.yaml").is_file() {
-            tokio::process::Command::new("pnpm")
-        } else if project_path.join("yarn.lock").is_file() {
-            tokio::process::Command::new("yarn")
-        } else {
-            tokio::process::Command::new("npm")
-        };
-        command.arg("install").current_dir(project_path);
-        with_runtime_environment(
-            &mut command,
-            &node,
-            "install",
-            project_path,
-            project_path,
-            0,
-            "development",
-        )?;
-        let output = command.output().await.context("dependency install spawn")?;
-        let log = format!(
-            "exit={}\n{}{}",
-            output.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
+        let project_id = project_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("invalid managed project path")?;
+        let root = self.project_root(project_id)?;
+        anyhow::ensure!(
+            project_path.canonicalize()? == root,
+            "invalid dependency installation root"
         );
-        anyhow::ensure!(output.status.success(), "dependency install failed: {log}");
+        let command = install_command(&root, &node)?;
+        let (status, output) = project_output(command, &root, Profile::Install).await?;
+        let log = format!("exit={}\n{output}", status.code().unwrap_or(-1));
+        anyhow::ensure!(status.success(), "dependency install failed: {log}");
         Ok(log)
     }
 
@@ -1594,18 +1785,18 @@ impl ProjectRuntime {
             .or_else(|| which("node"))
             .context("node runtime not found")?;
 
-        // Match Electron RuntimeManager.start: package projects are
-        // self-sufficient on first launch, and a Next.js app is promoted to a
-        // standalone build before its process is spawned. This also makes a
-        // Rust-selected run able to start projects created by the TS harness.
-        let package_json = project_path.join("package.json");
-        let standalone_server = project_path.join(".next/standalone/server.js");
+        // A read-only API call, health recovery or restart can reach this
+        // path. None of these grants permission to download packages.
+        let package_json = managed_path(&project_path, "package.json")?;
+        let standalone_server = managed_path(&project_path, ".next/standalone/server.js")?;
         let is_next_project = control::is_next_project(&project_path);
         if package_json.is_file() && !standalone_server.is_file() {
             if !project_path.join("node_modules").is_dir() {
-                self.install(&project_path)
-                    .await
-                    .with_context(|| format!("install dependencies for {project_id}"))?;
+                let package: Value = serde_json::from_str(&fs::read_to_string(&package_json)?)?;
+                anyhow::ensure!(
+                    package_dependencies(&package).is_empty(),
+                    "dependencies missing for {project_id}; request approval to install or rebuild first"
+                );
             }
             if is_next_project {
                 control::ensure_next_standalone_config(&project_path)?;
@@ -1642,6 +1833,7 @@ impl ProjectRuntime {
                 command
                     .arg(next_bin)
                     .arg("dev")
+                    .args(["--hostname", "127.0.0.1"])
                     .arg("-p")
                     .arg(launch.port.to_string());
                 command
@@ -1655,28 +1847,19 @@ impl ProjectRuntime {
                 };
                 #[cfg(not(windows))]
                 let command_process = {
-                    let mut command_process = tokio::process::Command::new("sh");
+                    let mut command_process = tokio::process::Command::new("/bin/sh");
                     command_process.arg("-c").arg(command);
                     command_process
                 };
                 command_process
             }
         };
-        command
-            .current_dir(&launch.cwd)
-            // The harness's stdin is the host's NDJSON control pipe. A project
-            // process that inherits it shares the same open-file description,
-            // so a dev server that touches stdin (Node/libuv sets O_NONBLOCK
-            // on read) flips the harness's own stdin to non-blocking mode and
-            // a momentarily empty pipe then surfaces as EAGAIN in the
-            // app-server read loop. Dev servers never read meaningful input
-            // here, so hand them /dev/null instead of the control pipe.
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            // The Electron host owns the app-server lifecycle. Do not leave a
-            // Rust-owned project process behind when that server is disposed.
-            .kill_on_drop(true);
+        let listener = if cfg!(any(target_os = "linux", windows)) {
+            Some(preview_bridge::prepare(&node, &mut command, launch.port).await?)
+        } else {
+            None
+        };
+        command.current_dir(&launch.cwd);
         with_runtime_environment(
             &mut command,
             &node,
@@ -1702,11 +1885,27 @@ impl ProjectRuntime {
                 .env("WORLDBASE_APP_TOKEN", token)
                 .env("WORLDBASE_APP_ID", app_id);
         }
+        let sandbox = sandbox::confine(&mut command, &project_path, Profile::Preview(launch.port))?;
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = command
+            // Never inherit the host's NDJSON control pipe.
+            .stdin(if listener.is_some() {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .with_context(|| format!("spawn project runtime for {project_id}"))?;
         let pid = child.id();
+        let tree = sandbox::ProcessTree::new(pid);
         let logs = Arc::new(Mutex::new(RuntimeLogBuffer::default()));
+        let bridge = listener
+            .map(|socket| preview_bridge::Bridge::start(socket, &mut child, Arc::clone(&logs)))
+            .transpose()?;
         if let Some(stdout) = child.stdout.take() {
             tokio::spawn(capture_process_output(stdout, "stdout", Arc::clone(&logs)));
         }
@@ -1725,6 +1924,8 @@ impl ProjectRuntime {
             DevServerHandle {
                 info: info.clone(),
                 child,
+                bridge,
+                sandbox: Some((tree, sandbox)),
                 logs,
                 started_at: worldbase_protocol::event::now_rfc3339(),
                 exit_code: None,
@@ -1734,7 +1935,15 @@ impl ProjectRuntime {
         );
 
         let ready = if let Some(handle) = servers.get_mut(project_id) {
-            wait_for_port_or_exit(&mut handle.child, info.port, START_READY_TIMEOUT).await
+            if let Some(bridge) = &mut handle.bridge {
+                // A host-side connect alone would only probe our own listener.
+                matches!(
+                    tokio::time::timeout(START_READY_TIMEOUT, &mut bridge.ready).await,
+                    Ok(Ok(()))
+                )
+            } else {
+                wait_for_port_or_exit(&mut handle.child, info.port, START_READY_TIMEOUT).await
+            }
         } else {
             false
         };
@@ -1769,13 +1978,20 @@ impl ProjectRuntime {
         // stops a process that never opens its port and includes recent logs
         // in the error surfaced to the model.
         if let Some(handle) = servers.get_mut(project_id) {
+            if handle.bridge.is_some() {
+                handle.logs.lock().expect("runtime log lock poisoned").append(
+                    "stderr", "Isolated preview could not reach the assigned service. On Windows the project must use a Node listener on PORT.".into(),
+                );
+            }
             handle.refresh_lifecycle();
             let already_stopped = !handle.is_active();
             if !already_stopped {
                 handle.stop_requested = true;
                 handle.info.status = "stopping".into();
                 let _ = handle.child.start_kill();
-                let _ = handle.child.wait().await;
+                if let Ok(status) = handle.child.wait().await {
+                    handle.record_exit(status);
+                }
                 handle.info.status = "stopped".into();
             }
             let logs = handle
@@ -1852,13 +2068,11 @@ impl ProjectRuntime {
         };
 
         let healthy = if snapshot.active {
-            tokio::time::timeout(
-                Duration::from_secs(2),
-                reqwest::get(snapshot.info.url.clone()),
-            )
-            .await
-            .map(|response| response.is_ok())
-            .unwrap_or(false)
+            loopback_client(Duration::from_secs(2))?
+                .get(format!("http://127.0.0.1:{}/", snapshot.info.port))
+                .send()
+                .await
+                .is_ok()
         } else {
             false
         };
@@ -2114,6 +2328,8 @@ mod tests {
                     pid,
                 },
                 child,
+                bridge: None,
+                sandbox: None,
                 logs,
                 started_at: worldbase_protocol::event::now_rfc3339(),
                 exit_code: None,
@@ -2186,6 +2402,8 @@ mod tests {
                     pid,
                 },
                 child,
+                bridge: None,
+                sandbox: None,
                 logs: Arc::new(Mutex::new(RuntimeLogBuffer::default())),
                 started_at: worldbase_protocol::event::now_rfc3339(),
                 exit_code: None,
@@ -2282,6 +2500,123 @@ mod tests {
         assert!(rt
             .project_path("fresh-project", "../../outside.txt")
             .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_roots_and_new_file_paths_cannot_alias_other_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = ProjectRuntime::new(dir.path().to_owned());
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, dir.path().join("alias")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("missing"), real.join("dangling")).unwrap();
+        assert!(rt.project_root("alias").is_err());
+        assert!(rt.project_path("real", "dangling").is_err());
+        assert!(rt.project_path("real", "dangling/child").is_err());
+    }
+
+    #[test]
+    fn preview_and_project_files_share_the_protected_path_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = ProjectRuntime::new(dir.path().to_owned());
+        let root = dir.path().join("app");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("visible.txt"), "visible").unwrap();
+        for path in [".env", "credentials.json", "client.pem", ".git/config"] {
+            let target = root.join(path);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(&target, "private").unwrap();
+            assert!(rt.read_project_file_for_ui("app", path).is_err());
+            assert!(rt
+                .write_project_file_for_ui("app", path, "changed")
+                .is_err());
+            assert!(rt.folder_workspace_read_for_ui(&root, path).is_err());
+            assert_eq!(fs::read_to_string(&target).unwrap(), "private");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join(".env"), root.join("alias.txt")).unwrap();
+            assert!(rt.read_project_file_for_ui("app", "alias.txt").is_err());
+            assert!(rt.folder_workspace_read_for_ui(&root, "alias.txt").is_err());
+        }
+        assert_eq!(
+            rt.folder_workspace_list_for_ui(&root).unwrap()["totalEntries"],
+            1
+        );
+        assert_eq!(rt.project_file_tree("app").unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn metadata_and_build_cleanup_cannot_follow_project_links() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = ProjectRuntime::new(dir.path().to_owned());
+        let root = dir.path().join("app");
+        let sibling = dir.path().join("other");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(sibling.join("cache")).unwrap();
+        fs::write(sibling.join("cache/file"), "keep").unwrap();
+        fs::write(sibling.join("meta"), r#"{"name":"private"}"#).unwrap();
+        symlink(sibling.join("meta"), root.join(".world-meta.json")).unwrap();
+        symlink(&sibling, root.join(".worldbase")).unwrap();
+        symlink(&sibling, root.join(".next")).unwrap();
+        assert!(rt.project_meta("app").is_err());
+        assert!(load_manifest(&root).is_err());
+        assert!(rt.cleanup_project_for_ui("app", false, true).await.is_err());
+        assert_eq!(
+            fs::read_to_string(sibling.join("cache/file")).unwrap(),
+            "keep"
+        );
+    }
+
+    #[tokio::test]
+    async fn preview_does_not_implicitly_install_dependencies() {
+        if bundled_node().or_else(|| which("node")).is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let rt = ProjectRuntime::new(dir.path().to_owned());
+        let root = dir.path().join("pending");
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("package.json"),
+            r#"{"dependencies":{"example":"file:./missing"}}"#,
+        )
+        .unwrap();
+        let err = rt.start_dev("pending").await.unwrap_err();
+        assert!(err.to_string().contains("request approval"), "{err:#}");
+        assert!(!root.join("node_modules").exists());
+        assert!(!root.join("package-lock.json").exists());
+    }
+
+    #[test]
+    fn install_rejects_project_credentials_and_hook_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for filename in [".npmrc", ".pnpmfile.cjs", ".yarnrc.yml"] {
+            fs::write(root.join(filename), "fixture").unwrap();
+            let err = install_command(&root, Path::new("node")).unwrap_err();
+            assert!(err.to_string().contains(filename), "{err:#}");
+            fs::remove_file(root.join(filename)).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn approved_install_does_not_run_package_scripts() {
+        if bundled_node().or_else(|| which("node")).is_none()
+            || (bundled_pnpm_cli().is_none() && which("npm").is_none())
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let rt = ProjectRuntime::new(dir.path().to_owned());
+        let root = dir.path().join("approved");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("package.json"), r#"{"name":"offline-fixture","version":"1.0.0","scripts":{"postinstall":"node -e \"require('fs').writeFileSync('postinstall-ran','yes')\""}} "#).unwrap();
+        rt.install(&root).await.unwrap();
+        assert!(!root.join("postinstall-ran").exists());
     }
 
     #[tokio::test]
@@ -2485,7 +2820,7 @@ mod tests {
             RuntimeCommand::Shell { command } => assert_eq!(
                 command,
                 format!(
-                    "npx http-server . -p {} -c-1 --cors",
+                    "npx --no-install http-server . -a 127.0.0.1 -p {} -c-1",
                     runtime_port_placeholder()
                 )
             ),
@@ -2562,7 +2897,7 @@ mod tests {
         std::fs::create_dir_all(node.parent().unwrap()).unwrap();
         std::fs::write(&node, b"bundled node").unwrap();
 
-        let wrapper_dir = runtime_wrapper_dir_with_options(&node, false, false, true, None)
+        let wrapper_dir = runtime_wrapper_dir_with_options(&node, false, false, true, None, false)
             .unwrap()
             .expect("bundled node should get a wrapper");
         let wrapper = wrapper_dir.join(if cfg!(windows) { "node.cmd" } else { "node" });
@@ -2581,7 +2916,7 @@ mod tests {
         std::fs::write(&pnpm, b"bundled pnpm").unwrap();
 
         let wrapper_dir =
-            runtime_wrapper_dir_with_options(&node, true, true, true, Some(pnpm.clone()))
+            runtime_wrapper_dir_with_options(&node, true, true, true, Some(pnpm.clone()), false)
                 .unwrap()
                 .expect("bundled runtime should get wrappers");
         for name in ["node", "pnpm", "npm", "npx"] {
@@ -2624,7 +2959,15 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert_eq!(status["status"], "running");
-        let body = reqwest::get(&info.url).await.unwrap().text().await.unwrap();
+        let body = loopback_client(Duration::from_secs(2))
+            .unwrap()
+            .get(&info.url)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
         assert_eq!(body, format!("runtime-project:{}", info.port));
         assert!(rt.stop_dev("runtime-project").await.unwrap());
     }

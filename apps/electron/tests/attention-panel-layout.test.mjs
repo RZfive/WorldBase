@@ -8,6 +8,7 @@ import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-f
 const AskUserPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/AskUserPanel.vue', import.meta.url))
 const ChatAttentionPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/ChatAttentionPanel.vue', import.meta.url))
 const SudoPasswordPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/SudoPasswordPanel.vue', import.meta.url))
+const AuthRequestBlock = await loadSetupComponent(new URL('../src/renderer/components/chat/blocks/AuthRequestBlock.vue', import.meta.url))
 const AuthPermissionPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/AuthPermissionPanel.vue', import.meta.url))
 const PinnedTodoPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/PinnedTodoPanel.vue', import.meta.url))
 const ChatInput = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/ChatInput.vue', import.meta.url))
@@ -64,7 +65,7 @@ test('Bot attention floats above the composer and reserves space inside both scr
   assert.match(cssRule(botPanel, '\n.chat'), /--chat-input-card-inset:\s*var\(--bot-attention-inset\)/)
 })
 
-test('approvals and manual handoffs surface ahead of an unfinished answer or progress', async t => {
+test('only manual approvals and handoffs surface ahead of an unfinished answer or progress', async t => {
   const panel = rendererFixture(t).mount(ChatAttentionPanel, {
     authRequest: null, sudoRequest: null, isLoading: true,
     requests: [{ requestId: 'question', questions: [{ id: 'q', question: 'Target?', options: [] }] }],
@@ -75,8 +76,11 @@ test('approvals and manual handoffs surface ahead of an unfinished answer or pro
   assert.equal(panel.state.expandedPanel, 'todo')
   panel.props.authRequest = { requestId: 'auth', title: 'Build', detail: 'pnpm build', reviewStatus: 'reviewing' }
   await flush()
-  assert.equal(panel.state.expandedPanel, 'auth')
+  assert.equal(panel.state.expandedPanel, 'todo')
   panel.state.togglePanel('ask')
+  assert.equal(panel.state.expandedPanel, 'ask')
+  panel.props.authRequest = { ...panel.props.authRequest, requestId: 'auth-2' }
+  await flush()
   assert.equal(panel.state.expandedPanel, 'ask')
   panel.props.authRequest = { ...panel.props.authRequest, reviewStatus: 'manual' }
   await flush()
@@ -91,6 +95,22 @@ test('approvals and manual handoffs surface ahead of an unfinished answer or pro
   panel.props.requests = []
   await flush()
   assert.equal(panel.state.expandedPanel, null)
+})
+
+test('model review starts quietly, supports intervention and does not open a subsequent review', async t => {
+  const request = { requestId: 'first', title: 'Build', detail: 'pnpm build', reviewStatus: 'reviewing' }
+  const panel = rendererFixture(t).mount(ChatAttentionPanel, {
+    authRequest: request, isLoading: true, requests: [], items: []
+  })
+  assert.equal(panel.state.expandedPanel, null)
+  panel.state.togglePanel('auth')
+  assert.equal(panel.state.expandedPanel, 'auth')
+  panel.props.authRequest = { ...request, requestId: 'next' }
+  await flush()
+  assert.equal(panel.state.expandedPanel, null)
+  panel.props.authRequest = { ...request, requestId: 'next', reviewStatus: undefined }
+  await flush()
+  assert.equal(panel.state.expandedPanel, 'auth')
 })
 
 test('a password cannot be reused after hiding the prompt or changing requests', async t => {
@@ -405,12 +425,50 @@ test('the approval panel shows model review, handoff and regular authorization w
     onRespond: (...args) => responses.push(args)
   })
   assert.equal(panel.state.statusLabel, '模型审批中')
+  assert.equal(panel.state.collapsed, true)
+  panel.props.request = { ...request, conversationId: 'bot:atlas', reviewStatus: 'reviewing' }
+  assert.equal(panel.state.botExpiryHint, '')
+  assert.doesNotMatch(panel.state.stripLabel, /Edit/)
+  panel.state.toggleCollapsed()
+  assert.equal(panel.state.collapsed, false)
   panel.state.deny()
   assert.deepEqual(responses, [['request', false]])
-  panel.props.request = { ...request, reviewStatus: 'manual' }
+  panel.props.request = { ...request, conversationId: 'bot:atlas', reviewStatus: 'manual' }
   assert.equal(panel.state.statusLabel, '需要你确认')
+  assert.match(panel.state.botExpiryHint, /5 分钟后失效/)
   panel.props.request = { ...request, requestId: 'other' }
+  assert.equal(panel.state.botExpiryHint, '')
   assert.equal(panel.state.statusLabel, '等待授权')
+})
+
+test('approval panels and history use host operation scope and retain the actual arguments', t => {
+  const fixture = rendererFixture(t)
+  const detail = 'command="echo coding_verify"'
+  const request = { requestId: 'shell', title: 'Tool run_shell_command requires authorization', detail }
+  const panel = fixture.mount(AuthPermissionPanel, { request, pendingCount: 1 })
+  const card = fixture.mount(AuthRequestBlock, { block: { ...request, kind: 'auth_request', status: 'approved' } })
+  assert.equal(panel.state.scopeHint, card.state.scopeHint)
+  assert.equal(panel.state.translatedDetail, detail)
+  assert.match(panel.state.scopeHint, /修改获准工作区.*沙箱/)
+  assert.doesNotMatch(panel.state.scopeHint, /副本/)
+  for (const [name, expected] of [
+    ['coding_verify', /临时副本.*不会写回/],
+    ['install_dependencies', /包仓库.*禁用安装脚本/],
+    ['coding_fix_dependencies', /实际安装/],
+    ['rebuild_project', /修改项目/],
+    ['run_local_agent', /第三方模型.*写权限/],
+    ['write_active_terminal', /专用终端/],
+    ['mcp__internal__tool', /本次调用/]
+  ]) {
+    panel.props.request = { ...request, title: '工具 ' + name + ' 需要授权' }
+    assert.match(panel.state.scopeHint, expected, name)
+  }
+  panel.props.request = { ...request, title: 'Edit' }
+  assert.equal(panel.state.scopeHint, '')
+  panel.props.request = { ...request, purpose: 'team_package' }
+  assert.equal(panel.state.scopeHint, '')
+  panel.props.request = { ...request, purpose: 'room_workspace' }
+  assert.match(panel.state.scopeHint, /本次任务/)
 })
 
 test('the Windows elevation card preserves every command line and denies only that request', t => {

@@ -9,6 +9,7 @@ use crate::subagents::ChildControl;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{path::Path, sync::LazyLock};
+use worldbase_exec::sandbox::sensitive_path;
 use worldbase_tools::compat_tools::tokenize_command;
 
 pub(super) fn guard(
@@ -157,6 +158,10 @@ fn sensitive(arg: &str) -> bool {
 // permits broad prefixes (node, git, find). Check the actual arguments before
 // allowing a remote instruction to use the chat's automatic approval.
 pub(super) fn risky_shell(args: &Value, root: Option<&Path>) -> bool {
+    protected_shell(args, root, true)
+}
+
+pub(super) fn protected_shell(args: &Value, root: Option<&Path>, protect_scripts: bool) -> bool {
     if command_cwd_outside_root(args, root) || args["cwd"].as_str().is_some_and(sensitive) {
         return true;
     }
@@ -171,12 +176,15 @@ pub(super) fn risky_shell(args: &Value, root: Option<&Path>) -> bool {
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        return risky_program(program, &argv, root);
+        return risky_program(program, &argv, root, protect_scripts);
     };
-    risky_command(command, root, 0)
+    // Only the executor's complete, unmodified command qualifies for a
+    // disposable workspace. Never apply that exception to one pipeline stage.
+    let isolated = worldbase_tools::compat_tools::isolated_verification(command);
+    risky_command(command, root, 0, protect_scripts && !isolated)
 }
 
-fn risky_command(command: &str, root: Option<&Path>, depth: usize) -> bool {
+fn risky_command(command: &str, root: Option<&Path>, depth: usize, protect_scripts: bool) -> bool {
     if depth > 3
         || ["$(", "`", "<(", ">(", "\\\n"]
             .iter()
@@ -202,9 +210,9 @@ fn risky_command(command: &str, root: Option<&Path>, depth: usize) -> bool {
             // Classify the literal body of a simple shell wrapper. Additional
             // interpreter options, scripts and positional arguments remain gated.
             ["sh" | "bash" | "zsh" | "/bin/sh" | "/bin/bash" | "/bin/zsh", "-c" | "-lc", body] => {
-                risky_command(body, root, depth + 1)
+                risky_command(body, root, depth + 1, true)
             }
-            [program, args @ ..] => risky_program(program, args, root),
+            [program, args @ ..] => risky_program(program, args, root, protect_scripts),
             [] => false,
         }
     })
@@ -213,7 +221,7 @@ fn risky_command(command: &str, root: Option<&Path>, depth: usize) -> bool {
 fn outside_workspace(arg: &str, root: Option<&Path>) -> bool {
     // Check explicit paths, including redirections without a separating space.
     let path = arg.rsplit(['<', '>', '=']).next().unwrap_or(arg);
-    if path == "/dev/null" {
+    if matches!(path, "/dev/null" | "$?") {
         return false;
     }
     if path.starts_with(['~', '$']) || path.to_ascii_lowercase().starts_with("%userprofile%") {
@@ -226,11 +234,13 @@ fn outside_workspace(arg: &str, root: Option<&Path>) -> bool {
         .is_none_or(|(path, root)| !path.starts_with(root))
 }
 
-fn risky_program(program: &str, args: &[&str], root: Option<&Path>) -> bool {
+fn risky_program(program: &str, args: &[&str], root: Option<&Path>, protect_scripts: bool) -> bool {
     if sensitive(program)
-        || args
-            .iter()
-            .any(|arg| sensitive(arg) || outside_workspace(arg, root))
+        || sensitive_path(Path::new(program))
+        || args.iter().any(|arg| {
+            let value = arg.rsplit(['=', '<', '>']).next().unwrap_or_default();
+            sensitive(arg) || outside_workspace(arg, root) || sensitive_path(Path::new(value))
+        })
     {
         return true;
     }
@@ -245,9 +255,73 @@ fn risky_program(program: &str, args: &[&str], root: Option<&Path>) -> bool {
     {
         return true;
     }
+    let name = normalize_program_name(program);
+    // File walkers and launchers are not effects by themselves. Treat
+    // potential nested programs as untrusted. This only decides eligibility
+    // for review of the entire command in the read-only sandbox.
+    let nested = match name.as_str() {
+        "find" | "fd" => args
+            .iter()
+            .position(|a| {
+                matches!(
+                    *a,
+                    "-exec"
+                        | "-execdir"
+                        | "-ok"
+                        | "-okdir"
+                        | "-x"
+                        | "-X"
+                        | "--exec"
+                        | "--exec-batch"
+                )
+            })
+            .map(|i| &args[i + 1..]),
+        "xargs" | "time" | "nice" | "timeout" => Some(args),
+        _ => None,
+    };
+    if nested.is_some_and(|words| {
+        !protect_scripts
+            || words.iter().enumerate().any(|(i, word)| {
+                // Keep path provenance for delegated programs. Normalizing to a
+                // basename first would turn a workspace executable into a system tool.
+                let path = Path::new(word);
+                if word.starts_with('$')
+                    || (word.contains(['/', '\\'])
+                        && !word.ends_with(">/dev/null")
+                        && !matches!(
+                            path.parent().and_then(Path::to_str),
+                            Some("/usr/bin" | "/bin")
+                        ))
+                {
+                    return true;
+                }
+                let executable = normalize_program_name(word);
+                executable.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && protected_effect(&executable, &words[i + 1..], root, true)
+            })
+    }) {
+        return true;
+    }
+    protected_effect(&name, args, root, protect_scripts)
+}
+
+fn protected_effect(name: &str, args: &[&str], root: Option<&Path>, protect_scripts: bool) -> bool {
     let has = |values: &[&str]| args.iter().any(|arg| values.contains(arg));
-    match normalize_program_name(program).as_str() {
+    // Script arguments are opaque code, even with no extension, after flags
+    // or in a compound command. Exceptions must identify a non-executing
+    // invocation in full, not merely spot a harmless flag somewhere in argv.
+    static INTERPRETER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:node(?:js)?|pythonw?|pypy|py|ruby|perl|php|lua|luajit|deno|bun|tsx|ts-node|rscript|julia|cscript|wscript)(?:[0-9]+(?:\.[0-9]+)*)?$").unwrap()
+    });
+    if protect_scripts && INTERPRETER.is_match(name) {
+        return !(matches!(args, ["--version" | "--help"])
+            || matches!((name, args), ("node" | "nodejs", ["-v"]))
+            || matches!((name, args), ("node" | "nodejs", ["--check" | "-c", file]) if !file.starts_with('-')));
+    }
+    match name {
         "cd" | "pushd" => root.is_none() || args.is_empty() || has(&["-"]),
+        // A syntax check on one named file is a normal verification action.
+        "bash" | "sh" | "zsh" if matches!(args, ["-n", file] if !file.starts_with('-')) => false,
         "git" => risky_git(args),
         // Host control, deletion, credential access and outbound transfers.
         "rm" | "rmdir" | "unlink" | "del" | "erase" | "rd" | "remove-item" | "shred" | "chmod"
@@ -257,11 +331,10 @@ fn risky_program(program: &str, args: &[&str], root: Option<&Path>) -> bool {
         | "launchctl" | "systemctl" | "kill" | "killall" | "pkill" | "taskkill" | "pbpaste"
         | "get-clipboard" => true,
         // A wrapper, control statement or script can hide a second executable.
-        "eval" | "exec" | "source" | "." | "command" | "xargs" | "sh" | "bash" | "zsh" | "fish"
-        | "dash" | "ksh" | "cmd" | "powershell" | "pwsh" | "osascript" | "time" | "nohup"
-        | "nice" | "timeout" | "watch" | "npx" | "uvx" => true,
-        "find" => has(&["-delete", "-exec", "-execdir", "-ok", "-okdir"]),
-        "fd" => has(&["-x", "-X", "--exec", "--exec-batch"]),
+        "eval" | "exec" | "source" | "." | "command" | "sh" | "bash" | "zsh" | "fish" | "dash"
+        | "ksh" | "cmd" | "powershell" | "pwsh" | "osascript" | "nohup" | "watch" | "npx"
+        | "uvx" => true,
+        "find" => has(&["-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]),
         "rg" | "sort" => args
             .iter()
             .any(|a| matches!(a.split('=').next(), Some("--pre" | "--compress-program"))),
@@ -271,14 +344,19 @@ fn risky_program(program: &str, args: &[&str], root: Option<&Path>) -> bool {
         "sed" => args.iter().any(|a| {
             *a == "-f" || a.starts_with("--file") || a.contains("/e") || a.starts_with("e ")
         }),
-        "node" | "python" | "python3" | "ruby" | "perl" => args.iter().any(|a| {
-            *a == "-"
-                || a.starts_with("<<")
-                || ["-e", "-c", "-p", "--eval", "--print"]
-                    .iter()
-                    .any(|flag| a.starts_with(flag))
-        }),
-        "npm" | "pnpm" | "yarn" | "bun" | "pip" | "pip3" | "cargo" | "brew" => has(&[
+        "npm" | "pnpm" | "yarn"
+            if protect_scripts && has(&["run", "run-script", "exec", "start", "test", "t"]) =>
+        {
+            true
+        }
+        "npm" | "pnpm" | "yarn" | "bun" | "pip" | "pip3" | "cargo" | "brew" | "uv" | "poetry"
+        | "gem" | "go" | "dotnet" | "apt" | "apt-get" | "dnf" | "winget" | "choco" => has(&[
+            "ci",
+            "remove",
+            "uninstall",
+            "update",
+            "upgrade",
+            "-g",
             "install",
             "i",
             "add",
@@ -314,7 +392,8 @@ fn risky_git(mut args: &[&str]) -> bool {
     }
     let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(arg));
     match args.first().copied().unwrap_or_default() {
-        "push" | "send-pack" | "credential" | "credential-store" | "restore" => true,
+        "push" | "send-pack" | "credential" | "credential-store" | "restore" | "pull" | "fetch"
+        | "clone" | "ls-remote" | "submodule" | "config" => true,
         "clean" => !has(&["-n", "--dry-run"]),
         "reset" => has(&["--hard", "--merge", "--keep"]),
         "checkout" | "switch" | "branch" | "tag" => {
@@ -322,7 +401,6 @@ fn risky_git(mut args: &[&str]) -> bool {
                 || pathspec && args[0] == "checkout"
         }
         "stash" => has(&["drop", "clear"]),
-        "config" => !has(&["--get", "--list", "-l", "--get-all", "--get-regexp"]),
         _ => has(&["--ext-diff", "--force", "--force-with-lease"]),
     }
 }
@@ -341,7 +419,7 @@ mod tests {
             "if true; then command git status; fi",
             "git commit -m 'push'",
             "echo 'git push; rm example'; printf '%s' ok",
-            "pnpm --dir apps/electron test && cargo check",
+            "pnpm --version && cargo --version",
             "awk 1 sample.txt | sort | uniq",
             "sed -n '10,20p' src/main.rs",
             "mkdir -p reports && echo ok > reports/result.txt",
@@ -359,6 +437,10 @@ mod tests {
             "cat ~/.ssh/id_rsa",
             "cd .. && pwd",
             "find . -delete",
+            "pnpm --dir apps/electron test && cargo check",
+            "npm test && pwd",
+            "find ./subdir -exec scripts/probe {} +",
+            "printf input | xargs scripts/probe",
             "echo $(git push)",
             "node --eval='run()'",
             "if true; then git push; fi",

@@ -92,7 +92,7 @@ onBeforeUnmount(() => observer?.disconnect())
               :title="member.title" :aria-label="member.identity.name + ' · ' + member.title" @click="$emit('inspect', member.id)">
               <span class="worker-id"><SubagentAvatar :identity="member.identity" size="sm" /><b>{{ member.identity.name }}</b></span>
               <TeamExecutorTag :kind="member.task.assignment?.executor" compact />
-              <TeamSignal :member="member" />
+              <TeamSignal :member="member" :label="member.state.moving ? member.activity : undefined" />
               <span v-if="lead && workers.length <= 2 && columns >= 4" class="worker-job">{{ member.task.description }}</span>
             </UiButton>
           </div>

@@ -1,7 +1,9 @@
-//! 命令执行：tokio 子进程 + 超时 + 输出捕获 + macOS Seatbelt 沙箱。
+//! Command execution always uses the host-selected operating system sandbox.
 //!
 //! 仅桌面/server 构建链接本 crate；移动端在握手时排除 subprocess 能力。
 
+pub mod sandbox;
+pub mod synthetic_dns;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -37,7 +39,7 @@ pub struct ExecRequest {
     /// 超时秒数，默认 60。
     #[serde(default)]
     pub timeout_secs: Option<u64>,
-    /// macOS Seatbelt 沙箱（写限制）。
+    /// Legacy wire compatibility. False is never an opt-out.
     #[serde(default)]
     pub sandbox: bool,
 }
@@ -54,17 +56,15 @@ pub struct ExecResult {
 
 /// Optional execution controls shared by desktop tools.
 ///
-/// `stdin` is deliberately owned so callers can safely pass a secret such as
-/// a sudo password without coupling the child process lifetime to a borrowed
-/// buffer. The cancellation token is cloned by the caller for the same reason.
+/// Owned stdin keeps the child lifetime independent of the caller’s buffer.
+/// Interactive credentials and elevation are not supported.
 #[derive(Debug, Default)]
 pub struct ExecOptions {
     pub stdin: Option<Vec<u8>>,
     pub cancellation: Option<CancellationToken>,
 }
 
-/// 执行命令。`sandbox=true` 时在 macOS 上经 `sandbox-exec` 限制写入仅限
-/// 工作目录与临时目录（对齐 TS 版 Seatbelt 方案）。
+/// Run the command in the current workspace sandbox.
 pub async fn run(req: &ExecRequest, workspace: &Path) -> Result<ExecResult> {
     run_with_options(req, workspace, ExecOptions::default()).await
 }
@@ -85,31 +85,19 @@ pub async fn run_with_options(
         cancellation,
     } = options;
     let started = std::time::Instant::now();
-    let timeout = Duration::from_secs(req.timeout_secs.unwrap_or(60));
+    let timeout = Duration::from_secs(req.timeout_secs.unwrap_or(60).min(3600));
 
-    let mut cmd = if req.sandbox && cfg!(target_os = "macos") {
-        let profile = seatbelt_profile(workspace);
-        let mut c = tokio::process::Command::new("sandbox-exec");
-        c.arg("-p").arg(profile).arg(&req.program).args(&req.args);
-        let cwd = req.cwd.as_deref().map(Path::new).unwrap_or(workspace);
-        c.current_dir(cwd);
-        for (k, v) in &req.env {
-            c.env(k, v);
-        }
-        c.env("NO_COLOR", "1");
-        c
-    } else {
-        let mut c = tokio::process::Command::new(&req.program);
-        c.args(&req.args);
-        let cwd = req.cwd.as_deref().map(Path::new).unwrap_or(workspace);
-        c.current_dir(cwd);
-        for (k, v) in &req.env {
-            c.env(k, v);
-        }
-        c.env("NO_COLOR", "1");
-        c
-    };
-
+    let mut cmd = tokio::process::Command::new(&req.program);
+    let cwd = req
+        .cwd
+        .as_deref()
+        .map(Path::new)
+        .map(|path| workspace.join(path))
+        .unwrap_or_else(|| workspace.to_owned());
+    cmd.args(&req.args).current_dir(cwd).envs(&req.env);
+    let _lease = sandbox::confine(&mut cmd, workspace, sandbox::Profile::Workspace)?;
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = cmd
         .kill_on_drop(true)
         .stdout(std::process::Stdio::piped())
@@ -124,6 +112,7 @@ pub async fn run_with_options(
 
     // A child may block writing its output before it starts reading input.
     // Keep both directions under the same cancellation and timeout.
+    let _tree = sandbox::ProcessTree::new(child.id());
     let stdin_pipe = child.stdin.take();
     let feed_stdin = async move {
         if let (Some(input), Some(mut stdin)) = (stdin_input, stdin_pipe) {
@@ -210,23 +199,6 @@ fn truncate_utf8(value: String, max_bytes: usize) -> String {
     format!("{}…(truncated)", &value[..boundary])
 }
 
-/// Seatbelt profile：允许读全盘，写仅限工作区/临时目录，禁止网络写面。
-fn seatbelt_profile(workspace: &Path) -> String {
-    let ws = workspace.display();
-    format!(
-        r#"(version 1)
-(allow default)
-(deny file-write*)
-(allow file-write*
-    (subpath "{ws}")
-    (subpath "/tmp")
-    (subpath "/private/tmp")
-    (subpath (param "DARWIN_USER_TEMP_DIR"))
-    (subpath (param "DARWIN_USER_CACHE_DIR")))
-"#
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,7 +235,7 @@ mod tests {
         .await
         .expect("blocked stdin prevented timeout")
         .unwrap();
-        assert_eq!(result.exit_code, 0);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
         assert_eq!(result.stderr.trim(), "1048576");
     }
 
@@ -301,7 +273,7 @@ mod tests {
             sandbox: false,
         };
         let result = run(&req, Path::new(".")).await.unwrap();
-        assert_eq!(result.exit_code, 0);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
         let expected = format!("{}…(truncated)", "\0".repeat(MAX_OUTPUT_BYTES));
         assert_eq!(result.stdout, expected);
         assert_eq!(result.stderr, expected);
@@ -318,7 +290,7 @@ mod tests {
             sandbox: false,
         };
         let result = run(&req, std::path::Path::new(".")).await.unwrap();
-        assert_eq!(result.exit_code, 0);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
         assert_eq!(result.stdout.trim(), "hello harness");
         assert!(!result.timed_out);
     }
@@ -350,7 +322,7 @@ mod tests {
             sandbox: true,
         };
         let result = run(&req, dir.path()).await.unwrap();
-        // /tmp 在允许列表 → 换成 workspace 外路径验证
+        assert_ne!(result.exit_code, 0);
         let req2 = ExecRequest {
             program: "sh".into(),
             args: vec![
@@ -362,7 +334,7 @@ mod tests {
             timeout_secs: Some(10),
             sandbox: true,
         };
-        let _ = result;
+
         let result2 = run(&req2, dir.path()).await.unwrap();
         assert_ne!(
             result2.exit_code, 0,

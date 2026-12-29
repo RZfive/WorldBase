@@ -76,8 +76,8 @@ export class ElectronToolRegistry {
     return this.collect(context, true).map(tool => ({
       definition: tool.definition,
       domain: 'electron_host_override',
-      // Permission parity is handled inside Electron's PermissionEngine. This
-      // preserves its argument-sensitive command policy and auto/strict mode.
+      // Host-only prompts are handled inside Electron's PermissionEngine.
+      // Native command aliases cannot be registered here as a fallback.
       permission: 'allow',
       handler: async (args, onProgress) => {
         return await tool.handler(args, toElectronProgress(onProgress))

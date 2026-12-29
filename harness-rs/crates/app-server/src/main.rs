@@ -23,6 +23,10 @@ fn argument(name: &str) -> Option<String> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Enter the isolated runner before opening the store, credentials or RPC.
+    if let Some(code) = worldbase_exec::sandbox::run_helper()? {
+        std::process::exit(code);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::from_default_env()

@@ -69,8 +69,8 @@ async function withIsolatedShell (fn) {
 
 test('concurrent two-conversation terminal automation stays strictly isolated across focus switches', async () => {
   await withIsolatedShell(async ({ manager, dirA, dirB }) => {
-    const sessionA = manager.createSession({ cwd: dirA, conversationId: 'conv-A' })
-    const sessionB = manager.createSession({ cwd: dirB, conversationId: 'conv-B' })
+    const sessionA = manager.ensureSessionForConversation('conv-A', { cwd: dirA }).session
+    const sessionB = manager.ensureSessionForConversation('conv-B', { cwd: dirB }).session
 
     // Simulate the user clicking back and forth between conversations in the UI;
     // conv-A's and conv-B's active mappings must remain independent.
@@ -128,7 +128,7 @@ test('concurrent two-conversation terminal automation stays strictly isolated ac
 
 test('terminal automation refuses missing conversationId and never falls back to another conversation PTY', async () => {
   await withIsolatedShell(async ({ manager, dirA }) => {
-    const sessionA = manager.createSession({ cwd: dirA, conversationId: 'conv-A' })
+    const sessionA = manager.ensureSessionForConversation('conv-A', { cwd: dirA }).session
     manager.setActive(sessionA.id, 'conv-A')
 
     // Missing / blank conversationId must fail explicitly instead of hitting activeSessionId.
@@ -167,7 +167,7 @@ test('terminal automation refuses missing conversationId and never falls back to
 
 test('background ensureSessionForConversation, attach scrollback replay, promotion, and killConversationSessions', async () => {
   await withIsolatedShell(async ({ manager, dirA, dirB }) => {
-    const sessionOther = manager.createSession({ cwd: dirB, conversationId: 'conv-keep' })
+    const sessionOther = manager.ensureSessionForConversation('conv-keep', { cwd: dirB }).session
 
     const first = manager.ensureSessionForConversation('conv-bg', { cwd: dirA })
     assert.equal(first.created, true)
@@ -215,5 +215,38 @@ test('background ensureSessionForConversation, attach scrollback replay, promoti
     assert.equal(manager.getActiveSessionForConversation('conv-bg'), null)
     assert.equal(manager.getSession(second.session.id), null)
     assert.equal(manager.getActiveSessionForConversation('conv-keep')?.id, sessionOther.id)
+  })
+})
+
+test('manual shells remain private even when their UI conversation is active', async () => {
+  await withIsolatedShell(async ({ manager, dirA }) => {
+    const manual = manager.createSession({ cwd: dirA, conversationId: 'conv', automated: true })
+    manager.setActive(manual.id, 'conv')
+    assert.throws(() => manager.readTerminalForConversation('conv'), /No active terminal/)
+    await assert.rejects(manager.writeTerminalForConversation('conv', { text: 'echo failed' }), /No active terminal/)
+    assert.throws(() => manager.ensureSessionForConversation('conv', { cwd: '.' }), /absolute paths/)
+    const ai = manager.ensureSessionForConversation('conv', { cwd: dirA }).session
+    assert.notEqual(manual.id, ai.id)
+    manager.setActive(manual.id, 'conv')
+    assert.equal(manager.getActiveSessionForConversation('conv').id, ai.id)
+    manager.kill(ai.id)
+    assert.equal(manager.getActiveSessionForConversation('conv'), null)
+    assert.ok(manager.getSession(manual.id))
+  })
+})
+
+test('workspace-free terminals use private scratch space and stop revokes only the bound shell', async () => {
+  await withIsolatedShell(async ({ manager, dirA }) => {
+    const one = manager.ensureSessionForConversation('one').session
+    const two = manager.ensureSessionForConversation('two').session
+    assert.notEqual(one.cwd, two.cwd)
+    assert.notEqual(one.cwd, os.homedir())
+    assert.equal(manager.ensureSessionForConversation('one').session.id, one.id)
+    assert.throws(() => manager.bindAutomation('one', dirA), /current workspace/)
+    const controller = new AbortController()
+    manager.bindAutomation('one', undefined, controller.signal)
+    controller.abort()
+    assert.equal(manager.getActiveSessionForConversation('one'), null)
+    assert.equal(manager.getActiveSessionForConversation('two').id, two.id)
   })
 })

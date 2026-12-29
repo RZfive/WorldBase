@@ -1,3 +1,4 @@
+import { assertPageAction, pageResultForModel, pageTextForModel } from '../../src/shared/page-automation-security.js'
 import { app, BrowserWindow, nativeTheme, screen, session, type DownloadItem, type IpcMainInvokeEvent, type Session } from 'electron'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -419,6 +420,7 @@ export async function requestPageAutomationFromRenderer<T extends PageAutomation
     throw new Error(t('mainDialog.pageAutomationNoWindow'))
   }
 
+  if (request.type === 'action') assertPageAction(request.action)
   return await new Promise<T>((resolve, reject) => {
     const requestId = randomUUID()
     const timeout = setTimeout(() => {
@@ -427,8 +429,11 @@ export async function requestPageAutomationFromRenderer<T extends PageAutomation
     }, PAGE_AUTOMATION_REQUEST_TIMEOUT_MS)
 
     pendingPageAutomationRequests.set(requestId, {
-      resolve: (result) => resolve(result as T),
-      reject,
+      senderId: targetWindow.webContents.id,
+      resolve: (result) => {
+        try { resolve(pageResultForModel(result) as T) } catch (error) { reject(error) }
+      },
+      reject: error => reject(new Error(pageTextForModel(error.message))),
       timeout
     })
 
@@ -461,7 +466,10 @@ export async function requestWorkspaceTabControlFromRenderer (request: Workspace
     }, WORKSPACE_TAB_CONTROL_TIMEOUT_MS)
 
     pendingWorkspaceTabControlRequests.set(requestId, {
-      resolve: (result) => resolve(result),
+      senderId: targetWindow.webContents.id,
+      resolve: (result) => {
+        try { resolve(pageResultForModel(result)) } catch (error) { reject(error) }
+      },
       reject,
       timeout
     })

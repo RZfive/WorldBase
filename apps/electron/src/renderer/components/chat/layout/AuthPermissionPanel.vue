@@ -2,9 +2,11 @@
 import { ChevronUp, ShieldEllipsis, ShieldQuestionMark } from '@lucide/vue'
 import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { BOT_DECISION_TIMEOUT_MS, isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 import UiButton from '../../ui/button/Button.vue'
 import type { AuthRequestPayload } from '../panel/types'
-import { translateAuthDetail, translateAuthTitle } from '../auth-i18n'
+import { requiresAuthDecision } from '../panel/authorization-state'
+import { approvalScopeHint, translateAuthDetail, translateAuthTitle } from '../auth-i18n'
 
 const props = withDefaults(defineProps<{
   request: AuthRequestPayload
@@ -19,23 +21,27 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const detailId = useId()
-const localExpanded = ref(true)
+const reviewing = computed(() => !requiresAuthDecision(props.request))
+const localExpanded = ref(!reviewing.value)
 const collapsed = computed(() => !(props.expanded ?? localExpanded.value))
+const scopeHint = computed(() => approvalScopeHint(props.request, t))
+const botExpiryHint = computed(() => !reviewing.value && isBotWorkspaceId(props.request.conversationId)
+  ? t('chatUi.botApprovalExpiry', { minutes: BOT_DECISION_TIMEOUT_MS / 60_000 })
+  : '')
 const translatedTitle = computed(() => translateAuthTitle(props.request.title, t))
 // A line in a command can look like a translatable permission label.
 const translatedDetail = computed(() => props.request.windowsElevation || props.request.purpose === 'team_package'
   ? props.request.detail
   : translateAuthDetail(props.request.detail, t))
-const reviewing = computed(() => props.request.reviewStatus === 'reviewing')
 const statusLabel = computed(() => t(reviewing.value ? 'chatUi.authReviewing'
   : props.request.reviewStatus === 'manual' ? 'chatUi.authReviewManual' : 'chatUi.waitingAuth'))
 const stripLabel = computed(() => [
   statusLabel.value,
-  translatedTitle.value,
+  !reviewing.value && translatedTitle.value,
   props.pendingCount > 1 && t('chatUi.pendingQueue', { count: props.pendingCount })
 ].filter(Boolean).join(' · '))
 
-watch(() => props.request.requestId, () => { localExpanded.value = true })
+watch([() => props.request.requestId, reviewing], () => { localExpanded.value = !reviewing.value })
 
 function approve () {
   emit('respond', props.request.requestId, true)
@@ -52,7 +58,8 @@ function toggleCollapsed (): void {
 </script>
 
 <template>
-  <section class="auth-shell" :class="{ reviewing, 'team-request': props.request.purpose === 'team_package' }" :aria-label="$t('chatUi.pendingToolAuth')">
+  <section class="auth-shell" :class="{ reviewing, 'team-request': !reviewing && props.request.purpose === 'team_package' }"
+    :aria-live="reviewing ? 'off' : undefined" :aria-label="reviewing ? statusLabel : $t('chatUi.pendingToolAuth')">
     <UiButton
       variant="ghost"
       size="row"
@@ -67,7 +74,7 @@ function toggleCollapsed (): void {
       <ShieldEllipsis v-if="reviewing" class="strip-icon size-4" aria-hidden="true" />
       <ShieldQuestionMark v-else class="strip-icon size-4" aria-hidden="true" />
       <span class="strip-title auth-strip-title">
-        {{ statusLabel }}<span v-if="collapsed && translatedTitle" class="auth-operation"> · {{ translatedTitle }}</span>
+        {{ statusLabel }}<span v-if="collapsed && !reviewing && translatedTitle" class="auth-operation"> · {{ translatedTitle }}</span>
       </span>
       <span v-if="props.pendingCount > 1" class="strip-count auth-strip-count">{{ props.pendingCount }}</span>
       <ChevronUp class="strip-chevron size-4" aria-hidden="true" />
@@ -80,6 +87,8 @@ function toggleCollapsed (): void {
           <p v-if="props.request.windowsElevation" class="mt-2 text-ui-caption text-muted-foreground">
             {{ $t('mainDialog.permissionWindowsElevationHint') }}
           </p>
+          <p v-else-if="scopeHint" class="mt-2 text-ui-caption text-muted-foreground">{{ scopeHint }}</p>
+          <p v-if="botExpiryHint" class="mt-2 text-ui-caption text-muted-foreground">{{ botExpiryHint }}</p>
           <pre v-if="translatedDetail">{{ translatedDetail }}</pre>
         </div>
         <!-- A review can resolve between pointerdown and click. Replace the

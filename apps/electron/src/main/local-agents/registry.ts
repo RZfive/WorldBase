@@ -1,13 +1,12 @@
+import { minimalEnvironment, sandboxCommand, runSandboxProbe } from '../system-capabilities/agent-sandbox.js'
+import { cliCommand, cliProbeDirectory, cliStateDirectory } from './sandbox.js'
 import fs from 'node:fs'
 import path from 'node:path'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import type { LocalAgentKind, LocalAgentProfile, LocalAgentSession, LocalAgentSessionSummary } from '../../shared/local-agent-types.js'
 import { localWorkerKindFromId } from '../../shared/local-agent-types.js'
 import { parseLocalAgentSessions } from './session-parser.js'
 import { listCodexSessions } from './codex-sessions.js'
 
-const execFileAsync = promisify(execFile)
 const LOCAL_AGENT_PREFIX = 'local_cli_'
 
 export function localAgentId (kind: LocalAgentKind): string {
@@ -54,9 +53,11 @@ const CATALOG: Array<Omit<LocalAgentProfile, 'executablePath' | 'available' | 'v
   }
 ]
 
-async function executableVersion (executablePath: string): Promise<string | undefined> {
+async function executableVersion (executablePath: string, data: string): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync(executablePath, ['--version'], { timeout: 5_000, windowsHide: true })
+    const cwd = cliProbeDirectory(data)
+    const command = sandboxCommand(cwd, 'read-only', executablePath, ['--version'])
+    const stdout = await runSandboxProbe(command, 5000)
     return stdout.trim().split('\n')[0]?.trim() || undefined
   } catch {
     return undefined
@@ -64,6 +65,7 @@ async function executableVersion (executablePath: string): Promise<string | unde
 }
 
 export class LocalAgentRegistry {
+  readonly cliData: string
   private readonly sessionFile: string
   private readonly retiredSessionFile: string
   private readonly sessionTaskFile: string
@@ -74,9 +76,15 @@ export class LocalAgentRegistry {
   constructor (userDataPath: string) {
     const dir = path.join(userDataPath, 'local-agents')
     fs.mkdirSync(dir, { recursive: true })
+    if (fs.lstatSync(dir).isSymbolicLink()) throw new Error('Unsafe local agent directory.')
+    this.cliData = fs.realpathSync(dir)
     this.sessionFile = path.join(dir, 'sessions.json')
     this.retiredSessionFile = path.join(dir, 'retired-sessions.json')
     this.sessionTaskFile = path.join(dir, 'session-tasks.json')
+  }
+
+  cliState (groupId: string, agentId: string, workspaceRoot: string): string {
+    return cliStateDirectory(this.cliData, groupId, agentId, workspaceRoot)
   }
 
   async discover (selectedIds?: ReadonlySet<string>): Promise<LocalAgentProfile[]> {
@@ -97,7 +105,7 @@ export class LocalAgentRegistry {
   }
 
   private findExecutable (kind: LocalAgentKind): string {
-    for (const entry of (process.env.PATH || '').split(path.delimiter)) {
+    for (const entry of (minimalEnvironment().PATH || '').split(path.delimiter)) {
       if (!path.isAbsolute(entry)) continue
       const candidate = path.join(entry, process.platform === 'win32' ? `${kind}.exe` : kind)
       try {
@@ -117,7 +125,7 @@ export class LocalAgentRegistry {
         ...profile,
         executablePath,
         available: Boolean(executablePath),
-        version: executablePath ? await executableVersion(executablePath) : undefined
+        version: executablePath ? await executableVersion(executablePath, this.cliData) : undefined
       }
     }))
   }
@@ -134,16 +142,13 @@ export class LocalAgentRegistry {
       ? ['agents', '--json', '--all', '--cwd', workspaceRoot]
       : ['session', 'list', '--format', 'json', '--max-count', '100']
     let stdout: string
+    const state = this.cliState('', profile.agentId, workspaceRoot)
     try {
       if (profile.kind === 'codex') {
-        stdout = await listCodexSessions(profile.executablePath, workspaceRoot)
+        stdout = await listCodexSessions(profile.executablePath, workspaceRoot, state)
       } else {
-        ({ stdout } = await execFileAsync(profile.executablePath, args, {
-          cwd: workspaceRoot,
-          timeout: 10_000,
-          windowsHide: true,
-          maxBuffer: 2 * 1024 * 1024
-        }))
+        const command = cliCommand(profile.kind, profile.executablePath, args, workspaceRoot, state)
+        stdout = await runSandboxProbe(command, 10000, 2 * 1024 * 1024)
       }
     } catch (error) {
       const failure = error as { code?: string | number; stderr?: string; message?: string }

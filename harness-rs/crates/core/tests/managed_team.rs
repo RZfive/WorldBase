@@ -135,6 +135,13 @@ impl Provider for Team {
             }
         } else if last.is_none() && cue == "no review" {
             Some(json!({"tasks":[task("solo")]}))
+        } else if last.is_none() && cue == "concurrent claude" {
+            let tasks = ["check addition", "check subtraction"].map(|scope| {
+                let mut local = task(scope);
+                local["executor"] = json!("claude");
+                local
+            });
+            Some(json!({"tasks":tasks}))
         } else if last.is_none() && cue == "forgot claude" && invited {
             Some(json!({"tasks":[{
                 "description":"calculate","prompt":"2+2","scope":"text only",
@@ -263,7 +270,11 @@ async fn scenario(text: &str, limit: u8) -> (Vec<Value>, Vec<String>, Vec<String
         .to_owned();
     let mut callbacks = Vec::new();
     let mut side_events = vec![];
-    tokio::time::timeout(Duration::from_secs(20), async {
+    let mut unanswered = None;
+    let mut first_claude = None::<(String, String)>;
+    let delayed = text.starts_with("ai long ");
+    let budget = if delayed { 3 * 24 * 3600 } else { 20 };
+    tokio::time::timeout(Duration::from_secs(budget), async {
         loop {
             let frame = events.recv().await.unwrap();
             if side_chat && frame.stream_id == root {
@@ -276,6 +287,23 @@ async fn scenario(text: &str, limit: u8) -> (Vec<Value>, Vec<String>, Vec<String
                     payload,
                 } => {
                     callbacks.push(request_kind.clone());
+                    if delayed && (request_kind == "subagent.run" || text == "ai long approval") {
+                        // Advance well past both the old RPC deadline and the
+                        // coordinator's eight-hour active work budget.
+                        tokio::time::advance(Duration::from_secs(2 * 24 * 3600)).await;
+                        tokio::task::yield_now().await;
+                        if text == "ai long approval" {
+                            unanswered = Some(request_id);
+                            continue;
+                        }
+                        assert!(hub.pending_host_requests.lock().unwrap().contains_key(&request_id));
+                        if text == "ai long cancel" {
+                            let stopped = dispatch(&hub, &ctx, "chat.abort", json!({"streamId":frame.stream_id})).await.unwrap();
+                            assert_eq!(stopped["aborted"], 1);
+                            unanswered = Some(request_id);
+                            continue;
+                        }
+                    }
                     let value = match request_kind.as_str() {
                         "subagent.prepare" => {
                             assert_eq!(payload["parent"], root);
@@ -288,6 +316,23 @@ async fn scenario(text: &str, limit: u8) -> (Vec<Value>, Vec<String>, Vec<String
                             "text":format!("{}证据{}", "界".repeat(4096), "x".repeat(28000)),
                             "exitCode":0
                         }),
+                        "subagent.run" if text == "ai long failure" => json!({"error":"explicit CLI error","exitCode":1}),
+                        "subagent.run" if text == "concurrent claude" => {
+                            // Hold the first execution open until the other has started.
+                            // A serial scheduler cannot pass this barrier.
+                            let Some((first_id, first_stream)) = first_claude.take() else {
+                                first_claude = Some((request_id, frame.stream_id));
+                                continue;
+                            };
+                            assert_ne!(first_stream, frame.stream_id);
+                            assert_ne!(first_id, request_id);
+                            {
+                                let pending = hub.pending_host_requests.lock().unwrap();
+                                assert!(pending.contains_key(&first_id) && pending.contains_key(&request_id));
+                            }
+                            assert!(hub.host_respond(&first_id, json!({"text":"first delivery","exitCode":0})));
+                            json!({"text":"second delivery","exitCode":0})
+                        }
                         "subagent.run" => {
                             let retry = text == "ai retry" && callbacks.len() == 2;
                             json!({"text":if retry {"two deliveries"} else {"one delivery"},"exitCode":0,"artifact":"demo.md"})
@@ -304,6 +349,10 @@ async fn scenario(text: &str, limit: u8) -> (Vec<Value>, Vec<String>, Vec<String
     })
     .await
     .unwrap();
+    assert!(hub.pending_host_requests.lock().unwrap().is_empty());
+    if let Some(id) = unanswered {
+        assert!(!hub.host_respond(&id, json!({"text":"too late","approved":true})));
+    }
     // Side chats discard their stream when they finish.
     let replay = if side_chat {
         side_events
@@ -340,6 +389,36 @@ async fn scenario(text: &str, limit: u8) -> (Vec<Value>, Vec<String>, Vec<String
         assert_eq!(choices.get("lead 1"), Some(&expected));
     }
     (replay, callbacks, cues)
+}
+
+#[tokio::test(start_paused = true)]
+async fn approved_local_work_survives_two_silent_days_and_still_reaches_review() {
+    for (cue, status, decision) in [
+        ("ai long success", "completed", "accept"),
+        ("ai long cancel", "cancelled", "unverified"),
+        ("ai long failure", "failed", "unverified"),
+    ] {
+        let (events, calls, _) = scenario(cue, 1).await;
+        assert_eq!(calls, ["subagent.prepare", "subagent.run"]);
+        assert!(
+            events.iter().any(|event| {
+                let task = &event["task"];
+                task["status"] == status && task["assignment"]["review"]["decision"] == decision
+            }),
+            "{cue}: {events:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_approval_still_expires_without_starting_execution() {
+    let (events, calls, _) = scenario("ai long approval", 1).await;
+    assert_eq!(calls, ["subagent.prepare"]);
+    assert!(events.iter().any(|event| {
+        event["task"]["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("subagent.prepare"))
+    }));
 }
 
 #[tokio::test]
@@ -519,6 +598,38 @@ async fn local_leaf_requires_selected_executor_and_explicit_package_approval() {
         .any(|e| e["task"]["assignment"]["review"]["decision"] == "unverified"));
     let (_, callbacks, _) = scenario("no grant", 1).await;
     assert!(callbacks.is_empty());
+}
+
+#[tokio::test]
+async fn two_claude_assignments_in_one_batch_can_run_concurrently() {
+    let (events, callbacks, _) = scenario("concurrent claude", 2).await;
+    for kind in ["subagent.prepare", "subagent.run"] {
+        assert_eq!(callbacks.iter().filter(|s| *s == kind).count(), 2);
+    }
+    let mut running = HashSet::new();
+    let mut accepted = HashSet::new();
+    for event in &events {
+        let task = &event["task"];
+        let assignment = &task["assignment"];
+        if assignment["executor"] != "claude" {
+            continue;
+        }
+        let id = task["taskId"].as_str().unwrap();
+        if task["status"] == "running" && task["step"]["state"] == "started" {
+            assert_eq!(event["callId"], "batch-0");
+            running.insert(id);
+        }
+        if assignment["review"]["decision"] == "accept" {
+            assert!(running.contains(id));
+            assert_eq!(task["status"], "completed");
+            accepted.insert(assignment["scope"].as_str().unwrap());
+        }
+    }
+    assert_eq!(running.len(), 2);
+    assert_eq!(
+        accepted,
+        HashSet::from(["check addition", "check subtraction"])
+    );
 }
 
 #[tokio::test]

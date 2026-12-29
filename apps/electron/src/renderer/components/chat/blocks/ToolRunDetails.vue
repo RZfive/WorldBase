@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import type { ToolRun } from '../types'
 import { toolRunStatus } from '../tool-labels'
-import { toolFacts, toolProgress } from '../tool-presentation'
+import { commandFailure, toolFacts, toolProgress } from '../tool-presentation'
 import ToolTraceMeta from './ToolTraceMeta.vue'
 import CommandDetails from './CommandDetails.vue'
 
@@ -13,7 +13,7 @@ defineSlots<{ progress?: (props: { text: string; index: number }) => unknown }>(
 const { t } = useI18n()
 const facts = computed(() => toolFacts(props.run, t))
 const history = computed(() => (props.run.progress ?? []).map((step, index) => ({
-  ...toolProgress(step, t), index
+  ...toolProgress(step, t, props.run.name), index
 })))
 const failure = computed(() => {
   if (toolRunStatus(props.run) !== 'failed') return
@@ -22,6 +22,9 @@ const failure = computed(() => {
   const last = history.value.at(-1)
   if (last && /error|failed|失败|错误|出错/i.test(last.stage)) return last
 })
+const commandError = computed(() => !failure.value && toolRunStatus(props.run) === 'failed'
+  ? commandFailure(props.run, t)
+  : '')
 const steps = computed(() => failure.value ? history.value.slice(0, -1) : history.value)
 </script>
 
@@ -33,6 +36,7 @@ const steps = computed(() => failure.value ? history.value.slice(0, -1) : histor
         <slot name="progress" :text="failure.detail" :index="failure.index">{{ failure.detail }}</slot>
       </div>
     </div>
+    <div v-else-if="commandError" class="tool-failure">{{ commandError }}</div>
     <div v-if="repeat">{{ t('chatUi.toolTrace.attempts', { count: repeat }) }}</div>
     <CommandDetails v-if="run.command" :command="run.command" />
     <dl v-else-if="facts.target || facts.input.length || facts.output.length" class="tool-facts">

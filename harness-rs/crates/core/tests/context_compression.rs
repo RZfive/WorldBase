@@ -97,6 +97,7 @@ fn synthetic_and_tool_image_messages_cannot_move_real_user_anchors() {
                 name: "read_file".into(),
                 content: "tool output".into(),
                 is_error: false,
+                duration_ms: None,
             }],
             created_at: None,
         },

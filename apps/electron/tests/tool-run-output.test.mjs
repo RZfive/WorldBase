@@ -125,3 +125,11 @@ test('invalid receipts, nested secrets, oversized display strings and unknown to
   assert.ok(paths.every(([, value]) => value.length <= 160))
   assert.deepEqual(pairs('doc_parse', '[Tool result persisted to file]\nPath: private\nPreview: private'), [['truncated', 1]])
 })
+
+test('desktop operations show receipt IDs and counts without copying requests or answers', () => {
+  assert.deepEqual(pairs('manage_conversations', {
+    status: 'completed', taskId: 'handoff-123', conversationId: 'receiver', answer: 'private', message: 'private'
+  }), [['state', 'completed'], ['task', 'handoff-123'], ['scope', 'receiver']])
+  assert.deepEqual(pairs('manage_app_settings', { changes: 2, settings: { fontFamily: 'private' } }), [['items', 2]])
+  assert.deepEqual(pairs('manage_image_library', { items: [{ tags: ['private'] }] }), [['items', 1]])
+})

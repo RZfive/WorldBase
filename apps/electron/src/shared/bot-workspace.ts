@@ -1,5 +1,8 @@
 import type { FolderWorkspaceFileEntry } from './folder-workspace-types.js'
 
+/** Maximum time a running Bot waits for an interactive decision. */
+export const BOT_DECISION_TIMEOUT_MS = 5 * 60_000
+
 /** Stable host identity for tabs, approvals and CLI sessions across Bot runs. */
 export function botWorkspaceId (goalId: string): `bot:${string}` {
   return `bot:${goalId}`

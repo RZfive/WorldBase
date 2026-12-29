@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { assertPageAction, assertPageTarget, pageReadExpression, requirePageTarget } from '../../../shared/page-automation-security.js'
 import { ArrowRight, Check, ChevronDown, ChevronUp, CircleAlert, Copy, Globe, Minus, Plus, Search, X } from '@lucide/vue'
 import { browserAddress, browserLoadErrorCode, createBrowserFinder, nextZoomPercent, type BrowserFindGuest } from './browser-controls'
 import UiIcon from '../ui/icon/UiIcon.vue'
@@ -562,6 +563,7 @@ async function executeInPage<T>(runner: string, payload?: unknown): Promise<T> {
     throw new Error("Browser automation is unavailable for this page surface.");
   }
 
+  const guest = requirePageTarget(getWebContentsId(), getURL(), window.location.origin)
   const serializedPayload = JSON.stringify(payload ?? null)
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
@@ -569,10 +571,11 @@ async function executeInPage<T>(runner: string, payload?: unknown): Promise<T> {
   try {
     return await webview.executeJavaScript<T>(
       `(async () => {
-        const payload = ${serializedPayload};
+        if (location.origin !== ${JSON.stringify(guest.origin)}) throw new Error('Guest origin changed.');
+        const payload = JSON.parse(${JSON.stringify(serializedPayload)});
         ${runner}
       })()`,
-      true,
+      false,
     );
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error ?? "");
@@ -620,49 +623,6 @@ const SNAPSHOT_FORM_FIELD_LIMIT = 64;
 const SNAPSHOT_ELEMENT_TEXT_LIMIT = 240;
 const PAGE_CONTEXT_TEXT_LIMIT = 20000;
 
-const PAGE_SERIALIZE_RESULT_SCRIPT = `
-const serializeResult = (value) => {
-  if (value === undefined) return { result: null, resultType: 'undefined' };
-  if (value === null) return { result: null, resultType: 'null' };
-  if (typeof value === 'function') return { result: String(value).slice(0, 8000), resultType: 'function' };
-  if (typeof value === 'symbol' || typeof value === 'bigint') return { result: String(value), resultType: typeof value };
-  if (value instanceof Element) return { result: value.outerHTML.slice(0, 8000), resultType: 'element' };
-  if (value instanceof Node) return { result: String(value.textContent || '').slice(0, 8000), resultType: 'node' };
-  if (value instanceof Error) {
-    return {
-      result: { name: value.name, message: value.message, stack: String(value.stack || '').slice(0, 8000) },
-      resultType: 'error',
-    };
-  }
-  if (value instanceof Date) return { result: value.toISOString(), resultType: 'date' };
-  let normalized = value;
-  if (value instanceof Map) normalized = Array.from(value.entries());
-  else if (value instanceof Set) normalized = Array.from(value.values());
-  if (typeof normalized !== 'object') return { result: normalized, resultType: typeof normalized };
-  const seen = new WeakSet();
-  try {
-    const json = JSON.stringify(normalized, (key, item) => {
-      if (typeof item === 'bigint') return String(item) + 'n';
-      if (typeof item === 'function') return '[Function ' + (item.name || 'anonymous') + ']';
-      if (typeof item === 'symbol') return String(item);
-      if (item && typeof item === 'object') {
-        if (seen.has(item)) return '[Circular]';
-        seen.add(item);
-      }
-      return item;
-    });
-    if (json === undefined) return { result: null, resultType: 'undefined' };
-    if (json.length <= 20000) {
-      return { result: JSON.parse(json), resultType: Array.isArray(normalized) ? 'array' : 'object' };
-    }
-    return { result: json.slice(0, 20000), resultType: 'json-truncated' };
-  } catch {
-    try { return { result: String(normalized).slice(0, 8000), resultType: 'string' }; }
-    catch { return { result: '[unserializable value]', resultType: 'unknown' }; }
-  }
-};
-  `;
-
 /** In-page helpers shared by the snapshot and context-menu capture runners. */
 const PAGE_SCRIPT_HELPERS = `
     const normalizeText = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
@@ -686,7 +646,7 @@ const PAGE_SCRIPT_HELPERS = `
 
     const waitTimeoutMessage = (value, timeoutMs) => {
       const reportedTimeoutMs = Math.max(100, Number(value && value.reportTimeoutMs) || timeoutMs);
-      const pageText = normalizeText(document.body?.innerText || document.body?.textContent || '').slice(0, ${PAGE_WAIT_TEXT_PREVIEW_LIMIT});
+      const pageText = normalizeText(readableText(document.body)).slice(0, ${PAGE_WAIT_TEXT_PREVIEW_LIMIT});
       return 'wait_for timed out after ' + reportedTimeoutMs + 'ms waiting for ' + describeWaitCondition(value)
         + ' (url=' + location.href + ', title=' + (document.title || '')
         + (pageText ? ', page text starts: "' + pageText + '"' : '')
@@ -751,15 +711,41 @@ const PAGE_SCRIPT_HELPERS = `
       return ref;
     };
 
+    const protectedField = (element) => {
+      if (!element || !(element instanceof Element)) return true;
+      const field = element.closest('input, textarea, select, [contenteditable], [role="textbox"]');
+      if (element.closest('[hidden],[aria-hidden="true"],[inert],script,style,noscript,template,iframe,object,embed')) return true;
+      if (!field) return false;
+      const label = [field.name, field.id, field.autocomplete, field.getAttribute('aria-label'), field.getAttribute('placeholder')].join(' ');
+      return field.matches('input[type="password"],input[type="hidden"],input[type="file"]') ||
+        /password|passcode|secret|token|one.time.code|otp|cc.number|cc.csc|credit.card|api.key|验证码|密码|口令|密钥/i.test(label);
+    };
+    const publicTarget = element => {
+      if (protectedField(element) || !isElementVisible(element) ||
+          (element instanceof HTMLLabelElement && element.control && protectedField(element.control)) ||
+          (element.closest('a[href],area[href]') && !['https:', 'http:'].includes(element.closest('a[href],area[href]').protocol))) {
+        throw new Error('Protected or hidden page target.');
+      }
+      return element;
+    };
+    const readableText = element => {
+      if (!element || protectedField(element)) return '';
+      let text = String(element.innerText || '');
+      for (const field of element.querySelectorAll('textarea, [contenteditable], [role="textbox"], [hidden], [aria-hidden="true"]')) {
+        if (protectedField(field) && field.innerText) text = text.replaceAll(field.innerText, '[redacted]');
+      }
+      return text;
+    };
+
     const resolveTarget = (target) => {
       if (target && target.ref) {
         const byRef = document.querySelector('[data-worldbase-ref="' + CSS.escape(String(target.ref)) + '"]');
-        if (byRef) return byRef;
+        if (byRef) return publicTarget(byRef);
         throw new Error('Element not found for ref: ' + target.ref + '. The page may have re-rendered; take a new snapshot.');
       }
       if (target && target.selector) {
         const bySelector = document.querySelector(target.selector);
-        if (bySelector) return bySelector;
+        if (bySelector) return publicTarget(bySelector);
         throw new Error('Element not found for selector: ' + target.selector);
       }
       throw new Error('A selector or ref is required for this action');
@@ -771,13 +757,13 @@ const PAGE_SCRIPT_HELPERS = `
       const labelledBy = element.getAttribute('aria-labelledby');
       if (labelledBy) {
         const text = labelledBy.split(/\\s+/)
-          .map((id) => document.getElementById(id)?.textContent || '')
+          .map((id) => readableText(document.getElementById(id)))
           .join(' ');
         if (normalizeText(text)) return normalizeText(text);
       }
       if (element.id) {
         const label = document.querySelector('label[for="' + CSS.escape(element.id) + '"]');
-        if (label) return normalizeText(label.textContent);
+        if (label) return normalizeText(readableText(label));
       }
       if (element.getAttribute('placeholder')) return normalizeText(element.getAttribute('placeholder'));
       if (element.getAttribute('title')) return normalizeText(element.getAttribute('title'));
@@ -788,7 +774,7 @@ const PAGE_SCRIPT_HELPERS = `
         if (element.value) return normalizeText(element.value);
       }
       if (element instanceof HTMLImageElement && element.alt) return normalizeText(element.alt);
-      return normalizeText(element.textContent || element.getAttribute('value') || '');
+      return normalizeText(readableText(element) || element.getAttribute('value') || '');
     };
 
     const inferredRole = (element) => {
@@ -847,7 +833,6 @@ const PAGE_SCRIPT_HELPERS = `
       return href ? String(href) : null;
     };
 
-    ${PAGE_SERIALIZE_RESULT_SCRIPT}
   `;
 
 async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
@@ -858,17 +843,17 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
       const id = element.id;
       if (id) {
         const label = document.querySelector('label[for="' + CSS.escape(id) + '"]');
-        if (label) return normalizeText(label.textContent);
+        if (label) return normalizeText(readableText(label));
       }
       let parent = element.parentElement;
       for (let i = 0; i < 3 && parent; i++) {
-        if (parent.tagName.toLowerCase() === 'label') return normalizeText(parent.textContent);
+        if (parent.tagName.toLowerCase() === 'label') return normalizeText(readableText(parent));
         parent = parent.parentElement;
       }
       const ariaLabelledBy = element.getAttribute('aria-labelledby');
       if (ariaLabelledBy) {
         const labelEl = document.getElementById(ariaLabelledBy);
-        if (labelEl) return normalizeText(labelEl.textContent);
+        if (labelEl) return normalizeText(readableText(labelEl));
       }
       return null;
     };
@@ -876,6 +861,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
     const interactiveElements = Array.from(document.querySelectorAll(
       'a[href], area[href], button, input:not([type="hidden"]), textarea, select, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="option"], [role="textbox"], [role="searchbox"], [role="slider"], [role="spinbutton"], [role="treeitem"], [contenteditable]:not([contenteditable="false"]), [onclick]'
     ))
+      .filter(element => !protectedField(element) && isElementVisible(element))
       .slice(0, ${SNAPSHOT_INTERACTIVE_ELEMENT_LIMIT})
       .map((element) => {
         const tag = element.tagName.toLowerCase();
@@ -892,7 +878,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
           selector: buildSelector(element),
           tag,
           text: normalizeText(
-            element.textContent || element.getAttribute('value') || element.getAttribute('placeholder') || element.getAttribute('aria-label')
+            readableText(element) || element.getAttribute('value') || element.getAttribute('placeholder') || element.getAttribute('aria-label')
           ).slice(0, ${SNAPSHOT_ELEMENT_TEXT_LIMIT}),
           role: inferredRole(element),
           name: accessibleName(element).slice(0, ${SNAPSHOT_ELEMENT_TEXT_LIMIT}),
@@ -900,7 +886,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
           value: element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement
             ? String(element.value || '').slice(0, 2000)
             : element.isContentEditable
-              ? normalizeText(element.innerText || element.textContent || '').slice(0, 2000)
+              ? normalizeText(readableText(element)).slice(0, 2000)
               : null,
           href: elementHref(element),
           placeholder: element.getAttribute('placeholder') || null,
@@ -921,6 +907,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
 
     const formFieldSelectors = 'input:not([type="hidden"]), textarea, select, [contenteditable]:not([contenteditable="false"])';
     const formFields = Array.from(document.querySelectorAll(formFieldSelectors))
+      .filter(element => !protectedField(element) && isElementVisible(element))
       .slice(0, ${SNAPSHOT_FORM_FIELD_LIMIT})
       .map((element) => {
         const tag = element.tagName.toLowerCase();
@@ -944,13 +931,13 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
             label: normalizeText(opt.textContent || opt.value || ''),
           }));
         } else {
-          field.value = normalizeText(element.innerText || element.textContent || '').slice(0, 2000);
+          field.value = normalizeText(readableText(element)).slice(0, 2000);
         }
         return field;
       })
       .filter((entry) => Boolean(entry.selector));
 
-    const rawText = normalizeText(document.body?.innerText || '');
+    const rawText = normalizeText(readableText(document.body));
     const textPreview = rawText.slice(0, ${SNAPSHOT_TEXT_PREVIEW_LIMIT});
 
     return {
@@ -978,6 +965,7 @@ const ARTICLE_SKIP_TAGS = 'nav, header, footer, aside, script, style, noscript, 
  */
 async function captureArticleSnapshot(): Promise<BrowserAutomationArticle> {
   return await withTimeout(executeInPage<BrowserAutomationArticle>(`
+    ${PAGE_SCRIPT_HELPERS}
     const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
 
     const containerScore = (element) => {
@@ -1061,29 +1049,30 @@ async function captureArticleSnapshot(): Promise<BrowserAutomationArticle> {
     };
 
     const pushBlock = (element) => {
+      if (protectedField(element) || !isElementVisible(element)) return;
       if (element.closest('${ARTICLE_SKIP_TAGS}')) return;
       const tag = element.tagName.toLowerCase();
       if (/^h[1-6]$/.test(tag)) {
         const level = Number(tag[1]);
-        pushLine('#'.repeat(level) + ' ' + normalize(element.textContent));
+        pushLine('#'.repeat(level) + ' ' + normalize(readableText(element)));
         return;
       }
       if (tag === 'li') {
-        pushLine('- ' + normalize(element.textContent));
+        pushLine('- ' + normalize(readableText(element)));
         return;
       }
       if (tag === 'pre') {
-        const text = (element.textContent || '').replace(/\\n+$/, '');
+        const text = (readableText(element) || '').replace(/\\n+$/, '');
         if (text.trim()) pushLine('\\n\`\`\`\\n' + text + '\\n\`\`\`\\n');
         return;
       }
       if (tag === 'br') return;
       if (['p', 'blockquote', 'dd', 'dt', 'figcaption', 'td', 'th'].includes(tag)) {
-        pushLine(normalize(element.textContent));
+        pushLine(normalize(readableText(element)));
         return;
       }
       if (!hasBlockChild(element)) {
-        const text = normalize(element.innerText || element.textContent || '');
+        const text = normalize(readableText(element));
         if (text) pushLine(text);
         return;
       }
@@ -1112,7 +1101,7 @@ async function captureArticleSnapshot(): Promise<BrowserAutomationArticle> {
 
     let text = lines.join('\\n\\n');
     if (!text && document.body) {
-      text = String(document.body.innerText || document.body.textContent || '')
+      text = String(readableText(document.body))
         .replace(/\\r\\n?/g, '\\n')
         .replace(/[ \\t]+/g, ' ')
         .replace(/\\n{3,}/g, '\\n\\n')
@@ -1223,13 +1212,13 @@ async function captureSearchResults(): Promise<BrowserAutomationSearchResults> {
             .map((candidate) => container.querySelector(candidate))
             .find(Boolean);
           const title = titleNode
-            ? normalizeText(titleNode.getAttribute('aria-label') || titleNode.textContent || '')
+            ? normalizeText(titleNode.getAttribute('aria-label') || readableText(titleNode))
             : '';
           const directUrl = preset.id === 'so360' ? linkNode?.getAttribute('data-mdurl') : '';
           const url = directUrl || (linkNode instanceof HTMLAnchorElement
             ? (linkNode.href || linkNode.getAttribute('href') || '')
             : (linkNode?.getAttribute('href') || ''));
-          const snippet = snippetNode ? normalizeText(snippetNode.textContent || '') : '';
+          const snippet = snippetNode ? normalizeText(readableText(snippetNode)) : '';
           pushResult(title, url, snippet);
           if (results.length >= limit) break;
         }
@@ -1249,12 +1238,13 @@ async function captureSearchResults(): Promise<BrowserAutomationSearchResults> {
       for (const anchor of anchors) {
         const heading = anchor.querySelector('h1, h2, h3, h4');
         const container = anchor.closest('li, article, section, div') || anchor.parentElement;
-        const text = normalizeText(anchor.textContent || '');
-        const containerText = container && container !== anchor ? normalizeText(container.textContent || '') : '';
+        if (protectedField(anchor) || !isElementVisible(anchor)) continue;
+        const text = normalizeText(readableText(anchor));
+        const containerText = container && container !== anchor ? normalizeText(readableText(container)) : '';
         const snippet = containerText && containerText !== text
           ? (containerText.startsWith(text) ? containerText.slice(text.length) : containerText).trim().slice(0, 400)
           : '';
-        pushResult(heading ? heading.textContent || '' : text, anchor.href, snippet);
+        pushResult(heading ? readableText(heading) : text, anchor.href, snippet);
         if (results.length >= limit) break;
       }
     }
@@ -1825,13 +1815,25 @@ async function captureScreenshot(options: {
   quality?: number;
   timeoutMs?: number;
 } = {}): Promise<BrowserAutomationScreenshot> {
+  const target = requirePageTarget(getWebContentsId(), getURL(), window.location.origin);
+  const checkTarget = () => assertPageTarget(target, requirePageTarget(getWebContentsId(), getURL(), window.location.origin));
+  // Skip image capture where visible secret controls could be sent as pixels.
+  const sensitive = await withTimeout(executeInPage<boolean>(`
+    ${PAGE_SCRIPT_HELPERS}
+    return Array.from(document.querySelectorAll('input,textarea,[contenteditable],[role="textbox"]'))
+      .some(el => protectedField(el) && isElementVisible(el) && Boolean(el.value || el.innerText));
+  `), PAGE_CAPTURE_TIMEOUT_MS, 'check screenshot');
+  if (sensitive) throw new Error('Screenshot unavailable while protected fields are populated.');
   const defaultTimeoutMs = options.fullPage ? SCREENSHOT_FULL_PAGE_TIMEOUT_MS : SCREENSHOT_VIEWPORT_TIMEOUT_MS;
   const timeoutMs = normalizeScreenshotTimeout(options.timeoutMs ?? defaultTimeoutMs);
-  return await withTimeout(
+  checkTarget();
+  const result = await withTimeout(
     captureScreenshotAttempt({ ...options, timeoutMs }),
     timeoutMs + 250,
     options.fullPage ? "Full-page screenshot" : "Page screenshot",
   );
+  checkTarget();
+  return result;
 }
 
 interface WebviewLoadWaiter {
@@ -2130,7 +2132,8 @@ async function readWaitPageSummary(webview: WebviewLikeElement): Promise<{ url: 
   const fallbackUrl = readWebviewUrl(webview) || currentUrl.value;
   try {
     const summary = await withTimeout(executeInPage<{ url?: string; title?: string; text?: string }>(`
-      const pageText = String(document.body?.innerText || document.body?.textContent || '')
+      ${PAGE_SCRIPT_HELPERS}
+      const pageText = String(readableText(document.body))
         .replace(/\\s+/g, ' ')
         .trim()
         .slice(0, ${PAGE_WAIT_TEXT_PREVIEW_LIMIT});
@@ -2268,11 +2271,11 @@ async function waitForPageCondition(
       if (payload.ref) {
         if (!document.querySelector('[data-worldbase-ref="' + CSS.escape(String(payload.ref)) + '"]')) return false;
       } else if (payload.selector) {
-        if (!document.querySelector(payload.selector)) return false;
+        if (!document.querySelector(payload.selector) || protectedField(document.querySelector(payload.selector))) return false;
       }
       const texts = waitTextValues(payload.text);
       if (texts.length > 0) {
-        const haystack = String(document.body?.innerText || document.body?.textContent || '');
+        const haystack = String(readableText(document.body));
         if (!texts.some((text) => haystack.includes(text))) return false;
       }
       return true;
@@ -2528,7 +2531,7 @@ async function prepareRealTarget(
       throw new Error('Element center is outside the visible viewport.');
     }
     const hit = document.elementFromPoint(x, y);
-    if (!hit || (hit !== element && !element.contains(hit))) {
+    if (!hit || protectedField(hit) || (hit !== element && !element.contains(hit))) {
       throw new Error('Element is covered by another element at its center point.');
     }
     return {
@@ -2568,82 +2571,25 @@ interface SerializedPageValue {
   resultType: string;
 }
 
-function isSyntaxErrorLike(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? "");
-  return /SyntaxError|Unexpected token|Unexpected identifier|Unexpected end of input|Invalid or unexpected token|await is only valid|Cannot use 'await'|missing \) after argument list/i.test(message);
-}
-
-async function executeWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  let timer: number | null = null;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-        timer = window.setTimeout(() => {
-          reject(new Error(`${label} timed out after ${timeoutMs}ms. The script may still be running in the page.`));
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer != null) window.clearTimeout(timer);
-  }
-}
-
-async function evaluateScriptInPage(
-  webview: WebviewLikeElement,
-  script: string,
-  timeoutMs?: number,
-): Promise<SerializedPageValue> {
-  if (typeof webview.executeJavaScript !== "function") {
-    throw new Error("Script evaluation is unavailable for this page surface.");
-  }
-
-  const trimmed = script.trim();
-  if (!trimmed) throw new Error("evaluate requires a non-empty script string.");
-
-  const effectiveTimeout = Math.max(1000, Math.min(Number(timeoutMs) || 10000, PAGE_WAIT_TIMEOUT_MAX_MS));
-  const looksLikeFunction = /^(async\s+)?function\b/.test(trimmed)
-    || /^(async\s+)?\([\s\S]*\)\s*=>/.test(trimmed)
-    || /^(async\s+)?[\w$]+\s*=>/.test(trimmed);
-
-  const buildScript = (body: string) => `(async () => {
-    ${PAGE_SERIALIZE_RESULT_SCRIPT}
-    ${body}
-  })()`;
-
-  const attempts: string[] = [];
-  if (looksLikeFunction) {
-    attempts.push(buildScript(`
-      const fn = (${trimmed}
-      );
-      if (typeof fn !== 'function') return serializeResult(fn);
-      return serializeResult(await fn());
-    `));
-  }
-  attempts.push(buildScript(`return serializeResult(await (${trimmed}
-  ));`));
-  attempts.push(buildScript(`return serializeResult(await (async () => { ${trimmed}
-  })());`));
-
-  let lastError: unknown = null;
-  for (const attempt of attempts) {
-    try {
-      const value = await executeWithTimeout(
-        webview.executeJavaScript<SerializedPageValue>(attempt, true),
-        effectiveTimeout,
-        "evaluate",
-      );
-      if (value && typeof value === "object" && "result" in value && "resultType" in value) {
-        return value as SerializedPageValue;
-      }
-      return { result: value ?? null, resultType: typeof value };
-    } catch (error) {
-      lastError = error;
-      if (!isSyntaxErrorLike(error)) throw error;
+async function readPageProperty(script: string, timeoutMs?: number): Promise<SerializedPageValue> {
+  const expression = pageReadExpression(script);
+  return await withTimeout(executeInPage<SerializedPageValue>(`
+    ${PAGE_SCRIPT_HELPERS}
+    let result;
+    switch (payload.expression) {
+      case 'document.title': result = document.title; break;
+      case 'location.origin': result = location.origin; break;
+      case 'location.pathname': result = location.pathname; break;
+      case 'document.body.innerText': result = readableText(document.body).slice(0, 60000); break;
+      case 'document.readyState': result = document.readyState; break;
+      case 'window.scrollY': result = window.scrollY; break;
+      case 'window.scrollX': result = window.scrollX; break;
+      case 'document.links.length': result = document.links.length; break;
+      case 'document.forms.length': result = document.forms.length; break;
+      default: throw new Error('Unsupported page property.');
     }
-  }
-
-  throw lastError instanceof Error ? lastError : new Error(String(lastError || "evaluate failed."));
+    return { result, resultType: typeof result };
+  `, { expression }), Math.max(1000, Math.min(Number(timeoutMs) || 10000, PAGE_WAIT_TIMEOUT_MAX_MS)), 'evaluate');
 }
 
 function canWebviewGo(webview: WebviewLikeElement, direction: "back" | "forward"): boolean {
@@ -2811,13 +2757,18 @@ async function runEmulationActionWithinBudget(action: BrowserAutomationEmulateAc
 }
 
 async function runAutomationAction(action: BrowserAutomationAction): Promise<BrowserAutomationActionResult> {
-  return await runAutomationActionInternal(action, 0);
+  assertPageAction(action);
+  const target = requirePageTarget(getWebContentsId(), getURL(), window.location.origin);
+  const current = () => assertPageTarget(target, requirePageTarget(getWebContentsId(), getURL(), window.location.origin));
+  return await runAutomationActionInternal(action, 0, current);
 }
 
 async function runAutomationActionInternal(
   action: BrowserAutomationAction,
   depth: number,
+  assertCurrent: () => void,
 ): Promise<BrowserAutomationActionResult> {
+  assertCurrent();
   const webview = webviewRef.value;
   if (!webview) {
     throw new Error("Browser automation is unavailable for this page surface.");
@@ -2830,7 +2781,7 @@ async function runAutomationActionInternal(
     const results: BrowserAutomationActionResult[] = [];
     for (const [index, step] of action.actions.entries()) {
       try {
-        const result = await runAutomationActionInternal(step, depth + 1);
+        const result = await runAutomationActionInternal(step, depth + 1, assertCurrent);
         results.push(result);
         const navigationTimedOut = (result as NavigationAwareActionResult).navigationTimedOut === true;
         if (result.ok === false || navigationTimedOut) {
@@ -2863,7 +2814,7 @@ async function runAutomationActionInternal(
   }
 
   if (action.type === "evaluate") {
-    const serialized = await evaluateScriptInPage(webview, action.script, action.timeoutMs);
+    const serialized = await readPageProperty(action.script, action.timeoutMs);
     return {
       ok: true,
       type: "evaluate",
@@ -2954,6 +2905,7 @@ async function runAutomationActionInternal(
   if (action.type === "click" || action.type === "hover") {
     if (webview.sendInputEvent) {
       const rect = await withTimeout(prepareRealTarget(action), PAGE_ACTION_TIMEOUT_MS, `${action.type} action`);
+      assertCurrent();
       if (action.type === "hover") {
         return await dispatchRealPointerAction(webview, action, rect);
       }
@@ -2972,7 +2924,14 @@ async function runAutomationActionInternal(
 
   if (action.type === "press_key") {
     if (!action.key) throw new Error("press_key requires a non-empty key.");
+    await withTimeout(executeInPage(`
+      ${PAGE_SCRIPT_HELPERS}
+      const element = payload.selector || payload.ref ? resolveTarget(payload) : document.activeElement;
+      if (protectedField(element)) throw new Error('Protected page field.');
+    `, action), PAGE_ACTION_TIMEOUT_MS, 'press_key target');
+    assertCurrent();
     const webContentsId = getWebContentsId();
+    const origin = requirePageTarget(webContentsId, getURL(), window.location.origin).origin;
     const dispatchKey = window.electronAPI?.dispatchBrowserPageKey;
     if (webContentsId && dispatchKey) {
       focusWebviewForInput(webview);
@@ -2981,6 +2940,7 @@ async function runAutomationActionInternal(
           ${PAGE_SCRIPT_HELPERS}
           const element = resolveTarget(payload.target);
           element.focus({ preventScroll: true });
+          if (document.activeElement !== element || protectedField(element)) throw new Error('Page focus changed.');
           return true;
         `, { target: action }), PAGE_ACTION_TIMEOUT_MS, "press_key action");
       }
@@ -3006,13 +2966,15 @@ async function runAutomationActionInternal(
       const navigation = watchForNavigation(webview, 15000);
       try {
         let dispatchError: unknown = null;
+        assertCurrent();
         try {
-          await dispatchKey({ webContentsId, key: action.key, modifiers: action.modifiers });
+          await dispatchKey({ webContentsId, origin, key: action.key, modifiers: action.modifiers });
         } catch (error) {
           dispatchError = error;
         }
         let selectFallbackHandled = false;
         if (selectKey && selectState) {
+          assertCurrent();
           try {
             const fallback = await withTimeout(executeInPage<{ handled: boolean; applied: boolean }>(`
               const select = window.__worldbaseSelectNavigationTarget;
@@ -3079,11 +3041,13 @@ async function runAutomationActionInternal(
           ${PAGE_SCRIPT_HELPERS}
           const element = resolveTarget(payload.target);
           element.focus({ preventScroll: true });
+          if (document.activeElement !== element || protectedField(element)) throw new Error('Page focus changed.');
           return true;
         `, { target: action }), PAGE_ACTION_TIMEOUT_MS, "press_key action");
       }
       const navigation = watchForNavigation(webview, 15000);
       try {
+        assertCurrent();
         await sendRealKey(webview, action.key, action.modifiers);
         const outcome = await navigation.start();
         return withNavigationOutcome(
@@ -3151,7 +3115,7 @@ async function runAutomationActionInternal(
         return setContentEditableValue(element, text, append);
       }
       if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) {
-        throw new Error('Selected element does not accept text input: ' + element.outerHTML.slice(0, 120));
+        throw new Error('Selected element does not accept text input.');
       }
       element.focus();
       const nextValue = append ? ((element.value || '') + text) : text;
@@ -3390,9 +3354,9 @@ async function runAutomationActionInternal(
         let text = '';
         if ((payload.selector && String(payload.selector).trim()) || payload.ref) {
           const element = resolveTarget(payload);
-          text = normalizeReadableText(element.innerText || element.textContent || '');
+          text = normalizeReadableText(readableText(element));
         } else {
-          text = normalizeReadableText(document.body?.innerText || document.body?.textContent || '');
+          text = normalizeReadableText(readableText(document.body));
         }
         const offset = Math.max(0, Number(payload.offset) || 0);
         const rawMaxChars = typeof payload.maxChars === 'number' ? payload.maxChars : null;
@@ -3426,7 +3390,7 @@ async function runAutomationActionInternal(
       case 'press_key': {
         if (!payload.key) throw new Error('press_key requires a non-empty key.');
         const target = (payload.selector || payload.ref) ? resolveTarget(payload) : (document.activeElement || document.body);
-        if (!target) throw new Error('press_key requires an active element.');
+        if (protectedField(target)) throw new Error('Protected page field.');
         target.focus?.();
         const keyResult = dispatchSyntheticKey(target, payload.key, payload.modifiers);
         return { ok: true, type: payload.type, selector: payload.selector, ref: payload.ref, key: keyResult.key };
@@ -3453,11 +3417,11 @@ async function runAutomationActionInternal(
           if (payload.ref) {
             if (!document.querySelector('[data-worldbase-ref="' + CSS.escape(String(payload.ref)) + '"]')) return false;
           } else if (payload.selector) {
-            if (!document.querySelector(payload.selector)) return false;
+            if (!document.querySelector(payload.selector) || protectedField(document.querySelector(payload.selector))) return false;
           }
           const texts = waitTextValues(payload.text);
           if (texts.length > 0) {
-            const haystack = String(document.body?.innerText || document.body?.textContent || '');
+            const haystack = String(readableText(document.body));
             if (!texts.some((text) => haystack.includes(text))) return false;
           }
           if (payload.url && !location.href.includes(payload.url)) return false;
@@ -3484,9 +3448,10 @@ async function runAutomationActionInternal(
         const text = payload.text ? String(payload.text).toLowerCase() : '';
         const matches = [];
         for (const element of nodes) {
+          if (protectedField(element) || !isElementVisible(element)) continue;
           if (role && String(inferredRole(element) || '').toLowerCase() !== role) continue;
           if (name && !accessibleName(element).toLowerCase().includes(name)) continue;
-          if (text && !normalizeText(element.textContent || element.getAttribute('value') || '').toLowerCase().includes(text)) continue;
+          if (text && !normalizeText(readableText(element) || element.getAttribute('value') || '').toLowerCase().includes(text)) continue;
           if (!isElementVisible(element)) continue;
           const tag = element.tagName.toLowerCase();
           const ariaChecked = element.getAttribute('aria-checked');
@@ -3494,7 +3459,7 @@ async function runAutomationActionInternal(
             ref: refFor(element),
             selector: buildSelector(element),
             tag,
-            text: normalizeText(element.textContent || element.getAttribute('value') || '').slice(0, 240),
+            text: normalizeText(readableText(element) || element.getAttribute('value') || '').slice(0, 240),
             role: inferredRole(element),
             name: accessibleName(element).slice(0, 240),
             type: element instanceof HTMLInputElement
@@ -3505,7 +3470,7 @@ async function runAutomationActionInternal(
             value: element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement
               ? String(element.value || '').slice(0, 2000)
               : element.isContentEditable
-                ? normalizeText(element.innerText || element.textContent || '').slice(0, 2000)
+                ? normalizeText(readableText(element)).slice(0, 2000)
                 : null,
             href: elementHref(element),
             placeholder: element.getAttribute('placeholder') || null,

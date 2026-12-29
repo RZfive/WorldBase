@@ -42,5 +42,7 @@ worldbase-exec = { path = "../exec" }
 worldbase-im-gateway = { path = "../im-gateway" }
 tiktoken-rs = "0.7.0"
 
-[dev-dependencies]
 tempfile = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

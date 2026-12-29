@@ -40,42 +40,14 @@ export interface PermissionContext {
   getAbortSignal?: () => AbortSignal | undefined
 }
 
-/**
- * Safety classification of a tool invocation.
- */
-type SafetyLevel = 'safe' | 'risky' | 'deny'
-
-/**
- * Built-in safety rules for command-based tools.
- */
-interface CommandSafetyRule {
-  pattern: RegExp
-  level: SafetyLevel
-  reason?: string
-  reasonKey?: string
-}
-
-const COMMAND_SAFETY_RULES: CommandSafetyRule[] = [
-  // Safe: read-only commands
-  { pattern: /^(cat|head|tail|wc|ls|find|grep|echo|pwd|which|type|file)\b/, level: 'safe' },
-  // Safe: package manager reads
-  { pattern: /^npm (list|ls|outdated|audit|info|view|pack|explain|why)\b/, level: 'safe' },
-  { pattern: /^node -[ce]\b/, level: 'safe' },
-  { pattern: /^node --check\b/, level: 'safe' },
-  { pattern: /^git (status|log|diff|show|branch|tag|remote|stash list)\b/, level: 'safe' },
-  // Risky: package installation
-  { pattern: /^npm (install|i|ci|add|remove|uninstall)\b/, level: 'risky', reason: '包管理器写操作', reasonKey: 'mainDialog.permissionReasonPackageManagerWrite' },
-  // Risky: git write operations
-  { pattern: /^git (push|reset|rebase|merge|checkout|clean)\b/, level: 'risky', reason: 'Git 写操作', reasonKey: 'mainDialog.permissionReasonGitWrite' },
-  // Risky: build commands
-  { pattern: /^npm run (build|dev|start|test)\b/, level: 'risky', reason: '可能修改文件系统', reasonKey: 'mainDialog.permissionReasonMayModifyFileSystem' },
-  // Deny: destructive commands
-  { pattern: /\brm\s+(-[rRf]+\s+|--recursive)/, level: 'deny', reason: '递归删除操作', reasonKey: 'mainDialog.permissionReasonRecursiveDelete' },
-  { pattern: /\bchmod\s+777\b/, level: 'deny', reason: '不安全的权限修改', reasonKey: 'mainDialog.permissionReasonUnsafePermissionChange' },
-  { pattern: /\bcurl\b.*\|\s*(ba)?sh\b/, level: 'deny', reason: '远程代码执行', reasonKey: 'mainDialog.permissionReasonRemoteCodeExecution' },
-  { pattern: /\bwget\b.*\|\s*(ba)?sh\b/, level: 'deny', reason: '远程代码执行', reasonKey: 'mainDialog.permissionReasonRemoteCodeExecution' },
-  { pattern: /\b(mkfs|fdisk|dd\s)\b/, level: 'deny', reason: '磁盘操作', reasonKey: 'mainDialog.permissionReasonDiskOperation' }
-]
+// Process launch, terminal writes, and native file tools must pass through
+// Rust's canonical policy and sandbox. A host override, delegated registration,
+// or even a wildcard allow rule cannot re-enable the old shell prefix parser.
+const NATIVE_ONLY = new Set([
+  'run_shell_command', 'run_project_command', 'run_workspace_command', 'local_run_command',
+  'execute_command', 'shell', 'bash', 'read_active_terminal', 'write_active_terminal',
+  'local_read_file', 'local_write_file', 'local_file_read', 'local_file_write'
+])
 
 /**
  * Tools that are always safe (read-only, project-scoped).
@@ -113,9 +85,6 @@ const ALWAYS_SAFE_TOOLS = new Set([
  * Tools that require user confirmation by default.
  */
 const HIGH_RISK_TOOLS = new Set([
-  'local_file_read',
-  'local_file_write',
-  'local_run_command',
   'interact_current_page',
   'fill_current_page_form'
 ])
@@ -125,11 +94,9 @@ const HIGH_RISK_TOOLS = new Set([
  *
  * Decision flow:
  * 1. Schema validation (done by tool argument parsing before this point)
- * 2. Always-safe tool check
- * 3. User-configured rules (allow/deny/ask)
- * 4. Auto-classification (command safety analysis)
- * 5. High-risk tool check → ask user
- * 6. Default: allow (project-scoped tools are safe by design)
+ * 2. Check cancellation, native-only operations, delegation and explicit denials
+ * 3. Honor automatic execution for tool approvals
+ * 4. Apply user allow/ask rules and host defaults in other modes
  */
 export class PermissionEngine {
   private rules: PermissionRule[] = []
@@ -160,47 +127,40 @@ export class PermissionEngine {
     toolName: string,
     args: Record<string, unknown>
   ): Promise<PermissionCheckResult> {
-    // Layer 1: Always-safe tools
-    if (ALWAYS_SAFE_TOOLS.has(toolName)) {
+    if (this.context.getAbortSignal?.()?.aborted || NATIVE_ONLY.has(toolName.toLowerCase())) {
+      return { allowed: false, reason: 'Cancelled or requires the native sandbox.', askedUser: false }
+    }
+    const evaluate = toolName === 'interact_current_page' && (
+      args.action === 'evaluate' || args.type === 'evaluate' ||
+      (Array.isArray(args.actions) && args.actions.some(action => action?.type === 'evaluate' || action?.action === 'evaluate'))
+    )
+    const manualOnly = evaluate || toolName === 'install_skill' || toolName === 'install_mcp_server'
+    if (manualOnly && this.context.delegated) {
+      return { allowed: false, reason: 'Only the main conversation can request this action.', askedUser: false }
+    }
+
+    // Keep native-only, delegated capability and explicit denial checks
+    // ahead of automatic authorization. An ask applies to the tool, not
+    // to an OS credential, and is covered by the live Auto selection.
+    const ruleResult = this._matchRules(toolName, args)
+    if (ruleResult?.decision === 'deny') {
+      return { allowed: false, reason: ruleResult.reason || 'Denied by rule', askedUser: false, rule: ruleResult.rule }
+    }
+    if (this.context.getSessionState?.().authMode === 'auto') {
+      return { allowed: true, reason: 'Automatic execution', askedUser: false, rule: ruleResult?.rule }
+    }
+
+    if (!ruleResult && ALWAYS_SAFE_TOOLS.has(toolName)) {
       return { allowed: true, reason: 'Read-only tool', askedUser: false }
     }
 
-    // Layer 2: User-configured rules (first match wins)
-    const ruleResult = this._matchRules(toolName, args)
     if (ruleResult) {
-      if (ruleResult.decision === 'allow') {
+      if (ruleResult.decision === 'allow' && !manualOnly) {
         return { allowed: true, reason: ruleResult.reason || 'Allowed by rule', askedUser: false, rule: ruleResult.rule }
       }
-      if (ruleResult.decision === 'deny') {
-        return { allowed: false, reason: ruleResult.reason || 'Denied by rule', askedUser: false, rule: ruleResult.rule }
-      }
       // decision === 'ask' → fall through to user confirmation
-      const approved = await this._requestApproval(toolName, args, ruleResult.reason || t('mainDialog.permissionReasonRuleRequiresConfirmation'))
+      const approved = await this._requestApproval(toolName, args, ruleResult.reason || t('mainDialog.permissionReasonRuleRequiresConfirmation'), true)
       return { allowed: approved, reason: ruleResult.reason || 'User decision', askedUser: !this.context.delegated, rule: ruleResult.rule }
-    }
-
-    // Layer 3: Auto-classification for command tools
-    if (toolName === 'run_project_command' || toolName === 'run_workspace_command' || toolName === 'local_run_command') {
-      const command = String(args.command || '')
-      const classification = this._classifyCommand(command)
-
-      if (classification.level === 'deny') {
-        return {
-          allowed: false,
-          reason: classification.reason || '命令被安全策略禁止',
-          askedUser: false
-        }
-      }
-
-      if (classification.level === 'risky') {
-        const approved = await this._requestApproval(toolName, args, this._localizeCommandReason(classification, 'mainDialog.permissionReasonCommandNeedsConfirmation'))
-        return { allowed: approved, reason: classification.reason || 'Risky command', askedUser: !this.context.delegated }
-      }
-
-      // 'safe' → allow
-      if (classification.level === 'safe') {
-        return { allowed: true, reason: 'Safe command', askedUser: false }
-      }
     }
 
     if (toolName === 'mcp_call' || toolName.startsWith('mcp__')) {
@@ -209,12 +169,12 @@ export class PermissionEngine {
     }
 
     if (toolName === 'install_skill') {
-      const approved = await this._requestApproval(toolName, args, t('mainDialog.permissionReasonInstallSkill'))
+      const approved = await this._requestApproval(toolName, args, t('mainDialog.permissionReasonInstallSkill'), true)
       return { allowed: approved, reason: 'Skill installation requires confirmation', askedUser: !this.context.delegated }
     }
 
     if (toolName === 'install_mcp_server') {
-      const approved = await this._requestApproval(toolName, args, t('mainDialog.permissionReasonInstallMcp'))
+      const approved = await this._requestApproval(toolName, args, t('mainDialog.permissionReasonInstallMcp'), true)
       return { allowed: approved, reason: 'MCP installation requires confirmation', askedUser: !this.context.delegated }
     }
 
@@ -223,17 +183,18 @@ export class PermissionEngine {
       return { allowed: approved, reason: 'Scheduled task creation requires confirmation', askedUser: !this.context.delegated }
     }
 
-    // Layer 4: High-risk tools → always ask
+    // High-risk host tools require confirmation in strict and review modes.
     if (HIGH_RISK_TOOLS.has(toolName)) {
       const approved = await this._requestApproval(
         toolName,
         args,
-        t('mainDialog.permissionReasonLocalResourceAccess')
+        t('mainDialog.permissionReasonLocalResourceAccess'),
+        manualOnly
       )
       return { allowed: approved, reason: 'High-risk tool requires confirmation', askedUser: !this.context.delegated }
     }
 
-    // Layer 5: Default allow (project-scoped tools)
+    // Default allow (project-scoped tools)
     return { allowed: true, reason: 'Default allow (project-scoped)', askedUser: false }
   }
 
@@ -244,6 +205,7 @@ export class PermissionEngine {
     toolName: string,
     args: Record<string, unknown>
   ): { decision: 'allow' | 'deny' | 'ask'; reason?: string; rule: PermissionRule } | null {
+    let first: PermissionRule | undefined
     for (const rule of this.rules) {
       // Match tool name
       if (rule.tool !== '*' && rule.tool !== toolName) continue
@@ -259,33 +221,11 @@ export class PermissionEngine {
         }
       }
 
-      return { decision: rule.decision, reason: rule.reason, rule }
+      if (rule.decision === 'deny') return { decision: 'deny', reason: rule.reason, rule }
+      first ??= rule
     }
 
-    return null
-  }
-
-  /**
-   * Classify a command string by safety level using built-in rules.
-   */
-  private _classifyCommand (command: string): { level: SafetyLevel; reason?: string; reasonKey?: string } {
-    const trimmedCommand = command.trim()
-
-    for (const rule of COMMAND_SAFETY_RULES) {
-      if (rule.pattern.test(trimmedCommand)) {
-        return { level: rule.level, reason: rule.reason, reasonKey: rule.reasonKey }
-      }
-    }
-
-    // Unknown command → risky by default (require user confirmation)
-    return { level: 'risky', reason: '未识别的命令类型', reasonKey: 'mainDialog.permissionReasonUnrecognizedCommandType' }
-  }
-
-  private _localizeCommandReason (
-    classification: { reason?: string; reasonKey?: string },
-    fallbackKey: string
-  ): string {
-    return classification.reasonKey ? t(classification.reasonKey) : (classification.reason || t(fallbackKey))
+    return first ? { decision: first.decision, reason: first.reason, rule: first } : null
   }
 
   /**
@@ -294,22 +234,24 @@ export class PermissionEngine {
   private async _requestApproval (
     toolName: string,
     args: Record<string, unknown>,
-    reason: string
+    reason: string,
+    manualOnly = false
   ): Promise<boolean> {
     if (this.context.delegated) {
-      // Host-only tools have no local review contract. Preserve the owning
-      // chat's automatic policy, otherwise hand the action back to its agent.
-      return !this.context.getAbortSignal?.()?.aborted && this.context.getSessionState?.().authMode === 'auto'
+      // Automatic execution was handled by check(). Never let a child ask
+      // for additional authority from the renderer.
+      return false
     }
     const title = t('mainDialog.permissionToolAuthTitle', { toolName })
-    const detail = this._buildAuthDetail(toolName, args, reason)
+    const detail = this._buildAuthDetail(args, reason)
 
     return requestUserAuth(
       this.context.getMainWindow,
       this.context.getSessionState,
       this.context.getAbortSignal,
       title,
-      detail
+      detail,
+      manualOnly
     )
   }
 
@@ -317,23 +259,16 @@ export class PermissionEngine {
    * Build a human-readable detail string for the auth dialog.
    */
   private _buildAuthDetail (
-    toolName: string,
     args: Record<string, unknown>,
     reason: string
   ): string {
     const parts = [reason]
 
-    if (toolName === 'run_project_command' || toolName === 'run_workspace_command' || toolName === 'local_run_command') {
-      parts.push(t('mainDialog.permissionDetailCommand', { command: String(args.command || '').slice(0, 200) }))
-    } else if (toolName === 'local_file_read' || toolName === 'local_file_write') {
-      parts.push(t('mainDialog.permissionDetailFile', { filePath: String(args.file_path || '').slice(0, 200) }))
-    } else {
-      const argSummary = Object.entries(args)
-        .slice(0, 3)
-        .map(([k, v]) => `${k}: ${String(v).slice(0, 80)}`)
-        .join(', ')
-      if (argSummary) parts.push(t('mainDialog.permissionDetailArgs', { args: argSummary }))
-    }
+    const argSummary = Object.entries(args)
+      .slice(0, 3)
+      .map(([key, value]) => key + ': ' + (/password|token|secret|api.?key|authorization/i.test(key) ? '[redacted]' : String(value).slice(0, 80)))
+      .join(', ')
+    if (argSummary) parts.push(t('mainDialog.permissionDetailArgs', { args: argSummary }))
 
     return parts.join('\n')
   }

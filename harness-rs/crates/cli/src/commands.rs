@@ -25,12 +25,21 @@ const fn cmd(
     }
 }
 
+/// The order of the composer controls matches F2 through F5.
+pub const QUICK: [&str; 4] = ["/provider", "/model", "/effort", "/skill"];
+
 pub const ALL: &[Command] = &[
     cmd(
         "/model",
         "/m",
         "切换对话模型",
         "选择供应商和模型，按 Enter 切换。不会更改默认模型。",
+    ),
+    cmd(
+        "/effort",
+        "/e",
+        "调整模型思考强度",
+        "按 F4 选择档位，或用 /effort auto 跟随配置。",
     ),
     cmd(
         "/plan",
@@ -48,7 +57,13 @@ pub const ALL: &[Command] = &[
         "/new",
         "/n",
         "开始新会话",
-        "当前会话会保留。也可以输入 /new 和新会话标题。",
+        "输入 /n 或按 Ctrl+N 新建，/new 标题可命名。历史会保留。",
+    ),
+    cmd(
+        "/clear",
+        "/c",
+        "清空当前会话和上下文",
+        "清空屏幕、上下文和待发附图，保留设置。用 /resume 恢复历史。",
     ),
     cmd(
         "/diff",
@@ -59,8 +74,8 @@ pub const ALL: &[Command] = &[
     cmd(
         "/provider",
         "",
-        "配置模型供应商",
-        "按 Enter 打开配置向导，或按 Tab 查看子命令。无需登录。",
+        "选择或配置模型供应商",
+        "按 Enter 选供应商和模型，按 Tab 查看配置操作。",
     ),
     cmd(
         "/next",
@@ -78,7 +93,7 @@ pub const ALL: &[Command] = &[
         "/permissions",
         "",
         "调整工具授权方式",
-        "选择严格确认或模型审核。按 Tab 查看两种方式。",
+        "选择严格确认、帮我审批或自动执行。按 Tab 查看三种方式。",
     ),
     cmd(
         "/agent",
@@ -90,7 +105,7 @@ pub const ALL: &[Command] = &[
         "/skill",
         "",
         "启用或关闭技能",
-        "从本机技能中选择，或用 /skill off 关闭已选技能。",
+        "按 F5 选择技能，空格可多选，/skill off 关闭全部。",
     ),
     cmd(
         "/status",
@@ -265,8 +280,14 @@ const SUB: &[Command] = &[
     cmd(
         "/permissions review",
         "",
-        "模型审核",
-        "先让模型审核符合条件的操作，必要时仍会询问你。",
+        "帮我审批",
+        "先按本地规则判断，必要时由模型审核或询问你。",
+    ),
+    cmd(
+        "/permissions auto",
+        "",
+        "自动执行",
+        "自动批准全部工具询问，包括覆盖、删除和对外操作。禁止规则与沙箱仍生效。",
     ),
     cmd(
         "/login status",
@@ -338,7 +359,8 @@ impl Context {
             "/provider" if !self.ready => 0,
             "/plan" if self.plan => 1,
             "/diff" if self.session => 2,
-            _ => 3,
+            "/new" | "/clear" if self.session => 3,
+            _ => 4,
         });
         commands
     }
@@ -449,6 +471,35 @@ mod tests {
                     assert_eq!(canonical(&command.alias[1..]), &command.name[1..]);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn session_shortcuts_win_over_prefixes_without_stealing_other_commands() {
+        let commands = Context {
+            ready: true,
+            session: true,
+            ..Context::default()
+        }
+        .list();
+        for (query, expected) in [
+            ("/c", "/clear"),
+            ("/cl", "/clear"),
+            ("/clear", "/clear"),
+            ("/清空", "/clear"),
+            ("/co", "/connect"),
+            ("/ca", "/capabilities"),
+            ("/n", "/new"),
+            ("/nex", "/next"),
+        ] {
+            assert_eq!(
+                Menu::search(&commands, query).items[0].name,
+                expected,
+                "{query}"
+            );
+        }
+        for input in ["/n 工作计划", "/new /clear", "//clear", "/image clear"] {
+            assert!(Menu::search(&commands, input).items.is_empty(), "{input}");
         }
     }
 

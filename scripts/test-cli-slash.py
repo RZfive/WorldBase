@@ -14,15 +14,14 @@ ESC, CLEAR, EXIT = "\x1b", "\x15", "\x04"
 
 
 def ready(tty):
-    tty.expect("Ctrl+D 退出")
+    tty.expect("输入任务")
     tty.expect(SHOW)
 
 
 def clear(tty, key=CLEAR):
     # Do not send the next key while Esc could still be read as an Alt prefix.
     tty.send(key)
-    tty.expect("输入任务")
-    tty.expect(SHOW)
+    ready(tty)
 
 
 def quit_editor(tty):
@@ -59,24 +58,24 @@ def menu(tty):
     ready(tty)
 
     tty.send("/next\r")
-    tty.expect("下一步  ›")
+    tty.expect("◉  下一步")
     tty.expect("Esc 取消")
     tty.send(ESC)
     ready(tty)
 
     # Draft shortcuts are editable, never sent directly to the model.
     tty.send("/go\r")
-    tty.expect("下一步  ›")
+    tty.expect("◉  下一步")
     tty.expect("填入草稿")
     tty.send("\r")
-    tty.expect("请梳理当前项目的目录结构")
-    tty.expect("Enter 发送")
+    tty.expect("▌ 请梳理当前项目的目录结构")
+    tty.expect(SHOW)
     clear(tty)
 
     # Dismissing the slash menu leaves an empty prompt ready for EOF.
     tty.send("/")
     tty.expect("› /")  # selected command
-    tty.expect("› /")  # composer
+    tty.expect("▌ /")  # composer
     tty.expect(SHOW)
     clear(tty, ESC)
     quit_editor(tty)

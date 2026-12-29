@@ -32,7 +32,7 @@ test('configuration updates respect strict, review and auto approval across Rust
   const finish = ['finish_task', { task_summary: 'Checked', final_response: 'All set', status: 'completed' }]
   const steps = [
     ['calibrate_models', { action: 'repair', scope: 'enabled', field: 'all' }],
-    update(144444), update(123456), finish, update(234567), finish, update(345678), finish
+    update(144444), update(123456), finish, update(222222), update(234567), finish, update(345678), finish
   ]
   const server = http.createServer(async (req, res) => {
     try {
@@ -95,9 +95,12 @@ test('configuration updates respect strict, review and auto approval across Rust
   for (const [authMode, limit] of [['strict', 123456], ['auto', 234567], ['review', 345678]]) {
     client = mainState.rustHarness = new RustHarnessClient({ workspace: root, dataDir,
       getProviders: () => store.getProviders(), onEvent () {}, onPermissionRequest: request => {
-        approvals.push({ tool: request.toolName, before: store.getProviders().providers[0].modelContextWindows['fixture-chat'],
+        const allow = approvals.some(entry => entry.authMode === authMode) || authMode === 'review'
+        approvals.push({ authMode, tool: request.toolName, before: store.getProviders().providers[0].modelContextWindows['fixture-chat'],
           reviewStatus: request.reviewStatus })
-        return approvals.length > 1
+        // Decline the first strict and first auto writes. Both must wait for
+        // a second, explicit confirmation before mutating provider settings.
+        return allow
       } })
     const engine = new RustHarnessEngine({ client, services: {} })
     const config = { providerId: 'first', model: 'fixture-chat', temperature: 0.2 }
@@ -124,12 +127,14 @@ test('configuration updates respect strict, review and auto approval across Rust
   assert.deepEqual(saved.providers.map(row => row.modelCalibrations['fixture-chat'].pricing.inputPerMillion), [1, 2])
   assert.deepEqual(saved.providers.map(row => row.modelContextWindows['fixture-chat']), [345678, 65536])
   assert.deepEqual(approvals, [
-    { tool: 'calibrate_models', before: 128000, reviewStatus: undefined },
-    { tool: 'calibrate_models', before: 128000, reviewStatus: undefined },
-    { tool: 'calibrate_models', before: 234567, reviewStatus: 'manual' }
+    { authMode: 'strict', tool: 'calibrate_models', before: 128000, reviewStatus: 'manual' },
+    { authMode: 'strict', tool: 'calibrate_models', before: 128000, reviewStatus: 'manual' },
+    { authMode: 'auto', tool: 'calibrate_models', before: 123456, reviewStatus: 'manual' },
+    { authMode: 'auto', tool: 'calibrate_models', before: 123456, reviewStatus: 'manual' },
+    { authMode: 'review', tool: 'calibrate_models', before: 234567, reviewStatus: 'manual' }
   ])
   assert.deepEqual(writes, [128000, 123456, 234567, 345678], 'denial never reaches the write handler')
-  assert.deepEqual(received.map(body => Object.hasOwn(body, 'temperature')), [true, ...Array(8).fill(false)])
+  assert.deepEqual(received.map(body => Object.hasOwn(body, 'temperature')), [true, ...Array(steps.length).fill(false)])
   assert.doesNotMatch(JSON.stringify(received), /fixture-key-/)
   assert.doesNotMatch(fs.readFileSync(path.join(dataDir, 'language-compatibility.json'), 'utf8'), /fixture-key|Check my model settings/)
 })

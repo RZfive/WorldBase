@@ -533,6 +533,27 @@ impl Hub {
         payload: serde_json::Value,
         timeout: std::time::Duration,
     ) -> anyhow::Result<serde_json::Value> {
+        self.request_host_response(stream_id, kind, payload, Some(timeout))
+            .await
+    }
+
+    /// The desktop owns the lifetime of a previously approved CLI process.
+    /// Silence cannot distinguish a busy worker from a buffered response.
+    pub(crate) async fn run_prepared_subagent(
+        &self,
+        stream_id: &str,
+    ) -> anyhow::Result<serde_json::Value> {
+        self.request_host_response(stream_id, "subagent.run", serde_json::json!({}), None)
+            .await
+    }
+
+    async fn request_host_response(
+        &self,
+        stream_id: &str,
+        kind: &str,
+        payload: serde_json::Value,
+        timeout: Option<std::time::Duration>,
+    ) -> anyhow::Result<serde_json::Value> {
         use worldbase_protocol::event::EventKind;
         if matches!(kind, "ask_user" | "sudo_password")
             && crate::subagents::ChildControl::return_user_request(self, stream_id, kind)
@@ -562,19 +583,23 @@ impl Hub {
         // the same monotonic replay/deduplication contract as chat streams.
         self.emit(stream_id, frame_kind).await;
 
-        let result = tokio::time::timeout(timeout, rx).await;
-        match result {
-            Ok(Ok(value)) => {
-                if kind == "tool.execute" && value["handoff"] == true && value["error"].is_string()
-                {
-                    if let Some(child) = crate::subagents::ChildControl::lookup(self, stream_id) {
-                        child.hand_back(payload["name"].as_str().unwrap_or(kind));
-                    }
-                }
-                Ok(value)
-            }
-            _ => anyhow::bail!("host request timeout or cancelled: {kind}"),
+        let value = match timeout {
+            Some(limit) => tokio::time::timeout(limit, rx)
+                .await
+                .map_err(|_| anyhow::anyhow!("host request timeout or cancelled: {kind}"))?,
+            None => tokio::select! {
+                biased;
+                response = rx => response,
+                _ = self.event_tx.closed() => anyhow::bail!("host disconnected: {kind}"),
+            },
         }
+        .map_err(|_| anyhow::anyhow!("host request cancelled: {kind}"))?;
+        if kind == "tool.execute" && value["handoff"] == true && value["error"].is_string() {
+            if let Some(child) = crate::subagents::ChildControl::lookup(self, stream_id) {
+                child.hand_back(payload["name"].as_str().unwrap_or(kind));
+            }
+        }
+        Ok(value)
     }
 
     /// 宿主应答入口（host.respond）。
@@ -1010,6 +1035,8 @@ impl Hub {
             .active_instructions(&entry.selected_skill_ids)
             .unwrap_or_default();
         ChatRunContext {
+            workspace_root: entry.workspace_root.clone(),
+            read_only_workspace_roots: Some(entry.read_only_workspace_roots.clone()),
             active_skill_contents,
             active_mcp_skill_ids: worldbase_tools::remote_skills::pinned_ids(&entry.selected_skill_ids),
             // 无人值守运行：执行报告只回传 finish_task 的 task_summary（及
@@ -1025,8 +1052,8 @@ impl Hub {
             // Electron treats an empty saved selection as the
             // unrestricted default; a non-empty list narrows it.
             allowed_mcp_server_ids: Some(entry.selected_mcp_server_ids.clone()),
-            // Unattended runs have nobody to answer permission prompts; the
-            // saved toolPolicy is the user's explicit per-task grant.
+            // The saved toolPolicy covers ordinary asks. A connected desktop
+            // can still present a one-shot decision for other operations.
             auto_approve_permissions: entry.tool_policy
                 == worldbase_protocol::types::ScheduleToolPolicy::AutoApprove,
             ..Default::default()
@@ -1119,6 +1146,24 @@ impl worldbase_tools::host_bridge::HostChannel for Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_disconnected_host_releases_pending_worker_execution() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&temp.path().join("app.sqlite")).unwrap());
+        let hub =
+            Hub::new_with_plugins_root(temp.path().to_owned(), store, temp.path().join("plugins"))
+                .unwrap();
+        let events = hub.event_tx.subscribe();
+        let pending = hub.run_prepared_subagent("local-worker");
+        tokio::pin!(pending);
+        assert!(futures::poll!(&mut pending).is_pending());
+        assert_eq!(hub.pending_host_requests.lock().unwrap().len(), 1);
+        drop(events);
+        let error = pending.await.unwrap_err();
+        assert!(error.to_string().contains("host disconnected"));
+        assert!(hub.pending_host_requests.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn usage_summary_counts_inclusive_and_separate_cache_tokens_once() {

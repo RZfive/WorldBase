@@ -2,7 +2,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { subagentActive, type SubagentTask } from '../../../shared/subagents.js'
 import { executorName, teamStatusLabel } from '../../../shared/team.js'
-import { describeTool } from '../chat/tool-labels'
+import { materialIssue, workerActivity } from '../subagents/activity'
 import { groupMembers, teamLink, type TeamMember, type TeamLink } from './team-connections'
 import type { useTeamView } from './team-view'
 import { operatorOf } from './team-timeline'
@@ -17,14 +17,11 @@ const actionKeys: Record<TeamLink['kind'], string> = {
  * name is a stable logical assignment; controls always target an attempt. */
 export function useTeamMembers (team: ReturnType<typeof useTeamView>) {
   const { t } = useI18n()
-  const { roster, live, replay, lastSeen, now, name, children, identity, retainedTasks } = team
+  const { roster, live, replay, lastSeen, clock, now, name, children, identity, retainedTasks } = team
   function hint (item: SubagentTask) {
     if (item.phase === 'awaitingApproval' && live.value) return t('team.requestHelp')
     if (item.phase === 'waitingChildren') return children(item).filter(c => subagentActive(c.status)).map(c => name(c.taskId)).join(' · ')
-    if (item.status === 'running' && item.tool) {
-      const action = item.tool === 'local_agent' ? '' : describeTool({ name: item.tool, id: '', status: 'running', progress: [] }, t).action
-      return [action, item.toolSummary].filter(Boolean).join(' · ')
-    }
+    if (subagentActive(item.status)) return ''
     return (item.assignment?.review?.evidence || item.error || item.result || item.assignment?.acceptance || '').replace(/\s+/g, ' ').slice(0, 260)
   }
   function shortStatus (task: SubagentTask, state: TeamLink) {
@@ -59,10 +56,15 @@ export function useTeamMembers (team: ReturnType<typeof useTeamView>) {
       const contact = !replay.value && contacts.get(task.taskId)
       const attached = contact ? t(contact.busy ? 'team.questionBusy' : 'team.attached') : ''
       const executor = executorName(task.assignment?.executor ?? 'worldbase')
-      const detail = hint(task)
+      const latest = workerActivity(task, t)
+      const quiet = state.kind === 'silent' && !task.interrupted
+      const activity = quiet
+        ? [t('team.lastReportAt', { time: clock(task.updatedAt) }), latest].filter(Boolean).join(' · ')
+        : latest
+      const detail = activity || materialIssue(task, t) || hint(task)
       const time = lastSeen(task)
       return {
-        id: task.taskId, task, identity: person, state, status, path, time, hint: detail, executor, attached,
+        id: task.taskId, task, identity: person, state, status, path, time, activity, hint: detail, executor, attached,
         title: [path, task.description, detail, executor + ' · ' + time, attached].filter(Boolean).join('\n'),
         focused: parentKnown, atCursor: task.taskId === actor
       }

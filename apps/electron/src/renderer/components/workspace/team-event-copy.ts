@@ -1,6 +1,7 @@
 import { useI18n } from 'vue-i18n'
 import { executorName, type TeamRecord } from '../../../shared/team.js'
 import { describeTool } from '../chat/tool-labels'
+import { materialIssue } from '../subagents/activity'
 
 export function useTeamEventCopy () {
   const { t } = useI18n()
@@ -25,8 +26,8 @@ export function useTeamEventCopy () {
       return t('team.' + record.detail)
     }
     const task = record.task
-    return record.detail || task?.instruction || task?.assignment?.review?.evidence || task?.step?.artifact ||
-      task?.step?.summary || task?.error || task?.result || record.todo?.map(item => item.title).join(' · ') || task?.description
+    return record.detail || task?.instruction || task?.assignment?.review?.evidence || (task && materialIssue(task, t)) || task?.step?.artifact ||
+      task?.step?.summary || task?.error || task?.result || task?.toolSummary || record.todo?.map(item => item.title).join(' · ') || task?.description
   }
   return { label, detail }
 }

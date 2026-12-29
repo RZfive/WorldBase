@@ -198,11 +198,15 @@ async fn verify_workspace(
         }));
     }
 
+    // A test script is untrusted even when the user authorized verification.
+    // The lease covers the whole profile so later steps see prior artifacts.
+    let snapshot = worldbase_exec::sandbox::verification_copy(root, services.abort.clone()).await?;
+    let execution_root = snapshot.path().canonicalize()?;
     let policy = CodingPolicy::default();
     let executor = ProjectCommandExecutor {
         services,
         workspace,
-        root,
+        root: &execution_root,
         junit: std::sync::OnceLock::new(),
     };
     let evidence = run_profile_with_timeout(
@@ -215,6 +219,7 @@ async fn verify_workspace(
 
     let mut report = json!({
         "passed": evidence.passed,
+        "isolatedCopy": true,
         "projectId": workspace.project_id.as_deref(),
         "workspaceKind": workspace_kind(workspace),
         "selection": selection,
@@ -344,7 +349,7 @@ impl VerificationExecutor for ProjectCommandExecutor<'_> {
             self.root,
             (timeout_ms / 1_000).max(1),
             project_id,
-            false,
+            worldbase_exec::sandbox::Profile::Workspace,
             Some(self.root),
             Some(self.services.projects.clone()),
             policy,
@@ -353,6 +358,15 @@ impl VerificationExecutor for ProjectCommandExecutor<'_> {
         )
         .await?;
 
+        // The diagnostic parser must see the user's tree, not a directory
+        // that disappears before the next edit. This translates text only.
+        let stream = |key: &str| {
+            crate::compat_tools::verification_output(
+                value[key].as_str().unwrap_or_default(),
+                self.root,
+                &self.workspace.root,
+            )
+        };
         let outcome = CommandOutcome {
             command: command.clone(),
             exit_code: value
@@ -360,15 +374,11 @@ impl VerificationExecutor for ProjectCommandExecutor<'_> {
                 .or_else(|| value.get("exit_code"))
                 .and_then(Value::as_i64)
                 .and_then(|code| i32::try_from(code).ok()),
-            stdout: value
-                .get("stdout")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
+            stdout: stream("stdout"),
             stderr: worldbase_coding::verification::project_stderr(
                 command,
-                self.root,
-                value.get("stderr").and_then(Value::as_str).unwrap_or_default(),
+                &self.workspace.root,
+                &stream("stderr"),
             ),
             timed_out: value
                 .get("timedOut")
@@ -421,7 +431,7 @@ fn profile_payload(profile: &VerificationProfile) -> Value {
 }
 
 fn outcome_payload(outcome: &CommandOutcome) -> Value {
-    json!({
+    let mut report = json!({
         "kind": outcome.command.kind,
         "passed": outcome.succeeded(),
         "required": outcome.command.required,
@@ -433,7 +443,9 @@ fn outcome_payload(outcome: &CommandOutcome) -> Value {
         "durationMs": outcome.duration_ms,
         "stdout": worldbase_coding::verification::verification_stdout(outcome),
         "stderr": worldbase_coding::verification::verification_stderr(outcome)
-    })
+    });
+    crate::compat_tools::dependencies::annotate(&mut report);
+    report
 }
 
 #[cfg(test)]
@@ -634,7 +646,12 @@ mod tests {
                 "expected allow: {command}"
             );
         }
-        for command in ["rm -rf /", "sudo cargo test", "cargo test && true", "../pytest"] {
+        for command in [
+            "rm -rf /",
+            "sudo cargo test",
+            "cargo test && true",
+            "../pytest",
+        ] {
             assert!(
                 validate_verification_command(command).is_err(),
                 "expected deny: {command}"
@@ -680,19 +697,18 @@ pytest = "^8.0"
             })
             .collect::<Vec<_>>();
         assert!(commands.iter().any(|(program, args, kind, _)| {
-            *program == ".venv/bin/pytest"
-                && *kind == "test"
-                && args == &vec!["-vv".to_string()]
+            *program == ".venv/bin/pytest" && *kind == "test" && args == &vec!["-vv".to_string()]
         }));
         assert!(commands.iter().any(|(program, args, kind, _)| {
             *program == ".venv/bin/python"
                 && *kind == "build"
-                && args == &vec![
-                    "-m".to_string(),
-                    "compileall".to_string(),
-                    "-q".to_string(),
-                    ".".to_string(),
-                ]
+                && args
+                    == &vec![
+                        "-m".to_string(),
+                        "compileall".to_string(),
+                        "-q".to_string(),
+                        ".".to_string(),
+                    ]
         }));
         assert!(commands.iter().any(|(program, args, kind, _)| {
             *program == ".venv/bin/flake8"

@@ -5,7 +5,7 @@ import {
   CircleAlert, CircleCheck, CircleStop, KeyRound, LoaderCircle,
   MessageCircleQuestionMark, ShieldEllipsis, ShieldQuestionMark
 } from '@lucide/vue'
-import { conversationStatus, requestKinds, type ConversationActivity } from './conversation-activity'
+import { conversationStatus, pendingDecisionCount, requestKinds, type ConversationActivity } from './conversation-activity'
 
 const props = defineProps<{ item: ConversationActivity }>()
 const { t } = useI18n()
@@ -34,10 +34,11 @@ const detail = computed(() => {
   return unreadCount ? label.value + ' · ' + t('chatUi.unreadReply') : label.value
 })
 const count = computed(() => {
-  const { pending, pendingAuthCount } = props.item
-  if (pendingAuthCount < 2) return ''
+  const { pending } = props.item
+  const decisions = pendingDecisionCount(props.item)
+  if (decisions < 2) return ''
   // Mixed queues show additional actions, not a false number of approvals.
-  return pending && requestKinds.filter(key => pending[key]).length > 1 ? `+${pendingAuthCount - 1}` : pendingAuthCount
+  return pending && requestKinds.filter(key => key !== 'reviewing' && pending[key]).length > 1 ? `+${decisions - 1}` : decisions
 })
 </script>
 

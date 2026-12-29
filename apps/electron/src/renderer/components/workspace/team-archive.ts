@@ -1,4 +1,5 @@
-import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, effectScope, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
+import { createTeamProjection } from '../../../shared/team.js'
 import type { TeamActive, TeamInboxItem, TeamArtifact, TeamPage, TeamRecord, TeamRun } from '../../../shared/team.js'
 
 /** The header only needs a cheap index. Do not load historical events until
@@ -121,67 +122,95 @@ export function bindTeamSessions (
   onScopeDispose(() => { disposed = true; stop() })
 }
 
-export function useTeamPage (archive: TeamArchive, rootId: Ref<string>) {
+function openPage (archive: TeamArchive, conversationId: string, root: string) {
   const run = shallowRef<TeamRun>()
   const records = shallowRef<TeamRecord[]>([])
   const artifacts = shallowRef<TeamArtifact[]>([])
   const retainedTasks = shallowRef<NonNullable<TeamPage['retainedTasks']>>([])
   const loading = ref(false)
   const error = ref(false)
-  const invalidate = ref(0)
-  const refresh = () => { invalidate.value++ }
-  watch([archive.conversation, rootId], ([conversationId, root], _, cleanup) => {
-    let current = true
-    let reading = false
-    let dirty = false
-    run.value = undefined
-    records.value = []
-    artifacts.value = []
-    retainedTasks.value = []
-    loading.value = false
-    error.value = false
-    const api = archive.api
-    if (!api || !conversationId || !root) return
-    async function read () {
-      dirty = true
-      if (reading) return
-      reading = true
-      loading.value = !run.value
-      try {
-        while (current && dirty) {
-          dirty = false
-          const batch: TeamRecord[] = []
-          let after = records.value.at(-1)?.order ?? 0
-          while (current) {
-            const page = await api!.read({ conversationId: conversationId!, rootId: root, after })
-            if (!current) return
-            if (!page || page.run.rootId !== root || page.more && !page.records.length) throw new Error('Invalid event page')
-            batch.push(...page.records)
-            if (page.more) {
-              const end = page.records.at(-1)!.order
-              if (end <= after) throw new Error('Event page cursor stalled')
-              after = end
-              continue
-            }
-            // Publish a coherent snapshot. Never expose a future review or
-            // draft alongside the first page of an earlier attempt.
-            if (batch.length) records.value = records.value.concat(batch)
-            run.value = page.run
-            artifacts.value = page.artifacts
-            retainedTasks.value = page.retainedTasks ?? []
-            error.value = false
-            break
+  const project = createTeamProjection()
+  const attempts = computed(() => project(records.value, run.value?.status ?? 'interrupted'))
+  const byTask = computed(() => new Map(attempts.value.map(task => [task.taskId, task])))
+  let current = true
+  let reading = false
+  let dirty = false
+  async function read () {
+    dirty = true
+    if (reading) return
+    reading = true
+    loading.value = !run.value
+    try {
+      while (current && dirty) {
+        dirty = false
+        const batch: TeamRecord[] = []
+        let after = records.value.at(-1)?.order ?? 0
+        while (current) {
+          const page = await archive.api!.read({ conversationId, rootId: root, after })
+          if (!current) return
+          if (!page || page.run.rootId !== root || page.more && !page.records.length) throw new Error('Invalid event page')
+          batch.push(...page.records)
+          if (page.more) {
+            const end = page.records.at(-1)!.order
+            if (end <= after) throw new Error('Event page cursor stalled')
+            after = end
+            continue
           }
+          // Publish a coherent snapshot. Never expose a future review or
+          // draft alongside the first page of an earlier attempt.
+          if (batch.length) records.value = records.value.concat(batch)
+          run.value = page.run
+          artifacts.value = page.artifacts
+          retainedTasks.value = page.retainedTasks ?? []
+          error.value = false
+          break
         }
-      } catch { if (current) error.value = true }
-      finally {
-        reading = false
-        if (current) loading.value = false
       }
+    } catch { if (current) error.value = true }
+    finally {
+      reading = false
+      if (current) loading.value = false
     }
-    const stop = watch([archive.revision, invalidate], () => { void read() })
-    cleanup(() => { current = false; stop() })
-    void read()
+  }
+  // The first subscriber can disappear before the others. Give this
+  // listener its own lifetime, bounded by the last open card or board.
+  const scope = effectScope(true)
+  scope.run(() => watch(archive.revision, () => { void read() }, { immediate: true }))
+  const close = () => { current = false; scope.stop() }
+  return { run, records, attempts, byTask, artifacts, retainedTasks, loading, error, refresh: read, close, users: 0 }
+}
+
+// One incremental journal cursor per conversation/run. A local worker can
+// report progress between native frames, even with the workspace closed.
+type PageReader = ReturnType<typeof openPage>
+const readers = new WeakMap<TeamArchive, Map<string, PageReader>>()
+export function useTeamPage (archive: TeamArchive, rootId: Ref<string>) {
+  const active = shallowRef<PageReader>()
+  watch([archive.conversation, rootId], ([conversationId, root], _, cleanup) => {
+    if (!archive.api || !conversationId || !root) return
+    const key = JSON.stringify([conversationId, root])
+    const pages = readers.get(archive) ?? new Map<string, PageReader>()
+    readers.set(archive, pages)
+    const page = pages.get(key) ?? openPage(archive, conversationId, root)
+    pages.set(key, page)
+    page.users++
+    active.value = page
+    cleanup(() => {
+      active.value = undefined
+      if (--page.users) return
+      pages.delete(key)
+      page.close()
+    })
   }, { immediate: true, flush: 'sync' })
-  return { run, records, artifacts, retainedTasks, loading, error, refresh }
+  return {
+    run: computed(() => active.value?.run.value),
+    records: computed(() => active.value?.records.value ?? []),
+    attempts: computed(() => active.value?.attempts.value ?? []),
+    byTask: computed(() => active.value?.byTask.value),
+    artifacts: computed(() => active.value?.artifacts.value ?? []),
+    retainedTasks: computed(() => active.value?.retainedTasks.value ?? []),
+    loading: computed(() => active.value?.loading.value ?? false),
+    error: computed(() => active.value?.error.value ?? false),
+    refresh: () => { void active.value?.refresh() }
+  }
 }

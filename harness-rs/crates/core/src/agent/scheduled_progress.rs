@@ -1,6 +1,8 @@
 //! The scheduler bridge has no chat transcript. Send only a bounded target
-//! and measurements, never tool arguments, commands, URLs or receipt text.
+//! and measurements or fixed labels, never shell text, URLs or receipt text.
+use regex::Regex;
 use serde_json::{json, Value};
+use std::sync::LazyLock;
 use worldbase_protocol::event::EventKind;
 
 fn identifier(value: &str) -> bool {
@@ -10,8 +12,86 @@ fn identifier(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
 }
 
+// A display label only. Neither paths following -C nor arguments following
+// the Git verb are ever captured, even when the command was rejected.
+fn git_label(command: &str) -> Option<&'static str> {
+    static GIT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"^[ \t]*git(?:[ \t]+(?:--no-pager|-C[ \t]+(?:"[^"\r\n]+"|'[^'\r\n]+'|[^'"\s]+)))*[ \t]+([a-z-]+)(?:\s|$)"#,
+        )
+        .unwrap()
+    });
+    if command.len() > 4096 {
+        return None;
+    }
+    match &GIT.captures(command)?[1] {
+        "log" => Some("git log"),
+        "status" => Some("git status"),
+        "show" => Some("git show"),
+        "diff" => Some("git diff"),
+        "rev-parse" => Some("git rev-parse"),
+        "rev-list" => Some("git rev-list"),
+        "ls-files" => Some("git ls-files"),
+        "branch" => Some("git branch"),
+        _ => None,
+    }
+}
+
+// Only classify known diagnostics. Unknown errors, including arbitrary
+// messages from MCP and stdout/stderr, have no text fallback on this bridge.
+fn failure_code(content: &str) -> Option<&'static str> {
+    if content.len() > 256 * 1024 {
+        return None;
+    }
+    let receipt;
+    let text = content.trim_start();
+    let message = if text.starts_with('{') {
+        receipt = serde_json::from_str::<Value>(text).ok()?;
+        receipt["error"]
+            .as_str()
+            .or_else(|| receipt["error"]["message"].as_str())
+            .or_else(|| receipt["message"].as_str())?
+    } else {
+        text
+    };
+    let code = if message.starts_with("read-only workspace only accepts approved read-only queries")
+    {
+        "unsupportedQuery"
+    } else if message.starts_with("No such file or directory")
+        || message.starts_with("The system cannot find the file specified")
+        || message.starts_with("The system cannot find the path specified")
+    {
+        "notFound"
+    } else if message.starts_with("权限被拒绝")
+        || message.starts_with("Permission denied")
+        || message.starts_with("permission denied")
+        || message.starts_with("read-only workspace does not permit writes")
+    {
+        "denied"
+    } else if message.starts_with("path escapes workspace")
+        || message.starts_with("working directory escapes sandbox")
+        || message.starts_with("no folder workspace is selected")
+    {
+        "outsideWorkspace"
+    } else if message.starts_with("protected workspace path") {
+        "protectedPath"
+    } else if message.starts_with("read-only workspace changed") {
+        "workspaceChanged"
+    } else if message.starts_with("unknown tool:") {
+        "unknownTool"
+    } else {
+        return None;
+    };
+    Some(code)
+}
+
 fn target<'a>(name: &str, args: &'a Value) -> Option<&'a str> {
     let key = match name {
+        "run_shell_command"
+        | "run_workspace_command"
+        | "run_project_command"
+        | "local_run_command"
+        | "execute_command" => return git_label(args["command"].as_str()?),
         "read_workspace_file"
         | "write_workspace_file"
         | "patch_workspace_file"
@@ -203,6 +283,16 @@ pub(super) fn payload(schedule_id: &str, event: &EventKind) -> Option<Value> {
     if let Some(counts) = counts {
         payload["metrics"] = counts;
     }
+    if let EventKind::ToolResult {
+        is_error: true,
+        content,
+        ..
+    } = event
+    {
+        if let Some(code) = failure_code(content) {
+            payload["failureCode"] = json!(code);
+        }
+    }
     Some(payload)
 }
 
@@ -270,6 +360,57 @@ mod tests {
             result("grep_workspace", r#"{"total_matches":0}"#, false)["metrics"]["total_matches"],
             0
         );
+    }
+
+    #[test]
+    fn scheduled_command_labels_and_failure_codes_never_include_arguments_or_receipts() {
+        let shell = "run_shell_command";
+        for (line, label) in [
+            ("git status --short", "git status"),
+            ("git show deadbeef", "git show"),
+            (
+                "git --no-pager log -p --since='private' --author=sk-secret",
+                "git log",
+            ),
+            ("git -C /private/path status --short", "git status"),
+            (r#"git -C "/private path" --no-pager diff HEAD"#, "git diff"),
+        ] {
+            let event = call(shell, json!({"command": line, "cwd": "/private/repo"}));
+            assert_eq!(
+                event,
+                json!({
+                    "scheduleId":"schedule", "stage":"tool_start", "toolName":shell,
+                    "callId":"call-1", "target":label
+                })
+            );
+        }
+        for line in [
+            "echo git log",
+            "git private",
+            "git log;echo private",
+            "git -C private",
+        ] {
+            assert!(call(shell, json!({"command":line})).get("target").is_none());
+        }
+        for (content, code) in [
+            ("read-only workspace only accepts approved read-only queries. Use git log --author=private", "unsupportedQuery"),
+            ("No such file or directory (os error 2)", "notFound"),
+            ("权限被拒绝：private", "denied"),
+            (r#"{"error":{"message":"path escapes workspace: /private"},"stdout":"private"}"#, "outsideWorkspace"),
+            ("protected workspace path /private/key", "protectedPath"),
+            ("read-only workspace changed: /private", "workspaceChanged"),
+            ("unknown tool: private", "unknownTool"),
+        ] {
+            assert_eq!(result(shell, content, true), json!({
+                "scheduleId":"schedule", "stage":"tool_error", "toolName":shell,
+                "callId":"call-1", "failureCode":code
+            }));
+        }
+        assert!(result(shell, "No such file or directory", false)
+            .get("failureCode")
+            .is_none());
+        assert!(failure_code(r#"{"stderr":"Permission denied: sk-private"}"#).is_none());
+        assert!(failure_code("sk-private").is_none());
     }
 
     #[test]

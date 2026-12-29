@@ -14,7 +14,8 @@
 //! timeouts. Writes rely on the transport backpressure and have no timeout.
 
 use crate::lsp::{
-    merge_lsp_diagnostics, parse_publish_diagnostics, path_to_file_uri, PublishDiagnosticsParams,
+    file_uri_to_path, merge_lsp_diagnostics, parse_publish_diagnostics, path_to_file_uri,
+    PublishDiagnosticsParams,
 };
 use crate::model::Diagnostic;
 use anyhow::{anyhow, bail, Context, Result};
@@ -72,6 +73,10 @@ pub struct LspClient {
     next_id: AtomicU64,
     tasks: StdMutex<Vec<JoinHandle<()>>>,
     child: StdMutex<Option<Child>>,
+    sandbox: Option<(
+        worldbase_exec::sandbox::ProcessTree,
+        worldbase_exec::sandbox::Guard,
+    )>,
     shutdown_started: AtomicBool,
 }
 
@@ -81,9 +86,20 @@ impl LspClient {
     /// The child is configured with `kill_on_drop`, so dropping the client
     /// eventually terminates a server that does not exit on its own.
     pub async fn start(config: LspServerConfig) -> Result<Self> {
+        // Diagnostic servers may load project plugins and run compilers. Bind
+        // their process and descendants to the same root we send over LSP.
+        let root = file_uri_to_path(&config.root_uri)?;
+        anyhow::ensure!(root.is_absolute() && root.is_dir(), "invalid LSP workspace");
         let mut command = Command::new(&config.program);
+        command.current_dir(&root).args(&config.args);
+        let sandbox = worldbase_exec::sandbox::confine(
+            &mut command,
+            &root,
+            worldbase_exec::sandbox::Profile::ReadOnly,
+        )?;
+        #[cfg(unix)]
+        command.process_group(0);
         command
-            .args(&config.args)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -92,6 +108,7 @@ impl LspClient {
         let mut child = command
             .spawn()
             .with_context(|| format!("spawn language server {:?}", config.program))?;
+        let tree = worldbase_exec::sandbox::ProcessTree::new(child.id());
         let stdin = child
             .stdin
             .take()
@@ -105,7 +122,8 @@ impl LspClient {
             .take()
             .context("language server stderr is unavailable")?;
 
-        let client = Self::with_transport(stdout, stdin, config)?;
+        let mut client = Self::with_transport(stdout, stdin, config)?;
+        client.sandbox = Some((tree, sandbox));
         {
             let mut slot = client.child.lock().unwrap_or_else(PoisonError::into_inner);
             *slot = Some(child);
@@ -157,6 +175,7 @@ impl LspClient {
             next_id: AtomicU64::new(0),
             tasks: StdMutex::new(vec![reader_task]),
             child: StdMutex::new(None),
+            sandbox: None,
             shutdown_started: AtomicBool::new(false),
         })
     }
@@ -394,6 +413,7 @@ impl LspClient {
             }
         }
 
+        self.sandbox = None;
         self.abort_tasks();
 
         request_result?;

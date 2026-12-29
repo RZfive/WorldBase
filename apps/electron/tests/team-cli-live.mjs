@@ -36,19 +36,22 @@ try {
     const a = randomInt(100, 500)
     const b = randomInt(100, 500)
     const ref = randomInt(100000, 1000000)
-    // Nine tiny files exercise the eight-file part boundary without sending a
-    // large prompt. A correct answer requires values from both CLI turns.
+    // Nine separated excerpts of one file require two calls. The unselected
+    // lines carry a conflicting value that must not enter either request.
     const first = `-old=0\n+reference=${ref}\n+apples=${a}\n`
     const last = `+pears=${b}\n`
     const pieces = staged ? [first, ...Array(7).fill('+empty basket\n'), last] : [first + last]
-    const names = pieces.map((_, n) => `example-${i}-${n}.diff`)
-    await Promise.all(pieces.map((text, n) => fs.writeFile(path.join(workspace, names[n]), text)))
+    const file = `example-${i}.diff`
+    await fs.writeFile(path.join(workspace, file), pieces.join('+pears=99999\n'))
+    const names = staged ? pieces.map((_, n) => n === 0 ? file + '#L1-L3' :
+      file + '#L' + (3 + 2 * n) + '-L' + (3 + 2 * n)) : [file]
     const task = { ...makeTask(i + 1, root, kind, names),
       prompt: 'Read the attached example. Return a one-line report WB-<reference>-<total fruit count>. Replace both placeholders with digits and add apples and pears. Do not include a preamble.' }
     const signal = AbortSignal.timeout(120000)
     emit({ ...task, phase: 'awaitingApproval' })
     const prepared = await host.handle('subagent.prepare', task.taskId, payload(task), signal)
     assert.equal(prepared.approved, true)
+    assert.ok(!prepared.partial)
     if (staged) assert.equal(prepared.parts, 2)
     emit({ ...task, status: 'running' })
     const result = await host.handle('subagent.run', task.taskId, {}, signal)

@@ -15,6 +15,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 zip = { workspace = true }
 sha2 = { workspace = true }
+worldbase-exec = { path = "../exec" }
 worldbase-protocol = { path = "../protocol" }
 
 [dev-dependencies]

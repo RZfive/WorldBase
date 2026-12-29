@@ -1,7 +1,9 @@
-import type { ScheduledTaskProgressEntry } from '../../shared/scheduled-task-trace.js'
+import { taskToolFailureCode, type ScheduledTaskProgressEntry } from '../../shared/scheduled-task-trace.js'
 import { taskToolDetails } from './task-tool-details.js'
 import fs from 'node:fs'
 import path from 'node:path'
+import { workspaceFoldersOverlap } from '../../shared/workspace-folders.js'
+import { safeAgentRoot } from '../system-capabilities/agent-files.js'
 import type { BotRunOutputs } from '../../shared/long-term-goal-types.js'
 import { normalizeBotOutputs } from '../long-term-goals/bot-run-files.js'
 
@@ -9,9 +11,8 @@ export type ScheduledTaskStatus = 'idle' | 'running' | 'retrying' | 'completed' 
 export type ScheduledTaskRunStatus = 'running' | 'retrying' | 'completed' | 'failed'
 export type ScheduledTaskTrigger = 'manual' | 'schedule'
 /**
- * 无人值守运行的工具权限模式。`standard` 保持默认（ask 类工具与 shell 一律
- * 拒绝）；`autoApprove` 在任务运行时自动批准需要确认的工具（含 shell），
- * 毁灭性命令仍由 Rust 权限引擎拒绝。
+ * 标准模式允许核验过的只读查询。自动批准仅适用于已授权范围内的普通操作。
+ * 两种模式都不能授予只读目录的写权限。
  */
 export type ScheduledTaskToolPolicy = 'standard' | 'autoApprove'
 
@@ -70,6 +71,8 @@ export interface ScheduledTaskDefinition {
   modelId?: string | null
   selectedSkillIds: string[]
   selectedMcpServerIds: string[]
+  readOnlyWorkspaceRoots?: string[]
+  workspaceRoot?: string | null
   toolPolicy?: ScheduledTaskToolPolicy
   retryPolicy: ScheduledTaskRetryPolicy
   createdAt: string
@@ -142,6 +145,31 @@ function normalizeStringArray (value: unknown): string[] {
     normalized.push(next)
   }
   return normalized
+}
+
+function normalizeTaskFolders (value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  return value.filter((root): root is string => {
+    // Do not trim folder names. Trailing spaces may identify a different directory.
+    if (typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0')) return false
+    if (root.split(path.sep === '\\' ? /[\\/]/ : '/').includes('..')) return false
+    const key = path.resolve(root)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+// The legacy store may be loaded with the disk disconnected. Rust checks
+// directory identity and canonical overlap at migration and execution time.
+export function taskWorkspaceRoot (value: unknown, readers: unknown): string | null {
+  const root = normalizeTaskFolders([value])[0]
+  if (!root || /\p{Cc}|[\\/]\.git(?:[\\/]|$)/iu.test(root)) return null
+  try {
+    if (safeAgentRoot(root) && !normalizeTaskFolders(readers).some(dir => workspaceFoldersOverlap(root, dir))) return root
+  } catch { /* Unavailable home directory. */ }
+  return null
 }
 
 function normalizeTimeOfDay (value: unknown): string | null {
@@ -281,6 +309,8 @@ function normalizeTask (value: unknown): ScheduledTaskDefinition | null {
     modelId: normalizeString(record.modelId) || null,
     selectedSkillIds: normalizeStringArray(record.selectedSkillIds),
     selectedMcpServerIds: normalizeStringArray(record.selectedMcpServerIds),
+    readOnlyWorkspaceRoots: normalizeTaskFolders(record.readOnlyWorkspaceRoots),
+    workspaceRoot: taskWorkspaceRoot(record.workspaceRoot, record.readOnlyWorkspaceRoots),
     toolPolicy: normalizeToolPolicy(record.toolPolicy),
     retryPolicy: normalizeRetryPolicy(record.retryPolicy),
     createdAt,
@@ -315,6 +345,7 @@ function normalizeProgressEntry (value: unknown): ScheduledTaskProgressEntry | n
     detail: normalizeString(record.detail) || undefined,
     kind,
     toolName: normalizeString(record.toolName) || undefined,
+    failureCode: kind === 'tool_end' && record.toolFailed === true ? taskToolFailureCode(record.failureCode) : undefined,
     tool: kind === 'tool_start' || kind === 'tool_end' ? taskToolDetails(record.tool) : undefined,
     toolFailed: kind === 'tool_end' && record.toolFailed === true ? true : undefined
   }

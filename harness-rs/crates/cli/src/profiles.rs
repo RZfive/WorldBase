@@ -18,6 +18,22 @@ use worldbase_providers::LOCAL_NO_AUTH_KEY;
 
 pub use desktop::home;
 
+pub const EFFORTS: [&str; 8] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+
+pub fn efforts(hub: &Hub, route: Option<&Selection>) -> Result<Vec<&'static str>> {
+    if let Some(Selection {
+        provider_id: Some(id),
+        model,
+        source: "桌面端",
+    }) = route
+    {
+        return desktop::efforts(hub.store.data_dir(), id, model);
+    }
+    Ok(EFFORTS.to_vec())
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// 查看可用模型，管理终端专用供应商与默认模型
@@ -436,24 +452,44 @@ pub fn prepare_media(hub: &Hub) -> Result<()> {
     Ok(())
 }
 
-pub fn choices(hub: &Hub) -> Result<Vec<(String, String)>> {
+/// A picker only receives display metadata, never keys or endpoints.
+pub struct ProviderChoice {
+    pub id: String,
+    pub name: String,
+    pub source: &'static str,
+    pub models: Vec<String>,
+}
+
+pub fn choices(hub: &Hub) -> Result<Vec<ProviderChoice>> {
     let catalog = Catalog::load(hub)?;
+    let default = catalog.choose(None, None).ok();
     let mut rows = vec![];
-    if let Ok(selected) = catalog.choose(None, None) {
-        if let Some(id) = selected.provider_id {
-            rows.push((id, selected.model));
-        }
-    }
-    for (p, _) in catalog.entries {
+    for (p, source) in catalog.entries {
         if !usable(&p) || check_label(&p.id).is_err() {
             continue;
         }
-        for name in std::iter::once(p.active_model).chain(p.models.into_iter().map(|m| m.id)) {
-            let row = (p.id.clone(), name);
-            if check_label(&row.1).is_ok() && !rows.contains(&row) {
-                rows.push(row);
-            }
+        let preferred = default
+            .as_ref()
+            .filter(|s| s.provider_id.as_ref() == Some(&p.id));
+        let mut seen = std::collections::HashSet::new();
+        let models = preferred
+            .into_iter()
+            .map(|s| s.model.clone())
+            .chain([p.active_model])
+            .chain(p.models.into_iter().map(|m| m.id))
+            .filter(|m| check_label(m).is_ok() && seen.insert(m.clone()))
+            .collect::<Vec<_>>();
+        if !models.is_empty() {
+            rows.push(ProviderChoice {
+                id: p.id,
+                name: p.name,
+                source,
+                models,
+            });
         }
+    }
+    if let Some(default) = default {
+        rows.sort_by_key(|p| Some(&p.id) != default.provider_id.as_ref());
     }
     Ok(rows)
 }

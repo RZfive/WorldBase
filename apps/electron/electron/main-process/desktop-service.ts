@@ -195,6 +195,16 @@ export class DesktopService {
       rows, ...desktopCounts(rows) }
   }
 
+  /** A settings tool can save appearance and alert options in one write.
+   * Preserve the live shortcut, which may have failed to register at startup. */
+  reloadNotificationPreferences (): void {
+    const saved = desktopPreferences(this.settings.read().desktopNotifications,
+      this.settings.getAIExecutionPreferences().notifyOnTaskComplete, platform)
+    this.preferences = { ...saved, shortcut: this.preferences.shortcut }
+    this.updateQuietTimer()
+    this.refresh()
+  }
+
   refresh (): void {
     if (!this.active) return
     const state = this.snapshot()

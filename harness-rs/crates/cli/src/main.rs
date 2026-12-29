@@ -54,8 +54,8 @@ enum Commands {
     Run {
         #[arg(long)]
         task: String,
-        #[arg(short, long)]
-        workspace: Option<PathBuf>,
+        #[command(flatten)]
+        options: chat::Options,
     },
     /// 列出本机历史，可按标题或内容搜索
     Sessions {
@@ -119,14 +119,40 @@ fn cli_capabilities(interactive: bool) -> Capabilities {
     caps
 }
 
+// Interactive chats can switch modes. Headless chats get only the selected
+// policy, without advertising an interactive host or trusting arbitrary RPC.
+fn turn_capabilities(interactive: bool, desktop: bool, mode: &str) -> Capabilities {
+    let mut caps = if desktop {
+        desktop::capabilities(interactive)
+    } else {
+        cli_capabilities(interactive)
+    };
+    if interactive || mode == "auto" {
+        caps.features
+            .push(worldbase_core::agent::CLI_AUTO_APPROVAL.into());
+    } else if mode == "review" {
+        caps.features
+            .push(worldbase_core::agent::CLI_HEADLESS_REVIEW.into());
+    }
+    caps
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
+    match worldbase_exec::sandbox::run_helper() {
+        Ok(Some(code)) => std::process::exit(code),
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("worldbase · {}", terminal::clean(&format!("{error:#}")));
+            return std::process::ExitCode::FAILURE;
+        }
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
         .with_ansi(terminal::color())
-        .with_writer(std::io::stderr)
+        .with_writer(tui::diagnostics)
         .init();
     match run(Cli::parse()).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -159,8 +185,10 @@ async fn run(cli: Cli) -> Result<()> {
     let mut outer = cli.chat.options;
     match &mut command {
         Chat(args) | Exec(args) | Tui(args) => args.options.inherit(std::mem::take(&mut outer))?,
-        Resume { options, .. } => options.inherit(std::mem::take(&mut outer))?,
-        Run { .. } | Status => {}
+        Resume { options, .. } | Run { options, .. } => {
+            options.inherit(std::mem::take(&mut outer))?
+        }
+        Status => {}
         _ => anyhow::ensure!(
             outer == Default::default(),
             "请将参数放在相应子命令之后，如 worldbase tools --json"
@@ -176,13 +204,12 @@ async fn run(cli: Cli) -> Result<()> {
             let root = outer.workspace.as_deref().unwrap_or(directory);
             chat::status(&*build_hub(root).await?, root, &outer)?;
         }
-        Run { task, workspace } => {
-            outer.workspace = workspace.or(outer.workspace);
-            outer.title.get_or_insert_with(|| "[任务]".into());
+        Run { task, mut options } => {
+            options.title.get_or_insert_with(|| "[任务]".into());
             chat::start(
                 chat::Args {
                     message: Some(task),
-                    options: outer,
+                    options,
                 },
                 directory,
                 true,
@@ -407,6 +434,75 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let error = validate_app(temp.path()).unwrap_err();
         assert!(error.to_string().contains("app manifest not found"));
+    }
+
+    #[test]
+    fn automatic_approval_is_opt_in_and_never_advertises_a_fake_terminal() {
+        use worldbase_core::agent::CLI_AUTO_APPROVAL;
+        assert!(!cli_capabilities(true).has(CLI_AUTO_APPROVAL));
+        assert!(!turn_capabilities(false, false, "strict").has(CLI_AUTO_APPROVAL));
+        let headless = turn_capabilities(false, false, "auto");
+        assert!(headless.has(CLI_AUTO_APPROVAL));
+        assert!(!headless.has("interactive"));
+        assert!(turn_capabilities(true, false, "strict").has(CLI_AUTO_APPROVAL));
+        assert_eq!(chat::Options::default().auth_mode(), "strict");
+        for sub in ["chat", "exec", "tui", "resume", "run"] {
+            let mut argv = vec!["worldbase", sub, "--approval", "auto"];
+            if sub == "run" {
+                argv.extend(["--task", "test"]);
+            }
+            let cli = Cli::try_parse_from(argv).unwrap();
+            let opts = match cli.command.unwrap() {
+                Commands::Chat(args) | Commands::Exec(args) | Commands::Tui(args) => args.options,
+                Commands::Resume { options, .. } | Commands::Run { options, .. } => options,
+                _ => unreachable!(),
+            };
+            assert_eq!(opts.auth_mode(), "auto");
+            assert_eq!(opts.mode_label(), "自动执行");
+        }
+        for flag in [
+            "--no-auto-approve",
+            "--auto-approve",
+            "--auto-approve=false",
+        ] {
+            assert!(Cli::try_parse_from([
+                "worldbase",
+                "coding",
+                "--model",
+                "m",
+                "--approval",
+                "auto",
+                flag
+            ])
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn headless_review_is_neither_auto_nor_interactive() {
+        use worldbase_core::agent::{CLI_AUTO_APPROVAL, CLI_HEADLESS_REVIEW};
+        for desktop in [true, false] {
+            let caps = turn_capabilities(false, desktop, "review");
+            assert!(caps.has(CLI_HEADLESS_REVIEW));
+            assert!(!caps.has(CLI_AUTO_APPROVAL));
+            assert!(!caps.has("interactive"));
+            for mode in ["auto", "review", "strict"] {
+                assert!(!turn_capabilities(true, desktop, mode).has(CLI_HEADLESS_REVIEW));
+            }
+            for mode in ["auto", "strict"] {
+                assert!(!turn_capabilities(false, desktop, mode).has(CLI_HEADLESS_REVIEW));
+            }
+        }
+        assert!(!cli_capabilities(false).has(CLI_HEADLESS_REVIEW));
+        assert!(Cli::try_parse_from([
+            "worldbase",
+            "coding",
+            "--model",
+            "m",
+            "--approval",
+            "review"
+        ])
+        .is_err());
     }
 
     #[test]

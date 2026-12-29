@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { persistentSkillOptions, skillLabel } from '../../../shared/skill-types'
+import { workspaceFoldersOverlap, workspacePathKey } from '../../../shared/workspace-folders'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiCheckbox from '../ui/checkbox/Checkbox.vue'
 import UiRadio from '../ui/radio/Radio.vue'
@@ -9,7 +10,7 @@ import UiInput from '../ui/input/Input.vue'
 import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
 import UiTextarea from '../ui/textarea/Textarea.vue'
 import { providePageInteraction } from '../ui/page-interaction'
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LightAppPicker from '../lightapps/LightAppPicker.vue'
 import ScheduledTaskReportPanel from './ScheduledTaskReportPanel.vue'
@@ -51,6 +52,8 @@ interface ScheduledTaskDraft {
   nextDateInput: string
   selectedSkillIds: string[]
   selectedMcpServerIds: string[]
+  readOnlyWorkspaceRoots: string[]
+  workspaceRoot: string | null
   toolPolicy: ToolPolicy
   /** '' = 跟随执行模型 / 默认；否则为任务级钉扎。 */
   providerId: string
@@ -73,11 +76,13 @@ function insertLightAppAction (text: string) {
   if (draft.value) draft.value.prompt = [draft.value.prompt.trim(), text].filter(Boolean).join('\n')
 }
 const saving = ref(false)
+const pickingFolders = ref(false)
 const aiGenerating = ref(false)
 const statusMessage = ref('')
 const aiDraftPrompt = ref('')
 const activeReportId = ref<string | null>(null)
-const pendingManualReportSince = ref(0)
+const permissionSettings = ref<HTMLElement | null>(null)
+let pendingManualRun: { taskId: string; since: number } | null = null
 const activeDetailTab = ref<'details' | 'logs'>('logs')
 const searchQuery = ref('')
 const statusFilter = ref<'all' | 'enabled' | 'disabled'>('all')
@@ -188,6 +193,18 @@ const activeReport = computed(() => {
 })
 
 const reportPanelOpen = computed(() => Boolean(activeReport.value))
+
+const canCheckPermissions = computed(() => {
+  const report = activeReport.value
+  // A recovered tool error or a sentence in generated output is not a reason
+  // to request access. Never discard an open draft for a notification.
+  if (report?.status !== 'failed' || editing.value || saving.value) return false
+  if (!tasks.value.some(task => task.id === report.taskId && !task.hidden)) return false
+  return report.progress?.some(entry => entry.kind === 'tool_end' && entry.toolFailed &&
+    (entry.failureCode === 'denied' || entry.failureCode === 'outsideWorkspace' ||
+      entry.failureCode === 'unsupportedQuery' || entry.failureCode === 'protectedPath' ||
+      entry.failureCode === 'workspaceChanged'))
+})
 
 // A KeepAlive panel can receive updates while another workspace is visible.
 // Only acknowledge the report that has actually reached the foreground.
@@ -419,6 +436,8 @@ function buildEmptyDraft (): ScheduledTaskDraft {
     nextDateInput: '',
     selectedSkillIds: [],
     selectedMcpServerIds: [],
+    readOnlyWorkspaceRoots: [],
+    workspaceRoot: null,
     toolPolicy: 'standard',
     providerId: '',
     modelId: '',
@@ -445,6 +464,8 @@ function buildDraftFromTask (task: ScheduledTaskDefinition): ScheduledTaskDraft 
     nextDateInput: '',
     selectedSkillIds: [...task.selectedSkillIds],
     selectedMcpServerIds: [...task.selectedMcpServerIds],
+    readOnlyWorkspaceRoots: [...(task.readOnlyWorkspaceRoots ?? [])],
+    workspaceRoot: task.workspaceRoot ?? null,
     toolPolicy: task.toolPolicy === 'autoApprove' ? 'autoApprove' : 'standard',
     providerId: task.providerId || '',
     modelId: task.modelId || '',
@@ -535,6 +556,8 @@ function materializeDraft (value: ScheduledTaskDraft): ScheduledTaskDefinition |
     schedule,
     selectedSkillIds: normalizeSelection(value.selectedSkillIds, allowedSkillIds),
     selectedMcpServerIds: normalizeSelection(value.selectedMcpServerIds, allowedServerIds),
+    readOnlyWorkspaceRoots: [...value.readOnlyWorkspaceRoots],
+    workspaceRoot: value.workspaceRoot,
     toolPolicy: value.toolPolicy === 'autoApprove' ? 'autoApprove' : 'standard',
     providerId: value.providerId || null,
     modelId: value.modelId || null,
@@ -679,6 +702,7 @@ async function loadData () {
 }
 
 function startAdd () {
+  pendingManualRun = null
   activeReportId.value = null
   editing.value = true
   draft.value = buildEmptyDraft()
@@ -687,6 +711,7 @@ function startAdd () {
 
 function startEdit () {
   if (!selectedTask.value) return
+  pendingManualRun = null
   activeReportId.value = null
   editing.value = true
   draft.value = buildDraftFromTask(selectedTask.value)
@@ -702,6 +727,7 @@ function cancelEdit () {
 
 function selectTask (taskId: string) {
   if (editing.value) return
+  pendingManualRun = null
   selectedTaskId.value = taskId
   activeDetailTab.value = 'logs'
   activeReportId.value = null
@@ -745,8 +771,52 @@ function toggleWeekday (weekday: number) {
   draft.value.weekdays = Array.from(selected).sort((left, right) => left - right)
 }
 
+async function pickTaskFolders (mode: 'read' | 'work') {
+  const current = draft.value
+  if (!current || pickingFolders.value || saving.value) return
+  pickingFolders.value = true
+  try {
+    const picked = await window.electronAPI?.pickFolderWorkspace({ multiple: mode === 'read' })
+    if (current !== draft.value || picked?.canceled) return
+    if (!picked) return setStatus(t('chatUi.workspacePickFailed'))
+    if (mode === 'work') {
+      const root = picked.rootPath
+      if (!root) return setStatus(t('chatUi.workspacePickFailed'))
+      if (current.readOnlyWorkspaceRoots.some(path => workspaceFoldersOverlap(root, path))) {
+        return setStatus(t('settings.scheduledTasks.folderOverlap'))
+      }
+      current.workspaceRoot = root
+      return
+    }
+    const paths = picked.rootPaths?.length ? picked.rootPaths : [picked.rootPath]
+    const work = current.workspaceRoot
+    if (work && paths.some(path => path && workspaceFoldersOverlap(work, path))) {
+      return setStatus(t('settings.scheduledTasks.folderOverlap'))
+    }
+    const seen = new Set(current.readOnlyWorkspaceRoots.map(workspacePathKey))
+    for (const path of paths) {
+      if (!path || seen.has(workspacePathKey(path))) continue
+      current.readOnlyWorkspaceRoots.push(path)
+      seen.add(workspacePathKey(path))
+    }
+  } catch {
+    if (current === draft.value) setStatus(t('chatUi.workspacePickFailed'))
+  } finally {
+    pickingFolders.value = false
+  }
+}
+
+function addReadOnlyFolders () {
+  return pickTaskFolders('read')
+}
+
+function removeReadOnlyFolder (path: string) {
+  if (!draft.value || saving.value) return
+  draft.value.readOnlyWorkspaceRoots = draft.value.readOnlyWorkspaceRoots.filter(root => root !== path)
+}
+
 async function saveDraft () {
-  if (!draft.value || !window.electronAPI?.saveScheduledTask) return
+  if (!draft.value || pickingFolders.value || !window.electronAPI?.saveScheduledTask) return
   const task = materializeDraft(draft.value)
   if (!task) return
 
@@ -808,6 +878,8 @@ async function toggleSelectedTaskEnabled () {
       modelId: taskToToggle.modelId == null ? null : String(taskToToggle.modelId),
       selectedSkillIds: Array.from(taskToToggle.selectedSkillIds, String),
       selectedMcpServerIds: Array.from(taskToToggle.selectedMcpServerIds, String),
+      readOnlyWorkspaceRoots: [...(taskToToggle.readOnlyWorkspaceRoots ?? [])],
+      workspaceRoot: taskToToggle.workspaceRoot ?? null,
       toolPolicy: taskToToggle.toolPolicy === 'autoApprove' ? 'autoApprove' : 'standard',
       retryPolicy: {
         maxRetries: Number(taskToToggle.retryPolicy.maxRetries),
@@ -833,60 +905,55 @@ async function toggleSelectedTaskEnabled () {
 async function runSelectedTaskNow () {
   if (!selectedTask.value || !window.electronAPI?.runScheduledTaskNow) return
 
+  const run = { taskId: selectedTask.value.id, since: Date.now() }
+  pendingManualRun = run
+  activeReportId.value = null
+  activeDetailTab.value = 'logs'
   try {
-    const manualRunStartedAt = Date.now()
-    pendingManualReportSince.value = manualRunStartedAt
     window.setTimeout(() => {
-      if (pendingManualReportSince.value === manualRunStartedAt) {
-        pendingManualReportSince.value = 0
-      }
+      if (pendingManualRun === run) pendingManualRun = null
     }, 120_000)
-    const report = await window.electronAPI.runScheduledTaskNow(selectedTask.value.id)
-    if (report?.id) {
-      activeReportId.value = report.id
-      activeDetailTab.value = 'logs'
-    }
+    const report = await window.electronAPI.runScheduledTaskNow(run.taskId)
+    if (pendingManualRun !== run) return
     setStatus(t('settings.scheduledTasks.started'))
     await loadData()
-    if (activeReportId.value && reports.value.some(item => item.id === activeReportId.value)) {
-      pendingManualReportSince.value = 0
-    } else {
-      // The run-now response may be a run record rather than the lazily created
-      // report. Keep the pending window open for the reports-changed event.
-      if (activeReportId.value) activeReportId.value = null
-      const candidate = findPendingManualReport(reports.value)
-      if (candidate) {
-        activeReportId.value = candidate.id
-        activeDetailTab.value = 'logs'
-        pendingManualReportSince.value = 0
-      }
-    }
+    if (pendingManualRun === run) openPendingManualReport(report?.id)
   } catch (error) {
-    pendingManualReportSince.value = 0
+    if (pendingManualRun !== run) return
+    pendingManualRun = null
     setStatus(t('settings.scheduledTasks.runNowFailed', { message: (error as Error).message }))
   }
 }
 
-function findPendingManualReport (list: ScheduledTaskRunReport[]): ScheduledTaskRunReport | null {
-  if (!selectedTaskId.value || pendingManualReportSince.value <= 0) return null
-  return list.find(report => {
-    return report.taskId === selectedTaskId.value &&
-      (report.status === 'running' || report.status === 'retrying')
-  }) || list.find(report => {
-    const startedAt = new Date(report.startedAt).getTime()
-    return report.taskId === selectedTaskId.value &&
-      Number.isFinite(startedAt) &&
-      startedAt >= pendingManualReportSince.value
-  }) || null
+function openPendingManualReport (reportId?: string) {
+  const run = pendingManualRun
+  if (!run || editing.value || selectedTaskId.value !== run.taskId || activeReportId.value) return
+  // Rust returns a stream immediately and creates the report on first progress.
+  // An earlier run or a concurrent scheduled occurrence is not this click.
+  const candidate = reports.value.find(report => report.taskId === run.taskId &&
+    (report.id === reportId || (report.trigger === 'manual' && Date.parse(report.startedAt) >= run.since)))
+  if (candidate) openReport(candidate.id)
 }
 
 function openReport (reportId: string) {
+  pendingManualRun = null
   activeReportId.value = reportId
   activeDetailTab.value = 'logs'
 }
 
 function closeReportPanel () {
+  pendingManualRun = null
   activeReportId.value = null
+}
+
+async function checkTaskPermissions (reportId: string) {
+  const report = activeReport.value
+  if (!canCheckPermissions.value || !report || report.id !== reportId) return
+  selectedTaskId.value = report.taskId
+  startEdit()
+  await nextTick()
+  permissionSettings.value?.focus({ preventScroll: true })
+  permissionSettings.value?.scrollIntoView({ block: 'center' })
 }
 
 function applyReportRequest (request: ScheduledTaskReportRequest | null | undefined) {
@@ -922,7 +989,7 @@ async function generateDraftWithAi () {
       'schedule_kind 只能是 once、interval、daily、weekly、dates。',
       '每天或每周固定时间执行时优先使用 daily 或 weekly，time_of_day 用 HH:mm；weekly 的 weekdays 用 1-7 表示周一到周日。',
       'selected_skill_ids 和 selected_mcp_server_ids 必须只从提供的可用 ID 中选择。',
-      'tool_policy 只能是 standard（默认，需确认的工具会被跳过）或 auto_approve（用户明确要求任务可以执行 shell 等需要确认的操作时使用）；只有当用户描述明确需要执行命令/shell 时才设置 auto_approve。'
+      'tool_policy 默认为 standard，支持安全的只读查询，包括 Git 提交记录。只有用户明确要求自动批准其他操作时才设为 auto_approve。保留用户提供的仓库绝对路径，不要自行添加路径。'
     ].join('\n')
 
     const availableSkills = skills.value.map(skill => `${skill.id}: ${skillLabel(skill)}`).join('\n') || '无'
@@ -985,18 +1052,7 @@ onMounted(async () => {
   if (window.electronAPI?.onScheduledTaskReportsChanged) {
     cleanupReportsChanged = window.electronAPI.onScheduledTaskReportsChanged((nextReports) => {
       reports.value = nextReports
-      // Rust executions create their report lazily on the first tool event, so
-      // the run-now response may carry no report id. Only chase that report for
-      // an explicit manual run; scheduled background runs must not open a panel
-      // while the user is doing something else.
-      if (!activeReportId.value && selectedTaskId.value && pendingManualReportSince.value > 0) {
-        const candidate = findPendingManualReport(nextReports)
-        if (candidate) {
-          activeReportId.value = candidate.id
-          activeDetailTab.value = 'logs'
-          pendingManualReportSince.value = 0
-        }
-      }
+      openPendingManualReport()
       if (activeReportId.value && !nextReports.some(report => report.id === activeReportId.value)) {
         activeReportId.value = null
       }
@@ -1311,6 +1367,42 @@ onUnmounted(() => {
               <small class="st-model-hint">{{ $t('settings.scheduledTasks.taskModelHint') }}</small>
             </div>
 
+            <div ref="permissionSettings" tabindex="-1" class="st-retry-block full-span">
+              <div class="st-folder-heading">
+                <span class="st-field-label">{{ $t('settings.scheduledTasks.workFolder') }}</span>
+                <UiButton variant="ghost" size="xs" type="button" :disabled="pickingFolders || saving" @click="pickTaskFolders('work')">
+                  <UiIcon name="folder" />{{ $t('settings.scheduledTasks.pickWorkFolder') }}
+                </UiButton>
+              </div>
+              <div v-if="draft.workspaceRoot" class="st-folder-row">
+                <UiIcon name="folder" />
+                <bdi dir="ltr">{{ draft.workspaceRoot }}</bdi>
+                <UiButton variant="ghost" size="icon-xs" type="button" :disabled="saving || pickingFolders"
+                  :aria-label="$t('chatUi.workspaceRemoveFolder', { path: draft.workspaceRoot })" :title="$t('common.remove')" @click="draft.workspaceRoot = null">
+                  <UiIcon name="x" />
+                </UiButton>
+              </div>
+              <small class="st-model-hint">{{ $t('settings.scheduledTasks.workFolderHint') }}</small>
+            </div>
+
+            <div class="st-retry-block full-span">
+              <div class="st-folder-heading">
+                <span class="st-field-label">{{ $t('settings.scheduledTasks.readOnlyFolders') }}</span>
+                <UiButton variant="ghost" size="xs" type="button" :disabled="pickingFolders || saving" @click="addReadOnlyFolders">
+                  <UiIcon name="plus" />{{ $t('chatUi.workspaceAddFolders') }}
+                </UiButton>
+              </div>
+              <div v-for="path in draft.readOnlyWorkspaceRoots" :key="path" class="st-folder-row">
+                <UiIcon name="folder" />
+                <bdi dir="ltr">{{ path }}</bdi>
+                <UiButton variant="ghost" size="icon-xs" type="button" :disabled="saving"
+                  :aria-label="$t('chatUi.workspaceRemoveFolder', { path })" :title="$t('common.remove')" @click="removeReadOnlyFolder(path)">
+                  <UiIcon name="x" />
+                </UiButton>
+              </div>
+              <small class="st-model-hint">{{ $t(draft.readOnlyWorkspaceRoots.length || draft.workspaceRoot ? 'settings.scheduledTasks.readOnlyFoldersHint' : 'settings.scheduledTasks.noReadOnlyFolders') }}</small>
+            </div>
+
             <div class="st-retry-block full-span">
               <span class="st-field-label">{{ $t('settings.scheduledTasks.toolPolicy') }}</span>
               <div class="st-tool-policy-options">
@@ -1364,7 +1456,7 @@ onUnmounted(() => {
 
           <div class="st-editor-actions">
             <UiButton variant="ghost" size="sm" class="st-ghost-btn" type="button" @click="cancelEdit">{{ $t('common.cancel') }}</UiButton>
-            <UiButton variant="default" size="sm" class="st-primary-btn" type="button" @click="saveDraft" :disabled="saving">
+            <UiButton variant="default" size="sm" class="st-primary-btn" type="button" @click="saveDraft" :disabled="saving || pickingFolders">
               {{ saving ? $t('common.saving') : $t('settings.scheduledTasks.saveTask') }}
             </UiButton>
           </div>
@@ -1445,6 +1537,20 @@ onUnmounted(() => {
               <strong>{{ $t('settings.scheduledTasks.toolPolicy') }}</strong>
               <p>{{ selectedTask.toolPolicy === 'autoApprove' ? $t('settings.scheduledTasks.toolPolicySummaryAutoApprove') : $t('settings.scheduledTasks.toolPolicySummaryStandard') }}</p>
             </div>
+            <div class="st-summary-block full-span">
+              <strong>{{ $t('settings.scheduledTasks.workFolder') }}</strong>
+              <div v-if="selectedTask.workspaceRoot" class="st-folder-row">
+                <UiIcon name="folder" /><bdi dir="ltr">{{ selectedTask.workspaceRoot }}</bdi>
+              </div>
+              <p v-else>{{ $t('settings.scheduledTasks.noWorkFolder') }}</p>
+            </div>
+            <div class="st-summary-block full-span">
+              <strong>{{ $t('settings.scheduledTasks.readOnlyFolders') }}</strong>
+              <div v-for="path in selectedTask.readOnlyWorkspaceRoots" :key="path" class="st-folder-row">
+                <UiIcon name="folder" /><bdi dir="ltr">{{ path }}</bdi>
+              </div>
+              <p v-if="!selectedTask.readOnlyWorkspaceRoots?.length">{{ $t(selectedTask.workspaceRoot ? 'settings.scheduledTasks.noExtraFolders' : 'settings.scheduledTasks.noReadOnlyFolders') }}</p>
+            </div>
           </div>
         </section>
 
@@ -1520,6 +1626,8 @@ onUnmounted(() => {
       v-if="activeReport"
       :key="activeReport.id"
       :report="activeReport"
+      :can-check-permissions="canCheckPermissions"
+      @check-permissions="checkTaskPermissions"
       @close="closeReportPanel"
     />
     </div>
@@ -3841,6 +3949,33 @@ onUnmounted(() => {
 .st-root .st-tool-policy-options {
   display: grid;
   gap: 7px;
+}
+
+.st-folder-heading,
+.st-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.st-folder-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.st-root .st-folder-heading .st-field-label {
+  margin: 0;
+}
+
+.st-folder-row {
+  @apply text-(--app-text-soft) text-ui-caption;
+}
+
+.st-folder-row bdi {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .st-root .st-tool-policy-options .st-check-item {

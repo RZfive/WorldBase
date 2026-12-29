@@ -21,13 +21,26 @@ function safeSegment (value: string): string {
   return value.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 160)
 }
 
+function managedPath (userDataPath: string, ...parts: string[]): string {
+  let current = fs.realpathSync(userDataPath)
+  for (const part of ['online-groups', ...parts]) {
+    current = path.join(current, part)
+    if (fs.existsSync(current) && fs.realpathSync(current) !== current) {
+      throw new Error('Unsafe online group CLI directory.')
+    }
+  }
+  return current
+}
+
 function scratchDirectory (userDataPath: string, groupId: string): string {
-  return path.join(userDataPath, 'online-groups', 'cli-workspace', safeSegment(groupId))
+  if (!groupId.trim()) throw new Error('Missing online group ID.')
+  const key = safeSegment(groupId) === groupId ? groupId : '.' + createHash('sha256').update(groupId).digest('hex')
+  return managedPath(userDataPath, 'cli-workspace', key)
 }
 
 function modelOptionsDirectory (userDataPath: string, groupId: string): string {
   const groupKey = createHash('sha256').update(groupId).digest('hex')
-  return path.join(userDataPath, 'online-groups', 'cli-model-options', groupKey)
+  return managedPath(userDataPath, 'cli-model-options', groupKey)
 }
 
 export function onlineGroupCliKind (agentId: string) {
@@ -152,7 +165,10 @@ async function runOnlineGroupLocalAgentTurn (
   registry: LocalAgentRegistry,
   userDataPath: string
 ): Promise<string> {
-  const workspaceRoot = path.join(scratchDirectory(userDataPath, input.groupId), safeSegment(input.agentId))
+  if (!onlineGroupCliKind(input.agentId)) throw new Error('Invalid local CLI agent ID.')
+  const workspaceRoot = path.join(scratchDirectory(userDataPath, input.groupId), input.agentId)
+  fs.mkdirSync(workspaceRoot, { recursive: true, mode: 0o700 })
+  if (fs.realpathSync(workspaceRoot) !== workspaceRoot) throw new Error('Unsafe online group CLI directory.')
   const contextDirectory = path.join(workspaceRoot, `.group-context-${randomUUID()}`)
   const sessionKey = onlineGroupCliSessionKey(input.groupId)
   try {
@@ -164,8 +180,7 @@ async function runOnlineGroupLocalAgentTurn (
     }
     const continuingTask = !startsNewTask && hasSession ? previousTask || undefined : undefined
     registry.saveSessionTask(sessionKey, input.agentId, workspaceRoot, input.task)
-    fs.mkdirSync(workspaceRoot, { recursive: true })
-    fs.mkdirSync(contextDirectory, { recursive: true, mode: 0o700 })
+    fs.mkdirSync(contextDirectory, { mode: 0o700 })
     const historyPath = input.history?.length ? path.join(contextDirectory, 'messages.json') : undefined
     if (historyPath) {
       const messages = input.history!.map(message => ({

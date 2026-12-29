@@ -1166,6 +1166,39 @@ test('Bot approvals are visible only on the matching Bot and stay actionable acr
 })
 
 
+test('background Bot teams can request approval without a chat stream and retract it on cancellation', async t => {
+  let auth, resolve
+  const decisions = []
+  const { state } = await mountChat(t, {
+    onAuthRequest (cb) { auth = cb },
+    onAuthResolved (cb) { resolve = cb },
+    respondAuth: (...args) => decisions.push(args)
+  })
+  await state.loadConversation('chat')
+  const request = { conversationId: 'bot:goal', sessionId: 'bot-run', requestId: 'bot-team', purpose: 'team_package' }
+  auth(request)
+  assert.equal(state.currentPendingAuthRequest, null)
+  assert.deepEqual(decisions, [])
+  assert.equal(state.longTermGoalSidebarItems[0].pendingAuthCount, 1)
+  await state.openLongTermGoal('goal')
+  assert.equal(state.currentPendingAuthRequest.requestId, request.requestId)
+  resolve({ requestId: request.requestId, approved: false })
+  assert.equal(state.currentPendingAuthRequest, null)
+  auth({ ...request, requestId: 'new', sessionId: 'new-run' })
+  state.respondToAuthRequest('new', true)
+  assert.deepEqual(decisions, [['new', true]])
+  resolve({ requestId: 'new', approved: true })
+  assert.equal(state.currentPendingAuthRequest, null)
+  auth({ ...request, requestId: 'ordinary', conversationId: 'chat' })
+  auth({ ...request, requestId: 'room', purpose: 'room_workspace' })
+  auth({ ...request, requestId: 'anonymous', sessionId: undefined })
+  sharedChatPanelState.activeStreamSessionIds.set(request.conversationId, 'current')
+  auth({ ...request, requestId: 'stale' })
+  sharedChatPanelState.activeStreamSessionIds.delete(request.conversationId)
+  assert.deepEqual(decisions.slice(1), [['ordinary', false], ['room', false], ['anonymous', false], ['stale', false]])
+  assert.equal(state.longTermGoalSidebarItems[0].pendingAuthCount, 0)
+})
+
 test('parallel side chats share live main context but isolate tools, approvals, quotes and close callbacks', async t => {
   registerWorkspaceTab({ kind: 'side-chat', singleton: false, onClose: disposeSideChat })
   let host, auth, ask, sudo
@@ -1461,4 +1494,104 @@ test('a parked unsaved editor survives view eviction and is only released on con
   await state.deleteConversation('chat')
   assert.deepEqual(removed, ['chat', 'chat'])
   assert.equal(isWorkspaceTabDirty(editor.id), false)
+})
+
+test('delegated work uses the target history and model, preserves the foreground draft and reports only after save', async t => {
+  const { ConversationTasks } = await import('../electron/main-process/ai/conversation-tool.ts')
+  const dir = mkdtempSync(join(tmpdir(), 'worldbase-cross-chat-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const history = new ChatHistoryStorage(dir)
+  history.save({ ...records[0], messages: [{ id: 'mine', role: 'user', content: 'private original' }] })
+  history.save({ id: 'destination', title: 'Target', manualTitle: true, authMode: 'auto', agentId: 'qa',
+    folderWorkspace: { rootPath: '/target', rootName: 'Target' }, targetProjectId: 'target-project',
+    providerId: 'qa-provider', selectedModel: 'qa-model', reasoningStrength: 'high',
+    messages: [{ id: 'old', role: 'assistant', content: 'target context' }] })
+  let deliver, emit, submitted
+  const stream = Promise.withResolvers()
+  const saved = Promise.withResolvers()
+  const receipts = []
+  const tasks = new ConversationTasks({ history, busy: () => false, deliver: task => { void deliver(task) } })
+  const { state } = await mountChat(t, {
+    listConversations: async () => history.list(),
+    getConversation: async id => history.get(id),
+    saveConversation: async (row, version) => {
+      if (version) {
+        const summary = await tasks.append(row, version)
+        return { success: Boolean(summary), summary }
+      }
+      if (row.id === 'destination' && row.messages.at(-1)?.role === 'assistant') await saved.promise
+      return { summary: history.save(row) }
+    },
+    onConversationTask (handler) { deliver = handler; return () => {} },
+    resolveConversationTask (result) { receipts.push(result); tasks.settle(result) },
+    onStreamEvent (id, handler) { emit = handler; return () => {} },
+    chatStream (messages, sessionId, id, ...args) {
+      tasks.claim(sessionId, id, messages.at(-1).content)
+      submitted = { messages, sessionId, id, args }
+      return stream.promise
+    }
+  })
+  await state.loadConversation('chat')
+  state.inputText = 'Unsent private draft'
+  sharedChatPanelState.streamingConversationIds.add('chat')
+  const call = tasks.registration({ conversationId: 'chat', sessionId: 'source', signal: new AbortController().signal,
+    allowedToolNames: [], deniedToolNames: [] }).handler
+  const { taskId } = await call({ action: 'dispatch', conversationId: 'destination', message: 'Verify totals' })
+  await flush()
+  assert.equal(submitted?.id, 'destination')
+  assert.equal(submitted.sessionId, taskId)
+  assert.deepEqual(submitted.messages.map(m => m.content), ['target context', 'Verify totals'])
+  assert.deepEqual(submitted.args.slice(0, 6), ['qa-provider', 'qa-model', 'target-project', 'strict', 'high', 'qa'])
+  assert.equal(submitted.args[10], '/target')
+  assert.equal(submitted.args[11], false)
+  assert.equal(submitted.args[16], '')
+  assert.equal(state.currentConversationId, 'chat')
+  assert.equal(state.inputText, 'Unsent private draft')
+  assert.deepEqual(state.messages.map(m => m.content), ['private original'])
+  assert.equal(history.get('destination').authMode, 'auto')
+  assert.ok(sharedChatPanelState.streamingConversationIds.has('destination'))
+  await state.loadConversation('destination')
+  assert.equal(state.messages.at(-2).handoff.sourceId, 'chat')
+  assert.equal(state.messages.at(-2).id, taskId)
+  emit({ type: 'done', message: { role: 'assistant', content: 'Checked totals' } })
+  stream.resolve({ ok: true })
+  await flush()
+  assert.deepEqual(receipts, [])
+  saved.resolve()
+  await flush()
+  assert.deepEqual(receipts, [{ taskId, outcome: 'completed' }])
+  assert.equal((await call({ action: 'status', taskId })).answer, 'Checked totals')
+  assert.equal(history.get('destination').title, 'Target')
+  assert.equal(history.get('destination').folderWorkspace.rootPath, '/target')
+  await state.loadConversation('chat')
+  assert.equal(state.inputText, 'Unsent private draft')
+})
+
+test('an Agent can change its conversation preferences for the next turn without reloading the active draft', async t => {
+  const { ConversationTasks } = await import('../electron/main-process/ai/conversation-tool.ts')
+  const dir = mkdtempSync(join(tmpdir(), 'worldbase-conversation-edit-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const history = new ChatHistoryStorage(dir)
+  history.save({ ...records[0], messages: [{ id: 'u', role: 'user', content: 'hello' }] })
+  let edited
+  const { state, finish } = await mountStreamingChat(t, {
+    listConversations: async () => history.list(),
+    getConversation: async id => history.get(id),
+    saveConversation: async row => ({ summary: history.save(row) }),
+    onConversationEdit (handler) { edited = handler; return () => {} }
+  })
+  const tasks = new ConversationTasks({ history, busy: () => true, changed: edit => edited(edit) })
+  const call = tasks.registration({ conversationId: 'chat', sessionId: 'session', signal: new AbortController().signal,
+    allowedToolNames: [], deniedToolNames: [] }).handler
+  state.inputText = 'next draft'
+  const title = 'New title'
+  assert.equal((await call({ action: 'rename', conversationId: 'chat', title })).title, title)
+  assert.equal((await call({ action: 'update', conversationId: 'chat', updates: { temperature: 0.25 } })).temperature, 0.25)
+  await flush()
+  assert.equal(state.inputText, 'next draft')
+  assert.equal(sharedChatPanelState.conversationTemperature.value, 0.25)
+  await finish()
+  assert.equal(history.get('chat').messages.at(-1).content, 'Report ready')
+  assert.equal(history.get('chat').title, title)
+  assert.equal(history.get('chat').temperature, 0.25)
 })

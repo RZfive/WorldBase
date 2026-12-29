@@ -114,11 +114,15 @@ impl Tool for CodingLspTool {
                 .with_context(|| format!("resolve source file {file_path}"))?;
             (workspace.root.as_path(), path)
         };
-        let text = tokio::fs::read_to_string(&path)
-            .await
-            .with_context(|| format!("read project file {file_path}"))?;
-
         let language = parse_language(&input, &path)?;
+        let source = path.clone();
+        let owner = root.to_owned();
+        let text = tokio::task::spawn_blocking(move || {
+            worldbase_coding::verification::read_workspace_text(&owner, &source)
+        })
+        .await?
+        .with_context(|| format!("read project file {file_path}"))?;
+
         let server = match resolve_server(
             language,
             optional_string(&input, "server_program")?,
@@ -369,6 +373,14 @@ fn validate_project_relative(file_path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Only the language inferred from a supported source extension qualifies
+/// for local approval. An explicitly approved call may still override it.
+pub fn standard_diagnostics(path: &Path, language: Option<&str>) -> bool {
+    LanguageId::from_path(path).is_some_and(|inferred| {
+        language.is_none_or(|value| LanguageId::parse(value) == Some(inferred))
+    })
+}
+
 fn parse_language(input: &Value, path: &Path) -> Result<LanguageId> {
     match input.get("language_id") {
         None | Some(Value::Null) => LanguageId::from_path(path).ok_or_else(|| {
@@ -576,6 +588,11 @@ mod tests {
                 Some(expected),
                 "{file}"
             );
+            assert!(standard_diagnostics(Path::new(file), None));
+            assert!(standard_diagnostics(
+                Path::new(file),
+                Some(expected.as_str())
+            ));
         }
         assert_eq!(LanguageId::from_path(Path::new("README.md")), None);
         assert_eq!(LanguageId::from_path(Path::new("no_extension")), None);
@@ -593,6 +610,19 @@ mod tests {
     #[test]
     fn explicit_language_overrides_the_extension() {
         let input = json!({ "language_id": "python" });
+        assert!(!standard_diagnostics(
+            Path::new("src/main.ts"),
+            Some("python")
+        ));
+        assert!(!standard_diagnostics(
+            Path::new("README.md"),
+            Some("python")
+        ));
+        assert!(!standard_diagnostics(Path::new("README.md"), None));
+        assert!(!standard_diagnostics(
+            Path::new("src/main.ts"),
+            Some("cobol")
+        ));
         assert_eq!(
             parse_language(&input, Path::new("src/main.ts")).unwrap(),
             LanguageId::Python
@@ -775,6 +805,34 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("inside the project"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tool_rejects_a_hard_link_before_starting_a_server() {
+        let temp = tempfile::tempdir().unwrap();
+        project_with_file(temp.path(), "src/main.rs", "fn main() {}");
+        std::fs::hard_link(
+            temp.path().join("projects/alpha/src/main.rs"),
+            temp.path().join("outside.rs"),
+        )
+        .unwrap();
+        let services = test_services(temp.path());
+        let error = CodingLspTool
+            .execute(
+                json!({
+                    "project_id": "alpha",
+                    "file_path": "src/main.rs",
+                    "server_program": "definitely-missing-worldbase-lsp-server"
+                }),
+                &services,
+            )
+            .await
+            .unwrap_err();
+        assert!(error
+            .root_cause()
+            .to_string()
+            .contains("multiple file links"));
     }
 
     #[tokio::test]

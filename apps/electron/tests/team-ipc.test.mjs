@@ -16,7 +16,7 @@ import { TeamJournal } from '../src/main/teams/journal.ts'
 import { TeamFollowups } from '../src/main/teams/followups.ts'
 import { TeamFiles } from '../src/main/teams/files.ts'
 import { onRendererGone } from '../src/main/renderer-lifetime.ts'
-import { fixture, makeTask, info, root } from './team-fixture.mjs'
+import { fixture, makeTask, info, payload, root } from './team-fixture.mjs'
 
 const require = createRequire(import.meta.url)
 async function load (name, stubs) {
@@ -102,6 +102,39 @@ test('only the current main frame can reclaim detached work, no control while st
 
 const phoneAccess = { shareTeam: true, teamTurnConsent: true }
 
+test('cancelling a Bot run retracts its pending team transfer and rejects a late answer', async t => {
+  const ipcMain = new EventEmitter()
+  const { requestRoomWorkspaceApproval } = await load('room-workspace-approval', { ipcMain, offerTeamReview })
+  const { event, messages } = windowFixture(17)
+  const job = await fixture(t)
+  const host = new BotTeamHost({
+    ...job, preferences: () => ({ mode: 'auto' }), registry: () => job.registry, sender: () => 17,
+    authorize: (...args) => requestRoomWorkspaceApproval(event.sender, ...args),
+    translate: key => key, stop () {}, purge () {}
+  })
+  const goal = { id: 'atlas', title: 'Atlas', teamEnabled: true, selectedLocalAgentIds: ['local_cli_codex'], authMode: 'strict' }
+  const controller = new AbortController()
+  const { teamSession, localTeam } = host.prepare(goal, job.workspace, undefined, controller.signal).openTeam('daily')
+  const task = makeTask(1, root, 'codex', ['note.md'])
+  teamSession.observe({
+    streamId: root, seq: 1, kind: 'subagent_update', callId: 'wave', task: { ...task, phase: 'awaitingApproval', status: 'queued' }
+  })
+  const pending = localTeam.handle('subagent.prepare', task.taskId, payload(task), new AbortController().signal)
+  for (let i = 0; !messages.length && i < 100; i++) await delay(10)
+  const [channel, request] = messages[0]
+  assert.equal(channel, 'auth:request')
+  assert.equal(request.conversationId, 'bot:atlas')
+  assert.equal(request.sessionId, 'daily')
+  controller.abort()
+  ipcMain.emit('auth:response', event, { requestId: request.requestId, approved: true })
+  assert.equal((await pending).approved, false)
+  assert.deepEqual(messages.at(-1), ['auth:resolved', { requestId: request.requestId, approved: false }])
+  assert.equal(ipcMain.listenerCount('auth:response'), 0)
+  assert.deepEqual(teamReviewRows(phoneAccess), [])
+  assert.deepEqual(await job.invoked(), [])
+  host.shutdown()
+})
+
 test('desktop and phone race for one consent, revoke the losing action, and never expose ordinary approvals', async () => {
   const ipcMain = new EventEmitter()
   const { requestRoomWorkspaceApproval } = await load('room-workspace-approval', { ipcMain, offerTeamReview })
@@ -165,6 +198,38 @@ test('a late review can close the only open card but cannot grant a later file o
   assert.equal(messages[1][0], 'auth:resolved')
   assert.equal((await job.prepare(makeTask(2, root, 'codex', ['note.md']))).approved, false)
   assert.equal(messages.length, 2)
+  assert.equal(ipcMain.listenerCount('auth:response'), 0)
+})
+
+test('a room mode change resolves only the live workspace prompts for that room', async () => {
+  const ipcMain = new EventEmitter()
+  const { requestRoomWorkspaceApproval } = await load('room-workspace-approval', { ipcMain })
+  const { event, messages } = windowFixture(17)
+  const pending = new Set()
+  const other = new Set()
+  const auto = []
+  const ask = (id, grants, signal = new AbortController().signal) =>
+    requestRoomWorkspaceApproval(event.sender, id, id, { purpose: 'room_workspace', title: id, detail: 'Workspace' },
+      signal, grants, () => auto.push(id))
+  const cancelled = new AbortController()
+  const first = ask('one', pending)
+  const second = ask('two', pending)
+  const stopped = ask('three', pending, cancelled.signal)
+  const rejected = ask('four', pending)
+  const unrelated = ask('other', other)
+  ipcMain.emit('auth:response', event, { requestId: messages[3][1].requestId, approved: false })
+  cancelled.abort()
+  assert.equal(pending.size, 2)
+  pending.forEach(grant => grant())
+  assert.deepEqual(await Promise.all([first, second, stopped, rejected]), [true, true, false, false])
+  assert.deepEqual(auto, ['one', 'two'])
+  assert.equal(pending.size, 0)
+  assert.equal(other.size, 1)
+  assert.equal(ipcMain.listenerCount('auth:response'), 1)
+  event.sender.emit('did-navigate')
+  assert.equal(await unrelated, false)
+  assert.equal(other.size, 0)
+  assert.equal(messages.filter(([name]) => name === 'auth:resolved').length, 5)
   assert.equal(ipcMain.listenerCount('auth:response'), 0)
 })
 

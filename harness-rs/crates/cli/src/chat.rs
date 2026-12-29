@@ -5,7 +5,7 @@ use crate::tui;
 use crate::tui::output;
 use crate::{
     account, capabilities, profiles, session,
-    terminal::{self, accent, clean, compact, dim, Editor, Input},
+    terminal::{self, accent, clean, compact, dim, steering::Steering, Editor, Input},
     turn,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -18,6 +18,8 @@ use std::{
 };
 use worldbase_core::Hub;
 use worldbase_protocol::types::ConversationMeta;
+
+pub const APPROVAL_MODES: [&str; 3] = ["strict", "review", "auto"];
 
 #[derive(clap::Args, Default, PartialEq)]
 pub struct Args {
@@ -62,9 +64,9 @@ pub struct Options {
     /// 绑定受管项目
     #[arg(long)]
     project: Option<String>,
-    /// 按原策略询问，或先由模型审核。无交互时拒绝需要询问的操作
-    #[arg(long,value_parser=["strict","review"])]
-    approval: Option<String>,
+    /// 默认严格确认。review 由模型协助，auto 自动批准全部工具询问，包括覆盖和删除
+    #[arg(long, value_parser = APPROVAL_MODES)]
+    pub(super) approval: Option<String>,
     /// 指定子代理协作方式
     #[arg(long,value_parser=["auto","parallel","team","off"])]
     subagents: Option<String>,
@@ -85,16 +87,34 @@ pub struct Options {
     computer_use: bool,
     /// 接入以 --cli-host 启动的桌面端，由桌面确认页面、标签、终端及媒体操作
     #[arg(long)]
-    desktop: bool,
+    pub(super) desktop: bool,
     /// 指定推理强度
-    #[arg(long, value_parser=["none","minimal","low","medium","high","xhigh","max","ultra"])]
+    #[arg(long, value_parser=profiles::EFFORTS)]
     effort: Option<String>,
     /// 按行输出公开事件 JSON，关闭交互
     #[arg(long)]
-    json: bool,
+    pub(super) json: bool,
 }
 
 impl Options {
+    pub fn auth_mode(&self) -> &str {
+        self.approval.as_deref().unwrap_or("strict")
+    }
+
+    pub fn mode_label(&self) -> String {
+        let mode = match (self.plan, self.auth_mode()) {
+            (true, _) => "只读计划",
+            (_, "review") => "帮我审批",
+            (_, "auto") => "自动执行",
+            _ => "严格授权",
+        };
+        if self.desktop {
+            format!("桌面已接入  ·  {mode}")
+        } else {
+            mode.into()
+        }
+    }
+
     // Arguments before 'exec', 'chat' or 'resume' must not silently disappear.
     // Global clap flags would collide with the legacy coding/models commands.
     pub fn inherit(&mut self, outer: Self) -> Result<()> {
@@ -203,6 +223,10 @@ pub fn status(hub: &Hub, root: &Path, opts: &Options) -> Result<()> {
     for (label, value) in [
         ("账号", account::summary(home)),
         ("模型", model_label(hub, opts)),
+        (
+            "思考强度",
+            opts.effort.as_deref().unwrap_or("auto").to_owned(),
+        ),
         ("工作区", root.canonicalize()?.display().to_string()),
         ("数据", home.display().to_string()),
         (
@@ -210,7 +234,7 @@ pub fn status(hub: &Hub, root: &Path, opts: &Options) -> Result<()> {
             profiles::config_path(hub).display().to_string(),
         ),
         ("Agent", opts.agent.clone().unwrap_or_else(|| "默认".into())),
-        ("授权", opts.approval.as_deref().unwrap_or("strict").into()),
+        ("授权", opts.auth_mode().into()),
         ("技能", opts.skills.join(" · ")),
     ] {
         if !value.is_empty() {
@@ -258,14 +282,38 @@ impl Chat {
     }
 
     async fn submit(&mut self, text: &str) -> Result<()> {
+        // The outbox belongs to this conversation only. Each queued message
+        // is an ordinary chat turn with its own authorization and attachments.
+        // Never pass queued text through the local slash-command dispatcher.
+        let mut steering = Steering::default();
+        let mut result = self.submit_turn(text, &mut steering).await;
+        while !steering.queued().is_empty() {
+            let paused = result.is_err();
+            if let Err(error) = &result {
+                tui::error(&format!("{error:#}"));
+                result = Ok(());
+            }
+            if !turn::review_queue(&mut steering, paused)? {
+                break;
+            }
+            let Some(next) = steering.pop_next() else {
+                break;
+            };
+            self.update_header();
+            tui::user(&next);
+            result = self.submit_turn(&next, &mut steering).await;
+        }
+        if let Some(draft) = steering.take().filter(|text| !text.is_empty()) {
+            tui::save_followup(draft);
+        }
+        result
+    }
+
+    async fn submit_turn(&mut self, text: &str, steering: &mut Steering) -> Result<()> {
         let opts = &mut self.opts;
         let tty = terminal::is_tty() && !opts.json;
         ensure!(!text.trim().is_empty(), "消息不能为空");
         ensure!(tty || !opts.computer_use, "--computer-use 需要交互式终端");
-        ensure!(
-            tty || opts.approval.as_deref() != Some("review"),
-            "review 需要交互式终端"
-        );
         let s = selection(&self.hub, opts)?;
         let allowed = opts.tools()?;
         let sections = if opts.plan {
@@ -319,14 +367,18 @@ impl Chat {
             "conversationId":id,"text":text,"contentParts":parts,
             "agentId":opts.agent,"model":s.model,"providerId":s.provider_id,
             "workspaceRoot":self.root,"additionalWorkspaceRoots":opts.extra,"targetProjectId":opts.project,
-            "authMode":opts.approval.as_deref().unwrap_or("strict"),"approvalIntent":text,
+            "authMode":opts.auth_mode(),"approvalIntent":text,
             "subagents":{"mode":if opts.plan {"off"} else {opts.subagents.as_deref().unwrap_or("auto")}},
             "activeSkillContents":instructions,"allowedToolNames":allowed,"systemPromptSections":sections,
             "codingMode":opts.require_verification && !opts.plan,"computerUseEnabled":opts.computer_use,
+            // The protocol adapters gate effort (including explicit "none") on
+            // enableThinking. In auto mode inherit both switches from the route.
+            "enableThinking":opts.effort.as_ref().map(|_| true),
+            "persistentReasoning":opts.effort.as_ref().map(|_| false),
             "reasoningEffort":opts.effort,"localMemoryText":(opts.memory && !opts.plan).then_some(text)
         });
         opts.images.clear();
-        turn::send(&self.hub, params, opts.json, tty, opts.desktop).await?;
+        turn::send(&self.hub, params, opts, tty, steering).await?;
         session::publish(&self.hub.store, id);
         Ok(())
     }
@@ -364,37 +416,31 @@ impl Chat {
 
     fn model(&mut self, args: &str) -> Result<()> {
         let (provider, model) = match args.split_whitespace().collect::<Vec<_>>().as_slice() {
-            [] => {
-                let rows = profiles::choices(&self.hub)?;
-                if rows.is_empty() {
-                    if tui::active() {
-                        return provider::add(self);
-                    }
-                    output!("{}", profiles::list(&self.hub)?);
-                    output!("终端配置  /model add my-api --model 模型名 [--base-url 服务地址]");
-                    return Ok(());
-                }
-                let labels = rows
-                    .iter()
-                    .map(|(p, m)| format!("{m}  ·  {p}"))
-                    .collect::<Vec<_>>();
-                let Some(i) = terminal::choose("切换模型", &labels)? else {
-                    return Ok(());
-                };
-                (Some(rows[i].0.clone()), Some(rows[i].1.clone()))
-            }
+            [] => return provider::pick_model(self, &profiles::choices(&self.hub)?, true),
             ["auto"] => (None, None),
             [model] => (self.opts.provider.clone(), Some(model.to_string())),
             [p, m] => (Some(p.to_string()), Some(m.to_string())),
             _ => bail!("用法 /model [供应商 ID] 模型名"),
         };
+        self.set_model(provider, model)
+    }
+
+    fn set_model(&mut self, provider: Option<String>, model: Option<String>) -> Result<()> {
         let old = (self.opts.provider.take(), self.opts.model.take());
         (self.opts.provider, self.opts.model) = (provider, model);
-        if let Err(err) = selection(&self.hub, &self.opts) {
-            (self.opts.provider, self.opts.model) = old;
-            return Err(err);
-        }
-        output!("模型  {}", clean(&model_label(&self.hub, &self.opts)));
+        let route = match selection(&self.hub, &self.opts) {
+            Ok(s) => s,
+            Err(err) => {
+                (self.opts.provider, self.opts.model) = old;
+                return Err(err);
+            }
+        };
+        tui::feedback(&format!(
+            "模型  {} / {} · {}",
+            route.provider_id.as_deref().unwrap_or_default(),
+            route.model,
+            route.source
+        ));
         Ok(())
     }
 
@@ -405,7 +451,7 @@ impl Chat {
         let name = commands::canonical(name);
         let args = args.trim();
         let guided_value;
-        let args = if args.is_empty() && matches!(name, "rename" | "image" | "skill" | "connect") {
+        let args = if args.is_empty() && matches!(name, "rename" | "image" | "connect") {
             let choice = if name == "connect" {
                 guided::connect()?
             } else {
@@ -423,18 +469,32 @@ impl Chat {
         match name {
             "quit" | "exit" => return Ok(false),
             "" | "help" | "?" => {
+                for cmd in commands::ALL {
+                    output!("  {:<15} {:<4} {}", cmd.name, cmd.alias, cmd.label);
+                }
                 if tui::active() {
                     tui::line(
                         "Ctrl+P 命令面板 · Ctrl+G 供应商 · Ctrl+O 模型 · Ctrl+T 会话 · Ctrl+N 新建",
                     );
-                    tui::line("PgUp / PgDn 或滚轮回看 · Ctrl+L 回到底部 · F1 帮助 · Ctrl+D 退出");
+                    tui::line(
+                        "F2 供应商 · F3 模型 · F4 思考强度 · F5 技能多选 · 也可点击顶部的选项",
+                    );
+                    tui::line("PgUp / PgDn 或滚轮回看 · Ctrl+L 回到底部 · F1 快捷键 · Ctrl+D 退出");
                 }
-                for cmd in commands::ALL {
-                    output!("  {:<15} {:<4} {}", cmd.name, cmd.alias, cmd.label);
+                output!(
+                    "/new [标题] 或 /n 新建 · /clear 或 /c 清空上下文 · /resume 或 /r 恢复历史"
+                );
+                output!("↑↓ 历史或选择 · Ctrl+R 搜索输入 · @路径 Tab 补全 · Ctrl+J 换行 · Ctrl+C 取消 · Ctrl+D 退出");
+                if tui::active() {
+                    tui::line("运行中直接输入或粘贴，Enter 立即补充，Tab 排队。Esc 取消编辑，再按 Esc 停止任务。");
+                    tui::line("↑↓ 选择排队消息，Enter 保存修改，Ctrl+D 撤回，Esc 放弃修改。");
+                } else {
+                    output!("执行中按 Tab 补充指令，Esc 停止。");
                 }
-                output!("↑↓ 历史或选择 · Ctrl+R 搜索输入 · @路径 Tab 补全 · Ctrl+J 换行 · Ctrl+C 取消 · Ctrl+D 退出\n执行中按 Tab 补充指令，Esc 停止。用 // 开头发送以 / 开头的正文。");
+                output!("用 // 开头发送以 / 开头的正文。");
             }
-            "provider" => provider::configure(self, args).await?,
+            "provider" => provider::configure(self, args)?,
+            "effort" => guided::effort(self, args)?,
             "login" | "logout" | "whoami" | "connect" => {
                 let cmd = match (name, args) {
                     ("login", "") => account::Command::login(),
@@ -453,12 +513,31 @@ impl Chat {
                     output!("  会话  {}", clean(&c.id));
                 }
             }
-            "new" => {
+            "new" | "clear" => {
+                if name == "clear" {
+                    ensure!(
+                        args.is_empty(),
+                        "/clear 不接受参数。指定新标题请用 /new 标题"
+                    );
+                    if !tui::active() && terminal::is_tty() {
+                        use crossterm::{
+                            cursor::MoveTo,
+                            terminal::{Clear, ClearType},
+                        };
+                        crossterm::execute!(io::stderr(), Clear(ClearType::All), MoveTo(0, 0))?;
+                    }
+                }
+                // Detach without mutating the saved thread. The next message
+                // creates a conversation, so repeated resets leave no empty rows.
                 tui::reset();
                 self.current = None;
                 self.opts.title = (!args.is_empty()).then(|| args.to_owned());
                 self.opts.images.clear();
-                output!("已开始新会话");
+                tui::feedback(if name == "clear" {
+                    "已清空当前会话 · 用 /resume 恢复历史"
+                } else {
+                    "已开始新会话"
+                });
             }
             "sessions" => session::list(store, args, 20, false)?,
             "resume" => self.resume(args, false, true).await?,
@@ -526,7 +605,11 @@ impl Chat {
                 output!("已切换 Agent，将开始新会话");
             }
             "skill" => {
-                if args == "off" {
+                if args.is_empty() {
+                    if !guided::skills(self)? {
+                        return Ok(true);
+                    }
+                } else if args == "off" {
                     self.opts.skills.clear();
                 } else {
                     ensure!(
@@ -537,7 +620,11 @@ impl Chat {
                         self.opts.skills.push(args.into());
                     }
                 }
-                output!("选中技能  {}", clean(&self.opts.skills.join(" · ")));
+                if self.opts.skills.is_empty() {
+                    tui::feedback("已停用全部技能");
+                } else {
+                    tui::feedback(&format!("选中技能  {}", self.opts.skills.join(" · ")));
+                }
             }
             "plan" => {
                 self.opts.plan = match args {
@@ -559,18 +646,19 @@ impl Chat {
                 let choice = if args.is_empty() {
                     let labels = [
                         "strict · 由你确认需要授权的工具".into(),
-                        "review · 先让模型审核，必要时询问你".into(),
+                        "review · 本地规则优先，必要时由模型审核或询问你".into(),
+                        "auto · 自动批准所有工具询问，包括覆盖、删除和对外操作".into(),
                     ];
                     let Some(i) = terminal::choose("授权方式", &labels)? else {
                         return Ok(true);
                     };
-                    ["strict", "review"][i]
+                    APPROVAL_MODES[i]
                 } else {
                     args
                 };
                 ensure!(
-                    matches!(choice, "strict" | "review"),
-                    "请选择 strict 或 review"
+                    APPROVAL_MODES.contains(&choice),
+                    "请选择 strict、review 或 auto"
                 );
                 self.opts.approval = Some(choice.into());
                 output!("授权方式  {choice}");
@@ -594,10 +682,31 @@ impl Chat {
                     &["status", "--short"][..],
                     &["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"][..],
                 ] {
-                    let output = std::process::Command::new("git")
+                    let mut command = tokio::process::Command::new("git");
+                    command
                         .current_dir(&self.root)
-                        .args(arguments)
-                        .output()?;
+                        .args([
+                            "--no-optional-locks",
+                            "--no-pager",
+                            "-c",
+                            "core.fsmonitor=false",
+                        ])
+                        .args(arguments);
+                    let _sandbox = worldbase_exec::sandbox::confine(
+                        &mut command,
+                        &self.root,
+                        worldbase_exec::sandbox::Profile::ReadOnly,
+                    )?;
+                    #[cfg(unix)]
+                    command.process_group(0);
+                    let child = command
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::piped())
+                        .kill_on_drop(true)
+                        .spawn()?;
+                    let _tree = worldbase_exec::sandbox::ProcessTree::new(child.id());
+                    let output = child.wait_with_output().await?;
                     ensure!(
                         output.status.success(),
                         "{}",
@@ -625,12 +734,7 @@ impl Chat {
             return selected.is_ok();
         }
         let model = match &selected {
-            Ok(s) => format!(
-                "{}  ·  {}  ·  {}",
-                s.model,
-                s.provider_id.as_deref().unwrap_or_default(),
-                s.source
-            ),
+            Ok(s) => s.model.clone(),
             Err(e)
                 if std::env::var_os("WORLDBASE_CONFIG").is_some()
                     || profiles::config_path(&self.hub).exists() =>
@@ -639,22 +743,7 @@ impl Chat {
             }
             Err(_) => "尚未配置模型  ·  /provider 添加供应商".to_owned(),
         };
-        let mode = if self.opts.plan {
-            "只读计划"
-        } else if self.opts.approval.as_deref() == Some("review") {
-            "模型审核"
-        } else {
-            "严格授权"
-        };
-        let mut mode = format!(
-            "{}{}",
-            if self.opts.desktop {
-                "桌面已接入  ·  "
-            } else {
-                ""
-            },
-            mode
-        );
+        let mut mode = self.opts.mode_label();
         if !self.opts.images.is_empty() {
             mode = format!("{} 张附图  ·  {}", self.opts.images.len(), mode);
         }
@@ -669,21 +758,39 @@ impl Chat {
             .and_then(|path| self.root.strip_prefix(path).ok())
             .map(|path| Path::new("~").join(path).display().to_string())
             .unwrap_or_else(|| self.root.display().to_string());
-        tui::header(
-            &folder,
-            &model,
-            selected.is_ok(),
-            &mode,
-            &compact(title, 26),
-            self.opts.plan,
-            !self.opts.images.is_empty(),
-        );
+        tui::header(tui::Header {
+            folder,
+            model,
+            mode,
+            provider: selected
+                .as_ref()
+                .ok()
+                .and_then(|s| s.provider_id.clone())
+                .unwrap_or_default(),
+            source: selected
+                .as_ref()
+                .map_or(String::new(), |s| s.source.to_owned()),
+            ready: selected.is_ok(),
+            title: compact(title, 26),
+            plan: self.opts.plan,
+            attached: !self.opts.images.is_empty(),
+            effort: self.opts.effort.clone().unwrap_or_else(|| "自动".into()),
+            skills: self.opts.skills.clone(),
+        });
         selected.is_ok()
     }
 
     async fn handle_line(&mut self, text: &str) -> Result<bool> {
         if tui::active() {
-            tui::user(text);
+            // Opening and cancelling a settings picker should not leave a
+            // phantom user message or displace the welcome screen.
+            let name = text.split_whitespace().next().unwrap_or_default();
+            if !matches!(
+                name,
+                "/skill" | "/provider" | "/effort" | "/model" | "/m" | "/e"
+            ) {
+                tui::user(text);
+            }
         } else {
             output!("{} {}", accent("›"), clean(text));
         }
@@ -720,7 +827,7 @@ impl Chat {
             };
             let choices = context.list();
             if tui::active() && !cancel {
-                hint = "  / 命令    @ 文件    Ctrl+J 换行    Ctrl+D 退出".to_owned();
+                hint.clear();
             }
             let line = match editor.read("› ", &hint, &choices)? {
                 Input::Exit => break,
@@ -767,7 +874,7 @@ impl Chat {
                 if self.opts.plan {
                     "计划模式"
                 } else {
-                    self.opts.approval.as_deref().unwrap_or("strict")
+                    self.opts.auth_mode()
                 }
             );
         }

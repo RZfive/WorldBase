@@ -12,7 +12,7 @@ export function isIssue (record: TeamRecord) {
 
 export function isDecision (record: TeamRecord) {
   return !!record.task?.assignment?.review || !!record.task?.instruction ||
-    !!record.action && !['finished', 'interrupted'].includes(record.action)
+    !!record.action && !['finished', 'interrupted', 'workerProgress', 'reviewPart'].includes(record.action)
 }
 
 export type Segment = { state: string; start: number; end: number; order: number }
@@ -55,7 +55,15 @@ export function timelineLanes (records: TeamRecord[], until: number) {
 /** Keep starts, ends and decisions. Drop repeated token-only snapshots. */
 export function publicEvents (records: TeamRecord[]) {
   const last = new Map<string, string>()
+  const progress = new Map<string, string | undefined>()
   return records.filter(record => {
+    // A periodic heartbeat updates the live clock. Keep only changes
+    // in the timeline so long waits do not bury reviews or retries.
+    const owner = operatorOf(record)
+    if (record.action === 'workerProgress') {
+      if (progress.has(owner) && progress.get(owner) === record.detail) return false
+      progress.set(owner, record.detail)
+    } else progress.delete(owner)
     const task = record.task
     if (!task) return true
     const state = activePhase(task)

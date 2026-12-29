@@ -9,7 +9,7 @@ import { ref, reactive, computed, watch, watchPostEffect, nextTick, onMounted, o
 import { consumeNotificationFocus, sidebarNotificationFocus, type NotificationFocus } from '../layout/sidebar-notification-focus'
 import { messageFilePath, openWorkspaceFileKey } from '../../workspace/workspace-file'
 import { useI18n } from 'vue-i18n'
-import { buildMessageBlocks, getContentExcerpt, getContentParts } from '../message-utils'
+import { buildMessageBlocks, getContentExcerpt, getContentParts, hasRenderableContent, isStreamingAssistant } from '../message-utils'
 import { copyTextToClipboard } from '../export-utils'
 import type { ChatMessage, GalleryImage, FilePreviewState, MessageAnnotation, MessageAnnotationLocator, QuestionAnnotationNavigationEntry, QuestionNavigationEntry } from '../types'
 import MessageRow from './MessageRow.vue'
@@ -216,6 +216,24 @@ const latestAssistantMessageIndex = computed(() => {
     if (props.messages[i].role === 'assistant') return i
   }
   return -1
+})
+
+// The last finished output can precede tools, an error, or a new streaming draft.
+// Use absolute indices so scrolling the virtual window never promotes an older row.
+const latestExport = computed(() => {
+  const latest = latestAssistantMessageIndex.value
+  for (let messageIndex = latest; messageIndex >= 0; messageIndex--) {
+    const msg = props.messages[messageIndex]
+    if (msg.role !== 'assistant' || msg.speakerKind === 'human') continue
+    const blocks = buildMessageBlocks(msg, messageIndex, props.filePreview, latest, props.isLoading)
+    const streaming = isStreamingAssistant(msg, messageIndex, latest, props.isLoading)
+    for (let blockIndex = blocks.length - 1; blockIndex >= 0; blockIndex--) {
+      if (streaming && blockIndex === blocks.length - 1) continue
+      const block = blocks[blockIndex]
+      if (block.kind === 'content' && hasRenderableContent(block.content)) return { messageIndex, blockIndex }
+    }
+  }
+  return null
 })
 
 const questionEntries = computed<QuestionNavigationEntry[]>(() => {
@@ -1013,6 +1031,7 @@ onUnmounted(() => {
             :index="index"
             :is-loading="props.isLoading"
             :latest-assistant-message-index="latestAssistantMessageIndex"
+            :pinned-export-index="latestExport?.messageIndex === index ? latestExport.blockIndex : -1"
             :file-preview="props.filePreview"
             :collapsed-thinking="collapsedThinking"
             :assistant-icon="props.assistantIcon"

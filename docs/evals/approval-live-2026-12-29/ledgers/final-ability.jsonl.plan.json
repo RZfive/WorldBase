@@ -1,0 +1,24 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "f45c406ef71093b25a0cf6b32cb12ad15d9d8483428d1afcb644ee6a618b05aa",
+    "after": "54c4e9389fa145e1743fa4b86287406e5407770f4f22015b8fa71b62a6ecdac7"
+  },
+  "repeat": 1,
+  "tasks": [
+    "reconcile",
+    "correction",
+    "segmented_read",
+    "project_conventions",
+    "tour_handover",
+    "steering",
+    "beyond_preview",
+    "stocktake",
+    "project_patch",
+    "dispatch_changes",
+    "local_ledger"
+  ],
+  "jobs": 2,
+  "paired": true
+}

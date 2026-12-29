@@ -214,6 +214,9 @@ pub struct ToolResultRecord {
     pub content: String,
     #[serde(default)]
     pub is_error: bool,
+    /// Wall time of this call, when measured. Display metadata only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -414,6 +417,11 @@ pub struct ChatRunContext {
     /// Additional selected folders. Relative tool paths still use workspace_root.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_workspace_roots: Vec<String>,
+    /// Separate from writable folders. Only the root task's read-only
+    /// executor can consume these, never a project, child or tool RPC.
+    /// An explicit empty selection still enables Bot folder requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_workspace_roots: Option<Vec<String>>,
     /// Individual local files attached or bound by the desktop host for this
     /// turn. These never become workspace roots or general filesystem grants.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1559,6 +1567,12 @@ pub struct ScheduleEntry {
     pub selected_skill_ids: Vec<String>,
     #[serde(default)]
     pub selected_mcp_server_ids: Vec<String>,
+    /// Explicit per-task folder selection. An empty list grants no file access.
+    #[serde(default)]
+    pub read_only_workspace_roots: Vec<String>,
+    /// Optional user-selected writable folder. The instruction cannot set this grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
     /// 无人值守运行的工具权限模式（标准 / 自动批准）。
     #[serde(default)]
     pub tool_policy: ScheduleToolPolicy,

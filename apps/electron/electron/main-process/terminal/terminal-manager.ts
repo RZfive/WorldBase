@@ -1,3 +1,5 @@
+import { mkdtempSync, realpathSync, rm } from 'node:fs'
+import { minimalEnvironment, sandboxCommand, systemShell, stopProcessTree } from '../../../src/main/system-capabilities/agent-sandbox.js'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -10,8 +12,7 @@ import { buildTerminalSnapshot } from './terminal-ansi.js'
  *
  * 工作区终端 tab 通过 IPC 在这里创建/读写会话；Rust 宿主请求
  * `terminal_automation` 按 `conversationId` 路由到发起会话自己的激活终端，
- * 避免不同会话的 Agent 串进同一个 PTY。同一会话内 AI 与用户共享该会话的
- * 终端 PTY——AI 敲的每条命令用户在终端 tab 里全程可见。
+ * Agent 专用沙箱 PTY 对用户可见。手动创建的终端永远不能成为自动化目标。
  */
 
 const SCROLLBACK_CHAR_LIMIT = 200_000
@@ -70,6 +71,8 @@ export interface TerminalWriteResult {
 }
 
 interface InternalSession {
+  automated: boolean
+  unbind?: () => void
   info: TerminalSessionInfo
   pty: pty.IPty | null
   scrollback: string
@@ -92,6 +95,7 @@ export class TerminalManager {
   private sessions = new Map<string, InternalSession>()
   private activeSessionId: string | null = null
   private conversationActiveSessions = new Map<string, string>()
+  private temporaryRoots = new Map<string, string>()
 
   listSessions (): TerminalSessionInfo[] {
     return [...this.sessions.values()].map(session => ({ ...session.info }))
@@ -113,7 +117,7 @@ export class TerminalManager {
     const id = this.conversationActiveSessions.get(owner)
     if (!id) return null
     const info = this.getSession(id)
-    if (!info || info.exited) return null
+    if (!info || info.exited || !this.sessions.get(id)?.automated) return null
     return info
   }
 
@@ -139,7 +143,7 @@ export class TerminalManager {
       const owner = target.info.conversationId ?? requestedOwner
       if (owner) {
         if (!target.info.conversationId) target.info.conversationId = owner
-        if (!target.info.exited) {
+        if (target.automated && !target.info.exited) {
           this.conversationActiveSessions.set(owner, target.info.id)
         }
       }
@@ -160,29 +164,48 @@ export class TerminalManager {
     if (!owner) {
       throw new Error('conversationId is required to ensure a conversation terminal session')
     }
-    const existing = this.getActiveSessionForConversation(owner)
-    const requestedCwd = options.cwd && path.isAbsolute(options.cwd) ? path.resolve(options.cwd) : undefined
-    if (existing && (!requestedCwd || path.resolve(existing.cwd) === requestedCwd)) {
-      return { session: existing, created: false }
+    if (options.cwd !== undefined && !path.isAbsolute(options.cwd)) throw new Error('Agent terminals require absolute paths.')
+    let requestedCwd = options.cwd ? realpathSync(options.cwd) : this.temporaryRoots.get(owner)
+    if (!requestedCwd) {
+      requestedCwd = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'wb-terminal-')))
+      this.temporaryRoots.set(owner, requestedCwd)
     }
-    if (requestedCwd) {
-      for (const candidate of this.sessions.values()) {
-        if (
-          candidate.info.conversationId === owner &&
-          !candidate.info.exited &&
-          path.resolve(candidate.info.cwd) === requestedCwd
-        ) {
-          this.conversationActiveSessions.set(owner, candidate.info.id)
-          this.syncActiveFlags()
-          return { session: { ...candidate.info }, created: false }
-        }
+    if (realpathSync(requestedCwd) !== requestedCwd) throw new Error('Terminal directory changed.')
+    for (const candidate of this.sessions.values()) {
+      if (candidate.automated && candidate.info.conversationId === owner &&
+        !candidate.info.exited && candidate.info.cwd === requestedCwd) {
+        this.conversationActiveSessions.set(owner, candidate.info.id)
+        this.syncActiveFlags()
+        return { session: { ...candidate.info }, created: false }
       }
     }
-    const session = this.createSession({ ...options, conversationId: owner })
+    const session = this.openSession({ ...options, cwd: requestedCwd, conversationId: owner }, true)
     return { session, created: true }
   }
 
+  /** A previously opened terminal may belong to an earlier workspace.
+   * Bind cancellation only after matching the host-owned conversation root. */
+  bindAutomation (conversationId: string, cwd?: string, signal?: AbortSignal): void {
+    signal?.throwIfAborted()
+    const active = this.getActiveSessionForConversation(conversationId)
+    const expected = cwd ? realpathSync(cwd) : this.temporaryRoots.get(conversationId)
+    if (!active || !expected || active.cwd !== expected || realpathSync(active.cwd) !== expected) {
+      throw new Error('Open an agent terminal in the current workspace first.')
+    }
+    const session = this.sessions.get(active.id)!
+    if (signal) {
+      session.unbind?.()
+      const stop = () => this.kill(active.id)
+      signal.addEventListener('abort', stop, { once: true })
+      session.unbind = () => signal.removeEventListener('abort', stop)
+    }
+  }
+
   createSession (options: TerminalSessionCreateOptions = {}): TerminalSessionInfo {
+    return this.openSession(options, false)
+  }
+
+  private openSession (options: TerminalSessionCreateOptions, automated: boolean): TerminalSessionInfo {
     if (this.sessions.size >= MAX_SESSIONS) {
       // Drop the oldest exited session first; otherwise refuse.
       const exited = [...this.sessions.values()].filter(session => session.info.exited)
@@ -199,13 +222,16 @@ export class TerminalManager {
     const id = randomUUID()
     const conversationId = normalizeConversationId(options.conversationId)
 
-    const ptyProcess = pty.spawn(resolveShell(), [], {
+    const shell = automated
+      ? sandboxCommand(cwd, 'workspace', systemShell(), process.platform === 'win32' ? ['/d'] : ['-i'])
+      : { binary: resolveShell(), args: [] }
+    const ptyProcess = pty.spawn(shell.binary, shell.args, {
       name: 'xterm-256color',
       cwd,
       cols,
       rows,
       env: {
-        ...process.env,
+        ...(automated ? minimalEnvironment() : process.env),
         TERM: 'xterm-256color',
         COLORTERM: 'truecolor',
         // 如实声明画布明暗（15;0=浅字深底，0;15=深字浅底），覆盖从宿主终端
@@ -217,6 +243,7 @@ export class TerminalManager {
     })
 
     const session: InternalSession = {
+      automated,
       info: {
         id,
         cwd,
@@ -232,7 +259,7 @@ export class TerminalManager {
       scrollback: ''
     }
     this.sessions.set(id, session)
-    if (conversationId) {
+    if (automated && conversationId) {
       this.conversationActiveSessions.set(conversationId, id)
       this.syncActiveFlags()
     }
@@ -242,6 +269,7 @@ export class TerminalManager {
       broadcastToAppWindows(`terminal:data:${id}`, { sessionId: id, data })
     })
     ptyProcess.onExit(({ exitCode }) => {
+      session.unbind?.()
       session.info.exited = true
       session.info.exitCode = exitCode
       session.pty = null
@@ -291,6 +319,13 @@ export class TerminalManager {
       }
     }
     this.conversationActiveSessions.delete(owner)
+    this.releaseTemporaryRoot(owner)
+  }
+
+  private releaseTemporaryRoot (owner: string): void {
+    const directory = this.temporaryRoots.get(owner)
+    this.temporaryRoots.delete(owner)
+    if (directory) rm(directory, { recursive: true, force: true }, () => {})
   }
 
   snapshot (id: string, request: TerminalSnapshotRequest = {}): TerminalSnapshot {
@@ -311,20 +346,6 @@ export class TerminalManager {
   async writeTerminalForConversation (conversationId: string, request: TerminalWriteRequest): Promise<TerminalWriteResult> {
     const active = this.getActiveSessionForConversation(conversationId)
     if (!active) throw new Error(NO_CONVERSATION_TERMINAL_ERROR)
-    return await this.writeSession(active.id, request)
-  }
-
-  /** Legacy global entry point: reads the UI-active session (cwd + cleaned output tail). */
-  readActiveTerminal (request: TerminalSnapshotRequest = {}): TerminalSnapshot {
-    const active = this.getActiveSession()
-    if (!active) throw new Error('No active terminal session')
-    return this.snapshot(active.id, request)
-  }
-
-  /** Legacy global entry point: writes to the UI-active session and optionally waits for output. */
-  async writeActiveTerminal (request: TerminalWriteRequest): Promise<TerminalWriteResult> {
-    const active = this.getActiveSession()
-    if (!active) throw new Error('No active terminal session')
     return await this.writeSession(active.id, request)
   }
 
@@ -357,12 +378,13 @@ export class TerminalManager {
     for (const id of [...this.sessions.keys()]) {
       this.disposeSession(id, true)
     }
+    for (const owner of this.temporaryRoots.keys()) this.releaseTemporaryRoot(owner)
   }
 
   private syncActiveFlags (): void {
     for (const session of this.sessions.values()) {
       const owner = session.info.conversationId
-      session.info.active = owner
+      session.info.active = session.automated && owner
         ? this.conversationActiveSessions.get(owner) === session.info.id
         : this.activeSessionId === session.info.id
     }
@@ -371,7 +393,7 @@ export class TerminalManager {
   private promoteNextConversationSession (owner: string): void {
     let latest: InternalSession | null = null
     for (const candidate of this.sessions.values()) {
-      if (candidate.info.conversationId === owner && !candidate.info.exited) {
+      if (candidate.automated && candidate.info.conversationId === owner && !candidate.info.exited) {
         if (!latest || candidate.info.createdAt >= latest.info.createdAt) {
           latest = candidate
         }
@@ -387,8 +409,12 @@ export class TerminalManager {
   private disposeSession (id: string, broadcast: boolean): void {
     const session = this.sessions.get(id)
     if (!session) return
+    session.unbind?.()
     try {
-      session.pty?.kill()
+      const terminal = session.pty
+      if (terminal && session.automated) {
+        stopProcessTree({ pid: terminal.pid, kill: () => { terminal.kill(); return true } })
+      } else terminal?.kill()
     } catch {
       // Already dead.
     }

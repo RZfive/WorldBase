@@ -32,11 +32,11 @@ mod edit_match;
 mod electron_contract;
 mod folder_workspace;
 pub mod fs_tools;
-mod line_patch;
 pub mod group_tools;
 pub mod host_bridge;
 pub mod host_tools;
 pub mod lightapp_tool;
+mod line_patch;
 pub mod mcp_tools;
 mod media_tools;
 pub mod memory_tools;
@@ -243,6 +243,11 @@ impl ToolServices {
             .canonicalize()
             .unwrap_or_else(|_| self.workspace.clone());
         let resolved = folder_workspace::resolve_existing_ancestor(path)?;
+        anyhow::ensure!(
+            !worldbase_exec::sandbox::sensitive_path(path)
+                && !worldbase_exec::sandbox::sensitive_path(&resolved),
+            "protected workspace path"
+        );
         anyhow::ensure!(resolved.starts_with(&root), "path escapes workspace");
         Ok(())
     }

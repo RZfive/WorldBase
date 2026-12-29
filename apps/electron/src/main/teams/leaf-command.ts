@@ -4,7 +4,8 @@ import type { LocalAgentKind } from '../../shared/local-agent-types.js'
 /** Separate invocation from interactive rooms. All materials travel over
  * stdin, never argv. The CLI is a text worker in an empty private cwd.
  * Never retry unsupported flags with the less restricted room command. */
-export function leafCommand (kind: LocalAgentKind, prompt: string, sessionId?: string, modelId?: string) {
+export function leafCommand (kind: LocalAgentKind, prompt: string, sessionId?: string, modelId?: string,
+  reviewStage?: 'receipt' | 'report') {
   if (sessionId && !/^[a-zA-Z0-9][\w.-]{0,191}$/.test(sessionId)) throw new Error('Invalid session binding.')
   const model = modelId ? ['--model=' + modelId] : []
   if (kind === 'codex') {
@@ -26,11 +27,16 @@ export function leafCommand (kind: LocalAgentKind, prompt: string, sessionId?: s
     }
   }
   if (kind === 'claude') {
+    // Long GLM 5.4 reviews on the Claude gateway can spend the whole 32k
+    // response on reasoning. Scope the effort hint to these multipart turns.
+    const effort = reviewStage && /^(?:zhipu\/)?glm-5\.4(?:\[1m\])?$/i.test(modelId ?? '')
+      ? ['--effort', reviewStage === 'receipt' ? 'low' : 'medium'] : []
     return {
       args: [
-        '-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--permission-prompts', 'none',
+        '-p', '--input-format', 'text', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+        '--safe-mode', '--permission-prompts', 'none',
         '--permission-mode', 'dontAsk', '--tools', '', '--strict-mcp-config', '--disable-slash-commands',
-        ...model, ...(sessionId ? ['--resume', sessionId] : [])
+        ...model, ...effort, ...(sessionId ? ['--resume', sessionId] : [])
       ],
       stdin: prompt
     }
@@ -94,11 +100,18 @@ export function invalidLeafEvent (kind: LocalAgentKind, line: string): boolean {
       return !['agent_message', 'reasoning', 'error'].includes(type)
     }
     if (kind === 'claude') {
-      const content = event.message?.content
-      return (Array.isArray(content) && content.some(block =>
-        !['text', 'thinking', 'redacted_thinking'].includes(block?.type))) ||
-        !!event.event?.content_block?.type?.includes('tool') ||
-        event.type === 'system' && event.subtype === 'init' && !!event.tools?.length
+      // A tool request can arrive before its completed assistant message.
+      // Reject its arguments even if we never saw the start of the block.
+      const partial = event.event
+      const allowed = ['text', 'thinking', 'redacted_thinking']
+      if (event.type.includes('tool') || partial?.delta?.stop_reason === 'tool_use') return true
+      if (event.type === 'system' && event.subtype === 'init' && event.tools?.length) return true
+      if ((partial?.type === 'content_block_start' || partial?.content_block != null) &&
+        !allowed.includes(partial?.content_block?.type)) return true
+      if (partial?.type === 'content_block_delta' &&
+        !['text_delta', 'thinking_delta', 'signature_delta', 'citations_delta'].includes(partial.delta?.type)) return true
+      return [event.message?.content, partial?.message?.content].some(content =>
+        Array.isArray(content) && content.some(block => !allowed.includes(block?.type)))
     }
     return event.type.includes('tool') || event.part?.type === 'tool' || event.part?.tool != null
   } catch {

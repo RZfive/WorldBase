@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref, watchPostEffect } from 'vue'
+import { computed, ref, watchPostEffect } from 'vue'
 import { revealNotificationTarget, sidebarNotificationFocus } from './sidebar-notification-focus'
 import AskUserPanel, { type AskUserPanelRequest } from './AskUserPanel.vue'
 import PinnedTodoPanel from './PinnedTodoPanel.vue'
 import AuthPermissionPanel from './AuthPermissionPanel.vue'
 import SudoPasswordPanel from './SudoPasswordPanel.vue'
 import { createAttentionAccordion, type AttentionPanelId } from '../panel/attention-accordion'
+import { requiresAuthDecision } from '../panel/authorization-state'
 import type { AskUserAnswerPayload, AuthRequestPayload, SudoPasswordRequestPayload, TodoItem } from '../panel/types'
 
 const props = defineProps<{
@@ -25,6 +26,8 @@ const emit = defineEmits<{
   cancel: [requestId: string]
 }>()
 
+const reviewId = computed(() => props.authRequest && !requiresAuthDecision(props.authRequest)
+  ? props.authRequest.requestId : undefined)
 const { expandedPanel, togglePanel } = createAttentionAccordion(() => {
   const ids: AttentionPanelId[] = []
   if (props.authRequest) ids.push('auth')
@@ -33,9 +36,9 @@ const { expandedPanel, togglePanel } = createAttentionAccordion(() => {
   if (props.items.length) ids.push('todo')
   return ids
 }, () => JSON.stringify([
-  props.authRequest?.requestId, props.authRequest?.reviewStatus, props.sudoRequest?.requestId,
+  reviewId.value ? null : props.authRequest?.requestId, props.sudoRequest?.requestId,
   props.requests.map(request => request.requestId), Boolean(props.items.length)
-]))
+]), () => reviewId.value)
 
 const attention = ref<HTMLElement>()
 watchPostEffect(cleanup => {
@@ -44,7 +47,7 @@ watchPostEffect(cleanup => {
   const request = target.panel === 'auth' ? props.authRequest
     : target.panel === 'sudo' ? props.sudoRequest : props.requests.find(q => q.requestId === target.id)
   if (!request || request.requestId !== target.id || request.conversationId !== target.conversationId) return
-  if (target.panel === 'auth' && props.authRequest?.reviewStatus === 'reviewing') return
+  if (target.panel === 'auth' && reviewId.value) return
   cleanup(revealNotificationTarget(target, attention.value, () => {
     if (expandedPanel.value !== target.panel) togglePanel(target.panel)
   }))

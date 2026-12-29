@@ -110,12 +110,12 @@ const detailsOpen = ref(false)
 const workspaceOpen = ref(false)
 const teamRequest = ref<{ root: string; page: TeamTab; batchAnchor: string }>()
 const detailsVisible = computed(() => !teamRequest.value && !workspaceOpen.value && (compact.value ? detailsOpen.value : !detailsOpen.value))
+const teamRunning = computed(() => (props.teamSummary?.running ?? 0) + (props.teamSummary?.quiet ?? 0))
 const teamLabel = computed(() => {
   const current = props.teamSummary
   if (!current || current.status !== 'live') return t('team.teamName')
   if (current.attention) return t('team.attention', { n: current.attention })
-  if (current.running) return t('team.inProgress', { n: current.running })
-  if (current.quiet) return t('team.quietCount', { n: current.quiet })
+  if (teamRunning.value) return t('team.inProgress', { n: teamRunning.value })
   return current.queued ? t('team.queued', { n: current.queued }) : t('team.teamName')
 })
 function showTeam (root = props.teamRun?.rootId ?? '', page: TeamTab = 'roster') {
@@ -979,9 +979,9 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
             <UiButton type="button" variant="ghost" size="sm" :title="teamRun.label" data-bot-roster @click="showTeam()">
               <Network />{{ t('team.roster') }}
               <span v-if="teamSummary?.members">{{ t('team.boardMembers', { n: teamSummary.members }) }}</span>
-              <span v-if="teamSummary?.running">{{ t('team.inProgress', { n: teamSummary.running }) }}</span>
-              <span v-if="teamSummary?.queued">{{ t('team.queued', { n: teamSummary.queued }) }}</span>
+              <span v-if="teamRunning">{{ t('team.inProgress', { n: teamRunning }) }}</span>
               <span v-if="teamSummary?.quiet">{{ t('team.quietCount', { n: teamSummary.quiet }) }}</span>
+              <span v-if="teamSummary?.queued">{{ t('team.queued', { n: teamSummary.queued }) }}</span>
               <span v-if="teamSummary?.attention" class="attention">{{ t('team.attention', { n: teamSummary.attention }) }}</span>
               <span v-else-if="teamRun.status !== 'live'">{{ t('team.' + teamRun.status) }}</span>
             </UiButton>

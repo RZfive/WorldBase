@@ -8,6 +8,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
+use worldbase_exec::sandbox::sensitive_path;
 
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_LINE_CHARS: usize = 500;
@@ -24,9 +25,22 @@ fn walk_builder(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(false)
+        .follow_links(false)
+        .filter_entry(|entry| !entry.path_is_symlink() && !sensitive_path(entry.path()))
         .require_git(false)
         .threads(walk_threads());
     builder
+}
+
+// A walker may follow a starting symlink even when follow_links is false.
+// Roots can be a single file, and callers may use an alias to a secret.
+fn validate_search_root(root: &Path) -> Result<()> {
+    let resolved = root.canonicalize()?;
+    anyhow::ensure!(
+        !root.is_symlink() && !sensitive_path(root) && !sensitive_path(&resolved),
+        "protected or linked search root"
+    );
+    Ok(())
 }
 
 /// glob 模式匹配文件列表（递归，尊重 gitignore）。
@@ -35,6 +49,7 @@ pub fn glob(root: &Path, pattern: &str, limit: usize) -> Result<Vec<PathBuf>> {
     if limit == 0 {
         return Ok(Vec::new());
     }
+    validate_search_root(root)?;
     let mut out = Vec::new();
 
     let (tx, rx) = mpsc::sync_channel(4);
@@ -368,6 +383,7 @@ pub fn grep_with_source_observer(
     options: GrepOptions,
     mut observer: Option<&mut SourceObserver<'_>>,
 ) -> Result<GrepSummary> {
+    validate_search_root(root)?;
     let capture = observer.is_some() && options.output_mode == GrepOutputMode::Content;
     let max_results = options.max_results.max(1);
     let context_lines = options.context_lines.min(5);
@@ -1313,6 +1329,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(summary.files, vec!["a.txt"]);
+    }
+
+    #[test]
+    fn grep_and_glob_exclude_protected_files_even_as_explicit_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            ".env.local",
+            ".ssh/config",
+            ".git/config",
+            "src/client.PEM",
+            "credentials.json",
+        ] {
+            let file = dir.path().join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "marker").unwrap();
+            assert!(glob(&file, "**/*", 10).is_err());
+            assert!(grep(&file, "marker", true, 10).is_err());
+        }
+        std::fs::write(dir.path().join("allowed.txt"), "marker").unwrap();
+        #[cfg(unix)]
+        {
+            let alias = dir.path().join("public.txt");
+            std::os::unix::fs::symlink(dir.path().join(".env.local"), &alias).unwrap();
+            assert!(grep(&alias, "marker", true, 10).is_err());
+        }
+        assert_eq!(
+            glob(dir.path(), "**/*", 10).unwrap(),
+            [dir.path().join("allowed.txt")]
+        );
+        assert_eq!(grep(dir.path(), "marker", true, 10).unwrap().len(), 1);
     }
 
     #[cfg(unix)]

@@ -1,6 +1,6 @@
 //! Keep the wizard's draft separate from both the conversation and disk.
 //! The shared profiles layer owns credential input, validation and writes.
-use super::{model_label, Chat};
+use super::{model_label, selection, Chat};
 use crate::{
     profiles,
     terminal::{self, clean, Editor, Input},
@@ -40,7 +40,8 @@ fn select(chat: &mut Chat, provider: Option<String>, model: Option<String>) {
 }
 
 fn use_default(chat: &mut Chat) -> Result<()> {
-    let rows = profiles::choices(&chat.hub)?;
+    let providers = profiles::choices(&chat.hub)?;
+    let rows = models(&providers);
     if rows.is_empty() {
         line("尚无可用的对话模型。可用 /provider add 添加，或用 /provider init 创建配置模板。");
         return Ok(());
@@ -51,12 +52,15 @@ fn use_default(chat: &mut Chat) -> Result<()> {
         .collect();
     items.push("自动选择  ·  跟随配置文件或桌面端".into());
     local_path(chat);
-    let Some(index) = terminal::choose("设为终端默认模型", &items)? else {
+    let Some(index) = terminal::Picker::new("设为终端默认模型", &items)
+        .current(Some(0))
+        .pick()?
+    else {
         return Ok(());
     };
     if let Some((id, model)) = rows.get(index) {
         profiles::set_default(&chat.hub, id, Some(model))?;
-        select(chat, Some(id.clone()), Some(model.clone()));
+        select(chat, Some(id.to_string()), Some(model.to_string()));
     } else {
         profiles::set_default(&chat.hub, "auto", None)?;
         select(chat, None, None);
@@ -240,30 +244,113 @@ pub(super) fn add(chat: &mut Chat) -> Result<()> {
     }
 }
 
-pub(super) async fn configure(chat: &mut Chat, args: &str) -> Result<()> {
+fn models(providers: &[profiles::ProviderChoice]) -> Vec<(&str, &str)> {
+    providers
+        .iter()
+        .flat_map(|p| p.models.iter().map(|m| (p.id.as_str(), m.as_str())))
+        .collect()
+}
+
+/// Stage both choices before changing the route. Esc in either list leaves
+/// the conversation, Agent binding and on-disk defaults untouched.
+pub(super) fn pick_model(
+    chat: &mut Chat,
+    providers: &[profiles::ProviderChoice],
+    all: bool,
+) -> Result<()> {
+    let rows = models(providers);
+    if rows.is_empty() {
+        if crate::tui::active() {
+            return add(chat);
+        }
+        line(&profiles::list(&chat.hub)?);
+        line("终端配置  /model add my-api --model 模型名 [--base-url 服务地址]");
+        return Ok(());
+    }
+    let mut labels = rows
+        .iter()
+        .map(|(id, model)| format!("{model}  ·  {id}"))
+        .collect::<Vec<_>>();
+    if all {
+        labels.push("auto  ·  跟随 Agent 或默认配置".into());
+    }
+    let current = selection(&chat.hub, &chat.opts).ok();
+    let index = rows.iter().position(|&(id, model)| {
+        current
+            .as_ref()
+            .is_some_and(|s| s.provider_id.as_deref() == Some(id) && s.model == model)
+    });
+    let title = if all {
+        "切换模型".into()
+    } else {
+        format!("切换模型  /  {}", providers[0].id)
+    };
+    if let Some(i) = terminal::Picker::new(&title, &labels)
+        .clickable()
+        .current(index)
+        .hint("仅切换当前对话，输入模型名或供应商筛选")
+        .pick()?
+    {
+        if let Some(&(id, model)) = rows.get(i) {
+            chat.set_model(Some(id.into()), Some(model.into()))?;
+        } else {
+            chat.set_model(None, None)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn configure(chat: &mut Chat, args: &str) -> Result<()> {
     ensure!(
         terminal::is_tty(),
         "请在交互终端中使用 /provider，脚本可用 worldbase models --help"
     );
     let action = match args.trim() {
         "" => {
-            current(chat);
-            line("无需登录 WorldBase 即可配置模型。");
-            match choose(
-                "模型供应商",
-                &[
-                    "添加供应商并设为默认",
+            let providers = profiles::choices(&chat.hub)?;
+            let current = selection(&chat.hub, &chat.opts)
+                .ok()
+                .and_then(|s| s.provider_id);
+            let index = providers
+                .iter()
+                .position(|p| Some(&p.id) == current.as_ref());
+            let mut labels: Vec<_> = providers
+                .iter()
+                .map(|p| {
+                    let label = if p.name.is_empty() || p.name == p.id {
+                        p.id.clone()
+                    } else {
+                        format!("{} ({})", p.name, p.id)
+                    };
+                    format!("{label}  ·  {} 个模型   {}  →", p.models.len(), p.source)
+                })
+                .collect();
+            labels.extend(
+                [
+                    "＋ 添加供应商并设为默认",
                     "选择默认供应商和模型",
                     "查看模型和配置来源",
                     "查看外部配置路径或创建模板",
-                ],
-            )? {
-                Some(0) => "add",
-                Some(1) => "use",
-                Some(2) => "list",
-                Some(3) => "init",
-                _ => return Ok(()),
+                ]
+                .map(str::to_owned),
+            );
+            let hint = if providers.is_empty() {
+                "无需登录，可添加 API 或本地模型"
+            } else {
+                "选择供应商后再选择模型，仅用于当前对话"
+            };
+            let Some(i) = terminal::Picker::new("模型供应商", &labels)
+                .clickable()
+                .current(index)
+                .hint(hint)
+                .pick()?
+            else {
+                return Ok(());
+            };
+            if let Some(p) = providers.get(i) {
+                return pick_model(chat, std::slice::from_ref(p), false);
             }
+            ["add", "use", "list", "init"][i - providers.len()]
         }
         action => action,
     };

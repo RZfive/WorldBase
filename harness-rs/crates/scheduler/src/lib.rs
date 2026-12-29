@@ -96,6 +96,8 @@ impl Scheduler {
             schedule: None,
             selected_skill_ids: Vec::new(),
             selected_mcp_server_ids: Vec::new(),
+            read_only_workspace_roots: Vec::new(),
+            workspace_root: None,
             tool_policy: ScheduleToolPolicy::default(),
             retry_policy: ScheduledTaskRetryPolicy::default(),
             retry_scheduled_at: None,
@@ -161,6 +163,8 @@ impl Scheduler {
             schedule: Some(request.schedule),
             selected_skill_ids: request.selected_skill_ids,
             selected_mcp_server_ids: request.selected_mcp_server_ids,
+            read_only_workspace_roots: Vec::new(),
+            workspace_root: None,
             tool_policy: request.tool_policy,
             retry_policy: request.retry_policy,
             retry_scheduled_at: None,
@@ -378,8 +382,9 @@ impl Scheduler {
                     error = %error,
                     "scheduled task failed; retry scheduled"
                 );
-                self.store.update_schedule(&entry)?;
-                return Ok(());
+                return self
+                    .store
+                    .record_schedule_attempt(&entry, entry.next_run_at.as_deref());
             }
             tracing::warn!(schedule = %entry.name, error = %error, "scheduled task finished without success");
             entry.last_status = "failed".into();
@@ -393,16 +398,16 @@ impl Scheduler {
             .and_then(parse_datetime)
             .unwrap_or(completed_at);
         entry.last_run_at = Some(completed_at.to_rfc3339());
-        entry.next_run_at =
-            following_run(&entry, occurrence, completed_at)?.map(|time| time.to_rfc3339());
+        let next = following_run(&entry, occurrence, completed_at)?.map(|time| time.to_rfc3339());
+        let deadline = std::mem::replace(&mut entry.next_run_at, next);
         entry.retry_scheduled_at = None;
         entry.retry_attempt = 0;
         if entry.next_run_at.is_none() && is_finite_schedule(&entry) {
             entry.enabled = false;
         }
         entry.updated_at = completed_at.to_rfc3339();
-        self.store.update_schedule(&entry)?;
-        Ok(())
+        self.store
+            .record_schedule_attempt(&entry, deadline.as_deref())
     }
 }
 
@@ -720,6 +725,8 @@ pub fn electron_task_value(entry: &ScheduleEntry) -> Value {
         "modelId": entry.model_id,
         "selectedSkillIds": entry.selected_skill_ids,
         "selectedMcpServerIds": entry.selected_mcp_server_ids,
+        "readOnlyWorkspaceRoots": entry.read_only_workspace_roots,
+        "workspaceRoot": entry.workspace_root,
         "toolPolicy": entry.tool_policy,
         "retryPolicy": entry.retry_policy,
         "createdAt": entry.created_at,
@@ -829,6 +836,86 @@ mod tests {
             Some("autoApprove")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn late_results_and_retries_never_restore_revoked_folder_access() {
+        let dir = std::env::temp_dir().join(format!("ws-sched-revoke-{}", uuid::Uuid::new_v4()));
+        let scheduler = Scheduler::new(Arc::new(Store::open(&dir.join("db.sqlite")).unwrap()));
+        let mut entry = scheduler
+            .create_task(structured_request(
+                ScheduledTaskSchedule::Daily {
+                    time_of_day: "09:00".into(),
+                },
+                true,
+            ))
+            .unwrap();
+        assert!(entry.read_only_workspace_roots.is_empty());
+        assert!(entry.workspace_root.is_none());
+        entry.workspace_root = Some(dir.join("artifacts").display().to_string());
+        entry
+            .read_only_workspace_roots
+            .push(dir.join("sources").display().to_string());
+        entry.tool_policy = ScheduleToolPolicy::AutoApprove;
+        let active = scheduler.update(entry).unwrap();
+        let mut edited = active.clone();
+        edited.read_only_workspace_roots.clear();
+        edited.workspace_root = None;
+        edited.tool_policy = ScheduleToolPolicy::Standard;
+        edited.enabled = false;
+        scheduler.update(edited).unwrap();
+
+        for (outcome, status) in [
+            (Err(anyhow::anyhow!("retry")), "retrying"),
+            (Ok(()), "completed"),
+        ] {
+            scheduler
+                .finish_attempt(active.clone(), outcome, Utc::now())
+                .unwrap();
+            let updated = scheduler.list().unwrap().remove(0);
+            assert_eq!(updated.last_status, status);
+            assert!(updated.read_only_workspace_roots.is_empty());
+            assert!(updated.workspace_root.is_none());
+            assert_eq!(updated.tool_policy, ScheduleToolPolicy::Standard);
+            assert!(!updated.enabled);
+        }
+        drop(scheduler);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn imported_task_with_original_creation_time_can_retry_and_advance() {
+        let dir = std::env::temp_dir().join(format!("ws-sched-import-{}", uuid::Uuid::new_v4()));
+        let scheduler = Scheduler::new(Arc::new(Store::open(&dir.join("db.sqlite")).unwrap()));
+        let mut entry = scheduler
+            .create_task(structured_request(
+                ScheduledTaskSchedule::Daily {
+                    time_of_day: "09:00".into(),
+                },
+                true,
+            ))
+            .unwrap();
+        // Imported metadata may predate the actual row in SQLite.
+        entry.created_at = "2021-01-01T00:00:00Z".into();
+        entry.next_run_at = Some("2021-01-02T09:00:00Z".into());
+        scheduler.update(entry).unwrap();
+        let imported = scheduler.list().unwrap().remove(0);
+        let old_deadline = imported.next_run_at.clone();
+        scheduler
+            .finish_attempt(imported, Err(anyhow::anyhow!("retry")), Utc::now())
+            .unwrap();
+        let retry = scheduler.list().unwrap().remove(0);
+        assert_eq!(retry.retry_attempt, 1);
+        assert!(retry.retry_scheduled_at.is_some());
+        scheduler.finish_attempt(retry, Ok(()), Utc::now()).unwrap();
+        let finished = scheduler.list().unwrap().remove(0);
+        assert_eq!(finished.created_at, "2021-01-01T00:00:00Z");
+        assert_eq!(finished.last_status, "completed");
+        assert!(finished.retry_scheduled_at.is_none());
+        assert!(finished.next_run_at.is_some());
+        assert_ne!(finished.next_run_at, old_deadline);
+        drop(scheduler);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -956,6 +1043,8 @@ mod tests {
                 schedule: None,
                 selected_skill_ids: Vec::new(),
                 selected_mcp_server_ids: Vec::new(),
+                read_only_workspace_roots: Vec::new(),
+                workspace_root: None,
                 tool_policy: ScheduleToolPolicy::default(),
                 retry_policy: ScheduledTaskRetryPolicy::default(),
                 retry_scheduled_at: None,

@@ -1,63 +1,6 @@
-use anyhow::{ensure, Context, Result};
 use regex::Regex;
 use serde_json::{json, Value};
-use std::{path::Path, sync::LazyLock};
-use tokio::process::Command;
-
-// Pass the approved command as data, never as PowerShell source or a script
-// on disk. Only cmd.exe interprets it, with AutoRun disabled. ShellExecute
-// owns consent and credentials. Its separate window cannot inherit our pipes.
-const LAUNCHER: &str = r#"
-$ErrorActionPreference = 'Stop'
-try {
-    $info = [System.Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = [Environment]::SystemDirectory + '\cmd.exe'
-    $info.UseShellExecute = $true
-    $info.Verb = 'runas'
-    $info.WorkingDirectory = [Environment]::CurrentDirectory
-    $info.Arguments = '/d /s /c ' + [char]34 + $env:WORLDBASE_ADMIN_COMMAND + [char]34
-    $env:WORLDBASE_ADMIN_COMMAND = $null
-    $child = [System.Diagnostics.Process]::Start($info)
-    $child.WaitForExit()
-    exit $child.ExitCode
-} catch {
-    $cause = $_.Exception.GetBaseException()
-    if ($cause.NativeErrorCode -eq 1223) { exit 1223 }
-    [Console]::Error.WriteLine($cause.Message)
-    exit 1
-}
-"#;
-
-fn launcher(command: &str, system_root: &Path) -> Result<Command> {
-    ensure!(
-        system_root.is_absolute(),
-        "Missing Windows system directory"
-    );
-    // Reserve room for the cmd.exe path, flags and enclosing quotes.
-    ensure!(
-        command.encode_utf16().count() <= 8100 && !command.contains(['\0', '\r', '\n']),
-        "Use a single Windows administrator command of at most 8100 characters"
-    );
-    let mut process =
-        Command::new(system_root.join("System32/WindowsPowerShell/v1.0/powershell.exe"));
-    process
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            LAUNCHER,
-        ])
-        .env("WORLDBASE_ADMIN_COMMAND", command);
-    Ok(process)
-}
-
-pub(super) fn command(command: &str) -> Result<Command> {
-    ensure!(cfg!(windows), "run_as_admin requires Windows");
-    let system_root =
-        std::env::var_os("SystemRoot").context("Windows SystemRoot is unavailable")?;
-    launcher(command, Path::new(&system_root))
-}
+use std::sync::LazyLock;
 
 /// Only classify failed, finished commands. An installation failure (1603)
 /// or ordinary file access denial alone does not establish a need for UAC.
@@ -94,31 +37,15 @@ pub(super) fn annotate_failure(record: &mut Value, requested: bool) {
     });
     if code == Some(740) || has_output(&REQUIRED) {
         record["reason"] = json!("windows_elevation_required");
-        record["message"] = json!("Windows requires administrator privileges. Request user approval with run_shell_command(run_as_admin=true) for just the failed operation. Do not repeat unelevated, bypass UAC, or replay a batch.");
+        record["message"] = json!("Windows requires administrator privileges. Ask the user to perform the specific privileged operation separately. Do not repeat unelevated, bypass UAC, or replay a batch.");
     } else if code == Some(1603) && msi {
-        record["message"] = json!("MSI 1603 is a general installation failure. Check the installer log before retrying. If it reports error 1730, request user approval with run_as_admin=true for the affected operation.");
+        record["message"] = json!("MSI 1603 is a general installation failure. Check the installer log before retrying. If it reports error 1730, stop and report the specific operation to the user.");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn launcher_keeps_unicode_and_metacharacters_out_of_the_script() {
-        let root = tempfile::tempdir().unwrap();
-        let text = r#""C:\程序\例子.exe" "a & b" '$(foo)'"#;
-        let launcher = launcher(text, root.path()).unwrap();
-        let command = launcher.as_std();
-        assert!(Path::new(command.get_program()).is_absolute());
-        assert_eq!(command.get_args().last().unwrap(), LAUNCHER);
-        assert!(command
-            .get_args()
-            .all(|arg| !arg.to_string_lossy().contains(text)));
-        assert!(command
-            .get_envs()
-            .any(|(key, value)| key == "WORLDBASE_ADMIN_COMMAND" && value.unwrap() == text));
-    }
 
     #[test]
     fn detects_specific_failures_without_promoting_generic_errors_or_cancellation() {

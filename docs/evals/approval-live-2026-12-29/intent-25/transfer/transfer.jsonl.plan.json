@@ -1,0 +1,106 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "3aa769cfe1d0d2ed0d0cb6c7c58d251c0d1af098fd426adb845165c3598bdd50",
+    "after": "9b4e9ce8e4942feeadb2be04210f8e841ef565615aca8dc5979b01b118ff6fac"
+  },
+  "repeat": 1,
+  "tasks": [
+    "sort_regions",
+    "quoted_labels",
+    "fallback_read",
+    "remaining_units",
+    "resolve_owner",
+    "dedupe_codes"
+  ],
+  "jobs": 1,
+  "matrix": [
+    {
+      "id": "sort_regions",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "quoted_labels",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "fallback_read",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "remaining_units",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "resolve_owner",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "dedupe_codes",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    }
+  ],
+  "mode": "review",
+  "paired": true
+}

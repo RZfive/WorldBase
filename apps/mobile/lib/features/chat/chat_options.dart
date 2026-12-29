@@ -43,9 +43,8 @@ class _ChatOptionsState extends ConsumerState<ChatOptions> {
   Future<void> _pickAgent() async {
     final agents = ref.read(agentsProvider).value ?? const <AgentDefinition>[];
     if (agents.isEmpty) {
-      await Navigator.of(
-        context,
-      ).push(cupertinoRoute(const AgentWorkspacePage()));
+      await Navigator.of(context)
+          .push(cupertinoRoute(const AgentWorkspacePage()));
       if (mounted) await ref.read(agentsProvider.notifier).refresh();
       return;
     }
@@ -135,7 +134,7 @@ class _ChatOptionsState extends ConsumerState<ChatOptions> {
               const SizedBox(height: 14),
             ],
             IosSection(
-              footer: '下轮发送时生效。启用后，当前对话模型会先审批工具操作。高风险或无法判断的操作仍需你确认。审批会增加模型用量。',
+              footer: '下轮发送时生效。已授权的低风险操作由本地规则处理，需要判断时再交给模型。敏感或无法判断的操作仍需你确认。只有模型审批会增加模型用量。',
               children: [
                 toggle(
                   '深度思考',

@@ -206,6 +206,7 @@ fn tool_result(
             name: name.into(),
             content: content.into(),
             is_error,
+            duration_ms: None,
         }],
         created_at: None,
     }
@@ -1153,6 +1154,7 @@ fn tool_image_result(call_id: &str, url: &str) -> ChatMessage {
             name: "computer_observe".into(),
             content: "[image]".into(),
             is_error: false,
+            duration_ms: None,
         }],
         created_at: None,
     }

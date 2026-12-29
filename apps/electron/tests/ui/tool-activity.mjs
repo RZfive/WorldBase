@@ -37,7 +37,9 @@ async function verifyToolTrace ({ call, evaluate, waitFor, clickElement, capture
     } },
     tool('error', 'call_project_api', {
       status: 'failed', summary: 'GET · /reports', progress: [{ stage: 'error', detail: 'HTTP 503 Service unavailable' }]
-    })
+    }),
+    caption('result', '已核对季度营收明细。报表接口暂时不可用，第四季度的合计还需复核。'),
+    { id: 'incomplete', kind: 'error', message: '任务未完成。请查看已交付的内容和仍需核验的部分。' }
   ]
   await evaluate('window.__businessTest.toolTrace(' + JSON.stringify(blocks) + ')')
   const root = "document.querySelector('[data-message-id=trace-activity]')"
@@ -48,10 +50,47 @@ async function verifyToolTrace ({ call, evaluate, waitFor, clickElement, capture
   assert.match(await evaluate(row(single) + '.innerText'), /3 个匹配/)
   assert.match(await evaluate(row(group) + '.innerText'), /GET · \/reports.*HTTP 503/)
   assert.equal(await evaluate(root + ".querySelectorAll('.execution-body').length"), 0)
-  const size = width => call('Emulation.setDeviceMetricsOverride', { width, height: 860, deviceScaleFactor: 1, mobile: false })
-  await size(840)
+  const size = (width, height = 860) => call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+  await size(840, 480)
   await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+  const bars = root + ".querySelectorAll('.message-export-bar')"
+  const barStates = `Array.from(${bars}, el => {
+    const style = getComputedStyle(el)
+    if (style.pointerEvents === 'none') return style.opacity === '0' ? 'hidden' : 'fading'
+    return style.opacity > 0 ? 'visible' : 'fading'
+  }).join(' ')`
+  await waitFor(`${barStates} === 'hidden hidden visible'`)
+  assert.deepEqual(await evaluate(`Array.from(${bars}, el => el.querySelectorAll('button').length)`), [3, 3, 3])
+  const alert = root + ".querySelector('[role=alert]')"
+  assert.match(await evaluate(alert + '.textContent'), /执行出错.*任务未完成/)
+  const top = await evaluate(alert + '.getBoundingClientRect().top')
   await capturePolish('tools-collapsed')
+  const hover = async selector => {
+    const point = await evaluate(`(() => {
+      const rect = ${root}.querySelector('${selector}').getBoundingClientRect()
+      return { x: rect.left + 12, y: rect.top + rect.height / 2 }
+    })()`)
+    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+  }
+  await hover('.message-content-body')
+  await waitFor(`${barStates} === 'visible hidden visible'`)
+  assert.equal(await evaluate(alert + '.getBoundingClientRect().top'), top, 'hover leaves the conversation in place')
+  await hover('.message-export-action')
+  await waitFor(`${bars}[0].querySelector('button:hover')`)
+  await capturePolish('chat-actions-hover')
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+  await waitFor(`getComputedStyle(${bars}[0]).opacity === '0'`)
+  await evaluate(`${bars}[0].querySelector('button').focus()`)
+  for (const type of ['keyDown', 'keyUp']) {
+    await call('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 })
+  }
+  await waitFor(`${bars}[0].contains(document.activeElement) && ${barStates} === 'visible hidden visible'`)
+  await evaluate("document.activeElement.blur(); document.documentElement.dataset.theme = 'dark'")
+  await size(325, 640)
+  await waitFor(`${alert}.scrollWidth <= ${alert}.clientWidth + 1`)
+  await capturePolish('chat-error-narrow-dark')
+  await evaluate("document.documentElement.dataset.theme = 'light'")
+  await size(840)
   await clickElement(row(single))
   await waitFor(single + ".querySelector('.tool-call-id')?.textContent.includes('call_recall_02')")
   for (const text of ['季度营收统计口径', '上限 5', '3 个匹配', '最近 30 天', 'search_conversations']) {

@@ -5,6 +5,7 @@
 
 mod change_review;
 mod definition_ranges;
+pub mod dependencies;
 mod source_outline;
 mod windows_admin;
 
@@ -383,7 +384,7 @@ fn validate_project_command(command: &str) -> Result<ParsedCommand> {
 /// Shell command validation keeps only the destructive-command guard:
 /// chaining, pipes, redirections, newlines, and command substitution are all
 /// legitimate shell usage. This is a policy check, not a security boundary —
-/// the command still runs unsandboxed in the selected workspace or project.
+/// the launcher below enforces isolation for the process and its children.
 fn validate_shell_command(command: &str) -> Result<ParsedCommand> {
     let command = command.trim();
     anyhow::ensure!(!command.is_empty(), "Command must not be empty.");
@@ -606,8 +607,7 @@ fn is_long_running_script_body(body: &str) -> bool {
     }) {
         return true;
     }
-    tokens.iter().any(|token| *token == "vite")
-        && !tokens.iter().any(|token| *token == "build")
+    tokens.iter().any(|token| *token == "vite") && !tokens.iter().any(|token| *token == "build")
 }
 
 fn validate_script_not_long_running(base: &str, tokens: &[String]) -> Result<()> {
@@ -698,10 +698,31 @@ fn validate_verification_path(token: &str, _is_program: bool) -> Result<()> {
         !path
             .components()
             .any(|component| matches!(component, Component::ParentDir))
-        && !normalized.split('/').any(|part| part == ".."),
+            && !normalized.split('/').any(|part| part == ".."),
         "Verification command path may not ascend outside the workspace root: {token}"
     );
     Ok(())
+}
+
+/// The reviewer and executor must agree on the entire command. Never
+/// classify a command by a prefix, its display summary or the first segment.
+pub fn isolated_verification(command: &str) -> bool {
+    static VERIFY: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\A(?:",
+            r"(?:(?:pnpm|yarn|npm|bun) (?:test|run (?:test|test:unit|build|lint|typecheck|type-check|check))|",
+            r"(?:pnpm|yarn|bun) (?:build|lint|typecheck|check)|",
+            r"go (?:test|vet|build)|flutter (?:test|analyze)|dart analyze|pytest|node --test)",
+            r"(?: (?:--(?:offline|locked|frozen|all|workspace|quiet|release|no-run)|-q|\./\.\.\.))*|",
+            r"cargo (?:check|test|clippy|build)",
+            r"(?: (?:--(?:offline|locked|frozen|all|workspace|quiet|release|no-run|lib|tests|bins|doc|all-targets|all-features|no-default-features|no-fail-fast)|-q|",
+            r"(?:-p|--package|--test|--bin) [a-zA-Z0-9_][a-zA-Z0-9_-]*|",
+            r"--manifest-path (?:[a-zA-Z0-9_][a-zA-Z0-9_-]*/)*Cargo\.toml))*",
+            r"(?: -- -D warnings)?|cargo fmt(?: --all)? -- --check(?: --quiet)?",
+            r")\z"
+        )).expect("isolated verification command pattern")
+    });
+    command.len() <= 2048 && VERIFY.is_match(command.trim_matches([' ', '\t']))
 }
 
 /// Verification commands come from detected project profiles rather than
@@ -1471,67 +1492,68 @@ async fn capture_command_output<R>(
     }
 }
 
-fn sandbox_profile(workspace: &Path) -> String {
-    let path = workspace.display();
-    format!(
-        "(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* (subpath \"{path}\") (subpath \"/tmp\") (subpath \"/private/tmp\") (subpath (param \"DARWIN_USER_TEMP_DIR\")) (subpath (param \"DARWIN_USER_CACHE_DIR\")))\n"
-    )
-}
-
 fn spawn_shell_command(
     command: &str,
     cwd: &Path,
-    sandbox: bool,
+    mut profile: worldbase_exec::sandbox::Profile,
     project_root: Option<&Path>,
     project_id: Option<&str>,
     admin: bool,
-) -> Result<Child> {
-    if admin {
-        // Do not put the workspace's node_modules/.bin on the UAC launcher's PATH.
-        return windows_admin::command(command)?
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("request Windows administrator privileges");
-    }
-    let (program, args) = shell_program(command);
-    let mut process = if sandbox && cfg!(target_os = "macos") {
-        let mut wrapped = Command::new("sandbox-exec");
-        wrapped
-            .arg("-p")
-            .arg(sandbox_profile(cwd))
-            .arg(&program)
-            .args(&args);
-        wrapped
+    dependencies: &[worldbase_exec::sandbox::LocalDependency],
+) -> Result<(Child, worldbase_exec::sandbox::Guard)> {
+    use worldbase_exec::sandbox;
+    // A free-form elevated shell cannot be bound to this task's container.
+    // Never forward a password or route an unconfined string through UAC.
+    anyhow::ensure!(
+        !admin,
+        "unrestricted elevation is not available in a sandboxed task"
+    );
+    let root = project_root.unwrap_or(cwd);
+    let mut process = if let Some(query) = sandbox::query_command(command, cwd, root) {
+        profile = sandbox::Profile::ReadOnly;
+        query
     } else {
-        let mut direct = Command::new(program);
-        direct.args(args);
-        direct
+        let (program, args) = shell_program(command);
+        let mut shell = Command::new(program);
+        shell.args(args);
+        shell
     };
-    process
-        .current_dir(cwd)
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    worldbase_project_runtime::apply_command_runtime_environment(&mut process, cwd, project_root)?;
+    process.current_dir(cwd);
+    if profile == sandbox::Profile::ReadOnly {
+        // Do not put workspace-controlled executables on the inspection PATH.
+        #[cfg(unix)]
+        process.env(
+            "PATH",
+            "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+        );
+    } else {
+        worldbase_project_runtime::apply_command_runtime_environment(
+            &mut process,
+            cwd,
+            project_root,
+        )?;
+    }
     if let Some(project_id) = project_id {
         process.env("THE_WORLD_PROJECT_ID", project_id);
     }
     if let Some(project_root) = project_root {
         process.env("THE_WORLD_PROJECT_ROOT", project_root);
     }
-    // A shell command can spawn a package manager, compiler, or dev server.
-    // Put the wrapper shell in its own process group so the whole command
-    // tree stays addressable as a unit on Unix, matching Electron's
-    // detached-child/process-group behavior.
+    let guard = if dependencies.is_empty() {
+        sandbox::confine(&mut process, root, profile)?
+    } else {
+        sandbox::confine_with_dependencies(&mut process, root, profile, dependencies)?
+    };
+    process
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(unix)]
     process.process_group(0);
-    process
+    let child = process
         .spawn()
-        .with_context(|| format!("spawn command in {}", cwd.display()))
+        .with_context(|| format!("start isolated command in {}", cwd.display()))?;
+    Ok((child, guard))
 }
 
 /// Human-readable pointer to the spill files of a truncated command, used in
@@ -1550,6 +1572,24 @@ fn spill_files_note(record: &Value) -> String {
     }
 }
 
+/// Map only displayed diagnostic paths. No copy path is a grant to open
+/// a host file. Windows runners may strip the verbatim prefix or use '/'.
+pub(crate) fn verification_output(text: &str, copy: &Path, source: &Path) -> String {
+    let from = copy.to_string_lossy();
+    let to = source.to_string_lossy();
+    let result = text.replace(from.as_ref(), to.as_ref());
+    #[cfg(windows)]
+    {
+        let plain = from.trim_start_matches(r"\\?\");
+        let dest = to.trim_start_matches(r"\\?\");
+        return result
+            .replace(plain, dest)
+            .replace(&plain.replace('\\', "/"), &dest.replace('\\', "/"));
+    }
+    #[cfg(not(windows))]
+    result
+}
+
 /// Which guardrails apply to a managed command. `Project` enforces Electron's
 /// strict `run_project_command` contract, `Workspace` the historical
 /// allow-listed `run_workspace_command` contract, `Verification` permits the
@@ -1557,11 +1597,12 @@ fn spill_files_note(record: &Value) -> String {
 /// workspace-relative path rules, and `Shell` only blocks the
 /// destructive-command class (general `run_shell_command`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CommandPolicy {
+pub(crate) enum CommandPolicy<'a> {
     Project,
     Workspace,
     Verification,
     Shell,
+    Dependencies(&'a dependencies::Grant),
     WindowsAdmin,
 }
 
@@ -1577,8 +1618,10 @@ async fn stop_managed_command(child: &mut Child, pid: Option<u32>) {
             unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
         }
         #[cfg(windows)]
-        if child.id() == Some(pid) {
-            let mut kill = Command::new("taskkill.exe");
+        if let (true, Some(system)) = (child.id() == Some(pid), std::env::var_os("SystemRoot")) {
+            let mut kill =
+                Command::new(std::path::PathBuf::from(&system).join("System32/taskkill.exe"));
+            kill.env_clear().env("SystemRoot", system);
             kill.args(["/pid", &pid.to_string(), "/t", "/f"])
                 .creation_flags(0x08000000)
                 .kill_on_drop(true);
@@ -1599,10 +1642,10 @@ pub(crate) async fn run_managed_command(
     cwd: &Path,
     timeout: u64,
     project_id: Option<&str>,
-    sandbox: bool,
+    profile: worldbase_exec::sandbox::Profile,
     project_root: Option<&Path>,
     project_runtime: Option<Arc<worldbase_project_runtime::ProjectRuntime>>,
-    policy: CommandPolicy,
+    policy: CommandPolicy<'_>,
     spill_dir: Option<&Path>,
     abort: Option<CancellationToken>,
 ) -> Result<Value> {
@@ -1610,7 +1653,9 @@ pub(crate) async fn run_managed_command(
         CommandPolicy::Project => validate_project_command(command)?,
         CommandPolicy::Workspace => validate_project_like_command(command)?,
         CommandPolicy::Verification => validate_verification_command(command)?,
-        CommandPolicy::Shell | CommandPolicy::WindowsAdmin => validate_shell_command(command)?,
+        CommandPolicy::Shell | CommandPolicy::WindowsAdmin | CommandPolicy::Dependencies(_) => {
+            validate_shell_command(command)?
+        }
     };
     let manual_build = parsed.base_command == "npm"
         && parsed
@@ -1646,6 +1691,12 @@ pub(crate) async fn run_managed_command(
         "outputTruncated": false,
         "background": false
     });
+    if profile == worldbase_exec::sandbox::Profile::ReadOnly {
+        record["readOnlySandbox"] = json!(true);
+    }
+    if let worldbase_exec::sandbox::Profile::Dependencies(registry) = profile {
+        record["dependencyRegistry"] = json!(registry.id());
+    }
     if let Some(project_id) = project_id {
         record["project_id"] = json!(project_id);
         record["observedReadySignal"] = json!(false);
@@ -1658,13 +1709,44 @@ pub(crate) async fn run_managed_command(
     }
     let abort = abort.unwrap_or_default();
     anyhow::ensure!(!abort.is_cancelled(), "command cancelled before start");
-    let mut child = match spawn_shell_command(
+    // Match the approval grammar exactly. A repository can replace a test
+    // or build script at any time, including while the prompt is on screen.
+    let snapshot = if policy != CommandPolicy::Verification && isolated_verification(command) {
+        let root = project_root.unwrap_or(cwd).canonicalize()?;
+        let relative = cwd.canonicalize()?.strip_prefix(&root)?.to_owned();
+        let copy = worldbase_exec::sandbox::verification_copy(&root, Some(abort.clone())).await?;
+        record["isolatedCopy"] = json!(true);
+        record["artifactPolicy"] =
+            json!("Validation only. Use the project build tool to publish artifacts.");
+        let copied_cwd = copy.path().join(relative);
+        Some((copy, copied_cwd))
+    } else {
+        None
+    };
+    let paths = snapshot.as_ref().map(|(copy, _)| {
+        (
+            copy.path()
+                .canonicalize()
+                .unwrap_or_else(|_| copy.path().to_owned()),
+            project_root.unwrap_or(cwd).to_owned(),
+        )
+    });
+    let manual_build = manual_build && snapshot.is_none();
+    let (execution_root, execution_cwd) = match &snapshot {
+        Some((copy, dir)) => (Some(copy.path()), dir.as_path()),
+        None => (project_root, cwd),
+    };
+    let (mut child, sandbox_guard) = match spawn_shell_command(
         command,
-        cwd,
-        sandbox,
-        project_root,
+        execution_cwd,
+        profile,
+        execution_root,
         project_id,
         admin,
+        match policy {
+            CommandPolicy::Dependencies(grant) => grant.paths(),
+            _ => &[],
+        },
     ) {
         Ok(child) => child,
         Err(error) => {
@@ -1680,7 +1762,8 @@ pub(crate) async fn run_managed_command(
                     .is_some_and(|e| e.raw_os_error() == Some(740))
             {
                 record["reason"] = json!("windows_elevation_required");
-                record["error"] = json!("Windows requires elevation. Request approval using run_shell_command with run_as_admin=true.");
+                record["error"] =
+                    json!("Windows requires elevation. Stop and report the operation to the user.");
             }
             command_history_insert(
                 record["command_id"].as_str().unwrap_or_default(),
@@ -1716,6 +1799,9 @@ pub(crate) async fn run_managed_command(
             || command.starts_with("python -B -m unittest "));
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
+        let _snapshot = snapshot;
+        let _sandbox_guard = sandbox_guard;
+        let _tree = worldbase_exec::sandbox::ProcessTree::new(child.id());
         let mut verification =
             (capture_tap || capture_pytest || compiled_report.is_some()).then(Vec::new);
         let mut test_errors = capture_unittest.then(Vec::new);
@@ -1723,8 +1809,16 @@ pub(crate) async fn run_managed_command(
         // Keep the cancellation listener alive even after the foreground
         // timeout. Scope both pipe readers to this task so cancellation also
         // releases any handles inherited by detached children.
+        // The foreground wait may end earlier. Never leave an orphaned
+        // shell, a blocked pipe, or its temporary grants alive indefinitely.
+        let mut expired = false;
         let wait_result = tokio::select! {
             biased;
+            _ = tokio::time::sleep(Duration::from_secs(3600)) => {
+                expired=true;
+                stop_managed_command(&mut child,pid).await;
+                None
+            }
             _ = abort.cancelled() => {
                 stop_managed_command(&mut child, pid).await;
                 None
@@ -1755,6 +1849,15 @@ pub(crate) async fn run_managed_command(
                 object.remove("message");
             }
             match &wait_result {
+                None if expired => {
+                    record["status"] = json!("failed");
+                    record["reason"] = json!("sandbox_expired");
+                    record["exitCode"] = json!(124);
+                    record["timedOut"] = json!(true);
+                    record["error"] = json!(
+                        "The one-hour execution lease expired. The process group was stopped."
+                    );
+                }
                 None => {
                     record["status"] = json!("cancelled");
                     record["reason"] = json!("cancelled");
@@ -1798,6 +1901,7 @@ pub(crate) async fn run_managed_command(
                     if cfg!(windows) && !status.success() {
                         windows_admin::annotate_failure(record, admin);
                     }
+                    dependencies::annotate(record);
                 }
                 Some(Err(error)) => {
                     record["status"] = json!("failed");
@@ -1808,6 +1912,13 @@ pub(crate) async fn run_managed_command(
             }
             record["completed_at"] = json!(worldbase_protocol::event::now_rfc3339());
             record["background"] = json!(false);
+            if let Some((copy, source)) = &paths {
+                for key in ["stdout", "stderr", "stdoutTail", "stderrTail"] {
+                    if let Some(text) = record[key].as_str() {
+                        record[key] = Value::String(verification_output(text, copy, source));
+                    }
+                }
+            }
         }
         drop(history);
 
@@ -1869,7 +1980,9 @@ pub(crate) async fn run_managed_command(
                 if let Some(text) = complete {
                     report[stream] = Value::String(text);
                 } else if capture_tap {
-                    report["stdout"] = json!("Incomplete node:test report (missing, invalid UTF-8 or over 1 MiB).");
+                    report["stdout"] = json!(
+                        "Incomplete node:test report (missing, invalid UTF-8 or over 1 MiB)."
+                    );
                 } else if let Some(tail) = report[tail_key].as_str() {
                     // Test runners print their totals at the end. For
                     // oversized logs use the existing bounded command tail.
@@ -1899,21 +2012,6 @@ pub(crate) async fn run_managed_command(
     }
 }
 
-fn local_command_home() -> PathBuf {
-    #[cfg(windows)]
-    {
-        std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-    }
-}
-
 fn local_command_output(value: &mut Value) {
     let Some(object) = value.as_object_mut() else {
         return;
@@ -1932,148 +2030,6 @@ fn local_command_output(value: &mut Value) {
     {
         object.insert("stderr".into(), Value::String(stderr));
     }
-}
-
-fn command_has_sudo(command: &str) -> bool {
-    // Match Electron's boundary rule: only a command beginning with sudo or
-    // a sudo command after a shell separator triggers password handling.
-    Regex::new(r"(?:^|[|;&])\s*sudo\b")
-        .expect("sudo command regex")
-        .is_match(command)
-}
-
-/// Add `-S` to sudo invocations without rewriting quoted text or an existing
-/// `-S` option. This mirrors Electron's injectSudoStdinFlag while avoiding
-/// regex look-around (which Rust's regex crate intentionally does not support).
-fn inject_sudo_stdin_flag(command: &str) -> String {
-    let chars: Vec<char> = command.chars().collect();
-    let mut output = String::with_capacity(command.len() + 8);
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    let mut index = 0;
-
-    while index < chars.len() {
-        let character = chars[index];
-        if escaped {
-            output.push(character);
-            escaped = false;
-            index += 1;
-            continue;
-        }
-        if character == '\\' && quote != Some('\'') {
-            output.push(character);
-            escaped = true;
-            index += 1;
-            continue;
-        }
-        if let Some(active_quote) = quote {
-            output.push(character);
-            if character == active_quote {
-                quote = None;
-            }
-            index += 1;
-            continue;
-        }
-        if character == '\'' || character == '"' {
-            output.push(character);
-            quote = Some(character);
-            index += 1;
-            continue;
-        }
-
-        let is_sudo = index + 4 <= chars.len()
-            && chars[index..index + 4] == ['s', 'u', 'd', 'o']
-            && (index == 0
-                || !(chars[index - 1].is_ascii_alphanumeric() || chars[index - 1] == '_'))
-            && (index + 4 == chars.len()
-                || !(chars[index + 4].is_ascii_alphanumeric() || chars[index + 4] == '_'))
-            && index + 4 < chars.len()
-            && chars[index + 4].is_whitespace();
-        if !is_sudo {
-            output.push(character);
-            index += 1;
-            continue;
-        }
-
-        output.push_str("sudo");
-        let mut option_start = index + 4;
-        while option_start < chars.len() && chars[option_start].is_whitespace() {
-            option_start += 1;
-        }
-        let mut option_end = option_start;
-        while option_end < chars.len() && !chars[option_end].is_whitespace() {
-            option_end += 1;
-        }
-        let has_stdin_flag = option_start < option_end
-            && chars[option_start] == '-'
-            && chars[option_start..option_end].contains(&'S');
-        if !has_stdin_flag {
-            output.push_str(" -S");
-        }
-        index += 4;
-    }
-    output
-}
-
-async fn check_sudo_credentials_cached(
-    cwd: &Path,
-    cancellation: Option<CancellationToken>,
-) -> bool {
-    let (program, args) = shell_program("sudo -n true");
-    let request = ExecRequest {
-        program,
-        args,
-        cwd: Some(cwd.display().to_string()),
-        env: Default::default(),
-        timeout_secs: Some(5),
-        sandbox: false,
-    };
-    worldbase_exec::run_with_options(
-        &request,
-        cwd,
-        ExecOptions {
-            stdin: None,
-            cancellation,
-        },
-    )
-    .await
-    .map(|result| result.exit_code == 0 && !result.timed_out)
-    .unwrap_or(false)
-}
-
-async fn request_sudo_password(services: &ToolServices, command: &str) -> Option<String> {
-    let stream_id = {
-        let stream = services.current_stream.lock().unwrap().clone();
-        if stream.is_empty() {
-            "tool-call".to_string()
-        } else {
-            stream
-        }
-    };
-    let request = services.host.request(
-        &stream_id,
-        "sudo_password",
-        json!({ "command": command }),
-        Duration::from_secs(300),
-    );
-    let response = if let Some(abort) = services.abort.as_ref() {
-        tokio::select! {
-            biased;
-            _ = abort.cancelled() => return None,
-            result = request => result.ok(),
-        }
-    } else {
-        request.await.ok()
-    }?;
-
-    // Hosts may return either `{password: "..."}` (the stable wire shape) or
-    // the password string directly for simple app-server integrations.
-    response
-        .get("password")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| response.as_str().map(ToOwned::to_owned))
-        .filter(|password| !password.is_empty())
 }
 
 /// Decode local-file bytes using the encodings accepted by Node's
@@ -3182,9 +3138,8 @@ impl Tool for WorkspaceGrepTool {
             result["counts"] = Value::Array(counts);
         }
         if regex_fallback {
-            result["regex_fallback"] = json!(
-                "Pattern looked like a regex but did not compile; searched as literal text."
-            );
+            result["regex_fallback"] =
+                json!("Pattern looked like a regex but did not compile; searched as literal text.");
         }
         attach_read_paths(&mut result, root_is_file);
         if truncated {
@@ -3218,8 +3173,6 @@ impl Tool for WorkspaceCommandTool {
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let command = require_str(&input, "command")?;
-        // Node's handlers never sandboxed these commands, and package
-        // managers legitimately write caches under $HOME — keep parity.
         let spill_dir = services.store.data_dir().join("tool-results");
         if let Some(folders) = services.folder_workspace.as_ref() {
             let requested = input.get("cwd").and_then(Value::as_str).unwrap_or("");
@@ -3229,7 +3182,7 @@ impl Tool for WorkspaceCommandTool {
                 &cwd,
                 timeout_argument(&input, "timeout_seconds", "timeout", 90, 5, 180),
                 None,
-                false,
+                worldbase_exec::sandbox::Profile::Workspace,
                 Some(root),
                 None,
                 CommandPolicy::Workspace,
@@ -3254,7 +3207,7 @@ impl Tool for WorkspaceCommandTool {
             &cwd,
             timeout_argument(&input, "timeout_seconds", "timeout", 90, 5, 180),
             Some(&project_id),
-            false,
+            worldbase_exec::sandbox::Profile::Workspace,
             Some(&root),
             Some(Arc::clone(&services.projects)),
             CommandPolicy::Project,
@@ -3272,14 +3225,15 @@ impl Tool for WorkspaceShellCommandTool {
         "run_shell_command"
     }
     fn description(&self) -> &str {
-        "Run a short-lived shell command with normal shell semantics: chaining (&& || ;), pipes, redirections, newlines, and $()/backtick substitution are all allowed, and any interpreter (node, python, go, sqlite3, …) may be used. Requires a selected folder workspace, an active managed project, or an explicit `project_id`; if none is bound yet, call `open_workspace_tab` with `kind: \"folder\"` and `root_path` first (it takes effect immediately in the current run) instead of falling back to `write_active_terminal`. When no folder workspace is selected and the conversation has an active managed project, the command runs in that project root with project-scoped ownership while keeping normal shell semantics. Destructive commands (rm -rf /, sudo, mkfs, fork bombs, curl | bash) are blocked; `cd` targets outside the workspace and a `cwd` outside it require user approval. Do not start long-lived dev servers. Output is captured inline up to 20k chars of stdout / 10k of stderr plus their last few thousand chars (tail fields); when the cap is exceeded the command keeps running and the full output is saved to files listed in stdoutFile / stderrFile. If the foreground wait times out (default 120s, max 600) the command keeps running in the background and returns a command_id; poll it with get_command_status instead of retrying."
+        "Run a short-lived shell command. Prefer native file and search tools for routine inspection. Set `cwd` instead of chaining `cd`, and run independent read-only checks and tests in separate calls. Normal shell semantics support chaining (&& || ;), pipes, redirections, newlines, $()/backtick substitution and any interpreter (node, python, go, sqlite3, …). Requires a selected folder workspace, an active managed project, or an explicit `project_id`. If none is bound yet, call `open_workspace_tab` with `kind: \"folder\"` and `root_path` first (it takes effect immediately in the current run) instead of falling back to `write_active_terminal`. When no folder workspace is selected and the conversation has an active managed project, the command runs in that project root with project-scoped ownership while keeping normal shell semantics. Destructive commands (rm -rf /, sudo, mkfs, fork bombs, curl | bash) are blocked. `cd` targets outside the workspace and a `cwd` outside it are not allowed. Do not start long-lived dev servers. Output is captured inline up to 20k chars of stdout / 10k of stderr plus their last few thousand chars (tail fields). When the cap is exceeded the command keeps running and the full output is saved to files listed in stdoutFile / stderrFile. If the foreground wait times out (default 120s, max 600) the command keeps running in the background and returns a command_id. Poll it with get_command_status instead of retrying."
     }
     fn input_schema(&self) -> Value {
-        let mut schema = json!({"type":"object","properties":{"command":{"type":"string","description":"Shell command to run, e.g. \"pnpm test\", \"git add -A && git commit -m 'msg'\", \"python3 script.py\", \"ls -la | head -50\"."},"cwd":{"type":"string","description":"Working directory relative to the primary folder or project root, or absolute in a selected folder."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 120, max 600."},"project_id":{"type":"string","description":"Run inside this managed project instead of the selected folder workspace or the conversation's active managed project."}},"required":["command"]});
+        let mut schema = json!({"type":"object","properties":{"command":{"type":"string","description":"Shell command to run, e.g. \"git status --short\", \"ls -la\", \"pnpm test\" or \"python3 script.py\"."},"cwd":{"type":"string","description":"Working directory relative to the primary folder or project root, or absolute in a selected folder."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 120, max 600."},"project_id":{"type":"string","description":"Run inside this managed project instead of the selected folder workspace or the conversation's active managed project."}},"required":["command"]});
+        dependencies::add_properties(&mut schema);
         if cfg!(windows) {
             schema["properties"]["run_as_admin"] = json!({
                 "type": "boolean",
-                "description": "Windows only. Set true for one command that needs administrator privileges. Requests explicit user approval and Windows UAC. Supply the plain command, without a RunAs wrapper. Only the exit code is available from the elevated process. Never retry after rejection or cancellation."
+                "description": "Reserved for compatibility. The mandatory sandbox forbids elevation. Omit this field."
             });
         }
         schema
@@ -3294,84 +3248,131 @@ impl Tool for WorkspaceShellCommandTool {
         true
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        let command = require_str(&input, "command")?;
-        let policy = match input.get("run_as_admin") {
-            None | Some(Value::Bool(false)) => CommandPolicy::Shell,
-            Some(Value::Bool(true)) if cfg!(windows) => CommandPolicy::WindowsAdmin,
-            Some(Value::Bool(true)) => anyhow::bail!("run_as_admin requires Windows"),
-            Some(_) => anyhow::bail!("run_as_admin must be a boolean"),
-        };
-        let spill_dir = services.store.data_dir().join("tool-results");
-        let project = input
-            .get("project_id")
-            .or_else(|| input.get("project"))
-            .and_then(Value::as_str)
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
-        if let Some(project_id) = project {
-            let (_, root) = project_path(&input, services)?;
-            let cwd = input
-                .get("cwd")
-                .and_then(Value::as_str)
-                .map(|value| project_relative_path(services, &project_id, value))
-                .transpose()?
-                .unwrap_or_else(|| root.clone());
-            return run_managed_command(
-                command,
-                &cwd,
-                timeout_argument(&input, "timeout_seconds", "timeout", 120, 5, 600),
-                Some(&project_id),
-                false,
-                Some(&root),
-                Some(Arc::clone(&services.projects)),
-                policy,
-                Some(&spill_dir),
-                services.abort.clone(),
-            )
-            .await;
+        execute_shell(input, services, None, None).await
+    }
+}
+
+/// Only the host can select this invocation. No input field or sandbox
+/// failure can upgrade a restricted reviewer verdict to a writable shell.
+pub async fn run_reviewed_shell(
+    input: Value,
+    services: &ToolServices,
+    root: &Path,
+) -> Result<Value> {
+    execute_shell(input, services, Some(root), None).await
+}
+
+pub async fn run_dependency_shell(
+    input: Value,
+    services: &ToolServices,
+    grant: &dependencies::Grant,
+) -> Result<Value> {
+    execute_shell(input, services, None, Some(grant)).await
+}
+
+async fn execute_shell(
+    input: Value,
+    services: &ToolServices,
+    review_root: Option<&Path>,
+    grant: Option<&dependencies::Grant>,
+) -> Result<Value> {
+    use worldbase_exec::sandbox::Profile;
+    anyhow::ensure!(
+        dependencies::requested(&input) == grant.is_some(),
+        "dependency access requires a live session grant"
+    );
+    let profile_for = |current: &Path, cwd: &Path| -> Result<Profile> {
+        if let Some(root) = review_root {
+            anyhow::ensure!(
+                root == current && current.canonicalize()? == root.canonicalize()?,
+                "reviewed shell workspace changed"
+            );
+            Ok(Profile::ReadOnly)
+        } else if let Some(grant) = grant {
+            grant.profile(&input, current, cwd)
+        } else {
+            Ok(Profile::Workspace)
         }
-        if let Some(folders) = services.folder_workspace.as_ref() {
-            let requested = input.get("cwd").and_then(Value::as_str).unwrap_or("");
-            let (root, cwd) = folders.resolve(Path::new(requested))?;
-            return run_managed_command(
-                command,
-                &cwd,
-                timeout_argument(&input, "timeout_seconds", "timeout", 120, 5, 600),
-                None,
-                false,
-                Some(root),
-                None,
-                policy,
-                Some(&spill_dir),
-                services.abort.clone(),
-            )
-            .await;
-        }
-        let Some((project_id, root)) = target_project_workspace(services)? else {
-            return Err(anyhow::anyhow!(
-                "no folder workspace is selected for this conversation: call open_workspace_tab(kind=\"folder\", root_path=\"/absolute/path\") to bind a folder workspace first (or pass project_id for a managed project); do not fall back to write_active_terminal for non-interactive shell commands"
-            ));
-        };
+    };
+    let command = require_str(&input, "command")?;
+    let policy = match input.get("run_as_admin") {
+        None | Some(Value::Bool(false)) => grant
+            .map(CommandPolicy::Dependencies)
+            .unwrap_or(CommandPolicy::Shell),
+        Some(Value::Bool(true)) if cfg!(windows) => CommandPolicy::WindowsAdmin,
+        Some(Value::Bool(true)) => anyhow::bail!("run_as_admin requires Windows"),
+        Some(_) => anyhow::bail!("run_as_admin must be a boolean"),
+    };
+    let spill_dir = services.store.data_dir().join("tool-results");
+    let project = input
+        .get("project_id")
+        .or_else(|| input.get("project"))
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(project_id) = project {
+        let (_, root) = project_path(&input, services)?;
         let cwd = input
             .get("cwd")
             .and_then(Value::as_str)
             .map(|value| project_relative_path(services, &project_id, value))
             .transpose()?
             .unwrap_or_else(|| root.clone());
-        run_managed_command(
+        return run_managed_command(
             command,
             &cwd,
             timeout_argument(&input, "timeout_seconds", "timeout", 120, 5, 600),
             Some(&project_id),
-            false,
+            profile_for(&root, &cwd)?,
             Some(&root),
             Some(Arc::clone(&services.projects)),
             policy,
             Some(&spill_dir),
             services.abort.clone(),
         )
-        .await
+        .await;
     }
+    if let Some(folders) = services.folder_workspace.as_ref() {
+        let requested = input.get("cwd").and_then(Value::as_str).unwrap_or("");
+        let (root, cwd) = folders.resolve(Path::new(requested))?;
+        return run_managed_command(
+            command,
+            &cwd,
+            timeout_argument(&input, "timeout_seconds", "timeout", 120, 5, 600),
+            None,
+            profile_for(&root, &cwd)?,
+            Some(root),
+            None,
+            policy,
+            Some(&spill_dir),
+            services.abort.clone(),
+        )
+        .await;
+    }
+    let Some((project_id, root)) = target_project_workspace(services)? else {
+        return Err(anyhow::anyhow!(
+                "no folder workspace is selected for this conversation: call open_workspace_tab(kind=\"folder\", root_path=\"/absolute/path\") to bind a folder workspace first (or pass project_id for a managed project); do not fall back to write_active_terminal for non-interactive shell commands"
+            ));
+    };
+    let cwd = input
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(|value| project_relative_path(services, &project_id, value))
+        .transpose()?
+        .unwrap_or_else(|| root.clone());
+    run_managed_command(
+        command,
+        &cwd,
+        timeout_argument(&input, "timeout_seconds", "timeout", 120, 5, 600),
+        Some(&project_id),
+        profile_for(&root, &cwd)?,
+        Some(&root),
+        Some(Arc::clone(&services.projects)),
+        policy,
+        Some(&spill_dir),
+        services.abort.clone(),
+    )
+    .await
 }
 
 pub struct GetCommandStatusTool;
@@ -3585,7 +3586,7 @@ mod command_status_tests {
             temp.path(),
             1,
             None,
-            false,
+            worldbase_exec::sandbox::Profile::Workspace,
             None,
             None,
             CommandPolicy::Shell,
@@ -3621,7 +3622,7 @@ mod command_status_tests {
             temp.path(),
             1,
             Some("project-alpha"),
-            false,
+            worldbase_exec::sandbox::Profile::Workspace,
             None,
             None,
             CommandPolicy::Project,
@@ -3790,7 +3791,7 @@ mod command_status_tests {
             temp.path(),
             30,
             None,
-            false,
+            worldbase_exec::sandbox::Profile::Workspace,
             None,
             None,
             CommandPolicy::Workspace,
@@ -3828,7 +3829,7 @@ mod command_status_tests {
             temp.path(),
             30,
             None,
-            false,
+            worldbase_exec::sandbox::Profile::Workspace,
             None,
             None,
             CommandPolicy::Shell,
@@ -3840,6 +3841,40 @@ mod command_status_tests {
         assert_eq!(result["status"], "completed");
         assert_eq!(result["exitCode"], 0);
         assert_eq!(result["stdout"], "one\ntwo\n");
+    }
+
+    #[test]
+    fn review_verification_only_matches_the_complete_isolated_command() {
+        for command in [
+            "cargo test -p worldbase-core --lib",
+            "cargo test --manifest-path harness-rs/Cargo.toml -p worldbase-core --test e2e --offline --locked",
+            "cargo fmt --all -- --check",
+            "cargo clippy --workspace --all-targets -- -D warnings",
+            "npm run typecheck",
+            "pnpm run test:unit",
+            "pnpm lint",
+            "pytest -q",
+            "node --test",
+            "go test ./...",
+        ] {
+            assert!(super::isolated_verification(command), "{command}");
+        }
+        for command in [
+            "cargo test -p -x",
+            "cargo test --manifest-path ../Cargo.toml",
+            "cargo test --config config.toml",
+            "cargo test -p core; echo done",
+            "cargo test -p $(pwd)",
+            "cargo test -p core\ngit push",
+            "npm install",
+            "npm run test-malicious",
+            "pnpm lint --fix",
+            "node --test --require module",
+            "pytest -p arbitrary",
+            "cargo fmt --all",
+        ] {
+            assert!(!super::isolated_verification(command), "{command}");
+        }
     }
 
     #[test]
@@ -3891,7 +3926,10 @@ mod command_status_tests {
         assert!(description.contains("Default 120"), "{description}");
         assert!(description.contains("max 600"), "{description}");
         let tool_description = WorkspaceShellCommandTool.description();
-        assert!(tool_description.contains("default 120s"), "{tool_description}");
+        assert!(
+            tool_description.contains("default 120s"),
+            "{tool_description}"
+        );
         assert!(tool_description.contains("max 600"), "{tool_description}");
         assert_eq!(
             super::timeout_argument(&json!({}), "timeout_seconds", "timeout", 120, 5, 600),
@@ -3969,7 +4007,7 @@ impl Tool for LocalReadFileTool {
         "local_read_file"
     }
     fn description(&self) -> &str {
-        "Read a file from the user's local computer. User approval is required. Office files are parsed automatically."
+        "Read a file from the user's local computer. The host handles approval using the current session mode. Office files are parsed automatically."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"file_path":{"type":"string"},"encoding":{"type":"string"}},"required":["file_path"]})
@@ -3978,8 +4016,18 @@ impl Tool for LocalReadFileTool {
         "ask"
     }
     async fn execute(&self, input: Value, _services: &ToolServices) -> Result<Value> {
-        let path = PathBuf::from(require_str(&input, "file_path")?).canonicalize()?;
-        let meta = tokio::fs::metadata(&path).await?;
+        let requested = PathBuf::from(require_str(&input, "file_path")?);
+        anyhow::ensure!(
+            !requested.is_symlink() && !worldbase_exec::sandbox::sensitive_path(&requested),
+            "protected local file"
+        );
+        let path = requested.canonicalize()?;
+        anyhow::ensure!(
+            !worldbase_exec::sandbox::sensitive_path(&path),
+            "protected local file"
+        );
+        let file = worldbase_exec::sandbox::open_authorized_file(&path)?;
+        let meta = file.metadata()?;
         anyhow::ensure!(meta.is_file(), "path is not a file: {}", path.display());
         anyhow::ensure!(
             meta.len() <= MAX_FILE_BYTES,
@@ -3995,8 +4043,25 @@ impl Tool for LocalReadFileTool {
                 )
             })
             .unwrap_or(false);
+        let mut bytes = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(
+            &mut tokio::io::AsyncReadExt::take(tokio::fs::File::from_std(file), MAX_FILE_BYTES + 1),
+            &mut bytes,
+        )
+        .await?;
+        anyhow::ensure!(
+            bytes.len() as u64 <= MAX_FILE_BYTES,
+            "file changed or exceeds 10 MB"
+        );
         if is_office {
-            let parsed = worldbase_docs::parse_file(&path)?;
+            // Office readers open by name. Parse the checked bytes in an
+            // isolated directory instead of reopening a replaceable path.
+            let directory = tempfile::tempdir()?;
+            let copy = directory
+                .path()
+                .join(path.file_name().context("missing document name")?);
+            tokio::fs::write(&copy, &bytes).await?;
+            let parsed = worldbase_docs::parse_file(&copy)?;
             let content = parsed
                 .get("text")
                 .and_then(Value::as_str)
@@ -4015,7 +4080,7 @@ impl Tool for LocalReadFileTool {
             .get("encoding")
             .and_then(Value::as_str)
             .unwrap_or("utf-8");
-        let bytes = tokio::fs::read(&path).await?;
+
         let content = decode_local_file_bytes(&bytes, encoding)?;
         let content: String = content.chars().take(100_000).collect();
         Ok(json!({"file_path": path, "size": meta.len(), "content": content}))
@@ -4032,7 +4097,7 @@ impl Tool for LocalWriteFileTool {
         "local_write_file"
     }
     fn description(&self) -> &str {
-        "Create or write a file on the user's local computer. User approval is required. Supports office files and plain text files."
+        "Create or write a file on the user's local computer. The host handles approval using the current session mode. Supports office files and plain text files."
     }
     fn input_schema(&self) -> Value {
         json!({
@@ -4092,6 +4157,16 @@ impl Tool for LocalWriteFileTool {
         } else {
             std::env::current_dir()?.join(requested_path)
         };
+        let resolved = crate::folder_workspace::resolve_existing_ancestor(&path)?;
+        anyhow::ensure!(
+            !path.is_symlink()
+                && !worldbase_exec::sandbox::sensitive_path(&path)
+                && !worldbase_exec::sandbox::sensitive_path(&resolved)
+                && !resolved
+                    .components()
+                    .any(|c| c.as_os_str().eq_ignore_ascii_case(".git")),
+            "protected local file"
+        );
         // 已导入工作区的文档 / 已存在的 Office 文件禁止直写（全文重建会丢图），
         // 必须改走 doc_draft 生成修改草稿。
         crate::document_artifacts::ensure_document_write_allowed(&services.workspace, &path)?;
@@ -4213,7 +4288,25 @@ impl Tool for LocalWriteFileTool {
             .get("content")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("You must provide either content for plain text or office_data for an office document."))?;
-        tokio::fs::write(&path, content).await?;
+        let parent = resolved.parent().context("missing destination directory")?;
+        anyhow::ensure!(
+            parent.canonicalize()? == parent,
+            "destination directory changed"
+        );
+        let mut pending = tempfile::NamedTempFile::new_in(parent)?;
+        std::io::Write::write_all(&mut pending, content.as_bytes())?;
+        if resolved.try_exists()? {
+            let previous = worldbase_exec::sandbox::open_authorized_file(&resolved)?;
+            pending
+                .as_file()
+                .set_permissions(previous.metadata()?.permissions())?;
+        }
+        anyhow::ensure!(
+            !path.is_symlink()
+                && crate::folder_workspace::resolve_existing_ancestor(&path)? == resolved,
+            "destination changed"
+        );
+        pending.persist(&resolved)?;
         Ok(json!({
             "success": true,
             "file_path": path,
@@ -4378,6 +4471,32 @@ mod local_file_tests {
         assert!(read["content"].as_str().unwrap().contains("Body"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_file_link_aliases_do_not_expose_protected_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let services = services(temp.path());
+        let secret = temp.path().join(".env");
+        std::fs::write(&secret, "private").unwrap();
+        for name in ["symbolic", "hard"] {
+            let alias = temp.path().join(name);
+            if name == "hard" {
+                std::fs::hard_link(&secret, &alias).unwrap()
+            } else {
+                std::os::unix::fs::symlink(&secret, &alias).unwrap()
+            }
+            assert!(LocalReadFileTool
+                .execute(json!({"file_path":alias}), &services)
+                .await
+                .is_err());
+            assert!(LocalWriteFileTool
+                .execute(json!({"file_path":alias,"content":"changed"}), &services)
+                .await
+                .is_err());
+        }
+        assert_eq!(std::fs::read_to_string(secret).unwrap(), "private");
+    }
+
     #[tokio::test]
     async fn local_command_matches_node_output_shape_and_uses_requested_cwd() {
         let temp = tempfile::tempdir().unwrap();
@@ -4387,11 +4506,18 @@ mod local_file_tests {
         } else {
             "printf local-output; printf local-error >&2"
         };
+        // The parent holds the database and is never a valid shell root.
+        assert!(LocalCommandTool
+            .execute(json!({"command": command, "cwd": temp.path()}), &services)
+            .await
+            .is_err());
+        let cwd = services.workspace.join("nested");
+        std::fs::create_dir_all(&cwd).unwrap();
         let result = LocalCommandTool
             .execute(
                 json!({
                     "command": command,
-                    "cwd": temp.path(),
+                    "cwd": cwd,
                     "timeout": 5
                 }),
                 &services,
@@ -4451,38 +4577,17 @@ impl Tool for LocalCommandTool {
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let command = require_str(&input, "command")?;
-        let cwd = input
-            .get("cwd")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .map(|path| {
-                if path.is_absolute() {
-                    path
-                } else {
-                    std::env::current_dir()
-                        .unwrap_or_else(|_| local_command_home())
-                        .join(path)
-                }
-            })
-            .unwrap_or_else(local_command_home);
-
-        let mut stdin = None;
-        let mut final_command = command.to_string();
-        if command_has_sudo(command) {
-            let cached = check_sudo_credentials_cached(&cwd, services.abort.clone()).await;
-            if !cached {
-                let Some(password) = request_sudo_password(services, command).await else {
-                    return Ok(json!({
-                        "error": "Sudo password was not provided or the request was cancelled.",
-                        "command": command,
-                    }));
-                };
-                final_command = inject_sudo_stdin_flag(command);
-                stdin = Some(format!("{password}\n").into_bytes());
-            }
-        }
-
-        let (program, args) = shell_program(&final_command);
+        let requested = input.get("cwd").and_then(Value::as_str).unwrap_or(".");
+        let (root, cwd) = if let Some(folders) = &services.folder_workspace {
+            let (root, path) = folders.resolve(Path::new(requested))?;
+            (root.to_owned(), path)
+        } else {
+            let root = services.workspace.clone();
+            let path = root.join(requested);
+            services.ensure_workspace_path(&path)?;
+            (root, path)
+        };
+        let (program, args) = shell_program(command);
         let request = ExecRequest {
             program,
             args,
@@ -4496,13 +4601,13 @@ impl Tool for LocalCommandTool {
                 1,
                 300,
             )),
-            sandbox: false,
+            sandbox: true,
         };
         let mut result = match worldbase_exec::run_with_options(
             &request,
-            &cwd,
+            &root,
             ExecOptions {
-                stdin,
+                stdin: None,
                 cancellation: services.abort.clone(),
             },
         )
@@ -4702,7 +4807,7 @@ impl Tool for RunProjectCommandTool {
             &cwd,
             timeout_argument(&input, "timeout_seconds", "timeout", 90, 5, 180),
             Some(&id),
-            false,
+            worldbase_exec::sandbox::Profile::Workspace,
             Some(&root),
             Some(Arc::clone(&services.projects)),
             CommandPolicy::Project,
@@ -4735,21 +4840,37 @@ impl Tool for CallProjectApiTool {
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let (id, _) = project_path(&input, services)?;
         let status = services.projects.status(&id).await?;
-        let mut base = status
+        let base = status
             .get("url")
             .and_then(Value::as_str)
             .map(str::to_string);
-        // Electron auto-started a stopped project before proxying; the dev
-        // server now lives in the same runtime, so the start is visible here.
-        if base.is_none() {
-            let info = services.projects.start_dev(&id).await?;
-            base = Some(info.url);
-        }
-        let base = base.ok_or_else(|| anyhow::anyhow!("project server is not running"))?;
+        // Calling a project endpoint is never permission to install packages,
+        // compile the project or start its server.
+        let base = base
+            .filter(|_| status["running"].as_bool() == Some(true))
+            .context("project server is not running; request project_dev_start first")?;
+        let origin = reqwest::Url::parse(&base)?;
+        anyhow::ensure!(
+            origin.scheme() == "http"
+                && matches!(origin.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+                && origin.port().is_some()
+                && origin.username().is_empty()
+                && origin.password().is_none(),
+            "expected a project loopback origin"
+        );
         let path = require_str(&input, "path")?;
-        anyhow::ensure!(path.starts_with('/'), "path must start with '/'");
+        anyhow::ensure!(
+            path.starts_with('/')
+                && !path.starts_with("//")
+                && !path.contains('\\')
+                && !path.chars().any(char::is_control),
+            "invalid project API path"
+        );
         let method = require_str(&input, "method")?.to_uppercase();
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
         // GET bodies become URL query parameters, matching the TS bridge.
         let mut url = format!("{base}{path}");
         let body = input.get("body").filter(|value| !value.is_null());
@@ -4788,6 +4909,10 @@ impl Tool for CallProjectApiTool {
                 }
             }
         }
+        anyhow::ensure!(
+            reqwest::Url::parse(&url)?.origin() == origin.origin(),
+            "project API origin changed"
+        );
         let mut request = match method.as_str() {
             "GET" => client.get(&url),
             "POST" => client.post(&url),
@@ -7076,6 +7201,17 @@ mod install_skill_tests {
 pub struct CreateScheduledTaskTool;
 
 fn canonical_schedule(input: &Value) -> Result<worldbase_scheduler::ScheduledTaskSchedule> {
+    anyhow::ensure!(
+        [
+            "workspaceRoot",
+            "workspace_root",
+            "readOnlyWorkspaceRoots",
+            "read_only_workspace_roots"
+        ]
+        .iter()
+        .all(|key| input.get(*key).is_none()),
+        "Only the user can grant folder access in the task editor"
+    );
     let kind = require_str(input, "schedule_kind")?;
     match kind {
         "once" => Ok(worldbase_scheduler::ScheduledTaskSchedule::Once {
@@ -7223,6 +7359,20 @@ mod scheduled_task_tests {
     use super::*;
 
     #[test]
+    fn model_created_schedules_cannot_request_folder_grants() {
+        for key in [
+            "workspaceRoot",
+            "workspace_root",
+            "readOnlyWorkspaceRoots",
+            "read_only_workspace_roots",
+        ] {
+            let mut input = json!({"schedule_kind":"daily","time_of_day":"09:30"});
+            input[key] = json!("/work");
+            assert!(canonical_schedule(&input).is_err());
+        }
+    }
+
+    #[test]
     fn canonical_schedule_accepts_every_electron_kind() {
         for input in [
             json!({"schedule_kind":"once","run_at":"2030-01-01T09:00:00Z"}),
@@ -7253,7 +7403,14 @@ impl Tool for ListScheduledTasksTool {
             .scheduler
             .list()?
             .iter()
-            .map(worldbase_scheduler::electron_task_value)
+            .map(|entry| {
+                let mut task = worldbase_scheduler::electron_task_value(entry);
+                if let Some(fields) = task.as_object_mut() {
+                    fields.remove("workspaceRoot");
+                    fields.remove("readOnlyWorkspaceRoots");
+                }
+                task
+            })
             .collect::<Vec<_>>();
         Ok(json!({"tasks": tasks}))
     }
@@ -9007,7 +9164,7 @@ impl Tool for SpawnSubagentsTool {
                             "scope": {"type":"string","description":"Owned files or responsibility. Keep assignments disjoint."},
                             "acceptance": {"type":"string","description":"Observable checks required for acceptance."},
                             "executor": {"type":"string","enum":["worldbase","codex","claude","opencode"],"description":"Defaults to worldbase. Claude Code uses claude. Only use local executors explicitly offered this turn, for leaves only."},
-                            "materials": {"type":"array","maxItems":24,"items":{"type":"string"},"description":"Local leaves cannot read paths in prompts. Attach up to 24 unique relative UTF-8 files for reports. No hidden paths, links, secrets or globs. Read-only accepts .diff, .patch, whole files or ranges like src/main.rs#L20-L90 (source <=1 MiB). Up to 512 KiB total automatically split into up to 8 calls to the same worker. Drafts require up to 8 whole files <=48 KiB each, <=96 KiB total. Use [] for intentionally self-contained text."},
+                            "materials": {"type":"array","maxItems":24,"items":{"type":"string"},"description":"Local leaves cannot read paths in prompts. For reports attach up to 24 existing workspace-relative UTF-8 files, line ranges or current-turn reviewMaterial references returned by run_shell_command (source <=1 MiB). Never create handoff files in the project. No hidden paths, links, secrets or globs. Multiple ranges of the same file are allowed, e.g. src/main.rs#L20-L90 and src/main.rs#L120-L130. Overlaps count once, gaps stay excluded, whole files include all lines. Up to 512 KiB total automatically split into up to 8 calls to the same worker. Drafts require up to 8 whole files <=48 KiB each, <=96 KiB total. Use [] for intentionally self-contained text."},
                             "proposal": {"type":"boolean","description":"Request edits in an isolated copy of the listed materials. Never writes to the original."},
                             "allowed_tools": {
                                 "type": "array",
@@ -9030,7 +9187,7 @@ impl Tool for SpawnSubagentsTool {
                         "properties":{
                             "task_id":{"type":"string","description":"Exact latest task_id issued to you."},
                             "decision":{"type":"string","enum":["accept","retry","unverified"]},
-                            "materials":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"string"},"description":"Only when an unsent preflight offers correction. Retry with fewer original files or narrower #Lstart-Lend ranges."},
+                            "materials":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"string"},"description":"Only when an unsent preflight offers correction. Retry with strictly less coverage on the original paths. Multiple #Lstart-Lend entries can split one range. Never include lines in gaps."},
                             "evidence":{"type":"string","description":"Independent check and outcome, or the concrete gap and expected correction."}
                         },
                         "required":["task_id","decision","evidence"],
@@ -9105,7 +9262,7 @@ impl Tool for SpawnSubagentsTool {
         let missing = missing_materials(&input, &tasks);
         if !missing.is_empty() {
             return Ok(json!({
-                "error": "Local tasks mention files but omit materials. No tasks started. Attach each task's necessary workspace-relative files in materials, e.g. [\"review.diff#L1-L80\"]. Use materials: [] only if all evidence is already in that task. Resubmit the corrected batch.",
+                "error": "Local tasks mention files but omit materials. No tasks started. Attach each task's existing source files or returned reviewMaterial references in materials, e.g. [\"src/main.rs#L1-L80\"]. Do not write temporary files in the project. Use materials: [] only if all evidence is already in that task. Resubmit the corrected batch.",
                 "missing_materials_indices": missing,
             }));
         }
@@ -10837,10 +10994,7 @@ mod workspace_native_parity_tests {
             .execute(json!({"dir_path": ".github/workflows"}), &service)
             .await
             .unwrap();
-        assert_eq!(
-            workflows["entries"][0]["path"],
-            ".github/workflows/ci.yml"
-        );
+        assert_eq!(workflows["entries"][0]["path"], ".github/workflows/ci.yml");
         let gitlab = WorkspaceListFilesTool
             .execute(json!({"dir_path": ".gitlab"}), &service)
             .await
@@ -11288,7 +11442,8 @@ mod workspace_native_parity_tests {
     }
 
     #[tokio::test]
-    async fn edit_workspace_file_by_symbol_still_requires_read_and_fails_closed() -> anyhow::Result<()> {
+    async fn edit_workspace_file_by_symbol_still_requires_read_and_fails_closed(
+    ) -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let service = services(temp.path());
         let path = temp.path().join("ws/cart.py");
@@ -11382,7 +11537,10 @@ mod workspace_native_parity_tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.contains("old_string is not unique in quotes.txt (2 matches)"), "{error}");
+        assert!(
+            error.contains("old_string is not unique in quotes.txt (2 matches)"),
+            "{error}"
+        );
         let result = WorkspaceEditFileTool
             .execute(
                 json!({
@@ -11396,10 +11554,7 @@ mod workspace_native_parity_tests {
             .await
             .unwrap();
         assert_eq!(result["replacements"], 2);
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "say x\nsay x\n"
-        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "say x\nsay x\n");
 
         // Not-found errors include a closest-line hint.
         let error = WorkspaceEditFileTool
@@ -11410,7 +11565,10 @@ mod workspace_native_parity_tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.contains("old_string was not found in quotes.txt."), "{error}");
+        assert!(
+            error.contains("old_string was not found in quotes.txt."),
+            "{error}"
+        );
         assert!(error.contains("Closest match is near line 1"), "{error}");
     }
 

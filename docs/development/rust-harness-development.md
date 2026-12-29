@@ -2,6 +2,8 @@
 
 本文档定义 WorldBase Agent Harness 的新增功能入口和提交门禁。自 2026-09-08 起，Rust 是默认且唯一持续开发的 Harness；Node/TypeScript Agent Loop 只保留显式旧配置兼容。Electron 的窗口、renderer、IPC 和平台服务仍正常维护，但它们是宿主层，不是第二套 Agent Loop。
 
+新增命令、项目运行、宿主工具或外部服务时，请核对[帮我审批与执行沙箱](approval-and-sandbox.md)中的授权范围和平台验收项目。
+
 ## 1. 先判断功能归属
 
 | 功能 | 权威实现 | Electron / Flutter 的职责 |

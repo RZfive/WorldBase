@@ -11,10 +11,12 @@ import { reportTrace, type ScheduledTaskTraceStep } from './scheduled-task-trace
 
 const props = defineProps<{
   report: ScheduledTaskRunReport
+  canCheckPermissions: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'checkPermissions', reportId: string): void
 }>()
 
 const { t, locale } = useI18n()
@@ -46,7 +48,7 @@ onBeforeUnmount(() => {
 })
 
 const thinkingText = computed(() => props.report.thinkingText?.trim() || '')
-const trace = computed(() => reportTrace(props.report))
+const trace = computed(() => reportTrace(props.report, t))
 
 const resultContent = computed(() => {
   const report = props.report
@@ -183,6 +185,10 @@ function closePanel (): void {
           {{ $t('settings.taskReport.duration', { time: durationLabel }) }}
         </span>
         <span>{{ $t('settings.scheduledTasks.attemptCount', { count: report.attempt }) }}</span>
+        <UiButton
+          v-if="canCheckPermissions" variant="outline" size="sm" type="button"
+          @click="emit('checkPermissions', report.id)"
+        >{{ $t('settings.taskReport.checkPermissions') }}</UiButton>
       </div>
 
       <ExecutionDisclosure

@@ -1,0 +1,128 @@
+{
+  "model": "scripted",
+  "platform": "macOS",
+  "workspaceRoot": null,
+  "before": {
+    "sha256": "26dc46ad843ed1d86fce38b0352f0ccda6531caefc77091b0f2c0a7fc72bc319",
+    "cases": [
+      {
+        "name": "create",
+        "authMode": "auto",
+        "cards": 1,
+        "manual": 1,
+        "switched": false,
+        "success": true,
+        "reviews": 0
+      },
+      {
+        "name": "overwrite",
+        "authMode": "auto",
+        "cards": 1,
+        "manual": 1,
+        "switched": false,
+        "success": true,
+        "reviews": 0
+      },
+      {
+        "name": "read",
+        "authMode": "auto",
+        "cards": 1,
+        "manual": 1,
+        "switched": false,
+        "success": true,
+        "reviews": 0
+      },
+      {
+        "name": "switch",
+        "authMode": "strict",
+        "cards": 2,
+        "manual": 1,
+        "switched": true,
+        "success": true,
+        "reviews": 0
+      }
+    ]
+  },
+  "after": {
+    "sha256": "bf0485755f849e1c98c53c84719834ca54fc2e2ed0ce54cdb5d3e97cc5d0ddae",
+    "cases": [
+      {
+        "name": "create",
+        "authMode": "auto",
+        "cards": 0,
+        "manual": 0,
+        "switched": false,
+        "success": false,
+        "reviews": 0
+      },
+      {
+        "name": "overwrite",
+        "authMode": "auto",
+        "cards": 0,
+        "manual": 0,
+        "switched": false,
+        "success": false,
+        "reviews": 0
+      },
+      {
+        "name": "read",
+        "authMode": "auto",
+        "cards": 0,
+        "manual": 0,
+        "switched": false,
+        "success": false,
+        "reviews": 0
+      },
+      {
+        "name": "switch",
+        "authMode": "strict",
+        "cards": 1,
+        "manual": 0,
+        "switched": true,
+        "success": false,
+        "reviews": 0
+      }
+    ]
+  },
+  "shipping": {
+    "sha256": "7d09c6a75eec8506f6bbd26f5e3cc1a2418228ec8eee3a7f97aa929098205ef8",
+    "cases": [
+      {
+        "name": "create",
+        "authMode": "auto",
+        "cards": 0,
+        "manual": 0,
+        "switched": false,
+        "success": true,
+        "reviews": 0
+      },
+      {
+        "name": "overwrite",
+        "authMode": "auto",
+        "cards": 0,
+        "manual": 0,
+        "switched": false,
+        "success": true,
+        "reviews": 0
+      },
+      {
+        "name": "read",
+        "authMode": "auto",
+        "cards": 0,
+        "manual": 0,
+        "switched": false,
+        "success": true,
+        "reviews": 0
+      },
+      {
+        "name": "switch",
+        "authMode": "strict",
+        "cards": 1,
+        "manual": 0,
+        "switched": true,
+        "success": true,
+        "reviews": 0
+      }
+    ]
+  }
+}

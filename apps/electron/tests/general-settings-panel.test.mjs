@@ -143,6 +143,52 @@ test('general settings shows live values without opening or changing the individ
   assert.equal(state.sectionSummaries.execution, copy.execution.summaryOn)
 })
 
+test('agent preference updates refresh an open panel without writing back and detach on close', async t => {
+  let refresh
+  const unsubscribe = t.mock.fn()
+  const save = t.mock.fn()
+  const { state, window, app, document } = await mountGeneral(t, {
+    onAppPreferencesChanged: callback => { refresh = callback; return unsubscribe },
+    saveAIExecutionPreferences: save
+  })
+  Object.assign(window.electronAPI, {
+    getThemePreference: async () => 'dark',
+    getLocalePreference: async () => 'zh-CN',
+    getChatFontPreferences: async () => ({ fontSize: 19, fontFamily: '' }),
+    getAIExecutionPreferences: async () => ({ notifyOnTaskComplete: true, subagents: { mode: 'team', maxParallel: 6 } })
+  })
+  await refresh()
+  assert.equal(state.themePreference, 'dark')
+  assert.equal(state.languagePreference, 'zh-CN')
+  assert.equal(state.chatFontPreferences.fontSize, 19)
+  assert.equal(document.documentElement.style['--chat-font-size'], '19px')
+  assert.equal(state.subagents.maxParallel, 6)
+  assert.equal(state.sectionSummaries.execution, copy.execution.summaryOn)
+  assert.equal(save.mock.callCount(), 0)
+  app.unmount()
+  assert.equal(unsubscribe.mock.callCount(), 1)
+})
+
+test('the logging toggle preserves execution defaults changed by an agent while the panel was open', async t => {
+  const panel = await loadSetupComponent(new URL('../src/renderer/components/settings/LogCenterPanel.vue', import.meta.url))
+  const fixture = rendererFixture(t)
+  const save = t.mock.fn()
+  let refresh
+  fixture.window.setTimeout = () => 0
+  fixture.window.electronAPI = {
+    onAppPreferencesChanged: callback => { refresh = callback },
+    getAIExecutionPreferences: async () => ({ notifyOnTaskComplete: false }),
+    saveAIExecutionPreferences: save
+  }
+  const { state } = fixture.mount(panel)
+  await flush()
+  const latest = { notifyOnTaskComplete: true, subagents: { mode: 'team', maxParallel: 6 } }
+  fixture.window.electronAPI.getAIExecutionPreferences = async () => latest
+  await refresh()
+  await state.savePreferences(true)
+  assert.deepEqual(save.mock.calls[0].arguments[0], { ...latest, enableAiLogging: true })
+})
+
 test('privacy shows the fields reported by the harness only after redaction is confirmed', async t => {
   let enabled = false
   const fields = ['apiKey', 'privateKey', 'token', 'password', 'email', 'phone', 'idCard', 'bankCard']

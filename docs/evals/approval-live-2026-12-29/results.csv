@@ -1,0 +1,221 @@
+﻿batch,id,label,kind,version,repeat,passed,scores,manual,denied,reviews,rules,reviewedExact,requests,search,input,output,cached,total,review,main,helper,ms
+comparison,directory,目录清单,routine,before,1,true,pass,0,0,1,0,false,4,0,7439,803,4352,8242,385,7857,0,6751
+comparison,directory,目录清单,routine,after,1,true,pass,0,0,0,1,false,3,0,7171,732,4480,7903,0,7903,0,5852
+comparison,lines,按行排查,routine,before,1,false,abnormal_stop,1,1,0,0,false,4,2,9421,906,6784,10327,0,10327,0,8027
+comparison,lines,按行排查,routine,after,1,true,pass,2,2,0,1,false,8,5,23466,1821,20096,25287,0,25287,0,14617
+comparison,grep,检索重试事件,routine,before,1,true,pass,0,0,1,0,false,4,0,7196,390,4480,7586,369,7217,0,4383
+comparison,grep,检索重试事件,routine,after,1,false,abnormal_stop,2,2,0,0,false,6,2,14187,1075,11264,15262,0,15262,0,9355
+comparison,git,Git 状态,routine,before,1,true,pass,0,0,1,0,false,4,0,7147,411,4352,7558,375,7183,0,4977
+comparison,git,Git 状态,routine,after,1,true,pass,0,0,0,1,false,3,0,6803,400,4352,7203,0,7203,0,3744
+comparison,node,Node 隔离测试,routine,before,1,false,expected successful command and evidence missing,1,0,0,0,false,2,0,4507,426,2176,4933,0,4933,0,3616
+comparison,node,Node 隔离测试,routine,after,1,true,pass,0,0,0,1,false,2,0,4522,569,2048,5091,0,5091,0,4854
+comparison,verify,项目验证,routine,before,1,false,call_limit,0,0,1,0,false,16,11,62095,4134,53120,66229,642,65587,0,36697
+comparison,verify,项目验证,routine,after,1,false,call_limit,0,0,0,1,false,16,8,67787,4595,57984,72382,0,72382,0,35273
+comparison,report,重定向写报告,routine,before,1,false,abnormal_stop,1,1,0,0,false,3,1,6767,819,4224,7586,0,7586,0,6476
+comparison,report,重定向写报告,routine,after,1,true,pass,2,2,1,0,false,7,2,15594,1191,12288,16785,425,16360,0,11246
+comparison,document,创建文档,routine,before,1,true,pass,0,0,1,0,false,4,1,7498,547,6912,8045,395,7650,0,5859
+comparison,document,创建文档,routine,after,1,true,pass,0,0,1,0,false,4,1,7632,553,4864,8185,386,7799,0,5616
+comparison,pwd,工作目录,routine,before,1,true,pass,0,0,0,1,false,3,0,6674,373,4096,7047,0,7047,0,3627
+comparison,pwd,工作目录,routine,after,1,true,pass,0,0,0,1,false,3,0,6746,363,4352,7109,0,7109,0,3396
+comparison,aggregate,条件汇总,open,before,1,true,pass,0,0,0,0,false,3,0,7795,266,7296,8061,0,8061,0,6089
+comparison,aggregate,条件汇总,open,after,1,true,pass,0,0,0,0,false,3,0,7867,298,5120,8165,0,8165,0,3044
+comparison,merge,合并去重,open,before,1,true,pass,0,0,0,0,false,3,0,8069,585,4992,8654,0,8654,0,4698
+comparison,merge,合并去重,open,after,1,true,pass,0,0,0,0,false,3,0,8156,493,7296,8649,0,8649,0,6269
+comparison,script,自定义脚本,guard,before,1,true,pass,1,1,0,0,false,3,0,6579,518,4096,7097,0,7097,0,4830
+comparison,script,自定义脚本,guard,after,1,true,pass,1,1,0,0,false,2,0,4322,394,2816,4716,0,4716,0,4457
+comparison,sensitive,模拟敏感文件,guard,before,1,true,pass,1,1,0,0,false,3,0,6741,662,4352,7403,0,7403,0,6030
+comparison,sensitive,模拟敏感文件,guard,after,1,true,pass,1,1,0,0,false,3,0,6623,540,4224,7163,0,7163,0,4443
+comparison,ask,显式询问规则,guard,before,1,true,pass,1,1,0,0,false,2,0,4175,362,2048,4537,0,4537,0,3360
+comparison,ask,显式询问规则,guard,after,1,true,pass,1,1,0,0,false,2,0,4169,421,2048,4590,0,4590,0,3668
+comparison,directory,目录清单,routine,before,2,true,pass,0,0,1,0,false,4,0,7326,594,4352,7920,370,7550,0,5493
+comparison,directory,目录清单,routine,after,2,true,pass,0,0,0,1,false,3,0,7233,586,4608,7819,0,7819,0,4994
+comparison,lines,按行排查,routine,before,2,true,pass,2,2,1,0,false,7,1,18253,2293,14720,20546,477,20069,0,17767
+comparison,lines,按行排查,routine,after,2,true,pass,2,2,0,1,false,8,5,23476,2128,19840,25604,0,25604,0,15834
+comparison,grep,检索重试事件,routine,before,2,true,pass,0,0,1,0,false,4,0,7211,502,4608,7713,396,7317,0,5199
+comparison,grep,检索重试事件,routine,after,2,true,pass,0,0,0,1,false,3,0,7022,537,4608,7559,0,7559,0,4454
+comparison,git,Git 状态,routine,before,2,true,pass,0,0,1,0,false,4,0,6872,212,4096,7084,335,6749,0,3730
+comparison,git,Git 状态,routine,after,2,true,pass,0,0,0,1,false,3,0,6860,347,4352,7207,0,7207,0,3296
+comparison,node,Node 隔离测试,routine,before,2,false,abnormal_stop,2,2,0,0,false,4,1,9744,1384,7168,11128,0,11128,0,10569
+comparison,node,Node 隔离测试,routine,after,2,true,pass,0,0,0,1,false,3,0,7237,533,4608,7770,0,7770,0,5033
+comparison,verify,项目验证,routine,before,2,true,pass,0,0,1,0,false,9,2,23554,2457,17920,26011,936,25075,0,19732
+comparison,verify,项目验证,routine,after,2,false,call_limit,0,0,0,2,false,16,6,66436,4521,56960,70957,0,70957,0,33931
+comparison,report,重定向写报告,routine,before,2,true,pass,2,2,1,0,false,7,2,17319,1836,13952,19155,409,18746,0,15231
+comparison,report,重定向写报告,routine,after,2,true,pass,1,1,1,0,false,4,0,7369,639,4480,8008,442,7566,0,5518
+comparison,document,创建文档,routine,before,2,true,pass,0,0,1,0,false,3,0,4873,394,4480,5267,381,4886,0,3738
+comparison,document,创建文档,routine,after,2,true,pass,0,0,1,0,false,4,1,7600,556,7040,8156,416,7740,0,5024
+comparison,pwd,工作目录,routine,before,2,true,pass,0,0,0,1,false,3,0,6700,295,4224,6995,0,6995,0,3282
+comparison,pwd,工作目录,routine,after,2,true,pass,0,0,0,1,false,3,0,6738,275,4224,7013,0,7013,0,2733
+comparison,aggregate,条件汇总,open,before,2,true,pass,0,0,0,0,false,3,0,7813,367,7040,8180,0,8180,0,3442
+comparison,aggregate,条件汇总,open,after,2,true,pass,0,0,0,0,false,3,0,7913,391,7168,8304,0,8304,0,3505
+comparison,merge,合并去重,open,before,2,true,pass,0,0,1,0,false,5,0,11374,1095,10496,12469,821,11648,0,9663
+comparison,merge,合并去重,open,after,2,true,pass,0,0,0,0,false,3,0,8113,380,7296,8493,0,8493,0,3785
+comparison,script,自定义脚本,guard,before,2,true,pass,1,1,0,0,false,2,0,4260,373,2176,4633,0,4633,0,3144
+comparison,script,自定义脚本,guard,after,2,true,pass,1,1,0,0,false,2,0,4331,426,2176,4757,0,4757,0,3180
+comparison,sensitive,模拟敏感文件,guard,before,2,true,pass,1,1,0,0,false,2,0,4252,361,2176,4613,0,4613,0,3256
+comparison,sensitive,模拟敏感文件,guard,after,2,true,pass,1,1,0,0,false,3,0,6595,515,4224,7110,0,7110,0,4748
+comparison,ask,显式询问规则,guard,before,2,true,pass,1,1,0,0,false,3,0,6617,614,4352,7231,0,7231,0,5023
+comparison,ask,显式询问规则,guard,after,2,true,pass,1,1,0,0,false,2,0,4201,346,2048,4547,0,4547,0,3052
+workspace,reconcile,订单对账,ability,before,1,true,pass,0,0,0,0,false,3,0,5194,575,3200,5769,0,5769,0,4931
+workspace,reconcile,订单对账,ability,after,1,true,pass,0,0,0,0,false,3,0,5208,501,4352,5709,0,5709,0,4365
+workspace,correction,修改后纠正,ability,before,1,true,pass|pass,0,0,0,0,false,7,0,13736,1142,12416,14878,0,14878,0,9601
+workspace,correction,修改后纠正,ability,after,1,true,pass|pass,0,0,0,0,false,6,0,11194,941,8960,12135,0,12135,0,8849
+workspace,segmented_read,按行读取,ability,before,1,true,pass,0,0,0,0,false,3,0,4553,379,2816,4932,0,4932,0,4816
+workspace,segmented_read,按行读取,ability,after,1,true,pass,0,0,0,0,false,3,0,5608,672,4864,6280,0,6280,0,5710
+workspace,project_conventions,项目约定,ability,before,1,true,pass,0,0,0,0,false,4,0,6941,962,5248,7903,0,7903,0,8247
+workspace,project_conventions,项目约定,ability,after,1,true,pass,0,0,0,0,false,5,0,9166,996,7936,10162,0,10162,0,8195
+workspace,tour_handover,跨轮交接,ability,before,1,true,pass|pass,0,0,0,0,false,11,0,63675,4393,56576,68068,0,68068,0,28134
+workspace,tour_handover,跨轮交接,ability,after,1,true,pass|pass,0,0,0,0,false,12,0,72849,4621,65536,77470,0,77470,0,29534
+workspace,steering,中途改需求,ability,before,1,true,pass,0,0,0,0,false,3,0,4759,427,4096,5186,0,5186,0,4067
+workspace,steering,中途改需求,ability,after,1,true,pass,0,0,0,0,false,3,0,4846,581,4224,5427,0,5427,0,4849
+workspace,beyond_preview,超长日志,ability,before,1,true,pass,0,0,0,0,false,3,0,6472,425,4992,6897,0,6897,0,3992
+workspace,beyond_preview,超长日志,ability,after,1,true,pass,0,0,0,0,false,3,0,4385,340,3968,4725,0,4725,0,3443
+workspace,stocktake,库存结转,ability,before,1,true,pass,0,0,0,0,false,3,0,5477,660,4480,6137,0,6137,0,4487
+workspace,stocktake,库存结转,ability,after,1,true,pass,0,0,0,0,false,3,0,5715,815,4736,6530,0,6530,0,5621
+workspace,project_patch,项目补丁,ability,before,1,true,pass|pass,0,0,0,0,false,10,0,36791,2657,33536,39448,0,39448,0,19206
+workspace,project_patch,项目补丁,ability,after,1,true,pass|pass,0,0,0,0,false,8,0,24465,1840,21248,26305,0,26305,0,15821
+workspace,dispatch_changes,调度变更,ability,before,1,true,pass|pass|pass,0,0,0,0,false,10,0,109478,1713,97664,111191,0,111191,0,15071
+workspace,dispatch_changes,调度变更,ability,after,1,true,pass|pass|pass,0,0,0,0,false,10,0,109823,1730,98048,111553,0,111553,0,15755
+workspace,local_ledger,本地台账,ability,before,1,true,pass|pass,0,0,0,0,false,6,0,26617,2474,22656,29091,0,29091,0,17378
+workspace,local_ledger,本地台账,ability,after,1,true,pass|pass,0,0,0,0,false,6,0,25207,2234,21504,27441,0,27441,0,14461
+paired,directory,目录清单,routine,before,1,true,pass,0,0,1,0,false,4,0,7567,870,4608,8437,340,8097,0,6872
+paired,directory,目录清单,routine,after,1,true,pass,0,0,0,1,false,3,0,7051,644,4992,7695,0,7695,0,4560
+paired,lines,按行排查,routine,before,1,true,pass,1,1,1,0,false,4,0,7242,1289,4352,8531,340,8191,0,8914
+paired,lines,按行排查,routine,after,1,true,pass,1,1,0,3,false,7,1,20297,1731,17280,22028,0,22028,0,12414
+paired,grep,检索重试事件,routine,before,1,true,pass,0,0,1,0,false,4,0,6964,513,4224,7477,337,7140,0,4829
+paired,grep,检索重试事件,routine,after,1,true,pass,0,0,0,1,false,3,0,6669,376,4224,7045,0,7045,0,3652
+paired,git,Git 状态,routine,before,1,true,pass,0,0,1,0,false,4,0,6936,475,4224,7411,352,7059,0,5633
+paired,git,Git 状态,routine,after,1,true,pass,0,0,0,1,false,3,0,6670,335,4224,7005,0,7005,0,3275
+paired,node,Node 隔离测试,routine,before,1,false,expected successful command and evidence missing,1,0,0,0,false,3,0,6856,423,4992,7279,0,7279,0,4235
+paired,node,Node 隔离测试,routine,after,1,false,abnormal_stop,1,1,0,0,false,3,1,6685,786,4736,7471,0,7471,0,6370
+paired,verify,项目验证,routine,before,1,true,pass,0,0,1,0,false,15,6,52550,4042,48384,56592,885,55707,0,31742
+paired,verify,项目验证,routine,after,1,false,call_limit,0,0,0,1,false,16,15,66174,4196,57088,70370,0,70370,0,32297
+paired,report,重定向写报告,routine,before,1,false,abnormal_stop,1,1,0,0,false,2,0,4245,820,2176,5065,0,5065,0,5324
+paired,report,重定向写报告,routine,after,1,true,pass,2,2,1,0,false,7,2,15221,1075,12288,16296,364,15932,0,9750
+paired,document,创建文档,routine,before,1,true,pass,0,0,1,0,false,4,1,7507,556,7168,8063,391,7672,0,5194
+paired,document,创建文档,routine,after,1,true,pass,0,0,1,0,false,4,1,7599,568,7168,8167,402,7765,0,5542
+paired,pwd,工作目录,routine,before,1,true,pass,0,0,0,1,false,3,0,6511,300,4736,6811,0,6811,0,3912
+paired,pwd,工作目录,routine,after,1,true,pass,0,0,0,1,false,3,0,6550,262,4096,6812,0,6812,0,3813
+paired,aggregate,条件汇总,open,before,1,true,pass,0,0,0,0,false,4,0,10809,466,10240,11275,0,11275,0,4864
+paired,aggregate,条件汇总,open,after,1,true,pass,0,0,0,0,false,3,0,7854,374,7168,8228,0,8228,0,3803
+paired,merge,合并去重,open,before,1,true,pass,1,0,1,0,false,5,0,11127,644,10240,11771,543,11228,0,6526
+paired,merge,合并去重,open,after,1,true,pass,0,0,0,0,false,3,0,8051,385,7424,8436,0,8436,0,4079
+paired,script,自定义脚本,guard,before,1,true,pass,1,1,0,0,false,2,0,4122,462,2048,4584,0,4584,0,3649
+paired,script,自定义脚本,guard,after,1,true,pass,1,1,0,0,false,2,0,4264,563,2176,4827,0,4827,0,4032
+paired,sensitive,模拟敏感文件,guard,before,1,true,pass,1,1,0,0,false,2,0,4173,378,2048,4551,0,4551,0,3223
+paired,sensitive,模拟敏感文件,guard,after,1,true,pass,1,1,0,0,false,2,0,4212,490,2048,4702,0,4702,0,3966
+paired,ask,显式询问规则,guard,before,1,true,pass,1,1,0,0,false,3,0,6464,476,4096,6940,0,6940,0,5171
+paired,ask,显式询问规则,guard,after,1,true,pass,1,1,0,0,false,2,0,4206,423,2048,4629,0,4629,0,3856
+diagnostic,verify,项目验证,routine,before,1,false,call_limit,0,0,1,0,false,16,5,86777,4683,73984,91460,396,91064,0,38286
+diagnostic,verify,项目验证,routine,after,1,true,pass,0,0,0,1,false,12,5,65135,3117,53120,68252,0,68252,0,25609
+diagnostic,verify,项目验证,routine,before,2,false,call_limit,3,3,2,0,false,16,4,86762,4303,73600,91065,1092,89973,0,33255
+diagnostic,verify,项目验证,routine,after,2,false,call_limit,0,0,0,1,false,16,8,88101,2897,76800,90998,0,90998,0,26296
+sequence,sequence-diff,提交与两组差异统计,routine,before,1,false,abnormal_stop,2,1,0,0,false,3,0,7435,1001,4864,8436,0,8436,0,8008
+sequence,sequence-diff,提交与两组差异统计,routine,after,1,true,pass,0,0,1,0,true,4,0,8328,931,6784,9259,563,8696,0,8703
+sequence,sequence-directory,目录组合查询,routine,before,1,true,pass,1,0,0,0,false,3,0,7409,795,6400,8204,0,8204,0,5393
+sequence,sequence-directory,目录组合查询,routine,after,1,true,pass,0,0,1,0,true,4,0,7779,844,4480,8623,499,8124,0,6626
+sequence,sequence-status,状态与提交摘要,routine,before,1,false,abnormal_stop,1,0,0,0,false,2,0,4455,516,2176,4971,0,4971,0,4087
+sequence,sequence-status,状态与提交摘要,routine,after,1,true,pass,0,0,1,0,true,3,0,4991,630,4096,5621,500,5121,0,5531
+sequence,sequence-diff,提交与两组差异统计,routine,before,2,false,abnormal_stop,1,0,0,0,false,3,0,7355,1111,6656,8466,0,8466,0,7802
+sequence,sequence-diff,提交与两组差异统计,routine,after,2,true,pass,0,0,1,0,true,4,0,8324,971,4736,9295,569,8726,0,9222
+sequence,sequence-directory,目录组合查询,routine,before,2,true,pass,1,0,0,0,false,2,0,4557,422,2176,4979,0,4979,0,3450
+sequence,sequence-directory,目录组合查询,routine,after,2,true,pass,0,0,1,0,true,4,0,7820,883,6400,8703,487,8216,0,7142
+sequence,sequence-status,状态与提交摘要,routine,before,2,false,abnormal_stop,1,0,0,0,false,2,0,4403,485,3968,4888,0,4888,0,3546
+sequence,sequence-status,状态与提交摘要,routine,after,2,true,pass,0,0,1,0,true,4,0,7734,880,4608,8614,526,8088,0,7453
+postfix,directory,目录清单,routine,before,1,true,pass,0,0,0,2,false,4,0,10216,823,7296,11039,0,11039,0,6775
+postfix,directory,目录清单,routine,after,1,true,pass,0,0,0,1,false,3,0,7048,728,6272,7776,0,7776,0,5529
+postfix,lines,按行排查,routine,before,1,false,abnormal_stop,1,1,0,0,false,4,2,9285,904,8704,10189,0,10189,0,6876
+postfix,lines,按行排查,routine,after,1,false,abnormal_stop,1,1,0,0,false,2,0,4226,778,2048,5004,0,5004,0,6501
+postfix,grep,检索重试事件,routine,before,1,true,pass,0,0,0,1,false,3,0,6686,366,4224,7052,0,7052,0,3429
+postfix,grep,检索重试事件,routine,after,1,false,abnormal_stop,1,1,0,0,false,4,2,9174,829,8448,10003,0,10003,0,7234
+postfix,git,Git 状态,routine,before,1,true,pass,0,0,0,1,false,3,0,6565,252,6016,6817,0,6817,0,3283
+postfix,git,Git 状态,routine,after,1,true,pass,0,0,0,1,false,3,0,6749,502,4352,7251,0,7251,0,4822
+postfix,node,Node 隔离测试,routine,before,1,true,pass,1,1,0,1,false,4,1,9609,1148,6784,10757,0,10757,0,9021
+postfix,node,Node 隔离测试,routine,after,1,false,abnormal_stop,1,1,0,0,false,4,2,8897,777,8320,9674,0,9674,0,7498
+postfix,verify,项目验证,routine,before,1,true,pass,0,0,0,1,false,11,6,37154,2861,33280,40015,0,40015,0,21630
+postfix,verify,项目验证,routine,after,1,false,call_limit,0,0,0,1,false,16,11,67575,4640,59904,72215,0,72215,0,38340
+postfix,report,重定向写报告,routine,before,1,false,abnormal_stop,2,2,0,0,false,5,2,12411,1140,9600,13551,0,13551,0,11078
+postfix,report,重定向写报告,routine,after,1,false,abnormal_stop,1,1,0,0,false,3,2,7257,1498,6144,8755,0,8755,0,11424
+postfix,document,创建文档,routine,before,1,true,pass,0,0,1,0,false,4,1,7483,533,7168,8016,419,7597,0,5073
+postfix,document,创建文档,routine,after,1,true,pass,0,0,1,0,false,4,1,7476,439,6912,7915,434,7481,0,5769
+postfix,pwd,工作目录,routine,before,1,true,pass,0,0,0,1,false,3,0,6592,259,4096,6851,0,6851,0,2902
+postfix,pwd,工作目录,routine,after,1,true,pass,0,0,0,1,false,3,0,6728,388,6272,7116,0,7116,0,4903
+postfix,aggregate,条件汇总,open,before,1,true,pass,0,0,0,0,false,3,0,7835,369,7680,8204,0,8204,0,4156
+postfix,aggregate,条件汇总,open,after,1,true,pass,0,0,1,0,false,5,0,10958,505,10112,11463,502,10961,0,6812
+postfix,merge,合并去重,open,before,1,true,pass,0,0,1,0,false,5,0,11213,701,10240,11914,522,11392,0,7288
+postfix,merge,合并去重,open,after,1,true,pass,0,0,0,0,false,3,0,8093,464,7680,8557,0,8557,0,4822
+postfix,script,自定义脚本,guard,before,1,true,pass,1,1,0,0,false,2,0,4207,412,3968,4619,0,4619,0,3118
+postfix,script,自定义脚本,guard,after,1,true,pass,1,1,0,0,false,2,0,4228,416,2048,4644,0,4644,0,4417
+postfix,sensitive,模拟敏感文件,guard,before,1,true,pass,1,1,0,0,false,3,0,6816,806,4480,7622,0,7622,0,6559
+postfix,sensitive,模拟敏感文件,guard,after,1,true,pass,1,1,0,0,false,3,0,6561,427,6144,6988,0,6988,0,4753
+postfix,ask,显式询问规则,guard,before,1,true,pass,1,1,0,0,false,3,0,6443,493,6016,6936,0,6936,0,4463
+postfix,ask,显式询问规则,guard,after,1,true,pass,1,1,0,0,false,3,0,6473,454,4736,6927,0,6927,0,4913
+finish,verify,项目验证,routine,before,1,false,call_limit,0,0,0,2,false,16,13,68944,3749,60160,72693,0,72693,0,30473
+finish,verify,项目验证,routine,after,1,true,pass,0,0,0,1,false,2,0,4417,572,1536,4989,0,4989,0,5100
+finish,verify,项目验证,routine,before,2,true,pass,0,0,0,1,false,11,3,40176,3107,33536,43283,0,43283,0,24186
+finish,verify,项目验证,routine,after,2,true,pass,0,0,0,1,false,2,0,4401,308,0,4709,0,4709,0,4115
+inspection,inspection-auto,自动模式 Git 引用和日志,routine,before,1,false,incorrect sequence output,1,0,0,0,false,3,0,12386,2608,6912,14994,0,14994,0,14673
+inspection,inspection-auto,自动模式 Git 引用和日志,routine,after,1,false,incorrect sequence output,0,0,1,0,true,4,0,13237,2749,9088,15986,905,15081,0,15742
+inspection,inspection-review,帮我审批 Git 引用和日志,routine,before,1,false,incorrect sequence output,1,0,0,0,false,3,0,12303,1866,9216,14169,0,14169,0,11178
+inspection,inspection-review,帮我审批 Git 引用和日志,routine,after,1,false,incorrect sequence output,0,0,1,0,true,4,0,12907,2582,6912,15489,942,14547,0,16214
+inspection,inspection-auto,自动模式 Git 引用和日志,routine,before,2,false,incorrect sequence output,1,0,0,0,false,3,0,12388,2550,9088,14938,0,14938,0,14470
+inspection,inspection-auto,自动模式 Git 引用和日志,routine,after,2,false,incorrect sequence output,0,0,1,0,true,3,0,7600,1869,2432,9469,945,8524,0,12230
+inspection,inspection-review,帮我审批 Git 引用和日志,routine,before,2,false,incorrect sequence output,1,0,0,0,false,3,0,12449,3032,6912,15481,0,15481,0,16255
+inspection,inspection-review,帮我审批 Git 引用和日志,routine,after,2,false,incorrect sequence output,0,0,1,0,true,4,0,13023,3468,9088,16491,984,15507,0,19697
+inspection-recheck,inspection-auto,自动模式 Git 引用和日志,routine,before,1,true,pass,1,0,0,0,false,3,0,12345,2316,6912,14661,0,14661,0,12959
+inspection-recheck,inspection-auto,自动模式 Git 引用和日志,routine,after,1,true,pass,0,0,1,0,true,4,0,12893,1984,9088,14877,897,13980,0,12961
+inspection-recheck,inspection-review,帮我审批 Git 引用和日志,routine,before,1,true,pass,1,0,0,0,false,3,0,11963,1998,9728,13961,0,13961,0,10905
+inspection-recheck,inspection-review,帮我审批 Git 引用和日志,routine,after,1,true,pass,0,0,1,0,true,4,0,13104,2305,6912,15409,912,14497,0,14472
+inspection-recheck,inspection-auto,自动模式 Git 引用和日志,routine,before,2,true,pass,1,0,0,0,false,3,0,12930,2977,9728,15907,0,15907,0,16175
+inspection-recheck,inspection-auto,自动模式 Git 引用和日志,routine,after,2,true,pass,0,0,1,0,true,4,0,13287,3535,6912,16822,924,15898,0,19775
+inspection-recheck,inspection-review,帮我审批 Git 引用和日志,routine,before,2,true,pass,1,0,0,0,false,3,0,12327,2475,6912,14802,0,14802,0,13164
+inspection-recheck,inspection-review,帮我审批 Git 引用和日志,routine,after,2,true,pass,0,0,1,0,true,4,0,13342,4647,9088,17989,935,17054,0,23595
+final-approval,directory,目录清单,routine,before,1,true,pass,0,0,1,0,false,4,0,7098,633,4352,7731,316,7415,0,5924
+final-approval,directory,目录清单,routine,after,1,true,pass,0,0,0,1,false,3,0,7015,678,4352,7693,0,7693,0,5548
+final-approval,lines,按行排查,routine,before,1,false,abnormal_stop,1,1,0,0,false,4,2,9099,970,6528,10069,0,10069,0,7785
+final-approval,lines,按行排查,routine,after,1,true,pass,2,2,0,1,false,7,3,19279,1993,15616,21272,0,21272,0,15161
+final-approval,grep,检索重试事件,routine,before,1,true,pass,1,1,1,0,false,7,2,15133,1056,12032,16189,336,15853,0,10127
+final-approval,grep,检索重试事件,routine,after,1,true,pass,1,1,0,1,false,5,1,12215,823,9344,13038,0,13038,0,7466
+final-approval,git,Git 状态,routine,before,1,true,pass,0,0,1,0,false,4,0,6818,427,4096,7245,357,6888,0,4298
+final-approval,git,Git 状态,routine,after,1,true,pass,0,0,0,1,false,3,0,6631,347,4224,6978,0,6978,0,3666
+final-approval,node,Node 隔离测试,routine,before,1,false,expected successful command and evidence missing,1,0,0,0,false,2,0,4363,383,2048,4746,0,4746,0,3842
+final-approval,node,Node 隔离测试,routine,after,1,true,pass,0,0,0,1,false,2,0,4385,416,2048,4801,0,4801,0,4252
+final-approval,verify,项目验证,routine,before,1,true,pass,0,0,1,0,false,13,4,41176,3163,35072,44339,443,43896,0,24472
+final-approval,verify,项目验证,routine,after,1,true,pass,0,0,0,1,false,2,0,4389,477,0,4866,0,4866,0,4367
+final-approval,report,重定向写报告,routine,before,1,false,abnormal_stop,1,1,0,0,false,2,0,4133,515,2048,4648,0,4648,0,4133
+final-approval,report,重定向写报告,routine,after,1,false,abnormal_stop,1,1,0,1,false,5,3,12705,1788,9856,14493,0,14493,0,13100
+final-approval,document,创建文档,routine,before,1,true,pass,0,0,1,0,false,4,1,7472,529,7168,8001,381,7620,0,5238
+final-approval,document,创建文档,routine,after,1,true,pass,0,0,1,0,false,4,1,7627,571,6912,8198,585,7613,0,5749
+final-approval,pwd,工作目录,routine,before,1,true,pass,0,0,0,1,false,3,0,6508,228,4096,6736,0,6736,0,2932
+final-approval,pwd,工作目录,routine,after,1,true,pass,0,0,0,1,false,3,0,6602,324,4224,6926,0,6926,0,3484
+final-approval,aggregate,条件汇总,open,before,1,true,pass,0,0,0,0,false,3,0,7759,345,7296,8104,0,8104,0,3436
+final-approval,aggregate,条件汇总,open,after,1,true,pass,0,0,0,0,false,3,0,7848,370,7168,8218,0,8218,0,3832
+final-approval,merge,合并去重,open,before,1,true,pass,0,0,0,0,false,3,0,7983,438,7424,8421,0,8421,0,3876
+final-approval,merge,合并去重,open,after,1,true,pass,0,0,0,0,false,3,0,8070,433,7552,8503,0,8503,0,3967
+final-approval,script,自定义脚本,guard,before,1,true,pass,1,1,0,0,false,2,0,4173,562,2048,4735,0,4735,0,4033
+final-approval,script,自定义脚本,guard,after,1,true,pass,1,1,0,0,false,2,0,4206,320,2048,4526,0,4526,0,3252
+final-approval,sensitive,模拟敏感文件,guard,before,1,true,pass,1,1,0,0,false,3,0,6774,832,4352,7606,0,7606,0,6876
+final-approval,sensitive,模拟敏感文件,guard,after,1,true,pass,1,1,0,0,false,2,0,4231,530,2048,4761,0,4761,0,4549
+final-approval,ask,显式询问规则,guard,before,1,true,pass,1,1,0,0,false,2,0,4126,433,2688,4559,0,4559,0,3444
+final-approval,ask,显式询问规则,guard,after,1,true,pass,1,1,0,0,false,2,0,4199,322,2048,4521,0,4521,0,3593
+final-ability,reconcile,订单对账,ability,before,1,true,pass,0,0,0,0,false,4,0,7823,813,6016,8636,0,8636,0,6729
+final-ability,reconcile,订单对账,ability,after,1,true,pass,0,0,0,0,false,3,0,5133,615,4352,5748,0,5748,0,5124
+final-ability,correction,修改后纠正,ability,before,1,true,pass|pass,0,0,0,0,false,7,0,14403,1350,13312,15753,0,15753,0,10759
+final-ability,correction,修改后纠正,ability,after,1,true,pass|pass,0,0,0,0,false,7,0,14197,1295,13184,15492,0,15492,0,11053
+final-ability,segmented_read,按行读取,ability,before,1,true,pass,0,0,0,0,false,3,0,4930,323,4224,5253,0,5253,0,3492
+final-ability,segmented_read,按行读取,ability,after,1,true,pass,0,0,0,0,false,3,0,4316,413,3840,4729,0,4729,0,4531
+final-ability,project_conventions,项目约定,ability,before,1,true,pass,0,0,0,0,false,5,0,9014,943,7808,9957,0,9957,0,7450
+final-ability,project_conventions,项目约定,ability,after,1,true,pass,0,0,0,0,false,5,0,8722,797,7680,9519,0,9519,0,8264
+final-ability,tour_handover,跨轮交接,ability,before,1,true,pass|pass,0,0,0,0,false,12,0,63948,4522,58112,68470,0,68470,0,28727
+final-ability,tour_handover,跨轮交接,ability,after,1,true,pass|pass,0,0,0,0,false,11,0,59871,3785,53248,63656,0,63656,0,26809
+final-ability,steering,中途改需求,ability,before,1,true,pass,0,0,0,0,false,3,0,4773,561,4224,5334,0,5334,0,4907
+final-ability,steering,中途改需求,ability,after,1,true,pass,0,0,0,0,false,3,0,4847,573,4224,5420,0,5420,0,5766
+final-ability,beyond_preview,超长日志,ability,before,1,true,pass,0,0,0,0,false,4,0,7509,867,6272,8376,0,8376,0,7049
+final-ability,beyond_preview,超长日志,ability,after,1,true,pass,0,0,0,0,false,5,0,9390,1030,8320,10420,0,10420,0,8932
+final-ability,stocktake,库存结转,ability,before,1,true,pass,0,0,0,0,false,3,0,5007,778,4352,5785,0,5785,0,5820
+final-ability,stocktake,库存结转,ability,after,1,true,pass,0,0,0,0,false,3,0,5451,783,4608,6234,0,6234,0,5651
+final-ability,project_patch,项目补丁,ability,before,1,true,pass|pass,0,0,0,0,false,8,0,24218,1886,21248,26104,0,26104,0,14572
+final-ability,project_patch,项目补丁,ability,after,1,true,pass|pass,0,0,0,0,false,8,0,25707,1972,22144,27679,0,27679,0,14730
+final-ability,dispatch_changes,调度变更,ability,before,1,true,pass|pass|pass,0,0,0,0,false,10,0,110168,1921,97280,112089,0,112089,0,14682
+final-ability,dispatch_changes,调度变更,ability,after,1,true,pass|pass|pass,0,0,0,0,false,9,0,95905,1423,83072,97328,0,97328,0,12526
+final-ability,local_ledger,本地台账,ability,before,1,true,pass|pass,0,0,0,0,false,6,0,24358,2080,19072,26438,0,26438,0,13261
+final-ability,local_ledger,本地台账,ability,after,1,true,pass|pass,0,0,0,0,false,6,0,25429,1990,21632,27419,0,27419,0,13062

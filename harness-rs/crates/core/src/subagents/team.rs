@@ -10,37 +10,63 @@ use serde_json::json;
 use std::time::Duration;
 
 const MAX_ATTEMPTS: u8 = 3;
-
-// The desktop enforces its own 20-minute timeout for each CLI process.
-// A multi-part review uses sequential processes under one host request.
-// Only the approved desktop plan can increase this outer deadline.
-fn execution_deadline(prepared: &serde_json::Value) -> Duration {
-    let parts = prepared["parts"]
-        .as_u64()
-        .filter(|n| (1..=8).contains(n))
-        .unwrap_or(1);
-    Duration::from_secs((5 + 20 * parts) * 60)
-}
-
-#[test]
-fn execution_deadline_covers_only_the_approved_parts() {
-    for data in [
-        json!({}),
-        json!({"parts":0}),
-        json!({"parts":9}),
-        json!({"parts":"8"}),
-    ] {
-        assert_eq!(execution_deadline(&data).as_secs(), 1500);
-    }
-    assert_eq!(execution_deadline(&json!({"parts":3})).as_secs(), 3900);
-    assert_eq!(execution_deadline(&json!({"parts":8})).as_secs(), 9900);
-}
+const MAX_REVIEW_SELECTIONS: usize = 24;
 
 /// Shared by all levels of one root run, independently of other chats.
 #[derive(Default)]
 pub(super) struct Resources {
     writers: std::sync::Mutex<HashMap<String, String>>,
     invited: std::sync::Mutex<HashSet<String>>,
+    root_wait: WorkerWait,
+}
+
+/// Count the union of concurrent CLI execution intervals. The root waits
+/// for all its descendants. A lead only waits for its own direct workers.
+#[derive(Default)]
+pub(super) struct WorkerWait(std::sync::Mutex<WaitState>);
+
+#[derive(Default)]
+struct WaitState {
+    active: usize,
+    started: Option<tokio::time::Instant>,
+    elapsed: Duration,
+}
+
+impl WorkerWait {
+    fn start(&self) -> impl Drop + '_ {
+        struct Guard<'a>(&'a std::sync::Mutex<WaitState>);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                let mut state = self.0.lock().unwrap();
+                state.active -= 1;
+                if state.active == 0 {
+                    let started = state.started.take().unwrap();
+                    state.elapsed += started.elapsed();
+                }
+            }
+        }
+        let mut state = self.0.lock().unwrap();
+        state.started.get_or_insert_with(tokio::time::Instant::now);
+        state.active += 1;
+        Guard(&self.0)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn overlapping_workers_pause_only_their_shared_wall_time() {
+    let wait = WorkerWait::default();
+    let first = wait.start();
+    tokio::time::advance(Duration::from_secs(5)).await;
+    let second = wait.start();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    drop(first);
+    tokio::time::advance(Duration::from_secs(5)).await;
+    drop(second);
+    tokio::time::advance(Duration::from_secs(15)).await;
+    let third = wait.start();
+    tokio::time::advance(Duration::from_secs(3)).await;
+    drop(third);
+    assert_eq!(wait.0.lock().unwrap().elapsed, Duration::from_secs(23));
 }
 
 impl ChildControl {
@@ -159,11 +185,14 @@ pub(crate) fn team_prompt(context: &ChatRunContext) -> String {
         "## Parallel work with subagents · managed team".to_string(),
         format!("The user chose managed delegation. Share {} execution slots across the tree. This is a concurrency limit, not a target headcount. Derive the team shape from the actual deliverables, dependencies and verification cost. Do simple, indivisible work directly.", context.subagents.unwrap_or_default().parallelism()),
         "Use spawn_subagents for independent work. Assign direct workers and appoint leads only where a module benefits from local coordination and review. Teams may be uneven. Queue more tasks than slots as needed, use additional waves for dependencies and avoid padding, duplication or fixed group sizes. A lead may delegate once to leaf workers or implement its own module. The root owns integration and common files. Before dispatch, state the plan in the user's language with owners, dependencies, scope, acceptance and shared budget. Include description, self-contained prompt, scope and acceptance checks for each assignment. Use one writer per shared file. Never run external agents through shell or other tools. Leave commits or publication to the root with explicit user authorization.".into(),
+        HANDOFF_INSTRUCTIONS.into(),
         REVIEW_INSTRUCTIONS.into(),
         local_prompt(context),
     ];
     sections.join("\n")
 }
+
+pub(crate) const HANDOFF_INSTRUCTIONS: &str = "Keep handoffs out of the workspace. Do not create scratch files or folders for workers, redirect command output to project files, or save diff, patch, text or log snapshots for delegation. Only write files that are part of the requested deliverable. Share existing source selections and reuse observations. Internal workers can inspect the workspace directly.";
 
 pub(crate) const REVIEW_INSTRUCTIONS: &str = "Review only direct results marked requires_review=true. Inspect the output or independently run its check. Call spawn_subagents again with reviews only (in batches of up to 24), one {task_id, decision, evidence} per submission. Use accept for verified results, retry for a concrete failure (provide expected vs actual, same assignment, at most twice), or unverified for gaps. Each retry returns a NEW task_id to verify. Never reassign refused or stopped work. Report gaps as partial.";
 
@@ -175,7 +204,7 @@ pub(crate) fn local_prompt(context: &ChatRunContext) -> String {
             context.subagent_executors.join(", ")
         ));
         sections.push(format!(
-            "Local workers see only the task text and approved materials. They cannot browse the repository or run git or shell commands. For file work gather evidence first and attach it in each task's materials array. Paths in prompt do not attach files. Use unique workspace-relative UTF-8 files outside hidden or protected folders. Read-only reviews automatically split up to 24 files (512 KiB total) into at most 8 parts for the same worker. Prefer focused ranges for efficiency (e.g. changes.diff#L20-L90, docs/plan.md#L1-L40), one per file, sources up to 1 MiB. Drafts allow up to 8 whole files only, 48 KiB each, 96 KiB total. Verify coverage and use review evidence for targeted feedback to the same worker. Only when preflight offers a smaller selection use reviews with decision=retry, evidence and narrower materials on the original task_id. Never resend blocked content another way. Include scope and acceptance. Omit system_prompt, allowed_tools and denied_tools on local leaves. {} Include no secrets or conversation history. The host manages authorization for this turn. Do not ask again in chat. A denial is final.",
+            "Local workers see only the task text and approved materials. They cannot browse the repository or run git or shell commands. Attach existing workspace-relative UTF-8 files or line ranges in each task's materials array. For a diff or other generated evidence, use a read-only run_shell_command with stdout. Pass its exact reviewMaterial value in materials, optionally with #Lstart-Lend. This is a temporary read-only reference for the current turn, reusable across workers. Never invent a reference. When output is truncated, narrow the read by file or range until complete. If no reference is available, select existing source lines or report the gap. Never copy blocked material into the task prompt. Paths in prompt do not attach files. No hidden or protected folders. Read-only reviews allow up to 24 entries, counting each whole file or line range. Select multiple ranges of the same file with separate entries (e.g. src/main.rs#L20-L90, src/main.rs#L140-L175). Overlaps count once, gaps stay excluded, and a whole-file entry selects the entire file. Sources up to 1 MiB, selected text up to 512 KiB automatically split into at most 8 parts for the same worker. Drafts allow up to 8 distinct whole files only, 48 KiB each, 96 KiB total. Verify coverage and use review evidence for targeted feedback to the same worker. Only when preflight offers a smaller selection use reviews with decision=retry, evidence and narrower materials on the original task_id. Never resend blocked content another way. Include scope and acceptance. Omit system_prompt, allowed_tools and denied_tools on local leaves. {} Include no secrets or conversation history. The host manages authorization for this turn. Do not ask again in chat. A denial is final.",
             if context.subagent_proposals == Some(true) { "Use proposal=true only for an isolated draft, never the original." } else { "Text reports only. Do not request proposals." }
         ));
         let requested = requested_executors(context).collect::<Vec<_>>();
@@ -249,9 +278,12 @@ pub(super) struct Submission {
     pub(super) can_narrow: bool,
 }
 
-// Reject a widened retry before committing *any* reviews in the batch.
-// The desktop checks this again against its own pre-authorization record.
-fn narrower_materials(before: &[String], after: &[String]) -> bool {
+// Normalize only for coverage comparison. The desktop still receives the
+// exact ordered selectors recorded on the original assignment.
+fn material_coverage(items: &[String]) -> Option<Vec<(&str, u32, u32)>> {
+    if !(1..=MAX_REVIEW_SELECTIONS).contains(&items.len()) {
+        return None;
+    }
     fn range(value: &str) -> (&str, u32, u32) {
         static LINES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(r"#L([1-9][0-9]{0,6})-L([1-9][0-9]{0,6})$").unwrap()
@@ -262,19 +294,57 @@ fn narrower_materials(before: &[String], after: &[String]) -> bool {
         let file = &value[..lines.get(0).unwrap().start()];
         (file, lines[1].parse().unwrap(), lines[2].parse().unwrap())
     }
-    let mut seen = HashSet::new();
-    !after.is_empty()
-        && after.len() <= before.len()
-        && (after.len() < before.len() || after.iter().any(|next| !before.contains(next)))
-        && after.iter().all(|next| {
-            let (path, from, to) = range(next);
-            from <= to
-                && seen.insert(path)
-                && before.iter().any(|prev| {
-                    let (file, start, end) = range(prev);
-                    path == file && from >= start && to <= end
-                })
+    let mut ranges: Vec<_> = items.iter().map(|item| range(item)).collect();
+    ranges.sort_unstable();
+    let mut union: Vec<(&str, u32, u32)> = Vec::new();
+    for (path, start, end) in ranges {
+        if path.is_empty() || start > end {
+            return None;
+        }
+        match union.last_mut() {
+            Some((file, _, last)) if *file == path && start <= last.saturating_add(1) => {
+                *last = (*last).max(end);
+            }
+            _ => union.push((path, start, end)),
+        }
+    }
+    Some(union)
+}
+
+// Reject widened or equivalent retries before committing any reviews in the
+// batch. Splitting a large range may increase the number of selectors.
+fn narrower_materials(before: &[String], after: &[String]) -> bool {
+    let (Some(original), Some(retry)) = (material_coverage(before), material_coverage(after))
+    else {
+        return false;
+    };
+    retry != original
+        && retry.iter().all(|&(path, from, to)| {
+            original
+                .iter()
+                .any(|&(file, start, end)| path == file && from >= start && to <= end)
         })
+}
+
+#[test]
+fn material_retries_require_strictly_less_coverage() {
+    let names = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let smaller =
+        |before: &[&str], after: &[&str]| narrower_materials(&names(before), &names(after));
+    let selected = ["a.rs#L8-L12", "a.rs#L1-L4", "a.rs#L3-L6"];
+    assert!(smaller(&["a.rs"], &selected));
+    assert!(smaller(&selected, &["a.rs#L2-L5", "a.rs#L8-L10"]));
+    assert!(!smaller(&selected, &["a.rs#L5-L8"]));
+    assert!(!smaller(&selected, &["a.rs#L1-L6", "a.rs#L8-L12"]));
+    assert!(!smaller(&selected, &["a.rs"]));
+    assert!(!smaller(&selected, &["b.rs#L1-L2"]));
+    assert!(!smaller(&selected, &["a.rs#L4-L2"]));
+    assert!(!smaller(&selected, &[]));
+    assert!(!smaller(&["a.rs", "a.rs#L1-L2"], &["a.rs"]));
+    assert!(!smaller(&["a.rs", "b.rs"], &["b.rs", "a.rs"]));
+    assert!(!smaller(&["a.rs#L1-L4"], &["a.rs#L1-L2", "a.rs#L3-L4"]));
+    assert!(smaller(&["a.rs"], &["a.rs#L1-L2"; 24]));
+    assert!(!smaller(&["a.rs"], &["a.rs#L1-L2"; 25]));
 }
 
 impl Submission {
@@ -330,6 +400,17 @@ impl Submission {
 }
 
 impl CoreSubagentRuntime {
+    /// The coordinator checks its budget between model calls, after all
+    /// pending execution callbacks in the current tool batch have settled.
+    pub(crate) fn local_execution_wait(&self) -> Duration {
+        let wait = if self.nesting_depth == 0 {
+            &self.team.root_wait
+        } else {
+            &self.lead_wait
+        };
+        wait.0.lock().unwrap().elapsed
+    }
+
     fn team_mode(&self) -> bool {
         self.context.subagents.unwrap_or_default().mode == SubagentMode::Team
     }
@@ -381,8 +462,8 @@ impl CoreSubagentRuntime {
             );
         } else {
             ensure!(
-                brief.materials.len() <= 24,
-                "A read-only review supports up to 24 files. Group larger selections by scope."
+                brief.materials.len() <= MAX_REVIEW_SELECTIONS,
+                "A read-only review supports up to 24 entries across files and line ranges. Group larger selections by scope."
             );
         }
         Ok(())
@@ -581,11 +662,13 @@ impl CoreSubagentRuntime {
             other => (false, other),
         };
         ensure!(!guard.abort.is_cancelled(), "subagent was cancelled");
-        let auto = policy().is_some_and(|p| p.auto());
-        progress.phase = Some(if reviewed {
-            SubagentPhase::ReviewApproved
-        } else if auto {
+        // A switch to auto while the reviewer was running grants execution
+        // under the new mode. It is not a receipt from the model reviewer.
+        let current = policy();
+        progress.phase = Some(if current.as_ref().is_some_and(|p| p.auto()) {
             SubagentPhase::Preparing
+        } else if reviewed && current.is_some_and(|p| p.review_mode()) {
+            SubagentPhase::ReviewApproved
         } else {
             SubagentPhase::AwaitingApproval
         });
@@ -596,6 +679,7 @@ impl CoreSubagentRuntime {
             "parent": self.parent_stream_id,
             "prompt": task.prompt,
             "proposal": task.brief.proposal,
+            "supportsPartialReview": true,
         });
         let prepared = {
             let request = self.hub.host_request(
@@ -609,15 +693,18 @@ impl CoreSubagentRuntime {
             // A manual decision, stop or timeout cancels the reviewer. A
             // MANUAL verdict leaves the same card open, without a second try.
             let follow_mode = async {
-                let Some(policy) = deferred else { return };
-                let Some(policy) = policy.wait_for_review().await else {
+                let Some(pending) = deferred else { return };
+                let Some(reviewer) = pending.wait_for_review().await else {
                     return;
                 };
                 let mut snapshot = progress.clone();
                 let granted = self
-                    .review_local_package(policy, &child, call_id, task, &mut snapshot)
+                    .review_local_package(reviewer, &child, call_id, task, &mut snapshot)
                     .await;
-                snapshot.phase = Some(if granted {
+                let current = policy();
+                snapshot.phase = Some(if current.as_ref().is_some_and(|p| p.auto()) {
+                    SubagentPhase::Preparing
+                } else if granted && current.is_some_and(|p| p.review_mode()) {
                     SubagentPhase::ReviewApproved
                 } else {
                     SubagentPhase::AwaitingApproval
@@ -676,10 +763,14 @@ impl CoreSubagentRuntime {
         };
         progress.step = Some(step.clone());
         self.update(call_id, progress).await;
-        let response = tokio::select! {
-            biased;
-            _ = guard.abort.cancelled() => anyhow::bail!("subagent was cancelled"),
-            reply = self.hub.host_request(&progress.task_id, "subagent.run", json!({}), execution_deadline(&prepared)) => reply?,
+        let response = {
+            let _root = self.team.root_wait.start();
+            let _lead = (self.nesting_depth > 0).then(|| self.lead_wait.start());
+            tokio::select! {
+                biased;
+                _ = guard.abort.cancelled() => anyhow::bail!("subagent was cancelled"),
+                reply = self.hub.run_prepared_subagent(&progress.task_id) => reply?,
+            }
         };
         progress.elapsed_ms = guard.elapsed_ms();
         let output = response["text"].as_str().filter(|s| !s.trim().is_empty());
@@ -710,6 +801,106 @@ impl CoreSubagentRuntime {
                 .as_str()
                 .unwrap_or("The local executor returned no result.")
         );
+        // The worker succeeded on an approved subset. Preserve its report and
+        // the host's coverage gap, without reporting a denied tool to a lead.
+        if !task.brief.proposal
+            && !task.brief.materials.is_empty()
+            && (prepared["partial"] == true || response["partial"] == true)
+        {
+            progress.status = SubagentStatus::Handoff;
+        }
         Ok(output.unwrap().to_owned())
     }
+}
+
+#[tokio::test]
+async fn partial_materials_keep_the_report_without_blocking_the_lead() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(worldbase_memory::Store::open(&dir.path().join("test.sqlite")).unwrap());
+    let hub =
+        Hub::new_with_plugins_root(dir.path().into(), store, dir.path().join("plugins")).unwrap();
+    let lead = ChildGuard::new(
+        &hub,
+        "lead".into(),
+        CancellationToken::new(),
+        Arc::new(Semaphore::new(1)),
+        None,
+        "root",
+    );
+    let mut caps = Capabilities::desktop();
+    caps.platform = "electron".into();
+    let runtime = CoreSubagentRuntime::new(
+        hub.clone(),
+        "lead".into(),
+        lead.abort.clone(),
+        caps,
+        true,
+        None,
+        None,
+        None,
+        ChatRunContext {
+            subagents: Some(worldbase_protocol::types::SubagentOptions {
+                mode: SubagentMode::Team,
+                ..Default::default()
+            }),
+            subagent_executors: vec!["claude".into()],
+            ..Default::default()
+        },
+        None,
+        1,
+    );
+    let task = serde_json::from_value(json!({
+        "description":"check", "prompt":"review", "executor":"claude",
+        "scope":"sample", "acceptance":"full coverage",
+        "materials":["demo.md#L1-L2", "demo.md#L9-L10"]
+    }))
+    .unwrap();
+    let mut events = hub.event_tx.subscribe();
+    let report = "Reviewed lines 1-2. Lines 9-10 unavailable.";
+    let host = async {
+        for (expected, reply) in [
+            ("subagent.prepare", json!({"approved":true, "partial":true})),
+            (
+                "subagent.run",
+                json!({"text":report, "partial":true, "exitCode":0}),
+            ),
+        ] {
+            loop {
+                if let EventKind::HostRequest {
+                    request_id,
+                    request_kind,
+                    ..
+                } = events.recv().await.unwrap().kind
+                {
+                    assert_eq!(request_kind, expected);
+                    assert!(hub.host_respond(&request_id, reply));
+                    break;
+                }
+            }
+        }
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(runtime.run_task(Attempt::new("review", 0, task)), host)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.status, SubagentTaskStatus::Handoff);
+    assert!(result.result.contains(report));
+    assert!(result.result.contains("do not retry"));
+    assert!(!result.result.contains("not authorized"));
+    assert!(lead.blocked.lock().unwrap().is_empty());
+    let review = |decision| TaskReview {
+        task_id: result.task_id.clone().unwrap(),
+        decision,
+        evidence: "some lines unavailable".into(),
+        materials: None,
+    };
+    for decision in [ReviewDecision::Accept, ReviewDecision::Retry] {
+        assert!(runtime.review_batch(vec![review(decision)]).await.is_err());
+    }
+    runtime
+        .review_batch(vec![review(ReviewDecision::Unverified)])
+        .await
+        .unwrap();
+    assert!(runtime.has_gaps());
 }

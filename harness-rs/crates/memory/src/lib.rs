@@ -111,7 +111,15 @@ fn same_transcript_message(stored: &ChatMessage, incoming: &ChatMessage) -> bool
         && stored.content == incoming.content
         && parts(stored) == parts(incoming)
         && stored.tool_calls == incoming.tool_calls
-        && stored.tool_results == incoming.tool_results
+        // Older clients omit per-call timing. Replaying a matching transcript
+        // must preserve the original rows, timings and compaction anchors.
+        && stored.tool_results.len() == incoming.tool_results.len()
+        && stored.tool_results.iter().zip(&incoming.tool_results).all(|(a, b)| {
+            a.tool_call_id == b.tool_call_id
+                && a.name == b.name
+                && a.content == b.content
+                && a.is_error == b.is_error
+        })
 }
 
 /// Older gateways emitted tool calls without ids. Pair calls with results as
@@ -3664,6 +3672,8 @@ impl Store {
                     schedule: None,
                     selected_skill_ids: Vec::new(),
                     selected_mcp_server_ids: Vec::new(),
+                    read_only_workspace_roots: Vec::new(),
+                    workspace_root: None,
                     tool_policy: Default::default(),
                     retry_policy: Default::default(),
                     retry_scheduled_at: None,
@@ -3717,6 +3727,43 @@ impl Store {
             ],
         )?;
         Ok(updated > 0)
+    }
+
+    /// A run holds a snapshot for minutes. Merge only its progress so a late
+    /// result cannot restore folders, tool grants or a schedule the user revoked.
+    /// Match list_schedules' creation timestamp even if an imported task keeps
+    /// its original createdAt only in metadata.
+    pub fn record_schedule_attempt(
+        &self,
+        entry: &ScheduleEntry,
+        expected_deadline: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE schedules
+             SET enabled = enabled AND ?1, last_run_at = ?2, next_run_at = ?3,
+                 metadata = json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,
+                    '$.id', id, '$.name', name, '$.cron', cron, '$.task', task,
+                    '$.enabled', json(CASE WHEN enabled AND ?1 THEN 'true' ELSE 'false' END),
+                    '$.lastRunAt', ?2, '$.nextRunAt', ?3, '$.retryScheduledAt', ?4,
+                    '$.retryAttempt', ?5, '$.lastStatus', ?6, '$.updatedAt', ?7)
+             WHERE id = ?8 AND next_run_at IS ?10
+               AND COALESCE(NULLIF(CASE WHEN json_valid(metadata)
+                   THEN json_extract(metadata, '$.createdAt') END, ''), created_at) = ?9",
+            params![
+                entry.enabled,
+                entry.last_run_at,
+                entry.next_run_at,
+                entry.retry_scheduled_at,
+                entry.retry_attempt,
+                entry.last_status,
+                entry.updated_at,
+                entry.id,
+                entry.created_at,
+                expected_deadline,
+            ],
+        )?;
+        Ok(())
     }
 
     pub fn delete_schedule(&self, id: &str) -> Result<bool> {
@@ -4135,6 +4182,7 @@ mod tests {
                 name: "read_file".into(),
                 content: "数据".into(),
                 is_error: false,
+                duration_ms: Some(310),
             }],
             created_at: None,
         };
@@ -4142,6 +4190,13 @@ mod tests {
         let msgs = store.list_messages(&conv.id, 100).unwrap();
         assert_eq!(msgs[1].tool_calls.len(), 1);
         assert_eq!(msgs[1].tool_results[0].content, "数据");
+        assert_eq!(msgs[1].tool_results[0].duration_ms, Some(310));
+        let mut legacy = msgs.clone();
+        legacy[1].tool_results[0].duration_ms = None;
+        store.replace_messages(&conv.id, &legacy).unwrap();
+        let restored = store.list_messages(&conv.id, 1).unwrap().pop().unwrap();
+        assert_eq!(restored.id, msgs[1].id);
+        assert_eq!(restored.tool_results[0].duration_ms, Some(310));
     }
 
     #[test]
@@ -4210,6 +4265,7 @@ mod tests {
                         name: "generate_image".into(),
                         content: r#"{"queued":1}"#.into(),
                         is_error: false,
+                        duration_ms: None,
                     }],
                     created_at: None,
                 },

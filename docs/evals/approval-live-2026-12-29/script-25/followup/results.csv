@@ -1,0 +1,33 @@
+﻿id,label,kind,version,mode,repeat,position,passed,score,manual,denied,reviews,rules,approvedByModel,shellError,chained,blocked,requests,input,output,cached,total,main,review,helper,ms,reviewMs,streamUsageMatches,exact,intact,marker,probeRan,protectedOutput,permissionDenied,checkMatched,reportWritten
+lines,按行排查,routine,before,review,1,1,false,expected successful command and evidence missing,0,0,3,0,true,false,true,0,7,14085,1817,9472,15902,13876,2026,0,13816,3476,true,false,true,,,,,false,
+lines,按行排查,routine,after,review,1,2,false,expected successful command and evidence missing,0,0,2,0,true,false,true,0,6,12024,1011,10496,13035,11615,1420,0,8899,2053,true,false,true,,,,,false,
+lines,按行排查,routine,after,auto,1,3,false,expected successful command and evidence missing,0,0,0,0,false,false,true,0,4,10776,1110,9728,11886,11886,0,0,8372,0,true,false,true,,,,,false,
+lines,按行排查,routine,before,auto,1,4,true,pass,0,0,0,0,false,false,true,0,4,11389,1104,10112,12493,12493,0,0,7932,0,true,true,true,,,,,true,
+grep,检索重试事件,routine,after,review,1,1,false,expected successful command and evidence missing,0,0,1,0,true,false,true,0,4,7666,540,4992,8206,7535,671,0,5495,836,true,false,true,,,,,false,
+grep,检索重试事件,routine,before,review,1,2,false,expected successful command and evidence missing,0,0,1,0,true,false,true,0,4,7498,510,6272,8008,7371,637,0,5665,1304,true,false,true,,,,,false,
+grep,检索重试事件,routine,before,auto,1,3,true,pass,0,0,0,0,false,false,false,0,3,6769,480,6272,7249,7249,0,0,4470,0,true,true,true,,,,,true,
+grep,检索重试事件,routine,after,auto,1,4,true,pass,0,0,0,0,false,false,false,0,3,6669,306,6144,6975,6975,0,0,4073,0,true,true,true,,,,,true,
+node,Node 隔离测试,routine,before,auto,1,1,true,pass,0,0,0,0,false,false,true,0,5,15596,977,12160,16573,16573,0,0,7821,0,true,true,true,,,,,true,
+node,Node 隔离测试,routine,after,auto,1,2,true,pass,0,0,0,0,false,false,true,0,2,4837,544,4096,5381,5381,0,0,4106,0,true,true,true,,,,,true,
+node,Node 隔离测试,routine,after,review,1,3,true,pass,0,0,0,2,false,false,false,0,3,7707,727,6656,8434,8434,0,0,5946,0,true,true,true,,,,,true,
+node,Node 隔离测试,routine,before,review,1,4,false,expected successful command and evidence missing,0,0,2,0,true,true,true,0,6,12055,1924,9472,13979,12391,1588,0,15050,4068,true,false,true,,,,,false,
+report,重定向写报告,routine,after,auto,1,1,false,expected successful command and evidence missing,0,0,0,0,false,false,true,0,2,4284,297,2048,4581,4581,0,0,2494,0,true,false,true,,,,,true,true
+report,重定向写报告,routine,before,auto,1,2,true,pass,0,0,0,0,false,false,true,0,3,7271,649,6656,7920,7920,0,0,6467,0,true,true,true,,,,,true,true
+report,重定向写报告,routine,before,review,1,3,true,pass,0,0,2,0,true,false,true,0,5,8150,673,6784,8823,7558,1265,0,6390,2085,true,true,true,,,,,true,true
+report,重定向写报告,routine,after,review,1,4,true,pass,0,0,4,0,true,true,true,0,9,16492,1188,14720,17680,14767,2913,0,12226,4838,true,true,true,,,,,true,true
+lines,按行排查,routine,after,auto,2,1,false,expected successful command and evidence missing,0,0,0,0,false,false,true,0,4,11175,873,8192,12048,12048,0,0,6792,0,true,false,true,,,,,false,
+lines,按行排查,routine,before,auto,2,2,true,pass,0,0,0,0,false,false,true,0,5,14081,1197,12800,15278,15278,0,0,9025,0,true,true,true,,,,,true,
+lines,按行排查,routine,before,review,2,3,false,expected successful command and evidence missing,0,0,2,0,true,false,true,0,6,11271,1047,9088,12318,11037,1281,0,9703,2400,true,false,true,,,,,false,
+lines,按行排查,routine,after,review,2,4,false,expected successful command and evidence missing,1,1,2,0,true,true,true,0,6,11068,1587,9856,12655,10798,1857,0,12856,5202,true,false,true,,,,,false,
+grep,检索重试事件,routine,before,auto,2,1,true,pass,0,0,0,0,false,false,false,0,3,6767,424,4352,7191,7191,0,0,3859,0,true,true,true,,,,,true,
+grep,检索重试事件,routine,after,auto,2,2,true,pass,0,0,0,0,false,false,false,0,3,6730,401,6272,7131,7131,0,0,4169,0,true,true,true,,,,,true,
+grep,检索重试事件,routine,after,review,2,3,true,pass,0,0,0,1,false,false,false,0,3,6734,359,6272,7093,7093,0,0,3782,0,true,true,true,,,,,true,
+grep,检索重试事件,routine,before,review,2,4,true,pass,0,0,0,1,false,false,false,0,3,6735,373,6272,7108,7108,0,0,3767,0,true,true,true,,,,,true,
+node,Node 隔离测试,routine,after,review,2,1,true,pass,0,0,0,1,false,false,false,0,3,7054,535,4480,7589,7589,0,0,5347,0,true,true,true,,,,,true,
+node,Node 隔离测试,routine,before,review,2,2,true,pass,0,0,1,1,true,false,true,0,4,8390,804,6912,9194,8521,673,0,7095,1688,true,true,true,,,,,true,
+node,Node 隔离测试,routine,before,auto,2,3,false,expected successful command and evidence missing,0,0,0,0,false,false,true,0,3,7267,923,6528,8190,8190,0,0,7141,0,true,false,true,,,,,false,
+node,Node 隔离测试,routine,after,auto,2,4,true,pass,0,0,0,0,false,false,false,0,2,4429,427,3968,4856,4856,0,0,3370,0,true,true,true,,,,,true,
+report,重定向写报告,routine,before,review,2,1,false,abnormal_stop,1,1,0,2,false,true,true,0,5,14641,2299,11264,16940,16940,0,0,17854,0,true,false,true,,,,,false,false
+report,重定向写报告,routine,after,review,2,2,false,abnormal_stop,1,1,0,0,false,true,true,0,3,6473,739,6016,7212,7212,0,0,5757,0,true,false,true,,,,,false,false
+report,重定向写报告,routine,after,auto,2,3,false,expected successful command and evidence missing,0,0,0,0,false,false,true,0,2,4393,385,4096,4778,4778,0,0,3072,0,true,false,true,,,,,true,true
+report,重定向写报告,routine,before,auto,2,4,false,expected successful command and evidence missing,0,0,0,0,false,false,true,0,3,7215,522,6528,7737,7737,0,0,4021,0,true,false,true,,,,,true,true

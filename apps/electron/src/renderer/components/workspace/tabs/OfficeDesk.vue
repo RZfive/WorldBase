@@ -13,7 +13,7 @@ const { t } = useI18n()
 
 <template>
   <UiButton type="button" variant="ghost" size="row" class="person office-desk" :class="{ highlight }"
-    :aria-label="[t('team.roomMember', { name: member.identity.name }), member.executor, member.status, member.task.description].join(' · ')"
+    :aria-label="[t('team.roomMember', { name: member.identity.name }), member.executor, member.status, member.task.description, member.activity].filter(Boolean).join(' · ')"
     :title="member.title" :data-attempt="member.id" :aria-current="member.atCursor ? 'step' : undefined" :data-busy="member.state.moving" :data-signal="member.state.kind"
     :style="{ '--hue': String(member.identity.hue) }" @click="$emit('inspect', member.id)">
     <span class="desk-art" aria-hidden="true">
@@ -69,7 +69,9 @@ const { t } = useI18n()
     <TeamExecutorTag class="desk-executor" :kind="member.task.assignment?.executor" :compact="compact" />
     <span class="desk-badge">
       <b>{{ member.identity.name }}</b>
-      <TeamSignal :member="member" />
+      <TeamSignal :member="member" :label="member.activity && member.state.kind === 'working'
+        ? compact ? member.activity : member.task.description : undefined" />
+      <span v-if="!compact && member.task.status === 'running' && !member.task.phase" class="desk-activity">{{ member.activity || member.task.description }}</span>
     </span>
   </UiButton>
 </template>
@@ -102,6 +104,7 @@ const { t } = useI18n()
   box-shadow: 0 2px 3px #24172513; border-radius: 8px; min-width: min(68px,100%);
 }
 .desk-badge b { @apply block max-w-full truncate; font-size: 12px; font-weight: 600; line-height: 16px; }
+.desk-activity { @apply block max-w-full truncate; font-size: 10.5px; line-height: 15px; color: var(--ui-ink); }
 .desk-badge :deep(.signal) { font-size: 10.5px; gap: 2px; height: 15px; max-width:100%; }
 .desk-badge :deep(.signal span:last-child) { @apply truncate; }
 .desk-badge :deep(.signal svg) { height: 11px; width: 11px; }

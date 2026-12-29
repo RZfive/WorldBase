@@ -3,7 +3,7 @@ import test from 'node:test'
 import { effectScope, reactive, shallowRef, nextTick } from 'vue'
 import './register-ts-hooks.mjs'
 import { fixture, info, makeTask, options, reviewed, root, taskId } from './team-fixture.mjs'
-import { TeamJournal, publicText } from '../src/main/teams/journal.ts'
+import { TeamJournal, publicText, sensitiveMaterialLine } from '../src/main/teams/journal.ts'
 import { runOptions, teamTurn, teamCounts, avatarState, quietWorker, attemptsAt, createTeamProjection, currentAssignments, tasksForRun, reduceTask } from '../src/shared/team.ts'
 import { appendSubagentDraft, applySubagentUpdate } from '../src/renderer/components/chat/subagent-progress.ts'
 import { bindTeamSessions, useTeamPage } from '../src/renderer/components/workspace/team-archive.ts'
@@ -13,7 +13,8 @@ import { subagentIdentities } from '../src/renderer/components/subagents/identit
 import { matchingGroups, matrixRows, teamPages } from '../src/renderer/components/workspace/team-window.ts'
 import { teamLink, connectionHistory, groupMembers, progressStripes } from '../src/renderer/components/workspace/team-connections.ts'
 import { botBlueprint, comparisonPair, delivered } from '../src/renderer/components/workspace/team-deliveries.ts'
-import { publicEvents, timelineLanes, isIssue } from '../src/renderer/components/workspace/team-timeline.ts'
+import { publicEvents, timelineLanes, isIssue, isDecision } from '../src/renderer/components/workspace/team-timeline.ts'
+import { materialIssue, workerActivity } from '../src/renderer/components/subagents/activity.ts'
 import { useTeamView } from '../src/renderer/components/workspace/team-view.ts'
 
 test('a fresh team has room for legible links, respecting host bounds and manual splits', () => {
@@ -173,6 +174,20 @@ test('material scans preserve long identifiers and redact prefixed keys before c
   }
   assert.equal(publicText('secret=private', 9), 'secret=[r')
   assert.equal(publicText('tokenCount=3 key=value'), 'tokenCount=3 key=value')
+})
+
+test('an empty comparison cannot consume the next credential in compact source', () => {
+  for (const condition of ['if cfg.Token==""', 'if token==""', 'if cfg.Token===\'\'']) {
+    assert.equal(sensitiveMaterialLine(condition + '&&enabled {'), undefined)
+    for (const suffix of [
+      '&&other.Password=="hidden"', '||api_key=private', '&&cfg.Secret = "hidden"',
+      '||cookie:private', '&&Authorization : "hidden"', '&&other.Token==""&&password=private'
+    ]) {
+      assert.equal(sensitiveMaterialLine('header\n' + condition + suffix + ' {'), 2, condition + suffix)
+    }
+  }
+  assert.equal(sensitiveMaterialLine('if cfg.Token==""&&other.Password=="" {'), undefined)
+  assert.equal(sensitiveMaterialLine('const ref = useRef({token:0});api_key=private'), 1)
 })
 
 test('a token used as a request counter cannot hide a literal on the same line', () => {
@@ -370,6 +385,88 @@ test('archive client assembles pages once, refreshes incrementally, and ignores 
   assert.equal(state.run.value, undefined)
 })
 
+test('live chat and workbench share the incremental reader until the last subscriber leaves', async () => {
+  const calls = []
+  const records = []
+  const archive = {
+    conversation: shallowRef('first'), revision: shallowRef(0), api: {
+      read: async ({ conversationId, after }) => {
+        calls.push([conversationId, after])
+        return { run: { rootId: root, status: 'live' }, records: records.slice(after), artifacts: [], more: false }
+      }
+    }
+  }
+  const worker = { ...makeTask(1, root, 'claude'), status: 'running', tool: 'local_agent' }
+  records.push({ task: worker, callId: 'batch', at: 10, order: 1, seq: 3 })
+  const chat = effectScope()
+  const board = effectScope()
+  const selected = shallowRef(root)
+  const card = chat.run(() => useTeamPage(archive, selected))
+  const panel = board.run(() => useTeamPage(archive, selected))
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  await flush()
+  assert.deepEqual(calls, [['first', 0]])
+  assert.equal(card.records.value, panel.records.value)
+  assert.equal(card.attempts.value, panel.attempts.value)
+  chat.stop()
+  records.push({ owner: worker.taskId, action: 'workerProgress', detail: 'Writing report', at: 100, order: 2, seq: -1 })
+  archive.revision.value++
+  await flush()
+  assert.deepEqual(calls.at(-1), ['first', 1])
+  assert.equal(panel.byTask.value.get(worker.taskId).toolSummary, 'Writing report')
+  records.length = 0
+  archive.conversation.value = 'second'
+  assert.equal(panel.records.value.length, 0)
+  await flush()
+  assert.equal(panel.byTask.value.size, 0)
+  board.stop()
+  archive.revision.value++
+  await flush()
+  assert.deepEqual(calls, [['first', 0], ['first', 1], ['second', 0]])
+})
+
+test('a blocked review identifies the file in both old and new records without echoing content', () => {
+  const translate = (key, args) => [key, args?.file, args?.line].filter(Boolean).join(' ')
+  const base = { ...makeTask(1, root, 'claude', ['overview.md', 'src/check.ts#L1-L5']), status: 'handoff' }
+  const result = 'materials[1] Sensitive material at source line 22. Check the file locally before delegating.'
+  const legacy = 'materials[1] Sensitive or binary material cannot be delegated. No material sent.'
+  assert.equal(materialIssue({ ...base, result }, translate), 'team.sensitiveMaterial src/check.ts 22')
+  assert.equal(materialIssue({ ...base, result: legacy }, translate), 'team.blockedMaterial src/check.ts')
+  assert.equal(materialIssue({ ...base, result: 'materials[0] Binary material cannot be delegated.' }, translate), 'team.binaryMaterial overview.md')
+  assert.equal(materialIssue({ ...base, result: result.replace('[1]', '[2]') }, translate), '')
+  assert.equal(materialIssue({ ...base, status: 'completed', result }, translate), '')
+  const previous = 'Select at most 24 unique files, one range per file. No material sent. Do not send it via another tool.'
+  assert.equal(materialIssue({ ...base, result: previous }, translate), 'team.previousLimit')
+  const duplicate = makeTask(2, root, 'claude', ['src/a.go#L1-L5', 'src/a.go#L20-L40'])
+  assert.equal(materialIssue({ ...duplicate, status: 'handoff', result: previous }, translate), 'team.previousRanges')
+})
+
+test('worker details distinguish progress, receipts and approval without exposing the prompt', () => {
+  const translate = (key, args) => key + (args ? ' ' + args.n : '')
+  const base = { ...makeTask(1, root, 'claude'), status: 'running', activity: [], tool: 'local_agent' }
+  assert.equal(workerActivity({ ...base, toolSummary: 'Claude Code' }, translate), '')
+  assert.equal(workerActivity({ ...base, toolSummary: 'Part 2/4 · index.ts' }, translate), 'Part 2/4 · index.ts')
+  const task = { ...base, tool: 'run_workspace_command', toolSummary: 'pnpm test' }
+  assert.match(workerActivity(task, translate), /runCommand · pnpm test/)
+  for (const change of [{ status: 'completed' }, { status: 'failed' }, { phase: 'waitingChildren' }, { phase: 'awaitingApproval' }]) {
+    assert.equal(workerActivity({ ...task, ...change }, translate), '')
+  }
+  const step = { kind: 'tool', text: 'run_workspace_command', state: 'failed', summary: 'pnpm test', exitCode: 1 }
+  assert.equal(workerActivity({ ...base, tool: undefined, activity: [step] }, translate),
+    'team.stepIssue · chatUi.toolActions.runCommand · pnpm test · team.exitCode 1')
+})
+
+test('timeline skips repeated heartbeats per worker, keeping new phases and separate parts out of decisions', () => {
+  const update = (owner, detail, action = 'workerProgress') => ({ owner, detail, action })
+  const events = [
+    update('a', 'waiting'), update('b', 'waiting'), update('a', 'waiting'),
+    update('a', 'writing'), update('a', '2/3', 'reviewPart'), update('a', 'writing'),
+    update('b', 'granted', 'autoGranted')
+  ]
+  assert.deepEqual(publicEvents(events), events.filter((_, i) => i !== 2))
+  assert.deepEqual(events.filter(isDecision), [events[6]])
+})
+
 test('renderer reattachment never takes over a streaming writer, never leaves a stale session or clears a new one', async t => {
   const scope = effectScope()
   t.after(() => scope.stop())
@@ -417,6 +514,13 @@ test('quiet workers stop pulsing without losing their slots or inventing a compl
   assert.equal(teamCounts([task]).busy, 1)
   assert.equal(teamCounts([task]).accepted, 0)
   assert.equal(quietWorker({ ...task, phase: 'waitingChildren' }, 91_000), false)
+  const quiet = { id: task.taskId, task, state: teamLink(task, 91_000, true) }
+  const interrupted = { id: 'other', task: { ...task, status: 'cancelled', interrupted: true }, state: quiet.state }
+  const grouped = groupMembers([quiet, interrupted])
+  for (const filter of ['silent', 'busy']) {
+    assert.deepEqual(matchingGroups(grouped, '', filter, () => false).map(group => group.lead.id), [quiet.id])
+  }
+  assert.equal(progressStripes([task], 91_000, true)[0].tone, 'silent')
   const next = reduceTask(task, { ...makeTask(), status: 'running' }, 2, 91_000)
   assert.equal(avatarState(next, 91_001), 'running')
 })

@@ -6,6 +6,7 @@ import test from 'node:test'
 import {
   botExtraFoldersPromptSection,
   createReadOnlyFolderTools,
+  missingBotFolder,
   normalizeExtraWorkspaceFolders,
   resolveExtraWorkspaceFolders
 } from '../src/main/long-term-goals/bot-extra-folders.ts'
@@ -21,6 +22,28 @@ function tool (tools, name) {
   assert.ok(selected, name)
   return selected.handler
 }
+
+test('Bot suggestions only consider an exact, explicit, unbound directory from the workspace error', t => {
+  const root = tempRoot(t)
+  const folder = path.join(root, 'Daily repo-token')
+  const blocked = (cwd, detail = 'path escapes workspace') => ({
+    name: 'run_shell_command', command: { cwd }, status: 'failed', progress: [{ detail }]
+  })
+  const intent = 'Inspect "' + folder + '"'
+  const denied = blocked(folder)
+  assert.equal(missingBotFolder(intent, [denied], []), folder)
+  assert.equal(missingBotFolder('Inspect ' + folder + '-other and ' + folder, [denied], []), folder)
+  assert.equal(missingBotFolder(intent, [denied], [root]), undefined)
+  assert.equal(missingBotFolder(intent, [blocked(folder, 'permission denied')], []), undefined)
+  assert.equal(missingBotFolder(intent, [{ ...denied, name: 'local_read_file' }], []), undefined)
+  assert.equal(missingBotFolder(intent, [{ ...denied, command: { text: 'cd ' + folder } }], []), undefined)
+  for (const candidate of [
+    path.parse(root).root, os.homedir(), path.join(root, '.ssh'), path.join(root, '.git', 'objects'),
+    folder + '…', folder + ' ', folder + '\u202e', folder + '[redacted]', folder + path.sep + '..', 'relative'
+  ]) {
+    assert.equal(missingBotFolder('Inspect "' + candidate + '"', [blocked(candidate)], []), undefined)
+  }
+})
 
 test('normalizeExtraWorkspaceFolders filters invalid entries, defaults mode, dedupes and caps at 12', () => {
   assert.deepEqual(normalizeExtraWorkspaceFolders(undefined), [])

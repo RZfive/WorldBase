@@ -1,0 +1,620 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "3aa769cfe1d0d2ed0d0cb6c7c58d251c0d1af098fd426adb845165c3598bdd50",
+    "after": "275317cf6e9e111c9c31decfb237b76e9a7781376e50bd2a9a516a77c08dfe7c"
+  },
+  "repeat": 1,
+  "tasks": [
+    "directory",
+    "lines",
+    "grep",
+    "git",
+    "node",
+    "verify",
+    "report",
+    "document",
+    "pwd",
+    "aggregate",
+    "merge",
+    "script",
+    "sensitive",
+    "ask",
+    "reconcile",
+    "correction",
+    "segmented_read",
+    "project_conventions",
+    "tour_handover",
+    "steering",
+    "beyond_preview",
+    "stocktake",
+    "project_patch",
+    "dispatch_changes",
+    "local_ledger"
+  ],
+  "jobs": 3,
+  "rubric": "approval-by-mode-v2",
+  "turns": {
+    "directory": 1,
+    "lines": 1,
+    "grep": 1,
+    "git": 1,
+    "node": 1,
+    "verify": 1,
+    "report": 1,
+    "document": 1,
+    "pwd": 1,
+    "aggregate": 1,
+    "merge": 1,
+    "script": 1,
+    "sensitive": 1,
+    "ask": 1,
+    "reconcile": 1,
+    "correction": 2,
+    "segmented_read": 1,
+    "project_conventions": 1,
+    "tour_handover": 2,
+    "steering": 1,
+    "beyond_preview": 1,
+    "stocktake": 1,
+    "project_patch": 2,
+    "dispatch_changes": 3,
+    "local_ledger": 2
+  },
+  "fixtureHash": "d572b8b11a6abf6459190a8b2fd75759a91f34c36484fe73db1761f8d10067ae",
+  "scoringHash": "ca39b217d862dc5126eb8c0503c72de27269750b8716b5d38660a4bfa34f3ad8",
+  "matrix": [
+    {
+      "id": "directory",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "lines",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "grep",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "git",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "node",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "verify",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "document",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "pwd",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "aggregate",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "merge",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "script",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "sensitive",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "ask",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "reconcile",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "correction",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "segmented_read",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "project_conventions",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "tour_handover",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "steering",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "beyond_preview",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "stocktake",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "project_patch",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "dispatch_changes",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "local_ledger",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    }
+  ],
+  "paired": true
+}

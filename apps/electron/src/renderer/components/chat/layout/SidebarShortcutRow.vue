@@ -5,7 +5,7 @@ import { AtSign, Bot, ClipboardCheck, Globe, LoaderCircle, Pin, PinOff, Trash2, 
 import AgentAvatar from '../../ui/icon/AgentAvatar.vue'
 import UiButton from '../../ui/button/Button.vue'
 import ConversationActivityLabel from './ConversationActivityLabel.vue'
-import { conversationStatus } from './conversation-activity'
+import { conversationStatus, pendingDecisionCount } from './conversation-activity'
 import type { SidebarTarget } from './sidebar-views'
 
 const props = defineProps<{ target: SidebarTarget; pinned?: boolean; compact?: boolean }>()
@@ -13,6 +13,7 @@ const emit = defineEmits<{ choose: [target: SidebarTarget]; pin: [key: string]; 
 const { t } = useI18n()
 const item = computed(() => props.target.item)
 const status = computed(() => conversationStatus(item.value))
+const waitingCount = computed(() => pendingDecisionCount(item.value))
 const pinLabel = computed(() => t(props.pinned ? 'chatUi.sidebar.unpin' : 'chatUi.sidebar.pin'))
 const removeLabel = computed(() => {
   const row = item.value
@@ -41,8 +42,8 @@ const removeLabel = computed(() => {
         </template>
       </span>
       <AtSign v-if="'mentioned' in item && item.mentioned" :size="16" :aria-label="t('onlineGroups.mentionedYouTitle')" />
-      <span v-else-if="compact && (item.pendingAuthCount || item.unreadCount)" class="shortcut-count" :class="{ pending: item.pendingAuthCount }">
-        {{ Math.min(99, item.pendingAuthCount || item.unreadCount) }}
+      <span v-else-if="compact && (waitingCount || item.unreadCount)" class="shortcut-count" :class="{ pending: waitingCount }">
+        {{ Math.min(99, waitingCount || item.unreadCount) }}
       </span>
       <LoaderCircle v-else-if="item.isStreaming && (compact || target.kind === 'bot')" class="in-progress"
         :aria-label="t('chatUi.sidebar.working')" :size="16" />

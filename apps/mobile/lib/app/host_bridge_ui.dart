@@ -102,20 +102,68 @@ List<Map<String, dynamic>> normalizePageAutomationActions(
   }).toList();
 }
 
+/// Pin a batch to the visible HTTP(S) document. A navigation, a tab switch
+/// or losing the page must invalidate the remainder of the batch.
+String? pageAutomationOrigin(String? url) {
+  final uri = Uri.tryParse(url ?? '');
+  if (uri == null ||
+      !{'http', 'https'}.contains(uri.scheme) ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty)
+    return null;
+  return uri.origin;
+}
+
+// Arbitrary page scripts run with the user's cookies. Expose common read
+// expressions through a closed list instead of evaluating supplied code.
+String? pageReadExpression(Object? input) {
+  if (input is! String) return null;
+  final expr = input.trim().replaceFirst(RegExp(r';$'), '').trim();
+  const allowed = {
+    'document.title',
+    'location.origin',
+    'location.pathname',
+    'document.body.innerText',
+    'document.readyState',
+    'window.scrollY',
+    'window.scrollX',
+    'document.links.length',
+    'document.forms.length',
+  };
+  return allowed.contains(expr) ? expr : null;
+}
+
+const _protectedField = r"""
+  const protectedField = el => !!el && (
+    el.matches('input[type="password"],input[type="hidden"],input[type="file"],[hidden]') ||
+    !!el.closest('[hidden],[aria-hidden="true"]') ||
+    /password|passcode|secret|token|one.time.code|otp|cc.number|cc.csc|credit.card|api.key/i.test(
+      [el.name, el.id, el.autocomplete, el.getAttribute('aria-label')].join(' ')));
+""";
+
 /// Executes the same page automation contract used by Electron.
 Future<dynamic> runPageAutomation(Map<String, dynamic> payload) async {
   final controller = WebviewControllerHolder.instance.controller;
   if (controller == null) {
     return {'ok': false, 'error': '请先从「工具库 → 网页快捷方式」打开要操作的网页'};
   }
+  final origin = pageAutomationOrigin(await controller.currentUrl());
+  const changedPage = {'ok': false, 'error': '网页来源无效或已更换，请重新选择并授权当前网页'};
+  if (origin == null) return changedPage;
+  Future<bool> currentPage() async =>
+      pageAutomationOrigin(await controller.currentUrl()) == origin &&
+      identical(controller, WebviewControllerHolder.instance.controller);
+  if (!await currentPage()) return changedPage;
   final envelopeAction = payload['action'] as String? ?? 'read';
   if (envelopeAction == 'read') {
     final requested =
         (payload['maxChars'] ?? payload['max_chars']) as num? ?? 12000;
     final page = await _capturePageSnapshot(
       controller,
+      origin,
       maxChars: requested.toInt().clamp(400, 60000),
     );
+    if (!await currentPage()) return changedPage;
     return {'ok': true, 'page': page};
   }
 
@@ -125,7 +173,11 @@ Future<dynamic> runPageAutomation(Map<String, dynamic> payload) async {
   }
   final results = <Map<String, dynamic>>[];
   for (final action in actions) {
-    results.add(await _runPageAction(controller, action));
+    if (!await currentPage()) return changedPage;
+    final actionResult = await _runPageAction(controller, origin, action);
+    if (!await currentPage()) return changedPage;
+    results.add(actionResult);
+    if (actionResult['ok'] != true) break;
   }
   final ok = results.every((result) => result['ok'] == true);
   final response = <String, dynamic>{'ok': ok};
@@ -139,17 +191,23 @@ Future<dynamic> runPageAutomation(Map<String, dynamic> payload) async {
         .join('; ');
   }
   try {
-    response['page'] = await _capturePageSnapshot(controller);
-  } catch (_) {}
+    response['page'] = await _capturePageSnapshot(controller, origin);
+    if (!await currentPage()) return changedPage;
+  } catch (_) {
+    return {'ok': false, 'error': '页面操作可能已完成，但无法核对原页面，请先查看页面状态再继续'};
+  }
   return response;
 }
 
 Future<Map<String, dynamic>> _capturePageSnapshot(
-  WebViewController controller, {
+  WebViewController controller,
+  String origin, {
   int maxChars = 12000,
 }) async {
   final result = await controller.runJavaScriptReturningResult('''
     (() => {
+      if (location.origin !== ${jsonEncode(origin)}) throw new Error('Origin changed');
+      $_protectedField
       const normalizeText = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
       const escapeCss = (value) => (globalThis.CSS && typeof CSS.escape === 'function')
         ? CSS.escape(String(value))
@@ -205,14 +263,14 @@ Future<Map<String, dynamic>> _capturePageSnapshot(
       };
       const interactiveElements = Array.from(document.querySelectorAll(
         'a,button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[onclick]'
-      )).slice(0, 64).map((element) => ({
+      )).filter(el => !protectedField(el)).slice(0, 64).map((element) => ({
         selector: buildSelector(element),
         tag: element.tagName.toLowerCase(),
-        text: normalizeText(element.textContent || element.getAttribute('value') || element.getAttribute('placeholder') || element.getAttribute('aria-label')).slice(0, 240),
+        text: normalizeText(element.textContent || element.getAttribute('placeholder') || element.getAttribute('aria-label')).slice(0, 240),
         role: element.getAttribute('role'),
       })).filter((entry) => Boolean(entry.selector));
       const formFields = Array.from(document.querySelectorAll('input,textarea,select'))
-        .slice(0, 64).map((element) => {
+        .filter(el => !protectedField(el)).slice(0, 64).map((element) => {
           const field = {
             selector: buildSelector(element),
             tag: element.tagName.toLowerCase(),
@@ -220,7 +278,7 @@ Future<Map<String, dynamic>> _capturePageSnapshot(
             name: element.getAttribute('name') || null,
             label: findLabel(element),
             placeholder: element.getAttribute('placeholder') || null,
-            value: element.value || '',
+            hasValue: Boolean(element.value),
           };
           if (element instanceof HTMLSelectElement) {
             field.options = Array.from(element.options).map((option) => ({
@@ -232,7 +290,7 @@ Future<Map<String, dynamic>> _capturePageSnapshot(
         }).filter((entry) => Boolean(entry.selector));
       const rawText = normalizeText(document.body?.innerText || '');
       return JSON.stringify({
-        url: location.href,
+        url: location.origin + location.pathname,
         title: document.title,
         origin: location.origin || null,
         textPreview: rawText.slice(0, $maxChars),
@@ -248,6 +306,7 @@ Future<Map<String, dynamic>> _capturePageSnapshot(
 
 Future<Map<String, dynamic>> _runPageAction(
   WebViewController controller,
+  String origin,
   Map<String, dynamic> action,
 ) async {
   final type = action['type'] as String? ?? '';
@@ -259,14 +318,28 @@ Future<Map<String, dynamic>> _runPageAction(
     await Future<void>.delayed(Duration(milliseconds: timeout));
     return {'ok': true, 'type': type, 'timeoutMs': timeout};
   }
+  if (type == 'evaluate') {
+    final expression = pageReadExpression(action['script']);
+    if (expression == null) {
+      return {
+        'ok': false,
+        'type': type,
+        'error': '仅可查询网页的只读属性，请使用 extract、click 或 input 等受控操作',
+      };
+    }
+    action = {'type': type, 'script': expression};
+  }
   final encoded = jsonEncode(sanitizeJsonForTransport(action));
   try {
     final result = await controller.runJavaScriptReturningResult('''
       (() => {
+        if (location.origin !== ${jsonEncode(origin)}) throw new Error('Origin changed');
+        $_protectedField
         const payload = $encoded;
         const normalizeText = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
         const ensureElement = (selector) => {
           const element = document.querySelector(selector);
+          if (protectedField(element)) throw new Error('Protected field');
           if (!element) throw new Error('Element not found for selector: ' + selector);
           return element;
         };
@@ -323,7 +396,7 @@ Future<Map<String, dynamic>> _runPageAction(
               let skipped = 0;
               for (const field of payload.fields) {
                 const element = document.querySelector(field?.selector || '');
-                if (!element) { skipped++; continue; }
+                if (!element || protectedField(element)) { skipped++; continue; }
                 try {
                   if (element instanceof HTMLSelectElement) {
                     element.value = String(field.text || '');
@@ -342,7 +415,7 @@ Future<Map<String, dynamic>> _runPageAction(
                 ? ensureElement(payload.selector) : document.body;
               const text = normalizeText(element?.innerText || '');
               const offset = Math.max(0, Number(payload.offset) || 0);
-              const limit = Number(payload.maxChars) > 0 ? Number(payload.maxChars) : 60000;
+              const limit = Number(payload.maxChars) > 0 ? Math.min(60000, Number(payload.maxChars)) : 60000;
               const slice = text.slice(offset, offset + limit);
               output = { ok: true, type: payload.type, selector: payload.selector,
                 text: slice, offset, truncated: offset + slice.length < text.length, totalLength: text.length };
@@ -350,7 +423,15 @@ Future<Map<String, dynamic>> _runPageAction(
             }
             case 'evaluate': {
               if (typeof payload.script !== 'string' || !payload.script.trim()) throw new Error('evaluate requires a non-empty script string');
-              output = { ok: true, type: payload.type, result: eval(payload.script) };
+              output = { ok: true, type: payload.type, result: ({
+                'document.title': document.title,
+                'location.origin': location.origin,
+                'location.pathname': location.pathname,
+                'document.body.innerText': (document.body?.innerText || '').slice(0, 60000),
+                'document.readyState': document.readyState,
+                'window.scrollY': window.scrollY, 'window.scrollX': window.scrollX,
+                'document.links.length': document.links.length, 'document.forms.length': document.forms.length
+              })[payload.script] };
               break;
             }
             case 'hover': {
@@ -368,6 +449,7 @@ Future<Map<String, dynamic>> _runPageAction(
             }
             case 'press_key': {
               const element = payload.selector ? ensureElement(payload.selector) : (document.activeElement || document.body);
+              if (protectedField(element)) throw new Error('Protected field');
               element.focus();
               element.dispatchEvent(new KeyboardEvent('keydown', { key: payload.key, bubbles: true }));
               element.dispatchEvent(new KeyboardEvent('keypress', { key: payload.key, bubbles: true }));

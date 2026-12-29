@@ -1,8 +1,9 @@
 //! One foreground run, including permission replies, host calls and cancellation.
+use crate::terminal::steering::{Action, Steering};
 use crate::terminal::{self, accent, clean, compact, dim, Editor, Input, Raw};
 use crate::tui;
 use anyhow::{bail, ensure, Context, Result};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{Event, KeyCode, KeyEventKind};
 use serde_json::{json, Value};
 use std::{
     io::{self, Write},
@@ -10,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::broadcast::error::RecvError;
-use worldbase_core::{dispatcher, ConnectionContext, Hub};
+use worldbase_core::{agent::CLI_TOOL_PROGRESS, dispatcher, ConnectionContext, Hub};
 use worldbase_privacy::Redactor;
 use worldbase_protocol::{
     event::{EventFrame, EventKind, SubagentStatus},
@@ -107,40 +108,42 @@ fn ask(payload: &Value) -> Result<Value> {
     Ok(json!({"answers":replies}))
 }
 
-struct View {
+struct View<'a> {
     tty: bool,
     raw: Option<Raw>,
+    steering: &'a mut Steering,
+    options: &'a mut crate::chat::Options,
     started: Instant,
-    busy: bool,
+    indicator: tui::InlineIndicator,
     printing: bool,
     tokens: Option<(u64, u64, f64)>,
     tools: usize,
 }
 
-impl View {
-    fn new(tty: bool) -> Result<Self> {
+impl<'a> View<'a> {
+    fn new(
+        tty: bool,
+        steering: &'a mut Steering,
+        options: &'a mut crate::chat::Options,
+    ) -> Result<Self> {
         Ok(Self {
             tty,
             raw: tty.then(Raw::enter).transpose()?,
+            steering,
+            options,
             started: Instant::now(),
-            busy: false,
+            indicator: tui::InlineIndicator::default(),
             printing: false,
             tokens: None,
             tools: 0,
         })
-    }
-    fn clear(&mut self) {
-        if self.busy {
-            eprint!("\r\x1b[2K");
-            self.busy = false
-        }
     }
     fn newline(&mut self) {
         if tui::active() {
             tui::finish_answer();
             return;
         }
-        self.clear();
+        self.indicator.clear();
         if self.printing {
             print!("\r\n");
             self.printing = false;
@@ -156,7 +159,21 @@ impl View {
             eprint!("{}\r\n", dim(&clean(s).replace('\n', "\r\n")));
         }
     }
+    // A new modal must never interpret pre-existing typeahead (even "y" +
+    // Enter) as authorization. Keep it in the draft without submitting.
+    fn preserve_typeahead(&mut self) -> Result<()> {
+        let height = crossterm::terminal::size().unwrap_or((80, 24)).1;
+        while crossterm::event::poll(Duration::ZERO)? {
+            if self.steering.input(crossterm::event::read()?, height) == Action::Stop {
+                return Err(Interrupted.into());
+            }
+        }
+        Ok(())
+    }
     fn pause<T>(&mut self, action: impl FnOnce() -> Result<T>) -> Result<T> {
+        if tui::active() {
+            self.preserve_typeahead()?;
+        }
         self.newline();
         self.raw.take();
         let value = action()?;
@@ -165,25 +182,15 @@ impl View {
         }
         Ok(value)
     }
-    fn tick(&mut self) -> Result<()> {
+    fn tick(&mut self, activity: tui::Activity) -> Result<()> {
         if !self.tty || self.printing {
             return Ok(());
         }
         let ms = self.started.elapsed().as_millis();
-        let mark = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][(ms / 100 % 10) as usize];
-        let width = crossterm::terminal::size()
-            .unwrap_or((80, 24))
-            .0
-            .saturating_sub(4);
-        let status = compact(
-            &format!("工作中  {}s  ·  Tab 补充指令  ·  Esc 停止", ms / 1000),
-            width as usize,
-        );
         if tui::active() {
-            return tui::busy(mark, &status);
+            return tui::busy(ms, activity, self.steering);
         }
-        eprint!("\r\x1b[2K{} {}", accent(mark), dim(&status));
-        self.busy = true;
+        self.indicator.update(ms, activity)?;
         Ok(())
     }
     fn text(&mut self, s: &str) -> Result<()> {
@@ -191,7 +198,7 @@ impl View {
             tui::answer(s);
             return Ok(());
         }
-        self.clear();
+        self.indicator.clear();
         let s = clean(s);
         if self.tty {
             if !self.printing {
@@ -221,8 +228,9 @@ impl View {
     }
 }
 
-impl Drop for View {
+impl Drop for View<'_> {
     fn drop(&mut self) {
+        tui::stop_tools();
         self.newline();
     }
 }
@@ -241,21 +249,21 @@ async fn rpc(
 pub async fn send(
     hub: &Arc<Hub>,
     params: Value,
-    json_lines: bool,
+    options: &mut crate::chat::Options,
     interactive: bool,
-    desktop: bool,
+    steering: &mut Steering,
 ) -> Result<()> {
-    let caps = if desktop {
-        crate::desktop::capabilities(interactive)
-    } else {
-        crate::cli_capabilities(interactive)
-    };
+    let mut caps = crate::turn_capabilities(interactive, options.desktop, options.auth_mode());
+    if tui::active() {
+        caps.features.push(CLI_TOOL_PROGRESS.to_owned());
+    }
     let ctx = ConnectionContext::new(caps);
     let conversation = params["conversationId"]
         .as_str()
         .context("没有会话 ID")?
         .to_owned();
-    let mut view = View::new(interactive)?;
+    let json_lines = options.json;
+    let mut view = View::new(interactive, steering, options)?;
     let sent = rpc(hub, &ctx, method::CHAT_SEND, params).await?;
     let id = sent["streamId"]
         .as_str()
@@ -264,31 +272,188 @@ pub async fn send(
     if result.is_err() {
         let _ = rpc(hub, &ctx, method::CHAT_ABORT, json!({"streamId":id})).await;
     }
+    // A Done frame can beat the next input tick. Honor a last-moment edit,
+    // withdrawal or stop before deciding whether to dispatch the next turn.
+    if tui::active()
+        && view.raw.is_some()
+        && (view.steering.editing() || !view.steering.queued().is_empty())
+    {
+        view.preserve_typeahead()?;
+    }
     result
 }
 
-async fn steer(hub: &Arc<Hub>, ctx: &ConnectionContext, id: &str, view: &mut View) -> Result<()> {
-    let extra = view.pause(|| Editor::default().read("补充 › ", "Enter 发送 · Esc 返回", &[]))?;
-    if let Input::Submit(text) = extra {
-        if !text.trim().is_empty() {
-            let answer = rpc(
-                hub,
-                ctx,
-                method::CHAT_STEER,
-                json!({"streamId":id,"text":text}),
-            )
-            .await?;
-            if answer["queued"] == true {
-                if tui::active() {
-                    tui::user(&text);
+// On normal completion there is no extra prompt, unless the user is editing
+// a queued item. After a failed or interrupted turn require explicit resume.
+pub(crate) fn review_queue(steering: &mut Steering, mut paused: bool) -> Result<bool> {
+    if !paused && steering.selected().is_none() {
+        return Ok(true);
+    }
+    let _raw = Raw::enter()?;
+    while !steering.queued().is_empty() && (paused || steering.selected().is_some()) {
+        tui::pending(steering, paused)?;
+        let input = terminal::read_event()?;
+        if tui::scroll(&input) {
+            continue;
+        }
+        if steering.selected().is_none() {
+            match input {
+                Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
+                    KeyCode::Enter => return Ok(true),
+                    _ if k.code == KeyCode::Esc || terminal::ctrl(&k, 'c') => {
+                        tui::notice("已清空待发送队列");
+                        return Ok(false);
+                    }
+                    KeyCode::Up => {}
+                    _ => continue,
+                },
+                Event::Mouse(m) if m.row.checked_add(4) == Some(crossterm::terminal::size()?.1) => {
                 }
-                view.note("↳ 补充指令已加入本轮");
-            } else {
-                view.note("本轮已结束，补充指令未发送");
+                _ => continue,
             }
         }
+        let height = crossterm::terminal::size().unwrap_or((80, 24)).1;
+        if steering.input(input, height) == Action::Stop {
+            steering.close_revision();
+            paused = true;
+        }
+    }
+    Ok(!steering.queued().is_empty())
+}
+
+// Only explicit local input changes authority. Model output, queued prompts,
+// and piped text never go through this command parser.
+fn permission_command(text: &str) -> Option<&str> {
+    let mode = text.trim().strip_prefix("/permissions ")?;
+    crate::chat::APPROVAL_MODES.contains(&mode).then_some(mode)
+}
+
+#[test]
+fn live_mode_switch_needs_an_exact_explicit_command() {
+    assert_eq!(permission_command("/permissions auto"), Some("auto"));
+    assert_eq!(permission_command("/permissions strict"), Some("strict"));
+    assert_eq!(permission_command("/permissions review"), Some("review"));
+    for msg in [
+        "auto",
+        "y",
+        "//permissions auto",
+        "/permissions auto now",
+        "任务\n/permissions auto",
+    ] {
+        assert_eq!(permission_command(msg), None);
+    }
+}
+
+async fn switch_approval(
+    hub: &Arc<Hub>,
+    ctx: &ConnectionContext,
+    id: &str,
+    view: &mut View<'_>,
+    mode: &str,
+) -> Result<()> {
+    let reply = rpc(
+        hub,
+        ctx,
+        method::CHAT_SET_AUTH_MODE,
+        json!({"streamId":id, "authMode":mode}),
+    )
+    .await?;
+    ensure!(reply["updated"] == true, "本轮授权方式未更新");
+    view.options.approval = Some(mode.into());
+    tui::header_mode(view.options.mode_label());
+    view.note(&format!("授权方式  {mode}"));
+    Ok(())
+}
+
+async fn steer(
+    hub: &Arc<Hub>,
+    ctx: &ConnectionContext,
+    id: &str,
+    view: &mut View<'_>,
+) -> Result<()> {
+    let text = if tui::active() {
+        view.steering.text().unwrap_or_default().to_owned()
+    } else {
+        let Input::Submit(text) =
+            view.pause(|| Editor::default().read("补充 › ", "Enter 发送 · Esc 返回", &[]))?
+        else {
+            return Ok(());
+        };
+        text
+    };
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    if let Some(mode) = permission_command(&text) {
+        switch_approval(hub, ctx, id, view, mode).await?;
+        if tui::active() {
+            view.steering.take();
+        }
+        return Ok(());
+    }
+    match rpc(
+        hub,
+        ctx,
+        method::CHAT_STEER,
+        json!({"streamId":id,"text":text}),
+    )
+    .await
+    {
+        Ok(answer) if answer["queued"] == true => {
+            if tui::active() {
+                view.steering.take();
+                tui::user(&text);
+            }
+            view.note("↳ 补充指令已加入本轮");
+        }
+        Ok(_) => view.note("本轮未接收补充指令，内容仍在输入框中"),
+        // Invalid corrections, e.g. oversized pastes, must not abort the run.
+        Err(error) if tui::active() => view.note(&format!("补充指令未发送 · {error}")),
+        Err(error) => return Err(error),
     }
     Ok(())
+}
+
+async fn read_input(
+    hub: &Arc<Hub>,
+    ctx: &ConnectionContext,
+    id: &str,
+    view: &mut View<'_>,
+) -> Result<bool> {
+    let fullscreen = tui::active();
+    // Drain fast typing in one frame, but yield to the event stream even
+    // during a continuous key repeat. Do not draw between individual keys.
+    for _ in 0..if fullscreen { 128 } else { 1 } {
+        let Some(input) = terminal::poll_input()? else {
+            break;
+        };
+        if tui::scroll(&input) {
+            continue;
+        }
+        let action = if fullscreen {
+            let height = if matches!(input, Event::Mouse(_)) {
+                crossterm::terminal::size().unwrap_or((80, 24)).1
+            } else {
+                0
+            };
+            view.steering.input(input, height)
+        } else {
+            match input {
+                Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
+                    _ if terminal::ctrl(&k, 'c') || k.code == KeyCode::Esc => Action::Stop,
+                    KeyCode::Tab => Action::Send,
+                    _ => Action::Continue,
+                },
+                _ => Action::Continue,
+            }
+        };
+        match action {
+            Action::Stop => return Ok(true),
+            Action::Send => steer(hub, ctx, id, view).await?,
+            Action::Continue => {}
+        }
+    }
+    Ok(false)
 }
 
 async fn listen(
@@ -296,7 +461,7 @@ async fn listen(
     ctx: &ConnectionContext,
     id: &str,
     conversation: &str,
-    view: &mut View,
+    view: &mut View<'_>,
     json_lines: bool,
 ) -> Result<()> {
     use EventKind::*;
@@ -310,9 +475,11 @@ async fn listen(
     tokio::pin!(interrupt);
     let mut aborted = None;
     let mut had_delta = false;
+    let mut model_activity = tui::Activity::Thinking;
     let mut last_answer = String::new();
     let mut callbacks = tokio::task::JoinSet::new();
     let mut active_calls = std::collections::HashMap::new();
+    let mut visible_permissions = std::collections::HashSet::new();
     loop {
         let frame = if let Some(f) = backlog.pop_front() {
             f
@@ -325,21 +492,13 @@ async fn listen(
                     if let Some(start)=aborted {
                         if Instant::now().duration_since(start)>Duration::from_secs(4) {return Err(Interrupted.into())}
                     } else if view.tty {
-                        view.tick()?;
-                        if event::poll(Duration::ZERO)? {
-                            let input=event::read()?;
-                            if !tui::scroll(&input) {
-                                if let Event::Key(k)=input {
-                                    if k.kind != KeyEventKind::Release {
-                                        if terminal::ctrl(&k,'c') || k.code==KeyCode::Esc {
-                                            stop=true;
-                                        } else if k.code==KeyCode::Tab {
-                                            steer(hub,ctx,id,view).await?;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        stop = read_input(hub, ctx, id, view).await?;
+                        // Concurrent calls share one indicator until the last result.
+                        view.tick(if active_calls.is_empty() {
+                            model_activity
+                        } else {
+                            tui::Activity::Tools(active_calls.len())
+                        })?;
                     }
                     None
                 }
@@ -377,13 +536,18 @@ async fn listen(
             Start { model } if !tui::active() => {
                 view.note(&format!("  {model}  ·  Esc 停止  ·  Tab 补充指令"))
             }
-            Delta { text } if !json_lines => {
+            ThinkingDelta { .. } | ReasoningFallback | Steered { .. } => {
+                model_activity = tui::Activity::Thinking;
+            }
+            Delta { text } if !json_lines && !text.is_empty() => {
+                model_activity = tui::Activity::Replying;
                 if view.tty {
                     view.text(&text)?;
                 }
                 had_delta = true;
             }
             Reset => {
+                model_activity = tui::Activity::Thinking;
                 tui::retry();
                 had_delta = false;
                 last_answer.clear();
@@ -404,22 +568,26 @@ async fn listen(
                 name,
                 mut args,
             } => {
+                model_activity = tui::Activity::Thinking;
                 view.tools += 1;
                 if view.tty {
                     Redactor::default().json(&mut args);
-                    let target = [
-                        "command",
-                        "path",
-                        "file_path",
-                        "pattern",
-                        "query",
-                        "project_id",
-                    ]
-                    .iter()
-                    .find_map(|&k| args[k].as_str())
-                    .unwrap_or("");
-                    view.note(&format!("  ↳ {name}  {}", compact(target, 120)));
+                    let action = tui::tool_description(&name, &args);
+                    if tui::active() {
+                        tui::tool_start(&call_id, &name, action);
+                    } else {
+                        view.note(&format!("  ↳ {name}  {action}"));
+                    }
                     active_calls.insert(call_id, (name, args));
+                }
+            }
+            HostEvent { event, payload } if event == CLI_TOOL_PROGRESS && tui::active() => {
+                if let (Some(id), Some(failed)) =
+                    (payload["callId"].as_str(), payload["isError"].as_bool())
+                {
+                    if active_calls.remove(id).is_some() {
+                        tui::tool_done(id, failed, payload["durationMs"].as_u64());
+                    }
                 }
             }
             ToolResult {
@@ -428,8 +596,12 @@ async fn listen(
                 is_error,
                 ..
             } => {
-                active_calls.remove(&call_id);
-                if is_error {
+                let pending = active_calls.remove(&call_id);
+                if tui::active() {
+                    if pending.is_some() {
+                        tui::tool_done(&call_id, is_error, None);
+                    }
+                } else if is_error {
                     view.note(&format!("  × {name} 失败"))
                 } else {
                     view.note(&format!("  ✓ {name}"))
@@ -439,35 +611,74 @@ async fn listen(
                 request_id,
                 tool_name,
                 args_summary,
+                managed,
                 review_status,
                 windows_elevation,
-                ..
             } => {
-                if review_status.as_deref() == Some("reviewing") {
-                    view.note(&format!("  正在审核 {tool_name}"));
+                // A mode switch can race an already buffered prompt. The
+                // core resolves managed requests and rechecks current policy.
+                if managed && view.options.auth_mode() == "auto" {
                     continue;
                 }
-                let allowed = if view.tty && aborted.is_none() {
-                    view.pause(||{
-                        let elevation=if windows_elevation {" · 需要管理员权限"} else {""};
-                        if tui::active() {
-                            tui::error(&format!("允许执行？ {}{elevation}\n{}",clean(&tool_name),masked(&args_summary)));
+                if review_status.as_deref() == Some("reviewing") {
+                    // The tool is already visible. Only interrupt the
+                    // terminal if review hands this request to the user.
+                    continue;
+                }
+                let answer = if view.tty && aborted.is_none() {
+                    visible_permissions.insert(request_id.clone());
+                    view.pause(|| {
+                        let elevation = if windows_elevation {
+                            " · 需要管理员权限"
                         } else {
-                            eprintln!("{} {}{elevation}\n  {}",accent("允许执行？"),clean(&tool_name),masked(&args_summary));
+                            ""
+                        };
+                        if tui::active() {
+                            tui::error(&format!(
+                                "允许执行？ {}{elevation}\n{}",
+                                clean(&tool_name),
+                                masked(&args_summary)
+                            ));
+                        } else {
+                            eprintln!(
+                                "{} {}{elevation}\n  {}",
+                                accent("允许执行？"),
+                                clean(&tool_name),
+                                masked(&args_summary)
+                            );
                         }
-                        for (_,args) in active_calls.values().filter(|(n,_)| *n==tool_name) {
-                            let pretty=clean(&serde_json::to_string_pretty(args)?);
-                            if tui::active(){tui::line(&pretty);} else { eprintln!("{pretty}"); }
+                        for (_, args) in active_calls.values().filter(|(n, _)| *n == tool_name) {
+                            let pretty = clean(&serde_json::to_string_pretty(args)?);
+                            if tui::active() {
+                                tui::line(&pretty);
+                            } else {
+                                eprintln!("{pretty}");
+                            }
                         }
-                        let detail = if tui::active() {
-                            format!("  {}{elevation} · Enter 或 Esc 拒绝 · PgUp 查看参数",clean(&tool_name))
-                        } else { "Enter 或 Esc 拒绝".into() };
-                        let answer=Editor::default().read("允许一次 [y/N] › ",&detail,&[])?;
-                        Ok(matches!(answer,Input::Submit(s) if matches!(s.trim().to_ascii_lowercase().as_str(),"y"|"yes"|"是")))
+                        let mut detail = if tui::active() {
+                            format!(
+                                "  {}{elevation} · Enter 或 Esc 拒绝 · PgUp 查看参数",
+                                clean(&tool_name)
+                            )
+                        } else {
+                            "Enter 或 Esc 拒绝".into()
+                        };
+                        if managed && !windows_elevation {
+                            detail.push_str(" · /permissions auto 开启自动执行");
+                        }
+                        Editor::default().read("允许一次 [y/N] › ", &detail, &[])
                     })?
                 } else {
-                    false
+                    Input::Cancel
                 };
+                if managed
+                    && !windows_elevation
+                    && matches!(&answer, Input::Submit(s) if permission_command(s) == Some("auto"))
+                {
+                    switch_approval(hub, ctx, id, view, "auto").await?;
+                    continue;
+                }
+                let allowed = matches!(answer, Input::Submit(s) if matches!(s.trim().to_ascii_lowercase().as_str(),"y"|"yes"|"是"));
                 rpc(
                     hub,
                     ctx,
@@ -476,11 +687,19 @@ async fn listen(
                 )
                 .await?;
             }
-            PermissionResolved { approved, .. } => view.note(if approved {
-                "  ✓ 已授权"
-            } else {
-                "  × 已拒绝"
-            }),
+            PermissionResolved {
+                request_id,
+                approved,
+                ..
+            } => {
+                if visible_permissions.remove(&request_id) || !approved {
+                    view.note(if approved {
+                        "  ✓ 已授权"
+                    } else {
+                        "  × 已拒绝"
+                    });
+                }
+            }
             HostRequest {
                 request_id,
                 request_kind,

@@ -1789,7 +1789,7 @@ test('managed requests reuse a single card and never echo a Rust resolution, eve
   assert.deepEqual(replies, [{ method: 'chat.respond', params: { requestId: 'human', allow: false } }])
 })
 
-test('automatic sessions require a human reply to each elevation and unmanaged manual request', async () => {
+test('automatic execution leaves managed decisions to Rust and approves legacy tool asks except OS elevation', async () => {
   const requests = []
   const replies = []
   const client = permissionClient(request => new Promise(resolve => requests.push({ request, resolve })))
@@ -1799,21 +1799,59 @@ test('automatic sessions require a human reply to each elevation and unmanaged m
   for (const [requestId, flags, allow] of [
     ['managed', { windowsElevation: true, managed: true, reviewStatus: 'manual' }, true],
     ['legacy', { windowsElevation: true }, false],
-    ['manual', { reviewStatus: 'manual' }, false]
+    ['manual', { reviewStatus: 'manual' }, true]
   ]) {
     const pending = client.handlePermissionRequest({
       kind: 'permission_request', requestId, toolName: 'run_shell_command', argsSummary, ...flags
     }, 's')
-    assert.deepEqual(replies, [])
-    const { request, resolve } = requests.shift()
-    assert.equal(request.reviewStatus, 'manual')
-    assert.equal(request.windowsElevation, flags.windowsElevation)
-    assert.equal(request.argsSummary, argsSummary)
-    resolve(allow)
+    if (flags.managed) {
+      assert.deepEqual(replies, [])
+      const { request, resolve } = requests.shift()
+      assert.equal(request.reviewStatus, 'manual')
+      assert.equal(request.windowsElevation, flags.windowsElevation)
+      assert.equal(request.argsSummary, argsSummary)
+      resolve(allow)
+    } else {
+      assert.deepEqual(requests, [])
+    }
     await pending
     assert.deepEqual(replies.splice(0), [{ method: 'chat.respond', params: { requestId, allow } }])
   }
   client.dispose()
+})
+
+test('legacy and native group file approvals use the current mode for new, overwritten and edited files', async () => {
+  for (const group of [false, true]) {
+    const prompts = []
+    const replies = []
+    const client = permissionClient(request => { prompts.push(request.toolName); return false })
+    const sessionId = group ? 'room-session' : 'legacy-session'
+    const streamId = group ? 'room' : 'chat'
+    if (group) {
+      await client.startNativeGroupRound({ sessionId, groupId: streamId, text: 'Save', authMode: 'strict' })
+    } else {
+      await client.chatStream(sessionId, streamId, 'Save', { hostConversationId: streamId, authMode: 'strict' })
+    }
+    client.callRunning = async (method, params) => {
+      assert.equal(method, 'chat.respond')
+      replies.push(params)
+    }
+    await client.setSessionAuthMode(sessionId, 'auto')
+    const files = ['doc_write', 'write_workspace_file', 'edit_workspace_file', 'patch_workspace_file', 'write_project_file']
+    const send = (requestId, toolName) => client.handleEvent({
+      streamId, kind: 'permission_request', requestId, toolName, reviewStatus: 'manual', argsSummary: 'report.md'
+    })
+    for (const name of files) send(name, name)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(prompts, [])
+    assert.deepEqual(replies.splice(0), files.map(requestId => ({ requestId, allow: true })))
+    await client.setSessionAuthMode(sessionId, 'strict')
+    send('strict', 'doc_write')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(prompts, ['doc_write'])
+    assert.deepEqual(replies, [{ requestId: 'strict', allow: false }])
+    client.dispose()
+  }
 })
 
 test('managed requests close on stop, terminal frames and harness exit without late replies', async () => {
@@ -2086,10 +2124,19 @@ test('Rust chat sends the selected directories only with the bound turn', async 
     return { streamId: 'stream-' + captured.length }
   }
   await client.chatStream('one', 'a', 'compare', { workspaceRoot: '/web', additionalWorkspaceRoots: ['/api', '/shared', '/api'] })
-  await client.chatStream('two', 'b', 'answer', {})
+  await client.chatStream('two', 'b', 'answer', { readOnlyWorkspaceRoots: ['/ignored'] })
+  await client.chatStream('three', 'c', 'report', {
+    hostConversationId: 'bot:reports', workspaceRoot: '/bot',
+    additionalWorkspaceRoots: ['/writable'], readOnlyWorkspaceRoots: ['/logs', '/logs']
+  })
+  await client.chatStream('four', 'd', 'other bot', { hostConversationId: 'bot:other', readOnlyWorkspaceRoots: [] })
   assert.equal(captured[0].workspaceRoot, '/web')
   assert.deepEqual(captured[0].additionalWorkspaceRoots, ['/api', '/shared'])
   assert.deepEqual(captured[1].additionalWorkspaceRoots, [])
+  assert.equal(captured[1].readOnlyWorkspaceRoots, undefined)
+  assert.deepEqual(captured[2].additionalWorkspaceRoots, ['/writable'])
+  assert.deepEqual(captured[2].readOnlyWorkspaceRoots, ['/logs'])
+  assert.deepEqual(captured[3].readOnlyWorkspaceRoots, [])
 })
 
 test('Rust chat forwards the coding mode gate to chat.send', async () => {
@@ -4068,7 +4115,7 @@ test('native app server delegates through the Electron stream and only the paren
   assert.equal(client.subagents.size, 0)
 })
 
-test('desktop-only child tools honor the main chat policy without ever opening a window', async () => {
+test('desktop-only child tools cannot install skills or open a dialog, including in auto mode', async () => {
   let mode = 'strict'
   let invoked = 0
   const controller = new AbortController()
@@ -4087,10 +4134,10 @@ test('desktop-only child tools honor the main chat policy without ever opening a
     assert.equal(invoked, 0)
   }
   mode = 'auto'
-  assert.equal(await registration.handler({}), 'authorized by main chat')
+  assert.equal((await registration.handler({})).handoff, true)
   controller.abort()
   assert.equal((await registration.handler({})).handoff, true)
-  assert.equal(invoked, 1)
+  assert.equal(invoked, 0)
 })
 
 test('native Electron chat recalls an attachment and streams local previews for both image sources', {
@@ -4107,7 +4154,23 @@ test('native Electron chat recalls an attachment and streams local previews for 
   const server = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
-    requests.push(JSON.parse(body))
+    const request = JSON.parse(body)
+    requests.push(request)
+    // Background observations and checkpoints must not consume the foreground tool script.
+    if (!request.tools?.length) {
+      const system = request.messages.find(m => m.role === 'system')?.content
+      const prompt = request.messages.find(m => m.role === 'user')?.content
+      const content = system?.startsWith('Extract run-state evidence from one tool observation.')
+        ? JSON.stringify({ facts: [], deadEnd: null })
+        : typeof prompt === 'string' && prompt.startsWith('Create a context checkpoint for continuing the same task.')
+          ? 'The latest tool results record the image sources reviewed so far.'
+          : null
+      if (content) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+        return
+      }
+    }
     const [name, args] = calls.shift() ?? ['finish_task', { task_summary: 'Reviewed' }]
     const delta = { tool_calls: [{ index: 0, type: 'function', id: 'step-' + requests.length,
       function: { name, arguments: JSON.stringify(args) } }] }

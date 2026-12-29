@@ -28,7 +28,7 @@ export function useTeamView (reader: TeamReader, archive: TeamArchive) {
       !previous.some(r => r.rootId === list[0].rootId) && !selected.value && !batchAnchor.value && through.value === Infinity &&
       (page.value === 'office' || page.value === 'roster')) root.value = list[0].rootId
   }, { immediate: true })
-  const { run, records, artifacts, retainedTasks, loading, error, refresh } = useTeamPage(archive, root)
+  const { run, records, attempts: latestAttempts, artifacts, retainedTasks, loading, error, refresh } = useTeamPage(archive, root)
   const replay = computed(() => through.value !== Infinity)
   const live = computed(() => !replay.value && run.value?.status === 'live' && !error.value)
   const clockFormat = computed(() => new Intl.DateTimeFormat(locale.value, {
@@ -49,7 +49,7 @@ export function useTeamView (reader: TeamReader, archive: TeamArchive) {
   const visible = computed(() => replay.value ? records.value.filter(r => r.order <= through.value) : records.value)
   const now = computed(() => live.value ? time.value : visible.value.at(-1)?.at ?? 0)
   const project = createTeamProjection()
-  const attempts = computed(() => project(records.value, run.value?.status ?? 'interrupted', through.value))
+  const attempts = computed(() => replay.value ? project(records.value, run.value?.status ?? 'interrupted', through.value) : latestAttempts.value)
   const all = computed(() => new Map(attempts.value.map(task => [task.taskId, task])))
   // Only the boards are scoped. Keep the complete run available to the
   // timeline, evidence comparison and checks for the latest valid attempt.

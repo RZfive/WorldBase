@@ -1,4 +1,5 @@
 import { applySubagentUpdate, settleSubagents } from '../subagent-progress'
+import type { ConversationTask, ConversationVersion } from '../../../../shared/conversation-task.js'
 import type { TeamTurn } from '../../../../shared/subagents.js'
 import { LIGHT_APP_ACTION, actionReferences } from '../../lightapps/action-ref'
 import { lightAppResult } from '../../lightapps/links'
@@ -144,7 +145,7 @@ export interface ChatMessageSenderOptions {
   codingDiffByConversation: Map<string, CodingDiffState>
   setConversationTarget: (conversationId: string, projectId: string | null | undefined) => void
   resolveAssistantSpeaker: (sourceText: string) => Pick<ChatMessage, 'speakerName' | 'speakerIcon'>
-  saveConversation: (conversationId: string, messages: ChatMessage[], options?: { refreshSidebar?: boolean }) => Promise<void>
+  saveConversation: (conversationId: string, messages: ChatMessage[], options?: { refreshSidebar?: boolean; version?: ConversationVersion }) => Promise<void>
   resetTransientStreamState: () => void
   /** Drops prompts that can no longer be answered once a stream ends. */
   clearPendingRequests: (conversationId?: string | null) => void
@@ -184,6 +185,15 @@ export interface PreparedUserMessage {
 }
 
 export interface SendMessageOptions {
+  handoff?: {
+    task: ConversationTask
+    version: ConversationVersion
+    sourceTitle?: string
+    row: ConversationData
+    target: ChatMessage[]
+    agentId: string
+    reasoningStrength: ReasoningStrength
+  }
   /** Optional coding root for this run; work mode itself is chosen by the model. */
   codingWorkspaceRoot?: string | null
   /** Only replace the old turn once the new request has passed preflight. */
@@ -378,14 +388,23 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
   }
 
   async function sendMessage (prepared?: PreparedUserMessage, sendOptions?: SendMessageOptions) {
-    if (isSendBlocked()) return
+    const handoff = sendOptions?.handoff
+    if (handoff) {
+      if (mainThread || !prepared || sendOptions?.replaceFrom || streamingConvIds.has(handoff.row.id) ||
+          isDeletingConversation(handoff.row.id)) throw new Error('Target unavailable')
+    } else if (isSendBlocked()) return
     const previousMessages = messages.value
     const previousConversationId = currentConversationId.value
-    const surface = captureSurface()
+    // A handoff never borrows the foreground draft, browser, documents,
+    // computer access, project, or editor selection from another conversation.
+    const surface: ReturnType<typeof captureSurface> = handoff ? {
+      rootPath: handoff.row.folderWorkspace?.rootPath, additionalRoots: [],
+      page: undefined, terminal: undefined, code: undefined, documents: undefined, lightAppId: undefined
+    } : captureSurface()
     const documentPaths = surface.documents
       ? documentPathsForTurn(prepared ? [] : pendingFiles.value, surface.documents.documents) : []
     // Opt-in is captured at submit time. Later toggles cannot upgrade a pending turn.
-    const useComputer = computerUseEnabled.value
+    const useComputer = !handoff && computerUseEnabled.value
     const draft = useComputer && !prepared
       ? { text: inputText.value, images: [...pendingImages.value], files: [...pendingFiles.value] }
       : null
@@ -484,7 +503,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       text = normalizedText
     }
 
-    if (currentConversationId.value !== previousConversationId || messages.value !== previousMessages || isSendBlocked()) return
+    if (!handoff && (currentConversationId.value !== previousConversationId || messages.value !== previousMessages || isSendBlocked())) return
     if (useComputer && (!computerUseEnabled.value || activeComputerUseConversationId.value || draftChanged())) return
     if (sendOptions?.replaceFrom) {
       const anchor = previousMessages.indexOf(sendOptions.replaceFrom)
@@ -495,14 +514,18 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     const teamTurn = !mainThread && !prepared && !selectedGroupId.value && !selectedChannelBindingId.value &&
       options.nextTeamTurn?.value ? chatSnapshot(options.nextTeamTurn.value) : undefined
     if (teamTurn && options.nextTeamTurn) options.nextTeamTurn.value = undefined
-    const convId = currentConversationId.value || generateId()
-    currentConversationId.value = convId
+    const convId = handoff?.row.id || currentConversationId.value || generateId()
+    if (!handoff) currentConversationId.value = convId
     // Saving a replacement and resolving documents can both outlive navigation.
     // A background turn must keep the originating chat's route and surfaces.
     const { rootPath, additionalRoots } = surface
     const override = shouldUseConversationProviderOverride.value
-    const groupId = selectedGroupId.value || undefined
-    const run = {
+    const groupId = handoff ? undefined : selectedGroupId.value || undefined
+    const run = handoff ? {
+      providerId: handoff.row.providerId, model: handoff.row.selectedModel, projectId: handoff.row.targetProjectId,
+      authMode: 'strict' as const, reasoningStrength: handoff.reasoningStrength, agentId: handoff.agentId,
+      temperature: handoff.row.temperature, persistentReasoning: handoff.row.persistentReasoning
+    } : {
       providerId: override ? activeProviderId.value || undefined : undefined,
       model: override ? selectedModel.value || undefined : undefined,
       projectId: targetProjectId.value ?? undefined,
@@ -515,8 +538,13 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       persistentReasoning: override ? persistentReasoning.value : undefined
     }
 
-    messages.value.push({
+    const targetMessages = handoff?.target ?? messages.value
+    if (handoff) userBlocks.push(createContentBlock(t('chatUi.conversationHandoff', {
+      source: handoff.sourceTitle || handoff.task.sourceId, message: handoff.task.message
+    })))
+    targetMessages.push({
       role: 'user',
+      ...(handoff ? { handoff: { sourceId: handoff.task.sourceId, conversationId: convId, createdAt: handoff.task.createdAt } } : {}),
       id: prepared?.id ?? generateId(),
       content: messageContent,
       blocks: userBlocks.length > 0 ? userBlocks : undefined
@@ -528,10 +556,11 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       pendingFiles.value = []
       uploadFeedback.value = ''
     }
-    resetTransientStreamState()
+    if (!handoff) resetTransientStreamState()
 
-    const speaker = resolveAssistantSpeaker(text)
-    const initialModelLabel = currentModelLabel.value
+    const submitted = targetMessages.at(-1)!
+    const speaker = handoff ? {} : resolveAssistantSpeaker(text)
+    const initialModelLabel = handoff ? run.model : currentModelLabel.value
     let modelLabel = initialModelLabel
     const newAssistant = (): ChatMessage => ({
       role: 'assistant',
@@ -544,10 +573,19 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       blocks: []
     })
 
-    const targetMessages = messages.value
     targetMessages.push(newAssistant())
+    if (handoff && currentConversationId.value !== convId) {
+      const { row } = handoff
+      backgroundStreamMessages.set(convId, {
+        messages: targetMessages, assistantIdx: targetMessages.length - 1, targetProjectId: row.targetProjectId ?? null,
+        authMode: normalizeAuthMode(row.authMode), providerId: row.providerId ?? null, selectedModel: row.selectedModel ?? null,
+        reasoningStrength: handoff.reasoningStrength, temperature: row.temperature ?? null,
+        persistentReasoning: row.persistentReasoning, agentId: handoff.agentId || null, groupId: null, channelBindingId: null,
+        documentWorkspace: row.documentWorkspace, folderWorkspace: row.folderWorkspace, workspace: row.workspace
+      })
+    }
     let assistantMessage = targetMessages[targetMessages.length - 1]
-    const sessionId = generateId()
+    const sessionId = handoff?.task.taskId ?? generateId()
     const ownsStream = () => activeStreamSessionIds.get(convId) === sessionId
     let roomReplyCount = 0
     let contentAccum = ''
@@ -775,7 +813,15 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
         releaseStreamSession(convId, sessionId)
         clearPendingRequests(convId)
         if (!mainThread) conversationResults.set(convId, { outcome, unread: true })
-        void doSaveConversation(convId, targetMessages)
+        if (submitted.handoff) {
+          submitted.handoff.outcome = outcome
+          submitted.handoff.answerId = assistantMessage.id
+        }
+        const saved = doSaveConversation(convId, targetMessages)
+        if (handoff) {
+          const receipt = (status: ConversationOutcome) => window.electronAPI?.resolveConversationTask({ taskId: sessionId, outcome: status })
+          void saved.then(() => receipt(outcome), () => receipt('failed'))
+        }
         if (currentConversationId.value === convId) resetTransientStreamState()
       }
     }
@@ -790,7 +836,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     // run finishes. The empty assistant placeholder is excluded from this save;
     // the stream's final save owns the assistant turn.
     const submittedMessages = targetMessages.slice(0, -1)
-    const firstSave = doSaveConversation(convId, submittedMessages)
+    const firstSave = doSaveConversation(convId, submittedMessages, handoff && { version: handoff.version })
 
     try {
       const outgoingMessages = captureOutgoingMessages(submittedMessages, surface.documents)
@@ -977,6 +1023,19 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           activeStreamStops.delete(sessionId)
         })
 
+        if (handoff) {
+          try {
+            await firstSave
+          } catch {
+            if (ownsStream()) {
+              targetMessages.splice(submittedMessages.length - 1, 2)
+              releaseStreamSession(convId, sessionId)
+              window.electronAPI.resolveConversationTask({ taskId: sessionId, outcome: 'failed' })
+            }
+            return
+          }
+          if (!ownsStream()) return
+        }
         if (sendOptions?.replaceFrom && !mainThread) {
           // Commit the replacement in one save, never a prefix missing the user's message.
           try {
@@ -1009,7 +1068,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           run.providerId,
           run.model,
           run.projectId,
-          normalizeAuthMode(authMode, !!groupId),
+          handoff ? 'strict' : normalizeAuthMode(authMode, !!groupId),
           run.reasoningStrength,
           run.agentId,
           groupId,

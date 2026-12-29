@@ -1,3 +1,4 @@
+import { assertPageAction, pageReadExpression } from '../../../../shared/page-automation-security.js'
 import type { ToolDefinition } from '../../../ai-harness/contracts.js'
 import type { ProgressCallback } from '../agent-core.js'
 import type {
@@ -217,8 +218,7 @@ function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomatio
   }
 
   if (action === 'evaluate') {
-    const script = String(args.script || '')
-    if (!script.trim()) throw new Error('evaluate requires a non-empty script.')
+    const script = pageReadExpression(args.script)
     return {
       type: 'evaluate',
       script,
@@ -443,11 +443,12 @@ async function ensurePageSnapshot (
   services: ToolServices,
   mode: SnapshotMode = 'interactive',
   tabId?: string,
-  expectedWebContentsId?: number
+  expectedWebContentsId?: number,
+  expectedOrigin?: string
 ): Promise<BrowserAutomationSnapshot | BrowserAutomationArticle | BrowserAutomationSearchResults> {
   if (services.runPageAutomation) {
     const result = await services.runPageAutomation({
-      type: 'snapshot', mode, ...(expectedWebContentsId !== undefined ? { expectedWebContentsId } : {})
+      type: 'snapshot', mode, ...(expectedWebContentsId !== undefined ? { expectedWebContentsId } : {}), ...(expectedOrigin ? { expectedOrigin } : {})
     }, tabId, services.conversationId)
     if (isArticle(result) || isSearchResults(result)) return result
     return result as BrowserAutomationSnapshot
@@ -458,8 +459,8 @@ async function ensurePageSnapshot (
   return await services.readActivePage(mode, tabId, services.conversationId) as BrowserAutomationSnapshot | BrowserAutomationArticle | BrowserAutomationSearchResults
 }
 
-async function ensureInteractiveSnapshot (services: ToolServices, tabId?: string, expectedWebContentsId?: number): Promise<BrowserAutomationSnapshot> {
-  const result = await ensurePageSnapshot(services, 'interactive', tabId, expectedWebContentsId)
+async function ensureInteractiveSnapshot (services: ToolServices, tabId?: string, expectedWebContentsId?: number, expectedOrigin?: string): Promise<BrowserAutomationSnapshot> {
+  const result = await ensurePageSnapshot(services, 'interactive', tabId, expectedWebContentsId, expectedOrigin)
   if (isArticle(result) || isSearchResults(result)) {
     throw new Error('Interactive page snapshot is unavailable for this page surface.')
   }
@@ -470,11 +471,13 @@ async function ensurePageActionResult (
   services: ToolServices,
   action: BrowserAutomationAction,
   tabId?: string,
-  expectedWebContentsId?: number
+  expectedWebContentsId?: number,
+  expectedOrigin?: string
 ): Promise<PageAutomationActionReply> {
+  assertPageAction(action)
   if (services.runPageAutomation) {
     return await services.runPageAutomation({
-      type: 'action', action, ...(expectedWebContentsId !== undefined ? { expectedWebContentsId } : {})
+      type: 'action', action, ...(expectedWebContentsId !== undefined ? { expectedWebContentsId } : {}), ...(expectedOrigin ? { expectedOrigin } : {})
     }, tabId, services.conversationId) as PageAutomationActionReply
   }
   if (!services.interactWithActivePage) {
@@ -534,7 +537,7 @@ async function performPageAction (
   // submission because the page closed or changed could duplicate its effects.
   if (pageTarget?.webContentsId === null) return unverified('The original page could not be identified for a snapshot.')
   try {
-    const page = await ensureInteractiveSnapshot(services, tabId, pageTarget?.webContentsId)
+    const page = await ensureInteractiveSnapshot(services, tabId, pageTarget?.webContentsId, pageTarget?.origin)
     return { ...success, page: sanitizeSnapshot(page, DEFAULT_MAX_CHARS) }
   } catch {
     return unverified('The action ran, but the follow-up snapshot was unavailable.')
@@ -543,7 +546,7 @@ async function performPageAction (
 
 function buildReadPageGuidance (fullTextAvailable: boolean): string {
   const lines = [
-    'Use interact_current_page to click, type, scroll, select dropdowns, batch-fill forms, extract text by offset, run scripts, press keys, navigate/reload/history, wait for page state, batch actions, or find elements.',
+    'Use interact_current_page to click, type, scroll, select dropdowns, batch-fill forms, extract text by offset, read page properties, press keys, navigate/reload/history, wait for page state, batch actions, or find elements.',
     'For long pages, call interact_current_page with action "extract" and offset/max_chars to paginate, or use save_current_page_as_document to persist the page as a chunked document and read it with read_document.'
   ]
   if (!fullTextAvailable) {
@@ -584,7 +587,7 @@ export function toolReadCurrentPage (services: ToolServices): Tool {
   return {
     definition: {
       name: 'read_current_page',
-      description: 'Inspect the active in-app browser/project page. Modes: "interactive" (default) returns title, URL, readable text, interactive elements with stable refs/selectors, and form fields; "article" returns readability-style primary content as markdown; "search_results" extracts result titles/URLs/snippets from a search engine page; "screenshot" returns a current viewport (or full-page) image for visual verification and accepts timeout/timeout_ms for long captures; "diagnostics" returns console output, uncaught errors, recent fetch/XHR/resource activity, viewport and history state. These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport changes, DOM inspection, and script evaluation; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). When web_search/web_fetch reports access "blocked"/"degraded", open the page with open_workspace_tab(kind="browser") and read it here with mode "article".',
+      description: 'Inspect the active in-app browser/project page. Modes: "interactive" (default) returns title, URL, readable text, interactive elements with stable refs/selectors, and form fields; "article" returns readability-style primary content as markdown; "search_results" extracts result titles/URLs/snippets from a search engine page; "screenshot" returns a current viewport (or full-page) image for visual verification and accepts timeout/timeout_ms for long captures; "diagnostics" returns console output, uncaught errors, recent fetch/XHR/resource activity, viewport and history state. These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport changes, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). When web_search/web_fetch reports access "blocked"/"degraded", open the page with open_workspace_tab(kind="browser") and read it here with mode "article".',
       parameters: {
         type: 'object',
         properties: {
@@ -723,7 +726,7 @@ export function toolInteractCurrentPage (services: ToolServices): Tool {
   return {
     definition: {
       name: 'interact_current_page',
-      description: 'Operate the active in-app browser/project page. Actions: click, input, select, batch_input, extract, evaluate, hover, focus, press_key (real keyboard), scroll, wait, wait_for, find (semantic element lookup), navigate, reload, back, forward, resize (viewport), emulate (print/screen media, prefers-color-scheme, prefers-reduced-motion, user agent, mobile viewport/device scale), batch (multiple actions in one round trip). For wait_for, selector/ref/text are evaluated in the current document, while state/url wait across navigations; text accepts a string or an array of strings and matches when ANY value is present. Set include_snapshot=false to skip the post-action interactive page snapshot and save tokens. Use timeout or timeout_ms to bound wait/wait_for/navigate/reload/back/forward/evaluate. Action "emulate" is the built-in replacement for chrome-devtools-mcp "emulate". These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport resizing/emulation, DOM inspection, and script evaluation; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). Use selectors or stable refs from read_current_page.',
+      description: 'Operate the active in-app browser/project page. Actions: click, input, select, batch_input, extract, evaluate, hover, focus, press_key (real keyboard), scroll, wait, wait_for, find (semantic element lookup), navigate, reload, back, forward, resize (viewport), emulate (print/screen media, prefers-color-scheme, prefers-reduced-motion, user agent, mobile viewport/device scale), batch (multiple actions in one round trip). For wait_for, selector/ref/text are evaluated in the current document, while state/url wait across navigations; text accepts a string or an array of strings and matches when ANY value is present. Set include_snapshot=false to skip the post-action interactive page snapshot and save tokens. Use timeout or timeout_ms to bound wait/wait_for/navigate/reload/back/forward/evaluate. Action "emulate" is the built-in replacement for chrome-devtools-mcp "emulate". These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport resizing/emulation, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). Use selectors or stable refs from read_current_page.',
       parameters: {
         type: 'object',
         properties: {
@@ -797,7 +800,7 @@ export function toolInteractCurrentPage (services: ToolServices): Tool {
           },
           script: {
             type: 'string',
-            description: 'For evaluate: JavaScript expression, async function, or statements to run in the page. Async and top-level await are supported; the result is serialized.'
+            description: 'For evaluate, choose one read-only property from document.title, document.readyState, document.body.innerText, document.links.length, document.forms.length, location.origin, location.pathname, window.scrollX or window.scrollY.'
           },
           key: {
             type: 'string',
@@ -1023,7 +1026,7 @@ async function extractPageText (
       ...target,
       offset,
       maxChars: EXTRACT_MAX_CHARS
-    }, tabId || first.pageTarget?.tabId, first.pageTarget?.webContentsId)
+    }, tabId || first.pageTarget?.tabId, first.pageTarget?.webContentsId, first.pageTarget?.origin)
     if (next.ok === false) {
       throw new Error(next.error || 'Page text extraction failed.')
     }

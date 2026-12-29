@@ -261,23 +261,49 @@ fn finish_fork(store: &Store, id: &str, root: &Path) -> Result<ConversationMeta>
 }
 
 pub fn history(store: &Store, id: &str, limit: u32) -> Result<()> {
-    for msg in store.list_messages(id, limit)? {
+    let mut previous_answer = false;
+    let mut tools = crate::tui::HistoryTools::default();
+    let mut messages = store.list_messages(id, limit)?.into_iter().peekable();
+    while let Some(msg) = messages.next() {
+        // A page can start halfway through a tool batch. A result row is
+        // provider context, never a user prompt or a raw transcript entry.
+        if !msg.tool_results.is_empty() && msg.tool_calls.is_empty() {
+            continue;
+        }
         let name = match msg.role {
             Role::User => "›",
             Role::Assistant => "●",
             _ => continue,
         };
+        if msg.role == Role::User || !msg.content.is_empty() {
+            tools.flush();
+        }
         if !msg.content.is_empty() {
-            if crate::tui::active() {
-                if matches!(msg.role, Role::User) {
-                    crate::tui::user(&msg.content);
-                } else {
-                    crate::tui::line(&msg.content);
+            if matches!(msg.role, Role::Assistant)
+                && (crate::tui::active() || crate::terminal::is_tty())
+            {
+                crate::tui::history_answer(&msg.content)?;
+            } else if crate::tui::active() {
+                if previous_answer {
+                    crate::tui::line("");
                 }
+                crate::tui::user(&msg.content);
             } else {
                 output!("{name} {}", compact(&msg.content, 500));
             }
+            previous_answer = matches!(msg.role, Role::Assistant);
+        }
+        if crate::tui::active() && msg.role == Role::Assistant && !msg.tool_calls.is_empty() {
+            let mut results = msg.tool_results;
+            while let Some(receipt) =
+                messages.next_if(|next| !next.tool_results.is_empty() && next.tool_calls.is_empty())
+            {
+                results.extend(receipt.tool_results);
+            }
+            tools.append(msg.tool_calls, results);
+            previous_answer = true;
         }
     }
+    tools.flush();
     Ok(())
 }

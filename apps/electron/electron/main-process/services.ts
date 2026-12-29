@@ -1,3 +1,4 @@
+import { requirePageTarget } from '../../src/shared/page-automation-security.js'
 import { app, ipcMain, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import fsPromises from 'node:fs/promises'
@@ -61,6 +62,7 @@ import type { AgentDefinition, AgentGroupDefinition } from '../../src/shared/age
 import { activeChatSessions, mainState } from './state.js'
 import { onRendererGone } from '../../src/main/renderer-lifetime.js'
 import { waitForToolAuthorization } from '../../src/main/ai-host/agent/tools/user-auth.js'
+import { ScheduledTaskPermissions } from '../../src/main/scheduler/scheduled-task-permissions.js'
 import { controlDesktopBot, desktopTaskRows } from './task-link.js'
 import { WebConversations } from './web-conversations.js'
 import { answerTeamReview, teamReviewRows } from '../../src/main/teams/phone.js'
@@ -75,7 +77,8 @@ import { getSelectedExecutionEngine, startSelectedRustHarness } from './ai/selec
 import { generateImGatewayReply } from './ai/im-replies.js'
 import { normalizeRustAskUserQuestions, normalizeRustAskUserResponse } from './ai/rust-ask-user-contract.js'
 import { broadcastToAppWindows, buildWebCapabilityPolicySection, getActiveAiRequestWindow, getProjectsDir, getSnapshotsDir, requestPageAutomationFromRenderer, requestWorkspaceTabControlFromRenderer } from './windows.js'
-import { RustHarnessClient, type JsonRpcResult, type RustCustomToolRegistration, type RustHostRequest, type RustPermissionRequest } from './rust-harness-client.js'
+import { setSandboxLauncher } from '../../src/main/system-capabilities/agent-sandbox.js'
+import { resolveHarnessBinary, RustHarnessClient, type JsonRpcResult, type RustCustomToolRegistration, type RustHostRequest, type RustPermissionRequest } from './rust-harness-client.js'
 import { answerLanHostRequest, createLanApiAuthToken, createLanStarter, createViewedGroupMemory, isLanHostRequest, lanAgentOf, lanStartProblems, ONLINE_GROUPS_SET_VIEWED_GROUP_METHOD, type LanHostOperations, type LanRunAgentInput, type LanRunAgentResult, type LanStarter } from './lan-bridge.js'
 import { createRustHarnessRestarter } from './rust-harness-restart.js'
 import { generateCreativeMediaFromHarness } from './creative-media-host.js'
@@ -1065,6 +1068,8 @@ export const webConversations = new WebConversations({
   }
 })
 
+const scheduledTaskPermissions = new ScheduledTaskPermissions()
+
 export async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpcResult> {
   if (request.requestKind === 'taskLink.deviceChat') {
     if (request.conversationId || !/^lan\.request:taskLink\.deviceChat:[0-9a-f-]{36}$/.test(request.streamId)) return null
@@ -1102,17 +1107,25 @@ export async function handleRustHostRequest (request: RustHostRequest): Promise<
     const conversationId = request.conversationId
     const action = request.payload.action
     if (action === 'read') {
+      const expected = request.payload.expectedPageTarget
+      if (expected != null) {
+        const target = expected as Record<string, unknown>
+        const { origin, webContentsId } = requirePageTarget(target.webContentsId, String(target.origin || ''))
+        const tabId = typeof target.tabId === 'string' ? target.tabId : undefined
+        return await requestPageAutomationFromRenderer<BrowserAutomationSnapshot>({
+          type: 'snapshot', expectedWebContentsId: webContentsId, expectedOrigin: origin
+        }, tabId, conversationId) as unknown as JsonRpcResult
+      }
       return await requestPageAutomationFromRenderer<BrowserAutomationSnapshot>({ type: 'snapshot' }, undefined, conversationId) as unknown as JsonRpcResult
     }
-    const actions = Array.isArray(request.payload.actions) ? request.payload.actions : []
-    let result: BrowserAutomationActionResult = { ok: true, type: 'wait', timeoutMs: 0 }
-    for (const action of actions) {
-      result = await requestPageAutomationFromRenderer<BrowserAutomationActionResult>({
-        type: 'action',
-        action: action as BrowserAutomationAction
-      }, undefined, conversationId)
+    if (action !== 'interact' || !Array.isArray(request.payload.actions) || !request.payload.actions.length) {
+      throw new Error('Invalid page automation request.')
     }
-    return result as unknown as JsonRpcResult
+    // The entire batch is enqueued once for one guest, even on a tab switch.
+    const actions = request.payload.actions as BrowserAutomationAction[]
+    return await requestPageAutomationFromRenderer<BrowserAutomationActionResult>({
+      type: 'action', action: actions.length === 1 ? actions[0] : { type: 'batch', actions }
+    }, undefined, conversationId) as unknown as JsonRpcResult
   }
 
   if (request.requestKind === 'ask_user') {
@@ -1256,8 +1269,14 @@ export async function handleRustHostRequest (request: RustHostRequest): Promise<
       ? request.conversationId.trim()
       : undefined
     let terminalSession: { id: string; cwd: string } | null = null
-    if (kind === 'terminal' && ownerConversationId && mainState.terminalManager) {
-      const ensured = mainState.terminalManager.ensureSessionForConversation(ownerConversationId)
+    if (kind === 'terminal') {
+      if (!ownerConversationId || !mainState.terminalManager) {
+        throw new Error('Agent terminals require an active conversation.')
+      }
+      const manager = mainState.terminalManager
+      const ensured = manager.ensureSessionForConversation(ownerConversationId, { cwd: request.workspaceRoot })
+      manager.bindAutomation(ownerConversationId, request.workspaceRoot, request.signal)
+      payload.automated = true
       terminalSession = { id: ensured.session.id, cwd: ensured.session.cwd }
       payload.sessionId = terminalSession.id
       payload.conversationId = ownerConversationId
@@ -1355,6 +1374,11 @@ export async function handleRustHostRequest (request: RustHostRequest): Promise<
     }
   }
 
+  if (request.requestKind === 'scheduler.permission' || request.requestKind === 'scheduler.permissionClosed') {
+    if (request.conversationId) return { approved: false }
+    return await scheduledTaskPermissions.handle(mainState.mainWindow, request)
+  }
+
   if (request.requestKind === 'scheduler.report') {
     // The Rust scheduler loop owns AI-created task execution; reports come
     // back over this host request so the desktop store stays the single UI
@@ -1378,10 +1402,13 @@ export async function handleRustHostRequest (request: RustHostRequest): Promise<
     // panel and reports list live during native task execution.
     mainState.scheduledTaskService?.ingestRustProgress({
       scheduleId: String(request.payload.scheduleId || ''),
+      conversationId: optionalString(request.payload, 'conversationId'),
+      trigger: request.payload.trigger === 'manual' ? 'manual' : 'schedule',
       stage: String(request.payload.stage || ''),
       toolName: optionalString(request.payload, 'toolName'),
       callId: optionalString(request.payload, 'callId'),
       target: optionalString(request.payload, 'target'),
+      failureCode: optionalString(request.payload, 'failureCode'),
       metrics: request.payload.metrics
     })
     return { success: true }
@@ -1390,6 +1417,8 @@ export async function handleRustHostRequest (request: RustHostRequest): Promise<
   if (request.requestKind === 'terminal_automation') {
     const manager = mainState.terminalManager
     if (!manager) throw new Error('terminal_automation requires the terminal manager')
+    if (!request.conversationId) throw new Error('Agent terminals require an active conversation.')
+    manager.bindAutomation(request.conversationId, request.workspaceRoot, request.signal)
     return await handleTerminalAutomationRequest(manager, {
       conversationId: request.conversationId,
       payload: request.payload
@@ -1498,6 +1527,8 @@ export async function migrateScheduledTasksToRust (): Promise<void> {
         modelId: task.modelId || null,
         selectedSkillIds: task.selectedSkillIds || [],
         selectedMcpServerIds: task.selectedMcpServerIds || [],
+        readOnlyWorkspaceRoots: task.readOnlyWorkspaceRoots,
+        workspaceRoot: task.workspaceRoot,
         toolPolicy: task.toolPolicy === 'autoApprove' ? 'autoApprove' : 'standard',
         retryPolicy: task.retryPolicy,
         nextRunAt: task.nextRunAt || null
@@ -1602,6 +1633,8 @@ function normalizeRustScheduleTask (task: Record<string, unknown>): ScheduledTas
     modelId: typeof task.modelId === 'string' ? task.modelId : null,
     selectedSkillIds: Array.isArray(task.selectedSkillIds) ? task.selectedSkillIds.map(String) : [],
     selectedMcpServerIds: Array.isArray(task.selectedMcpServerIds) ? task.selectedMcpServerIds.map(String) : [],
+    readOnlyWorkspaceRoots: Array.isArray(task.readOnlyWorkspaceRoots) ? task.readOnlyWorkspaceRoots.filter(root => typeof root === 'string') : [],
+    workspaceRoot: typeof task.workspaceRoot === 'string' ? task.workspaceRoot : null,
     toolPolicy: task.toolPolicy === 'autoApprove' ? 'autoApprove' as const : 'standard' as const,
     retryPolicy: (task.retryPolicy && typeof task.retryPolicy === 'object'
       ? task.retryPolicy
@@ -1645,6 +1678,7 @@ async function handleRustPermissionRequest (request: RustPermissionRequest): Pro
 }
 
 export async function initializeServices (rendererReady?: Promise<void>): Promise<void> {
+  setSandboxLauncher(resolveHarnessBinary)
   const projectsDir = getProjectsDir()
   const snapshotsDir = getSnapshotsDir()
   const userDataPath = app.getPath('userData')
@@ -2035,7 +2069,8 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
       },
       mcp: () => mainState.settingsStore!.getMcpServers().filter(server => server.enabled).map(({ id, name }) => ({ id, name })),
       skill: async () => persistentSkillOptions(await listAvailableSkills()).map(skill => ({
-        id: skill.id, name: skillLabel(skill), aliases: skill.mcp ? [skill.name] : undefined
+        id: skill.id, name: skillLabel(skill), aliases: skill.mcp ? [skill.name] : undefined,
+        mcpServerId: skill.mcp?.serverId, mcpServerName: skill.mcp?.serverName
       })),
       cli: () => mainState.localAgentRegistry!.installedNames().map(({ agentId: id, name, kind }) => ({
         id, name, aliases: [kind, name.replace(/ CLI$/, '')]

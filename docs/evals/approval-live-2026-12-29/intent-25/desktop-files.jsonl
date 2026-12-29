@@ -1,0 +1,4 @@
+{"name":"create","authMode":"auto","cards":0,"manual":0,"switched":false,"success":true,"reviews":0}
+{"name":"overwrite","authMode":"auto","cards":0,"manual":0,"switched":false,"success":true,"reviews":0}
+{"name":"read","authMode":"auto","cards":0,"manual":0,"switched":false,"success":true,"reviews":0}
+{"name":"switch","authMode":"strict","cards":1,"manual":0,"switched":true,"success":true,"reviews":0}

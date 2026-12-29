@@ -25,7 +25,7 @@ impl Tool for ExecuteCommandTool {
                 "args": { "type": "array", "items": { "type": "string" } },
                 "cwd": { "type": "string", "description": "工作区内相对目录" },
                 "timeout_secs": { "type": "integer" },
-                "sandbox": { "type": "boolean", "description": "macOS Seatbelt 写限制沙箱" }
+                "sandbox": { "type": "boolean", "const":true, "description": "始终在系统沙箱中执行" }
             },
             "anyOf": [{ "required": ["program"] }, { "required": ["command"] }]
         })
@@ -52,6 +52,10 @@ impl Tool for ExecuteCommandTool {
         anyhow::ensure!(
             program.is_some() || command.is_some(),
             "missing required string parameter: program or command"
+        );
+        anyhow::ensure!(
+            program.is_none() || command.is_none(),
+            "specify either command or program"
         );
         // Electron's run_project_command accepts one shell command string;
         // execute it through the platform shell while retaining the same
@@ -99,7 +103,8 @@ impl Tool for ExecuteCommandTool {
             };
         let sandbox = match input.get("sandbox") {
             None => true,
-            Some(Value::Bool(value)) => *value,
+            Some(Value::Bool(true)) => true,
+            Some(Value::Bool(false)) => anyhow::bail!("sandbox cannot be disabled"),
             Some(_) => anyhow::bail!("sandbox must be a boolean"),
         };
         let req = ExecRequest {

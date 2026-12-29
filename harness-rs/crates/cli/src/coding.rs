@@ -8,7 +8,6 @@ use worldbase_core::dispatcher::{self, ConnectionContext};
 use worldbase_core::Hub;
 use worldbase_protocol::event::EventKind;
 use worldbase_protocol::method;
-use worldbase_protocol::types::Capabilities;
 use worldbase_providers::{AnthropicProvider, OpenAIProvider, OpenAIResponsesProvider, Provider};
 
 pub const DEFAULT_ALLOWED_TOOLS: &str = "read_workspace_file,write_workspace_file,edit_workspace_file,patch_workspace_file,list_workspace_files,glob_workspace,grep_workspace,run_shell_command,get_command_status,manage_todo_list";
@@ -51,7 +50,10 @@ pub struct CodingArgs {
     /// Directory for the isolated store, plugins and runtime data
     #[arg(long)]
     pub data_dir: Option<PathBuf>,
-    /// Auto-approve unattended tool permissions (default true)
+    /// Explicit approval mode. Auto approves every tool prompt, including overwrites and deletions
+    #[arg(long, value_parser = ["strict", "auto"], conflicts_with_all = ["auto_approve", "no_auto_approve"])]
+    pub approval: Option<String>,
+    /// Allow scoped unattended writes (legacy default, distinct from --approval auto)
     #[arg(
         long,
         default_value_t = true,
@@ -85,7 +87,7 @@ pub struct CodingArgs {
 
 impl CodingArgs {
     pub fn auto_approve_enabled(&self) -> bool {
-        self.auto_approve && !self.no_auto_approve
+        self.approval.is_none() && self.auto_approve && !self.no_auto_approve
     }
 }
 
@@ -330,7 +332,9 @@ pub async fn run_with_provider(
     let store = Arc::new(worldbase_memory::Store::open(&data_dir.join("app.sqlite"))?);
     let hub = Hub::new_with_plugins_root(workspace.clone(), store, data_dir.join("plugins"))?;
     hub.set_custom_provider(provider);
-    let ctx = ConnectionContext::new(Capabilities::cli());
+    // The legacy scoped default must never opt a headless job into full auto.
+    let mode = args.approval.as_deref().unwrap_or("strict");
+    let ctx = ConnectionContext::new(crate::turn_capabilities(false, false, mode));
 
     let conversation = dispatcher::dispatch(
         &hub,
@@ -357,7 +361,7 @@ pub async fn run_with_provider(
             "allowedToolNames": allowed_tools,
             "codingMode": args.require_verification,
             "autoApprovePermissions": args.auto_approve_enabled(),
-            "authMode": "strict",
+            "authMode": mode,
             "subagents": { "mode": "off" }
         }),
     )
@@ -599,12 +603,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn mock_run_writes_workspace_and_isolates_data_dir() {
-        let _guard = HOME_LOCK.lock().await;
-        let previous_home = std::env::var_os("WORLDBASE_HOME");
-        let workspace = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
+    fn write_provider() -> Arc<MockProvider> {
         let script = vec![
             MockTurn {
                 text: String::new(),
@@ -625,7 +624,67 @@ mod tests {
                 stream_in_chunks: false,
             },
         ];
-        let provider = Arc::new(MockProvider::new("mock-model", script));
+        Arc::new(MockProvider::new("mock-model", script))
+    }
+
+    #[tokio::test]
+    async fn explicit_auto_accepts_asks_without_weakening_denies_or_legacy_defaults() {
+        use clap::Parser;
+        let _guard = HOME_LOCK.lock().await;
+        let previous_home = std::env::var_os("WORLDBASE_HOME");
+        for (flags, rule, written) in [
+            (&[][..], "ask", false),
+            (&["--approval", "strict"][..], "ask", false),
+            (&["--approval", "auto"][..], "ask", true),
+            (&["--approval", "auto"][..], "deny", false),
+        ] {
+            let workspace = tempfile::tempdir().unwrap();
+            let data = tempfile::tempdir().unwrap();
+            worldbase_memory::Store::open(&data.path().join("app.sqlite"))
+                .unwrap()
+                .set_setting("permissions", &json!({"write_workspace_file":rule}))
+                .unwrap();
+            let cli = crate::Cli::try_parse_from(
+                ["worldbase", "coding", "--model", "mock-model"]
+                    .into_iter()
+                    .chain(flags.iter().copied()),
+            )
+            .unwrap();
+            let Some(crate::Commands::Coding(mut args)) = cli.command else {
+                unreachable!()
+            };
+            args.data_dir = Some(data.path().into());
+            args.workspace = workspace.path().into();
+            args.timeout_secs = 10;
+            let report = run_with_provider(&args, "write answer", write_provider(), "fixture")
+                .await
+                .unwrap();
+            assert_eq!(
+                workspace.path().join("answer.json").is_file(),
+                written,
+                "{flags:?} {rule}: {report:?}"
+            );
+            assert_eq!(report.tool_errors == 0, written, "{report:?}");
+            assert!(
+                !report
+                    .actions
+                    .iter()
+                    .any(|a| a.starts_with("permission_request:")),
+                "{report:?}"
+            );
+        }
+        match previous_home {
+            Some(value) => std::env::set_var("WORLDBASE_HOME", value),
+            None => std::env::remove_var("WORLDBASE_HOME"),
+        }
+    }
+
+    #[tokio::test]
+    async fn mock_run_writes_workspace_and_isolates_data_dir() {
+        let _guard = HOME_LOCK.lock().await;
+        let previous_home = std::env::var_os("WORLDBASE_HOME");
+        let workspace = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
         let args = CodingArgs {
             workspace: workspace.path().to_path_buf(),
             prompt: Some("write answer".into()),
@@ -635,6 +694,7 @@ mod tests {
             base_url: None,
             api_key_env: DEFAULT_API_KEY_ENV.into(),
             data_dir: Some(data.path().to_path_buf()),
+            approval: None,
             auto_approve: true,
             no_auto_approve: false,
             allowed_tools: DEFAULT_ALLOWED_TOOLS.into(),
@@ -644,9 +704,10 @@ mod tests {
             json: true,
         };
 
-        let report = run_with_provider(&args, "write answer", provider, "test-secret-value")
-            .await
-            .unwrap();
+        let report =
+            run_with_provider(&args, "write answer", write_provider(), "test-secret-value")
+                .await
+                .unwrap();
         assert!(report.done);
         assert!(matches!(
             report.stop_reason.as_str(),
@@ -704,6 +765,7 @@ mod tests {
             base_url: None,
             api_key_env: DEFAULT_API_KEY_ENV.into(),
             data_dir: None,
+            approval: None,
             auto_approve: true,
             no_auto_approve: false,
             allowed_tools: DEFAULT_ALLOWED_TOOLS.into(),

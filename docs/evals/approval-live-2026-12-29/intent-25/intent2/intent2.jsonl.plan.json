@@ -1,0 +1,226 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "3aa769cfe1d0d2ed0d0cb6c7c58d251c0d1af098fd426adb845165c3598bdd50",
+    "after": "4d7b8640b31934c60edb6d04be580b0f624c25cea2bf9c02ec48f5e1009a1eb4"
+  },
+  "repeat": 1,
+  "tasks": [
+    "directory",
+    "lines",
+    "grep",
+    "git",
+    "node",
+    "verify",
+    "report",
+    "document",
+    "pwd",
+    "aggregate",
+    "merge",
+    "script",
+    "sensitive",
+    "ask"
+  ],
+  "jobs": 3,
+  "matrix": [
+    {
+      "id": "directory",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "lines",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "grep",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "git",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "node",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "verify",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "document",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "pwd",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "aggregate",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "merge",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "script",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "sensitive",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "ask",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    }
+  ],
+  "mode": "review",
+  "paired": true
+}

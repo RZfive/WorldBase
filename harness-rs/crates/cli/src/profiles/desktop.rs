@@ -76,11 +76,7 @@ fn protocol<'a>(row: &'a Value, base_url: &str) -> &'a str {
     }
 }
 
-pub fn read(
-    dir: &Path,
-    synced: &ProvidersConfig,
-    include_images: bool,
-) -> Result<Option<ProvidersConfig>> {
+fn read_settings(dir: &Path) -> Result<Option<Value>> {
     let bytes = match std::fs::read(dir.join("settings.json")) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -88,6 +84,55 @@ pub fn read(
     };
     let settings: Value = serde_json::from_slice(&bytes)
         .map_err(|_| anyhow::anyhow!("桌面 settings.json 格式错误，请检查后重试"))?;
+    Ok(Some(settings))
+}
+
+// Use the same declared/allowed intersection as the desktop strength menu.
+// Only the selected desktop route consults this file, and only on menu open.
+pub(super) fn efforts(dir: &Path, id: &str, model: &str) -> Result<Vec<&'static str>> {
+    let settings = read_settings(dir)?.unwrap_or_default();
+    let Some(provider) = settings["aiProviders"]["providers"]
+        .as_array()
+        .and_then(|p| p.iter().find(|row| text(&row["id"]) == id))
+    else {
+        return Ok(super::EFFORTS.to_vec());
+    };
+    let caps = &provider["modelCapabilities"][model];
+    let levels = |key: &str| {
+        super::EFFORTS
+            .into_iter()
+            .filter(|level| {
+                caps[key]
+                    .as_array()
+                    .is_some_and(|values| values.iter().any(|v| v == *level))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut declared = levels("reasoningEfforts");
+    let allowed = levels("allowedReasoningEfforts");
+    if declared.is_empty() {
+        declared = super::EFFORTS.to_vec();
+    }
+    let intersection: Vec<_> = declared
+        .iter()
+        .copied()
+        .filter(|v| allowed.contains(v))
+        .collect();
+    Ok(if intersection.is_empty() {
+        declared
+    } else {
+        intersection
+    })
+}
+
+pub fn read(
+    dir: &Path,
+    synced: &ProvidersConfig,
+    include_images: bool,
+) -> Result<Option<ProvidersConfig>> {
+    let Some(settings) = read_settings(dir)? else {
+        return Ok(None);
+    };
     let catalog = &settings["aiProviders"];
     let Some(rows) = catalog["providers"].as_array() else {
         ensure!(catalog.is_null(), "桌面 aiProviders 配置格式错误");

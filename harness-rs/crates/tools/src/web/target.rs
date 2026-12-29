@@ -6,12 +6,9 @@ use anyhow::{ensure, Result};
 use reqwest::Url;
 use std::net::{IpAddr, SocketAddr};
 
-fn is_benchmark_address(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => matches!(ip.octets(), [198, 18..=19, _, _]),
-        IpAddr::V6(ip) => ip.segments()[..3] == [0x2001, 2, 0],
-    }
-}
+use worldbase_exec::synthetic_dns::is_benchmark_address;
+#[cfg(test)]
+use worldbase_exec::synthetic_dns::synthetic_route_matches;
 
 pub(super) fn is_private_ip(ip: IpAddr) -> bool {
     if is_benchmark_address(ip) {
@@ -103,17 +100,6 @@ fn can_check_synthetic_route(url: &Url, addresses: &[SocketAddr]) -> bool {
         && addresses.iter().all(|a| is_benchmark_address(a.ip()))
 }
 
-fn synthetic_route_matches(addresses: &[SocketAddr], canary: &[SocketAddr]) -> bool {
-    !addresses.is_empty()
-        && !canary.is_empty()
-        && canary.iter().all(|c| is_benchmark_address(c.ip()))
-        && addresses.iter().all(|a| {
-            is_benchmark_address(a.ip())
-                && canary.iter().any(|c| a.is_ipv4() == c.is_ipv4())
-                && canary.iter().all(|c| a.ip() != c.ip())
-        })
-}
-
 pub(super) async fn validate_public_target(url: &Url) -> Result<Vec<SocketAddr>> {
     let host = public_host(url)?;
     let port = url.port_or_known_default().unwrap_or(80);
@@ -130,15 +116,7 @@ pub(super) async fn validate_public_target(url: &Url) -> Result<Vec<SocketAddr>>
         can_check_synthetic_route(url, &addresses),
         "Blocked target host"
     );
-    let probe = format!("worldbase-{}.invalid.", uuid::Uuid::new_v4().simple());
-    let canary: Vec<_> = tokio::net::lookup_host((probe.as_str(), port))
-        .await
-        .map_err(|_| anyhow::anyhow!("Blocked target host"))?
-        .collect();
-    ensure!(
-        synthetic_route_matches(&addresses, &canary),
-        "Blocked target host"
-    );
+    worldbase_exec::synthetic_dns::validate(&addresses).await?;
     Ok(addresses)
 }
 

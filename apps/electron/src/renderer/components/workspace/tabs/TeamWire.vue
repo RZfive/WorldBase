@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { ChevronLeft, ChevronRight, Pause } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, Clock3, Pause } from '@lucide/vue'
 import type { TeamMember } from '../team-connections'
 import UiButton from '../../ui/button/Button.vue'
 
@@ -11,12 +11,13 @@ defineEmits<{ trace: [id: string] }>()
 
 <template>
   <UiButton type="button" variant="ghost" size="inline" class="team-wire" :aria-label="member.path"
-    :title="member.path" :aria-pressed="selected" :data-trace="member.id" :data-signal="member.state.kind"
+    :title="member.state.kind === 'silent' ? member.title : member.path" :aria-pressed="selected" :data-trace="member.id" :data-signal="member.state.kind"
     :data-flow="member.state.direction" :data-moving="member.state.moving" @click="$emit('trace', member.id)">
     <span v-if="member.state.moving" class="packet" />
-    <span v-if="annotate" class="wire-label" aria-hidden="true">{{ t('team.wire' + member.state.kind.charAt(0).toUpperCase() + member.state.kind.slice(1)) }}</span>
+    <span v-if="annotate" class="wire-label" aria-hidden="true">{{ t(member.task.interrupted ? 'team.interrupted' : 'team.wire' + member.state.kind.charAt(0).toUpperCase() + member.state.kind.slice(1)) }}</span>
     <ChevronRight v-if="member.state.direction === 'out'" />
     <ChevronLeft v-else-if="member.state.direction === 'in'" />
+    <Clock3 v-else-if="member.state.kind === 'silent' && !member.task.interrupted" />
     <Pause v-else />
   </UiButton>
 </template>

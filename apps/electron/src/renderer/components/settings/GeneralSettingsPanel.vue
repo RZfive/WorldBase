@@ -153,6 +153,7 @@ const fontPanelRef = ref<HTMLDivElement | null>(null);
 const fontPanelStyle = ref<Record<string, string>>({ display: "none" });
 
 let stopThemeWatcher: (() => void) | null = null;
+let stopAppPreferencesWatcher: (() => void) | undefined;
 
 const fontSizeTicks = CHAT_FONT_SIZE_TICKS;
 const fontSliderMin = CHAT_FONT_SIZE_MIN;
@@ -632,6 +633,7 @@ async function importConfig() {
 }
 
 onMounted(() => {
+  stopAppPreferencesWatcher = window.electronAPI?.onAppPreferencesChanged?.(loadSettings);
   void loadSettings();
   void loadPrivacyRedaction();
   window.addEventListener("focus", loadPrivacyRedaction);
@@ -646,6 +648,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  stopAppPreferencesWatcher?.();
   stopThemeWatcher?.();
   window.removeEventListener("focus", loadPrivacyRedaction);
   window.removeEventListener("resize", handleFontReposition);

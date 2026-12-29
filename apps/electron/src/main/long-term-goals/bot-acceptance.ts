@@ -1,3 +1,6 @@
+import { minimalEnvironment, sandboxCommand, systemShell, stopProcessTree } from '../system-capabilities/agent-sandbox.js'
+import { protectedAgentPath, readOnlyFlags, safeAgentRoot, verifyAgentFile } from '../system-capabilities/agent-files.js'
+import { fetchPublicEndpoint } from '../system-capabilities/public-endpoint.js'
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
@@ -165,6 +168,7 @@ export function normalizeBotAcceptanceCheck (value: unknown, index = 0): BotAcce
       if (!url) return null
       try {
         const parsed = new URL(url)
+        if (parsed.username || parsed.password) return null
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
       } catch {
         return null
@@ -322,6 +326,7 @@ function resolveAllowedPath (
     ? path.resolve(rawPath)
     : path.resolve(context.workspaceRoot, rawPath)
   const canonical = canonicalPath(base)
+  if (protectedAgentPath(base) || protectedAgentPath(canonical)) return { ok: false, detail: 'protected path' }
   if (!context.roots.some(root => isWithinRoot(root, canonical))) {
     return { ok: false, detail: 'path escapes allowed roots' }
   }
@@ -329,8 +334,9 @@ function resolveAllowedPath (
 }
 
 function readFilePrefix (filePath: string, maxBytes: number): { buffer: Buffer; truncated: boolean } {
-  const fd = fs.openSync(filePath, 'r')
+  const fd = fs.openSync(filePath, readOnlyFlags)
   try {
+    verifyAgentFile(filePath, fs.fstatSync(fd))
     const buffer = Buffer.alloc(maxBytes)
     let total = 0
     while (total < maxBytes) {
@@ -499,24 +505,6 @@ function snippetText (text: string, maxChars = 200): string {
   return compact.length > maxChars ? `${compact.slice(0, maxChars)}...` : compact
 }
 
-function killChildTree (child: ChildProcess): void {
-  const pid = child.pid
-  if (pid === undefined) return
-  if (process.platform !== 'win32') {
-    try {
-      process.kill(-pid, 'SIGKILL')
-      return
-    } catch {
-      // Fall through to killing the direct child.
-    }
-  }
-  try {
-    child.kill('SIGKILL')
-  } catch {
-    // The process may have already exited.
-  }
-}
-
 function runCommandCheck (
   check: BotCommandCheck,
   cwd: string,
@@ -540,7 +528,7 @@ function runCommandCheck (
 
     const onAbort = (): void => {
       cancelled = true
-      if (child) killChildTree(child)
+      if (child) stopProcessTree(child)
       if (!forceTimer) {
         forceTimer = setTimeout(() => settle(false, 'cancelled'), FORCE_SETTLE_DELAY_MS)
       }
@@ -566,7 +554,7 @@ function runCommandCheck (
 
     killTimer = setTimeout(() => {
       timedOut = true
-      if (child) killChildTree(child)
+      if (child) stopProcessTree(child)
       forceTimer = setTimeout(
         () => settle(false, `timed out after ${timeoutSeconds}s`),
         FORCE_SETTLE_DELAY_MS
@@ -575,23 +563,28 @@ function runCommandCheck (
     externalSignal?.addEventListener('abort', onAbort, { once: true })
 
     try {
-      child = process.platform === 'win32'
-        ? spawn('cmd', ['/c', check.command], {
-            cwd,
-            env: process.env,
-            stdio: ['ignore', 'pipe', 'pipe']
-          })
-        : spawn('/bin/sh', ['-c', check.command], {
-            cwd,
-            env: process.env,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            detached: true
-          })
+      const command = sandboxCommand(cwd, 'read-only', systemShell(),
+        process.platform === 'win32' ? ['/d', '/q'] : ['-s'])
+      child = spawn(command.binary, command.args, {
+        cwd: command.cwd,
+        env: minimalEnvironment(),
+        stdio: ['pipe', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+        windowsHide: true
+      })
     } catch (error) {
       settle(false, `failed to start command: ${errorMessage(error)}`)
       return
     }
 
+    // Keep check text and any embedded credentials off the launcher command line.
+    child.stdin?.on('error', error => {
+      if ((error as NodeJS.ErrnoException).code !== 'EPIPE' && child) {
+        stopProcessTree(child)
+        settle(false, 'failed to send command')
+      }
+    })
+    child.stdin?.end(check.command + (process.platform === 'win32' ? '\r\nexit %errorlevel%\r\n' : '\n'))
     child.stdout?.on('data', (chunk: Buffer | string) => {
       const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
       const remaining = MAX_COMMAND_OUTPUT_BYTES - stdoutBytes
@@ -621,6 +614,7 @@ function runCommandCheck (
       settle(false, `failed to start command: ${errorMessage(error)}`)
     })
 
+    if (process.platform !== 'win32') child.once('exit', () => { if (child) stopProcessTree(child) })
     child.on('close', (code, signal) => {
       if (cancelled || externalSignal?.aborted) {
         settle(false, 'cancelled')
@@ -634,7 +628,9 @@ function runCommandCheck (
       const stderr = Buffer.concat(stderrChunks).toString('utf8')
       const actualCode = code === null ? (signal ? `signal ${signal}` : 'unknown') : String(code)
       const parts = [`exit code ${actualCode} (expected ${expectExitCode})`]
-      let passed = code !== null && code === expectExitCode
+      // A failed launcher must not satisfy a check expecting a non-zero exit.
+      let passed = code !== null && code === expectExitCode &&
+        !(code !== 0 && /^(?:Error:|sandbox-exec:|bwrap:)/im.test(stderr))
       if (check.stdoutContains !== undefined && !stdout.includes(check.stdoutContains)) {
         passed = false
         parts.push(`stdout does not contain ${JSON.stringify(check.stdoutContains)}`)
@@ -700,7 +696,6 @@ async function readResponseTextLimited (response: Response, maxBytes: number): P
 }
 
 async function runHttpCheck (check: BotHttpCheck, context: RunContext): Promise<CheckOutcome> {
-  const fetchFn = context.fetchImpl ?? fetch
   const method = check.method ?? 'GET'
   const timeoutSeconds = check.timeoutSeconds ?? DEFAULT_HTTP_TIMEOUT_SECONDS
   const expectStatus = check.expectStatus ?? 200
@@ -708,7 +703,8 @@ async function runHttpCheck (check: BotHttpCheck, context: RunContext): Promise<
   const timeoutSignal = AbortSignal.timeout(Math.max(1, Math.round(Math.max(0, timeoutSeconds) * 1000)))
   const signal = combineAbortSignals(timeoutSignal, context.signal)
   try {
-    const response = await fetchFn(check.url, { method, signal })
+    if (method !== 'GET' && method !== 'HEAD') throw new Error('Unsupported HTTP method.')
+    const response = await fetchPublicEndpoint(check.url, method, signal, context.fetchImpl)
     if (context.signal?.aborted) return { passed: false, detail: 'cancelled' }
     let text = ''
     if (method !== 'HEAD') {
@@ -810,13 +806,13 @@ export async function runBotAcceptanceChecks (input: {
   now?: () => number
 }): Promise<BotAcceptanceRunResult> {
   const workspaceRoot = canonicalPath(input.workspaceRoot)
-  const roots = [workspaceRoot]
+  const roots = path.isAbsolute(input.workspaceRoot) && safeAgentRoot(workspaceRoot) ? [workspaceRoot] : []
   for (const folder of input.extraWorkspaceFolders ?? []) {
     if (!folder || typeof folder.path !== 'string') continue
     const trimmed = folder.path.trim()
-    if (!trimmed) continue
+    if (!path.isAbsolute(trimmed)) continue
     const canonical = canonicalPath(trimmed)
-    if (!roots.includes(canonical)) roots.push(canonical)
+    if (safeAgentRoot(canonical) && !roots.includes(canonical)) roots.push(canonical)
   }
   const context: RunContext = {
     workspaceRoot,

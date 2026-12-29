@@ -9,7 +9,9 @@ export async function requestRoomWorkspaceApproval (
   sessionId: string,
   conversationId: string | undefined,
   approval: RoomApprovalRequest | TeamApproval,
-  signal: AbortSignal
+  signal: AbortSignal,
+  pendingRoomGrants?: Set<() => void>,
+  onAutomatic?: () => void
 ): Promise<boolean> {
   if (sender.isDestroyed() || signal.aborted) return false
   const request: AuthRequestPayload = {
@@ -56,7 +58,7 @@ export async function requestRoomWorkspaceApproval (
     }
     const onResponse = (event: IpcMainEvent, payload?: { requestId?: string; approved?: boolean }) => {
       if (event.sender !== sender || payload?.requestId !== request.requestId ||
-        request.purpose === 'team_package' && event.senderFrame !== sender.mainFrame) return
+        event.senderFrame !== sender.mainFrame) return
       finish(payload.approved === true)
     }
     ipcMain.on('auth:response', onResponse)
@@ -68,6 +70,12 @@ export async function requestRoomWorkspaceApproval (
     try {
       if (approval.purpose === 'team_package') {
         unwatch = approval.onPolicyGrant?.(() => finish(true))
+      } else if (pendingRoomGrants) {
+        const grant = () => {
+          if (finish(true)) onAutomatic?.()
+        }
+        pendingRoomGrants.add(grant)
+        unwatch = () => { pendingRoomGrants.delete(grant) }
       }
       if (approval.purpose === 'team_package' && approval.phoneReview) {
         revoke = offerTeamReview(approval.title, approval.phoneReview, allowed => finish(allowed, true))

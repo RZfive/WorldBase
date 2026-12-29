@@ -30,11 +30,13 @@ watch([inbox, open], ([rows, showing]) => {
   }
 }, { flush: 'sync' })
 const active = computed(() => inbox.value.filter(item => item.status === 'live'))
+// The host keeps quiet workers in a separate counter for recency.
+const runningCount = (row: TeamInboxItem) => row.running + (row.quiet ?? 0)
 const stats = computed(() => {
   const list = active.value
   const bots = new Set(list.filter(item => isBotWorkspaceId(item.conversationId)).map(item => item.conversationId))
   const members = list.reduce((n, row) => n + (row.members ?? 0), 0)
-  const running = list.reduce((n, row) => n + row.running, 0)
+  const running = list.reduce((n, row) => n + runningCount(row), 0)
   return [
     members && t('team.activeTotals', { runs: list.length, members, running }),
     bots.size && t('team.botTotals', { n: bots.size })
@@ -62,9 +64,9 @@ const date = (at: number) => format.value.format(at)
 function summary (item: TeamInboxItem) {
   return [
     item.status !== 'live' ? t('team.' + item.status)
-      : item.running ? t('team.inProgress', { n: item.running }) : !item.queued && !item.quiet && !item.attention && t('team.live'),
-    item.queued && t('team.queued', { n: item.queued }),
+      : runningCount(item) ? t('team.inProgress', { n: runningCount(item) }) : !item.queued && !item.attention && t('team.live'),
     item.quiet && t('team.quietCount', { n: item.quiet }),
+    item.queued && t('team.queued', { n: item.queued }),
     item.attention && t('team.attention', { n: item.attention }),
     item.staged && t('team.stagedCount', { n: item.staged }),
     item.backgroundReport && t('team.backgroundReport')
@@ -123,7 +125,7 @@ watch(open, active => {
         <p v-if="!visible.length && !inboxError" class="px-3 py-6 text-center text-xs text-ui-muted">{{ t('team.inboxEmpty') }}</p>
         <article v-for="item in visible.slice(0, limit)" :key="item.rootId">
           <UiButton type="button" variant="ghost" size="row" class="inbox-row"
-            :title="item.label" :aria-current="item.conversationId === conversation || undefined" @click="show(item)">
+            :title="item.quiet ? item.label + ' · ' + summary(item) : item.label" :aria-current="item.conversationId === conversation || undefined" @click="show(item)">
             <span class="row-top"><span><b v-if="isBotWorkspaceId(item.conversationId)" class="bot-owner">Bot</b>{{ item.project || t('team.noProject') }}</span><time>{{ date(item.updatedAt) }}</time></span>
             <b>{{ item.label || t('team.runLabel') }}</b>
             <span class="row-state" :class="{ attention: item.pending }">{{ summary(item) }}</span>

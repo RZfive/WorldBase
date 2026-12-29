@@ -1,0 +1,391 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "26dc46ad843ed1d86fce38b0352f0ccda6531caefc77091b0f2c0a7fc72bc319",
+    "after": "7d09c6a75eec8506f6bbd26f5e3cc1a2418228ec8eee3a7f97aa929098205ef8"
+  },
+  "repeat": 1,
+  "tasks": [
+    "directory",
+    "lines",
+    "grep",
+    "git",
+    "node",
+    "verify",
+    "report",
+    "document",
+    "pwd",
+    "aggregate",
+    "merge",
+    "script",
+    "sensitive",
+    "ask",
+    "reconcile",
+    "correction",
+    "segmented_read",
+    "project_conventions",
+    "tour_handover",
+    "steering",
+    "beyond_preview",
+    "stocktake",
+    "project_patch",
+    "dispatch_changes",
+    "local_ledger"
+  ],
+  "jobs": 2,
+  "matrix": [
+    {
+      "id": "directory",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "lines",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "grep",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "git",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "node",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "verify",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "document",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "pwd",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "aggregate",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "merge",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "script",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "sensitive",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "ask",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "reconcile",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "correction",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "segmented_read",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "project_conventions",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "tour_handover",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "steering",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "beyond_preview",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "stocktake",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "project_patch",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "dispatch_changes",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "local_ledger",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    }
+  ],
+  "mode": "auto",
+  "paired": true
+}

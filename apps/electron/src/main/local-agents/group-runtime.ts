@@ -8,7 +8,6 @@ import {
 } from '../../shared/group-mentions.js'
 import { localRoomSessionKey } from '../../shared/room-context.js'
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import type { RustCustomToolRegistration } from '../../../electron/main-process/rust-harness-client.js'
 import { isLocalCliAgent, roomLocalWorkerAgent } from './catalog.js'
@@ -134,11 +133,12 @@ export function localGroupRuntimeTools (options: LocalGroupRuntimeOptions): Rust
       signal.throwIfAborted()
       const workspaceRoot = await prepareRoomLocalWorkspace(workspace)
       signal.throwIfAborted()
-      const contextDirectory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'worldbase-room-')))
+      const sessionGroupId = localRoomSessionKey(group)
+      const state = registry.cliState(sessionGroupId, agent.id, workspaceRoot)
+      const contextDirectory = await realpath(await mkdtemp(path.join(state, 'worldbase-room-')))
       try {
         const historyPath = path.join(contextDirectory, 'messages.json')
         await writeFile(historyPath, JSON.stringify(await readMessages()), { mode: 0o400 })
-        const sessionGroupId = localRoomSessionKey(group)
         const previousTask = registry.getSessionTask(sessionGroupId, agent.id, workspaceRoot)
         const startsNewTask = isExplicitNewLocalAgentTask(task)
         if (startsNewTask) registry.forgetSession(sessionGroupId, agent.id, workspaceRoot)

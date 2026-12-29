@@ -42,6 +42,11 @@ impl FolderWorkspace {
     pub fn resolve(&self, requested: &Path) -> Result<(&Path, PathBuf)> {
         let path = self.primary.join(requested);
         let resolved = resolve_existing_ancestor(&path)?;
+        anyhow::ensure!(
+            !worldbase_exec::sandbox::sensitive_path(&path)
+                && !worldbase_exec::sandbox::sensitive_path(&resolved),
+            "protected workspace path"
+        );
         let root = if requested.is_absolute() {
             std::iter::once(&self.primary)
                 .chain(&self.additional)

@@ -1,0 +1,195 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "7d09c6a75eec8506f6bbd26f5e3cc1a2418228ec8eee3a7f97aa929098205ef8",
+    "after": "3aa769cfe1d0d2ed0d0cb6c7c58d251c0d1af098fd426adb845165c3598bdd50"
+  },
+  "repeat": 2,
+  "tasks": [
+    "lines",
+    "grep",
+    "node",
+    "report"
+  ],
+  "jobs": 3,
+  "matrix": [
+    {
+      "id": "lines",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "grep",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "node",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "lines",
+      "repeat": 2,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "grep",
+      "repeat": 2,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "node",
+      "repeat": 2,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "repeat": 2,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    }
+  ],
+  "paired": true
+}

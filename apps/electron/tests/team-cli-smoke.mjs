@@ -56,7 +56,8 @@ const server = createServer(async (req, res) => {
       original: body.includes('fixture material'),
       calculation: body.match(/计算 (\d+) \+ 2/)?.[1],
       review: body.match(/从(\S+?)角度审查移除缓存的改动/)?.[1],
-      reviewEvidence: body.includes('仓库 sample-gateway-token 是一个 Go 网关') && body.includes('+review-evidence') && !body.includes('outside-selection'),
+      reviewEvidence: body.includes('仓库 sample-gateway-token 是一个 Go 网关') && body.includes('+review-evidence') &&
+        body.includes('+separate-evidence') && !body.includes('outside-selection'),
       mixedWorker: body.match(/wb-assignment-(codex|claude|opencode)/)?.[1],
       hasFirst: body.includes('WB_FIRST_REVIEW_LINE'),
       hasLast: body.includes('WB_LAST_REVIEW_LINE'),
@@ -149,13 +150,19 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 const base = 'http://127.0.0.1:' + server.address().port
 
 async function managedClaude (env) {
+  // The production launcher already creates a macOS sandbox per worker.
+  // Wrapping it in a second sandbox-exec prevents the worker from starting.
+  // Keep the coordinator and the one-port Claude relay on fixture endpoints.
+  assert.equal(env.ANTHROPIC_BASE_URL, base)
+  assert.equal(env.ANTHROPIC_API_KEY, 'local-test')
+  assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
   const args = [
-    '-p', profile, process.execPath, '--experimental-strip-types',
+    '--experimental-strip-types',
     '--import', new URL('./register-ts-hooks.mjs', import.meta.url).href, '--test',
     '--test-name-pattern=chat → Claude Code follows auto|bot → Claude Code follows review APPROVE|chat → an informal request',
     path.join(import.meta.dirname, 'team-harness.test.mjs')
   ]
-  const child = spawn('/usr/bin/sandbox-exec', args, {
+  const child = spawn(process.execPath, args, {
     env: {
       ...env,
       WORLDBASE_RUST_HARNESS: path.resolve(process.env.WORLDBASE_RUST_HARNESS),

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiIcon from '../../ui/icon/UiIcon.vue'
 import type { ChatMessageBlock } from '../types'
 
 const props = defineProps<{
@@ -7,38 +8,46 @@ const props = defineProps<{
 </script>
 
 <template>
-  <div class="message-event-card error-event-card" role="alert">
-    <div class="error-title">{{ $t('chatUi.executionError') }}</div>
-    <div class="error-message">{{ props.block.message }}</div>
+  <div class="execution-error" role="alert">
+    <UiIcon name="alert" class="error-icon" />
+    <div class="error-text">
+      <span class="error-title">{{ $t('chatUi.executionError') }}</span>
+      <span class="error-message">{{ props.block.message }}</span>
+    </div>
   </div>
 </template>
 
 <style scoped>
 @reference '../../../../tailwind.css';
 
-.message-event-card {
+.execution-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   width: min(100%, var(--chat-event-card-max, 1080px));
-  @apply rounded-[var(--ui-radius-control)];
-  overflow: hidden;
+  padding: 5px 7px;
+  @apply text-ui-body text-muted-foreground;
 }
 
-.error-event-card {
-  padding: 14px 16px;
-  border: 1px solid rgba(239, 68, 68, 0.28);
-  background: var(--ui-surface);
-  box-shadow: none;
+.error-icon {
+  margin-top: 3px;
+  color: var(--app-danger);
+  font-size: 14px;
+}
+
+.error-text {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-width: 0;
 }
 
 .error-title {
-  @apply text-ui-caption font-bold text-[#b91c1c];
+  @apply font-semibold text-foreground;
 }
 
 .error-message {
-  margin-top: 6px;
-  @apply text-ui-caption;
-  line-height: 1.55;
-  @apply text-[#7f1d1d];
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 </style>

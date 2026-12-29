@@ -80,6 +80,7 @@ export type ChatMessageBlock =
   | { id: string; kind: 'sudo_password_request'; requestId: string; command: string; status: 'pending' | 'submitted' | 'canceled' }
 
 export interface ChatMessage {
+  handoff?: import('../../shared/conversation-task.js').ConversationTaskRecord
   role: string
   content: ChatMessageContent
   /** Preserve an interrupted text reply across desktop restarts. */

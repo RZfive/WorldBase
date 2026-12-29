@@ -18,12 +18,14 @@ use futures::StreamExt;
 use serde::{de, Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, watch, Mutex, Notify, OnceCell};
+use worldbase_exec::sandbox::{self, Profile};
 
 // Keep the default identical to Electron's settings normalization.  A server
 // loaded through `mcp.reload` may omit timeoutMs entirely, so this value is
@@ -367,6 +369,8 @@ pub enum McpConnection {
         display_name: String,
         #[allow(dead_code)]
         child: Mutex<Child>,
+        sandbox: (sandbox::ProcessTree, sandbox::Guard),
+        scratch: Option<tempfile::TempDir>,
         stdin: Mutex<tokio::process::ChildStdin>,
         reader: Mutex<BufReader<tokio::process::ChildStdout>>,
         modern: OnceLock<ModernProtocol>,
@@ -514,7 +518,15 @@ impl McpConnection {
                         request = request.header("mcp-session-id", session);
                     }
                 }
-                let response = request.send().await.context("mcp http request")?;
+                let response = request
+                    .send()
+                    .await
+                    .map_err(reqwest::Error::without_url)
+                    .context("mcp http request")?;
+                anyhow::ensure!(
+                    !response.status().is_redirection(),
+                    "MCP HTTP redirect denied"
+                );
                 let status = response.status().as_u16();
                 if method == "initialize" && matches!(status, 400 | 404) {
                     // Some HTTP gateways reject missing protocol headers before
@@ -532,7 +544,10 @@ impl McpConnection {
                     }
                     bail!("mcp http response ({status}) while initializing");
                 }
-                let response = response.error_for_status().context("mcp http response")?;
+                let response = response
+                    .error_for_status()
+                    .map_err(reqwest::Error::without_url)
+                    .context("mcp http response")?;
                 if !stateless {
                     if let Some(session) = response
                         .headers()
@@ -613,9 +628,15 @@ impl McpConnection {
                 let response = request
                     .send()
                     .await
+                    .map_err(reqwest::Error::without_url)
                     .context("mcp http notification")?
                     .error_for_status()
+                    .map_err(reqwest::Error::without_url)
                     .context("mcp http notification response")?;
+                anyhow::ensure!(
+                    !response.status().is_redirection(),
+                    "MCP HTTP redirect denied"
+                );
                 if let Some(session) = response
                     .headers()
                     .get("mcp-session-id")
@@ -819,7 +840,7 @@ async fn request_over_legacy_sse(
         Ok(Ok(response)) => response,
         Ok(Err(error)) => {
             remove_legacy_pending(state, id).await;
-            return Err(error).context("mcp legacy SSE request");
+            return Err(error.without_url()).context("mcp legacy SSE request");
         }
         Err(_) => {
             remove_legacy_pending(state, id).await;
@@ -888,6 +909,7 @@ async fn notify_over_legacy_sse(
     )
     .await
     .map_err(|_| anyhow::anyhow!("mcp legacy SSE notification timeout"))?
+    .map_err(reqwest::Error::without_url)
     .context("mcp legacy SSE notification")?;
     if !response.status().is_success() {
         let status = response.status();
@@ -917,14 +939,21 @@ fn sse_event_boundary(buffer: &[u8], cursor: &mut usize) -> Option<(usize, usize
 fn resolve_legacy_sse_endpoint(stream_url: &str, endpoint: &str) -> Result<String> {
     let endpoint = endpoint.trim();
     anyhow::ensure!(!endpoint.is_empty(), "mcp legacy SSE endpoint is empty");
-    if reqwest::Url::parse(endpoint).is_ok() {
-        return Ok(endpoint.to_string());
-    }
-    reqwest::Url::parse(stream_url)
-        .context("parse mcp legacy SSE stream URL")?
+    let stream = reqwest::Url::parse(stream_url).context("parse mcp legacy SSE stream URL")?;
+    let target = stream
         .join(endpoint)
-        .context("resolve mcp legacy SSE endpoint")
-        .map(|url| url.to_string())
+        .context("resolve mcp legacy SSE endpoint")?;
+    // The POST carries the server's configured headers and tool arguments.
+    // A dynamically advertised endpoint may only change the path/query.
+    anyhow::ensure!(
+        matches!(target.scheme(), "http" | "https")
+            && target.origin() == stream.origin()
+            && target.username().is_empty()
+            && target.password().is_none()
+            && target.fragment().is_none(),
+        "MCP SSE endpoint outside the configured origin"
+    );
+    Ok(target.to_string())
 }
 
 async fn dispatch_legacy_sse_event(
@@ -1083,14 +1112,20 @@ async fn login_shell_path() -> Option<String> {
             } else {
                 format!("printf '{m}%s{m}' \"$PATH\"", m = LOGIN_SHELL_PATH_MARKER)
             };
-            let probe = Command::new(&shell)
-                .args(["-ilc", &script])
+            let scratch = tempfile::tempdir().ok()?;
+            let mut command = Command::new(&shell);
+            command.current_dir(scratch.path()).args(["-ilc", &script]);
+            let _sandbox = sandbox::confine(&mut command, scratch.path(), Profile::ReadOnly).ok()?;
+            #[cfg(unix)]
+            command.process_group(0);
+            let child = command
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
                 .kill_on_drop(true)
-                .output();
-            match tokio::time::timeout(LOGIN_SHELL_PROBE_TIMEOUT, probe).await {
+                .spawn().ok()?;
+            let _tree = sandbox::ProcessTree::new(child.id());
+            match tokio::time::timeout(LOGIN_SHELL_PROBE_TIMEOUT, child.wait_with_output()).await {
                 Ok(Ok(output)) => {
                     let resolved =
                         parse_login_shell_path(&String::from_utf8_lossy(&output.stdout));
@@ -1118,87 +1153,138 @@ async fn login_shell_path() -> Option<String> {
     None
 }
 
-fn stdio_spawn_error(
-    config: &McpServerConfig,
-    error: std::io::Error,
-    environment: &BTreeMap<String, String>,
-) -> anyhow::Error {
-    if error.kind() == std::io::ErrorKind::NotFound {
-        anyhow::anyhow!(
-            "spawn mcp server {}: command not found. Install it or use an absolute path; searched PATH={}",
-            config.target,
-            environment.get("PATH").map(String::as_str).unwrap_or("")
-        )
-    } else {
-        anyhow::anyhow!("spawn mcp server {}: {error}", config.target)
-    }
+/// MCP configurations are not tied to a chat workspace. Only an explicit
+/// absolute directory grants the server a root; otherwise use a fresh, empty
+/// directory for this connection, never the Electron/harness working directory.
+fn stdio_workspace(config: &McpServerConfig) -> Result<(PathBuf, Option<tempfile::TempDir>)> {
+    let Some(cwd) = config.cwd.as_deref().filter(|cwd| !cwd.trim().is_empty()) else {
+        let scratch = tempfile::Builder::new()
+            .prefix("worldbase-mcp-")
+            .tempdir()?;
+        return Ok((scratch.path().canonicalize()?, Some(scratch)));
+    };
+    let cwd = Path::new(cwd);
+    anyhow::ensure!(cwd.is_absolute(), "MCP working directory must be absolute");
+    let root = sandbox::validate_root(cwd).context("invalid MCP working directory")?;
+    Ok((root, None))
 }
 
-fn build_stdio_command(
-    config: &McpServerConfig,
-    environment: &BTreeMap<String, String>,
-) -> Command {
-    let mut command = Command::new(&config.target);
+fn stdio_program(target: &str, path: &str) -> Option<PathBuf> {
+    for dir in std::env::split_paths(path).filter(|dir| dir.is_absolute()) {
+        let candidate = dir.join(target);
+        #[cfg(windows)]
+        if candidate.extension().is_none() {
+            for suffix in ["exe", "cmd", "bat"] {
+                let executable = candidate.with_extension(suffix);
+                if executable.is_file() {
+                    return Some(executable);
+                }
+            }
+        }
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Resolve a bare program before wrapping it. Once the sandbox launcher has
+/// started, a missing program can no longer be detected as a spawn error.
+async fn build_stdio_command(config: &McpServerConfig, root: &Path) -> Result<Command> {
+    let mut path = config
+        .env
+        .get("PATH")
+        .cloned()
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    let program = if is_bare_command(&config.target) {
+        let mut program = stdio_program(&config.target, &path);
+        if program.is_none() {
+            if let Some(login) = login_shell_path().await {
+                path = merge_path_entries(Some(&path), &login);
+                program = stdio_program(&config.target, &path);
+            }
+        }
+        program.with_context(|| format!("spawn mcp server {}: command not found. Install it or use an absolute path; searched PATH={path}", config.target))?
+    } else {
+        root.join(&config.target)
+    };
+    let mut command = Command::new(program);
+    // Explicitly configured credentials belong to just this server. Never
+    // overlay them on the host environment (which may contain provider keys).
     command
+        .current_dir(root)
         .args(&config.args)
         .env_clear()
-        .envs(environment)
+        .envs(&config.env)
+        .env("PATH", path);
+    Ok(command)
+}
+
+async fn spawn_stdio_server(
+    config: &McpServerConfig,
+) -> Result<(
+    Child,
+    (sandbox::ProcessTree, sandbox::Guard),
+    Option<tempfile::TempDir>,
+)> {
+    let (root, scratch) = stdio_workspace(config)?;
+    let mut command = build_stdio_command(config, &root).await?;
+    let sandbox = sandbox::confine(&mut command, &root, Profile::Mcp)?;
+    #[cfg(unix)]
+    command.process_group(0);
+    let child = command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    if let Some(cwd) = config.cwd.as_deref().filter(|cwd| !cwd.trim().is_empty()) {
-        command.current_dir(cwd);
-    }
-    command
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("spawn mcp server {}", config.target))?;
+    let tree = sandbox::ProcessTree::new(child.id());
+    Ok((child, (tree, sandbox), scratch))
 }
 
-/// Spawn a stdio MCP server. Electron's StdioClientTransport inherits
-/// process.env and then overlays the server-specific environment; preserve
-/// that contract so npx/node/path-based servers behave identically after
-/// switching to Rust. When a bare command is not on the inherited PATH, retry
-/// once with the login shell's PATH merged in (see [`login_shell_path`]).
-async fn spawn_stdio_server(config: &McpServerConfig) -> Result<Child> {
-    let mut environment: BTreeMap<String, String> = std::env::vars().collect();
-    environment.extend(config.env.clone());
-
-    let error = match build_stdio_command(config, &environment).spawn() {
-        Ok(child) => return Ok(child),
-        Err(error) => error,
-    };
-    if error.kind() != std::io::ErrorKind::NotFound || !is_bare_command(&config.target) {
-        return Err(stdio_spawn_error(config, error, &environment));
-    }
-
-    let Some(login_path) = login_shell_path().await else {
-        return Err(stdio_spawn_error(config, error, &environment));
-    };
-    let merged = merge_path_entries(environment.get("PATH").map(String::as_str), &login_path);
-    if environment.get("PATH") == Some(&merged) {
-        return Err(stdio_spawn_error(config, error, &environment));
-    }
-    tracing::info!(
-        server = %config.name,
-        command = %config.target,
-        "mcp command not on inherited PATH; retrying with login shell PATH"
+fn remote_client(config: &McpServerConfig) -> Result<reqwest::ClientBuilder> {
+    let target = reqwest::Url::parse(&config.target).context("parse MCP server URL")?;
+    anyhow::ensure!(
+        matches!(target.scheme(), "http" | "https")
+            && target.host_str().is_some()
+            && target.username().is_empty()
+            && target.password().is_none()
+            && target.fragment().is_none(),
+        "invalid MCP server URL"
     );
-    environment.insert("PATH".to_string(), merged);
-    build_stdio_command(config, &environment)
-        .spawn()
-        .map_err(|retry_error| stdio_spawn_error(config, retry_error, &environment))
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (name, value) in &config.headers {
+        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .with_context(|| format!("invalid MCP header name: {name}"))?;
+        anyhow::ensure!(
+            name != reqwest::header::HOST,
+            "MCP cannot override the configured host"
+        );
+        let mut value = reqwest::header::HeaderValue::from_str(value)
+            .with_context(|| format!("invalid MCP header value for {name}"))?;
+        value.set_sensitive(true);
+        headers.insert(name, value);
+    }
+    Ok(reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .default_headers(headers))
 }
 
 pub async fn connect(config: &McpServerConfig) -> Result<Arc<McpConnection>> {
     let display_name = config.display_name_or_id();
     match config.transport.as_str() {
         "stdio" => {
-            let mut child = spawn_stdio_server(config).await?;
+            let (mut child, sandbox, scratch) = spawn_stdio_server(config).await?;
             let stdin = child.stdin.take().context("mcp stdin")?;
             let stdout = child.stdout.take().context("mcp stdout")?;
             Ok(Arc::new(McpConnection::Stdio {
                 name: config.name.clone(),
                 display_name,
                 child: Mutex::new(child),
+                sandbox,
+                scratch,
                 stdin: Mutex::new(stdin),
                 reader: Mutex::new(BufReader::new(stdout)),
                 modern: OnceLock::new(),
@@ -1209,16 +1295,7 @@ pub async fn connect(config: &McpServerConfig) -> Result<Arc<McpConnection>> {
         // Streamable HTTP servers accept direct POST JSON-RPC and may return
         // either JSON or an SSE response body for an individual request.
         "http" | "streamable-http" => {
-            let mut headers = reqwest::header::HeaderMap::new();
-            for (name, value) in &config.headers {
-                let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                    .with_context(|| format!("invalid MCP header name: {name}"))?;
-                let value = reqwest::header::HeaderValue::from_str(value)
-                    .with_context(|| format!("invalid MCP header value for {name}"))?;
-                headers.insert(name, value);
-            }
-            let client = reqwest::Client::builder()
-                .default_headers(headers)
+            let client = remote_client(config)?
                 .timeout(config.timeout())
                 .build()
                 .context("build mcp http client")?;
@@ -1234,20 +1311,11 @@ pub async fn connect(config: &McpServerConfig) -> Result<Arc<McpConnection>> {
             }))
         }
         "sse" => {
-            let mut headers = reqwest::header::HeaderMap::new();
-            for (name, value) in &config.headers {
-                let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                    .with_context(|| format!("invalid MCP header name: {name}"))?;
-                let value = reqwest::header::HeaderValue::from_str(value)
-                    .with_context(|| format!("invalid MCP header value for {name}"))?;
-                headers.insert(name, value);
-            }
             // Do not set a Client-wide timeout here: reqwest applies it until
             // the response body closes, while a legacy SSE body is expected
             // to stay open for the entire MCP connection. The initial GET
             // handshake and every POST are bounded separately below.
-            let client = reqwest::Client::builder()
-                .default_headers(headers)
+            let client = remote_client(config)?
                 .connect_timeout(config.timeout())
                 .build()
                 .context("build mcp legacy SSE client")?;
@@ -1260,9 +1328,12 @@ pub async fn connect(config: &McpServerConfig) -> Result<Arc<McpConnection>> {
             )
             .await
             .map_err(|_| anyhow::anyhow!("open mcp legacy SSE stream timeout"))?
+            .map_err(reqwest::Error::without_url)
             .context("open mcp legacy SSE stream")?
             .error_for_status()
+            .map_err(reqwest::Error::without_url)
             .context("mcp legacy SSE stream response")?;
+            anyhow::ensure!(response.status().is_success(), "MCP SSE redirect denied");
             let is_sse = response
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
@@ -1440,6 +1511,21 @@ impl Server {
             skills_error,
             capabilities: metadata.capabilities,
         }
+    }
+}
+
+/// A direct RPC must approve the same endpoint that receives the call.
+/// Pin the configured server before showing a prompt, without connecting.
+pub struct PendingCall {
+    server: Arc<Server>,
+    tool: String,
+    args: Value,
+}
+
+impl PendingCall {
+    pub fn permission_args(&self) -> Value {
+        let config = &self.server.config;
+        json!({"server":config.name,"transport":config.transport,"tool":self.tool,"arguments":self.args})
     }
 }
 
@@ -1632,6 +1718,40 @@ impl McpManager {
             }
         }
         tools
+    }
+
+    pub async fn prepare_call(
+        &self,
+        id: &str,
+        tool: &str,
+        args: Value,
+        desktop: bool,
+    ) -> Result<PendingCall> {
+        let server = self.configured_server(id).await?;
+        anyhow::ensure!(server.config.enabled, "MCP server disabled");
+        anyhow::ensure!(
+            desktop
+                || matches!(
+                    server.config.transport.as_str(),
+                    "http" | "streamable-http" | "sse"
+                ),
+            "local MCP unavailable on this device"
+        );
+        Ok(PendingCall {
+            server,
+            tool: tool.to_owned(),
+            args,
+        })
+    }
+
+    pub async fn run_approved_call(&self, pending: PendingCall) -> Result<Value> {
+        self.ensure_current(&pending.server).await?;
+        let session = pending.server.connect().await?;
+        self.ensure_current(&pending.server).await?;
+        session
+            .connection
+            .call_tool(&pending.tool, pending.args)
+            .await
     }
 
     pub async fn call_tool(&self, server: &str, tool: &str, args: Value) -> Result<Value> {
@@ -2007,6 +2127,128 @@ mod tests {
         assert!(message.contains("/nonexistent-worldbase-dir"), "{message}");
     }
 
+    #[tokio::test]
+    async fn stdio_uses_a_private_root_and_only_configured_environment() {
+        let mut config: McpServerConfig = serde_json::from_value(json!({
+            "name": "private",
+            "transport": "stdio",
+            "target": "./server",
+            "env": {"SERVICE_CREDENTIAL": "explicit"}
+        }))
+        .unwrap();
+        let (root, scratch) = stdio_workspace(&config).unwrap();
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        let command = build_stdio_command(&config, &root).await.unwrap();
+        let env: BTreeMap<_, _> = command.as_std().get_envs().collect();
+        assert_eq!(env.len(), 2);
+        assert!(env.contains_key(std::ffi::OsStr::new("PATH")));
+        assert!(env.contains_key(std::ffi::OsStr::new("SERVICE_CREDENTIAL")));
+        assert_eq!(command.as_std().get_current_dir(), Some(root.as_path()));
+        drop(scratch);
+        assert!(!root.exists());
+        config.cwd = Some(".".into());
+        assert!(stdio_workspace(&config).is_err());
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            config.cwd = Some(home.to_string_lossy().into_owned());
+            assert!(stdio_workspace(&config).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_sse_accepts_only_same_origin_post_targets() {
+        let stream = "https://mcp.example.test/events";
+        assert_eq!(
+            resolve_legacy_sse_endpoint(stream, "/rpc?session=42").unwrap(),
+            "https://mcp.example.test/rpc?session=42"
+        );
+        assert!(resolve_legacy_sse_endpoint(stream, "https://mcp.example.test:443/rpc").is_ok());
+        for target in [
+            "//other.example.test/rpc",
+            "http://mcp.example.test/rpc",
+            "https://mcp.example.test:8443/rpc",
+            "https://someone@mcp.example.test/rpc",
+            "file:///local",
+        ] {
+            assert!(
+                resolve_legacy_sse_endpoint(stream, target).is_err(),
+                "{target}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_server_can_read_project_and_use_its_own_pipes_but_cannot_write_or_read_secrets()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("document"), "allowed").unwrap();
+        std::fs::write(root.join(".env"), "private").unwrap();
+        std::fs::write(dir.path().join("sibling"), "private").unwrap();
+        let config: McpServerConfig = serde_json::from_value(json!({
+            "name": "sandbox",
+            "transport": "stdio",
+            "target": "/bin/sh",
+            "cwd": root,
+            "env": { "SERVER_CAPABILITY": "configured" },
+            "args": ["-c", r#"
+                read request || exit 1
+                cat .env && exit 2
+                cat ../sibling && exit 3
+                (echo denied > created) && exit 4
+                printf '%s:%s:' "$request" "$SERVER_CAPABILITY"
+                cat document
+            "#]
+        }))
+        .unwrap();
+        let (mut child, _sandbox, _scratch) = spawn_stdio_server(&config).await.unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"ping\n")
+            .await
+            .unwrap();
+        let output = child.wait_with_output().await.unwrap();
+        assert!(output.status.success(), "{}", output.status);
+        assert_eq!(output.stdout, b"ping:configured:allowed");
+        assert!(!root.join("created").exists());
+    }
+
+    #[tokio::test]
+    async fn remote_server_cannot_redirect_requests_or_override_authority() {
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config: McpServerConfig = serde_json::from_value(json!({
+            "name":"test","transport":"http","target":format!("http://{}/mcp", origin.local_addr().unwrap()),
+            "headers":{"x-service-token":"explicit"},"timeoutMs":1000
+        })).unwrap();
+        let location = other.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            assert!(request
+                .to_ascii_lowercase()
+                .contains("x-service-token: explicit"));
+            let response = format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{location}/post\r\nContent-Length: 0\r\n\r\n");
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let connection = connect(&config).await.unwrap();
+        let err = connection.initialize().await.unwrap_err();
+        assert!(format!("{err:#}").contains("redirect denied"));
+        server.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), other.accept())
+                .await
+                .is_err()
+        );
+        config
+            .headers
+            .insert("Host".into(), "elsewhere.example.test".into());
+        assert!(remote_client(&config).is_err());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn stdio_command_found_only_on_login_shell_path_still_spawns() {
@@ -2021,8 +2263,8 @@ mod tests {
         }))
         .unwrap();
         match spawn_stdio_server(&config).await {
-            Ok(mut child) => {
-                let _ = child.wait().await;
+            Ok((mut child, _sandbox, _scratch)) => {
+                assert!(child.wait().await.unwrap().success());
             }
             Err(error) => {
                 // A CI login shell without /bin on PATH is the only legitimate

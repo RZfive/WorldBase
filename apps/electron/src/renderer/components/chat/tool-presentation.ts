@@ -1,6 +1,7 @@
 import type { ComposerTranslation } from 'vue-i18n'
 import { displayText } from '../../../shared/tool-display-text.js'
 import { isToolFactKey, type ToolFact } from '../../../shared/tool-run-details.js'
+import { approvalFailureHint } from './auth-i18n'
 import { translateProgressEntry } from './progress-i18n'
 import { describeResult, describeTool, toolRunStatus } from './tool-labels'
 import type { ToolProgressEntry, ToolRun } from './types'
@@ -49,10 +50,17 @@ function diagnosticText (detail: string | undefined): string {
   return displayText(message)
 }
 
-export function toolProgress (step: ToolProgressEntry, t: ComposerTranslation) {
+export function toolProgress (step: ToolProgressEntry, t: ComposerTranslation, toolName?: string) {
   if (step.stage === 'permission') return { stage: t('chatUi.operationAuth'), detail: '' }
   const { stage, detail } = translateProgressEntry(step, t)
-  return { stage: step.stage === 'error' ? t('chatUi.toolStageError') : stage, detail: diagnosticText(detail) }
+  const message = diagnosticText(detail)
+  return step.stage === 'error'
+    ? { stage: t('chatUi.toolStageError'), detail: approvalFailureHint(message, t, toolName) }
+    : { stage, detail: message }
+}
+
+export function commandFailure (run: ToolRun, t: ComposerTranslation): string {
+  return approvalFailureHint(diagnosticText(run.command?.error), t, run.name)
 }
 
 function compact (value: string): string {
@@ -65,11 +73,12 @@ function compact (value: string): string {
 export function describeRun (run: ToolRun, t: ComposerTranslation) {
   const { action, category, target, input, output } = toolFacts(run, t)
   const last = run.progress?.at(-1)
-  const step = last && last.stage !== 'permission' ? toolProgress(last, t) : undefined
+  const step = last && last.stage !== 'permission' ? toolProgress(last, t, run.name) : undefined
   const failed = toolRunStatus(run) === 'failed'
   const cmd = run.command
   const exit = cmd?.exitCode == null ? '' : t('chatUi.progressDetailExitCode', { code: cmd.exitCode })
-  const diagnostic = failed && (diagnosticText(cmd?.stderr?.trim().split('\n', 1)[0] || cmd?.error) || (run.status === 'failed' && step?.detail))
+  const diagnostic = failed && (diagnosticText(cmd?.stderr?.trim().split('\n', 1)[0]) ||
+    commandFailure(run, t) || (run.status === 'failed' && step?.detail))
   const progress = step?.detail || (step && step.stage !== t('chatUi.toolStatusCompleted') ? step.stage : '')
   const primary = target || input.shift() || ''
   const result = run.media?.length ? [] : output.filter(text => text !== primary).slice(0, 3)

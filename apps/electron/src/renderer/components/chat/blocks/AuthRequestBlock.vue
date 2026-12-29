@@ -4,7 +4,7 @@ import UiButton from '../../ui/button/Button.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ChatMessageBlock } from '../types'
-import { translateAuthDetail, translateAuthTitle } from '../auth-i18n'
+import { approvalScopeHint, translateAuthDetail, translateAuthTitle } from '../auth-i18n'
 
 const props = defineProps<{
   block: Extract<ChatMessageBlock, { kind: 'auth_request' }>
@@ -16,6 +16,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
+const scopeHint = computed(() => approvalScopeHint(props.block, t))
 const translatedTitle = computed(() => translateAuthTitle(props.block.title, t))
 const translatedDetail = computed(() => translateAuthDetail(props.block.detail, t, props.block.title))
 
@@ -54,6 +55,7 @@ const statusText = computed(() => {
       </div>
     </div>
     <div class="auth-request-title">{{ translatedTitle }}</div>
+    <p v-if="scopeHint" class="mt-2 text-ui-caption text-muted-foreground">{{ scopeHint }}</p>
     <pre class="auth-request-detail">{{ translatedDetail }}</pre>
     <div v-if="props.block.status === 'pending'" class="auth-request-actions">
       <UiButton variant="destructive" size="sm" class="auth-request-btn deny" type="button" @click="emit('respondAuth', props.block.requestId, false)">

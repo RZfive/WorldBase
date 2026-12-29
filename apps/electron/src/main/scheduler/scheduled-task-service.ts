@@ -3,6 +3,7 @@ import { commandResult, resultStats } from '../ai-harness/tool-run-details.js'
 import { integer, record } from '../ai-harness/tool-run-fields.js'
 import { toolOutputFacts } from '../ai-harness/tool-run-output.js'
 import { commandStatusTools, commandTools } from '../../shared/tool-run-details.js'
+import { taskToolFailureCode } from '../../shared/scheduled-task-trace.js'
 import { displayText } from '../../shared/tool-display-text.js'
 import { isComputerTool } from '../ai-harness/computer-use-presentation.js'
 import { pinnedMcpSkillIds } from '../../shared/skill-types.js'
@@ -19,6 +20,7 @@ import { focusMainWindow, isNotificationSupported, showAppNotification } from '.
 import type { SkillStore } from '../settings/skill-store.js'
 import {
   ScheduledTaskStore,
+  taskWorkspaceRoot,
   type ScheduledTaskDefinition,
   type ScheduledTaskProgressEntry,
   type ScheduledTaskRunReport,
@@ -62,19 +64,29 @@ interface ScheduledTaskListOptions {
 
 interface RustTaskProgress {
   scheduleId: string
+  conversationId?: string
+  trigger?: ScheduledTaskTrigger
   stage: string
   toolName?: string
   callId?: string
   target?: string
+  failureCode?: string
   metrics?: unknown
 }
 
-// Rust sends only a filename or identifier and scalar measurements. Keep the
-// bridge narrow even when reading messages from a different harness version.
+// Recheck the native projection at the persistence boundary. Never store
+// arbitrary command targets or use raw errors as a fallback for unknown codes.
+const gitLabels = new Set([
+  'git log', 'git status', 'git show', 'git diff', 'git rev-parse', 'git rev-list', 'git ls-files', 'git branch'
+])
+
 function nativeToolDetails ({ stage, callId, target, metrics }: RustTaskProgress, name: string) {
   if (stage === 'tool_start') {
     const command = commandTools.includes(name.toLowerCase()) || commandStatusTools.includes(name)
-    const summary = !command && typeof target === 'string' && /^[\p{L}\p{N} ._()-]{1,160}$/u.test(target) ? target : undefined
+    const summary = typeof target === 'string' && (command
+      ? gitLabels.has(target)
+      : /^[\p{L}\p{N} ._()-]{1,160}$/u.test(target) && !/sk-|ghp_|github_pat_|bearer |basic /i.test(target))
+      ? target : undefined
     return taskToolDetails({ callId, summary })
   }
   const data = record(metrics)
@@ -255,6 +267,8 @@ export class ScheduledTaskService {
    * UI/goal tasks for listing; never re-armed by the Node timers.
    */
   private rustTasks: ScheduledTaskDefinition[] = []
+  /** Live report id → run conversation. Older progress messages lack the latter. */
+  private readonly rustRuns = new Map<string, string | undefined>()
   private reports: ScheduledTaskRunReport[] = []
   private readonly timers = new Map<string, NodeJS.Timeout>()
   /** Ordinary automations belong to Rust. Bot jobs always run through this service. */
@@ -299,6 +313,7 @@ export class ScheduledTaskService {
       }
     })
     this.persistReports()
+    if (this.rustTasks.length) this.emitTasksChanged()
     this.emitReportsChanged()
   }
 
@@ -306,7 +321,7 @@ export class ScheduledTaskService {
     // A long run may outlive more than 200 other completions. Its report
     // must remain addressable until cancellation or final reconciliation.
     return sortReports(reports).filter((report, index) =>
-      index < MAX_REPORT_HISTORY || this.runningTasks.get(report.taskId)?.reportId === report.id)
+      index < MAX_REPORT_HISTORY || this.rustRuns.has(report.id) || this.runningTasks.get(report.taskId)?.reportId === report.id)
   }
 
   /** Stop the legacy loop without cancelling Bot timers during migration. */
@@ -324,6 +339,7 @@ export class ScheduledTaskService {
     this.timers.clear()
     for (const { controller } of this.runningTasks.values()) controller.abort()
     this.runningTasks.clear()
+    this.rustRuns.clear()
     this.waitingForGroup.clear()
     this.deferredTaskSaves.clear()
   }
@@ -334,7 +350,26 @@ export class ScheduledTaskService {
     // flag the same way the JSON store does.
     const rustVisible = this.rustTasks.filter(task => options.includeHidden || task.hidden !== true)
     const localIds = new Set(local.map(task => task.id))
-    return clone(sortTasks([...local, ...rustVisible.filter(task => !localIds.has(task.id))]))
+    // Manual runs never advance the Rust scheduler's lastRunAt. Reconcile
+    // display state with desktop history after refresh and restart without
+    // changing the native deadline, retry policy or last scheduled occurrence.
+    const latest = new Map<string, ScheduledTaskRunReport>()
+    for (const report of this.reports) {
+      const current = latest.get(report.taskId)
+      if (current && this.rustRuns.has(current.id)) continue
+      if (this.rustRuns.has(report.id) || (report.finishedAt && report.finishedAt > (current?.finishedAt || ''))) {
+        latest.set(report.taskId, report)
+      }
+    }
+    const native = rustVisible.filter(task => !localIds.has(task.id)).map(task => {
+      const report = latest.get(task.id)
+      if (!report) return task
+      if (this.rustRuns.has(report.id)) return { ...task, lastStatus: 'running' as const, lastReportId: report.id }
+      if (!report.finishedAt || task.lastStatus === 'retrying' ||
+          (task.lastRunAt && Date.parse(task.lastRunAt) > Date.parse(report.finishedAt))) return task
+      return { ...task, lastStatus: report.status, lastReportId: report.id, lastRunAt: report.finishedAt }
+    })
+    return clone(sortTasks([...local, ...native]))
   }
 
   listReports (taskId?: string, options: ScheduledTaskListOptions = {}): ScheduledTaskRunReport[] {
@@ -414,6 +449,8 @@ export class ScheduledTaskService {
       modelId: normalizeString(input.modelId) || null,
       selectedSkillIds: Array.isArray(input.selectedSkillIds) ? input.selectedSkillIds : [],
       selectedMcpServerIds: Array.isArray(input.selectedMcpServerIds) ? input.selectedMcpServerIds : [],
+      readOnlyWorkspaceRoots: input.readOnlyWorkspaceRoots ?? existing?.readOnlyWorkspaceRoots ?? [],
+      workspaceRoot: input.workspaceRoot === undefined ? existing?.workspaceRoot ?? null : input.workspaceRoot,
       toolPolicy: input.toolPolicy === 'autoApprove' ? 'autoApprove' : 'standard',
       retryPolicy: input.retryPolicy,
       createdAt: existing?.createdAt || now,
@@ -423,6 +460,9 @@ export class ScheduledTaskService {
       lastRunAt: existing?.lastRunAt || null,
       lastStatus: existing?.lastStatus || 'idle',
       lastReportId: existing?.lastReportId || null
+    }
+    if (candidate.workspaceRoot != null && !taskWorkspaceRoot(candidate.workspaceRoot, candidate.readOnlyWorkspaceRoots)) {
+      throw new Error(t('mainDialog.scheduledTaskSaveInvalid'))
     }
     return { id, candidate, scheduleChanged, enabledChanged }
   }
@@ -720,6 +760,11 @@ export class ScheduledTaskService {
       this.rustTasks.find(item => item.id === taskId)
   }
 
+  private rustRun (payload: { scheduleId: string; conversationId?: string }): ScheduledTaskRunReport | undefined {
+    return this.reports.find(report => report.taskId === payload.scheduleId && this.rustRuns.has(report.id) &&
+      (!this.rustRuns.get(report.id) || this.rustRuns.get(report.id) === payload.conversationId))
+  }
+
   ingestRustReport (payload: {
     scheduleId: string
     taskName: string
@@ -737,15 +782,17 @@ export class ScheduledTaskService {
     const errorText = String(payload.error || '')
     const status: ScheduledTaskRunStatus = errorText ? 'failed' : 'completed'
     const summary = buildSummary(errorText || resultText, t('mainDialog.scheduledTaskCompletedSummary'))
-    const trigger: ScheduledTaskTrigger = payload.trigger === 'manual' ? 'manual' : 'schedule'
 
     // Finalize the live report the progress bridge created instead of leaving
     // a ghost 'running' entry next to the finished one.
-    const runningReport = this.reports.find(report =>
-      report.taskId === payload.scheduleId && report.status === 'running')
+    const runningReport = this.rustRun(payload)
+    const trigger = payload.trigger ?? runningReport?.trigger ?? 'schedule'
     let report: ScheduledTaskRunReport
     if (runningReport) {
+      this.rustRuns.delete(runningReport.id)
       report = this.updateReport(runningReport.id, (current) => {
+        current.trigger = trigger
+        if (trigger === 'manual') current.scheduledFor = null
         current.status = status
         current.finishedAt = now
         current.summary = summary
@@ -763,7 +810,7 @@ export class ScheduledTaskService {
         taskTitle: task?.title || payload.taskName,
         trigger,
         status,
-        scheduledFor: task?.nextRunAt || null,
+        scheduledFor: trigger === 'manual' ? null : task?.nextRunAt || null,
         startedAt: now,
         finishedAt: now,
         attempt: 1,
@@ -784,12 +831,6 @@ export class ScheduledTaskService {
       this.reports = this.recentReports([report, ...this.reports])
       this.persistReports()
     }
-    const rustTask = this.rustTasks.find(item => item.id === payload.scheduleId)
-    if (rustTask) {
-      rustTask.lastRunAt = now
-      rustTask.lastStatus = status
-      rustTask.lastReportId = report.id
-    }
     this.emitTasksChanged()
     this.emitReportsChanged()
     this.notifyCompletion(report)
@@ -805,8 +846,7 @@ export class ScheduledTaskService {
     if (payload.stage !== 'tool_start' && payload.stage !== 'tool_end' && payload.stage !== 'tool_error') return
     const task = this.findTask(payload.scheduleId)
     const toolName = payload.toolName || 'tool'
-    let runningReport = this.reports.find(report =>
-      report.taskId === payload.scheduleId && report.status === 'running')
+    let runningReport = this.rustRun(payload)
 
     if (!runningReport) {
       const now = new Date().toISOString()
@@ -814,9 +854,9 @@ export class ScheduledTaskService {
         id: `task_report_${crypto.randomUUID()}`,
         taskId: payload.scheduleId,
         taskTitle: task?.title || payload.scheduleId,
-        trigger: 'schedule',
+        trigger: payload.trigger ?? 'schedule',
         status: 'running',
-        scheduledFor: task?.nextRunAt || null,
+        scheduledFor: payload.trigger === 'manual' ? null : task?.nextRunAt || null,
         startedAt: now,
         finishedAt: null,
         attempt: 1,
@@ -832,20 +872,24 @@ export class ScheduledTaskService {
         createdAt: now,
         updatedAt: now
       }
+      this.rustRuns.set(report.id, payload.conversationId)
       this.reports = this.recentReports([report, ...this.reports])
       runningReport = report
+      this.emitTasksChanged()
     }
 
     const stageText = payload.stage === 'tool_start'
       ? t('mainDialog.scheduledTaskToolStartStage')
       : payload.stage === 'tool_error'
-        ? t('mainDialog.scheduledTaskFailedSummary')
+        ? t('chatUi.toolStageError')
         : t('mainDialog.scheduledTaskToolEndStage')
+    const failureCode = payload.stage === 'tool_error' ? taskToolFailureCode(payload.failureCode) : undefined
     const updated = runningReport
     updated.progress = [...(updated.progress || []), {
       at: new Date().toISOString(),
       stage: stageText,
-      detail: toolName,
+      detail: failureCode ? t('mainDialog.scheduledTaskToolFailure.' + failureCode) : toolName,
+      failureCode,
       kind: payload.stage === 'tool_start' ? 'tool_start' : 'tool_end',
       toolName,
       tool: nativeToolDetails(payload, toolName),

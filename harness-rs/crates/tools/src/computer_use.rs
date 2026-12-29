@@ -38,6 +38,16 @@ pub fn permission_status() -> Value {
         json!({ "screenGranted": true, "accessibility": true })
     }
 }
+/// A pending permission in ANY conversation excludes all OS input and
+/// screenshots. Hold a read lease from before publishing to prompt retirement.
+pub static APPROVAL_BARRIER: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+fn desktop_lease() -> Result<tokio::sync::RwLockWriteGuard<'static, ()>> {
+    APPROVAL_BARRIER
+        .try_write()
+        .context("desktop unavailable during approval")
+}
+
 static DESKTOP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static OBSERVATION: OnceLock<Mutex<Option<Observation>>> = OnceLock::new();
 fn state() -> &'static Mutex<Option<Observation>> {
@@ -318,6 +328,7 @@ impl Tool for ComputerObserveTool {
             "computer_observe expects an empty object"
         );
         let _guard = DESKTOP_LOCK.lock().await;
+        let _desktop = desktop_lease()?;
         observe(services).await
     }
 }
@@ -352,6 +363,7 @@ impl Tool for ComputerActionTool {
             serde_json::from_value(input).context("invalid computer action")?;
         action.validate()?;
         let _guard = DESKTOP_LOCK.lock().await;
+        let _desktop = desktop_lease()?;
         let stream = active(services)?;
         let observation = state()
             .lock()
@@ -512,4 +524,16 @@ mod tests {
         assert!(lease("stream-b").is_ok());
         *state().lock().unwrap() = None;
     }
+}
+
+#[tokio::test]
+async fn active_prompts_preclude_observation_and_input_until_the_last_one_closes() {
+    let first = APPROVAL_BARRIER.read().await;
+    let second = APPROVAL_BARRIER.read().await;
+    assert!(desktop_lease().is_err());
+    drop(first);
+    assert!(desktop_lease().is_err());
+    drop(second);
+    let _lease = desktop_lease().unwrap();
+    assert!(APPROVAL_BARRIER.try_read().is_err());
 }

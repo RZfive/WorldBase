@@ -84,6 +84,36 @@ class _FakeHarnessServer {
 }
 
 void main() {
+  test('page automation pins the origin and rejects privileged resources', () {
+    expect(
+      pageAutomationOrigin('https://example.org:8443/x?token=123'),
+      'https://example.org:8443',
+    );
+    for (final url in [
+      null,
+      'https://user:pw@example.org',
+      'file:///data/private',
+      'javascript:alert(1)',
+      'about:blank',
+      'data:text/html,xx',
+      'content://provider/path',
+    ]) {
+      expect(pageAutomationOrigin(url), isNull);
+    }
+  });
+
+  test('page automation only accepts bounded read expressions', () {
+    expect(pageReadExpression(' document.title; '), 'document.title');
+    for (final input in [
+      'document.cookie',
+      'document.title; fetch(url)',
+      'localStorage',
+      'eval(code)',
+      null,
+    ]) {
+      expect(pageReadExpression(input), isNull);
+    }
+  });
   test(
     'the parent owns progress and user decisions for nested tasks',
     () async {
@@ -446,6 +476,9 @@ void main() {
         });
 
         Future<void> settleSocketEvents() async {
+          // Deliver the pending route pop before waiting for the real socket
+          // response. A Flutter fake clock cannot drive the RPC round trip.
+          await tester.pump();
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 20)),
           );
@@ -670,6 +703,9 @@ void main() {
         });
 
         Future<void> settleSocketEvents() async {
+          // Deliver the pending route pop before waiting for the real socket
+          // response. A Flutter fake clock cannot drive the RPC round trip.
+          await tester.pump();
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 20)),
           );

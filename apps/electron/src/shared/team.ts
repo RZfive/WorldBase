@@ -78,7 +78,7 @@ export interface TeamRecord {
   task?: SubagentProgress
   owner?: string
   todo?: Array<{ title: string; status: string }>
-  action?: 'followup' | 'answered' | 'followupFailed' | 'followupStopped' | 'granted' | 'autoGranted' | 'reviewGranted' | 'denied' | 'requested' | 'reviewPart' | 'stop' | 'steer' | 'received' | 'unavailable' | 'adopted' | 'finished' | 'interrupted'
+  action?: 'followup' | 'answered' | 'followupFailed' | 'followupStopped' | 'granted' | 'autoGranted' | 'reviewGranted' | 'denied' | 'requested' | 'reviewPart' | 'workerProgress' | 'stop' | 'steer' | 'received' | 'unavailable' | 'adopted' | 'finished' | 'interrupted'
   detail?: string
 }
 
@@ -279,11 +279,14 @@ export function createTeamProjection () {
       const record = records[offset++]
       last = record
       if (record.action === 'finished' || record.action === 'interrupted') finished = true
-      if (record.action === 'reviewPart' && record.owner) {
+      if ((record.action === 'reviewPart' || record.action === 'workerProgress') && record.owner) {
         // Local progress never replaces the Rust status, sequence or tool step.
         const active = attempts.get(record.owner)
-        if (active?.status === 'running') {
-          attempts.set(record.owner, { ...active, updatedAt: record.at, toolSummary: record.detail })
+        if (active?.status === 'running' && !finished && record.detail) {
+          const updatedAt = Math.max(active.updatedAt, record.at)
+          attempts.set(record.owner, {
+            ...active, updatedAt, elapsedMs: active.elapsedMs + updatedAt - active.updatedAt, toolSummary: record.detail
+          })
         }
       }
       if (!record.task) continue
@@ -347,8 +350,9 @@ export function teamStatusLabel (task: SubagentTask, t: (key: string) => string)
 
 // Keep the last reported state, but a long tool call is not a heartbeat.
 // Silence never settles a task, reduces occupied slots or suggests a retry.
+export const TEAM_QUIET_MS = 90_000
 export const quietWorker = (task: SubagentTask, now: number) =>
-  !!task.assignment && teamBusy(task) && now - task.updatedAt >= 90_000
+  !!task.assignment && teamBusy(task) && now - task.updatedAt >= TEAM_QUIET_MS
 
 export function avatarState (task: SubagentTask, now?: number) {
   if (task.interrupted || now !== undefined && quietWorker(task, now)) return undefined

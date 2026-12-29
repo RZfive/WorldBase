@@ -7,7 +7,7 @@ import {
   isSubagentProgress, MAX_REVIEW_FILES, subagentActive, subagentRoot, type SubagentOptions, type SubagentProgress
 } from '../../shared/subagents.js'
 import {
-  acceptedTask, currentAssignments, needsAttention, reviewingPackage, teamBusy, teamQueued, validTransition,
+  acceptedTask, currentAssignments, needsAttention, reviewingPackage, TEAM_QUIET_MS, teamBusy, teamQueued, validTransition,
   type TeamActive, type TeamArtifact, type TeamInboxItem, type TeamSeen, type TeamPage, type TeamRecord, type TeamRun, type TeamRunStatus
 } from '../../shared/team.js'
 
@@ -34,28 +34,72 @@ interface SessionInfo {
   botTitle?: string
 }
 
-// Frontend request counters in source and unified diffs are references, not
-// literal credentials. Match only the expression, never skip a whole line.
-function refCounter (match: string, offset: number, text: string) {
-  if (!match.startsWith('token')) return false
-  const prefix = text.slice(Math.max(0, offset - 80), offset)
+// Match only a complete, non-literal expression. A second credential on the
+// same line still needs inspection. Review excerpts often have line numbers.
+function codeReference (key: string, offset: number, text: string, source: boolean) {
+  const prefix = text.slice(Math.max(0, offset - 160), offset)
   const tail = text.slice(offset, offset + 160)
-  const declaration = /(?:^|\n)[+ -]?[ \t]*const[ \t]+$/.test(prefix)
-  if (declaration) return /^token[ \t]*=[ \t]*(?:\+\+)?[a-zA-Z_$][\w$]*\.current[ \t]*;/.test(tail)
-  return /(?:^|\n)[+ -]?[ \t]*if[ \t]*\([ \t]*$/.test(prefix) &&
+  if (source && prefix.endsWith('.') && /^[\w$]+[ \t]*={2,3}[ \t]*(?:""|'')(?=[\s)};,|&]|$)/.test(tail)) return true
+  // An empty-string condition is common in Go. Do not exempt assignments,
+  // nonempty literals, or other fields following the condition.
+  if (source && /\b(?:if|case)[ \t]+$/.test(prefix) &&
+    /^[a-zA-Z_]\w*[ \t]*==[ \t]*""[ \t]*(?:\{|:|\|\||&&)/.test(tail)) return true
+  if (!key.startsWith('token')) return false
+  if (source && /^token[ \t]*:[ \t]*0(?=[ \t]*[,}])/.test(tail) &&
+    /\buseRef\(\{[^{}\r\n]*$/.test(prefix)) return true
+  const start = source ? prefix.slice(prefix.lastIndexOf('\n') + 1).replace(/^[ \t]*\d{1,7}[ \t]+/, '') : prefix
+  if (/(?:^|\n)[+ -]?[ \t]*const[ \t]+$/.test(start)) {
+    if (/^token[ \t]*=[ \t]*(?:\+\+)?[a-zA-Z_$][\w$]*\.current[ \t]*;/.test(tail)) return true
+    return source && /^token[ \t]*=[ \t]*(?:\+\+[\w$]+(?:\.[\w$]+|\[[\w$]+\])|[a-zA-Z_$][\w$]*\.token)[ \t]*;/.test(tail)
+  }
+  return /(?:^|\n)[+ -]?[ \t]*if[ \t]*\([ \t]*$/.test(start) &&
     /^token[ \t]*===[ \t]+[a-zA-Z_$][\w$]*\.current[ \t]*\)/.test(tail)
 }
 
-export function publicText (value: string, limit = 1024): string {
-  return value
+function maskAssignments (text: string, source: boolean): string {
+  // Start each possible key only once, including in long identifiers.
+  const key = /(?:(?<![\w-])[\w-]*(?:token|password|secret|api[_-]?key)|authorization|cookie)["']?\s*[:=]\s*/giu
+  const value = /(?:"[^"]*"|'[^']*'|[^\s,;]+)/uy
+  let masked = ''
+  let from = 0
+  for (let match = key.exec(text); match; match = key.exec(text)) {
+    // Resume immediately after an exempt key. Consuming its unquoted value
+    // would swallow adjacent fields in expressions like a.Token==""&&b.Secret=…
+    if (codeReference(match[0], match.index, text, source)) continue
+    value.lastIndex = key.lastIndex
+    if (!value.test(text)) continue
+    masked += text.slice(from, key.lastIndex) + '[redacted]'
+    from = value.lastIndex
+    key.lastIndex = from
+  }
+  return masked + text.slice(from)
+}
+
+function maskedText (value: string, source: boolean): string {
+  const text = value
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/giu, '[redacted]')
-    .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_[\w-]{12,}|github_pat_[\w-]+|AKIA[0-9A-Z]{16}|Bearer\s+\S+)/giu, '[redacted]')
-    // Try a variable-length key prefix only at its start. Retrying at each
-    // character of a long identifier blocks the main process during dispatch.
-    .replace(/((?:(?<![\w-])[\w-]*(?:token|password|secret|api[_-]?key)|authorization|cookie)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu,
-      (match, key, offset, text) => refCounter(match, offset, text) ? match : key + '[redacted]')
+    .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_[\w-]{12,}|github_pat_[\w-]+|AKIA[0-9A-Z]{16}|Bearer\s+\S+)/giu,
+      (match, offset, text) => source && /^bearer[ \t]+token$/i.test(match) &&
+        /(?:^|\n)[ \t]*(?:\d+[ \t]+)?\/\/[ \t][^\r\n]*$/.test(text.slice(Math.max(0, offset - 240), offset))
+        ? match : '[redacted]')
+  return maskAssignments(text, source)
     .replace(/(https?:\/\/)[^/\s]+@/giu, '$1[redacted]@')
-    .slice(0, limit)
+}
+
+export function publicText (value: string, limit = 1024): string {
+  return maskedText(value, false).slice(0, limit)
+}
+
+/** Keep the more specific source rules out of chat, instructions and logs.
+ * Return only the location, never the value that triggered the check. */
+export function sensitiveMaterialLine (value: string): number | undefined {
+  const masked = maskedText(value, true)
+  if (masked === value) return
+  let line = 1
+  for (let i = 0; i < value.length && value[i] === masked[i]; i++) {
+    if (value[i] === '\n') line++
+  }
+  return line
 }
 
 // Select fields explicitly. Future provider metadata and raw tool values must
@@ -451,7 +495,7 @@ export class TeamSession {
   private readonly last = new Map<string, SubagentProgress>()
   private readonly seen = new Map<string, number>()
 
-  quiet (id: string, now: number): boolean { return now - (this.seen.get(id) ?? now) >= 90_000 }
+  quiet (id: string, now: number): boolean { return now - (this.seen.get(id) ?? now) >= TEAM_QUIET_MS }
   private readonly attempts = new Map<string, SubagentProgress>()
   private readonly watchers = new Set<() => void>()
   private lastSeq = -1
@@ -566,7 +610,7 @@ export class TeamSession {
   action (owner: string, action: TeamRecord['action'], detail?: string): void {
     if (!this.root || this.closed || owner !== this.root && subagentRoot(owner) !== this.root) return
     const at = Date.now()
-    if (action === 'reviewPart') this.seen.set(owner, at)
+    if (action === 'reviewPart' || action === 'workerProgress') this.seen.set(owner, at)
     this.journal.append(this.root, { owner, action, callId: '', seq: -1, at, detail: detail && publicText(detail, 1600) })
   }
 

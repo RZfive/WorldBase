@@ -119,6 +119,32 @@ test('launchpad does not prune a saved folder on a partial response and routes r
   assert.equal(state.searchUrlCandidate, 'https://example.test/')
 })
 
+test('agent launcher edits reload both the open folder layout and website catalog without overwriting them', async t => {
+  const view = rendererFixture(t)
+  let refresh
+  const cleanup = t.mock.fn()
+  const write = t.mock.fn()
+  const api = view.window.electronAPI = {
+    onAppPreferencesChanged: fn => { refresh = fn; return cleanup },
+    getLaunchpadLayout: async () => ({ folders: [], topLevelOrder: ['project:one'] }),
+    listProjects: async () => [service],
+    saveLaunchpadLayout: write
+  }
+  const { state, app } = view.mount(launchpad)
+  await flush()
+  api.getWebApps = async () => [web]
+  api.getLaunchpadLayout = async () => ({
+    folders: [{ id: 'folder', name: 'Docs', projectIds: [web.id, service.id] }],
+    topLevelOrder: ['folder:folder']
+  })
+  await refresh('launcher')
+  assert.deepEqual(state.folders[0].projectIds, ['web-app', 'one'])
+  assert.equal(state.projects.find(row => row.id === web.id).name, web.name)
+  assert.equal(write.mock.callCount(), 0)
+  app.unmount()
+  assert.equal(cleanup.mock.callCount(), 1)
+})
+
 test('a new folder takes the original target’s position after removing the dragged tile', async t => {
   const view = rendererFixture(t)
   view.window.electronAPI = {

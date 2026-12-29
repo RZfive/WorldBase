@@ -155,14 +155,12 @@ impl Tool for CodingFixDependenciesTool {
 }
 
 async fn load_manifest(root: &Path) -> Result<Option<PackageManifest>> {
-    let path = root.join("package.json");
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let text = tokio::fs::read_to_string(&path).await?;
-    let value: Value = serde_json::from_str(&text)
-        .map_err(|error| anyhow::anyhow!("invalid package.json at {}: {error}", path.display()))?;
-    parse_package_manifest(&value).map(Some)
+    let root = root.to_owned();
+    let manifest = tokio::task::spawn_blocking(move || {
+        worldbase_coding::verification::read_package_json(&root)
+    })
+    .await??;
+    manifest.as_ref().map(parse_package_manifest).transpose()
 }
 
 fn detect_for_root(manifest: Option<&PackageManifest>, root: &Path) -> Option<PackageManager> {
@@ -709,7 +707,7 @@ impl FixCommandExecutor for ManagedCommandExecutor<'_> {
             self.root,
             self.timeout_seconds,
             project_id,
-            false,
+            worldbase_exec::sandbox::Profile::Install,
             Some(self.root),
             Some(self.services.projects.clone()),
             policy,
@@ -853,6 +851,27 @@ mod tests {
         assert_eq!(result["applied"], false);
         assert_eq!(result["stoppedAt"], Value::Null);
         assert_eq!(result["outcomes"], json!([]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dry_run_rejects_a_manifest_linked_outside_the_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let (services, project) = services(temp.path());
+        write_manifest(temp.path(), "pnpm@9.0.0");
+        std::os::unix::fs::symlink(
+            temp.path().join("package.json"),
+            project.join("package.json"),
+        )
+        .unwrap();
+        let error = CodingFixDependenciesTool
+            .execute(
+                json!({"project_id":"alpha", "issues":[dependency_issue("pnpm add left-pad")]}),
+                &services,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.root_cause().to_string().contains("escapes workspace"));
     }
 
     #[tokio::test]

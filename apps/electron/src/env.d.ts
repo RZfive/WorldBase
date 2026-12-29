@@ -1174,6 +1174,7 @@ type ScheduledTaskRunStatus = 'running' | 'retrying' | 'completed' | 'failed'
 type ScheduledTaskTrigger = 'manual' | 'schedule'
 
 type ScheduledTaskProgressEntry = import('./shared/scheduled-task-trace.js').ScheduledTaskProgressEntry
+type ScheduledTaskPermission = import('./shared/scheduled-task-permission.js').ScheduledTaskPermission
 
 interface ScheduledTaskRetryPolicy {
   maxRetries: number
@@ -1216,6 +1217,8 @@ interface ScheduledTaskDefinition {
   modelId?: string | null
   selectedSkillIds: string[]
   selectedMcpServerIds: string[]
+  readOnlyWorkspaceRoots?: string[]
+  workspaceRoot?: string | null
   toolPolicy?: 'standard' | 'autoApprove'
   retryPolicy: ScheduledTaskRetryPolicy
   createdAt: string
@@ -1371,6 +1374,9 @@ interface ElectronAPI {
   resumeLocalAgentInGroup: (agentId: string, groupId: string, sessionId: string, workspaceRoot: string) => Promise<{ agent: AgentDefinition; group: AgentGroupDefinition }>
   // AI
   chat: (messages: Array<{ role: string; content: MessageContent }>, providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => Promise<{ role: string; content: MessageContent }>
+  onConversationEdit: (callback: (edit: import('./shared/conversation-task.js').ConversationEdit) => void) => () => void
+  onConversationTask: (callback: (task: import('./shared/conversation-task.js').ConversationTask) => void) => () => void
+  resolveConversationTask: (receipt: import('./shared/conversation-task.js').ConversationTaskReceipt) => void
   chatStream: (messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean, activeLightAppId?: string, turn?: import('./shared/subagents.js').TeamTurn, documentPaths?: string[]) => Promise<ChatStreamResult>
   teams: import('./shared/team.js').TeamAPI
   updateChatSessionAuthMode: (sessionId: string, authMode: AIExecutionAuthMode) => Promise<{ ok: boolean; updated: boolean }>
@@ -1400,7 +1406,7 @@ interface ElectronAPI {
   // Conversations
   listConversations: () => Promise<ConversationSummary[]>
   getConversation: (id: string) => Promise<ConversationData | null>
-  saveConversation: (conversation: ConversationData) => Promise<{ success: boolean; summary?: ConversationSummary }>
+  saveConversation: (conversation: ConversationData, version?: import('./shared/conversation-task.js').ConversationVersion) => Promise<{ success: boolean; summary?: ConversationSummary }>
   updateConversationMetadata: (id: string, patch: ConversationMetadataPatch) => Promise<{ success: boolean; summary: ConversationSummary | null }>
   renameConversation: (id: string, title: string) => Promise<{ success: boolean }>
   deleteConversation: (id: string, source?: 'storage') => Promise<boolean>
@@ -1606,6 +1612,7 @@ interface ElectronAPI {
   saveProviders: (config: AIProvidersConfig) => Promise<{ success: boolean }>
   testEmbeddingModel: (input: { providerId: string; modelId: string }) => Promise<{ ok: boolean; dimensions?: number; latencyMs?: number; error?: string }>
   onProvidersChanged: (callback: (config: AIProvidersConfig) => void) => () => void
+  onAppPreferencesChanged: (callback: (section: 'launcher' | null) => void) => () => void
   getThemePreference: () => Promise<ThemePreference>
   saveThemePreference: (preference: ThemePreference) => Promise<{ success: boolean }>
   getLocalePreference: () => Promise<LanguagePreference>
@@ -1654,6 +1661,8 @@ interface ElectronAPI {
   onScheduledTasksChanged: (callback: (tasks: ScheduledTaskDefinition[]) => void) => () => void
   onScheduledTaskReportsChanged: (callback: (reports: ScheduledTaskRunReport[]) => void) => () => void
   onScheduledTaskReportRequested: (callback: (report: ScheduledTaskRunReport) => void) => () => void
+  onScheduledTaskPermission: (callback: (card: ScheduledTaskPermission | null) => void) => () => void
+  respondScheduledTaskPermission: (cardId: string, approved: boolean) => void
   listLongTermGoals: () => Promise<LongTermGoalDefinition[]>
   getLongTermGoalSnapshot: (goalId?: string) => Promise<LongTermGoalSnapshot>
   getBotHistoryPage: (goalId: string, before?: number) => Promise<{ snapshot: LongTermGoalSnapshot; next?: number }>

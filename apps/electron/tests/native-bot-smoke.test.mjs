@@ -1,8 +1,12 @@
 // Opt-in integration tests. Only the CLI test needs Codex on PATH. Both model APIs are
 // simulated on loopback. No account, real desktop action or paid model needed.
+// For the production sandbox (which rejects loopback model traffic), add
+// WORLDBASE_BOT_FIXTURE_CLI=1 on POSIX to use an offline CLI fixture. It still
+// runs through the installed launcher with the real CLI permission profile.
 // From apps/electron:
 // WORLDBASE_BOT_NATIVE_SMOKE=1 WORLDBASE_RUST_HARNESS="$PWD/../../harness-rs/target/release/worldbase-app-server" node --experimental-transform-types --import ./tests/register-ts-hooks.mjs --test tests/native-bot-smoke.test.mjs
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -20,6 +24,7 @@ import { ScheduledTaskService } from '../src/main/scheduler/scheduled-task-servi
 import { LongTermGoalStore } from '../src/main/settings/long-term-goal-store.ts'
 import { ScheduledTaskStore } from '../src/main/settings/scheduled-task-store.ts'
 
+const offlineCli = process.env.WORLDBASE_BOT_FIXTURE_CLI === '1'
 const agentId = 'local_cli_codex'
 const cliResponse = 'Compare the fixture with a direct local read.'
 const evidence = 'Read 3928 in fixture'
@@ -124,16 +129,44 @@ async function nativeBotFixture (t, { withCli = false, approve }) {
     NO_PROXY: 'localhost,127.0.0.1', LANG: 'en_US.UTF-8',
     WORLDBASE_RUST_HARNESS: path.resolve(originalEnv.WORLDBASE_RUST_HARNESS)
   }
+  if (withCli && offlineCli) {
+    assert.notEqual(process.platform, 'win32', 'The offline CLI fixture needs a POSIX shell')
+    const bin = path.join(root, 'bin')
+    fs.mkdirSync(bin)
+    const thread = JSON.stringify({ type: 'thread.started', thread_id: 'fixture-thread' })
+    const response = JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: cliResponse } })
+    fs.writeFileSync(path.join(bin, 'codex'), [
+      '#!/bin/sh',
+      'set -eu',
+      'if test "$1" = --version; then echo "offline CLI"; exit; fi',
+      'test -r sample.txt',
+      'test -n "$CODEX_HOME"',
+      'test ! -e "$CODEX_HOME/smoke-prompt"',
+      'cat > "$CODEX_HOME/smoke-prompt"',
+      `printf '%s\\n' '${thread}' '${response}'`
+    ].join('\n') + '\n', { mode: 0o700 })
+    process.env.PATH = bin + path.delimiter + originalEnv.PATH
+  }
   const registry = withCli ? new LocalAgentRegistry(userDataPath) : undefined
-  if (registry) assert.ok((await registry.get(agentId))?.available, 'Install Codex CLI on PATH')
+  if (registry) {
+    const codex = await registry.get(agentId)
+    assert.ok(codex?.available, 'Install Codex CLI on PATH')
+    if (offlineCli) assert.equal(codex.executablePath, path.join(root, 'bin', 'codex'))
+  }
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1'
-  if (withCli) fs.writeFileSync(path.join(home, 'config.toml'), [
-    'model = "gpt-5.4"', 'model_provider = "smoke"', 'check_for_update_on_startup = false',
-    '[model_providers.smoke]', 'name = "Local smoke fixture"', 'base_url = "' + baseUrl + '"',
-    'wire_api = "responses"', 'request_max_retries = 0', 'stream_max_retries = 0', 'supports_websockets = false'
-  ].join('\n'))
+  const cliHome = (id, dir) => path.join(registry.cliState('bot:' + id, agentId, dir), 'codex')
+  const configureCli = (id, dir) => {
+    const state = cliHome(id, dir)
+    if (offlineCli) return
+    fs.mkdirSync(state, { mode: 0o700 })
+    fs.writeFileSync(path.join(state, 'config.toml'), [
+      'model = "gpt-5.4"', 'model_provider = "smoke"', 'check_for_update_on_startup = false',
+      '[model_providers.smoke]', 'name = "Local smoke fixture"', 'base_url = "' + baseUrl + '"',
+      'wire_api = "responses"', 'request_max_retries = 0', 'stream_max_retries = 0', 'supports_websockets = false'
+    ].join('\n'))
+  }
   const approvals = []
   client = new RustHarnessClient({
     workspace, dataDir: path.join(root, 'harness'),
@@ -171,12 +204,13 @@ async function nativeBotFixture (t, { withCli = false, approve }) {
     buildBotCapabilities: createBotCapabilities({ registry, userDataPath, webPolicy: 'Use scoped tabs.' })
   })
   service.start()
-  return { service, client, scheduler, userDataPath, chat, cli, reviews, errors, calls, finish, approvals }
+  return { service, client, scheduler, userDataPath, configureCli, cliHome, chat, cli, reviews, errors, calls, finish, approvals }
 }
 
-test('native Bot uses Codex and shell in its workspace, honors approvals and stops active commands', smokeOptions, async t => {
+const cliLabel = offlineCli ? 'the offline CLI fixture' : 'Codex'
+test('native Bot uses ' + cliLabel + ' and shell in its workspace, honors approvals and stops active commands', smokeOptions, async t => {
   let goal
-  const { service, scheduler, userDataPath, chat, cli, reviews, errors, calls, finish, approvals } = await nativeBotFixture(t, {
+  const { service, scheduler, userDataPath, configureCli, cliHome, chat, cli, reviews, errors, calls, finish, approvals } = await nativeBotFixture(t, {
     withCli: true,
     approve: request => request.toolName === 'run_shell_command' && request.conversationId === 'bot:' + goal.id &&
       request.argsSummary === 'command=' + JSON.stringify(command)
@@ -197,6 +231,7 @@ test('native Bot uses Codex and shell in its workspace, honors approvals and sto
     schedule: { kind: 'interval', everyMinutes: 180 }
   })
   const directory = ensureBotWorkspace(userDataPath, goal.id)
+  configureCli(goal.id, directory)
   fs.writeFileSync(path.join(directory, 'sample.txt'), content)
   const report = service.runGoalNow(goal.id)
   const deadline = Date.now() + 40_000
@@ -207,8 +242,14 @@ test('native Bot uses Codex and shell in its workspace, honors approvals and sto
   assert.equal(approvals.length, 1)
   assert.equal(approvals[0].conversationId, 'bot:' + goal.id)
   assert.equal(approvals[0].toolName, 'run_shell_command')
-  assert.equal(cli.length, 1)
-  assert.ok(JSON.stringify(cli[0]).includes('Describe how to verify a number'))
+  if (offlineCli) {
+    assert.equal(cli.length, 0)
+    const prompt = fs.readFileSync(path.join(cliHome(goal.id, directory), 'smoke-prompt'), 'utf8')
+    assert.match(prompt, /Describe how to verify a number/)
+  } else {
+    assert.equal(cli.length, 1)
+    assert.ok(JSON.stringify(cli[0]).includes('Describe how to verify a number'))
+  }
   for (const name of ['computer_observe', 'open_workspace_tab', 'run_local_agent', 'long_term_goal_record_run_result', 'run_shell_command', 'get_command_status']) {
     assert.ok(chat[0].tools.some(tool => tool.function.name === name), name)
   }
@@ -283,6 +324,53 @@ test('native Bot uses Codex and shell in its workspace, honors approvals and sto
   await assert.rejects(service.appendGoalMessage(direct.id, 'Check the failing CLI.'), /已停止.*run_shell_command/)
   if (errors.length) throw errors[0]
   assert.equal(chat.length - beforeFailures, 3)
+})
+
+test('native Bot requests the exact repository once and subsequently reads Git without a write grant', {
+  ...smokeOptions, skip: smokeOptions.skip || process.platform === 'win32'
+}, async t => {
+  const { service, scheduler, userDataPath, calls, chat, errors, approvals, finish } = await nativeBotFixture(t, {
+    approve: () => false
+  })
+  const cwd = path.join(path.dirname(userDataPath), 'daily repo-token')
+  fs.mkdirSync(cwd)
+  const git = (...args) => execFileSync('/usr/bin/git', [
+    '-c', 'user.name=Fixture', '-c', 'user.email=bot@example.invalid', ...args
+  ], { cwd, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } })
+  git('init', '-q', '--template=')
+  git('commit', '--allow-empty', '-qm', 'Synthetic evidence 3928')
+  const goal = service.saveGoal({
+    title: 'Daily Git report', objective: 'List recent commits from "' + cwd + '"',
+    authMode: 'strict', schedule: { kind: 'interval', everyMinutes: 180 }
+  })
+  const read = ['run_shell_command', { cwd, command: 'git log --since="yesterday 18:00" --author=Fixture --oneline --stat' }]
+  calls.push(read, finish)
+  const missing = await service.appendGoalMessage(goal.id, goal.objective)
+  if (errors.length) throw errors[0]
+  assert.deepEqual(approvals, [])
+  assert.equal(missing.capabilityRequests.length, 1, JSON.stringify(missing.assistantTurn.toolRuns))
+  const [request] = missing.capabilityRequests
+  assert.deepEqual(request.payload, { path: cwd, mode: 'read' })
+  assert.equal(request.status, 'pending')
+  assert.deepEqual(service.getGoal(goal.id).extraWorkspaceFolders, [])
+  service.resolveCapabilityRequest(goal.id, request.id, 'approve')
+  calls.push(read, finish)
+  const report = service.runGoalNow(goal.id)
+  const deadline = Date.now() + 20_000
+  while (!scheduler.getReport(report.id)?.finishedAt && !errors.length && Date.now() < deadline) await delay(50)
+  if (errors.length) throw errors[0]
+  const finished = scheduler.getReport(report.id)
+  assert.equal(finished?.status, 'completed', JSON.stringify(finished?.progress))
+  assert.ok(chat.at(-1).messages.some(message => message.role === 'tool' && message.content.includes('Synthetic evidence 3928')))
+  assert.deepEqual(approvals, [])
+  service.reconcileScheduledReports(scheduler.listAllReports())
+  calls.push(['run_shell_command', { cwd, command: 'touch unexpected' }], finish)
+  const blocked = await service.appendGoalMessage(goal.id, 'Check the read-only restriction.')
+  if (errors.length) throw errors[0]
+  assert.ok(blocked.assistantTurn.toolRuns.some(run => run.name === 'run_shell_command' && run.status === 'failed'))
+  assert.equal(fs.existsSync(path.join(cwd, 'unexpected')), false)
+  assert.deepEqual(approvals, [])
+  assert.deepEqual(blocked.capabilityRequests, [])
 })
 
 test('native Bot discovers light apps and built-in applications in direct messages and scheduled runs', smokeOptions, async t => {

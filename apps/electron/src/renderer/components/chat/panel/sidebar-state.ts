@@ -6,7 +6,8 @@ import { resolveRoomAddress, ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '..
 import { botWorkspaceId } from '../../../../shared/bot-workspace.js'
 import { conversationGroupingProject } from '../../../../shared/conversation-metadata.js'
 import { isBotRunning } from './bot-settings'
-import type { ConversationActivity, ConversationResult, PendingRequests } from '../layout/conversation-activity'
+import { requiresAuthDecision } from './authorization-state'
+import { pendingDecisionCount, type ConversationActivity, type ConversationResult, type PendingRequests } from '../layout/conversation-activity'
 import type { SidebarNoticeSource } from '../layout/ConversationSidebar.types'
 import { onlineGroupCatalog } from './online-group-catalog'
 import { roomLocalWorkerName } from '../../../../shared/local-agent-types.js'
@@ -138,8 +139,8 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
   const pendingById = computed(() => {
     const pending = new Map<string, PendingRequests>()
     for (const [id, requests] of pendingAuthRequestsByConversation) {
-      const reviewing = requests.filter(request => request.reviewStatus === 'reviewing').length
-      pending.set(id, { reviewing, auth: requests.length - reviewing })
+      const auth = requests.filter(requiresAuthDecision).length
+      pending.set(id, { reviewing: requests.length - auth, auth })
     }
     for (const [id, requests] of pendingSudoPasswordRequestsByConversation) {
       pending.set(id, { ...pending.get(id), password: requests.length })
@@ -160,8 +161,8 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
   function notificationRequest (id: string): SidebarNoticeSource['notificationRequest'] {
     // Mirror the visible head of each queue. Selecting a notification must
     // never reorder pending decisions, collect command text or read answers.
-    const auth = pendingAuthRequestsByConversation.get(id)?.[0]
-    if (auth?.requestId && auth.reviewStatus !== 'reviewing') return { kind: 'request', panel: 'auth', id: auth.requestId, conversationId: id }
+    const auth = pendingAuthRequestsByConversation.get(id)?.find(requiresAuthDecision)
+    if (auth?.requestId) return { kind: 'request', panel: 'auth', id: auth.requestId, conversationId: id }
     const sudo = pendingSudoPasswordRequestsByConversation.get(id)?.[0]
     if (sudo?.requestId) return { kind: 'request', panel: 'sudo', id: sudo.requestId, conversationId: id }
     const ask = pendingAskUserRequestsByConversation.get(id)?.[0]
@@ -318,7 +319,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
   const longTermGoalSidebarItems = computed<SidebarLongTermGoalItem[]>(() => {
     return longTermGoals.value.map((goal) => {
       const activity = activityFor(botWorkspaceId(goal.id), goal.pendingApprovalCount, goal)
-      const needsUserInput = activity.pendingAuthCount > (activity.pending?.reviewing || 0)
+      const needsUserInput = pendingDecisionCount(activity) > 0
       const isRunningGoal = isBotRunning(goal)
       return {
         id: goal.id,

@@ -205,6 +205,7 @@ export function validateAiBrowserTarget (rawUrl: string): AiBrowserTargetValidat
     }
   }
 
+  if (parsed.username || parsed.password) return { ok: false, reason: 'Browser URLs cannot contain credentials.' }
   if (!parsed.hostname) {
     return { ok: false, reason: 'The URL must include a host.' }
   }

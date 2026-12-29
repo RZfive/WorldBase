@@ -1,5 +1,5 @@
 import type { SubagentTask } from '../../../shared/subagents.js'
-import { acceptedTask, assignmentKey, awaitingApproval, quietWorker, teamBusy, type TeamRecord } from '../../../shared/team.js'
+import { acceptedTask, assignmentKey, awaitingApproval, TEAM_QUIET_MS, teamBusy, type TeamRecord } from '../../../shared/team.js'
 import type { SubagentIdentity } from '../subagents/identity'
 import { operatorOf, publicEvents } from './team-timeline'
 
@@ -20,6 +20,7 @@ export type TeamMember = {
   path: string
   time: string
   hint: string
+  activity: string
   executor: string
   focused: boolean
   attached: string
@@ -53,7 +54,7 @@ export function teamLink (task: SubagentTask, now: number, live: boolean): TeamL
   if (task.phase === 'reviewingApproval') return { kind: 'checking', direction: 'in', moving: live }
   if (task.phase === 'waitingChildren') return still('waiting')
   if (!teamBusy(task)) return still('dispatch', 'out')
-  if (live && (quietWorker(task, now) || now - task.updatedAt >= 90_000)) return still('silent')
+  if (live && now - task.updatedAt >= TEAM_QUIET_MS) return still('silent')
   return {
     kind: task.phase === 'checking' ? 'checking' : (task.assignment?.attempt ?? 1) > 1 ? 'rework' : 'working',
     direction: 'out', moving: live
@@ -99,15 +100,15 @@ export function progressStripes (tasks: SubagentTask[], now: number, live: boole
     group.push(teamLink(task, now, live))
     reports.set(task.parentTaskId, group)
   }
-  const alert = (s: TeamLink) => ['issue', 'unverified', 'approval', 'silent'].includes(s.kind)
+  const alert = (s: TeamLink) => ['issue', 'unverified', 'approval'].includes(s.kind) || !live && s.kind === 'silent'
   for (const task of tasks) {
     if (task.parentTaskId) continue
     const direct = teamLink(task, now, live)
     const states = reports.get(task.taskId) ?? []
     const tone = direct.kind === 'accepted' ? 'accepted' : alert(direct) || states.some(alert) ? 'approval'
-      : states.some(s => s.moving) ? 'working' : direct.kind
+      : states.some(s => s.moving) ? 'working' : states.some(s => s.kind === 'silent') ? 'silent' : direct.kind
     results.push({ tone, weight: 1, task })
-    const band = ['working', 'rework', 'checking'].includes(tone) ? 'working'
+    const band = ['working', 'rework', 'checking', 'silent'].includes(tone) ? 'working'
       : tone === 'accepted' || tone === 'approval' || tone === 'returning' ? tone : 'dispatch'
     totals.set(band, (totals.get(band) ?? 0) + 1)
   }

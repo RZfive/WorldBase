@@ -31,7 +31,8 @@ export const BOT_REQUEST_PAYLOAD_GUIDANCE = [
   'browser_use, computer_use, workspace_write, keep_app_open: enabled (boolean). extra_folder: path (absolute), mode (read or read-write).',
   'trigger: kind (file_changed: relative path and optional pattern; url_changed: http(s) url, intervalMinutes, condition changed/match/not_match, optional JSON selector and regex pattern required for match/not_match; webhook: local only). Optional title, cooldownMinutes, enabled. Omit id to add, include existing id and full rule to edit. Never supply goalId or token.',
   'acceptance_check: kind file_exists (path), file_contains (path, pattern, flags), json_equals (path, jsonPath, value), or http (url, method GET/HEAD, expectStatus, bodyContains). No commands.',
-  'bind_project: projectId. enable_mcp_server: serverId. enable_skill: skillId. enable_local_agent: agentId. memory_scopes: scopes array of agent, project, user.',
+  'bind_project: projectId. enable_mcp_server: serverId. enable_skill: skillId. enable_local_agent: agentId. These four also accept name alone when the user explicitly named the resource. An MCP skill and its service require separate confirmations. memory_scopes: scopes array of agent, project, user.',
+  'other: details describing the missing integration or operation, target, and scope. This asks the user for help and grants no runtime permission. Never include secrets.',
   'set_model: providerId, modelId, reasoningEffort, temperature. auth_mode: authMode strict/review/auto. completion_policy: completionPolicy continuous/until_verified, successCriteria.'
 ].join(' ')
 
@@ -73,18 +74,16 @@ export function triggerEditVersion (request: BotCapabilityRequest, rules: BotTri
 }
 
 /** A second proposal for the same single-value setting supersedes the first. */
-export function settingKey ({ kind, payload }: BotCapabilityRequest): string {
+export function settingKey (request: BotCapabilityRequest): string {
+  const { kind, payload } = request
+  if (botBinding(kind)) return capabilityRequestKey(request)
   switch (kind) {
     case 'extra_folder': return kind + ':' + payload.path
-    case 'bind_project': return kind + ':' + payload.projectId
-    case 'enable_skill': return kind + ':' + payload.skillId
-    case 'enable_local_agent': return kind + ':' + payload.agentId
-    case 'enable_mcp_server': return kind + ':' + payload.serverId
     case 'trigger':
       return payload.id ? kind + ':' + payload.id : capabilityRequestFingerprint({ kind, payload })
     case 'acceptance_check':
     case 'other':
-      return capabilityRequestFingerprint({ kind, payload })
+      return capabilityRequestKey(request)
     default: return kind
   }
 }
@@ -97,8 +96,38 @@ interface NamedSetting {
   aliases?: string[]
   providerId?: string
   providerName?: string
+  mcpServerId?: string
+  mcpServerName?: string
 }
 export type BotSettingCatalog = Record<SettingKind, () => NamedSetting[] | Promise<NamedSetting[]>>
+
+// Catalog identities, not display names, determine both the saved binding
+// and whether a later run is repeating an unanswered or declined request.
+const BINDINGS = [
+  { kind: 'bind_project', setting: 'project', field: 'projectId', selected: 'targetProjectIds' },
+  { kind: 'enable_mcp_server', setting: 'mcp', field: 'serverId', selected: 'selectedMcpServerIds' },
+  { kind: 'enable_skill', setting: 'skill', field: 'skillId', selected: 'selectedSkillIds' },
+  { kind: 'enable_local_agent', setting: 'cli', field: 'agentId', selected: 'selectedLocalAgentIds' }
+] as const
+
+export function botBinding (kind: unknown) {
+  return BINDINGS.find(item => item.kind === kind)
+}
+
+export function botBindingActive (goal: LongTermGoalDefinition, kind: unknown, payload?: Record<string, unknown>) {
+  const binding = botBinding(kind)
+  const id = binding && payload?.[binding.field]
+  return !!binding && typeof id === 'string' && goal[binding.selected]?.includes(id.trim()) === true
+}
+
+/** Display labels are optional. Two requests for the same ID are equivalent.
+ * Keep distinct advisory requests even when only a summary is supplied. */
+export function capabilityRequestKey (request: BotCapabilityRequest): string {
+  const binding = botBinding(request.kind)
+  if (binding) return request.kind + ':' + request.payload[binding.field]
+  if (request.kind === 'other' && !request.payload.details) return 'other:' + request.summary
+  return capabilityRequestFingerprint(request)
+}
 
 const folderPrefixes = SUPPORTED_LOCALES.map(locale => messages[locale].chatUi.botDesk.folderContext.split('{path}')[0])
 
@@ -137,8 +166,9 @@ export async function lookupBotSetting (catalog: BotSettingCatalog, userText: st
   try {
     const items = await catalog[kind as SettingKind]()
     return items.filter(item => item.id && [item.name, item.id, ...(item.aliases || [])].some(label => normalize(label) === query))
-      .slice(0, 8).map(({ id, name, providerId, providerName }) => ({
-        id, name, ...(kind === 'model' ? { providerId, providerName } : {})
+      .slice(0, 8).map(({ id, name, providerId, providerName, mcpServerId, mcpServerName }) => ({
+        id, name, ...(kind === 'model' ? { providerId, providerName } : {}),
+        ...(kind === 'skill' && mcpServerId ? { mcpServerId, mcpServerName } : {})
       }))
   } catch {
     throw new Error('暂时无法核对此项设置，请稍后重试。')

@@ -43,6 +43,7 @@ function normalizeUrl (raw: unknown): string {
   } catch {
     throw new Error('Trigger URL is invalid')
   }
+  if (parsed.username || parsed.password) throw new Error('Credentials in trigger URLs are not allowed')
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Trigger URL must use http or https')
   }

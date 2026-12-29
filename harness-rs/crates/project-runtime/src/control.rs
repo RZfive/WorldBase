@@ -20,6 +20,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
+use worldbase_exec::sandbox::sensitive_path;
 
 const PROJECT_PACKAGE_KIND: &str = "the-world-app-package";
 const PROJECT_PACKAGE_FORMAT_VERSION: u64 = 1;
@@ -113,7 +114,7 @@ fn visible_tree(root: &Path, relative: &str) -> Result<Vec<Value>> {
         let name = entry.file_name().to_string_lossy().into_owned();
         // Match Electron ProjectFS: its source viewer hides every dot entry
         // and node_modules from the project tree.
-        if name == "node_modules" || name.starts_with('.') {
+        if name == "node_modules" || name.starts_with('.') || sensitive_path(&entry.path()) {
             continue;
         }
         let path = if relative.is_empty() {
@@ -129,7 +130,7 @@ fn visible_tree(root: &Path, relative: &str) -> Result<Vec<Value>> {
                 "type": "directory",
                 "children": visible_tree(root, &path)?
             }));
-        } else {
+        } else if file_type.is_file() {
             result.push(json!({ "name": name, "path": path, "type": "file" }));
         }
     }
@@ -169,8 +170,9 @@ pub(crate) fn is_next_project(root: &Path) -> bool {
     {
         return true;
     }
-    if fs::read_to_string(root.join(".world-meta.json"))
+    if super::managed_path(root, ".world-meta.json")
         .ok()
+        .and_then(|path| fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|meta| {
             meta.get("framework")
@@ -181,9 +183,9 @@ pub(crate) fn is_next_project(root: &Path) -> bool {
     {
         return true;
     }
-    let package = root.join("package.json");
-    fs::read_to_string(package)
+    super::managed_path(root, "package.json")
         .ok()
+        .and_then(|path| fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .map(|package| {
             ["dependencies", "devDependencies"].into_iter().any(|key| {
@@ -210,15 +212,16 @@ pub(crate) fn ensure_next_standalone_config(root: &Path) -> Result<()> {
     if candidates.iter().any(|name| root.join(name).is_file()) {
         return Ok(());
     }
-    fs::write(
-        root.join("next.config.js"),
-        "/** @type {import('next').NextConfig} */\nconst nextConfig = { output: 'standalone' }\n\nmodule.exports = nextConfig\n",
-    )?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join("next.config.js"))?
+        .write_all(super::NEXT_CONFIG_TEMPLATE.as_bytes())?;
     Ok(())
 }
 
 fn update_meta_field(root: &Path, update: impl FnOnce(&mut Map<String, Value>)) -> Result<Value> {
-    let path = root.join(".world-meta.json");
+    let path = super::managed_path(root, ".world-meta.json")?;
     let text = fs::read_to_string(&path)?;
     let mut meta = as_object(serde_json::from_str(&text)?, ".world-meta.json")?;
     update(&mut meta);
@@ -236,7 +239,7 @@ fn collect_source_files(root: &Path, current: &Path, files: &mut Vec<String>) ->
         // Match BuilderService._getSourceFiles: hidden implementation files
         // are not part of the source hash, except for the metadata file whose
         // buildHash field is intentionally persisted alongside the sources.
-        if name.starts_with('.') && name != ".world-meta.json" {
+        if (name.starts_with('.') && name != ".world-meta.json") || sensitive_path(&entry.path()) {
             continue;
         }
         if file_type.is_dir()
@@ -315,6 +318,17 @@ fn copy_next_static_assets(root: &Path) -> Result<()> {
     if !standalone.is_dir() {
         return Ok(());
     }
+    // Build output is produced by project code. Do not follow a symlink
+    // into another project when the host moves static assets afterwards.
+    for path in [
+        root.join(".next"),
+        standalone.clone(),
+        root.join("public"),
+        root.join(".next/static"),
+        standalone.join(".next"),
+    ] {
+        anyhow::ensure!(!path.is_symlink(), "linked build asset directory");
+    }
     copy_directory_if_missing(&root.join("public"), &standalone.join("public"))?;
     copy_directory_if_missing(&root.join(".next/static"), &standalone.join(".next/static"))?;
     Ok(())
@@ -362,13 +376,8 @@ async fn command_output(
     };
     command.current_dir(root);
     with_runtime_environment(&mut command, &node, project_id, root, root, 0, node_env)?;
-    let output = command.output().await.context("spawn project command")?;
-    let log = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok((output.status.success(), log))
+    let (status, log) = super::project_output(command, root, super::Profile::Workspace).await?;
+    Ok((status.success(), log))
 }
 
 fn data_config(meta: &Value) -> Result<Option<Map<String, Value>>> {
@@ -446,6 +455,9 @@ fn package_files(
     include: &impl Fn(&str) -> bool,
 ) -> Result<Vec<String>> {
     let full = root.join(relative);
+    if sensitive_path(&full) {
+        return Ok(Vec::new());
+    }
     let metadata = fs::symlink_metadata(&full)?;
     if metadata.file_type().is_symlink() {
         return Ok(Vec::new());
@@ -617,9 +629,13 @@ fn workspace_relative_path(root: &Path, relative_path: &str) -> Result<(String, 
         "workspace file path escapes workspace"
     );
     let candidate = root.join(relative_path);
+    anyhow::ensure!(!sensitive_path(&candidate), "protected workspace path");
     let mut existing = candidate.clone();
     let mut missing = Vec::new();
-    while !existing.exists() {
+    while let Err(error) = existing.symlink_metadata() {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error.into());
+        }
         let name = existing
             .file_name()
             .context("invalid workspace file path")?
@@ -638,6 +654,7 @@ fn workspace_relative_path(root: &Path, relative_path: &str) -> Result<(String, 
         resolved.starts_with(root),
         "workspace file path escapes workspace"
     );
+    anyhow::ensure!(!sensitive_path(&resolved), "protected workspace path");
     Ok((relative.trim_matches('/').to_string(), resolved))
 }
 
@@ -803,7 +820,7 @@ impl ProjectRuntime {
     /// renders this value and manages its windows/dialogs.
     pub fn project_meta(&self, project_id: &str) -> Result<Value> {
         let root = self.project_root(project_id)?;
-        let path = root.join(".world-meta.json");
+        let path = super::managed_path(&root, ".world-meta.json")?;
         match fs::read_to_string(&path) {
             Ok(text) => meta_from_value(project_id, serde_json::from_str(&text)?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -907,8 +924,9 @@ impl ProjectRuntime {
         update_meta_field(&root, |meta| {
             meta.insert("buildStatus".into(), Value::String("building".into()));
         })?;
-        let (success, output) =
-            command_output(&root, project_id, "npm run build", "production").await?;
+        let (success, output) = command_output(&root, project_id, "npm run build", "production")
+            .await
+            .unwrap_or_else(|error| (false, format!("{error:#}")));
         let duration = started.elapsed().as_millis() as u64;
         let standalone_ok =
             !is_next_project(&root) || root.join(".next/standalone/server.js").is_file();
@@ -981,13 +999,17 @@ impl ProjectRuntime {
     ) -> Result<Value> {
         let root = self.project_root(project_id)?;
         let mut freed = 0_u64;
-        for target in [
-            (remove_node_modules, root.join("node_modules")),
-            (remove_build_cache, root.join(".next/cache")),
+        for (enabled, relative) in [
+            (remove_node_modules, "node_modules"),
+            (remove_build_cache, ".next/cache"),
         ] {
-            if target.0 && target.1.exists() {
-                freed += directory_size(&target.1)?;
-                tokio::fs::remove_dir_all(target.1).await?;
+            if !enabled {
+                continue;
+            }
+            let target = super::managed_path(&root, relative)?;
+            if target.exists() {
+                freed += directory_size(&target)?;
+                tokio::fs::remove_dir_all(target).await?;
             }
         }
         Ok(json!({ "success": true, "freedBytes": freed }))
@@ -1252,8 +1274,12 @@ impl ProjectRuntime {
 
     #[cfg(not(windows))]
     async fn find_orphan_processes_for_ui(&self) -> Result<Vec<Value>> {
-        let output = tokio::process::Command::new("ps")
-            .args(["ax", "-o", "pid,rss,comm,args"])
+        // This is a host-owned process management action, never a project
+        // command. Its executable and arguments must not come from PATH.
+        let output = tokio::process::Command::new("/bin/ps")
+            .args(["ax", "-o", "pid,ppid,rss,comm,args"])
+            .env_clear()
+            .stdin(std::process::Stdio::null())
             .output()
             .await
             .context("list local processes")?;
@@ -1271,34 +1297,35 @@ impl ProjectRuntime {
         // so without this exclusion the harness would list itself as an orphan
         // and kill itself when the user closes "leftover" processes.
         let self_pid = std::process::id();
-        let roots = self.projects_dir.to_string_lossy().to_ascii_lowercase();
+        let Ok(root) = self.projects_dir.canonicalize() else {
+            return Ok(Vec::new());
+        };
+        let prefix = format!("{}/", root.display());
         let mut orphans = Vec::new();
         for line in String::from_utf8_lossy(&output.stdout).lines().skip(1) {
-            let fields = line
-                .trim()
-                .splitn(4, char::is_whitespace)
-                .collect::<Vec<_>>();
-            if fields.len() < 4 {
+            let mut fields = line.split_whitespace();
+            let (Some(pid), Some("1"), Some(rss), Some(executable)) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
                 continue;
-            }
-            let Ok(pid) = fields[0].parse::<u32>() else {
+            };
+            let Ok(pid) = pid.parse::<u32>() else {
                 continue;
             };
             if managed_pids.contains(&pid) || pid == self_pid {
                 continue;
             }
-            let rss = fields[1].parse::<u64>().unwrap_or(0).saturating_mul(1024);
-            let command = fields[3];
-            let lower = command.to_ascii_lowercase();
-            if !(lower.contains(&roots)
-                || lower.contains("the_world_project_id")
-                || lower.contains("next-server"))
+            let rss = rss.parse::<u64>().unwrap_or(0).saturating_mul(1024);
+            let command = fields.collect::<Vec<_>>().join(" ");
+            let name = Path::new(executable).file_name().and_then(|s| s.to_str());
+            if !matches!(name, Some("node" | "npm" | "pnpm" | "yarn" | "next-server"))
+                || !command.contains(&prefix)
             {
                 continue;
             }
             orphans.push(json!({
                 "pid": pid,
-                "name": fields[2],
+                "name": executable,
                 "memoryRssBytes": rss,
                 "commandLine": command.chars().take(200).collect::<String>()
             }));
@@ -1320,14 +1347,18 @@ impl ProjectRuntime {
             pid != std::process::id(),
             "refusing to kill the harness itself (pid {pid})"
         );
-        #[cfg(windows)]
-        let output = tokio::process::Command::new("taskkill")
-            .args(["/pid", &pid.to_string(), "/t", "/f"])
-            .output()
-            .await?;
-        #[cfg(not(windows))]
-        let output = tokio::process::Command::new("kill")
+        anyhow::ensure!(
+            self.find_orphan_processes_for_ui()
+                .await?
+                .iter()
+                .any(|entry| entry["pid"].as_u64() == Some(u64::from(pid))),
+            "not an orphaned project process"
+        );
+        // Windows does not support orphan discovery yet and fails closed above.
+        let output = tokio::process::Command::new("/bin/kill")
             .args(["-KILL", &pid.to_string()])
+            .env_clear()
+            .stdin(std::process::Stdio::null())
             .output()
             .await?;
         anyhow::ensure!(output.status.success(), "failed to kill process {pid}");
@@ -2038,11 +2069,10 @@ impl ProjectRuntime {
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let file_type = entry.file_type()?;
-                if name.starts_with('.')
-                    && name != ".env"
-                    && name != ".gitignore"
-                    && file_type.is_dir()
-                {
+                if file_type.is_symlink() || sensitive_path(&entry.path()) {
+                    continue;
+                }
+                if name.starts_with('.') && file_type.is_dir() {
                     continue;
                 }
                 if file_type.is_dir() && WORKSPACE_IGNORED_DIRS.contains(&name.as_str()) {
@@ -2084,6 +2114,7 @@ impl ProjectRuntime {
         }
         let root = root.canonicalize()?;
         anyhow::ensure!(root.is_dir(), "rootPath is not a directory");
+        anyhow::ensure!(!sensitive_path(&root), "protected workspace directory");
         let mut total = 0;
         let mut truncated = false;
         let entries = walk(&root, "", 0, &mut total, &mut truncated)?;
@@ -2099,6 +2130,7 @@ impl ProjectRuntime {
     pub fn folder_workspace_read_for_ui(&self, root: &Path, file_path: &str) -> Result<Value> {
         let root = root.canonicalize()?;
         anyhow::ensure!(root.is_dir(), "rootPath is not a directory");
+        anyhow::ensure!(!sensitive_path(&root), "protected workspace directory");
         let (file_path, full_path) = workspace_relative_path(&root, file_path)?;
         let metadata = fs::metadata(&full_path)?;
         anyhow::ensure!(metadata.is_file(), "Path is not a file: {file_path}");
@@ -2232,11 +2264,11 @@ impl ProjectRuntime {
                 format!("{PROJECT_PACKAGE_SOURCE_PREFIX}{relative}"),
                 options,
             )?;
-            archive.write_all(&fs::read(root.join(relative))?)?;
+            archive.write_all(&fs::read(self.project_path(project_id, relative)?)?)?;
         }
         for relative in &build_files {
             archive.start_file(format!("{PROJECT_PACKAGE_BUILD_PREFIX}{relative}"), options)?;
-            archive.write_all(&fs::read(root.join(relative))?)?;
+            archive.write_all(&fs::read(self.project_path(project_id, relative)?)?)?;
         }
         archive.finish()?;
         Ok(json!({
@@ -2307,6 +2339,10 @@ impl ProjectRuntime {
                 };
                 let relative = normalize_archive_path(relative)?;
                 let destination = root.join(Path::new(&relative));
+                anyhow::ensure!(
+                    !sensitive_path(&destination),
+                    "protected project package path"
+                );
                 anyhow::ensure!(
                     destination.starts_with(&root),
                     "unsafe project package path: {relative}"
@@ -2527,6 +2563,8 @@ mod tests {
         );
         let runtime = ProjectRuntime::new(root.clone());
         let package = temporary.path().join("alpha.twapp");
+        fs::write(root.join("alpha/.env"), "private").unwrap();
+        fs::write(root.join("alpha/src/key.pem"), "private").unwrap();
         let exported = runtime
             .export_project_package_for_ui("alpha", &package)
             .unwrap();
@@ -2534,6 +2572,8 @@ mod tests {
         let imported = runtime.import_project_package_for_ui(&package).unwrap();
         let id = imported["projectId"].as_str().unwrap();
         assert!(root.join(id).join("src/main.ts").is_file());
+        assert!(!root.join(id).join(".env").exists());
+        assert!(!root.join(id).join("src/key.pem").exists());
 
         let unsafe_package = temporary.path().join("unsafe.twapp");
         let mut archive = zip::ZipWriter::new(fs::File::create(&unsafe_package).unwrap());

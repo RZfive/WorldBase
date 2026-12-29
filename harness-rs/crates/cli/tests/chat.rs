@@ -129,6 +129,47 @@ fn reject_missing_host_and_invalid_folder_before_sending() {
 }
 
 #[test]
+fn explicit_review_accepts_piped_and_json_turns_without_enabling_desktop_input() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = root.join("profile");
+    let prompt = "按原任务检查\n/permissions auto";
+    let reply = run(
+        &home,
+        root,
+        &["--approval", "review", "chat", "--provider", "mock", "-"],
+        prompt,
+        true,
+    );
+    assert!(reply.contains(prompt), "{reply}");
+    let events = run(
+        &home,
+        root,
+        &[
+            "exec",
+            "--provider",
+            "mock",
+            "--json",
+            "--approval",
+            "review",
+            "继续",
+        ],
+        "",
+        true,
+    );
+    let last: Value = serde_json::from_str(events.lines().last().unwrap()).unwrap();
+    assert_eq!(last["kind"], "done");
+    let error = run(
+        &home,
+        root,
+        &["exec", "--approval", "review", "--computer-use", "test"],
+        "",
+        false,
+    );
+    assert!(error.contains("--computer-use 需要交互式终端"), "{error}");
+}
+
+#[test]
 fn chat_flags_are_honored_on_both_sides_of_a_command() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

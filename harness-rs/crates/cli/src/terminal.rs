@@ -1,5 +1,9 @@
 //! Inline terminal editor. Keep the native scrollback, including after exit.
 //! Only the editor's own rows are erased. Never print untrusted terminal codes.
+mod picker;
+pub(crate) mod steering;
+pub use picker::Picker;
+
 use crate::{
     commands::{Command, Menu},
     tui,
@@ -9,7 +13,7 @@ use crossterm::{
     cursor::{MoveToColumn, MoveUp},
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-        KeyModifiers as Mod,
+        KeyModifiers as Mod, MouseButton, MouseEventKind,
     },
     execute, queue,
     terminal::{self, Clear, ClearType},
@@ -84,6 +88,36 @@ impl Drop for Raw {
         let _ = execute!(io::stderr(), DisableBracketedPaste);
         let _ = terminal::disable_raw_mode();
     }
+}
+
+// crossterm enables motion reports together with wheel and click events.
+// They should never trigger a layout, a redraw or a scan of the transcript.
+pub(super) fn motion(event: &Event) -> bool {
+    matches!(event, Event::Mouse(m) if matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Up(_)))
+}
+
+pub(super) fn read_event() -> Result<Event> {
+    loop {
+        let input = event::read()?;
+        if !motion(&input) {
+            return Ok(input);
+        }
+    }
+}
+
+/// Drain a bounded batch of pointer reports so they cannot queue seconds
+/// of latency ahead of a cancellation while a response is streaming.
+pub fn poll_input() -> Result<Option<Event>> {
+    for _ in 0..64 {
+        if !event::poll(std::time::Duration::ZERO)? {
+            break;
+        }
+        let input = event::read()?;
+        if !motion(&input) {
+            return Ok(Some(input));
+        }
+    }
+    Ok(None)
 }
 
 pub fn ctrl(key: &KeyEvent, c: char) -> bool {
@@ -263,6 +297,11 @@ impl Editor {
         let mut line = self.draft.take().unwrap_or_default();
         let fullscreen = tui::active();
         if fullscreen {
+            if !commands.is_empty() {
+                if let Some(text) = tui::take_followup() {
+                    line.insert(&text);
+                }
+            }
             tui::prompt_ready();
         }
         let mut index = self.history.len();
@@ -283,7 +322,15 @@ impl Editor {
                 selected = 0;
             }
             if fullscreen {
-                tui::editor(prompt, hint, &rows, (current, col), &menu, selected)?;
+                tui::editor(
+                    prompt,
+                    hint,
+                    &rows,
+                    (current, col),
+                    &menu,
+                    selected,
+                    !commands.is_empty(),
+                )?;
             } else {
                 queue!(err, MoveToColumn(0), Clear(ClearType::FromCursorDown))?;
                 for (pos, row) in rows.iter().enumerate() {
@@ -329,7 +376,55 @@ impl Editor {
                 queue!(err, MoveToColumn(col + prompt.width() as u16))?;
                 err.flush()?;
             }
-            let event = event::read()?;
+            let event = if fullscreen && !commands.is_empty() {
+                tui::editor_event()?
+            } else {
+                read_event()?
+            };
+            if fullscreen && !commands.is_empty() {
+                if matches!(event, Event::Paste(_))
+                    || matches!(event, Event::Key(k) if k.kind != KeyEventKind::Release
+                        && matches!(k.code, KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete
+                            | KeyCode::Up | KeyCode::Down | KeyCode::Esc | KeyCode::Enter))
+                {
+                    tui::clear_feedback();
+                }
+                if let Event::Mouse(m) = event {
+                    if m.kind == MouseEventKind::Down(MouseButton::Left) {
+                        if let Some(cmd) = tui::control_at(m.column, m.row) {
+                            if cmd == "/help" {
+                                tui::shortcuts()?;
+                                continue;
+                            }
+                            tui::keep_draft(&line.text);
+                            self.draft = Some(line);
+                            break Input::Submit(cmd.to_owned());
+                        }
+                    }
+                }
+                if count > 0 {
+                    let page = h.saturating_sub(12).clamp(1, 7) as isize;
+                    let offset = match event {
+                        Event::Mouse(m) if m.kind == MouseEventKind::ScrollUp => -1,
+                        Event::Mouse(m) if m.kind == MouseEventKind::ScrollDown => 1,
+                        Event::Key(k)
+                            if k.kind != KeyEventKind::Release && k.code == KeyCode::PageUp =>
+                        {
+                            -page
+                        }
+                        Event::Key(k)
+                            if k.kind != KeyEventKind::Release && k.code == KeyCode::PageDown =>
+                        {
+                            page
+                        }
+                        _ => 0,
+                    };
+                    if offset != 0 {
+                        selected = selected.saturating_add_signed(offset).min(count - 1);
+                        continue;
+                    }
+                }
+            }
             if fullscreen && tui::scroll(&event) {
                 continue;
             }
@@ -367,13 +462,17 @@ impl Editor {
                     Some("/new")
                 } else if ctrl(&k, 't') {
                     Some("/resume")
+                } else if let KeyCode::F(n @ 2..=5) = k.code {
+                    Some(crate::commands::QUICK[usize::from(n - 2)])
                 } else if k.code == KeyCode::F(1) {
-                    Some("/help")
+                    tui::shortcuts()?;
+                    continue;
                 } else {
                     None
                 };
                 if let Some(command) = action {
                     if !line.text.is_empty() {
+                        tui::keep_draft(&line.text);
                         self.draft = Some(line);
                     }
                     break Input::Submit(command.to_owned());
@@ -447,6 +546,9 @@ impl Editor {
                     }
                 }
                 KeyCode::Tab if count > 0 => {
+                    if matches!(suggestions[selected].name, "/model" | "/skill" | "/effort") {
+                        break Input::Submit(suggestions[selected].name.to_owned());
+                    }
                     line.set(&format!("{} ", suggestions[selected].name));
                     selected = 0;
                 }
@@ -480,7 +582,11 @@ impl Editor {
             execute!(err, MoveToColumn(0), Clear(ClearType::FromCursorDown))?;
         }
         if let Input::Submit(text) = &result {
-            if !commands.is_empty() && !text.is_empty() && self.history.last() != Some(text) {
+            if !commands.is_empty()
+                && !text.is_empty()
+                && !crate::commands::QUICK.contains(&text.as_str())
+                && self.history.last() != Some(text)
+            {
                 if self.history.len() >= 100 {
                     self.history.remove(0);
                 }
@@ -491,95 +597,8 @@ impl Editor {
     }
 }
 
-/// Arrows and incremental search in one compact list; no alternate screen.
 pub fn choose(title: &str, items: &[String]) -> Result<Option<usize>> {
-    if items.is_empty() {
-        return Ok(None);
-    }
-    if !is_tty() {
-        for (i, item) in items.iter().enumerate() {
-            println!("  {}  {}", i + 1, clean(item))
-        }
-        return Ok(None);
-    }
-    let _raw = Raw::enter()?;
-    let fullscreen = tui::active();
-    let mut query = String::new();
-    let mut focus = 0;
-    let mut err = io::stderr();
-    let choice = loop {
-        let filtered: Vec<_> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.to_lowercase().contains(&query.to_lowercase()))
-            .collect();
-        let n = filtered.len();
-        if focus >= n {
-            focus = 0;
-        }
-        let (w, h) = terminal::size().unwrap_or((80, 24));
-        let max = usize::from(h.saturating_sub(if fullscreen { 8 } else { 3 })).clamp(1, 8);
-        if fullscreen {
-            let labels: Vec<_> = filtered.iter().map(|(_, item)| (*item).clone()).collect();
-            tui::picker(title, &query, &labels, focus, max)?;
-        } else {
-            queue!(err, MoveToColumn(0), Clear(ClearType::FromCursorDown))?;
-            write!(
-                err,
-                "{}",
-                accent(&compact(
-                    &format!("{title}  › {query}   ↑↓ 选择 · 输入筛选 · Esc 取消"),
-                    w.saturating_sub(3) as usize
-                ))
-            )?;
-            for (pos, (_, s)) in filtered
-                .iter()
-                .enumerate()
-                .skip(focus.saturating_sub(max - 1))
-                .take(max)
-            {
-                let line = compact(s, w.saturating_sub(5) as usize);
-                if focus == pos {
-                    write!(err, "\r\n{}", accent(&format!("› {line}")))?;
-                } else {
-                    write!(err, "\r\n  {line}")?;
-                }
-            }
-            if n > 0 {
-                queue!(err, MoveUp(n.min(max) as u16))?;
-            }
-            err.flush()?;
-        }
-        let event = event::read()?;
-        if fullscreen && tui::scroll(&event) {
-            continue;
-        }
-        let Event::Key(k) = event else {
-            continue;
-        };
-        if k.kind == KeyEventKind::Release {
-            continue;
-        }
-        match k.code {
-            _ if ctrl(&k, 'c') || ctrl(&k, 'd') || k.code == KeyCode::Esc => break None,
-            KeyCode::Up if n > 0 => focus = (focus + n - 1) % n,
-            KeyCode::Down if n > 0 => focus = (focus + 1) % n,
-            KeyCode::Enter if n > 0 => break Some(filtered[focus].0),
-            KeyCode::Backspace => {
-                query.pop();
-                focus = 0;
-            }
-            KeyCode::Char(c) if !c.is_control() => {
-                query.push(c);
-                focus = 0;
-            }
-            _ => {}
-        }
-    };
-    if !fullscreen {
-        execute!(err, MoveToColumn(0), Clear(ClearType::FromCursorDown))?;
-    }
-    Ok(choice)
+    Picker::new(title, items).pick()
 }
 
 #[cfg(test)]

@@ -1,7 +1,13 @@
 //! The full-screen renderer owns only the foreground chat task. Command handlers
 //! are shared with the inline terminal and scripts. No global stdout redirection.
+mod activity;
+mod identity;
+mod markdown;
+mod orbit;
+mod tools;
 use crate::commands::Menu;
 use crate::terminal::{clean, color, ctrl, Raw};
+pub(crate) use activity::{busy, pending, Activity, InlineIndicator};
 use anyhow::{bail, ensure, Result};
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
@@ -11,11 +17,16 @@ use crossterm::{
     execute, queue,
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
+pub(crate) use orbit::editor_event;
 use std::{
     cell::RefCell,
     collections::VecDeque,
     future::Future,
     io::{self, Write},
+    sync::atomic::{AtomicBool, Ordering},
+};
+pub(crate) use tools::{
+    description as tool_description, stop_tools, tool_done, tool_start, HistoryTools,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -40,6 +51,11 @@ enum Style {
     Brand,
     Focus,
     Star,
+    Violet,
+    Twilight,
+    Halo,
+    Ice,
+    Peach,
     Code,
     Error,
 }
@@ -48,14 +64,19 @@ impl Style {
         match self {
             Self::Plain => "",
             Self::Title => "1",
-            Self::Brand => "1;38;5;81",
-            Self::Focus => "38;5;68",
-            Self::Star => "38;5;221",
-            Self::Action => "38;5;79",
-            Self::User => "1;38;5;111",
-            Self::Muted => "38;5;246",
+            Self::Brand => "38;5;81",
+            Self::Focus => "38;5;111",
+            Self::Star => "38;5;222",
+            Self::Violet => "38;5;141",
+            Self::Twilight => "38;5;61",
+            Self::Halo => "38;5;159",
+            Self::Ice => "38;5;231",
+            Self::Peach => "38;5;216",
+            Self::Action => "38;5;85",
+            Self::User => "1;38;5;117",
+            Self::Muted => "38;5;248",
             Self::Border => "38;5;239",
-            Self::Current => "1;38;5;159;48;5;24",
+            Self::Current => "1;38;5;158;48;5;23",
             Self::Code => "33",
             Self::Error => "1;31",
         }
@@ -137,24 +158,18 @@ fn fit(text: &str, width: usize) -> String {
     out
 }
 
-fn paired(left: &str, right: &str, width: usize) -> String {
-    if width < right.width() + 17 {
-        return fit(left, width);
-    }
-    let left = fit(left, width - right.width() - 2);
-    format!(
-        "{left}{}{right}",
-        " ".repeat(width.saturating_sub(left.width() + right.width()))
-    )
-}
-
 #[derive(Default)]
 struct Panel {
+    chat: bool,
+    menu: bool,
+    busy: bool,
     rows: Vec<Row>,
     cursor: Option<(usize, usize)>,
 }
 #[derive(Default)]
 struct Block {
+    markdown: bool,
+    tools: Option<tools::Group>,
     style: Style,
     text: String,
     rendered: Vec<Row>,
@@ -167,25 +182,16 @@ impl Block {
         }
         self.width = width;
         self.rendered.clear();
-        let mut fence = false;
-        for line in self.text.split('\n') {
-            let mut style = self.style;
-            let mut body = line;
-            if style == Style::Plain {
-                if line.trim_start().starts_with("```") {
-                    fence = !fence;
-                    style = Style::Border;
-                } else if fence {
-                    style = Style::Code;
-                } else if let Some(title) = line
-                    .strip_prefix("### ")
-                    .or_else(|| line.strip_prefix("## "))
-                    .or_else(|| line.strip_prefix("# "))
-                {
-                    style = Style::Title;
-                    body = title;
-                }
-            }
+        if let Some(group) = &self.tools {
+            self.rendered = group.rows(width);
+            return &self.rendered;
+        }
+        if self.markdown {
+            self.rendered = markdown::render(&self.text, width);
+            return &self.rendered;
+        }
+        for body in self.text.split('\n') {
+            let style = self.style;
             let mut part = String::new();
             let mut col = 0;
             for g in body.graphemes(true) {
@@ -204,65 +210,44 @@ impl Block {
 }
 
 #[derive(Default)]
+pub struct Header {
+    pub folder: String,
+    pub title: String,
+    pub mode: String,
+    pub model: String,
+    pub provider: String,
+    pub source: String,
+    pub ready: bool,
+    pub plan: bool,
+    pub attached: bool,
+    pub effort: String,
+    pub skills: Vec<String>,
+}
+
+#[derive(Default)]
 struct Screen {
     transcript: VecDeque<Block>,
     scroll: usize,
     max_scroll: usize,
     streaming: bool,
-    folder: String,
-    model: String,
-    ready: bool,
-    plan: bool,
-    attached: bool,
-    mode: String,
-    title: String,
+    header: Header,
+    orbit: Option<orbit::Target>,
+    phase: usize,
+    last_busy: Option<activity::Stamp>,
+    draft: String,
+    followup: Option<String>,
+    feedback: Option<String>,
+    tool_rows: Vec<(u16, usize)>,
+    controls: Vec<(u16, std::ops::Range<usize>, &'static str)>,
     previous: Vec<Row>,
     size: (u16, u16),
     suspended: bool,
     editing_secret: bool,
 }
 impl Screen {
-    fn masthead(&self, width: usize, expanded: bool) -> Vec<Row> {
-        let version = concat!("  v", env!("CARGO_PKG_VERSION"));
-        let edge = width.saturating_sub(2);
-        let mode = if self.plan {
-            Style::Star
-        } else {
-            Style::Action
-        };
-        if expanded {
-            // A compact pixel version of the desktop mascot, in terminal cells.
-            let indent = 16;
-            let space = edge.saturating_sub(indent + self.mode.width() + 4);
-            return vec![
-                row(Style::Action, "    ▄██▀▀▄ ")
-                    .then(Style::Star, " ✦  ")
-                    .then(Style::Title, " WorldBase")
-                    .then(Style::Muted, version)
-                    .right(Style::Muted, &self.title, edge),
-                row(Style::Brand, "   █▀ ")
-                    .then(Style::Plain, "● ◡ ◠")
-                    .then(Style::Brand, " █   ")
-                    .then(Style::Plain, &fit(&self.folder, edge - indent)),
-                row(Style::Focus, "    ▀█▀  ▀█▀    ")
-                    .then(Style::Muted, &fit(&self.model, space))
-                    .right(mode, &self.mode, edge),
-            ];
-        }
-        let folder = fit(&self.folder, edge.saturating_sub(19 + self.mode.width()));
-        vec![
-            row(Style::Brand, "  ◈ WorldBase")
-                .then(Style::Plain, &format!("   {folder}"))
-                .right(mode, &self.mode, edge),
-            row(
-                Style::Muted,
-                format!("  {}", fit(&self.model, edge.saturating_sub(2))),
-            )
-            .right(Style::Muted, &self.title, edge),
-        ]
-    }
-
     fn push(&mut self, style: Style, text: &str) {
+        self.feedback = None;
+        self.last_busy = None;
         self.streaming = false;
         if self.transcript.len() >= 1500 {
             self.transcript.pop_front();
@@ -280,6 +265,9 @@ impl Screen {
         width: usize,
         height: usize,
     ) -> (Vec<Row>, Option<(u16, u16)>) {
+        self.controls.clear();
+        self.tool_rows.clear();
+        self.orbit = None;
         let mut frame = Vec::with_capacity(height);
         if height < 4 || width < 12 {
             return (vec![row(Style::Error, "窗口太小，请放大终端")], None);
@@ -288,9 +276,24 @@ impl Screen {
         let area = height - panel_height;
         let w = width.saturating_sub(4).max(2);
         let welcome = self.transcript.is_empty() && !self.editing_secret;
-        let choosing = panel.rows.iter().any(|r| r.0 == Style::Current);
-        let expanded = welcome && width >= 60 && area >= 7;
-        frame.extend(self.masthead(width, expanded));
+        if panel.chat && area > 3 {
+            let globe = welcome
+                .then(|| self.header.globe_origin(width, area - 3))
+                .flatten();
+            self.orbit = Some(match globe {
+                Some((x, y)) => {
+                    // The command menu replaces the welcome shortcuts.
+                    let x = if panel.menu {
+                        ((width - orbit::WIDTH) / 2) as u16
+                    } else {
+                        x
+                    };
+                    orbit::Target::Globe(x, y + 3)
+                }
+                None => orbit::Target::Logo,
+            });
+        }
+        frame.extend(self.masthead(width, panel.chat && area > 3));
         if area > 3 {
             frame.push(row(Style::Border, format!("  {}", "─".repeat(w))));
         } else {
@@ -298,60 +301,12 @@ impl Screen {
         }
         let available = area - frame.len();
         if welcome {
-            let mut tips = Vec::new();
-            if !choosing {
-                if available >= 8 {
-                    tips.push(Row::default());
-                }
-                let (title, suggestion) = if !self.ready {
-                    (
-                        "先接入一个模型",
-                        "使用自己的 API 或本地模型，无需登录 WorldBase。",
-                    )
-                } else if self.plan {
-                    (
-                        "先制定计划",
-                        "输入目标生成方案，确认后用 /plan off 退出只读模式。",
-                    )
-                } else {
-                    (
-                        "想在这个项目里做什么？",
-                        "试试输入「梳理这个项目的启动流程」",
-                    )
-                };
-                tips.push(row(Style::Title, format!("  {title}")));
-                if available >= 8 {
-                    tips.push(row(Style::Muted, format!("  {suggestion}")));
-                    tips.push(Row::default());
-                }
-                let actions = if self.ready {
-                    [
-                        if self.plan {
-                            ("/plan off", "恢复执行权限")
-                        } else {
-                            ("/plan", "先看方案，确认后再动手")
-                        },
-                        ("/resume", "继续上次的工作"),
-                        ("/model", "切换对话模型"),
-                        ("/provider", "接入 API 或本地模型"),
-                    ]
-                } else {
-                    [
-                        ("/provider add", "跟随向导添加模型"),
-                        ("/provider init", "生成外部配置文件"),
-                        ("/provider list", "查看已配置的供应商"),
-                        ("/model", "选择可用的模型"),
-                    ]
-                };
-                for (name, desc) in actions.into_iter().chain([("/next", "查看下一步建议")])
-                {
-                    let size = if self.ready { 14 } else { 18 };
-                    tips.push(
-                        row(Style::Action, format!("  {name:<size$}")).then(Style::Plain, desc),
-                    );
-                }
+            if !panel.menu {
+                frame.extend(self.header.welcome(width, available));
+            } else if let Some(orbit::Target::Globe(x, y)) = self.orbit {
+                frame.resize(usize::from(y), Row::default());
+                frame.extend((0..orbit::HEIGHT).map(|i| orbit::row_at(i, usize::from(x))));
             }
-            frame.extend(tips.into_iter().take(available));
         } else {
             let total = self
                 .transcript
@@ -361,14 +316,29 @@ impl Screen {
             self.max_scroll = total.saturating_sub(available);
             self.scroll = self.scroll.min(self.max_scroll);
             let start = self.max_scroll - self.scroll;
-            for Row(style, text, _) in self
+            let interactive = !panel.menu && (panel.chat || panel.busy || panel.cursor.is_none());
+            for (index, line) in self
                 .transcript
                 .iter()
-                .flat_map(|b| b.rendered.iter())
+                .enumerate()
+                .flat_map(|(index, block)| block.rendered.iter().map(move |line| (index, line)))
                 .skip(start)
                 .take(available)
             {
-                frame.push(row(*style, format!("  {text}")));
+                if interactive
+                    && self.transcript[index]
+                        .tools
+                        .as_ref()
+                        .is_some_and(tools::Group::expandable)
+                {
+                    self.tool_rows.push((frame.len() as u16, index));
+                }
+                let mut visible = line.clone();
+                visible.1.insert_str(0, "  ");
+                for (offset, _) in &mut visible.2 {
+                    *offset += 2;
+                }
+                frame.push(visible);
             }
         }
         frame.resize(area, Row::default());
@@ -384,17 +354,41 @@ impl Screen {
         (frame, cursor)
     }
 
-    fn draw(&mut self, mut panel: Panel) -> Result<()> {
+    fn draw(&mut self, panel: Panel) -> Result<()> {
+        self.last_busy = None;
         let size = terminal::size().unwrap_or((80, 24));
         let w = usize::from(size.0.saturating_sub(1));
         let h = usize::from(size.1);
-        if self.scroll > 0 && !panel.rows.is_empty() {
-            panel.rows[0] = row(
+        // A scroll notice can replace the separator, never the activity or
+        // a queued message. The composer stays anchored to the last row.
+        let top = if panel.busy {
+            h.saturating_sub(2)
+        } else {
+            h.saturating_sub(panel.rows.len())
+        };
+        let show_scroll = !panel.menu && top >= 2 && top < h;
+        let old_orbit = self.orbit;
+        let (mut frame, cursor) = self.compose(panel, w, h);
+        // The cached frame is the still image underneath the animation.
+        // Retain its live phase across keystrokes and repaint only when the
+        // underlying rows change, e.g. a resize or an opening menu.
+        let rebase = old_orbit != self.orbit
+            || size != self.size
+            || self
+                .orbit
+                .is_some_and(|target| target.rows().any(|i| self.previous.get(i) != frame.get(i)));
+        if rebase {
+            self.phase = 0;
+        }
+        if self.scroll > 0 && show_scroll && top < frame.len() {
+            frame[top] = row(
                 Style::Code,
                 format!("  ↑ 回看 {} 行   ·   Ctrl+L 回到底部", self.scroll),
             );
         }
-        let (frame, cursor) = self.compose(panel, w, h);
+        if !rebase && cursor.is_none() && self.previous == frame {
+            return Ok(());
+        }
         let mut out = io::stderr().lock();
         queue!(out, Hide)?;
         if self.size != size || self.previous.is_empty() {
@@ -404,7 +398,13 @@ impl Screen {
         }
         let colors = color();
         for (i, r) in frame.iter().enumerate() {
-            if self.previous.get(i) == Some(r) {
+            if self.previous.get(i) == Some(r)
+                && !(rebase
+                    && [old_orbit, self.orbit]
+                        .into_iter()
+                        .flatten()
+                        .any(|o| o.rows().contains(&i)))
+            {
                 continue;
             }
             queue!(out, MoveTo(0, i as u16), Clear(ClearType::CurrentLine))?;
@@ -430,18 +430,52 @@ pub fn active() -> bool {
         .unwrap_or(false)
 }
 
+pub fn keep_draft(text: &str) {
+    with_screen(|s| s.draft = fit(text, usize::from(s.size.0)));
+}
+
+pub(crate) fn save_followup(text: String) {
+    with_screen(|s| {
+        s.followup = Some(text);
+        s.feedback = Some("补充指令未发送，已保留为草稿".to_owned());
+    });
+}
+
+pub(crate) fn take_followup() -> Option<String> {
+    UI.with(|s| s.borrow_mut().followup.take())
+}
+
 pub fn prompt_ready() {
     with_screen(|s| {
         // A new input cycle can follow a fast command with no intermediate
-        // draw. Refresh its key hints, keeping the transcript untouched.
-        s.previous.pop();
+        // draw. Refresh the prompt and its margin only.
+        s.last_busy = None;
+        s.previous.truncate(s.previous.len().saturating_sub(2));
+        s.draft.clear();
         s.scroll = 0;
     });
 }
 
+// MCP connections and other background tasks do not inherit UI. Serialize
+// tracing writes and screen transitions on stderr so a late warning cannot
+// scroll the terminal behind the renderer's cached frame.
+static ALT_SCREEN: AtomicBool = AtomicBool::new(false);
+
+pub fn diagnostics() -> impl Write {
+    use tracing_subscriber::fmt::writer::EitherWriter;
+    let err = io::stderr().lock();
+    if ALT_SCREEN.load(Ordering::Relaxed) {
+        EitherWriter::B(io::sink())
+    } else {
+        EitherWriter::A(err)
+    }
+}
+
 fn enter() -> Result<()> {
+    let mut err = io::stderr().lock();
+    ALT_SCREEN.store(true, Ordering::Relaxed);
     execute!(
-        io::stderr(),
+        err,
         EnterAlternateScreen,
         EnableMouseCapture,
         Hide,
@@ -450,12 +484,9 @@ fn enter() -> Result<()> {
     Ok(())
 }
 fn leave() {
-    let _ = execute!(
-        io::stderr(),
-        DisableMouseCapture,
-        Show,
-        LeaveAlternateScreen
-    );
+    let mut err = io::stderr().lock();
+    let _ = execute!(err, DisableMouseCapture, Show, LeaveAlternateScreen);
+    ALT_SCREEN.store(false, Ordering::Relaxed);
 }
 struct Guard;
 impl Drop for Guard {
@@ -498,29 +529,19 @@ pub async fn account<F: Future<Output = Result<()>>>(future: F) -> Result<()> {
     result
 }
 
-pub fn header(
-    folder: &str,
-    model: &str,
-    ready: bool,
-    mode: &str,
-    title: &str,
-    plan: bool,
-    attached: bool,
-) {
-    with_screen(|s| {
-        s.folder = folder.to_owned();
-        s.model = model.to_owned();
-        s.ready = ready;
-        s.plan = plan;
-        s.attached = attached;
-        s.mode = mode.to_owned();
-        s.title = title.to_owned();
-    });
+pub fn header(header: Header) {
+    with_screen(|s| s.header = header);
+}
+
+pub fn header_mode(mode: String) {
+    with_screen(|s| s.header.mode = mode);
 }
 
 pub fn reset() {
     with_screen(|s| {
         s.transcript.clear();
+        s.tool_rows.clear();
+        s.followup = None;
         s.streaming = false;
         s.max_scroll = 0;
         s.scroll = 0;
@@ -533,6 +554,19 @@ pub fn line(text: &str) {
         println!("{text}");
     }
 }
+/// Show the last setting change at the composer, outside chat history.
+pub fn feedback(text: &str) {
+    if active() {
+        with_screen(|s| s.feedback = Some(clean(text)));
+    } else {
+        println!("{}", clean(text));
+    }
+}
+
+pub(crate) fn clear_feedback() {
+    with_screen(|s| s.feedback = None);
+}
+
 pub fn notice(text: &str) {
     with_screen(|s| s.push(Style::Muted, text.trim_end()));
 }
@@ -542,18 +576,43 @@ pub fn error(text: &str) {
 pub fn user(text: &str) {
     with_screen(|s| {
         s.scroll = 0;
-        s.push(Style::User, &format!("› {text}"));
+        s.push(Style::User, &format!("◆  {text}"));
     });
 }
+// Replayed assistant messages share their renderer with live answers. Keep
+// shell output, diagnostic lines and literal user prompts out of Markdown.
+pub fn history_answer(text: &str) -> io::Result<()> {
+    if active() {
+        with_screen(|s| {
+            s.push(Style::Plain, text);
+            s.transcript.back_mut().unwrap().markdown = true;
+        });
+    } else {
+        let width = usize::from(terminal::size().unwrap_or((80, 24)).0.saturating_sub(3)).max(2);
+        let mut out = io::stdout().lock();
+        for (index, line) in markdown::render(&clean(text), width)
+            .into_iter()
+            .enumerate()
+        {
+            write!(out, "{}", if index == 0 { "● " } else { "  " })?;
+            line.write(&mut out, width, color())?;
+            writeln!(out)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn answer(text: &str) {
     with_screen(|s| {
         if !s.streaming {
             s.push(Style::Plain, "");
+            s.transcript.back_mut().unwrap().markdown = true;
             s.streaming = true;
         }
         let block = s.transcript.back_mut().unwrap();
         block.text.push_str(&clean(text));
         block.rendered.clear();
+        s.last_busy = None;
     });
 }
 pub fn finish_answer() {
@@ -562,6 +621,7 @@ pub fn finish_answer() {
 pub fn retry() {
     with_screen(|s| {
         if s.streaming {
+            s.last_busy = None;
             s.transcript.pop_back();
         }
         s.streaming = false;
@@ -571,6 +631,9 @@ pub fn retry() {
 pub fn scroll(event: &Event) -> bool {
     if !active() {
         return false;
+    }
+    if tools::toggle_tools(event) {
+        return true;
     }
     let step = match event {
         Event::Mouse(m) if m.kind == MouseEventKind::ScrollUp => 3,
@@ -593,67 +656,219 @@ pub fn scroll(event: &Event) -> bool {
         }
         _ => return false,
     };
-    with_screen(|s| s.scroll = s.scroll.saturating_add_signed(step).min(s.max_scroll));
+    with_screen(|s| {
+        s.last_busy = None;
+        s.scroll = s.scroll.saturating_add_signed(step).min(s.max_scroll);
+    });
     true
 }
 
-fn rule() -> Row {
-    row(
-        Style::Border,
-        "─".repeat(terminal::size().unwrap_or((80, 24)).0.saturating_sub(1) as usize),
-    )
+fn rule(width: usize, active: bool) -> Row {
+    let accent = if active { Style::Action } else { Style::Focus };
+    row(accent, "  ━━━").then(Style::Border, &"─".repeat(width.saturating_sub(5)))
 }
-pub fn busy(mark: &str, status: &str) -> Result<()> {
+
+const FIELD: &str = "  ▌ ";
+
+fn input_field(label: &str, text: &str, placeholder: Option<&str>) -> Row {
+    let field = row(Style::Action, FIELD).then(Style::Brand, label);
+    if let Some(tip) = placeholder {
+        // The caret rests on a blank cell before the first wide glyph.
+        field.then(Style::Muted, " ").then(Style::Muted, tip)
+    } else {
+        field.then(Style::Plain, text)
+    }
+}
+
+fn motion_enabled() -> bool {
+    color() && std::env::var_os("WORLDBASE_REDUCED_MOTION").is_none()
+}
+
+pub fn picker(p: &crate::terminal::Picker<'_>, max: usize, w: u16, h: u16) -> Result<usize> {
+    let width = usize::from(w.saturating_sub(3));
+    let n = p.matches.len();
+    let pos = if n == 0 { 0 } else { p.focus + 1 };
+    let mut title = row(Style::Action, "  ◉  ").then(Style::Title, p.title);
+    if p.multi() {
+        title = title.then(Style::Action, &format!("   已选 {}", p.marked()));
+    }
+    let counter = format!("{pos} / {n}");
+    let mut rows = vec![title.right(Style::Muted, &counter, width)];
+    if h >= 13 {
+        rows.insert(0, rule(width, false));
+    }
+    let search_row = rows.len();
+    let mut search = row(Style::Brand, "  │ ");
+    let query = fit(&p.query, width.saturating_sub(5));
+    search = if p.query.is_empty() {
+        search.then(Style::Muted, " 输入关键词筛选")
+    } else {
+        search
+            .then(Style::Plain, &query)
+            .right(Style::Muted, "Ctrl+U 清空", width)
+    };
+    rows.push(search);
+    let first = rows.len();
+    let name_width = p.name_width.min(width.saturating_sub(14) / 2);
+    for i in p.visible(max) {
+        let (mark, text) = p.item(i);
+        let selected = i == p.focus;
+        let mut option = if selected {
+            row(Style::Current, "  ▸ ").then(Style::Current, mark)
+        } else {
+            row(Style::Plain, "    ").then(Style::Action, mark)
+        };
+        let style = if selected {
+            Style::Current
+        } else {
+            Style::Plain
+        };
+        if let Some((name, detail)) = text.split_once("  ·  ") {
+            let name = name.trim_end();
+            let gap = " ".repeat(name_width.saturating_sub(name.width()));
+            let secondary = if selected {
+                Style::Current
+            } else {
+                Style::Muted
+            };
+            option = option
+                .then(style, name)
+                .then(secondary, &format!("{gap}  ·  {detail}"));
+        } else {
+            option = option.then(style, text);
+        }
+        rows.push(option);
+    }
+    if n == 0 {
+        rows.push(row(Style::Star, "    没有匹配项，按 Ctrl+U 清空再试"));
+    }
+    // Keep the search field under the cursor as the results shrink.
+    rows.resize(first + p.len().min(max), Row::default());
+    if !p.hint.is_empty() && h >= 11 && p.hint.width() + 2 <= width {
+        rows.push(row(Style::Muted, format!("  {}", p.hint)));
+    }
+    if h >= 13 {
+        UI.with(|state| {
+            let s = state.borrow();
+            if !s.draft.is_empty() {
+                rows.push(row(Style::Action, "  ▌ ").then(Style::Muted, &s.draft));
+            }
+        });
+    }
+    let keys = match (p.multi(), width >= 62) {
+        (true, true) => "  ↑↓ 选择    空格 勾选    Ctrl+X 全清    Enter 应用    Esc 取消",
+        (true, false) => "  空格 勾选   Enter 应用   Esc 取消",
+        (false, true) => "  ↑↓ 选择    PgUp / PgDn 翻页    Enter 确认    Esc 取消",
+        (false, false) => "  ↑↓ 选择   Enter 确认   Esc 取消",
+    };
+    rows.push(row(Style::Muted, keys));
+    let top = usize::from(h).saturating_sub(rows.len() - first);
     draw(Panel {
-        rows: vec![
-            rule(),
-            row(Style::Title, format!("  {mark} {status}")),
-            row(Style::Muted, "  PgUp / PgDn 回看   ·   Ctrl+L 回到底部"),
-        ],
-        cursor: None,
+        menu: true,
+        rows,
+        cursor: Some((4 + query.width(), search_row)),
+        ..Panel::default()
+    })?;
+    Ok(top)
+}
+
+pub fn control_at(column: u16, row: u16) -> Option<&'static str> {
+    UI.with(|state| {
+        let s = state.borrow();
+        s.controls
+            .iter()
+            .find(|(y, range, _)| *y == row && range.contains(&usize::from(column)))
+            .map(|(_, _, command)| *command)
     })
 }
 
-fn options(items: &[String], selected: usize, max: usize) -> Vec<Row> {
-    let start = (selected + 1).saturating_sub(max);
-    items
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(max)
-        .map(|(i, text)| {
-            if selected == i {
-                row(Style::Current, format!("  › {text}"))
-            } else {
-                row(Style::Plain, format!("    {text}"))
+// A transient panel keeps the draft, its selection and the transcript intact.
+pub fn shortcuts() -> Result<()> {
+    const KEYS: &[(&str, &str)] = &[
+        ("F2 / Ctrl+G", "供应商"),
+        ("F3 / Ctrl+O", "模型"),
+        ("F4", "思考强度"),
+        ("F5", "技能多选"),
+        ("/", "查看命令"),
+        ("Ctrl+P", "命令面板"),
+        ("Ctrl+N /n", "新建会话"),
+        ("Ctrl+T /r", "继续会话"),
+        ("/new 标题", "命名新会话"),
+        ("/clear /c", "清空当前会话"),
+        ("Enter", "发送"),
+        ("Ctrl+J", "换行"),
+        ("@路径 Tab", "补全文件路径"),
+        ("↑ ↓ / Ctrl+R", "浏览或搜索历史"),
+        ("PgUp / PgDn", "回看对话"),
+        ("Ctrl+L", "回到底部"),
+        ("F6", "展开或收起工具"),
+        ("点击工具组", "查看每项进度"),
+        ("Enter / Tab", "立即补充或排队"),
+        ("↑ ↓", "编辑排队消息"),
+        ("Enter / Ctrl+D", "保存修改或撤回"),
+        ("Esc", "取消补充或停止"),
+        ("Ctrl+C", "停止当前任务"),
+        ("Ctrl+D", "空输入时退出"),
+        ("/help", "全部命令"),
+    ];
+    let mut offset = 0usize;
+    loop {
+        let (w, h) = terminal::size().unwrap_or((80, 24));
+        let width = usize::from(w.saturating_sub(3));
+        let cols = if width >= 66 { 2 } else { 1 };
+        let lines = KEYS.chunks(cols);
+        let limit = usize::from(h.saturating_sub(6)).max(1);
+        let max = lines.len().saturating_sub(limit);
+        offset = offset.min(max);
+        let hint = if max > 0 {
+            "↑↓ 浏览   Esc 返回"
+        } else {
+            "Esc 返回"
+        };
+        let mut rows = vec![
+            rule(width, true),
+            row(Style::Title, "  快捷键").right(Style::Muted, hint, width),
+            Row::default(),
+        ];
+        for pair in lines.skip(offset).take(limit) {
+            let mut line = Row::default();
+            for (i, (key, label)) in pair.iter().enumerate() {
+                let indent = 2 + i * (width / cols) - line.1.width();
+                line = line
+                    .then(Style::Action, &" ".repeat(indent))
+                    .then(Style::Action, key)
+                    .then(Style::Plain, &" ".repeat(15 - key.width()))
+                    .then(Style::Plain, label);
             }
-        })
-        .collect()
-}
-pub fn picker(
-    title: &str,
-    query: &str,
-    items: &[String],
-    selected: usize,
-    max: usize,
-) -> Result<()> {
-    let mut rows = vec![rule(), row(Style::Title, format!("  {title}  › {query}"))];
-    rows.extend(options(items, selected, max));
-    if title == "下一步" && !items.is_empty() {
-        rows.push(row(
-            Style::Muted,
-            "  选中草稿后可以继续编辑，按 Enter 才会发送。",
-        ));
+            rows.push(line);
+        }
+        rows.push(Row::default());
+        draw(Panel {
+            menu: true,
+            rows,
+            ..Panel::default()
+        })?;
+        match crate::terminal::read_event()? {
+            Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
+                KeyCode::Esc | KeyCode::F(1) | KeyCode::Enter => return Ok(()),
+                _ if ctrl(&k, 'c') || ctrl(&k, 'd') => return Ok(()),
+                KeyCode::Up => offset = offset.saturating_sub(1),
+                KeyCode::Down => offset += 1,
+                KeyCode::PageUp => offset = offset.saturating_sub(limit),
+                KeyCode::PageDown => offset += limit,
+                _ => {}
+            },
+            Event::Mouse(m) => match m.kind {
+                MouseEventKind::Down(_) => return Ok(()),
+                MouseEventKind::ScrollUp => offset = offset.saturating_sub(3),
+                MouseEventKind::ScrollDown => offset += 3,
+                _ => {}
+            },
+            _ => {}
+        }
     }
-    if items.is_empty() {
-        rows.push(row(Style::Muted, "  没有匹配项"));
-    }
-    rows.push(row(
-        Style::Muted,
-        "  输入筛选   ·   ↑↓ 选择   ·   Enter 确认   ·   Esc 取消",
-    ));
-    draw(Panel { rows, cursor: None })
 }
+
 pub fn editor(
     prompt: &str,
     hint: &str,
@@ -661,12 +876,12 @@ pub fn editor(
     cursor: (usize, u16),
     menu: &Menu,
     selected: usize,
+    chat: bool,
 ) -> Result<()> {
     let (w, h) = terminal::size().unwrap_or((80, 24));
     let mut rows = Vec::new();
     let width = w.saturating_sub(3) as usize;
     let choices = &menu.items;
-    let mut footer = hint.to_owned();
     if let Some(choice) = choices.get(selected) {
         let max = usize::from(h.saturating_sub(12)).clamp(1, 7);
         let start = (selected + 1).saturating_sub(max);
@@ -675,15 +890,19 @@ pub fn editor(
         } else {
             "快捷命令"
         };
-        let help = if width >= 56 {
-            "    输入中文或英文筛选"
+        let keys = if width < 40 {
+            "  Esc 返回"
+        } else if width < 66 {
+            "  ↑↓ 选  Enter 确认  Esc 返回"
+        } else if matches!(choice.name, "/skill" | "/model" | "/effort") {
+            "    ↑↓ 选择    Enter 或 Tab 打开列表    Esc 返回"
         } else {
-            ""
+            "    ↑↓ 选择    Enter 确认    Tab 补全    Esc 返回"
         };
         let index = format!("{} / {}", selected + 1, choices.len());
         rows.push(
             row(Style::Title, format!("  {title}"))
-                .then(Style::Muted, help)
+                .then(Style::Muted, keys)
                 .right(Style::Muted, &index, width),
         );
         for (i, item) in choices.iter().enumerate().skip(start).take(max) {
@@ -708,70 +927,57 @@ pub fn editor(
             rows.push(item_row);
         }
         rows.push(row(Style::Brand, "  ↳ ").then(Style::Muted, choice.hint));
-        footer = "  ↑↓ 选择    Enter 确认    Tab 补全    Esc 返回".into();
     } else if let Some(tip) = menu.hint {
-        rows.push(row(Style::Muted, format!("  ↳ {tip}")));
-        footer = "  Enter 确认    Esc 返回    // 发送斜杠开头的正文".into();
-    } else if prompt == "› " && hint.contains("Ctrl+D") && !input.iter().all(String::is_empty) {
-        footer = "  Enter 发送    Ctrl+J 换行    Tab 补全    Esc 取消".into();
-    } else if prompt == "› " && hint.contains("Ctrl+D") && input.iter().all(String::is_empty) {
-        let suggested = UI.with(|state| {
-            let s = state.borrow();
-            if !s.ready {
-                "/provider 配置模型"
-            } else if s.plan {
-                "/plan off 退出计划"
-            } else if s.attached {
-                "/image clear 清除附图"
-            } else if s.transcript.is_empty() {
-                "/help 帮助"
-            } else {
-                "/next 下一步"
+        rows.push(row(Style::Brand, "  ↳ ").then(Style::Muted, tip).right(
+            Style::Muted,
+            "Enter 确认   Esc 返回",
+            width,
+        ));
+    } else if !hint.is_empty() {
+        rows.push(row(Style::Muted, hint));
+    } else if chat && h >= 12 {
+        UI.with(|state| {
+            if let Some(message) = &state.borrow().feedback {
+                rows.push(row(Style::Action, "  ✓ ").then(Style::Muted, message));
             }
         });
-        footer = paired(hint, suggested, width);
     }
-    let border = "─".repeat(w.saturating_sub(3) as usize);
-    rows.push(row(Style::Focus, format!("╭{border}╮")));
+    rows.push(rule(width, chat));
     let height = rows.len();
-    let prefix = fit(prompt, w.saturating_sub(7) as usize);
+    let prefix = fit(if chat { "" } else { prompt }, w.saturating_sub(7) as usize);
     for (i, text) in input.iter().enumerate() {
         let label = if i == 0 {
             prefix.clone()
         } else {
             " ".repeat(prefix.width())
         };
-        let field = row(Style::Focus, "│ ").then(Style::Brand, &label);
-        let content = if prompt == "› " && input.len() == 1 && text.is_empty() {
-            let tip = UI.with(|state| {
+        let tip = if chat && input.len() == 1 && text.is_empty() {
+            Some(UI.with(|state| {
                 let s = state.borrow();
-                if !s.ready {
+                if !s.header.ready {
                     "输入 /provider 添加供应商"
-                } else if s.plan {
+                } else if s.header.plan {
                     "输入任务，先生成计划"
-                } else if s.attached {
+                } else if s.header.attached {
                     "输入你想了解的图片内容"
                 } else {
-                    "输入任务   / 查看命令"
+                    "输入任务…"
                 }
-            });
-            // Keep the caret on a single-width blank, even for a CJK placeholder.
-            field.then(
-                Style::Muted,
-                &format!(" {}", fit(tip, width.saturating_sub(label.width() + 3))),
-            )
+            }))
         } else {
-            field.then(Style::Plain, text)
+            None
         };
-        let space = w.saturating_sub(2) as usize;
-        let padding = " ".repeat(space.saturating_sub(content.1.width()));
-        rows.push(content.then(Style::Focus, &format!("{padding}│")));
+        rows.push(input_field(&label, text, tip));
     }
-    rows.push(row(Style::Focus, format!("╰{border}╯")));
-    rows.push(row(Style::Muted, footer));
     draw(Panel {
+        chat,
+        menu: !choices.is_empty(),
         rows,
-        cursor: Some((2 + prefix.width() + cursor.1 as usize, height + cursor.0)),
+        cursor: Some((
+            FIELD.width() + prefix.width() + cursor.1 as usize,
+            height + cursor.0,
+        )),
+        ..Panel::default()
     })
 }
 
@@ -783,11 +989,15 @@ pub fn secret() -> Result<String> {
         let prompt = "  API Key（隐藏输入） › ";
         draw(Panel {
             rows: vec![
-                rule(),
+                rule(
+                    usize::from(terminal::size().unwrap_or((80, 24)).0.saturating_sub(3)),
+                    false,
+                ),
                 row(Style::Title, prompt),
                 row(Style::Muted, "  Enter 保存 · Ctrl+U 清空 · Esc 取消"),
             ],
             cursor: Some((prompt.width(), 1)),
+            ..Panel::default()
         })?;
         match event::read()? {
             Event::Paste(v) => value.push_str(v.trim()),
@@ -828,18 +1038,113 @@ mod tests {
             r.write(&mut bytes, width, true).unwrap();
             assert!(String::from_utf8(bytes).is_ok());
         }
-        let screen = Screen {
+        let header = Header {
             folder: "~/项目".into(),
             mode: "严格授权".into(),
             model: "qwen3".into(),
+            provider: "本地".into(),
+            ready: true,
             ..Default::default()
         };
-        let header = screen.masthead(80, true);
-        assert_eq!(header.len(), 3);
-        for (line, text) in header.iter().zip(["WorldBase", "~/项目", "qwen3"]) {
-            assert_eq!(line.1.split_once(text).unwrap().0.width(), 16);
-            assert!(line.1.width() <= 80);
+        let bar = Screen {
+            header,
+            ..Default::default()
         }
+        .masthead(80, false);
+        assert!(bar[0].1.contains("WorldBase") && bar[0].1.contains("~/项目"));
+        assert!(bar[1].1.contains("本地 / qwen3"));
+        assert!(bar.iter().all(|line| line.1.width() <= 80));
+    }
+
+    #[test]
+    fn narrow_header_preserves_authorization_and_controls_use_cell_coordinates() {
+        let mut screen = Screen {
+            header: Header {
+                folder: "~/很长的目录/中文项目".into(),
+                mode: "3 张附图  ·  桌面已接入  ·  严格授权".into(),
+                provider: "内部模型供应商".into(),
+                model: "test-model-name-with-a-very-long-suffix".into(),
+                effort: "minimal".into(),
+                ready: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for width in 30..150 {
+            let (frame, _) = screen.compose(
+                Panel {
+                    chat: true,
+                    ..Panel::default()
+                },
+                width,
+                10,
+            );
+            assert!(frame[0].1.contains("严格授权"), "{width} {:?}", frame[0]);
+            assert!(!frame[1].1.contains("F2"));
+            assert!(
+                frame[..2].iter().all(|r| r.1.width() <= width - 2),
+                "{width} {:?}",
+                &frame[..2]
+            );
+            let mut actions = vec![];
+            for (y, area, command) in &screen.controls {
+                let text = &frame[*y as usize].1;
+                let label = text
+                    .graphemes(true)
+                    .scan(0, |col, g| {
+                        let start = *col;
+                        *col += g.width();
+                        Some((start, g))
+                    })
+                    .filter_map(|(col, g)| area.contains(&col).then_some(g))
+                    .collect::<String>();
+                if *y == 0 {
+                    assert_eq!(label, "F1 快捷键");
+                    assert_eq!(*command, "/help");
+                } else {
+                    assert!(label.ends_with('▾') && !label.starts_with(' '), "{label}");
+                    actions.push(*command);
+                }
+            }
+            assert_eq!(actions, crate::commands::QUICK);
+        }
+        screen.compose(Panel::default(), 90, 9);
+        assert!(screen.controls.is_empty());
+    }
+
+    #[test]
+    fn orbit_stays_out_of_conversation_and_input_rows() {
+        use orbit::Target::{Globe, Logo};
+        let mut screen = Screen::default();
+        screen.header.ready = true;
+        let chat = || Panel {
+            chat: true,
+            ..Panel::default()
+        };
+        let (rows, _) = screen.compose(chat(), 92, 19);
+        assert_eq!(screen.orbit, Some(Globe(8, 6)));
+        assert!(rows.iter().all(|r| r.1.width() <= 92));
+        screen.compose(chat(), 50, 12);
+        assert_eq!(screen.orbit, Some(Logo));
+        let (menu, _) = screen.compose(
+            Panel {
+                menu: true,
+                ..chat()
+            },
+            92,
+            19,
+        );
+        assert_eq!(screen.orbit, Some(Globe(30, 6)));
+        assert!(menu.iter().all(|r| !r.1.contains("/plan")));
+        screen.push(Style::User, "hi");
+        let (rows, _) = screen.compose(chat(), 92, 19);
+        assert_eq!(screen.orbit, Some(Logo));
+        assert!(rows[0].1.contains("WorldBase"));
+        assert_eq!(rows[3].1.trim(), "hi");
+        screen.compose(Panel::default(), 92, 19);
+        assert_eq!(screen.orbit, None);
+        screen.compose(chat(), 15, 8);
+        assert_eq!(screen.orbit, None);
     }
 
     #[test]
@@ -867,6 +1172,7 @@ mod tests {
         let panel = || Panel {
             rows: vec![row(Style::Title, "input"), row(Style::Muted, "hint")],
             cursor: Some((4, 0)),
+            ..Panel::default()
         };
         for (w, h) in [(80, 12), (30, 9), (120, 24)] {
             s.scroll = 0;

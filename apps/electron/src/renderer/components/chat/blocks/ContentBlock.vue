@@ -37,6 +37,7 @@ const props = defineProps<{
   messageIndex: number
   blockIndex: number
   isStreamingBlock: boolean
+  pinExportBar?: boolean
   messageText: string
   annotations?: MessageAnnotation[]
 }>()
@@ -682,7 +683,12 @@ onBeforeUnmount(() => {
         </template>
       </div>
 
-      <div v-if="canExport" class="message-export-bar" data-export-ignore="true">
+      <div
+        v-if="canExport"
+        class="message-export-bar"
+        :class="{ 'is-pinned': props.pinExportBar, 'with-actions': $slots.actions }"
+        data-export-ignore="true"
+      >
         <UiButton variant="ghost" size="sm"
           class="message-export-action"
           type="button"
@@ -803,14 +809,29 @@ onBeforeUnmount(() => {
   justify-content: flex-start;
   align-items: center;
   gap: 6px;
-  margin-top: 12px;
-  opacity: 0.62;
-  transition: opacity 0.18s ease;
+  margin-top: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
 }
 
+/* Share the gap before the next block without moving text on hover. */
+.message-export-bar:not(.is-pinned, .with-actions) {
+  margin-block: 0 -10px;
+}
+
+.message-export-bar.is-pinned,
 .message-output:hover .message-export-bar,
-.message-export-bar:focus-within {
+.message-export-bar:has(:focus-visible) {
+  pointer-events: auto;
   opacity: 0.92;
+}
+
+@media (hover: none) {
+  .message-export-bar {
+    pointer-events: auto;
+    opacity: 0.75;
+  }
 }
 
 .message-export-action {

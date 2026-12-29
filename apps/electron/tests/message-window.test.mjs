@@ -45,6 +45,27 @@ function mount (t, count, extra = {}) {
   return { ...mounted, fixture }
 }
 
+test('export actions follow the last finished assistant output across messages and live blocks', t => {
+  const messages = reactive(history(4))
+  const { state, props } = mount(t, messages.length, { messages })
+  assert.deepEqual(state.latestExport, { messageIndex: 3, blockIndex: 0 })
+  messages.push(
+    { role: 'assistant', speakerKind: 'human', content: 'Peer' },
+    { role: 'user', content: 'Next question' },
+    { role: 'assistant', content: '', blocks: [{ id: 'draft', kind: 'content', content: 'Working' }] }
+  )
+  props.isLoading = true
+  assert.deepEqual(state.latestExport, { messageIndex: 3, blockIndex: 0 })
+  const blocks = messages.at(-1).blocks
+  blocks.push({ id: 'result', kind: 'content', content: 'Answer' })
+  assert.deepEqual(state.latestExport, { messageIndex: 6, blockIndex: 0 })
+  props.isLoading = false
+  assert.deepEqual(state.latestExport, { messageIndex: 6, blockIndex: 1 })
+  blocks.push({ id: 'gap', kind: 'content', content: '\n\u200b' }, { id: 'error', kind: 'error', message: 'Failed' })
+  messages.push({ role: 'assistant', content: '', blocks: [{ id: 'error-only', kind: 'error', message: 'Failed' }] })
+  assert.deepEqual(state.latestExport, { messageIndex: 6, blockIndex: 1 })
+})
+
 test('long histories keep bounded message components when seeking, selecting, editing and returning to the tail', async t => {
   const { state, fixture, props } = mount(t, 5000)
   const rows = () => state.mountedHistory.rows
@@ -59,6 +80,7 @@ test('long histories keep bounded message components when seeking, selecting, ed
   assert.ok(middle.length < 50)
   assert.ok(middle[0].space > 0)
   assert.ok(state.mountedHistory.after > 0)
+  assert.equal(state.latestExport.messageIndex, 4999)
   state.messagesContainer.scrollTop += 10
   state.handleScroll()
   assert.equal(rows(), middle, 'small scroll events leave the mounted range untouched')

@@ -10,13 +10,13 @@ const AUTO_EXPAND_PRIORITY: AttentionPanelId[] = ['auth', 'sudo', 'ask']
  * One detail at a time for the shared approval, password, question and
  * progress controls. A new actionable request takes priority over progress.
  *
- * `pending` lists the panel ids currently mounted, `signature` must change
- * whenever that set or any request id inside it changes; a signature change
- * clears the user's pick so the next actionable request surfaces again.
+ * `pending` lists mounted controls. Only actionable requests change the
+ * signature. A model review must leave an open answer or progress view alone.
  */
 export function createAttentionAccordion (
   pending: () => AttentionPanelId[],
-  signature: Ref<string> | (() => string)
+  signature: Ref<string> | (() => string),
+  reviewId: () => string | undefined = () => undefined
 ) {
   /** null = follow the priority default; 'none' = user collapsed everything;
    * otherwise the panel the user picked on the strip. */
@@ -25,6 +25,10 @@ export function createAttentionAccordion (
   watch(signature, () => {
     userPick.value = null
   })
+  watch(reviewId, () => {
+    // Opening one review is not a request to open the next one.
+    if (userPick.value === 'auth') userPick.value = null
+  })
 
   const expandedPanel = computed<AttentionPanelId | null>(() => {
     const ids = pending()
@@ -32,6 +36,7 @@ export function createAttentionAccordion (
     if (pick === 'none') return null
     if (pick && ids.includes(pick)) return pick
     for (const id of AUTO_EXPAND_PRIORITY) {
+      if (id === 'auth' && reviewId()) continue
       if (ids.includes(id)) return id
     }
     return null

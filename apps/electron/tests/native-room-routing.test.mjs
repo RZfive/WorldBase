@@ -497,6 +497,7 @@ test('workspace approval only accepts the owning renderer and clears its listene
   })
   const events = []
   const sender = Object.assign(new EventEmitter(), {
+    mainFrame: {},
     isDestroyed: () => false,
     send: (channel, payload) => events.push({ channel, payload })
   })
@@ -511,7 +512,9 @@ test('workspace approval only accepts the owning renderer and clears its listene
   assert.equal(events.length, 1)
   sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
   assert.equal(events.length, 1)
-  ipcMain.emit('auth:response', { sender }, { requestId: request.requestId, approved: true })
+  ipcMain.emit('auth:response', { sender, senderFrame: {} }, { requestId: request.requestId, approved: false })
+  assert.equal(events.length, 1)
+  ipcMain.emit('auth:response', { sender, senderFrame: sender.mainFrame }, { requestId: request.requestId, approved: true })
   assert.equal(await approval, true)
   assert.equal(ipcMain.listenerCount('auth:response'), 0)
 

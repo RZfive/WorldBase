@@ -31,7 +31,7 @@ use serde_json::Value;
 use std::{
     borrow::Cow,
     collections::BTreeSet,
-    fs,
+    io::Read,
     path::{Component, Path, PathBuf},
 };
 
@@ -181,27 +181,66 @@ fn is_long_running_script_body(body: &str) -> bool {
     }) {
         return true;
     }
-    tokens.iter().any(|token| *token == "vite")
-        && !tokens.iter().any(|token| *token == "build")
+    tokens.iter().any(|token| *token == "vite") && !tokens.iter().any(|token| *token == "build")
 }
 
 fn has_declared_dependencies(package: &Value) -> bool {
-    ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
-        .iter()
-        .any(|key| {
-            package
-                .get(*key)
-                .and_then(Value::as_object)
-                .is_some_and(|dependencies| !dependencies.is_empty())
-        })
+    [
+        "dependencies",
+        "devDependencies",
+        "peerDependencies",
+        "optionalDependencies",
+    ]
+    .iter()
+    .any(|key| {
+        package
+            .get(*key)
+            .and_then(Value::as_object)
+            .is_some_and(|dependencies| !dependencies.is_empty())
+    })
+}
+
+/// Source and manifest reads happen in the host before a sandboxed process
+/// starts. Keep the validated handle through the bounded read.
+pub fn read_workspace_text(root: &Path, path: &Path) -> Result<String> {
+    use worldbase_exec::sandbox;
+    const MAX_BYTES: u64 = 10 * 1024 * 1024;
+    anyhow::ensure!(
+        !sandbox::sensitive_path(path) && root.symlink_metadata()?.is_dir(),
+        "protected path or invalid workspace"
+    );
+    let root = sandbox::validate_root(root)?;
+    let target = path.canonicalize()?;
+    anyhow::ensure!(target.starts_with(root), "file escapes workspace");
+    let file = sandbox::open_authorized_file(&target)?;
+    anyhow::ensure!(file.metadata()?.len() <= MAX_BYTES, "file exceeds 10 MiB");
+    let mut text = String::new();
+    file.take(MAX_BYTES + 1).read_to_string(&mut text)?;
+    anyhow::ensure!(text.len() as u64 <= MAX_BYTES, "file exceeds 10 MiB");
+    Ok(text)
+}
+
+/// Verification and dependency planning must agree on which manifest can
+/// be read. Only an absent manifest allows fallback to another detector.
+pub fn read_package_json(root: &Path) -> Result<Option<Value>> {
+    let path = root.join("package.json");
+    match path.symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+        Ok(_) => {}
+    }
+    let text =
+        read_workspace_text(root, &path).with_context(|| format!("read {}", path.display()))?;
+    let value = serde_json::from_str(&text)
+        .with_context(|| format!("invalid package.json at {}", path.display()))?;
+    Ok(Some(value))
 }
 
 /// Plan verification commands for a project without executing anything.
 ///
 /// Explicit project commands take priority over standalone test suites.
 pub fn detect_profile(root: &Path) -> Result<VerificationProfile> {
-    let package_json_path = root.join("package.json");
-    if !package_json_path.is_file() {
+    let Some(package) = read_package_json(root)? else {
         for detector in [rust::detect, go::detect, python::detect, java::detect] {
             if let Some(profile) = detector(root)? {
                 return Ok(profile);
@@ -219,18 +258,13 @@ pub fn detect_profile(root: &Path) -> Result<VerificationProfile> {
                 "No supported project manifest was found; no verification commands were planned."
                     .to_string(),
         });
-    }
-
-    let package_json = fs::read_to_string(&package_json_path)
-        .with_context(|| format!("read {}", package_json_path.display()))?;
-    let package: Value = serde_json::from_str(&package_json)
-        .with_context(|| format!("parse {}", package_json_path.display()))?;
+    };
     let scripts = package.get("scripts").and_then(Value::as_object);
     if package.is_object()
         && (package.get("scripts").is_none() || scripts.is_some_and(|v| v.is_empty()))
         && package.get("workspaces").is_none()
         && !has_declared_dependencies(&package)
-        && !package_json_path.is_symlink()
+        && !root.join("package.json").is_symlink()
     {
         if let Some(profile) = node_test::detect(root) {
             return Ok(profile);
@@ -694,5 +728,50 @@ fn package_manager_name(package_manager: PackageManager) -> &'static str {
         PackageManager::Npm => "npm",
         PackageManager::Yarn => "yarn",
         PackageManager::Bun => "bun",
+    }
+}
+
+#[cfg(test)]
+mod workspace_input_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn missing_manifest_allows_detection_but_invalid_inputs_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(read_package_json(root).unwrap().is_none());
+        let manifest = root.join("package.json");
+        fs::create_dir(&manifest).unwrap();
+        assert!(detect_profile(root).is_err());
+        fs::remove_dir(&manifest).unwrap();
+        fs::File::create(&manifest)
+            .unwrap()
+            .set_len(10 * 1024 * 1024 + 1)
+            .unwrap();
+        assert!(read_workspace_text(root, &manifest)
+            .unwrap_err()
+            .to_string()
+            .contains("10 MiB"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_links_cannot_read_external_or_protected_files() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let manifest = root.join("package.json");
+        let external = dir.path().join("other.json");
+        let protected = root.join(".env");
+        for target in [&external, &protected] {
+            fs::write(target, r#"{"scripts":{"test":"node --test"}}"#).unwrap();
+            symlink(target, &manifest).unwrap();
+            assert!(detect_profile(&root).is_err());
+            fs::remove_file(&manifest).unwrap();
+        }
+        fs::hard_link(external, &manifest).unwrap();
+        assert!(detect_profile(&root).is_err());
     }
 }

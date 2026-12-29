@@ -3,7 +3,7 @@ import { DEFAULT_AI_EXECUTION_PREFERENCES } from '../../../shared/ai-execution-p
 import UiCheckbox from '../ui/checkbox/Checkbox.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import VirtualJsonTree from './VirtualJsonTree.vue'
 import { loadAIExecutionPreferences, persistAIExecutionPreferences } from '../../utils/ai-execution-preferences'
@@ -117,10 +117,15 @@ async function deleteConversationLog () {
   }
 }
 
+// Saving the logging toggle writes the whole execution preference object.
+// Keep the other fields fresh when an agent changes them in the background.
+let stopAppPreferencesWatcher: (() => void) | undefined
 onMounted(async () => {
+  stopAppPreferencesWatcher = window.electronAPI?.onAppPreferencesChanged?.(loadPreferences)
   await loadPreferences()
   await loadConversations()
 })
+onUnmounted(() => stopAppPreferencesWatcher?.())
 </script>
 
 <template>

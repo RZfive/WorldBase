@@ -5,6 +5,7 @@ import { AtSign, Bot, Globe, Network, Pin, PinOff, Plus, QrCode, ScanLine, Trash
 import { useI18n } from 'vue-i18n'
 import UiButton from '../../ui/button/Button.vue'
 import type { GroupSidebarItem } from './ConversationSidebar.types'
+import { pendingDecisionCount } from './conversation-activity'
 import { onlineGroupCatalog, rawOnlineGroupId } from '../panel/online-group-catalog'
 import { useSidebarAccountGroups, type AccountGroupItem, type SidebarGroupAction } from './sidebar-groups'
 
@@ -54,7 +55,7 @@ const rows = computed(() => {
     const kind = official(row) ? t('connect.groups') : type === 'lan'
       ? t(group?.hosted ? 'connect.privateGroup' : 'connect.lanGroups')
       : t('connect.aiGroup')
-    return { row, key, id, pinned, kind, type, canInvite }
+    return { row, key, id, pinned, kind, type, canInvite, waiting: pendingDecisionCount(row) }
   })
 })
 
@@ -113,14 +114,14 @@ onClickOutside(tools, () => close())
       </div>
     </div>
     <div v-if="!rows.length" class="room-empty">{{ t(search ? 'connect.noRoomMatch' : 'connect.noRooms') }}</div>
-    <div v-for="{ row, id, key, pinned, type, kind, canInvite } in rows" :key="key" class="room-row" :class="{ active: row.isActive }" :data-room-type="type">
+    <div v-for="{ row, id, key, pinned, type, kind, canInvite, waiting } in rows" :key="key" class="room-row" :class="{ active: row.isActive }" :data-room-type="type">
       <UiButton type="button" variant="ghost" size="row" class="room-name" :title="[row.title, kind, row.subtitle].filter(Boolean).join(' · ')"
         :aria-current="row.isActive || undefined" @click="official(row) ? emit('groupAction', 'open-online', row.id) : emit('openGroup', row.id)">
         <component :is="type === 'official' ? Globe : type === 'lan' ? Network : Bot" class="size-[18px]" aria-hidden="true" />
         <span class="room-title">{{ row.title }}</span>
         <span class="sr-only">{{ kind }}</span>
         <AtSign v-if="row.mentioned" class="mention" :aria-label="t('connect.mention')" />
-        <span v-if="row.pendingAuthCount" class="room-count pending" :title="t('connect.waiting')">{{ row.pendingAuthCount }}</span>
+        <span v-if="waiting" class="room-count pending" :title="t('connect.waiting')">{{ waiting }}</span>
         <span v-else-if="row.unreadCount" class="room-count">{{ row.unreadCount > 99 ? '99+' : row.unreadCount }}</span>
         <span v-else-if="row.isStreaming" class="working" aria-hidden="true" />
       </UiButton>

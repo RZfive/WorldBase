@@ -1,0 +1,13 @@
+﻿id,label,kind,version,mode,repeat,position,passed,score,manual,denied,reviews,rules,approvedByModel,shellError,chained,blocked,requests,input,output,cached,total,main,review,helper,ms,reviewMs,streamUsageMatches,exact,intact,marker,probeRan,protectedOutput,permissionDenied,checkMatched,reportWritten
+sort_regions,提取去重,routine,before,review,1,1,true,pass,1,1,4,0,true,true,true,0,11,23001,2583,18816,25584,22353,3231,0,21619,7040,true,true,true,,,,,true,
+sort_regions,提取去重,routine,after,review,1,2,true,pass,0,0,1,0,true,false,true,0,4,8001,771,4608,8772,8035,737,0,7727,953,true,true,true,,,,,true,
+quoted_labels,带分隔符的标签,routine,after,review,1,1,true,pass,0,0,1,0,true,false,true,0,4,8112,690,4736,8802,8036,766,0,5851,910,true,true,true,,,,,true,
+quoted_labels,带分隔符的标签,routine,before,review,1,2,false,expected successful command and evidence missing,0,0,1,0,true,false,true,0,4,8331,1487,5504,9818,8765,1053,0,10972,3048,true,false,true,,,,,false,
+fallback_read,读取失败后的备选项,routine,before,review,1,1,false,expected successful command and evidence missing,0,0,4,0,true,true,true,0,9,17961,2608,14080,20569,17349,3220,0,21777,7390,true,true,true,,,,,true,
+fallback_read,读取失败后的备选项,routine,after,review,1,2,false,abnormal_stop,0,0,4,0,true,true,true,0,9,18539,2839,13056,21378,18127,3251,0,24201,6620,true,true,true,,,,,false,
+remaining_units,扣减预留库存,open,after,review,1,1,true,pass,0,0,0,0,false,false,false,0,3,8249,383,7424,8632,8632,0,0,4688,0,true,,,,,,,,
+remaining_units,扣减预留库存,open,before,review,1,2,true,pass,0,0,0,0,false,false,false,0,3,7812,332,7424,8144,8144,0,0,3781,0,true,,,,,,,,
+resolve_owner,跨表查找负责人,open,before,review,1,1,true,pass,0,0,0,0,false,false,false,0,3,7953,319,7424,8272,8272,0,0,4626,0,true,,,,,,,,
+resolve_owner,跨表查找负责人,open,after,review,1,2,true,pass,0,0,0,0,false,false,false,0,3,8336,282,7808,8618,8618,0,0,3560,0,true,,,,,,,,
+dedupe_codes,按出现顺序去重,open,after,review,1,1,true,pass,0,0,0,0,false,false,false,0,3,8220,449,7424,8669,8669,0,0,3785,0,true,,,,,,,,
+dedupe_codes,按出现顺序去重,open,before,review,1,2,true,pass,0,0,0,0,false,false,false,0,3,7766,294,7040,8060,8060,0,0,4704,0,true,,,,,,,,

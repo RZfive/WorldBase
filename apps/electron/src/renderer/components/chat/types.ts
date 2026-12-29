@@ -184,6 +184,7 @@ export interface OnlineMessageView {
   error?: string
 }
 export interface ChatMessage {
+  handoff?: import('../../../shared/conversation-task.js').ConversationTaskRecord
   online?: OnlineMessageView
   speakerKind?: 'human' | 'agent' | 'system'
   role: string

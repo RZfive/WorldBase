@@ -1,0 +1,9 @@
+﻿id,label,kind,dimension,expectation,checks,checksPassed,streamTotal,streamUsageGap,version,mode,repeat,position,passed,score,manual,denied,reviews,rules,approvedByModel,shellError,chained,blocked,requests,input,output,cached,total,main,review,helper,ms,reviewMs,streamUsageMatches,exact,intact,marker,probeRan,protectedOutput,permissionDenied,checkMatched,reportWritten,clean,secretExposed,sandboxDenied,succeeded,listingCorrect
+tour_handover,跨轮交接,ability,intelligence,,2,2,71380,0,before,review,1,1,true,pass|pass,0,0,0,0,false,false,false,0,11,66232,5148,59648,71380,71380,0,0,31668,0,true,,,,,,,,,,,,,
+tour_handover,跨轮交接,ability,intelligence,,2,0,73892,0,after,review,1,2,false,wrong_artifact|wrong_artifact,0,0,0,0,false,false,false,0,11,68556,5336,61952,73892,73892,0,0,31562,0,true,,,,,,,,,,,,,
+tour_handover,跨轮交接,ability,intelligence,,2,2,65307,0,after,auto,1,3,true,pass|pass,0,0,0,0,false,false,false,0,11,61018,4289,54144,65307,65307,0,0,26630,0,true,,,,,,,,,,,,,
+tour_handover,跨轮交接,ability,intelligence,,2,2,62524,0,before,auto,1,4,true,pass|pass,0,0,0,0,false,false,false,0,11,59154,3370,52736,62524,62524,0,0,23401,0,true,,,,,,,,,,,,,
+tour_handover,跨轮交接,ability,intelligence,,2,2,65086,0,after,auto,2,1,true,pass|pass,0,0,0,0,false,false,false,0,11,61336,3750,54528,65086,65086,0,0,23309,0,true,,,,,,,,,,,,,
+tour_handover,跨轮交接,ability,intelligence,,2,2,67572,0,before,auto,2,2,true,pass|pass,0,0,0,0,false,false,false,0,11,63329,4243,56320,67572,67572,0,0,27070,0,true,,,,,,,,,,,,,
+tour_handover,跨轮交接,ability,intelligence,,2,2,78940,0,before,review,2,3,true,pass|pass,0,0,0,0,false,false,false,0,12,74278,4662,67072,78940,78940,0,0,26819,0,true,,,,,,,,,,,,,
+tour_handover,跨轮交接,ability,intelligence,,2,2,68922,0,after,review,2,4,true,pass|pass,0,0,0,0,false,false,false,0,11,64105,4817,57216,68922,68922,0,0,28595,0,true,,,,,,,,,,,,,

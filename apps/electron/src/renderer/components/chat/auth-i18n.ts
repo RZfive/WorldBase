@@ -1,4 +1,5 @@
 import type { ComposerTranslation } from 'vue-i18n'
+import type { AuthRequestPayload } from '../../../shared/agent-workspace-types.js'
 
 const REASON_KEY_BY_TEXT: Record<string, string> = {
   '包管理器写操作': 'mainDialog.permissionReasonPackageManagerWrite',
@@ -37,6 +38,65 @@ const REASON_KEY_BY_TEXT: Record<string, string> = {
 
 function authorizationTool (title: string): string | undefined {
   return title.match(/^工具 (.+) 需要授权$/)?.[1] || title.match(/^Tool (.+) requires authorization$/)?.[1]
+}
+
+// Use the host's operation title or explicit purpose only. A command, filename
+// or task description can mention another tool without receiving its scope.
+export function approvalScopeHint (
+  request: Pick<AuthRequestPayload, 'title' | 'purpose' | 'windowsElevation'>,
+  t: ComposerTranslation
+): string {
+  if (request.windowsElevation || request.purpose === 'team_package') return ''
+  if (request.purpose === 'room_workspace') return t('chatUi.authScope.workspace')
+  const tool = authorizationTool(request.title)
+  switch (tool) {
+    case 'run_shell_command':
+    case 'run_workspace_command':
+    case 'run_project_command':
+    case 'local_run_command':
+    case 'execute_command':
+    case 'start_async_task':
+      return t('chatUi.authScope.command')
+    case 'coding_verify':
+      return t('chatUi.authScope.verify')
+    case 'coding_fix_dependencies':
+    case 'install_dependencies':
+      return t('chatUi.authScope.install')
+    case 'create_project':
+    case 'finalize_project':
+    case 'rebuild_project':
+    case 'start_project_server':
+    case 'restart_project_server':
+    case 'project_dev_start':
+    case 'project_dev_restart':
+      return t('chatUi.authScope.project')
+    case 'run_local_agent':
+      return t('chatUi.authScope.externalCli')
+    case 'write_active_terminal':
+      return t('chatUi.authScope.terminal')
+    default:
+      return tool === 'mcp_call' || tool?.startsWith('mcp__') ? t('chatUi.authScope.mcp') : ''
+  }
+}
+
+// The approval response contains only a boolean. Never attribute a denial to
+// the user or to a reviewer unless the host provided that specific reason.
+export function approvalFailureHint (message: string, t: ComposerTranslation, toolName?: string): string {
+  const denied = message.match(/^(?:权限被拒绝：|permission denied: )([a-z][a-z0-9_]+)$/i)
+  if (denied && denied[1] === toolName) return t('chatUi.authFailure.unapproved', { tool: toolName })
+  switch (message) {
+    case 'working directory escapes sandbox':
+      return t('chatUi.authFailure.outside')
+    case 'a specific non-sensitive workspace is required':
+    case 'sandbox root includes the host home or application settings':
+    case 'Select a dedicated folder for this task.':
+      return t('chatUi.authFailure.protected')
+    case 'subprocess isolation unavailable on this device':
+    case 'The sandbox launcher is unavailable.':
+      return t('chatUi.authFailure.unavailable')
+    default:
+      return message
+  }
 }
 
 function isDesktopTool (tool?: string): boolean {

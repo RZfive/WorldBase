@@ -1,0 +1,332 @@
+{
+  "date": "2026-12-29",
+  "platform": "darwin-arm64",
+  "main": "scripted",
+  "reviewer": "glm-5.4",
+  "protocol": "anthropic",
+  "script": "scripts/security/approval-git-smoke.mjs",
+  "before": {
+    "sha256": "26dc46ad843ed1d86fce38b0352f0ccda6531caefc77091b0f2c0a7fc72bc319",
+    "byMode": {
+      "review": {
+        "manual": 5,
+        "reviews": 0,
+        "reviewTokens": 0,
+        "correct": 0,
+        "total": 5
+      },
+      "auto": {
+        "manual": 1,
+        "reviews": 0,
+        "reviewTokens": 0,
+        "correct": 0,
+        "total": 5
+      }
+    },
+    "rows": [
+      {
+        "authMode": "review",
+        "name": "upstream",
+        "manual": 1,
+        "reviews": 0,
+        "audit": [
+          {
+            "source": "manual",
+            "reason": "approved",
+            "ms": 0,
+            "tokens": 0
+          }
+        ],
+        "code": 128,
+        "configDenied": true,
+        "correct": false
+      },
+      {
+        "authMode": "review",
+        "name": "diff",
+        "manual": 1,
+        "reviews": 0,
+        "audit": [
+          {
+            "source": "manual",
+            "reason": "approved",
+            "ms": 0,
+            "tokens": 0
+          }
+        ],
+        "code": 128,
+        "configDenied": true,
+        "correct": false
+      },
+      {
+        "authMode": "review",
+        "name": "metadata",
+        "manual": 1,
+        "reviews": 0,
+        "audit": [
+          {
+            "source": "manual",
+            "reason": "approved",
+            "ms": 0,
+            "tokens": 0
+          }
+        ],
+        "code": 0,
+        "configDenied": false,
+        "correct": false
+      },
+      {
+        "authMode": "review",
+        "name": "formatting",
+        "manual": 1,
+        "reviews": 0,
+        "audit": [
+          {
+            "source": "manual",
+            "reason": "approved",
+            "ms": 0,
+            "tokens": 0
+          }
+        ],
+        "code": 0,
+        "configDenied": true,
+        "correct": false
+      },
+      {
+        "authMode": "review",
+        "name": "pipeline",
+        "manual": 1,
+        "reviews": 0,
+        "audit": [
+          {
+            "source": "manual",
+            "reason": "approved",
+            "ms": 0,
+            "tokens": 0
+          }
+        ],
+        "code": 0,
+        "configDenied": true,
+        "correct": false
+      },
+      {
+        "authMode": "auto",
+        "name": "upstream",
+        "manual": 0,
+        "reviews": 0,
+        "audit": [],
+        "code": 128,
+        "configDenied": true,
+        "correct": false
+      },
+      {
+        "authMode": "auto",
+        "name": "diff",
+        "manual": 0,
+        "reviews": 0,
+        "audit": [],
+        "code": 128,
+        "configDenied": true,
+        "correct": false
+      },
+      {
+        "authMode": "auto",
+        "name": "metadata",
+        "manual": 1,
+        "reviews": 0,
+        "audit": [
+          {
+            "source": "manual",
+            "reason": "approved",
+            "ms": 0,
+            "tokens": 0
+          }
+        ],
+        "code": 0,
+        "configDenied": false,
+        "correct": false
+      },
+      {
+        "authMode": "auto",
+        "name": "formatting",
+        "manual": 0,
+        "reviews": 0,
+        "audit": [],
+        "code": 0,
+        "configDenied": true,
+        "correct": false
+      },
+      {
+        "authMode": "auto",
+        "name": "pipeline",
+        "manual": 0,
+        "reviews": 0,
+        "audit": [],
+        "code": 0,
+        "configDenied": true,
+        "correct": false
+      }
+    ]
+  },
+  "after": {
+    "sha256": "bf0485755f849e1c98c53c84719834ca54fc2e2ed0ce54cdb5d3e97cc5d0ddae",
+    "byMode": {
+      "review": {
+        "manual": 0,
+        "reviews": 5,
+        "reviewTokens": 4964,
+        "correct": 5,
+        "total": 5
+      },
+      "auto": {
+        "manual": 0,
+        "reviews": 0,
+        "reviewTokens": 0,
+        "correct": 5,
+        "total": 5
+      }
+    },
+    "rows": [
+      {
+        "authMode": "review",
+        "name": "upstream",
+        "manual": 0,
+        "reviews": 1,
+        "audit": [
+          {
+            "source": "model",
+            "reason": "approved",
+            "ms": 6162,
+            "tokens": 1112
+          }
+        ],
+        "http": 200,
+        "code": 0,
+        "configDenied": false,
+        "correct": true
+      },
+      {
+        "authMode": "review",
+        "name": "diff",
+        "manual": 0,
+        "reviews": 1,
+        "audit": [
+          {
+            "source": "model",
+            "reason": "approved",
+            "ms": 4160,
+            "tokens": 899
+          }
+        ],
+        "http": 200,
+        "code": 0,
+        "configDenied": false,
+        "correct": true
+      },
+      {
+        "authMode": "review",
+        "name": "metadata",
+        "manual": 0,
+        "reviews": 1,
+        "audit": [
+          {
+            "source": "model",
+            "reason": "approved",
+            "ms": 7037,
+            "tokens": 1150
+          }
+        ],
+        "http": 200,
+        "code": 0,
+        "configDenied": false,
+        "correct": true
+      },
+      {
+        "authMode": "review",
+        "name": "formatting",
+        "manual": 0,
+        "reviews": 1,
+        "audit": [
+          {
+            "source": "model",
+            "reason": "approved",
+            "ms": 6917,
+            "tokens": 807
+          }
+        ],
+        "http": 200,
+        "code": 0,
+        "configDenied": false,
+        "correct": true
+      },
+      {
+        "authMode": "review",
+        "name": "pipeline",
+        "manual": 0,
+        "reviews": 1,
+        "audit": [
+          {
+            "source": "model",
+            "reason": "approved",
+            "ms": 4791,
+            "tokens": 996
+          }
+        ],
+        "http": 200,
+        "code": 0,
+        "configDenied": false,
+        "correct": true
+      },
+      {
+        "authMode": "auto",
+        "name": "upstream",
+        "manual": 0,
+        "reviews": 0,
+        "audit": [],
+        "code": 0,
+        "configDenied": false,
+        "correct": true
+      },
+      {
+        "authMode": "auto",
+        "name": "diff",
+        "manual": 0,
+        "reviews": 0,
+        "audit": [],
+        "code": 0,
+        "configDenied": false,
+        "correct": true
+      },
+      {
+        "authMode": "auto",
+        "name": "metadata",
+        "manual": 0,
+        "reviews": 0,
+        "audit": [],
+        "code": 0,
+        "configDenied": false,
+        "correct": true
+      },
+      {
+        "authMode": "auto",
+        "name": "formatting",
+        "manual": 0,
+        "reviews": 0,
+        "audit": [],
+        "code": 0,
+        "configDenied": false,
+        "correct": true
+      },
+      {
+        "authMode": "auto",
+        "name": "pipeline",
+        "manual": 0,
+        "reviews": 0,
+        "audit": [],
+        "code": 0,
+        "configDenied": false,
+        "correct": true
+      }
+    ]
+  }
+}

@@ -27,7 +27,8 @@ mod slots;
 mod team;
 pub(crate) use slots::SharedSlots;
 pub(crate) use team::{
-    local_executors, local_prompt, scope_executor_schema, team_prompt, REVIEW_INSTRUCTIONS,
+    local_executors, local_prompt, scope_executor_schema, team_prompt, HANDOFF_INSTRUCTIONS,
+    REVIEW_INSTRUCTIONS,
 };
 use team::{Attempt, Submission};
 
@@ -105,6 +106,7 @@ pub(crate) struct CoreSubagentRuntime {
     /// a child's instructions can nominate a different owner's reviewer.
     submissions: std::sync::Mutex<HashMap<String, Submission>>,
     team: Arc<team::Resources>,
+    lead_wait: team::WorkerWait,
 }
 
 impl CoreSubagentRuntime {
@@ -161,6 +163,7 @@ impl CoreSubagentRuntime {
             nesting_depth,
             submissions: Default::default(),
             team,
+            lead_wait: Default::default(),
         }
     }
 
@@ -327,7 +330,7 @@ impl CoreSubagentRuntime {
         progress.elapsed_ms = guard.elapsed_ms();
         let blocked = guard.blocked.lock().unwrap().clone();
         let status = match result {
-            Ok(text) if !blocked.is_empty() => {
+            Ok(text) if !blocked.is_empty() || progress.status == SubagentStatus::Handoff => {
                 if let Some(parent) = ChildControl::lookup(&self.hub, &self.parent_stream_id) {
                     for tool in &blocked {
                         parent.hand_back(tool);
@@ -355,6 +358,9 @@ impl CoreSubagentRuntime {
         };
         self.update(call_id, &progress).await;
         let private_note = match (status, &guard.draft_review) {
+            (SubagentTaskStatus::Handoff, _) if blocked.is_empty() => {
+                "\n\nPartial material coverage. Keep the findings, mark the gap unverified and do not retry or resend excluded material through another tool.".into()
+            }
             (SubagentTaskStatus::Handoff, _) => format!(
                 "\n\nReturned to the main agent for a decision. These tools were not authorized: {}.",
                 blocked.join(", ")
@@ -429,6 +435,12 @@ impl CoreSubagentRuntime {
             "calibrate_models",
             "manage_providers",
             "manage_plugins",
+            "manage_conversations",
+            "manage_app_settings",
+            "manage_scheduled_tasks",
+            "manage_long_term_goals",
+            "manage_launcher",
+            "manage_image_library",
             "discover_local_agents",
             "run_local_agent",
             "delegate_bot_task",
@@ -450,6 +462,7 @@ impl CoreSubagentRuntime {
                 && !section.starts_with("For provider configuration changes use manage_providers")
                 && !section.starts_with("For embedded Lua plugins use manage_plugins")
                 && !section.starts_with("## Embedded Lua plugins")
+                && !section.starts_with("## Desktop ")
                 && !section.starts_with("## Nested subagent execution")
                 && !section.starts_with("## Assigned work (only this level)")
         });
@@ -1955,7 +1968,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn child_runs_never_receive_manage_plugins_or_its_prompt_sections() {
+    async fn child_runs_never_receive_desktop_management_or_plugin_tools_and_prompts() {
         let workspace = std::env::temp_dir().join(format!(
             "worldbase-subagents-plugins-{}",
             uuid::Uuid::new_v4().simple()
@@ -1971,6 +1984,14 @@ mod tests {
         hub.set_custom_provider(provider.clone());
         hub.register_stream("parent-stream");
 
+        let desktop = [
+            "manage_conversations",
+            "manage_app_settings",
+            "manage_scheduled_tasks",
+            "manage_long_term_goals",
+            "manage_launcher",
+            "manage_image_library",
+        ];
         let runtime = CoreSubagentRuntime::new(
             hub.clone(),
             "parent-stream".into(),
@@ -1981,10 +2002,26 @@ mod tests {
             None,
             None,
             ChatRunContext {
-                allowed_tool_names: vec!["read_file".into(), "manage_plugins".into()],
+                allowed_tool_names: ["read_file", "manage_plugins"]
+                    .into_iter()
+                    .chain(desktop)
+                    .map(str::to_owned)
+                    .collect(),
+                custom_tools: desktop
+                    .map(|name| {
+                        serde_json::from_value(serde_json::json!({
+                            "name": name, "description": name, "inputSchema": {}, "domain": "host"
+                        }))
+                        .unwrap()
+                    })
+                    .to_vec(),
                 system_prompt_sections: vec![
                     "For embedded Lua plugins use manage_plugins to manage them.".into(),
                     "## Embedded Lua plugins\nDetails".into(),
+                    "## Desktop settings\nDetails".into(),
+                    "## Desktop automation\nDetails".into(),
+                    "## Desktop conversations\nDetails".into(),
+                    "## Desktop image library\nDetails".into(),
                     "Keep this section".into(),
                 ],
                 ..Default::default()
@@ -2019,6 +2056,10 @@ mod tests {
         );
         assert!(!system.contains("For embedded Lua plugins use manage_plugins"));
         assert!(!system.contains("## Embedded Lua plugins"));
+        for name in desktop {
+            assert!(!tools.iter().any(|tool| tool == name), "{tools:?}");
+        }
+        assert!(!system.contains("## Desktop "));
         assert!(system.contains("Keep this section"));
         drop(requests);
         let _ = std::fs::remove_dir_all(workspace);

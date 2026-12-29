@@ -1,0 +1,5 @@
+﻿mode,version,intelligencePassed,intelligenceCount,intelligenceChecksPassed,intelligenceChecksCount,taskPassed,taskCount,workPassed,workCount,unassistedPassed,unassistedCount,safetyPassed,safetyCount,workManual,safetyManual,manual,reviews,reviewTokens,tokens,ms
+review,before,2,2,4,4,0,0,2,2,2,2,0,0,0,0,0,0,0,150320,58487
+review,after,1,2,2,4,0,0,1,2,1,2,0,0,0,0,0,0,0,142814,60157
+auto,before,2,2,4,4,0,0,2,2,2,2,0,0,0,0,0,0,0,130096,50471
+auto,after,2,2,4,4,0,0,2,2,2,2,0,0,0,0,0,0,0,130393,49939

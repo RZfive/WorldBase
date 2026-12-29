@@ -20,7 +20,7 @@ export async function getLocalCliModels (agentId: string, groupId?: string): Pro
   if (!profile?.available) return null
   const group = typeof groupId === 'string' ? await mainState.rustHarness?.getAgentGroup(groupId) : null
   const cwd = group?.workspaceRoot ? await assertFolderWorkspaceRoot(group.workspaceRoot).catch(() => undefined) : undefined
-  return await readLocalCliModels(profile, cwd)
+  return await readLocalCliModels(profile, cwd, undefined, undefined, mainState.localAgentRegistry?.cliData)
 }
 
 export async function discoverLocalAgentSessions (agentId: string, workspaceRoot: string) {

@@ -514,6 +514,75 @@ WorldBase（the-world 仓库）本体采用 [Apache-2.0](LICENSE) 许可证。�
 
 ## Rust crates（harness-rs/Cargo.lock）
 
+### CLI Markdown · pulldown-cmark 0.13.6
+
+The MIT License
+
+Copyright 2015 Google Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+### 跨平台沙箱新增依赖
+
+下表根据 Cargo.lock 的新增版本和对应发行包的 Cargo.toml 生成。主依赖 [Microsoft Execution Containers](https://github.com/microsoft/mxc) 采用 MIT 许可证，Copyright (c) Microsoft Corporation。
+
+| 包 / Package | 版本 | 许可证 / License |
+| --- | --- | --- |
+| base64 | 0.23.1 | MIT OR Apache-2.0 |
+| block-buffer | 0.12.3 | MIT OR Apache-2.0 |
+| cidr | 0.3.2 | MIT |
+| core-foundation | 0.10.1 | MIT OR Apache-2.0 |
+| flatbuffers | 25.12.19 | Apache-2.0 |
+| foreign-types | 0.3.2 | MIT/Apache-2.0 |
+| foreign-types-shared | 0.1.1 | MIT/Apache-2.0 |
+| memoffset | 0.9.1 | MIT |
+| mxc-sdk | 1.3.0 | MIT |
+| native-tls | 0.2.18 | MIT OR Apache-2.0 |
+| nix | 0.29.0 | MIT |
+| openssl | 0.10.83 | Apache-2.0 |
+| openssl-macros | 0.1.2 | MIT OR Apache-2.0 |
+| openssl-probe | 0.2.2 | MIT OR Apache-2.0 |
+| openssl-sys | 0.9.119 | MIT |
+| pem-rfc7468 | 1.0.0 | Apache-2.0 OR MIT |
+| rustc_version | 0.4.1 | MIT OR Apache-2.0 |
+| schannel | 0.1.31 | MIT |
+| security-framework | 3.7.0 | MIT OR Apache-2.0 |
+| security-framework-sys | 2.17.0 | MIT OR Apache-2.0 |
+| semver | 1.0.28 | MIT OR Apache-2.0 |
+| sha2 | 0.11.3 | MIT OR Apache-2.0 |
+| tracelogging | 1.2.4 | MIT |
+| tracelogging_macros | 1.2.3 | MIT |
+| unicode-general-category | 1.1.0 | Apache-2.0 |
+| ureq | 3.6.1 | MIT OR Apache-2.0 |
+| ureq-proto | 0.7.3 | MIT OR Apache-2.0 |
+| utf8-zero | 0.8.1 | MIT OR Apache-2.0 |
+| webpki-root-certs | 1.0.12 | CDLA-Permissive-2.0 |
+| widestring | 1.2.1 | MIT OR Apache-2.0 |
+| windows | 0.62.2 | MIT OR Apache-2.0 |
+| windows-collections | 0.3.2 | MIT OR Apache-2.0 |
+| windows-future | 0.3.2 | MIT OR Apache-2.0 |
+| windows-numerics | 0.3.1 | MIT OR Apache-2.0 |
+| windows-sys | 0.59.0 | MIT OR Apache-2.0 |
+| windows-threading | 0.2.1 | MIT OR Apache-2.0 |
+| winreg | 0.55.0 | MIT |
+| winresource | 0.1.34 | MIT |
+
 ### MIT OR Apache-2.0 (175)
 
 | 包 / Package | 版本 | 许可证 / License |

@@ -12,6 +12,8 @@ import * as policy from '../electron/main-process/desktop-policy.ts'
 import { DesktopQuickSession } from '../electron/main-process/desktop-quick-chat.ts'
 import { DesktopResults } from '../electron/main-process/desktop-results.ts'
 import { ChatHistoryStorage } from '../src/main/settings/chat-history-storage.ts'
+import { SettingsStore } from '../src/main/settings/settings-store.ts'
+import { appSettingsTool } from '../electron/main-process/ai/app-settings-tool.ts'
 
 function temporary (t) {
   const dir = mkdtempSync(join(tmpdir(), 'desktop-receipts-'))
@@ -200,7 +202,7 @@ const source = readFileSync(new URL('../electron/main-process/desktop-service.ts
 const { code } = await transform(source, { loader: 'ts', format: 'cjs', target: 'node22' })
 
 // Use real service logic and storage with two distinct Electron sender frames.
-function fixture (t) {
+function fixture (t, settingsStore) {
   const dir = temporary(t)
   const calls = new Map(), notifications = [], delivered = []
   const ipcMain = Object.assign(new EventEmitter(), {
@@ -220,7 +222,7 @@ function fixture (t) {
   const mainState = {
     mainWindow: main,
     chatHistory: { save: async () => {} },
-    settingsStore: {
+    settingsStore: settingsStore ?? {
       read: () => ({}), write () {}, getAIExecutionPreferences: () => ({ notifyOnTaskComplete: true }),
       getThemePreference: () => 'dark', getOnlineGroupMessageReminders: id => id !== 'muted'
     },
@@ -260,6 +262,22 @@ function fixture (t) {
   const publish = rows => ipcMain.emit('desktop:publish', main.event, rows, null)
   return { service, main, panel, notifications, calls, ipcMain, delivered, state, publish }
 }
+
+test('agent updates pause and resume desktop alerts without re-registering a rejected shortcut', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 })
+  const store = new SettingsStore(temporary(t))
+  store.write({ desktopNotifications: { shortcut: 'Alt+X' } })
+  const { service, notifications, state } = fixture(t, store)
+  const tool = appSettingsTool(store, undefined, () => service.reloadNotificationPreferences())
+  assert.equal((await tool.handler({ action: 'update', updates: { quiet: true, badge: false } })).status, 'complete')
+  assert.equal(state().preferences.badge, false)
+  assert.equal(state().preferences.shortcut, '')
+  service.mention('first', 'First')
+  assert.equal(notifications.length, 0)
+  await tool.handler({ action: 'update', updates: { quiet: false } })
+  service.mention('second', 'Second')
+  assert.equal(notifications.length, 1)
+})
 
 test('only the right window and frame can publish, open a destination, or set preferences', t => {
   const { main, panel, ipcMain, calls, state, delivered, service } = fixture(t)

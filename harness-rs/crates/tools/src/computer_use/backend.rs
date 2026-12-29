@@ -11,6 +11,48 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 pub(super) async fn output(command: &mut Command) -> Result<Vec<u8>> {
+    // Fixed, separately authorized OS adapters. No project binaries, login
+    // hooks, inherited RPC tokens or application credentials.
+    ensure!(
+        std::path::Path::new(command.as_std().get_program()).is_absolute(),
+        "desktop adapter requires a system executable"
+    );
+    let payload = command.as_std().get_envs().find_map(|(key, value)| {
+        (key == "WORLDBASE_COMPUTER_INPUT")
+            .then(|| value.map(ToOwned::to_owned))
+            .flatten()
+    });
+    let scratch = tempfile::tempdir()?;
+    command.env_clear().current_dir(scratch.path());
+    for key in ["TEMP", "TMP", "TMPDIR"] {
+        command.env(key, scratch.path());
+    }
+    for key in [
+        "SystemRoot",
+        "WINDIR",
+        "DISPLAY",
+        "XAUTHORITY",
+        "LANG",
+        "LC_CTYPE",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    #[cfg(unix)]
+    command.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("XAUTHORITY").is_none() {
+        if let Some(home) = std::env::var_os("HOME") {
+            command.env(
+                "XAUTHORITY",
+                std::path::PathBuf::from(home).join(".Xauthority"),
+            );
+        }
+    }
+    if let Some(value) = payload {
+        command.env("WORLDBASE_COMPUTER_INPUT", value);
+    }
     command
         .kill_on_drop(true)
         .stdin(Stdio::null())
@@ -48,7 +90,7 @@ pub(super) async fn geometry() -> Result<Geometry> {
     #[cfg(target_os = "linux")]
     {
         x11()?;
-        let bytes = output(Command::new("xdotool").arg("getdisplaygeometry")).await?;
+        let bytes = output(Command::new("/usr/bin/xdotool").arg("getdisplaygeometry")).await?;
         let text = String::from_utf8(bytes)?;
         let values = text
             .split_whitespace()
@@ -115,7 +157,8 @@ pub(super) async fn capture() -> Result<(Vec<u8>, Geometry, String)> {
         let bounds = geometry().await?;
         let focus = x_focus().await?;
         // X11 only: do not mix Wayland portal/grim images with XWayland input.
-        let bytes = output(Command::new("import").args(["-window", "root", "png:-"])).await?;
+        let bytes =
+            output(Command::new("/usr/bin/import").args(["-window", "root", "png:-"])).await?;
         ensure!(
             bounds == geometry().await? && focus == x_focus().await?,
             "desktop changed during capture; retry observe"
@@ -157,7 +200,7 @@ pub(super) async fn perform(action: &Action, focus: &str, abort: &CancellationTo
         }
         ensure!(!abort.is_cancelled(), "desktop control cancelled");
         let args = linux_args(action);
-        output(Command::new("xdotool").args(args)).await?;
+        output(Command::new("/usr/bin/xdotool").args(args)).await?;
         return Ok(());
     }
     #[allow(unreachable_code)]
@@ -178,7 +221,7 @@ fn x11() -> Result<()> {
 #[cfg(target_os = "linux")]
 async fn x_focus() -> Result<String> {
     Ok(
-        String::from_utf8(output(Command::new("xdotool").arg("getwindowfocus")).await?)?
+        String::from_utf8(output(Command::new("/usr/bin/xdotool").arg("getwindowfocus")).await?)?
             .trim()
             .parse::<u64>()?
             .to_string(),
@@ -241,14 +284,19 @@ async fn windows(payload: Value) -> Result<Value> {
     use base64::Engine;
     let encoded = base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&payload)?);
     let bytes = output(
-        Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                include_str!("windows.ps1"),
-            ])
-            .env("WORLDBASE_COMPUTER_INPUT", encoded),
+        Command::new(
+            std::path::PathBuf::from(
+                std::env::var_os("SystemRoot").context("SystemRoot is required")?,
+            )
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+        )
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            include_str!("windows.ps1"),
+        ])
+        .env("WORLDBASE_COMPUTER_INPUT", encoded),
     )
     .await?;
     Ok(serde_json::from_slice(&bytes)?)

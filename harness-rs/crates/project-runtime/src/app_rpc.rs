@@ -1,5 +1,5 @@
 use crate::app_manifest::validate_manifest;
-use crate::{normalize_project_id, unix_time_millis, ProjectRuntime};
+use crate::{loopback_client, normalize_project_id, unix_time_millis, ProjectRuntime};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -118,10 +118,8 @@ async fn invoke_with_runtime(
         input: &input,
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(timeout_ms))
-        .build()
-        .context("build app RPC client")?;
+    let client =
+        loopback_client(Duration::from_millis(timeout_ms)).context("build app RPC client")?;
     let url = format!("http://127.0.0.1:{port}{APP_RPC_INVOKE_PATH}");
     let response = client
         .post(&url)
@@ -264,10 +262,7 @@ fn parse_capability_response(
 }
 
 pub async fn discover_at(port: u16, timeout: Duration) -> Result<Option<AppManifest>> {
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .context("build app discovery client")?;
+    let client = loopback_client(timeout).context("build app discovery client")?;
     let url = format!("http://127.0.0.1:{port}{APP_RPC_DISCOVERY_PATH}");
     let response = client.get(&url).send().await.map_err(|error| {
         anyhow!(

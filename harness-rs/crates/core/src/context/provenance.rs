@@ -433,6 +433,7 @@ mod tests {
             name: "view_image".into(),
             content: "image result".into(),
             is_error: false,
+            duration_ms: None,
         });
         protocol_tool_result.parts.push(ChatContentPart::ImageUrl {
             image_url: ImageUrl {

@@ -9,7 +9,7 @@ export function memberFilter (member: TeamMember): TeamFilter {
     case 'dispatch': return 'queue'
     case 'returning': return 'returned'
     case 'accepted': return 'accepted'
-    case 'silent': return 'silent'
+    case 'silent': return member.task.interrupted ? 'attention' : 'silent'
     default: return 'attention'
   }
 }
@@ -23,8 +23,13 @@ export function matchingGroups (groups: TeamGroup[], query: string, filter: Team
   const text = (m: TeamMember) => !q || (alias && m.executor?.toLowerCase().replace(/ /g, '').includes(alias)) || [
     m.title, m.identity.name, m.executor, m.task.model, m.status, m.task.toolSummary, m.task.result
   ].some(value => value?.toLocaleLowerCase().includes(q))
-  const state = (m: TeamMember) => (!executor || m.task.assignment?.executor === executor) &&
-    (filter === 'all' || (filter === 'attention' ? needsAttention(m) : memberFilter(m) === filter))
+  const state = (m: TeamMember) => {
+    if (executor && m.task.assignment?.executor !== executor) return false
+    if (filter === 'all') return true
+    if (filter === 'attention') return needsAttention(m)
+    const group = memberFilter(m)
+    return group === filter || filter === 'busy' && group === 'silent'
+  }
   return groups.flatMap(({ lead, workers }, i) => {
     if (focus && lead.id !== focus) return []
     const leadMatch = text(lead)

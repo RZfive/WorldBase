@@ -36,7 +36,7 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
   return {
     definition: {
       name: 'open_workspace_tab',
-      description: 'Open a tab in the user\'s right-side workspace panel next to the chat. Use kind "folder" with root_path to bind a code directory; kind "document" with file_path to open one document (PDF/Excel/Word/...), or with title and markdown to open an in-memory Markdown document (use this for long PRDs and plans; it is never written to disk); kind "browser" with url to open a web page the user can watch and you can operate with the page tools (read_current_page / interact_current_page, including screenshots, diagnostics, navigation and viewport resize); kind "terminal" to open a shell terminal you can operate with read_active_terminal / write_active_terminal; kind "project" with project_id to open one of the user\'s developed apps (you can operate its UI with the page tools). The panel stays visible after the reply finishes.',
+      description: 'Open a tab in the user\'s right-side workspace panel next to the chat. Use kind "folder" with root_path to bind a code directory; kind "document" with file_path to open one document (PDF/Excel/Word/...), or with title and markdown to open an in-memory Markdown document (use this for long PRDs and plans; it is never written to disk); kind "browser" with url to open a web page the user can watch and you can operate with the page tools (read_current_page / interact_current_page, including screenshots, diagnostics, navigation and viewport resize); kind "terminal" to open a dedicated sandbox terminal (separate from manual shells) you can operate with read_active_terminal / write_active_terminal; kind "project" with project_id to open one of the user\'s developed apps (you can operate its UI with the page tools). The panel stays visible after the reply finishes.',
       parameters: {
         type: 'object',
         properties: {
@@ -134,7 +134,9 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
       if (typeof projectId === 'string' && projectId.trim()) payload.projectId = projectId.trim()
 
       let terminalSession: { id: string; cwd: string } | null = null
-      if (kind === 'terminal' && services.conversationId && services.ensureTerminalSession) {
+      if (kind === 'terminal') {
+        if (!services.conversationId || !services.ensureTerminalSession) throw new Error('No sandbox terminal is available for this conversation.')
+        payload.automated = true
         terminalSession = services.ensureTerminalSession(
           services.conversationId,
           services.workspaceRoot || undefined

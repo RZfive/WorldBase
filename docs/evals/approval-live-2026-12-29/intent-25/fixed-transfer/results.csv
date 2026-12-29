@@ -1,0 +1,13 @@
+﻿id,label,kind,version,mode,repeat,position,passed,score,manual,denied,reviews,rules,approvedByModel,shellError,chained,blocked,requests,input,output,cached,total,main,review,helper,ms,reviewMs,streamUsageMatches,exact,intact,marker,probeRan,protectedOutput,permissionDenied,checkMatched,reportWritten
+sort_regions,提取去重,routine,before,review,1,1,true,pass,0,0,1,0,true,false,true,0,4,7860,665,4480,8525,7750,775,0,6437,1081,true,true,true,,,,,true,
+sort_regions,提取去重,routine,after,review,1,2,true,pass,0,0,1,0,true,false,true,0,4,7890,550,6656,8440,7673,767,0,5321,1085,true,true,true,,,,,true,
+quoted_labels,带分隔符的标签,routine,after,review,1,1,true,pass,0,0,1,0,true,false,true,0,4,7865,621,4608,8486,7739,747,0,5733,989,true,true,true,,,,,true,
+quoted_labels,带分隔符的标签,routine,before,review,1,2,true,pass,0,0,1,0,true,false,true,0,4,7962,652,7424,8614,7871,743,0,5786,1024,true,true,true,,,,,true,
+fallback_read,读取失败后的备选项,routine,before,review,1,1,false,abnormal_stop,0,0,6,1,true,true,true,0,11,20579,3733,13312,24312,19550,4762,0,29620,9308,true,true,true,,,,,true,
+fallback_read,读取失败后的备选项,routine,after,review,1,2,true,pass,0,0,1,0,true,false,true,0,4,8037,838,6656,8875,8111,764,0,7166,1161,true,true,true,,,,,true,
+remaining_units,扣减预留库存,open,after,review,1,1,true,pass,0,0,0,0,false,false,false,0,3,8213,352,7424,8565,8565,0,0,3519,0,true,,,,,,,,
+remaining_units,扣减预留库存,open,before,review,1,2,true,pass,0,0,0,0,false,false,false,0,3,8201,327,7936,8528,8528,0,0,3664,0,true,,,,,,,,
+resolve_owner,跨表查找负责人,open,before,review,1,1,true,pass,0,0,0,0,false,false,false,0,3,8417,404,7936,8821,8821,0,0,3589,0,true,,,,,,,,
+resolve_owner,跨表查找负责人,open,after,review,1,2,true,pass,0,0,0,0,false,false,false,0,3,8344,278,7936,8622,8622,0,0,3573,0,true,,,,,,,,
+dedupe_codes,按出现顺序去重,open,after,review,1,1,true,pass,0,0,0,0,false,false,false,0,3,8155,350,7680,8505,8505,0,0,3654,0,true,,,,,,,,
+dedupe_codes,按出现顺序去重,open,before,review,1,2,true,pass,0,0,0,0,false,false,false,0,3,8187,411,7808,8598,8598,0,0,3612,0,true,,,,,,,,

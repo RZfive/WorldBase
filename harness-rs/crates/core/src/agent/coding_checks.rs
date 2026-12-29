@@ -808,7 +808,7 @@ mod tests {
         for dir in [&primary, &nested, &unused] {
             std::fs::create_dir_all(dir).unwrap();
             let manifest = json!({"name":"example","private":true,
-                "scripts":{"test":"node -e \"require('fs').writeFileSync('tested', 'ok')\""}});
+                "scripts":{"test":"node -e \"const fs=require('fs'); fs.writeFileSync('tested', 'ok'); console.log(fs.readFileSync('tested','utf8'))\""}});
             std::fs::write(dir.join("package.json"), manifest.to_string()).unwrap();
         }
         let folders = FolderWorkspace {
@@ -839,11 +839,29 @@ mod tests {
         assert_eq!(report["workspaces"].as_array().unwrap().len(), 2);
         assert_eq!(report["outcomes"].as_array().unwrap().len(), 2);
         for folder in [primary, nested] {
-            assert_eq!(
-                std::fs::read_to_string(folder.join("tested")).unwrap(),
-                "ok"
+            assert!(
+                report["outcomes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|outcome| {
+                        outcome["workspaceRoot"] == json!(folder)
+                            && outcome["passed"] == true
+                            && outcome["stdout"]
+                                .as_str()
+                                .unwrap()
+                                .lines()
+                                .any(|line| line.trim() == "ok")
+                    }),
+                "{report}"
             );
+            assert!(!folder.join("tested").exists());
         }
+        assert!(!report["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["workspaceRoot"] == json!(unused)));
         assert!(!unused.join("tested").exists());
     }
 

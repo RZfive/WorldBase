@@ -319,6 +319,13 @@ async fn round_trip_desktop_invitation_messages_replies_and_receipts() {
     .await;
     let delegation = &waiting["groups"][0]["delegations"][0];
     assert_eq!(delegation["toOwnerPeerId"], desktop.instance_id());
+    // The phone can see its own request before the relay has delivered
+    // it to the owner. Both permission assertions need a real pending card.
+    until(&host, "owner received the delegation", |s| {
+        let card = &s["groups"][0]["delegations"][0];
+        card["id"] == delegation["id"] && card["status"] == "pending_owner_approval"
+    })
+    .await;
     assert_eq!(assistant.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     let approval = json!([id, delegation["id"], true]);
     assert!(phone

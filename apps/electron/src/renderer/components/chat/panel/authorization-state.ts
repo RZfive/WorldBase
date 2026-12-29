@@ -1,4 +1,5 @@
 import { computed, type Ref } from 'vue'
+import { isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 import { isSideChatId } from '../../../../shared/conversation-metadata.js'
 import { emitAuthResolution, type AuthResolutionPayload } from '../../../utils/auth-events'
 import type {
@@ -19,6 +20,16 @@ interface ChatAuthorizationStateOptions {
   pendingAuthRequestsByConversation: Map<string, AuthRequestPayload[]>
   pendingSudoPasswordRequestsByConversation: Map<string, SudoPasswordRequestPayload[]>
   pendingAskUserRequestsByConversation: Map<string, AskUserRequestPayload[]>
+}
+
+/** Reviews remain accessible for intervention, but only requests waiting
+ * on the user may interrupt them or contribute to the approval badge. */
+export function requiresAuthDecision (request: AuthRequestPayload): boolean {
+  return Boolean(request.windowsElevation) || request.reviewStatus !== 'reviewing'
+}
+
+export function visibleAuthRequest (queue: AuthRequestPayload[]): AuthRequestPayload | null {
+  return queue.find(requiresAuthDecision) ?? queue[0] ?? null
 }
 
 export function createChatAuthorizationState (options: ChatAuthorizationStateOptions) {
@@ -51,15 +62,9 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
     return conversationId ? pendingAuthRequestsByConversation.get(conversationId) ?? [] : []
   }
 
-  function getPendingAuthCount (conversationId?: string | null): number {
-    return getPendingAuthRequests(conversationId).length
-  }
-
-  const currentPendingAuthCount = computed(() => getPendingAuthCount(currentConversationId.value))
-  const currentPendingAuthRequest = computed<AuthRequestPayload | null>(() => {
-    const list = getPendingAuthRequests(currentConversationId.value)
-    return list[0] || null
-  })
+  const currentAuthQueue = computed(() => getPendingAuthRequests(currentConversationId.value))
+  const currentPendingAuthCount = computed(() => currentAuthQueue.value.filter(requiresAuthDecision).length)
+  const currentPendingAuthRequest = computed(() => visibleAuthRequest(currentAuthQueue.value))
 
   function trackPendingAuthRequest (request: AuthRequestPayload): AuthRequestPayload | null {
     const conversationId = resolveConversationId(request)
@@ -137,7 +142,11 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
   function handleAuthRequest (request: AuthRequestPayload): void {
     if (request.purpose) {
       const conversationId = resolveConversationId(request)
-      if (!conversationId || !request.sessionId || activeStreamSessionIds.get(conversationId) !== request.sessionId) {
+      // The host owns Bot team sessions, including background runs. They
+      // have no renderer stream. The host retracts the card on session end.
+      const active = conversationId && activeStreamSessionIds.get(conversationId)
+      const botTeam = request.purpose === 'team_package' && isBotWorkspaceId(conversationId) && !active
+      if (!conversationId || !request.sessionId || (!botTeam && active !== request.sessionId)) {
         window.electronAPI?.respondAuth(request.requestId, false)
         return
       }

@@ -1,3 +1,4 @@
+import { pageTextForModel } from '../../shared/page-automation-security.js'
 import type { ActiveSurfaceContext } from './types.js'
 import { isLightAppId } from '../../shared/lightapps.js'
 import type { ActiveCodeViewContext } from '../../shared/folder-workspace-types.js'
@@ -15,8 +16,8 @@ export function activeSurfaceContext (
   return {
     page: page ? JSON.stringify({
       kind: page.kind,
-      title: page.title?.slice(0, 200),
-      url: page.url?.slice(0, 1024),
+      title: page.title && pageTextForModel(page.title).slice(0, 200),
+      url: page.url && pageTextForModel(page.url).slice(0, 1024),
       tab_id: page.appId?.startsWith('wsb-') ? page.appId.slice(4) : undefined
     }) : undefined,
     terminal: terminal ? JSON.stringify({ cwd: terminal.cwd }) : undefined,

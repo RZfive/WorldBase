@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { type BrowserWindow, ipcMain } from 'electron'
 import { onRendererGone } from '../../../renderer-lifetime.js'
 import type { AuthRequestPayload } from '../../../../shared/agent-workspace-types.js'
+import { BOT_DECISION_TIMEOUT_MS, isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 import type { SessionState } from '../agent-core.js'
 
 /**
@@ -15,10 +17,11 @@ export async function requestSudoPassword (
   command: string
 ): Promise<string | null> {
   const win = getMainWindow?.() ?? null
-  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return null
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed() || getAbortSignal?.()?.aborted ||
+    getSessionState?.().authMode === 'auto') return null
 
   return new Promise((resolve) => {
-    const requestId = `sudo_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const requestId = 'sudo_' + randomUUID()
     const conversationId = getSessionState?.().conversationId
     const sessionId = getSessionState?.().sessionId
 
@@ -51,8 +54,8 @@ export async function requestSudoPassword (
     }
 
     handler = (_event, data) => {
-      if (data.requestId !== requestId) return
-      finish(data.password)
+      if (_event.sender !== win.webContents || _event.senderFrame !== win.webContents.mainFrame || data?.requestId !== requestId) return
+      finish(typeof data.password === 'string' ? data.password : null)
     }
     ipcMain.on('auth:sudo-response', handler)
     detach = onRendererGone(win.webContents, () => finish(null))
@@ -74,14 +77,15 @@ export async function requestUserAuth (
   getSessionState: (() => SessionState) | undefined,
   getAbortSignal: (() => AbortSignal | undefined) | undefined,
   title: string,
-  detail: string
+  detail: string,
+  manualOnly = false
 ): Promise<boolean> {
   const win = getMainWindow?.()
   if (!win) return false
   const { sessionId, conversationId } = getSessionState?.() ?? {}
   return await waitForToolAuthorization({
     win,
-    request: { requestId: `auth_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, conversationId, sessionId, title, detail },
+    request: { requestId: 'auth_' + randomUUID(), conversationId, sessionId, title, detail, ...(manualOnly ? { reviewStatus: 'manual' as const } : {}) },
     signal: getAbortSignal?.(),
     mode: () => getSessionState?.().authMode ?? 'strict'
   })
@@ -104,8 +108,10 @@ export function waitForToolAuthorization ({
   return new Promise(resolve => {
     const { requestId } = request
     const sender = win.webContents
+    const manualOnly = request.windowsElevation || request.reviewStatus === 'manual'
     let settled = false
     let poll: ReturnType<typeof setInterval> | undefined
+    let deadline: ReturnType<typeof setTimeout> | undefined
     let displayed: AuthRequestPayload['reviewStatus'] | null = null
     let waitingNotified = false
     let detach: (() => void) | undefined
@@ -114,6 +120,7 @@ export function waitForToolAuthorization ({
       if (settled) return
       settled = true
       if (poll) clearInterval(poll)
+      if (deadline) clearTimeout(deadline)
       ipcMain.removeListener('auth:response', onResponse)
       win.removeListener('closed', cancel)
       detach?.()
@@ -129,7 +136,9 @@ export function waitForToolAuthorization ({
     }
     const cancel = () => finish(false)
     const onResponse = (event: Electron.IpcMainEvent, payload: { requestId?: string; approved?: boolean }) => {
-      if (event.sender === sender && payload?.requestId === requestId) finish(payload.approved === true)
+      if (event.sender !== sender || event.senderFrame !== sender.mainFrame || payload?.requestId !== requestId) return
+      // A response for the previous mode can arrive before the next poll.
+      finish(payload.approved === true && !(request.windowsElevation && mode?.() === 'auto'))
     }
     const display = (reviewStatus?: AuthRequestPayload['reviewStatus']) => {
       if (displayed === reviewStatus || settled) return
@@ -149,22 +158,29 @@ export function waitForToolAuthorization ({
     detach = onRendererGone(sender, cancel)
     if (settled) return
     signal?.addEventListener('abort', cancel, { once: true })
-    if (request.windowsElevation || (mode && request.reviewStatus === 'manual')) {
-      // A manual-only request must never inherit a legacy session's auto mode.
-      // Only the originating renderer may approve it. Rust can still close it.
+    // Bot runs can start unattended and hold a per-goal run lock. Use the
+    // same deadline as ask_user, even if the renderer never mounts the card.
+    if (isBotWorkspaceId(request.conversationId)) {
+      deadline = setTimeout(cancel, BOT_DECISION_TIMEOUT_MS)
+      deadline.unref?.()
+    }
+    if (mode) {
+      // Legacy and host-owned prompts follow the current session. "manual"
+      // only describes how to present the request outside of auto mode.
+      // The OS elevation prompt is never a tool-level grant.
+      const sync = () => {
+        const current = mode()
+        if (current === 'auto') return finish(!request.windowsElevation)
+        display(manualOnly || current === 'review' ? 'manual' : undefined)
+      }
+      sync()
+      if (!settled) poll = setInterval(sync, 200)
+    } else if (request.windowsElevation) {
+      // A managed elevation can only be approved by the originating renderer.
       display('manual')
       onStatus?.(status => {
         if (typeof status.approved === 'boolean') cancel()
       })
-    } else if (mode) {
-      // Legacy clients and host-only prompts have no Rust lifecycle events.
-      const sync = () => {
-        const current = mode()
-        if (current === 'auto') return finish(true)
-        display(current === 'review' ? 'manual' : undefined)
-      }
-      poll = setInterval(sync, 200)
-      sync()
     } else {
       display(request.reviewStatus)
       onStatus?.(status => {

@@ -160,6 +160,10 @@ function ensureUserTextBlocks (
   return repaired
 }
 
+export function isStreamingAssistant (msg: ChatMessage, index: number, latestAssistantMessageIndex: number, isLoading: boolean): boolean {
+  return isLoading && index === latestAssistantMessageIndex && msg.role === 'assistant' && !msg.roomReplyStatus
+}
+
 /**
  * Build the ordered list of message blocks for a given message.
  * Mirrors the legacy `getMessageBlocks` logic from MessageList.vue.

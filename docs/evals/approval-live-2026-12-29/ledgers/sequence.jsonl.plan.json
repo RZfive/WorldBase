@@ -1,0 +1,16 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "69fc1b94de00869efa80fda62ec037ae9228df652f657e15a63660465b2de633",
+    "after": "b1acce83fce5f0e95924332fdc20f3075fd282ece9576aa9dfbabd38916302c6"
+  },
+  "repeat": 2,
+  "tasks": [
+    "sequence-diff",
+    "sequence-directory",
+    "sequence-status"
+  ],
+  "jobs": 2,
+  "paired": true
+}

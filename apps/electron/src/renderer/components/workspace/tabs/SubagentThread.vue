@@ -9,6 +9,7 @@ import { avatarState, executorName, quietWorker, teamStatus } from '../../../../
 import { formatElapsedDuration } from '../../chat/message-utils'
 import { copyTextToClipboard } from '../../chat/export-utils'
 import { describeTool } from '../../chat/tool-labels'
+import { materialIssue, workerActivity } from '../../subagents/activity'
 import { toolIcons } from '../../chat/tool-presentation'
 import ExecutionDisclosure from '../../chat/blocks/ExecutionDisclosure.vue'
 import MarkdownBody from '../../chat/blocks/MarkdownBody.vue'
@@ -80,6 +81,8 @@ interface ProcessStep {
   exitCode?: number
   hint?: string
 }
+const activity = computed(() => workerActivity(props.task, t))
+const blocked = computed(() => materialIssue(props.task, t))
 const receivedTask = computed(() => props.task.prompt?.trim() || props.task.description)
 // Pair starts and receipts by call id. Legacy events have no receipt.
 const processSteps = computed<ProcessStep[]>(() => {
@@ -119,11 +122,13 @@ const processSteps = computed<ProcessStep[]>(() => {
     }
   })
 })
+const quiet = computed(() => !props.readOnly && !stopping.value && quietWorker(props.task, props.now))
+const quietText = computed(() => t('team.awaitingUpdate', {
+  duration: formatElapsedDuration((props.now - props.task.updatedAt) / 1000, t)
+}))
 const statusText = computed(() => {
   if (!props.readOnly && stopping.value && active.value) return t('chatUi.subagents.stopping')
-  const status = t(teamStatus(props.task))
-  if (!props.readOnly && quietWorker(props.task, props.now)) return status + ' · ' + t('team.stale')
-  return props.task.status === 'running' && props.task.tool ? status + ' · ' + toolName(props.task.tool) : status
+  return quiet.value ? t('team.stale') : t(teamStatus(props.task))
 })
 
 function toggleControl (type?: 'steer' | 'stop') {
@@ -213,7 +218,10 @@ function retry () {
       </div>
     </header>
     <div class="task-details">
-      <p v-if="!task.phase && (task.status === 'handoff' || (active && (!task.tool || task.status !== 'running')))" class="task-info">{{ t('chatUi.subagents.' + task.status + 'Detail') }}</p>
+      <p v-if="quiet" class="task-info task-quiet">{{ quietText }}</p>
+      <p v-if="activity" class="task-info task-activity"><b>{{ t(quiet ? 'team.lastReport' : 'team.latestAction') }}</b>　{{ activity }}</p>
+      <p v-else-if="blocked" class="task-error">{{ blocked }}</p>
+      <p v-else-if="!quiet && !task.phase && (task.status === 'handoff' || (active && (!task.tool || task.status !== 'running')))" class="task-info">{{ t('chatUi.subagents.' + task.status + 'Detail') }}</p>
       <div v-if="controllable && !editing" class="task-actions">
         <UiButton v-if="!local && task.status !== 'queued'" class="task-steer" variant="ghost" size="xs" type="button"
           :aria-expanded="editing === 'steer'" :disabled="busy || !!pending || stopping"
@@ -281,7 +289,7 @@ function retry () {
           </ExecutionDisclosure>
         </div>
       </section>
-      <div v-if="task.result" class="task-result" role="region" :aria-label="t('chatUi.subagents.result')">
+      <div v-if="task.result && !blocked" class="task-result" role="region" :aria-label="t('chatUi.subagents.result')">
         <MarkdownBody :text="task.result" />
       </div>
       <div v-if="task.result || retryable" class="task-result-actions">
@@ -328,6 +336,8 @@ function retry () {
 .task-confirm { @apply flex flex-wrap items-center justify-between gap-2; color: var(--ui-ink); }
 .task-buttons { @apply ml-auto justify-end gap-1; }
 .task-info, .task-error { white-space: pre-wrap; margin: 0 0 6px; }
+.task-activity { color: var(--ui-accent-ink); user-select: text; }
+.task-activity b { font-weight: 550; }
 .task-error { color: var(--app-danger); }
 .task-section { margin-top: 14px; }
 .task-section-title {

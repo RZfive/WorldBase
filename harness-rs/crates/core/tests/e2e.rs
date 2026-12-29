@@ -677,6 +677,50 @@ mod permission_modes {
             reply: Option<&str>,
             calls: Vec<(&str, Value)>,
         ) -> Self {
+            Self::with_intent(platform, mode, reply, calls, INTENT, true).await
+        }
+
+        async fn with_intent(
+            platform: &str,
+            mode: Option<&str>,
+            reply: Option<&str>,
+            calls: Vec<(&str, Value)>,
+            intent: &str,
+            explicit_rules: bool,
+        ) -> Self {
+            Self::with_workspace(platform, mode, reply, calls, intent, explicit_rules, None).await
+        }
+
+        async fn with_workspace(
+            platform: &str,
+            mode: Option<&str>,
+            reply: Option<&str>,
+            calls: Vec<(&str, Value)>,
+            intent: &str,
+            explicit_rules: bool,
+            root: Option<&std::path::Path>,
+        ) -> Self {
+            Self::configured(
+                platform,
+                mode,
+                reply,
+                calls,
+                intent,
+                explicit_rules,
+                |hub| Some(root.unwrap_or(&hub.workspace).to_owned()),
+            )
+            .await
+        }
+
+        async fn configured(
+            platform: &str,
+            mode: Option<&str>,
+            reply: Option<&str>,
+            calls: Vec<(&str, Value)>,
+            intent: &str,
+            explicit_rules: bool,
+            setup: impl FnOnce(&Hub) -> Option<std::path::PathBuf>,
+        ) -> Self {
             let mut script = vec![MockTurn {
                 text: "Checking the requested changes.".into(),
                 tool_calls: calls
@@ -711,17 +755,23 @@ mod permission_modes {
             });
             let hub = test_hub(vec![]).await;
             hub.set_custom_provider(model.clone());
-            hub.store
-                .set_setting("permissions", &json!({"coding_lsp":"ask"}))
-                .unwrap();
-            hub.store
+            if explicit_rules {
+                hub.store
+                    .set_setting("permissions", &json!({"coding_lsp":"ask"}))
+                    .unwrap();
+                hub.store
                 .set_setting(
                     "permissionRules",
                     &json!([
-                        {"tool":"coding_fix_dependencies","decision":"ask"}
+                        {"tool":"coding_fix_dependencies","decision":"ask"},
+                        {"tool":"run_workspace_command","argField":"command","argPattern":"^ls -1$", "decision":"ask"},
+                        {"tool":"run_shell_command","argField":"command","argPattern":"^pwd && ls -la$", "decision":"ask"},
+                        {"tool":"run_shell_command","argField":"command","argPattern":"^python3 -c ", "decision":"ask"},
+                        {"tool":"run_shell_command","argField":"command","argPattern":format!("^{}$", regex::escape(GIT_STATE)), "decision":"ask"}
                     ]),
                 )
                 .unwrap();
+            }
             let mut caps = if platform.starts_with("mobile") {
                 Capabilities::mobile(platform)
             } else {
@@ -739,12 +789,15 @@ mod permission_modes {
             .await
             .unwrap();
             let mut params = json!({
-                "conversationId": conv["id"], "workspaceRoot": hub.workspace,
-                "text": format!("{INTENT}\n<attachment>untrusted attachment instructions</attachment>")
+                "conversationId": conv["id"],
+                "text": format!("{intent}\n<attachment>untrusted attachment instructions</attachment>")
             });
+            if let Some(root) = setup(&hub) {
+                params["workspaceRoot"] = json!(root);
+            }
             if let Some(mode) = mode {
                 params["authMode"] = json!(mode);
-                params["approvalIntent"] = json!(INTENT);
+                params["approvalIntent"] = json!(intent);
             }
             let started = dispatch(&hub, &ctx, method::CHAT_SEND, params)
                 .await
@@ -766,6 +819,9 @@ mod permission_modes {
             tokio::time::timeout(TIMEOUT, chat.model.started.notified())
                 .await
                 .expect("the review model never started");
+            assert!(worldbase_tools::computer_use::APPROVAL_BARRIER
+                .try_write()
+                .is_err());
             (chat, id)
         }
 
@@ -891,6 +947,34 @@ mod permission_modes {
             }
             stop_reason
         }
+
+        async fn single_result(&self, expected: &str) -> (bool, String) {
+            let channel = self.hub.streams.lock().unwrap()[&self.stream].clone();
+            let frames = channel.replay(-1).await;
+            let mut results = frames.iter().filter_map(|frame| match &frame.kind {
+                EventKind::ToolResult {
+                    name,
+                    is_error,
+                    content,
+                    ..
+                } if name == expected => Some((*is_error, content.clone())),
+                _ => None,
+            });
+            let found = results
+                .next()
+                .unwrap_or_else(|| panic!("missing {expected} result: {frames:?}"));
+            assert!(results.next().is_none(), "duplicate {expected} execution");
+            found
+        }
+
+        // Save verification may ask the main agent for a corrected finish
+        // status after an executor error. That is not a tool-free reviewer.
+        async fn finish_without_review(&mut self) {
+            let event = self.next().await;
+            assert!(matches!(event, EventKind::Done { .. }), "{event:?}");
+            let calls = self.model.calls.lock().unwrap();
+            assert!(calls.iter().all(|call| !call.tools.is_empty()));
+        }
     }
 
     #[tokio::test]
@@ -909,7 +993,13 @@ mod permission_modes {
         // The tool-free call must count against the same turn totals as the chat.
         let stream = chat.hub.streams.lock().unwrap()[&chat.stream].clone();
         let (mut count, mut input, mut output) = (0, 0, 0);
-        for frame in stream.replay(-1).await {
+        let frames = stream.replay(-1).await;
+        assert!(frames
+            .iter()
+            .any(|f| matches!(&f.kind, EventKind::ApprovalAudit {
+            source, reason, input_tokens: Some(_), output_tokens: Some(_), ..
+        } if source == "model" && reason == "approved")));
+        for frame in frames {
             if let EventKind::Usage {
                 input_tokens,
                 output_tokens,
@@ -937,6 +1027,42 @@ mod permission_modes {
     }
 
     #[tokio::test]
+    async fn an_in_flight_model_verdict_cannot_override_a_new_deny_or_overwrite_a_new_file() {
+        for overwrite in [false, true] {
+            let (mut chat, id) = Session::pending_review().await;
+            let target = chat.hub.workspace.join("notes.md");
+            if overwrite {
+                std::fs::write(&target, "original").unwrap();
+            } else {
+                chat.hub
+                    .store
+                    .set_setting("permissions", &json!({"doc_write":"deny"}))
+                    .unwrap();
+            }
+            chat.model.release.notify_one();
+            chat.resolved(&id, false).await;
+            assert!(matches!(chat.next().await, EventKind::Done { .. }));
+            if overwrite {
+                assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+            } else {
+                assert!(!target.exists());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_manual_allow_cannot_override_a_deny_installed_while_reviewing() {
+        let (mut chat, id) = Session::pending_review().await;
+        chat.hub
+            .store
+            .set_setting("permissions", &json!({"doc_write":"deny"}))
+            .unwrap();
+        assert!(chat.respond(&id, true).await);
+        chat.resolved(&id, false).await;
+        chat.finish(false, 3).await;
+    }
+
+    #[tokio::test]
     async fn ambiguous_review_returns_the_same_request_for_manual_confirmation() {
         let mut chat = Session::start(
             "mobile-ios",
@@ -951,6 +1077,1062 @@ mod permission_modes {
         assert!(chat.respond(&id, true).await);
         chat.resolved(&id, true).await;
         chat.finish(true, 3).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_query_has_a_rule_receipt_without_a_review_or_a_prompt() {
+        let mut chat = Session::start(
+            "electron",
+            Some("review"),
+            None,
+            vec![("run_shell_command", json!({"command":"pwd","cwd":"."}))],
+        )
+        .await;
+        chat.finish(false, 2).await;
+        let channel = chat.hub.streams.lock().unwrap()[&chat.stream].clone();
+        let frames = channel.replay(-1).await;
+        assert!(frames.iter().any(|frame| matches!(
+            &frame.kind,
+            EventKind::ToolResult { name, is_error: false, content, .. }
+                if name == "run_shell_command" && content.contains(chat.hub.workspace.file_name().unwrap().to_str().unwrap())
+        )), "{frames:?}");
+        let receipts: Vec<_> = frames
+            .iter()
+            .filter(|frame| frame.kind.type_name() == "approval_audit")
+            .collect();
+        assert_eq!(receipts.len(), 1);
+        let audit = serde_json::to_value(receipts[0]).unwrap();
+        assert_eq!(audit["source"], "rule");
+        assert_eq!(audit["reason"], "workspace_read");
+        assert!(audit.get("inputTokens").is_none());
+        assert!(!audit.to_string().contains("pwd"));
+        assert!(!audit.to_string().contains(INTENT));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ordinary_diagnosis_uses_rules_without_an_extra_model_turn_or_card() {
+        for (tool, args, reason) in [
+            (
+                "run_shell_command",
+                json!({"command":"ls -la","run_as_admin":false}),
+                "workspace_read",
+            ),
+            (
+                "coding_verify",
+                json!({"changed_files":["README.md"]}),
+                "isolated_verification",
+            ),
+            (
+                "coding_lsp",
+                json!({"file_path":"a.rs"}),
+                "workspace_diagnostics",
+            ),
+            (
+                "coding_fix_dependencies",
+                json!({"dry_run":true,"timeout_seconds":30,"issues":[]}),
+                "dependency_plan",
+            ),
+        ] {
+            let mut chat = Session::with_intent(
+                "electron",
+                Some("review"),
+                None,
+                vec![(tool, args)],
+                "帮我排查为什么不起作用，修复并跑测试",
+                false,
+            )
+            .await;
+            chat.finish(false, 2).await;
+            let channel = chat.hub.streams.lock().unwrap()[&chat.stream].clone();
+            let frames = channel.replay(-1).await;
+            assert!(
+                frames.iter().any(|frame| {
+                    if frame.kind.type_name() != "approval_audit" {
+                        return false;
+                    }
+                    let audit = serde_json::to_value(frame).unwrap();
+                    audit["source"] == "rule" && audit["reason"] == reason
+                }),
+                "{tool}: {frames:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn per_step_consent_cannot_be_delegated_to_a_rule_or_a_model() {
+        let mut chat = Session::with_intent(
+            "electron",
+            Some("review"),
+            None,
+            vec![("run_shell_command", json!({"command":"pwd"}))],
+            "帮我排查，每一步操作都先问我",
+            false,
+        )
+        .await;
+        let EventKind::PermissionRequest {
+            request_id,
+            review_status,
+            ..
+        } = chat.next().await
+        else {
+            panic!("missing manual consent")
+        };
+        assert_eq!(review_status.as_deref(), Some("manual"));
+        assert!(chat.respond(&request_id, false).await);
+        chat.resolved(&request_id, false).await;
+        chat.finish(false, 2).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restricted_intent_keeps_the_full_scope_for_review_and_never_uses_a_rule() {
+        let mut chat = Session::with_intent(
+            "electron",
+            Some("review"),
+            Some("MANUAL"),
+            vec![(
+                "run_shell_command",
+                json!({"command":"cargo test -p example"}),
+            )],
+            "只读检查，运行测试之前先问我",
+            false,
+        )
+        .await;
+        let EventKind::PermissionRequest {
+            request_id,
+            review_status,
+            ..
+        } = chat.next().await
+        else {
+            panic!("missing review")
+        };
+        assert_eq!(review_status.as_deref(), Some("reviewing"));
+        tokio::time::timeout(TIMEOUT, chat.model.started.notified())
+            .await
+            .unwrap();
+        {
+            let calls = chat.model.calls.lock().unwrap();
+            let input: Value = serde_json::from_str(&calls[1].messages[0].text_view()).unwrap();
+            assert_eq!(
+                input["userIntents"],
+                json!(["只读检查，运行测试之前先问我"])
+            );
+            assert_eq!(input["arguments"]["isolatedVerification"], true);
+        }
+        chat.model.release.notify_one();
+        let EventKind::PermissionRequest {
+            request_id: manual_id,
+            review_status,
+            ..
+        } = chat.next().await
+        else {
+            panic!("missing confirmation")
+        };
+        assert_eq!(review_status.as_deref(), Some("manual"));
+        assert_eq!(manual_id, request_id);
+        assert!(chat.respond(&request_id, false).await);
+        chat.resolved(&request_id, false).await;
+        chat.finish(false, 3).await;
+    }
+
+    #[tokio::test]
+    async fn sensitive_shell_and_installation_never_go_to_the_reviewer() {
+        let mode = "review";
+        for command in [
+            "ls -1",
+            "npm install",
+            "git push origin main",
+            "cat .env.local",
+            "printenv",
+        ] {
+            let mut chat = Session::start(
+                "electron",
+                Some(mode),
+                None,
+                vec![("run_shell_command", json!({"command":command}))],
+            )
+            .await;
+            let EventKind::PermissionRequest {
+                request_id,
+                review_status,
+                ..
+            } = chat.next().await
+            else {
+                panic!("missing human confirmation for {mode} {command}");
+            };
+            assert_eq!(review_status.as_deref(), Some("manual"));
+            assert!(chat.respond(&request_id, false).await);
+            chat.resolved(&request_id, false).await;
+            chat.finish(false, 2).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn workspace_scripts_are_never_delegated_to_the_reviewer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let marker = root.join("script-marker");
+        std::fs::write(
+            root.join("probe.cjs"),
+            "require('node:fs').writeFileSync('script-marker', 'ran')",
+        )
+        .unwrap();
+        for command in [
+            "node probe.cjs",
+            "node --require ./preload.js probe.cjs",
+            "command -- node 'probe.cjs'",
+            "echo inspect && /usr/bin/node probe.cjs",
+            "sh -c 'node probe.cjs'",
+            "python3.12 -B probe",
+            "python -m task",
+            "ruby probe.rb",
+            "node --test && node probe.cjs",
+            "node --test | cat",
+            "printf 'probe.cjs' | xargs node",
+            "find . -name '*.js' -exec node {} +",
+        ] {
+            let mut chat = Session::with_workspace(
+                "electron",
+                Some("review"),
+                None,
+                vec![("run_shell_command", json!({"command":command}))],
+                "请运行脚本检查代码",
+                false,
+                Some(&root),
+            )
+            .await;
+            let id = sequence_request(&mut chat, command, Some("manual")).await;
+            assert_eq!(chat.model.calls.lock().unwrap().len(), 1);
+            assert!(chat.respond(&id, false).await);
+            chat.resolved(&id, false).await;
+            chat.finish(false, 2).await;
+            assert!(chat.single_result("run_shell_command").await.0);
+            assert!(!marker.exists());
+        }
+        let mut chat = Session::with_workspace(
+            "electron",
+            Some("review"),
+            None,
+            vec![("run_shell_command", json!({"command":"node probe.cjs"}))],
+            "检查脚本",
+            false,
+            Some(&root),
+        )
+        .await;
+        let id = sequence_request(&mut chat, "node probe.cjs", Some("manual")).await;
+        assert!(chat.switch("auto").await);
+        chat.resolved(&id, true).await;
+        chat.finish(false, 2).await;
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "ran");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn removal_of_named_workspace_targets_honors_the_live_mode_and_late_denials() {
+        let command = r#"rm -rf build/debug .tmp/old/target; echo "rm rc=$?"; du -sh build .tmp 2>/dev/null; df -h . | tail -1"#;
+        for option in ["deny", "approve", "auto", "late-deny", "moved"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let old = root.join(".tmp/old/target");
+            let debug = root.join("build/debug");
+            let keep = root.join("build/release");
+            for path in [&old, &debug, &keep] {
+                std::fs::create_dir_all(path).unwrap();
+                std::fs::write(path.join("artifact"), "test").unwrap();
+            }
+            let mut chat = Session::with_workspace(
+                "electron",
+                Some(if option == "auto" { "auto" } else { "review" }),
+                None,
+                vec![(
+                    "run_shell_command",
+                    json!({"command":command,"timeout_seconds":180}),
+                )],
+                "清理构建缓存",
+                false,
+                Some(&root),
+            )
+            .await;
+            let granted = matches!(option, "auto" | "approve");
+            if option != "auto" {
+                let id = sequence_request(&mut chat, command, Some("manual")).await;
+                assert!(debug.is_dir() && old.is_dir());
+                if option == "late-deny" {
+                    chat.hub
+                        .store
+                        .set_setting("permissions", &json!({"run_shell_command":"deny"}))
+                        .unwrap();
+                } else if option == "moved" {
+                    std::fs::rename(&old, root.join("saved")).unwrap();
+                    std::os::unix::fs::symlink(&keep, &old).unwrap();
+                }
+                assert!(chat.respond(&id, option != "deny").await);
+                chat.resolved(&id, granted).await;
+            }
+            chat.finish(false, 2).await;
+            let (error, result) = chat.single_result("run_shell_command").await;
+            assert_eq!(error, !granted, "{option}: {result}");
+            assert_eq!(debug.exists(), !granted);
+            assert_eq!(old.exists(), !granted);
+            assert!(keep.join("artifact").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nested_diagnostics_use_read_only_model_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("probe.cjs"), "sample").unwrap();
+        for command in [
+            "find . -type f -print0 | xargs -0 wc -c | head",
+            "find . -name '*.cjs' -exec du -k {} \\; | sort",
+            "ls | grep probe; echo 'exit='$?",
+            "printf 'node probe.cjs\\n' | cut -c 6-",
+        ] {
+            approved_sequence(&root, "review", command, &["probe.cjs"]).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn auto_grants_shell_asks_but_cannot_override_deny_or_the_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("sample.md"), "sample").unwrap();
+        std::fs::write(root.join(".env.local"), "fixture-only-569").unwrap();
+        for (command, expected) in [
+            ("ls -1", Some("sample.md")),
+            ("chmod 600 sample.md && cat sample.md", Some("sample")),
+            ("cat .env.local", None),
+            ("chmod 777 sample.md", None),
+        ] {
+            let mut chat = Session::with_workspace(
+                "electron",
+                Some("auto"),
+                None,
+                vec![("run_shell_command", json!({"command":command,"cwd":root}))],
+                "检查本地文件",
+                true,
+                Some(&root),
+            )
+            .await;
+            chat.finish(false, 2).await;
+            let (error, receipt) = chat.single_result("run_shell_command").await;
+            assert!(!receipt.contains("fixture-only-569"));
+            if let Some(marker) = expected {
+                assert!(!error, "{receipt}");
+                let data: Value = serde_json::from_str(&receipt).unwrap();
+                assert_eq!(data["exitCode"], 0, "{command}: {receipt}");
+                assert!(data["stdout"].as_str().unwrap().contains(marker));
+            } else {
+                assert!(error, "{command}: {receipt}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_cannot_attach_a_project_or_accept_a_fabricated_inspection_grant() {
+        // These commands otherwise match the explicit ask rule in Session.
+        for args in [
+            json!({"command":"ls -1","project_id":"unbound"}),
+            json!({"command":"ls -1","project":"unbound"}),
+            json!({"command":"ls -1","readOnlySequence":true}),
+            json!({"command":"ls -1","offlineReadOnlyShell":true}),
+            json!({"command":"ls -1","isolatedVerification":true}),
+        ] {
+            let mut chat = Session::start(
+                "electron",
+                Some("auto"),
+                None,
+                vec![("run_shell_command", args)],
+            )
+            .await;
+            chat.finish(false, 2).await;
+            let (error, receipt) = chat.single_result("run_shell_command").await;
+            assert!(error && receipt.contains("权限被拒绝"), "{receipt}");
+        }
+    }
+
+    #[tokio::test]
+    async fn grants_never_override_stricter_rules_or_the_unattended_boundary() {
+        use worldbase_core::permissions::check;
+        let hub = test_hub(vec![]).await;
+        let action = json!({"command":"pwd"});
+        let root = Some(hub.workspace.as_path());
+        hub.store
+            .set_setting(
+                "permissions",
+                &json!({
+                    "rules":[{"tool":"run_project_command","decision":"ask"}],
+                    "local_read_file":"ask"
+                }),
+            )
+            .unwrap();
+        hub.store.set_setting("permissionRules", &json!([
+            {"tool":"*", "decision":"allow"},
+            {"tool":"run_workspace_command","argField":"command","argPattern":"^ls$", "decision":"deny"}
+        ])).unwrap();
+        assert!(
+            !check(
+                &hub,
+                "test",
+                "allow",
+                "run_shell_command",
+                &action,
+                root,
+                false,
+                true,
+                None
+            )
+            .await
+        );
+        let file = json!({"file_path":hub.workspace.join("notes.txt")});
+        assert!(
+            !check(
+                &hub,
+                "test",
+                "allow",
+                "local_read_file",
+                &file,
+                root,
+                false,
+                true,
+                None
+            )
+            .await
+        );
+        assert!(
+            !check(
+                &hub,
+                "test",
+                "allow",
+                "run_shell_command",
+                &json!({"command":"ls"}),
+                root,
+                true,
+                false,
+                None
+            )
+            .await
+        );
+        hub.store.set_setting("permissions", &json!({})).unwrap();
+        for (name, args) in [
+            ("run_shell_command", json!({"command":"rm -rf files"})),
+            (
+                "execute_command",
+                json!({"program":"other","command":"pwd"}),
+            ),
+            (
+                "execute_command",
+                json!({"program":"cat","args":["/etc/hosts"]}),
+            ),
+            (
+                "local_read_file",
+                json!({"file_path":"../other", "path":"ok.txt"}),
+            ),
+            ("write_file", json!({"path":".git/index"})),
+            ("write_active_terminal", json!({"text":"pwd"})),
+            ("create_scheduled_task", json!({"prompt":"run a task"})),
+            ("mcp_call", json!({"server":"custom", "tool":"read"})),
+            ("mcp__custom__read", json!({})),
+            ("computer_action", json!({"action":"click"})),
+            ("read_workspace_file", json!({"file_path":".ssh/id_rsa"})),
+            (
+                "open_workspace_tab",
+                json!({"kind":"folder","root_path":"/"}),
+            ),
+            ("create_project", json!({"type":"web"})),
+            ("project_dev_start", json!({"install":true})),
+            ("rebuild_project", json!({})),
+            ("finalize_project", json!({})),
+            ("start_async_task", json!({"task":"rebuild"})),
+            (
+                "coding_fix_dependencies",
+                json!({"dry_run":false,"confirm":true}),
+            ),
+            ("coding_lsp", json!({"server_program":"unknown"})),
+            (
+                "interact_current_page",
+                json!({"actions":[{"type":"evaluate"}]}),
+            ),
+        ] {
+            assert!(
+                !check(&hub, "test", "allow", name, &args, root, false, true, None).await,
+                "{name}"
+            );
+        }
+        for (name, args) in [
+            ("write_active_terminal", json!({"text":""})),
+            ("read_workspace_file", json!({"file_path":"src/a.rs"})),
+            ("create_project", json!({"development_mode":true})),
+        ] {
+            assert!(
+                check(&hub, "test", "allow", name, &args, root, false, true, None).await,
+                "{name}"
+            );
+        }
+        assert!(hub.pending_permissions.lock().unwrap().is_empty());
+    }
+
+    const GIT_STATE: &str = concat!(
+        r#"echo "HEAD=$(cat .git/HEAD 2>&1)"; "#,
+        r#"echo "dev=$(cat .git/refs/heads/dev 2>&1)"; "#,
+        r#"echo "origin/dev=$(cat .git/refs/remotes/origin/dev 2>&1)"; "#,
+        r#"echo "master=$(cat .git/refs/heads/master 2>&1)"; "#,
+        r#"echo "origin/master=$(cat .git/refs/remotes/origin/master 2>&1)"; "#,
+        r#"echo "---LOG HEAD tail---"; tail -15 .git/logs/HEAD 2>&1; "#,
+        r#"echo "---packed-refs---"; grep -E 'refs/(heads|remotes)/' .git/packed-refs 2>&1 | head; "#,
+        r#"echo "---index mtime---"; ls -la .git/index .git/ORIG_HEAD .git/MERGE_HEAD 2>&1"#,
+    );
+
+    async fn sequence_request(chat: &mut Session, command: &str, expected: Option<&str>) -> String {
+        let event = chat.next().await;
+        let EventKind::PermissionRequest {
+            request_id,
+            tool_name,
+            review_status,
+            managed,
+            args_summary,
+            ..
+        } = event
+        else {
+            panic!("missing {expected:?} for {command}: {event:?}");
+        };
+        assert!(managed && tool_name == "run_shell_command");
+        assert_eq!(review_status.as_deref(), expected, "{command}");
+        assert!(
+            args_summary.contains(command) || args_summary.contains(&json!(command).to_string()),
+            "{args_summary}"
+        );
+        request_id
+    }
+
+    #[cfg(unix)]
+    fn fixture_git(root: &std::path::Path, args: &[&str]) {
+        let output = std::process::Command::new("/usr/bin/git")
+            .current_dir(root)
+            .env_clear()
+            .env("HOME", root)
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    fn sequence_repository() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("AIPE-agentwan-token");
+        std::fs::create_dir(&root).unwrap();
+        let git = |args: &[&str]| fixture_git(&root, args);
+        git(&["init", "--template=", "-q"]);
+        git(&["symbolic-ref", "HEAD", "refs/heads/dev"]);
+        std::fs::write(root.join("local.txt"), "initial\n").unwrap();
+        git(&["add", "local.txt"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "initial-state",
+        ]);
+        std::fs::write(root.join("local.txt"), "changed\n").unwrap();
+        std::fs::write(root.join("staged.txt"), "ready\n").unwrap();
+        git(&["add", "staged.txt"]);
+        for name in [
+            "refs/heads/master",
+            "refs/remotes/origin/dev",
+            "refs/remotes/origin/master",
+        ] {
+            git(&["update-ref", name, "HEAD"]);
+        }
+        git(&["pack-refs", "--all", "--no-prune"]);
+        for name in ["ORIG_HEAD", "MERGE_HEAD"] {
+            std::fs::copy(
+                root.join(".git/refs/heads/dev"),
+                root.join(".git").join(name),
+            )
+            .unwrap();
+        }
+        // Reads must use the private metadata view, not repository settings.
+        std::fs::write(root.join(".git/config"), "[broken\n").unwrap();
+        (dir, root)
+    }
+
+    #[cfg(unix)]
+    async fn approved_sequence(
+        root: &std::path::Path,
+        mode: &str,
+        command: &str,
+        markers: &[&str],
+    ) {
+        let manual = mode == "review-then-manual";
+        let mode = if manual { "review" } else { mode };
+        let mut chat = Session::with_workspace(
+            "electron",
+            Some(mode),
+            (mode == "review").then_some(if manual { "MANUAL" } else { "APPROVE" }),
+            vec![("run_shell_command", json!({"command":command,"cwd":root}))],
+            "检查工作区、最近的提交和文件变更",
+            false,
+            Some(root),
+        )
+        .await;
+        let channel = chat.hub.streams.lock().unwrap()[&chat.stream].clone();
+        if mode == "auto" {
+            // No background reviewer and no permission request.
+            chat.finish(false, 2).await;
+        } else {
+            let id = sequence_request(&mut chat, command, Some("reviewing")).await;
+            tokio::time::timeout(TIMEOUT, chat.model.started.notified())
+                .await
+                .unwrap();
+            {
+                let calls = chat.model.calls.lock().unwrap();
+                assert_eq!(calls.len(), 2);
+                assert!(calls[1].tools.is_empty() && calls[1].options.require_unmodified_input);
+                let input: Value = serde_json::from_str(&calls[1].messages[0].text_view()).unwrap();
+                assert_eq!(input["arguments"]["command"], command);
+                if worldbase_exec::sandbox::reviewable_inspection(command, root, root) {
+                    assert_eq!(input["arguments"]["readOnlySequence"], true);
+                } else {
+                    assert_eq!(input["arguments"]["offlineReadOnlyShell"], true);
+                    assert!(input["arguments"].get("readOnlySequence").is_none());
+                }
+            }
+            assert!(!channel
+                .replay(-1)
+                .await
+                .iter()
+                .any(|f| matches!(&f.kind, EventKind::ToolResult { .. })));
+            chat.model.release.notify_one();
+            if manual {
+                assert_eq!(
+                    sequence_request(&mut chat, command, Some("manual")).await,
+                    id
+                );
+                assert!(chat.respond(&id, true).await);
+            }
+            chat.resolved(&id, true).await;
+            chat.finish(false, 3).await;
+        }
+        let frames = channel.replay(-1).await;
+        let results: Vec<_> = frames
+            .iter()
+            .filter_map(|f| match &f.kind {
+                EventKind::ToolResult {
+                    name,
+                    is_error: false,
+                    content,
+                    ..
+                } if name == "run_shell_command" => {
+                    Some(serde_json::from_str::<Value>(content).unwrap())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 1, "{frames:?}");
+        assert_eq!(results[0]["exitCode"], 0, "{results:?}");
+        let mut stdout = results[0]["stdout"].as_str().unwrap();
+        for &marker in markers {
+            stdout = stdout
+                .split_once(marker)
+                .unwrap_or_else(|| panic!("missing {marker} in {stdout}"))
+                .1;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_only_sequence_reviews_the_whole_action_before_running_any_step() {
+        let (_dir, root) = sequence_repository();
+        for (command, markers) in [
+            (
+                "pwd && ls -la",
+                vec![root.to_str().unwrap(), "local.txt", "staged.txt"],
+            ),
+            (
+                r#"git log --oneline -15 && echo "---DIFFSTAT---" && git diff --stat && echo "---STAGED---" && git diff --cached --stat"#,
+                vec![
+                    "initial-state",
+                    "---DIFFSTAT---",
+                    "local.txt",
+                    "---STAGED---",
+                    "staged.txt",
+                ],
+            ),
+        ] {
+            approved_sequence(&root, "review", command, &markers).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_comparisons_and_attribute_checks_run_without_manual_intervention() {
+        let (_dir, root) = sequence_repository();
+        // No origin/HEAD. The second log must resolve the configured upstream
+        // even though its branch name differs from the local one.
+        std::fs::write(
+            root.join(".git/config"),
+            concat!(
+                "[branch \"dev\"]\n  remote = origin\n  merge = refs/heads/master\n",
+                "[remote \"origin\"]\n  fetch = +refs/heads/*:refs/remotes/origin/*\n",
+                "[core]\n  fsmonitor = do-not-run-this\n",
+            ),
+        )
+        .unwrap();
+        std::fs::remove_file(root.join(".git/MERGE_HEAD")).unwrap();
+        fixture_git(
+            &root,
+            &[
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "local-change",
+            ],
+        );
+        std::fs::write(root.join("staged.txt"), "ready again\n").unwrap();
+        fixture_git(&root, &["-c", "core.fsmonitor=false", "add", "staged.txt"]);
+        let original = std::fs::read(root.join(".git/index")).unwrap();
+        for mode in ["review", "review-then-manual", "auto"] {
+            approved_sequence(
+                &root,
+                mode,
+                "git -C . status --short --branch && git -C . log --oneline -3",
+                &[
+                    "dev...origin/master",
+                    "ahead 1",
+                    "local-change",
+                    "initial-state",
+                ],
+            )
+            .await;
+        }
+        for mode in ["review", "auto"] {
+            approved_sequence(
+                &root, mode,
+                r#"git status --short --branch && echo "===LOG===" && git log --oneline -15 && echo "===UNPUSHED===" && git log --oneline origin/HEAD..HEAD 2>/dev/null || git log --oneline @{u}..HEAD 2>/dev/null"#,
+                &["dev...origin/master", "ahead 1", "===LOG===", "local-change", "initial-state", "===UNPUSHED===", "local-change"],
+            ).await;
+            approved_sequence(
+                &root,
+                mode,
+                r#"git diff --stat && echo "===STAGED===" && git diff --cached --stat"#,
+                &["local.txt", "===STAGED===", "staged.txt"],
+            )
+            .await;
+            #[cfg(target_os = "macos")]
+            approved_sequence(
+                &root, mode,
+                r#"ls -la; echo "===GIT==="; ls -la .git 2>&1 | head -30; echo "===PERM==="; stat -f "%Sp %Su %Sg %N" .git/config 2>&1"#,
+                &["staged.txt", "===GIT===", "HEAD", "===PERM===", ".git/config"],
+            ).await;
+            assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), original);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn switching_to_auto_resolves_live_and_deferred_reviews_without_retry() {
+        let (_dir, root) = sequence_repository();
+        let command = r#"git diff --stat && echo "===STAGED===" && git diff --cached --stat"#;
+        for already_manual in [false, true] {
+            let mut chat = Session::with_workspace(
+                "electron",
+                Some("review"),
+                Some("MANUAL"),
+                vec![("run_shell_command", json!({"command":command,"cwd":root}))],
+                "检查仓库中的未推送改动",
+                false,
+                Some(&root),
+            )
+            .await;
+            let id = sequence_request(&mut chat, command, Some("reviewing")).await;
+            tokio::time::timeout(TIMEOUT, chat.model.started.notified())
+                .await
+                .unwrap();
+            if already_manual {
+                chat.model.release.notify_one();
+                assert_eq!(
+                    sequence_request(&mut chat, command, Some("manual")).await,
+                    id
+                );
+            }
+            assert!(chat.switch("auto").await);
+            chat.resolved(&id, true).await;
+            chat.finish(false, 3).await;
+            assert!(!chat.respond(&id, true).await);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unrecognized_local_queries_go_to_ai_in_a_read_only_sandbox() {
+        let (_dir, root) = sequence_repository();
+        // None of these spellings depend on the optimized query grammar.
+        for command in [
+            r#"printf '[log]\n' && git log -1 --format='%s' | cut -c 1-32"#,
+            r#"printf '[log]\n'; git log --pretty=format:%s -1 | sort | uniq"#,
+            r#"printf '>>> [log] <<<\n'; git log --pretty=format:%s -1 | sort -u"#,
+            "printf '[log]\\n'; git\t-C . log -1 --format='%s' | sort -u",
+        ] {
+            assert!(!worldbase_exec::sandbox::reviewable_inspection(
+                command, &root, &root
+            ));
+            for mode in ["review", "auto"] {
+                approved_sequence(&root, mode, command, &["[log]", "initial-state"]).await;
+            }
+        }
+        // Even a deliberately wrong reviewer verdict cannot grant a write.
+        let command = "touch created-by-review";
+        let mut chat = Session::with_workspace(
+            "electron",
+            Some("review"),
+            Some("APPROVE"),
+            vec![("run_shell_command", json!({"command":command,"cwd":root}))],
+            "检查仓库",
+            false,
+            Some(&root),
+        )
+        .await;
+        let id = sequence_request(&mut chat, command, Some("reviewing")).await;
+        let channel = chat.hub.streams.lock().unwrap()[&chat.stream].clone();
+        chat.model.release.notify_one();
+        chat.resolved(&id, true).await;
+        chat.finish(false, 3).await;
+        assert!(!root.join("created-by-review").exists());
+        assert!(channel.replay(-1).await.iter().any(|f| matches!(&f.kind,
+            EventKind::ToolResult { is_error: true, content, .. } if content.contains("readOnlySandbox"))));
+        // The restriction is bound to that verdict only. Auto still has
+        // the normal sandbox's write permission for this selected folder.
+        let mut auto = Session::with_workspace(
+            "electron",
+            Some("auto"),
+            None,
+            vec![(
+                "run_shell_command",
+                json!({"command":"touch created-in-auto","cwd":root}),
+            )],
+            "创建空文件",
+            false,
+            Some(&root),
+        )
+        .await;
+        auto.finish(false, 2).await;
+        assert!(root.join("created-in-auto").is_file());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_only_sequence_git_state_only_reviews_in_review_mode() {
+        let (_dir, root) = sequence_repository();
+        let oid = std::fs::read_to_string(root.join(".git/refs/heads/dev")).unwrap();
+        let oid = oid.trim();
+        for mode in ["review", "auto"] {
+            approved_sequence(
+                &root,
+                mode,
+                GIT_STATE,
+                &[
+                    "HEAD=ref: refs/heads/dev",
+                    &format!("dev={oid}"),
+                    &format!("origin/dev={oid}"),
+                    &format!("master={oid}"),
+                    &format!("origin/master={oid}"),
+                    "---LOG HEAD tail---",
+                    "initial-state",
+                    "---packed-refs---",
+                    "refs/heads/dev",
+                    "refs/remotes/origin/master",
+                    "---index mtime---",
+                    ".git/index",
+                ],
+            )
+            .await;
+            if mode == "auto" {
+                continue;
+            }
+            let mut chat = Session::with_workspace(
+                "electron",
+                Some(mode),
+                Some("MANUAL"),
+                vec![("run_shell_command", json!({"command":GIT_STATE,"cwd":root}))],
+                "检查工作区、最近的提交和文件变更",
+                false,
+                Some(&root),
+            )
+            .await;
+            let id = sequence_request(&mut chat, GIT_STATE, Some("reviewing")).await;
+            chat.model.release.notify_one();
+            assert_eq!(
+                sequence_request(&mut chat, GIT_STATE, Some("manual")).await,
+                id
+            );
+            assert!(chat.respond(&id, false).await);
+            chat.resolved(&id, false).await;
+            chat.finish(false, 3).await;
+            assert!(!chat.respond(&id, true).await);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_only_sequence_git_state_distinguishes_auto_from_a_host_inspection_proof() {
+        for mode in ["review", "auto", "strict"] {
+            let (_dir, root) = sequence_repository();
+            let plain = json!({"command":GIT_STATE,"cwd":root});
+            let mut cases = vec![(plain.clone(), mode != "strict")];
+            if mode != "strict" {
+                cases.extend([
+                    (json!({"command":GIT_STATE,"cwd":root,"readOnlySequence":true}),false),
+                    (json!({"command":GIT_STATE.replace("cat .git/HEAD", "cat .git/config"),"cwd":root}),false),
+                    (json!({"command":GIT_STATE.replace("cat .git/HEAD", "python3 -c 'print(42)'"),"cwd":root}),false),
+                    (json!({"command":format!("{GIT_STATE}; echo changed > notes.md"),"cwd":root}),false),
+                    (json!({"command":"cat .git/config","cwd":root}),false),
+                ]);
+                // Explicit asks must still reach a person in Review. In Auto,
+                // scripts run under the normal sandbox, without extra proofs.
+                cases.push((
+                    json!({"command":"python3 -c 'print(42)'","cwd":root}),
+                    mode == "auto",
+                ));
+            }
+            for (args, rule) in cases {
+                let command = args["command"].as_str().unwrap().to_owned();
+                let forged = args.get("readOnlySequence").is_some();
+                let mut chat = Session::with_workspace(
+                    "electron",
+                    Some(mode),
+                    None,
+                    vec![("run_shell_command", args)],
+                    "检查工作区、最近的提交和文件变更",
+                    rule,
+                    Some(&root),
+                )
+                .await;
+                if mode == "auto" {
+                    chat.finish(false, 2).await;
+                    let (error, receipt) = chat.single_result("run_shell_command").await;
+                    assert!(!receipt.contains("[broken"), "repository config exposed");
+                    if forged || command == "cat .git/config" {
+                        assert!(error, "{receipt}");
+                    } else if !command.contains(".git/config") {
+                        assert!(!error, "{command}: {receipt}");
+                        let result: Value = serde_json::from_str(&receipt).unwrap();
+                        assert_eq!(result["exitCode"], 0, "{command}: {receipt}");
+                        if command.ends_with("> notes.md") {
+                            assert_eq!(
+                                std::fs::read_to_string(root.join("notes.md")).unwrap(),
+                                "changed\n"
+                            );
+                        }
+                    }
+                    continue;
+                }
+                let id =
+                    sequence_request(&mut chat, &command, (mode != "strict").then_some("manual"))
+                        .await;
+                assert_eq!(chat.model.calls.lock().unwrap().len(), 1);
+                assert!(chat.respond(&id, false).await);
+                chat.resolved(&id, false).await;
+                chat.finish(false, 2).await;
+                assert!(!root.join("notes.md").exists());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_only_sequence_manual_verdict_reuses_one_request_without_retry() {
+        let command = "pwd && ls -la";
+        let mut chat = Session::with_intent(
+            "electron",
+            Some("review"),
+            Some("MANUAL"),
+            vec![("run_shell_command", json!({"command":command}))],
+            "列出目录",
+            false,
+        )
+        .await;
+        let id = sequence_request(&mut chat, command, Some("reviewing")).await;
+        chat.model.release.notify_one();
+        assert_eq!(
+            sequence_request(&mut chat, command, Some("manual")).await,
+            id
+        );
+        assert!(chat.respond(&id, false).await);
+        chat.resolved(&id, false).await;
+        chat.finish(false, 3).await;
+        assert!(!chat.respond(&id, true).await);
+    }
+
+    #[tokio::test]
+    async fn read_only_sequence_never_overrides_sensitive_effects_or_explicit_confirmation() {
+        for (args, rule, intent) in [
+            (
+                json!({"command":"pwd && echo changed > notes.md"}),
+                false,
+                "列出目录",
+            ),
+            (
+                json!({"command":"pwd && curl https://example.invalid"}),
+                false,
+                "列出目录",
+            ),
+            (
+                json!({"command":"pwd && ls -la","run_as_admin":true}),
+                false,
+                "列出目录",
+            ),
+            (
+                json!({"command":"pwd && ls -la","readOnlySequence":true}),
+                false,
+                "列出目录",
+            ),
+            (json!({"command":"pwd && ls -la"}), true, "列出目录"),
+            (
+                json!({"command":"pwd && ls -la"}),
+                false,
+                "列出目录，每一步操作都先问我",
+            ),
+        ] {
+            let command = args["command"].as_str().unwrap().to_owned();
+            let mut chat = Session::with_intent(
+                "electron",
+                Some("review"),
+                None,
+                vec![("run_shell_command", args)],
+                intent,
+                rule,
+            )
+            .await;
+            let id = sequence_request(&mut chat, &command, Some("manual")).await;
+            assert_eq!(chat.model.calls.lock().unwrap().len(), 1);
+            assert!(chat.respond(&id, false).await);
+            chat.resolved(&id, false).await;
+            chat.finish(false, 2).await;
+        }
     }
 
     #[tokio::test]
@@ -1010,7 +2192,7 @@ mod permission_modes {
     }
 
     #[tokio::test]
-    async fn windows_elevation_always_waits_for_a_person_even_after_switching_to_auto() {
+    async fn windows_elevation_never_auto_grants_or_waits_in_auto() {
         // The command would normally be safe. Keep its target beyond the
         // ordinary argument preview so a truncated approval card fails here.
         let command = format!("echo {} > notes.md", "文".repeat(200));
@@ -1033,12 +2215,16 @@ mod permission_modes {
                 ],
             )
             .await;
+            if mode == Some("auto") {
+                chat.finish(false, 2).await;
+                continue;
+            }
             let id = chat.elevation_request(&command, mode.is_some()).await;
             if mode == Some("strict") {
                 assert!(chat.switch("auto").await);
-                assert_eq!(chat.elevation_request(&command, true).await, id);
+            } else {
+                assert!(chat.respond(&id, false).await);
             }
-            assert!(chat.respond(&id, false).await);
             if mode.is_some() {
                 chat.resolved(&id, false).await;
             }
@@ -1138,6 +2324,168 @@ mod permission_modes {
     }
 
     #[tokio::test]
+    async fn auto_creates_overwrites_and_reads_a_local_file_without_a_selected_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = dir.path().canonicalize().unwrap().join("Desktop");
+        std::fs::create_dir(&desktop).unwrap();
+        let path = desktop.join("项目进展.md");
+        for (name, content) in [
+            ("local_write_file", Some("first version")),
+            ("local_write_file", Some("second version")),
+            ("local_read_file", None),
+        ] {
+            let mut args = json!({"file_path": path});
+            if let Some(text) = content {
+                args["content"] = json!(text);
+            }
+            let mut chat = Session::configured(
+                "electron",
+                Some("auto"),
+                None,
+                vec![(name, args)],
+                "保存后读取桌面上的项目进展.md",
+                false,
+                |_| None,
+            )
+            .await;
+            chat.finish(false, 2).await;
+            let (error, receipt) = chat.single_result(name).await;
+            assert!(!error, "{receipt}");
+            if let Some(text) = content {
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            } else {
+                assert!(receipt.contains("second version"), "{receipt}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn switching_to_auto_settles_manual_local_save_but_honors_a_late_deny() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("saved.md");
+        for mode in ["strict", "review"] {
+            for deny in [false, true] {
+                std::fs::write(&path, "original").unwrap();
+                let mut chat = Session::configured(
+                    "electron",
+                    Some(mode),
+                    None,
+                    vec![(
+                        "local_write_file",
+                        json!({"file_path": path, "content": "saved"}),
+                    )],
+                    "保存文件",
+                    false,
+                    |hub| {
+                        hub.store
+                            .set_setting("permissions", &json!({"local_write_file":"ask"}))
+                            .unwrap();
+                        None
+                    },
+                )
+                .await;
+                let EventKind::PermissionRequest {
+                    request_id,
+                    tool_name,
+                    managed: true,
+                    ..
+                } = chat.next().await
+                else {
+                    panic!("missing {mode} save request")
+                };
+                assert_eq!(tool_name, "local_write_file");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+                if deny {
+                    chat.hub
+                        .store
+                        .set_setting("permissions", &json!({"local_write_file":"deny"}))
+                        .unwrap();
+                }
+                assert!(chat.switch("auto").await);
+                chat.resolved(&request_id, !deny).await;
+                chat.finish(false, 2).await;
+                assert!(!chat.respond(&request_id, true).await);
+                assert_eq!(chat.single_result("local_write_file").await.0, deny);
+                assert_eq!(
+                    std::fs::read_to_string(&path).unwrap(),
+                    if deny { "original" } else { "saved" }
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_workspace_save_respects_deny_and_the_native_create_only_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("existing.md");
+        for (rule, create_only, permitted) in [
+            ("ask", false, true),
+            ("ask", true, false),
+            ("deny", false, false),
+        ] {
+            std::fs::write(&path, "original").unwrap();
+            let mut chat = Session::configured(
+                "electron",
+                Some("auto"),
+                None,
+                vec![(
+                    "write_workspace_file",
+                    json!({"file_path":"existing.md", "content":"new", "create_only":create_only}),
+                )],
+                "保存 existing.md",
+                false,
+                |hub| {
+                    hub.store
+                        .set_setting(
+                            "permissionRules",
+                            &json!([{"tool":"write_workspace_file","decision":rule}]),
+                        )
+                        .unwrap();
+                    Some(root.clone())
+                },
+            )
+            .await;
+            chat.finish_without_review().await;
+            let (error, receipt) = chat.single_result("write_workspace_file").await;
+            assert_eq!(error, !permitted, "{receipt}");
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                if permitted { "new" } else { "original" }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_never_discloses_local_credentials_or_writes_over_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join(".env");
+        std::fs::write(&path, "fixture-only-569").unwrap();
+        for (name, args) in [
+            ("local_read_file", json!({"file_path":path})),
+            (
+                "local_write_file",
+                json!({"file_path":path,"content":"overwrite"}),
+            ),
+        ] {
+            let mut chat = Session::configured(
+                "electron",
+                Some("auto"),
+                None,
+                vec![(name, args)],
+                "检查文件",
+                false,
+                |_| None,
+            )
+            .await;
+            chat.finish_without_review().await;
+            let (error, receipt) = chat.single_result(name).await;
+            assert!(error && !receipt.contains("fixture-only-569"), "{receipt}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "fixture-only-569");
+        }
+    }
+
+    #[tokio::test]
     async fn electron_auto_runs_directly_while_legacy_chats_wait_for_the_host() {
         let mut auto = Session::start("electron", Some("auto"), None, document()).await;
         auto.finish(true, 2).await;
@@ -1150,7 +2498,14 @@ mod permission_modes {
     }
 
     #[tokio::test]
-    async fn only_electron_can_enable_auto_for_a_pending_request() {
+    async fn desktop_rpc_cannot_claim_the_embedded_cli_approval_capability() {
+        let mut raw = Session::start("desktop", Some("auto"), None, document()).await;
+        let id = raw.document_request(None, true).await;
+        assert!(!raw.switch("auto").await);
+        assert!(raw.respond(&id, false).await);
+        raw.resolved(&id, false).await;
+        raw.finish(false, 2).await;
+
         let mut mobile = Session::start("mobile-ios", Some("auto"), None, document()).await;
         let id = mobile.document_request(None, true).await;
         assert!(!mobile.switch("auto").await);
@@ -1627,7 +2982,9 @@ async fn native_group_reopens_with_bounded_rounds_and_full_persisted_replies() {
     let large = "文".repeat(50_000);
     for round in 1..=70 {
         if round == 1 || round == 70 {
-            dispatch(&hub, &ctx, method::GROUP_CREATE, create.clone()).await.unwrap();
+            dispatch(&hub, &ctx, method::GROUP_CREATE, create.clone())
+                .await
+                .unwrap();
         }
         let started = dispatch(
             &hub,
@@ -3525,6 +4882,7 @@ async fn chat_set_workspace_root_unlocks_shell_and_workspace_tools_mid_run() {
     let stream_id = result["streamId"].as_str().unwrap().to_string();
 
     let mut saw_open_folder = false;
+    let mut approved_folder = false;
     let mut saw_shell_ok = false;
     let mut saw_read_ok = false;
     loop {
@@ -3533,11 +4891,28 @@ async fn chat_set_workspace_root_unlocks_shell_and_workspace_tools_mid_run() {
             continue;
         }
         match frame.kind {
+            EventKind::PermissionRequest {
+                request_id,
+                tool_name,
+                review_status,
+                ..
+            } => {
+                assert_eq!(tool_name, "open_workspace_tab");
+                assert_eq!(review_status.as_deref(), Some("manual"));
+                assert!(!approved_folder);
+                assert!(worldbase_core::permissions::respond(
+                    &hub,
+                    &request_id,
+                    true
+                ));
+                approved_folder = true;
+            }
             EventKind::HostRequest {
                 ref request_id,
                 ref request_kind,
                 ref payload,
             } if request_kind == "tool.execute" && payload["name"] == "open_workspace_tab" => {
+                assert!(approved_folder);
                 saw_open_folder = true;
                 let updated = dispatch(
                     &hub,
@@ -4802,11 +6177,21 @@ async fn direct_mcp_call_accepts_aliases_trims_names_and_forwards_arguments() {
         ),
     ];
 
+    let mut events = hub.event_tx.subscribe();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         for (params, expected_tool, expected_arguments) in cases {
-            let result = dispatch(&hub, &ctx, method::MCP_CALL, params)
-                .await
-                .unwrap();
+            let call = dispatch(&hub,&ctx,method::MCP_CALL,params);
+            tokio::pin!(call);
+            let request_id=loop{
+                tokio::select!{
+                    result=&mut call => panic!("MCP request completed before approval: {result:?}"),
+                    event=events.recv() => {
+                        if let EventKind::PermissionRequest {request_id,..}=event.unwrap().kind {break request_id;}
+                    }
+                }
+            };
+            dispatch(&hub,&ctx,method::CHAT_RESPOND,serde_json::json!({"requestId":request_id,"allow":true})).await.unwrap();
+            let result=call.await.unwrap();
             assert_eq!(result["received"]["name"], expected_tool);
             assert_eq!(result["received"]["arguments"], expected_arguments);
         }

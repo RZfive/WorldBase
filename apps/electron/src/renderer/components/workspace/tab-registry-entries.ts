@@ -3,6 +3,7 @@ import { canOpenLocally, isWorkbenchFile } from '../../../shared/local-file-link
 import { DEFAULT_WORKSPACE_WIDTH, MAX_WORKSPACE_WIDTH, MIN_WORKSPACE_WIDTH } from './workspace-width'
 import { normalizeDocumentFileKey, workspaceStore } from './workspace-store'
 import { sharedChatPanelState } from '../chat/panel/shared-state'
+import { requiresAuthDecision } from '../chat/panel/authorization-state'
 import { disposeSideChat } from '../chat/panel/side-chat-sessions'
 import SideChatTab from './tabs/SideChatTab.vue'
 import SubagentsTab from './tabs/SubagentsTab.vue'
@@ -166,7 +167,7 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     onClose: disposeSideChat,
     getStatus: id => {
       const chat = sharedChatPanelState
-      if (chat.pendingAuthRequestsByConversation.get(id)?.length ||
+      if (chat.pendingAuthRequestsByConversation.get(id)?.some(requiresAuthDecision) ||
           chat.pendingAskUserRequestsByConversation.get(id)?.length ||
           chat.pendingSudoPasswordRequestsByConversation.get(id)?.length) return 'waiting'
       if (chat.streamingConversationIds.has(id)) return 'running'
@@ -240,6 +241,9 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     matches: (tab, payload) => {
       const tabSession = typeof tab.state?.sessionId === 'string' ? tab.state.sessionId.trim() : ''
       const payloadSession = typeof payload?.sessionId === 'string' ? payload.sessionId.trim() : ''
+      if (tab.state?.automated === true || payload?.automated === true) {
+        return Boolean(tabSession && payloadSession && tabSession === payloadSession)
+      }
       if (tabSession && payloadSession && tabSession === payloadSession) return true
       const tabCwd = normalizeCwdKey(tab.state?.cwd)
       const payloadCwd = normalizeCwdKey(payload?.cwd)

@@ -136,6 +136,7 @@ fn tool_result_message(
             name: name.into(),
             content: content.into(),
             is_error,
+            duration_ms: None,
         }],
         created_at: Some("2026-11-13T10:00:02Z".into()),
     }

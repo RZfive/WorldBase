@@ -38,7 +38,7 @@ impl RevokedApps {
 }
 
 pub fn load_manifest(project_root: &Path) -> Result<Option<AppManifest>> {
-    let path = project_root.join(APP_MANIFEST_RELATIVE_PATH);
+    let path = crate::managed_path(project_root, APP_MANIFEST_RELATIVE_PATH)?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -211,7 +211,7 @@ pub fn manifest_hash(manifest: &AppManifest) -> Result<String> {
 }
 
 pub fn load_revocations(project_root: &Path) -> Result<RevokedApps> {
-    let path = project_root.join(APP_REVOCATIONS_RELATIVE_PATH);
+    let path = crate::managed_path(project_root, APP_REVOCATIONS_RELATIVE_PATH)?;
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

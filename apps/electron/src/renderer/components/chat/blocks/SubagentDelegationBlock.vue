@@ -3,14 +3,14 @@ import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Building2, ChartGantt, ChevronDown, ChevronRight, Files, Network } from '@lucide/vue'
 import { subagentActive, subagentRoot, type SubagentTask } from '../../../../shared/subagents.js'
-import { assignmentKey, avatarState, currentAssignments, executorName, localTeamCounts, quietWorker, teamCounts, teamStatusLabel, tasksForRun } from '../../../../shared/team.js'
+import { assignmentKey, avatarState, currentAssignments, executorName, localTeamCounts, quietWorker, teamBusy, teamCounts, teamStatusLabel } from '../../../../shared/team.js'
 import TeamExecutorTag from '../../workspace/tabs/TeamExecutorTag.vue'
 import TeamPager from '../../workspace/tabs/TeamPager.vue'
 import TeamInlineLink from '../../workspace/tabs/TeamInlineLink.vue'
 import { progressStripes } from '../../workspace/team-connections'
 import { subagentWorkspaceKey, type TeamTab } from '../../workspace/subagent-workspace'
 import { useTeamPage } from '../../workspace/team-archive'
-import { describeTool } from '../tool-labels'
+import { materialIssue, workerActivity } from '../../subagents/activity'
 import ToolRunBlock from './ToolRunBlock.vue'
 import { formatElapsedDuration } from '../message-utils'
 import { orderedSubagents, summarizeSubagents } from '../subagent-progress'
@@ -41,7 +41,12 @@ const recoveredRoot = computed(() => {
       next.assignment?.id === task.assignment?.id && next.assignment!.attempt > task.assignment!.attempt))
   return (entry.backgroundReport || entry.status !== 'live' && incomplete || archive?.observing.value.has(entry.rootId)) ? entry.rootId : ''
 })
-const recovered = archive && useTeamPage(archive, recoveredRoot)
+// Host-side CLI updates (material chunks, progress, retries) arrive
+// between native snapshots. Share the board cursor while a worker runs.
+const pageRoot = computed(() => recoveredRoot.value || (history.value?.status === 'live' &&
+  stored.value.some(task => teamBusy(task) && task.assignment && task.assignment.executor !== 'worldbase')
+  ? history.value.rootId : ''))
+const recovered = archive && useTeamPage(archive, pageRoot)
 // Recover only when the original writer disappeared. A run can span several
 // cards. Show its report once, on the first dispatch, without editing history.
 const backgroundReport = computed(() => {
@@ -50,10 +55,19 @@ const backgroundReport = computed(() => {
   return first && stored.value.some(task => task.taskId === first.taskId) ? recovered.run.value.report : ''
 })
 const allTasks = computed(() => {
-  const entries = recovered?.records.value
-  if (entries?.length && recovered?.run.value) {
-    const callId = entries.find(r => r.task?.taskId === stored.value[0]?.taskId)?.callId
-    if (callId) return tasksForRun(entries.filter(r => r.callId === callId), recovered.run.value.status)
+  const journal = recovered?.byTask.value
+  if (journal && recoveredRoot.value) {
+    const dispatch = journal.get(stored.value[0]?.taskId)?.dispatchId
+    if (dispatch) return recovered!.attempts.value.filter(task => task.dispatchId === dispatch)
+  }
+  if (journal && history.value?.status === 'live') {
+    return stored.value.map(task => {
+      const update = journal.get(task.taskId)
+      // The chat can be ahead of the journal or vice versa. Never
+      // overwrite a newer step, a stopped task or a different attempt.
+      if (!teamBusy(task) || update?.seq !== task.seq || !teamBusy(update) || !update.toolSummary) return task
+      return { ...task, updatedAt: update.updatedAt, elapsedMs: update.elapsedMs, toolSummary: update.toolSummary }
+    })
   }
   if (history.value && history.value.status !== 'live') {
     return stored.value.map(task => subagentActive(task.status)
@@ -72,7 +86,9 @@ function openWorkspace (keyboard: boolean, page?: TeamTab) {
 }
 const tasks = computed(() => orderedSubagents(currentAssignments(allTasks.value)))
 const locals = computed(() => localTeamCounts(tasks.value))
-const managed = computed(() => tasks.value.some(task => task.assignment) ? teamCounts(tasks.value, history.value?.status === 'live' ? now.value : undefined) : undefined)
+const live = computed(() => history.value ? history.value.status === 'live' : props.run.status === 'running')
+const managed = computed(() => tasks.value.some(task => task.assignment) ? teamCounts(tasks.value, live.value ? now.value : undefined) : undefined)
+const running = computed(() => managed.value ? managed.value.busy + managed.value.quiet : 0)
 const summary = computed(() => summarizeSubagents(tasks.value))
 const identities = computed(() => subagentIdentities(allTasks.value.map(assignmentKey), locale.value))
 
@@ -93,14 +109,17 @@ function elapsed (task: SubagentTask): string {
   return formatElapsedDuration(ms / 1000, t)
 }
 
-function taskHint (task: SubagentTask): string {
-  let text = teamStatusLabel(task, t)
+function taskHint (task: SubagentTask, activity = workerActivity(task, t)): string {
+  const quiet = live.value && quietWorker(task, now.value)
+  let text = quiet ? t('team.stale') : teamStatusLabel(task, t)
   const kind = task.assignment?.executor
   if (kind && kind !== 'worldbase') text = executorName(kind) + ' · ' + text
-  if (quietWorker(task, now.value)) text += ' · ' + t('team.stale')
-  if (task.status === 'running' && task.tool && task.tool !== 'local_agent') {
-    const action = describeTool({ name: task.tool, id: '', status: 'running', progress: [] }, t).action
-    text += ' · ' + action
+  if (quiet) text += ' · ' + t('team.lastReportAt', { time: timeOf(task.updatedAt) })
+  if (activity) {
+    text += ' · ' + activity
+  } else if (task.status === 'handoff') {
+    const issue = materialIssue(task, t)
+    if (issue) text += ' · ' + issue
   } else if (task.status === 'failed' && task.error) {
     text += ' · ' + task.error.slice(0, 120)
   }
@@ -117,11 +136,14 @@ watch(pages, n => { if (!expanded.value) page.value = Math.max(0, Math.min(page.
 watch(root, () => { page.value = 0 })
 function describe (task: SubagentTask) {
   const parent = task.parentTaskId && index.value.get(task.parentTaskId)
-  return { key: task.taskId, task, identity: index.value.get(task.taskId)!, hint: taskHint(task), elapsed: elapsed(task), parent }
+  const activity = workerActivity(task, t)
+  return { key: task.taskId, task, identity: index.value.get(task.taskId)!, hint: taskHint(task, activity), activity, elapsed: elapsed(task), parent }
 }
 const rows = computed(() => tasks.value.slice(page.value * pageSize, (page.value + 1) * pageSize).map(describe))
-const progress = computed(() => progressStripes(tasks.value, now.value, history.value?.status === 'live'))
-const recentTasks = computed(() => [...tasks.value].sort((a,b) => b.updatedAt - a.updatedAt || b.seq - a.seq).slice(0, 2))
+const progress = computed(() => progressStripes(tasks.value, now.value, live.value))
+const recentTasks = computed(() => [...tasks.value].sort((a,b) =>
+  Number(teamBusy(b)) - Number(teamBusy(a)) || b.updatedAt - a.updatedAt || b.seq - a.seq
+).slice(0, 2))
 const recent = computed(() => recentTasks.value.map(describe))
 const finished = computed(() => !!history.value && history.value.status !== 'live')
 const timeOf = (at: number) => new Date(at).toLocaleTimeString(locale.value, { hour12: false, hour: '2-digit', minute: '2-digit' })
@@ -142,10 +164,10 @@ const statusText = computed(() => {
   if (info) return [
     t('team.people', { n: info.people }),
     history.value && ['partial', 'stopped', 'interrupted', 'failed'].includes(history.value.status) && t('team.' + history.value.status),
-    info.busy && t('team.inProgress', { n: info.busy }),
+    running.value && t('team.inProgress', { n: running.value }),
+    info.quiet && t('team.quietCount', { n: info.quiet }),
     info.reviewing && t('team.reviewCount', { n: info.reviewing }),
     info.attention && t('team.attention', { n: info.attention }),
-    info.quiet && t('team.quietCount', { n: info.quiet }),
     info.waiting && t('team.waiting', { n: info.waiting }),
     info.queued && t('team.queued', { n: info.queued })
   ].filter(Boolean).join(' · ')
@@ -187,9 +209,9 @@ const summaryTitle = computed(() => [title.value, ...locals.value.map(item => it
         <span class="delegation-status">
           {{ title }}
           <template v-if="finished"> · {{ t('team.' + history!.status) }}</template>
-          <template v-else-if="managed.busy"> · {{ t('team.inProgress', { n: managed.busy }) }}</template>
-          <template v-if="managed.reviewing"> · {{ t('team.reviewCount', { n: managed.reviewing }) }}</template>
+          <template v-else-if="running"> · {{ t('team.inProgress', { n: running }) }}</template>
           <template v-if="managed.quiet"> · {{ t('team.quietCount', { n: managed.quiet }) }}</template>
+          <template v-if="managed.reviewing"> · {{ t('team.reviewCount', { n: managed.reviewing }) }}</template>
           <template v-if="managed.queued"> · {{ t('team.queued', { n: managed.queued }) }}</template>
           <template v-if="managed.attention"> · {{ t('team.attention', { n: managed.attention }) }}</template>
         </span>
@@ -233,7 +255,12 @@ const summaryTitle = computed(() => [title.value, ...locals.value.map(item => it
     <div v-if="managed && !expanded && !finished && recent.length" class="delegation-recent">
       <UiButton v-for="row in recent" :key="row.key" type="button" size="row" variant="ghost" class="activity-link"
         :title="row.hint + ' · ' + row.task.description" @click="emit('openSubagent', row.task.taskId, $event.detail === 0)">
-        <time>{{ timeOf(row.task.updatedAt) }}</time><span>{{ row.identity.name }} · {{ row.hint }} · {{ row.task.description }}</span>
+        <time>{{ timeOf(row.task.updatedAt) }}</time>
+        <span v-if="row.activity" class="activity-summary">
+          <b>{{ row.identity.name }} · {{ quietWorker(row.task, now) ? t('team.stale') : row.task.description }}</b>
+          <span><template v-if="quietWorker(row.task, now)">{{ t('team.lastReport') }} · </template>{{ row.activity }}</span>
+        </span>
+        <span v-else>{{ row.identity.name }} · {{ row.hint }} · {{ row.task.description }}</span>
       </UiButton>
     </div>
     <div v-if="expanded && tasks.length" class="delegation-body">
@@ -252,7 +279,7 @@ const summaryTitle = computed(() => [title.value, ...locals.value.map(item => it
             <span class="delegation-task-name">{{ row.identity.name }}</span>
             <span class="delegation-task-desc" :title="row.task.description">{{ row.task.description }}</span>
           </span>
-          <span class="delegation-task-hint">{{ row.hint }}</span>
+          <span class="delegation-task-hint" :title="row.hint">{{ row.hint }}</span>
         </span>
         <span class="delegation-task-time">{{ row.elapsed }}</span>
         <ChevronRight class="delegation-task-chevron" aria-hidden="true" />
@@ -426,6 +453,11 @@ const summaryTitle = computed(() => [title.value, ...locals.value.map(item => it
 .delegation-task:is([data-status=running], [data-status=reviewing], [data-status=handoff]) .delegation-task-hint {
   color: var(--ui-accent-ink);
 }
+.managed .delegation-task[data-status=running] .delegation-task-hint {
+  @apply line-clamp-2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .delegation-task[data-status=failed] .delegation-task-hint { color: var(--app-danger); }
 .delegation-task-time {
   flex: none;
@@ -456,6 +488,7 @@ const summaryTitle = computed(() => [title.value, ...locals.value.map(item => it
 .group-progress [data-signal=returning] { background: color-mix(in srgb,var(--ui-online-badge-text) 40%,var(--ui-surface)); }
 .group-progress i { flex: 1; min-width: 2px; background: var(--ui-field-hover); border-radius: 3px; }
 .group-progress [data-signal=accepted] { background: var(--ui-online-badge-text); }
+.group-progress [data-signal=silent] { background: color-mix(in srgb,var(--ui-accent-ink) 32%,var(--ui-surface)); }
 .group-progress :is([data-signal=working],[data-signal=checking],[data-signal=rework]) { background: color-mix(in srgb,var(--ui-accent-ink) 63%,var(--ui-surface)); }
 .group-progress :is([data-signal=issue],[data-signal=unverified],[data-signal=approval]) { background: var(--app-warning); }
 .managed .delegation-footer { align-items: center; flex-wrap: wrap; justify-content: flex-start; gap: 2px; padding: 1px 6px 5px; }
@@ -464,6 +497,9 @@ const summaryTitle = computed(() => [title.value, ...locals.value.map(item => it
 .delegation-recent { padding: 5px 6px; border-top: 1px solid var(--ui-stroke); }
 .activity-link { display: grid; width: 100%; grid-template-columns: auto minmax(0,1fr); padding: 2px 6px; gap: 8px; min-height: 23px; font-size: 11.5px; line-height: 17px; }
 .activity-link span { @apply truncate; }
+.activity-summary { display: flex; gap: 7px; }
+.activity-summary b { @apply truncate; max-width: 45%; flex: none; font-weight: 500; color: var(--ui-accent-ink); }
+.activity-summary span { color: var(--ui-ink); }
 .activity-link time { font-size: 11px; font-variant-numeric: tabular-nums; }
 @container subagent-delegation (max-width: 320px) {
   .group-brief .delegation-status { grid-column: 1/-1; }

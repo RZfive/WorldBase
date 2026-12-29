@@ -141,6 +141,11 @@ export async function verifySidebar ({ port, call, evaluate, waitFor, clickEleme
   assert.equal(await evaluate(q(first) + '.getAttribute("aria-expanded")'), 'false')
   assert.equal(await evaluate(q('.conv-workspace-edit') + '.textContent.trim()'), '3')
   assert.equal(await evaluate(q('.conv-sidebar') + '.offsetWidth'), 260)
+  assert.ok(await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('.conv-history .conversation-item-compact .conv-main')]
+    return rows.length > 0 && rows.every(row =>
+      Math.abs(row.querySelector('.conv-title').getBoundingClientRect().left - row.getBoundingClientRect().left) < 1)
+  })()`), 'Conversation titles start at the content edge without space for an icon')
   assert.equal(await evaluate(q('.conv-search-shell') + '.offsetHeight'), 33)
   assert.equal(await evaluate(q('.conv-search-shell') + '.scrollWidth <= ' + q('.conv-search-shell') + '.clientWidth'), true)
   await capturePolish('sidebar-project-upgrade')

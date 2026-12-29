@@ -1146,6 +1146,7 @@ mod tests {
                         name: "lookup_inventory".into(),
                         content: "The amber reserve contains SKU-991.".into(),
                         is_error: false,
+                        duration_ms: None,
                     }],
                     ..message(Role::User, "")
                 },
@@ -1271,6 +1272,7 @@ mod tests {
                         name: "lookup_inventory".into(),
                         content: "toolresultnebula evidence: tool result nebula".into(),
                         is_error: false,
+                        duration_ms: None,
                     }],
                     ..message(Role::User, "")
                 },
@@ -1390,6 +1392,7 @@ mod tests {
                         name: "read_file".into(),
                         content: "line alpha\nline beta".into(),
                         is_error: false,
+                        duration_ms: None,
                     }],
                     ..message(Role::User, "")
                 },

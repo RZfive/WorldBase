@@ -1,3 +1,4 @@
+import { verifySandboxLauncher } from '../../src/main/system-capabilities/agent-sandbox.js'
 import { app } from 'electron'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -110,6 +111,7 @@ export interface RustEventFrame {
 export interface RustHostRequest {
   requestId: string
   requestKind: string
+  workspaceRoot?: string
   payload: Record<string, unknown>
   streamId: string
   /**
@@ -295,6 +297,7 @@ export interface RustChatOptions {
   customTools?: RustCustomToolRegistration[]
   workspaceRoot?: string | null
   additionalWorkspaceRoots?: string[]
+  readOnlyWorkspaceRoots?: string[]
   documentPaths?: string[]
   targetProjectId?: string | null
   /** Enable the Rust coding verification gate for project/workspace edits. */
@@ -463,10 +466,13 @@ export class RustHarnessClient {
   private readonly handlers = new Map<string, (frame: RustEventFrame) => void>()
   private readonly sessionAuthModes = new Map<string, AIExecutionAuthMode>()
   private readonly managedPermissions = new Map<string, ManagedPermission>()
+  private scheduledPermissionLifetime = new AbortController()
   /** Electron stream session -> chat conversation id, for UI host request routing. */
   private readonly sessionToConversation = new Map<string, string>()
   private readonly sessionHostContexts = new Map<string, {
     conversationId: string
+    workspaceRoot?: string
+    terminal: AbortController
     signal?: AbortSignal
     sideChat?: boolean
     localTeam?: RustChatOptions['localTeam']
@@ -1112,6 +1118,8 @@ export class RustHarnessClient {
     if (options?.hostConversationId) {
       this.sessionHostContexts.set(sessionId, {
         conversationId: options.hostConversationId,
+        workspaceRoot: options.workspaceRoot || undefined,
+        terminal: new AbortController(),
         signal: options.abortSignal,
         sideChat: options.sideChat,
         localTeam: !options.sideChat && options.subagents && options.subagents.mode !== 'off' &&
@@ -1180,6 +1188,9 @@ export class RustHarnessClient {
         customTools: (options?.customTools || []).map(toRustToolDescriptor),
         workspaceRoot: normalizeOptionalString(options?.workspaceRoot),
         additionalWorkspaceRoots: normalizeStringArray(options?.additionalWorkspaceRoots),
+        ...(isBotWorkspaceId(options?.hostConversationId) && options?.readOnlyWorkspaceRoots
+          ? { readOnlyWorkspaceRoots: normalizeStringArray(options.readOnlyWorkspaceRoots) }
+          : {}),
         documentPaths: normalizeStringArray(options?.documentPaths),
         targetProjectId: normalizeOptionalString(options?.targetProjectId),
         codingMode: options?.codingMode === true,
@@ -1261,6 +1272,7 @@ export class RustHarnessClient {
   }
 
   async stopSession (sessionId: string): Promise<boolean> {
+    this.sessionHostContexts.get(sessionId)?.terminal.abort()
     this.cancelManagedPermissions(sessionId)
     const streamId = this.sessionToStream.get(sessionId)
     if (!streamId) {
@@ -1329,7 +1341,15 @@ export class RustHarnessClient {
       ...(conversationId ? { conversationId } : {}),
       workspaceRoot: normalizedRoot
     })
-    return Boolean(result && (result.updated ?? 0) > 0)
+    if (!result || (result.updated ?? 0) < 1) return false
+    const sessionId = streamId ? this.streamToSession.get(streamId) : target.sessionId
+    const context = sessionId && this.sessionHostContexts.get(sessionId)
+    if (context && context.workspaceRoot !== normalizedRoot) {
+      context.terminal.abort()
+      context.terminal = new AbortController()
+      context.workspaceRoot = normalizedRoot
+    }
+    return true
   }
 
   isSessionAutoApproved (sessionId: string): boolean {
@@ -1637,6 +1657,7 @@ export class RustHarnessClient {
     this.handlers.clear()
     this.sessionAuthModes.clear()
     this.sessionToConversation.clear()
+    for (const context of this.sessionHostContexts.values()) context.terminal.abort()
     this.sessionHostContexts.clear()
     this.streamToSession.clear()
     this.sessionToStream.clear()
@@ -1665,6 +1686,7 @@ export class RustHarnessClient {
     if (!binary) {
       throw new Error('Rust harness binary not found. Build worldbase-app-server or set WORLDBASE_RUST_HARNESS.')
     }
+    if (process.versions.electron) verifySandboxLauncher(binary)
     const child = spawn(binary, [
       '--workspace', this.options.workspace,
       '--data-dir', this.options.dataDir
@@ -1673,6 +1695,7 @@ export class RustHarnessClient {
       env: {
         ...process.env,
         WORLDBASE_HOME: this.options.dataDir,
+        WORLDBASE_SCHEDULER_APPROVALS: this.options.onHostRequest ? '1' : undefined,
         // Rust owns project child processes in Rust mode. Give it the same
         // Electron-bundled Node/pnpm runtime that the TS RuntimeManager uses,
         // so packaged builds do not depend on a host-installed toolchain.
@@ -2142,6 +2165,14 @@ export class RustHarnessClient {
     }
     const groupId = this.nativeGroups.get(sessionId)
     const isNativeGroupMemberFrame = Boolean(nativeGroupSession && groupId)
+    // Capture only authenticated root results. Never hydrate review material
+    // from a renderer request, a child's payload, group traffic or history.
+    if (!groupId && directSessionId && this.sessionToStream.get(sessionId) === frame.streamId &&
+        !this.stopRequested.has(sessionId) && frame.kind === 'tool_result' &&
+        frame.name === 'run_shell_command' && frame.isError === false && typeof frame.content === 'string') {
+      const context = this.sessionHostContexts.get(sessionId)
+      if (!context?.signal?.aborted) context?.localTeam?.captureShellResult?.(frame.streamId, frame.content)
+    }
     if (frame.kind === 'subagent_update' && isSubagentProgress(frame.task) && subagentRoot(frame.task.taskId) === frame.streamId) {
       if (subagentActive(frame.task.status)) this.ensureSubagent(sessionId, frame.task.taskId)
       else this.releaseSubagents(sessionId, frame.task.taskId)
@@ -2232,6 +2263,12 @@ export class RustHarnessClient {
   }
 
   private cancelManagedPermissions (sessionId?: string): void {
+    // Native automations have no chat session. Only process shutdown or exit
+    // retires all pending cards, not a stop in an unrelated conversation.
+    if (sessionId === undefined) {
+      this.scheduledPermissionLifetime.abort()
+      this.scheduledPermissionLifetime = new AbortController()
+    }
     for (const [requestId, pending] of this.managedPermissions) {
       if (sessionId === undefined || sessionId === pending.sessionId) {
         this.updateManagedPermission(pending.sessionId, requestId, { approved: false })
@@ -2275,10 +2312,12 @@ export class RustHarnessClient {
         sessionId,
         ...(context ? { conversationId: context.conversationId, signal } : {})
       })
-      allow = !signal?.aborted && (
-        (!pending && reviewStatus !== 'manual' && this.sessionAuthModes.get(sessionId) === 'auto') ||
-        Boolean(await (context ? context.runInContext(ask) : ask()))
-      )
+      // Managed decisions (including live mode changes) belong to Rust.
+      // Older harnesses and native group members delegate to this client.
+      // A manual presentation hint must not revoke the user's auto choice.
+      allow = !signal?.aborted && !this.stopRequested.has(sessionId) && (!pending && this.sessionAuthModes.get(sessionId) === 'auto'
+        ? !windowsElevation
+        : Boolean(await (context ? context.runInContext(ask) : ask())))
     } catch (error) {
       console.warn('[rust-harness] Failed to present permission request:', error)
     }
@@ -2302,6 +2341,7 @@ export class RustHarnessClient {
   private async handleHostRequest (frame: RustEventFrame, sessionId: string): Promise<void> {
     const requestId = String(frame.requestId || '')
     if (!requestId) return
+    const approvalLifetime = frame.requestKind === 'scheduler.permission' ? this.scheduledPermissionLifetime.signal : undefined
     try {
       const requestKind = String(frame.requestKind || '')
       if (subagentRoot(frame.streamId) && (requestKind === 'ask_user' || requestKind === 'sudo_password')) {
@@ -2324,8 +2364,17 @@ export class RustHarnessClient {
       const context = this.sessionHostContexts.get(sessionId)
       const hostConversationId = context?.conversationId ?? this.sessionToConversation.get(sessionId)
       if (hostConversationId) request.conversationId = hostConversationId
+      if (context?.workspaceRoot) request.workspaceRoot = context.workspaceRoot
+
       const signal = this.subagents.get(frame.streamId)?.signal ?? context?.signal
       if (signal) request.signal = signal
+      if (approvalLifetime) request.signal = signal ? AbortSignal.any([signal, approvalLifetime]) : approvalLifetime
+      if (requestKind === 'terminal_automation' || (requestKind === 'open_workspace_tab' && request.payload.kind === 'terminal')) {
+        if (!context || subagentRoot(frame.streamId) || memberStreamId || context.sideChat || this.stopRequested.has(sessionId)) {
+          throw new Error('Terminal automation requires the active main conversation.')
+        }
+        request.signal = signal ? AbortSignal.any([signal, context.terminal.signal]) : context.terminal.signal
+      }
       const execute = () => {
         if (request.signal?.aborted) throw new Error(USER_ABORT_MESSAGE)
         if (requestKind === 'subagent.prepare' || requestKind === 'subagent.run') {
@@ -2344,8 +2393,10 @@ export class RustHarnessClient {
           : this.executeHostRequest(request)
       }
       const result = await (context ? context.runInContext(execute) : execute())
+      if (approvalLifetime?.aborted) return
       await this.respondHost(requestId, result)
     } catch (error) {
+      if (approvalLifetime?.aborted) return
       try {
         await this.respondHost(requestId, { error: error instanceof Error ? error.message : String(error) })
       } catch (respondError) {
@@ -2374,6 +2425,10 @@ export class RustHarnessClient {
       ? request.streamId
       : ''
     const child = this.subagents.get(request.streamId)
+    if (name === 'open_workspace_tab' && args.kind === 'terminal' &&
+        (child || memberStream || this.stopRequested.has(sessionId) || this.sessionHostContexts.get(sessionId)?.sideChat)) {
+      throw new Error('Terminal automation requires the active main conversation.')
+    }
     if (child && !child.tools) {
       // Isolate mutable host state (read tracking, abort signal, etc.) while
       // retaining the root's allowed catalog. No configuration tools here.
@@ -2383,7 +2438,11 @@ export class RustHarnessClient {
       for (const tool of isolated ?? []) {
         if (registered?.has(tool.definition.name)) child.tools.set(tool.definition.name, tool)
       }
-      for (const key of ['ask_user', 'calibrate_models', 'manage_providers', 'manage_plugins']) child.tools.delete(key)
+      for (const key of [
+        'ask_user', 'calibrate_models', 'manage_providers', 'manage_plugins',
+        'manage_conversations', 'manage_app_settings', 'manage_scheduled_tasks', 'manage_long_term_goals',
+        'manage_launcher', 'manage_image_library'
+      ]) child.tools.delete(key)
     }
     const tools = child ? child.tools : memberStream
       ? this.nativeGroupToolsForStream(sessionId, memberStream)
@@ -2460,6 +2519,7 @@ export class RustHarnessClient {
       this.pending.delete(id)
     }
     for (const [sessionId, handler] of this.handlers) {
+      this.sessionHostContexts.get(sessionId)?.terminal.abort()
       try {
         handler({ streamId: this.sessionToStream.get(sessionId) || '', seq: 0, ts: new Date().toISOString(), kind: 'error', message: error.message })
       } catch (handlerError) {
@@ -2529,13 +2589,15 @@ function resolveBundledPnpmCli (): string | null {
       path.join(packageRoot, 'bin', 'pnpm.cjs'),
       path.join(packageRoot, 'dist', 'pnpm.cjs')
     ]
-    return candidates.find(candidate => fs.existsSync(candidate)) || null
+    const existing = candidates.filter(candidate => fs.existsSync(candidate))
+  // In development prefer a freshly rebuilt harness over stale copied assets.
+  return existing.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0] || null
   } catch {
     return null
   }
 }
 
-function resolveHarnessBinary (): string | null {
+export function resolveHarnessBinary (): string | null {
   const override = process.env.WORLDBASE_RUST_HARNESS
   const executable = process.platform === 'win32' ? 'worldbase-app-server.exe' : 'worldbase-app-server'
   // 热更新包生效时 harness 必须与 JS 同源（WORLDBASE_HOT_RESOURCES 指向热包目录），
@@ -2545,18 +2607,20 @@ function resolveHarnessBinary (): string | null {
   // depend on the bundled module's location or process cwd.
   const electronDir = app.getAppPath()
   const repoRoot = path.resolve(electronDir, '../..')
-  const candidates = [
-    override,
-    app.isPackaged ? path.join(resolveResourcesPath(), 'harness', executable) : undefined,
-    path.join(electronDir, 'resources', 'harness', executable),
-    path.join(repoRoot, 'harness-rs', 'target', 'release', executable),
-    path.join(repoRoot, 'harness-rs', 'target', 'debug', executable),
-    path.resolve(process.cwd(), '../../harness-rs', 'target', 'release', executable),
-    path.resolve(process.cwd(), '../../harness-rs', 'target', 'debug', executable),
-    path.resolve(process.cwd(), 'harness-rs', 'target', 'release', executable),
-    path.resolve(process.cwd(), 'harness-rs', 'target', 'debug', executable)
-  ].filter((value): value is string => Boolean(value))
-  return candidates.find(candidate => fs.existsSync(candidate)) || null
+  // Never search an untrusted cwd or accept a development override in a
+  // packaged app. Fail closed when the active hot payload lacks its harness.
+  const candidates = app.isPackaged
+    ? [path.join(resolveResourcesPath(), 'harness', executable)]
+    : override
+      ? [path.resolve(override)]
+      : [
+          path.join(electronDir, 'resources', 'harness', executable),
+          path.join(repoRoot, 'harness-rs', 'target', 'release', executable),
+          path.join(repoRoot, 'harness-rs', 'target', 'debug', executable)
+        ]
+  const existing = candidates.filter(candidate => fs.existsSync(candidate))
+  // In development prefer a freshly rebuilt harness over stale copied assets.
+  return existing.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0] || null
 }
 
 function textFromMessageContent (content: unknown): string {

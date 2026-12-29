@@ -46,12 +46,14 @@ export type EnsureWindowWidthOptions = {
 }
 
 export type PendingPageAutomationRequest = {
+  senderId: number
   resolve: (result: PageAutomationRendererResult) => void
   reject: (error: Error) => void
   timeout: ReturnType<typeof setTimeout>
 }
 
 export type PendingWorkspaceTabControlRequest = {
+  senderId: number
   resolve: (result: WorkspaceTabControlResult) => void
   reject: (error: Error) => void
   timeout: ReturnType<typeof setTimeout>
@@ -69,6 +71,7 @@ export interface ActiveChatSession {
   senderId: number
   abortController: AbortController
   authMode: { current: AIExecutionAuthMode }
+  pendingRoomGrants?: Set<() => void>
   isGroup: boolean
 }
 

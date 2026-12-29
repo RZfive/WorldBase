@@ -5,7 +5,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import './register-ts-hooks.mjs'
 import { fixture, info, makeTask, payload, reviewed, root, taskId } from './team-fixture.mjs'
-import { TeamFiles, material, proposedEdits, readMaterials } from '../src/main/teams/files.ts'
+import { TeamFiles, material, narrowsSelection, numberedReview, proposedEdits, readMaterials, reviewParts } from '../src/main/teams/files.ts'
 import { BotTeamHost } from '../src/main/teams/bot.ts'
 import { TeamJournal } from '../src/main/teams/journal.ts'
 import { TeamLocalHost } from '../src/main/teams/local.ts'
@@ -60,6 +60,14 @@ for (const kind of ['codex', 'claude', 'opencode']) {
       assert.ok(call.args.includes('permissions.wb_leaf.network.enabled=false'))
     } else if (kind === 'claude') {
       assert.ok(call.args.includes('--safe-mode') && call.args.includes('--strict-mcp-config'))
+      for (const [flag, value] of Object.entries({
+        '--input-format': 'text', '--output-format': 'stream-json',
+        '--permission-prompts': 'none', '--permission-mode': 'dontAsk'
+      })) {
+        assert.ok(call.args.includes(flag))
+        assert.equal(call.args[call.args.indexOf(flag) + 1], value)
+      }
+      for (const flag of ['-p', '--verbose', '--include-partial-messages', '--disable-slash-commands']) assert.ok(call.args.includes(flag))
       assert.equal(call.args[call.args.indexOf('--tools') + 1], '')
     } else {
       assert.ok(call.args.includes('--pure') && call.env.includes('OPENCODE_PERMISSION'))
@@ -404,6 +412,37 @@ test('diff text preserves counter code and blocks nearby credentials before invi
   assert.equal(JSON.parse(call.input.split('\n\n').at(-1)).materials[0].content, content)
 })
 
+test('numbered review excerpts distinguish comparisons, counters and comments from credentials', async t => {
+  const { workspace, prepare, run, invoked, journal } = await fixture(t)
+  const files = {
+    'gateway.txt': '  201  if !enabled || config.ServiceAPIKey == "" || !allowed {',
+    'list.txt': '  194    const token = ++generation.current;\n  219    const token = generation.current;\n  232    if (token === generation.current) finish();',
+    'tabs.txt': '   97    const token = ++guard[slot];\n  122    const token = ++guard.keys;',
+    'download.txt': '  634    // client supplies the bearer token for downloads',
+    'panel.txt': '  187    const ref = useRef({ id: "", token: 0, loaded: false });\n  193    const token = ++guard.token;\n  265    const token = request.token;'
+  }
+  for (const [file, content] of Object.entries(files)) await fs.writeFile(path.join(workspace, file), content)
+  const job = makeTask(1, root, 'claude', Object.keys(files))
+  assert.equal((await prepare(job)).approved, true)
+  assert.equal((await run(job)).text, 'Checked.')
+  const [call] = await invoked()
+  assert.deepEqual(JSON.parse(call.input.split('\n\n').at(-1)).materials, Object.entries(files).map(([file, content]) => ({ file, content })))
+  for (const [i, secret] of [
+    'config.ServiceAPIKey = "hidden-value"', 'config.ServiceAPIKey == "hidden-value"', 'const token = "hidden-value";',
+    'const token = ++guard[slot] + "hidden-value";', 'const token = request.token + "hidden-value";',
+    'const ref = useRef({ token: 1234 });', 'Bearer hidden-value', '// Bearer hidden-value',
+    'Authorization: Bearer token', 'const token = ++guard.token; api_key=hidden-value'
+  ].entries()) {
+    await fs.writeFile(path.join(workspace, 'mixed.txt'), files['gateway.txt'] + '\n  230    ' + secret)
+    const blocked = await prepare(makeTask(i + 2, root, 'claude', ['mixed.txt#L1-L1']))
+    assert.equal(blocked.approved, false)
+    assert.match(blocked.error, /materials\[0\].*Sensitive material at source line 2/)
+    assert.ok(!blocked.canNarrow)
+  }
+  assert.equal((await invoked()).length, 1)
+  assert.doesNotMatch(JSON.stringify(read(journal)), /hidden-value|generation\.current|ServiceAPIKey/)
+})
+
 test('range preflight checks the full source, reports safe reasons only and preserves byte limits', async t => {
   const { workspace, prepare, approvals, invoked, journal } = await fixture(t)
   const block = '界'.repeat(16384)
@@ -423,7 +462,7 @@ test('range preflight checks the full source, reports safe reasons only and pres
     [['missing.txt'], /missing or unreadable/, false],
     [['.hidden.txt#L1-L1'], /Hidden/, false],
     [['link.md#L1-L1'], /without links/, false],
-    [['note.md#L1-L1', 'note.md'], /unique/, false],
+    [['note.md#L1-L1', 'NOTE.md'], /unique/, false],
     [['note.md#L3-L2'], /inclusive/, false]
   ]
   for (const [index, [files, hint, canNarrow]] of cases.entries()) {
@@ -436,6 +475,101 @@ test('range preflight checks the full source, reports safe reasons only and pres
   assert.doesNotMatch(JSON.stringify(read(journal)), /hidden-value|ENOENT/)
   assert.equal(approvals.length, 0)
   assert.deepEqual(await invoked(), [])
+})
+
+test('disjoint, adjacent and overlapping ranges share a snapshot, preserve line numbers and never fill a gap', async t => {
+  const { workspace, prepare, approvals, run, invoked } = await fixture(t)
+  const source = '设计.md'
+  const lines = Array.from({ length: 1040 }, (_, n) => '行 ' + (n + 1) + '\r\n')
+  lines[500] = 'UNSELECTED\r\n'
+  await fs.writeFile(path.join(workspace, source), lines.join(''))
+  const job = makeTask(1, root, 'claude', [120, 834, 987, 126, 840, 984, 120].map((start, i) =>
+    source + '#L' + start + '-L' + [276, 865, 1031, 250, 868, 986, 276][i]))
+  assert.ok((await prepare(job)).approved)
+  const expected = [[120, 276], [834, 868], [984, 1031]].map(([a, b]) => ({
+    file: source + '#L' + a + '-L' + b, content: lines.slice(a - 1, b).join('')
+  }))
+  for (const item of expected) assert.ok(approvals[0].detail.includes(item.file))
+  await fs.writeFile(path.join(workspace, source), 'CHANGED')
+  assert.equal((await run(job)).text, 'Checked.')
+  const [call] = await invoked()
+  assert.deepEqual(JSON.parse(call.input.split('\n\n').at(-1)).materials, expected)
+  assert.doesNotMatch(call.input, /UNSELECTED|CHANGED/)
+  const selected = await readMaterials(workspace, [source + '#L1-L1', source, source], 'review')
+  assert.deepEqual(selected.map(m => m.file), [source])
+  await assert.rejects(readMaterials(workspace, [source, source], 'draft'), /unique/)
+})
+
+test('read-only path:line reports get original line numbers without adding calls or reopening files', async t => {
+  const { workspace, prepare, run, invoked } = await fixture(t)
+  const file = 'review.go'
+  const lines = Array.from({ length: 1005 }, (_, i) => i === 3 ? '\n' : '// 原始行 ' + i + ' ' + 'a'.repeat(60) + '\r\n')
+  lines[7] = 'NEVER_INCLUDE\n'
+  await fs.writeFile(path.join(workspace, file), lines.join(''))
+  const job = makeTask(1, root, 'claude', [file + '#L4-L6', file + '#L9-L1005'])
+  job.assignment.acceptance = 'Give path:line evidence.'
+  const originals = await readMaterials(workspace, job.assignment.materials, 'review')
+  const plan = await prepare(job)
+  assert.equal(plan.parts, reviewParts(originals).length)
+  await fs.writeFile(path.join(workspace, file), 'CHANGED')
+  assert.equal((await run(job)).text, 'Checked.')
+  const parts = (await invoked()).flatMap(call => {
+    assert.match(call.input, /Host-added/)
+    assert.doesNotMatch(call.input, /NEVER_INCLUDE|CHANGED/)
+    return JSON.parse(call.input.split('\n\n').at(-1)).materials
+  })
+  assert.ok(parts.length >= 3)
+  for (const { file, content } of parts) {
+    const [, a, b] = file.match(/#L(\d+)-L(\d+)$/)
+    assert.equal(content, lines.slice(+a - 1, +b).map((s, i) => 'L' + (+a + i) + '|' + s).join(''))
+    assert.ok(Buffer.byteLength(content) <= 48 * 1024)
+  }
+})
+
+test('line references are optional when the text is dense, a single line is full or numbering would add a turn', () => {
+  const planned = content => {
+    const materials = [{ file: 'review.txt', content }]
+    return numberedReview(materials, reviewParts(materials))
+  }
+  assert.equal(planned('x'.repeat(48 * 1024)), undefined)
+  assert.equal(planned('x\n'.repeat(5000)), undefined)
+  assert.equal(planned(('x'.repeat(95) + '\n').repeat(1024)), undefined)
+  const sparse = planned('1234567890\n'.repeat(32))
+  assert.equal(sparse[0][0].content.match(/L\d+\|/g).join(''), 'L1|L8|L16|L24|L32|')
+})
+
+test('partial coverage is explicit before consent and at return, blocked sources never reach the CLI', async t => {
+  const { workspace, prepare, approvals, run, invoked } = await fixture(t)
+  await fs.writeFile(path.join(workspace, 'safe.go'), 'if token == "" {\n  return\n}\n')
+  await fs.writeFile(path.join(workspace, 'mixed.go'), 'skipped-line\nif token == "" { api_key="hidden-value" }')
+  const names = ['safe.go#L1-L1', 'mixed.go#L1-L1', 'safe.go#L4-L7', 'mixed.go#L2-L2', 'note.md']
+  const job = makeTask(1, root, 'claude', names)
+  const result = await prepare(job)
+  assert.equal(result.approved, true)
+  assert.equal(result.partial, true)
+  assert.match(approvals[0].detail, /missingSelections/)
+  assert.doesNotMatch(approvals[0].detail, /hidden-value/)
+  const response = await run(job)
+  assert.equal(response.partial, true)
+  assert.match(response.text, /materials\[1\][\s\S]*materials\[2\][\s\S]*Checked\./)
+  const [call] = await invoked()
+  assert.doesNotMatch(call.input, /skipped-line|hidden-value|mixed\.go|#L4-L7/)
+  assert.deepEqual(JSON.parse(call.input.split('\n\n').at(-1)).materials.map(m => m.file), ['safe.go#L1-L1', 'note.md'])
+  await assert.rejects(readMaterials(workspace, names, 'review'), /Sensitive/)
+  for (const [i, files] of [['mixed.go'], ['note.md', '../mixed.go'], ['note.md', '.hidden.md']].entries()) {
+    assert.equal((await prepare(makeTask(i + 2, root, 'claude', files))).approved, false)
+  }
+  assert.equal((await invoked()).length, 1)
+})
+
+test('range retry is a strict subset of the original union, independent of representation', () => {
+  const before = ['a.txt#L1-L5', 'a.txt#L4-L9', 'a.txt#L14-L20']
+  assert.ok(narrowsSelection(before, ['a.txt#L3-L8', 'a.txt#L16-L17']))
+  assert.ok(narrowsSelection(['a.txt'], ['a.txt#L2-L3', 'a.txt#L14-L20']))
+  assert.equal(narrowsSelection(before, ['a.txt#L4-L16']), false)
+  assert.equal(narrowsSelection(before, ['a.txt#L14-L20', 'a.txt#L1-L9']), false)
+  assert.equal(narrowsSelection(before, ['a.txt']), false)
+  assert.equal(narrowsSelection(before, ['b.txt#L3-L4']), false)
 })
 
 test('large read-only work streams complete lines into one approved session per worker', async t => {
@@ -476,11 +610,12 @@ test('large read-only work streams complete lines into one approved session per 
       const projected = attemptsAt(records, step.order).find(entry => entry.taskId === taskId)
       assert.equal(projected.status, 'running')
       assert.equal(projected.updatedAt, step.at)
-      assert.equal(projected.toolSummary, 'team.partProgress ' + JSON.stringify({ n: i + 1, total: worker.length }))
+      assert.ok(projected.toolSummary.includes('team.partProgress ' + JSON.stringify({ n: i + 1, total: worker.length })))
       assert.equal(call.args.some(s => s.startsWith('binding-')), i > 0)
       const pieces = JSON.parse(call.input.split('\n\n').at(-1)).materials
       let bytes = 0
       for (const { file, content } of pieces) {
+        assert.ok(projected.toolSummary.includes(file))
         assert.ok(Buffer.byteLength(content) <= 48 * 1024)
         bytes += Buffer.byteLength(content)
         const [name, range] = file.split('#')
@@ -494,6 +629,104 @@ test('large read-only work streams complete lines into one approved session per 
     assert.deepEqual(combined, material)
   }
   assert.doesNotMatch(JSON.stringify(read(journal)), /更新后的行|changed after approval/)
+})
+
+for (const [scenario, multipart, streaming, cancel] of [
+  ['silent single turn', false, false, false],
+  ['buffered multi-part final report', true, false, false],
+  ['long gap after partial text', true, true, false],
+  ['explicit stop during a long wait', false, true, true]
+]) {
+  test('silence never terminates a team CLI — ' + scenario, { timeout: 12_000 }, async t => {
+    const { workspace, prepare, run, session, journal, registry, invoked } = await fixture(t)
+    if (multipart) await fs.writeFile(path.join(workspace, 'review.txt'), 'sample line\n'.repeat(19000))
+    const task = makeTask(1, root, 'claude', [multipart ? 'review.txt' : 'note.md'])
+    task.prompt = streaming ? 'SIMULATE_STREAM SIMULATE_BUFFERED' : 'SIMULATE_BUFFERED'
+    const plan = await prepare(task)
+    assert.equal(plan.parts, multipart ? 3 : 1)
+    const controller = new AbortController()
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+    const pending = run(task, controller.signal)
+    try {
+      await until(async () => (await invoked()).length === plan.parts &&
+        (!streaming || read(journal).records.at(-1)?.detail?.includes('workerWriting')))
+      const { pid, cwd } = (await invoked()).at(-1)
+      const last = read(journal).records.at(-1)
+      for (const minutes of [20, 20, 60, 480, 1440]) {
+        t.mock.timers.tick(minutes * 60_000)
+        assert.doesNotThrow(() => process.kill(pid, 0))
+        assert.equal(session.lastTask(task.taskId).status, 'running')
+        assert.equal(session.quiet(task.taskId, Date.now()), true)
+        assert.equal(read(journal).records.at(-1).order, last.order, 'no synthetic heartbeat')
+      }
+      if (cancel) {
+        controller.abort()
+        assert.match((await pending).error, /cancelled/)
+      } else {
+        const state = registry.cliState('team:' + root, 'local_cli_claude', cwd)
+        await fs.writeFile(path.join(state, 'finish-turn'), '')
+        assert.equal((await pending).text, 'Long report complete.')
+      }
+      assert.equal((await invoked()).length, plan.parts)
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+    } finally {
+      controller.abort()
+      await pending
+    }
+  })
+}
+
+test('a failed progress notification cannot terminate a healthy worker or mask a CLI failure', async t => {
+  const { prepare, run, session, journal } = await fixture(t)
+  const action = session.action.bind(session)
+  let missed = 0
+  session.action = (id, kind, detail) => {
+    if (kind === 'workerProgress' && detail.includes('workerRetryAttempt')) {
+      missed++
+      throw new Error('private display error')
+    }
+    action(id, kind, detail)
+  }
+  for (const [i, flag] of ['SIMULATE_STREAM', 'SIMULATE_STREAM FAIL_STREAM'].entries()) {
+    const task = { ...worker(i + 1, 'claude'), prompt: flag }
+    assert.equal((await prepare(task)).approved, true)
+    const result = await run(task)
+    assert.equal(missed, i + 1)
+    assert.match(read(journal).records.at(-1).detail, /workerWriting/)
+    if (i === 0) assert.equal(result.text, 'Checked.')
+    else assert.match(result.error, /model request failure/)
+  }
+})
+
+test('CLI progress is visible without publishing streaming bodies, retries or incomplete answers as results', async t => {
+  const { prepare, run, journal, send } = await fixture(t)
+  for (const [index, flag] of ['SIMULATE_STREAM', 'SIMULATE_STREAM FAIL_STREAM'].entries()) {
+    const task = { ...worker(index + 1, 'claude'), prompt: flag }
+    assert.equal((await prepare(task)).approved, true)
+    const result = await run(task)
+    const records = read(journal).records
+    const progress = records.filter(r => r.owner === task.taskId && r.action === 'workerProgress')
+    assert.equal(progress.length, 5, 'batch deltas, preserve distinct stages')
+    assert.match(progress[0].detail, /workerStarting.*note\.md/)
+    assert.match(progress[1].detail, /workerReady/)
+    assert.match(progress[2].detail, /workerRetryAttempt.*429.*workerRetryDelay/)
+    assert.match(progress[3].detail, /workerResponding/)
+    assert.match(progress[4].detail, /workerWriting.*workerChars.*14.*note\.md/)
+    const live = attemptsAt(records).find(item => item.taskId === task.taskId)
+    assert.equal(live.toolSummary, progress.at(-1).detail)
+    assert.equal(live.elapsedMs, live.updatedAt - live.startedAt)
+    assert.equal(live.status, 'running')
+    assert.equal(live.result, undefined)
+    if (index === 0) {
+      assert.equal(result.text, 'Checked.')
+      send(done(task))
+    } else {
+      assert.equal(result.text, undefined)
+      assert.match(result.error, /model request failure/)
+      send({ ...task, status: 'failed', error: result.error })
+    }
+    assert.doesNotMatch(JSON.stringify([result, read(journal)]), /private-|binding-|Original content/)
+  }
 })
 
 test('a worker reporting missing evidence in the first part cannot be counted as a completed review', async t => {

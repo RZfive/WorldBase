@@ -3,8 +3,9 @@ import type {
   BotAskUserPendingRequest,
   BotAskUserQuestion
 } from '../../shared/bot-ask-user-types.js'
+import { BOT_DECISION_TIMEOUT_MS } from '../../shared/bot-workspace.js'
 
-export const BOT_ASK_USER_TIMEOUT_MS = 300_000
+export const BOT_ASK_USER_TIMEOUT_MS = BOT_DECISION_TIMEOUT_MS
 
 export interface BotAskUserBrokerHandlers {
   resolveGoalTitle?: (goalId: string) => string | undefined

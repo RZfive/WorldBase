@@ -163,3 +163,22 @@ fn media_preparation_excludes_disabled_or_empty_keys_and_refuses_demo_fallback()
     assert!(p.models[1].image_generation);
     assert!(p.models[2].image_editing);
 }
+
+#[test]
+fn effort_picker_respects_desktop_capabilities_in_canonical_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = json!({"aiProviders": {"providers": [
+        {"id": "work", "modelCapabilities": {
+            "a": {"reasoningEfforts": ["high", "persistent", "low", "medium"], "allowedReasoningEfforts": ["high", "low", "max"]},
+            "b": {"reasoningEfforts": ["medium"], "allowedReasoningEfforts": ["max"]},
+            "c": {"allowedReasoningEfforts": ["none", "minimal"]},
+        }}
+    ]}});
+    std::fs::write(dir.path().join("settings.json"), settings.to_string()).unwrap();
+    let levels = |model| desktop::efforts(dir.path(), "work", model).unwrap();
+    assert_eq!(levels("a"), ["low", "high"]);
+    assert_eq!(levels("b"), ["medium"]);
+    assert_eq!(levels("c"), ["none", "minimal"]);
+    assert_eq!(levels("other"), EFFORTS);
+    assert_eq!(desktop::efforts(dir.path(), "other", "a").unwrap(), EFFORTS);
+}

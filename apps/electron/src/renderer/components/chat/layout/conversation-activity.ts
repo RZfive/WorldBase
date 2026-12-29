@@ -21,6 +21,11 @@ export interface ConversationActivity {
   outcome?: ConversationOutcome
 }
 
+/** Background reviews are progress, even when a decision is queued beside them. */
+export function pendingDecisionCount (item: ConversationActivity): number {
+  return Math.max(0, item.pendingAuthCount - (item.pending?.reviewing ?? 0))
+}
+
 export function conversationStatus (item: ConversationActivity): ConversationStatus {
   if (item.pendingAuthCount) return requestKinds.find(kind => item.pending?.[kind]) ?? 'auth'
   if (item.isStreaming) return 'streaming'

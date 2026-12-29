@@ -256,6 +256,18 @@ pub enum EventKind {
         request_id: String,
         approved: bool,
     },
+    /// Local decision metadata. Never contains a command, path, intent or
+    /// model response. Review usage is already billed through Usage.
+    ApprovalAudit {
+        tool_name: String,
+        source: String,
+        reason: String,
+        duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<u64>,
+    },
     /// 本轮完整助手消息。`content` 是可检索文本视图，`parts` 保留图片输出
     /// 以及 Anthropic continuation 所需的 provider-private thinking blocks。
     AssistantMessage {
@@ -356,6 +368,7 @@ impl EventKind {
             EventKind::ToolResult { .. } => "tool_result",
             EventKind::PermissionRequest { .. } => "permission_request",
             EventKind::PermissionResolved { .. } => "permission_resolved",
+            EventKind::ApprovalAudit { .. } => "approval_audit",
             EventKind::AssistantMessage { .. } => "assistant_message",
             EventKind::GroupMessage { .. } => "group_message",
             EventKind::GroupMemberFailed { .. } => "group_member_failed",

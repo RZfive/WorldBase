@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join } from 'node:path'
 import test from 'node:test'
 import { finish, replay } from './offline-cli.mjs'
+import { replayVerification } from './verification-replay.mjs'
 import { data, grade, tasks } from './tasks.mjs'
 import { bundleFiles, bundlePrompt, bundles, bundleTools, checkBundle } from './office-bundles.mjs'
 
@@ -1220,25 +1221,36 @@ test('require verification preserves the file permissions and refuses unchecked 
 test('require verification uses a real local test after the repair and reports the final file', { skip }, async t => {
   const files = {
     'package.json': JSON.stringify({ name: 'repair-local', private: true, scripts: { test: 'node verify.cjs' } }),
-    'verify.cjs': "const add = require('./next.js'); require('assert').equal(add(4), 5); require('fs').writeFileSync('passed.txt', 'ok')"
+    'verify.cjs': [
+      "const add = require('./next.js'); require('assert').equal(add(4), 5)",
+      "const fs = require('fs')",
+      "require('assert').throws(() => fs.writeFileSync('../outside.txt', 'no', { flag: 'wx' }), e => ['EPERM', 'EACCES'].includes(e.code))",
+      "fs.writeFileSync('passed.txt', 'ok')",
+      "console.log('Checked result', add(4))"
+    ].join('\n')
   }
   const task = { id: 'repair-local', files, prompt: 'Implement increment in next.js and check it.', requireVerification: true, projectChecks: true }
   const save = value => ['write_workspace_file', { file_path: 'next.js', content: 'module.exports = n => n + ' + value + '\n' }]
   const verify = ['coding_verify', {}]
-  const { requests, workspace, report, code } = await replay(t, task, () => [
+  const { requests, workspace, report, code } = await replayVerification(t, task, () => [
     save(2), verify, finish, save(1), verify, finish
   ])
   assert.equal(code, 0)
   assert.equal(report.done, true)
   assert.equal(readFileSync(join(workspace, 'next.js'), 'utf8'), save(1)[1].content)
-  assert.equal(readFileSync(join(workspace, 'passed.txt'), 'utf8'), 'ok')
+  assert.equal(existsSync(join(workspace, 'passed.txt')), false)
   const first = JSON.parse(requests[2].messages.at(-1).content)
   assert.equal(first.passed, false)
+  assert.equal(first.isolatedCopy, true)
   assert.deepEqual(first.diagnostics.map(d => d.code), ['JAVASCRIPT'])
   assert.match(first.diagnostics[0].message, /AssertionError/)
   assert.equal(first.diagnostics[0].file, join(workspace, 'verify.cjs'))
   assert.equal(first.diagnostics[0].line, 1)
-  assert.equal(JSON.parse(requests[5].messages.at(-1).content).passed, true)
+  const fixed = JSON.parse(requests[5].messages.at(-1).content)
+  assert.equal(fixed.passed, true)
+  assert.equal(fixed.isolatedCopy, true)
+  assert.equal(fixed.outcomes[0].exitCode, 0)
+  assert.match(fixed.outcomes[0].stdout, /^Checked result 5$/m)
 })
 
 test('standalone Python unittest runs again after a repair and refuses an all-skipped suite', { skip }, async t => {
@@ -1247,7 +1259,7 @@ test('standalone Python unittest runs again after a repair and refuses an all-sk
     prompt: 'Implement add in ops.py and verify the result with the project tests.', requireVerification: true, pythonChecks: true }
   const save = n => ['write_workspace_file', { file_path: 'ops.py', content: 'def add(x):\n    return x + ' + n + '\n' }]
   const verify = ['coding_verify', {}]
-  const { report, requests, workspace, code } = await replay(t, task, () => [
+  const { report, requests, workspace, code } = await replayVerification(t, task, () => [
     save(2), verify, finish, save(1), verify, finish
   ])
   assert.equal(code, 0)
@@ -1255,16 +1267,18 @@ test('standalone Python unittest runs again after a repair and refuses an all-sk
   assert.equal(readFileSync(join(workspace, 'ops.py'), 'utf8'), save(1)[1].content)
   assert.equal(existsSync(join(workspace, '__pycache__')), false)
   const failure = JSON.parse(requests[2].messages.at(-1).content)
+  assert.equal(failure.isolatedCopy, true)
   assert.equal(failure.passed, false)
   assert.equal(failure.outcomes[0].passed, false)
   assert.match(failure.outcomes[0].stderr, /AssertionError: 6 != 5/)
   const fixed = JSON.parse(requests[5].messages.at(-1).content)
+  assert.equal(fixed.isolatedCopy, true)
   assert.equal(fixed.passed, true)
   assert.equal(fixed.outcomes[0].passed, true)
   assert.match(fixed.outcomes[0].stderr, /Ran 1 test in/)
   const skipped = unit.replace('def test_add', '@unittest.skip("deferred")\n    def test_add')
   const partial = ['finish_task', { status: 'partial', task_summary: 'All tests were skipped.' }]
-  const blocked = await replay(t, { ...task, files: { 'test_change.py': skipped } }, () => [
+  const blocked = await replayVerification(t, { ...task, files: { 'test_change.py': skipped } }, () => [
     save(1), verify, finish, partial
   ])
   assert.equal(blocked.report.done, false)

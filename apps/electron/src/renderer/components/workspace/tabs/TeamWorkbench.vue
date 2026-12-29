@@ -22,6 +22,7 @@ import TeamHandoff from './TeamHandoff.vue'
 import { subagentWorkspaceKey } from '../subagent-workspace'
 import { useTeamView, type TeamReader } from '../team-view'
 import SubagentAvatar from '../../subagents/SubagentAvatar.vue'
+import { materialIssue } from '../../subagents/activity'
 import SubagentThread from './SubagentThread.vue'
 import TeamPager from './TeamPager.vue'
 import TeamTimeline from './TeamTimeline.vue'
@@ -139,8 +140,8 @@ const rootDetail = computed(() => [
   run.value?.mode === 'team' ? t(counts.value.groups === roster.value.length ? 'team.directTotal' : 'team.total', { passed: counts.value.accepted, groups: counts.value.groups }) :
     t('chatUi.subagents.batch.completed', { done: roster.value.filter(task => task.status === 'completed').length, total: roster.value.length }),
   executing.value && t('team.inProgress', { n: executing.value }),
-  counts.value.reviewing && t('team.reviewCount', { n: counts.value.reviewing }),
   totals.value.silent && t('team.quietCount', { n: totals.value.silent }),
+  counts.value.reviewing && t('team.reviewCount', { n: counts.value.reviewing }),
   counts.value.waiting && t('team.waiting', { n: counts.value.waiting }),
   counts.value.queued && t('team.queued', { n: counts.value.queued })
 ].filter(Boolean).join(' · '))
@@ -581,7 +582,7 @@ function navigate (event: KeyboardEvent) {
             </span>
             <ChevronRight class="size-3.5" />
           </Button>
-          <p v-if="item.error || item.result && item.result !== item.assignment?.review?.evidence">{{ item.error || item.result?.slice(0, 500) }}</p>
+          <p v-if="item.error || item.result && item.result !== item.assignment?.review?.evidence">{{ item.error || materialIssue(item, t) || item.result?.slice(0, 500) }}</p>
           <p v-if="item.assignment?.review" class="verification">
             <b>{{ name(item.parentTaskId) }} · {{ t('team.' + item.assignment.review.decision) }}</b>
             {{ item.assignment.review.evidence }}

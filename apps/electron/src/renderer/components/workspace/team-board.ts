@@ -14,12 +14,14 @@ export function useTeamBoard (team: ReturnType<typeof useTeamView>) {
   const filter = ref<TeamFilter>('all')
   const focus = ref('')
   const current = ref(0)
-  const issue = (m: TeamMember) => attention(m.task) || m.state.kind === 'silent'
+  const issue = (m: TeamMember) => attention(m.task)
   const issues = computed(() => members.value.filter(issue))
   const leads = computed(() => groups.value.filter(g => g.workers.length).length)
   const totals = computed(() => {
     const counts = { all: members.value.length, busy: 0, queue: 0, waiting: 0, returned: 0, accepted: 0, silent: 0, attention: 0 }
     for (const m of members.value) counts[memberFilter(m)]++
+    // The quiet filter is a subset of running workers.
+    counts.busy += counts.silent
     counts.attention = issues.value.length
     return counts
   })

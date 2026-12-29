@@ -3,6 +3,7 @@ import test from 'node:test'
 import { markRaw, reactive, ref } from 'vue'
 import './register-ts-hooks.mjs'
 import { buildSidebarNotifications } from '../src/renderer/components/chat/layout/sidebar-notifications.ts'
+import { pendingDecisionCount } from '../src/renderer/components/chat/layout/conversation-activity.ts'
 import { notificationMessages } from '../src/renderer/components/chat/layout/sidebar-notification-messages.ts'
 import { consumeNotificationFocus, markNotificationTarget, requestNotificationFocus, sidebarNotificationFocus } from '../src/renderer/components/chat/layout/sidebar-notification-focus.ts'
 import { createChatSidebarState } from '../src/renderer/components/chat/panel/sidebar-state.ts'
@@ -31,6 +32,8 @@ test('red count covers decisions and unseen problems, not passive progress, ordi
   ]
   const before = structuredClone(source)
   const result = build({ conversationItems: source })
+  assert.equal(pendingDecisionCount(source.find(item => item.id === 'review')), 0)
+  assert.equal(pendingDecisionCount(source.find(item => item.id === 'pending')), 3)
   assert.deepEqual(kinds(result.attention), ['ask', 'failed', 'partial'])
   assert.equal(result.attention[0].count, 3)
   assert.deepEqual(kinds(result.running), ['reviewing', 'running'])
@@ -132,6 +135,10 @@ test('the existing queue exposes only the matching locator, never command text o
   assert.deepEqual(notice().focus, { kind: 'request', panel: 'sudo', id: 'sudo', conversationId: 'chat' })
   assert.doesNotMatch(JSON.stringify(notice()), /sensitive/)
   sudo.clear()
+  assert.equal(notice().focus.panel, 'ask')
+  auth.get('chat').push({ requestId: 'human', reviewStatus: 'manual' })
+  assert.deepEqual(notice().focus, { kind: 'request', panel: 'auth', id: 'human', conversationId: 'chat' })
+  auth.get('chat').pop()
   assert.equal(notice().focus.panel, 'ask')
   auth.get('chat')[0].reviewStatus = 'manual'
   assert.equal(notice().focus.panel, 'auth')

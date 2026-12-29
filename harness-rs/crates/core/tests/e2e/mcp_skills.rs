@@ -425,13 +425,21 @@ async fn mcp_skills_selected_at_start_follow_live_chat_approval() {
 }
 
 #[tokio::test]
-async fn mcp_skills_auto_keeps_high_risk_shell_manual_and_blocked_commands_denied() {
+async fn mcp_skills_auto_answers_asks_but_keeps_explicit_denials_and_sandbox() {
     let commands = ["git push ./missing", "cat .env", "rm -rf missing"];
     let mut turns = commands
         .map(|command| call("run_shell_command", json!({"command":command})))
         .to_vec();
     turns.push(reply("Finished."));
     let hub = test_hub(turns).await;
+    // Only the last proposal has an explicit deny. The other two can reach
+    // the sandbox but must not expose protected content or contact a remote.
+    std::fs::write(hub.workspace.join(".env"), "synthetic-private-value").unwrap();
+    std::fs::write(hub.workspace.join("missing"), "do not remove").unwrap();
+    hub.store.set_setting(
+        "permissionRules",
+        &json!([{"tool":"run_shell_command","argField":"command","argPattern":"^rm ","decision":"deny"}]),
+    ).unwrap();
     let ctx = electron();
     let (id, _) = server(&hub, &ctx).await;
     let events = run_chat(
@@ -444,29 +452,31 @@ async fn mcp_skills_auto_keeps_high_risk_shell_manual_and_blocked_commands_denie
         false,
     )
     .await;
-    let mut prompts = Vec::new();
-    let mut denied = 0;
+    let mut results = Vec::new();
     for event in events {
         match event {
-            EventKind::PermissionRequest {
-                args_summary,
-                review_status,
-                ..
-            } => {
-                assert_eq!(review_status.as_deref(), Some("manual"));
-                assert!(args_summary.contains(URI), "{args_summary}");
-                prompts.push(args_summary);
-            }
+            EventKind::PermissionRequest { .. } => panic!("unexpected Auto approval request"),
             EventKind::ToolResult {
                 content, is_error, ..
             } => {
-                assert!(is_error && content.contains("权限被拒绝"), "{content}");
-                denied += 1;
+                assert!(
+                    is_error && !content.contains("synthetic-private-value"),
+                    "{content}"
+                );
+                results.push(content);
             }
             _ => {}
         }
     }
-    assert_eq!(denied, commands.len());
-    assert_eq!(prompts.len(), 2, "{prompts:?}");
-    assert!(prompts[0].contains(commands[0]) && prompts[1].contains(commands[1]));
+    assert_eq!(results.len(), commands.len());
+    for (content, command) in results.iter().zip(&commands[..2]) {
+        let receipt: Value = serde_json::from_str(content).unwrap();
+        assert_eq!(receipt["command"], *command);
+        assert_ne!(receipt["exitCode"], 0);
+    }
+    assert!(results[2].contains("权限被拒绝"));
+    assert_eq!(
+        std::fs::read_to_string(hub.workspace.join("missing")).unwrap(),
+        "do not remove"
+    );
 }

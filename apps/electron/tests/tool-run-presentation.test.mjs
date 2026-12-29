@@ -73,3 +73,15 @@ test('search previews list distinct origins without queries or credentials', () 
   const results = ['https://a.example/path?key=hidden', 'https://a.example/b', 'https://u:p@b.example/'].map(url => ({ url }))
   assert.equal(webHint({ kind: 'web_search', results }, zh), 'a.example · b.example')
 })
+
+test('sandbox errors describe the blocked scope and never infer a rejection from process output', () => {
+  const run = { name: 'run_shell_command', status: 'failed', command: { text: 'tool', error: 'working directory escapes sandbox' } }
+  assert.match(describeRun(run, zh).hint, /超出了沙箱范围/)
+  assert.match(describeRun(run, en).hint, /outside the sandbox/)
+  const denied = { stage: 'error', detail: '权限被拒绝：run_shell_command' }
+  assert.match(toolProgress(denied, en, run.name).detail, /not approved/)
+  assert.match(toolProgress({ stage: 'error', detail: 'subprocess isolation unavailable on this device' }, zh).detail, /无法启动安全沙箱/)
+  assert.equal(toolProgress({ stage: 'error', detail: 'Permission denied: output' }, en, run.name).detail, 'Permission denied: output')
+  run.command.stderr = 'permission denied: run_shell_command'
+  assert.equal(describeRun(run, en).hint, run.command.stderr)
+})

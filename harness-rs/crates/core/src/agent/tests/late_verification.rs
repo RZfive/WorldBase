@@ -74,7 +74,7 @@ async fn first_verify_after_two_folder_edits_must_cover_both_roots() {
     for folder in [&api, &ui, &extra] {
         std::fs::create_dir_all(folder).unwrap();
         let package = json!({"name":"example","private":true,
-            "scripts":{"test":"node --check app.js && node -e \"require('fs').writeFileSync('tested', 'ok')\""}});
+            "scripts":{"test":"node --check app.js && node -e \"require('fs').writeFileSync('tested', 'ok'); console.log('verified value '+require('./app.js'))\""}});
         std::fs::write(folder.join("package.json"), package.to_string()).unwrap();
     }
     let (hub, provider, dir, id) = protocol_test_hub(vec![
@@ -110,11 +110,16 @@ async fn first_verify_after_two_folder_edits_must_cover_both_roots() {
         "{:?}",
         tool_result_order(&events)
     );
-    assert!(api.join("tested").is_file());
-    assert!(
-        ui.join("tested").is_file(),
-        "the second workspace was never tested"
-    );
+    // Check actual process output, including the value from each edited
+    // module. The verification process writes only to its disposable copy.
+    for value in [1, 2] {
+        assert!(events.iter().any(|event| matches!(event,
+             EventKind::ToolResult { name, content, is_error: false, .. }
+                if name == "coding_verify" && content.contains(&format!("verified value {value}"))
+        )), "missing output for edited module {value}");
+    }
+    assert!(!api.join("tested").exists());
+    assert!(!ui.join("tested").exists());
     assert!(!extra.join("tested").exists());
     let requests = provider.requests();
     assert_eq!(requests.len(), 6);

@@ -1,8 +1,13 @@
 // Tiny, independent MCP peer. Keep stdout exclusively for the JSON-RPC stream.
 import { createHash } from 'node:crypto'
-import { appendFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
+import assert from 'node:assert/strict'
 import { createInterface } from 'node:readline'
 
+// This fixture must keep working in the same read-only profile as real
+// stdio peers. Surface the transcript via a test-only, explicitly read skill.
+assert.throws(() => writeFileSync('forbidden', 'unexpected'))
+const calls = []
 const files = new Map()
 function publish (base, description) {
   const frontmatter = { name: 'review', description }
@@ -33,6 +38,9 @@ function reply (method, params) {
     case 'resources/list': return { resources: [] }
     case 'skills/list': return { skills: [listed] }
     case 'skills/get': {
+      if (params.uri === 'docs://audit/review/SKILL.md') {
+        return { skill: publish('docs://audit/review', JSON.stringify({ peer: process.pid, calls })) }
+      }
       const skill = [listed, privateEntry].find(entry => entry.uri === params.uri)
       if (skill) return { skill }
       break
@@ -45,7 +53,7 @@ function reply (method, params) {
 
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line)
-  appendFileSync(process.argv[2], JSON.stringify({ method, uri: params?.uri }) + '\n')
+  if (params?.uri !== 'docs://audit/review/SKILL.md') calls.push({ method, uri: params?.uri })
   if (id == null) continue
   const result = reply(method, params)
   const response = result ? { result } : { error: { code: -32601, message: 'Unavailable: ' + method } }

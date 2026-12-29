@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { useElementSize } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight } from '@lucide/vue'
-import type { TeamGroup, TeamMember } from '../team-connections'
+import type { TeamGroup } from '../team-connections'
 import UiButton from '../../ui/button/Button.vue'
 import OfficeStudio from './OfficeStudio.vue'
 import OfficeDesk from './OfficeDesk.vue'
@@ -22,12 +22,12 @@ const { height } = useElementSize(floorSpace)
 const newsCount = computed(() => Math.min(3, Math.max(0, Math.floor((height.value - 44) / 29))))
 const members = computed(() => props.groups.flatMap(g => [g.lead, ...g.workers]))
 const recent = computed(() => [...members.value].sort((a,b) =>
-  b.task.updatedAt - a.task.updatedAt || b.task.seq - a.task.seq
+  Number(!!b.activity) - Number(!!a.activity) || b.task.updatedAt - a.task.updatedAt || b.task.seq - a.task.seq
 ).slice(0, 3))
 const active = computed(() => members.value.find(m => m.id === hover.value) ?? members.value.find(m => m.id === props.trace)
   ?? members.value.find(m => m.state.kind === 'approval')
   ?? members.value.find(m => m.state.kind === 'issue' || m.state.kind === 'unverified')
-  ?? members.value.reduce<TeamMember | undefined>((latest, m) => !latest || latest.task.updatedAt < m.task.updatedAt ? m : latest, undefined))
+  ?? recent.value[0])
 </script>
 
 <template>
@@ -81,7 +81,7 @@ const active = computed(() => members.value.find(m => m.id === hover.value) ?? m
           <UiButton v-for="member in recent.slice(0, newsCount)" :key="member.id" size="row" type="button" variant="ghost"
             :title="member.title" :data-signal="member.state.kind" @click="emit('trace', member.id)">
             <b>{{ member.identity.name }} · {{ member.status }}</b>
-            <span>{{ member.task.description }}</span>
+            <span>{{ member.task.description }}<template v-if="member.activity"> · {{ member.activity }}</template></span>
             <time>{{ member.time }}</time>
             <ChevronRight />
           </UiButton>
@@ -91,7 +91,8 @@ const active = computed(() => members.value.find(m => m.id === hover.value) ?? m
     <UiButton v-if="active" type="button" variant="ghost" size="row" class="desk-readout"
       :title="active.title" :data-signal="active.state.kind" @click="emit('trace', active.id)">
       <span><b>{{ active.path }}</b> · {{ active.executor }} · {{ active.time }}</span>
-      <span>{{ active.task.description }}<template v-if="active.hint"> · {{ active.hint }}</template></span>
+      <span v-if="active.activity">{{ active.activity }} · {{ active.task.description }}</span>
+      <span v-else>{{ active.task.description }}<template v-if="active.hint"> · {{ active.hint }}</template></span>
       <ChevronRight />
     </UiButton>
   </section>

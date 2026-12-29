@@ -435,6 +435,204 @@ test('pausing a run with claimed handoff and pending trigger does not acknowledg
   assert.equal(snapshot.runs.some(item => item.status === 'failed'), true)
 })
 
+test('an unbound repository creates a read request, never a write grant, before the next Bot run', async t => {
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bot-Git token-')))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const query = 'git log --since="yesterday 18:00" --oneline'
+  const blocked = async function * (options) {
+    assert.equal(options.authMode, 'strict')
+    assert.equal(options.approvalIntent, '')
+    assert.deepEqual(options.readOnlyWorkspaceRoots, [])
+    assert.deepEqual(options.additionalWorkspaceRoots, [])
+    yield { type: 'tool_start', name: 'run_shell_command', callId: 'check', command: { text: query, cwd: directory } }
+    yield { type: 'tool_end', name: 'run_shell_command', callId: 'check', error: 'path escapes workspace' }
+    yield { type: 'done', message: { role: 'assistant', content: 'Missing folder permission.' } }
+  }
+  const { bot, root, run, runOf, notifications } = fixture(t, [blocked, blocked, async function * (options) {
+    assert.deepEqual(options.additionalWorkspaceRoots, [])
+    assert.deepEqual(options.readOnlyWorkspaceRoots, [directory])
+    assert.match(options.systemPromptSections.join('\n'), /git log.*run_shell_command.*cwd/)
+    yield { type: 'done', message: { role: 'assistant', content: 'Bound.' } }
+  }])
+  const goal = bot.saveGoal({ ...goalBase, objective: 'Read commits from "' + directory + '"' })
+  const first = await run(goal.id)
+  const snapshot = new LongTermGoalStore(root).getSnapshot()
+  assert.equal(snapshot.capabilityRequests.length, 1)
+  const request = snapshot.capabilityRequests[0]
+  assert.equal(request.sourceRunId, runOf(goal, first).id)
+  assert.equal(request.status, 'pending')
+  assert.deepEqual(request.payload, { path: directory, mode: 'read' })
+  assert.equal(runOf(goal, first).notificationLevel, 'notify')
+  assert.equal(notifications.at(-1), true)
+  await run(goal.id)
+  assert.equal(notifications.at(-1), false)
+  assert.equal(bot.getSnapshot(goal.id).capabilityRequests.length, 1)
+  assert.deepEqual(bot.getGoal(goal.id).extraWorkspaceFolders, [])
+  bot.resolveCapabilityRequest(goal.id, request.id, 'approve')
+  await run(goal.id)
+})
+
+test('direct Bot folder prompts require a user-named directory and respect a previous rejection', async t => {
+  const directory = path.join(os.tmpdir(), 'bot-repo')
+  const denied = async function * () {
+    yield { type: 'tool_start', name: 'list_workspace_files', summary: directory }
+    yield { type: 'tool_end', name: 'list_workspace_files', error: 'path escapes workspace' }
+    yield { type: 'done', message: { role: 'assistant', content: 'Missing folder permission.' } }
+  }
+  const { bot } = fixture(t, [denied, denied, denied, denied])
+  const { id } = bot.saveGoal(goalBase)
+  const ask = text => bot.appendGoalMessage(id, text)
+  assert.deepEqual((await ask('Read the data\n【用户附件：note.txt】\n' + directory)).capabilityRequests, [])
+  assert.deepEqual((await ask('Inspect ' + path.join(directory, 'only-this-subdir'))).capabilityRequests, [])
+  const reply = await ask('检查 ' + directory + '，查询最新提交')
+  assert.equal(reply.capabilityRequests.length, 1)
+  const [request] = reply.capabilityRequests
+  assert.equal(request.sourceTurnId, reply.assistantTurn.id)
+  assert.deepEqual(request.payload, { path: directory, mode: 'read' })
+  bot.resolveCapabilityRequest(id, request.id, 'reject')
+  assert.deepEqual((await ask('Inspect ' + directory)).capabilityRequests, [])
+  assert.deepEqual(bot.getGoal(id).extraWorkspaceFolders, [])
+})
+
+test('background Bot work proposes named bindings, honors decisions and loads only approved resources on the next run', async t => {
+  const skillId = 'mcp-skill:audit#sha256:' + 'b'.repeat(64)
+  const settingCatalog = {
+    project: () => [{ id: 'p1', name: '研发日报', root: 'private' }, { id: 'p2', name: '未提及' }],
+    mcp: () => [{ id: 'm1', name: 'Tracker', secret: 'private' }],
+    skill: () => [{ id: skillId, name: 'Audit · MCP · Review', aliases: ['Audit'], mcpServerId: 'm2', mcpServerName: 'Review', content: 'private' }],
+    cli: () => [{ id: 'local_cli_codex', name: 'Codex CLI', aliases: ['codex'] }],
+    model: () => assert.fail('No background model catalog')
+  }
+  let serverRequest
+  const { bot, run, runOf, notifications } = fixture(t, [
+    async function * (options) {
+      assert.deepEqual(options.allowedMcpServerIds, ['__bot_no_mcp_servers__'])
+      assert.deepEqual(options.allowedProjectIds, [])
+      assert.deepEqual(options.activeMcpSkillIds, [])
+      assert.ok(options.deniedToolNames.includes('read_current_page'))
+      assert.equal(options.computerUseEnabled, false)
+      const context = tool(options, 'long_term_goal_get_context')
+      const request = tool(options, 'long_term_goal_request_capability')
+      const state = (await context({})).goal
+      assert.deepEqual(state.selectedSkillIds, [])
+      assert.deepEqual(state.selectedMcpServerIds, [])
+      await assert.rejects(context({ setting_kind: 'project', setting_name: '未提及' }))
+      await assert.rejects(context({ setting_kind: 'model', setting_name: 'Tracker' }))
+      const skill = await context({ setting_kind: 'skill', setting_name: 'Audit' })
+      assert.deepEqual(skill.matches, [{ id: skillId, name: 'Audit · MCP · Review', mcpServerId: 'm2', mcpServerName: 'Review' }])
+      const project = await request({ kind: 'bind_project', summary: '获取项目信息', payload: { name: '研发日报' } })
+      const duplicate = await request({ kind: 'bind_project', summary: '需要项目', payload: { projectId: 'p1' } })
+      assert.equal(project.requestId, duplicate.requestId)
+      const linked = await request({ kind: 'enable_skill', payload: { skillId, mcpServerId: 'forged' } })
+      assert.equal(linked.requiredServer.status, 'pending')
+      serverRequest = linked.requiredServer.requestId
+      await request({ kind: 'enable_local_agent', payload: { name: 'Codex' } })
+      await tool(options, 'long_term_goal_record_run_result')(result({
+        capabilityRequests: [
+          { kind: 'enable_mcp_server', summary: '读取事项', payload: { name: 'Tracker' } },
+          { kind: 'enable_skill', summary: '重复', payload: { name: 'Audit' } }
+        ]
+      }))
+      yield { type: 'done', message: { role: 'assistant', content: 'Requested.' } }
+    },
+    async function * (options) {
+      assert.deepEqual(options.allowedProjectIds, ['p1'])
+      assert.deepEqual(options.allowedMcpServerIds, ['m2'])
+      assert.deepEqual(options.activeMcpSkillIds, [skillId])
+      assert.equal(options.customTools.some(item => item.definition.name === 'run_local_agent'), true)
+      const request = tool(options, 'long_term_goal_request_capability')
+      assert.equal((await request({ kind: 'enable_skill', payload: { name: 'Audit' } })).status, 'selected')
+      assert.equal((await request({ kind: 'enable_mcp_server', payload: { serverId: 'm1' } })).status, 'rejected')
+      await tool(options, 'long_term_goal_record_run_result')(result({
+        capabilityRequests: [
+          { kind: 'enable_mcp_server', summary: '再试', payload: { serverId: 'm1', name: '不同的显示名' } },
+          { kind: 'bind_project', summary: '已绑定', payload: { name: '研发日报' } }
+        ]
+      }))
+      yield { type: 'done', message: { role: 'assistant', content: 'Checked.' } }
+    }
+  ], { serviceOptions: { settingCatalog } })
+  const goal = bot.saveGoal({ ...goalBase, objective: '在研发日报中使用 Tracker、Audit 和 Codex', browserUseEnabled: false })
+  const first = await run(goal.id)
+  const pending = bot.getSnapshot(goal.id).capabilityRequests
+  assert.equal(pending.length, 5)
+  assert.doesNotMatch(JSON.stringify(pending), /private|forged/)
+  assert.equal(pending.find(item => item.id === serverRequest).payload.serverId, 'm2')
+  assert.ok(pending.every(item => item.sourceRunId === runOf(goal, first).id && item.status === 'pending'))
+  assert.equal(runOf(goal, first).notificationLevel, 'notify')
+  assert.equal(notifications.at(-1), true)
+  assert.deepEqual(bot.getGoal(goal.id).selectedMcpServerIds, [])
+  assert.deepEqual(bot.getGoal(goal.id).targetProjectIds, [])
+  for (const item of pending.filter(item => item.id !== serverRequest)) {
+    bot.resolveCapabilityRequest(goal.id, item.id, item.payload.serverId === 'm1' ? 'reject' : 'approve')
+  }
+  assert.deepEqual(bot.getGoal(goal.id).selectedMcpServerIds, [])
+  bot.resolveCapabilityRequest(goal.id, serverRequest, 'approve')
+  const second = await run(goal.id)
+  assert.equal(runOf(goal, second).notificationLevel, 'silent')
+  assert.equal(notifications.at(-1), false)
+  assert.equal(bot.getSnapshot(goal.id).capabilityRequests.length, 5)
+  assert.equal(bot.getGoal(goal.id).pendingApprovalCount, 0)
+})
+
+test('direct Bot turns resolve names conservatively, keep generic assistance requests distinct and leave review read-only', async t => {
+  const settingCatalog = {
+    project: () => [{ id: 'p1', name: '研发' }, { id: 'p2', name: '研发' }],
+    skill: () => [{ id: 's1', name: '校对' }],
+    mcp: () => [],
+    cli: () => []
+  }
+  const { bot, errors } = fixture(t, [async function * (options) {
+    const request = tool(options, 'long_term_goal_request_capability')
+    assert.equal((await request({ kind: 'bind_project', payload: { name: '研发' } })).status, 'ambiguous')
+    assert.equal((await request({ kind: 'enable_mcp_server', payload: { name: 'Mail' } })).status, 'unavailable')
+    await assert.rejects(request({ kind: 'enable_local_agent', payload: { name: 'Codex' } }))
+    await request({ kind: 'enable_skill', payload: { name: '校对', mcpServerId: 'forged' } })
+    await request({ kind: 'other', summary: '需要安装报表应用' })
+    await request({ kind: 'other', summary: '需要连接项目终端' })
+    yield { type: 'done', message: { role: 'assistant', content: 'Requested.' } }
+  }], { serviceOptions: { settingCatalog } })
+  const goal = bot.saveGoal({ ...goalBase, browserUseEnabled: false })
+  const reply = await bot.appendGoalMessage(goal.id, '研发项目使用校对、Mail，申请缺失的能力\n【用户附件：注释】\nCodex')
+  assert.deepEqual(errors, [])
+  assert.deepEqual(reply.capabilityRequests.map(item => item.kind).sort(), ['enable_skill', 'other', 'other'])
+  for (const card of reply.capabilityRequests) bot.resolveCapabilityRequest(goal.id, card.id, 'approve')
+  const saved = bot.getGoal(goal.id)
+  assert.deepEqual(saved.selectedSkillIds, ['s1'])
+  assert.deepEqual(saved.selectedMcpServerIds, [])
+  assert.deepEqual(saved.targetProjectIds, [])
+  assert.equal(saved.browserUseEnabled, false)
+  assert.equal(saved.authMode, 'strict')
+  const review = bot.resolveScheduledTaskOptions({ id: goal.reviewScheduleTaskId })
+  assert.equal(review.customTools.some(item => item.definition.name === 'long_term_goal_request_capability'), false)
+  await assert.rejects(tool(review, 'long_term_goal_get_context')({ setting_kind: 'skill', setting_name: '校对' }))
+  const record = review.customTools.find(item => item.definition.name === 'long_term_goal_record_run_result')
+  assert.equal(record.definition.parameters.properties.capabilityRequests, undefined)
+})
+
+test('a report-only capability request notifies once and does not hold unrelated work for a second confirmation', async t => {
+  const step = async function * (options) {
+    const record = await tool(options, 'long_term_goal_record_run_result')(result({
+      capabilityRequests: [
+        { kind: 'other', summary: '需要配置外部查询工具', payload: { details: '查询已批准的公开数据集' } },
+        { kind: 'extra_folder', summary: '路径无效', payload: { path: '../parent' } }
+      ]
+    }))
+    assert.equal(record.capabilityIssues.length, 1)
+    yield { type: 'done', message: { role: 'assistant', content: 'Recorded.' } }
+  }
+  const { bot, run, runOf, notifications } = fixture(t, [step, step])
+  const goal = bot.saveGoal(goalBase)
+  const first = await run(goal.id)
+  assert.equal(runOf(goal, first).notificationLevel, 'notify')
+  assert.equal(bot.getGoal(goal.id).openInterventions.length, 0)
+  const repeated = await run(goal.id)
+  assert.equal(runOf(goal, repeated).notificationLevel, 'silent')
+  assert.deepEqual(notifications, [true, false])
+  const requests = bot.getSnapshot(goal.id).capabilityRequests
+  assert.deepEqual(requests.map(item => item.kind), ['other'])
+})
+
 test('capability requests stay pending until the user approves or rejects them, dedupe and persist', async t => {
   const extraPath = path.join(os.tmpdir(), 'bot-extra-docs')
   let firstRequestId
@@ -736,6 +934,7 @@ test('host acceptance checks block completion until they pass, and extra folders
       assert.ok(systemSections.includes(readOnlyDir))
       assert.ok(systemSections.includes(readWriteDir))
       assert.deepEqual(options.additionalWorkspaceRoots, [readWriteDir])
+      assert.deepEqual(options.readOnlyWorkspaceRoots, [readOnlyDir])
       assert.ok(options.customTools.some(item => item.definition.name === 'long_term_goal_run_acceptance_checks'))
       const listed = await tool(options, 'list_bound_folder')({ root_path: readOnlyDir })
       assert.ok(listed.entries.some(entry => entry.name === 'note.md'))

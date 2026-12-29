@@ -2203,7 +2203,6 @@ function cancelRenameConversation () {
   left:-3px; width:3px; background:var(--sidebar-highlight);
 }
 .conv-time-head + .conv-group-body :deep(.conv-item.active) { background:color-mix(in srgb,var(--sidebar-primary) 9%,transparent); }
-.conv-history :deep(.conv-item.active .history-icon) { color:var(--sidebar-highlight); }
 /* Section headers are labels with separate actions, not one large hover card. */
 .conv-section-toggle-shell:hover { background:transparent; }
 .conv-section-toggle[data-slot='button']:hover, .conv-section-toggle[data-slot='button']:active { background:transparent; color:var(--ui-ink); }

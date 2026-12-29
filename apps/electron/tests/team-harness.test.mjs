@@ -76,7 +76,7 @@ for (const [surface, mode, verdict, count, switchTo, workDraft] of [
     })
     if (workDraft) {
       await fs.writeFile(path.join(job.workspace, 'changes.diff'),
-        '-before\n+review-evidence\n' + 'outside-selection\n'.repeat(30000))
+        '-before\n+review-evidence\noutside-selection\n+separate-evidence\n' + 'outside-selection\n'.repeat(30000))
     }
     const tasks = workDraft ? ['兼容性', '性能', '可用性', '一致性', '迁移', '计费', '覆盖率', '维护性'].map(scope => ({
       executor: 'claude', description: scope + '风险',
@@ -122,8 +122,8 @@ for (const [surface, mode, verdict, count, switchTo, workDraft] of [
       } else if (workDraft && calls === 3 && result) {
         oversized = JSON.parse(result.content).results
         delta = invoke('spawn_subagents', { reviews: oversized.map(task => ({
-          task_id: task.task_id, decision: 'retry', evidence: 'Full file too large. Inspect only the two changed lines.',
-          materials: ['changes.diff#L1-L2']
+          task_id: task.task_id, decision: 'retry', evidence: 'Full file too large. Inspect only the selected lines.',
+          materials: ['changes.diff#L1-L2', 'changes.diff#L4-L4']
         })) })
       } else if (calls === (workDraft ? 4 : 2) && result) {
         const items = JSON.parse(result.content).results ?? []
@@ -158,6 +158,8 @@ for (const [surface, mode, verdict, count, switchTo, workDraft] of [
       for await (const event of stream) {
         if (event.type !== 'subagent_update') continue
         frames.push(event.task)
+        if (smoke && event.task.error && !(workDraft && event.task.assignment?.attempt === 1 &&
+          event.task.error.includes('512 KiB'))) assert.fail(event.task.error)
         if (workDraft) assert.notEqual(event.task.status, 'handoff', event.task.result)
       }
       if (!bot) job.session.finish('completed', 'Done.')
@@ -191,7 +193,13 @@ for (const [surface, mode, verdict, count, switchTo, workDraft] of [
       assert.equal(frames.some(task => task.phase === 'reviewingApproval'), checked)
       const runs = job.journal.list(owner, info.senderId)
       assert.equal(runs.length, 1)
+      // Streaming CLI progress can put the review decisions on later pages.
       const page = job.journal.read(owner, runs[0].rootId, info.senderId)
+      let part = page
+      while (part.more) {
+        part = job.journal.read(owner, runs[0].rootId, info.senderId, part.records.at(-1).order)
+        page.records.push(...part.records)
+      }
       const finalMode = switchTo || mode
       const receipt = finalMode === 'strict' || verdict === 'MANUAL' ? 'granted' : finalMode === 'auto' ? 'autoGranted' : 'reviewGranted'
       assert.equal(frames.some(task => task.phase === 'reviewApproved'), receipt === 'reviewGranted')
@@ -218,7 +226,8 @@ for (const [surface, mode, verdict, count, switchTo, workDraft] of [
         const launched = await job.invoked()
         assert.equal(launched.length, count)
         assert.ok(launched.every(entry => entry.kind === 'claude'))
-        if (workDraft) assert.ok(launched.every(entry => entry.input.includes('+review-evidence') && !entry.input.includes('outside-selection')))
+        if (workDraft) assert.ok(launched.every(entry => entry.input.includes('+review-evidence') &&
+          entry.input.includes('+separate-evidence') && !entry.input.includes('outside-selection')))
         assert.equal(new Set(launched.map(entry => entry.cwd)).size, count)
       }
     } finally {
@@ -445,6 +454,8 @@ test('one conversation and two Bots share the app server, not their rosters, con
     let delta
     if (messages.some(m => m.role === 'system' && m.content.includes('Review a single'))) {
       delta = { content: 'APPROVE' }
+    } else if (!tools?.length && prompt.startsWith('Create a context checkpoint for continuing the same task.')) {
+      delta = { content: 'The current assignments and receipts are recorded in the latest tool results.' }
     } else if (!Object.hasOwn(sizes, owner) || serial > 260) {
       unexpected.push(prompt.slice(0, 80))
       delta = { content: 'Invalid assignment.' }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { assertPageAction, requirePageTarget } from './shared/page-automation-security'
 import UiIcon from './renderer/components/ui/icon/UiIcon.vue'
 import UiIconText from './renderer/components/ui/icon/UiIconText.vue'
 import UiFloatingSurface from './renderer/components/ui/popover/FloatingSurface.vue'
@@ -22,6 +23,7 @@ import { canvasWorkspaceId, isCanvasWorkspaceId } from '@worldbase/creative-canv
 import { createScopedWorkspaces } from './renderer/components/workspace/scoped-workspaces'
 import BotPagesDialog from './renderer/components/workspace/BotPagesDialog.vue'
 import BotAskUserDialog from './renderer/components/chat/layout/BotAskUserDialog.vue'
+import ScheduledTaskPermissionCard from './renderer/components/app/ScheduledTaskPermissionCard.vue'
 import { provideBotPages } from './renderer/components/workspace/bot-pages'
 import { botWorkspaceId, isBotWorkspaceId } from './shared/bot-workspace'
 import AutomationTasks from './renderer/components/settings/ScheduledTasksPanel.vue'
@@ -33,6 +35,7 @@ import FloatingTaskBubble from './renderer/components/app/FloatingTaskBubble.vue
 import ProjectWindowShell from './renderer/components/app/ProjectWindowShell.vue'
 import type { BackgroundWorkspaceTabClosedPayload, BackgroundWorkspaceTabOpenedPayload, ChatSurfaceStatusSummary, WorkspacePageSurfaceSummary, WorkspaceTerminalSurfaceSummary } from './renderer/components/chat/panel/types'
 import { sharedChatPanelState } from './renderer/components/chat/panel/shared-state'
+import { requiresAuthDecision } from './renderer/components/chat/panel/authorization-state'
 import { desktopChatOpenRequest, syncDesktopResults } from './renderer/components/chat/panel/desktop-activity'
 import type { DesktopActivity, DesktopSnapshot, DesktopTarget } from './shared/desktop-notifications'
 import { addWebQuote } from './renderer/components/chat/panel/web-quote-state'
@@ -58,6 +61,9 @@ import type {
 import { validateAiBrowserTarget } from './shared/web-target-validation'
 import { applyThemePreference, getAppliedThemePreference, watchSystemThemeChange } from './renderer/utils/theme'
 import { applyChatFontPreferences, loadChatFontPreferences } from './renderer/utils/chat-font-preferences'
+import { loadAIExecutionPreferences } from './renderer/utils/ai-execution-preferences'
+import { loadLocalePreference } from './renderer/utils/locale'
+import { setLocale } from './renderer/i18n'
 import { createWebAppId, getWebAppNameFromUrl, normalizeWebUrlInput, type SavedWebApp } from './renderer/utils/web-app'
 
 interface RunningApp {
@@ -277,7 +283,7 @@ watch([
 // A new approval needs the Bot panel, including while the guest has focus.
 watch(() => {
   const id = botWorkspaceId(sharedChatPanelState.selectedLongTermGoalId.value || '')
-  return (sharedChatPanelState.pendingAuthRequestsByConversation.get(id)?.length || 0) +
+  return (sharedChatPanelState.pendingAuthRequestsByConversation.get(id)?.filter(requiresAuthDecision).length || 0) +
     (sharedChatPanelState.pendingSudoPasswordRequestsByConversation.get(id)?.length || 0) +
     (sharedChatPanelState.pendingAskUserRequestsByConversation.get(id)?.length || 0)
 }, (count, previous) => {
@@ -509,6 +515,7 @@ let workspaceDraftRequestSeq = 0
 const workspaceDraftRequest = ref<{ payload: DocumentDraftPayloadDTO & { conversationId?: string }; seq: number } | null>(null)
 let runningAppsRefreshToken = 0
 let stopThemeWatcher: (() => void) | null = null
+let stopAppPreferencesWatcher: (() => void) | undefined
 let runningAppsInterval: ReturnType<typeof setInterval> | null = null
 
 const automationReportRequest = ref<{
@@ -1382,9 +1389,10 @@ async function executePageAutomationOnHandle (
   tabId?: string
 ): Promise<PageAutomationRendererResult> {
   // A tab can be remounted between an action and its follow-up read.
-  const webContentsId = request.type === 'action' || request.type === 'snapshot'
-    ? handle.getWebContentsId?.() ?? null
-    : null
+  const { webContentsId, origin } = requirePageTarget(handle.getWebContentsId?.(), handle.getURL?.(), window.location?.origin)
+  if ('expectedOrigin' in request && request.expectedOrigin !== origin) {
+    throw new Error('The guest origin changed. Read the intended page again.')
+  }
   if ('expectedWebContentsId' in request && request.expectedWebContentsId !== webContentsId) {
     throw new Error('The original page is no longer mounted. Read the intended page again.')
   }
@@ -1416,8 +1424,9 @@ async function executePageAutomationOnHandle (
     return await handle.captureDiagnostics({ clear: request.clear })
   }
 
+  assertPageAction(request.action)
   const result = await handle.runAutomationAction(request.action)
-  return { ...result, pageTarget: { tabId: tabId || undefined, webContentsId } }
+  return { ...result, pageTarget: { tabId: tabId || undefined, webContentsId, origin } }
 }
 
 async function handleBackgroundPageAutomationRequest (
@@ -2295,7 +2304,14 @@ async function openProjectFromLaunchpad (project: Record<string, unknown>) {
     return
   }
 
-  await openEmbeddedProject(projectId)
+  await openProjectWithPreference(projectId)
+}
+
+async function openProjectWithPreference (projectId: string) {
+  if (!embeddedApps.value.has(projectId) && await window.electronAPI?.getLaunchMode?.(projectId).catch(() => 'embed') === 'window') {
+    return openProjectInShell(projectId, 'window')
+  }
+  return openEmbeddedProject(projectId)
 }
 
 async function openProjectInShell (projectId: string, mode: 'embed' | 'window' = 'embed') {
@@ -2358,7 +2374,7 @@ async function switchToApp (app: RunningApp) {
     return
   }
 
-  await openEmbeddedProject(app.id)
+  await openProjectWithPreference(app.id)
 }
 
 function showDockCtx (e: MouseEvent, app: RunningApp) {
@@ -2717,6 +2733,23 @@ onMounted(async () => {
   }
   void computerUsePermissions.initialize()
 
+  stopAppPreferencesWatcher = window.electronAPI?.onAppPreferencesChanged?.(section => {
+    if (section === 'launcher') {
+      if (isStandaloneProjectWindow) return
+      void Promise.all([loadSavedWebApps(), loadPinnedDockApps()]).catch(err => console.warn('Unable to refresh Dock', err))
+      // Mirror an intentionally empty layout too, so reopening Launchpad
+      // cannot restore a folder the user just dissolved.
+      void window.electronAPI?.getLaunchpadLayout?.().then(layout => {
+        localStorage.setItem('launchpad-layout', JSON.stringify(layout))
+        localStorage.setItem('launchpad-folders', JSON.stringify(layout.folders))
+      }).catch(() => { /* Local storage is optional. */ })
+      return
+    }
+    void window.electronAPI?.getThemePreference?.().then(applyThemePreference).catch(() => {})
+    void loadLocalePreference().then(setLocale)
+    void loadChatFontPreferences().then(applyChatFontPreferences)
+    void loadAIExecutionPreferences()
+  })
   const savedThemePreference = await window.electronAPI?.getThemePreference?.().catch(() => 'system' as const)
   applyThemePreference(savedThemePreference || 'system')
   stopThemeWatcher = watchSystemThemeChange(() => {
@@ -2884,6 +2917,7 @@ onUnmounted(() => {
   window.removeEventListener('worldbase:create-lightapp', createLightApp)
   window.removeEventListener('resize', refreshWindowMaximized)
   stopThemeWatcher?.()
+  stopAppPreferencesWatcher?.()
   if (runningAppsInterval) {
     clearInterval(runningAppsInterval)
     runningAppsInterval = null
@@ -3178,6 +3212,7 @@ onUnmounted(() => {
       </Teleport>
 
       <BotAskUserDialog />
+      <ScheduledTaskPermissionCard />
 
       <TitleBar
         floating

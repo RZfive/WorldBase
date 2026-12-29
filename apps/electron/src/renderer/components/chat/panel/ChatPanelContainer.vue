@@ -2054,6 +2054,7 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
     const tabPayload: Record<string, unknown> = {}
     if (cwd) tabPayload.cwd = cwd
     if (sessionId) tabPayload.sessionId = sessionId
+    if (payload?.automated === true) tabPayload.automated = true
     if (conversationId) tabPayload.conversationId = conversationId
     await revealWorkspaceTab(ensureWorkspaceTab('terminal', Object.keys(tabPayload).length > 0 ? tabPayload : undefined))
     return
@@ -2333,12 +2334,11 @@ watch(workspaceBrowserSurface, (surface) => {
   emit('pageSurfaceChange', null)
 }, { immediate: true })
 
-// The active terminal tab doubles as the AI's "current terminal": its session
-// is forwarded to the app shell for the read/write_active_terminal tools.
+// Only agent-created sessions are accessible to terminal automation.
 const workspaceTerminalSurface = computed(() => {
   if (!workspaceVisible.value) return null
   const tab = getActiveWorkspaceTab()
-  if (!tab || tab.kind !== 'terminal') return null
+  if (!tab || tab.kind !== 'terminal' || tab.state?.automated !== true) return null
   return workspaceTerminalSurfaces.get(tab.id) || null
 })
 
