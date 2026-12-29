@@ -71,6 +71,9 @@ jobs:
         with:
           flutter-version: '3.50.1'
       - uses: android-actions/setup-android@v3
+        with:
+          # The legacy "tools" package is no longer in the SDK catalog.
+          packages: 'platform-tools'
       - name: Check OS capability boundaries
         working-directory: harness-rs
         env:
