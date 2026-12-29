@@ -4,8 +4,9 @@ import { PermissionEngine } from '../src/main/ai-host/agent/permissions/permissi
 import { toolOpenWorkspaceTab } from '../src/main/ai-host/agent/tools/tool-open-workspace-tab.ts'
 import { validateAiBrowserTarget } from '../src/shared/web-target-validation.ts'
 
-function createEngine (authMode) {
+function createEngine (authMode, { delegated = false } = {}) {
   return new PermissionEngine({
+    delegated,
     getMainWindow: () => null,
     getSessionState: () => ({
       createdProjectId: null,
@@ -17,8 +18,8 @@ function createEngine (authMode) {
   })
 }
 
-test('page reads stay safe while page and form mutation require ask', async () => {
-  for (const authMode of ['strict', 'auto']) {
+test('strict and review modes allow page reads but require confirmation for mutations', async () => {
+  for (const authMode of ['strict', 'review']) {
     const engine = createEngine(authMode)
 
     const read = await engine.check('read_current_page', {})
@@ -31,6 +32,47 @@ test('page reads stay safe while page and form mutation require ask', async () =
       // No window is available in this test, so the simulated prompt denies.
       assert.equal(result.allowed, false)
     }
+  }
+})
+
+test('auto mode approves page tools without prompting, including explicit ask rules', async () => {
+  const engine = createEngine('auto')
+  engine.addRule({ tool: 'fill_current_page_form', decision: 'ask' })
+  for (const tool of ['read_current_page', 'fill_current_page_form', 'interact_current_page']) {
+    const result = await engine.check(tool, {})
+    assert.equal(result.allowed, true, tool)
+    assert.equal(result.askedUser, false, tool)
+    assert.equal(result.reason, 'Automatic execution')
+  }
+})
+
+test('explicit denials override page reads, wildcard allows and automatic execution', async () => {
+  for (const authMode of ['strict', 'review', 'auto']) {
+    const engine = createEngine(authMode)
+    engine.addRule({ tool: '*', decision: 'allow' })
+    for (const tool of ['read_current_page', 'fill_current_page_form', 'interact_current_page']) {
+      const rule = { tool, decision: 'deny' }
+      engine.addRule(rule)
+      assert.deepEqual(await engine.check(tool, {}), {
+        allowed: false, askedUser: false, reason: 'Denied by rule', rule
+      })
+    }
+  }
+})
+
+test('delegated page tools cannot prompt or use auto mode to evaluate page scripts', async () => {
+  const child = createEngine('strict', { delegated: true })
+  const form = await child.check('fill_current_page_form', {})
+  assert.equal(form.allowed, false)
+  assert.equal(form.askedUser, false)
+
+  const autoChild = createEngine('auto', { delegated: true })
+  const evaluate = { type: 'evaluate', script: 'document.title' }
+  for (const args of [evaluate, { actions: [{ type: 'find', text: 'News' }, evaluate] }]) {
+    const result = await autoChild.check('interact_current_page', args)
+    assert.equal(result.allowed, false)
+    assert.equal(result.askedUser, false)
+    assert.match(result.reason, /Only the main conversation/)
   }
 })
 
