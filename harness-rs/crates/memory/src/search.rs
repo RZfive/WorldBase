@@ -29,6 +29,20 @@ fn search_terms(query: &str) -> Vec<String> {
     // not a claim that arbitrary paraphrases can work without embeddings.
     let mut text: String = query.to_lowercase().chars().take(MAX_QUERY_CHARS).collect();
     for word in [
+        // Strip requests before the single pronoun. Leaving just "帮" from
+        // "帮我汇总进展" used to recall every rule containing "帮我".
+        "麻烦帮我",
+        "请帮我",
+        "麻烦你",
+        "请你",
+        "帮我",
+        "给我",
+        "替我",
+        "为我",
+        "以后",
+        "今后",
+        "每次",
+        "一下",
         "请问",
         "你还记得",
         "还记得",
@@ -210,6 +224,76 @@ pub fn is_personal_memory_query(query: &str) -> bool {
         .any(|word| query.contains(word))
 }
 
+// Short follow-ups often share no literal words with the saved rule. These
+// terms expand retrieval only, never decide to save a rule or start a task.
+fn work_topic_terms(query: &str) -> Option<&'static [&'static str]> {
+    const TOPICS: &[&[&str]] = &[
+        &[
+            "发版",
+            "发个版",
+            "发一版",
+            "发布新版本",
+            "发布版本",
+            "版本发布",
+            "打包上线",
+            "准备上线",
+            "上线检查",
+            "更新版本号",
+            "发布流程",
+            "cut a release",
+            "ship a release",
+            "release checklist",
+            "new release",
+        ],
+        &[
+            "交付物",
+            "交付时",
+            "交付前",
+            "准备交付",
+            "最终交付",
+            "整理交付",
+            "提交成果",
+            "验收清单",
+            "交付清单",
+            "交付要求",
+            "交接单",
+            "handover checklist",
+            "deliverables",
+        ],
+        &[
+            "周报",
+            "本周进展",
+            "本周进度",
+            "本周总结",
+            "每周汇报",
+            "weekly report",
+            "weekly update",
+        ],
+        &[
+            "日报",
+            "今日进展",
+            "今天的进度",
+            "每日汇报",
+            "daily report",
+            "daily update",
+        ],
+        &[
+            "汇报",
+            "汇总进展",
+            "汇总进度",
+            "进度报告",
+            "工作总结",
+            "进展报告",
+            "status report",
+        ],
+    ];
+    let text = query.to_ascii_lowercase();
+    TOPICS
+        .iter()
+        .copied()
+        .find(|topic| topic.iter().any(|term| text.contains(term)))
+}
+
 /// Design §12 M1: lightweight intent categories for direct user-profile
 /// reads. Each category pairs question-side signals with fact-side terms
 /// matched against tags/title/summary of user-scope records. This is a
@@ -288,8 +372,30 @@ pub fn personal_profile_category_terms(query: &str) -> Option<&'static [&'static
         ),
         // Planning / execution workflow preferences.
         (
-            &["先方案", "先规划", "工作流", "流程", "怎么开工", "怎么开始"],
-            &["先方案", "先规划", "流程", "工作流"],
+            &[
+                "先方案",
+                "先规划",
+                "工作流",
+                "流程",
+                "怎么开工",
+                "怎么开始",
+                "写代码",
+                "改代码",
+                "实现功能",
+            ],
+            &["先方案", "先规划", "先看方案", "流程", "工作流"],
+        ),
+        (
+            &[
+                "对账",
+                "核对开销",
+                "汇总费用",
+                "做预算",
+                "报销",
+                "财务报表",
+                "统计收入",
+            ],
+            &["金额保留", "单价保留", "对账单使用", "报表使用"],
         ),
         // Daily schedule.
         (
@@ -299,6 +405,9 @@ pub fn personal_profile_category_terms(query: &str) -> Option<&'static [&'static
             ],
         ),
     ];
+    if let Some(terms) = work_topic_terms(query) {
+        return Some(terms);
+    }
     let query = query.to_lowercase();
     CATEGORIES
         .iter()
@@ -552,6 +661,68 @@ impl Store {
         self.read_user_facts(scopes, category_terms, pinned_only, false, limit)
     }
 
+    /// Small resident slot for explicitly pinned project notes and directly
+    /// stated project conventions. Never fan out across a shared channel,
+    /// ambiguous scope, contact lookup, or a turn without a selected project.
+    pub fn recall_project_conventions(
+        &self,
+        target: &str,
+        options: &WorkspaceMemorySearchOptions,
+    ) -> Result<Vec<WorkspaceMemoryEntry>> {
+        let query = options.query.as_deref().unwrap_or("").trim();
+        let mut projects = options.scopes.iter().filter(|s| s.scope_type == "project");
+        if target.trim().is_empty()
+            || projects.next().map(|s| s.scope_id.as_str()) != Some(target)
+            || projects.next().is_some()
+            || options.scopes.iter().any(|s| {
+                matches!(s.scope_type.as_str(), "channel" | "group")
+                    || (s.scope_type == "user" && s.scope_id.starts_with("im-"))
+            })
+            || query.is_empty()
+            || IdentityQuery::new(query).local_only()
+        {
+            return Ok(Vec::new());
+        }
+        let rows = {
+            let conn = self.memory_conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT * FROM memory_entries WHERE scope_type='project' AND scope_id=?1
+                 AND memory_type='knowledge' AND status='active' AND sensitivity='normal'
+                 AND (expires_at IS NULL OR julianday(expires_at)>julianday('now'))
+                 AND (pinned=1 OR (origin='automatic' AND source_text IS NOT NULL))
+                 ORDER BY pinned DESC, updated_at DESC, rowid DESC LIMIT 24",
+            )?;
+            let rows = stmt.query_map([target], Self::row_to_workspace_memory)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let topic = work_topic_terms(query);
+        Ok(rows
+            .into_iter()
+            .filter_map(super::ingest::for_recall)
+            .filter(|e| !super::compaction::sensitive_project_recall(e))
+            .filter(|e| {
+                if e.pinned {
+                    return true;
+                }
+                if !e.tags.iter().any(|tag| tag == "user-stated") {
+                    return false;
+                }
+                // AI selections are evidence for related tasks, never pins.
+                if e.tags.iter().any(|tag| tag == "ai-selected") {
+                    return topic.is_some_and(|terms| {
+                        let text = e.summary.to_ascii_lowercase();
+                        terms.iter().any(|term| text.contains(term))
+                    });
+                }
+                e.source_text
+                    .as_deref()
+                    .and_then(super::ingest::project_convention)
+                    == Some(e.summary.as_str())
+            })
+            .take(4)
+            .collect())
+    }
+
     /// Only verified communication defaults may travel across unrelated tasks.
     pub fn recall_communication_preferences(
         &self,
@@ -562,8 +733,9 @@ impl Store {
         Ok(rows
             .into_iter()
             .filter(|entry| {
-                super::ingest::resident_preference(&entry.summary)
-                    && keys.insert(super::ingest::preference_key(&entry.summary))
+                let value = super::ingest::preference_value(entry);
+                super::ingest::resident_preference(&value)
+                    && keys.insert(super::ingest::preference_key(&value))
             })
             .take(3)
             .collect())
@@ -635,9 +807,14 @@ impl Store {
                 .join(" OR ");
             clauses.push(format!("({matches})"));
         }
+        let priority = if pinned_only || communication {
+            "(e.origin='manual') DESC, e.updated_at DESC,"
+        } else {
+            ""
+        };
         let sql = format!(
             "SELECT e.* FROM memory_entries e WHERE {} \
-             ORDER BY e.pinned DESC, MIN(e.evidence_count, 5) DESC, e.importance DESC, \
+             ORDER BY e.pinned DESC, {priority} MIN(e.evidence_count, 5) DESC, e.importance DESC, \
              COALESCE(e.last_used_at, e.updated_at) DESC, e.id LIMIT {limit}",
             clauses.join(" AND ")
         );
@@ -718,9 +895,7 @@ pub fn filter_current_corrections(query: &str, entries: &mut Vec<WorkspaceMemory
             }
         }
     }
-    if corrections.is_empty() && revoked.is_empty() {
-        return;
-    }
+    let mut slots = HashSet::new();
     entries.retain(|e| {
         if e.scope_type != "user" {
             return true;
@@ -728,8 +903,36 @@ pub fn filter_current_corrections(query: &str, entries: &mut Vec<WorkspaceMemory
         if revoked.contains(&e.summary) && can_revoke(e) {
             return false;
         }
-        preference_key(&e.summary)
-            .and_then(|key| corrections.get(&key))
-            .map_or(true, |current| current == &e.summary)
+        let value = super::ingest::preference_value(e);
+        let Some(key) = preference_key(&value) else {
+            return true;
+        };
+        if corrections
+            .get(&key)
+            .is_some_and(|current| *current != value)
+        {
+            return false;
+        }
+        // The dedicated default and pin reads precede general query hits.
+        // Do not add an older competing default from a later retrieval path.
+        !(key.starts_with("communication:") || key.starts_with("delivery:"))
+            || slots.insert((e.scope_id.clone(), key))
+    });
+}
+
+/// Apply corrections to both lexical and semantic hits, including a
+/// previous value pinned by the user. A turn never edits a pin on disk.
+pub fn filter_project_corrections(query: &str, entries: &mut Vec<WorkspaceMemoryEntry>) {
+    use super::ingest::{project_convention, project_preference_key};
+    let current = project_convention(query).and_then(project_preference_key);
+    let mut selected = HashSet::new();
+    entries.retain(|e| {
+        if e.scope_type != "project" || e.memory_type != "knowledge" {
+            return true;
+        }
+        let Some(key) = project_preference_key(&e.summary) else {
+            return true;
+        };
+        current.as_ref() != Some(&key) && selected.insert((e.scope_id.clone(), key))
     });
 }

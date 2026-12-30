@@ -61,7 +61,7 @@ export const settingsGroups = [
 ] as const satisfies ReadonlyArray<{ key: string; icon: UiIconName; pages: readonly SettingPage[] }>
 
 export const generalSections = [
-  { id: 'appearance', group: 'display', icon: 'palette', terms: '外观 显示设置 换主题 颜色 浅色 深色模式 暗色模式 夜间模式 亮色 护眼 appearance theme dark light mode' },
+  { id: 'appearance', group: 'display', icon: 'palette', terms: '外观 显示设置 换主题 主题配色 主题色 颜色 星球蓝 瓷白石墨 暖纸陶红 玉白松墨 明暗模式 浅色 深色模式 暗色模式 夜间模式 亮色 护眼 appearance theme color palette planet blue porcelain terracotta jade pine dark light mode' },
   { id: 'font', group: 'display', icon: 'pencil', terms: '聊天字体 换字体 字号 字太小 字太大 字体大小 font size text' },
   { id: 'language', group: 'display', icon: 'globe', terms: '语言 中文 英文 英语 language english chinese locale' },
   { id: 'privacy', group: 'controls', icon: 'shield', terms: '隐私保护 敏感信息 自动脱敏 脱敏开关 脱敏模式 脱敏字段 数据脱敏 最近脱敏 脱敏记录 脱敏历史 privacy recent redactions automatic masking sensitive data pii' },

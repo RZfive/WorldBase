@@ -155,7 +155,7 @@ test('real SFC opens the exact request panel without deciding, including stale n
   const focus = { kind: 'request', panel: 'ask', id: 'ask-me', conversationId: 'conversation' }
   const { state, props } = fixture.mount(SidebarNotifications, {
     ...sources, collapsed: true, conversationItems: [row('conversation', { pendingAuthCount: 1, pending: { ask: 1 }, notificationRequest: focus })],
-    onSelectConversation: id => visits.push(id)
+    onOpenNotification: target => visits.push(target)
   })
   const panel = fixture.mount(ChatAttentionPanel, {
     authRequest: { requestId: 'auth' }, requests: [{ requestId: 'different' }], items: [], isLoading: false,
@@ -169,7 +169,7 @@ test('real SFC opens the exact request panel without deciding, including stale n
   const snapshot = state.lists.attention[0]
   state.visit(snapshot)
   await flush()
-  assert.deepEqual(visits, ['conversation'])
+  assert.deepEqual(visits, [{ type: 'conversation', id: 'conversation' }])
   assert.equal(panel.state.expandedPanel, 'auth')
   assert.deepEqual(events, [])
   panel.props.requests = [{ requestId: 'ask-me', conversationId: 'other' }]
@@ -182,7 +182,7 @@ test('real SFC opens the exact request panel without deciding, including stale n
   assert.equal(sidebarNotificationFocus.value, null)
   props.conversationItems = []
   state.visit(snapshot)
-  assert.deepEqual(visits, ['conversation'])
+  assert.deepEqual(visits, [{ type: 'conversation', id: 'conversation' }])
 })
 
 test('focus locators expire, never revive a previous request, and skip hidden or detached elements', t => {
@@ -424,25 +424,27 @@ async function mountChatBell (t, save) {
   chat.conversationsLoaded.value = false
   chat.conversations.value = []
   const { state } = fixture.mount(Panel, { visible: true })
+  const views = []
+  state.conversationSidebarRef = { showView: view => views.push(view) }
   state.newConversation()
   await flush()
   for (const { id } of records) chat.pendingAuthRequestsByConversation.set(id, [{ requestId: 'request-' + id, conversationId: id }])
   await flush()
   const bell = fixture.mount(SidebarNotifications, {
     ...sources, collapsed: true, conversationItems: state.conversationSidebarItems,
-    onSelectConversation: id => state.openSidebarRow('conversations', id)
+    onOpenNotification: state.openSidebarNotification
   }).state
   function visit (id) {
     const card = bell.lists.attention.find(item => item.target.id === id)
     assert.ok(card, 'real sidebar activity reached the bell')
     bell.visit(card)
   }
-  return { state, chat, visits: reads, writes, decisions, visit }
+  return { state, chat, views, visits: reads, writes, decisions, visit }
 }
 
 test('two bell visits during a single slow draft save preserve text and attachments and only open the latest request', async t => {
   const saving = Promise.withResolvers()
-  const { state, visit, visits, writes, decisions } = await mountChatBell(t, () => saving.promise)
+  const { state, visit, views, visits, writes, decisions } = await mountChatBell(t, () => saving.promise)
   state.inputText = 'unsent draft'
   state.pendingImages = [{ base64: 'unsent photograph' }]
   state.pendingFiles = [{ id: 'unsent file' }]
@@ -453,9 +455,11 @@ test('two bell visits during a single slow draft save preserve text and attachme
   assert.equal(writes.length, 1)
   assert.doesNotMatch(JSON.stringify(writes), /unsent/)
   assert.deepEqual(visits, [])
+  assert.deepEqual(views, [])
   saving.resolve()
   await flush()
   assert.deepEqual(visits, ['second'])
+  assert.deepEqual(views, ['all'])
   assert.equal(state.currentPendingAuthRequest.requestId, 'request-second')
   assert.equal(sidebarNotificationFocus.value.id, 'request-second')
   assert.equal(state.inputText, '')
@@ -469,7 +473,7 @@ test('two bell visits during a single slow draft save preserve text and attachme
 })
 
 test('upload and failed draft parking keep input local, do not navigate or retain a stale focus', async t => {
-  const { state, chat, visit, visits, writes, decisions } = await mountChatBell(t, async () => { throw Error('disk full') })
+  const { state, chat, visit, views, visits, writes, decisions } = await mountChatBell(t, async () => { throw Error('disk full') })
   state.inputText = 'keep this draft'
   chat.isUploadingFiles.value = true
   visit('first')
@@ -486,5 +490,6 @@ test('upload and failed draft parking keep input local, do not navigate or retai
   assert.equal(sidebarNotificationFocus.value, null)
   assert.match(state.uploadFeedback, /disk full/)
   assert.deepEqual(visits, [])
+  assert.deepEqual(views, [])
   assert.deepEqual(decisions, [])
 })

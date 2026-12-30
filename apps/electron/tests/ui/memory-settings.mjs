@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { assertWideSettingsLayout } from './settings-layout.mjs'
 
 // Only the isolated business fixture is used. It has no project store or model connection.
 export async function verifyMemorySettings ({ evaluate, clickElement, waitFor, capturePolish, call }) {
@@ -19,8 +20,21 @@ export async function verifyMemorySettings ({ evaluate, clickElement, waitFor, c
       { ...base, id: 'old', title: '历史偏好', summary: '周报按时间排序。', status: 'superseded' }
     ]
     window.__memoryWrites = []
+    window.__showMemories = false
     Object.assign(window.electronAPI, {
-      listMemory: async ({limit}) => structuredClone(items.slice(0, limit)),
+      listMemory: async ({limit}) => window.__showMemories ? structuredClone(items.slice(0, limit)) : [],
+      pinMemory: async (id, pinned) => {
+        const item = items.find(row => row.id === id)
+        if (!item) return false
+        item.pinned = pinned
+        return true
+      },
+      deleteMemory: async id => {
+        const i = items.findIndex(row => row.id === id)
+        if (i < 0) return false
+        items.splice(i, 1)
+        return true
+      },
       saveMemoryEmbeddingSettings: async config => { window.__memoryWrites.push(structuredClone(config)); return config },
       listProjects: async () => [{ id: 'roadmap', name: '产品路线图' }],
       listAgents: async () => [{ id: 'writer', name: '写作助手' }],
@@ -33,24 +47,38 @@ export async function verifyMemorySettings ({ evaluate, clickElement, waitFor, c
         const next = structuredClone(entry)
         window.__memoryWrites.push(next)
         const i = items.findIndex(item => item.id === next.id)
+        if (i < 0) throw Error('The editor cannot create memories')
         items[i] = { ...items[i], ...next, origin:'manual' }
         return items[i]
       }
     })
     window.__businessTest.category('memory')
   })()`)
+  await waitFor("document.querySelector('.memory-settings .empty p')?.textContent.includes('AI 自动保存')")
+  assert.equal(await evaluate("document.querySelectorAll('.memory-settings .heading button').length"), 1)
+  assert.equal(await evaluate("document.querySelector('.memory-settings .heading button').title"), '刷新记忆')
+  assert.ok(await evaluate("!document.querySelector('.memory-settings .empty button, .editor') && !window.__memoryWrites.length"))
+  await evaluate('window.__showMemories = true')
+  await click('.memory-settings .heading button')
   await waitFor("document.querySelectorAll('.memory-card').length === 5 && document.querySelector('.semantic')?.textContent.includes('已就绪')")
   await capturePolish('memory-list')
   await click('.memory-source summary')
   await waitFor("document.querySelector('.memory-source[open] pre')?.textContent.includes('先看结论')")
   await click('.memory-card .actions button:nth-child(2)')
   await waitFor("document.querySelector('.editor textarea')")
+  assert.equal(await evaluate("document.querySelector('.editor input[readonly]').value"), '本机授权对话')
+  assert.ok(await evaluate("document.querySelector('.editor button[type=submit]').disabled"))
   await capturePolish('memory-edit')
   await evaluate(`(() => { const field = document.querySelector('.editor textarea'); field.value='按风险等级排序'; field.dispatchEvent(new Event('input', {bubbles:true})) })()`)
   await waitFor("!document.querySelector('.editor button[type=submit]').disabled")
   await click('.editor button[type=submit]')
   await waitFor("!document.querySelector('.editor') && document.querySelector('.memory-card').innerText.includes('按风险等级排序')")
   assert.equal(await evaluate('window.__memoryWrites[0].sourceText === undefined && window.__memoryWrites[0].id === "report"'), true)
+  assert.equal(await evaluate('window.__memoryWrites[0].scopeId'), 'local-user')
+  await click('.memory-card .actions button[aria-pressed=true]')
+  await waitFor("document.querySelectorAll('.memory-card .actions button[aria-pressed=true]').length === 0")
+  await click('.memory-card .actions button[aria-pressed=false]')
+  await waitFor("document.querySelector('.memory-card .actions button[aria-pressed=true]')")
   await click('.memory-settings .search input')
   await call('Input.insertText', { text: '产品 桌面端' })
   await waitFor("document.querySelectorAll('.memory-card').length === 1 && document.querySelector('.memory-card').innerText.includes('发布前检查')")
@@ -63,15 +91,20 @@ export async function verifyMemorySettings ({ evaluate, clickElement, waitFor, c
   await click('.model-settings footer button')
   await waitFor("window.__memoryWrites.length === 2 && !window.__memoryWrites[1].enabled")
   await waitFor("!document.querySelector('.model-settings footer button')")
+  await evaluate("(async()=>{const { applyThemePalette } = await import('/src/renderer/utils/theme.ts'); applyThemePalette('porcelain')})()")
   for (const lang of ['zh-CN','en-US']) {
     await evaluate("(async()=>{const { i18n } = await import('/src/renderer/i18n.ts'); i18n.global.locale.value = '" + lang + "'})()")
     await evaluate("document.documentElement.dataset.theme = '" + (lang === 'en-US' ? 'dark' : 'light') + "'")
-    for (const width of [360, 680, 1140]) {
+    const description = await evaluate("document.querySelector('.memory-settings .description').textContent")
+    assert.match(description, lang === 'zh-CN' ? /AI 自动判断.*本机获准访问的对话间共享.*项目规则仅用于对应项目/ :
+      /AI decides.*Authorized chats on this device share personal preferences.*Project rules apply only to their project/)
+    for (const width of [360, 680, 1140, 1680]) {
       await resize(width)
       await waitFor('window.innerWidth === ' + width)
       const fit = async () => {
-        await waitFor("[...document.querySelectorAll('.memory-settings, .model-settings, .memory-card, .catalog, .scroll-area, .fields')].every(el => !el.clientWidth || el.scrollWidth <= el.clientWidth + 1)")
+        await waitFor("[...document.querySelectorAll('.settings-root, .cat-content, .memory-settings, .model-settings, .memory-card, .catalog, .scroll-area, .fields')].every(el => !el.clientWidth || el.scrollWidth <= el.clientWidth + 1)")
         assert.ok(!await evaluate("document.querySelector('.memory-settings').innerText.includes('settings.memory.')"))
+        assert.doesNotMatch(await evaluate("document.querySelector('.memory-settings').innerText"), /新建记忆|New memory/)
       }
       await fit()
       await click('.memory-settings [role=tab]:first-child')
@@ -79,9 +112,18 @@ export async function verifyMemorySettings ({ evaluate, clickElement, waitFor, c
       if (!await evaluate("document.querySelector('.memory-settings .filters') !== null")) await click('.memory-settings .tools button')
       await fit()
       if (width === 360) await capturePolish('memory-narrow-' + lang)
+      if (width === 1680) {
+        await assertWideSettingsLayout(evaluate, 'memory', '.heading', '.memory-list')
+        await capturePolish('memory-wide-' + lang)
+      }
       await click('.memory-settings .semantic')
       await waitFor("document.querySelector('.model-settings')?.offsetHeight > 0")
     }
   }
-  console.log('Memory settings: provenance, editing, search, semantic status and narrow layouts in both languages passed')
+  await click('.memory-settings [role=tab]:first-child')
+  await waitFor("document.querySelectorAll('.memory-card').length === 5")
+  await evaluate("window.confirm = message => message.includes('周报格式')")
+  await click('.memory-card .actions .delete')
+  await waitFor("document.querySelectorAll('.memory-card').length === 4 && !document.querySelector('.memory-list').innerText.includes('周报格式')")
+  console.log('Memory settings: automatic storage, scope, provenance, correction, pin, deletion and bilingual narrow layouts passed')
 }

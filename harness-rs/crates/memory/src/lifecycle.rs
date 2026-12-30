@@ -26,6 +26,9 @@ enum Source {
 fn fact_key(entry: &Entry) -> Option<String> {
     match entry.memory_type.as_str() {
         "agent_skill" => Some("agent:skills".into()),
+        "knowledge" if entry.scope_type == "project" => {
+            ingest::project_preference_key(&entry.summary)
+        }
         "user_trait" | "knowledge" if entry.scope_type == "user" => {
             let summary = entry.summary.trim_end_matches(['。', '.', '!', '！']);
             ingest::preference_key(&entry.summary).or_else(|| ingest::preference_key(summary))
@@ -149,6 +152,10 @@ impl Store {
 
     pub fn save_tool_memory(&self, entry: &Entry) -> Result<Entry> {
         ensure!(
+            !ingest::permission_statement(&entry.summary),
+            "a remembered statement cannot establish permission for future actions"
+        );
+        ensure!(
             !super::ingest::contains_placeholder(entry),
             "cannot store unresolved memory placeholders"
         );
@@ -258,7 +265,13 @@ impl Store {
     ) -> Result<Entry> {
         let mut e = Self::normalize_workspace_memory(input.clone());
         let automatic = source == Source::Automatic;
-        let key = fact_key(&e);
+        let key = if source == Source::Manual && e.scope_type == "user" {
+            ingest::manual_preference(&e.summary)
+                .and_then(|fact| ingest::preference_key(&fact))
+                .or_else(|| fact_key(&e))
+        } else {
+            fact_key(&e)
+        };
         let mut conn = self.memory_conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = if automatic || source == Source::Tool {
@@ -379,6 +392,23 @@ impl Store {
             serde_json::to_vec(&e)?.len() <= MAX_BYTES,
             "memory exceeds 16 KiB"
         );
+        // A confirmed preference can also be created from the chat without
+        // first opening the old automatic card. Keep that observation for
+        // inspection, but never resurrect it after deleting the correction.
+        // Other manual notes, pins, agents and independent slots are intact.
+        if source == Source::Manual
+            && e.pinned
+            && matches!(e.scope_type.as_str(), "user" | "project")
+            && matches!(e.memory_type.as_str(), "user_trait" | "knowledge")
+        {
+            tx.execute(
+                "UPDATE memory_entries SET status='superseded'
+                 WHERE scope_type=?1 AND scope_id=?2 AND id<>?3
+                 AND memory_type IN ('user_trait','knowledge') AND origin='automatic'
+                 AND pinned=0 AND status='active' AND (fact_key=?4 OR summary=?5)",
+                params![e.scope_type, e.scope_id, e.id, key, e.summary],
+            )?;
+        }
         Self::write_workspace_memory(&tx, &e, key.as_deref())?;
         tx.commit()?;
         drop(conn);

@@ -1,0 +1,15 @@
+/* Standalone previews share the host palette. Keep the fallback values in
+   hex so the HTML overlay, Canvas 2D and Pixi can read the same colors. */
+:is(.cc-viewport, .canvas-actions) {
+  --cc-primary: var(--ui-primary, #396ecf);
+  --cc-primary-hover: var(--ui-primary-hover, #3063c2);
+  --cc-accent: var(--ui-accent-ink, #88b7ff);
+  --cc-focus: var(--ui-focus, var(--cc-accent));
+  --cc-selection: var(--app-accent-soft, color-mix(in srgb, var(--cc-primary) 12%, transparent));
+}
+:root[data-theme='light'] :is(.cc-viewport, .canvas-actions) {
+  --cc-primary: var(--ui-primary, #3168cc);
+  --cc-primary-hover: var(--ui-primary-hover, #275cba);
+  --cc-accent: var(--ui-accent-ink, #2658b1);
+  --cc-focus: var(--ui-focus, var(--cc-primary));
+}

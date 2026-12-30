@@ -280,6 +280,7 @@ watch(() => props.selected?.id, () => {
   </div>
 </template>
 
+<style src="./canvas-accent.css"></style>
 <style scoped>
 .canvas-actions {
   box-sizing: border-box;
@@ -320,14 +321,15 @@ watch(() => props.selected?.id, () => {
 }
 .canvas-actions :deep(button svg) { width: 15px; height: 15px; stroke-width: 1.8; }
 .canvas-actions :deep(button:hover:not(:disabled)), .canvas-actions :deep(button[aria-expanded='true']) { background: var(--ui-field, #24262b); color: var(--ui-ink, #f1f2f4); }
-.canvas-actions :deep(button:focus-visible) { outline: 2px solid var(--ui-accent-ink, #a1adeb); outline-offset: 2px; }
-.canvas-actions .quick-create :deep(button) { color: var(--app-on-accent, #fff); background: var(--ui-primary, #5262b3); font-weight: 650; }
-.canvas-actions .quick-create :deep(button:hover:not(:disabled)), .canvas-actions .quick-create :deep(button[aria-expanded='true']) { color: var(--app-on-accent, #fff); background: color-mix(in srgb, var(--ui-primary, #5262b3) 90%, var(--app-on-accent, #fff)); }
+.canvas-actions :deep(button:focus-visible) { outline: 2px solid var(--cc-focus); outline-offset: 2px; }
+.canvas-actions .quick-create :deep(button) { color: var(--app-on-accent, #fff); background: var(--cc-primary); font-weight: 650; }
+.canvas-actions .quick-create :deep(button:hover:not(:disabled)), .canvas-actions .quick-create :deep(button[aria-expanded='true']) { color: var(--app-on-accent, #fff); background: var(--cc-primary-hover); }
+.canvas-actions .quick-create :deep(button:active:not(:disabled)) { background: var(--ui-primary-pressed, var(--cc-primary-hover)); }
 .canvas-actions .quick-create .new-shot { border-radius: 7px 0 0 7px; padding: 0 9px; gap: 4px; }
 .canvas-actions .quick-create .create-trigger { min-width: 24px; padding: 0 4px; border-radius: 0 7px 7px 0; border-left: 1px solid color-mix(in srgb, var(--app-on-accent, #fff) 22%, transparent); }
 .canvas-actions .quick-create :deep(button svg) { stroke-width: 2.25; }
 .canvas-actions .direct-action, .canvas-actions :deep(.canvas-materials-button) { color: var(--ui-ink, #f1f2f4); }
-.canvas-actions :deep(.canvas-materials-button[aria-expanded=true]) { color: var(--ui-accent-ink, #a1adeb); background: var(--app-accent-soft, color-mix(in srgb, var(--ui-primary, #5262b3) 16%, transparent)); }
+.canvas-actions :deep(.canvas-materials-button[aria-expanded=true]) { color: var(--cc-accent); background: var(--cc-selection); }
 .toolbar-divider { width: 1px; height: 18px; margin: 0 4px; background: var(--ui-stroke, #313339); }
 .context-actions { flex-wrap: wrap; min-width: 0; }
 .canvas-actions .action-retry { color: var(--studio-warning); }

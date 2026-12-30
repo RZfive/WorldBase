@@ -1170,6 +1170,7 @@ mod tests {
             call_id: "test".into(),
             content: content.to_string(),
             is_error: false,
+            original_fingerprint: None,
             permission_denied: false,
             images: vec![],
         }
@@ -1374,7 +1375,7 @@ mod tests {
                     "stderr":format!("start{}end", "界\n\"".repeat(120000))}],
                 "diagnostics":vec![json!({"severity":"warning","message":"x".repeat(3000)});80]
             });
-            let (text, error, _) = super::super::process_tool_result(
+            let (text, error, _, _) = super::super::process_tool_result(
                 Ok(result.clone()),
                 "coding_verify",
                 "long",

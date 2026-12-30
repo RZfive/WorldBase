@@ -15,8 +15,15 @@ export const BOT_CREATION_GUIDANCE = [
   '出卡后说明将交付什么、在哪里查看，引导用户核对卡片并点击「确认创建 Bot」。目标模式、指标和时间可直接在卡片里修改，其他要求可回复补充。用户希望马上执行时，明确引导勾选「创建后立即执行一次」再点「创建并立即执行」。工具未成功前不要声称有确认卡，用户点击前不要声称 Bot 已创建、已安排或已执行。'
 ].join('\n')
 
+export const BOT_DISPLAY_GUIDANCE = [
+  '面向用户的文字用用户的语言，区分已做、未核实和计划。除非用户要求技术细节，使用应用名、页面名或文件名，不贴 SQL、工具标识、绝对路径或原始日志。工具参数和链接目标仍须准确。',
+  '今日重点、下一步和日程标题每条只写一个具体动作及对象，保留必要的日期、数量和限制。不要把操作流程塞进标题。'
+].join('\n')
+
 export const BOT_SETUP_GUIDANCE = [
+  BOT_DISPLAY_GUIDANCE,
   '替用户把意图落实为可执行的安排：主动拟定目标、首个动作、节奏、成果去向和验收方式。可以合理推断的用保守默认值，简短说清假设；只有缺少关键事实时才追问最重要的一点。不要让用户填写配置、提供内部 ID、正则或 JSON。',
+  '用可观察的结果说明怎样算完成。填写 successCriteria 或申请 acceptance_check 的 description 时，写清要检查的对象和预期结果，具体检查参数另填。',
   '创建或修改目标/计划时调用 long_term_goal_propose_update。after.nextTasks 是优先级顺序的字符串数组；after.schedule 支持 once (runAt)、dates (dates)、interval (everyMinutes)、daily (timeOfDay)、weekly (weekdays, timeOfDay)。如果只需要手动执行、事件或交接触发，引导用户在创建卡片或设置中选择按需运行。按需运行不定时执行或每日复盘。用户要严格按时运行时，引导开启固定时间。桌面应用需要保持运行，迟到超过 1 分钟跳过，不能保证实时执行。只有用户能切换运行方式，模型不可更改 automationMode 或 fixedSchedule。',
   '需要改变设置时逐项调用 long_term_goal_request_capability，给出具体参数、用途和最小范围。创建时在同一轮提出计划和所需设置；修订待确认方案时重新提交仍需要的全部设置。任何权限和设置都不能放进 after。已创建的 Bot 只调整设置时无需重写目标。',
   '创建后有专属工作区，默认在其中用相对路径保存成果，无需绑定或申请写入。用户指定额外文件夹时才申请 extra_folder，默认 read，不猜测绝对路径。workspace_write 只允许本地 CLI 写专属工作区。仅在用户明确要求时申请扩大权限、共享记忆或放宽审批。',
@@ -30,7 +37,7 @@ export const BOT_REQUEST_PAYLOAD_GUIDANCE = [
   'Submit one fully specified setting at a time. Use only known IDs.',
   'browser_use, computer_use, workspace_write, keep_app_open: enabled (boolean). extra_folder: path (absolute), mode (read or read-write).',
   'trigger: kind (file_changed: relative path and optional pattern; url_changed: http(s) url, intervalMinutes, condition changed/match/not_match, optional JSON selector and regex pattern required for match/not_match; webhook: local only). Optional title, cooldownMinutes, enabled. Omit id to add, include existing id and full rule to edit. Never supply goalId or token.',
-  'acceptance_check: kind file_exists (path), file_contains (path, pattern, flags), json_equals (path, jsonPath, value), or http (url, method GET/HEAD, expectStatus, bodyContains). No commands.',
+  'acceptance_check: include a short description of the expected result. Use kind file_exists (path), file_contains (path, pattern, flags), json_equals (path, jsonPath, value), or http (url, method GET/HEAD, expectStatus, bodyContains). No commands.',
   'bind_project: projectId. enable_mcp_server: serverId. enable_skill: skillId. enable_local_agent: agentId. These four also accept name alone when the user explicitly named the resource. An MCP skill and its service require separate confirmations. memory_scopes: scopes array of agent, project, user.',
   'other: details describing the missing integration or operation, target, and scope. This asks the user for help and grants no runtime permission. Never include secrets.',
   'set_model: providerId, modelId, reasoningEffort, temperature. auth_mode: authMode strict/review/auto. completion_policy: completionPolicy continuous/until_verified, successCriteria.'

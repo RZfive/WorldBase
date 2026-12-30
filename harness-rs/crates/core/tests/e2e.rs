@@ -1434,6 +1434,129 @@ mod permission_modes {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn auto_bot_local_json_uses_bound_project_and_respects_both_policies() {
+        let hub = test_hub(vec![]).await;
+        let project = hub.workspace.join("fixture");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("server.js"), r#"
+            require('http').createServer((req,res) => {
+                if (req.method === 'GET' && req.url === '/api/items?day=1' && !req.headers['x-theworld-internal']) res.end('[1,2]')
+                else res.end('ok')
+            }).listen(process.env.PORT, process.env.HOSTNAME)
+        "#).unwrap();
+        let info = hub.projects.start_dev("fixture").await.unwrap();
+        let mut caps = Capabilities::desktop();
+        caps.platform = "electron".into();
+        let ctx = ConnectionContext::new(caps);
+        for (mode, bot, deny, path, expected) in [
+            ("auto", true, "", "items?day=1", ""),
+            ("strict", true, "", "items?day=1", "安全策略"),
+            ("auto", false, "", "items?day=1", "安全策略"),
+            (
+                "auto",
+                true,
+                "run_shell_command",
+                "items?day=1",
+                "权限被拒绝",
+            ),
+            (
+                "auto",
+                true,
+                "call_project_api",
+                "items?day=1",
+                "权限被拒绝",
+            ),
+            ("auto", true, "", "invalid", "有效 JSON"),
+            ("auto", true, "", "wrong-port", "不匹配"),
+        ] {
+            let port = if path == "wrong-port" { 1 } else { info.port };
+            let command = format!(
+                r#"curl -s "http://localhost:{port}/api/{path}" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))""#
+            );
+            hub.set_custom_provider(Arc::new(MockProvider::new(
+                "bot",
+                vec![
+                    MockTurn {
+                        text: String::new(),
+                        tool_calls: vec![(
+                            "check".into(),
+                            "run_shell_command".into(),
+                            json!({"command":command}),
+                        )],
+                        stream_in_chunks: false,
+                    },
+                    MockTurn {
+                        text: String::new(),
+                        tool_calls: vec![(
+                            "finish".into(),
+                            "finish_task".into(),
+                            json!({"task_summary":"Checked", "status":"completed"}),
+                        )],
+                        stream_in_chunks: false,
+                    },
+                ],
+            )));
+            hub.store
+                .set_setting("permissionRules", &json!([{"tool":deny,"decision":"deny"}]))
+                .unwrap();
+            let conv = dispatch(
+                &hub,
+                &ctx,
+                method::CONVERSATION_CREATE,
+                json!({"title":"Bot"}),
+            )
+            .await
+            .unwrap();
+            let mut params = json!({
+                "conversationId":conv["id"],"text":"Verify project data","authMode":mode,"approvalIntent":"",
+                "workspaceRoot":hub.workspace,"targetProjectId":"fixture","allowedProjectIds":["fixture"]
+            });
+            if bot {
+                params["readOnlyWorkspaceRoots"] = json!([]);
+            }
+            let mut events = hub.event_tx.subscribe();
+            let run = dispatch(&hub, &ctx, method::CHAT_SEND, params)
+                .await
+                .unwrap();
+            let (error, receipt) = tokio::time::timeout(TIMEOUT, async {
+                let mut result = None;
+                loop {
+                    let frame = events.recv().await.unwrap();
+                    if frame.stream_id != run["streamId"] {
+                        continue;
+                    }
+                    match frame.kind {
+                        EventKind::ToolResult {
+                            name,
+                            is_error,
+                            content,
+                            ..
+                        } if name == "run_shell_command" => result = Some((is_error, content)),
+                        EventKind::Done { .. } => break result.unwrap(),
+                        EventKind::Error { message } => panic!("{message}"),
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            if expected.is_empty() {
+                assert!(!error, "{receipt}");
+                let data: Value = serde_json::from_str(&receipt).unwrap();
+                assert_eq!(data["stdout"], "2");
+                assert_eq!(data["validation"], "call_project_api");
+            } else {
+                assert!(
+                    error && receipt.contains(expected),
+                    "{mode} {bot} {path} {deny}: {receipt}"
+                );
+            }
+        }
+        hub.projects.stop_dev("fixture").await.unwrap();
+    }
+
     #[tokio::test]
     async fn auto_cannot_attach_a_project_or_accept_a_fabricated_inspection_grant() {
         // These commands otherwise match the explicit ask rule in Session.

@@ -14,6 +14,7 @@ const props = defineProps<{
   stopped?: boolean
   disableFileLink?: boolean
   repeat?: number
+  preview?: ReturnType<typeof describeRun>
 }>()
 defineSlots<{ progress?: (props: { text: string; index: number }) => unknown }>()
 const expanded = defineModel<boolean>('expanded', { default: false })
@@ -23,7 +24,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const run = computed(() => props.block.toolRun)
-const label = computed(() => describeRun(run.value, t))
+const label = computed(() => props.preview ?? describeRun(run.value, t))
 const command = computed(() => run.value.command)
 const status = computed(() => {
   const state = toolRunStatus(run.value)
@@ -84,23 +85,17 @@ const duration = computed(() => {
 
 .tool-run { container-type: inline-size; }
 .run-state {
+  @apply ml-auto inline-flex max-w-[48cqi] min-w-0 flex-none gap-[8px] whitespace-nowrap;
   grid-column: 4;
-  flex: none;
-  min-width: 0;
-  max-width: 48cqi;
-  margin-left: auto;
-  display: inline-flex;
-  gap: 8px;
-  white-space: nowrap;
   font-size: var(--text-ui-caption);
 }
-.run-status { overflow: hidden; text-overflow: ellipsis; }
+.run-status { @apply overflow-hidden text-ellipsis; }
 .run-state.running { color: var(--app-accent-strong); }
-.run-state.failed { color: var(--app-danger); font-weight: 500; }
-.run-duration { color: var(--app-text-muted); font-weight: 400; }
+.run-state.failed { @apply font-medium; color: var(--app-danger); }
+.run-duration { @apply font-normal; color: var(--app-text-muted); }
 @container (max-width: 380px) {
-  .run-duration { display: none; }
-  .tool-run > :deep(.execution-summary) { column-gap: 5px; padding-inline: 4px; }
-  .tool-run > :deep(.execution-summary:not(.with-hint) > .execution-title) { max-width: 38%; }
+  .run-duration { @apply hidden; }
+  .tool-run > :deep(.execution-summary) { @apply gap-x-[5px] px-[4px]; }
+  .tool-run > :deep(.execution-summary:not(.with-hint) > .execution-title) { @apply max-w-[38%]; }
 }
 </style>

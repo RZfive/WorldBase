@@ -10,6 +10,9 @@ import UiIcon from '../../ui/icon/UiIcon.vue'
 import ProviderModelDropdown from './ProviderModelDropdown.vue'
 import BotProjects from './BotProjects.vue'
 import BotFileText from './BotFileText.vue'
+import BotPlanText from './BotPlanText.vue'
+import { botRunStopped } from '../panel/bot-report'
+import { botPlainText, botCheckLabel, botCheckState } from '../panel/bot-progress-display'
 import type { BotProject } from '../panel/bot-workspace'
 
 interface ProviderItem {
@@ -183,7 +186,11 @@ const scheduleRows = computed(() => {
 
 // A run can contain proposed evidence even when its verification failed. Only
 // the goal's accepted evidence remains authoritative after the criteria change.
-const evidence = computed(() => props.goal.lastEvidence || [])
+const current = computed(() => props.runs.find(run => run.goalId === props.goal.id))
+const criteria = computed(() => props.goal.successCriteria?.trim() ||
+  (!props.goal.metricTarget && props.goal.objective?.trim()) || '')
+const evidence = computed(() => props.goal.lastEvidence?.length ? props.goal.lastEvidence :
+  props.goal.lastMetricReading?.evidence ? [props.goal.lastMetricReading.evidence] : [])
 const actionLabel = useBotActionLabel()
 const verifiedRun = computed(() => {
   if (!evidence.value.length) return undefined
@@ -196,6 +203,25 @@ const source = computed(() => {
   if (!run?.verificationTool) return ''
   return [actionLabel(run.verificationTool), formatTime(run.finishedAt)].filter(Boolean).join(' · ')
 })
+
+const checking = computed(() => current.value?.status === 'running' || props.goal.lastRunStatus === 'running')
+const currentEvidence = computed(() => !checking.value && !!verifiedRun.value && verifiedRun.value === current.value)
+const finding = computed(() => currentEvidence.value && evidence.value.map(botPlainText).find(line => line && line.length <= 100))
+const checks = computed(() => !checking.value && current.value?.status === 'completed' ? current.value.acceptanceChecks : null)
+const checkSummary = computed(() => {
+  if (checking.value) return t('chatUi.botRun.awaiting')
+  if (botRunStopped(current.value)) return t('chatUi.toolStageStopped')
+  if (current.value?.status === 'failed') return t('chatUi.botRun.unconfirmed')
+  if (checks.value) return t('chatUi.botRun.checkCount', { passed: checks.value.passedCount, total: checks.value.total })
+  if (currentEvidence.value) return t('chatUi.botRun.observed')
+  return current.value ? t('chatUi.botRun.notVerified') : t('chatUi.botRail.noEvidence')
+})
+const firstFailure = computed(() => {
+  const item = checks.value?.results.find(check => !check.passed)
+  if (!item) return ''
+  return botCheckLabel(item, t) + ' · ' + t('chatUi.botRun.' + botCheckState(item))
+})
+watch([() => current.value?.id, () => verifiedRun.value?.id], () => { showAllEvidence.value = false })
 
 const provider = computed(() =>
   props.providers?.find(item => item.id === props.goal.providerId) ||
@@ -233,8 +259,7 @@ const tools = computed(() => {
   if (resources.length) groups.push({ icon: 'layers', value: resources.join(' · ') })
   const extensions = [
     goal.localAgentWriteEnabled && t('chatUi.botRail.localWrite'),
-    goal.extraWorkspaceFolders?.length && t('chatUi.botRail.extraFoldersCount', { count: goal.extraWorkspaceFolders.length }),
-    goal.acceptanceChecks?.length && t('chatUi.botRail.acceptanceCount', { count: goal.acceptanceChecks.length })
+    goal.extraWorkspaceFolders?.length && t('chatUi.botRail.extraFoldersCount', { count: goal.extraWorkspaceFolders.length })
   ].filter(Boolean)
   if (extensions.length) groups.push({ icon: 'folder-open', value: extensions.join(' · ') })
   if (goal.keepAppOpen) groups.push({ icon: 'timer', value: t('chatUi.bot.background') })
@@ -245,6 +270,44 @@ const tools = computed(() => {
 <template>
   <div class="mission-rail">
     <BotProjects v-if="projects?.length" :projects="projects" @open-link="emit('openLink', $event)" />
+    <section class="result-check">
+      <div class="section-heading">
+        <h3>{{ t('chatUi.botRun.check') }}</h3>
+        <span class="muted">{{ t(goal.completionPolicy === 'until_verified' ? 'chatUi.bot.until_verified' : 'chatUi.bot.continuous') }}</span>
+      </div>
+      <p v-if="goal.metricTarget">{{ goal.metricTarget.name }} {{ t('chatUi.botAutomation.' + goal.metricTarget.direction) }} {{ goal.metricTarget.target.toLocaleString(locale) }}{{ goal.metricTarget.unit }}</p>
+      <BotPlanText v-if="criteria" :text="criteria" />
+      <details v-if="goal.acceptanceChecks?.length && !checks" class="planned-checks">
+        <summary>{{ t('chatUi.botRail.acceptanceCount', { count: goal.acceptanceChecks.length }) }}</summary>
+        <ul>
+          <li v-for="check in goal.acceptanceChecks" :key="check.id">{{ botCheckLabel(check, t) }}</li>
+        </ul>
+      </details>
+      <div class="check-summary" :class="{ warning: firstFailure }">
+        <UiIcon :name="firstFailure ? 'alert' : checking ? 'clock' : 'clipboard'" />
+        <span>{{ checkSummary }}</span>
+      </div>
+      <p v-if="firstFailure">{{ firstFailure }}</p>
+      <p v-else-if="finding"><BotFileText :text="finding" :outputs="verifiedRun?.outputFiles" /></p>
+      <UiButton v-if="checks && current" type="button" variant="link" size="inline" class="check-link"
+        @click="emit('report', current.id)">{{ t('chatUi.botRun.checkDetails') }}<UiIcon name="arrow-up-right" /></UiButton>
+      <div v-if="evidence.length" class="evidence">
+        <UiButton type="button" variant="ghost" size="row" class="rail-action" :aria-expanded="showAllEvidence"
+          @click="showAllEvidence = !showAllEvidence">
+          <span>{{ t(currentEvidence ? 'chatUi.botRun.records' : 'chatUi.botRun.pastRecords') }}</span>
+          <time v-if="verifiedRun?.finishedAt" class="muted">{{ formatTime(verifiedRun.finishedAt) }}</time>
+          <UiIcon name="chevron-right" />
+        </UiButton>
+        <template v-if="showAllEvidence">
+          <p v-for="(line, index) in evidence" :key="index"><BotFileText :text="line" :outputs="verifiedRun?.outputFiles" /></p>
+          <UiButton v-if="verifiedRun && source" variant="ghost" size="inline" type="button" class="source muted"
+            :title="t('chatUi.botDesk.report')" @click="emit('report', verifiedRun.id)">
+            <span>{{ source }}</span><UiIcon name="arrow-up-right" />
+          </UiButton>
+        </template>
+      </div>
+    </section>
+
     <section v-if="!closed">
       <div class="section-heading">
         <h3>{{ t('chatUi.botRail.plan') }}</h3>
@@ -254,10 +317,10 @@ const tools = computed(() => {
       </div>
       <ol v-if="steps.length" class="steps">
         <li v-for="step in showAllSteps ? steps : steps.slice(0, 3)" :key="step.id" :title="step.reason">
-          {{ step.title }}
+          <BotPlanText :text="step.title" />
         </li>
       </ol>
-      <p v-else-if="!upcoming.length" class="muted">{{ goal.todayFocus || t('chatUi.longTermGoalNextPending') }}</p>
+      <BotPlanText v-else-if="!upcoming.length" class="muted" :text="goal.todayFocus || t('chatUi.longTermGoalNextPending')" />
       <UiButton v-if="steps.length > 3" type="button" variant="link" size="inline" class="more"
         :aria-expanded="showAllSteps" @click="showAllSteps = !showAllSteps">
         {{ showAllSteps ? t('chatUi.botRail.less') : t('chatUi.botRail.more', { count: steps.length - 3 }) }}
@@ -278,33 +341,10 @@ const tools = computed(() => {
         <ol v-if="showSchedule" class="slots">
           <li v-for="slot in upcoming" :key="slot.id" :title="slot.reason">
             <time class="muted" :datetime="slot.at">{{ formatTime(slot.at) }}</time>
-            {{ slot.title }}
+            <BotPlanText :text="slot.title" />
           </li>
         </ol>
       </template>
-    </section>
-
-    <section>
-      <div class="section-heading">
-        <h3>{{ t('chatUi.bot.criteria') }}</h3>
-        <span class="muted">{{ t(goal.completionPolicy === 'until_verified' ? 'chatUi.bot.until_verified' : 'chatUi.bot.continuous') }}</span>
-      </div>
-      <p v-if="goal.metricTarget">{{ goal.metricTarget.name }} {{ goal.metricTarget.direction === 'at_least' ? '≥' : '≤' }} {{ goal.metricTarget.target.toLocaleString(locale) }}{{ goal.metricTarget.unit }}</p>
-      <p v-if="goal.successCriteria?.trim() || !goal.metricTarget">{{ goal.successCriteria?.trim() || t('chatUi.botRail.byObjective') }}</p>
-      <div v-if="evidence.length" class="evidence">
-        <h4><UiIcon name="success" />{{ t('chatUi.bot.evidence') }}</h4>
-        <p v-for="(line, index) in showAllEvidence ? evidence : evidence.slice(0, 1)" :key="index"><BotFileText :text="line" :outputs="verifiedRun?.outputFiles" /></p>
-        <UiButton v-if="evidence.length > 1" type="button" variant="link" size="inline" class="more"
-          :aria-expanded="showAllEvidence" @click="showAllEvidence = !showAllEvidence">
-          {{ showAllEvidence ? t('chatUi.botRail.less') : t('chatUi.botRail.more', { count: evidence.length - 1 }) }}
-        </UiButton>
-        <UiButton v-if="verifiedRun && source" variant="ghost" size="inline" type="button" class="source muted"
-          :title="t('chatUi.botDesk.report')" @click="emit('report', verifiedRun.id)">
-          <span>{{ source }}</span><UiIcon name="arrow-up-right" />
-        </UiButton>
-      </div>
-      <p v-else-if="goal.lastMetricReading" class="muted"><BotFileText :text="goal.lastMetricReading.evidence" /></p>
-      <p v-else class="muted empty-evidence">{{ t('chatUi.botRail.noEvidence') }}</p>
     </section>
 
     <section v-if="visibleHandoffs.length" class="handoffs">
@@ -366,10 +406,10 @@ const tools = computed(() => {
   overflow-wrap: anywhere;
 }
 section + section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--ui-stroke); }
-.section-heading, dt, h4, .tools li, .model { display: flex; align-items: center; gap: 8px; }
+.section-heading, dt, .check-summary, .tools li, .model { display: flex; align-items: center; gap: 8px; }
 .section-heading { justify-content: space-between; margin-bottom: 10px; }
 .section-heading [data-slot='button'] { margin: -4px -8px -4px 0; padding-inline: 8px; }
-h3, h4, p, ol, ul, dl, dd { margin: 0; padding: 0; }
+h3, p, ol, ul, dl, dd { margin: 0; padding: 0; }
 ol, ul { list-style: none; }
 h3 { @apply text-ui-section font-semibold; }
 p { white-space: pre-line; }
@@ -394,10 +434,15 @@ dd { font-variant-numeric: tabular-nums; text-align: right; }
 .slots li { padding: 6px 0 0 22px; }
 .slots time { display: block; font-variant-numeric: tabular-nums; }
 .more { @apply text-ui-caption; margin: 5px 0 0 20px; }
-.evidence { margin-top: 14px; }
-h4 { @apply text-ui-caption font-medium; color: var(--ui-online-badge-text); }
-.evidence p, .empty-evidence { margin-top: 6px; }
-.evidence .more { margin-left: 0; }
+.planned-checks { margin-top: 6px; font-size: 12px; }
+.planned-checks summary { cursor: pointer; color: var(--app-accent-strong); }
+.planned-checks ul { list-style: disc; margin: 6px 0 0 18px; }
+.check-summary, .check-link { @apply text-ui-caption; margin-top: 8px; gap: 5px; }
+.check-summary { color: var(--app-text-muted); }
+.check-summary.warning { color: var(--app-warning-strong); }
+.check-summary + p { margin-top: 4px; }
+.evidence .rail-action { margin-top: 4px; font-size: 12px; color: var(--app-accent-strong); flex-wrap: wrap; }
+.evidence p { margin-top: 6px; font-size: 12px; color: var(--app-text-soft); user-select: text; }
 .evidence .source { gap: 5px; max-width: 100%; margin-top: 6px; white-space: normal; text-align: left; }
 .evidence .source:hover { color: var(--app-accent-strong); background: transparent; }
 .model :deep(.provider-model-trigger[data-slot='button']) {

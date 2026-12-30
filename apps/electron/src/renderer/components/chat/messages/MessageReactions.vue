@@ -28,25 +28,31 @@ function choose(emoji: string) {
       <UiButton variant="ghost" size="icon-xs" :aria-label="t('onlineGroups.addReaction')" :title="t('onlineGroups.addReaction')" ><UiIcon name="smile" /></UiButton>
     </PopoverTrigger>
     <PopoverContent class="reaction-palette" side="top" :aria-label="t('onlineGroups.reactions')">
-      <button v-for="emoji in choices" :key="emoji" type="button" :aria-label="emoji" :aria-pressed="reactions.some(r => r.emoji === emoji && r.mine)" @click="choose(emoji)">{{ emoji }}</button>
+      <UiButton v-for="emoji in choices" :key="emoji" type="button" variant="ghost" size="inline"
+        :aria-label="emoji" :aria-pressed="reactions.some(r => r.emoji === emoji && r.mine)" @click="choose(emoji)">
+        {{ emoji }}
+      </UiButton>
     </PopoverContent>
   </Popover>
   <div v-else-if="reactions.length" class="message-reactions" :class="{outgoing}" :aria-label="t('onlineGroups.reactions')">
-    <button v-for="reaction in reactions" :key="reaction.emoji" type="button" class="reaction-chip" :class="{mine: reaction.mine}" :aria-pressed="reaction.mine" :aria-label="`${reaction.emoji} ${reaction.count}: ${reaction.names}`" :title="reaction.names" @click="choose(reaction.emoji)">
+    <UiButton v-for="reaction in reactions" :key="reaction.emoji" type="button" variant="ghost" size="inline"
+      class="reaction-chip" :class="{mine: reaction.mine}" :aria-pressed="reaction.mine"
+      :aria-label="`${reaction.emoji} ${reaction.count}: ${reaction.names}`" :title="reaction.names" @click="choose(reaction.emoji)">
       <span class="reaction-emoji">{{ reaction.emoji }}</span><span>{{ reaction.count }}</span>
-    </button>
+    </UiButton>
   </div>
 </template>
 
 <style>
-.reaction-palette[data-slot="popover-content"] { display: flex; gap: 2px; width: max-content; max-width: calc(100vw - 24px); padding: 6px; border: 1px solid color-mix(in srgb, var(--ui-muted) 10%, transparent); border-radius: 15px; corner-shape: squircle; box-shadow: 0 5px 20px rgb(0 0 0 / 8%); }
+@reference '../../../../tailwind.css';
+.reaction-palette[data-slot="popover-content"] { @apply flex w-max gap-[2px] rounded-[15px] p-[6px]; max-width: calc(100vw - 24px); border: 1px solid color-mix(in srgb, var(--ui-muted) 10%, transparent); corner-shape: squircle; box-shadow: 0 5px 20px rgb(0 0 0 / 8%); }
 .reaction-palette button { display: grid; place-items: center; flex: 0 0 30px; width: 30px; height: 32px; padding: 0; border: 0; appearance: none; background: transparent; cursor: pointer; font: 21px/1 "Apple Color Emoji", "Segoe UI Emoji", sans-serif; border-radius: 9px; transition: background 120ms ease, transform 120ms ease; }
 .reaction-palette button:hover { transform: translateY(-2px); }
-.reaction-palette button:hover, .reaction-palette button:focus-visible, .reaction-palette button[aria-pressed=true] { background: var(--ui-field); }
-.message-reactions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
-.message-reactions.outgoing { justify-content: flex-end; }
-.reaction-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid transparent; border-radius: 10px; background: var(--ui-field); color: var(--ui-muted); font-size: 12px; line-height: 20px; cursor: pointer; }
-.reaction-chip.mine { color: var(--ui-accent-ink); border-color: color-mix(in srgb, var(--ui-accent-ink) 32%, transparent); background: color-mix(in srgb, var(--ui-accent-ink) 9%, transparent); }
+.reaction-palette[data-slot] button:is(:hover, :focus-visible, [aria-pressed=true]) { @apply bg-ui-field; }
+.message-reactions { @apply mt-1 flex flex-wrap gap-[5px]; }
+.message-reactions.outgoing { @apply justify-end; }
+.reaction-chip { @apply inline-flex cursor-pointer items-center gap-[5px] rounded-[10px] bg-ui-field px-2 py-[3px] text-[12px] leading-5 text-ui-muted; border: 1px solid transparent; }
+.message-reactions .reaction-chip.mine { color: var(--ui-accent-ink); border-color: color-mix(in srgb, var(--ui-accent-ink) 32%, transparent); background: color-mix(in srgb, var(--ui-accent-ink) 9%, transparent); }
 .reaction-emoji { font-size: 16px; font-family: 'Apple Color Emoji', 'Segoe UI Emoji', sans-serif; }
 .reaction-chip:focus-visible, .reaction-palette button:focus-visible { outline: 2px solid var(--ui-accent-ink); outline-offset: 2px; }
 </style>

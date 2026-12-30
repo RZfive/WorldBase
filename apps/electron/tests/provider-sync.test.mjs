@@ -267,13 +267,30 @@ test('a typed limit wins over catalog defaults but cannot clobber a changed key,
   assert.equal(events.length, 1)
 })
 
-test('Rust receives the exact calibrated limit and independent prices even for identical model IDs', async () => {
+test('background refresh publishes output-only changes once and ignores ambiguous declarations', async t => {
+  let fields = { max_output_tokens: 32768 }
+  const sync = t.mock.fn()
+  const store = setupRefresh(t, async () => ({ catalog: { data: [{ id: 'chat', ...fields }] } }), sync)
+  await refreshProviderReasoningMetadata()
+  await refreshProviderReasoningMetadata()
+  fields = { max_tokens: 16384 }
+  await refreshProviderReasoningMetadata()
+  assert.equal(sync.mock.callCount(), 1)
+  assert.deepEqual(store.getProviders().providers[0].modelCalibrations.chat, { maxOutputTokens: 32768 })
+  fields = { type: 'model', max_input_tokens: 200000, max_tokens: 64000 }
+  await refreshProviderReasoningMetadata()
+  assert.equal(sync.mock.callCount(), 2)
+  assert.deepEqual(store.getProviders().providers[0].modelCalibrations.chat, { maxOutputTokens: 64000 })
+})
+
+test('Rust receives the exact context, output limits and independent prices even for identical model IDs', async () => {
   const current = config('chat')
   current.providers.push({ ...current.providers[0], id: 'two' })
   for (const [i, provider] of current.providers.entries()) {
     provider.modelCalibrations = { chat: { contextWindow: 8192, pricing: { ...price, inputPerMillion: i } } }
     provider.modelContextWindows = { chat: 8192 }
   }
+  current.providers[0].modelCalibrations.chat.maxOutputTokens = 4123
   const client = new RustHarnessClient({ workspace: process.cwd(), dataDir: process.cwd(), getProviders: () => current })
   const writes = []
   client.start = async () => {}
@@ -284,6 +301,8 @@ test('Rust receives the exact calibrated limit and independent prices even for i
   await client.syncProviders()
   assert.deepEqual(writes.map(row => [row.contextWindowTokens, row.inputPrice, row.outputPrice, row.cacheReadPrice]),
     [[8192, 0, 3, 0.2], [8192, 1, 3, 0.2]])
+  assert.equal(writes[0].maxOutputTokens, 4123)
+  assert.equal(Object.hasOwn(writes[1], 'maxOutputTokens'), false)
   client.setModelPricing({ chat: { inputPerMillion: 0, outputPerMillion: 0 } })
   await client.syncProviders()
   assert.deepEqual(writes.slice(2).map(row => row.outputPrice), [0, 0])

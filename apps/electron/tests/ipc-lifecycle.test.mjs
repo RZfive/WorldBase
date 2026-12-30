@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import test from 'node:test'
@@ -8,6 +9,9 @@ import { transform } from 'esbuild'
 import './register-ts-hooks.mjs'
 import { onRendererGone } from '../src/main/renderer-lifetime.ts'
 import { DocumentFileWatcher } from '../electron/main-process/document-file-watcher.ts'
+import { SettingsStore } from '../src/main/settings/settings-store.ts'
+import { decryptPortableSettingsConfig, encryptPortableSettingsConfig } from '../src/main/settings/settings-transfer.ts'
+import { normalizeThemePalette } from '../src/shared/theme-palette.ts'
 import { activeSurfaceContext } from '../src/main/ai-harness/active-surface.ts'
 import { fixture as teamFixture, makeTask, reviewed, root } from './team-fixture.mjs'
 import { subagentActive } from '../src/shared/subagents.ts'
@@ -17,6 +21,7 @@ import { isSideChatId, normalizeAuthMode } from '../src/shared/conversation-meta
 import { isDocumentFile } from '../src/shared/work-file-kind.ts'
 import { canRecallOtherConversations, getLastUserMessageText } from '../electron/main-process/chat-message-utils.ts'
 import { isBotWorkspaceId } from '../src/shared/bot-workspace.ts'
+import { COMPANION_PROMPT, isCompanionThread } from '../src/shared/companion.ts'
 import { launcherTool } from '../electron/main-process/ai/launcher-tool.ts'
 import { imageLibraryTool } from '../electron/main-process/ai/image-library-tool.ts'
 import { appSettingsTool } from '../electron/main-process/ai/app-settings-tool.ts'
@@ -55,6 +60,8 @@ function fixture (startSelectedRustHarness, surface = activeSurfaceContext, over
     connectHandler: () => () => assert.fail('Unexpected Connect request'),
     webConversations: { busy: () => false }, updateWebTurn () {},
     getLastUserMessageText, ConversationTasks, allowedDesktopTool, delegatedPolicy, isBotWorkspaceId, appSettingsTool, automationTools, launcherTool, imageLibraryTool,
+    COMPANION_PROMPT, isCompanionThread,
+    registerCanvasBridge: () => ({}), canvasTool: () => ({ definition: { name: 'manage_canvas' } }), CANVAS_PROMPT: 'canvas',
     registerTeamRuns: () => ({ journal: { session () {} }, async remove () {} }),
     aiChoosesWorkers, executorName, teamTurn, runOptions, TeamLocalHost,
     registerCreativeCanvasAgentIpc () {},
@@ -98,6 +105,50 @@ function sender (id) {
   return page
 }
 
+test('palette changes survive restart and portable restore without overriding the appearance mode', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'worldbase-appearance-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const filePath = path.join(dir, 'appearance.twcfg')
+  const settingsStore = new SettingsStore(dir)
+  const nativeTheme = { themeSource: 'system' }
+  const refresh = t.mock.fn()
+  const changes = []
+  const { handlers } = fixture(undefined, undefined, {
+    mainState: { settingsStore, desktop: { refresh } },
+    nativeTheme, normalizeThemePalette, decryptPortableSettingsConfig, encryptPortableSettingsConfig,
+    dialog: { showSaveDialog: () => ({ filePath }), showOpenDialog: () => ({ filePaths: [filePath] }) },
+    applyActiveProviderToAiEngine () {}, applyMcpServersToService () {},
+    broadcastToAppWindows (channel, value) {
+      if (channel === 'settings:themePaletteChanged') changes.push(value)
+    }
+  })
+  const get = handlers.get('settings:getThemePalette')
+  const save = handlers.get('settings:saveThemePalette')
+  assert.equal(await get(), 'porcelain')
+  assert.equal(settingsStore.getThemePreference(), 'system')
+  assert.deepEqual(await save({}, 'classic'), { success: true })
+  assert.equal(new SettingsStore(dir).getThemePalette(), 'classic')
+  await handlers.get('settings:saveThemePreference')({}, 'dark')
+  await handlers.get('settings:exportConfig')({})
+  await save({}, 'pine')
+  assert.deepEqual(await save({}, 'invalid'), { success: false })
+  assert.equal(await get(), 'pine')
+  assert.equal(nativeTheme.themeSource, 'dark')
+  assert.equal(settingsStore.getThemePreference(), 'dark')
+  await handlers.get('settings:saveThemePreference')({}, 'light')
+  await handlers.get('settings:importConfig')({})
+  assert.equal(nativeTheme.themeSource, 'dark')
+  assert.equal(await get(), 'classic')
+  assert.deepEqual(changes, ['classic', 'pine', 'classic'])
+  assert.equal(refresh.mock.callCount(), 5)
+
+  const legacy = settingsStore.exportPortableConfig()
+  delete legacy.themePalette
+  assert.equal(settingsStore.importPortableConfig(legacy).themePalette, 'porcelain')
+  settingsStore.write({ themePalette: { name: 'tea' } })
+  assert.equal(await get(), 'porcelain')
+})
+
 test('failed chat startup releases the registered session and permits a retry with the same ID', async () => {
   const { handlers, activeChatSessions } = fixture(async () => { throw new Error('harness unavailable') })
   const page = sender(1)
@@ -131,10 +182,16 @@ test('chat IPC accepts a light app ID only on the main local channel', async () 
 
 test('chat IPC opts only the permitted local stream into catalog recall', async () => {
   const calls = []
+  const page = Object.assign(sender(1), { mainFrame: {} })
   const harness = {
     chatStream (_messages, _progress, options) { calls.push(options); return [] }
   }
   const { handlers } = fixture(async () => harness, activeSurfaceContext, {
+    mainState: {
+      mainWindow: { webContents: page },
+      settingsStore: { getAIExecutionPreferences: () => ({ subagents: { mode: 'off' } }) }
+    },
+    registerTeamRuns: () => ({ journal: { live: () => [] } }),
     runWithAiRequestWindow: (_window, callback) => callback(),
     canCalibrateModels: () => false,
     canManageProviderConfig: () => false,
@@ -146,14 +203,13 @@ test('chat IPC opts only the permitted local stream into catalog recall', async 
       systemPromptSections: []
     })
   })
-  const page = sender(1)
   for (const route of ['direct', 'channel', 'side', 'restricted', 'denied', 'anonymous']) {
     const id = route === 'side' ? 'side-chat-tab' : route === 'anonymous' ? undefined : 'local-chat'
     const args = [[], 'session', id]
     if (route === 'restricted' || route === 'denied') args[8] = route
     if (route === 'channel') args[10] = 'external'
     args[20] = route === 'side'
-    await handlers.get('ai:chatStream')({ sender: page }, ...args)
+    await handlers.get('ai:chatStream')({ sender: page, senderFrame: page.mainFrame }, ...args)
     assert.equal(calls.shift()?.crossConversationRecall, route === 'direct', route)
   }
 })
@@ -427,22 +483,82 @@ test('a managed chat survives a committed navigation, ignores the old sender and
   assert.equal(recovered.run.sessionId, undefined)
 })
 
-test('only a local primary chat can deliver a task and its recipient cannot repeat or escalate the delegation', async () => {
+test('only the main frame can load, save and manage a private companion transcript and its logs', async t => {
+  const page = Object.assign(sender(1), { mainFrame: {} })
+  const secondary = Object.assign(sender(2), { mainFrame: {} })
+  const owner = { sender: page, senderFrame: page.mainFrame }
+  const id = 'wb-companion-local'
+  const privateRow = { id, title: 'Private', messages: [] }
+  const publicRow = { id: 'ordinary', title: 'Public', messages: [] }
+  const list = () => [privateRow, publicRow]
+  const reads = []
+  const writes = []
+  const get = key => { reads.push(key); return list().find(row => row.id === key) }
+  const change = key => { writes.push(key); return true }
+  const { handlers } = fixture(() => assert.fail('unexpected harness request'), activeSurfaceContext, {
+    mainState: {
+      mainWindow: { webContents: page },
+      chatHistory: { list, get, save: row => { change(row.id); return row }, delete: change, updateMetadata: change, rename: change },
+      aiLogStore: { listConversations: list, getConversation: get, deleteConversation: change }
+    },
+    scheduleConversationCatalogSave () {}, scheduleConversationCatalogSync () {}
+  })
+  for (const other of [{ sender: page, senderFrame: {} }, { sender: secondary, senderFrame: secondary.mainFrame }]) {
+    assert.deepEqual(await handlers.get('conversations:list')(other), [publicRow])
+    assert.deepEqual(await handlers.get('settings:listAILogConversations')(other), [publicRow])
+    for (const variant of [id, id.toUpperCase(), [id], 'catalog']) {
+      assert.equal(await handlers.get('conversations:get')(other, variant), null)
+      assert.equal((await handlers.get('conversations:save')(other, { ...privateRow, id: variant })).success, false)
+      assert.equal((await handlers.get('conversations:rename')(other, variant, 'oops')).success, false)
+      assert.equal((await handlers.get('conversations:updateMetadata')(other, variant, {})).success, false)
+      assert.equal(await handlers.get('conversations:delete')(other, variant), false)
+      assert.equal(await handlers.get('settings:getAILogConversation')(other, variant), null)
+      assert.equal(await handlers.get('settings:deleteAILogConversation')(other, variant), false)
+    }
+    assert.equal(await handlers.get('settings:getAILogConversation')(other, 'wb.-companion-local'), null)
+  }
+  for (const extra of [{ channelBindingId: 'external' }, { groupId: 'room' }]) {
+    assert.equal((await handlers.get('conversations:save')(owner, { ...privateRow, ...extra })).success, false)
+  }
+  assert.equal((await handlers.get('conversations:save')(owner, privateRow, { count: 0 })).success, false)
+  assert.deepEqual(reads, [])
+  assert.deepEqual(writes, [])
+  assert.deepEqual(await handlers.get('conversations:list')(owner), list())
+  assert.deepEqual(await handlers.get('conversations:get')(owner, id), privateRow)
+  assert.deepEqual(await handlers.get('settings:getAILogConversation')(owner, id), privateRow)
+  assert.equal((await handlers.get('conversations:save')(owner, privateRow)).success, true)
+  assert.equal(await handlers.get('conversations:delete')(owner, id), true)
+  assert.deepEqual(writes, [id, id])
+})
+
+test('only a local primary chat can deliver a task and its recipient cannot repeat or escalate the delegation', async t => {
+  const userData = await mkdtemp(path.join(tmpdir(), 'wb-handoff-ipc-'))
+  t.after(() => rm(userData, { recursive: true, force: true }))
   const calls = []
   const delivered = []
+  const learned = []
   const page = Object.assign(sender(1), { mainFrame: {}, send (name, item) { if (name === 'conversations:task') delivered.push(item) } })
   const local = { sender: page, senderFrame: page.mainFrame }
   const { handlers } = fixture(async () => ({
-    chatStream (_, __, options) { calls.push(options); return [] }
+    chatStream (_, __, options) {
+      calls.push(options)
+      return [{ type: 'done', message: { role: 'assistant', content: 'Done' } }]
+    }
   }), activeSurfaceContext, {
+    app: { getPath: () => userData, getAppPath: () => '/tmp/worldbase' },
+    clearModelFailure () {},
     mainState: {
       mainWindow: { webContents: page, isDestroyed: () => false },
+      rustHarness: { ingestMemory: async record => { learned.push(record.sourceConversationId) } },
       settingsStore: { getAIExecutionPreferences: () => ({ subagents: { mode: 'off' } }) },
-      chatHistory: { list: () => [{ id: 'target', title: 'Target' }] }
+      chatHistory: { list: () => [
+        { id: 'source', title: 'Source' }, { id: 'target', title: 'Target' }, { id: 'wb-companion-local', title: 'Companion' }
+      ] }
     },
     registerTeamRuns: () => ({ journal: { live: () => [] } }),
     runWithAiRequestWindow: (_, run) => run(), canCalibrateModels: () => false, canManageProviderConfig: () => false,
     resolveAgentRuntimeContext: ({ agentId }) => ({
+      memoryScopes: [{ scopeType: 'user', scopeId: 'local-user' }],
       systemPromptSections: [], allowedToolNames: agentId === 'restricted' ? ['manage_app_settings'] : [],
       deniedToolNames: agentId === 'deny' ? ['search_conversations'] : ['delete_workspace_file']
     }),
@@ -454,7 +570,35 @@ test('only a local primary chat can deliver a task and its recipient cannot repe
   const args = [[], 'session', 'source']
   await chat(local, ...args)
   const origin = calls.shift()
-  assert.deepEqual(names(origin).sort(), ['manage_app_settings', 'manage_conversations', 'manage_image_library',
+  assert.equal(origin.memoryScopes[0].scopeId, 'local-user')
+  for (const entry of [{}, { id: 'invented' }, { updatedAt: 'now' }]) {
+    await assert.rejects(handlers.get('memory:save')(local, entry), /existing entry/)
+  }
+  assert.deepEqual(learned, ['source'])
+  assert.ok(!origin.systemPromptSections.includes(COMPANION_PROMPT))
+  await chat(local, [], 'personal-session', 'wb-companion-local')
+  const personal = calls.shift()
+  assert.ok(personal.systemPromptSections.includes(COMPANION_PROMPT))
+  assert.deepEqual(names(personal), names(origin))
+  const companionTool = personal.customTools.find(t => t.definition.name === 'manage_conversations')
+  assert.ok(companionTool.definition.parameters.properties.action.enum.includes('overview'))
+  const secondary = Object.assign(sender(7), { mainFrame: {}, send () {} })
+  for (const other of [{ sender: page, senderFrame: {} }, { sender: secondary, senderFrame: secondary.mainFrame }]) {
+    await assert.rejects(chat(other, [], 'nonprimary-session', 'wb-companion-local'), /Invalid companion conversation route/)
+    await chat(other, [], 'nonprimary-session', 'ordinary')
+    const remote = calls.shift()
+    assert.ok(!remote.systemPromptSections.includes(COMPANION_PROMPT))
+    assert.equal(remote.crossConversationRecall, false)
+    assert.deepEqual(remote.memoryScopes, [])
+    assert.deepEqual(names(remote), [])
+  }
+  for (const index of [9, 10]) {
+    const named = [[], 'nonprivate', 'wb-companion-local']
+    named[index] = 'external'
+    await assert.rejects(chat(local, ...named), /Invalid companion conversation route/)
+  }
+  await assert.rejects(chat(local, [], 'handoff-invalid', 'wb-companion-local'), /Invalid companion conversation route/)
+  assert.deepEqual(names(origin).sort(), ['manage_app_settings', 'manage_canvas', 'manage_conversations', 'manage_image_library',
     'manage_launcher', 'manage_long_term_goals', 'manage_scheduled_tasks'])
   for (const id of ['bot:goal', 'side-chat-1', undefined]) {
     await chat(local, [], 'session', id)
@@ -469,20 +613,40 @@ test('only a local primary chat can deliver a task and its recipient cannot repe
   await chat(local, ...args)
   assert.equal(names(calls.shift()).includes('manage_conversations'), false)
   const tool = origin.customTools.find(t => t.definition.name === 'manage_conversations')
+  assert.ok(!tool.definition.parameters.properties.action.enum.includes('overview'))
+  assert.ok((await tool.handler({ action: 'overview' })).error)
   const { taskId } = await tool.handler({ action: 'dispatch', conversationId: 'target', message: 'Review output' })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(delivered.length, 1)
   assert.equal(delivered[0].taskId, taskId)
+  const overview = handlers.get('conversations:taskOverview')
+  assert.deepEqual(await overview({ sender: page, senderFrame: {} }), [])
+  assert.deepEqual(await overview({ sender: sender(2) }), [])
+  const records = await overview(local)
+  assert.equal(records[0].taskId, taskId)
+  assert.equal(records[0].status, 'starting')
+  assert.doesNotMatch(JSON.stringify(records), /Review output/)
+  assert.deepEqual(await companionTool.handler({ action: 'overview' }), { tasks: records, nextOffset: null })
+  assert.ok((await companionTool.handler({ action: 'status', taskId })).error)
+  assert.ok((await companionTool.handler({ action: 'cancel', taskId })).error)
   const request = [[{ role: 'user', content: 'Review output' }], taskId, 'target', undefined, undefined, undefined, 'auto']
   await assert.rejects(chat({ sender: page, senderFrame: {} }, ...request), /Invalid conversation task route/)
+  const beforeHandoff = learned.length
   await chat(local, ...request)
   const receiver = calls.shift()
+  assert.equal(learned.length, beforeHandoff)
+  assert.ok(!receiver.systemPromptSections.includes(COMPANION_PROMPT))
   assert.equal(receiver.crossConversationRecall, false)
   assert.deepEqual(names(receiver), [])
   assert.equal(receiver.authMode, 'strict')
   assert.equal(receiver.approvalIntent, '')
   assert.ok(receiver.deniedToolNames.includes('delete_workspace_file'))
   assert.ok(receiver.deniedToolNames.includes('manage_conversations'))
+  assert.ok(receiver.deniedToolNames.includes('manage_canvas'))
+  assert.deepEqual(receiver.memoryScopes, [])
+  assert.ok(receiver.deniedToolNames.includes('memory_add'))
+  assert.ok(receiver.deniedToolNames.includes('memory_delete'))
+  assert.equal((await overview(local))[0].status, 'running')
   await assert.rejects(chat(local, ...request), /expired/)
   page.close()
 })

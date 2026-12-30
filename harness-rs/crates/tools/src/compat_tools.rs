@@ -4829,7 +4829,7 @@ impl Tool for CallProjectApiTool {
         "call_project_api"
     }
     fn description(&self) -> &str {
-        "Call a running HTTP API exposed by a project."
+        "Call an already running project HTTP API. Wait for status or startup to confirm readiness before calling it. Do not batch the API request with its prerequisite."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"project_id":{"type":"string","description":"Project ID"},"method":{"type":"string","enum":["GET","POST","PUT","DELETE"],"description":"HTTP method"},"path":{"type":"string","description":"API path, for example /api/records"},"body":{"type":"object","description":"Request body for POST or PUT requests"}},"required":["project_id","method","path"]})
@@ -4838,6 +4838,18 @@ impl Tool for CallProjectApiTool {
         true
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
+        Self::request(input, services, None).await
+    }
+}
+
+impl CallProjectApiTool {
+    /// A translated JSON check cannot add the internal API header, follow a
+    /// redirect, start a server, or contact a different port.
+    pub async fn request(
+        input: Value,
+        services: &ToolServices,
+        inspection_port: Option<u16>,
+    ) -> Result<Value> {
         let (id, _) = project_path(&input, services)?;
         let status = services.projects.status(&id).await?;
         let base = status
@@ -4848,7 +4860,7 @@ impl Tool for CallProjectApiTool {
         // compile the project or start its server.
         let base = base
             .filter(|_| status["running"].as_bool() == Some(true))
-            .context("project server is not running; request project_dev_start first")?;
+            .context("project server is not running; if authorized, use start_project_server and wait for readiness before calling the API")?;
         let origin = reqwest::Url::parse(&base)?;
         anyhow::ensure!(
             origin.scheme() == "http"
@@ -4920,6 +4932,25 @@ impl Tool for CallProjectApiTool {
             "DELETE" => client.delete(&url),
             _ => anyhow::bail!("unsupported method: {method}"),
         };
+        if let Some(port) = inspection_port {
+            anyhow::ensure!(
+                method == "GET" && origin.port() == Some(port) && path.starts_with("/api/"),
+                "JSON 校验地址与运行中的绑定项目不匹配"
+            );
+            let mut response = request.timeout(Duration::from_secs(10)).send().await?;
+            let status = response.status();
+            anyhow::ensure!(
+                status.is_success(),
+                "项目接口返回 HTTP {status}，JSON 未校验"
+            );
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                anyhow::ensure!(bytes.len() + chunk.len() <= 256 * 1024, "JSON 校验响应过长");
+                bytes.extend_from_slice(&chunk);
+            }
+            let data: Value = serde_json::from_slice(&bytes).context("项目响应不是有效 JSON")?;
+            return Ok(json!({"status": status.as_u16(), "body": data}));
+        }
         // The internal header authenticates harness-originated calls to the
         // generated app's API layer.
         request = request
@@ -10407,6 +10438,7 @@ mod image_provider_tests {
                 id: "text-model".into(),
                 context_window_k: 0,
                 context_window_tokens: None,
+                max_output_tokens: None,
                 input_price: 0.0,
                 output_price: 0.0,
                 cache_read_price: 0.0,

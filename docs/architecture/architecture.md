@@ -180,6 +180,10 @@ class ProjectApiClient {
   - `GET /api/projects/:projectId/data/schema`
   - `GET /api/projects/:projectId/data/tables`
 
+受管 Node 预览使用服务端 `fetch` 请求上述地址时，[运行时适配器](../../harness-rs/crates/project-runtime/src/preview_data.cjs) 在项目沙箱内通过 `node:sqlite` 访问当前项目的数据库。表定义与宿主共用，批量保存使用事务。适配器也支持 `GET /summary`、只读的 `POST /query`，两者均相对于本项目的数据地址。修改 `dataSchema` 后需重启项目服务。此机制不开放宿主控制端口，不代理其他项目、任意 HTTP 请求或浏览器端脚本。
+
+仅在上述沙箱内，`POST /records/delete` 接受仅含 `table` 和 `id` 的请求。声明和实际数据库均须以 `id` 为唯一主键。成功时 `count` 为 1，未命中时为 0。若触发器或级联操作会更改其他记录，整个事务回滚。宿主网络接口不提供此操作。
+
 ---
 
 ### 4. ProjectRuntime — 项目运行时管理

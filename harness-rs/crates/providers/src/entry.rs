@@ -800,6 +800,7 @@ mod tests {
                 id: "claude-sonnet-4".into(),
                 context_window_k: 200,
                 context_window_tokens: None,
+                max_output_tokens: None,
                 input_price: 3.0,
                 output_price: 15.0,
                 cache_read_price: 0.3,

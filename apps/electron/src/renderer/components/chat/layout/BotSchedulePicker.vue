@@ -128,8 +128,10 @@ function setDate (value: string) {
 </template>
 
 <style scoped>
-.bot-schedule { display: grid; gap: 8px; margin-block: 12px; font-size: 13px; }
-.fields, .days { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+@reference '../../../../tailwind.css';
+
+.bot-schedule { @apply grid; gap: 8px; margin-block: 12px; font-size: 13px; }
+.fields, .days { @apply flex flex-wrap items-center; gap: 6px; }
 .fields > span { font-weight: 550; margin-right: 6px; }
 .fields input, .fields :deep([data-native-select-trigger]) { width: auto; max-width: 100%; height: 32px; font-size: 13px; background-color: var(--app-chat-canvas); border: 1px solid var(--app-border); }
 .fields input:focus-visible { border-color: var(--app-accent-strong); }

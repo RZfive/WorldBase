@@ -8,6 +8,7 @@ import type { AppUpdateAssetInfo, AppUpdateChannel, AppUpdateConfig, AppUpdateNo
 import type { ProviderTemplateLinks } from '../../shared/provider-templates.js'
 import type { MemoryCompactionSettings, MemoryEmbeddingSettings, ProviderEmbeddingModel } from '../../shared/agent-workspace-types.js'
 import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, DEFAULT_CHAT_FONT_SIZE } from '../../shared/chat-font-preferences.js'
+import { normalizeThemePalette, type ThemePalette } from '../../shared/theme-palette.js'
 import { normalizeModelCapabilities, type ModelCapabilityEntry } from './model-capabilities.js'
 import { languageModels, normalizeAudioGenerationAdapter, resolveVideoGenerationAdapter } from '../../shared/generation-models.js'
 import type { AudioGenerationAdapter, VideoGenerationAdapter } from '../../shared/generation-models.js'
@@ -180,6 +181,7 @@ export interface MCPServerConfig {
 export interface PortableSettingsConfig {
   providers: AIProvidersConfig
   themePreference: ThemePreference
+  themePalette: ThemePalette
   languagePreference: LanguagePreference
   aiExecutionPreferences: AIExecutionPreferences
   chatFontPreferences: ChatFontPreferences
@@ -1134,6 +1136,14 @@ export class SettingsStore {
     this.write({ themePreference: normalizeThemePreference(preference) })
   }
 
+  getThemePalette (): ThemePalette {
+    return normalizeThemePalette(this.read().themePalette)
+  }
+
+  saveThemePalette (palette: ThemePalette): void {
+    this.write({ themePalette: normalizeThemePalette(palette) })
+  }
+
   /** Get language preference: 'zh-CN', 'en-US', or 'system'. */
   getLanguagePreference (): LanguagePreference {
     const settings = this.read()
@@ -1255,6 +1265,7 @@ export class SettingsStore {
     return {
       providers: this.getProviders(),
       themePreference: this.getThemePreference(),
+      themePalette: this.getThemePalette(),
       languagePreference: this.getLanguagePreference(),
       aiExecutionPreferences: this.getAIExecutionPreferences(),
       chatFontPreferences: this.getChatFontPreferences(),
@@ -1282,6 +1293,7 @@ export class SettingsStore {
       aiBaseUrl: activeProvider?.baseUrl || '',
       aiModel: activeProvider?.activeModel || '',
       themePreference: normalizeThemePreference(config.themePreference),
+      themePalette: normalizeThemePalette(config.themePalette),
       languagePreference: normalizeLanguagePreference(config.languagePreference),
       aiExecutionPreferences: normalizeAIExecutionPreferences(config.aiExecutionPreferences),
       chatFontPreferences: normalizeChatFontPreferences(config.chatFontPreferences),

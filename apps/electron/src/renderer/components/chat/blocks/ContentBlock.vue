@@ -3,6 +3,7 @@ import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import MessageMarkdown from './MessageMarkdown.vue'
 import MessageBubble from '../messages/MessageBubble.vue'
+import HandoffBody from '../messages/HandoffBody.vue'
 import MessageSelectionQuote from '../messages/MessageSelectionQuote.vue'
 import { splitSentSelectionQuotes, type SentSelectionQuote } from '../panel/selection-quote-state'
 import { emojiOnlyCount } from '../emoji'
@@ -32,6 +33,7 @@ const props = defineProps<{
   block: Extract<ChatMessageBlock, { kind: 'content' }>
   role: string
   bubbleOutgoing?: boolean
+  handoff?: boolean
   animateEntrance?: boolean
   bubbleKey?: string
   messageIndex: number
@@ -659,7 +661,7 @@ onBeforeUnmount(() => {
     @click="handleAnnotationClick"
   >
     <template v-if="hasRenderableContent(props.block.content)">
-      <div class="message-content-body">
+      <component :is="props.handoff ? HandoffBody : 'div'" class="message-content-body">
         <template
           v-for="{ part, partIndex, images } in displayParts"
           :key="`${props.block.id}-${partIndex}`"
@@ -681,7 +683,7 @@ onBeforeUnmount(() => {
           <ImageGallery v-else-if="images" :images="images"
             @open="({ index }) => emit('openLightbox', props.messageIndex, props.blockIndex, images![index].partIndex)" />
         </template>
-      </div>
+      </component>
 
       <div
         v-if="canExport"

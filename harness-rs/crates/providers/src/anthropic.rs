@@ -293,33 +293,52 @@ impl AnthropicProvider {
     ) -> Value {
         let thinking_mode = default_thinking_mode(&self.model);
         // (thinking block, optional output_config, classic budget for max_tokens)
-        let reasoning =
-            options
-                .enable_thinking
-                .then(|| match thinking_mode {
-                    ThinkingMode::Classic => thinking_budget(options.reasoning_effort.as_deref())
-                        .map(|budget| {
-                            (
-                                json!({ "type": "enabled", "budget_tokens": budget }),
-                                None,
-                                Some(budget),
+        let reasoning = options
+            .enable_thinking
+            .then(|| match thinking_mode {
+                ThinkingMode::Classic => thinking_budget(options.reasoning_effort.as_deref())
+                    .and_then(|budget| {
+                        if options.exact_output_budget {
+                            crate::request_repair::bounded_thinking_budget(
+                                budget.into(),
+                                max_tokens,
                             )
-                        }),
-                    ThinkingMode::Adaptive => adaptive_effort(options.reasoning_effort.as_deref())
-                        .map(|effort| {
-                            (
-                                json!({ "type": "adaptive" }),
-                                Some(json!({ "effort": effort })),
-                                None,
-                            )
-                        }),
-                })
-                .flatten();
-        let max_tokens = reasoning
-            .as_ref()
-            .and_then(|(.., budget)| *budget)
-            .map(|budget| budget.saturating_add(4096))
-            .unwrap_or_else(|| max_tokens.max(DEFAULT_MAX_TOKENS));
+                        } else {
+                            Some(budget)
+                        }
+                    })
+                    .map(|budget| {
+                        (
+                            json!({ "type": "enabled", "budget_tokens": budget }),
+                            None,
+                            Some(budget),
+                        )
+                    }),
+                ThinkingMode::Adaptive => {
+                    adaptive_effort(options.reasoning_effort.as_deref()).map(|effort| {
+                        (
+                            json!({ "type": "adaptive" }),
+                            Some(json!({ "effort": effort })),
+                            None,
+                        )
+                    })
+                }
+            })
+            .flatten();
+        // Messages requires a positive limit for generation. Do not replace
+        // the agent's remaining capacity with a fixed reasoning allowance.
+        let max_tokens = if options.exact_output_budget {
+            max_tokens.max(1)
+        } else if let Some(budget) = reasoning.as_ref().and_then(|(.., budget)| *budget) {
+            let classic_limit = budget.saturating_add(4096);
+            if max_tokens > DEFAULT_MAX_TOKENS {
+                classic_limit.max(max_tokens)
+            } else {
+                classic_limit
+            }
+        } else {
+            max_tokens.max(DEFAULT_MAX_TOKENS)
+        };
         let mut body = json!({
             "model": self.model,
             "max_tokens": max_tokens,
@@ -406,7 +425,7 @@ struct StreamState {
     parser: SseParser,
     blocks: BTreeMap<usize, BlockAcc>,
     queue: VecDeque<Result<StreamChunk>>,
-    stop_reason: String,
+    stop_reason: Option<String>,
     usage: UsageAccumulator,
     finished: bool,
 }
@@ -496,7 +515,7 @@ impl StreamState {
             content.push(block);
         }
         self.queue.push_back(Ok(StreamChunk::Completed {
-            stop_reason: std::mem::take(&mut self.stop_reason),
+            stop_reason: self.stop_reason.take().unwrap_or_else(|| "end_turn".into()),
             assistant: LlmMessage {
                 role: LlmRole::Assistant,
                 content,
@@ -608,8 +627,11 @@ impl StreamState {
                 self.usage.observe_anthropic(&payload["message"]["usage"]);
             }
             "message_delta" => {
-                if let Some(reason) = payload["delta"]["stop_reason"].as_str() {
-                    self.stop_reason = reason.to_string();
+                if let Some(reason) = payload["delta"]["stop_reason"]
+                    .as_str()
+                    .filter(|reason| !reason.trim().is_empty())
+                {
+                    self.stop_reason = Some(reason.to_string());
                 }
                 self.usage.observe_anthropic(&payload["usage"]);
             }
@@ -675,7 +697,7 @@ impl Provider for AnthropicProvider {
             parser: SseParser::new(),
             blocks: BTreeMap::new(),
             queue: VecDeque::new(),
-            stop_reason: "end_turn".into(),
+            stop_reason: None,
             usage: UsageAccumulator::default(),
             finished: false,
         };
@@ -698,6 +720,16 @@ impl Provider for AnthropicProvider {
                     }
                     Ok(None) => {
                         if st.has_partial_response() {
+                            // Without either terminal signal, even valid JSON
+                            // can be only the first call of a cut-off batch.
+                            if st.stop_reason.is_none()
+                                && st
+                                    .blocks
+                                    .values()
+                                    .any(|b| matches!(b, BlockAcc::ToolUse { .. }))
+                            {
+                                st.stop_reason = Some("partial".into());
+                            }
                             st.finish();
                             continue;
                         }
@@ -825,6 +857,60 @@ mod tests {
         assert_eq!(normal["max_tokens"], DEFAULT_MAX_TOKENS);
         assert_eq!(normal["temperature"], json!(CODING_TEMPERATURE));
         assert!(normal.get("thinking").is_none());
+    }
+
+    #[test]
+    fn agent_capacity_is_respected_with_or_without_classic_thinking() {
+        let provider = AnthropicProvider::new("test-key".into(), "glm-5.4".into(), None).unwrap();
+        for (effort, requested, thinking) in [
+            ("medium", 128_000, Some(4096)),
+            ("max", 128_000, Some(32_000)),
+            ("high", 6000, Some(4500)),
+            ("high", 1500, None),
+            ("off", 3000, None),
+        ] {
+            let body = provider.request_body(
+                None,
+                &[],
+                &[],
+                requested,
+                &ChatOptions {
+                    enable_thinking: effort != "off",
+                    reasoning_effort: Some(effort.into()),
+                    exact_output_budget: true,
+                    ..ChatOptions::default()
+                },
+            );
+            assert_eq!(body["max_tokens"], requested);
+            assert_eq!(body["thinking"]["budget_tokens"], json!(thinking));
+        }
+    }
+
+    #[test]
+    fn classic_thinking_honors_larger_output_reservations_without_changing_defaults() {
+        let provider = AnthropicProvider::new("test-key".into(), "glm-5.4".into(), None).unwrap();
+        for (effort, requested, thinking, expected) in [
+            ("low", 8192, 2048, 6144),
+            ("medium", 8192, 4096, 8192),
+            ("low", 8193, 2048, 8193),
+            ("medium", 16_384, 4096, 16_384),
+            ("max", 16_384, 32_000, 36_096),
+            ("max", 40_960, 32_000, 40_960),
+        ] {
+            let body = provider.request_body(
+                None,
+                &[],
+                &[],
+                requested,
+                &ChatOptions {
+                    enable_thinking: true,
+                    reasoning_effort: Some(effort.into()),
+                    ..ChatOptions::default()
+                },
+            );
+            assert_eq!(body["thinking"]["budget_tokens"], thinking);
+            assert_eq!(body["max_tokens"], expected, "{effort} {requested}");
+        }
     }
 
     #[test]
@@ -1384,6 +1470,64 @@ mod tests {
             .contains("invalid JSON arguments for tool `write_file`"));
         assert!(stream.next().await.is_none());
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tool_batch_at_eof_requires_a_terminal_signal() {
+        for (trailer, expected) in [
+            ("", "partial"),
+            ("data: {\"type\":\"message_stop\"}\n\n", "end_turn"),
+            (
+                "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\n",
+                "max_tokens",
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut socket).await;
+                let call = concat!(
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"write_file\",\"input\":{\"path\":\"a\"}}}\n\n",
+                    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+                );
+                write_sse_response(&mut socket, &format!("{call}{trailer}")).await;
+            });
+            let provider = AnthropicProvider::new(
+                "test-key".into(),
+                "glm-5.4".into(),
+                Some(format!("http://{address}/v1/messages")),
+            )
+            .unwrap();
+            let mut stream = provider
+                .chat_stream(
+                    None,
+                    vec![LlmMessage::text(LlmRole::User, "write")],
+                    vec![],
+                    8192,
+                    ChatOptions::default(),
+                )
+                .await
+                .unwrap();
+            let StreamChunk::Completed {
+                stop_reason,
+                assistant,
+                ..
+            } = stream.next().await.unwrap().unwrap()
+            else {
+                panic!("expected completed tool call");
+            };
+            assert_eq!(stop_reason, expected);
+            assert!(matches!(
+                &assistant.content[0],
+                ContentBlock::ToolUse {
+                    input_error: None,
+                    ..
+                }
+            ));
+            assert!(stream.next().await.is_none());
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]

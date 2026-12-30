@@ -12,6 +12,7 @@ import UiSwitch from '../ui/switch/Switch.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ModelCalibration } from '../../../shared/model-calibration'
+import type { ProviderModelMetadata } from '../../../main/settings/provider-model-service'
 import type { ModelPricing } from '../../../main/ai-harness/cost-tracker'
 import { resolveDefaultModelPricing } from '../../../main/ai-harness/cost-tracker'
 import {
@@ -364,7 +365,7 @@ const remoteModels = ref<string[]>([])
 // Per-model declarations from the last catalog fetch (reasoning effort
 // levels, context window); merged into the draft when models are added so
 // requests follow what the gateway declares.
-const remoteModelMetadata = ref<Record<string, { supportedReasoningEfforts: string[]; defaultReasoningEffort?: string; contextWindow?: number }>>({})
+const remoteModelMetadata = ref<Record<string, ProviderModelMetadata>>({})
 const selectedRemoteModels = ref<string[]>([])
 const remoteModelsLoading = ref(false)
 const remoteModelsError = ref('')
@@ -1263,6 +1264,7 @@ function startEdit () {
     catalogEdition: provider.catalogEdition || 'personal',
     models: [...provider.models],
     modelContextWindows: { ...(provider.modelContextWindows || {}) },
+    modelCalibrations: provider.modelCalibrations && { ...provider.modelCalibrations },
     modelCapabilities,
     modelPricing,
     embeddingModels: (provider.embeddingModels || []).map(row => ({ ...row }))
@@ -1326,6 +1328,10 @@ function appendModel (draft: AIProvider, model: string, usages: ModelUsage[]) {
   const metadata = remoteModelMetadata.value[model]
   const defaultEffort = metadata?.defaultReasoningEffort
   contextWindows[model] = metadata?.contextWindow ?? DEFAULT_CONTEXT_WINDOW
+  if (metadata?.maxOutputTokens && usages.includes('languageModel') && !Object.hasOwn(Object.prototype, model) && model !== 'prototype') {
+    const facts = draft.modelCalibrations ??= {}
+    facts[model] = { ...facts[model], maxOutputTokens: metadata.maxOutputTokens }
+  }
   pricing[model] = getDefaultPricing(model)
   // Store explicit overrides too: a video-looking endpoint can be chat-only.
   capabilities[model] = {
@@ -3050,6 +3056,8 @@ function formatContextWindow (value: number): string {
 
 .pp-detail-scroll {
   flex: 1;
+  width: min(100%, 1028px);
+  margin-inline: auto;
   min-height: 0;
   overflow-y: auto;
   padding: 0 var(--pp-detail-gutter) 20px;

@@ -3,7 +3,9 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiButton from '../ui/button/Button.vue'
+import UiCheckbox from '../ui/checkbox/Checkbox.vue'
 import UiInput from '../ui/input/Input.vue'
+import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
 import ConfirmDialog from '../launchpad/ConfirmDialog.vue'
 
 interface ConfigSchemaProperty {
@@ -689,17 +691,25 @@ onBeforeUnmount(() => unsubscribe?.())
                     {{ field.title }}<span v-if="field.required" class="required" aria-hidden="true">*</span>
                   </span>
                   <span v-if="field.description" class="field-hint">{{ field.description }}</span>
-                  <select v-if="field.isEnum" v-model="configDraft[field.key]" class="config-input"
-                    :disabled="configSaving === card.plugin.id">
-                    <option v-for="option in field.enumOptions" :key="String(option)" :value="String(option)">{{ option }}</option>
-                  </select>
-                  <input v-else-if="field.type === 'boolean'" v-model="configDraft[field.key]" type="checkbox"
-                    class="config-checkbox" :disabled="configSaving === card.plugin.id">
-                  <input v-else-if="field.type === 'number' || field.type === 'integer'" v-model="configDraft[field.key]"
-                    type="number" class="config-input" :min="field.minimum" :max="field.maximum"
-                    :step="field.type === 'integer' ? 1 : 'any'" :disabled="configSaving === card.plugin.id">
-                  <input v-else v-model="configDraft[field.key]" type="text" class="config-input"
-                    :disabled="configSaving === card.plugin.id">
+                  <UiNativeSelect v-if="field.isEnum" as-child>
+                    <select v-model="configDraft[field.key]" class="config-input" :aria-label="field.title"
+                      :disabled="configSaving === card.plugin.id">
+                      <option v-for="option in field.enumOptions" :key="String(option)" :value="String(option)">{{ option }}</option>
+                    </select>
+                  </UiNativeSelect>
+                  <UiCheckbox v-else-if="field.type === 'boolean'" as-child>
+                    <input v-model="configDraft[field.key]" type="checkbox" class="config-checkbox"
+                      :disabled="configSaving === card.plugin.id">
+                  </UiCheckbox>
+                  <UiInput v-else-if="field.type === 'number' || field.type === 'integer'" as-child>
+                    <input v-model="configDraft[field.key]" type="number" class="config-input"
+                      :min="field.minimum" :max="field.maximum" :step="field.type === 'integer' ? 1 : 'any'"
+                      :disabled="configSaving === card.plugin.id">
+                  </UiInput>
+                  <UiInput v-else as-child>
+                    <input v-model="configDraft[field.key]" type="text" class="config-input"
+                      :disabled="configSaving === card.plugin.id">
+                  </UiInput>
                   <span v-if="configErrors[field.key]" class="field-error" role="alert">{{ configErrors[field.key] }}</span>
                 </label>
                 <div class="config-actions">
@@ -793,7 +803,7 @@ article + article { border-top: 1px solid var(--ui-stroke); }
 .field-label { @apply text-ui-caption font-medium text-ui-ink; }
 .required { @apply ml-0.5; color: var(--app-danger); }
 .field-hint { @apply text-ui-caption text-ui-muted; }
-.config-input { @apply w-full max-w-[420px] rounded-[var(--ui-radius-control)] bg-ui-surface px-2 py-1.5 text-ui-body text-ui-ink; border: 1px solid var(--ui-stroke); }
+.config-input, .config-field :deep([data-native-select-trigger]) { @apply h-auto w-full max-w-[420px] rounded-[var(--ui-radius-control)] bg-ui-surface px-2 py-1.5 text-ui-body text-ui-ink; border: 1px solid var(--ui-stroke); }
 .config-checkbox { @apply size-4 self-start; }
 .field-error { @apply text-ui-caption; }
 .config-actions { @apply flex-wrap items-center gap-3; }

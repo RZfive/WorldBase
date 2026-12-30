@@ -337,7 +337,7 @@ function dropMedia (event: DragEvent, lane: Lane) {
   background: repeating-linear-gradient(to right,var(--studio-tick) 0 1px, transparent 1px calc(var(--interval) / 10)) left bottom 3px / 100% 4px no-repeat; }
 .ruler span { position: absolute; top: 0; height: 24px; padding-left: 4px; }
 .ruler span::after { content: ''; position: absolute; left: 0; bottom: 0; width: 1px; height: 9px; background: var(--ui-muted); }
-.ruler:focus-within { outline: 1px solid var(--ui-accent-ink); outline-offset: -1px; }
+.ruler:focus-within { outline: 1px solid var(--ui-focus); outline-offset: -1px; }
 .clips { scroll-margin-top: 72px; display: flex; position: relative; touch-action: none; background: var(--ui-canvas); border-radius: 6px; }
 .segment { position: absolute; inset-block: 0; height: 100%; display: block; min-width: 0; border: 0; padding: 0; color: var(--ui-ink); background: var(--studio-track); overflow: hidden; cursor: grab; border-radius: 6px; }
 .segment::after { content: ''; position: absolute; inset: 0; border-radius: inherit; border: 1px solid var(--ui-canvas); }

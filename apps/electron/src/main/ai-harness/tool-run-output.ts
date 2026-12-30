@@ -176,6 +176,8 @@ function conversationFacts (name: string, data: Fields): ToolFact[] | undefined 
     case 'recall_context':
     case 'search_transcript':
       return facts({ matches: integer(data.hitCount) ?? count(data.hits), truncated: truncated(data.truncated) })
+    case 'manage_canvas':
+      return facts({ scope: id(data.projectId), items: count(data.createdNodeIds ?? data.projects ?? data.nodes) })
     case 'manage_launcher':
     case 'manage_image_library':
     case 'manage_app_settings':
@@ -184,7 +186,7 @@ function conversationFacts (name: string, data: Fields): ToolFact[] | undefined 
     case 'manage_conversations':
       return facts({
         state: state(data.status), task: id(data.taskId), scope: id(data.conversationId || data.goalId),
-        items: count(data.conversations ?? data.tasks ?? data.items) ?? integer(data.changes)
+        items: count(data.conversations ?? data.projects ?? data.tasks ?? data.reports ?? data.items) ?? integer(data.changes)
       })
     case 'search_conversations':
       return facts({ matches: integer(data.resultCount) ?? count(data.results), truncated: truncated(data.truncated) })

@@ -27,7 +27,9 @@ function follow (path: string, menu = false) {
 </template>
 
 <style scoped>
-.bot-file-text { overflow-wrap: anywhere; }
-a { color: var(--app-accent-strong); text-decoration: underline dotted; text-underline-offset: 2px; }
-a:hover, a:focus-visible { text-decoration-style: solid; }
+@reference '../../../../tailwind.css';
+
+.bot-file-text { @apply wrap-anywhere; }
+a { @apply text-(--app-accent-strong) underline decoration-dotted underline-offset-2; }
+a:hover, a:focus-visible { @apply decoration-solid; }
 </style>

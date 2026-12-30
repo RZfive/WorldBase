@@ -427,7 +427,7 @@ watch(
 }
 
 .conv-main:focus-visible {
-  outline: 2px solid var(--app-accent);
+  outline: 2px solid var(--ui-focus);
   outline-offset: 2px;
   @apply rounded-[var(--ui-radius-sm)];
 }

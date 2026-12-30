@@ -1,4 +1,5 @@
 import type { ChatMessage, Conversation, ConversationListEntry } from './chat-history.js'
+import { isCompanionThread } from '../../shared/companion.js'
 
 // Internal worker-to-main data. Local ids, provider selection and update
 // guards never form part of the encrypted answer sent to the browser.
@@ -34,10 +35,16 @@ export function visible (messages: ChatMessage[]): Text[] {
   return rows
 }
 
-export function eligible (row: ConversationListEntry): boolean {
+// Local companion conversations can originate handoffs. Their contents and
+// titles are excluded from all external and cross-conversation targets.
+export function localDirectChat (row: ConversationListEntry): boolean {
   return !!row.id && row.id !== 'catalog' && /^[a-z0-9_-]{1,256}$/i.test(row.id) &&
     typeof row.title === 'string' && !!row.title.trim() && !row.groupId && !row.channelBindingId &&
     !/^(?:side-chat|sidechat|quick-|lightapp_)/i.test(row.id)
+}
+
+export function eligible (row: ConversationListEntry): boolean {
+  return localDirectChat(row) && !isCompanionThread(row.id)
 }
 
 export function projectHistory (row: Conversation): WebHistory {

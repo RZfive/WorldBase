@@ -1,8 +1,10 @@
 import type { ConversationStorageDetails } from '../../shared/storage-management.js'
 import fs from 'node:fs'
 import path from 'node:path'
+import { isCompanionThread } from '../../shared/companion.js'
 import type { ChatMessage, Conversation, ConversationListEntry } from './chat-history.js'
 import { eligible, projectHistory, type WebHistory } from './web-chat-history.js'
+import { projectBriefHistory, type BriefHistory, type BriefHistoryRequest } from './companion-brief-history.js'
 import { conversationGroupingProject, normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../shared/conversation-metadata.js'
 
 const CATALOG_FILE = 'catalog.json'
@@ -179,7 +181,7 @@ export class ChatHistoryStorage {
   }
 
   private filePath (id: string): string {
-    if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error('Invalid conversation id')
+    if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error('Invalid conversation id')
     return path.join(this.dir, `${id}.json`)
   }
 
@@ -390,7 +392,7 @@ export class ChatHistoryStorage {
   // Project inside the history worker. Polls of a long answer must not
   // transfer all embedded screenshots and attachment data to the main process.
   readWebChat (id: string): WebHistory | null {
-    if (id === 'catalog' || !/^[a-z0-9_-]{1,256}$/i.test(id)) return null
+    if (id === 'catalog' || isCompanionThread(id) || !/^[a-z0-9_-]{1,256}$/i.test(id)) return null
     try {
       const fp = this.filePath(id)
       const meta = this.metadataPath(id)
@@ -413,6 +415,27 @@ export class ChatHistoryStorage {
       this.webRead = { stamp, snapshot, timer }
       return snapshot
     } catch { return null }
+  }
+
+  // No catalog rebuild or repair while preparing a brief. Keep screenshots,
+  // tool logs and full transcripts inside the serialized history worker.
+  readCompanionBrief (request: BriefHistoryRequest, busyIds: string[]): BriefHistory {
+    const unavailable = { conversations: [], handoffs: [], incomplete: true }
+    if (!isCompanionThread(request?.companionId)) return unavailable
+    try {
+      if (!fs.lstatSync(this.dir).isDirectory() || !fs.lstatSync(this.metadataDir).isDirectory()) return unavailable
+      const catalog = this.summaries ? [...this.summaries.values()] : this.readCatalog()
+      if (!catalog) return unavailable
+      let remaining = 64 * 1024 * 1024
+      return projectBriefHistory(request, busyIds, catalog, id => {
+        const file = fs.lstatSync(this.filePath(id))
+        if (!file.isFile() || file.size > Math.min(remaining, 32 * 1024 * 1024)) return null
+        const metadata = this.metadataPath(id)
+        if (fs.existsSync(metadata) && !fs.lstatSync(metadata).isFile()) return null
+        remaining -= file.size
+        return this.get(id)
+      })
+    } catch { return unavailable }
   }
 
   /** Read only the selected history file, without catalog migration or metadata reconciliation. */
@@ -442,6 +465,7 @@ export class ChatHistoryStorage {
   // messages, keep the desktop branch and route subsequent CLI turns to a
   // stable sibling identified by the first divergent terminal message.
   importCli (incoming: Conversation): string | undefined {
+    if (isCompanionThread(incoming.id)) return
     if (!this.summaries) this.list()
     let id = incoming.id
     let start = 0
@@ -483,6 +507,7 @@ export class ChatHistoryStorage {
    * attachments and workspace metadata with its text-only projection.
    */
   appendIfCurrent (id: string, updatedAt: string, count: number, lastId: string | undefined, messages: ChatMessage[], outcome?: ChatMessage['webReplyStatus'], selection?: { providerId: string, selectedModel: string }): ConversationListEntry | null {
+    if (isCompanionThread(id)) return null
     const current = this.get(id)
     if (!current || current.id !== id || current.groupId || current.channelBindingId ||
         current.updatedAt !== updatedAt || current.messages.length !== count ||

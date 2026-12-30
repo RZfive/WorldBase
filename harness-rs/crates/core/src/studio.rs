@@ -541,6 +541,7 @@ mod tests {
                 id: "text-model".into(),
                 context_window_k: 0,
                 context_window_tokens: None,
+                max_output_tokens: None,
                 input_price: 0.0,
                 output_price: 0.0,
                 cache_read_price: 0.0,

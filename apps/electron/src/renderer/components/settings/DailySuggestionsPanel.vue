@@ -1180,9 +1180,9 @@ onMounted(() => {
 .ds-feedback {
   margin: 0;
   padding: 8px 12px;
-  @apply rounded-sm text-[#075985];
-  background: rgba(14, 165, 233, 0.12);
-  border: 1px solid rgba(14, 165, 233, 0.24);
+  @apply rounded-sm text-ui-accent;
+  background: var(--app-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--ui-accent-ink) 24%, transparent);
   @apply text-ui-caption;
   max-width: 55%;
 }

@@ -6,9 +6,11 @@ import UiButton from '../ui/button/Button.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DockAccountMenu from './DockAccountMenu.vue'
+import CompanionAvatar from '../companion/CompanionAvatar.vue'
 import ApplicationMark from '../ui/icon/ApplicationMark.vue'
 import WorkbenchGlyph from '../ui/icon/WorkbenchGlyph.vue'
 import { desktopCounts, type DesktopActivity } from '../../../shared/desktop-notifications'
+import { isCompanionThread } from '../../../shared/companion'
 
 interface RunningApp {
   id: string
@@ -26,7 +28,8 @@ interface RunningApp {
 }
 
 const props = defineProps<{
-  currentView: 'chat' | 'app' | 'source' | 'settings' | 'studio' | 'automation'
+  currentView: 'chat' | 'app' | 'source' | 'settings' | 'studio' | 'automation' | 'companion'
+  companionState?: 'idle' | 'busy' | 'waiting'
   activity?: DesktopActivity[]
   showLaunchpad: boolean
   runningApps: Map<string, RunningApp>
@@ -35,6 +38,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (e: 'openCompanion'): void
   (e: 'openChat'): void
   (e: 'openStudio'): void
   (e: 'openAutomation'): void
@@ -45,13 +49,22 @@ const emit = defineEmits<{
   (e: 'contextMenu', event: MouseEvent, app: RunningApp): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const companionOpen = computed(() => props.currentView === 'companion' && !props.showLaunchpad)
+const companionLabel = computed(() => {
+  const en = locale.value === 'en-US'
+  const title = en ? 'My companion' : '我的管家'
+  if (props.companionState === 'waiting') return title + (en ? ' · Needs attention' : ' · 等你处理')
+  if (props.companionState === 'busy') return title + (en ? ' · Working' : ' · 工作中')
+  return title
+})
 
 const dockLabels = computed(() => {
   const chat: DesktopActivity[] = []
   const studio: DesktopActivity[] = []
   const automation: DesktopActivity[] = []
   for (const row of props.activity || []) {
+    if (row.target.kind === 'conversation' && isCompanionThread(row.target.id)) continue
     if (row.target.kind === 'report') automation.push(row)
     else if (row.target.kind === 'studio') studio.push(row)
     else if (row.target.kind !== 'settings') chat.push(row)
@@ -91,6 +104,14 @@ function closeTitle (app: RunningApp): string {
 <template>
   <aside class="dock-bar">
     <div class="dock-drag-surface ui-window-drag" aria-hidden="true"></div>
+    <div class="companion-slot">
+      <UiButton type="button" variant="ghost" size="icon" class="dock-companion"
+        :aria-label="companionLabel" :aria-pressed="companionOpen"
+        :data-tip="companionLabel" @click="emit('openCompanion')">
+        <CompanionAvatar :size="40" :active="companionOpen" :state="companionState ?? 'idle'" />
+        <span class="dock-tooltip">{{ companionLabel }}</span>
+      </UiButton>
+    </div>
     <!-- design v1.7: core workbench entries = chat / studio / automation -->
     <div class="dock-top">
       <div
@@ -290,6 +311,32 @@ function closeTitle (app: RunningApp): string {
 
 .dock-bottom { gap: 6px; }
 .dock-top { gap: 6px; }
+.companion-slot {
+  @apply flex flex-col items-center shrink-0;
+  gap: 9px;
+  padding-top: 2px;
+}
+.companion-slot::after {
+  content: '';
+  width: 23px;
+  height: 1px;
+  background: var(--ui-stroke);
+}
+.dock-companion {
+  -webkit-app-region: no-drag;
+  position: relative;
+  width: var(--dock-slot-size);
+  height: var(--dock-slot-size);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+}
+.companion-slot .dock-companion[aria-pressed] { background: transparent; box-shadow: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .dock-companion :deep(.companion-avatar) { transition: transform .24s ease; }
+  .dock-companion:hover :deep(.companion-avatar) { transform: scale(1.06); }
+  .dock-companion:active :deep(.companion-avatar) { transform: scale(.96); }
+}
 
 .dock-item {
   -webkit-app-region: no-drag;
@@ -389,7 +436,7 @@ function closeTitle (app: RunningApp): string {
   transition: opacity 0.14s ease, transform 0.14s ease;
 }
 
-.dock-item:is(:hover, :focus-visible) .dock-tooltip {
+:is(.dock-item, .dock-companion):is(:hover, :focus-visible) .dock-tooltip {
   opacity: 1;
   transform: translateY(-50%) translateX(0);
 }

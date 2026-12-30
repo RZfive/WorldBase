@@ -12,6 +12,7 @@ const props = defineProps<{ target: SidebarTarget; pinned?: boolean; compact?: b
 const emit = defineEmits<{ choose: [target: SidebarTarget]; pin: [key: string]; remove: [target: SidebarTarget] }>()
 const { t } = useI18n()
 const item = computed(() => props.target.item)
+const botTask = computed(() => props.target.kind === 'bot' && !props.compact)
 const status = computed(() => conversationStatus(item.value))
 const waitingCount = computed(() => pendingDecisionCount(item.value))
 const pinLabel = computed(() => t(props.pinned ? 'chatUi.sidebar.unpin' : 'chatUi.sidebar.pin'))
@@ -24,10 +25,11 @@ const removeLabel = computed(() => {
 </script>
 
 <template>
-  <div class="sidebar-shortcut conv-item" :class="{ 'is-compact': compact, active: item.isActive }" :data-shortcut="target.key">
+  <div class="sidebar-shortcut conv-item" :class="{ 'is-compact': compact, 'bot-task': botTask, active: item.isActive }" :data-shortcut="target.key">
     <UiButton variant="ghost" size="row" class="shortcut-open" :title="[item.title, item.subtitle].filter(Boolean).join('\n')" type="button"
       :aria-current="item.isActive || undefined" @click="emit('choose', target)">
       <AgentAvatar v-if="target.kind === 'agent' && !compact" :icon="item.icon" />
+      <Bot v-else-if="botTask" class="task-icon size-5" :stroke-width="1.8" aria-hidden="true" />
       <component v-else :is="target.kind === 'online' ? Globe : target.kind === 'group' ? UsersRound : target.kind === 'agent' ? Bot : ClipboardCheck"
         :size="compact ? 16 : 19" aria-hidden="true" />
       <span class="shortcut-text">
@@ -65,7 +67,7 @@ const removeLabel = computed(() => {
 .sidebar-shortcut { position:relative; display:flex; align-items:center; min-width:0; border-radius:var(--ui-radius-control); }
 .sidebar-shortcut:hover, .sidebar-shortcut:focus-within { background:var(--ui-field-hover); }
 .sidebar-shortcut.active { background:var(--app-accent-wash); }
-.sidebar-shortcut.active::before {
+.sidebar-shortcut.active:not(.bot-task)::before {
   content:''; position:absolute; width:3px; top:8px; bottom:8px; left:0;
   background:var(--app-accent); border-radius:2px;
 }
@@ -87,4 +89,32 @@ const removeLabel = computed(() => {
 .shortcut-count.pending { background:var(--app-warning); }
 .shortcut-tools { display:flex; position:absolute; right:5px; padding:1px; border-radius:var(--ui-radius-sm); background:var(--ui-surface); opacity:0; pointer-events:none; }
 .sidebar-shortcut:is(:hover,:focus-within) .shortcut-tools { opacity:1; pointer-events:auto; }
+
+.bot-task { border-radius: var(--ui-radius-sm); }
+@media (prefers-reduced-motion: no-preference) {
+  .bot-task { transition: background-color 150ms ease; }
+}
+.bot-task:is(:hover, :focus-within) { background: color-mix(in srgb, var(--ui-muted) 7%, transparent); }
+.bot-task .shortcut-open { padding-inline: 11px; }
+.bot-task .task-icon { color: var(--ui-muted); }
+.bot-task .shortcut-text { gap: 2px; }
+.bot-task .conv-title { font-weight: 500; }
+.bot-task .shortcut-text .conv-status {
+  padding: 0;
+  background: transparent;
+  font-weight: 500;
+  line-height: 16px;
+}
+.bot-task.active { background: color-mix(in srgb, var(--sidebar-highlight) 9%, transparent); }
+.bot-task.active .task-icon { color: var(--sidebar-highlight); }
+.bot-task.active .conv-title {
+  color: color-mix(in srgb, var(--sidebar-highlight) 65%, var(--ui-ink));
+  font-weight: 600;
+}
+.bot-task:is(:hover, :focus-within) .shortcut-tools {
+  position: static;
+  flex: none;
+  margin-right: 5px;
+  background: transparent;
+}
 </style>

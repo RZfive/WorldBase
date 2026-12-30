@@ -22,8 +22,11 @@ import {
   loadAIExecutionPreferences,
   persistAIExecutionPreferences,
 } from "../../utils/ai-execution-preferences";
-import type { ThemePreference } from "../../utils/theme";
+import { THEME_PALETTES, type ThemePalette } from "../../../shared/theme-palette.js";
 import {
+  type ThemePreference,
+  appliedThemePalette as themePalette,
+  applyThemePalette,
   applyThemePreference,
   resolveThemePreference,
   watchSystemThemeChange,
@@ -131,6 +134,7 @@ const executionPreferences = ref<AIExecutionPreferences>(DEFAULT_AI_EXECUTION_PR
 const subagents = computed(() => executionPreferences.value.subagents);
 const showParallelLimit = ref(false);
 const savingTheme = ref(false);
+const savingPalette = ref(false);
 const savingLanguage = ref(false);
 const savingExecution = ref(false);
 const savingFont = ref(false);
@@ -210,7 +214,7 @@ const redactionFields = computed(() => {
 });
 
 const sectionSummaries = computed<Record<GeneralSectionId, string>>(() => ({
-  appearance: t(currentThemeOption.value.labelKey),
+  appearance: `${t(currentThemeOption.value.labelKey)} · ${t("settings.general.appearance.palettes." + themePalette.value)}`,
   font: `${currentFontFamilyLabel.value} · ${chatFontPreferences.value.fontSize}px`,
   language: t(currentLanguageOption.value.labelKey),
   privacy: redaction.value
@@ -458,6 +462,25 @@ function handleFontSearchKeydown(event: KeyboardEvent) {
   if (match) void selectFontFamily(match);
 }
 
+async function selectPalette(next: ThemePalette) {
+  if (savingPalette.value || themePalette.value === next) return;
+  const previous = themePalette.value;
+  savingPalette.value = true;
+  feedback.value = "";
+  applyThemePalette(next);
+  try {
+    const result = await window.electronAPI?.saveThemePalette?.(next);
+    if (!result?.success) throw new Error();
+    setFeedback(t("common.saved"));
+  } catch {
+    // A newer selection from another window must survive a failed local write.
+    if (themePalette.value === next) applyThemePalette(previous);
+    setFeedback(t("settings.general.appearance.paletteSaveFailed"));
+  } finally {
+    savingPalette.value = false;
+  }
+}
+
 async function selectTheme(nextPreference: ThemePreference) {
   if (savingTheme.value) return;
 
@@ -673,8 +696,31 @@ function handleFontReposition() {
     <GeneralSettingsList :active-section-id="activeSectionId" :section-summaries="sectionSummaries"
       :section-hint="sectionHint" :update-available="updateAvailable" @select="selectSection">
       <div v-if="activeSectionId === 'appearance'" class="gs-detail-shell">
-        <p class="gs-detail-desc">{{ $t("settings.general.appearance.description") }}</p>
-          <div class="gs-theme-grid">
+          <div class="gs-palette-grid" role="group" :aria-label="$t('settings.general.appearance.paletteTitle')">
+            <span class="gs-control-title">{{ $t("settings.general.appearance.paletteTitle") }}</span>
+            <UiButton
+              v-for="palette in THEME_PALETTES"
+              :key="palette"
+              type="button"
+              variant="card"
+              size="row"
+              class="gs-palette-card"
+              :class="{ active: themePalette === palette }"
+              :data-palette-swatch="palette"
+              :aria-pressed="themePalette === palette"
+              :disabled="savingPalette"
+              @click="selectPalette(palette)"
+            >
+              <span class="gs-palette-swatch" aria-hidden="true" />
+              <span>{{ $t("settings.general.appearance.palettes." + palette) }}</span>
+              <span class="gs-choice-check" aria-hidden="true">
+                <UiIcon v-if="themePalette === palette" name="check" />
+              </span>
+            </UiButton>
+          </div>
+          <div class="gs-theme-grid" role="group" :aria-label="$t('settings.general.appearance.modeTitle')"
+            :data-palette-swatch="themePalette">
+            <span class="gs-control-title">{{ $t("settings.general.appearance.modeTitle") }}</span>
             <UiButton
               v-for="option in themeOptions"
               :key="option.id"
@@ -1101,7 +1147,7 @@ function handleFontReposition() {
   height: 100%;
   min-height: 0;
   gap: 14px;
-  padding: 20px clamp(14px, 3vw, 28px) 0;
+  padding: 20px clamp(14px, 3vw, 24px) 0;
   color: var(--ui-ink);
 }
 
@@ -1151,6 +1197,7 @@ function handleFontReposition() {
 
 .gs-transfer-grid,
 .gs-note-grid,
+.gs-palette-grid,
 .gs-theme-grid,
 .gs-language-grid {
   display: grid;
@@ -1161,6 +1208,39 @@ function handleFontReposition() {
 .gs-transfer-grid,
 .gs-note-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.gs-palette-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gs-palette-grid > .gs-control-title,
+.gs-theme-grid > .gs-control-title {
+  grid-column: 1 / -1;
+}
+
+.gs-palette-card {
+  min-width: 0;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+  @apply font-medium;
+}
+
+.gs-palette-swatch {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  corner-shape: round;
+  background:
+    radial-gradient(circle, var(--swatch-primary) 0 32%, transparent 35%),
+    linear-gradient(135deg, var(--swatch-light) 49%, var(--swatch-dark) 51%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-ink) 14%, transparent);
+}
+
+.gs-palette-card .gs-choice-check {
+  margin-left: auto;
 }
 
 .gs-theme-card,
@@ -1179,6 +1259,7 @@ function handleFontReposition() {
 }
 
 .gs-transfer-card:hover:not(:disabled),
+.gs-palette-card:hover:not(:disabled),
 .gs-theme-card:hover:not(:disabled),
 .gs-language-card:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--ui-accent-ink) 52%, transparent);
@@ -1189,6 +1270,7 @@ function handleFontReposition() {
   align-items: stretch;
 }
 
+.gs-palette-card.active,
 .gs-theme-card.active,
 .gs-language-card.active {
   border-color: var(--ui-accent-ink);
@@ -1244,17 +1326,17 @@ function handleFontReposition() {
   grid-area: 1 / 1;
   display: grid;
   grid-template-columns: 28% minmax(0, 1fr);
-  background: #f0f3f8;
-  color: #c7d0df;
-  --preview-surface: #fff;
-  --preview-accent: #8191d9;
+  background: var(--swatch-light);
+  color: color-mix(in srgb, var(--swatch-dark) 20%, var(--swatch-light));
+  --preview-surface: color-mix(in srgb, var(--swatch-dark) 6%, var(--swatch-light));
+  --preview-accent: var(--swatch-primary);
 }
 
 .gs-theme-window.tone-dark {
-  background: #182332;
-  color: #455269;
-  --preview-surface: #101823;
-  --preview-accent: #798bd4;
+  background: var(--swatch-dark);
+  color: color-mix(in srgb, var(--swatch-light) 23%, var(--swatch-dark));
+  --preview-surface: color-mix(in srgb, var(--swatch-light) 8%, var(--swatch-dark));
+  --preview-accent: color-mix(in srgb, var(--swatch-light) 38%, var(--swatch-primary));
 }
 
 /* The system option combines the same two previews at their midpoint. */
@@ -1592,6 +1674,14 @@ function handleFontReposition() {
   margin-top: 22px;
   @apply text-ui-caption text-(--app-text-faint);
   font-variant-numeric: tabular-nums;
+}
+
+@container general (max-width: 720px) {
+  .gs-palette-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container general (max-width: 340px) {
+  .gs-palette-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @container general (max-width: 650px) {

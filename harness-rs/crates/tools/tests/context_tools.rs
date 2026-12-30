@@ -1125,6 +1125,119 @@ async fn cross_conversation_tools_require_a_run_grant() {
 }
 
 #[tokio::test]
+async fn companion_history_stays_private_even_with_a_stale_catalog_and_known_message_ids() {
+    let mut fixture = Fixture::new();
+    let store = fixture.services.store.clone();
+    let regular = store
+        .ensure_conversation("ordinary-wb-companion-note", "Regular conversation", None)
+        .unwrap();
+    let companion = "wb-companion-history";
+    store
+        .ensure_conversation(companion, "Companion", None)
+        .unwrap();
+    let private = fixture.append(
+        companion,
+        &image_message(Role::User, "privateneedle", TINY_PNG_DATA_URL),
+    );
+    let ordinary = fixture.append(&regular.id, &text_message(Role::User, "regularneedle"));
+    // Older versions synchronized these rows to the public search catalog.
+    for (id, timestamp) in [
+        (regular.id.as_str(), "2026-12-18T10:00:00Z"),
+        (companion, "2026-12-18T11:00:00Z"),
+    ] {
+        store
+            .update_conversation_metadata(id, None, Some(true), Some(timestamp))
+            .unwrap();
+    }
+    // Case-insensitive volumes and older clients may have used other
+    // spellings. Do not require rewriting the original identifier.
+    for alias in [
+        "WB-COMPANION-uppercase",
+        " \tWb-Companion-mixed ",
+        "\u{feff}\u{3000}\u{a0}wb-companion-space",
+    ] {
+        store.ensure_conversation(alias, "Companion", None).unwrap();
+        fixture.append(alias, &text_message(Role::User, "privateneedle"));
+        store
+            .update_conversation_metadata(alias, None, Some(true), Some("2026-12-18T12:00:00Z"))
+            .unwrap();
+        assert!(!store.is_catalog_listed(alias).unwrap());
+        assert_eq!(store.list_messages(alias, 1).unwrap().len(), 1);
+    }
+    assert_eq!(store.list_conversations(1).unwrap()[0].id, regular.id);
+    assert_eq!(
+        store.list_catalog_conversations(1).unwrap()[0].id,
+        regular.id
+    );
+    assert_eq!(
+        store.conversation_page("", 1, 0, None).unwrap()[0].id,
+        regular.id
+    );
+    assert!(store.conversation_page("", 1, 1, None).unwrap().is_empty());
+    assert!(store
+        .conversation_page("privateneedle", 10, 0, Some(&[companion.to_owned()]))
+        .unwrap()
+        .is_empty());
+
+    fixture.services.cross_conversation_recall = true;
+    fixture.scope_to(&regular.id);
+    for query in ["", "privateneedle", "Companion"] {
+        let result = execute_ok(
+            &SearchConversationsTool,
+            json!({"query":query}),
+            &fixture.services,
+        )
+        .await;
+        assert_eq!(result["scannedConversations"], 0);
+        assert_eq!(result["resultCount"], 0);
+    }
+    for (tool, input) in [
+        (
+            &ReadTranscriptRangeTool as &dyn Tool,
+            json!({"conversationId":companion,"messageId":private}),
+        ),
+        (
+            &SearchTranscriptTool,
+            json!({"conversationId":companion,"query":"privateneedle"}),
+        ),
+        (
+            &RecallContextTool,
+            json!({"conversationId":companion,"query":"privateneedle"}),
+        ),
+        (
+            &ViewImageTool,
+            json!({"conversation_id":companion,"message_id":private}),
+        ),
+    ] {
+        let error = execute_err(tool, input, &fixture.services).await;
+        assert!(error.contains("visible conversation catalog"), "{error}");
+    }
+
+    fixture.scope_to(companion);
+    let own = execute_ok(
+        &RecallContextTool,
+        json!({"query":"privateneedle"}),
+        &fixture.services,
+    )
+    .await;
+    assert_eq!(own["hitCount"], 1);
+    let results = execute_ok(
+        &SearchConversationsTool,
+        json!({"query":"regularneedle"}),
+        &fixture.services,
+    )
+    .await;
+    assert_eq!(results["results"][0]["conversationId"], regular.id);
+    let other = execute_ok(
+        &ReadTranscriptRangeTool,
+        json!({"conversationId":regular.id,"messageId":ordinary}),
+        &fixture.services,
+    )
+    .await;
+    assert_eq!(message_ids(&other), vec![ordinary]);
+}
+
+#[tokio::test]
 async fn authorized_run_searches_and_reads_only_other_listed_conversations() {
     let mut fixture = Fixture::new();
     let own = fixture.conversation("current chat");

@@ -33,6 +33,7 @@ const props = defineProps<{
   mentionNames?: string[]
   readonly?: boolean
   sideChat?: boolean
+  companion?: boolean
 }>()
 
 // Group histories arrive either with the first render or in a later snapshot.
@@ -923,7 +924,7 @@ watch(lastMessageGrowthKey, () => {
 })
 
 watch(
-  () => [props.filePreview.active, props.filePreview.filePath],
+  [() => props.filePreview.active, () => props.filePreview.filePath],
   () => {
     if (autoStickEnabled.value) nextTick(scrollToBottom)
   }
@@ -976,7 +977,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="message-list-shell" :class="{ 'direct-chat': !props.groupMode }">
+  <div class="message-list-shell" :class="{ 'direct-chat': !props.groupMode, 'companion-chat': props.companion }">
     <QuestionOutline
       v-if="!props.groupMode && questionEntries.length > 0"
       :questions="questionEntries"
@@ -1039,6 +1040,7 @@ onUnmounted(() => {
             :editing-message-id="props.editingMessageId"
             :readonly="props.readonly"
             :side-chat="props.sideChat"
+            :companion="props.companion"
             @respond-auth="(requestId, approved) => emit('respondAuth', requestId, approved)"
             @respond-sudo-password="(requestId, password) => emit('respondSudoPassword', requestId, password)"
             @toggle-thinking="toggleThinking"
@@ -1130,6 +1132,12 @@ onUnmounted(() => {
   --chat-assistant-content-max: 100%;
 }
 
+.direct-chat.companion-chat {
+  /* From 1040px of usable space, share extra width evenly between the
+     reading column and its margins. Use the settled width during drawer motion. */
+  --chat-message-track-max: clamp(760px, 240px + var(--chat-final-track-width, 0px) / 2, 960px);
+}
+
 .chat-messages {
   display: flex;
   flex-direction: column;
@@ -1158,6 +1166,13 @@ onUnmounted(() => {
   scrollbar-gutter: stable both-edges;
 }
 
+/* Keep the covered lines reachable by scrolling. This spacer is outside the
+   observed stream, so growing the draft doesn't trigger a bottom seek. */
+.chat-messages::after {
+  content: '';
+  flex: 0 0 var(--chat-draft-overlap, 0px);
+}
+
 .message-date-divider {
   flex: 0 0 auto;
   margin-top: auto;
@@ -1180,8 +1195,15 @@ onUnmounted(() => {
   @apply [background:var(--app-border)];
 }
 
-/* Keep text wrapping stable while the surrounding chat viewport animates. */
-.message-stream {display:flex;flex-direction:column;flex:none;min-width:0;width:100%;}
+.message-stream {
+  /* Keep draft height changes out of the message subtree. */
+  --chat-draft-overlap: initial;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
+  width: 100%;
+}
 .message-item {
   flex: 0 0 auto;
   width: var(--chat-final-track-width, 100%);
@@ -1299,8 +1321,8 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   @apply rounded-lg;
-  background: linear-gradient(135deg, var(--app-accent), var(--app-accent-strong));
-  @apply text-[#ffffff] text-[length:0.95rem] font-bold;
+  background: linear-gradient(135deg, var(--ui-primary), var(--ui-primary-hover));
+  @apply text-primary-foreground text-[length:0.95rem] font-bold;
   letter-spacing: 0.04em;
 }
 
@@ -1332,7 +1354,27 @@ onUnmounted(() => {
   }
 }
 
-.return-bottom-button { position:absolute; bottom:calc(var(--chat-input-card-inset, 100px) + 12px); right:24px; z-index:8; display:flex; align-items:center; justify-content:center; gap:0; min-width:36px; height:36px; padding:0 9px; border:1px solid color-mix(in srgb,var(--ui-muted) 12%,transparent); border-radius:18px; background:var(--ui-surface); color:var(--ui-accent-ink); cursor:pointer; box-shadow:0 2px 8px rgb(0 0 0 / 5%); transition:padding 440ms cubic-bezier(.22,1,.36,1), background 160ms ease; }
+.return-bottom-button {
+  position: absolute;
+  bottom: calc(var(--chat-input-card-inset, 100px) + 12px);
+  translate: 0 calc(0px - var(--chat-draft-overlap, 0px));
+  right: 24px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--ui-muted) 12%, transparent);
+  border-radius: 18px;
+  background: var(--ui-surface);
+  color: var(--ui-accent-ink);
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 5%);
+  transition: translate 260ms cubic-bezier(.22,1,.36,1), padding 440ms cubic-bezier(.22,1,.36,1), background 160ms ease;
+}
 .return-bottom-button :deep(svg) { width:18px; height:18px; flex-shrink:0; }
 .return-bottom-label { display:grid; grid-template-columns:0fr; opacity:0; transition:grid-template-columns 440ms cubic-bezier(.22,1,.36,1), opacity 220ms ease, margin 440ms cubic-bezier(.22,1,.36,1); margin-left:0; }
 .return-bottom-label > span { min-width:0; overflow:hidden; white-space:nowrap; font-size:12px; }

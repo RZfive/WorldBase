@@ -882,16 +882,15 @@ onBeforeUnmount(() => {
   width: 25px;
   height: 25px;
   color: white;
-  background: linear-gradient(156deg, color-mix(in srgb, var(--office-accent) 79%, white), var(--office-accent) 80%);
+  background: linear-gradient(156deg, color-mix(in srgb, var(--office-mark) 79%, white), var(--office-mark) 80%);
   box-shadow: inset 0 0 0 1px #00000008;
   border-radius: 7px;
 }
 .office-mark svg { width: 16px; height: 16px; }
 .office-space { flex: 1; }
 .office-divider { flex: none; width: 1px; height: 16px; background: var(--office-border); margin: 0 6px; }
-.office-actions .office-primary { background-color: var(--office-accent); color: white; padding-inline: 12px; height: 29px; font-weight: 570; }
+.office-actions .office-primary { padding-inline: 12px; height: 29px; font-weight: 570; }
 .office-primary:disabled { background: var(--ui-field); color: var(--ui-muted); opacity: .78; }
-.office-primary:enabled:hover { background-color: color-mix(in srgb, var(--office-accent) 86%, black); }
 .office-count { padding-inline: 4px; min-width: 18px; color: white; background: #ffffff30; border-radius: 4px; font-size: 11px; }
 .office-present { color: var(--office-ink); margin-inline-end: 3px; }
 .office-search, .office-input-line, .office-message { border-top: 1px solid var(--office-border); }
@@ -899,7 +898,7 @@ onBeforeUnmount(() => {
 .office-search-set { flex: 1 1 278px; gap: 4px; min-width: 0; }
 .office-search-set :deep(input) { background: var(--ui-canvas); border: 1px solid var(--office-border); font-size: 12px; border-radius: 6px; }
 .office-input-line { padding: 4px 10px; gap: 5px; }
-.office-input-line:focus-within { box-shadow: inset 0 -2px var(--office-accent); }
+.office-input-line:focus-within { box-shadow: inset 0 -2px var(--ui-focus); }
 .office-input-line :deep(.office-field) {
   @apply text-ui-body;
   min-width: 0;

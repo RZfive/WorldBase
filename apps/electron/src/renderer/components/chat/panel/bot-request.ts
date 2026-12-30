@@ -43,7 +43,7 @@ export function describeBotRequest (request: BotCapabilityRequest, t: ComposerTr
     case 'extra_folder':
       return join(kind, pref(p.mode === 'read-write' ? 'extraFolderModeReadWrite' : 'extraFolderModeRead'), p.path)
     case 'acceptance_check':
-      return join(kind, pref('acceptanceKind_' + p.kind), p.path, p.pattern, p.flags, p.jsonPath,
+      return join(kind, p.description, pref('acceptanceKind_' + p.kind), p.path, p.pattern, p.flags, p.jsonPath,
         p.kind === 'json_equals' ? JSON.stringify(p.value) : '', p.method, p.url, p.expectStatus, p.bodyContains,
         p.timeoutSeconds && t('chatUi.botDesk.seconds', { n: Number(p.timeoutSeconds) }))
     case 'memory_scopes':

@@ -1,13 +1,13 @@
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import {
-  desktopTargetKey, mergeDesktopActivities, type DesktopActivity, type DesktopTarget
+  desktopTargetKey, mergeDesktopActivities, type DesktopActivity, type DesktopOpenRequest, type DesktopTarget
 } from '../../../../shared/desktop-notifications.js'
 import type { ConversationActivity } from '../layout/conversation-activity'
 import { rawOnlineGroupId } from './online-group-catalog'
 import type { SidebarAgentItem, SidebarConversationItem, SidebarGroupItem, SidebarLongTermGoalItem } from './types'
 
 // The shell can receive a click before the first conversation list has loaded.
-export const desktopChatOpenRequest = shallowRef<DesktopTarget | null>(null)
+export const desktopChatOpenRequest = shallowRef<DesktopOpenRequest | null>(null)
 
 // Panel replies and scheduled Bot reports have a host-owned receipt. Only
 // decorate the rendered rows, leaving the source passed to publish untouched.
@@ -45,6 +45,7 @@ interface ChatActivitySource {
   groups: SidebarGroupItem[]
   goals: SidebarLongTermGoalItem[]
   conversations: SidebarConversationItem[]
+  companions?: (ConversationActivity & { id: string; title: string; updatedAt?: string })[]
   mentions: ReadonlySet<string>
   teams?: import('../../../../shared/team.js').TeamActive[]
 }
@@ -79,6 +80,7 @@ export function desktopChatRows (source: ChatActivitySource): DesktopActivity[] 
     else add(item, 'conversation', item.conversationId)
   }
   for (const item of source.goals) add(item, 'bot', item.id)
+  for (const item of source.companions ?? []) add(item, 'conversation', item.id, item.updatedAt)
   for (const item of source.conversations) {
     if (!item.pendingAuthCount && !item.unreadCount && !item.isStreaming) continue
     const groupId = rawOnlineGroupId(item.groupId || '')

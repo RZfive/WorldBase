@@ -702,9 +702,9 @@ const FALLBACK_PALETTE: Palette = {
   outline: '#313339',
   ink: '#f1f2f4',
   muted: '#a0a4ae',
-  primary: '#5262b3',
+  primary: '#396ecf',
   edge: '#626570',
-  accent: '#a1adeb',
+  accent: '#88b7ff',
 }
 
 const STATUS_META: Record<CanvasNodeStatus, { label: string; zh: string; color: string }> = {
@@ -894,9 +894,9 @@ function readPalette (): void {
     outline: read(['--cc-outline', '--ui-outline'], FALLBACK_PALETTE.outline),
     ink: read(['--cc-ink', '--ui-ink'], FALLBACK_PALETTE.ink),
     muted: read(['--cc-muted', '--ui-muted'], FALLBACK_PALETTE.muted),
-    primary: read(['--ui-primary'], FALLBACK_PALETTE.primary),
+    primary: read(['--ui-primary', '--cc-primary'], FALLBACK_PALETTE.primary),
     edge: read(['--cc-edge', '--ui-edge'], FALLBACK_PALETTE.edge),
-    accent: read(['--ui-accent-ink'], FALLBACK_PALETTE.accent),
+    accent: read(['--ui-accent-ink', '--cc-accent'], FALLBACK_PALETTE.accent),
   }
   const rgb = parseRgb(palette.canvas)
   const luminance = rgb
@@ -2884,7 +2884,7 @@ function attach (): void {
   // Observe ancestors only, since this viewport writes its own grid style on pan.
   themeObserver = new MutationObserver(onColorSchemeChange)
   for (let scope = host.parentElement; scope; scope = scope.parentElement) {
-    themeObserver.observe(scope, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] })
+    themeObserver.observe(scope, { attributes: true, attributeFilter: ['data-theme', 'data-palette', 'class', 'style'] })
   }
   colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
   colorSchemeQuery.addEventListener('change', onColorSchemeChange)
@@ -3605,6 +3605,7 @@ defineExpose({
   </div>
 </template>
 
+<style src="./canvas-accent.css"></style>
 <style scoped>
 .cc-viewport {
   --cc-grid-spacing: 22px;
@@ -3626,12 +3627,12 @@ defineExpose({
 }
 
 .cc-wire { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.cc-wire path { fill: none; stroke: var(--ui-accent-ink, #a1adeb); stroke-width: 1.6; }
-.cc-group-frame, .cc-marquee { position: absolute; pointer-events: none; border: 1px solid var(--ui-accent-ink, #a1adeb); }
+.cc-wire path { fill: none; stroke: var(--cc-accent); stroke-width: 1.6; }
+.cc-group-frame, .cc-marquee { position: absolute; pointer-events: none; border: 1px solid var(--cc-accent); }
 .cc-group-frame { z-index: 0; border-radius: var(--ui-radius-control); border-color: color-mix(in srgb, var(--ui-muted) 24%, transparent); background: color-mix(in srgb, var(--ui-field) 68%, transparent); }
-.cc-group-frame.selected { border-color: var(--ui-accent-ink, #a1adeb); }
+.cc-group-frame.selected { border-color: var(--cc-accent); }
 .cc-group-frame span { display: block; padding: 5px 8px; color: var(--ui-muted); font: 600 12px/18px var(--font-ui); }
-.cc-marquee { background: var(--app-accent-soft, color-mix(in srgb, var(--ui-primary, #5262b3) 16%, transparent)); }
+.cc-marquee { background: var(--cc-selection); }
 .cc-port {
   position: absolute;
   z-index: 1;
@@ -3652,13 +3653,13 @@ defineExpose({
 }
 .cc-port > * { pointer-events: none; }
 .cc-port-in span { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.cc-port-out { border-color: color-mix(in srgb, var(--ui-accent-ink, #a1adeb) 55%, transparent); color: var(--ui-accent-ink, #a1adeb); }
-.cc-port:hover, .cc-port:focus-visible { border-color: transparent; background: var(--ui-primary, #5262b3); color: var(--app-on-accent, #fff); }
+.cc-port-out { border-color: color-mix(in srgb, var(--cc-accent) 55%, transparent); color: var(--cc-accent); }
+.cc-port:hover, .cc-port:focus-visible { border-color: transparent; background: var(--cc-primary); color: var(--app-on-accent, #fff); }
 .cc-edge-delete { position: absolute; z-index: 2; display: grid; place-items: center; width: 23px; height: 23px; padding: 0; transform: translate(-50%, -50%); border: 1px solid var(--ui-stroke); border-radius: 50%; background: var(--ui-floating); color: var(--ui-danger, #d65b5b); box-shadow: var(--ui-shadow-floating); cursor: pointer; }
 .cc-edge-delete svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 
 .cc-viewport:focus-visible {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent-ink, #a1adeb) 20%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cc-focus) 20%, transparent);
 }
 
 .cc-canvas {
@@ -3773,8 +3774,8 @@ defineExpose({
 .cc-zoom-value { width: auto; min-width: 43px; padding-inline: 3px; font-weight: 550; font-variant-numeric: tabular-nums; color: var(--ui-ink, #f1f2f4); }
 .cc-hud-button svg { width: 16px; height: 16px; stroke-width: 1.8; }
 .cc-hud-button:hover, .cc-zoom-value:hover { color: var(--ui-ink, #f1f2f4); background: var(--ui-field, #24262b); }
-.cc-hud-button[aria-pressed=true], .cc-hud-button[aria-expanded=true] { background: var(--app-accent-soft, color-mix(in srgb, var(--ui-primary, #5262b3) 16%, transparent)); color: var(--ui-accent-ink, #a1adeb); }
-.cc-hud-button:focus-visible, .cc-zoom-value:focus-visible { outline: 1px solid var(--ui-accent-ink, #a1adeb); outline-offset: 1px; }
+.cc-hud-button[aria-pressed=true], .cc-hud-button[aria-expanded=true] { background: var(--cc-selection); color: var(--cc-accent); }
+.cc-hud-button:focus-visible, .cc-zoom-value:focus-visible { outline: 1px solid var(--cc-focus); outline-offset: 1px; }
 .cc-hud-divider { width: 1px; height: 16px; margin: 0 3px; background: var(--ui-stroke, #313339); }
 .cc-hud [data-tip]::after {
   position: absolute;

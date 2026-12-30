@@ -126,24 +126,21 @@ const otherRows = computed(() => kind.value === 'image' ? rows.value.filter(row 
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .generated-media {
+  @apply box-border min-w-0 rounded-(--ui-radius-dialog) bg-ui-surface px-[12px] py-[10px];
   width: min(100%, 440px);
-  min-width: 0;
-  box-sizing: border-box;
-  padding: 10px 12px;
-  border-radius: var(--ui-radius-dialog);
   border: 1px solid var(--app-border-strong);
-  background: var(--ui-surface);
   color: var(--app-text-muted);
   font-size: var(--text-ui-caption);
 }
-.media-status { display: flex; align-items: center; gap: 7px; }
+.media-status { @apply flex items-center gap-[7px] px-0 py-[6px] wrap-anywhere; }
 .media-header { container-type: inline-size; }
-.media-state { grid-column: 4; margin-left: auto; font-size: var(--text-ui-caption); }
-.queue-link { margin-left: auto; }
-.media-status { padding: 6px 0; overflow-wrap: anywhere; }
-.media-status.error { color: var(--app-danger); white-space: pre-line; }
-.media-results { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 6px; }
-video, audio { display: block; max-width: 100%; width: 100%; }
-video { max-height: 400px; object-fit: contain; border-radius: var(--ui-radius-control); }
+.media-state { grid-column: 4; font-size: var(--text-ui-caption); }
+.media-state, .queue-link { @apply ml-auto; }
+.media-status.error { @apply whitespace-pre-line; color: var(--app-danger); }
+.media-results { @apply mt-[6px] grid grid-cols-1 gap-[8px]; }
+video, audio { @apply block w-full max-w-full; }
+video { @apply max-h-[400px] rounded-(--ui-radius-control) object-contain; }
 </style>

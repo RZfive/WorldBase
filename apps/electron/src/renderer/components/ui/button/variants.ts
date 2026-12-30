@@ -9,7 +9,7 @@ const styledButtonVariants = cva(
       variant: {
         custom: "ui-action",
         default:
-          "bg-ui-primary text-primary-foreground hover:bg-ui-primary/90 active:bg-ui-primary/80",
+          "bg-ui-primary text-primary-foreground hover:bg-(--ui-primary-hover) active:bg-(--ui-primary-pressed)",
         destructive:
           "bg-destructive/10 text-(--app-danger) hover:bg-destructive/15 active:bg-destructive/20",
         outline:

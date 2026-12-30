@@ -830,7 +830,7 @@ function submit () {
 .quick-zoom-controls button { display: grid; min-width: 24px; height: 24px; padding: 0 4px; place-items: center; border: 0; border-radius: var(--ui-radius-sm); color: var(--ui-ink); background: transparent; font-size: 15px; cursor: pointer; }
 .quick-zoom-controls .quick-zoom-reset { min-width: 38px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .quick-zoom-controls button:hover:not(:disabled) { background: var(--ui-field); }
-.quick-zoom-controls button:focus-visible { outline: 2px solid var(--ui-accent-ink); outline-offset: 1px; }
+.quick-zoom-controls button:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
 .quick-zoom-controls button:disabled { color: var(--ui-muted); opacity: .45; cursor: default; }
 .quick-preview-stage { display: grid; position: relative; min-width: 0; min-height: 0; place-items: center; overflow: hidden; }
 .quick-preview-stage > :is(img, video) { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; }

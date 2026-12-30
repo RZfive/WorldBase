@@ -5,8 +5,7 @@ import { useI18n } from 'vue-i18n'
 import {
   buildHtmlPreviewDocument,
   currentHtmlPreviewTheme,
-  readHtmlPreviewThemeVariables,
-  type HtmlPreviewTheme
+  readHtmlPreviewThemeVariables
 } from '../html-preview'
 
 const props = defineProps<{ code: string }>()
@@ -15,13 +14,6 @@ const { t } = useI18n()
 const MIN_HEIGHT = 72
 const MAX_HEIGHT = 520
 const DEFAULT_HEIGHT = 180
-
-const theme = ref<HtmlPreviewTheme>(currentHtmlPreviewTheme())
-if (typeof document !== 'undefined') {
-  useMutationObserver(document.documentElement, () => {
-    theme.value = currentHtmlPreviewTheme()
-  }, { attributes: true, attributeFilter: ['data-theme'] })
-}
 
 // Read the theme only when the code changes. Later theme switches are sent
 // over postMessage so the running demo keeps its interaction state.
@@ -67,7 +59,9 @@ const frameStyle = computed(() => ({ height: `${frameHeight.value}px` }))
 
 onMounted(() => window.addEventListener('message', handleMessage))
 onBeforeUnmount(() => window.removeEventListener('message', handleMessage))
-watch(theme, sendTheme)
+if (typeof document !== 'undefined') {
+  useMutationObserver(document.documentElement, sendTheme, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] })
+}
 watch(() => props.code, () => {
   frameHeight.value = DEFAULT_HEIGHT
 })
@@ -83,16 +77,12 @@ watch(() => props.code, () => {
 </template>
 
 <style scoped>
-.html-preview-inline {
-  display: block;
-  width: 100%;
-  min-width: 0;
-}
+@reference '../../../../tailwind.css';
+
+.html-preview-inline,
+.html-preview-frame { @apply block w-full min-w-0; }
 .html-preview-frame {
-  display: block;
-  width: 100%;
-  min-width: 0;
+  @apply bg-transparent;
   border: 0;
-  background: transparent;
 }
 </style>

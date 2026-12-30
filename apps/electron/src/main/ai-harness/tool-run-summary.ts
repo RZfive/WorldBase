@@ -40,9 +40,18 @@ export function toolRunEventFromFrame (frame: RustEventFrame): Extract<StreamEve
     const result = commandResult(name, frame.content, frame.isError === true)
     if (result) return { type: 'tool_end', name, ...(callId ? { callId } : {}), ...result }
     const end = { type: 'tool_end' as const, name, ...(callId ? { callId } : {}) }
+    const data = parseReceipt(frame.content)
+    // Older harnesses reported HTTP transport success even when the route
+    // failed. Keep the status for diagnostics, never the body or headers.
+    if (name === 'call_project_api' && data) {
+      const output = toolOutputFacts(name, data)
+      const status = output.find(item => item.key === 'httpStatus')?.value
+      if (typeof status === 'number' && (frame.isError || data.ok === false || status < 200 || status >= 300)) {
+        return { ...end, output, error: 'Project API returned HTTP ' + status }
+      }
+    }
     if (frame.isError) return { ...end, error: typeof frame.content === 'string' ? frame.content : 'tool failed' }
 
-    const data = parseReceipt(frame.content)
     const stats = data && resultStats(name, data)
     const output = toolOutputFacts(name, data ?? frame.content)
     return { ...end, ...(stats ? { stats } : {}), ...(output.length ? { output } : {}) }

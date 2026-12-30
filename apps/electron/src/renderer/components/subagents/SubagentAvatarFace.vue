@@ -430,10 +430,9 @@ defineProps<{ avatar: string }>()
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .subagent-avatar-face {
-  display: block;
-  width: 76%;
-  height: 76%;
-  overflow: visible;
+  @apply block size-[76%] overflow-visible;
 }
 </style>

@@ -862,7 +862,7 @@ const stopReasonLabel = computed(() => {
 }
 
 .diag-raw summary:focus-visible {
-  outline: 2px solid var(--app-accent);
+  outline: 2px solid var(--ui-focus);
   outline-offset: 2px;
 }
 

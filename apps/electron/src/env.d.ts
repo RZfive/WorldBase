@@ -903,6 +903,7 @@ interface PinnedDockApp {
 }
 
 type ThemePreference = 'system' | 'light' | 'dark'
+type ThemePalette = import('./shared/theme-palette.js').ThemePalette
 type LanguagePreference = 'zh-CN' | 'en-US' | 'system'
 type AIExecutionAuthMode = import('./shared/conversation-metadata.js').AIExecutionAuthMode
 
@@ -1361,6 +1362,7 @@ interface DocumentFileChangedDTO {
 }
 
 interface ElectronAPI {
+  readonly hasNativeWindowMaterial: boolean
   desktopNotifications: import('./shared/desktop-notifications.js').DesktopNotificationsAPI
   discoverLocalAgents: () => Promise<LocalAgentProfile[]>
   getLocalCliModels: (agentId: string, groupId?: string) => Promise<import('./shared/local-agent-types.js').LocalCliModelCatalog | null>
@@ -1405,6 +1407,8 @@ interface ElectronAPI {
 
   // Conversations
   listConversations: () => Promise<ConversationSummary[]>
+  listConversationTasks: () => Promise<import('./shared/conversation-task.js').ConversationTaskSummary[]>
+  getCompanionBriefContext: (request: import('./shared/companion-brief.js').BriefContextRequest) => Promise<import('./shared/companion-brief.js').BriefContext>
   getConversation: (id: string) => Promise<ConversationData | null>
   saveConversation: (conversation: ConversationData, version?: import('./shared/conversation-task.js').ConversationVersion) => Promise<{ success: boolean; summary?: ConversationSummary }>
   updateConversationMetadata: (id: string, patch: ConversationMetadataPatch) => Promise<{ success: boolean; summary: ConversationSummary | null }>
@@ -1529,6 +1533,7 @@ interface ElectronAPI {
   quickAsk: (req: import('./shared/quick-ask.js').QuickAskRequest) => Promise<import('./shared/quick-ask.js').QuickAskResult>
   requestCanvasText: import('@worldbase/creative-canvas/host-ui').CanvasServices['requestCanvasText']
   runCreativeCanvasAgent: import('@worldbase/creative-canvas/host-ui').CanvasServices['runCreativeCanvasAgent']
+  onCanvasDelivery: (handle: import('@worldbase/creative-canvas/contracts/canvas-delivery').CanvasDeliveryHandler) => () => void
   stopCreativeCanvasAgent: import('@worldbase/creative-canvas/host-ui').CanvasServices['stopCreativeCanvasAgent']
   drainPendingStudioImageTasks: () => Promise<ImageStudioGenerateRequest[]>
   loadStudioImageTasks: () => Promise<ImageStudioTask[]>
@@ -1607,7 +1612,7 @@ interface ElectronAPI {
   getAISettings: () => Promise<{ apiKey: string; baseUrl: string; model: string }>
   saveAISettings: (config: { apiKey: string; baseUrl: string; model: string }) => Promise<{ success: boolean }>
   getProviders: () => Promise<AIProvidersConfig>
-  fetchProviderModels: (input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic' | `plugin:${string}`; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => Promise<{ models: string[]; modelMetadata?: Record<string, { supportedReasoningEfforts: string[]; defaultReasoningEffort?: string; contextWindow?: number }> }>
+  fetchProviderModels: (input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic' | `plugin:${string}`; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => Promise<{ models: string[]; modelMetadata?: Record<string, import('./main/settings/provider-model-service.js').ProviderModelMetadata> }>
   detectProviderProtocol: (input: { baseUrl: string; apiKey: string; model: string }) => Promise<{ protocol: 'openai-chat' | 'openai-responses' | 'anthropic' | `plugin:${string}` | null; probes: Array<{ protocol: string; ok: boolean; error?: string }> }>
   saveProviders: (config: AIProvidersConfig) => Promise<{ success: boolean }>
   testEmbeddingModel: (input: { providerId: string; modelId: string }) => Promise<{ ok: boolean; dimensions?: number; latencyMs?: number; error?: string }>
@@ -1615,6 +1620,9 @@ interface ElectronAPI {
   onAppPreferencesChanged: (callback: (section: 'launcher' | null) => void) => () => void
   getThemePreference: () => Promise<ThemePreference>
   saveThemePreference: (preference: ThemePreference) => Promise<{ success: boolean }>
+  getThemePalette: () => Promise<ThemePalette>
+  saveThemePalette: (palette: ThemePalette) => Promise<{ success: boolean }>
+  onThemePaletteChanged: (callback: (palette: ThemePalette) => void) => () => void
   getLocalePreference: () => Promise<LanguagePreference>
   saveLocalePreference: (preference: LanguagePreference) => Promise<{ success: boolean }>
   getAIExecutionPreferences: () => Promise<AIExecutionPreferences>

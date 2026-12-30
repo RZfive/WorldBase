@@ -6,7 +6,7 @@ import test from 'node:test'
 import './register-ts-hooks.mjs'
 import { modelCalibrationTool } from '../electron/main-process/ai/model-calibration.ts'
 import { mainState } from '../electron/main-process/state.ts'
-import { learnContextLimit } from '../src/main/settings/model-repair.ts'
+import { calibrateProvider, learnContextLimit } from '../src/main/settings/model-repair.ts'
 import { parseProviderCatalog } from '../src/main/settings/provider-model-service.ts'
 import { suggestProviderCalibration } from '../src/main/settings/provider-calibration.ts'
 import { SettingsStore } from '../src/main/settings/settings-store.ts'
@@ -20,7 +20,7 @@ const pricing = { inputPerMillion: 0.5, outputPerMillion: 2, cacheReadPerMillion
 const catalog = { data: [{ id: 'chat', context_length: 65536, pricing }] }
 const expected = { model: 'chat', contextWindow: 65536, contextSource: 'catalog', pricing, pricingSource: 'catalog' }
 
-test('catalog parsing accepts integer, decimal and binary token counts and ignores output caps', () => {
+test('catalog parsing accepts integer, decimal and binary token counts without mistaking output caps for context', () => {
   const { modelMetadata } = parseProviderCatalog({ models: [
     { slug: 'one', contextWindow: '128K', max_tokens: 1000 },
     { id: 'two', limits: { max_context_length: '1.5M tokens' } },
@@ -33,6 +33,31 @@ test('catalog parsing accepts integer, decimal and binary token counts and ignor
   ] })
   assert.deepEqual(Object.values(modelMetadata).map(row => row.contextWindow), [128000, 1500000, 131072, 256000, 65536])
   assert.equal(parseProviderCatalog({ Result: { Datas: [{ ModelID: 'm', ContextWindowSize: 131072 }] } }).modelMetadata.m.contextWindow, 131072)
+})
+
+test('catalog output caps require an unambiguous per-response limit and stay separate from context and pricing', () => {
+  const { modelMetadata } = parseProviderCatalog({ data: [
+    { id: 'chat', context_length: 128000, max_output_tokens: 32768, max_tokens: 1000, pricing },
+    { id: 'camel', maxCompletionTokens: '64 Ki' },
+    { id: 'route', top_provider: { max_completion_tokens: 8192 } },
+    { id: 'nested', model_info: { maxOutputTokens: 9000 }, limits: { outputTokenLimit: '9k' } },
+    { id: 'anthropic', type: 'model', max_input_tokens: 200000, max_tokens: 64000 },
+    { id: 'conflict', context_window: 99999, max_output_tokens: 5000, top_provider: { max_completion_tokens: 6000 } },
+    { id: 'duplicate', max_output_tokens: 5000 }, { id: 'duplicate', max_output_tokens: 6000 },
+    { id: 'ambiguous', type: 'model', max_tokens: 8000 },
+    { id: 'unknown', max_input_tokens: 8000, max_tokens: 9000 },
+    { id: 'bad-input', type: 'model', max_input_tokens: 0, max_tokens: 8000 },
+    { id: 'prices', output_price: 5, pricing: { completion: 10, max_output_tokens: 2000 } },
+    ...[NaN, 0, -10, 3.5, 0x1_0000_0000, '32k?', '100.1', 'no', true].map((max_output_tokens, i) => ({ id: 'bad-' + i, max_output_tokens }))
+  ] })
+  assert.deepEqual(modelMetadata, {
+    chat: { supportedReasoningEfforts: [], contextWindow: 128000, maxOutputTokens: 32768, pricing },
+    camel: { supportedReasoningEfforts: [], maxOutputTokens: 65536 },
+    route: { supportedReasoningEfforts: [], maxOutputTokens: 8192 },
+    nested: { supportedReasoningEfforts: [], maxOutputTokens: 9000 },
+    anthropic: { supportedReasoningEfforts: [], maxOutputTokens: 64000 },
+    conflict: { supportedReasoningEfforts: [], contextWindow: 99999 }
+  })
 })
 
 test('normalizes explicit per-million, per-thousand and per-token rates, including a declared zero rate', () => {
@@ -142,6 +167,29 @@ function providerToolFixture (t) {
   return { store, request, publish, tool: modelCalibrationTool(request, undefined, publish),
     reopen: () => new SettingsStore(root), writes: () => writes }
 }
+
+test('output-only calibration survives reload, respects manual context and is cleared when the account changes', t => {
+  const { store, reopen } = providerToolFixture(t)
+  const config = store.getProviders()
+  const chat = config.providers[0]
+  chat.modelCalibrations = { chat: { manualContextWindow: 100000 } }
+  const catalog = { data: [{ id: 'chat', context_length: 200000, max_output_tokens: 64000 }] }
+  assert.deepEqual(calibrateProvider(chat, costs, catalog, 'context'), [])
+  assert.deepEqual(calibrateProvider(chat, costs, catalog, 'background'), ['maxOutputTokens'])
+  assert.deepEqual(calibrateProvider(chat, costs, catalog, 'all'), [])
+  assert.equal(chat.modelContextWindows.chat, 100000)
+  chat.models.push('output-only', 'invalid')
+  chat.modelCalibrations['output-only'] = { maxOutputTokens: 4096 }
+  chat.modelCalibrations.invalid = { maxOutputTokens: -1 }
+  store.saveProviders(config)
+  const saved = reopen().getProviders()
+  assert.deepEqual(saved.providers[0].modelCalibrations, {
+    chat: { manualContextWindow: 100000, maxOutputTokens: 64000 }, 'output-only': { maxOutputTokens: 4096 }
+  })
+  saved.providers[0].apiKey = 'new-fixture-key'
+  store.saveProviders(saved)
+  assert.deepEqual(reopen().getProviders().providers[0].modelCalibrations, { chat: { manualContextWindow: 100000 } })
+})
 
 test('the tool inspects then durably updates one provider by reference without emitting its secrets', async t => {
   const { store, tool, writes } = providerToolFixture(t)

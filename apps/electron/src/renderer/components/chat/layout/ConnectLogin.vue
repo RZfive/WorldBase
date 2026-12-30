@@ -61,12 +61,14 @@ async function perform (action: 'login' | 'cancel' | 'open') {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .wb-connect .login.card {
   width:min(100%, 404px); margin:0 auto; padding:32px;
-  text-align:center; border:1px solid var(--ui-stroke); gap:10px;
+  @apply text-center; border:1px solid var(--ui-stroke); gap:10px;
 }
 .login-glyph {
-  margin:0 auto 6px; display:grid; place-items:center; width:50px; height:50px;
+  @apply grid place-items-center; margin:0 auto 6px; width:50px; height:50px;
   color:var(--ui-accent-ink); background:var(--app-accent-soft); border-radius:var(--ui-radius-panel);
 }
 .login-glyph svg { width:26px; height:26px; stroke-width:1.65; }

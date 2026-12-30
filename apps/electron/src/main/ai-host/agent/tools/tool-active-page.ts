@@ -10,6 +10,7 @@ import type {
   BrowserAutomationScreenshot,
   BrowserAutomationSearchResults,
   BrowserAutomationSnapshot,
+  BrowserAutomationTarget,
   PageAutomationActionReply,
   PageAutomationRendererRequest,
   PageAutomationRendererResult
@@ -155,28 +156,42 @@ function targetFromArgs (args: Record<string, unknown>): { selector?: string; re
   }
 }
 
-function requireTarget (action: string, args: Record<string, unknown>): { selector?: string; ref?: string } {
-  const target = targetFromArgs(args)
-  if (!target.selector && !target.ref) {
-    throw new Error(`${action} requires a selector or a ref from read_current_page.`)
+function controlTarget (args: Record<string, unknown>): BrowserAutomationTarget {
+  // Never silently drop a malformed locator, particularly on press_key where
+  // no target means "send to the focused element".
+  for (const key of ['selector', 'ref', 'name', 'role']) {
+    const value = args[key]
+    if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw new Error('Invalid page target ' + key)
   }
-  return target
+  return {
+    ...targetFromArgs(args),
+    ...(typeof args.name === 'string' ? { name: args.name.trim() } : {}),
+    ...(typeof args.role === 'string' ? { role: args.role.trim() } : {})
+  }
+}
+
+function inputField (field: unknown): BrowserAutomationInputField {
+  if (!field || typeof field !== 'object' || !('text' in field) || typeof field.text !== 'string') {
+    throw new Error('Input requires text. Supply an empty string to clear a field.')
+  }
+  const args = field as Record<string, unknown>
+  return { ...controlTarget(args), text: field.text, append: args.append === true }
+}
+
+function formFields (fields: unknown): BrowserAutomationInputField[] {
+  if (!Array.isArray(fields) || !fields.length) throw new Error('Provide a non-empty fields array.')
+  return fields.map(inputField)
 }
 
 function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomationAction {
   const action = String(args.action || '').trim() as BrowserAutomationAction['type']
 
   if (action === 'click') {
-    return { type: 'click', ...requireTarget(action, args) }
+    return { type: 'click', ...controlTarget(args) }
   }
 
   if (action === 'input') {
-    return {
-      type: 'input',
-      ...requireTarget(action, args),
-      text: String(args.text || ''),
-      append: Boolean(args.append)
-    }
+    return { type: 'input', ...inputField(args) }
   }
 
   if (action === 'select') {
@@ -188,7 +203,7 @@ function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomatio
     }
     return {
       type: 'select',
-      ...requireTarget(action, args),
+      ...controlTarget(args),
       value,
       label,
       index
@@ -196,16 +211,7 @@ function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomatio
   }
 
   if (action === 'batch_input') {
-    const rawFields = Array.isArray(args.fields) ? args.fields : []
-    const fields: BrowserAutomationInputField[] = rawFields
-      .filter((field): field is Record<string, unknown> => typeof field === 'object' && field !== null)
-      .map((field) => ({
-        ...targetFromArgs(field),
-        text: String(field.text || ''),
-        append: Boolean(field.append)
-      }))
-      .filter((field) => field.selector || field.ref)
-    return { type: 'batch_input', fields }
+    return { type: 'batch_input', fields: formFields(args.fields) }
   }
 
   if (action === 'extract') {
@@ -227,11 +233,11 @@ function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomatio
   }
 
   if (action === 'hover') {
-    return { type: 'hover', ...requireTarget(action, args) }
+    return { type: 'hover', ...controlTarget(args) }
   }
 
   if (action === 'focus') {
-    return { type: 'focus', ...requireTarget(action, args) }
+    return { type: 'focus', ...controlTarget(args) }
   }
 
   if (action === 'press_key') {
@@ -239,7 +245,7 @@ function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomatio
     if (!key) throw new Error('press_key requires a non-empty key.')
     return {
       type: 'press_key',
-      ...targetFromArgs(args),
+      ...controlTarget(args),
       key,
       modifiers: Array.isArray(args.modifiers)
         ? args.modifiers.map(modifier => String(modifier)).filter(Boolean)
@@ -389,14 +395,14 @@ function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomatio
   if (action === 'batch') {
     const rawActions = Array.isArray(args.actions) ? args.actions : []
     if (rawActions.length === 0) throw new Error('batch requires a non-empty actions array.')
-    const actions = rawActions
-      .filter((step): step is Record<string, unknown> => typeof step === 'object' && step !== null)
-      .map((step) => {
-        if (String(step.action || '').trim() === 'batch') {
-          throw new Error('Nested batch actions are not supported.')
-        }
-        return normalizeInteractArgs(step)
-      })
+    const actions = rawActions.map((step, index) => {
+      if (!step || typeof step !== 'object' || Array.isArray(step)) throw new Error('Invalid batch step ' + (index + 1))
+      // Some models use the renderer spelling for a step, e.g. {type:"click"}.
+      const action = String(step.action ?? step.type ?? '').trim()
+      if (action === 'batch') throw new Error('Nested batch actions are not supported.')
+      if (step.tab_id !== undefined) throw new Error('Set tab_id once on the batch, not on individual steps.')
+      return normalizeInteractArgs({ ...step, action })
+    })
     return { type: 'batch', actions }
   }
 
@@ -520,7 +526,12 @@ async function performPageAction (
   const tabId = requestedTabId || pageTarget?.tabId
   const outcome = { action_result: actionResult, ...(tabId ? { tab_id: tabId } : {}) }
   const { error, warning } = describeActionResultFailure(actionResult)
-  if (error) return { ...outcome, ok: false as const, error }
+  if (error) {
+    const guidance = action.type === 'batch' || action.type === 'batch_input'
+      ? 'Do not replay the batch. Inspect the original tab, verify the last step and continue only with unfinished actions.'
+      : 'Check the current tab and target before changing the action.'
+    return { ...outcome, ok: false as const, error, guidance }
+  }
 
   const success = { ...outcome, ok: true as const, ...(warning ? { warning } : {}) }
   const verify = 'Call read_current_page on the original page' + (tabId ? ' using the returned tab_id' : '') + ' before retrying the action.'
@@ -531,14 +542,17 @@ async function performPageAction (
   })
   if (actionResult.navigationTimedOut) return unverified('Navigation did not finish within the timeout.')
   if (actionResult.navigated) return { ...success, guidance: 'The action triggered a navigation. ' + verify }
-  if (!includeSnapshot || ['evaluate', 'find', 'wait_for', 'resize'].includes(action.type)) return success
+  if (!includeSnapshot || ['evaluate', 'find', 'resize'].includes(action.type)) return success
 
   // Only the observation is best effort. Repeating a completed click or form
   // submission because the page closed or changed could duplicate its effects.
   if (pageTarget?.webContentsId === null) return unverified('The original page could not be identified for a snapshot.')
   try {
     const page = await ensureInteractiveSnapshot(services, tabId, pageTarget?.webContentsId, pageTarget?.origin)
-    return { ...success, page: sanitizeSnapshot(page, DEFAULT_MAX_CHARS) }
+    return {
+      ...success, page: sanitizeSnapshot(page, DEFAULT_MAX_CHARS),
+      guidance: 'page.textPreview is the live state after this action. If it contains the requested result, use it as evidence now. Do not reread, screenshot or resubmit to confirm the same observation.'
+    }
   } catch {
     return unverified('The action ran, but the follow-up snapshot was unavailable.')
   }
@@ -546,8 +560,8 @@ async function performPageAction (
 
 function buildReadPageGuidance (fullTextAvailable: boolean): string {
   const lines = [
-    'Use interact_current_page to click, type, scroll, select dropdowns, batch-fill forms, extract text by offset, read page properties, press keys, navigate/reload/history, wait for page state, batch actions, or find elements.',
-    'For long pages, call interact_current_page with action "extract" and offset/max_chars to paginate, or use save_current_page_as_document to persist the page as a chunked document and read it with read_document.'
+    'Use page.textPreview as live evidence. If it answers the request, report it without another read.',
+    'For a known sequence, use one interact_current_page batch with refs or exact names. Include input, click and wait_for the expected result in the same batch. Controls wait for readiness before dispatch. Use the returned page for verification.'
   ]
   if (!fullTextAvailable) {
     lines.push('The snapshot preview was truncated; use extract or save_current_page_as_document to read the full page.')
@@ -568,6 +582,14 @@ const TARGET_PROPERTIES = {
   ref: {
     type: 'string',
     description: 'Stable element ref from read_current_page/find (e1, e2, ...). Prefer it over fragile CSS selectors.'
+  },
+  role: {
+    type: 'string',
+    description: 'Optional accessible role to narrow a name (button, link, textbox, checkbox, ...). Also a filter for find.'
+  },
+  name: {
+    type: 'string',
+    description: 'Exact accessible name of one visible control for click/input/select/hover/focus/press_key or a form field. For find only, a substring filter.'
   }
 } as const
 
@@ -726,7 +748,7 @@ export function toolInteractCurrentPage (services: ToolServices): Tool {
   return {
     definition: {
       name: 'interact_current_page',
-      description: 'Operate the active in-app browser/project page. Actions: click, input, select, batch_input, extract, evaluate, hover, focus, press_key (real keyboard), scroll, wait, wait_for, find (semantic element lookup), navigate, reload, back, forward, resize (viewport), emulate (print/screen media, prefers-color-scheme, prefers-reduced-motion, user agent, mobile viewport/device scale), batch (multiple actions in one round trip). For wait_for, selector/ref/text are evaluated in the current document, while state/url wait across navigations; text accepts a string or an array of strings and matches when ANY value is present. Set include_snapshot=false to skip the post-action interactive page snapshot and save tokens. Use timeout or timeout_ms to bound wait/wait_for/navigate/reload/back/forward/evaluate. Action "emulate" is the built-in replacement for chrome-devtools-mcp "emulate". These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport resizing/emulation, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). Use selectors or stable refs from read_current_page.',
+      description: 'Operate the active in-app browser/project page. Actions: click, input, select, batch_input, extract, evaluate, hover, focus, press_key (real keyboard), scroll, wait, wait_for, find (semantic element lookup), navigate, reload, back, forward, resize (viewport), emulate (print/screen media, prefers-color-scheme, prefers-reduced-motion, user agent, mobile viewport/device scale), batch (multiple actions in one round trip). For wait_for, selector/ref/text are evaluated in the current document, while state/url wait across navigations; text accepts a string or an array of strings and matches when ANY value is present. Set include_snapshot=false to skip the post-action interactive page snapshot and save tokens. Use timeout or timeout_ms to bound wait/wait_for/navigate/reload/back/forward/evaluate. Action "emulate" is the built-in replacement for chrome-devtools-mcp "emulate". These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport resizing/emulation, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). Use a stable ref, a unique CSS selector or an exact accessible name with optional role. Group dependent steps in a single batch and end with wait_for to verify the result. Never replay completed steps.',
       parameters: {
         type: 'object',
         properties: {
@@ -778,12 +800,11 @@ export function toolInteractCurrentPage (services: ToolServices): Tool {
           },
           fields: {
             type: 'array',
-            description: 'Required for batch_input. Array of {selector|ref, text, append?} objects.',
+            description: 'Required for batch_input. Array of {selector|ref|name, role?, text, append?} objects.',
             items: {
               type: 'object',
               properties: {
-                selector: { type: 'string' },
-                ref: { type: 'string' },
+                ...TARGET_PROPERTIES,
                 text: { type: 'string' },
                 append: { type: 'boolean' }
               },
@@ -808,16 +829,8 @@ export function toolInteractCurrentPage (services: ToolServices): Tool {
           },
           modifiers: {
             type: 'array',
-            items: { type: 'string', enum: ['Alt', 'Control', 'Meta', 'Shift'] },
-            description: 'Optional key modifiers for press_key.'
-          },
-          role: {
-            type: 'string',
-            description: 'For find: accessible role filter (button, link, textbox, checkbox, ...).'
-          },
-          name: {
-            type: 'string',
-            description: 'For find: accessible-name substring filter.'
+            items: { type: 'string', enum: ['Shift'] },
+            description: 'Only Shift is allowed. No keyboard shortcuts.'
           },
           url: {
             type: 'string',
@@ -877,7 +890,7 @@ export function toolInteractCurrentPage (services: ToolServices): Tool {
           },
           actions: {
             type: 'array',
-            description: 'Required for batch. Array of action objects, each with an "action" field and its own parameters.',
+            description: 'Ordered steps on one tab. Complete call example: {"action":"batch","actions":[{"action":"input","name":"Search","text":"item"},{"action":"click","role":"button","name":"Go"},{"action":"wait_for","text":"Results"}]}. Stops on failure.',
             items: { type: 'object' }
           }
         },
@@ -902,19 +915,18 @@ export function toolFillCurrentPageForm (services: ToolServices): Tool {
   return {
     definition: {
       name: 'fill_current_page_form',
-      description: 'Batch-fill form fields on the active in-app browser/project page. Provide an array of field entries with selectors or refs from read_current_page and the text to enter. This is the built-in replacement for chrome/playwright browser MCP form helpers and a convenience wrapper around interact_current_page action=batch_input.',
+      description: 'Batch-fill form fields on the active in-app browser/project page. Provide an array of field entries with one exact accessible name (optional role), selector or ref per field and the text to enter. This is the built-in replacement for chrome/playwright browser MCP form helpers and a convenience wrapper around interact_current_page action=batch_input.',
       parameters: {
         type: 'object',
         properties: {
           tab_id: TAB_ID_PROPERTY,
           fields: {
             type: 'array',
-            description: 'Array of {selector|ref, text, append?} objects.',
+            description: 'Array of {selector|ref|name, role?, text, append?} objects.',
             items: {
               type: 'object',
               properties: {
-                selector: { type: 'string', description: 'CSS selector of the input, textarea, or select element.' },
-                ref: { type: 'string', description: 'Stable ref from read_current_page.' },
+                ...TARGET_PROPERTIES,
                 text: { type: 'string', description: 'Text or option value to set.' },
                 append: { type: 'boolean', description: 'If true, append instead of replacing.' }
               },
@@ -927,20 +939,7 @@ export function toolFillCurrentPageForm (services: ToolServices): Tool {
     },
     handler: async (args, onProgress) => {
       const tabId = normalizeTabId(args)
-      const rawFields = Array.isArray(args.fields) ? args.fields : []
-      const fields: BrowserAutomationInputField[] = rawFields
-        .filter((field): field is Record<string, unknown> => typeof field === 'object' && field !== null)
-        .map((field) => ({
-          ...targetFromArgs(field),
-          text: String(field.text || ''),
-          append: Boolean(field.append)
-        }))
-        .filter((field) => field.selector || field.ref)
-
-      if (fields.length === 0) {
-        throw new Error('At least one valid field with a selector or ref is required.')
-      }
-
+      const fields = formFields(args.fields)
       onProgress?.('📝 Filling current page form', `${fields.length} field(s)`)
       const result = await performPageAction(services, { type: 'batch_input', fields }, tabId)
       if (!result.ok) onProgress?.('❌ Form fill failed', result.error)

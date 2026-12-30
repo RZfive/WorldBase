@@ -6,6 +6,7 @@ import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiButton from '../../ui/button/Button.vue'
 import { computed } from 'vue'
 import SidebarIcon from '../layout/SidebarIcon.vue'
+import { companionPortrait } from '../../companion/render-avatar'
 import { useI18n } from 'vue-i18n'
 import { buildMessageBlocks, getContentText, hasRenderableContent, isStreamingAssistant } from '../message-utils'
 import { buildRenderSegments, isMediaBlock, isSubagentBlock } from '../message-segments'
@@ -29,6 +30,7 @@ import SudoPasswordBlock from '../blocks/SudoPasswordBlock.vue'
 import ContentBlock from '../blocks/ContentBlock.vue'
 import ErrorBlock from '../blocks/ErrorBlock.vue'
 import MessageEditBox from './MessageEditBox.vue'
+import HandoffSource from './HandoffSource.vue'
 
 const props = defineProps<{
   msg: ChatMessage
@@ -43,6 +45,7 @@ const props = defineProps<{
   editingMessageId?: string | null
   readonly?: boolean
   sideChat?: boolean
+  companion?: boolean
   animateEntrance?: boolean
   continuation?: boolean
   joinsNext?: boolean
@@ -83,6 +86,7 @@ function hasRenderableBlock (block: ChatMessageBlock): boolean {
 }
 
 function getMessageAuthor (): string {
+  if (props.companion && props.msg.role === 'assistant' && props.assistantName) return props.assistantName
   return props.msg.role === 'assistant' ? (props.msg.speakerName || props.assistantName || 'WorldBase AI') : t('chatUi.you')
 }
 
@@ -186,11 +190,16 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
   <article class="message-row" :class="[props.msg.role, { 'remote-human': isHumanMessage && !isUserMessage, 'joins-next': props.joinsNext }]">
     <div class="message-column" :class="props.msg.role">
       <div v-if="props.msg.role === 'assistant' && !props.continuation" class="message-meta">
-        <span class="message-agent-avatar" aria-hidden="true">
+        <img v-if="companion" :src="companionPortrait" alt="" width="32" height="32" />
+        <span v-else class="message-agent-avatar" aria-hidden="true">
           <span v-if="customAssistantEmoji" class="message-agent-emoji"><UiIconText :text="customAssistantEmoji" /></span>
           <SidebarIcon v-else name="robot" :size="18" />
         </span>
-        <button v-if="props.msg.online" type="button" class="message-author message-author-mention" :aria-label="`@${getMessageAuthor()}`" @mousedown.prevent @click="emit('mentionAuthor', props.msg)"><span class="message-author-prefix" aria-hidden="true">@</span><span class="message-author-name">{{ getMessageAuthor() }}</span></button>
+        <UiButton v-if="props.msg.online" type="button" variant="ghost" size="inline"
+          class="message-author message-author-mention" :aria-label="`@${getMessageAuthor()}`"
+          @mousedown.prevent @click="emit('mentionAuthor', props.msg)">
+          <span class="message-author-prefix" aria-hidden="true">@</span><span class="message-author-name">{{ getMessageAuthor() }}</span>
+        </UiButton>
         <span v-else class="message-author">{{ getMessageAuthor() }}</span>
         <span v-if="roomReplyStatusLabel" class="message-agent-status" :class="roomReplyStatus" role="status">
           {{ roomReplyStatusLabel }}
@@ -211,7 +220,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
       <template v-if="isEditing">
         <MessageEditBox
           :initial-text="editableText"
-          :in-place-only="sideChat"
+          :in-place-only="sideChat || companion"
           :has-images="hasImages"
           :busy="props.isLoading"
           @submit="(text, mode) => emit('submitEdit', { messageId: props.msg.id || '', text, mode })"
@@ -220,6 +229,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
       </template>
 
       <template v-else>
+        <HandoffSource v-if="isUserMessage && msg.handoff?.sourceId" :source-id="msg.handoff.sourceId" />
         <div class="message-flow" :class="[props.msg.role, { 'with-reply': Boolean(msg.online?.reply), 'reply-continuation': props.continuation }]">
           <UiButton v-if="msg.online?.reply" variant="ghost" size="row" class="online-reply-preview" :class="{'with-image': Boolean(msg.online.reply.image)}" @click="emit('jumpReply',msg.online.reply.messageId)">
             <svg class="online-reply-quote" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path transform="rotate(180 12 12)" d="M5 5a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h2c0 2-1 3-3 4v2c4-1 6-4 6-8V7a2 2 0 0 0-2-2H5Zm11 0a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h2c0 2-1 3-3 4v2c4-1 6-4 6-8V7a2 2 0 0 0-2-2h-3Z" /></svg>
@@ -340,6 +350,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                   :block="segment.block"
                   :role="isHumanMessage ? 'user' : props.msg.role"
                   :bubble-outgoing="isUserMessage"
+                  :handoff="isUserMessage && Boolean(msg.handoff?.sourceId)"
                   :animate-entrance="isHumanMessage && props.animateEntrance"
                   :bubble-key="`${props.msg.id || props.index}:${segment.blockIndex}`"
                   :message-index="props.index"
@@ -388,7 +399,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
             >
               {{ $t('chatUi.editMessageAction') }}
             </UiButton>
-            <UiButton v-if="!sideChat" variant="ghost" size="sm"
+            <UiButton v-if="!sideChat && !companion" variant="ghost" size="sm"
               class="message-user-action-btn"
               type="button"
               :disabled="props.isLoading"
@@ -543,7 +554,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 }
 .message-author-prefix { width: 1em; visibility: hidden; }
 .message-author-mention:hover,
-.message-author-mention:focus-visible { color: var(--app-accent); }
+.message-author-mention:focus-visible { color: var(--app-accent-strong); }
 .message-author-mention:hover .message-author-name,
 .message-author-mention:focus-visible .message-author-name { text-decoration: underline; text-underline-offset: 3px; }
 .message-author-mention:hover .message-author-prefix,

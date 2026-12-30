@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { verifyToolActivity } from "../tests/ui/tool-activity.mjs";
+import { planetBlue } from "../tests/ui/planet-blue.mjs";
 import { verifyChatMarkdown, verifyLongHistory, verifyChatMemory, verifyFileOutput } from "./verify-chat-markdown.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -28,6 +29,9 @@ const server = await createServer({
       "tests/ui/business.html",
       "preview-chat.html",
       "preview-ui.html",
+      // Discover the worker's highlight.js entry before opening a file.
+      // Late dependency optimization can reload the in-memory chat fixture.
+      "src/renderer/components/workspace/tabs/code-highlight.worker.ts",
     ],
   },
 });
@@ -263,6 +267,27 @@ browserTests: try {
     await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
     await waitFor('Boolean(window.__businessTest)');
     await verifyUsageSettings({ call, evaluate, waitFor, clickElement, capturePolish });
+    break browserTests;
+  }
+  if (process.argv.includes('--project-handoff')) {
+    const { verifyProjectHandoff } = await import('../tests/ui/project-handoff.mjs');
+    await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
+    await waitFor('Boolean(window.__businessTest)');
+    await verifyProjectHandoff({ evaluate, waitFor, clickElement, call, capturePolish });
+    break browserTests;
+  }
+  if (process.argv.includes('--bot-progress')) {
+    const { verifyBotProgress } = await import('../tests/ui/bot-progress.mjs');
+    await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
+    await waitFor('Boolean(window.__businessTest)');
+    await verifyBotProgress({ call, evaluate, waitFor, clickElement, capturePolish });
+    break browserTests;
+  }
+  if (process.argv.includes('--automation-reports')) {
+    const { verifyAutomationReports } = await import('../tests/ui/automation-reports.mjs');
+    await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
+    await waitFor('Boolean(window.__businessTest)');
+    await verifyAutomationReports({ evaluate, waitFor, clickElement });
     break browserTests;
   }
   if (process.argv.includes('--memory-settings')) {
@@ -701,9 +726,51 @@ browserTests: try {
     assert.deepEqual(await readTodoLayout(), collapsed, `closing animation preserves transcript, dock and corners at ${width}px`);
     await waitFor(`!${todoDetail} && ${todoStrip}.getAttribute('aria-expanded') === 'false'`);
     assert.deepEqual(await readTodoLayout(), collapsed, `closing progress preserves transcript, dock and corners at ${width}px`);
+
+    const editor = "document.querySelector('.chat-input textarea')";
+    await evaluate(`${editor}.focus({ preventScroll: true })`);
+    await waitFor("document.querySelector('.input-actions').offsetHeight === 44");
+    await waitForLayout();
+    const single = await readTodoLayout();
+    await evaluate(`(() => {
+      const chat = document.querySelector('.chat-messages');
+      const last = chat.querySelector('[data-message-id=m6]');
+      const frames = window.draftFrames = [];
+      function sample() {
+        frames.push([chat.scrollTop, last.getBoundingClientRect().top, getComputedStyle(chat).paddingBottom, chat.scrollHeight]);
+        window.draftFrame = requestAnimationFrame(sample);
+      }
+      sample();
+    })()`);
+    await call('Input.insertText', { text: width === 640 ? '第一行\n第二行\n第三行\n第四行' : '自动换行的长草稿'.repeat(32) });
+    await waitFor(`${editor}.offsetHeight > 40 && !${editor}.getAnimations().length`);
+    await call('Input.insertText', { text: '。' });
+    await waitForLayout();
+    const multi = await readTodoLayout();
+    const frames = await evaluate('cancelAnimationFrame(window.draftFrame); window.draftFrames');
+    assert.ok(multi.composerTop < single.composerTop && multi.stripTop < single.stripTop);
+    for (const [top, last, padding] of frames) {
+      assert.deepEqual([top, last, padding], [single.scrollTop, single.lastMessageTop, frames[0][2]],
+        `wrapping must not move messages or resize the viewport at ${width}px`);
+    }
+    assert.ok(new Set(frames.map(frame => frame[3])).size <= 2, 'extra scroll space changes once, outside the height animation');
+    if (width === 360) {
+      const jump = "document.querySelector('.return-bottom-button')";
+      assert.ok(await evaluate(`${jump}.getBoundingClientRect().bottom <= ${todoStrip}.getBoundingClientRect().top`));
+      await clickElement(jump, false);
+    } else {
+      await evaluate("document.querySelector('.chat-messages').scrollTop = document.querySelector('.chat-messages').scrollHeight");
+    }
+    await waitFor(`document.querySelector('.message-stream').getBoundingClientRect().bottom <= ${todoStrip}.getBoundingClientRect().top`);
+    await evaluate(`${editor}.focus({ preventScroll: true }); ${editor}.select()`);
+    await pressKey('Backspace', 8);
+    await waitFor(`!${editor}.value && ${editor}.offsetHeight === 20`);
+    await evaluate(`${editor}.blur()`);
+    await waitFor("document.querySelector('.chat-input').dataset.composerState === 'compact' && !document.querySelector('.composer-stage').getAnimations().length");
+    assert.equal((await readTodoLayout()).scrollHeight, single.scrollHeight, 'clearing a draft releases the extra scroll space');
   }
   await call('Emulation.setEmulatedMedia', { features: [] });
-  console.log('Todo progress: floating detail, stable rounding, scroll and dock, keyboard and reduced motion passed');
+  console.log('Todo progress and composer: floating detail, stable transcript during wrapping, return to bottom and reduced motion passed');
 
   await call('Page.navigate', { url: `http://127.0.0.1:${port}/preview-chat.html?busy=1&ask=1` });
   await waitFor("document.querySelector('.task-panel .ask-strip[aria-expanded=true]') && document.querySelector('.task-panel .todo-strip[aria-expanded=false]') && document.querySelectorAll('.task-panel .ask-custom-input').length === 3");
@@ -996,6 +1063,10 @@ browserTests: try {
   const settingsItem = '.cat-item:not([inert] *)';
   const settingsLink = category => `document.querySelector('${settingsItem}[data-category="${category}"]')`;
   const settingsSearch = "document.querySelector('.nav-search input')";
+  // Click only once a disclosure has reached its final position. Its controls
+  // mount before the opening animation has made them visible.
+  const waitForSection = id => waitFor(`document.querySelector('.gs-entry.is-open [data-section="${id}"]')
+    && !document.querySelector('.gs-expand-enter-active, .gs-expand-leave-active')`);
   const settingsGroup = key => `document.querySelector('.nav-section[data-group="${key}"] .group-heading')`;
   const allSettingsToggle = "document.querySelector('.cat-nav .toggle-all')";
   const settingsCategories = `[...document.querySelectorAll('${settingsItem}')].map(item => item.dataset.category)`;
@@ -1034,6 +1105,7 @@ browserTests: try {
   await waitFor("document.querySelector('.cat-item.highlighted[data-category=general][data-section=about] .cat-update-dot')");
   await pressKey('Enter', 13);
   await waitFor("document.querySelector('.gs-nav-item.active[data-section=about]') && document.querySelector('.au-version')?.textContent.includes('1.7.20')");
+  await waitForSection('about');
   await clickElement("document.querySelector('.au-release-body a')");
   await waitFor("window.__businessTest.openedSettingsLink() === 'https://example.test/release'");
   await clickElement("document.querySelector('.au-check')");
@@ -1055,7 +1127,9 @@ browserTests: try {
   await pressKey('Enter', 13);
   const modeTrigger = "document.querySelector('.gs-subagents [role=combobox]')";
   await waitFor(modeTrigger + "?.textContent.includes('自动')");
-  assert.ok(await evaluate("document.querySelector('.gs-subagents .gs-control-hint').textContent.includes('主智能体按需分派独立任务，统一处理授权')"));
+  await waitForSection('execution');
+  assert.equal(await evaluate("document.querySelector('.gs-subagents .gs-control-hint').textContent.trim()"),
+    '主控 AI 按需选择内置或本机成员。本轮本机派工最多向你确认一次。');
   assert.equal(await evaluate("window.__businessWrites.length"), 0);
   await captureSettings('tasks');
   await clickElement(modeTrigger);
@@ -1109,6 +1183,7 @@ browserTests: try {
   console.log('Subagent preferences in General, global defaults, narrow panes and About navigation passed');
   if (process.argv.includes('--through-about')) break browserTests;
   await clickElement("document.querySelector('.gs-nav-item[data-section=privacy]')");
+  await waitForSection('privacy');
   const privacySwitch = "document.querySelector('[data-slot=switch][aria-label=自动脱敏]')";
   await waitFor(`${privacySwitch}?.getAttribute('aria-checked') === 'false'`);
   assert.equal(await evaluate("document.querySelectorAll('.gs-redaction-fields li').length"), 0);
@@ -1190,7 +1265,7 @@ browserTests: try {
   await waitFor("document.querySelector('.cat-item.highlighted')?.dataset.section === 'execution'");
   await captureSettings('search');
   await pressKey('Enter', 13);
-  await waitFor("document.querySelector('.gs-nav-item.active')?.dataset.section === 'execution'");
+  await waitForSection('execution');
   await waitFor("document.activeElement.matches('.cat-content')");
   assert.equal(await evaluate(`${settingsSearch}.value`), '');
   await waitFor("Boolean(document.querySelector('[data-slot=switch]'))");
@@ -1213,7 +1288,7 @@ browserTests: try {
   const transferCards=await evaluate("[...document.querySelectorAll('.gs-transfer-card')].map(e=>({variant:e.dataset.variant,bg:getComputedStyle(e).backgroundColor,align:getComputedStyle(e).alignItems}))");
   assert.ok(transferCards.every(e=>e.variant==='card'&&e.align==='flex-start'));
   assert.equal(transferCards[0].bg,transferCards[1].bg);
-  assert.notEqual(transferCards[0].bg,'rgb(82, 98, 179)');
+  assert.notEqual(transferCards[0].bg,planetBlue[await evaluate("document.documentElement.dataset.theme || 'dark'")].fill);
 
   await evaluate(`(async () => {
     const { sharedChatPanelState: panel } = await import('/src/renderer/components/chat/panel/shared-state.ts');
@@ -1832,7 +1907,8 @@ browserTests: try {
     assert.equal(await evaluate("document.querySelector('.auth-mode-btn').textContent.trim()"), label);
   };
   await openApprovalPicker('auto');
-  assert.match(await evaluate("document.querySelector('.auth-mode-option[data-mode=review]').textContent"), /当前对话模型.*风险.*确认.*模型用量/);
+  assert.equal(await evaluate("document.querySelector('.auth-mode-option[data-mode=review]').textContent.trim()"),
+    '帮我审批本地规则放行明确低风险的操作，其他可审查的请求由模型判断。敏感或不确定的操作需要你确认，执行仍受沙箱限制。');
   await pressKey('Escape', 27);
   await checkApprovalMode('自动执行');
   for (const [current, next, label] of [['auto', 'review', '帮我审批'], ['review', 'strict', '手动确认'], ['strict', 'auto', '自动执行']]) {
@@ -2603,7 +2679,7 @@ browserTests: try {
   for (const theme of ['light', 'dark']) {
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);
     await waitFor(`getComputedStyle(document.querySelector('.cc-viewport')).backgroundColor === '${theme === 'light' ? 'rgb(247, 248, 250)' : 'rgb(17, 18, 20)'}'`);
-    assert.equal(await evaluate("getComputedStyle(document.querySelector('.new-shot')).backgroundColor"), 'rgb(82, 98, 179)');
+    await waitFor(`getComputedStyle(document.querySelector('.new-shot')).backgroundColor === '${planetBlue[theme].fill}'`);
   }
   await evaluate("window.__studioTestStage = document.querySelector('.canvas-stage')");
   const agentBox = "document.querySelector('.creative-canvas-agent')";
@@ -3507,7 +3583,7 @@ browserTests: try {
     assert.ok(await evaluate(`(() => {
       const dock = document.querySelector('.island-regression .dock-bar');
       const rail = dock.getBoundingClientRect();
-      const navigation = dock.querySelector('.dock-item').getBoundingClientRect();
+      const navigation = dock.querySelector('.dock-companion').getBoundingClientRect();
       const bar = document.querySelector('.titlebar.floating');
       const strip = bar.querySelector('.titlebar-drag');
       const controls = bar.querySelector('.titlebar-controls').getBoundingClientRect();
@@ -3991,7 +4067,7 @@ browserTests: try {
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.send-btn')).visibility"),'visible');
   await waitFor("document.querySelector('.composer-caret')");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.composer-caret')).width"),'2px');
-  assert.equal(await evaluate("getComputedStyle(document.querySelector('.composer-caret')).backgroundColor"),'rgb(82, 98, 179)');
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.composer-caret')).backgroundColor"),planetBlue[await evaluate("document.documentElement.dataset.theme || 'dark'")].fill);
   await evaluate("document.querySelector('.chat-input textarea').setSelectionRange(0,2)");
   await waitFor("!document.querySelector('.composer-caret')");
   await evaluate("(()=>{const t=document.querySelector('.chat-input textarea');t.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));t.setSelectionRange(t.value.length,t.value.length)})()");
@@ -4072,8 +4148,22 @@ browserTests: try {
   console.log('Group-only emoji picker: search, insertion, recents, Escape and switching to a personal chat passed');
   await evaluate("window.__businessTest.polish('group-header')");
   await waitFor("document.querySelector('.group-header-fixture .group-section-heading')");
-  const compactHeader=await evaluate(`(()=>{const h=document.querySelector('.fixture-chat-header'),m=document.querySelector('.fixture-members'),s=m.querySelector('.group-members-scroll');return {top:h.getBoundingClientRect().top,header:h.getBoundingClientRect().height,memberHeading:m.querySelector('.group-section-heading').getBoundingClientRect().height,topPadding:getComputedStyle(s).paddingTop,filter:getComputedStyle(h).transform,layers:[...h.querySelectorAll('.header-backdrop span')].every(e=>getComputedStyle(e).maskImage.includes('rgba(0, 0, 0, 0)'))}})()`);
-  assert.deepEqual(compactHeader,{top:0,header:44,memberHeading:24,topPadding:'12px',filter:'none',layers:true});
+  const compactHeader = await evaluate(`(() => {
+    const header = document.querySelector('.fixture-chat-header');
+    const scroll = document.querySelector('.fixture-members .group-members-scroll');
+    const heading = scroll.querySelector('.group-section-heading');
+    const invite = heading.querySelector('.group-invite-members');
+    return {
+      top: header.getBoundingClientRect().top, header: header.getBoundingClientRect().height,
+      memberMinHeight: getComputedStyle(heading).minHeight, memberHeading: heading.getBoundingClientRect().height,
+      inviteHeight: invite.getBoundingClientRect().height, topPadding: getComputedStyle(scroll).paddingTop,
+      filter: getComputedStyle(header).transform,
+      layers: [...header.querySelectorAll('.header-backdrop span')].every(e => getComputedStyle(e).maskImage.includes('rgba(0, 0, 0, 0)'))
+    };
+  })()`);
+  // The compact heading grows only enough for the owner's icon-xs invite button.
+  assert.deepEqual(compactHeader, { top: 0, header: 44, memberMinHeight: '24px', memberHeading: 28,
+    inviteHeight: 28, topPadding: '12px', filter: 'none', layers: true });
   await evaluate("window.__businessTest.polish('streaming')");
   await waitFor("document.querySelector('.streaming-fixture')");
   for (const text of ['正文第一段', '正文第一段，增量继续出现']) {
@@ -4790,13 +4880,16 @@ browserTests: try {
       function sample(time) {
         const style = getComputedStyle(shell);
         const list = shell.querySelector('.conv-sidebar');
-        const listStyle = list && getComputedStyle(list);
+        // v-show retains the list after the animation. A display:none card
+        // has no painted corners, even though getComputedStyle reports radii.
+        const listStyle = getComputedStyle(list);
         frames.push({
           width: shell.getBoundingClientRect().width,
           background: style.backgroundColor,
           chatRadius: parseFloat(getComputedStyle(chat).borderTopLeftRadius),
-          listWidth: list?.getBoundingClientRect().width,
-          cornerRadii: listStyle && [listStyle.borderTopLeftRadius, listStyle.borderTopRightRadius,
+          hidden: listStyle.display === 'none',
+          listWidth: list.getBoundingClientRect().width,
+          cornerRadii: [listStyle.borderTopLeftRadius, listStyle.borderTopRightRadius,
             listStyle.borderBottomRightRadius, listStyle.borderBottomLeftRadius].map(parseFloat)
         });
         if (time - start < 420) requestAnimationFrame(sample);
@@ -4806,14 +4899,17 @@ browserTests: try {
     })`);
     assert.ok(frames.some(frame => frame.width > 0 && frame.width < 260), 'sidebar resizes across intermediate frames');
     assert.ok(frames.every(frame => frame.background === 'rgba(0, 0, 0, 0)'), 'the shell does not paint over the rounded card');
-    const moving = frames.filter(frame => frame.listWidth < 259.5);
+    assert.equal(frames.at(-1).hidden, collapsed, 'v-show hides the list only in the collapsed state');
+    assert.ok(frames.filter(frame => frame.hidden).every(frame => frame.width === 0 && frame.listWidth === 0),
+      'the list stays visible throughout the fold');
+    const moving = frames.filter(frame => !frame.hidden && frame.listWidth < 259.5);
     assert.ok(moving.length > 0);
     assert.ok(moving.every(frame => frame.cornerRadii.every(radius => radius >= panelRadius)), 'the moving card keeps its four panel-radius corners');
     if (collapsed) {
       assert.ok(frames.some(frame => frame.width === 260 && frame.listWidth === 260 && frame.cornerRadii.every(radius => radius > 0)),
         'the card rounds all four corners before either the shell or the card moves');
     } else {
-      const settling = frames.filter(frame => frame.cornerRadii && frame.cornerRadii[1] < panelRadius);
+      const settling = frames.filter(frame => !frame.hidden && frame.cornerRadii[1] < panelRadius);
       assert.ok(settling.every(frame => frame.width === 260 && frame.listWidth === 260), 'the corners settle only at full width');
       assert.ok(settling.some(frame => frame.cornerRadii[1] > 0), 'the card eases back to its resting corners after expanding');
       assert.equal(frames.at(-1).cornerRadii[1], 0);

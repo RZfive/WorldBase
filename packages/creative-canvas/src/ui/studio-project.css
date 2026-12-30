@@ -1,7 +1,6 @@
 /* The editor, home and portals all inherit the application's accent.
    Keep the viewport tokens in hex so both 2D and WebGL renderers can read them. */
-:root:not([data-theme='light']) :is(.canvas-workbench, .studio-home-portal, .studio-portal, .director-dialog, .director-modal-overlay) {
-  color-scheme: dark;
+:root:where(:not([data-palette]), [data-palette='classic']):not([data-theme='light']) :is(.canvas-workbench, .studio-home-portal, .studio-portal, .director-dialog, .director-modal-overlay) {
   --ui-canvas: #111214;
   --ui-content-surface: #191a1e;
   --ui-content-inset: #202125;
@@ -18,16 +17,18 @@
   --ui-shadow-floating: 0 10px 32px #0005, 0 2px 8px #0003;
   --app-danger: #ff9084;
   --app-border-strong: #41434b;
+  --studio-header: #16171a;
+}
+:root:not([data-theme='light']) :is(.canvas-workbench, .studio-home-portal, .studio-portal, .director-dialog, .director-modal-overlay) {
+  color-scheme: dark;
   --cc-edge: #61646e;
   --cc-outline: #34363d;
-  --studio-header: #16171a;
   --studio-matte: #0b0c0e;
   --studio-tick: #50525a;
   --studio-scrim: #060709c9;
   --studio-warning: #f3b472;
 }
-:root[data-theme='light'] :is(.canvas-workbench, .studio-home-portal, .studio-portal, .director-dialog, .director-modal-overlay) {
-  color-scheme: light;
+:root:where(:not([data-palette]), [data-palette='classic'])[data-theme='light'] :is(.canvas-workbench, .studio-home-portal, .studio-portal, .director-dialog, .director-modal-overlay) {
   --ui-canvas: #f7f8fa;
   --ui-content-surface: #fff;
   --ui-content-inset: #ebedf3;
@@ -44,15 +45,19 @@
   --ui-shadow-floating: 0 8px 28px #23283b14, 0 2px 6px #23283b08;
   --app-danger: #bc343e;
   --app-border-strong: #c7ccd7;
+  --studio-header: #fff;
+}
+:root[data-theme='light'] :is(.canvas-workbench, .studio-home-portal, .studio-portal, .director-dialog, .director-modal-overlay) {
+  color-scheme: light;
   --cc-edge: #9199aa;
   --cc-outline: #d6dae3;
-  --studio-header: #fff;
   --studio-matte: #e8ebf1;
   --studio-tick: #b2b8c4;
   --studio-scrim: #29314847;
   --studio-warning: #975507;
 }
 :is(.canvas-workbench, .studio-home-portal, .studio-portal, .director-dialog, .director-modal-overlay) {
+  --studio-header: var(--ui-content-surface);
   --studio-accent-border: color-mix(in srgb, var(--ui-accent-ink) 45%, transparent);
   --studio-selection: color-mix(in srgb, var(--ui-accent-ink) 12%, var(--ui-surface));
   --studio-track: color-mix(in srgb, var(--ui-accent-ink) 21%, var(--ui-surface));
@@ -80,11 +85,8 @@
   accent-color: var(--ui-primary);
 }
 :is(.project-workspace, .director-dialog) [data-slot=button][data-variant=default] {
-  background: var(--ui-primary);
-  color: var(--app-on-accent);
   font-weight: 600;
 }
-:is(.project-workspace, .director-dialog) [data-slot=button][data-variant=default]:hover:not(:disabled) { background: color-mix(in srgb, var(--ui-primary) 90%, white); }
 :is(.project-workspace, .director-dialog) :is(button, input, textarea, a):focus-visible {
   outline: 1px solid var(--ui-focus);
   outline-offset: 2px;

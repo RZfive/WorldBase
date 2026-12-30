@@ -9,6 +9,7 @@ import { createChatConversationStorage } from './conversation-storage'
 import { ensureSharedChatPanelLifecycleBindings } from './lifecycle-bindings'
 import { botWorkspaceId, isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 import { isSideChatId } from '../../../../shared/conversation-metadata.js'
+import { isCompanionThread } from '../../../../shared/companion.js'
 import { createLongTermGoalState } from './long-term-goal-state'
 import { createChatMessageSender, type ChatMessageSenderOptions } from './message-sender'
 import { sideChatHostKey } from './side-chat-sessions'
@@ -167,6 +168,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     agentSelectorValue,
     agentSidebarItems,
     agentsById,
+    companionActivity,
     conversationSidebarItems,
     regularConversations,
     currentAgentDefinition,
@@ -610,6 +612,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     groups: groupSidebarItems.value,
     goals: longTermGoalSidebarItems.value,
     conversations: conversationSidebarItems.value,
+    companions: companionActivity.value,
     mentions: onlineGroupCatalog.mentionedGroupIds.value,
     teams: teamArchive.active.value
   } : null, () => {
@@ -764,6 +767,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     // pick up a changed model, even if the chat is currently in the background.
     stopConversationEdits = window.electronAPI?.onConversationEdit?.(edit => {
       const { id, updates } = edit
+      if (isCompanionThread(id)) return
       applyConversationEdit(edit)
       if (updates) {
         const background = backgroundStreamMessages.get(id)
@@ -780,6 +784,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     stopConversationTasks = window.electronAPI?.onConversationTask?.(async task => {
       const { conversationId: id, taskId } = task
       const reject = () => window.electronAPI?.resolveConversationTask({ taskId, outcome: 'failed' })
+      if (isCompanionThread(id)) return reject()
       try {
         const pending = getPendingConversationSave(id)
         if (pending) await pending
@@ -793,7 +798,6 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
         const target = here ? messages.value : ref(ensureMessageIds(row.messages)).value
         await sendMessage({ id: taskId, text: task.message, content: task.message }, {
           handoff: { task, row, target, version, agentId: row.agentId || getDefaultAgentId(),
-            sourceTitle: conversations.value.find(chat => chat.id === task.sourceId)?.title,
             reasoningStrength: row.reasoningStrength || DEFAULT_REASONING_STRENGTH }
         })
       } catch { reject() }

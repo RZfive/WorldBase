@@ -37,6 +37,11 @@ export function calibrateProvider (provider: AIProvider, costs: CostSettings, ca
       setContext(provider, model, row.contextWindow, row.contextSource!)
       applied.push('context')
     }
+    if (row.maxOutputTokens && updateAll) {
+      const facts = (provider.modelCalibrations ??= {})[model] ??= {}
+      facts.maxOutputTokens = row.maxOutputTokens
+      applied.push('maxOutputTokens')
+    }
     if (row.pricing && (updateAll || field === 'pricing')) {
       const facts = (provider.modelCalibrations ??= {})[model] ??= {}
       facts.pricing = row.pricing
@@ -85,6 +90,7 @@ export function modelReport (provider: AIProvider, model: string, costs: CostSet
     uses: [...(isLanguageModel(model, caps) ? ['languageModel'] : []),
       ...GENERATION_CAPABILITIES.filter(field => hasGenerationCapability(model, field, caps))],
     contextWindow: provider.modelContextWindows?.[model],
+    ...(facts?.maxOutputTokens && { maxOutputTokens: facts.maxOutputTokens }),
     contextSource: facts?.manualContextWindow !== undefined ? 'manual' : facts?.contextSource ?? 'manual_or_default',
     pricingSource: manual ? 'manual' : facts?.pricingSource ?? 'unknown',
     ...(price ? { usdPerMillion: { input: price.inputPerMillion, output: price.outputPerMillion, cacheRead: price.cacheReadPerMillion } } : {}),

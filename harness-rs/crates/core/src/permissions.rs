@@ -226,6 +226,7 @@ pub(crate) struct ExecutionScope {
     pub read_only_shell: Option<PathBuf>,
     pub dependencies: Option<dependencies::Grant>,
     pub blocked_in_auto: bool,
+    pub blocked_download_pipe: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -294,6 +295,14 @@ pub(crate) async fn check_for_execution(
             && args.get("program").is_some()
             && args.get("command").is_some())
     {
+        if command_safety == Some(SafetyLevel::Deny) {
+            static PIPE: std::sync::LazyLock<Regex> =
+                std::sync::LazyLock::new(|| Regex::new(DOWNLOAD_PIPE).unwrap());
+            if let Some(scope) = scope {
+                scope.blocked_download_pipe =
+                    args["command"].as_str().is_some_and(|s| PIPE.is_match(s));
+            }
+        }
         crate::approval_review::audit(hub, stream_id, tool_name, "policy", "denied", started, None)
             .await;
         return false;
@@ -686,11 +695,12 @@ pub fn canonical_tool_name(tool_name: &str) -> &str {
 /// queries are reads. Unknown or malformed actions must not inherit that default.
 fn desktop_read_actions(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
-        "manage_conversations" => &["list", "status", "tasks"],
+        "manage_conversations" => &["list", "projects", "status", "tasks", "overview"],
         "manage_app_settings" | "manage_launcher" => &["list"],
         "manage_scheduled_tasks" => &["list", "get", "reports", "report"],
-        "manage_long_term_goals" => &["list", "get"],
+        "manage_long_term_goals" => &["list", "get", "reports", "report"],
         "manage_image_library" => &["list", "get", "folders"],
+        "manage_canvas" => &["list", "status"],
         _ => return None,
     })
 }
@@ -1082,6 +1092,9 @@ fn argv_classify_known(program: &str, args: &[&str]) -> SafetyLevel {
     }
 }
 
+const DOWNLOAD_PIPE: &str =
+    r"(?i)\b(?:curl|wget|fetch)\b[^\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|fish|python|python3|node)\b";
+
 fn classify_command(command: &str, workspace_root: Option<&Path>) -> SafetyLevel {
     let command = command.trim_matches([' ', '\t', '\n']);
 
@@ -1095,7 +1108,7 @@ fn classify_command(command: &str, workspace_root: Option<&Path>) -> SafetyLevel
         r"(?i)\bdd\b[^|;&]*\bif\s*=",
         r"(?i)\b(?:sudo|doas)\b",
         r":\(\)\s*\{[^}]*\}\s*;\s*:",
-        r"(?i)\b(?:curl|wget|fetch)\b[^\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|fish|python|python3|node)\b",
+        DOWNLOAD_PIPE,
         r"(?i)(?:^|[^\w])\d*>>?\s*/dev/(?:sd|hd|disk|nvme)[^\s|;&]*",
         r"(?i)\b(?:shutdown|reboot|halt|poweroff)\b",
         r"(?i)\bkill\s+(?:-9|-KILL)\s+(?:--\s*)?-1\b",
@@ -2083,6 +2096,16 @@ fn desktop_management_summary(name: &str, args: &Value) -> Value {
     if let Some(tags) = args["tags"].as_array() {
         summary["tagCount"] = json!(tags.len());
     }
+    if matches!(name, "manage_canvas" | "manage_conversations") {
+        if let Some(id) = args["projectId"].as_str() {
+            summary["projectId"] = json!(truncate_utf8(id.to_owned(), 256));
+        }
+    }
+    if name == "manage_canvas" {
+        if let Some(nodes) = args["nodes"].as_array() {
+            summary["nodeCount"] = json!(nodes.len());
+        }
+    }
     if matches!(args["mode"].as_str(), Some("embed" | "window")) {
         summary["mode"] = args["mode"].clone();
     }
@@ -2346,11 +2369,19 @@ mod tests {
     fn desktop_management_changes_require_manual_review_without_copying_private_content() {
         for (tool, read, write) in [
             ("manage_conversations", "tasks", "dispatch"),
+            ("manage_conversations", "overview", "dispatch"),
+            ("manage_conversations", "projects", "create"),
+            ("manage_conversations", "list", "open"),
             ("manage_app_settings", "list", "update"),
             ("manage_scheduled_tasks", "report", "run_now"),
             ("manage_long_term_goals", "get", "message"),
+            ("manage_long_term_goals", "reports", "open"),
+            ("manage_long_term_goals", "report", "open"),
             ("manage_launcher", "list", "add_web"),
             ("manage_image_library", "folders", "move"),
+            ("manage_canvas", "list", "create"),
+            ("manage_canvas", "status", "submit"),
+            ("manage_canvas", "status", "open"),
         ] {
             let manual = |args| super::boundary::human_required(tool, &args, None, true);
             assert!(!manual(json!({ "action": read })), "{tool}");
@@ -2413,6 +2444,17 @@ mod tests {
             }),
         );
         assert!(!invalid.to_string().contains("Private"));
+        let canvas = super::desktop_management_summary(
+            "manage_canvas",
+            &json!({
+                "action": "submit", "projectId": "project-1",
+                "nodes": [{"kind": "note", "text": "Private text"}]
+            }),
+        );
+        assert_eq!(
+            canvas,
+            json!({"action": "submit", "projectId": "project-1", "nodeCount": 1})
+        );
         let image = super::desktop_management_summary(
             "manage_image_library",
             &json!({

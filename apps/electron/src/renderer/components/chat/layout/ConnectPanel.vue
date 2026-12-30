@@ -4,6 +4,7 @@ import { useSidebarAccountGroups, type GroupEntry } from './sidebar-groups'
 import { markNotificationTarget } from './sidebar-notification-focus'
 import { useI18n } from 'vue-i18n'
 import UiButton from '../../ui/button/Button.vue'
+import UiCheckbox from '../../ui/checkbox/Checkbox.vue'
 import UiInput from '../../ui/input/Input.vue'
 import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
 import ConnectLogin from './ConnectLogin.vue'
@@ -299,7 +300,7 @@ onBeforeUnmount(() => { mounted = false; revision++; clearInterval(tick); remove
             <div class="line device-heading">
               <h3>{{ t('connect.devices') }}</h3>
               <label v-if="devices.some(d => d.kind === 'mobile')" class="line access-scope">
-                <input v-model="shareChats" type="checkbox" />
+                <UiCheckbox as-child><input v-model="shareChats" type="checkbox" /></UiCheckbox>
                 {{ t('connect.shareChats') }}
               </label>
               <label v-if="devices.some(d => d.kind === 'mobile')" class="line access-scope">{{ t('connect.scopeLabel') }}

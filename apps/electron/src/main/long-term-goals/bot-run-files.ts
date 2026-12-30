@@ -8,7 +8,9 @@ import { isBotWorkspaceId } from '../../shared/bot-workspace.js'
 import { botWorkspaceRoot } from './bot-workspace-fs.js'
 
 const MAX_ENTRIES = 5000
-const MAX_OUTPUTS = 128
+// Separate budgets for pending write receipts and the serialized inventory.
+// A large export of short paths should not consume the run's snapshot budget.
+const OUTPUT_METADATA_BYTES = 256 * 1024
 const SNAPSHOT_FILES = 32
 const SNAPSHOT_BYTES = 16 * 1024 * 1024
 const RETAIN_RUNS = 16
@@ -27,10 +29,18 @@ function validPath (file: unknown): file is string {
   return typeof file === 'string' && !!file && file.length <= 4096 && !/[\0\r\n]/.test(file)
 }
 
+// One byte for '[' outside the loop. Each item includes its comma or the
+// closing bracket, including JSON escaping and UTF-8 multi-byte characters.
+function entryBytes (file: BotOutputFile): number {
+  return Buffer.byteLength(JSON.stringify(file)) + 1
+}
+
 export function normalizeBotOutputs (record: Record<string, unknown>): BotRunOutputs {
   if (!Array.isArray(record.outputFiles)) return {}
   const outputFiles: BotOutputFile[] = []
-  for (const entry of record.outputFiles.slice(0, MAX_OUTPUTS)) {
+  let remaining = OUTPUT_METADATA_BYTES - 1
+  let truncated = record.outputFilesTruncated === true
+  for (const entry of record.outputFiles) {
     if (!entry || !validPath(entry.path) || entry.path.split(/[\\/]/).includes('..') ||
         !Number.isSafeInteger(entry.size) || entry.size < 0 || !Number.isFinite(entry.mtimeMs)) continue
     const { path: file, size, mtimeMs, snapshotPath } = entry
@@ -38,15 +48,18 @@ export function normalizeBotOutputs (record: Record<string, unknown>): BotRunOut
     const index = parts.lastIndexOf(HISTORY)
     const validSnapshot = index >= 0 && RUN_DIR.test(parts[index + 2]) && !parts.includes('..') &&
       path.isAbsolute(snapshotPath) && parts.slice(index + 3).join('/') === file
-    outputFiles.push({
+    const output = {
       path: file, size, mtimeMs,
       ...(validSnapshot ? { snapshotPath } : {})
-    })
+    }
+    remaining -= entryBytes(output)
+    if (remaining < 0) {
+      truncated = true
+      break
+    }
+    outputFiles.push(output)
   }
-  return {
-    outputFiles,
-    ...(record.outputFilesTruncated === true || record.outputFiles.length > MAX_OUTPUTS ? { outputFilesTruncated: true } : {})
-  }
+  return { outputFiles, ...(truncated ? { outputFilesTruncated: true } : {}) }
 }
 
 type Scan = { files: Map<string, fs.Stats>; complete: Set<string>; truncated: boolean }
@@ -175,6 +188,7 @@ async function snapshotOutputs (root: string, files: BotOutputFile[], stats: Map
 
 export class BotRunFiles {
   private readonly writes = new Set<string>()
+  private receiptBytes = OUTPUT_METADATA_BYTES - 1
   private readonly external: string[] = []
   private root = ''
   private before?: Scan
@@ -199,17 +213,22 @@ export class BotRunFiles {
   }
 
   record (event: StreamEvent): void {
-    if (!this.before) return
+    if (!this.before || this.truncated) return
     // The native harness emits these receipts on successful writes, never reads.
     const paths = event.type === 'file_preview_end' ? [event.filePath]
       : event.type === 'coding_status' && Array.isArray(event.status?.changedFiles) ? event.status.changedFiles : []
     for (const file of paths) {
       if (!validPath(file) || !path.isAbsolute(file)) continue
-      if (this.writes.size >= MAX_OUTPUTS) {
+      const normalized = path.normalize(file)
+      if (this.writes.has(normalized) || !(inside(this.root, normalized) || this.external.some(dir => inside(dir, normalized)))) continue
+      // Bound the number of possible extra lstat/realpath calls before
+      // fetching metadata. Repeated coding status frames cost nothing.
+      this.receiptBytes -= entryBytes({ path: normalized, size: 0, mtimeMs: 0 })
+      if (this.receiptBytes < 0) {
         this.truncated = true
         break
       }
-      this.writes.add(path.normalize(file))
+      this.writes.add(normalized)
     }
   }
 
@@ -231,16 +250,14 @@ export class BotRunFiles {
       const old = before.files.get(file)
       // If the initial listing was incomplete, an unobserved file may be old.
       if (old ? sameVersion(old, stat) : before.truncated && !before.complete.has(path.dirname(file)) && !this.writes.has(file)) continue
-      if (outputFiles.length >= MAX_OUTPUTS) {
-        this.truncated = true
-        break
-      }
       const name = inside(root, file) ? path.relative(root, file).split(path.sep).join('/') : file
       outputFiles.push({ path: name, size: stat.size, mtimeMs: stat.mtimeMs })
     }
     try {
       await snapshotOutputs(root, outputFiles, after.files, signal)
     } catch { /* History is best-effort. Preserve the run and original paths. */ }
-    return { outputFiles, ...(before.truncated || after.truncated || this.truncated ? { outputFilesTruncated: true } : {}) }
+    // Include the actual snapshot paths in the same byte count used on
+    // reload, so a stored report never loses another suffix on restart.
+    return normalizeBotOutputs({ outputFiles, outputFilesTruncated: before.truncated || after.truncated || this.truncated })
   }
 }

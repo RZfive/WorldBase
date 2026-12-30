@@ -1,4 +1,5 @@
 import { ref, type Ref } from 'vue'
+import { isCompanionThread } from '../../../../shared/companion'
 import type { ComposerTranslation } from 'vue-i18n'
 import { createContentBlock, generateId } from './message-blocks'
 import { getMessageTextContent } from './message-runtime'
@@ -119,7 +120,7 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
 
   async function forkHistory (messageId: string | null): Promise<string | null> {
     const sourceId = currentConversationId.value
-    if (!sourceId || !messages.value.length || isBranchingBlocked() || pendingForks.has(sourceId)) return null
+    if (!sourceId || isCompanionThread(sourceId) || !messages.value.length || isBranchingBlocked() || pendingForks.has(sourceId)) return null
     if (!window.electronAPI || !loadConversation || !loadConversations) return null
 
     const version = navigationVersion?.value

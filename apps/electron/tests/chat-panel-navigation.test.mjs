@@ -65,6 +65,121 @@ function checkPanels (state, expected) {
   assert.equal(state.goalMode, expected === 'goal')
 }
 
+test('companion opens one local thread, sends in isolation and preserves the previous workspace', async t => {
+  const chats = new Map(records.map(row => [row.id, row]))
+  const submitted = []
+  let listener
+  const { state, props } = await mountChat(t, {
+    listConversations: async () => [...chats.values()],
+    getConversation: async id => chats.get(id),
+    saveConversation: async record => {
+      chats.set(record.id, record)
+      return { success: true, summary: record }
+    },
+    onStreamEvent (id, callback) { listener = callback; return () => {} },
+    chatStream: async (messages, sessionId, conversationId) => {
+      submitted.push({ conversationId, history: messages.map(row => row.content) })
+      listener({ type: 'done', message: { role: 'assistant', content: 'Your update' } })
+    }
+  })
+  await state.loadConversation('chat')
+  state.inputText = 'Keep my original draft'
+  props.visible = false
+  assert.ok(await state.openCompanionThread({ text: '' }))
+  props.visible = true
+  assert.equal(state.activityOpen, false)
+  state.activityOpen = true
+  state.addFollowupDraft('Report on work')
+  state.activityOpen = false
+  assert.equal(state.inputText, 'Report on work')
+  assert.equal(submitted.length, 0)
+  state.handleChatSend()
+  await flush()
+  const id = state.currentConversationId
+  assert.match(id, /^wb-companion-/)
+  assert.equal(buildCurrentFolderWorkspaceState()?.rootPath, undefined)
+  assert.deepEqual(submitted, [{ conversationId: id, history: ['Report on work'] }])
+  assert.ok(await state.openCompanionThread({ text: 'Draft a new handoff', sourceId: 'chat' }))
+  assert.equal(state.inputText, 'Keep my original draft\nDraft a new handoff')
+  assert.equal(buildCurrentFolderWorkspaceState()?.rootPath, '/personal')
+  assert.ok(await state.openCompanionThread({ text: '' }))
+  assert.equal(state.currentConversationId, id)
+  assert.equal([...chats.keys()].filter(key => key.startsWith('wb-companion-')).length, 1)
+  assert.equal(submitted.length, 1)
+})
+
+test('an unavailable startup catalog never causes a second companion thread', async t => {
+  const companion = { ...records[0], id: 'wb-companion-older' }
+  const saved = []
+  let offline = true
+  const { state } = await mountChat(t, {
+    listConversations: async () => {
+      if (offline) throw Error('catalog unavailable')
+      return [...records, companion]
+    },
+    getConversation: async id => id === companion.id ? companion : records.find(row => row.id === id),
+    saveConversation: async record => { saved.push(record); return { success: true, summary: record } }
+  })
+  sharedChatPanelState.conversations.value = []
+  assert.equal(await state.openCompanionThread({ text: '' }), false)
+  offline = false
+  assert.ok(await state.openCompanionThread({ text: '' }))
+  assert.equal(state.currentConversationId, companion.id)
+  assert.deepEqual(saved, [])
+})
+
+test('companion history cannot become a fork, a handoff destination or a regular chat draft', async t => {
+  const companion = {
+    ...records[0], id: 'wb-companion-alone', title: 'Private',
+    messages: [{ id: 'u', role: 'user', content: 'Private question' }]
+  }
+  const saved = []
+  const receipts = []
+  let dispatch
+  const { state } = await mountChat(t, {
+    listConversations: async () => [companion, ...records],
+    getConversation: async id => id === companion.id ? companion : records.find(row => row.id === id),
+    saveConversation: async record => { saved.push(record); return { success: true, summary: record } },
+    onConversationTask: fn => { dispatch = fn; return () => {} },
+    resolveConversationTask: receipt => { receipts.push(receipt) }
+  })
+  await state.loadConversation('chat')
+  state.inputText = 'Keep my draft'
+  assert.ok(await state.openCompanionThread({ text: '' }))
+  assert.equal(state.inCompanion, true)
+  assert.equal(state.conversationSidebarItems.some(row => row.id === companion.id), false)
+  assert.equal(await state.forkConversation(), null)
+  assert.equal(await state.forkFromMessage('u'), null)
+  await state.openWorkspaceTab('side-chat')
+  assert.ok(!workspaceStore.tabs.value.some(tab => tab.kind === 'side-chat'))
+  await dispatch({ taskId: 'denied', sourceId: 'chat', conversationId: companion.id, message: 'Not for this chat' })
+  assert.deepEqual(receipts, [{ taskId: 'denied', outcome: 'failed' }])
+  assert.deepEqual(saved, [])
+  state.inputText = 'Private draft'
+  assert.ok(await state.restoreOrdinaryChat())
+  assert.equal(state.currentConversationId, 'chat')
+  assert.equal(state.inputText, 'Keep my draft')
+  assert.ok(await state.openCompanionThread({ text: '' }))
+  assert.equal(state.inputText, 'Private draft')
+})
+
+test('opening the companion cannot send into a restored context or after navigation', async t => {
+  const companion = { ...records[0], id: 'wb-companion-existing' }
+  const calls = []
+  const { state } = await mountChat(t, {
+    listConversations: async () => [companion, ...records],
+    getConversation: async id => id === companion.id ? companion : records.find(row => row.id === id),
+    chatStream: async (...args) => { calls.push(args) }
+  })
+  assert.equal(await state.openCompanionThread({ text: 'cancelled', stillOpen: () => false }), false)
+  assert.equal(await state.openCompanionThread({ text: 'missing', sourceId: 'deleted' }), false)
+  assert.equal(await state.openCompanionThread({ text: 'check before sending' }), true)
+  await flush()
+  assert.equal(state.currentConversationId, companion.id)
+  assert.equal(state.inputText, 'check before sending')
+  assert.equal(calls.length, 0)
+})
+
 test('light app authoring opens an editable draft without sending or replacing prior chat input', async t => {
   const { state, props } = await mountChat(t)
   await state.loadConversation('chat')
@@ -1552,6 +1667,7 @@ test('delegated work uses the target history and model, preserves the foreground
   assert.ok(sharedChatPanelState.streamingConversationIds.has('destination'))
   await state.loadConversation('destination')
   assert.equal(state.messages.at(-2).handoff.sourceId, 'chat')
+  assert.equal(state.messages.at(-2).blocks[0].content, 'Verify totals')
   assert.equal(state.messages.at(-2).id, taskId)
   emit({ type: 'done', message: { role: 'assistant', content: 'Checked totals' } })
   stream.resolve({ ok: true })

@@ -1311,7 +1311,7 @@ onBeforeUnmount(() => {
 .director-dialog :deep(svg.lucide) { flex:none; width:15px; height:15px; stroke-width:1.7 }
 .director-dialog button { cursor:pointer; transition:color .14s, background .14s }
 .director-dialog button:disabled { opacity:.4; cursor:default }
-.director-dialog button:focus-visible { outline:2px solid var(--ui-accent-ink); outline-offset:2px }
+.director-dialog button:focus-visible { outline:2px solid var(--ui-focus); outline-offset:2px }
 .director-dialog :deep([data-native-select-trigger]), .director-dialog select, .director-dialog input[type=number] { background:var(--field); border:1px solid transparent; height:30px; border-radius:7px; min-width:0; width:auto; color:var(--ui-ink); padding:4px 8px; font-size:12px; font-variant-numeric:tabular-nums }
 .director-dialog :deep([data-native-select-trigger]:hover) { background:var(--ui-hover) }
 .director-workspace { display:grid; min-height:0; grid-template-columns:minmax(0,1fr) clamp(290px,26vw,354px) }
@@ -1356,7 +1356,7 @@ onBeforeUnmount(() => {
 .director-lane { height:24px; border-radius:4px; background:linear-gradient(to right,var(--studio-track) var(--cursor),var(--ui-field-hover) var(--cursor)); box-shadow:inset 0 0 0 1px #ffffff09 }
 .director-timeline-track input[type=range] { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:ew-resize; appearance:none }
 .director-timeline-track input::-webkit-slider-thumb { appearance:none; width:1px; height:1px }
-.director-timeline-track:focus-within .director-lane { outline:1px solid var(--studio-accent-border) }
+.director-timeline-track:focus-within .director-lane { outline:1px solid var(--ui-focus) }
 .director-playhead { position:absolute; pointer-events:none; top:17px; bottom:-3px; width:1px; background:var(--ui-accent-ink); left:var(--cursor) }
 .director-playhead::before { content:''; position:absolute; top:0; left:-4px; width:9px; height:9px; background:var(--ui-accent-ink); clip-path:polygon(0 0,100% 0,100% 52%,50% 100%,0 52%) }
 .director-timeline-track .director-keyframe-marker { display:grid; place-items:center; position:absolute; bottom:0; height:24px; width:16px; padding:0; background:none; border:none; transform:translateX(-50%); color:var(--ui-accent-ink) }

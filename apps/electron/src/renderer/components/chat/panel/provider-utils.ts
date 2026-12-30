@@ -6,6 +6,7 @@ import type {
   ProvidersConfig
 } from './types'
 import { languageModels } from '../../../../shared/generation-models'
+import { isCompanionThread } from '../../../../shared/companion'
 import { resolveModelStrength, supportsPersistentReasoning } from '../../../../shared/reasoning-effort'
 
 /** Use the same declared levels and persistent-mode eligibility in every composer. */
@@ -109,7 +110,7 @@ export function getPinnedAgentConversation (
   agentId: string
 ): ConversationSummary | null {
   return conversations.find(conversation => {
-    return conversation.agentId === agentId && !conversation.groupId && !conversation.channelBindingId
+    return conversation.agentId === agentId && !conversation.groupId && !conversation.channelBindingId && !isCompanionThread(conversation.id)
   }) || null
 }
 
@@ -117,5 +118,5 @@ export function getPinnedGroupConversation (
   conversations: ConversationSummary[],
   groupId: string
 ): ConversationSummary | null {
-  return conversations.find(conversation => conversation.groupId === groupId) || null
+  return conversations.find(conversation => conversation.groupId === groupId && !isCompanionThread(conversation.id)) || null
 }

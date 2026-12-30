@@ -3,6 +3,7 @@ import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import type { AIConfigInput, AIRequestOptions, ChatMessage as Prompt, StreamEvent } from '../../src/main/ai-harness/types.js'
 import type { ChatHistoryStore, ChatMessage, Conversation, ConversationListEntry } from '../../src/main/settings/chat-history.js'
 import { eligible, plain, projectHistory, visible, type Text, type WebHistory } from '../../src/main/settings/web-chat-history.js'
+import { isCompanionThread } from '../../src/shared/companion.js'
 import { DeviceOptions, type DeviceProject, type DeviceSource, type DeviceSelection } from './device-chat-options.js'
 
 type Status = 'idle' | 'running' | 'failed' | 'completed' | 'stopped'
@@ -114,8 +115,9 @@ export class WebConversations {
   }
 
   private async current (id: string) {
-    if (!/^[a-z0-9_-]{1,256}$/i.test(id)) return null
-    return this.host.history().readWebChat(id)
+    if (!/^[a-z0-9_-]{1,256}$/i.test(id) || isCompanionThread(id)) return null
+    const row = await this.host.history().readWebChat(id)
+    return row?.id === id ? row : null
   }
 
   async request (input: Record<string, unknown>): Promise<Record<string, unknown> | null> {
@@ -176,6 +178,7 @@ export class WebConversations {
     if (input.op !== 'send' || typeof input.text !== 'string' || !input.text.trim() || plain(input.text) !== input.text ||
       Array.from(input.text).length > (phone ? 4000 : 1000) || (input.id !== undefined && typeof input.id !== 'string')) return null
     const id = input.id ?? ((phone && !input.browser ? 'phone-' : 'web-') + randomUUID())
+    if (isCompanionThread(id)) return null
     if (this.busy(id) || this.host.desktopRun(id) || this.runs.size + this.starting.size >= 4) return { reason: 'busy' }
     // Recheck after each asynchronous boundary. There is never a queued
     // future command or an automatic rerun after losing the acknowledgement.

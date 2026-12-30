@@ -111,34 +111,38 @@ async function website () {
 </template>
 
 <style scoped>
-.dock-account.dock-item { -webkit-app-region:no-drag; position:relative; }
-.dock-account[data-state=open] { background:var(--ui-field-hover); }
+@reference '../../../tailwind.css';
+
+.dock-account.dock-item { @apply relative; -webkit-app-region: no-drag; }
+.dock-account[data-state=open] { @apply bg-ui-field-hover; }
 .account-avatar {
-  position:relative; display:grid; place-items:center; flex:none;
-  width:32px; height:32px; border-radius:50%; corner-shape:round;
-  background:var(--app-accent-soft); color:var(--ui-accent-ink); font-size:14px; font-weight:600;
+  @apply relative grid size-[32px] flex-none place-items-center rounded-full text-[14px] font-semibold text-ui-accent;
+  corner-shape: round;
+  background: var(--app-accent-soft);
 }
 .is-pending .account-avatar { outline:1px solid var(--ui-accent-ink); outline-offset:2px; }
-.has-account .account-avatar { background:var(--ui-primary); color:var(--app-on-accent); }
-.dock-active::before { content:''; position:absolute; left:-4px; width:4px; height:24px; border-radius:4px; background:var(--ui-primary); }
-.dock-update-dot, .update-indicator { width:8px; height:8px; background:var(--app-success); border-radius:50%; corner-shape:round; }
-.dock-update-dot { position:absolute; right:2px; top:2px; box-shadow:0 0 0 2px var(--ui-surface); }
-.update-indicator { margin-inline:4px; }
+.has-account .account-avatar { @apply bg-ui-primary; color: var(--app-on-accent); }
+.dock-active::before { @apply absolute -left-[4px] h-[24px] w-[4px] rounded-[4px] bg-ui-primary; content: ''; }
+.dock-update-dot, .update-indicator { @apply size-[8px] rounded-full; background: var(--app-success); corner-shape: round; }
+.dock-update-dot { @apply absolute top-[2px] right-[2px]; box-shadow: 0 0 0 2px var(--ui-surface); }
+.update-indicator { @apply mx-[4px]; }
 :global(.dock-account-menu) {
-  z-index:700; width:min(250px, calc(100vw - 80px)); padding:6px;
-  max-height:var(--reka-popper-available-height); overflow:auto; -webkit-app-region:no-drag;
+  @apply z-[700] overflow-auto p-[6px];
+  width: min(250px, calc(100vw - 80px));
+  max-height: var(--reka-popper-available-height);
+  -webkit-app-region: no-drag;
 }
 .dock-account-menu [role=menuitem] {
-  width:100%; gap:10px; border-radius:var(--ui-radius-sm); color:var(--ui-ink); min-height:36px;
+  @apply min-h-[36px] w-full gap-[10px] rounded-(--ui-radius-sm) text-ui-ink;
 }
-.dock-account-menu [role=menuitem][data-highlighted] { background:var(--ui-field-hover); outline:none; }
-.dock-account-menu svg, .summary-copy small, kbd { color:var(--ui-muted); }
-.dock-account-menu .account-summary { display:flex; align-items:center; gap:10px; padding:10px; }
-.summary-copy { display:grid; gap:2px; min-width:0; }
-.summary-copy > * { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-.summary-copy strong { font-weight:600; }
-.summary-copy small, kbd { font-size:12px; line-height:17px; }
-kbd { margin-left:auto; font-family:inherit; }
-.account-rule { height:1px; background:var(--ui-stroke); margin:4px 8px; }
-[role=alert] { padding:6px 12px; font-size:12px; color:var(--app-danger); }
+.dock-account-menu [role=menuitem][data-highlighted] { @apply bg-ui-field-hover outline-none; }
+.dock-account-menu svg, .summary-copy small, kbd { @apply text-ui-muted; }
+.dock-account-menu .account-summary { @apply flex items-center gap-[10px] p-[10px]; }
+.summary-copy { @apply grid min-w-0 gap-[2px]; }
+.summary-copy > * { @apply truncate; }
+.summary-copy strong { @apply font-semibold; }
+.summary-copy small, kbd { @apply text-[12px] leading-[17px]; }
+kbd { @apply ml-auto; font-family: inherit; }
+.account-rule { @apply mx-[8px] my-[4px] h-px bg-ui-stroke; }
+[role=alert] { @apply px-[12px] py-[6px] text-[12px]; color: var(--app-danger); }
 </style>

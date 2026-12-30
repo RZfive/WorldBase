@@ -4,6 +4,7 @@ import test from 'node:test'
 import { BotStreams } from '../electron/main-process/bot-streams.ts'
 import { BotRun } from '../src/main/long-term-goals/bot-run.ts'
 import { waitWithAbort } from '../src/main/ai-harness/abort-utils.ts'
+import { RustHarnessEngine } from '../src/main/ai-harness/rust-harness-engine.ts'
 
 function sender (id) {
   const events = []
@@ -55,24 +56,64 @@ test('a closed window stops a request even without a renderer stream ID', async 
   assert.deepEqual(window.eventNames(), [])
 })
 
-test('changing tool names, endless provider resets and endless successful tool calls are bounded', async () => {
-  for (const [limit, event] of [
-    [5, i => ({ type: 'tool_end', name: 'broken' + i, error: 'unavailable' })],
-    [3, () => ({ type: 'reset' })],
-    [129, i => ({ type: 'tool_start', name: 'tool-' + i })]
-  ]) {
-    const run = new BotRun()
-    let emitted = 0
-    async function * events () {
-      while (emitted < limit + 2) yield event(++emitted)
+function nativeStream (run, emitFrames) {
+  const engine = new RustHarnessEngine({
+    services: { getMainWindow: () => null },
+    client: {
+      start: async () => {},
+      getAvailableTools: () => [],
+      async chatStream (_session, _conversation, _text, _options, frame) { emitFrames(frame) }
     }
-    await assert.rejects(Array.fromAsync(run.stream(events())), /TOOL_LOOP/)
-    assert.equal(emitted, limit)
+  })
+  return run.stream(engine.chatStream([{ role: 'user', content: 'Check pages' }], undefined, { abortSignal: run.signal }))
+}
+
+test('Bot streams accept native resets, recoverable failures on distinct targets and long runs of productive calls', async () => {
+  const run = new BotRun()
+  const events = await Array.fromAsync(nativeStream(run, frame => {
+    for (let i = 0; i < 5; i++) frame({ kind: 'reset' })
+    for (let i = 0; i < 512; i++) {
+      const call = { name: 'read_workspace_file', call_id: 'file-' + i }
+      frame({ ...call, kind: 'tool_call', args: { path: i + '.txt' } })
+      frame({ ...call, kind: 'tool_result', isError: i < 6, content: i < 6 ? 'no such file' : 'value ' + i })
+    }
+    frame({ kind: 'assistant_message', content: 'Completed' })
+    frame({ kind: 'done', stopReason: 'stop' })
+  }))
+  assert.equal(events.filter(event => event.type === 'reset').length, 5)
+  assert.equal(events.filter(event => event.type === 'tool_end').length, 512)
+  assert.equal(events.at(-1).message.content, 'Completed')
+  assert.equal(run.signal.aborted, false)
+})
+
+test('native loop errors abort the run only, keep a safe last diagnostic and discard it after recovery', async () => {
+  for (const recovered of [true, false]) {
+    const parent = new AbortController()
+    const run = new BotRun(parent.signal)
+    const stream = nativeStream(run, frame => {
+      frame({ kind: 'tool_call', name: 'run_shell_command', args: { command: 'private input' }, call_id: 'cmd-1' })
+      frame({ kind: 'tool_result', name: 'run_shell_command', call_id: 'cmd-1', isError: true,
+        content: JSON.stringify({ exitCode: 127, stderr: 'command not found private output token=credential' }) })
+      if (recovered) frame({ kind: 'tool_result', name: 'read_workspace_file', content: 'found' })
+      frame({ kind: 'error', message: '[TOOL_LOOP] no new evidence' })
+    })
+    await assert.rejects(Array.fromAsync(stream), /\[TOOL_LOOP\] no new evidence/)
+    assert.equal(parent.signal.aborted, false)
     assert.equal(run.signal.aborted, true)
+    const message = run.signal.reason.message
+    assert.equal(message.includes('run_shell_command (command not found)'), !recovered)
+    assert.doesNotMatch(message, /private|credential/)
   }
 })
 
-test('a recovered command resets its failure count and a completed call resets provider retries', async () => {
+test('blocked is a failed response, distinct from a tool loop or user cancellation', async () => {
+  const run = new BotRun()
+  const events = nativeStream(run, frame => frame({ kind: 'done', stopReason: 'blocked' }))
+  await assert.rejects(Array.fromAsync(events), error => error.message && !error.message.includes('[TOOL_LOOP]'))
+  assert.equal(run.signal.aborted, false)
+})
+
+test('recoverable errors do not accumulate across successful steps', async () => {
   const run = new BotRun()
   async function * events () {
     for (let i = 0; i < 4; i++) {

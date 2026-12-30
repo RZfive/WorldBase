@@ -8,9 +8,10 @@ import UiInput from '../../ui/input/Input.vue'
 import BotFileText from './BotFileText.vue'
 import BotToolRun from './BotToolRun.vue'
 import BotOutputFiles from './BotOutputFiles.vue'
-import { botAgentName, useBotActionLabel } from '../panel/bot-display'
-import { describeRun, toolSearchFields } from '../tool-presentation'
-import { botRunStopped, botRunSummary } from '../panel/bot-report'
+import { useBotActionLabel } from '../panel/bot-display'
+import { toolSearchFields } from '../tool-presentation'
+import { botRunOverview } from '../panel/bot-progress-display'
+import { botRunStopped } from '../panel/bot-report'
 import type { LongTermGoalDefinition, LongTermGoalRun, LongTermGoalDailyReview } from '../../../../shared/long-term-goal-types'
 
 const props = defineProps<{
@@ -27,27 +28,16 @@ const query = ref('')
 const moreSteps = ref(false)
 const now = useNow({ scheduler: cb => useIntervalFn(cb, 30_000) })
 const current = computed(() => props.runs[0])
+const checkIssue = computed(() => !props.running && current.value?.acceptanceChecks?.passed === false)
 const stopped = computed(() => botRunStopped(current.value))
 const live = computed(() => props.running && (current.value?.status === 'running' || current.value?.status === 'reviewing'))
 const reviewIds = computed(() => new Set(props.reviews.map(item => item.runId)))
 const steps = computed(() => current.value?.toolRuns ?? [])
 const visibleSteps = computed(() => moreSteps.value ? steps.value : steps.value.slice(-4))
+const overview = computed(() => current.value && botRunOverview(current.value, t))
 const summary = computed(() => {
-  const run = current.value
-  if (live.value) {
-    const step = run.toolRuns?.findLast(item => item.status === 'running')
-    const stage = step?.progress?.at(-1)?.stage || run.progress?.findLast(item => item.kind === 'progress')?.stage
-    if (step) {
-      const { action, target, hint } = describeRun(step, t)
-      const label = actionLabel(step.name)
-      return [label === step.name ? action : label, target && botAgentName(target), hint || (!target && stage)].filter(Boolean).join(' · ')
-    }
-    return stage || run.progressSummary || t('chatUi.longTermGoalRunningNow')
-  }
-  if (props.running) return t('chatUi.botDesk.starting')
-  if (run?.status === 'failed') return botRunSummary(run) || phase(run)
-  if (!run) return props.goal.progressSummary || t('chatUi.botDesk.firstRun')
-  return run.progressSummary || props.goal.progressSummary || t('chatUi.executionCompleted')
+  if (props.running && !live.value) return t('chatUi.botDesk.starting')
+  return overview.value?.summary || props.goal.progressSummary || t('chatUi.botDesk.firstRun')
 })
 const previous = computed(() => {
   const list = props.runs.slice(1)
@@ -56,7 +46,7 @@ const previous = computed(() => {
   return list.filter(run => [
     run.progressSummary, run.error, run.gapToGoal, formatTime(run.startedAt), run.startedAt,
     run.resultText, ...(run.evidence ?? []), ...(run.outputFiles ?? []).map(file => file.path),
-    ...(run.toolRuns ?? []).flatMap(step => toolSearchFields(step, t))
+    ...(run.toolRuns ?? []).flatMap(step => [actionLabel(step.name), ...toolSearchFields(step, t)])
   ].some(value => value?.toLocaleLowerCase().includes(search)))
 })
 
@@ -87,15 +77,16 @@ function phase (run?: LongTermGoalRun) {
   if (run.status === 'reviewing' || reviewIds.value.has(run.id)) return t('chatUi.dailyReview')
   if (run.status === 'running') return t('chatUi.longTermGoalRunning')
   if (run.status === 'failed') return t('chatUi.executionFailed')
+  if (run.acceptanceChecks?.passed === false) return t('chatUi.botRun.checkIssue')
   return t('chatUi.botDesk.progress')
 }
 </script>
 
 <template>
   <section class="feed">
-    <div class="event primary" :class="running ? 'running' : stopped ? 'stopped' : current?.status">
+    <div class="event primary" :class="running ? 'running' : stopped ? 'stopped' : checkIssue ? 'check-issue' : current?.status">
       <div class="node">
-        <UiIcon :name="running ? 'refresh' : stopped ? 'pause' : current?.status === 'failed' ? 'alert' : current ? 'check' : 'clock'" />
+        <UiIcon :name="running ? 'refresh' : stopped ? 'pause' : current?.status === 'failed' || checkIssue ? 'alert' : current ? 'check' : 'clock'" />
       </div>
       <div class="event-content">
         <div class="line">
@@ -105,14 +96,14 @@ function phase (run?: LongTermGoalRun) {
         </div>
         <p class="summary" :class="{ error: current?.status === 'failed' && !running && !stopped }"><BotFileText :text="summary" :outputs="current?.outputFiles" /></p>
         <BotOutputFiles v-if="current && !running" :source="current" :run="current" />
-        <div v-if="current && (!running || live)" class="trace">
+        <div v-if="current && (!running || live)" :key="current.id" class="trace">
           <UiButton v-if="steps.length > 4" size="xs" type="button" variant="ghost" :aria-expanded="moreSteps" @click="moreSteps = !moreSteps">
             {{ moreSteps ? t('chatUi.botRail.less') : t('chatUi.botDesk.steps', { count: steps.length - 4 }) }}
           </UiButton>
           <BotToolRun v-for="step in visibleSteps" :key="step.id" :tool="step" :live="live" :outputs="current.outputFiles" />
         </div>
-        <p v-if="goal.gapSummary && goal.status !== 'completed' && goal.status !== 'archived'" class="gap">
-          <UiIcon name="flag" /><span>{{ goal.gapSummary }}</span>
+        <p v-if="overview?.gap && !running" class="gap">
+          <UiIcon name="flag" /><span>{{ overview.gap }}</span>
         </p>
         <p v-if="goal.stalledRuns && goal.status === 'active'" class="warning">{{ t('chatUi.bot.stalled', { count: goal.stalledRuns }) }}</p>
         <UiButton v-if="current && (live || !running)" variant="ghost" size="xs" class="report" @click="emit('report', current.id)">
@@ -130,17 +121,17 @@ function phase (run?: LongTermGoalRun) {
       </div>
       <p v-if="!previous.length" class="no-matches">{{ t('chatUi.bot.preferences.noMatches') }}</p>
       <div v-for="run in previous.slice(0, limit)" :key="run.id" class="event past" :class="botRunStopped(run) ? 'stopped' : run.status">
-        <div class="node"><UiIcon :name="botRunStopped(run) ? 'pause' : run.status === 'failed' ? 'x' : reviewIds.has(run.id) ? 'book' : 'check'" /></div>
+        <div class="node"><UiIcon :name="botRunStopped(run) ? 'pause' : run.status === 'failed' ? 'x' : run.acceptanceChecks?.passed === false ? 'alert' : reviewIds.has(run.id) ? 'book' : 'check'" /></div>
         <UiButton variant="ghost" size="row" class="open-event" type="button" @click="emit('report', run.id)">
           <span class="event-content">
             <span class="line">
               <time :datetime="run.startedAt">{{ formatTime(run.startedAt) }}</time>
-              <span v-if="reviewIds.has(run.id) || run.status === 'failed'">{{ phase(run) }}</span>
+              <span v-if="reviewIds.has(run.id) || run.status === 'failed' || run.acceptanceChecks?.passed === false">{{ phase(run) }}</span>
               <span>{{ duration(run) }}</span>
               <span v-if="run.outputFiles?.length">{{ t('chatUi.botHistory.fileCount', { count: run.outputFiles.length }) }}</span>
               <span v-if="run.toolRuns?.length">{{ t('chatUi.botDesk.tools', { count: run.toolRuns.length }) }}</span>
             </span>
-            <span class="snippet">{{ botRunSummary(run) || phase(run) }}</span>
+            <span class="snippet">{{ botRunOverview(run, t).summary }}</span>
           </span>
           <UiIcon name="chevron-right" />
         </UiButton>
@@ -158,6 +149,7 @@ function phase (run?: LongTermGoalRun) {
 .event:not(:last-child)::before { content: ''; position: absolute; left: 11px; width: 1px; top: 31px; bottom: 6px; background: var(--app-border); }
 .node { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; font-size: 15px; color: var(--app-text-muted); background: var(--app-panel-muted); }
 .primary.completed .node { color: var(--app-success); background: var(--app-success-soft); }
+.check-issue .node { color: var(--app-warning-strong); }
 .failed .node, .error { color: var(--app-danger); }
 .running .node { color: var(--app-accent-strong); background: var(--app-accent-soft); }
 .line { display: flex; align-items: center; flex-wrap: wrap; gap: 0 10px; color: var(--app-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }

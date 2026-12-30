@@ -40,6 +40,31 @@ fn tokenizer() -> Option<&'static CoreBPE> {
     }
 }
 
+// A single BPE piece (e.g. a long CJK string or a block of padding) can
+// take quadratic time to merge. Split only very long uninterrupted runs
+// for estimation. Keep all bytes, and never change the provider payload.
+fn raw_text_tokens(tokenizer: &CoreBPE, text: &str) -> usize {
+    const MAX_RUN_BYTES: usize = 768;
+    if text.len() <= MAX_RUN_BYTES {
+        return tokenizer.encode_ordinary(text).len();
+    }
+    let mut count = 0;
+    let mut start = 0;
+    let mut run = 0;
+    let mut whitespace = false;
+    for (i, ch) in text.char_indices() {
+        if whitespace != ch.is_whitespace() {
+            whitespace = ch.is_whitespace();
+            run = i;
+        } else if i - run >= MAX_RUN_BYTES {
+            count += tokenizer.encode_ordinary(&text[start..i]).len();
+            start = i;
+            run = i;
+        }
+    }
+    count + tokenizer.encode_ordinary(&text[start..]).len()
+}
+
 // Raw counts are memoized only within one estimator/run and its background
 // compaction clone. Full text equality ensures a hash collision cannot change
 // a count. Calibration remains per estimator and no content is persisted.
@@ -67,7 +92,7 @@ impl RawCountCache {
     }
 }
 
-/// Exact token estimator with bounded, run-local raw-count memoization.
+/// Token estimator with bounded, run-local raw-count memoization.
 /// Background clones share only raw counts, not calibration state.
 #[derive(Clone)]
 pub struct TokenEstimator {
@@ -116,7 +141,7 @@ impl TokenEstimator {
                 return self.apply_calibration(raw);
             }
         }
-        let raw = tokenizer.encode_ordinary(text).len();
+        let raw = raw_text_tokens(tokenizer, text);
         if cacheable {
             // A poisoned or concurrently cleared cache only loses an optimization.
             if let Ok(mut cache) = self.raw_counts.lock() {
@@ -285,8 +310,8 @@ impl TokenEstimator {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenBudget {
     pub context_window_tokens: usize,
-    /// Output reservation, clamped to the context window for pathological
-    /// configurations. For normal inputs this equals the requested max output.
+    /// Output space set aside for compaction decisions. Unused input space
+    /// can also be spent on generation once the full request is assembled.
     pub actual_max_output_tokens: usize,
     pub safety_margin_tokens: usize,
     pub available_input_tokens: usize,
@@ -300,7 +325,7 @@ impl TokenBudget {
     pub const DEFAULT_CONTEXT_WINDOW_TOKENS: usize = 32_000;
     pub const DEFAULT_MAX_OUTPUT_TOKENS: usize = 8_192;
 
-    /// Allocate the context window using the request's real output maximum and
+    /// Allocate the context window using the planning reserve and
     /// a modest proportional safety margin, capped so tiny windows remain
     /// usable.
     pub fn new(context_window_tokens: usize, actual_max_output_tokens: usize) -> Self {
@@ -330,7 +355,7 @@ impl TokenBudget {
         }
     }
 
-    /// The 32k fallback budget with WorldBase's normal 8,192-token output cap.
+    /// The 32k fallback budget with the normal compaction reserve.
     pub fn fallback_32k() -> Self {
         Self::new(
             Self::DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -351,6 +376,16 @@ impl TokenBudget {
     pub fn remaining_input_tokens(&self, estimated_input_tokens: usize) -> usize {
         self.available_input_tokens
             .saturating_sub(estimated_input_tokens)
+    }
+
+    /// Capacity for this turn, used by protocols that require a positive
+    /// generation limit. Subtract the final input estimate once, without
+    /// charging the compaction reserve a second time.
+    pub fn request_output_tokens(&self, estimated_input: usize, declared: Option<u32>) -> u32 {
+        let free = self.context_window_tokens.saturating_sub(estimated_input);
+        let margin = self.safety_margin_tokens.min(free / 2);
+        let ceiling = declared.filter(|n| *n > 0).unwrap_or(u32::MAX);
+        (free - margin).clamp(1, ceiling as usize) as u32
     }
 }
 
@@ -718,6 +753,19 @@ mod tests {
         estimator.calibrate_from_actual(100, 20);
         assert!(estimator.calibration() < after_outlier);
         assert!(estimator.calibration() >= CALIBRATION_MIN);
+    }
+
+    #[test]
+    fn long_unbroken_tool_arguments_are_counted_through_the_last_utf8_character() {
+        let Some(tok) = tokenizer() else { return };
+        let estimator = TokenEstimator::new();
+        let text = "验证".repeat(24_000);
+        let unit = tok.encode_ordinary(&"验证".repeat(128)).len();
+        let tail = tok.encode_ordinary(&"验证".repeat(64)).len();
+        assert_eq!(estimator.estimate_text(&text), unit * 187 + tail);
+        let mixed = format!("{}{}", "🗂中".repeat(600), " ".repeat(8192));
+        assert!(estimator.estimate_text(&mixed) > 600);
+        assert!(estimator.estimate_text(&format!("{mixed} end")) > estimator.estimate_text(&mixed));
     }
 
     #[test]

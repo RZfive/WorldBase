@@ -14,7 +14,8 @@ import UiInput from '../../ui/input/Input.vue'
 import { toolProgress, toolSearchFields } from '../tool-presentation'
 import { botHistory, type BotHistoryEntry } from '../panel/bot-history'
 import { useBotApplicationDisplay } from '../panel/bot-application-display'
-import { botRunStopped, botRunSummary } from '../panel/bot-report'
+import { botRunStopped } from '../panel/bot-report'
+import { botRunOverview } from '../panel/bot-progress-display'
 import BotFileText from './BotFileText.vue'
 import BotToolRun from './BotToolRun.vue'
 import BotOutputFiles from './BotOutputFiles.vue'
@@ -112,7 +113,7 @@ function excerpt (entry: BotHistoryEntry) {
   const first = entry.turns[0]
   const summary = (scope.value === 'decisions' && decision ? decision.detail || decision.title : '') ||
     (first && turnText(first)) || (first?.images?.length ? t('chatUi.botHistory.attachment') : '') ||
-    botRunSummary(run) || run?.resultText || decision?.detail || decision?.title || label(entry)
+    (run && botRunOverview(run, t).summary) || run?.resultText || decision?.detail || decision?.title || label(entry)
   const query = needle.value
   if (!query) return { before: summary.slice(0, 180), match: '', after: '' }
   const tools = run?.toolRuns || entry.turns.flatMap(turn => turn.toolRuns || [])

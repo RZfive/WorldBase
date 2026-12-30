@@ -19,6 +19,7 @@ import PopoverTrigger from '../../ui/popover/PopoverTrigger.vue'
 import { Check, Eye, EyeOff, Settings } from '@lucide/vue'
 import SidebarQuickSwitch from './SidebarQuickSwitch.vue'
 import SidebarNotifications from './SidebarNotifications.vue'
+import type { SidebarNotification } from './sidebar-notifications'
 import SidebarShortcutRow from './SidebarShortcutRow.vue'
 import SidebarGroups from './SidebarGroups.vue'
 import { useSidebarAccountGroups, type SidebarGroupAction } from './sidebar-groups'
@@ -67,8 +68,9 @@ const emit = defineEmits<{
   (e: 'openAgent', agentId: string): void
   (e: 'newAgent'): void
   (e: 'manageAgents'): void
-  (e: 'openGroup', groupId: string, revealMembers?: boolean): void
+  (e: 'openGroup', groupId: string): void
   (e: 'groupAction', action: SidebarGroupAction, groupId?: string, itemId?: string): void
+  (e: 'openNotification', target: SidebarNotification['target']): void
   (e: 'openNotificationSettings'): void
   (e: 'openOnlineGroups'): void
   (e: 'openLongTermGoal', goalId: string): void
@@ -821,9 +823,8 @@ function cancelRenameConversation () {
           </PopoverContent>
         </Popover>
         <SidebarNotifications v-if="!collapsed" ref="bell" v-bind="sources" :selected-activity="selectedActivity"
-          @select-conversation="emit('selectConversation', $event)" @open-agent="emit('openAgent', $event)"
-          @open-group="(id, members) => emit('openGroup', id, members)" @open-long-term-goal="emit('openLongTermGoal', $event)"
-          @open-settings="emit('openNotificationSettings')" @group-action="groupAction" @filter="applyActivity" />
+          @open-notification="emit('openNotification', $event)"
+          @open-settings="emit('openNotificationSettings')" @filter="applyActivity" />
         <UiButton variant="default" size="sm"
           class="conv-new-btn"
           type="button"
@@ -1479,7 +1480,6 @@ function cancelRenameConversation () {
 @reference '../../../../tailwind.css';
 
 .conv-sidebar {
-  --sidebar-primary:#414aeb;
   --sidebar-highlight:var(--ui-accent-ink);
   --conv-folder-surface: color-mix(in srgb, var(--ui-field) 72%, transparent);
   --conv-folder-hover: var(--ui-field-hover);
@@ -1494,8 +1494,6 @@ function cancelRenameConversation () {
   flex-direction: column;
   flex-shrink: 0;
 }
-
-:global([data-theme="light"] .conv-sidebar) { --sidebar-highlight:#3845d9; }
 
 .conv-toolbar {
   display:flex;
@@ -1535,13 +1533,10 @@ function cancelRenameConversation () {
   gap:4px;
   border:0;
   border-radius:9px;
-  background:var(--sidebar-primary);
-  color:white;
   font-size:13px;
   font-weight:600;
   box-shadow:none;
 }
-.conv-new-btn[data-slot="button"]:hover { background:color-mix(in srgb,var(--sidebar-primary) 90%,black); }
 .conv-view-tabs {
   display:flex;
   margin-top:-5px;
@@ -1554,12 +1549,11 @@ function cancelRenameConversation () {
   flex:1;
   padding:7px 0 10px;
   color:var(--ui-muted);
-  font-size:13px;
-  font-weight:550;
+  @apply text-ui-body font-medium;
   cursor:pointer;
 }
 .conv-view-tabs button[data-slot="button"]:hover { color:var(--ui-ink); }
-.conv-view-tabs button[data-slot="button"][aria-selected="true"] { background:transparent; color:var(--sidebar-highlight); font-weight:650; }
+.conv-view-tabs button[data-slot="button"][aria-selected="true"] { color:var(--sidebar-highlight); }
 .conv-view-tabs button[aria-selected="true"]::after {
   content:""; position:absolute; bottom:-1px; left:50%; transform:translateX(-50%);
   width:31px; height:3px; border-radius:3px; background:currentColor;
@@ -1606,7 +1600,7 @@ function cancelRenameConversation () {
 }
 
 .conv-search-shell:focus-within {
-  outline: 1px solid color-mix(in srgb, var(--app-accent) 54%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--ui-focus) 54%, transparent);
   outline-offset: -1px;
 }
 
@@ -1654,7 +1648,7 @@ function cancelRenameConversation () {
 
 .conv-list :deep(.conv-item[data-search-current]) {
   background: color-mix(in srgb, var(--app-accent-soft) 68%, var(--app-panel));
-  outline: 1px solid color-mix(in srgb, var(--app-accent) 66%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--ui-focus) 66%, transparent);
   outline-offset: -1px;
 }
 
@@ -1930,7 +1924,7 @@ function cancelRenameConversation () {
 }
 
 .conv-group-head:focus-visible {
-  outline: 1px solid color-mix(in srgb, var(--app-accent) 45%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--ui-focus) 45%, transparent);
 }
 
 .conv-group-caret {

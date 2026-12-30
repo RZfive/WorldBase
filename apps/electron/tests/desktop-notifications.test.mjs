@@ -224,7 +224,7 @@ function fixture (t, settingsStore) {
     chatHistory: { save: async () => {} },
     settingsStore: settingsStore ?? {
       read: () => ({}), write () {}, getAIExecutionPreferences: () => ({ notifyOnTaskComplete: true }),
-      getThemePreference: () => 'dark', getOnlineGroupMessageReminders: id => id !== 'muted'
+      getThemePreference: () => 'dark', getThemePalette: () => 'classic', getOnlineGroupMessageReminders: id => id !== 'muted'
     },
     longTermGoalService: { getGoal: id => ({ title: id }) },
     scheduledTaskService: { listReports: () => [], getReport: id => ({ id }) }
@@ -263,6 +263,19 @@ function fixture (t, settingsStore) {
   return { service, main, panel, notifications, calls, ipcMain, delivered, state, publish }
 }
 
+test('main and quick panel snapshots share palette changes independently of light and dark', t => {
+  const store = new SettingsStore(temporary(t))
+  store.saveThemePreference('light')
+  const { service, state, panel, calls } = fixture(t, store)
+  assert.equal(state().themePalette, 'porcelain')
+  store.saveThemePalette('tea')
+  service.refresh()
+  const quickPanel = calls.get('desktop:state')(panel.event)
+  assert.equal(quickPanel.theme, 'light')
+  assert.equal(quickPanel.themePalette, 'tea')
+  assert.equal(state().themePalette, 'tea')
+})
+
 test('agent updates pause and resume desktop alerts without re-registering a rejected shortcut', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 })
   const store = new SettingsStore(temporary(t))
@@ -292,6 +305,7 @@ test('only the right window and frame can publish, open a destination, or set pr
   for (const event of [forged, panel.event]) ipcMain.emit('desktop:publish', event, [row])
   assert.equal(state().badgeCount, 0)
   ipcMain.emit('desktop:open', panel.event, row.target)
+  ipcMain.emit('desktop:open', panel.event, { kind: 'bot-create', id: 'one', objective: 'forged proposal' })
   assert.equal(delivered.some(([key]) => key === 'desktop:open'), false)
   service.dispose()
   assert.equal(calls.size, 0)

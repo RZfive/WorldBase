@@ -510,7 +510,7 @@ test('Bot rail loads recent handoffs for the goal and summarizes new capabilitie
   assert.ok(extensionGroup)
   assert.match(extensionGroup.value, /本地 Agent 可写/)
   assert.match(extensionGroup.value, /额外文件夹 × 1/)
-  assert.match(extensionGroup.value, /验收检查 × 1/)
+  assert.doesNotMatch(extensionGroup.value, /验收检查|自动检查/, 'checks belong with the result, not the tool list')
 
   changed([handoff('r8', 'a', 'b', '2026-12-19T09:00:00Z')])
   assert.deepEqual(state.visibleHandoffs.map(item => item.id), ['r8'])

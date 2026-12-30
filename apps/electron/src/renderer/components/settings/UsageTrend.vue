@@ -77,7 +77,7 @@ function move (index: number) {
         <span>{{ view === 'cacheHitRate' ? tick * 25 + '%' : compactTokens(ceiling * tick / 4) }}</span>
       </div>
       <div ref="plot" class="plot" @pointerleave="active = undefined" @keydown.esc="active = undefined">
-        <UiButton v-for="(point, i) in points" :key="point.key" variant="custom" class="bucket"
+        <UiButton v-for="(point, i) in points" :key="point.key" type="button" variant="ghost" size="inline" class="bucket block"
           :class="{ active: active === i, clickable: !hourly && point.callCount }"
           :tabindex="i === focus ? 0 : -1" :aria-label="describe(point)"
           :aria-disabled="hourly || !point.callCount" :data-bucket="point.key"

@@ -1162,7 +1162,7 @@ onBeforeUnmount(() => {
   @apply text-(--app-text-faint) text-ui-caption whitespace-nowrap;
 }
 .online-group-stats span.admin {
-  background: color-mix(in srgb, #58a6ff 16%, var(--app-panel));
+  background: color-mix(in srgb, var(--ui-primary) 16%, var(--app-panel));
   @apply text-(--app-accent-strong);
 }
 .online-checkbox {
@@ -1473,12 +1473,12 @@ onBeforeUnmount(() => {
   margin-left: auto;
   border: 1px solid var(--app-border-strong);
   @apply rounded-[var(--ui-radius-sm)];
-  color: var(--app-accent-contrast, #fff);
+  color: var(--app-on-accent);
   @apply text-ui-caption;
 }
 .online-peer-card.selected .online-peer-check {
-  border-color: var(--app-accent-strong);
-  @apply [background:var(--app-accent-strong)];
+  border-color: var(--ui-primary);
+  background: var(--ui-primary);
 }
 .online-peer-groups {
   display: flex;

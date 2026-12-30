@@ -265,7 +265,6 @@ watch(() => props.task?.id, () => {
 .detail-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
 .detail-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.detail-actions .detail-send { background: var(--ui-primary); color: var(--app-on-accent); }
 .detail-thumb.active { box-shadow: 0 0 0 2px var(--ui-accent-ink); }
 .detail-preview-wrap { border-radius: 12px; background: var(--ui-canvas); }
 

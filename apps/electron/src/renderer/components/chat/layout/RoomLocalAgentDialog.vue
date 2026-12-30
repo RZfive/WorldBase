@@ -311,5 +311,5 @@ onBeforeUnmount(() => {
 .room-agent-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--app-border); }
 .room-agent-actions button { @apply cursor-pointer; }
 .room-agent-dialog button:disabled { opacity: 0.55; @apply cursor-not-allowed; }
-.room-agent-dialog :focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.room-agent-dialog :focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
 </style>

@@ -15,7 +15,9 @@ defineProps<{ humans: number; agents: number }>()
 </template>
 
 <style scoped>
-.participant-counts { display:inline-flex; align-items:center; gap:12px; white-space:nowrap; font-variant-numeric:tabular-nums; }
-.participant-counts > span { display:inline-flex; align-items:center; gap:5px; }
-.participant-counts svg { flex-shrink:0; }
+@reference '../../../../tailwind.css';
+
+.participant-counts { @apply inline-flex items-center whitespace-nowrap tabular-nums; gap:12px; }
+.participant-counts > span { @apply inline-flex items-center; gap:5px; }
+.participant-counts svg { @apply shrink-0; }
 </style>

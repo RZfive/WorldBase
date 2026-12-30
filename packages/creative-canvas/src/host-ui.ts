@@ -9,6 +9,7 @@ import type { ImageLibraryData, ImageLibraryFolderCard, ImageLibraryPage, ImageL
 import type { StudioImageQueue } from './studio-image-queue.ts'
 
 export { createStudioImageQueue, type StudioImageQueue } from './studio-image-queue.ts'
+export { deliverCanvas, readCanvas } from './desktop-canvas.ts'
 export type { StudioLanguageModelOption, StudioModelOption } from './ui/image-studio-utils'
 export type { CanvasConversationTurn } from './document'
 

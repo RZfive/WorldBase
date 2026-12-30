@@ -903,7 +903,9 @@ export class ScheduledTaskService {
   private updateReport (reportId: string, updater: (report: ScheduledTaskRunReport) => void): ScheduledTaskRunReport {
     const nextReports = this.reports.map(report => {
       if (report.id !== reportId) return report
-      const nextReport = clone(report)
+      // Updates replace top-level fields. Keep existing progress entries
+      // immutable and clone at the public snapshot boundary only.
+      const nextReport = { ...report }
       updater(nextReport)
       nextReport.updatedAt = new Date().toISOString()
       return nextReport
@@ -940,7 +942,6 @@ export class ScheduledTaskService {
     }))
     this.emitReportsChanged()
 
-    const progress: ScheduledTaskProgressEntry[] = []
     const activeToolNames: string[] = []
     const appendProgress = (
       stage: string,
@@ -960,9 +961,8 @@ export class ScheduledTaskService {
         toolFailed: toolFailed || undefined,
         tool
       }
-      progress.push(entry)
       this.updateReport(reportId, (report) => {
-        report.progress = [...progress]
+        report.progress = [...report.progress, entry]
       })
     }
 
@@ -1008,6 +1008,7 @@ export class ScheduledTaskService {
 
     let resultText = ''
     let thinkingText = ''
+    let confirmedThinkingLength = 0
     let lastThinkingUpdate: number | undefined
     const finish = (status: 'completed' | 'failed', error?: string, missedFixedSlot = false) => {
       const finishedAt = new Date().toISOString()
@@ -1112,9 +1113,16 @@ export class ScheduledTaskService {
         abortSignal: executionSignal,
         autoApprovePermissions: !isBot && task.toolPolicy === 'autoApprove'
       })
-      for await (const event of run ? run.stream(events) : events) {
+      for await (const event of run ? run.stream(events, authMode) : events) {
         signal.throwIfAborted()
         if (event.type === 'error') throw new Error(event.error || t('mainDialog.scheduledTaskFailedSummary'))
+        if (isBot && event.type === 'reset') {
+          // A discarded model response never reached a tool boundary. Keep
+          // earlier progress without carrying that draft into the report.
+          thinkingText = thinkingText.slice(0, confirmedThinkingLength)
+          this.updateReport(reportId, report => { report.thinkingText = thinkingText || undefined })
+          continue
+        }
         if (event.type === 'thinking' && event.content) {
           thinkingText += event.content
           // A report update serializes the entire history and notifies the
@@ -1133,6 +1141,7 @@ export class ScheduledTaskService {
           appendProgress(t('mainDialog.scheduledTaskToolStartStage'), event.name, 'tool_start', event.name, false, taskToolDetails(event))
         }
         if (event.type === 'tool_end' && event.name) {
+          confirmedThinkingLength = thinkingText.length
           const activeIndex = activeToolNames.lastIndexOf(event.name)
           if (activeIndex >= 0) {
             activeToolNames.splice(activeIndex, 1)

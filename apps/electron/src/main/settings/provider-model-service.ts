@@ -1,3 +1,4 @@
+import { isCatalogTokenCount } from '../../shared/model-calibration.js'
 import { clampReasoningEffort } from '../../shared/reasoning-effort.js'
 import type { ModelPricing } from '../ai-harness/cost-tracker.js'
 
@@ -44,6 +45,8 @@ export interface ProviderModelMetadata {
   defaultReasoningEffort?: string
   /** Declared context window in tokens, when the catalog reports one. */
   contextWindow?: number
+  /** Per-response output capacity, independent of the context window. */
+  maxOutputTokens?: number
   /** Flat text rates normalized to USD per million tokens, if unambiguous. */
   pricing?: ModelPricing
 }
@@ -70,8 +73,9 @@ export function parseProviderModelMetadata (payload: unknown, baseUrl?: string):
     if (!model || conflicting.has(model)) continue
     const efforts = declaredEfforts(record)
     const contextWindow = declaredContextWindow(record)
+    const maxOutputTokens = declaredMaxOutputTokens(record)
     const pricing = declaredPricing(record, openRouter, payload as Fields)
-    if (efforts.length === 0 && contextWindow === undefined && !pricing) continue
+    if (efforts.length === 0 && contextWindow === undefined && maxOutputTokens === undefined && !pricing) continue
     const declaredDefault = record.default_reasoning_level ?? record.defaultReasoningLevel
       ?? (record.effort && typeof record.effort === 'object' ? (record.effort as Record<string, unknown>).default_level : undefined)
     const facts = {
@@ -80,6 +84,7 @@ export function parseProviderModelMetadata (payload: unknown, baseUrl?: string):
         ? { defaultReasoningEffort: declaredDefault.trim() }
         : {}),
       ...(contextWindow !== undefined ? { contextWindow } : {}),
+      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
       ...(pricing && { pricing })
     }
     // The same model ID can appear under several routes or tiers. Do not
@@ -119,6 +124,16 @@ function fields (value: unknown): Fields | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value as Fields
 }
 
+function tokenCount (raw: unknown, key: string): number | undefined {
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || raw.length > 64)) return
+  const match = /^(\d+(?:\.\d+)?)\s*(ki|mi|k|m)?(?:\s*tokens?)?$/i.exec(String(raw).trim())
+  if (!match) return
+  const unit = match[2]?.toLowerCase() || (/_k$/i.test(key) || key.endsWith('K') ? 'k' : '')
+  const scale = unit === 'k' ? 1000 : unit === 'm' ? 1_000_000 : unit === 'ki' ? 1024 : unit === 'mi' ? 1048576 : 1
+  const tokens = Number(match[1]) * scale
+  if (isCatalogTokenCount(tokens)) return tokens
+}
+
 function declaredContextWindow (record: Fields): number | undefined {
   const values = new Set<number>()
   for (const source of [record, fields(record.model_info), fields(record.limits), fields(record.metadata)]) {
@@ -126,13 +141,26 @@ function declaredContextWindow (record: Fields): number | undefined {
     for (const [key, raw] of Object.entries(source)) {
       // max_tokens often limits completion only. It is not a context window.
       if (!/^(?:max_?)?context_?(?:window|length|tokens)(?:_?(?:size|tokens|k))?$/i.test(key)) continue
-      if (typeof raw !== 'number' && (typeof raw !== 'string' || raw.length > 64)) continue
-      const match = /^(\d+(?:\.\d+)?)\s*(ki|mi|k|m)?(?:\s*tokens?)?$/i.exec(String(raw).trim())
-      if (!match) continue
-      const unit = match[2]?.toLowerCase() || (/_k$/i.test(key) || key.endsWith('K') ? 'k' : '')
-      const scale = unit === 'k' ? 1000 : unit === 'm' ? 1_000_000 : unit === 'ki' ? 1024 : unit === 'mi' ? 1048576 : 1
-      const tokens = Number(match[1]) * scale
-      if (Number.isSafeInteger(tokens) && tokens > 0 && tokens <= 0x7fffffff) values.add(tokens)
+      const tokens = tokenCount(raw, key)
+      if (tokens !== undefined) values.add(tokens)
+    }
+  }
+  return values.size === 1 ? [...values][0] : undefined
+}
+
+function declaredMaxOutputTokens (record: Fields): number | undefined {
+  const values = new Set<number>()
+  // Anthropic's model object pairs max_input_tokens with max_tokens. Other
+  // catalogs often use max_tokens for a context limit or a request default.
+  const anthropic = record.type === 'model' && isCatalogTokenCount(record.max_input_tokens)
+  for (const source of [record, fields(record.model_info), fields(record.limits), fields(record.metadata),
+    fields(record.top_provider), fields(record.topProvider)]) {
+    if (!source) continue
+    for (const [key, raw] of Object.entries(source)) {
+      if (!/^(?:max_?(?:output|completion)_?tokens|output_?token_?limit)$/i.test(key) &&
+          !(anthropic && source === record && key === 'max_tokens')) continue
+      const tokens = tokenCount(raw, key)
+      if (tokens !== undefined) values.add(tokens)
     }
   }
   return values.size === 1 ? [...values][0] : undefined

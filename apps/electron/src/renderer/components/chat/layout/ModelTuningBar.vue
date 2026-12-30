@@ -251,7 +251,7 @@ watch(() => props.persistent, () => { previewTemperature.value = null })
 .slider {
   --thumb: 16px;
   --position: calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--fraction));
-  --accent: color-mix(in srgb, var(--ui-primary) 50%, #529fff);
+  --accent: var(--ui-primary);
   display: grid;
   flex: 1 1 0;
   min-width: 0;

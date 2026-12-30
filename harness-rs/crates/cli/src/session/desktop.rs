@@ -6,12 +6,14 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
+use worldbase_memory::is_companion_conversation;
 use worldbase_protocol::types::ChatMessage;
 
 fn safe_id(id: &str) -> bool {
     (1..=256).contains(&id.len())
         && id != "catalog"
         && !id.starts_with("group-")
+        && !is_companion_conversation(id)
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))

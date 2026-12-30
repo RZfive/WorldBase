@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { Popover, PopoverAnchor, PopoverContent } from '../../ui/popover'
+import UiButton from '../../ui/button/Button.vue'
 import { useI18n } from 'vue-i18n'
 import type { OnlineMessageView } from '../types'
 const props = defineProps<{ message: OnlineMessageView }>()
@@ -52,15 +53,17 @@ const label = computed(() => {
   <div v-if="message.receipts.length || message.error" class="online-message-status" :data-open="open" @mouseenter="showReceipts" @mouseleave="hideReceipts" @focusin="showReceipts" @focusout="hideReceipts">
     <Popover v-model:open="open">
     <PopoverAnchor as-child>
-    <button type="button" class="receipt-trigger" :class="{ failed, pending, complete: allRead }" :title="label" :aria-label="label">
-      <svg class="receipt-ring" viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
-        <circle class="receipt-ring-track" cx="10" cy="10" r="7" stroke-width="1.6" />
-        <circle v-if="progress > 0" class="receipt-ring-progress" cx="10" cy="10" r="7" stroke-width="1.8"
-          pathLength="100" stroke-dasharray="100" :stroke-dashoffset="100 - progress" transform="rotate(-90 10 10)" />
-        <path v-if="failed" d="M10 6.5v4M10 13.1v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-        <path v-else-if="allRead" d="m6.7 10 2.1 2.1 4.5-4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-    </button>
+      <UiButton as-child variant="ghost" size="inline">
+        <button type="button" class="receipt-trigger" :class="{ failed, pending, complete: allRead }" :title="label" :aria-label="label">
+          <svg class="receipt-ring size-[18px]" viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+            <circle class="receipt-ring-track" cx="10" cy="10" r="7" stroke-width="1.6" />
+            <circle v-if="progress > 0" class="receipt-ring-progress" cx="10" cy="10" r="7" stroke-width="1.8"
+              pathLength="100" stroke-dasharray="100" :stroke-dashoffset="100 - progress" transform="rotate(-90 10 10)" />
+            <path v-if="failed" d="M10 6.5v4M10 13.1v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            <path v-else-if="allRead" d="m6.7 10 2.1 2.1 4.5-4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </UiButton>
     </PopoverAnchor>
     <PopoverContent class="receipt-list" side="top" align="end" :side-offset="4" :collision-padding="12" sticky="always" :aria-label="label" @mouseenter="showReceipts" @mouseleave="hideReceipts">
       <p v-if="message.error" role="alert">{{ message.error }}</p>
@@ -84,8 +87,8 @@ const label = computed(() => {
 .receipt-trigger { cursor:pointer; padding:3px; border:0; background:transparent; color:inherit; border-radius:50%; corner-shape:round; }
 .receipt-trigger:focus-visible { outline:2px solid var(--ui-focus); outline-offset:2px; }
 .receipt-ring-track { stroke:var(--ui-muted); opacity:.3; }
-.receipt-ring-progress { stroke:var(--ui-primary); stroke-linecap:round; transition:stroke-dashoffset 220ms ease; }
-.online-message-status .complete { color:var(--ui-primary); }
+.receipt-ring-progress { stroke:var(--ui-accent-ink); stroke-linecap:round; transition:stroke-dashoffset 220ms ease; }
+.online-message-status .complete { color:var(--ui-accent-ink); }
 .online-message-status .pending .receipt-ring-track { stroke-dasharray:3 2; opacity:.6; }
 .online-message-status .failed .receipt-ring-track { stroke:currentColor; opacity:.5; }
 @media (prefers-reduced-motion:reduce) { .receipt-ring-progress { transition:none; } }
@@ -95,5 +98,5 @@ const label = computed(() => {
 .receipt-row > span:last-child { flex-shrink:0; }
 .receipt-list p { margin:0 0 6px; overflow-wrap:anywhere; }
 .receipt-row { display:flex; gap:20px; justify-content:space-between; padding:4px 0; }
-.receipt-row .read { color:var(--ui-primary); }
+.receipt-row .read { color:var(--ui-accent-ink); }
 </style>

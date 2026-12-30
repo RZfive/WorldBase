@@ -232,6 +232,8 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', hidden)
 </template>
 
 <style scoped>
-.key-sync .secret { word-break:break-all; padding:12px; background:var(--ui-field); border-radius:var(--ui-radius-control); }
-.key-sync img { max-width:100%; height:auto; }
+@reference '../../../../tailwind.css';
+
+.key-sync .secret { @apply break-all bg-ui-field rounded-(--ui-radius-control); padding:12px; }
+.key-sync img { @apply max-w-full h-auto; }
 </style>

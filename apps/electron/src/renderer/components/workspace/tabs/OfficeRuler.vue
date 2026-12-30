@@ -84,11 +84,10 @@ const marks = computed(() => {
 .office-ruler {
   @apply sticky top-0 left-0 z-10 h-[22px] w-full shrink-0 overflow-hidden pointer-events-none select-none;
   @apply font-ui text-[10px] tabular-nums text-ui-muted;
-  --ruler-marker: #76aaff;
+  --ruler-marker: var(--ui-focus);
   background: var(--ui-content-surface);
   box-shadow: inset 0 -1px var(--app-border);
 }
-:root[data-theme='light'] .office-ruler { --ruler-marker: #377eed; }
 .office-ruler svg {
   @apply absolute top-0 block;
   background: color-mix(in srgb, var(--ui-muted) 13%, var(--ui-content-surface));

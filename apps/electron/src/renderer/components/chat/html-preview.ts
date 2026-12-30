@@ -29,9 +29,9 @@ const THEME_FALLBACKS: Record<HtmlPreviewTheme, Record<string, string>> = {
     '--wb-text-strong': '#0f1220',
     '--wb-muted': '#4f5c70',
     '--wb-border': 'rgba(29, 33, 51, 0.12)',
-    '--wb-accent': '#5262b3',
-    '--wb-accent-strong': '#3242c4',
-    '--wb-accent-soft': 'rgba(82, 98, 179, 0.12)',
+    '--wb-accent': '#3168cc',
+    '--wb-accent-strong': '#2658b1',
+    '--wb-accent-soft': 'rgba(49, 104, 204, 0.12)',
     '--wb-danger': '#c23a3a',
     '--wb-success': '#177e4e'
   },
@@ -42,9 +42,9 @@ const THEME_FALLBACKS: Record<HtmlPreviewTheme, Record<string, string>> = {
     '--wb-text-strong': '#f8fafc',
     '--wb-muted': '#a7b4c6',
     '--wb-border': 'rgba(148, 163, 184, 0.18)',
-    '--wb-accent': '#7d89ff',
-    '--wb-accent-strong': '#a1adeb',
-    '--wb-accent-soft': 'rgba(125, 137, 255, 0.16)',
+    '--wb-accent': '#396ecf',
+    '--wb-accent-strong': '#88b7ff',
+    '--wb-accent-soft': 'rgba(57, 110, 207, 0.12)',
     '--wb-danger': '#f87171',
     '--wb-success': '#22c55e'
   }

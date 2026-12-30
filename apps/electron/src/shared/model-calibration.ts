@@ -3,8 +3,14 @@ export interface ModelCalibration {
   manualContextWindow?: number
   contextWindow?: number
   contextSource?: 'catalog' | 'builtin' | 'rejection'
+  /** Per-response capacity declared by this provider's model catalog. */
+  maxOutputTokens?: number
   pricing?: { inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion?: number }
   pricingSource?: 'catalog' | 'builtin'
+}
+
+export function isCatalogTokenCount (value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 0x7fffffff
 }
 
 export function normalizeCalibrations (
@@ -16,6 +22,7 @@ export function normalizeCalibrations (
     if (!Object.hasOwn(windows, id) || Object.hasOwn(Object.prototype, id) || id === 'prototype' || !facts) continue
     const clean: ModelCalibration = {}
     const { manualContextWindow, contextSource, pricingSource, pricing } = facts
+    if (isCatalogTokenCount(facts.maxOutputTokens)) clean.maxOutputTokens = facts.maxOutputTokens
     if (typeof manualContextWindow === 'number' && manualContextWindow > 0 && manualContextWindow === windows[id]) {
       clean.manualContextWindow = manualContextWindow
     } else if (facts.contextWindow === windows[id] &&
@@ -31,7 +38,7 @@ export function normalizeCalibrations (
         ...(pricing.cacheReadPerMillion !== undefined ? { cacheReadPerMillion: pricing.cacheReadPerMillion } : {}) }
       clean.pricingSource = pricingSource
     }
-    if (clean.manualContextWindow || clean.contextSource || clean.pricingSource) result[id] = clean
+    if (clean.manualContextWindow || clean.contextSource || clean.maxOutputTokens || clean.pricingSource) result[id] = clean
   }
   return Object.keys(result).length ? result : undefined
 }

@@ -3,6 +3,7 @@ import type { SubagentTask } from '../../shared/subagents.js'
 import type { GeneratedMedia } from '../../shared/generated-media.js'
 import type { ConversationStorageDetails } from '../../shared/storage-management.js'
 import type { WebHistory } from './web-chat-history.js'
+import type { BriefHistory, BriefHistoryRequest } from './companion-brief-history.js'
 import { Worker } from 'node:worker_threads'
 import type { ConversationMetadataPatch } from '../../shared/conversation-metadata.js'
 import { t } from '../i18n/main-i18n.js'
@@ -257,6 +258,9 @@ export class ChatHistoryStore {
   list (): Promise<ConversationListEntry[]> { return this.call('list') }
   get (id: string): Promise<Conversation | null> { return this.call('get', id) }
   readWebChat (id: string): Promise<WebHistory | null> { return this.call('readWebChat', id) }
+  readCompanionBrief (request: BriefHistoryRequest, busyIds: string[]): Promise<BriefHistory> {
+    return this.call('readCompanionBrief', request, busyIds)
+  }
   storageDetails (id: string): Promise<ConversationStorageDetails | null> { return this.call('storageDetails', id) }
   save (conversation: Conversation): Promise<ConversationListEntry> { return this.call('save', conversation) }
   appendIfCurrent (id: string, updatedAt: string, count: number, lastId: string | undefined, messages: ChatMessage[], outcome?: ChatMessage['webReplyStatus'], selection?: { providerId: string, selectedModel: string }): Promise<ConversationListEntry | null> {

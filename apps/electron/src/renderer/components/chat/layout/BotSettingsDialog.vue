@@ -541,8 +541,8 @@ function finiteNumber (value: unknown): number | undefined {
 }
 
 function buildAcceptanceChecks (): BotAcceptanceCheck[] {
-  return draft.value.acceptanceChecks.map(check => {
-    const name = (check.description || '').trim() || check.id
+  return draft.value.acceptanceChecks.map((check, index) => {
+    const name = (check.description || '').trim() || t('chatUi.botRun.checkName', { n: index + 1 })
     const description = (check.description || '').trim() || undefined
     if (check.kind === 'file_exists') {
       const path = check.path.trim()

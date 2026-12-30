@@ -72,41 +72,30 @@ const steps = computed(() => failure.value ? history.value.slice(0, -1) : histor
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .tool-run-details {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  min-width: 0;
+  @apply grid min-w-0 grid-cols-1 gap-[9px] overflow-auto wrap-anywhere select-text;
   max-height: min(48vh, 360px);
-  overflow: auto;
   scrollbar-width: thin;
-  gap: 9px;
-  user-select: text;
   font-size: var(--text-ui-caption);
   color: var(--app-text-muted);
   line-height: 1.55;
-  overflow-wrap: anywhere;
 }
 .tool-facts {
-  display: grid;
+  @apply m-0 grid gap-x-[14px] gap-y-[4px];
   grid-template-columns: fit-content(30%) minmax(0, 1fr);
-  gap: 4px 14px;
-  margin: 0;
 }
-.tool-facts dd { margin: 0; color: var(--app-text-strong); }
-.tool-history { list-style: none; padding: 0; margin: 0; }
-.tool-step { position: relative; padding-left: 14px; color: var(--app-text-soft); }
-.tool-step + .tool-step { margin-top: 6px; }
+.tool-facts dd { @apply m-0; color: var(--app-text-strong); }
+.tool-history { @apply m-0 list-none p-0; }
+.tool-step { @apply relative pl-[14px]; color: var(--app-text-soft); }
+.tool-step + .tool-step { @apply mt-[6px]; }
 .tool-step::before {
+  @apply absolute top-[0.55em] left-px size-[5px] rounded-full;
   content: '';
-  position: absolute;
-  top: .55em;
-  left: 1px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
   background: var(--app-border-strong);
 }
-.tool-output { color: var(--app-text-muted); white-space: pre-wrap; }
+.tool-output { @apply whitespace-pre-wrap; color: var(--app-text-muted); }
 .tool-failure { color: var(--app-danger); }
 .tool-failure .tool-output { color: var(--app-text-strong); }
 </style>

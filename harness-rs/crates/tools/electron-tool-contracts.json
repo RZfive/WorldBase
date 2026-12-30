@@ -44,7 +44,7 @@
     },
     {
       "name": "fill_current_page_form",
-      "description": "Batch-fill form fields on the active in-app browser/project page. Provide an array of field entries with selectors or refs from read_current_page and the text to enter. This is the built-in replacement for chrome/playwright browser MCP form helpers and a convenience wrapper around interact_current_page action=batch_input.",
+      "description": "Batch-fill form fields on the active in-app browser/project page. Provide an array of field entries with one exact accessible name (optional role), selector or ref per field and the text to enter. This is the built-in replacement for chrome/playwright browser MCP form helpers and a convenience wrapper around interact_current_page action=batch_input.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -54,17 +54,25 @@
           },
           "fields": {
             "type": "array",
-            "description": "Array of {selector|ref, text, append?} objects.",
+            "description": "Array of {selector|ref|name, role?, text, append?} objects.",
             "items": {
               "type": "object",
               "properties": {
                 "selector": {
                   "type": "string",
-                  "description": "CSS selector of the input, textarea, or select element."
+                  "description": "CSS selector of the target element. Selectors come from read_current_page or action \"find\"."
                 },
                 "ref": {
                   "type": "string",
-                  "description": "Stable ref from read_current_page."
+                  "description": "Stable element ref from read_current_page/find (e1, e2, ...). Prefer it over fragile CSS selectors."
+                },
+                "role": {
+                  "type": "string",
+                  "description": "Optional accessible role to narrow a name (button, link, textbox, checkbox, ...). Also a filter for find."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Exact accessible name of one visible control for click/input/select/hover/focus/press_key or a form field. For find only, a substring filter."
                 },
                 "text": {
                   "type": "string",
@@ -88,7 +96,7 @@
     },
     {
       "name": "interact_current_page",
-      "description": "Operate the active in-app browser/project page. Actions: click, input, select, batch_input, extract, evaluate, hover, focus, press_key (real keyboard), scroll, wait, wait_for, find (semantic element lookup), navigate, reload, back, forward, resize (viewport), emulate (print/screen media, prefers-color-scheme, prefers-reduced-motion, user agent, mobile viewport/device scale), batch (multiple actions in one round trip). For wait_for, selector/ref/text are evaluated in the current document, while state/url wait across navigations; text accepts a string or an array of strings and matches when ANY value is present. Set include_snapshot=false to skip the post-action interactive page snapshot and save tokens. Use timeout or timeout_ms to bound wait/wait_for/navigate/reload/back/forward/evaluate. Action \"emulate\" is the built-in replacement for chrome-devtools-mcp \"emulate\". These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport resizing/emulation, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). Use selectors or stable refs from read_current_page.",
+      "description": "Operate the active in-app browser/project page. Actions: click, input, select, batch_input, extract, evaluate, hover, focus, press_key (real keyboard), scroll, wait, wait_for, find (semantic element lookup), navigate, reload, back, forward, resize (viewport), emulate (print/screen media, prefers-color-scheme, prefers-reduced-motion, user agent, mobile viewport/device scale), batch (multiple actions in one round trip). For wait_for, selector/ref/text are evaluated in the current document, while state/url wait across navigations; text accepts a string or an array of strings and matches when ANY value is present. Set include_snapshot=false to skip the post-action interactive page snapshot and save tokens. Use timeout or timeout_ms to bound wait/wait_for/navigate/reload/back/forward/evaluate. Action \"emulate\" is the built-in replacement for chrome-devtools-mcp \"emulate\". These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport resizing/emulation, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). Use a stable ref, a unique CSS selector or an exact accessible name with optional role. Group dependent steps in a single batch and end with wait_for to verify the result. Never replay completed steps.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -133,6 +141,14 @@
           "ref": {
             "type": "string",
             "description": "Stable element ref from read_current_page/find (e1, e2, ...). Prefer it over fragile CSS selectors."
+          },
+          "role": {
+            "type": "string",
+            "description": "Optional accessible role to narrow a name (button, link, textbox, checkbox, ...). Also a filter for find."
+          },
+          "name": {
+            "type": "string",
+            "description": "Exact accessible name of one visible control for click/input/select/hover/focus/press_key or a form field. For find only, a substring filter."
           },
           "text": {
             "oneOf": [
@@ -182,15 +198,25 @@
           },
           "fields": {
             "type": "array",
-            "description": "Required for batch_input. Array of {selector|ref, text, append?} objects.",
+            "description": "Required for batch_input. Array of {selector|ref|name, role?, text, append?} objects.",
             "items": {
               "type": "object",
               "properties": {
                 "selector": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "CSS selector of the target element. Selectors come from read_current_page or action \"find\"."
                 },
                 "ref": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Stable element ref from read_current_page/find (e1, e2, ...). Prefer it over fragile CSS selectors."
+                },
+                "role": {
+                  "type": "string",
+                  "description": "Optional accessible role to narrow a name (button, link, textbox, checkbox, ...). Also a filter for find."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Exact accessible name of one visible control for click/input/select/hover/focus/press_key or a form field. For find only, a substring filter."
                 },
                 "text": {
                   "type": "string"
@@ -225,21 +251,10 @@
             "items": {
               "type": "string",
               "enum": [
-                "Alt",
-                "Control",
-                "Meta",
                 "Shift"
               ]
             },
-            "description": "Optional key modifiers for press_key."
-          },
-          "role": {
-            "type": "string",
-            "description": "For find: accessible role filter (button, link, textbox, checkbox, ...)."
-          },
-          "name": {
-            "type": "string",
-            "description": "For find: accessible-name substring filter."
+            "description": "Only Shift is allowed. No keyboard shortcuts."
           },
           "url": {
             "type": "string",
@@ -312,7 +327,7 @@
           },
           "actions": {
             "type": "array",
-            "description": "Required for batch. Array of action objects, each with an \"action\" field and its own parameters.",
+            "description": "Ordered steps on one tab. Complete call example: {\"action\":\"batch\",\"actions\":[{\"action\":\"input\",\"name\":\"Search\",\"text\":\"item\"},{\"action\":\"click\",\"role\":\"button\",\"name\":\"Go\"},{\"action\":\"wait_for\",\"text\":\"Results\"}]}. Stops on failure.",
             "items": {
               "type": "object"
             }

@@ -287,7 +287,6 @@ watch(() => props.root, (root, _, cleanup) => {
 .actions span, small { color: var(--app-text-muted); font-size: 11px; }
 .ai, .actions :deep(button[aria-pressed=true]) { color: var(--office-ink); font-weight: 600; gap: 5px; }
 .actions :deep(button[aria-pressed=true]) { background: var(--office-tint); }
-.actions .use { color: white; background: var(--office-accent); }
 blockquote, .suggestion { overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 13px; line-height: 1.65; user-select: text; }
 blockquote { margin: 8px 0; max-height: 66px; padding-inline-start: 10px; border-left: 2px solid var(--office-ink); color: var(--app-text-muted); }
 .options { margin: 8px 0; }

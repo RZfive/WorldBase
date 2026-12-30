@@ -449,6 +449,27 @@ test('incremental catalog sync mirrors only the saved conversation', async () =>
   await assert.rejects(syncConversationCatalogEntry({ id: '  ', title: '', messages: [] }, client), /id is required/)
 })
 
+test('private companion transcripts stay out of incremental mirrors and are unlisted on full catalog sync', async () => {
+  const seen = []
+  const synced = []
+  const keep = []
+  const privateChat = { id: 'wb-companion-owner', title: 'Private', messages: [{ role: 'user', content: 'private' }] }
+  const regular = { id: 'direct', title: 'Public', messages: [] }
+  const client = {
+    async syncCatalogConversation (payload) { synced.push(payload.id) },
+    async pruneConversationCatalog (ids) { keep.push(...ids) }
+  }
+  await syncConversationCatalogEntry(privateChat, client)
+  const result = await syncConversationCatalogToRust({
+    list: async () => [privateChat, { id: 'WB-COMPANION-OTHER' }, regular, { id: 'mismatch' }],
+    async get (id) { seen.push(id); return id === 'direct' ? regular : privateChat }
+  }, client)
+  assert.deepEqual(seen, ['direct', 'mismatch'])
+  assert.deepEqual(synced, ['direct'])
+  assert.deepEqual(keep, ['direct'])
+  assert.deepEqual(result, { total: 4, synced: 1, skipped: 3, failed: 0, pruned: true })
+})
+
 test('Electron catalog sync mirrors listed conversations and prunes missing ones', async () => {
   const conversations = new Map([
     ['conv-a', {

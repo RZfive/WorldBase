@@ -26,6 +26,7 @@ import type {
 } from '../src/shared/online-group-types.js'
 import type { LocalAgentProfile, LocalAgentSessionSummary, LocalCliModelCatalog, LocalCliRunOptions, RoomLocalWorker, RoomLocalWorkerOptions, RoomLocalWorkspace } from '../src/shared/local-agent-types.js'
 import type { AppAboutInfo, AppUpdateChannel, AppUpdateConfig, AppUpdateState, AppUpdateWebsiteKind } from '../src/shared/app-update-types.js'
+import type { ThemePalette } from '../src/shared/theme-palette.js'
 import type { ActivePageAutomationContext, BrowserAutomationNetworkEntry, BrowserPageContextMenuPayload, BrowserPageKeyDispatchRequest, BrowserPageKeyDispatchResult, BrowserPageScreenshotRequest, BrowserPageScreenshotResult, PageAutomationRequestEnvelope, PageAutomationResponseEnvelope } from '../src/shared/page-automation-types.js'
 import type { WorkspaceTabControlRequestEnvelope, WorkspaceTabControlResponseEnvelope } from '../src/shared/workspace-control-types.js'
 import type {
@@ -43,6 +44,7 @@ import type { ImageLibraryItem, ImageLibraryPage, ImageLibraryQuery, ImageLibrar
 import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from '../src/shared/creative-canvas-video.js'
 import { CANVAS_TEXT_CHANNEL } from '@worldbase/creative-canvas/contracts/creative-canvas-text'
 import { CANVAS_AGENT_CHANNELS } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
+import { CANVAS_DELIVERY, type CanvasDeliveryHandler, type CanvasOperation } from '@worldbase/creative-canvas/contracts/canvas-delivery'
 import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAgentToolResult } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import { CREATIVE_CANVAS_AUDIO_CHANNELS } from '../src/shared/creative-canvas-audio.js'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioJob, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../src/shared/creative-canvas-audio.js'
@@ -704,6 +706,7 @@ interface PluginTestInput {
  * Must stay in sync with the ElectronAPI declaration in src/env.d.ts.
  */
 export interface ElectronAPI {
+  readonly hasNativeWindowMaterial: boolean
   desktopNotifications: import('../src/shared/desktop-notifications.js').DesktopNotificationsAPI
   // AI
   chat: (messages: ChatMessage[], providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => Promise<ChatMessage>
@@ -740,6 +743,8 @@ export interface ElectronAPI {
 
   // Conversations
   listConversations: () => Promise<ConversationSummary[]>
+  listConversationTasks: () => Promise<import('../src/shared/conversation-task.js').ConversationTaskSummary[]>
+  getCompanionBriefContext: (request: import('../src/shared/companion-brief.js').BriefContextRequest) => Promise<import('../src/shared/companion-brief.js').BriefContext>
   getConversation: (id: string) => Promise<Conversation | null>
   saveConversation: (conversation: Conversation, version?: import('../src/shared/conversation-task.js').ConversationVersion) => Promise<{ success: boolean; summary?: ConversationSummary }>
   updateConversationMetadata: (id: string, patch: ConversationMetadataPatch) => Promise<{ success: boolean; summary: ConversationSummary | null }>
@@ -875,6 +880,7 @@ export interface ElectronAPI {
   requestCanvasText: import('@worldbase/creative-canvas/host-ui').CanvasServices['requestCanvasText']
   runCreativeCanvasAgent: (request: CanvasAgentRequest, onEvent: (event: CanvasAgentEvent) => CanvasAgentToolResult | void | Promise<CanvasAgentToolResult | void>) => Promise<CanvasAgentResult>
   stopCreativeCanvasAgent: (id: string) => Promise<void>
+  onCanvasDelivery: (handle: CanvasDeliveryHandler) => () => void
   drainPendingStudioImageTasks: () => Promise<ImageStudioGenerateRequest[]>
   loadStudioImageTasks: () => Promise<ImageStudioTask[]>
   saveStudioImageTasks: (tasks: ImageStudioTask[]) => Promise<void>
@@ -961,7 +967,7 @@ export interface ElectronAPI {
   getAISettings: () => Promise<AISettings>
   saveAISettings: (config: AISettings) => Promise<{ success: boolean }>
   getProviders: () => Promise<AIProvidersConfig>
-  fetchProviderModels: (input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic' | `plugin:${string}`; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => Promise<{ models: string[]; modelMetadata?: Record<string, { supportedReasoningEfforts: string[]; defaultReasoningEffort?: string; contextWindow?: number }> }>
+  fetchProviderModels: (input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic' | `plugin:${string}`; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => Promise<{ models: string[]; modelMetadata?: Record<string, import('../src/main/settings/provider-model-service.js').ProviderModelMetadata> }>
   detectProviderProtocol: (input: { baseUrl: string; apiKey: string; model: string }) => Promise<{ protocol: 'openai-chat' | 'openai-responses' | 'anthropic' | `plugin:${string}` | null; probes: Array<{ protocol: string; ok: boolean; error?: string }> }>
   saveProviders: (config: AIProvidersConfig) => Promise<{ success: boolean }>
   testEmbeddingModel: (input: { providerId: string; modelId: string }) => Promise<{ ok: boolean; dimensions?: number; latencyMs?: number; error?: string }>
@@ -969,6 +975,9 @@ export interface ElectronAPI {
   onAppPreferencesChanged: (callback: (section: 'launcher' | null) => void) => () => void
   getThemePreference: () => Promise<ThemePreference>
   saveThemePreference: (preference: ThemePreference) => Promise<{ success: boolean }>
+  getThemePalette: () => Promise<ThemePalette>
+  saveThemePalette: (palette: ThemePalette) => Promise<{ success: boolean }>
+  onThemePaletteChanged: (callback: (palette: ThemePalette) => void) => () => void
   getLocalePreference: () => Promise<LanguagePreference>
   saveLocalePreference: (preference: LanguagePreference) => Promise<{ success: boolean }>
   getAIExecutionPreferences: () => Promise<AIExecutionPreferences>
@@ -1175,6 +1184,7 @@ function onDesktopEvent<T> (channel: string, callback: (data: T) => void): () =>
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  hasNativeWindowMaterial: process.argv.includes('--worldbase-native-window-material'),
   desktopNotifications: {
     getState: () => ipcRenderer.invoke('desktop:state'),
     configure: patch => ipcRenderer.invoke('desktop:configure', patch),
@@ -1254,6 +1264,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Conversations
   listConversations: () => ipcRenderer.invoke('conversations:list'),
+  listConversationTasks: () => ipcRenderer.invoke('conversations:taskOverview'),
+  getCompanionBriefContext: request => ipcRenderer.invoke('companion:briefContext', request),
   getConversation: (id: string) => ipcRenderer.invoke('conversations:get', id),
   saveConversation: (conversation: Conversation, version?: import('../src/shared/conversation-task.js').ConversationVersion) => ipcRenderer.invoke('conversations:save', conversation, version),
   updateConversationMetadata: (id: string, patch: ConversationMetadataPatch) => ipcRenderer.invoke('conversations:updateMetadata', id, patch),
@@ -1443,6 +1455,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }
   },
   stopCreativeCanvasAgent: id => ipcRenderer.invoke(CANVAS_AGENT_CHANNELS.stop, id),
+  onCanvasDelivery: handle => {
+    const listener = async (_event: unknown, id: string, request: CanvasOperation) => {
+      let result: unknown
+      try {
+        result = await handle(request, () => ipcRenderer.invoke(CANVAS_DELIVERY.claim, id))
+      } catch {
+        result = { error: 'Could not confirm canvas state. Refresh status before retrying.' }
+      }
+      await ipcRenderer.invoke(CANVAS_DELIVERY.reply, id, result).catch(() => {})
+    }
+    ipcRenderer.on(CANVAS_DELIVERY.request, listener)
+    return () => ipcRenderer.removeListener(CANVAS_DELIVERY.request, listener)
+  },
   drainPendingStudioImageTasks: (): Promise<ImageStudioGenerateRequest[]> => ipcRenderer.invoke('image:studio:drainPendingTasks'),
   loadStudioImageTasks: (): Promise<ImageStudioTask[]> => ipcRenderer.invoke('image:studio:loadTasks'),
   saveStudioImageTasks: (tasks: ImageStudioTask[]) => ipcRenderer.invoke('image:studio:saveTasks', tasks),
@@ -1583,6 +1608,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   getThemePreference: () => ipcRenderer.invoke('settings:getThemePreference'),
   saveThemePreference: (preference: ThemePreference) => ipcRenderer.invoke('settings:saveThemePreference', preference),
+  getThemePalette: () => ipcRenderer.invoke('settings:getThemePalette'),
+  saveThemePalette: palette => ipcRenderer.invoke('settings:saveThemePalette', palette),
+  onThemePaletteChanged: callback => onDesktopEvent('settings:themePaletteChanged', callback),
   getLocalePreference: () => ipcRenderer.invoke('settings:getLanguagePreference'),
   saveLocalePreference: (preference: LanguagePreference) => ipcRenderer.invoke('settings:saveLanguagePreference', preference),
   getAIExecutionPreferences: () => ipcRenderer.invoke('settings:getAIExecutionPreferences'),

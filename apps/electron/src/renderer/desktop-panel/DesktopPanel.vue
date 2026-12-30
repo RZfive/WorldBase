@@ -6,7 +6,7 @@ import {
   MessagesSquare, Plus, Settings2, ShieldQuestionMark, Sparkles
 } from '@lucide/vue'
 import { desktopTargetKey, type DesktopActivity, type DesktopSnapshot } from '../../shared/desktop-notifications'
-import { applyThemePreference, watchSystemThemeChange } from '../utils/theme'
+import { applyThemePalette, applyThemePreference, watchSystemThemeChange } from '../utils/theme'
 import UiButton from '../components/ui/button/Button.vue'
 import UiTextarea from '../components/ui/textarea/Textarea.vue'
 import { activitySections, activityTime } from './activity'
@@ -226,6 +226,7 @@ function onVisible (shown: boolean, mode: 'tasks' | 'chat') {
 }
 
 watch(() => snapshot.value?.theme, theme => applyThemePreference(theme ?? 'system'))
+watch(() => snapshot.value?.themePalette, palette => { if (palette) applyThemePalette(palette) })
 watch(() => snapshot.value?.locale, locale => { if (locale) document.documentElement.lang = locale })
 onMounted(() => {
   unsubscribe.push(api.onChange(apply), api.onVisible(onVisible), watchSystemThemeChange(() => {
@@ -462,9 +463,6 @@ time, h2 span { @apply text-ui-caption tabular-nums; }
   --glass-rim: rgb(255 255 255 / 44%);
   --glass-shade: rgb(39 52 80 / 16%);
   --glass-control: rgb(255 255 255 / 18%);
-  --glass-focus: #17427c;
-  --glass-accent: #203b62;
-  --glass-send: #294b87;
   --glass-danger: #601522;
   padding: 12px;
   /* Match the AppKit surface in desktop-glass.m. */
@@ -482,10 +480,18 @@ time, h2 span { @apply text-ui-caption tabular-nums; }
   --glass-rim: rgb(236 244 255 / 23%);
   --glass-shade: rgb(8 13 27 / 37%);
   --glass-control: rgb(221 231 255 / 10%);
-  --glass-focus: #d2e5ff;
-  --glass-accent: #dae8ff;
-  --glass-send: #325995;
   --glass-danger: #ffdee2;
+}
+/* Native glass keeps its own surface and rim. Only the older vibrancy path
+   uses the tinted panel and composer backgrounds below. */
+:root[data-palette]:not([data-palette='classic']) .mac-material {
+  --glass-ink: var(--ui-ink);
+  --glass-muted: var(--ui-material-muted);
+  --glass-tint: color-mix(in srgb, var(--ui-canvas) 32%, transparent);
+  --glass-fill: color-mix(in srgb, var(--ui-ink) 9%, transparent);
+  --glass-shade: rgb(0 0 0 / 20%);
+  --glass-rim: rgb(255 255 255 / 28%);
+  --glass-control: rgb(255 255 255 / 12%);
 }
 .native-glass { background: transparent; box-shadow: none; }
 .mac-material header .toolbar { gap: 3px; padding: 0 1px; }
@@ -504,7 +510,7 @@ time, h2 span { @apply text-ui-caption tabular-nums; }
   height: 33px;
   margin-bottom: 4px;
   border-radius: 50%;
-  color: var(--glass-accent);
+  color: var(--ui-accent-ink);
   background: linear-gradient(155deg, var(--glass-rim), var(--glass-fill));
   box-shadow: inset 0 0 0 1px var(--glass-rim);
 }
@@ -535,17 +541,16 @@ time, h2 span { @apply text-ui-caption tabular-nums; }
   padding: 4px;
 }
 /* Focus is local to the editor instead of tracing the full glass perimeter. */
-.mac-material .compose:has(textarea:focus-visible) .toolbar > svg { color: var(--glass-focus); }
+.mac-material .compose:has(textarea:focus-visible) .toolbar > svg { color: var(--ui-focus); }
 .mac-material .compose :deep(textarea::placeholder) { color: var(--glass-muted); opacity: 1; }
 .mac-material .compose .toolbar { color: var(--glass-muted); gap: 5px; font-weight: 500; }
-.mac-material .compose .toolbar > svg { color: var(--glass-accent); }
+.mac-material .compose .toolbar > svg { color: var(--ui-accent-ink); }
 .mac-material .send {
   width: 29px;
   height: 29px;
-  background: linear-gradient(160deg, rgb(255 255 255 / 12%), transparent 64%), var(--glass-send);
-  color: white;
+  background-image: linear-gradient(160deg, rgb(255 255 255 / 12%), transparent 64%);
   box-shadow: inset 0 1px var(--glass-rim), 0 2px 5px var(--glass-shade);
-  transition: scale 160ms ease, box-shadow 160ms ease;
+  transition: scale 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
 }
 .mac-material .send:disabled {
   opacity: 1;
@@ -560,6 +565,6 @@ time, h2 span { @apply text-ui-caption tabular-nums; }
 @media (prefers-reduced-transparency: reduce) {
   .mac-material { background: var(--ui-surface); }
   .mac-material .compose { background: var(--ui-field); }
-  .mac-material .compose:has(textarea:focus-visible) { box-shadow: inset 0 -2px var(--glass-focus); }
+  .mac-material .compose:has(textarea:focus-visible) { box-shadow: inset 0 -2px var(--ui-focus); }
 }
 </style>

@@ -258,6 +258,10 @@ pub struct LlmTool {
 /// from leaking into another conversation.
 #[derive(Debug, Clone, Default)]
 pub struct ChatOptions {
+    /// The caller computed max_tokens from the assembled request and model
+    /// capacity. Required output fields must not round it up. Optional fields
+    /// remain omitted unless the endpoint specifically requires them.
+    pub exact_output_budget: bool,
     /// A permission review is only valid against the complete original action.
     /// If privacy filtering would change that evidence, require a human decision.
     pub require_unmodified_input: bool,

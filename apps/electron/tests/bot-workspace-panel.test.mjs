@@ -35,6 +35,23 @@ test('outputs match exact paths before unique aliases, without guessing between 
   assert.equal(matchBotOutput([duplicate, { ...output, path: 'b/out/报告.md' }], 'out/报告.md', root), undefined)
 })
 
+test('outputs show only the shortest distinguishing suffix and keep paths and snapshots when filtered', t => {
+  const paths = [
+    '/Users/me/Application Support/projects/app/lib/data.js',
+    'reports/今年/out/报告.md', 'reports/去年/out/报告.md', 'C:\\Projects\\归档\\报告.md',
+    'today.csv', 'history/today.csv'
+  ]
+  const outputFiles = paths.map(path => ({ ...output, path }))
+  const { state, props } = rendererFixture(t).mount(Outputs, { source: { outputFiles }, limit: 2 })
+  assert.deepEqual(state.visible.map(row => row.label), ['data.js', '今年/out/报告.md'])
+  state.expanded = true
+  assert.deepEqual(state.visible.map(row => row.label), [
+    'data.js', '今年/out/报告.md', '去年/out/报告.md', '归档/报告.md', 'today.csv', 'history/today.csv'
+  ])
+  props.query = ' REPORTS/去年 '
+  assert.deepEqual(state.visible, [{ path: paths[2], label: '去年/out/报告.md', file: outputFiles[2] }])
+})
+
 test('older reports deduplicate local references and ignore scheduler metadata and non-file progress', t => {
   const old = {
     id: 'old', startedAt: '2025-01-01',
@@ -47,6 +64,7 @@ test('older reports deduplicate local references and ignore scheduler metadata a
   assert.deepEqual(botRunReferences({ ...old, outputFiles: [output] }), [])
   const { state, props } = rendererFixture(t).mount(Outputs, { source: old, run: old, limit: 1 })
   assert.deepEqual(state.visible.map(row => row.path), ['out/报告.md'])
+  assert.equal(state.visible[0].label, '报告.md')
   state.expanded = true
   assert.equal(state.visible.length, 3)
   props.source = run
@@ -240,42 +258,66 @@ test('a switched workspace ignores late responses and permits retry after a fail
   assert.equal(state.loading, false)
 })
 
-test('project shortcuts start stopped apps once, reveal directories, open web pages and copy the correct address', async t => {
+test('linked apps use their own icons and names, keep file roots and ignore unavailable or unsafe destinations', async t => {
+  const fixture = rendererFixture(t)
+  const apps = {
+    local: { name: '报告', icon: 'svg:database', type: 'fullstack' },
+    web: { name: '网站', icon: 'https://example.org/icon.png', kind: 'web', url: 'https://example.org/weekly' },
+    unsafe: { kind: 'web', url: 'javascript:alert(1)' }
+  }
+  fixture.window.electronAPI = {
+    getProjectWorkspaceRoot: async id => id === 'local' ? { rootName: '旧名称', rootPath: '/projects/周 报' } : null,
+    getProject: async id => {
+      if (!apps[id]) throw new Error('missing')
+      return apps[id]
+    }
+  }
+  const { state } = mountPanel(fixture, {}, {
+    ...goal, targetProjectIds: ['local', 'web', 'unsafe', 'missing']
+  })
+  await flush()
+  const [local, web, unsafe, missing] = state.projects
+  assert.equal(local.rootPath, '/projects/周 报')
+  assert.equal(local.name, apps.local.name)
+  assert.equal(local.icon, apps.local.icon)
+  assert.equal(local.type, 'fullstack')
+  assert.equal(web.type, 'web')
+  assert.equal(web.icon, apps.web.icon)
+  assert.equal(web.url, apps.web.url)
+  assert.equal(unsafe.url, undefined)
+  assert.equal(missing.rootPath, undefined)
+  assert.equal(missing.name, '')
+})
+
+test('app shortcuts start stopped apps once, open web pages and allow retry after failure', async t => {
   const fixture = rendererFixture(t)
   const local = { id: 'app', name: '报告', rootPath: '/projects/周 报' }
   const web = { id: 'web', name: '网站', url: 'https://example.org/weekly' }
+  const missing = { id: 'missing', name: '' }
   const actions = []
-  const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
-  Object.defineProperty(navigator, 'clipboard', {
-    configurable: true, value: { writeText: async text => actions.push(['copy', text]) }
-  })
-  t.after(() => {
-    if (previous) Object.defineProperty(navigator, 'clipboard', previous)
-    else delete navigator.clipboard
-  })
   let status = 'stopped'
   fixture.window.electronAPI = {
     getProjectStatus: async () => ({ status }),
     startProject: async id => { actions.push(['start', id]); status = 'running' },
-    openProjectWindow: async id => { actions.push(['open', id]); return { success: true } },
-    openProjectDirectory: async (...args) => actions.push(args)
+    openProjectWindow: async id => { actions.push(['open', id]); return { success: true } }
   }
-  const { state } = fixture.mount(Projects, { projects: [local, web], onOpenLink: url => actions.push(['web', url]) })
-  await Promise.all([state.act(local, 'launch'), state.act(local, 'launch')])
-  await state.act(local, 'launch')
-  await state.act(local, 'folder')
-  await state.act(local, 'copy')
-  assert.equal(state.copied, local.id)
-  await state.act(web, 'launch')
-  await state.act(web, 'copy')
+  const { state } = fixture.mount(Projects, { projects: [local, web, missing], onOpenLink: url => actions.push(['web', url]) })
+  assert.ok(state.label(local).includes(local.name) && !state.label(local).includes(local.rootPath))
+  assert.ok(state.label(web).includes(web.name) && !state.label(web).includes(web.url))
+  await Promise.all([state.launch(local), state.launch(local)])
+  await state.launch(local)
+  await state.launch(web)
+  await state.launch(missing)
   assert.deepEqual(actions, [
-    ['start', local.id], ['open', local.id], ['open', local.id],
-    [local.rootPath, 'file-manager'], ['copy', local.rootPath], ['web', web.url], ['copy', web.url]
+    ['start', local.id], ['open', local.id], ['open', local.id], ['web', web.url]
   ])
   fixture.window.electronAPI.openProjectWindow = async () => ({ success: false })
-  await state.act(local, 'launch')
-  assert.ok(state.error)
+  await state.launch(local)
+  assert.equal(state.error, local.id)
   assert.equal(state.busy, '')
+  fixture.window.electronAPI.openProjectWindow = async () => ({ success: true })
+  await state.launch(local)
+  assert.equal(state.error, '')
 })
 
 test('a late text preview never replaces the newly selected document, and reveal uses the displayed version', async t => {

@@ -12,6 +12,8 @@ import { reportContent } from './bot-report'
 export interface BotProject {
   id: string
   name: string
+  icon?: string
+  type?: string
   rootPath?: string
   url?: string
 }
@@ -59,12 +61,18 @@ export function botRunReferences (run: LongTermGoalRun) {
 
 async function resolveProject (id: string): Promise<BotProject> {
   const api = window.electronAPI
-  const root = await api?.getProjectWorkspaceRoot?.(id).catch(() => null)
-  if (root?.rootPath) return { id, name: root.rootName || id, rootPath: root.rootPath }
-  const project = await api?.getProject?.(id).catch(() => null)
-  const url = project?.kind === 'web' && typeof project.url === 'string' && /^https?:\/\//i.test(project.url)
+  const [root, project] = await Promise.all([
+    api?.getProjectWorkspaceRoot?.(id).catch(() => null),
+    api?.getProject?.(id).catch(() => null)
+  ])
+  const url = !root?.rootPath && project?.kind === 'web' && typeof project.url === 'string' && /^https?:\/\//i.test(project.url)
     ? URL.parse(project.url)?.href : undefined
-  return { id, name: String(project?.name || id), url }
+  return {
+    id, rootPath: root?.rootPath, url,
+    name: (typeof project?.name === 'string' && project.name.trim()) || root?.rootName || '',
+    icon: typeof project?.icon === 'string' ? project.icon : undefined,
+    type: url ? 'web' : typeof project?.type === 'string' ? project.type : 'managed_project'
+  }
 }
 
 export function useBotWorkspace (

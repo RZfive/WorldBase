@@ -512,7 +512,7 @@ defineExpose({ openEdit })
 .asset-kind, .asset-add { position: absolute; display: grid; place-items: center; color: white; background: #171820b0; border-radius: 4px; }
 .asset-kind { top: 4px; left: 4px; padding: 3px; }
 .asset-add { right: 4px; bottom: 4px; padding: 2px; }
-.cut-asset:is(:hover,:focus-visible) .asset-thumb { outline: 2px solid var(--ui-accent-ink); }
+.cut-asset:is(:hover,:focus-visible) .asset-thumb { outline: 2px solid var(--ui-focus); }
 .cut-asset:is(:hover,:focus-visible) .asset-add { background: var(--ui-primary); color: var(--app-on-accent); }
 .screen { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 12px 12px 0; }
 .transport, .line, .exporting { display: flex; gap: 8px; align-items: center; }
@@ -535,7 +535,7 @@ output { font: 12px ui-monospace, monospace; white-space: nowrap; }
 .trim-fields input { padding: 5px 7px; font-variant-numeric: tabular-nums; }
 input[type=range] { display: block; height: 16px; flex: none; padding: 0; cursor: pointer; accent-color: var(--ui-accent-ink); }
 .cut-room:focus { outline: none; }
-.cut-room:focus-visible { outline: 1px solid var(--studio-accent-border); outline-offset: -1px; }
+.cut-room:focus-visible { outline: 1px solid var(--ui-focus); outline-offset: -1px; }
 .transport { color: var(--ui-muted); }
 .transport button:nth-child(2) { border-radius: 50%; color: var(--ui-canvas); background: var(--ui-ink); border: none; }
 .transport button:nth-child(2) svg { fill: currentColor; }

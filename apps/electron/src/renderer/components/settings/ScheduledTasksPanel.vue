@@ -1726,7 +1726,6 @@ onUnmounted(() => {
   width: 3px;
   height: 14px;
   @apply rounded-[var(--ui-radius-xs)];
-  background: linear-gradient(180deg, #0284c7, #38bdf8);
 }
 
 .st-sidebar-header p,
@@ -1775,13 +1774,6 @@ onUnmounted(() => {
 .st-empty-main,
 .st-empty-list {
   padding: 12px 14px;
-}
-
-.st-feedback {
-  margin: 0;
-  @apply text-[#075985];
-  background: rgba(14, 165, 233, 0.12);
-  border-color: rgba(14, 165, 233, 0.24);
 }
 
 .st-task-card {
@@ -1954,7 +1946,6 @@ onUnmounted(() => {
   width: 3px;
   height: 12px;
   @apply rounded-[var(--ui-radius-xs)];
-  background: linear-gradient(180deg, #0284c7, #38bdf8);
 }
 
 .st-field.checkbox-field {
@@ -2144,11 +2135,6 @@ onUnmounted(() => {
   @apply rounded-sm;
   background: rgba(255, 255, 255, 0.03);
   @apply cursor-pointer;
-}
-
-.st-tool-policy-options .st-check-item.active {
-  border-color: rgba(14, 165, 233, 0.55);
-  background: rgba(14, 165, 233, 0.08);
 }
 
 .st-check-item:last-child {
@@ -3045,7 +3031,7 @@ onUnmounted(() => {
 }
 
 .st-root :focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--app-accent) 72%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--ui-focus) 72%, transparent);
   outline-offset: 2px;
 }
 
@@ -3113,7 +3099,7 @@ onUnmounted(() => {
   justify-content: center;
   width: 18px;
   height: 18px;
-  @apply rounded-[var(--ui-radius-sm)] text-(--app-text-strong) [background:var(--app-sig)];
+  @apply rounded-[var(--ui-radius-sm)] text-primary-foreground [background:var(--app-sig)];
   box-shadow: none;
   @apply text-ui-caption;
 }

@@ -65,42 +65,33 @@ async function copyCommand () {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .command-details {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 9px;
+  @apply grid grid-cols-1 gap-[9px];
   color: var(--app-text-muted);
 }
 .command-caption {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  font-weight: 500;
+  @apply flex flex-wrap items-center justify-between font-medium;
   color: var(--app-text-soft);
 }
 .command-input {
-  padding: 4px 10px 9px;
+  @apply rounded-(--ui-radius-control) px-[10px] pt-[4px] pb-[9px];
   background: var(--app-panel-muted);
-  border-radius: var(--ui-radius-control);
 }
-.command-copy { margin-right: -6px; }
+.command-copy { @apply -mr-[6px]; }
 .command-details pre, .command-meta dd {
-  margin: 0;
+  @apply m-0 whitespace-pre-wrap wrap-anywhere;
   font: inherit;
   font-family: var(--font-mono, monospace);
   color: var(--app-text-strong);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
   tab-size: 2;
 }
-.command-details pre { margin-top: 3px; }
+.command-details pre { @apply mt-[3px]; }
 .command-meta {
-  display: grid;
-  margin: 0;
-  gap: 4px 12px;
+  @apply m-0 grid gap-x-[12px] gap-y-[4px];
   grid-template-columns: fit-content(35%) minmax(0, 1fr);
 }
-.command-meta:empty { display: none; }
-.command-exit { grid-column: 1 / -1; }
+.command-meta:empty { @apply hidden; }
+.command-exit { @apply col-span-full; }
 </style>

@@ -1629,6 +1629,15 @@ impl ProjectRuntime {
             .context("SQLite database has no parent directory")?;
         fs::create_dir_all(parent)?;
         let connection = Connection::open(&db)?;
+        for statement in Self::table_definitions(config)? {
+            connection.execute_batch(&statement)?;
+        }
+        Ok(db)
+    }
+
+    // The isolated Node preview and the host must create identical tables.
+    pub(super) fn table_definitions(config: &Map<String, Value>) -> Result<Vec<String>> {
+        let mut statements = Vec::new();
         for table in config
             .get("tables")
             .and_then(Value::as_array)
@@ -1728,12 +1737,12 @@ impl ProjectRuntime {
                         .join(", ")
                 ));
             }
-            connection.execute_batch(&format!(
+            statements.push(format!(
                 "CREATE TABLE IF NOT EXISTS \"{table_name}\" ({})",
                 definitions.join(", ")
-            ))?;
+            ));
         }
-        Ok(db)
+        Ok(statements)
     }
 
     #[allow(clippy::too_many_arguments)]

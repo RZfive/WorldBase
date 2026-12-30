@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import UiPageTeleport from '../../ui/PageTeleport.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { QuestionNavigationEntry, QuestionAnnotationNavigationEntry } from '../types'
 
@@ -259,9 +260,11 @@ onBeforeUnmount(() => {
     <div ref="listRef" class="question-outline-list" :class="{ virtual }"
       :style="virtual ? { '--question-list-height': `${props.questions.length * ROW_HEIGHT}px` } : undefined"
       @scroll.passive="handleListScroll">
-      <button
+      <UiButton
         v-for="{ question, index } in renderedRows"
         :key="question.key"
+        variant="ghost"
+        size="inline"
         class="question-outline-item"
         :data-question-index="index"
         :style="virtual ? { top: `${LIST_PADDING + index * ROW_HEIGHT}px` } : undefined"
@@ -288,7 +291,7 @@ onBeforeUnmount(() => {
           <span class="question-outline-annotation-dot" aria-hidden="true"></span>
           <span v-if="question.annotations.length > 1" class="question-outline-annotation-count">{{ question.annotations.length }}</span>
         </span>
-      </button>
+      </UiButton>
     </div>
   </aside>
   <UiPageTeleport>
@@ -372,7 +375,7 @@ onBeforeUnmount(() => {
   right: var(--question-list-inset);
 }
 
-.question-outline-item {
+.question-outline-list .question-outline-item {
   position: relative;
   flex: 0 0 var(--question-row-height);
   height: var(--question-row-height);
@@ -435,7 +438,7 @@ onBeforeUnmount(() => {
   height: 13px;
   margin-left: -2px;
   padding: 0 3px;
-  @apply rounded-[999px] [background:var(--app-accent)] text-(--app-panel) text-[length:0.58rem] font-bold; corner-shape: round;
+  @apply rounded-[999px] [background:var(--app-accent)] text-primary-foreground text-[length:0.58rem] font-bold; corner-shape: round;
   line-height: 13px;
   @apply text-center;
 }

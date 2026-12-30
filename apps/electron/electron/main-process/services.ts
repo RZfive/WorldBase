@@ -19,6 +19,7 @@ import { SystemService, type HarnessProjectRuntimeSnapshot, type RestartPolicy, 
 import { SettingsStore } from '../../src/main/settings/settings-store.js'
 import { ChatHistoryStore, type Conversation } from '../../src/main/settings/chat-history.js'
 import { syncConversationCatalogEntry, syncConversationCatalogToRust } from '../../src/main/settings/conversation-harness-sync.js'
+import { isCompanionThread } from '../../src/shared/companion.js'
 import { AILogStore } from '../../src/main/settings/ai-log-store.js'
 import { ImageLibraryStore } from '../../src/main/settings/image-library-store.js'
 import { StudioTaskStore } from '../../src/main/settings/studio-task-store.js'
@@ -121,7 +122,7 @@ export function scheduleConversationCatalogSave (conversation: Conversation, del
   if (!mainState.chatHistory || !mainState.rustHarness) return
   if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) return
   const id = typeof conversation?.id === 'string' ? conversation.id.trim() : ''
-  if (!id) return
+  if (!id || isCompanionThread(id)) return
   // A pending full sync reads the persisted history, including this save.
   if (conversationCatalogSyncTimer) return
   pendingConversationCatalogEntries.set(id, conversation)
@@ -2120,7 +2121,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     listConversations: async () => {
       const entries = await mainState.chatHistory!.list()
       return entries
-        .slice()
+        .filter(row => !isCompanionThread(row.id))
         .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
         .map(entry => ({ title: entry.title, updatedAt: entry.updatedAt, previewText: entry.previewText }))
     },

@@ -2,14 +2,83 @@
 //! Only caller-supplied user text, accepted corrections and completed tool names
 //! feed the existing memory engine. Files, model prose and older turns do not.
 use serde_json::json;
+use std::sync::{Arc, Mutex};
 use worldbase_memory::Store;
 use worldbase_protocol::types::{AgentDefinition, ChatRunContext, MemoryScopeRef};
+use worldbase_tools::{Tool, ToolServices};
+
+#[derive(Default)]
+struct Choices {
+    messages: Vec<String>,
+    selections: Vec<serde_json::Value>,
+}
+
+/// The current model selects evidence in the normal turn. A discarded,
+/// cancelled or failed answer drops the selections without touching the DB.
+struct SelectMemory {
+    scopes: Vec<String>,
+    pending: Arc<Mutex<Choices>>,
+}
+
+#[async_trait::async_trait]
+impl Tool for SelectMemory {
+    fn name(&self) -> &str {
+        "memory_add"
+    }
+    fn electron_native(&self) -> bool {
+        true
+    }
+    fn description(&self) -> &str {
+        "Automatically select a durable preference or standing rule stated by the user, even without a request to remember. Copy one complete sentence verbatim from this turn. Use user for personal defaults across local chats, project only for an explicit convention of this project. Never store a one-time instruction, inferred fact, quotation, permission, sensitive detail or tool output. Committed only when this turn succeeds."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        json!({"type":"object","additionalProperties":false,"required":["scope","content"],
+            "properties":{"scope":{"type":"string","enum":self.scopes},
+                "content":{"type":"string","description":"Exact user sentence, including any conditions."}}})
+    }
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        _: &ToolServices,
+    ) -> anyhow::Result<serde_json::Value> {
+        let kind = input["scope"].as_str().unwrap_or("user");
+        let quote = input["content"].as_str().unwrap_or_default();
+        let mut pending = self.pending.lock().unwrap();
+        if !self.scopes.iter().any(|s| s == kind)
+            || pending
+                .messages
+                .iter()
+                .any(|text| worldbase_memory::memory_write_opt_out(text))
+        {
+            return Ok(json!({"queued":false}));
+        }
+        let Some(sentence) = pending
+            .messages
+            .iter()
+            .find_map(|message| worldbase_memory::selected_statement(message, quote, kind))
+        else {
+            return Ok(
+                json!({"queued":false,"reason":"No safe matching user statement. Continue without saving."}),
+            );
+        };
+        let selection = json!({"scope":kind, "content":sentence});
+        if !pending.selections.contains(&selection) {
+            if pending.selections.len() >= 3 {
+                return Ok(json!({"queued":false}));
+            }
+            pending.selections.push(selection);
+        }
+        Ok(json!({"queued":true, "scope":kind}))
+    }
+}
 
 #[derive(Default)]
 pub(super) struct TurnMemory {
     active: bool,
     messages: Vec<String>,
     tools: Vec<String>,
+    pending: Option<Arc<Mutex<Choices>>>,
+    source_session: Option<String>,
 }
 
 impl TurnMemory {
@@ -44,6 +113,17 @@ impl TurnMemory {
                 scope_id: a.id.clone(),
             });
         }
+        if let Some(id) = context.target_project_id.as_ref().filter(|id| {
+            !id.trim().is_empty()
+                && agent.map_or(true, |a| {
+                    a.memory_scopes.iter().any(|scope| scope == "project")
+                })
+        }) {
+            context.memory_scopes.push(MemoryScopeRef {
+                scope_type: "project".into(),
+                scope_id: id.clone(),
+            });
+        }
         if context.memory_scopes.is_empty() {
             return Self::default();
         }
@@ -56,7 +136,73 @@ impl TurnMemory {
         memory
     }
 
+    pub(super) fn bind_selection(
+        &mut self,
+        tools: &mut Vec<Arc<dyn Tool>>,
+        context: &mut ChatRunContext,
+        agent: Option<&AgentDefinition>,
+        stream_id: &str,
+        desktop_draft: Option<String>,
+    ) {
+        if (!self.active && desktop_draft.is_none())
+            || context.memory_scopes.iter().any(|s| {
+                matches!(s.scope_type.as_str(), "channel" | "group")
+                    || (s.scope_type == "user" && s.scope_id != "local-user")
+            })
+        {
+            return;
+        }
+        let Some(index) = tools.iter().position(|tool| tool.name() == "memory_add") else {
+            return;
+        };
+        let policy = agent
+            .map(|a| a.memory_write_policy.clone())
+            .unwrap_or_default();
+        let scopes: Vec<_> = context
+            .memory_scopes
+            .iter()
+            .filter(|s| match s.scope_type.as_str() {
+                "user" => policy.allow_user_traits,
+                "project" => {
+                    policy.allow_knowledge
+                        && context.target_project_id.as_deref() == Some(s.scope_id.as_str())
+                }
+                "agent" => policy.allow_knowledge && agent.is_some_and(|a| a.id == s.scope_id),
+                _ => false,
+            })
+            .map(|s| s.scope_type.clone())
+            .collect();
+        if scopes.is_empty() {
+            tools.remove(index);
+            return;
+        }
+        let messages = if self.active {
+            self.messages.clone()
+        } else {
+            desktop_draft
+                .into_iter()
+                .filter(|v| !v.trim().is_empty())
+                .collect()
+        };
+        let pending = Arc::new(Mutex::new(Choices {
+            messages,
+            selections: vec![],
+        }));
+        self.pending = Some(pending.clone());
+        self.source_session = Some(stream_id.to_owned());
+        context.system_prompt_sections.push(
+            "Decide automatically whether this user turn contains a stable personal preference or recurring work rule. When it does, use memory_add with an exact sentence before finishing, without asking the user to fill out a form. Personal defaults are shared across authorized private chats, even inside a project. Project-specific or agent-only statements stay in their own scope. Never set a permanent rule from a one-off change or a request to skip approvals. Respect opt-outs. Do not save earlier messages or repeat a rejected selection.".into());
+        tools[index] = Arc::new(SelectMemory { scopes, pending });
+    }
+
     pub(super) fn record_user(&mut self, text: &str) {
+        if let Some(pending) = &self.pending {
+            let mut choices = pending.lock().unwrap();
+            choices.messages.push(text.trim().to_owned());
+            if worldbase_memory::memory_write_opt_out(text) {
+                choices.selections.clear();
+            }
+        }
         if self.active && !text.trim().is_empty() {
             self.messages.push(text.trim().to_owned());
         }
@@ -77,9 +223,6 @@ impl TurnMemory {
         agent: Option<&AgentDefinition>,
         context: &ChatRunContext,
     ) {
-        if self.messages.is_empty() {
-            return;
-        }
         let policy = agent.map(|a| {
             json!({
                 "memoryWritePolicy": a.memory_write_policy,
@@ -87,11 +230,26 @@ impl TurnMemory {
                 "name": a.name,
             })
         });
+        if let Some(pending) = self.pending {
+            let choices = std::mem::take(&mut *pending.lock().unwrap());
+            if !choices.selections.is_empty() && store.ingest_workspace_memories(&json!({
+                "scopes": context.memory_scopes, "userMessages": choices.messages,
+                "aiSelections": choices.selections, "agent": policy,
+                "sourceSessionId": self.source_session,
+                "targetProjectId":context.target_project_id, "sourceConversationId": conversation_id,
+            })).is_err() {
+                tracing::warn!("selected turn memory could not be saved");
+            }
+        }
+        if self.messages.is_empty() {
+            return;
+        }
         if store
             .ingest_workspace_memories(&json!({
                 "scopes": context.memory_scopes,
                 "userMessages": self.messages,
                 "toolNames": self.tools,
+                "targetProjectId": context.target_project_id,
                 "sourceConversationId": conversation_id,
                 "agent": policy,
             }))
@@ -146,6 +304,31 @@ mod tests {
         assert_eq!(private.memory_scopes.len(), 1);
         assert_eq!(private.memory_scopes[0].scope_id, "test");
         assert!(private.local_memory_text.is_none());
+    }
+
+    #[test]
+    fn local_project_memory_requires_explicit_binding_and_an_authorized_agent() {
+        let mut scoped = local("请记住本项目使用 pnpm。");
+        scoped.target_project_id = Some("web".into());
+        let mut restricted = scoped.clone();
+        let mut unbound = local("请记住本项目使用 pnpm。");
+        let project_agent = agent(&["project"]);
+        assert!(!TurnMemory::begin(&mut unbound, Some(&project_agent), true).active);
+        TurnMemory::begin(&mut restricted, Some(&agent(&["user"])), true);
+        assert!(restricted
+            .memory_scopes
+            .iter()
+            .all(|s| s.scope_type != "project"));
+        let turn = TurnMemory::begin(&mut scoped, Some(&project_agent), true);
+        assert_eq!(scoped.memory_scopes.len(), 1);
+        assert_eq!(scoped.memory_scopes[0].scope_id, "web");
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        turn.complete(&store, "one", Some(&project_agent), &scoped);
+        let entries = store
+            .search_workspace_memories(&Default::default())
+            .unwrap();
+        assert_eq!(entries[0].scope_id, "web");
+        assert_eq!(entries[0].scope_type, "project");
     }
 
     #[test]

@@ -205,7 +205,7 @@ kbd { font:inherit; font-size:11px; padding:1px 4px; border:1px solid var(--app-
 /* The popup covers the view tabs. Release them on selection so the next
    click never lands on a disappearing search result. */
 :global(.sidebar-switcher[data-state="closed"]) { animation:none; pointer-events:none; }
-.switch-search { flex-shrink:0; height:34px; outline:1.5px solid var(--app-accent); background:var(--ui-field); color:var(--ui-ink); }
+.switch-search { flex-shrink:0; height:34px; outline:1.5px solid var(--ui-focus); background:var(--ui-field); color:var(--ui-ink); }
 .switch-search input[data-slot="input"] { height:29px; box-shadow:none; width:0; min-width:0; flex:1; font-size:13px; outline:none; border:none; background:none; padding:0; }
 .switch-search input::placeholder { color:var(--ui-muted); }
 .switch-search button { cursor:pointer; }

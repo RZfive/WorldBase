@@ -493,11 +493,12 @@ export function buildWebCapabilityPolicySection (): string {
     '- Follow this capability ladder: L0 static web_search / web_fetch -> L1 built-in workspace browser -> L2 external browser MCP (chrome/playwright). Always use the lowest level that can complete the job.',
     '- For public web content, start with L0 web_search / web_fetch. They are fast and silent, but they do not run JavaScript and have no login session.',
     '- When a web_search / web_fetch result reports `access: "blocked"` or `"degraded"` (HTTP 401/403/429/503, an anti-bot challenge, a thin JS-only shell page, or all search sources failed), do NOT retry the same static request. Switch to L1, the built-in workspace browser:',
-    '  1. open_workspace_tab with kind "browser" and the target URL — it opens visibly so the user can follow along;',
+    '  1. Reuse the relevant tab or open_workspace_tab with kind "browser" and the target URL in this workspace;',
     '  2. read_current_page with mode "article" to extract the readable page content;',
     '  3. interact_current_page only when the information requires an action (site search box, pagination, cookie banner).',
+    '- For known interactive or JS-rendered pages, use the built-in browser directly. Use one interact_current_page batch with exact visible control names (optional roles) or stable refs. End with wait_for on a specific result. Check completed steps and the returned snapshot before doing anything else. Never replay a submission.',
     '- The built-in browser reuses the app\'s persistent session, so pages behind the user\'s existing logins usually work there. Prefer it over external browser automation.',
-    '- The built-in browser now covers navigation, reload/history, clicks/keyboard, async script evaluation, forms, stable refs, batch/wait/find, viewport resizing/emulation, screenshots (viewport/full page), and console/network diagnostics. Use the built-in page tools directly; do NOT reach for chrome/playwright MCP for these jobs.',
+    '- The built-in browser now covers navigation, reload/history, clicks/keyboard, allowlisted read-only page properties, forms, stable refs, batch/wait/find, viewport resizing/emulation, screenshots (viewport/full page), and console/network diagnostics. Use the built-in page tools directly; do NOT reach for chrome/playwright MCP for these jobs.',
     '- Use interact_current_page action="emulate" to verify prefers-color-scheme (light/dark), prefers-reduced-motion, print media, mobile viewport/device scale, or a custom user agent; combine it with read_current_page screenshot/diagnostics and reset with reset=true. Screenshots and emulation are built in and are not reasons to use external browser MCP.',
     '- Only use L2 browser-class mcp__ tools (chrome/playwright MCP) for capabilities the built-in surface genuinely lacks: CDP network interception, performance tracing, CI browser matrices, and similar CDP-level work. Require a configured browser MCP server; those calls need user approval.',
     '- Background conversations can operate their own page through a hidden background host after open_workspace_tab (kind "browser" or "project") or open_project_app; the page does not need to be foregrounded. If a page request returns `page_tools_background_host_missing`, open the page or tab in that conversation first and retry. If a page request returns `page_tools_foreground_required`, bring that conversation to the foreground and retry. Either way this is a host/focus issue, not a missing browser capability: never use chrome/playwright MCP as a workaround.',
@@ -595,6 +596,7 @@ export function createWindow (show = true): { window: BrowserWindow; loaded: Pro
   const isMac = process.platform === 'darwin'
   const isWindows = process.platform === 'win32'
   const hasWindowsAcrylic = isWindows && Number(process.getSystemVersion().split('.')[2]) >= WINDOWS_ACRYLIC_MIN_BUILD
+  const hasNativeWindowMaterial = isMac || hasWindowsAcrylic
   const useWindowsFallback = isWindows && !hasWindowsAcrylic
   const windowsFallbackColor = () => nativeTheme.shouldUseDarkColors ? '#252b35' : '#dce1e8'
   const mainWindow = new BrowserWindow({
@@ -603,13 +605,14 @@ export function createWindow (show = true): { window: BrowserWindow; loaded: Pro
     height: 800,
     frame: false,
     transparent: isMac,
-    backgroundColor: isMac || hasWindowsAcrylic ? '#00000000' : useWindowsFallback ? windowsFallbackColor() : '#0f0f10',
+    backgroundColor: hasNativeWindowMaterial ? '#00000000' : useWindowsFallback ? windowsFallbackColor() : '#0f0f10',
     ...(isMac ? { vibrancy: 'sidebar' as const, visualEffectState: 'active' as const } : {}),
     ...(hasWindowsAcrylic ? { backgroundMaterial: 'acrylic' as const } : {}),
     minWidth: DEFAULT_MAIN_WINDOW_MIN_WIDTH,
     minHeight: DEFAULT_MAIN_WINDOW_MIN_HEIGHT,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
+      additionalArguments: hasNativeWindowMaterial ? ['--worldbase-native-window-material'] : [],
       contextIsolation: true,
       nodeIntegration: false,
       // Chromium/AppKit own trackpad phases, momentum and elastic scrolling.

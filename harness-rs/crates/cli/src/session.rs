@@ -9,7 +9,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
 use std::{collections::HashMap, path::Path, sync::Arc};
 use worldbase_core::{dispatcher, ConnectionContext, Hub};
-use worldbase_memory::Store;
+use worldbase_memory::{is_companion_conversation, Store};
 use worldbase_protocol::{
     method,
     types::{ConversationMeta, Role},
@@ -30,7 +30,7 @@ fn workspace(store: &Store, id: &str) -> Result<Option<String>> {
 }
 
 fn visible(c: &ConversationMeta) -> bool {
-    c.message_count > 0 && !c.id.starts_with("group-")
+    c.message_count > 0 && !c.id.starts_with("group-") && !is_companion_conversation(&c.id)
 }
 
 pub fn rows(store: &Store, query: &str, limit: u32) -> Result<Vec<ConversationMeta>> {
@@ -261,6 +261,7 @@ fn finish_fork(store: &Store, id: &str, root: &Path) -> Result<ConversationMeta>
 }
 
 pub fn history(store: &Store, id: &str, limit: u32) -> Result<()> {
+    ensure!(!is_companion_conversation(id), "找不到会话");
     let mut previous_answer = false;
     let mut tools = crate::tui::HistoryTools::default();
     let mut messages = store.list_messages(id, limit)?.into_iter().peekable();

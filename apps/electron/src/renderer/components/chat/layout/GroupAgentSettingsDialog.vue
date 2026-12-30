@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import UiButton from '../../ui/button/Button.vue'
+import UiCheckbox from '../../ui/checkbox/Checkbox.vue'
 import UiInput from '../../ui/input/Input.vue'
+import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
+import UiTextarea from '../../ui/textarea/Textarea.vue'
 import CliAgentInviteDialog from './CliAgentInviteDialog.vue'
 import CliAgentModelFields from './CliAgentModelFields.vue'
 import type { AgentDefinition, AgentGroupDefinition, AIExecutionAuthMode } from '../panel/types'
@@ -142,7 +145,9 @@ async function save (): Promise<void> {
       </label>
       <label class="agent-settings-field">
         <span>{{ $t('onlineGroups.agentSettingsDescription') }}</span>
-        <textarea v-model="description" class="agent-settings-input" rows="3" :maxlength="worker ? 2000 : 1000" />
+        <UiTextarea as-child>
+          <textarea v-model="description" class="agent-settings-input" rows="3" :maxlength="worker ? 2000 : 1000" />
+        </UiTextarea>
       </label>
       <CliAgentModelFields v-if="cliKind && supportsCliOptions" :agent-id="cliPlatformId" :kind="cliKind"
         :group-id="worker ? group.id : undefined" :disabled="saving" keep-default
@@ -151,15 +156,15 @@ async function save (): Promise<void> {
         <div class="agent-settings-model-row">
           <label class="agent-settings-field">
             <span>{{ $t('onlineGroups.agentSettingsProvider') }}</span>
-            <select v-model="providerId" class="agent-settings-input">
+            <UiNativeSelect v-model="providerId" class="agent-settings-input">
               <option v-for="provider in providers" :key="provider.id" :value="provider.id">{{ provider.name }}</option>
-            </select>
+            </UiNativeSelect>
           </label>
           <label class="agent-settings-field">
             <span>{{ $t('localGroupSettings.cliModel') }}</span>
-            <select v-model="modelId" class="agent-settings-input">
+            <UiNativeSelect v-model="modelId" class="agent-settings-input">
               <option v-for="model in models" :key="model" :value="model">{{ model }}</option>
-            </select>
+            </UiNativeSelect>
           </label>
         </div>
         <label class="agent-settings-field">
@@ -173,7 +178,7 @@ async function save (): Promise<void> {
         <p class="agent-settings-hint">{{ $t('onlineGroups.agentSettingsGrantHint') }}</p>
         <div v-if="peers.length" class="agent-settings-peers">
           <label v-for="peer in peers" :key="peer.peerId" class="agent-settings-peer">
-            <input v-model="granted" type="checkbox" :value="peer.peerId" />
+            <UiCheckbox as-child><input v-model="granted" type="checkbox" :value="peer.peerId" /></UiCheckbox>
             <span>{{ peer.peerName }}</span>
             <small :title="peer.peerId">{{ peer.peerId.slice(-8) }}</small>
           </label>
@@ -182,10 +187,10 @@ async function save (): Promise<void> {
       </section>
       <label v-else-if="authMode" class="agent-settings-field agent-settings-access">
         <span>{{ $t('onlineGroups.agentSettingsRoomAuth') }}</span>
-        <select v-model="authMode" class="agent-settings-input">
+        <UiNativeSelect v-model="authMode" class="agent-settings-input">
           <option value="strict">{{ $t('onlineGroups.agentSettingsStrict') }}</option>
           <option value="auto">{{ $t('onlineGroups.agentSettingsAuto') }}</option>
-        </select>
+        </UiNativeSelect>
       </label>
     </fieldset>
     <p v-if="error" class="agent-settings-error" role="alert">{{ error }}</p>
@@ -202,10 +207,11 @@ async function save (): Promise<void> {
 
 .agent-settings-fields { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .agent-settings-field { display: grid; gap: 5px; min-width: 0; @apply text-ui-caption font-medium; }
+.agent-settings-field :deep([data-slot="native-select-wrapper"]) { @apply min-w-0 w-full; }
 .agent-settings-input { width: 100%; min-width: 0; min-height: 36px; padding: 8px 12px; border: 0; border-radius: var(--ui-radius-control); @apply bg-ui-field text-ui-body text-ui-ink; }
 textarea.agent-settings-input { resize: vertical; }
 .agent-settings-input:hover { @apply bg-ui-field-hover; }
-.agent-settings-input:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 2px; }
+.agent-settings-input:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
 .agent-settings-model-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 10px; }
 .agent-settings-access { display: grid; gap: 6px; padding-top: 12px; border-top: 1px solid var(--app-border); }
 .agent-settings-access h3 { @apply text-ui-body font-medium; }

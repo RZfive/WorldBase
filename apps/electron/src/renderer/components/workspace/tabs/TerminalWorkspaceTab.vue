@@ -49,13 +49,13 @@ const DARK_PALETTE: ITheme = {
   background: '#1b1f27',
   foreground: '#d7dce5',
   cursor: '#d7dce5',
-  selectionBackground: 'rgba(96, 130, 200, 0.35)'
+  selectionBackground: 'rgba(136, 183, 255, 0.26)'
 }
 const LIGHT_PALETTE: ITheme = {
   background: '#f4f5f9',
   foreground: '#1d2133',
   cursor: '#1d2133',
-  selectionBackground: 'rgba(67, 83, 214, 0.22)'
+  selectionBackground: 'rgba(49, 104, 204, 0.22)'
 }
 
 /** Resolved theme lands on <html data-theme> (App.vue, async at startup);
@@ -67,7 +67,18 @@ function currentColorScheme (): 'dark' | 'light' {
 }
 
 function paletteFor (scheme: 'dark' | 'light'): ITheme {
-  return scheme === 'light' ? LIGHT_PALETTE : DARK_PALETTE
+  const root = document.documentElement
+  if (!root.dataset.palette || root.dataset.palette === 'classic') {
+    return scheme === 'light' ? LIGHT_PALETTE : DARK_PALETTE
+  }
+  const tokens = getComputedStyle(root)
+  const foreground = tokens.getPropertyValue('--ui-ink').trim()
+  return {
+    foreground,
+    cursor: foreground,
+    background: tokens.getPropertyValue('--ui-canvas').trim(),
+    selectionBackground: tokens.getPropertyValue('--ui-accent-ink').trim() + '40'
+  }
 }
 
 function persistState (): void {
@@ -231,7 +242,7 @@ onMounted(async () => {
     colorScheme.value = currentColorScheme()
     if (term) term.options.theme = paletteFor(colorScheme.value)
   })
-  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] })
 
   await createSession()
 })
@@ -317,6 +328,10 @@ defineExpose({
 
 .terminal-workspace-tab.scheme-light {
   background: #f4f5f9;
+}
+
+:root[data-palette]:not([data-palette='classic']) .terminal-workspace-tab {
+  background: var(--ui-canvas);
 }
 
 .terminal-host {

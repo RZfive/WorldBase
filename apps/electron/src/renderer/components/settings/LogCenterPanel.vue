@@ -398,6 +398,9 @@ onUnmounted(() => stopAppPreferencesWatcher?.())
 
 .lc-detail {
   flex: 1;
+  width: 100%;
+  max-width: 1028px;
+  margin-inline: auto;
   min-width: 0;
   padding: 20px 24px;
   overflow-y: auto;

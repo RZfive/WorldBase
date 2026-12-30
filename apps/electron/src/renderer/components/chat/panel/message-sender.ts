@@ -188,7 +188,6 @@ export interface SendMessageOptions {
   handoff?: {
     task: ConversationTask
     version: ConversationVersion
-    sourceTitle?: string
     row: ConversationData
     target: ChatMessage[]
     agentId: string
@@ -539,9 +538,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     }
 
     const targetMessages = handoff?.target ?? messages.value
-    if (handoff) userBlocks.push(createContentBlock(t('chatUi.conversationHandoff', {
-      source: handoff.sourceTitle || handoff.task.sourceId, message: handoff.task.message
-    })))
+    if (handoff) userBlocks.push(createContentBlock(handoff.task.message))
     targetMessages.push({
       role: 'user',
       ...(handoff ? { handoff: { sourceId: handoff.task.sourceId, conversationId: convId, createdAt: handoff.task.createdAt } } : {}),

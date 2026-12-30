@@ -32,6 +32,7 @@ import { executeCanvasTool } from '../canvas-tools'
 import type { CanvasToolAsset } from '../canvas-tools'
 import { canvasDraftStep, canvasImageReferences, canvasMotionReferences, canvasVideoInputs, canvasVideoSettings, executeCanvasSteps, orderStoryboardSteps } from '../workflow'
 import type { CanvasGenerationStep, CanvasRuntimeStep, CanvasWorkflowRun } from '../workflow'
+import { bindCanvasWorkbench } from '../desktop-canvas'
 import { useCanvasHost } from '../host-ui'
 import type { CanvasProvidersConfig as ProvidersConfig } from '../host-ui'
 import CreativeCanvasActions from './CreativeCanvasActions.vue'
@@ -73,6 +74,7 @@ const props = defineProps<{
   workspaceRoot?: string
 }>()
 const emit = defineEmits<{
+  (event: 'delivery-open'): void
   (event: 'active-project', id: string | null): void
   (event: 'remove-project', id: string): void
   (event: 'image-settings', target: ImageTarget, node: CanvasNode, inputs: string[]): void
@@ -2857,7 +2859,31 @@ watch(() => props.tasks.map(task => [task.id, task.status, task.entries.map(entr
   if (libraryView.value === 'quick' && props.tasks.some(task => task.entries.length)) void refreshQuickPreviewLibrary()
 })
 
+let releaseDelivery: (() => void) | undefined
 onMounted(async () => {
+  releaseDelivery = bindCanvasWorkbench({
+    projects: () => projects.value.filter(project => project.id !== temporaryId.value),
+    activeId: () => activeId.value,
+    workflow: id => workflows.value.get(id),
+    busy: () => Boolean(busy.value || exporting.value || workflowBusy.value || renaming.value || director.value ||
+      homeBusy.value || homeDialog.value || videoForm.value || audioForm.value || editor.value || props.imageSettingsOpen ||
+      assetPickerOpen.value || quickBusy.value || quickPickerOpen.value || assistant.task.value),
+    commit (project, original) {
+      if (!original) {
+        projects.value.unshift(project)
+        return
+      }
+      const history = historyByProject.get(original.id)
+      historyByProject.set(original.id, { undo: pushSnapshot(history?.undo ?? [], original), redo: [] })
+      Object.assign(original, project)
+    },
+    open (id) {
+      if (temporaryId.value) closeProject()
+      if (storyboard.value && activeId.value === id) backToCanvas()
+      emit('delivery-open')
+      openProject(id)
+    },
+  })
   timer = setInterval(() => { void pollVideo(); void refreshAudio() }, 2400)
   void pollVideo(true)
   void refreshAudio(true)
@@ -2874,6 +2900,7 @@ onMounted(async () => {
 onActivated(() => { void pollVideo(true); void refreshAudio(true) })
 
 onUnmounted(() => {
+  releaseDelivery?.()
   workbenchDisposed = true
   for (const projectId of workflowControllers.keys()) stopWorkflow(projectId)
   clearInterval(timer)

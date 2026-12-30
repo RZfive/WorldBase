@@ -131,11 +131,13 @@ async function act (action: 'open' | 'copy' | 'reveal') {
 </template>
 
 <style scoped>
-.preview-backdrop { position: fixed; inset: 0; z-index: 2250; display: grid; place-items: center; background: rgb(14 19 34 / 30%); backdrop-filter: blur(4px); -webkit-app-region: no-drag; }
-.bot-file-preview { display: flex; flex-direction: column; width: min(1000px, 94vw); height: min(860px, 90dvh); overflow: hidden; container: preview / inline-size; }
+@reference '../../../../tailwind.css';
+
+.preview-backdrop { @apply fixed inset-0 grid place-items-center; z-index: 2250; background: rgb(14 19 34 / 30%); backdrop-filter: blur(4px); -webkit-app-region: no-drag; }
+.bot-file-preview { @apply flex flex-col overflow-hidden; width: min(1000px, 94vw); height: min(860px, 90dvh); container: preview / inline-size; }
 header { display: flex; align-items: center; padding: 12px 14px 12px 20px; gap: 6px; border-bottom: 1px solid var(--app-border); }
-.filename { flex: 1; min-width: 0; user-select: text; }
-strong, small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filename { @apply flex-1 min-w-0 select-text; }
+strong, small { @apply block truncate; }
 strong { font-size: 15px; font-weight: 600; }
 small, p, .busy { font-size: 12px; color: var(--app-text-muted); }
 p { padding: 6px 18px; margin: 0; overflow-wrap: anywhere; background: var(--app-panel-subtle); }

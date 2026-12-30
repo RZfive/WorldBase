@@ -1,15 +1,9 @@
 import { waitWithAbort } from '../ai-harness/abort-utils.js'
 import type { AIRequestOptions, StreamEvent } from '../ai-harness/types.js'
 import { BOT_RUN_CANCELLED, type BotRunOutputs } from '../../shared/long-term-goal-types.js'
-import { botNeedsDecision } from './bot-progress.js'
+import { displayText } from '../../shared/tool-display-text.js'
+import { botNeedsDecision, isToolPolicyDenial } from './bot-progress.js'
 import { BotRunFiles, type BotProjectRoot } from './bot-run-files.js'
-
-// A discovery or bookkeeping call between failures must not buy another
-// attempt at the same broken tool. Successful use of that tool clears it.
-const MAX_TOOL_FAILURES = 3
-const MAX_CONSECUTIVE_FAILURES = 5
-const MAX_STREAM_RESETS = 3
-const MAX_TOOL_CALLS = 128
 
 export function botHitRunLimit (error: string): boolean {
   return error.includes('[TOOL_LOOP]')
@@ -25,7 +19,19 @@ export function toolErrorSummary (error: string): string {
         .filter(value => typeof value === 'string' && value.trim()).join(' ') || '工具执行失败'
     } catch {}
   }
-  return detail.replace(/\s+/g, ' ').trim().slice(0, 240)
+  return displayText(detail).replace(/\s+/g, ' ').trim().slice(0, 240)
+}
+
+// A notification can outlive the local transcript. Keep only a tool label
+// and a fixed diagnostic category, never the command, arguments or stderr.
+function failureLabel (event: Extract<StreamEvent, { type: 'tool_end' }>, detail: string): string {
+  const name = displayText(event.name)
+  if (!/^[a-z][a-z0-9_]{0,63}$/.test(name)) return ''
+  const code = event.command?.exitCode
+  if (/\bcommand not found\b/i.test(detail)) return name + ' (command not found)'
+  if (/^unknown tool\b/i.test(detail)) return name + ' (unknown tool)'
+  if (Number.isSafeInteger(code)) return name + ' (exit code ' + code + ')'
+  return name
 }
 
 /** One cancellation scope per foreground conversation or scheduler run.
@@ -50,17 +56,10 @@ export class BotRun {
     this.signal.throwIfAborted()
   }
 
-  private fail (reason: string): never {
-    const error = new Error('[TOOL_LOOP] ' + reason)
-    this.controller.abort(error)
-    throw error
-  }
-
-  async *stream (events: AsyncGenerator<StreamEvent>): AsyncGenerator<StreamEvent> {
-    const failures = new Map<string, number>()
-    let consecutive = 0
-    let calls = 0
-    let resets = 0
+  async *stream (events: AsyncGenerator<StreamEvent>, authMode?: AIRequestOptions['authMode']): AsyncGenerator<StreamEvent> {
+    // As in ordinary chat, Rust owns recovery. Only it can compare full
+    // arguments/results and distinguish a retry from a smaller continuation.
+    let lastFailure = ''
     try {
       while (true) {
         this.signal.throwIfAborted()
@@ -68,31 +67,27 @@ export class BotRun {
         if (step.done) return
         const event = step.value
         this.files.record(event)
+        if (event.type === 'error' && botHitRunLimit(event.error)) throw new Error(event.error)
         // Record the terminal failure in activity/history before stopping.
         yield event
         this.signal.throwIfAborted()
-        if (event.type === 'reset' && ++resets >= MAX_STREAM_RESETS) {
-          this.fail('模型连续重试仍未完成回复，已停止。请检查模型服务。')
-        }
-        if (event.type === 'tool_start' && ++calls > MAX_TOOL_CALLS) {
-          this.fail('本轮工具调用过多，已停止。请检查执行记录并调整任务。')
-        }
-        if (event.type !== 'tool_end') continue
-        resets = 0
-        if (event.error === undefined) {
-          consecutive = 0
-          failures.delete(event.name)
-          continue
-        }
-        const count = (failures.get(event.name) || 0) + 1
-        failures.set(event.name, count)
-        consecutive++
+        if (event.type === 'tool_start' || event.type === 'tool_end' || event.type === 'steered') lastFailure = ''
+        if (event.type !== 'tool_end' || event.error === undefined) continue
         const detail = toolErrorSummary(event.error)
-        if (botNeedsDecision(detail)) this.fail(event.name + ' 未获授权，已停止。' + detail)
-        if (count >= MAX_TOOL_FAILURES || consecutive >= MAX_CONSECUTIVE_FAILURES) {
-          this.fail('工具反复失败，已停止重试。' + event.name + ' ' + detail)
+        if (botNeedsDecision(detail) && !(authMode === 'auto' && isToolPolicyDenial(detail))) {
+          throw new Error('[TOOL_LOOP] ' + event.name + ' 未获授权，已停止。' + detail)
         }
+        lastFailure = failureLabel(event, detail)
       }
+    } catch (error) {
+      // A native loop error can arrive as a thrown transport error or a
+      // terminal frame. In both cases discard pending foreground proposals.
+      if (error instanceof Error && botHitRunLimit(error.message)) {
+        const failure = lastFailure ? new Error(error.message + ' 上次失败的工具为 ' + lastFailure + '。') : error
+        this.controller.abort(failure)
+        throw failure
+      }
+      throw error
     } finally {
       this.outputs = await this.files.finish(this.signal).catch(() => ({ outputFiles: [], outputFilesTruncated: true }))
       if (this.signal.aborted) void events.return(undefined).catch(() => {})

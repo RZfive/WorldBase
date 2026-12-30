@@ -63,13 +63,15 @@ export function toolRunInput (name: string, args: unknown): InputPreview {
       return preview([a.skill_name || a.name, a.relative_path])
     case 'install_skill':
       return preview([a.name || a.file_path])
+    case 'manage_canvas':
+      return preview([a.action], { scope: a.projectId, items: count(a.nodes) })
     case 'manage_launcher':
     case 'manage_image_library':
     case 'manage_app_settings':
     case 'manage_scheduled_tasks':
     case 'manage_long_term_goals':
     case 'manage_conversations':
-      return preview([a.action], { scope: a.conversationId || a.goalId || a.taskId, characters: characters(a.message || a.prompt) })
+      return preview([a.action], { scope: a.conversationId || a.goalId || a.taskId || a.projectId, characters: characters(a.message || a.prompt || a.objective) })
     case 'manage_plugins':
       return preview([a.action, a.id], { mode: a.mode, model: a.model })
     case 'mcp_call':

@@ -133,3 +133,18 @@ test('desktop operations show receipt IDs and counts without copying requests or
   assert.deepEqual(pairs('manage_app_settings', { changes: 2, settings: { fontFamily: 'private' } }), [['items', 2]])
   assert.deepEqual(pairs('manage_image_library', { items: [{ tags: ['private'] }] }), [['items', 1]])
 })
+
+test('a failed project HTTP operation is never evidence of success and retains only its status', () => {
+  for (const isError of [true, false]) {
+    for (const status of [302, 403, 500, 503]) {
+      const data = { status, ok: false, headers: { token: 'private' }, body: { error: 'private' } }
+      const event = toolRunEventFromFrame({ kind: 'tool_result', name: 'call_project_api', isError,
+        content: isError ? JSON.stringify(data) : data })
+      assert.equal(event.error, 'Project API returned HTTP ' + status)
+      assert.deepEqual(event.output, [{ key: 'httpStatus', value: status }])
+      assert.doesNotMatch(JSON.stringify(event), /private/)
+    }
+  }
+  assert.equal(output('call_project_api', { status: 204, ok: true }).error, undefined)
+  assert.equal(output('call_project_api', { status: 500 }).error, 'Project API returned HTTP 500')
+})

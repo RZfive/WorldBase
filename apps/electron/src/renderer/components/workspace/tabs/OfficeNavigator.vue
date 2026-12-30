@@ -167,8 +167,8 @@ function move (event: KeyboardEvent, index: number) {
 
 .office-navigator {
   @apply flex min-h-0 flex-col select-none text-ui-caption;
-  --nav-accent: #86b7ff;
-  --nav-line: #76aaff;
+  --nav-accent: var(--ui-accent-ink);
+  --nav-line: var(--ui-focus);
   width: clamp(156px, 21%, 186px);
   flex: none;
   box-sizing: border-box;
@@ -176,9 +176,6 @@ function move (event: KeyboardEvent, index: number) {
   border-inline-end: 1px solid var(--app-border);
   color: var(--app-text);
 }
-.office-navigator.slides { --nav-accent: #ffb08b; --nav-line: #ff9268; }
-:root[data-theme='light'] .office-navigator { --nav-accent: #205fc0; --nav-line: #377eed; }
-:root[data-theme='light'] .office-navigator.slides { --nav-accent: #b74720; --nav-line: #e76b3c; }
 
 .nav-header {
   @apply flex shrink-0 items-center gap-1.5 font-semibold;

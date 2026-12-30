@@ -126,3 +126,46 @@ test('a guest redirect aborts a batch before a second step can inspect the new o
   assert.equal(result.completed, 1)
   assert.match(result.error, /changed/)
 })
+
+test('semantic actions wait for a unique visible enabled control and never focus a protected or ambiguous match', async () => {
+  const { guest, runAutomationAction } = guestFixture()
+  let clock = 0
+  let polls = 0
+  const focused = []
+  class Control extends guest.Element {
+    constructor (label, type = 'text') {
+      super(type, 'field')
+      this.label = label
+    }
+    getAttribute (name) { return ({ role: 'textbox', 'aria-label': this.label })[name] ?? null }
+    matches (selector) { return selector === ':disabled' ? this.disabled : super.matches(selector) }
+    getBoundingClientRect () { return { width: this.hidden ? 0 : 80, height: 25 } }
+    focus () { guest.document.activeElement = this; focused.push(this.label) }
+  }
+  const control = new Control('Destination    city')
+  control.disabled = true
+  const hidden = new Control('Destination city')
+  hidden.hidden = true
+  const candidates = [new Control('Destination city', 'password'), hidden, new Control('Destination city code')]
+  guest.document.querySelectorAll = () => candidates
+  guest.HTMLLabelElement = class {}
+  guest.getComputedStyle = () => ({})
+  guest.Date = { now: () => clock }
+  guest.setTimeout = (callback, ms) => {
+    clock += ms
+    if (++polls === 1) candidates.push(control)
+    if (polls === 2) control.disabled = false
+    callback()
+  }
+  const action = { type: 'focus', role: 'textbox', name: 'Destination CITY' }
+  await runAutomationAction(action)
+  assert.equal(polls, 2)
+  hidden.hidden = false
+  await assert.rejects(runAutomationAction(action), /Multiple visible targets/)
+  hidden.hidden = true
+  control.disabled = true
+  await assert.rejects(runAutomationAction(action), /disabled/)
+  candidates.splice(1)
+  await assert.rejects(runAutomationAction(action), /No visible/)
+  assert.deepEqual(focused, ['Destination    city'])
+})

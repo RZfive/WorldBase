@@ -211,6 +211,26 @@ impl DeferredTools {
         self.activate_matching(catalog, |family| in_scope(family, context));
     }
 
+    /// A background Bot has no foreground page metadata. Allow it to locate
+    /// its own tabs before opening another one. Keep the full page schema
+    /// deferred until the Bot selects that surface.
+    pub(super) fn activate_bot(&self, catalog: &RunToolCatalog, has_project: bool) {
+        let names = [
+            "manage_workspace_tabs",
+            "call_project_api",
+            "query_project_database",
+        ]
+        .into_iter()
+        .filter(|name| {
+            self.0.contains_key(*name) && (*name == "manage_workspace_tabs" || has_project)
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        if !names.is_empty() {
+            let _ = catalog.activate(&names);
+        }
+    }
+
     /// Surface the relevant schema before the model's first response. Only
     /// tools deferred from this run's authorized catalog can be activated.
     pub(super) fn activate_media(&self, catalog: &RunToolCatalog, text: &str) {
@@ -265,6 +285,11 @@ impl DeferredTools {
                 _ => return,
             },
             "open_project_app" => Family::Page,
+            "manage_workspace_tabs"
+                if matches!(args["action"].as_str(), Some("list" | "activate")) =>
+            {
+                Family::Page
+            }
             "read_document" | "doc_parse" => Family::Documents,
             _ => return,
         };

@@ -72,17 +72,13 @@ function openMarkdownLink (event: MouseEvent) {
 </template>
 
 <style scoped>
-.canvas-transcript-content { display: grid; min-width: 0; gap: 8px; }
+@reference '../../tailwind.css';
+
+.canvas-transcript-content, .canvas-agent-reply { @apply grid min-w-0 gap-[8px]; }
 .conversation-user {
-  justify-self: end;
-  box-sizing: border-box;
-  max-width: 92%;
-  padding: 7px 11px;
-  border-radius: var(--ui-radius-control);
-  background: var(--ui-field);
+  @apply box-border max-w-[92%] justify-self-end rounded-(--ui-radius-control) bg-ui-field px-[11px] py-[7px];
 }
-.canvas-agent-reply { display: grid; gap: 8px; min-width: 0; }
-.conversation-reply { padding: 4px 6px; }
-.canvas-transcript-content :deep(.markdown-body) { font-size: 12px; }
-.canvas-tool-focus { flex: none; margin-top: 3px; color: var(--ui-muted); }
+.conversation-reply { @apply px-[6px] py-[4px]; }
+.canvas-transcript-content :deep(.markdown-body) { @apply text-[12px]; }
+.canvas-tool-focus { @apply mt-[3px] flex-none text-ui-muted; }
 </style>

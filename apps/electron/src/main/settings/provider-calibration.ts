@@ -11,6 +11,7 @@ export interface ProviderCalibration {
   model: string
   contextWindow?: number
   contextSource?: Source
+  maxOutputTokens?: number
   pricing?: ModelPricing
   pricingSource?: Source
   supportedReasoningEfforts?: string[]
@@ -60,6 +61,9 @@ export function suggestProviderCalibration (provider: AIProvider, costs: CostSet
     const builtin = builtinFacts(origin, model)
     const previous = provider.modelCalibrations?.[model]
     const next: ProviderCalibration = { model }
+    if (facts?.maxOutputTokens && previous?.maxOutputTokens !== facts.maxOutputTokens) {
+      next.maxOutputTokens = facts.maxOutputTokens
+    }
 
     // The store materializes its 100k default even for unconfigured models.
     // After calibration, a different current value means the user changed it.
@@ -96,7 +100,7 @@ export function suggestProviderCalibration (provider: AIProvider, costs: CostSet
         if (preferred) next.defaultReasoningEffort = preferred
       }
     }
-    if (next.contextWindow || next.pricing || next.supportedReasoningEfforts) suggestions.push(next)
+    if (next.contextWindow || next.maxOutputTokens || next.pricing || next.supportedReasoningEfforts) suggestions.push(next)
   }
   return suggestions
 }

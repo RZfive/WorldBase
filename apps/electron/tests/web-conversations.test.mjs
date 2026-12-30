@@ -236,6 +236,31 @@ function devices () {
   return { projects: async () => apps, models: () => models }
 }
 
+test('web, phone, CLI imports and delayed appends cannot inspect or overwrite private companion history', async t => {
+  const id = 'wb-companion-owner'
+  const { db, api, runs, updated } = system(t, {
+    devices: devices(),
+    desktopRun: () => assert.fail('Do not disclose private streaming activity')
+  })
+  db.save(chat(id, { title: 'Private', workspaceRootPath: '/private', workspaceRootName: 'Private folder' }))
+  const original = db.get(id)
+  for (const variant of [id, id.toUpperCase()]) {
+    for (const request of [input => api.request(input), input => api.deviceRequest(input)]) {
+      assert.deepEqual((await request({ op: 'catalog', offset: 0, search: 'Private' })).chats, [])
+      assert.equal(await request({ op: 'read', id: variant }), null)
+      assert.equal(await request({ op: 'send', id: variant, text: 'overwrite' }), null)
+    }
+    assert.equal(db.readWebChat(variant), null)
+    assert.equal(db.importCli({ ...original, id: variant, messages: [...original.messages, user('overwrite')] }), undefined)
+    assert.equal(db.appendIfCurrent(variant, original.updatedAt, 2, original.messages[1].id, [user('overwrite')]), null)
+  }
+  assert.doesNotMatch(JSON.stringify(await api.deviceRequest({ op: 'choices', kind: 'projects', offset: 0 })), /Private/)
+  assert.deepEqual(db.get(id), original)
+  assert.equal(db.list().length, 1)
+  assert.deepEqual(runs, [])
+  assert.deepEqual(updated, [])
+})
+
 test('the device directory pages beyond 40 and never projects paths, providers or unrelated chat kinds', async t => {
   const { api, db, ask } = system(t, { devices: devices() })
   for (let n = 0; n < 75; ++n) db.save(chat('ordinary-' + n, { title: 'Example ' + n }))

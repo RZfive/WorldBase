@@ -88,18 +88,21 @@ const graph = computed(() => {
       <div class="axis"><span>{{ graph.points[0].at }}</span><span>{{ t(key + 'series', { count: samples.length }) }}</span><span>{{ graph.points.at(-1)?.at }}</span></div>
     </template>
     <details v-if="reading">
-      <summary>{{ t(key + 'data') }} · {{ reading.verificationTool }}</summary>
+      <summary>{{ t(key + 'data') }}</summary>
+      <small>{{ reading.verificationTool }}</small>
       <BotFileText :text="reading.evidence" :outputs="runs?.find(run => run.id === samples[0]?.id)?.outputFiles" />
     </details>
   </section>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .metric-strip, .metric-panel { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--app-text-muted); }
-.metric-strip, .top, .numbers, .axis { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.metric-strip, .top, .numbers, .axis { @apply flex flex-wrap items-center; gap: 10px; }
 .metric-strip { flex: none; padding: 10px 12px; margin-top: 12px; background: var(--app-panel-subtle); white-space: normal; justify-content: flex-start; height: auto; }
 .metric-strip strong, .numbers b, .top strong { color: var(--app-text-strong); font-weight: 600; }
-.metric-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 38%; }
+.metric-name { @apply truncate; max-width: 38%; }
 .metric-strip svg, .top button { margin-left: auto; }
 .metric-strip strong { font-size: 16px; }
 .gap { color: var(--app-accent-strong); }
@@ -118,5 +121,6 @@ const graph = computed(() => {
   .axis span:nth-child(2) { display: none; }
 }
 details { margin-top: 10px; }
+details small { display: block; margin-block: 4px; }
 summary { cursor: pointer; }
 </style>

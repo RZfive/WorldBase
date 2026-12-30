@@ -38,7 +38,9 @@ function privateEndpoint() {
     const hook = path.join(scratch, 'wb-listener.cjs');
     fs.writeFileSync(hook, '(' + redirectListener + ')(' + JSON.stringify(pipe) + ',' + port + ')',
         { flag: 'wx', mode: 0o600 });
-    process.env.NODE_OPTIONS = '--require=' + JSON.stringify(hook);
+    // Preserve the managed SQLite adapter, when present. The sandbox launcher
+    // has already removed all inherited NODE_OPTIONS before starting us.
+    process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, '--require=' + JSON.stringify(hook)].filter(Boolean).join(' ');
     return { path: pipe };
 }
 const target = privateEndpoint();

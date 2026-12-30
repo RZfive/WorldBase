@@ -87,10 +87,13 @@ label[for], label:has(input), [contenteditable='true'] {
   --ui-check-border: #8593a7;
   --ui-muted: #b0bccd;
   --ui-ink: #eef2f8;
-  --ui-primary: #5262b3;
-  --ui-accent-ink: #a1adeb;
+  /* Planet blue. Keep white-on-blue controls distinct from blue text on dark surfaces. */
+  --ui-primary: #396ecf;
+  --ui-primary-hover: #3063c2;
+  --ui-primary-pressed: color-mix(in srgb, var(--ui-primary-hover) 90%, black);
+  --ui-accent-ink: #88b7ff;
   --ui-online-badge-text: #80dfab;
-  --ui-focus: #8f9ddd;
+  --ui-focus: var(--ui-accent-ink);
   --ui-shadow-floating: 0 8px 28px rgb(0 0 0 / 0.18);
 }
 
@@ -110,10 +113,11 @@ label[for], label:has(input), [contenteditable='true'] {
   --ui-check-border: #7b8799;
   --ui-muted: #4f5c70;
   --ui-ink: #202735;
-  --ui-primary: #5262b3;
-  --ui-accent-ink: #5262b3;
+  --ui-primary: #3168cc;
+  --ui-primary-hover: #275cba;
+  --ui-accent-ink: #2658b1;
   --ui-online-badge-text: #217a4f;
-  --ui-focus: #5262b3;
+  --ui-focus: var(--ui-primary);
   --ui-shadow-floating: 0 8px 28px rgb(29 33 51 / 0.08);
 }
 
@@ -145,7 +149,7 @@ label[for], label:has(input), [contenteditable='true'] {
   --destructive-foreground: var(--app-on-accent);
   --border: var(--app-border);
   --input: var(--app-input-border);
-  --ring: var(--app-accent-strong);
+  --ring: var(--ui-focus);
   --radius: var(--ui-radius-card);
   --sidebar: var(--app-panel-strong);
   --sidebar-foreground: var(--app-text);
@@ -154,7 +158,7 @@ label[for], label:has(input), [contenteditable='true'] {
   --sidebar-accent: var(--app-accent-soft);
   --sidebar-accent-foreground: var(--app-accent-strong);
   --sidebar-border: var(--app-border);
-  --sidebar-ring: var(--app-accent-strong);
+  --sidebar-ring: var(--ui-focus);
 }
 
 /* shadcn components rely on these Preflight defaults. Limit them to their

@@ -88,6 +88,22 @@ test('native shell is independent of Agent delegation and follows the selected a
   }
 })
 
+test('large deliverables use incremental edits and SQLite guidance stays scoped to bound projects', () => {
+  const build = createBotCapabilities({ userDataPath: os.tmpdir(), webPolicy })
+  const ordinary = build({ id: 'files' })
+  const linked = build({ id: 'linked', targetProjectIds: ['catalog'] })
+  for (const options of [ordinary, linked]) {
+    const prompt = options.systemPromptSections.join('\n')
+    assert.match(prompt, /create_only=true/)
+    assert.match(prompt, /same run.*edit_workspace_file.*patch_workspace_file.*verify the whole deliverable/)
+    assert.match(prompt, /Reuse current evidence.*repeated scans.*Never replay a completed action/)
+    assert.match(prompt, /read-only queries.*Never insert dummy records.*explicit user request.*specified test scope/)
+  }
+  assert.doesNotMatch(ordinary.systemPromptSections.join('\n'), /query_project_database/)
+  assert.match(linked.systemPromptSections.join('\n'), /query_project_database.*SQLite SELECT.*substr\(column, 1, n\).*LEFT\(\).*LIMIT/)
+  assert.deepEqual(linked.allowedProjectIds, ['catalog'])
+})
+
 test('CLI subprocess runs only approved IDs read-only, reuses a session within one run and isolates Bots', posixOnly, async t => {
   const { root, bin, registry, build } = cliFixture(t, `
 /bin/cat > "$HOME/prompt.txt"

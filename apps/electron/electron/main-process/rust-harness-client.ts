@@ -13,6 +13,7 @@ import { normalizeAuthMode, type AIExecutionAuthMode } from '../../src/shared/co
 import { isBotWorkspaceId } from '../../src/shared/bot-workspace.js'
 import { isSubagentProgress, subagentActive, subagentRoot, type SubagentAction, type SubagentOptions } from '../../src/shared/subagents.js'
 import { enabledGenerationProviders, languageModels, supportsGeneration } from '../../src/shared/generation-models.js'
+import { isCatalogTokenCount } from '../../src/shared/model-calibration.js'
 import { supportsPersistentReasoning } from '../../src/shared/reasoning-effort.js'
 import type { MCPServerSnapshot, MCPStateSnapshot } from '../../src/main/mcp/mcp-service.js'
 import type { AIProvidersConfig, ConcreteApiProtocol, MCPServerConfig, ProviderApiProtocol } from '../../src/main/settings/settings-store.js'
@@ -1954,6 +1955,7 @@ export class RustHarnessClient {
             : Math.ceil((provider.modelContextWindows?.[model] || 0) / 1000),
           ...(Number.isInteger(contextWindow) && contextWindow > 0 && contextWindow <= 0xffff_ffff
             ? { contextWindowTokens: contextWindow } : {}),
+          ...(isCatalogTokenCount(facts?.maxOutputTokens) ? { maxOutputTokens: facts.maxOutputTokens } : {}),
           inputPrice: pricing?.inputPerMillion ?? 0,
           outputPrice: pricing?.outputPerMillion ?? 0,
           cacheReadPrice: pricing?.cacheReadPerMillion ?? 0,

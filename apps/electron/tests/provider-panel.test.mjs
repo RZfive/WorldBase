@@ -461,7 +461,10 @@ test('one model can be assigned multiple uses and retain protocols and budget af
     getCostSettings: async () => cost,
     saveProviders: async updated => { config = updated },
     saveCostSettings: async updated => { cost = updated },
-    fetchProviderModels: async () => { catalogRequests += 1; return { models: [model] } }
+    fetchProviderModels: async () => {
+      catalogRequests += 1
+      return { models: [model], modelMetadata: { [model]: { supportedReasoningEfforts: [], maxOutputTokens: 32768 } } }
+    }
   }
   const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
   await flush()
@@ -498,6 +501,7 @@ test('one model can be assigned multiple uses and retain protocols and budget af
   assert.equal(cost.budgetLimit, 25.5)
   await state.loadSettings()
   state.startEdit()
+  assert.deepEqual(state.editDraft.modelCalibrations[model], { maxOutputTokens: 32768 })
   assert.equal(state.editDraft.apiProtocol, 'openai-responses')
   assert.equal(state.editDraft.videoAdapter, 'new-api')
   assert.equal(state.editDraft.audioAdapter, 'openai-speech')

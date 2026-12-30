@@ -136,6 +136,12 @@ pub struct ApprovalSession {
 }
 
 impl ApprovalSession {
+    /// The root turn's original draft. Never fall back to the enriched
+    /// transcript or expose the review context to child runs.
+    pub(crate) fn original_draft(&self) -> Option<&str> {
+        self.intents.first().map(String::as_str)
+    }
+
     pub(crate) fn from_context(
         context: &mut ChatRunContext,
         root: bool,

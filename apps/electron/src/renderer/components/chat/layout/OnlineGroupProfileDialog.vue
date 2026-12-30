@@ -343,7 +343,7 @@ if (typeof window !== 'undefined') {
 .group-profile-self-role {
   padding: 1px 7px;
   @apply rounded-[999px]; corner-shape: round;
-  background: color-mix(in srgb, #58a6ff 16%, transparent);
+  background: var(--app-accent-wash);
   @apply text-(--app-accent-strong) text-ui-caption;
   font-weight: 650;
 }

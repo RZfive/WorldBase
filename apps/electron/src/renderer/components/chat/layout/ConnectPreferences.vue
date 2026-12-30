@@ -149,7 +149,9 @@ watch(() => props.revision, refresh, { immediate: true })
 </template>
 
 <style scoped>
-.comparison { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 238px), 1fr)); gap:10px; }
+@reference '../../../../tailwind.css';
+
+.comparison { @apply grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 238px), 1fr)); gap:10px; }
 .comparison .stack { padding:16px; background:var(--ui-canvas); border-radius:var(--ui-radius-control); gap:6px; }
-.comparison svg { color:var(--ui-accent-ink); width:16px; height:16px; }
+.comparison svg { @apply size-[16px] text-(--ui-accent-ink); }
 </style>

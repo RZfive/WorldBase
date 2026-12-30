@@ -16,12 +16,14 @@ import BotFileText from './BotFileText.vue'
 import BotToolRun from './BotToolRun.vue'
 import BotOutputFiles from './BotOutputFiles.vue'
 import BotMetricProgress from './BotMetricProgress.vue'
+import BotCheckResults from './BotCheckResults.vue'
+import { botStepPreview, botRunGap, botRunOverview } from '../panel/bot-progress-display'
 import MermaidDiagram from '../media/MermaidDiagram.vue'
 import MermaidPreviewDialog from '../media/MermaidPreviewDialog.vue'
 import { splitMarkdownWithMermaid } from '../mermaid'
 import { formatElapsedDuration } from '../message-utils'
 import { copyTextToClipboard, downloadDataUrlFile, downloadMarkdownFile, renderElementToPngDataUrl } from '../export-utils'
-import { describeRun, toolProgress } from '../tool-presentation'
+import { toolProgress } from '../tool-presentation'
 import { botRunStopped, layoutReportText, reportContent } from '../panel/bot-report'
 
 const props = defineProps<{ run: LongTermGoalRun; botTitle: string; review?: LongTermGoalDailyReview; canPause?: boolean }>()
@@ -47,8 +49,9 @@ watchPostEffect(() => {
 })
 const stopped = computed(() => botRunStopped(props.run))
 const failed = computed(() => props.run.status === 'failed' && !stopped.value)
+const unchecked = computed(() => props.run.status === 'completed' && props.run.acceptanceChecks?.passed === false)
 const title = computed(() => t(props.review || props.run.status === 'reviewing' ? 'chatUi.botReport.review' : 'chatUi.botReport.title'))
-const state = computed(() => t(stopped.value ? 'chatUi.toolStageStopped' : live.value ? 'chatUi.toolStageRunning' : failed.value ? 'chatUi.botReport.failure' : 'chatUi.longTermGoalCompleted'))
+const state = computed(() => t(stopped.value ? 'chatUi.toolStageStopped' : live.value ? 'chatUi.toolStageRunning' : failed.value ? 'chatUi.botReport.failure' : unchecked.value ? 'chatUi.botRun.checkIssue' : 'chatUi.longTermGoalCompleted'))
 const startTime = computed(() => {
   const date = new Date(props.run.startedAt)
   if (!Number.isFinite(+date)) return ''
@@ -61,14 +64,20 @@ const duration = computed(() => {
   return ms > 0 ? formatElapsedDuration(Math.max(1, Math.round(ms / 1000)), t) : ''
 })
 const content = computed(() => reportContent(props.run))
-const prose = computed(() => layoutReportText(content.value))
+const prose = computed(() => {
+  // Keep the original report for export. Replace the generic fallback only
+  // when there is no written report and the trace offers a better explanation.
+  const fallback = failed.value && !props.run.resultText?.trim() &&
+    [t('chatUi.incompletePartial'), t('chatUi.incompleteBlocked')].includes(content.value)
+  return layoutReportText(fallback ? botRunOverview(props.run, t).summary : content.value)
+})
 const segments = computed(() => splitMarkdownWithMermaid(prose.value.body))
 const tools = computed(() => props.run.toolRuns || [])
 const latest = computed(() => {
   const tool = tools.value.findLast(step => step.status === 'running') || tools.value.at(-1)
   if (!tool) return ''
-  const { action, target, hint } = describeRun(tool, t)
-  return [action, target, hint].filter(Boolean).join(' · ')
+  const { action, target } = botStepPreview(tool, t)
+  return [action, target].filter(Boolean).join(' · ')
 })
 const progress = computed(() => (props.run.progress || []).filter(item =>
   item.kind !== 'thinking' && (!tools.value.length || !['tool_start', 'tool_end'].includes(item.kind || '')))
@@ -83,7 +92,7 @@ const notes = computed(() => {
   const seen = new Set<string>()
   const groups = [
     { key: 'evidence', icon: 'clipboard', values: run.evidence },
-    { key: 'gap', icon: 'flag', values: [review?.gapAnalysis || run.gapToGoal] },
+    { key: 'gap', icon: 'flag', values: [review?.gapAnalysis || botRunGap(run)] },
     { key: 'blockers', icon: 'alert', values: review?.blockers },
     { key: 'next', icon: 'calendar', values: review?.nextPlan }
   ]
@@ -180,12 +189,12 @@ async function exportResult (id: Action) {
       <template #title>{{ title }} · {{ botTitle }}</template>
       <div class="report-backdrop" @click.self="emit('close')">
         <UiDialogSurface>
-          <section class="bot-report" :class="{ live, failed, stopped }">
+          <section class="bot-report" :class="{ live, failed, stopped, unchecked }">
             <header>
               <div class="heading">
                 <h2>{{ title }}</h2>
                 <span class="status" role="status">
-                  <UiIcon :name="stopped ? 'pause' : live ? 'refresh' : failed ? 'alert' : 'check'" />{{ state }}
+                  <UiIcon :name="stopped ? 'pause' : live ? 'refresh' : failed || unchecked ? 'alert' : 'check'" />{{ state }}
                 </span>
                 <UiButton v-if="live && canPause" type="button" variant="outline" size="xs" data-bot-pause @click="emit('pause')">
                   <UiIcon name="pause" />{{ t('chatUi.pauseGoal') }}
@@ -203,6 +212,7 @@ async function exportResult (id: Action) {
             </header>
             <div ref="scroller" class="scroll">
               <BotMetricProgress v-if="run.metricTarget && !live" :target="run.metricTarget" :reading="run.metricReading" />
+              <BotCheckResults v-if="run.acceptanceChecks?.total" :checks="run.acceptanceChecks" />
               <BotOutputFiles :source="run" :run="run" />
               <article ref="capture" @click="followLink" @contextmenu="followLink">
                 <p v-if="prose.lead" class="lead"><BotFileText :text="prose.lead" /></p>
@@ -213,8 +223,17 @@ async function exportResult (id: Action) {
                 <p v-if="!content" class="empty">{{ live ? t('chatUi.longTermGoalRunningNow') : t('chatUi.botReport.empty') }}</p>
                 <p v-if="prose.next" class="upcoming"><UiIcon name="clock" /><BotFileText :text="prose.next" /></p>
                 <div v-for="note in notes" :key="note.key" class="note">
-                  <h3><UiIcon :name="note.icon" />{{ t('chatUi.botReport.' + note.key) }}</h3>
-                  <p v-for="line in note.values" :key="line"><BotFileText :text="line!" /></p>
+                  <details v-if="note.key === 'evidence'">
+                    <summary>
+                      <UiIcon :name="note.icon" />{{ t(run.verificationTool ? 'chatUi.botRun.records' : 'chatUi.botRun.unverified') }}
+                      <span class="count">{{ note.values.length }}</span><UiIcon name="chevron-right" class="arrow" />
+                    </summary>
+                    <p v-for="line in note.values" :key="line"><BotFileText :text="line!" :outputs="run.outputFiles" /></p>
+                  </details>
+                  <template v-else>
+                    <h3><UiIcon :name="note.icon" />{{ t('chatUi.botReport.' + note.key) }}</h3>
+                    <p v-for="line in note.values" :key="line"><BotFileText :text="line!" :outputs="run.outputFiles" /></p>
+                  </template>
                 </div>
               </article>
               <section v-if="hasTrace" v-show="expanded" :id="traceId" ref="trace" class="trace">
@@ -280,6 +299,7 @@ async function exportResult (id: Action) {
 }
 .bot-report.live { --state-ink: var(--app-accent-strong); --state-fill: var(--app-accent-soft); }
 .bot-report.stopped { --state-ink: var(--app-text-muted); --state-fill: var(--app-panel-muted); }
+.bot-report.unchecked { --state-ink: var(--app-warning-strong); --state-fill: color-mix(in srgb, var(--app-warning) 10%, transparent); }
 .bot-report.failed { --state-ink: var(--app-danger); --state-fill: color-mix(in srgb, var(--app-danger) 10%, transparent); }
 header { padding: 19px var(--inset) 17px; border-bottom: 1px solid var(--app-border); }
 .heading, .meta, .meta > *, .status, footer, summary, .note h3, .upcoming {

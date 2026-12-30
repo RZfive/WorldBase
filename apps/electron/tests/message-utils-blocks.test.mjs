@@ -20,6 +20,16 @@ function build (message, index = 0) {
   return buildMessageBlocks(message, index, idlePreview, -1, false)
 }
 
+test('handoffs show the original body without duplicating legacy source labels or changing saved blocks', () => {
+  const content = '来自会话 A 的委托\n\n保留这段原文'
+  const block = { id: 'b1', kind: 'content', content: 'Delegated by conversation Old title\n\n' + content }
+  const message = { role: 'user', content, blocks: [block] }
+  assert.equal(build(message)[0], block)
+  const handoff = { sourceId: 'a', conversationId: 'b', createdAt: '2026-12-30' }
+  assert.deepEqual(build({ ...message, handoff }), [{ ...block, content }])
+  assert.equal(block.content, 'Delegated by conversation Old title\n\n' + content)
+})
+
 test('legacy edited image message gets its text back at render time', () => {
   const image = createImagePart()
   const message = {

@@ -1038,15 +1038,16 @@ defineExpose({
   container: document / inline-size;
   background: var(--app-panel);
   color: var(--app-text);
-  --office-accent: #285fc7;
-  --office-ink: #94b9ff;
+  --office-accent: var(--ui-primary);
+  --office-ink: var(--ui-accent-ink);
+  --office-mark: var(--office-accent);
   --office-border: color-mix(in srgb, var(--app-text) 11%, transparent);
   --office-tint: color-mix(in srgb, var(--office-ink) 10%, transparent);
   --office-desktop: color-mix(in srgb, var(--ui-canvas) 70%, var(--ui-field));
 }
-.document-file-tab[data-office=slides] { --office-accent: #bc4c26; --office-ink: #ffa17b; }
-.document-file-tab[data-office=workbook] { --office-accent: #097653; --office-ink: #69d7b0; }
-:root[data-theme=light] .document-file-tab { --office-ink: var(--office-accent); --office-desktop: #edf0f5; }
+.document-file-tab[data-office=slides] { --office-mark: #bc4c26; }
+.document-file-tab[data-office=workbook] { --office-mark: #097653; }
+:root[data-theme=light] .document-file-tab { --office-desktop: #edf0f5; }
 .document-file-tab:fullscreen { width: 100vw; height: 100dvh; }
 .doc-preview-stack, .doc-stage { @apply flex relative min-h-0 min-w-0 flex-1; }
 .doc-preview-stack { flex-direction: column; }
@@ -1074,8 +1075,6 @@ defineExpose({
 .doc-draft-meta { @apply text-muted-foreground truncate; flex: 1; }
 .doc-draft-compare { color: var(--office-ink); }
 .doc-draft-compare[aria-pressed=true], .doc-draft-changes-toggle[aria-expanded=true] { color: var(--office-ink); background: var(--office-tint); }
-.doc-apply { background: var(--office-accent); color: white; }
-.doc-apply:hover { background: color-mix(in srgb, var(--office-accent) 84%, black); }
 .doc-apply.danger { background: #b83535; }
 .doc-discard:hover { color: var(--app-danger); background: color-mix(in srgb, var(--app-danger) 8%, transparent); }
 .doc-draft-change-list {

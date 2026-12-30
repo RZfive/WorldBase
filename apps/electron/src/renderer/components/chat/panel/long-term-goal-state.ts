@@ -332,7 +332,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     drafts.set(draft.id, draft)
     const createOptions = { ...settings, draftGoalId: draft.goalId }
     if (images.length) createOptions.images = images
-    if (draft.goalId && options?.requestProposal) createOptions.requestProposal = true
+    if (options?.requestProposal) createOptions.requestProposal = true
     const result = await streamGoalConversation(message, streamId, () => window.electronAPI!.streamLongTermGoalCreate!(normalizedSeed, createOptions, streamId))
     if (!drafts.has(draft.id)) {
       // A discarded first turn may only now have received its host id.

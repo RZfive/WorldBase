@@ -15,7 +15,7 @@ fn desktop_is_authoritative_for_routes_keys_and_language_models() {
                 "photo":{"imageGeneration":true},
                 "dual":{"languageModel":true,"imageEditing":true,"persistentReasoning":true}
              },
-             "modelCalibrations":{"text":{"contextWindow":8000,"pricing":{"inputPerMillion":1.75}}},
+             "modelCalibrations":{"text":{"contextWindow":8000,"maxOutputTokens":6000,"pricing":{"inputPerMillion":1.75}}},
              "enableThinking":true, "temperature":0.9},
             {"id":"b","models":["missing-key"]}
         ]
@@ -43,6 +43,8 @@ fn desktop_is_authoritative_for_routes_keys_and_language_models() {
     assert_eq!(provider.temperature, Some(0.9));
     assert_eq!(provider.models[0].input_price, 1.75);
     assert_eq!(provider.models[0].context_window_tokens, Some(8_000));
+    assert_eq!(provider.models[0].max_output_tokens, Some(6_000));
+    assert_eq!(provider.models[1].max_output_tokens, None);
     assert_eq!(provider.models[1].context_window_tokens, Some(2_048));
     assert!(provider.models[1].persistent_reasoning && provider.models[1].image_editing);
     assert!(!usable(&parsed.providers[1]));

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref, useId, watch } from "vue";
+import { useResizeObserver } from "@vueuse/core";
 import UiButton from "../ui/button/Button.vue";
 import UiIcon from "../ui/icon/UiIcon.vue";
 import { generalSections as sections, type GeneralSectionId } from "./settings-navigation";
@@ -12,6 +13,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ select: [id: GeneralSectionId | undefined] }>();
 const listRef = ref<HTMLElement | null>(null);
+const expanding = ref<HTMLElement | null>(null);
 const sectionPrefix = useId();
 const sectionGroups = [...new Set(sections.map(item => item.group))].map(group => ({
   key: group, items: sections.filter(item => item.group === group),
@@ -19,6 +21,15 @@ const sectionGroups = [...new Set(sections.map(item => item.group))].map(group =
 
 watch(() => props.activeSectionId, () => { void nextTick(revealSection); });
 onMounted(() => { void nextTick(revealSection); });
+// Follow the opening panel only while it grows. Later content changes (or a
+// manual scroll inside a long section) must not pull the user back to its top.
+useResizeObserver(expanding, revealSection);
+
+function finishExpansion(panel: Element) {
+  if (expanding.value !== panel) return;
+  expanding.value = null;
+  revealSection();
+}
 
 function revealSection() {
   const list = listRef.value;
@@ -27,9 +38,10 @@ function revealSection() {
   if (!row) return;
   const box = row.getBoundingClientRect();
   const view = list.getBoundingClientRect();
-  if (box.bottom > view.bottom || box.top < view.top) {
-    list.scrollTop += box.top - view.top - 4;
-  }
+  const toTop = box.top - view.top - 4;
+  const overflow = Math.max(0, box.bottom - view.bottom + 4);
+  // Scroll just enough to reveal the detail, keeping its button visible.
+  list.scrollTop += Math.min(toTop, overflow);
 }
 
 function toggleSection(id: GeneralSectionId) {
@@ -85,10 +97,13 @@ function navigateSection(event: KeyboardEvent, id: GeneralSectionId) {
             <UiIcon class="gs-chevron" name="chevron-right" aria-hidden="true" />
           </UiButton>
           <div :id="sectionPrefix + '-panel-' + item.id" :aria-labelledby="sectionPrefix + '-button-' + item.id"
-            role="region" :hidden="activeSectionId !== item.id">
-            <div v-if="activeSectionId === item.id" class="gs-detail">
-              <slot />
-            </div>
+            role="region" :inert="activeSectionId !== item.id">
+            <Transition name="gs-expand" @before-enter="expanding = $event as HTMLElement"
+              @after-enter="finishExpansion" @enter-cancelled="finishExpansion">
+              <div v-if="activeSectionId === item.id" class="gs-disclosure">
+                <div class="gs-detail"><slot /></div>
+              </div>
+            </Transition>
           </div>
         </div>
       </div>
@@ -103,14 +118,14 @@ function navigateSection(event: KeyboardEvent, id: GeneralSectionId) {
   min-height: 0;
   overflow: auto;
   overflow-anchor: none;
+  scrollbar-gutter: stable;
   padding: 2px 4px 28px;
-  margin-inline: -4px;
+  margin-inline: -4px var(--settings-scroll-offset);
   scroll-padding: 6px;
 }
 
 .gs-group {
   --group-color: var(--ui-accent-ink);
-  max-width: 980px;
 }
 
 .gs-group + .gs-group { margin-top: 22px; }
@@ -178,7 +193,6 @@ function navigateSection(event: KeyboardEvent, id: GeneralSectionId) {
 .gs-chevron {
   color: var(--ui-muted);
   opacity: 0.65;
-  transition: transform 150ms ease;
 }
 .gs-nav-item.active .gs-chevron { transform: rotate(90deg); color: var(--ui-accent-ink); opacity: 1; }
 .gs-update-dot {
@@ -188,6 +202,20 @@ function navigateSection(event: KeyboardEvent, id: GeneralSectionId) {
 }
 
 .gs-detail { min-width: 0; padding: 16px 14px; }
+@media (prefers-reduced-motion: no-preference) {
+  .gs-nav-icon, .gs-nav-label { transition: color 150ms ease, background-color 150ms ease; }
+  .gs-chevron { transition: transform 200ms var(--ease-out), color 150ms ease, opacity 150ms ease; }
+  .gs-expand-enter-active, .gs-expand-leave-active {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    overflow: clip;
+    transition: grid-template-rows 210ms cubic-bezier(.22, .7, .22, 1), opacity 160ms ease;
+  }
+  .gs-expand-enter-from, .gs-expand-leave-to {
+    grid-template-rows: minmax(0, 0fr);
+    opacity: 0;
+  }
+}
 @container general (max-width: 500px) {
   .gs-nav-item { gap: 9px; padding-inline: 8px; }
   .gs-group + .gs-group { margin-top: 16px; }
@@ -203,6 +231,6 @@ function navigateSection(event: KeyboardEvent, id: GeneralSectionId) {
   .gs-update-dot { position: absolute; left: 36px; top: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .gs-chevron { transition: none; }
+  .gs-nav-item { transition: none; }
 }
 </style>

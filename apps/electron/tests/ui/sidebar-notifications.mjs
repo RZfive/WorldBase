@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { planetBlue } from './planet-blue.mjs'
 
 // Called from the regular BusinessFixture sidebar suite. The test inbox has
 // three manual decisions, one unread failure, one plain result and two runs.
@@ -124,7 +125,7 @@ async function prepareDestinations () {
   }
 }
 
-export async function verifySidebarDestinations ({ call, evaluate, waitFor, clickElement, capturePolish, pause, seed, load }) {
+export async function verifySidebarDestinations ({ call, evaluate, waitFor, clickElement, hover, capturePolish, pause, seed, load }) {
   await call('Emulation.setDeviceMetricsOverride', { width: 1100, height: 714, deviceScaleFactor: 1, mobile: false })
   await load()
   await evaluate('window.__chatShellReady = window.__mountChatShell(async () => { await (' + seed.toString() +
@@ -132,6 +133,7 @@ export async function verifySidebarDestinations ({ call, evaluate, waitFor, clic
   const q = selector => 'document.querySelector(' + JSON.stringify(selector) + ')'
   const visible = selector => waitFor(q(selector) + '?.checkVisibility({visibilityProperty:true})')
   const click = async selector => { await visible(selector); await clickElement(q(selector), false) }
+  const selected = view => waitFor(q('[data-view="' + view + '"][aria-selected="true"]') + ' !== null')
   const choose = async (kind, text = '') => {
     await click('.sidebar-bell')
     const selector = '[data-notification-kind="' + kind + '"]'
@@ -143,8 +145,50 @@ export async function verifySidebarDestinations ({ call, evaluate, waitFor, clic
   await click('.app-root .dock-top > .dock-item')
   await visible('.chat-shell-full .conv-mode-select')
   await pause(350)
+  await choose('intervention', '确认问题 1')
+  await selected('longTermGoals')
+  const activeBot = '.conv-secondary [data-shortcut="bot:goal-3"].active'
+  await visible(activeBot)
+  await waitFor('document.activeElement.dataset.notificationIntervention === "decision-1"')
+  const newChat = q('.conv-new-btn')
+  const botTab = '[data-view="longTermGoals"][aria-selected="true"]'
+  for (const [theme, colors] of Object.entries(planetBlue)) {
+    await evaluate(`document.documentElement.dataset.theme='${theme}'`)
+    await waitFor(`getComputedStyle(${newChat}).backgroundColor === '${colors.fill}'`)
+    assert.equal(await evaluate(`getComputedStyle(${newChat}).color`), 'rgb(255, 255, 255)')
+    for (const selector of [botTab, activeBot + ' .task-icon', '.dock-active .dock-item-surface']) {
+      await waitFor(`getComputedStyle(${q(selector)}).color === '${colors.ink}'`)
+    }
+    if (process.argv.includes('--screenshots')) {
+      // The test BrowserWindow lacks the OS vibrancy behind the transparent rail.
+      const color = theme === 'light' ? { r: 209, g: 223, b: 224 } : { r: 26, g: 36, b: 48 }
+      await call('Emulation.setDefaultBackgroundColorOverride', { color })
+      try {
+        await capturePolish(theme === 'light' ? 'sidebar-bot-selected' : 'sidebar-bot-selected-dark')
+      } finally {
+        await call('Emulation.setDefaultBackgroundColorOverride', {})
+      }
+    }
+    await hover(newChat)
+    await waitFor(`getComputedStyle(${newChat}).backgroundColor === '${colors.hover}'`)
+    await hover(q(botTab))
+  }
+  await evaluate("document.documentElement.dataset.theme='light'")
+  await hover(q(activeBot))
+  assert.ok(await evaluate(`(() => {
+    const row = ${q(activeBot)}
+    const tools = row.querySelector('.shortcut-tools')
+    return getComputedStyle(tools).opacity === '1' &&
+      row.querySelector('.shortcut-open').getBoundingClientRect().right <= tools.getBoundingClientRect().left
+  })()`), 'Bot actions leave the title and status their own space on hover')
+  await capturePolish('sidebar-bot-selected-hover')
+  await evaluate('window.sideState.conversationResults.set("agent-chat", {outcome:"failed",unread:true});void 0')
+  await choose('failed', '编程助手')
+  await selected('agents')
+  await visible('.conv-secondary [data-shortcut="agent:code"].active')
   await evaluate('window.sideState.pendingAuthRequestsByConversation.set("chat-3", [{conversationId:"chat-3",requestId:"req-3",reviewStatus:"manual",title:"请求访问项目",detail:"请检查本地执行权限。"}]);void 0')
   await choose('auth')
+  await selected('all')
   await visible('.auth-detail')
   await waitFor('document.activeElement.matches(".task-panel")')
   await capturePolish('sidebar-notification-request')
@@ -152,9 +196,11 @@ export async function verifySidebarDestinations ({ call, evaluate, waitFor, clic
   await visible('.conversation-sidebar-capsule .sidebar-bell')
   await pause(500)
   await choose('intervention', '确认问题 2')
+  await selected('longTermGoals')
   await waitFor('document.activeElement.dataset.notificationIntervention === "decision-2"')
   await capturePolish('sidebar-notification-intervention')
   await choose('mention')
+  await selected('groups')
   await waitFor('document.querySelector(".jump-highlight")?.innerText.includes("帮忙看一下这版方案")')
   await capturePolish('sidebar-notification-mention')
   await choose('delegation')

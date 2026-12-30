@@ -23,6 +23,7 @@ mod embedding;
 mod embedding_service;
 mod embedding_store;
 mod ingest;
+pub use ingest::selected_statement;
 mod lifecycle;
 mod lightapps;
 #[cfg(any(target_os = "android", target_os = "ios", all(test, unix)))]
@@ -37,14 +38,28 @@ pub use compaction_metrics::CompactionMetricRecord;
 pub use context_store::StoredCompactionCheckpoint;
 pub use ingest::{memory_needs_repair, model_memory_details};
 
+// Match Electron's COMPANION_PREFIX. Keep the transcript available to its
+// owner, but never include it in ordinary history or cross-chat recall.
+const COMPANION_PREFIX: &str = "wb-companion-";
+// ECMAScript String.trim whitespace, shared by Rust and SQLite. The prefix
+// is ASCII and trailing whitespace cannot affect a starts-with check.
+const ID_WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
+    \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
+
+pub fn is_companion_conversation(id: &str) -> bool {
+    id.trim_start_matches(|c: char| ID_WHITESPACE.contains(c))
+        .get(..COMPANION_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(COMPANION_PREFIX))
+}
+
 /// Keep explicit tool saves and post-turn ingestion on the same opt-out rule.
 pub fn memory_write_opt_out(text: &str) -> bool {
     ingest::storage_opt_out(text)
 }
 
 pub use search::{
-    filter_current_corrections, is_personal_memory_query, merge_memory_recall,
-    personal_profile_category_terms, IdentityQuery,
+    filter_current_corrections, filter_project_corrections, is_personal_memory_query,
+    merge_memory_recall, personal_profile_category_terms, IdentityQuery,
 };
 pub use transcript_store::TranscriptHit;
 
@@ -291,6 +306,7 @@ impl Store {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_conversations_updated_at ON conversations(updated_at);
 
             CREATE TABLE IF NOT EXISTS conversation_redaction_keys (
                 conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
@@ -1055,7 +1071,11 @@ impl Store {
         source_message_id: i64,
         new_title: &str,
     ) -> Result<ConversationMeta> {
-        let id = uuid::Uuid::new_v4().to_string();
+        // A branch contains the original messages and needs the same isolation.
+        let mut id = uuid::Uuid::new_v4().to_string();
+        if is_companion_conversation(&source.id) {
+            id.insert_str(0, COMPANION_PREFIX);
+        }
         let ts = now_ts();
         let depth = self
             .get_conversation(&source.id)?
@@ -1625,13 +1645,18 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
-             FROM conversations c ORDER BY c.updated_at DESC LIMIT ?1",
+             FROM conversations c
+             WHERE substr(ltrim(c.id, ?3), 1, length(?2)) <> ?2 COLLATE NOCASE
+             ORDER BY c.updated_at DESC, c.rowid DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit], Self::row_to_meta)?;
+        let rows = stmt.query_map(
+            params![limit, COMPANION_PREFIX, ID_WHITESPACE],
+            Self::row_to_meta,
+        )?;
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
-    /// Filter out member runs *before* paginating the user-visible history.
+    /// Filter out member runs and companion threads before paginating history.
     /// Search plain message text in SQLite so a phone never needs to fetch
     /// every transcript, attachment or tool result to run a local search.
     pub fn conversation_page(
@@ -1650,6 +1675,7 @@ impl Store {
             "SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
              FROM conversations c
              WHERE NOT (c.id GLOB 'group-*' AND c.agent_id IS NOT NULL)
+               AND substr(ltrim(c.id, ?6), 1, length(?5)) <> ?5 COLLATE NOCASE
                AND (?4 IS NULL OR c.id IN (SELECT value FROM json_each(?4)))
                AND (?1 = '' OR instr(lower(c.title), lower(?1)) > 0 OR EXISTS (
                    SELECT 1 FROM messages m WHERE m.conversation_id = c.id
@@ -1658,7 +1684,14 @@ impl Store {
              ORDER BY c.updated_at DESC, c.rowid DESC LIMIT ?2 OFFSET ?3",
         )?;
         let rows = stmt.query_map(
-            params![query.trim(), limit, offset, selected],
+            params![
+                query.trim(),
+                limit,
+                offset,
+                selected,
+                COMPANION_PREFIX,
+                ID_WHITESPACE
+            ],
             Self::row_to_meta,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1721,16 +1754,21 @@ impl Store {
     /// Conversations explicitly marked as part of the user-visible catalog.
     /// Cross-conversation recall reads only these rows so internally
     /// generated conversations (group members, scheduled runs, ...) stay out.
+    /// Older Electron catalogs may already have listed companion threads.
     pub fn list_catalog_conversations(&self, limit: u32) -> Result<Vec<ConversationMeta>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
              FROM conversations c
              WHERE c.catalog_listed = 1
+               AND substr(ltrim(c.id, ?3), 1, length(?2)) <> ?2 COLLATE NOCASE
                AND NOT (c.id GLOB 'group-*' AND c.agent_id IS NOT NULL)
              ORDER BY c.updated_at DESC, c.rowid DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit], Self::row_to_meta)?;
+        let rows = stmt.query_map(
+            params![limit, COMPANION_PREFIX, ID_WHITESPACE],
+            Self::row_to_meta,
+        )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1753,6 +1791,9 @@ impl Store {
     /// cross-conversation tools may read. Internal group conversations stay
     /// excluded even if a catalog marker was set on the row.
     pub fn is_catalog_listed(&self, id: &str) -> Result<bool> {
+        if is_companion_conversation(id) {
+            return Ok(false);
+        }
         let conn = self.conn.lock().unwrap();
         let found = conn
             .query_row(
@@ -2285,7 +2326,15 @@ impl Store {
         };
         let user_scope = scope("user");
         let agent_scope = scope("agent");
-        let project_scope = scope("project");
+        // Never pick an arbitrary project to receive a convention or a
+        // sequence of tools when the host supplied more than one.
+        let project_scope = scope("project").filter(|(_, id)| {
+            scopes.iter().filter(|(kind, _)| kind == "project").count() == 1
+                && input
+                    .get("targetProjectId")
+                    .and_then(serde_json::Value::as_str)
+                    .map_or(true, |target| target.trim() == id)
+        });
         let source_conversation_id = input
             .get("sourceConversationId")
             .and_then(serde_json::Value::as_str)
@@ -2394,7 +2443,67 @@ impl Store {
             .any(|(kind, _)| matches!(kind.as_str(), "group" | "channel"))
             && !source_session_id
                 .as_deref()
-                .is_some_and(|id| id.starts_with("im_"));
+                .is_some_and(|id| id.starts_with("im_") || id.starts_with("handoff-"));
+        // The model can select a verbatim statement, never a scope ID or an
+        // arbitrary summary. The existing host ingest still handles canonical
+        // preferences and tool sequences once per successful turn.
+        if let Some(selected) = input.get("aiSelections") {
+            if !local_source
+                || scopes
+                    .iter()
+                    .any(|(kind, id)| kind == "user" && id != "local-user")
+            {
+                return Ok(Vec::new());
+            }
+            for choice in selected.as_array().into_iter().flatten().take(3) {
+                let (Some(kind), Some(quote)) =
+                    (choice["scope"].as_str(), choice["content"].as_str())
+                else {
+                    continue;
+                };
+                let Some(text) = user_messages
+                    .iter()
+                    .find_map(|message| ingest::selected_statement(message, quote, kind))
+                else {
+                    continue;
+                };
+                if scopes.iter().filter(|(k, _)| k == kind).count() != 1 {
+                    continue;
+                }
+                let (target, ty, tag) = match kind {
+                    "user"
+                        if allow("allowUserTraits")
+                            && ingest::preference_changes(text).is_empty() =>
+                    {
+                        (user_scope.clone(), "user_trait", "preference")
+                    }
+                    "project"
+                        if allow("allowKnowledge")
+                            && input["targetProjectId"].is_string()
+                            && !user_messages.iter().any(|message| {
+                                ingest::project_convention(message) == Some(text)
+                            }) =>
+                    {
+                        (project_scope.clone(), "knowledge", "project")
+                    }
+                    "agent" if allow("allowKnowledge") => {
+                        (agent_scope.clone(), "knowledge", "agent")
+                    }
+                    _ => continue,
+                };
+                push_entry(
+                    target,
+                    ty,
+                    text.chars().take(60).collect(),
+                    text.into(),
+                    Some(text.into()),
+                    vec![tag.into(), "user-stated".into(), "ai-selected".into()],
+                    0.8,
+                    0.9,
+                );
+            }
+            return self.save_observations(candidates);
+        }
         if let Some((_, user_id)) = user_scope.as_ref().filter(|_| allow("allowUserTraits")) {
             let can_revoke = local_source
                 && !user_id.starts_with("im-")

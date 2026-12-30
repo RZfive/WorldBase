@@ -145,11 +145,10 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
 @reference '../../../tailwind.css';
 
 .task-bubble {
+  @apply absolute z-[36] cursor-grab touch-none select-none;
   --task-bubble-width: var(--task-bubble-size);
-  position: absolute;
   left: var(--task-bubble-left, calc(100% - var(--task-bubble-size) - var(--task-bubble-inset)));
   top: calc(var(--task-bubble-inset) + var(--task-bubble-y, 1) * (100% - var(--task-bubble-size) - 2 * var(--task-bubble-inset)));
-  z-index: 36;
   width: var(--task-bubble-width);
   height: var(--task-bubble-size);
   border: 1px solid var(--app-border-strong);
@@ -158,14 +157,11 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
   color: var(--app-text-strong);
   background: var(--app-panel-strong);
   box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
   transition: left 180ms ease-out, top 180ms ease-out, width 180ms ease-out, border-radius 180ms ease-out;
 }
 
 .task-bubble.is-dragging {
-  cursor: grabbing;
+  @apply cursor-grabbing;
   transition: none;
 }
 
@@ -188,13 +184,8 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
 }
 
 .task-bubble-dot {
-  position: absolute;
-  bottom: 4px;
-  left: 50%;
-  width: 6px;
-  height: 6px;
+  @apply absolute bottom-[4px] left-1/2 size-[6px] rounded-full;
   translate: -50% 0;
-  border-radius: 50%;
   corner-shape: round;
   background: var(--task-bubble-status, transparent);
 }

@@ -20,6 +20,7 @@
 
 - [分级协作工作区](agents/agent-swarm-workspace.md)介绍如何邀请本机 Codex、Claude Code 或 OpenCode，以及如何审批、查看和验收交付。另有[协作演示 HTML](examples/worldbase-swarm.html)。
 - [Bot 模式](agents/bot-mode.md)说明如何持续处理任务。[工具说明](agents/ai-agent-tools.md)列出可用操作。
+- [模型输出与执行限制](agents/model-output-limits.md)列出单次输出、上下文压缩、工具结果和 Bot 停止条件的配置位置。
 - [缓存与用量核验](agents/opencode-cache.md)介绍怎样定位缓存变化。[评测中心](../benchmarks/README.md)提供客户端对比、样本范围和原始记录。
 
 ## 开发与架构

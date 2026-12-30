@@ -9,7 +9,9 @@ import { useElementSize } from '@vueuse/core'
 import BotHistoryDialog from './BotHistoryDialog.vue'
 import { describeBotRequest } from '../panel/bot-request'
 import BotRunReport from './BotRunReport.vue'
-import { botRunSummary } from '../panel/bot-report'
+import { botRunStopped } from '../panel/bot-report'
+import { botPlanPreview, botRunOverview, botRecentSteps } from '../panel/bot-progress-display'
+import BotToolRun from './BotToolRun.vue'
 import BotMemoryDialog, { type LongTermGoalMemoryCompactionProgress } from './BotMemoryDialog.vue'
 import BotMissionRail from './BotMissionRail.vue'
 import BotMetricProgress from './BotMetricProgress.vue'
@@ -342,8 +344,20 @@ const memoryStats = computed(() => props.goal ? props.snapshot?.memoryStats?.[pr
 const conversations = computed(() => (props.snapshot?.conversations || []).filter(turn => turn.goalId === props.goal?.id))
 // Capture the boundary on entry so a background run never pushes a conversation out from under the reader.
 const lastRunOnOpen = ref('')
-const recentRun = computed(() => runs.value.find(run => !reviews.value.some(review => review.runId === run.id)))
-const recentProgress = computed(() => botRunSummary(recentRun.value) || props.goal?.progressSummary)
+// A daily review and a previous target must not supply today's check results.
+const executions = computed(() => {
+  const reviewIds = new Set(reviews.value.map(review => review.runId))
+  const changed = props.goal?.targetChangedAt
+  return runs.value.filter(run => run.status !== 'reviewing' && !reviewIds.has(run.id) && (!changed || run.startedAt >= changed))
+})
+const recentRun = computed(() => executions.value[0])
+const overview = computed(() => recentRun.value && botRunOverview(recentRun.value, t))
+const recentProgress = computed(() => overview.value?.summary || props.goal?.progressSummary)
+const recentAt = computed(() => recentRun.value?.startedAt || props.goal?.lastRunAt)
+const retryRun = computed(() => !running.value && props.goal?.status === 'active' &&
+  props.goal.lastRunStatus === 'failed' && recentRun.value?.status === 'failed' && !botRunStopped(recentRun.value) ? recentRun.value : null)
+const recentSteps = computed(() => recentRun.value ? botRecentSteps(recentRun.value) : [])
+const live = computed(() => running.value && recentRun.value?.status === 'running')
 // Keep whole exchanges together. A long break starts a new thread on screen only.
 const focusedTurns = computed(() => {
   const turns = conversations.value
@@ -359,11 +373,13 @@ const focusedTurns = computed(() => {
   }
   return turns
 })
+const showLiveFocus = computed(() => live.value && !!(adjustMessages.value.length || pendingCount.value))
 const focusText = computed(() => {
   const goal = props.goal
   if (!goal) return ''
-  return (goal.status === 'active' && (goal.todayFocus || goal.nextTasks?.find(task => task.status === 'running' || task.status === 'todo')?.title))
-    || goal.objective
+  if (showLiveFocus.value) return recentProgress.value
+  const focus = goal.status === 'active' && (goal.todayFocus || goal.nextTasks?.find(task => task.status === 'running' || task.status === 'todo')?.title)
+  return botPlanPreview(focus || goal.objective) || botPlanPreview(goal.objective) || goal.title
 })
 const latestDecision = computed(() => {
   const turn = focusedTurns.value[0]
@@ -999,7 +1015,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
             :reading="goal.lastMetricReading" :runs="runs" :target-changed-at="goal.targetChangedAt" compact @details="view = 'activity'" />
           <div v-if="view === 'chat'" class="focus-line column">
             <UiButton size="inline" variant="ghost" class="focus-text" :title="focusText" @click="view = 'activity'">
-              <UiIcon name="target" /><b>{{ t('chatUi.botDesk.focus') }}</b><span>{{ focusText }}</span>
+              <UiIcon name="target" /><b>{{ t(showLiveFocus ? 'chatUi.toolStatusRunning' : 'chatUi.botDesk.focus') }}</b><span>{{ focusText }}</span>
             </UiButton>
             <UiButton v-if="recentRun && (adjustMessages.length || pendingCount)" size="inline" variant="ghost" class="earlier" data-bot-recent @click="openRun(recentRun.id)">
               {{ t('chatUi.botAutomation.lastReport') }}<UiIcon name="chevron-right" />
@@ -1011,9 +1027,9 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
           <UiButton v-else-if="pendingCount" variant="secondary" size="sm" class="column pending-link" @click="talk">
             <UiIcon name="bell" />{{ t('chatUi.botDesk.pendingSettings', { count: pendingCount }) }}<UiIcon name="chevron-right" />
           </UiButton>
-          <div v-if="goal.lastRunStatus === 'failed' && goal.status === 'active' && !running && view === 'chat' && recentRun?.status === 'failed'" class="failure run-failure column">
+          <div v-if="retryRun && view === 'chat' && (adjustMessages.length || pendingCount)" class="failure run-failure column">
             <UiIcon name="alert" />{{ t('chatUi.botAutomation.failure') }}
-            <UiButton size="xs" type="button" variant="link" @click="openRun(recentRun.id)">{{ t('chatUi.botAutomation.inspect') }}</UiButton>
+            <UiButton size="xs" type="button" variant="link" @click="openRun(retryRun.id)">{{ t('chatUi.botAutomation.inspect') }}</UiButton>
             <UiButton size="xs" type="button" variant="secondary" :disabled="!runnable" @click="emit('runNow', goal.id)">{{ t('chatUi.botAutomation.retry') }}</UiButton>
           </div>
         </template>
@@ -1097,13 +1113,30 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
             </template>
           </MessageList>
           <section v-else-if="recentProgress && (recentRun || goal.lastRunAt)" class="recap column">
-            <div><UiIcon name="bot" /><strong>{{ t('chatUi.botDesk.progress') }}</strong>
-              <time v-if="goal.lastRunAt" :datetime="goal.lastRunAt">{{ wakeTime(goal.lastRunAt) }}</time>
+            <div class="recap-heading" :class="{ incomplete: retryRun }">
+              <UiIcon :name="retryRun ? 'alert' : 'bot'" />
+              <strong>{{ t(retryRun ? 'chatUi.botAutomation.failure' : live ? 'chatUi.toolStatusRunning' : 'chatUi.botDesk.progress') }}</strong>
+              <time v-if="recentAt" :datetime="recentAt">{{ wakeTime(recentAt) }}</time>
+              <UiButton v-if="retryRun" variant="secondary" type="button" size="xs" :disabled="!runnable" @click="emit('runNow', goal.id)">
+                <UiIcon name="refresh" />{{ t('chatUi.botAutomation.retry') }}
+              </UiButton>
             </div>
-            <p><BotFileText :text="recentProgress" :outputs="recentRun?.outputFiles" /></p>
+            <p role="status"><BotFileText :text="recentProgress" :outputs="recentRun?.outputFiles" /></p>
+            <div v-if="recentSteps.length" :key="recentRun?.id" class="recent-steps">
+              <div class="step-heading">
+                <strong>{{ t('chatUi.botRun.recent') }}</strong>
+                <UiButton type="button" size="inline" variant="link" @click="view = 'activity'">
+                  {{ t('chatUi.botDesk.activity') }}<UiIcon name="chevron-right" />
+                </UiButton>
+              </div>
+              <BotToolRun v-for="step in recentSteps" :key="step.id" :tool="step" :live="live" :outputs="recentRun?.outputFiles" />
+            </div>
+            <p v-if="overview?.gap" class="recap-gap">
+              <UiIcon name="flag" /><BotFileText :text="overview.gap" :outputs="recentRun?.outputFiles" />
+            </p>
             <BotOutputFiles v-if="recentRun" :source="recentRun" :run="recentRun" />
             <UiButton v-if="recentRun" size="sm" variant="secondary" @click="openRun(recentRun.id)">
-              {{ t('chatUi.botDesk.report') }}<UiIcon name="arrow-up-right" />
+              {{ t(live ? 'chatUi.viewTrace' : 'chatUi.botDesk.report') }}<UiIcon name="arrow-up-right" />
             </UiButton>
           </section>
           <div v-else-if="goal.status === 'active' && !running && !runs.length" class="empty-chat column ready">
@@ -1171,7 +1204,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
           <strong>{{ t('chatUi.botDesk.details') }}</strong>
           <UiButton size="icon-sm" variant="ghost" :aria-label="t('common.close')" @click="toggleDetails"><UiIcon name="x" /></UiButton>
         </div>
-        <BotMissionRail :goal="goal" :projects="projects" @open-link="emit('open-link', $event)" :runs="runs" :review="latestReview" :providers="providers" :active-provider-id="currentProviderId"
+        <BotMissionRail :goal="goal" :projects="projects" @open-link="emit('open-link', $event)" :runs="executions" :review="latestReview" :providers="providers" :active-provider-id="currentProviderId"
           :selected-model="currentModelId" @report="openRun" @select-model="changeModel" @adjust="talk" @settings="settingsOpen = true" @memory="activeDialog = 'memory'" />
         <p class="runtime">{{ t(goal.keepAppOpen && goal.status === 'active' ? 'chatUi.bot.runningInTray' : 'chatUi.bot.runtimeHint') }}</p>
       </aside>
@@ -1318,10 +1351,17 @@ aside.team-rail.drawer { width:min(100%, 732px); }
 .chat { display: flex; --chat-message-gutter: var(--gutter); --chat-input-card-inset: var(--bot-attention-inset); overflow: hidden; }
 .chat :deep(.message-date-divider), .chat :deep(.question-outline), .chat :deep(.message-model-chip) { display: none; }
 .recap { align-self: stretch; padding-block: 18px; overflow: auto; overflow-wrap: anywhere; }
-.recap div { display: flex; gap: 8px; align-items: center; }
-.recap svg { color: var(--app-accent-strong); font-size: 18px; }
+.recap-heading, .step-heading { display: flex; gap: 8px; align-items: center; }
+.recap-heading > svg { color: var(--app-accent-strong); font-size: 18px; }
+.recap-heading.incomplete, .recap-heading.incomplete > svg { color: var(--app-danger); }
+.recap-heading button { margin-left: auto; }
 .recap time { color: var(--app-text-muted); font-size: 12px; }
-.recap p { margin: 12px 0 16px; white-space: pre-wrap; font-size: 15px; line-height: 1.75; }
+.recap > p { margin: 12px 0 16px; white-space: pre-wrap; font-size: 15px; line-height: 1.75; }
+.recent-steps { margin-block: 16px; }
+.step-heading { justify-content: space-between; margin-bottom: 4px; font-size: 12px; }
+.step-heading button { font-size: 12px; gap: 3px; }
+.recap > .recap-gap { display: flex; align-items: baseline; gap: 8px; color: var(--app-text-soft); font-size: 13px; }
+.recap-gap svg { align-self: flex-start; margin-top: 4px; color: var(--app-text-muted); }
 .chat :deep(.message-list-shell) { min-width: 0; --chat-message-track-max: 780px; }
 .chat :deep(.message-item.with-leading-gap) { padding-top: 4px; }
 .followup { width: min(100%, 780px); margin: 6px auto 0; }

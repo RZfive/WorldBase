@@ -9,6 +9,22 @@ export interface ConversationTask {
 
 export type TaskOutcome = 'completed' | 'partial' | 'failed' | 'stopped'
 
+/** An unsent task never left the queue. An interrupted task may have had effects. */
+export type ConversationTaskStatus = 'queued' | 'starting' | 'running' | 'stopping' | TaskOutcome | 'unsent' | 'interrupted'
+
+/** Read-only desktop overview. No prompt, answer, tool arguments or permissions. */
+export interface ConversationTaskSummary {
+  taskId: string
+  sourceId: string
+  conversationId: string
+  sourceTitle: string
+  targetTitle: string
+  createdAt: string
+  status: ConversationTaskStatus
+  retryOf?: string
+  retriedBy?: string
+}
+
 /** Stored on the delegated user bubble, never sent as model instructions. */
 export interface ConversationTaskRecord {
   sourceId: string

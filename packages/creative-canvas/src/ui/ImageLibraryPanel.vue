@@ -1914,7 +1914,8 @@ onUnmounted(() => {
 .asset-browser .lib-grid-viewport { padding-bottom: 24px; }
 .asset-browser .lib-cell { border: 1px solid var(--ui-stroke); border-radius: 12px; background: var(--ui-surface); }
 .asset-browser .lib-cell:hover { border-color: var(--app-border-strong); box-shadow: 0 3px 12px #141b3512; transform: none; }
-.asset-browser .lib-cell:focus-visible, .asset-browser .lib-card.selected, .asset-browser .lib-folder-card:is(.editing,.drag-over) { border-color: var(--ui-accent-ink); outline: 1px solid var(--ui-accent-ink); outline-offset: -2px; }
+.asset-browser .lib-card.selected, .asset-browser .lib-folder-card:is(.editing,.drag-over) { border-color: var(--ui-accent-ink); outline: 1px solid var(--ui-accent-ink); outline-offset: -2px; }
+.asset-browser .lib-cell:focus-visible { border-color: var(--ui-focus); outline: 1px solid var(--ui-focus); outline-offset: -2px; }
 .asset-browser .lib-folder-cover { height: calc(100% - 40px); background: var(--ui-content-inset); padding: 12px; gap: 4px; grid-template: repeat(2, minmax(0, 1fr)) / repeat(2,minmax(0,1fr)); }
 .asset-browser .lib-folder-cover img { min-width: 0; min-height: 0; }
 .asset-browser .lib-folder-cover img:first-child:nth-last-child(-n+3) { grid-row: 1 / -1; }

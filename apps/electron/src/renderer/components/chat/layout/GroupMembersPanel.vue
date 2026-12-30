@@ -837,7 +837,7 @@ button:disabled {
 .group-agent-platform svg, .group-agent-status-icon svg { width:13px; height:13px; }
 .group-agent-status-icon.failed, .group-agent-status-icon.rejected { color:var(--app-danger); }
 .group-agent-status-icon.pending_owner_approval { color:var(--app-warning,#b78022); }
-.group-agent-status-icon.running, .group-agent-status-icon.queued, .group-agent-status-icon.approved { color:var(--ui-primary); }
+.group-agent-status-icon.running, .group-agent-status-icon.queued, .group-agent-status-icon.approved { color:var(--ui-accent-ink); }
 .group-remove-agent, .group-remove-agent:hover { background:transparent; border:0; box-shadow:none; }
 .group-remove-agent { opacity:0; }
 .group-edit-agent, .group-edit-agent:hover { flex:none; background:transparent; border:0; box-shadow:none; }

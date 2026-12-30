@@ -667,7 +667,7 @@ function isAlive (status: string): boolean {
 }
 
 .pm-action-restart:hover:not(:disabled) {
-  @apply text-[#0a84ff];
+  @apply text-ui-accent;
 }
 
 .pm-action-stop:hover:not(:disabled) {

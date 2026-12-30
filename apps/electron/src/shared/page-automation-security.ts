@@ -1,4 +1,4 @@
-import type { BrowserAutomationAction } from './page-automation-types.js'
+import type { BrowserAutomationAction, BrowserAutomationTarget } from './page-automation-types.js'
 import { validateAiBrowserTarget } from './web-target-validation.js'
 
 const PAGE_READS = new Set([
@@ -57,9 +57,22 @@ export function assertPageAction (action: BrowserAutomationAction): void {
     } else if (item.type === 'evaluate') pageReadExpression(item.script)
     else if (item.type === 'press_key') assertPageKey(item.key, item.modifiers)
     else if (item.type === 'navigate' && !validateAiBrowserTarget(item.url).ok) throw new Error('Unsafe browser destination.')
-    else if (item.type === 'batch_input' && (!Array.isArray(item.fields) || item.fields.length > 64)) throw new Error('Invalid form fields.')
+    else if (item.type === 'batch_input' && (!Array.isArray(item.fields) || !item.fields.length || item.fields.length > 64)) throw new Error('Invalid form fields.')
     const fields = item.type === 'batch_input' ? item.fields : [item]
     for (const field of fields) {
+      if (!field || typeof field !== 'object') throw new Error('Invalid form field.')
+      if (['click', 'input', 'batch_input', 'select', 'focus', 'hover', 'press_key'].includes(item.type)) {
+        const { ref, selector, name, role } = field as BrowserAutomationTarget
+        const parts = [ref, selector, name].filter(value => value !== undefined)
+        if ((!parts.length && item.type !== 'press_key') ||
+            parts.some(value => typeof value !== 'string' || !value.trim() || value.length > 2048) ||
+            (role !== undefined && (!parts.length || typeof role !== 'string' || !role.trim() || role.length > 128))) {
+          throw new Error('Specify a ref, selector or exact accessible name. A role alone cannot identify a control.')
+        }
+        if ((item.type === 'input' || item.type === 'batch_input') && (!('text' in field) || typeof field.text !== 'string')) {
+          throw new Error('Input requires text. Supply an empty string to clear a field.')
+        }
+      }
       if ('selector' in field && field.selector && (typeof field.selector !== 'string' ||
           field.selector.length > 2048 || /\[\s*(?:value|nonce|srcdoc|content|data-token|href)\s*[*^$|~]?=/i.test(field.selector))) {
         throw new Error('Use a stable element ref or a selector without private attributes.')

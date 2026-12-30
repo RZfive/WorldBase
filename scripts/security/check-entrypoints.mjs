@@ -21,6 +21,7 @@ const allowed = {
   'project-runtime/src/control.rs': 4,
   'project-runtime/src/lib.rs': 7,
   'project-runtime/src/preview_bridge.rs': 2,
+  'project-runtime/src/preview_data.rs': 1, // tests: rejected preview command, never spawned
   'tools/src/compat_tools.rs': 2,
   'tools/src/computer_use/backend.rs': 6, // fixed, separately approved OS adapters
   // Electron host services and designated sandbox clients

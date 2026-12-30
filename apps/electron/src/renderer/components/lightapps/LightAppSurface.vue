@@ -193,7 +193,7 @@ onMounted(() => {
   window.addEventListener('worldbase:lightapps-changed', refresh)
   offProgress = api.onProgress(e => { if (e.runId === run.value && e.text !== undefined) stream.value = e.text })
   observer = new MutationObserver(theme)
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] })
   void load()
 })
 onBeforeUnmount(() => {

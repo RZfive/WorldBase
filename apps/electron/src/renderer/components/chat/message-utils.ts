@@ -176,6 +176,13 @@ export function buildMessageBlocks (
   isLoading: boolean
 ): ChatMessageBlock[] {
   if (Array.isArray(msg.blocks) && msg.blocks.length > 0) {
+    // Older handoffs baked a localized source line into the display block.
+    // The original text is already available without parsing a title or locale.
+    const first = msg.blocks[0]
+    if (msg.role === 'user' && msg.handoff && typeof msg.content === 'string' &&
+        msg.blocks.length === 1 && first.kind === 'content' && first.content !== msg.content) {
+      return [{ ...first, content: msg.content }]
+    }
     const visibleBlocks = msg.blocks.some(isRetiredGroupBlock) ? msg.blocks.flatMap((block): ChatMessageBlock[] => {
       if (block.kind === 'auth_request' && block.purpose === 'room_execution') {
         return [{ id: block.id, kind: 'content', content: block.detail }]

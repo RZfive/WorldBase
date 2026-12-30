@@ -1,7 +1,7 @@
 import { createApp } from 'vue'
 import '../../style.css'
-import { applyThemePreference } from '../utils/theme'
+import { initializeAppearance } from '../utils/theme'
 import DesktopPanel from './DesktopPanel.vue'
 
-applyThemePreference('system')
+initializeAppearance()
 createApp(DesktopPanel).mount('#app')

@@ -1,7 +1,7 @@
 {
   "name": "the-world",
   "productName": "WorldBase",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "description": "AI-powered project generator and manager",
   "license": "Apache-2.0",
   "repository": {
@@ -24,7 +24,7 @@
     "test:ui": "node scripts/verify-ui.mjs",
     "test:lightapps": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/lightapp*.test.mjs tests/app-library.test.mjs",
     "test:lightapps:desktop": "electron scripts/verify-lightapps.cjs",
-    "test:desktop-tools": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/conversation-tool.test.mjs tests/chat-panel-navigation.test.mjs tests/ipc-lifecycle.test.mjs tests/app-settings-tool.test.mjs tests/automation-tool.test.mjs tests/launcher-tool.test.mjs tests/image-library-tool.test.mjs tests/native-desktop-tools-smoke.test.mjs",
+    "test:desktop-tools": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/conversation-tool.test.mjs tests/companion-work.test.mjs tests/companion-brief-history.test.mjs tests/companion-brief-results.test.mjs tests/followup-suggestions.test.mjs tests/chat-panel-navigation.test.mjs tests/ipc-lifecycle.test.mjs tests/app-settings-tool.test.mjs tests/automation-tool.test.mjs tests/canvas-delivery.test.mjs tests/launcher-tool.test.mjs tests/image-library-tool.test.mjs tests/native-desktop-tools-smoke.test.mjs",
     "test:desktop-notifications": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/desktop-*.test.mjs",
     "test:desktop-panel": "node scripts/verify-desktop-panel.mjs",
     "dev": "vite",
@@ -67,7 +67,7 @@
     "test:rust-harness-host-callbacks": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/rust-harness-host-callbacks.test.mjs tests/eval-desktop-proxy.test.mjs tests/usage-stats.test.mjs",
     "test:application-panel": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/application-panel.test.mjs",
     "test:harness-tool-contracts": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs scripts/generate-rust-tool-contracts.mjs --check",
-    "test:page-automation": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/page-automation-builtin.test.mjs tests/page-automation-feedback.test.mjs tests/page-automation-security.test.mjs tests/browser-controls.test.mjs",
+    "test:page-automation": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/page-automation-builtin.test.mjs tests/page-automation-feedback.test.mjs tests/page-automation-guest.test.mjs tests/page-automation-security.test.mjs tests/browser-controls.test.mjs",
     "test:page-automation-security": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/page-automation-security.test.mjs",
     "test:rust-project-log-routing": "node --experimental-strip-types --test tests/rust-project-log-routing.test.mjs",
     "test:provider-models": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/provider-model-service.test.mjs tests/provider-catalog.test.mjs",

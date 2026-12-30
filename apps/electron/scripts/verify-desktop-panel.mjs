@@ -46,6 +46,7 @@ async function exercise (DesktopService, installMainWindowCloseHandler, mainStat
     write: patch => Object.assign(settings, patch),
     getAIExecutionPreferences: () => ({ notifyOnTaskComplete: false }),
     getThemePreference: () => 'system',
+    getThemePalette: () => 'classic',
     getOnlineGroupMessageReminders: () => false
   }
   const saved = []
@@ -324,11 +325,15 @@ async function checkGlassReadability (service, check, eventually, settingsStore)
   }, 0)
   const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
   const original = settingsStore.getThemePreference
+  const originalPalette = settingsStore.getThemePalette
   try {
-    for (const [theme, reference] of [['light', 170], ['dark', 85]]) {
+    const appearances = ['porcelain', 'classic', 'tea', 'pine'].flatMap(palette =>
+      [['light', 170, palette], ['dark', 85, palette]])
+    for (const [theme, reference, palette] of appearances) {
       settingsStore.getThemePreference = () => theme
+      settingsStore.getThemePalette = () => palette
       service.refresh()
-      await eventually(`panel follows ${theme} theme`, () => check(`document.documentElement.dataset.theme === '${theme}' && !!document.querySelector('.mac-material .empty strong')`))
+      await eventually(`panel follows ${palette} ${theme}`, () => check(`document.documentElement.dataset.theme === '${theme}' && document.documentElement.dataset.palette === '${palette}' && !!document.querySelector('.mac-material .empty strong')`))
       const { native, surfaces, composerBox, composerBorderWidths, overlays, iconFilters, ink } = await check(`(${readStyles.toString()})()`)
       const bg = luminance([reference, reference, reference])
       assert.deepEqual(overlays, ['none', 'none', 'none', 'none'], 'No renderer overlays behind the glass text')
@@ -351,10 +356,11 @@ async function checkGlassReadability (service, check, eventually, settingsStore)
         assert.ok(ratio >= 4.5, `${theme} ${name} palette contrast: ${ratio.toFixed(2)}:1`)
       }
       // This checks the palette against a reference, not every possible wallpaper.
-      console.log(`Glass foreground: ${theme} theme, ${minimum.toFixed(2)}:1 minimum against reference rgb(${reference}, ${reference}, ${reference})`)
+      console.log(`Glass foreground: ${palette} ${theme}, ${minimum.toFixed(2)}:1 minimum against reference rgb(${reference}, ${reference}, ${reference})`)
     }
   } finally {
     settingsStore.getThemePreference = original
+    settingsStore.getThemePalette = originalPalette
     service.refresh()
   }
 }

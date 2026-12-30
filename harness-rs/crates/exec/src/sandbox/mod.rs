@@ -683,6 +683,32 @@ pub fn confine_with_dependencies(
     for dep in dependencies {
         dep.apply(&mut plan)?;
     }
+    launch_prepared(cmd, plan, guard)
+}
+
+/// Only the managed preview launcher can supply this compiled-in adapter.
+/// Inherited NODE_OPTIONS and project-supplied paths remain filtered out.
+/// No host process, socket or additional filesystem grant is involved.
+pub fn confine_node_preview(
+    cmd: &mut Command,
+    root: &Path,
+    port: u16,
+    preload: &'static str,
+    config: &serde_json::Value,
+) -> Result<Guard> {
+    let (mut plan, guard) = prepare(cmd, root, Profile::Preview(port))?;
+    let tmp = guard._scratch.path().canonicalize()?;
+    let hook = tmp.join("wb-preview.cjs");
+    std::fs::write(&hook, preload)?;
+    std::fs::write(tmp.join("wb-preview.json"), serde_json::to_vec(config)?)?;
+    plan.vars.insert(
+        "NODE_OPTIONS".into(),
+        format!("--require={}", serde_json::to_string(&hook)?).into(),
+    );
+    launch_prepared(cmd, plan, guard)
+}
+
+fn launch_prepared(cmd: &mut Command, plan: Plan, guard: Guard) -> Result<Guard> {
     #[cfg(any(windows, target_os = "linux"))]
     let mut guard = guard;
     #[cfg(any(windows, target_os = "linux"))]

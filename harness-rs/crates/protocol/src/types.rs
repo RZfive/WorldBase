@@ -663,6 +663,10 @@ pub struct ModelInfo {
     /// Exact observed/catalog limit. Older hosts only supply contextWindowK.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window_tokens: Option<u32>,
+    /// Maximum completion size declared by the model catalog. Independent
+    /// of the context window. Older clients do not supply this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
     /// 输入单价（元或美元 / 1M tokens）。
     #[serde(default)]
     pub input_price: f64,

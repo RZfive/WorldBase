@@ -24,14 +24,12 @@ const timing = computed(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .tool-identity {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 14px;
+  @apply flex flex-wrap gap-x-[14px] gap-y-[2px] tabular-nums select-text;
   color: var(--app-text-muted);
   font-size: var(--text-ui-caption);
-  user-select: text;
-  font-variant-numeric: tabular-nums;
 }
-.tool-identity:not(:first-child) { border-top: 1px solid var(--app-border); padding-top: 6px; }
+.tool-identity:not(:first-child) { @apply pt-[6px]; border-top: 1px solid var(--app-border); }
 </style>

@@ -1,3 +1,4 @@
+import type { DesktopTarget } from '../../../../shared/desktop-notifications.js'
 import type {
   AgentDefinition,
   AgentGroupDefinition,
@@ -123,6 +124,7 @@ export interface PluginAuthoringRequest {
 }
 
 export interface ChatPanelEmit {
+  (e: 'openDesktopTarget', target: DesktopTarget): void
   (e: 'contextConsumed'): void
   (e: 'workspaceTabRequestConsumed'): void
   (e: 'workspaceTabControlResult', response: WorkspaceTabControlResponseEnvelope): void

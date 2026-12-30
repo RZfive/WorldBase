@@ -102,7 +102,7 @@ test('edits preserve revision and provenance, while corrected facts cannot cite 
   const fixture = rendererFixture(t)
   const writes = []
   fixture.window.electronAPI = { saveMemory: async item => writes.push(structuredClone(item)) }
-  const { state } = fixture.mount(Editor, { entry: first, names: new Map(), compacting: false })
+  const { state } = fixture.mount(Editor, { entry: first, scopeLabel: 'Authorized chats', compacting: false })
   assert.equal(state.draft.details, '')
   state.draft.pinned = true
   await state.submit()
@@ -123,27 +123,59 @@ test('edits preserve revision and provenance, while corrected facts cannot cite 
   assert.deepEqual(next.sourceMessageIds, first.sourceMessageIds)
 })
 
-test('new entries require a valid destination, stale writes keep the unsaved edit', async t => {
+test('the editor only corrects identified memories and cannot move them to another scope', async t => {
   const fixture = rendererFixture(t)
   const writes = []
   fixture.window.electronAPI = { saveMemory: async item => {
     writes.push(structuredClone(item))
     throw new Error('memory changed while editing')
   } }
-  const { state } = fixture.mount(Editor, { entry: null, names: new Map(), compacting: false })
-  state.draft.summary = '对话用中文'
-  state.draft.scopeType = 'project'
-  state.changeScope()
+  const edit = entry => fixture.mount(Editor, { entry, scopeLabel: 'Project · Lighthouse', compacting: false }).state
+  for (const entry of [{ ...manual, id: '' }, { ...manual, scopeId: '' }]) {
+    const invalid = edit(entry)
+    invalid.draft.summary = '无目标的记忆不能写入'
+    assert.equal(invalid.canSubmit, false)
+    await invalid.submit()
+  }
+  const state = edit(manual)
+  assert.equal(state.canSubmit, false)
   await state.submit()
   assert.equal(writes.length, 0)
-  state.draft.scopeId = 'lighthouse'
+  assert.equal('scopeType' in state.draft, false)
+  assert.equal('scopeId' in state.draft, false)
+  state.draft.summary = '发布前核对桌面端和命令行版本'
+  assert.equal(state.canSubmit, true)
   await state.submit()
   assert.equal(writes.length, 1)
-  assert.equal(writes[0].title, state.draft.summary)
-  assert.equal(writes[0].scopeId, 'lighthouse')
-  assert.equal(writes[0].updatedAt, undefined)
+  assert.equal(writes[0].id, manual.id)
+  assert.equal(writes[0].scopeType, manual.scopeType)
+  assert.equal(writes[0].scopeId, manual.scopeId)
+  assert.equal(writes[0].updatedAt, manual.updatedAt)
   assert.equal(state.dirty, true)
   assert.ok(state.error && !state.error.includes('memory changed while editing'))
+})
+
+test('the memory catalog opens without a dialog and keeps filters after a correction', async t => {
+  const fixture = rendererFixture(t)
+  let catalog = []
+  const writes = []
+  fixture.window.electronAPI = { listMemory: async () => catalog, saveMemory: async item => writes.push(item) }
+  const { state } = fixture.mount(Panel)
+  await flush()
+  assert.equal(state.editor, undefined)
+  assert.deepEqual(state.matches, [])
+  catalog = [first]
+  await state.loadMemory()
+  state.query = '用户'
+  state.filters.scope = 'user'
+  state.editor = first
+  catalog = [{ ...first, summary: '用户喜欢茶' }]
+  await state.saved()
+  assert.equal(state.editor, undefined)
+  assert.equal(state.query, '用户')
+  assert.equal(state.filters.scope, 'user')
+  assert.equal(state.matches[0].entry.summary, '用户喜欢茶')
+  assert.deepEqual(writes, [])
 })
 
 test('model settings protect unsaved choices, do not probe providers on mount, and separate consent for cleanup', async t => {

@@ -9,6 +9,7 @@ import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-f
 import { desktopChatOpenRequest, syncDesktopResults } from '../src/renderer/components/chat/panel/desktop-activity.ts'
 import { sharedChatPanelState as chat, cleanupSharedChatPanelResources } from '../src/renderer/components/chat/panel/shared-state.ts'
 import { desktopCounts, desktopTargetKey } from '../src/shared/desktop-notifications.ts'
+import { automationTools } from '../electron/main-process/ai/automation-tool.ts'
 
 const panel = await loadSetupComponent(new URL('../src/renderer/components/chat/panel/ChatPanelContainer.vue', import.meta.url))
 const dock = await loadSetupComponent(new URL('../src/renderer/components/app/DockBar.vue', import.meta.url))
@@ -231,9 +232,12 @@ test('a failed draft save or deleted notification target preserves the current c
 test('clicks resolve raw group and Bot ids and wait for startup history', async t => {
   const catalog = Promise.withResolvers()
   const { state } = await mountChat(t, { listConversations: () => catalog.promise })
+  const views = []
+  state.conversationSidebarRef = { showView: view => views.push(view) }
   desktopChatOpenRequest.value = { kind: 'group', id: 'group' }
   await flush()
   assert.equal(state.currentConversationId, null)
+  assert.deepEqual(views, [])
   catalog.resolve([record('room', { groupId: 'online:group' })])
   await flush()
   assert.equal(state.currentConversationId, 'room')
@@ -241,6 +245,18 @@ test('clicks resolve raw group and Bot ids and wait for startup history', async 
   desktopChatOpenRequest.value = { kind: 'bot', id: 'bot' }
   await flush()
   assert.equal(state.currentLongTermGoal.id, 'bot')
+  assert.deepEqual(views, ['groups', 'longTermGoals'])
+})
+
+test('desktop chat clicks select the matching sidebar shortcut or ordinary history', async t => {
+  const { state } = await mountChat(t)
+  const views = []
+  state.conversationSidebarRef = { showView: view => views.push(view) }
+  for (const id of ['agent', 'room', 'chat', 'deleted']) {
+    desktopChatOpenRequest.value = { kind: 'conversation', id }
+    await flush()
+  }
+  assert.deepEqual(views, ['agents', 'groups', 'all'])
 })
 
 test('in-app Dock separates chat, studio and automation, caps only the rendered number', t => {
@@ -300,6 +316,43 @@ test('Bot report clicks prioritize a live decision, then locate the matching rep
   state.openSidebarRow('goals', 'bot')
   await flush()
   assert.equal(state.goalAutoOpenRunId, 'run')
+})
+
+test('a desktop Bot target from automation opens its requested historical report with the matching deliverables', async t => {
+  const goal = { id: 'bot', title: 'Bot', status: 'active', openInterventions: [] }
+  const run = {
+    goalId: goal.id, id: 'run-old', scheduledReportId: 'receipt-old', status: 'completed',
+    startedAt: '2026-06-01T00:00:00Z', outputFiles: [{ path: 'past.csv', size: 10 }]
+  }
+  const snapshot = {
+    goals: [goal], conversations: [], reviews: [],
+    runs: [{ ...run, startedAt: '2026-06-02T00:00:00Z', id: 'run-new', scheduledReportId: 'receipt-new', outputFiles: [] }, run]
+  }
+  const { state, mount } = await mountChat(t, {
+    listLongTermGoals: async () => [goal],
+    getLongTermGoalSnapshot: async () => snapshot
+  })
+  const bots = automationTools({
+    signal: new AbortController().signal,
+    longTermGoalService: { getGoal: () => goal, getSnapshot: () => snapshot },
+    openTarget: target => {
+      desktopChatOpenRequest.value = target
+      return true
+    }
+  }).find(tool => tool.definition.name === 'manage_long_term_goals')
+  await bots.handler({ action: 'open', goalId: goal.id, reportId: run.scheduledReportId })
+  await flush()
+  assert.equal(state.currentLongTermGoal.id, goal.id)
+  assert.equal(state.goalAutoOpenRunId, run.id)
+  assert.equal(desktopChatOpenRequest.value, null)
+  const botPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/LongTermGoalPanel.vue', import.meta.url))
+  const { state: view } = mount(botPanel, {
+    goal: state.currentLongTermGoal, snapshot: state.longTermGoalSnapshot,
+    goalAutoOpenRunId: state.goalAutoOpenRunId, saveSettings: async () => {}
+  })
+  assert.equal(view.activeDialog, 'run')
+  assert.equal(view.activeRun.id, run.id)
+  assert.deepEqual(view.activeRun.outputFiles, run.outputFiles)
 })
 
 test('Bot report receipts only acknowledge the current visible and finished run', async t => {

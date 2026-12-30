@@ -254,6 +254,7 @@ function insertEmoji(emoji: string) {
 }
 const composerFocused = ref(false)
 const composerRootRef = ref<HTMLElement | null>(null)
+const inputContainerRef = ref<HTMLElement | null>(null)
 const displayedFiles = computed(() => boundedAttachments(attachmentsView.pendingFiles))
 const excerptHint = computed(() => t(props.attachmentPolicy === 'canvas' || props.attachmentPolicy === 'quick'
   ? 'chatUi.quickAskAttachmentExcerpt' : 'chatUi.attachmentExcerptHint'))
@@ -1296,6 +1297,7 @@ onUnmounted(() => {
     </div>
     <!-- Unified input container -->
     <div
+      ref="inputContainerRef"
       class="input-container"
       :class="{ dragging: dragActive }"
       @click.self="handleFocusComposerRequest"
@@ -1577,7 +1579,7 @@ onUnmounted(() => {
               @update:temperature="emit('update:temperature', $event)" />
           </div>
         </div>
-        <div v-if="$slots.trailing" class="composer-trailing"><slot name="trailing" /></div>
+        <div v-if="$slots.trailing" class="composer-trailing"><slot name="trailing" :anchor="inputContainerRef" /></div>
         <UiButton v-if="showSteerButton" variant="default" size="icon"
           class="action-btn send-btn steer-btn" type="button"
           :disabled="!canSubmit || caretComposing"
@@ -1661,13 +1663,13 @@ onUnmounted(() => {
   --chat-input-control-surface: color-mix(in srgb, var(--ui-ink) 4%, transparent);
   --chat-input-control-border: color-mix(in srgb, var(--ui-check-border) 24%, transparent);
   --chat-input-chip-remove-hover: color-mix(in srgb, var(--ui-ink) 8%, transparent);
-  --composer-edge: color-mix(in srgb, var(--ui-check-border) 14%, transparent);
+  --composer-edge: var(--ui-composer-edge, color-mix(in srgb, var(--ui-check-border) 14%, transparent));
   position: relative;
   box-sizing: border-box;
   width: 100%;
   background: var(--chat-input-surface);
   backdrop-filter: blur(10px) saturate(1.06);
-  box-shadow: inset 0 0 0 1px var(--composer-edge);
+  box-shadow: inset 0 0 0 1px var(--composer-edge), var(--ui-composer-shadow, 0 0 transparent);
   border-radius: var(--ui-radius-card);
   transition: box-shadow 180ms ease, background-color 180ms ease;
 }

@@ -230,3 +230,53 @@ test('a redirect across origins on the same guest cannot supply post-action feed
   assert.match(result.guidance, /read_current_page/)
   assert.deepEqual(f.calls, [])
 })
+
+test('control names, combined locators and delayed confirmation work in one validated batch', async () => {
+  const f = fixture()
+  const requests = []
+  f.a.runAutomationAction = async action => {
+    requests.push(action)
+    return { ok: true, type: action.type, completed: action.actions.length }
+  }
+  const result = await f.interact({ action: 'batch', actions: [
+    { action: 'batch_input', fields: [{ selector: '#code', name: 'Reference', role: 'textbox', text: 'X' }] },
+    { type: 'click', role: 'button', name: 'Lookup' },
+    { action: 'wait_for', text: 'Found', timeout_ms: 1000 }
+  ] })
+  assert.equal(requests.length, 1)
+  assert.deepEqual(requests[0].actions[0].fields, [{ selector: '#code', name: 'Reference', role: 'textbox', text: 'X', append: false }])
+  assert.deepEqual(requests[0].actions[1], { type: 'click', role: 'button', name: 'Lookup' })
+  assert.equal(result.action_result.completed, 3)
+  assert.equal(result.page.textPreview, 'state of a')
+  assert.deepEqual(f.calls, [['a', 'snapshot']])
+})
+
+test('invalid fields or later steps cannot silently drop out of a submitted form', async () => {
+  const f = fixture()
+  for (const invalid of [
+    null, { action: 'click', role: 'button' }, { action: 'press_key', name: '', key: 'Enter' },
+    { action: 'batch_input', fields: [{ ref: 'e1', text: 'x' }, { text: 'missing target' }] },
+    { action: 'input', name: 'Code' }, { action: 'click', name: 'Send', tab_id: 'b' }
+  ]) {
+    await assert.rejects(f.interact({ action: 'batch', actions: [click, invalid, click] }))
+  }
+  await assert.rejects(f.fill({ fields: [{ name: 'A', text: 'one' }, null] }))
+  assert.deepEqual(f.calls, [])
+})
+
+test('after a wait the current page is evidence without a second interaction', async () => {
+  const f = fixture({ background: true })
+  const result = await f.interact({ action: 'wait_for', text: 'ready', timeout_ms: 300 })
+  assert.equal(result.page.textPreview, 'state of a')
+  assert.deepEqual(f.calls, [['a', 'wait_for'], ['a', 'snapshot']])
+})
+
+test('partial batch feedback retains the completed steps and warns against replay', async () => {
+  const f = fixture()
+  f.a.runAutomationAction = async () => ({ ok: false, type: 'batch', completed: 1, error: 'not ready' })
+  const result = await f.interact({ action: 'batch', actions: [click, { action: 'wait_for', text: 'Success' }] })
+  assert.equal(result.ok, false)
+  assert.equal(result.action_result.completed, 1)
+  assert.match(result.guidance, /Do not replay/)
+  assert.deepEqual(f.calls, [])
+})

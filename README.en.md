@@ -27,7 +27,7 @@ Build apps and edit films on your computer. Ask about a document, check expenses
 
 ![WorldBase running a packing list beside the chat that requested it. Four of nine items are packed.](docs/assets/readme/en-workspace.webp)
 
-<sub>Desktop v1.7.12 · Sample data · Check off items and track packing progress right beside the chat.</sub>
+<sub>Desktop v2.1.4 · Sample data · Check off items and track packing progress right beside the chat.</sub>
 
 </div>
 
@@ -70,7 +70,7 @@ Check that your model supports tool calls and look for pending approvals in the 
 | :---: | :---: | :---: |
 | [![Discussing the shoot budget on a phone](docs/assets/readme/en-mobile-chat.webp)](docs/assets/readme/en-mobile-chat.webp) | [![Director and producer agents planning a shoot](docs/assets/readme/en-mobile-room.webp)](docs/assets/readme/en-mobile-room.webp) | [![Viewing tasks on an authorized computer](docs/assets/readme/en-mobile-tasks.webp)](docs/assets/readme/en-mobile-tasks.webp) |
 
-<sub>Source build · Chinese interface with sample data · Select an image to enlarge it. The published APK may have a different interface and collaboration features.</sub>
+<sub>Mobile v2.1.4 source build · Chinese interface with sample data · Select an image to enlarge it. The published APK may have a different interface and collaboration features.</sub>
 
 You’re on set and the crew needs to pay for parking. Is there room in the budget? Open WorldBase on your phone, connect your model under Model Providers (模型供应商) and attach the [sample film budget](docs/assets/readme/film-budget.xlsx?raw=true). Try asking this in a new chat.
 
@@ -104,6 +104,12 @@ In *Above the Clouds*, a little robot crosses a valley to catch the sunset from 
 Lens rental and lighting each ran ¥150 over budget. The ¥300 equipment overrun was offset by savings of ¥600 on locations and ¥240 on travel. The shoot cost ¥5,460 out of ¥6,000, leaving **¥540**.
 
 </details>
+
+### Plan a reshoot with My companion
+
+Select the planet in the left sidebar, then open **Activity → Summary**. The shoot has ¥540 left. Extending the lens rental for ¥300 would leave ¥240. Select the pending decision to check the quote in the original chat before you decide.
+
+[![My companion summarizes the shoot, the remaining budget and two decisions that need attention](docs/assets/readme/en-companion.webp)](docs/assets/readme/en-companion.webp)
 
 [Studio guide (中文)](packages/creative-canvas/README.md) · [Supported document edits (中文)](docs/guides/office-workbench-iteration.md) · [More examples and prompts](https://worldbase.world/en/use-cases/ai-project-workflow)
 

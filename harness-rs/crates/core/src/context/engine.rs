@@ -568,13 +568,15 @@ async fn request_checkpoint_text(
                 match chunk? {
                     StreamChunk::TextDelta(delta) => text.push_str(&delta),
                     StreamChunk::ThinkingDelta(_) => {}
-                    StreamChunk::Completed { assistant, .. } => {
-                        let assistant_text = assistant.text_view();
-                        if !assistant_text.trim().is_empty() {
-                            if !text.is_empty() {
-                                text.push('\n');
-                            }
-                            text.push_str(&assistant_text);
+                    StreamChunk::Completed { assistant, stop_reason, .. } => {
+                        if worldbase_providers::is_incomplete_stop_reason(&stop_reason) {
+                            return Err(anyhow!("incomplete context checkpoint: {stop_reason}"));
+                        }
+                        // Completed carries the accumulated text. Appending it
+                        // to deltas duplicates the checkpoint on every segment.
+                        let complete = assistant.text_view();
+                        if !complete.trim().is_empty() {
+                            text = complete;
                         }
                         return Ok::<_, anyhow::Error>(text);
                     }

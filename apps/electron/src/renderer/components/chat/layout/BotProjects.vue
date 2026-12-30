@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import UiButton from '../../ui/button/Button.vue'
+import ApplicationMark from '../../ui/icon/ApplicationMark.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
-import { copyTextToClipboard } from '../export-utils'
 import type { BotProject } from '../panel/bot-workspace'
 
 defineProps<{ projects: BotProject[] }>()
@@ -11,35 +11,29 @@ const emit = defineEmits<{ openLink: [url: string] }>()
 const { t } = useI18n()
 const busy = ref('')
 const error = ref('')
-const copied = ref('')
-let timer: ReturnType<typeof setTimeout>
-onBeforeUnmount(() => clearTimeout(timer))
 
-async function act (project: BotProject, action: 'copy' | 'folder' | 'launch') {
-  if (busy.value) return
+function label (project: BotProject) {
+  const action = project.url ? 'launchpad.openWeb' : project.rootPath ? 'launchpad.openApp' : 'chatUi.botHistory.projectMissing'
+  return [t(action), project.name].filter(Boolean).join(' · ')
+}
+
+async function launch (project: BotProject) {
+  if (busy.value || (!project.rootPath && !project.url)) return
   busy.value = project.id
   error.value = ''
   try {
-    const api = window.electronAPI
-    if (action === 'copy') {
-      await copyTextToClipboard(project.rootPath || project.url || '')
-      copied.value = project.id
-      clearTimeout(timer)
-      timer = setTimeout(() => { copied.value = '' }, 1600)
-    } else if (project.url) {
+    if (project.url) {
       emit('openLink', project.url)
-    } else if (action === 'folder' && project.rootPath) {
-      if (!api?.openProjectDirectory) throw new Error()
-      await api.openProjectDirectory(project.rootPath, 'file-manager')
-    } else {
-      if (!api?.openProjectWindow) throw new Error()
-      const status = await api.getProjectStatus(project.id)
-      if (status.status !== 'running') await api.startProject(project.id)
-      const result = await api.openProjectWindow(project.id)
-      if (!result.success) throw new Error(result.error)
+      return
     }
+    const api = window.electronAPI
+    if (!api?.openProjectWindow) throw new Error()
+    const status = await api.getProjectStatus(project.id)
+    if (status.status !== 'running') await api.startProject(project.id)
+    const result = await api.openProjectWindow(project.id)
+    if (!result.success) throw new Error(result.error)
   } catch {
-    error.value = t(action === 'copy' ? 'chatUi.docCopyFailed' : 'chatUi.botHistory.projectError')
+    error.value = project.id
   } finally {
     busy.value = ''
   }
@@ -48,39 +42,28 @@ async function act (project: BotProject, action: 'copy' | 'folder' | 'launch') {
 
 <template>
   <section v-if="projects.length" class="bot-projects">
-    <h3>{{ t('chatUi.bindProjects') }}</h3>
+    <h3>{{ t('chatUi.botRail.apps') }}</h3>
     <div v-for="project in projects" :key="project.id" class="bound-project">
       <UiButton variant="ghost" size="row" type="button" class="launch" :data-bot-project="project.id"
-        :disabled="!!busy || (!project.rootPath && !project.url)" :title="t('chatUi.openProject') + ' · ' + project.name"
-        @click="act(project, 'launch')">
-        <UiIcon :name="busy === project.id ? 'hourglass' : project.url ? 'globe' : 'layers'" />
-        <span>{{ project.name }}</span><UiIcon name="arrow-up-right" />
+        :disabled="!!busy || (!project.rootPath && !project.url)" :aria-busy="busy === project.id"
+        :title="label(project)" :aria-label="label(project)" @click="launch(project)">
+        <ApplicationMark :app-id="project.id" :type="project.type" :icon="project.icon" :size="30" />
+        <span class="truncate">{{ project.name || t('launchpad.app') }}</span>
+        <UiIcon v-if="busy === project.id" name="hourglass" />
       </UiButton>
-      <UiButton v-if="project.rootPath" type="button" size="icon-xs" variant="ghost" :disabled="!!busy"
-        :title="t('chatUi.bot.preferences.workspaceOpen')" :aria-label="t('chatUi.bot.preferences.workspaceOpen')"
-        @click="act(project, 'folder')"><UiIcon name="folder-open" /></UiButton>
-      <UiButton v-if="project.rootPath || project.url" type="button" size="icon-xs" variant="ghost" :disabled="!!busy"
-        :title="t('chatUi.docCopyPath')" :aria-label="t('chatUi.docCopyPath')"
-        @click="act(project, 'copy')"><UiIcon :name="copied === project.id ? 'check' : 'copy'" /></UiButton>
-      <UiButton v-if="project.rootPath || project.url" class="path" variant="ghost" size="inline" type="button"
-        :title="project.rootPath || project.url" :disabled="!!busy" @click="act(project, 'folder')">
-        {{ project.rootPath || project.url }}
-      </UiButton>
-      <small v-else>{{ t('chatUi.botHistory.projectMissing') }}</small>
+      <small v-if="!project.rootPath && !project.url">{{ t('chatUi.botHistory.projectMissing') }}</small>
+      <small v-else-if="error === project.id" role="alert">{{ t('chatUi.botHistory.projectError') }}</small>
     </div>
-    <small v-if="error" role="alert">{{ error }}</small>
   </section>
 </template>
 
 <style scoped>
-.bot-projects { min-width: 0; }
-h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--app-text-strong); }
-.bound-project { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0 -4px; }
-.bound-project + .bound-project { margin-top: 9px; }
-.launch { flex: 1; min-width: 0; padding: 4px; justify-content: flex-start; gap: 6px; }
-.launch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.launch svg:first-child { color: var(--app-accent-strong); }
-.path, small { flex: 0 0 100%; min-width: 0; justify-content: flex-start; text-align: left; padding: 2px 4px; font-size: 12px; line-height: 1.5; color: var(--app-text-muted); white-space: normal; overflow-wrap: anywhere; }
-.path:hover { color: var(--app-accent-strong); }
+@reference '../../../../tailwind.css';
+
+.bot-projects { @apply min-w-0; }
+h3 { @apply mb-1.5 text-ui-section font-semibold text-ui-ink; }
+.bound-project { @apply -mx-1.5; }
+.launch { @apply w-full min-w-0 justify-start gap-2.5 px-1.5 py-1 font-medium text-ui-ink; }
+small { @apply block px-1.5 text-ui-caption text-ui-muted; }
 small[role=alert] { color: var(--app-danger); }
 </style>

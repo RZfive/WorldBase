@@ -11,6 +11,7 @@ import type { GroupEntry, SidebarGroupAction } from '../layout/sidebar-groups'
 import type { ActivityFilter } from '../layout/conversation-activity'
 import { recordVisit } from '../layout/sidebar-views'
 import { consumeNotificationFocus, sidebarNotificationFocus } from '../layout/sidebar-notification-focus'
+import type { SidebarNotification } from '../layout/sidebar-notifications'
 import ConversationTitleMenu from '../layout/ConversationTitleMenu.vue'
 import { useConversationSidebarLayout } from '../layout/useConversationSidebarFolders'
 import ConversationActivityLabel from '../layout/ConversationActivityLabel.vue'
@@ -31,6 +32,15 @@ import type { ConversationGroupingMode, ConversationSidebarEntry } from '../layo
 import SidebarIcon from '../layout/SidebarIcon.vue'
 import MessageList from '../messages/MessageList.vue'
 import EmptyStateSuggestions from '../messages/EmptyStateSuggestions.vue'
+import FollowupSuggestions from '../messages/FollowupSuggestions.vue'
+import { COMPANION_PREFIX, isCompanionThread } from '../../../../shared/companion.js'
+import CompanionActivity from '../../companion/CompanionActivity.vue'
+import CompanionIntro from '../../companion/CompanionIntro.vue'
+import CompanionSuggestions from '../../companion/CompanionSuggestions.vue'
+import { companionSuggestions } from '../../companion/suggestions'
+import { useCompanionWork } from '../../companion/use-companion-work'
+import { workPriority } from '../../companion/activity'
+import type { CompanionThreadRequest } from '../../companion/companion-state'
 import ChatInput from '../layout/ChatInput.vue'
 import TeamShortcut from '../layout/TeamShortcut.vue'
 import { botWorkspaceId, isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
@@ -123,7 +133,7 @@ import type {
 
 const props = withDefaults(defineProps<ChatPanelProps>(), { visible: true })
 const emit = defineEmits<ChatPanelEmit>()
-const { t } = useI18n()
+const { t, locale: uiLocale } = useI18n()
 const pageInteractive = providePageInteraction(() => props.visible !== false)
 provide('botComposerDrafts', new Map<string, BotComposerDraft>())
 const botPanelRef = ref<{
@@ -578,8 +588,16 @@ watch([desktopChatOpenRequest, conversationsLoaded, isUploadingFiles], async ([r
   if (!request || !loaded || uploading) return
   const version = navigationVersion.value
   const current = () => request === desktopChatOpenRequest.value && navigationVersion.value === version
-  const { kind, id } = request
   try {
+    if (request.kind === 'bot-create') {
+      if (!await preserveNotificationDraft() || !current()) return
+      // A fresh draft owns its stream. Don't reuse an existing Bot, its
+      // permissions, or the team preset of the sidebar's hand-off action.
+      startLongTermGoalCreation()
+      void createLongTermGoal(request.objective, { requestProposal: true, browserUseEnabled: false })
+      return
+    }
+    const { kind, id } = request
     if (kind === 'conversation') {
       if (request.refresh || !sharedChatPanelState.conversations.value.some(row => row.id === id)) await loadConversations()
       if (!sharedChatPanelState.conversations.value.some(row => row.id === id)) return
@@ -603,10 +621,16 @@ watch([desktopChatOpenRequest, conversationsLoaded, isUploadingFiles], async ([r
     await nextTick()
     if (request !== desktopChatOpenRequest.value) return
     if (kind === 'bot' && longTermGoalSidebarItems.value.some(row => row.id === id && row.isActive)) {
+      conversationSidebarRef.value?.showView('longTermGoals')
       if (!request.reportId || currentLongTermGoal.value?.openInterventions.length ||
         longTermGoalSidebarItems.value.some(row => row.id === id && row.needsUserInput)) botPanelRef.value?.showLatest()
     } else if ((kind === 'conversation' && currentConversationId.value === id) ||
       (kind === 'group' && activeOnlineGroupId.value === id)) {
+      // Desktop notifications use conversation IDs for Agent and local group
+      // shortcuts. Other branches of the same Agent or group live in All.
+      const groups = kind === 'group' || groupSidebarItems.value.some(row => row.conversationId === id)
+      const agents = agentSidebarItems.value.some(row => row.conversationId === id)
+      conversationSidebarRef.value?.showView(groups ? 'groups' : agents ? 'agents' : 'all')
       messageListRef.value?.scrollToBottom?.()
     }
   } catch (error) {
@@ -1156,7 +1180,19 @@ function startSidebarConversation () {
   })
 }
 
-function openSidebarRow (key: CapsuleFlyoutSection['key'], id: string, revealMembers = false): void {
+function openSidebarNotification (target: SidebarNotification['target']) {
+  if (target.type === 'groupAction') {
+    if (target.groupId) conversationSidebarRef.value?.showView('groups')
+    onGroupAction(target.action, target.groupId, target.itemId)
+    return
+  }
+  const sections = { conversation: 'conversations', agent: 'agents', group: 'groups', goal: 'goals' } as const
+  openSidebarRow(sections[target.type], target.id, {
+    fromNotification: true, revealMembers: target.type === 'group' && target.revealMembers
+  })
+}
+
+function openSidebarRow (key: CapsuleFlyoutSection['key'], id: string, { fromNotification = false, revealMembers = false } = {}): void {
   const linkedChat = () => key === 'agents' ? agentSidebarItems.value.find(item => item.id === id)?.conversationId
     : key === 'groups' ? groupSidebarItems.value.find(item => item.id === id)?.conversationId
       : key === 'conversations' ? id : null
@@ -1165,9 +1201,14 @@ function openSidebarRow (key: CapsuleFlyoutSection['key'], id: string, revealMem
   void runSidebarAction(async request => {
     // Pin the clicked branch across a delayed draft save or catalog refresh.
     if (conversationId && conversationId !== linkedChat()) {
-      if (sharedChatPanelState.conversations.value.some(row => row.id === conversationId)) await loadConversation(conversationId)
-      else if (locating) consumeNotificationFocus(locating)
+      if (sharedChatPanelState.conversations.value.some(row => row.id === conversationId)) {
+        if (fromNotification) conversationSidebarRef.value?.showView('all')
+        await loadConversation(conversationId)
+      } else if (locating) consumeNotificationFocus(locating)
       return
+    }
+    if (fromNotification) {
+      conversationSidebarRef.value?.showView(key === 'goals' ? 'longTermGoals' : key === 'conversations' ? 'all' : key)
     }
     if (!locating && conversationId && conversationId === currentConversationId.value &&
         (sharedChatPanelState.conversationResults.get(conversationId)?.unread ||
@@ -1543,7 +1584,7 @@ function toggleConversationSidebar (): void {
 // ⌘\ / Ctrl+\ toggles the conversation list, matching the hint on the
 // capsule tooltip (design P3).
 function onSidebarShortcut (event: KeyboardEvent): void {
-  if (props.visible === false || event.defaultPrevented || event.isComposing || event.repeat) return
+  if (inCompanion.value || props.visible === false || event.defaultPrevented || event.isComposing || event.repeat) return
   if ((event.metaKey || event.ctrlKey) && event.key === '\\') {
     event.preventDefault()
     toggleConversationSidebar()
@@ -1555,7 +1596,37 @@ function onSidebarShortcut (event: KeyboardEvent): void {
 // before the text is filled or sent, so one click lands in a working setup.
 const suggestionProjectNames = ref<Record<string, string>>({})
 const suggestionRefreshing = ref(false)
-const showEmptyStateSuggestions = computed(() => messages.value.length === 0 && !isGroupConversation.value)
+const inCompanion = computed(() => isCompanionThread(currentConversationId.value))
+const work = useCompanionWork(() => inCompanion.value && props.visible !== false)
+const pendingWork = computed(() => work.current.value.filter(row => workPriority(row.phase) < 2).length)
+const briefDecisions = ref(0)
+watch(currentConversationId, () => { briefDecisions.value = 0 })
+const briefModel = computed(() => ({
+  providerId: activeProviderId.value || undefined,
+  model: selectedModel.value || undefined,
+  reasoningStrength: reasoningStrength.value,
+  temperature: conversationTemperature.value ?? undefined
+}))
+const suggestions = computed(() => companionSuggestions(
+  work.current.value[0]?.phase, !!inputText.value.trim(), uiLocale.value, dailySuggestionSnapshot.value
+))
+const activityOpen = ref(false)
+const openingSource = ref(false)
+watch(inCompanion, active => { if (!active) activityOpen.value = false })
+
+async function draftRetry (request: CompanionThreadRequest) {
+  if (openingSource.value || !request.sourceId) return
+  openingSource.value = true
+  try {
+    const ready = await openCompanionThread({ ...request, stillOpen: () => props.visible !== false })
+    if (!ready && inCompanion.value && !uploadFeedback.value) uploadFeedback.value = t('chatUi.conversationLoadFailed')
+  } finally {
+    openingSource.value = false
+  }
+}
+
+const emptyCompanionThread = computed(() => messages.value.length === 0 && inCompanion.value)
+const showEmptyStateSuggestions = computed(() => messages.value.length === 0 && !isGroupConversation.value && !emptyCompanionThread.value)
 
 async function loadSuggestionProjectNames (): Promise<void> {
   if (!window.electronAPI?.listProjects) return
@@ -1586,6 +1657,88 @@ function focusComposer (): void {
   const textarea = chatInputRef.value?.$el?.querySelector<HTMLTextAreaElement>('textarea')
   textarea?.focus({ preventScroll: true })
 }
+
+const showFollowups = computed(() => {
+  const id = currentConversationId.value
+  if (!id || !conversationReady.value || !messages.value.length || isLoading.value || editingMessageId.value ||
+      isGroupConversation.value || selectedChannelBindingId.value || isSideChatId(id) || isBotWorkspaceId(id) ||
+      currentPendingAuthCount.value || currentPendingSudoPasswordCount.value || currentAskUserRequests.value.length) return false
+  const outcome = sharedChatPanelState.conversationResults.get(id)?.outcome
+  return !outcome || outcome === 'completed'
+})
+
+function addFollowupDraft (text: string) {
+  if (!text.trim()) return
+  inputText.value = inputText.value ? inputText.value + '\n' + text : text
+  void nextTick(focusComposer)
+}
+
+// Navigate through the normal conversation path. This parks the previous
+// workspace, draft and attachments and restores the companion's own context.
+async function openCompanionThread (request: CompanionThreadRequest): Promise<boolean> {
+  let handled = false
+  await runSidebarAction(async ticket => {
+    const api = window.electronAPI
+    const version = navigationVersion.value
+    if (!api || !conversationsLoaded.value || request.stillOpen?.() === false) return
+    const current = () => ticket === sidebarAction && version === navigationVersion.value && request.stillOpen?.() !== false
+    const chats = sharedChatPanelState.conversations.value
+    const matches = (row: ConversationSummary) => request.sourceId
+      ? row.id === request.sourceId
+      : isCompanionThread(row.id) && !row.groupId && !row.channelBindingId
+    // The initial catalog can finish loading even after an IPC failure.
+    // Confirm absence before creating a new private history.
+    let id = chats.find(matches)?.id
+    if (!id) {
+      id = (await api.listConversations()).find(matches)?.id
+      if (!current() || (!id && request.sourceId)) return
+    }
+    if (!id) {
+      const now = new Date().toISOString()
+      id = COMPANION_PREFIX + generateId()
+      const saved = await api.saveConversation({
+        id, title: uiLocale.value === 'zh-CN' ? '我的管家' : 'My companion',
+        createdAt: now, updatedAt: now, messages: [], manualTitle: true
+      })
+      if (!saved?.success) return
+      await loadConversations()
+    }
+    if (!current() || isUploadingFiles.value) return
+    await loadConversation(id)
+    await nextTick()
+    if (ticket !== sidebarAction || request.stillOpen?.() === false || currentConversationId.value !== id || !conversationReady.value ||
+        isGroupConversation.value || selectedChannelBindingId.value || editingMessageId.value) return
+    // A handoff retry always waits for an explicit send in the source chat.
+    if (request.text.trim()) addFollowupDraft(request.text.trim())
+    handled = true
+  })
+  return handled
+}
+// Remember the destination after draft parking has assigned any new ID.
+// The same transition also covers an incoming desktop notification.
+let previousChat: string | null = null
+let previousGoal: string | null = null
+watch([currentConversationId, sharedChatPanelState.selectedLongTermGoalId], ([id], [priorId, priorGoal]) => {
+  if (isCompanionThread(id) && !isCompanionThread(priorId)) {
+    previousChat = priorId
+    previousGoal = priorGoal
+  }
+})
+
+async function restoreOrdinaryChat () {
+  if (!inCompanion.value) return true
+  await runSidebarAction(async () => {
+    if (previousGoal && longTermGoalSidebarItems.value.some(row => row.id === previousGoal)) {
+      await openLongTermGoal(previousGoal)
+    } else if (previousChat && sharedChatPanelState.conversations.value.some(row => row.id === previousChat)) {
+      await loadConversation(previousChat)
+    } else {
+      newConversation()
+    }
+  })
+  return !inCompanion.value
+}
+defineExpose({ openCompanionThread, restoreOrdinaryChat, focusComposer, companionState: work.state })
 
 async function applySuggestionScene (suggestion: WorkSuggestion): Promise<void> {
   const scene = suggestion.scene
@@ -1634,11 +1787,11 @@ function openProviderSetup (mode: 'recommended' | 'browse'): void {
   emit('openSettings', 'providers', mode === 'recommended' ? { useProviderTemplate: getRecommendedProviderTemplate().id } : undefined)
 }
 
-watch(showEmptyStateSuggestions, (visible) => {
-  if (!visible) return
+watch([showEmptyStateSuggestions, inCompanion], ([empty, companion]) => {
+  if (!empty && !companion) return
   ensureDailySuggestionSubscription()
   void loadDailySuggestions()
-  void loadSuggestionProjectNames()
+  if (empty) void loadSuggestionProjectNames()
 }, { immediate: true })
 
 function deleteLongTermGoalById (goalId: string): void {
@@ -1656,7 +1809,7 @@ function deleteLongTermGoalById (goalId: string): void {
   void deleteLongTermGoal(goal || goalId)
 }
 
-const chatWindowSidebarWidth = computed(() => shellWidth.value + conversationSidebarWidth.value)
+const chatWindowSidebarWidth = computed(() => shellWidth.value + (inCompanion.value ? 0 : conversationSidebarWidth.value))
 const minimumWindowWidth = computed(() => workspaceVisible.value
   ? Math.max(DEFAULT_APP_WINDOW_MIN_WIDTH, chatWindowSidebarWidth.value + MIN_CHAT_MAIN_WIDTH + (workspaceDefinition.value?.minWidth ?? MIN_WORKSPACE_WIDTH))
   : DEFAULT_APP_WINDOW_MIN_WIDTH)
@@ -1925,7 +2078,8 @@ async function resolveCodeProject (projectId: string): Promise<ConversationFolde
 }
 
 async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>): Promise<void> {
-  if (!workspaceAvailable.value) return
+  // Side chat sends the complete main transcript on each turn.
+  if (!workspaceAvailable.value || (kind === 'side-chat' && inCompanion.value)) return
   const version = navigationVersion.value
   if (kind === 'coding-diff') {
     const payloadConversationId = typeof payload?.conversationId === 'string'
@@ -2731,8 +2885,9 @@ watch(
 </script>
 
 <template>
-  <div class="chat-layout" :inert="!pageInteractive">
+  <div class="chat-layout" :class="{ 'companion-layout': inCompanion }" :inert="!pageInteractive">
     <aside
+      v-if="!inCompanion"
       :class="['conversation-sidebar-shell', { collapsed: conversationSidebarCollapsed }]"
       :aria-label="conversationSidebarCollapsed ? $t('chatUi.conversationListCollapsed') : $t('chatUi.conversationList')"
     >
@@ -2762,8 +2917,9 @@ watch(
           @open-agent="openSidebarRow('agents', $event)"
           @new-agent="emit('openSettings', 'agent-workspace', { createAgent: true })"
           @manage-agents="emit('openSettings', 'agent-workspace')"
-          @open-group="(id, members) => openSidebarRow('groups', id, members)"
+          @open-group="openSidebarRow('groups', $event)"
           @group-action="onGroupAction"
+          @open-notification="openSidebarNotification"
           @open-notification-settings="emit('openSettings', 'general-execution')"
           @open-online-groups="onlineGroupsOpen = true"
           @open-long-term-goal="openSidebarRow('goals', $event)"
@@ -2800,9 +2956,8 @@ watch(
             <SidebarQuickSwitch compact v-bind="compactSources" :labels="conversationSidebarRef?.searchLabels"
               @choose="conversationSidebarRef?.chooseTarget($event)" @filter="openCompactSearch" />
             <SidebarNotifications collapsed v-bind="compactSources" :selected-activity="conversationSidebarRef?.selectedActivity"
-              @select-conversation="openSidebarRow('conversations', $event)" @open-agent="openSidebarRow('agents', $event)"
-              @open-group="(id, members) => openSidebarRow('groups', id, members)" @open-long-term-goal="openSidebarRow('goals', $event)"
-              @open-settings="emit('openSettings', 'general-execution')" @filter="openCompactFilter" @group-action="onGroupAction" />
+              @open-notification="openSidebarNotification"
+              @open-settings="emit('openSettings', 'general-execution')" @filter="openCompactFilter" />
             <span class="conversation-capsule-av" aria-hidden="true">
               <SidebarIcon :name="collapsedCapsuleIcon" :size="12" />
               <span v-if="capsuleIndicator" :class="['capsule-indicator', capsuleIndicator]" />
@@ -2890,10 +3045,10 @@ watch(
         :workspace-visible="workspaceVisible"
         @toggle-workspace="toggleWorkspace"
         :context-label="currentContextLabel"
-        :show-context-label="showCurrentContextLabel"
-        :context-detail="shouldUseConversationProviderOverride ? '' : currentContextDetail"
+        :show-context-label="!inCompanion && showCurrentContextLabel"
+        :context-detail="inCompanion || shouldUseConversationProviderOverride ? '' : currentContextDetail"
         :online-group-counts="isOnlineGroupConversation && activeOnlineGroup ? { humans: activeOnlineGroup.members.filter(member => member.kind === 'human' && !(activeOnlineGroup?.hosted && member.peerId === activeOnlineGroup?.ownerPeerId)).length, agents: activeOnlineGroup.members.filter(member => member.kind === 'agent').length } : undefined"
-        :available-channel-bindings="availableChannelBindings"
+        :available-channel-bindings="inCompanion ? [] : availableChannelBindings"
         :selected-channel-binding-id="selectedChannelBindingId"
         :is-group-conversation="isGroupConversation"
         :online-group-mode="isOnlineGroupConversation"
@@ -2912,8 +3067,17 @@ watch(
         @open-group-settings="openGroupSettings"
         @toggle-group-members="toggleGroupMembers"
       >
-        <template #team><TeamShortcut v-if="workspaceAvailable" @show="showTeam" /></template>
-        <template v-if="headerConversation" #title>
+        <template #team>
+          <CompanionActivity v-if="inCompanion" v-model:open="activityOpen" :key="currentConversationId || ''"
+            :companion-id="currentConversationId || ''"
+            :work="work" :pending="pendingWork" :opening="openingSource" :brief-model="briefModel"
+            @target="emit('openDesktopTarget', $event)" @thread="draftRetry" @decisions="briefDecisions = $event" />
+          <TeamShortcut v-if="workspaceAvailable" @show="showTeam" />
+        </template>
+        <template v-if="inCompanion" #title>
+          <h1 class="companion-title">{{ uiLocale === 'zh-CN' ? '我的管家' : 'My companion' }}</h1>
+        </template>
+        <template v-else-if="headerConversation" #title>
           <ConversationTitleMenu
             :key="headerConversation.id"
             :conversation="headerConversation"
@@ -3016,11 +3180,12 @@ watch(
             v-else
             ref="messageListRef"
             :key="currentConversationId || 'draft'"
+            :companion="inCompanion"
             :messages="messages"
             :is-loading="isLoading"
             :file-preview="filePreview"
             :assistant-icon="currentAssistantIcon"
-            :assistant-name="currentAssistantName"
+            :assistant-name="inCompanion ? (uiLocale === 'zh-CN' ? '我的管家' : 'My companion') : currentAssistantName"
             :editing-message-id="editingMessageId"
             :group-mode="isGroupConversation"
             :readonly="isOnlineGroupConversation"
@@ -3044,7 +3209,11 @@ watch(
             @open-subagent="openSubagentsInWorkspace"
             @open-subagents="keyboard => openSubagentsInWorkspace(undefined, keyboard)"
           >
-            <template v-if="showEmptyStateSuggestions" #empty>
+            <template v-if="emptyCompanionThread" #empty>
+              <CompanionIntro :state="work.state.value" :pending="pendingWork + briefDecisions" :suggestions="suggestions"
+                @activity="activityOpen = true" @draft="addFollowupDraft" />
+            </template>
+            <template v-else-if="showEmptyStateSuggestions" #empty>
               <EmptyStateSuggestions
                 :snapshot="dailySuggestionSnapshot"
                 :refreshing="suggestionRefreshing"
@@ -3060,6 +3229,10 @@ watch(
                 @setup-provider="openProviderSetup"
                 @seen="markDailySuggestionsSeen"
               />
+            </template>
+            <template v-if="showFollowups && currentConversationId" #followup>
+              <FollowupSuggestions :conversation-id="currentConversationId" :messages="messages"
+                @draft="addFollowupDraft" />
             </template>
           </MessageList>
 
@@ -3092,6 +3265,8 @@ watch(
           <ChatInput
             ref="chatInputRef"
             v-model="inputText"
+            :force-expanded="inCompanion"
+            :placeholder="inCompanion ? (uiLocale === 'zh-CN' ? '把事情交给我，或问问工作进展…' : 'Give me a task or ask for an update…') : undefined"
             :is-loading="isLoading"
             :reply-preview="isOnlineGroupConversation ? onlineReply : null"
             @cancel-reply="onlineReply = null"
@@ -3145,7 +3320,11 @@ watch(
             @select-all-skills="selectAllSkills"
             @clear-skills="clearSkills"
             @toggle-skill="toggleSkill"
-          />
+          >
+            <template v-if="inCompanion && !isLoading" #trailing="{ anchor }">
+              <CompanionSuggestions :anchor="anchor" :suggestions="suggestions" @draft="addFollowupDraft" />
+            </template>
+          </ChatInput>
           </div>
 
           <ComputerUsePermissionDialog
@@ -3284,6 +3463,8 @@ watch(
 
 <style scoped>
 @reference '../../../../tailwind.css';
+
+.companion-title { @apply truncate m-0 text-ui-section font-semibold text-ui-ink; }
 
 .chat-layout {
   display: flex;

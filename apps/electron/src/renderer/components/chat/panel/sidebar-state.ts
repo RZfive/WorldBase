@@ -4,6 +4,7 @@ import type { BotAskUserPendingRequest } from '../../../../shared/bot-ask-user-t
 import type { LongTermGoalDefinition } from '../../../../shared/long-term-goal-types.js'
 import { resolveRoomAddress, ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
 import { botWorkspaceId } from '../../../../shared/bot-workspace.js'
+import { isCompanionThread } from '../../../../shared/companion.js'
 import { conversationGroupingProject } from '../../../../shared/conversation-metadata.js'
 import { isBotRunning } from './bot-settings'
 import { requiresAuthDecision } from './authorization-state'
@@ -197,13 +198,40 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     }
   }
 
+  // Split before resolving shortcuts or building searchable labels. A placeholder
+  // for a new thread has the same id as its eventual persisted summary.
+  const catalog = computed(() => {
+    const ordinary: ConversationSummary[] = []
+    const companions = new Map<string, ConversationSummary>()
+    for (const row of conversations.value) {
+      if (isCompanionThread(row.id)) companions.set(row.id, row)
+      else ordinary.push(row)
+    }
+    return { ordinary, companions }
+  })
+
+  // The Dock and the companion workspace observe desktop activity even before
+  // a first save. Publish the destination and status without any chat metadata.
+  const companionActivity = computed(() => {
+    const { companions } = catalog.value
+    const ids = new Set(companions.keys())
+    for (const id of streamingConversationIds) if (isCompanionThread(id)) ids.add(id)
+    for (const id of pendingById.value.keys()) if (isCompanionThread(id)) ids.add(id)
+    for (const { conversationId } of options.observingTeams?.value ?? []) if (isCompanionThread(conversationId)) ids.add(conversationId)
+    const title = locale.value.startsWith('zh') ? '我的管家' : 'My companion'
+    return Array.from(ids, id => {
+      const { isStreaming, pending, pendingAuthCount, unreadCount, outcome } = activityFor(id)
+      return { id, title, updatedAt: companions.get(id)?.updatedAt, isStreaming, pending, pendingAuthCount, unreadCount, outcome }
+    })
+  })
+
   // A shortcut represents one conversation. Branches of the same Agent or
   // room must still be reachable when they have their own requests/results.
   const agentConversations = computed(() => new Map(nonDefaultAgents.value.map(agent =>
-    [agent.id, getPinnedAgentConversation(conversations.value, agent.id)]
+    [agent.id, getPinnedAgentConversation(catalog.value.ordinary, agent.id)]
   )))
   const groupConversations = computed(() => new Map(availableAgentGroups.value.map(group =>
-    [group.id, getPinnedGroupConversation(conversations.value, group.id)]
+    [group.id, getPinnedGroupConversation(catalog.value.ordinary, group.id)]
   )))
   const agentSidebarItems = computed<SidebarAgentItem[]>(() => {
     return nonDefaultAgents.value
@@ -377,7 +405,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
   // In particular, don't derive it from agentSidebarItems (which does).
   const regularConversations = computed(() => {
     const shortcuts = new Set([...agentConversations.value.values(), ...groupConversations.value.values()])
-    return conversations.value.filter(conversation => !shortcuts.has(conversation))
+    return catalog.value.ordinary.filter(conversation => !shortcuts.has(conversation))
   })
 
   let previousConversationRows = new Map<string, { presentation: ConversationPresentation; item: SidebarConversationItem }>()
@@ -585,6 +613,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     agentSelectorValue,
     agentSidebarItems,
     agentsById,
+    companionActivity,
     conversationSidebarItems,
     regularConversations,
     currentAgentDefinition,

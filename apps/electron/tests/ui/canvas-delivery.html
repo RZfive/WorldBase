@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><meta charset="utf-8"></head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+    import { createApp, h, KeepAlive, onUnmounted, ref } from 'vue'
+    import { creativeCanvasRenderer } from '@worldbase/creative-canvas/renderer'
+    import { canvasHostKey } from '@worldbase/creative-canvas/host-ui'
+    import { i18n } from '../../src/renderer/i18n'
+    import { createCreativeCanvasHost } from '../../src/renderer/plugins/creative-canvas-host'
+    import { installCanvasBridge } from '../../src/renderer/plugins/canvas-bridge'
+    import '../../src/style.css'
+
+    const app = createApp({
+      setup () {
+        const visible = ref(false)
+        onUnmounted(installCanvasBridge(window.electronAPI, () => { visible.value = true }))
+        return () => h(KeepAlive, () => visible.value ? h(creativeCanvasRenderer.renderer, {
+          onActiveProject: id => { document.body.dataset.project = id ?? '' },
+        }) : null)
+      },
+    })
+    app.use(i18n).provide(canvasHostKey, createCreativeCanvasHost(undefined)).mount('#app')
+    document.body.dataset.ready = 'yes'
+  </script>
+</body></html>

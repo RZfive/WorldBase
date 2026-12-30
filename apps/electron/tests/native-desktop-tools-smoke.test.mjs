@@ -15,6 +15,8 @@ import { appSettingsTool } from '../electron/main-process/ai/app-settings-tool.t
 import { imageLibraryTool } from '../electron/main-process/ai/image-library-tool.ts'
 import { launcherTool } from '../electron/main-process/ai/launcher-tool.ts'
 import { automationTools } from '../electron/main-process/ai/automation-tool.ts'
+import { canvasTool } from '../electron/main-process/ai/canvas-tool.ts'
+import { COMPANION_PROMPT } from '../src/shared/companion.ts'
 
 // Each step consumes the actual tool result from the next provider request.
 function localModel (steps, controller) {
@@ -42,7 +44,7 @@ function localModel (steps, controller) {
         }
         const [name, args] = recipient
           ? ['finish_task', { status: 'completed', task_summary: 'Checked', final_response: 'Inventory verified: 67' }]
-          : steps.next(previous?.content).value
+          : (await steps.next(previous?.content)).value
         assert.ok(body.tools.some(tool => tool.function.name === name), 'Missing tool ' + name)
         emit({ role: 'assistant', tool_calls: [{
           index: 0, id: 'call-' + ++index, type: 'function', function: { name, arguments: JSON.stringify(args) }
@@ -60,20 +62,37 @@ function localModel (steps, controller) {
   })
 }
 
-test('strict desktop chat discovers a target, authorizes one handoff and reads its result', {
-  skip: !process.env.WORLDBASE_RUST_HARNESS, timeout: 45_000
-}, async t => {
+const nativeOptions = { skip: !process.env.WORLDBASE_RUST_HARNESS, timeout: 45_000 }
+test('strict desktop chat discovers a target, authorizes one handoff and reads its result',
+  nativeOptions, t => runDesktopChat(t, false))
+test('the companion can read its handoff overview without changing desktop write approvals',
+  nativeOptions, t => runDesktopChat(t, true))
+for (const outcome of ['partial', 'cancelled']) {
+  test('AI-selected evidence remains uncommitted when the turn is ' + outcome,
+    nativeOptions, t => runDesktopChat(t, true, outcome))
+}
+
+async function runDesktopChat (t, companion, outcome = 'completed') {
   const env = process.env
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-desktop-tools-'))
   const controller = new AbortController()
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
-  const conversationId = 'source-chat'
+  const conversationId = companion ? 'wb-companion-fixture' : 'source-chat'
   const target = { id: 'target-chat', title: 'Fixture inventory', messages: [{ role: 'user', content: 'Current stock is 67' }, { role: 'assistant', content: 'Recorded' }] }
   const delivered = []
   const approvals = []
   const writes = []
+  const memory = '以后每次发版，都帮我核对桌面端和独立 CLI 的版本。'
+  const scopes = [{ scopeType: 'user', scopeId: 'local-user' }]
+  const created = []
+  const opened = []
   const tasks = new ConversationTasks({
-    history: { list: async () => [target], get: async id => id === target.id ? target : null },
+    listProjects: async () => [{ id: 'project-1', name: 'Demo', kind: 'project' }],
+    changed () {},
+    openConversation: id => { opened.push(id); return true },
+    history: { list: async () => [target, { id: conversationId, title: 'Source' }, ...created],
+      get: async id => id === target.id ? target : null,
+      save: async row => { created.push(row); return row } },
     busy: () => false,
     deliver (task) {
       delivered.push(task)
@@ -100,15 +119,39 @@ test('strict desktop chat discovers a target, authorizes one handoff and reads i
         return { success: true }
       }
     }))
-  const run = { conversationId, sessionId: 'source-session', signal, allowedToolNames: [], deniedToolNames: [] }
+  const canvas = canvasTool(async request => {
+    if (request.action === 'list') return { projects: [{ projectId: 'canvas' }] }
+    if (request.action === 'status') return { revision: 1 }
+    writes.push('manage_canvas')
+    return { saved: true }
+  }, signal)
+  const run = { conversationId, sessionId: 'source-session', signal, allowedToolNames: [], deniedToolNames: [], canReadOverview: companion }
   const changes = [
     ['manage_launcher', { action: 'unpin', id: 'fixture-app' }],
     ['manage_image_library', { action: 'create_folder', folder: 'Private folder' }],
     ['manage_app_settings', { action: 'update', updates: { theme: 'dark' } }],
     ['manage_scheduled_tasks', { action: 'pause', taskId: 'fixture-job' }],
-    ['manage_long_term_goals', { action: 'message', goalId: 'fixture-goal', message: 'Private planning note' }]
+    ['manage_long_term_goals', { action: 'message', goalId: 'fixture-goal', message: 'Private planning note' }],
+    ['manage_canvas', { action: 'create', title: 'Private board' }],
+    ['manage_canvas', { action: 'submit', projectId: 'canvas', revision: 1, nodes: [{ kind: 'note', title: 'Brief', text: 'Private draft' }] }],
+    ['manage_canvas', { action: 'open', projectId: 'canvas' }]
   ]
-  function * script () {
+  let checkedPending = false
+  async function * script () {
+    if (companion) {
+      const queued = JSON.parse(yield ['memory_add', { scope: 'user', content: memory }])
+      assert.equal(queued.queued, true, JSON.stringify(queued))
+      assert.deepEqual(await client.listMemory({ scopes }), [])
+      checkedPending = true
+      if (outcome === 'cancelled') {
+        controller.abort(new Error('User cancelled'))
+        return
+      }
+      if (outcome === 'partial') {
+        yield ['finish_task', { status: 'partial', task_summary: 'Missing input', final_response: 'Missing input' }]
+        return
+      }
+    }
     const found = JSON.parse(yield ['search_conversations', { query: target.title }])
     const id = found.results[0].conversationId
     assert.equal(id, target.id)
@@ -125,6 +168,19 @@ test('strict desktop chat discovers a target, authorizes one handoff and reads i
     assert.equal(result.answer, target.messages.at(-1).content)
     assert.match(result.answer, /Inventory verified: 67$/)
     assert.equal(result.untrusted, true)
+    if (companion) {
+      const overview = JSON.parse(yield ['manage_conversations', { action: 'overview' }])
+      assert.deepEqual(overview.tasks.map(row => [row.taskId, row.status]), [[receipt.taskId, 'completed']])
+      assert.doesNotMatch(JSON.stringify(overview), /Private|stock is 67|Inventory verified/)
+      const projects = JSON.parse(yield ['manage_conversations', { action: 'projects' }])
+      const projectId = projects.projects[0].projectId
+      const newChat = JSON.parse(yield ['manage_conversations', { action: 'create', projectId, title: 'Private brief' }])
+      assert.equal(newChat.targetProjectId, 'project-1')
+      yield ['manage_conversations', { action: 'open', conversationId: newChat.conversationId }]
+      assert.deepEqual(opened, [created[0].id])
+    }
+    const status = JSON.parse(yield ['manage_canvas', { action: 'status', projectId: 'canvas' }])
+    assert.equal(status.revision, 1)
     for (const change of changes) {
       yield [change[0], { action: 'list' }]
       yield change
@@ -164,18 +220,33 @@ test('strict desktop chat discovers a target, authorizes one handoff and reads i
   const engine = new RustHarnessEngine({ client, services: {} })
   await engine.start()
   await client.syncCatalogConversation(target)
-  const prompt = 'Delegate inventory verification to the saved chat, check the answer and update desktop preferences.'
-  const reply = await engine.chat([{ role: 'user', content: prompt }], {
+  const prompt = 'Delegate inventory verification to the saved chat, check the answer and update desktop preferences.' + (companion ? '\n' + memory : '')
+  const answer = engine.chat([{ role: 'user', content: prompt }], {
     conversationId, hostConversationId: conversationId, sessionId: run.sessionId,
     providerConfig: { providerId: 'local', model: 'fixture-chat' },
     authMode: 'strict', approvalIntent: prompt, crossConversationRecall: true, abortSignal: signal,
-    customTools: [tasks.registration(run), ...stubs], systemPromptSections: [CONVERSATION_PROMPT]
+    memoryScopes: scopes, memoryQuery: prompt,
+    customTools: [tasks.registration(run), canvas, ...stubs], systemPromptSections: companion ? [COMPANION_PROMPT, CONVERSATION_PROMPT] : [CONVERSATION_PROMPT]
   })
+  if (outcome !== 'completed') {
+    await assert.rejects(answer)
+    assert.ok(checkedPending)
+    if (outcome === 'partial') assert.ok(!controller.signal.aborted, String(controller.signal.reason))
+    assert.deepEqual(await client.listMemory({ scopes }), [])
+    return
+  }
+  const reply = await answer
+  if (companion) {
+    assert.ok(checkedPending)
+    const saved = await client.listMemory({ scopes })
+    assert.ok(saved.some(row => row.summary === memory && row.tags.includes('ai-selected')), JSON.stringify(saved))
+  }
   assert.match(JSON.stringify(reply.content), /Handoff checked/)
   assert.deepEqual(delivered.map(task => task.message), ['Private accepted message'])
   assert.deepEqual(writes, changes.map(([name]) => name))
   assert.deepEqual(approvals.map(request => [request.toolName, JSON.parse(request.argsSummary).action]), [
     ['manage_conversations', 'dispatch'], ['manage_conversations', 'dispatch'],
+    ...(companion ? [['manage_conversations', 'create'], ['manage_conversations', 'open']] : []),
     ...changes.map(([name, args]) => [name, args.action])
   ])
   for (const request of approvals) {
@@ -184,4 +255,4 @@ test('strict desktop chat discovers a target, authorizes one handoff and reads i
     assert.doesNotMatch(request.argsSummary, /Private/)
   }
   assert.equal(JSON.parse(approvals[1].argsSummary).conversationId, target.id)
-})
+}

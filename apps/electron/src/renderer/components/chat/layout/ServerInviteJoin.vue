@@ -71,14 +71,16 @@ async function join (): Promise<void> {
   </UiPageTeleport>
 </template>
 <style scoped>
-.invite-dialog-backdrop { position:fixed; inset:0; z-index:12010; display:flex; align-items:center; justify-content:center; padding:24px; background:rgb(0 0 0 / .25); }
+@reference '../../../../tailwind.css';
+
+.invite-dialog-backdrop { @apply fixed inset-0 flex items-center justify-center; z-index:12010; padding:24px; background:rgb(0 0 0 / .25); }
 .server-invite-join { width:min(540px,100%); max-height:calc(100dvh - 48px); overflow-y:auto; padding:24px; corner-shape:superellipse(1.6); }
-.invite-dialog-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:20px; }
+.invite-dialog-heading { @apply flex items-center justify-between; gap:16px; margin-bottom:20px; }
 .invite-dialog-heading h3 { margin:0; font-size:16px; line-height:24px; font-weight:600; }
 @media (max-width:540px) { .invite-entry { flex-direction:column; align-items:stretch !important; } .invite-preview { flex-wrap:wrap; } }
-.invite-entry,.invite-preview { display:flex; align-items:center; gap:12px; }
-.invite-entry :first-child { flex:1; min-width:0; }
-.invite-preview { margin-top:16px; justify-content:space-between; }
+.invite-entry,.invite-preview { @apply flex items-center; gap:12px; }
+.invite-entry :first-child { @apply flex-1 min-w-0; }
+.invite-preview { @apply justify-between; margin-top:16px; }
 .invite-preview strong { font-size:15px; }
 .invite-preview small { overflow-wrap:anywhere; display:block; color:var(--ui-muted); margin-top:4px; }
 .invite-preview p { font-size:13px; margin:8px 0 0; }

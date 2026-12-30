@@ -3,6 +3,9 @@ import test from 'node:test'
 import { computed, effectScope, h, reactive, ref } from 'vue'
 import './register-ts-hooks.mjs'
 import { createChatSidebarState } from '../src/renderer/components/chat/panel/sidebar-state.ts'
+import { desktopChatRows } from '../src/renderer/components/chat/panel/desktop-activity.ts'
+import { quickRows, shortcuts } from '../src/renderer/components/chat/layout/sidebar-views.ts'
+import { collectWork, companionState } from '../src/renderer/components/companion/activity.ts'
 import { activityFilter, conversationStatus, countActivity } from '../src/renderer/components/chat/layout/conversation-activity.ts'
 import { useConversationSidebarFolders } from '../src/renderer/components/chat/layout/useConversationSidebarFolders.ts'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
@@ -90,6 +93,65 @@ test('default-agent histories remain visible, custom agent/group histories remai
   assert.deepEqual(fixture.state.conversationSidebarItems.value.map(item => item.id), ['chat-0', 'chat-3', 'chat-4'])
   fixture.availableAgents.value = [{ id: 'agent_default', name: 'Default' }]
   assert.ok(fixture.state.conversationSidebarItems.value.some(item => item.id === 'chat-1'))
+})
+
+test('companion summaries never enter history, project folders, pinned shortcuts or quick switch search', () => {
+  const fixture = sidebarFixture(3)
+  const { state, conversations } = fixture
+  fixture.availableAgents.value = [{ id: 'agent_default', name: 'Default' }, { id: 'custom', name: 'Custom' }]
+  fixture.availableAgentGroups.value = [{ id: 'group', name: 'Group', memberAgentIds: [] }]
+  conversations.value[0].agentId = 'custom'
+  conversations.value[1].groupId = 'group'
+  const hidden = { title: 'Private heading', previewText: 'Confidential draft', updatedAt: date, createdAt: date }
+  conversations.value.unshift(
+    { ...hidden, id: 'wb-companion-current', projectId: 'project' },
+    { ...hidden, id: 'wb-companion-custom', agentId: 'custom' },
+    { ...hidden, id: 'wb-companion-group', groupId: 'group' },
+    { id: 'wb-companion-pending' },
+  )
+  fixture.currentConversationId.value = 'wb-companion-current'
+  const source = {
+    agentItems: state.agentSidebarItems.value, groupItems: state.groupSidebarItems.value,
+    conversationItems: state.conversationSidebarItems.value, longTermGoalItems: [],
+  }
+  assert.equal(source.agentItems[0].conversationId, 'chat-0')
+  assert.equal(source.groupItems[0].conversationId, 'chat-1')
+  assert.deepEqual(state.regularConversations.value.map(row => row.id), ['chat-2'])
+  assert.deepEqual(source.conversationItems.map(row => row.id), ['chat-2'])
+  const targets = [...shortcuts(source, []), ...source.conversationItems.map(item => ({ kind: 'chat', key: 'chat:' + item.id, item }))]
+  assert.deepEqual(quickRows(targets, [], 'Confidential'), [])
+  assert.doesNotMatch(JSON.stringify(quickRows(targets, ['chat:wb-companion-current'], '')), /wb-companion|Private|Confidential/)
+  assert.equal(conversations.value.length, 7, 'the companion can still load its own history')
+})
+
+test('a companion can signal work, approvals and unread replies without publishing its history to other chats', () => {
+  const fixture = sidebarFixture(1)
+  const id = 'wb-companion-early'
+  const { state } = fixture
+  const rows = () => desktopChatRows({
+    conversations: state.conversationSidebarItems.value, companions: state.companionActivity.value,
+    agents: [], groups: [], goals: [], mentions: new Set(),
+  })
+  const signal = () => companionState(collectWork(rows(), [], []))
+  fixture.streamingConversationIds.add(id)
+  assert.equal(signal(), 'busy', 'a running thread is visible before the catalog loads')
+  assert.deepEqual(rows()[0].target, { kind: 'conversation', id })
+  fixture.conversations.value.unshift({ id, title: 'Private title', previewText: 'Private text', updatedAt: date })
+  fixture.pendingAuthRequestsByConversation.set(id, [{ requestId: 'Private request', command: 'Private command' }])
+  assert.equal(signal(), 'waiting')
+  assert.equal(rows().length, 1)
+  assert.equal(rows()[0].attention, 'auth')
+  assert.equal(rows()[0].title, '我的管家')
+  assert.doesNotMatch(JSON.stringify(rows()), /Private/)
+  assert.deepEqual(state.conversationSidebarItems.value.map(row => row.id), ['chat-0'])
+  fixture.pendingAuthRequestsByConversation.clear()
+  fixture.streamingConversationIds.clear()
+  fixture.locale.value = 'en-US'
+  fixture.conversationResults.set(id, { outcome: 'completed', unread: true })
+  assert.equal(rows()[0].title, 'My companion')
+  assert.equal(rows()[0].unread, true)
+  fixture.conversationResults.clear()
+  assert.deepEqual(rows(), [])
 })
 
 test('a pinned Agent or room only replaces its own row, keeping requests on older branches reachable', () => {

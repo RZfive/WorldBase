@@ -70,8 +70,10 @@ function setTarget (patch: Partial<BotMetricTarget> | null) {
 </template>
 
 <style scoped>
-.goal-picker { display: grid; gap: 6px; margin: 12px 0; font-size: 13px; container: goal-picker / inline-size; }
-.choices, .inputs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+@reference '../../../../tailwind.css';
+
+.goal-picker { @apply grid; gap: 6px; margin: 12px 0; font-size: 13px; container: goal-picker / inline-size; }
+.choices, .inputs { @apply flex flex-wrap items-center; gap: 6px; }
 .choices strong { margin-right: 6px; font-weight: 550; }
 .choices button[aria-pressed] { padding: 4px 9px; font-size: 13px; border: 1px solid var(--app-border); }
 .choices button[aria-pressed="true"] { color: var(--app-accent-strong); background: var(--app-accent-soft); border-color: transparent; }

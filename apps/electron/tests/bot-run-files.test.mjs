@@ -6,7 +6,7 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import './register-ts-hooks.mjs'
 import { createBotCapabilities } from '../src/main/long-term-goals/bot-capabilities.ts'
-import { BotRunFiles } from '../src/main/long-term-goals/bot-run-files.ts'
+import { BotRunFiles, normalizeBotOutputs } from '../src/main/long-term-goals/bot-run-files.ts'
 import { ensureBotWorkspace } from '../src/main/long-term-goals/bot-workspace-fs.ts'
 import { LongTermGoalService } from '../src/main/long-term-goals/long-term-goal-service.ts'
 import { BOT_RUN_CANCELLED, ScheduledTaskService } from '../src/main/scheduler/scheduled-task-service.ts'
@@ -188,7 +188,71 @@ test('history has bounded retention, untrusted redirects cannot capture copies',
   assert.equal(fs.readdirSync(path.join(history, 'a')).length, 16)
 })
 
-test('partial directory inventories keep verified changes and enforce output and copy limits', async t => {
+test('a scheduled export retains all 512 paths and 32 snapshots in both stores after restart', async t => {
+  const root = temp(t)
+  const project = path.join(root, 'project')
+  fs.mkdirSync(project)
+  const external = Array.from({ length: 260 }, (_, i) => path.join(project, 'result-' + i + '.csv'))
+  const local = Array.from({ length: 252 }, (_, i) => '报告-' + i + '.md')
+  const { bot, run } = services(t, root, async function * (workspace) {
+    for (const file of external) fs.writeFileSync(file, 'csv')
+    for (const file of local) fs.writeFileSync(path.join(workspace, file), 'md')
+    // Repeated cumulative receipts must not crowd out later writes.
+    for (let i = 0; i < 16; i++) yield { type: 'coding_status', status: { changedFiles: external.slice(0, 240) } }
+    for (const filePath of external.slice(240)) yield { type: 'file_preview_end', filePath }
+    yield done
+  }, id => id === 'p' ? project : undefined)
+  const { id } = bot.saveGoal({ ...base, targetProjectIds: ['p'] })
+  const result = await run(id)
+  assert.equal(result.outputFiles.length, 512)
+  assert.deepEqual(result.outputFiles.map(file => file.path).sort(), [...external, ...local].sort())
+  assert.equal(result.outputFilesTruncated, undefined)
+  assert.equal(result.outputFiles.filter(file => file.snapshotPath).length, 32)
+  assert.ok(result.outputFiles.every(file => !file.snapshotPath || !path.isAbsolute(file.path)))
+  for (const restored of [
+    new LongTermGoalStore(root).getSnapshot().runs.find(item => item.id === result.id),
+    new ScheduledTaskStore(root).getReports().find(item => item.id === result.scheduledReportId)
+  ]) {
+    assert.deepEqual(restored.outputFiles, result.outputFiles)
+    assert.equal(restored.outputFilesTruncated, undefined)
+  }
+})
+
+test('the UTF-8 budget counts escaped paths, snapshot paths and metadata and is stable across reloads', () => {
+  const outputFiles = Array.from({ length: 1600 }, (_, i) => {
+    const file = '季度报告'.repeat(16) + '"' + i + '.csv'
+    const snapshotPath = path.resolve('bot-output-history', 'a', '1234567890123-abcdef', file)
+    return { path: file, size: 123456, mtimeMs: 1234567890123.25, ...(i < 32 && { snapshotPath }) }
+  })
+  const result = normalizeBotOutputs({ outputFiles })
+  assert.equal(result.outputFilesTruncated, true)
+  assert.ok(result.outputFiles.length > 512)
+  assert.ok(Buffer.byteLength(JSON.stringify(result.outputFiles)) <= 256 * 1024)
+  assert.ok(Buffer.byteLength(JSON.stringify(outputFiles.slice(0, result.outputFiles.length + 1))) > 256 * 1024)
+  assert.deepEqual(normalizeBotOutputs(result), result)
+  assert.equal(normalizeBotOutputs({ outputFiles: result.outputFiles }).outputFilesTruncated, undefined)
+})
+
+test('only distinct authorized receipts can spend the bounded external file lookup budget', async t => {
+  const root = temp(t)
+  const workspaceRoot = ensureBotWorkspace(root, 'a')
+  const allowed = path.join(root, 'project')
+  fs.mkdirSync(allowed)
+  const files = new BotRunFiles()
+  const signal = new AbortController().signal
+  await files.start({ hostConversationId: 'bot:a', workspaceRoot, additionalWorkspaceRoots: [allowed] }, signal)
+  const paths = Array.from({ length: 500 }, (_, i) => path.join(allowed, '资料'.repeat(150) + i))
+  const unrelated = paths.map(file => path.join(root, 'unrelated', path.basename(file)))
+  files.record({ type: 'coding_status', status: { changedFiles: [...unrelated, ...paths, ...paths] } })
+  const lstat = t.mock.method(fs.promises, 'lstat', async () => ({ isFile: () => false }))
+  const result = await files.finish(signal)
+  const checked = lstat.mock.calls.map(call => call.arguments[0])
+  assert.ok(checked.length > 128 && checked.length < paths.length)
+  assert.deepEqual(checked, paths.slice(0, checked.length))
+  assert.deepEqual(result, { outputFiles: [], outputFilesTruncated: true })
+})
+
+test('partial directory inventories keep all verified changes below the byte budget and flag an incomplete scan', async t => {
   const root = temp(t)
   const workspaceRoot = ensureBotWorkspace(root, 'a')
   const signal = new AbortController().signal
@@ -196,10 +260,10 @@ test('partial directory inventories keep verified changes and enforce output and
   fs.writeFileSync(path.join(workspaceRoot, 'old.md'), 'old')
   const files = new BotRunFiles()
   await files.start({ hostConversationId: 'bot:a', workspaceRoot }, signal)
-  for (let n = 0; n < 145; n++) fs.writeFileSync(path.join(workspaceRoot, n + '.txt'), 'new')
+  for (let n = 0; n < 260; n++) fs.writeFileSync(path.join(workspaceRoot, n + '.txt'), 'new')
   const result = await files.finish(signal)
   assert.equal(result.outputFilesTruncated, true)
-  assert.equal(result.outputFiles.length, 128)
+  assert.equal(result.outputFiles.length, 260)
   assert.equal(result.outputFiles.filter(file => file.snapshotPath).length, 32)
   assert.ok(result.outputFiles.every(file => file.path !== 'old.md'))
 })

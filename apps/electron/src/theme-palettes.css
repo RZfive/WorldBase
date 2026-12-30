@@ -1,0 +1,157 @@
+/* Share the actual canvas and action colors with Settings. The base tokens
+   in tailwind.css remain the classic palette, including its blue accents. */
+[data-palette-swatch='classic'] {
+  --swatch-light: #f7f8fb;
+  --swatch-dark: #0b1018;
+  --swatch-primary: #3168cc;
+}
+:root[data-palette='porcelain'], [data-palette-swatch='porcelain'] {
+  --swatch-light: #ffffff;
+  --swatch-dark: #191a1c;
+  --swatch-primary: #3168cc;
+}
+:root[data-palette='tea'], [data-palette-swatch='tea'] {
+  --swatch-light: #fffcf5;
+  --swatch-dark: #211c19;
+  --swatch-primary: #ac4b2c;
+}
+:root[data-palette='pine'], [data-palette-swatch='pine'] {
+  --swatch-light: #fbfefc;
+  --swatch-dark: #121c19;
+  --swatch-primary: #08745c;
+}
+
+/* The OS backdrop contributes its own color. Give the rail a stronger hue
+   than the opaque list beside it, especially over cool desktop backgrounds. */
+:root { --app-rail-tint: #0d2150; }
+:root[data-theme='light'] { --app-rail-tint: #cddffb; }
+
+/* Keep the canvas, ink and accents resolvable to hex for xterm, Canvas and Pixi.
+   Secondary layers use the same relationships across palettes. */
+:root[data-palette]:not([data-palette='classic']) {
+  --ui-canvas: var(--swatch-dark);
+  --ui-content-inset: var(--ui-field);
+  --ui-hover: var(--ui-field-hover);
+  --ui-stroke: color-mix(in srgb, var(--ui-ink) 9%, transparent);
+  --ui-shadow-floating: 0 8px 28px rgb(0 0 0 / 22%);
+  --ui-composer-shadow: 0 2px 10px rgb(0 0 0 / 12%);
+  --ui-composer-edge: color-mix(in srgb, var(--ui-ink) 10%, transparent);
+  --app-chat-list-raised: var(--ui-surface);
+  --app-scrollbar: color-mix(in srgb, var(--ui-muted) 30%, transparent);
+  --app-scrollbar-hover: color-mix(in srgb, var(--ui-muted) 48%, transparent);
+}
+:root[data-theme='light'][data-palette]:not([data-palette='classic']) {
+  --ui-canvas: var(--swatch-light);
+  --ui-primary: var(--swatch-primary);
+  --settings-canvas: var(--ui-content-surface);
+  --ui-hover: var(--ui-field);
+  --ui-stroke: color-mix(in srgb, var(--ui-ink) 8%, transparent);
+  --ui-shadow-floating: 0 8px 28px color-mix(in srgb, var(--ui-ink) 10%, transparent);
+  --ui-composer-shadow: 0 1px 3px rgb(37 30 18 / 4%), 0 5px 17px rgb(37 30 18 / 4%);
+  --ui-composer-edge: color-mix(in srgb, var(--ui-ink) 14%, transparent);
+  --ui-floating: var(--ui-surface);
+  --ui-composer: var(--ui-surface);
+}
+
+:root[data-palette='porcelain']:not([data-theme='light']) {
+  --app-rail-tint: #1c1b1b;
+  --app-chat-list-surface: #111214;
+  --ui-content-surface: #222326;
+  --ui-chat-bubble: #292a2d;
+  --ui-chat-bubble-outgoing: #303135;
+  --ui-composer: #252629;
+  --ui-surface: #222326;
+  --ui-field: #2b2c30;
+  --ui-field-hover: #343539;
+  --ui-floating: #2a2b2e;
+  --ui-check-border: #959599;
+  --ui-muted: #b1b2b4;
+  --ui-ink: #f2f2ef;
+  --ui-material-muted: #e6e6e3;
+}
+:root[data-palette='porcelain'][data-theme='light'] {
+  --app-rail-tint: #faf9f5;
+  --app-chat-list-surface: #f5f5f2;
+  --ui-content-surface: #fafaf9;
+  --ui-chat-bubble: #f6f6f4;
+  --ui-chat-bubble-outgoing: #f1f1ef;
+  --ui-surface: #ffffff;
+  --ui-field: #ebebe8;
+  --ui-field-hover: #e3e3e0;
+  --ui-check-border: #828281;
+  --ui-muted: #626463;
+  --ui-ink: #212225;
+  --ui-material-muted: #292a2d;
+}
+
+:root[data-palette='tea']:not([data-theme='light']) {
+  --app-rail-tint: #5c210c;
+  --app-chat-list-surface: #181411;
+  --ui-content-surface: #2b2521;
+  --ui-chat-bubble: #382e28;
+  --ui-chat-bubble-outgoing: #43322b;
+  --ui-composer: #302925;
+  --ui-surface: #2b2521;
+  --ui-field: #382e28;
+  --ui-field-hover: #473b34;
+  --ui-floating: #382e28;
+  --ui-check-border: #ab9689;
+  --ui-muted: #c6b5a5;
+  --ui-ink: #f5ede4;
+  --ui-material-muted: #efe3d7;
+  --ui-primary: #b35131;
+  --ui-primary-hover: #9d4228;
+  --ui-accent-ink: #ffa786;
+}
+:root[data-palette='tea'][data-theme='light'] {
+  --app-rail-tint: #fad2ac;
+  --app-chat-list-surface: #f6efe3;
+  --ui-content-surface: #faf4ea;
+  --ui-chat-bubble: #f8efe2;
+  --ui-chat-bubble-outgoing: #f5e6d6;
+  --ui-surface: #fffefa;
+  --ui-field: #efe5d6;
+  --ui-field-hover: #e6dac9;
+  --ui-check-border: #8e7e6e;
+  --ui-muted: #706052;
+  --ui-ink: #302822;
+  --ui-material-muted: #382d25;
+  --ui-primary-hover: #943e23;
+  --ui-accent-ink: #993f24;
+}
+
+:root[data-palette='pine']:not([data-theme='light']) {
+  --app-rail-tint: #073a20;
+  --app-chat-list-surface: #0d1513;
+  --ui-content-surface: #1c2a25;
+  --ui-chat-bubble: #22332d;
+  --ui-chat-bubble-outgoing: #233d34;
+  --ui-composer: #1f2e29;
+  --ui-surface: #1c2a25;
+  --ui-field: #263831;
+  --ui-field-hover: #30473d;
+  --ui-floating: #263831;
+  --ui-check-border: #8da89e;
+  --ui-muted: #a3beb2;
+  --ui-ink: #e9f3ee;
+  --ui-material-muted: #dbece4;
+  --ui-primary: #087963;
+  --ui-primary-hover: #066350;
+  --ui-accent-ink: #7dddbc;
+}
+:root[data-palette='pine'][data-theme='light'] {
+  --app-rail-tint: #b7e6ce;
+  --app-chat-list-surface: #eaf3ee;
+  --ui-content-surface: #f0f7f3;
+  --ui-chat-bubble: #ecf6f0;
+  --ui-chat-bubble-outgoing: #ddf0e7;
+  --ui-surface: #ffffff;
+  --ui-field: #ddebe3;
+  --ui-field-hover: #d2e2d9;
+  --ui-check-border: #6a857a;
+  --ui-muted: #50675e;
+  --ui-ink: #192e27;
+  --ui-material-muted: #1d352e;
+  --ui-primary-hover: #055f4c;
+  --ui-accent-ink: #00664f;
+}

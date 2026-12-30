@@ -39,7 +39,8 @@ async function installBridge () {
     onPageAutomationRequest: listen('page'),
     respondPageAutomationRequest: reply,
     onLongTermGoalsChanged: listen('goals'),
-    getProjectStatus: async () => ({ status: 'running', port: Number(window.location.port) }),
+    // Guest HTTP is intercepted below. Its origin must differ from the shell.
+    getProjectStatus: async () => ({ status: 'running', port: window.location.port === '38123' ? 38124 : 38123 }),
     listLongTermGoals: async () => goals,
     getLongTermGoalSnapshot: async () => ({
       goals, activities: [], runs: [], reviews: [], memories: [], conversations: [], changeSets: []
@@ -131,6 +132,81 @@ async function verify () {
   assert.ok(click.ok, click.error)
   assert.match(await read('first'), /Confirmed/)
   const initialGuest = await run("document.querySelector('.background-page-host webview').getWebContentsId()")
+  const page = webContents.fromId(initialGuest)
+  const act = action => invoke('first', 'page', { type: 'action', action })
+  const waited = await act({ type: 'wait', timeoutMs: 100 })
+  assert.ok(waited.ok && waited.result.ok, 'The queue must allow the guest wait to finish.')
+  // One request against a form with responsive duplicates, asynchronous fields
+  // and a temporary overlay. Count effects in the real guest, not tool replies.
+  await page.executeJavaScript(`(() => {
+    document.body.insertAdjacentHTML('beforeend',
+      '<label>Start here <input id="start"></label>' +
+      '<input class="city" style="display:none"><select aria-label="Size"><option value="s">Small</option></select>' +
+      '<button id="submit" disabled>Send   now</button><button>Send now later</button>' +
+      '<button>Duplicate</button><button>Duplicate</button><input readonly id="locked" value="unchanged">')
+    window.counts = { start: 0, city: 0, size: 0, clicks: 0, duplicate: 0 }
+    window.typedKeys = []
+    document.querySelector('#start').onkeydown = event => typedKeys.push(event.key)
+    document.querySelector('#start').oninput = () => {
+      counts.start++
+      setTimeout(() => {
+        const city = document.createElement('input')
+        city.className = 'city'
+        city.oninput = () => {
+          counts.city++
+          if (counts.city === 1) setTimeout(() => document.querySelector('select').add(new Option('Large', 'l')), 125)
+        }
+        document.body.append(city)
+      }, 150)
+    }
+    const submit = document.querySelector('#submit')
+    submit.onclick = () => counts.clicks++
+    for (const button of document.querySelectorAll('button')) {
+      if (button.innerText === 'Duplicate') button.onclick = () => counts.duplicate++
+    }
+    document.querySelector('select').onchange = () => {
+      counts.size++
+      const mask = document.createElement('div')
+      mask.style.cssText = 'position:fixed;inset:0;z-index:100'
+      document.body.append(mask)
+      setTimeout(() => { submit.disabled = false }, 150)
+      setTimeout(() => mask.remove(), 600)
+    }
+  })()`)
+  const submit = { type: 'click', role: 'button', name: 'send now' }
+  const dynamic = await act({ type: 'batch', actions: [
+    { type: 'input', name: 'Start here', text: 'First' },
+    { type: 'input', selector: '.city', text: 'Shanghai' },
+    { type: 'select', role: 'combobox', name: 'Size', label: 'Large' },
+    submit
+  ] })
+  assert.ok(dynamic.ok && dynamic.result.ok, JSON.stringify(dynamic))
+  assert.equal(dynamic.result.completed, 4)
+  assert.deepEqual(await page.executeJavaScript('window.counts'), { start: 1, city: 1, size: 1, clicks: 1, duplicate: 0 })
+  const key = await act({ type: 'press_key', role: 'textbox', name: 'Start here', key: 'Enter' })
+  assert.ok(key.ok && key.result.ok, JSON.stringify(key))
+  assert.deepEqual(await page.executeJavaScript('window.typedKeys'), ['Enter'])
+  const ambiguous = await act({ type: 'click', name: 'Duplicate' })
+  assert.equal(ambiguous.ok, false)
+  assert.match(ambiguous.error, /Multiple visible targets/)
+  const partial = await act({ type: 'batch', actions: [
+    { type: 'batch_input', fields: [
+      { selector: '.city', text: '!', append: true },
+      { name: 'Size', text: 'missing' },
+      { selector: '#locked', text: 'ignored' }
+    ] },
+    submit
+  ] })
+  assert.ok(partial.ok && !partial.result.ok, JSON.stringify(partial))
+  assert.equal(partial.result.completed, 0)
+  assert.equal(partial.result.results[0].filled, 1)
+  assert.equal(partial.result.results[0].skipped, 2)
+  assert.match(partial.result.error, /2, 3/)
+  assert.deepEqual(await page.executeJavaScript(`[
+    document.querySelector('.city').value, document.querySelector('.city:last-of-type').value,
+    document.querySelector('select').value, document.querySelector('#locked').value,
+    counts.clicks, counts.duplicate
+  ]`), ['', 'Shanghai!', 'l', 'unchanged', 1, 0])
   const open = () => run("document.querySelector('[data-testid=bot-pages-open]').click()")
   const visible = "document.querySelector('dialog[open] .bot-page-visible webview')"
   await open()
@@ -143,7 +219,6 @@ async function verify () {
     return document.elementFromPoint(rect.x + 20, rect.y + 20) === view
   })()`), true)
   // Send a real pointer event to the isolated fixture's foreground guest.
-  const page = webContents.fromId(initialGuest)
   const position = await page.executeJavaScript(`(() => {
     const rect = document.getElementById('handoff').getBoundingClientRect()
     return { x: Math.floor(rect.x + rect.width / 2), y: Math.floor(rect.y + rect.height / 2) }
@@ -180,7 +255,7 @@ async function verify () {
   assert.equal((await list('first')).length, 1)
   assert.equal((await list('other')).length, 1)
   assert.equal(await run("document.querySelectorAll('.background-page-host webview').length"), 2)
-  console.log('Passed Electron WebView checks for isolation, clicks, live viewing, approvals and cleanup.')
+  console.log('Passed Electron WebView checks for single-dispatch dynamic forms, isolation, clicks, live viewing, approvals and cleanup.')
 }
 
 const timeout = setTimeout(() => { console.error('Bot WebView timeout'); app.exit(1) }, 80_000)

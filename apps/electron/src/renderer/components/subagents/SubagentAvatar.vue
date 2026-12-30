@@ -20,38 +20,24 @@ withDefaults(defineProps<{
 
 <style scoped>
 @reference '../../../tailwind.css';
+
 .subagent-avatar {
+  @apply relative inline-grid size-(--subagent-avatar-size) flex-none place-items-center rounded-full leading-none select-none;
   --subagent-avatar-size: 28px;
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: var(--subagent-avatar-size);
-  height: var(--subagent-avatar-size);
-  border-radius: 50%;
   background: color-mix(in srgb, hsl(var(--subagent-hue, 220) 72% 58%) 20%, var(--ui-surface));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, hsl(var(--subagent-hue, 220) 68% 50%) 32%, transparent);
-  line-height: 1;
-  user-select: none;
 }
 .subagent-avatar[data-size=sm] { --subagent-avatar-size: 22px; }
 .subagent-avatar[data-size=md] { --subagent-avatar-size: 28px; }
 .subagent-avatar[data-size=lg] { --subagent-avatar-size: 38px; }
 .subagent-avatar-status {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  box-sizing: border-box;
-  width: 10px;
-  height: 10px;
+  @apply absolute -right-px -bottom-px box-border size-[10px] rounded-full bg-ui-muted;
   border: 2px solid var(--ui-surface);
-  border-radius: 50%;
-  background: var(--ui-muted);
 }
-.subagent-avatar[data-size=sm] .subagent-avatar-status { width: 8px; height: 8px; }
-.subagent-avatar[data-size=lg] .subagent-avatar-status { width: 11px; height: 11px; }
+.subagent-avatar[data-size=sm] .subagent-avatar-status { @apply size-[8px]; }
+.subagent-avatar[data-size=lg] .subagent-avatar-status { @apply size-[11px]; }
 .subagent-avatar:is([data-state=running], [data-state=reviewing], [data-state=handoff]) .subagent-avatar-status {
-  background: var(--ui-accent-ink);
+  @apply bg-ui-accent;
 }
 .subagent-avatar[data-state=completed] .subagent-avatar-status { background: var(--app-success); }
 .subagent-avatar[data-state=failed] .subagent-avatar-status { background: var(--app-danger); }

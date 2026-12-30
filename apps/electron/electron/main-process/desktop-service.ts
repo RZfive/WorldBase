@@ -191,7 +191,8 @@ export class DesktopService {
       } else activity.push({ ...row, title: target.kind === 'studio' ? studioLabel() : row.title || quickLabel() })
     }
     const rows = mergeDesktopActivities([...activity, ...this.reportRows])
-    return { platform, locale: getMainLocale(), theme: this.settings.getThemePreference(), preferences: this.preferences,
+    return { platform, locale: getMainLocale(), theme: this.settings.getThemePreference(),
+      themePalette: this.settings.getThemePalette(), preferences: this.preferences,
       rows, ...desktopCounts(rows) }
   }
 

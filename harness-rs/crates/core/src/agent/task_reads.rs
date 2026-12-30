@@ -26,7 +26,7 @@ pub(super) struct TaskReads {
     report_only: bool,
     automatic: bool,
     commits: Mutex<HashMap<PathBuf, BTreeSet<String>>>,
-    bot: bool,
+    pub(super) bot: bool,
 }
 
 fn root_for(raw: &str) -> Option<PathBuf> {

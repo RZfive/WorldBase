@@ -235,6 +235,76 @@ fn cli_publication_and_desktop_mirror_are_distinct_without_duplicate_sessions() 
 }
 
 #[test]
+fn companion_history_is_absent_from_sql_json_and_resume_selectors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let desktop = data_dir(home);
+    let indexed = "wb-companion-indexed";
+    let json_only = "Wb-CoMpAnIoN-json";
+    let rows = [indexed, json_only, "desktop-regular"].map(|id| {
+        let row = json!({
+            "id":id, "title":id, "updatedAt":"2026-12-30T00:00:00Z",
+            "messages":[{"role":"user","content": if id == "desktop-regular" { "ordinary" } else { "private-fixture" }}]
+        });
+        save(&desktop.join(format!("conversations/{id}.json")), &row);
+        row
+    });
+    let db = desktop.join("app.sqlite");
+    {
+        let store = Store::open(&db).unwrap();
+        store
+            .ensure_conversation(indexed, "private-fixture", None)
+            .unwrap();
+        store
+            .replace_messages(
+                indexed,
+                &serde_json::from_value::<Vec<_>>(rows[0]["messages"].clone()).unwrap(),
+            )
+            .unwrap();
+        store
+            .set_setting(
+                &format!("cli.workspace.{indexed}"),
+                &json!(home.canonicalize().unwrap()),
+            )
+            .unwrap();
+    }
+    // Exercise the legacy file scan, then the current JSON catalog.
+    for catalog in [false, true] {
+        if catalog {
+            save(&desktop.join("conversations/catalog.json"), &json!(rows));
+        }
+        let visible = sessions(home, "");
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0]["id"], "desktop-regular");
+        assert!(sessions(home, "private-fixture").is_empty());
+    }
+    for selector in [indexed, json_only, "wb-companion-json", "wb-comp", "--last"] {
+        let output = cli(home)
+            .args(["resume", selector, "--provider", "mock", "-p", "continue"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{selector}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("找不到会话") || error.contains("当前目录"),
+            "{error}"
+        );
+    }
+    assert_eq!(
+        Store::open(&db)
+            .unwrap()
+            .list_messages(indexed, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        load(&desktop.join(format!("conversations/{json_only}.json"))),
+        rows[1]
+    );
+}
+
+#[test]
 fn desktop_only_history_is_searchable_and_resumed_into_a_safe_text_branch() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();

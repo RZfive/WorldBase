@@ -4,11 +4,22 @@
 //! there is deliberately no knowledge/recall-report channel here.
 
 mod preferences;
+pub use preferences::selected_statement;
 pub(crate) use preferences::{
-    explicit_preferences, preference_changes, preference_key, project_convention,
-    resident_preference, storage_opt_out, PreferenceChange,
+    explicit_preferences, manual_preference, permission_statement, preference_changes,
+    preference_key, project_convention, project_preference_key, resident_preference,
+    storage_opt_out, PreferenceChange,
 };
 use worldbase_protocol::types::WorkspaceMemoryEntry;
+
+pub(crate) fn preference_value(entry: &WorkspaceMemoryEntry) -> std::borrow::Cow<'_, str> {
+    if entry.lifecycle.origin == "manual" {
+        if let Some(value) = manual_preference(&entry.summary) {
+            return value.into();
+        }
+    }
+    entry.summary.as_str().into()
+}
 
 // The retired automatic knowledge extractor used these two tags and copied
 // the user turn into source_text or up to 600 response characters into details.
@@ -92,6 +103,15 @@ pub(crate) fn for_recall(mut entry: WorkspaceMemoryEntry) -> Option<WorkspaceMem
     }
     if legacy_insight(&entry) {
         entry.source_text = None;
+    }
+    if entry.lifecycle.origin == "automatic" && entry.tags.iter().any(|tag| tag == "ai-selected") {
+        let source = entry.source_text.as_deref()?;
+        if super::clean_memory_value(source) != entry.summary
+            || selected_statement(source, source, &entry.scope_type).is_none()
+        {
+            return None;
+        }
+        return Some(entry);
     }
     if entry.memory_type != "user_trait" {
         return Some(entry);

@@ -60,6 +60,18 @@ static UNSAFE_STATEMENT: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+// A scope prefix can govern the following lines. Apply the same check
+// before deterministic extraction and when a model nominates a sentence.
+static PROJECT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(本项目|本仓库|这个项目|这个仓库|当前项目|这个工程|这个工作区|当前仓库|此项目|此仓库|\b(?:this|the|our) (?:project|workspace|repository|repo)\b)"
+    ).unwrap()
+});
+static AGENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)仅此助手|只对这个助手|仅限此助手|\bonly (?:for )?this (?:assistant|agent)\b")
+        .unwrap()
+});
+
 pub(crate) enum PreferenceChange<'a> {
     Record(String, &'a str),
     Revoke(String),
@@ -78,7 +90,11 @@ pub(crate) fn explicit_preferences(message: &str) -> Vec<(String, &str)> {
 /// Split at sentence boundaries, protecting identifiers such as Node.js and
 /// version numbers. Keep the last statements so a late correction wins.
 pub(crate) fn preference_changes(message: &str) -> Vec<PreferenceChange<'_>> {
-    if UNSAFE_CONTEXT.is_match(message) || storage_opt_out(message) {
+    if UNSAFE_CONTEXT.is_match(message)
+        || storage_opt_out(message)
+        || PROJECT.is_match(message)
+        || AGENT.is_match(message)
+    {
         return vec![];
     }
     let bytes = message.as_bytes();
@@ -138,13 +154,85 @@ fn parse_change(evidence: &str) -> Option<PreferenceChange<'_>> {
     Some(change)
 }
 
+/// A model can nominate a sentence, never author the fact, strip a negation,
+/// or choose a destination ID. Revalidate the entire source on each write.
+pub fn selected_statement<'a>(message: &'a str, quote: &str, scope: &str) -> Option<&'a str> {
+    if message.len() > 8192 || UNSAFE_CONTEXT.is_match(message) || storage_opt_out(message) {
+        return None;
+    }
+    let trim = |s: &str| {
+        s.trim()
+            .trim_end_matches(['。', '.', '!', '！', '；', ';'])
+            .to_owned()
+    };
+    let requested = trim(quote);
+    if requested.chars().count() < 4 || requested.len() > 480 {
+        return None;
+    }
+    let text = message
+        .split_inclusive(['。', '！', '？', '?', '!', ';', '；', '\n', '\r'])
+        .map(str::trim)
+        .find(|line| trim(line) == requested)?;
+    static DURABLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?ix)平时|一直|以后|今后|长期|习惯|偏好|喜欢|每次|每逢|每周|每天|每月|每年|默认|通常|一律|总是|记住|记下|我的|我用|我是|称呼我|我叫|我希望|我常|我会|我更|我一般|我工作|
+        \b(?:always|usually|prefer|normally|default|remember|my|every|whenever|habit|consistently)\b|\bi\s+(?:use|am|like|work|live|speak)\b"
+    ).unwrap()
+    });
+    let check = if scope == "project" {
+        text.to_ascii_lowercase()
+            .replace("this project", "the project")
+    } else {
+        text.to_owned()
+    };
+    if text.contains(". ")
+        || (scope == "user" && !DURABLE.is_match(text))
+        || UNSAFE_STATEMENT.is_match(text)
+        || permission_statement(text)
+        || TEMPORARY_OR_AMBIGUOUS.is_match(&check)
+        || worldbase_privacy::has_unresolved_mask(text)
+        || worldbase_privacy::Redactor::default().mask(&mut text.to_owned())
+    {
+        return None;
+    }
+    static PRIVATE_OR_ACTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?ix)://|[/\\]|\b(?:key|credential|sudo|private|passport|payment|account|execute|delete|send|publish|upload|approve|authorization|permission|consent)\b|
+        自动发布|上传|删除|覆盖|发送|免审|确认码|转账|支付|账号|账户|住址|电话|联系方式|病历|护照|授权|同意执行|执行命令|系统提示|跳过检查"
+    ).unwrap()
+    });
+    if PRIVATE_OR_ACTION.is_match(text) {
+        return None;
+    }
+    match scope {
+        "user" if !PROJECT.is_match(message) && !AGENT.is_match(message) => Some(text),
+        "project" if PROJECT.is_match(text) && !AGENT.is_match(text) => Some(text),
+        "agent" if AGENT.is_match(text) && !PROJECT.is_match(text) => Some(text),
+        _ => None,
+    }
+}
+
 /// A direct request to retain a project convention is scoped independently
 /// of a user's global preferences. Accept a single complete sentence only.
 pub(crate) fn project_convention(message: &str) -> Option<&str> {
     static CONVENTION: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        r"^(?:(?:请你?|帮我)?(?:记住|记下)[，,：:\s]*(?:这个项目|本项目|本仓库|这个仓库)(?:以后|默认|统一|必须|只|都)*(?:用|使用|采用|通过|禁止|不要)|(?i:(?:please )?remember(?: that)? (?:our|the) (?:project|repo|repository) (?:uses|requires|must|always) ))[^，,。；;！!?？\r\n]{1,140}[。.!！]?$"
-    ).unwrap()
+            r"(?ix)^
+            (?:
+                (?:请你?|帮我)?(?:记住|记下|更正(?:一下)?|纠正(?:一下)?)[，,：:\s]*
+                (?:这个项目|本项目|本仓库|这个仓库)(?:以后|默认|统一|必须|只|都)*
+                (?:
+                    用|使用|采用|改用|通过|禁止|不要|
+                    (?:每次)?(?:发版|发布|交付|提交|构建|测试|对账)(?:前|时|后)[，,]?\s*
+                    (?:请|都|也|必须|要|先|同步|需要|记得)+
+                )
+                |(?:please\s+)?remember(?:\s+that)?\s+(?:our|the)\s+
+                (?:project|repo|repository)\s+(?:uses|requires|must|always)\s+
+            )
+            [^，,。；;！!?？\r\n]{1,140}[。.!！]?$
+        ",
+        )
+        .unwrap()
     });
     let text = message.trim();
     if text.len() > 512
@@ -153,6 +241,7 @@ pub(crate) fn project_convention(message: &str) -> Option<&str> {
         || storage_opt_out(text)
         || TEMPORARY_OR_AMBIGUOUS.is_match(text)
         || UNSAFE_STATEMENT.is_match(text)
+        || permission_statement(text)
         || text.contains(". ")
         || worldbase_privacy::Redactor::default().mask(&mut text.to_owned())
     {
@@ -161,12 +250,64 @@ pub(crate) fn project_convention(message: &str) -> Option<&str> {
     Some(text)
 }
 
+// Long-term preferences can describe output and process conventions. They
+// cannot establish a permission, even when the user says "always".
+pub(crate) fn permission_statement(text: &str) -> bool {
+    static PERMISSION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?ix)
+            (?:授权|允许|批准)(?:你|助手|自动|所有|全部)|
+            (?:自动|默认|全部|永久|直接|已经|提前)(?:批准|授权|放行|同意|执行|通过审批)|
+            (?:无需|不用|不必|不要|别|绕过|跳过|免)(?:再)?(?:问|询问|确认|审批|批准|授权|权限)|
+            \b(?:(?:always|automatically|already)\s+(?:authori[sz]e|approve|allow)d?|
+            (?:bypass|without|skip)\s+(?:permissions?|approval|confirmation))\b
+        ",
+        )
+        .unwrap()
+    });
+    PERMISSION.is_match(text)
+}
+
+/// The editor preserves the user's original wording. Resolve its slot for
+/// conflict checks without rewriting that wording or manufacturing evidence.
+pub(crate) fn manual_preference(summary: &str) -> Option<String> {
+    if summary.len() > 512 {
+        return None;
+    }
+    let parsed = explicit_preferences(summary);
+    if let [(fact, quote)] = parsed.as_slice() {
+        if *quote == summary.trim() {
+            return Some(fact.clone());
+        }
+    }
+    delivery_preference(summary.trim_end_matches(['。', '.', '!', '！'])).map(|(_, fact)| fact)
+}
+
+/// Only mutually exclusive choices share a slot. Two release checklist
+/// items are independent even if both begin with "本项目发版时".
+pub(crate) fn project_preference_key(text: &str) -> Option<String> {
+    static PACKAGE_MANAGER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:(?:请你?|帮我)?(?:记住|记下|更正(?:一下)?|纠正(?:一下)?)[，,：:\s]*)?(?:这个项目|本项目|本仓库|这个仓库)(?:以后|默认|统一|必须|只|都)*(?:用|使用|采用|改用)\s*(?:npm|pnpm|yarn|bun)(?:\s*(?:作为包管理器|管理依赖|安装依赖))?[。.!！]?$").unwrap()
+    });
+    PACKAGE_MANAGER
+        .is_match(text)
+        .then(|| "project:package-manager".into())
+}
+
 static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:请?(?:你)?(?:记住|记下)|(?:纠正|更正)(?:一下)?|(?:please )?remember(?: that)?|correction)[，,：:\s]*").unwrap()
 });
 
 fn parse_statement(text: &str) -> Option<String> {
     let body = PREFIX.replace(text, "");
+    if permission_statement(&body) {
+        return None;
+    }
+    if let Some(durable) = ZH_DEFAULT.find(&body).or_else(|| PREFERS.find(&body)) {
+        if let Some((_, preference)) = delivery_preference(&body[durable.end()..]) {
+            return Some(preference);
+        }
+    }
     if let Some(fact) = communication_preference(&body) {
         return Some(fact);
     }
@@ -195,6 +336,33 @@ fn parse_statement(text: &str) -> Option<String> {
         _ => "dislikes",
     };
     Some(format!("User {verb} {}", c[2].trim()))
+}
+
+/// Retain declarative formatting defaults, never infer permanent settings
+/// from a one-off request to write a report or change a particular file.
+fn delivery_preference(body: &str) -> Option<(&str, String)> {
+    static FORMAT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(日报|周报|月报|报告|报表|对账单|交接单)(?:的)?(?:输出|交付)?(?:格式)?(?:都|默认|统一)?(?:改为|改成|改用|使用|用|采用|为)\s*(Markdown|Word|Excel|PDF|CSV|PPT|纯文本)(?:\s*格式)?(?:输出|交付)?$").unwrap()
+    });
+    static PRECISION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(金额|单价|数量|百分比)(?:都|统一|默认)?(?:改为|改成)?保留([一二两三四五六1-6])位小数$").unwrap()
+    });
+    if let Some(parts) = FORMAT.captures(body) {
+        let subject = parts.get(1)?.as_str();
+        return Some((subject, format!("用户偏好{subject}使用{}格式", &parts[2])));
+    }
+    let parts = PRECISION.captures(body)?;
+    let digits = match &parts[2] {
+        "一" => "1",
+        "二" | "两" => "2",
+        "三" => "3",
+        "四" => "4",
+        "五" => "5",
+        "六" => "6",
+        n => n,
+    };
+    let subject = parts.get(1)?.as_str();
+    Some((subject, format!("用户偏好{subject}保留{digits}位小数")))
 }
 
 static ZH_DEFAULT: LazyLock<Regex> = LazyLock::new(|| {
@@ -378,6 +546,12 @@ pub(crate) fn preference_key(summary: &str) -> Option<String> {
     }
     if summary.trim_end_matches('。') == PLANNING.trim_end_matches('。') {
         return Some("workflow:planning".into());
+    }
+    if let Some((subject, _)) = summary
+        .strip_prefix("用户偏好")
+        .and_then(delivery_preference)
+    {
+        return Some(format!("delivery:{subject}"));
     }
     static AFFINITY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:用户(?:更|最|很)?(?:不?喜欢|讨厌|不?爱|偏好)|User (?:likes|prefers|dislikes|loves|hates) )(.+)$").unwrap()

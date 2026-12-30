@@ -4,6 +4,7 @@ import test from 'node:test'
 import './register-ts-hooks.mjs'
 import { useCliInstall } from '../src/renderer/components/settings/use-cli-install.ts'
 import { messages } from '../src/locales/index.ts'
+import { applyThemePalette, initializeAppearance, watchThemePalette } from '../src/renderer/utils/theme.ts'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 
 // Vite accepts directory imports for the renderer's i18n utilities.
@@ -124,7 +125,7 @@ test('general settings shows live values without opening or changing the individ
   }, { section: 'execution', onSectionChange: value => calls.push(value) })
   assert.equal(state.activeSectionId, 'execution')
   assert.equal(state.sectionSummaries.cli, copy.cli.absent)
-  assert.equal(state.sectionSummaries.appearance, copy.appearance.themeSystem)
+  assert.equal(state.sectionSummaries.appearance, `${copy.appearance.themeSystem} · ${copy.appearance.palettes.porcelain}`)
   assert.ok(state.sectionHint('appearance').includes(copy.appearance.statusLight))
   assert.equal(state.sectionSummaries.font, '苹方 · 17px')
   assert.equal(state.sectionSummaries.language, copy.language.enUS)
@@ -141,6 +142,51 @@ test('general settings shows live values without opening or changing the individ
   await state.saveTaskNotificationPreference(true)
   assert.equal(writes.length, 1)
   assert.equal(state.sectionSummaries.execution, copy.execution.summaryOn)
+})
+
+test('theme palettes apply immediately, roll back on failure, and follow newer window changes', async t => {
+  let finish
+  let notify
+  let resolveRead
+  const unsubscribe = t.mock.fn()
+  const save = t.mock.fn(() => new Promise(resolve => { finish = resolve }))
+  const { state, window, document } = await mountGeneral(t, {
+    getThemePalette: () => new Promise(resolve => { resolveRead = resolve }),
+    onThemePaletteChanged: fn => { notify = fn; return unsubscribe },
+    saveThemePalette: save
+  })
+  const cache = new Map()
+  window.localStorage = { getItem: key => cache.get(key), setItem: (key, value) => cache.set(key, value) }
+  initializeAppearance()
+  const root = document.documentElement
+  assert.equal(root.dataset.palette, 'porcelain')
+  const stop = watchThemePalette()
+  notify('classic')
+  resolveRead('pine')
+  await flush()
+  assert.equal(state.themePalette, 'classic', 'stale startup read cannot undo a broadcast')
+  const saving = state.selectPalette('tea')
+  assert.equal(root.dataset.palette, 'tea')
+  await state.selectPalette('pine')
+  assert.equal(save.mock.callCount(), 1)
+  finish({ success: false })
+  await saving
+  assert.equal(state.feedback, copy.appearance.paletteSaveFailed)
+  assert.equal(root.dataset.palette, 'classic')
+  const second = state.selectPalette('pine')
+  notify('tea')
+  finish({ success: false })
+  await second
+  assert.equal(state.themePalette, 'tea')
+  root.dataset.palette = ''
+  initializeAppearance()
+  assert.equal(root.dataset.palette, 'tea')
+  await state.selectTheme('dark')
+  assert.equal(root.dataset.palette, 'tea')
+  assert.equal(root.dataset.theme, 'dark')
+  stop()
+  assert.equal(unsubscribe.mock.callCount(), 1)
+  applyThemePalette('porcelain')
 })
 
 test('agent preference updates refresh an open panel without writing back and detach on close', async t => {

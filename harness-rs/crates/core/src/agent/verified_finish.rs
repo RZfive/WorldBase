@@ -849,6 +849,7 @@ mod tests {
             call_id: "save".into(),
             content: "权限被拒绝：write_workspace_file".into(),
             is_error: true,
+            original_fingerprint: None,
             permission_denied,
             images: vec![],
         };
@@ -877,6 +878,7 @@ mod tests {
             call_id: "save".into(),
             content: String::new(),
             is_error: false,
+            original_fingerprint: None,
             permission_denied: false,
             images: vec![],
         };
@@ -896,6 +898,7 @@ mod tests {
             call_id: id.into(),
             content: String::new(),
             is_error: denied,
+            original_fingerprint: None,
             permission_denied: denied,
             images: vec![],
         };

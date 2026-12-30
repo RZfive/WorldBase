@@ -641,6 +641,7 @@ onUnmounted(() => {
   <div class="studio">
     <CreativeCanvasWorkbench ref="canvasWorkbench" :providers="providersConfig" :tasks="tasks" :tasks-loaded="tasksLoaded" :image-settings-open="showImageSettings" :queue-open="showTaskDropdown" :workspace-root="props.workspaceRoot"
       :is-task-dismissed="isTaskDismissed"
+      @delivery-open="closeTaskDetail(); showTaskDropdown = false"
       @active-project="emit('active-project', $event)" @remove-project="emit('remove-project', $event)"
       @image-settings="openCanvasImageSettings" @retry-image="retryTask" @close-image-settings="showImageSettings = false"
       @queue-image="(target, request) => enqueueTask(request, { canvas: target, createdByAgent: true })" @queue-quick-image="enqueueTask($event)">

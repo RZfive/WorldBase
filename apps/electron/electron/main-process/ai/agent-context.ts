@@ -66,7 +66,7 @@ function resolveRustMemoryScopes (input: {
   const scopes: Array<{ scopeType: AgentMemoryScope; scopeId: string }> = []
   // Only the local application may omit an identity. A channel without a
   // reliable sender ID has no personal memory scope.
-  const userId = input.userId === undefined ? 'local-user' : input.userId?.trim()
+  const userId = input.userId === undefined && !input.group && !input.channelBinding ? 'local-user' : input.userId?.trim()
   if (enabled.has('user') && userId) scopes.push({ scopeType: 'user', scopeId: userId })
   if (input.agent && enabled.has('agent')) scopes.push({ scopeType: 'agent', scopeId: input.agent.id })
   if (input.group && enabled.has('group')) scopes.push({ scopeType: 'group', scopeId: input.group.id })

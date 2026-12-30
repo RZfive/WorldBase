@@ -147,7 +147,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
     <SettingsNavigation v-else ref="nav" v-model:expanded="expanded" :compact="false" :current="current" :has-update="updateAvailable" @navigate="navigate" />
 
     <div ref="content" class="cat-content" role="region" tabindex="-1" :aria-label="$t(activePage.label)" :data-page="activeCategoryId">
-      <GeneralSettingsPanel v-if="activeCategoryId === 'general'" :section="generalSection"
+      <GeneralSettingsPanel v-if="activeCategoryId === 'general'" class="settings-page" :section="generalSection"
         @section-change="generalSection = $event" @open-web-link="emit('openWebLink', $event)" />
       <ConnectPanel v-else-if="activeCategoryId === 'connect' && pageInteractive" standalone v-model:tab="accountTab" />
       <ProviderPanel
@@ -164,9 +164,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
       <SkillManager v-else-if="activeCategoryId === 'skills'" :initial-skill-id="initialSkillId"
         @open-mcp="id => { initialServerId = id; navigate({ id: 'mcp' }) }" />
       <PluginManager v-else-if="activeCategoryId === 'plugins'" @author-plugin="emit('authorPlugin', $event)" />
-      <MemorySettingsPanel v-else-if="activeCategoryId === 'memory'" ref="memory" @navigate="id => navigate({ id })" />
+      <MemorySettingsPanel v-else-if="activeCategoryId === 'memory'" class="settings-page" ref="memory" @navigate="id => navigate({ id })" />
       <AgentWorkspacePanel
         v-else-if="editorSection"
+        class="settings-workspace"
         :key="editorSection"
         ref="editor"
         :section="editorSection"
@@ -174,11 +175,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
         :create-group="editorSection === 'groups' && props.createGroup"
         @start-chat="emit('startChat', $event)"
       />
-      <ApplicationsPanel v-else-if="activeCategoryId === 'applications'" />
-      <DailySuggestionsPanel v-else-if="activeCategoryId === 'daily-suggestions'" />
+      <ApplicationsPanel v-else-if="activeCategoryId === 'applications'" class="settings-page" />
+      <DailySuggestionsPanel v-else-if="activeCategoryId === 'daily-suggestions'" class="settings-page" />
       <LogCenterPanel v-else-if="activeCategoryId === 'logs'" />
       <DatabaseViewer v-else-if="activeCategoryId === 'database'" :active="activeCategoryId === 'database'" />
-      <ProcessManagerPanel v-else-if="activeCategoryId === 'processes'" :active="activeCategoryId === 'processes'" />
+      <ProcessManagerPanel v-else-if="activeCategoryId === 'processes'" class="settings-workspace" :active="activeCategoryId === 'processes'" />
     </div>
   </div>
 </template>
@@ -190,7 +191,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
   display: flex;
   height: 100%;
   min-width: 0;
-  @apply bg-ui-canvas text-ui-ink;
+  @apply text-ui-ink;
+  background: var(--settings-canvas, var(--ui-canvas));
 }
 
 .settings-root.compact { flex-direction: column; }
@@ -213,10 +215,23 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
 }
 
 .cat-content {
+  /* Reserve the 6px app scrollbar and 4px of breathing room beyond the cards. */
+  --settings-scroll-offset: -10px;
   container: settings-content / inline-size;
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+/* Measure from the edge of the navigation. Keep each page's background,
+   scrolling and compact insets intact while centering its heading and body. */
+@container settings-content (min-width: 1028px) {
+  .cat-content > .settings-page { padding-inline: calc((100% - 980px) / 2); }
+}
+
+.cat-content > .settings-workspace {
+  max-width: 1240px;
+  margin-inline: auto;
 }
 </style>

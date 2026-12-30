@@ -194,7 +194,7 @@ const hint = computed(() => {
 .group-progress-request-label {
   display: inline-flex;
   align-items: center;
-  @apply text-[#0369a1] text-ui-caption;
+  @apply text-ui-accent text-ui-caption;
   font-weight: 800;
   letter-spacing: normal;
   @apply uppercase;
@@ -215,7 +215,7 @@ const hint = computed(() => {
 }
 
 .group-progress-counter.running {
-  @apply text-[#0369a1];
+  @apply text-ui-accent;
 }
 
 .group-progress-counter.queued {
@@ -246,7 +246,7 @@ const hint = computed(() => {
 }
 
 .group-progress-item.running {
-  border-top-color: color-mix(in srgb, #0ea5e9 28%, var(--app-border));
+  border-top-color: color-mix(in srgb, var(--ui-accent-ink) 28%, var(--app-border));
 }
 
 .group-progress-item.failed {
@@ -286,7 +286,7 @@ const hint = computed(() => {
 }
 
 .group-progress-item-status.running {
-  @apply text-[#0369a1];
+  @apply text-ui-accent;
 }
 
 .group-progress-item-status.queued {
@@ -311,7 +311,7 @@ const hint = computed(() => {
 .group-progress-bar {
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #0ea5e9, #22c55e);
+  background: linear-gradient(90deg, var(--ui-primary), var(--app-success));
   transition: width 180ms ease;
 }
 

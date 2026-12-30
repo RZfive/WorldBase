@@ -441,6 +441,7 @@ impl CoreSubagentRuntime {
             "manage_long_term_goals",
             "manage_launcher",
             "manage_image_library",
+            "manage_canvas",
             "discover_local_agents",
             "run_local_agent",
             "delegate_bot_task",
@@ -1991,6 +1992,7 @@ mod tests {
             "manage_long_term_goals",
             "manage_launcher",
             "manage_image_library",
+            "manage_canvas",
         ];
         let runtime = CoreSubagentRuntime::new(
             hub.clone(),

@@ -8,7 +8,7 @@ const inbox = cliInbox(workerData.userDataPath, row => {
   const changed = store.importCli(row)
   if (changed) port.postMessage({ cliConversation: changed })
 })
-const methods = new Set(['list', 'get', 'readWebChat', 'storageDetails', 'save', 'appendIfCurrent', 'updateMetadata', 'rename', 'delete'])
+const methods = new Set(['list', 'get', 'readWebChat', 'readCompanionBrief', 'storageDetails', 'save', 'appendIfCurrent', 'updateMetadata', 'rename', 'delete'])
 port.on('message', ({ id, method, args }) => {
   try {
     if (method === 'close') {

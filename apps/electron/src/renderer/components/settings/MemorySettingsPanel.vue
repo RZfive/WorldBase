@@ -20,7 +20,7 @@ const tab = ref('entries')
 const modelSettings = ref<InstanceType<typeof MemoryModelSettings>>()
 const compacting = ref(false)
 const catalog = shallowRef<MemoryEntry[]>([])
-const editor = shallowRef<MemoryEntry | null | undefined>()
+const editor = shallowRef<MemoryEntry>()
 const loading = ref(false)
 const loadError = ref('')
 const saving = ref(false)
@@ -173,15 +173,8 @@ async function mutate (entry: MemoryEntry, remove = false) {
   }
 }
 async function saved () {
-  const created = !editor.value
   editor.value = undefined
-  if (created) {
-    tab.value = 'entries'
-    resetFilters()
-    filters.sort = 'recent'
-    scroller.value?.scrollTo({ top: 0 })
-  }
-  notice(t('settings.memory.memoryAdded'))
+  notice(t('settings.memory.updated'))
   await loadMemory()
 }
 function canLeave () { return modelSettings.value?.canLeave() !== false }
@@ -199,9 +192,6 @@ onMounted(() => {
       <UiButton v-if="tab === 'entries'" type="button" variant="ghost" size="icon-sm" :disabled="loading || busy"
         :title="t('settings.memory.refresh')" :aria-label="t('settings.memory.refresh')" @click="loadMemory()">
         <UiIcon name="refresh" />
-      </UiButton>
-      <UiButton type="button" size="sm" :disabled="busy" @click="editor = null">
-        <UiIcon name="plus" />{{ t('settings.memory.manualAdd') }}
       </UiButton>
     </header>
     <p class="description">{{ t('settings.memory.description') }}</p>
@@ -344,12 +334,12 @@ onMounted(() => {
         </UiButton>
       </div>
     </UiTabsContent>
-    <UiTabsContent force-mount value="models" class="catalog">
+    <UiTabsContent force-mount value="models" class="catalog models">
       <MemoryModelSettings ref="modelSettings" :visible="tab === 'models'" :busy="saving || editor !== undefined"
         :eligible="partial || catalog.some(entry => entry.scopeType !== 'user')"
         @busy="compacting = $event" @refresh="loadMemory()" @navigate="$emit('navigate', $event)" />
     </UiTabsContent>
-    <MemoryEditorDialog v-if="editor !== undefined" :entry="editor" :names="names" :compacting="compacting"
+    <MemoryEditorDialog v-if="editor" :entry="editor" :scope-label="scopeLabel(editor)" :compacting="compacting"
       @close="editor = undefined" @saved="saved" />
   </UiTabs>
 </template>
@@ -359,7 +349,7 @@ onMounted(() => {
 .memory-settings {
   @apply text-ui-body text-ui-ink;
   container: memories / inline-size;
-  height: 100%; min-width: 0; max-width: 1028px;
+  height: 100%; min-width: 0;
   padding: 20px 24px 0; gap: 12px;
 }
 .heading, .navigation, .tools, .quick, .result, .title, .actions, .meta, .notice {
@@ -374,7 +364,11 @@ h3 { @apply text-ui-section font-semibold; }
 .catalog { flex: 1; min-height: 0; overflow: auto; }
 .catalog[data-state=inactive] { display: none; }
 .repair-hint { font-size: 12px; margin: 2px 0 6px; line-height: 1.6; }
-.scroll-area { height: 100%; overflow: auto; padding: 0 4px 24px 0; }
+.scroll-area { height: 100%; overflow: auto; padding-bottom: 24px; }
+@media (height > 520px) {
+  .catalog { margin-inline-end: var(--settings-scroll-offset); }
+  .scroll-area, .catalog.models { scrollbar-gutter: stable; padding-inline-end: 4px; }
+}
 .tools { flex-wrap: wrap; padding: 3px 0; }
 .tools .search { flex: 1 1 220px; }
 .tools :deep(.sort) { width: auto; max-width: 175px; }

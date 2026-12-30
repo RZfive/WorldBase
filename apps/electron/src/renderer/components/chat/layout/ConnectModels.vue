@@ -106,8 +106,10 @@ watch(() => props.revision, load, { immediate: true })
 </template>
 
 <style scoped>
-.plan-usage { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(190px, 100%),1fr)); gap:10px; }
+@reference '../../../../tailwind.css';
+
+.plan-usage { @apply grid; grid-template-columns:repeat(auto-fit,minmax(min(190px, 100%),1fr)); gap:10px; }
 .plan-usage div { background:var(--ui-canvas); padding:12px 16px; border-radius:var(--ui-radius-control); }
 .plan-usage dt { font-size:12px; color:var(--ui-muted); }
-.plan-usage dd { font-size:19px; font-weight:600; font-variant-numeric:tabular-nums; margin-top:3px; }
+.plan-usage dd { @apply font-semibold tabular-nums; font-size:19px; margin-top:3px; }
 </style>

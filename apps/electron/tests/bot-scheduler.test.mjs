@@ -201,6 +201,39 @@ test('execution and review cannot overlap, and a due review wakes after executio
   assert.ok(service.listAllReports().every(report => report.status === 'completed'))
 })
 
+test('live progress survives cancellation and reload without sharing mutable history with observers', async t => {
+  const release = Promise.withResolvers()
+  const snapshots = []
+  const { service, dir, tick } = fixture(t, {
+    onReportsChanged () {
+      const report = service.listAllReports()[0]
+      if (report?.progress.length) snapshots.push(report)
+    },
+    aiEngine: { async *chatStream () {
+      yield { type: 'tool_start', name: 'read_workspace_file', callId: 'a', input: [{ key: 'path', value: 'report.txt' }] }
+      yield { type: 'tool_end', name: 'read_workspace_file', callId: 'a' }
+      await release.promise
+      yield done
+    } }
+  })
+  service.retireNodeLoop()
+  service.saveTask(job())
+  const report = service.runNow(taskId)
+  await tick(1)
+  assert.deepEqual(snapshots.map(item => item.progress.length), [1, 2])
+  snapshots[0].progress[0].tool.input[0].value = 'modified'
+  assert.equal(snapshots[1].progress[0].tool.input[0].value, 'report.txt')
+  assert.equal(new ScheduledTaskStore(dir).getReports()[0].progress.length, 2)
+  service.cancelTask(taskId)
+  release.resolve()
+  await drain()
+  const saved = new ScheduledTaskStore(dir).getReports()[0]
+  assert.equal(saved.error, BOT_RUN_CANCELLED)
+  assert.equal(saved.progress[0].tool.input[0].value, 'report.txt')
+  assert.equal(service.getReport(report.id).error, BOT_RUN_CANCELLED)
+  assert.equal(snapshots[1].status, 'running')
+})
+
 test('pause aborts the stream, discards deferred updates and ignores late events, including after restart', async t => {
   const release = Promise.withResolvers()
   let signal

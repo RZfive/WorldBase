@@ -625,6 +625,7 @@ const PAGE_CONTEXT_TEXT_LIMIT = 20000;
 
 /** In-page helpers shared by the snapshot and context-menu capture runners. */
 const PAGE_SCRIPT_HELPERS = `
+    const interactiveSelector = 'a[href], area[href], button, input:not([type="hidden"]), textarea, select, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="option"], [role="textbox"], [role="searchbox"], [role="slider"], [role="spinbutton"], [role="treeitem"], [contenteditable]:not([contenteditable="false"]), [onclick]';
     const normalizeText = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
 
     const waitTextValues = (value) => {
@@ -765,6 +766,10 @@ const PAGE_SCRIPT_HELPERS = `
         const label = document.querySelector('label[for="' + CSS.escape(element.id) + '"]');
         if (label) return normalizeText(readableText(label));
       }
+      if (element.labels && element.labels.length) {
+        const label = normalizeText(Array.from(element.labels, readableText).join(' '));
+        if (label) return label;
+      }
       if (element.getAttribute('placeholder')) return normalizeText(element.getAttribute('placeholder'));
       if (element.getAttribute('title')) return normalizeText(element.getAttribute('title'));
       if (element instanceof HTMLSelectElement && element.selectedOptions && element.selectedOptions[0]) {
@@ -801,6 +806,9 @@ const PAGE_SCRIPT_HELPERS = `
       return null;
     };
 
+    const isDisabled = (element) => element.matches(':disabled') || Boolean(element.closest('[aria-disabled="true"]'))
+      || (element instanceof HTMLLabelElement && Boolean(element.control?.matches(':disabled')));
+
     const isElementVisible = (element) => {
       if (typeof element.checkVisibility === 'function') {
         try {
@@ -835,6 +843,95 @@ const PAGE_SCRIPT_HELPERS = `
 
   `;
 
+// Only observe until a target is ready. Never replay an input, click or key
+// after dispatch. Fields in a batch share this short readiness budget.
+const PAGE_ACTION_HELPERS = `
+    ${PAGE_SCRIPT_HELPERS}
+    const readyDeadline = Date.now() + 2500;
+    const actionTarget = (target) => {
+      const role = normalizeText(target.role).toLowerCase();
+      const name = normalizeText(target.name).toLowerCase();
+      const selector = target.ref
+        ? '[data-worldbase-ref="' + CSS.escape(String(target.ref)) + '"]'
+        : target.selector || (name && interactiveSelector);
+      if (!selector) throw new Error('A selector, ref or exact accessible name is required.');
+      const candidates = document.querySelectorAll(selector);
+      if (target.ref && !candidates.length) {
+        throw new Error('Element not found for ref: ' + target.ref + '. Read the updated page before acting.');
+      }
+      let match = null;
+      for (const element of candidates) {
+        // Combined locators must all identify the same control. Never fall
+        // back to a different element if a reference is stale.
+        if (target.ref && target.selector && !element.matches(target.selector)) continue;
+        if (protectedField(element) || !isElementVisible(element)) continue;
+        if (role && (inferredRole(element) || '').toLowerCase() !== role) continue;
+        if (name && accessibleName(element).toLowerCase() !== name) continue;
+        if (match) throw new Error('Multiple visible targets match. Use find and specify one ref.');
+        match = publicTarget(element);
+      }
+      return match;
+    };
+
+    const selectOption = (element, target) => {
+      const options = Array.from(element.options);
+      const value = target.type === 'batch_input' ? target.text : target.value;
+      let matches;
+      if (typeof value === 'string') {
+        matches = options.filter(option => option.value === value);
+      } else if (typeof target.label === 'string') {
+        matches = options.filter(option => normalizeText(option.label) === normalizeText(target.label));
+        if (!matches.length) matches = options.filter(option => option.value === target.label);
+      } else if (Number.isInteger(target.index) && target.index >= 0) {
+        return options[target.index];
+      } else {
+        throw new Error('Use an option value, label or zero-based index.');
+      }
+      if (matches.length > 1) throw new Error('Multiple matching options. Specify an option index.');
+      return matches[0];
+    };
+
+    const readyTarget = async (target) => {
+      let scrolled = null;
+      while (true) {
+        const element = actionTarget(target);
+        let reason;
+        if (!element) reason = 'No visible, unprotected target matched.';
+        else if (isDisabled(element) && target.type !== 'hover') reason = 'The target is disabled.';
+        else if (['input', 'batch_input', 'select'].includes(target.type) &&
+            (element.readOnly || element.getAttribute('aria-readonly') === 'true')) reason = 'The field is read-only.';
+        else if (target.type === 'select' || (target.type === 'batch_input' && element instanceof HTMLSelectElement)) {
+          if (!(element instanceof HTMLSelectElement)) throw new Error('Selected element is not a <select>.');
+          const option = selectOption(element, target);
+          if (option && !option.matches(':disabled')) return { element, option };
+          reason = 'The requested option is absent or disabled.';
+        } else if (target.type === 'click' || target.type === 'hover') {
+          if (scrolled !== element) {
+            scrolled = element;
+            element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+            await Promise.race([
+              new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+              new Promise(resolve => setTimeout(resolve, 250)),
+            ]);
+            // Scrolling may mount a different row in a virtualized list.
+            if (Date.now() < readyDeadline) continue;
+            throw new Error('The target did not stabilize after scrolling.');
+          }
+          const rect = element.getBoundingClientRect();
+          const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
+          const y = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
+          const hit = document.elementFromPoint(x, y);
+          if (hit && !protectedField(hit) && element.contains(hit)) {
+            return { element, point: { x, y, width: rect.width, height: rect.height } };
+          }
+          reason = 'The target is covered or outside the viewport.';
+        } else return { element };
+        if (Date.now() >= readyDeadline) throw new Error(reason + ' Read the current page to inspect the target.');
+        await new Promise(resolve => setTimeout(resolve, 75));
+      }
+    };
+`;
+
 async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
   return await withTimeout(executeInPage<BrowserAutomationSnapshot>(`
     ${PAGE_SCRIPT_HELPERS}
@@ -858,9 +955,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
       return null;
     };
 
-    const interactiveElements = Array.from(document.querySelectorAll(
-      'a[href], area[href], button, input:not([type="hidden"]), textarea, select, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="option"], [role="textbox"], [role="searchbox"], [role="slider"], [role="spinbutton"], [role="treeitem"], [contenteditable]:not([contenteditable="false"]), [onclick]'
-    ))
+    const interactiveElements = Array.from(document.querySelectorAll(interactiveSelector))
       .filter(element => !protectedField(element) && isElementVisible(element))
       .slice(0, ${SNAPSHOT_INTERACTIVE_ELEMENT_LIMIT})
       .map((element) => {
@@ -898,7 +993,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
               : ariaChecked === 'false'
                 ? false
                 : null,
-          disabled: 'disabled' in element ? Boolean(element.disabled) : element.getAttribute('aria-disabled') === 'true',
+          disabled: isDisabled(element),
           visible: isElementVisible(element),
           bounds: elementBounds(element),
         };
@@ -2508,39 +2603,12 @@ function selectNavigationKeyFor(key: string): SelectNavigationKey | null {
 }
 
 async function prepareRealTarget(
-  target: { selector?: string; ref?: string },
+  target: Extract<BrowserAutomationAction, { type: "click" | "hover" }>,
 ): Promise<{ x: number; y: number; width: number; height: number }> {
   return await executeInPage<{ x: number; y: number; width: number; height: number }>(`
-    ${PAGE_SCRIPT_HELPERS}
-    const element = resolveTarget(payload.target);
-    if (!isElementVisible(element)) {
-      throw new Error('Element is not visible: ' + (payload.target.ref || payload.target.selector));
-    }
-    element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-    await Promise.race([
-      new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)))),
-      new Promise((resolve) => setTimeout(resolve, 250)),
-    ]);
-    if (!isElementVisible(element)) {
-      throw new Error('Element is not visible after scrolling: ' + (payload.target.ref || payload.target.selector));
-    }
-    const rect = element.getBoundingClientRect();
-    const x = rect.x + rect.width / 2;
-    const y = rect.y + rect.height / 2;
-    if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) {
-      throw new Error('Element center is outside the visible viewport.');
-    }
-    const hit = document.elementFromPoint(x, y);
-    if (!hit || protectedField(hit) || (hit !== element && !element.contains(hit))) {
-      throw new Error('Element is covered by another element at its center point.');
-    }
-    return {
-      x,
-      y,
-      width: rect.width,
-      height: rect.height,
-    };
-  `, { target });
+    ${PAGE_ACTION_HELPERS}
+    return (await readyTarget(payload)).point;
+  `, target);
 }
 
 async function dispatchRealPointerAction(
@@ -2924,26 +2992,23 @@ async function runAutomationActionInternal(
 
   if (action.type === "press_key") {
     if (!action.key) throw new Error("press_key requires a non-empty key.");
-    await withTimeout(executeInPage(`
-      ${PAGE_SCRIPT_HELPERS}
-      const element = payload.selector || payload.ref ? resolveTarget(payload) : document.activeElement;
-      if (protectedField(element)) throw new Error('Protected page field.');
-    `, action), PAGE_ACTION_TIMEOUT_MS, 'press_key target');
-    assertCurrent();
     const webContentsId = getWebContentsId();
     const origin = requirePageTarget(webContentsId, getURL(), window.location.origin).origin;
     const dispatchKey = window.electronAPI?.dispatchBrowserPageKey;
-    if (webContentsId && dispatchKey) {
+    if ((webContentsId && dispatchKey) || webview.sendInputEvent) {
       focusWebviewForInput(webview);
-      if (action.selector || action.ref) {
-        await withTimeout(executeInPage(`
-          ${PAGE_SCRIPT_HELPERS}
-          const element = resolveTarget(payload.target);
-          element.focus({ preventScroll: true });
-          if (document.activeElement !== element || protectedField(element)) throw new Error('Page focus changed.');
-          return true;
-        `, { target: action }), PAGE_ACTION_TIMEOUT_MS, "press_key action");
-      }
+      await withTimeout(executeInPage(`
+        ${PAGE_ACTION_HELPERS}
+        const targeted = payload.selector || payload.ref || payload.name;
+        const element = targeted ? (await readyTarget(payload)).element : document.activeElement;
+        if (protectedField(element)) throw new Error('Protected page field.');
+        if (targeted) element.focus({ preventScroll: true });
+        if (document.activeElement !== element || protectedField(element)) throw new Error('Page focus changed.');
+        return true;
+      `, action), PAGE_ACTION_TIMEOUT_MS, "press_key target");
+      assertCurrent();
+    }
+    if (webContentsId && dispatchKey) {
       const selectKey = selectNavigationKeyFor(action.key);
       let selectState: FocusedSelectState | null = null;
       if (selectKey) {
@@ -3035,16 +3100,6 @@ async function runAutomationActionInternal(
       }
     }
     if (webview.sendInputEvent) {
-      focusWebviewForInput(webview);
-      if (action.selector || action.ref) {
-        await withTimeout(executeInPage(`
-          ${PAGE_SCRIPT_HELPERS}
-          const element = resolveTarget(payload.target);
-          element.focus({ preventScroll: true });
-          if (document.activeElement !== element || protectedField(element)) throw new Error('Page focus changed.');
-          return true;
-        `, { target: action }), PAGE_ACTION_TIMEOUT_MS, "press_key action");
-      }
       const navigation = watchForNavigation(webview, 15000);
       try {
         assertCurrent();
@@ -3068,7 +3123,7 @@ async function runAutomationActionInternal(
   let result: BrowserAutomationActionResult;
   try {
     const pageAction = executeInPage<BrowserAutomationActionResult>(`
-    ${PAGE_SCRIPT_HELPERS}
+    ${PAGE_ACTION_HELPERS}
 
     const setNativeValue = (element, value) => {
       const prototype = Object.getPrototypeOf(element);
@@ -3117,16 +3172,27 @@ async function runAutomationActionInternal(
       if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) {
         throw new Error('Selected element does not accept text input.');
       }
-      element.focus();
+      if (['checkbox', 'radio', 'submit', 'reset', 'button', 'image'].includes(element.type)) {
+        throw new Error('Use click for this control instead of text input.');
+      }
       const nextValue = append ? ((element.value || '') + text) : text;
+      // Validate native formats (date, number, etc.) without clearing the
+      // live field when Chromium would silently coerce an invalid value.
+      const probe = element.cloneNode(false);
+      probe.value = nextValue;
+      if (nextValue && !probe.value) throw new Error('Invalid value for this field type.');
+      element.focus();
+      if (!element.isConnected || protectedField(element) || isDisabled(element) || element.readOnly) {
+        throw new Error('The field changed while focusing. Read the current page.');
+      }
       setNativeValue(element, nextValue);
       dispatchInput(element, text, 'insertText');
       element.dispatchEvent(new Event('change', { bubbles: true }));
-      return nextValue.length;
+      return element.value.length;
     };
 
-    const setSelectValue = (element, value) => {
-      setNativeValue(element, String(value));
+    const setSelectValue = (element, option) => {
+      element.selectedIndex = option.index;
       element.dispatchEvent(new Event('input', { bubbles: true }));
       element.dispatchEvent(new Event('change', { bubbles: true }));
     };
@@ -3163,9 +3229,7 @@ async function runAutomationActionInternal(
     };
 
     const dispatchSyntheticClick = (element) => {
-      element.scrollIntoView({ block: 'center', inline: 'center' });
       if (typeof element.focus === 'function') element.focus({ preventScroll: true });
-      const checkable = element instanceof HTMLInputElement && (element.type === 'checkbox' || element.type === 'radio');
       dispatchMouseEvent(element, 'pointerover');
       dispatchMouseEvent(element, 'pointerenter');
       dispatchMouseEvent(element, 'pointermove');
@@ -3173,18 +3237,11 @@ async function runAutomationActionInternal(
       dispatchMouseEvent(element, 'mousedown');
       dispatchMouseEvent(element, 'pointerup');
       dispatchMouseEvent(element, 'mouseup');
-      if (checkable) {
-        element.checked = element.type === 'radio' ? true : !element.checked;
-      }
+      // Chromium handles checkbox/radio activation and input/change on click.
       dispatchMouseEvent(element, 'click');
-      if (checkable) {
-        element.dispatchEvent(new Event('input', { bubbles: true }));
-        element.dispatchEvent(new Event('change', { bubbles: true }));
-      }
     };
 
     const dispatchSyntheticHover = (element) => {
-      element.scrollIntoView({ block: 'center', inline: 'center' });
       dispatchMouseEvent(element, 'pointerover');
       dispatchMouseEvent(element, 'pointerenter');
       dispatchMouseEvent(element, 'pointermove');
@@ -3287,67 +3344,51 @@ async function runAutomationActionInternal(
 
     switch (payload?.type) {
       case 'click': {
-        const element = resolveTarget(payload);
+        const { element } = await readyTarget(payload);
         dispatchSyntheticClick(element);
         return { ok: true, type: payload.type, selector: payload.selector, ref: payload.ref };
       }
 
       case 'input': {
-        const element = resolveTarget(payload);
+        const { element } = await readyTarget(payload);
         const textLength = setInputValue(element, payload.text, Boolean(payload.append));
         return { ok: true, type: payload.type, selector: payload.selector, ref: payload.ref, textLength };
       }
 
       case 'select': {
-        const element = resolveTarget(payload);
-        if (!(element instanceof HTMLSelectElement)) {
-          throw new Error('Selected element is not a <select>: ' + (payload.selector || payload.ref));
-        }
-        if (typeof payload.value === 'string') {
-          setSelectValue(element, payload.value);
-        } else if (typeof payload.label === 'string') {
-          const match = Array.from(element.options).find((opt) =>
-            normalizeText(opt.textContent || '') === payload.label || opt.value === payload.label
-          );
-          if (!match) throw new Error('No option matched label: ' + payload.label);
-          setSelectValue(element, match.value);
-        } else if (typeof payload.index === 'number') {
-          if (payload.index < 0 || payload.index >= element.options.length) {
-            throw new Error('Option index out of range: ' + payload.index);
-          }
-          setSelectValue(element, element.options[payload.index].value);
-        } else {
-          throw new Error('select requires value, label, or index');
-        }
+        const { element, option } = await readyTarget(payload);
+        setSelectValue(element, option);
         return { ok: true, type: payload.type, selector: payload.selector, ref: payload.ref };
       }
 
       case 'batch_input': {
-        if (!Array.isArray(payload.fields)) {
-          throw new Error('batch_input requires a fields array');
+        if (!Array.isArray(payload.fields) || !payload.fields.length) {
+          throw new Error('batch_input requires a non-empty fields array');
         }
-        let filled = 0;
-        let skipped = 0;
-        for (const field of payload.fields) {
-          let element = null;
+        const skipped = [];
+        let firstError;
+        for (const [index, field] of payload.fields.entries()) {
           try {
-            element = resolveTarget(field);
-          } catch {
-            skipped++;
-            continue;
-          }
-          try {
-            if (element instanceof HTMLSelectElement) {
-              setSelectValue(element, field.text);
+            const { element, option } = await readyTarget({ ...field, type: 'batch_input' });
+            if (option) {
+              setSelectValue(element, option);
             } else {
               setInputValue(element, field.text, Boolean(field.append));
             }
-            filled++;
-          } catch {
-            skipped++;
+          } catch (error) {
+            if (!skipped.length) firstError = error.message;
+            skipped.push(index + 1);
           }
         }
-        return { ok: true, type: payload.type, filled, skipped };
+        const filled = payload.fields.length - skipped.length;
+        if (skipped.length) {
+          return {
+            ok: false, type: payload.type, filled, skipped: skipped.length,
+            error: 'Filled ' + filled + ' field(s). Skipped field number(s): ' + skipped.join(', ') +
+              '. ' + firstError + ' Check only the skipped fields before submitting. Do not refill completed fields.',
+          };
+        }
+        return { ok: true, type: payload.type, filled, skipped: 0 };
       }
 
       case 'extract': {
@@ -3376,20 +3417,21 @@ async function runAutomationActionInternal(
       }
 
       case 'hover': {
-        const element = resolveTarget(payload);
+        const { element } = await readyTarget(payload);
         dispatchSyntheticHover(element);
         return { ok: true, type: payload.type, selector: payload.selector, ref: payload.ref };
       }
 
       case 'focus': {
-        const element = resolveTarget(payload);
+        const { element } = await readyTarget(payload);
         element.focus({ preventScroll: true });
+        if (document.activeElement !== element) throw new Error('Page focus changed.');
         return { ok: true, type: payload.type, selector: payload.selector, ref: payload.ref };
       }
 
       case 'press_key': {
         if (!payload.key) throw new Error('press_key requires a non-empty key.');
-        const target = (payload.selector || payload.ref) ? resolveTarget(payload) : (document.activeElement || document.body);
+        const target = (payload.selector || payload.ref || payload.name) ? (await readyTarget(payload)).element : (document.activeElement || document.body);
         if (protectedField(target)) throw new Error('Protected page field.');
         target.focus?.();
         const keyResult = dispatchSyntheticKey(target, payload.key, payload.modifiers);
@@ -3442,7 +3484,7 @@ async function runAutomationActionInternal(
         const limit = Math.max(1, Math.min(Number(payload.limit) || 20, 50));
         const nodes = payload.selector
           ? Array.from(document.querySelectorAll(payload.selector))
-          : Array.from(document.querySelectorAll('a[href], area[href], button, input:not([type="hidden"]), textarea, select, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="option"], [role="textbox"], [role="searchbox"], [role="slider"], [role="spinbutton"], [role="treeitem"], [contenteditable]:not([contenteditable="false"]), [onclick]'));
+          : Array.from(document.querySelectorAll(interactiveSelector));
         const role = payload.role ? String(payload.role).toLowerCase() : '';
         const name = payload.name ? String(payload.name).toLowerCase() : '';
         const text = payload.text ? String(payload.text).toLowerCase() : '';
@@ -3478,7 +3520,7 @@ async function runAutomationActionInternal(
             checked: element instanceof HTMLInputElement && (element.type === 'checkbox' || element.type === 'radio')
               ? Boolean(element.checked)
               : ariaChecked === 'true' ? true : ariaChecked === 'false' ? false : null,
-            disabled: 'disabled' in element ? Boolean(element.disabled) : element.getAttribute('aria-disabled') === 'true',
+            disabled: isDisabled(element),
             visible: true,
             bounds: elementBounds(element),
           });
@@ -4362,7 +4404,7 @@ onUnmounted(() => {
   padding: 6px 32px;
   border-radius: var(--ui-radius-sm);
 }
-.browser-view-url-input:focus { outline: 1px solid color-mix(in srgb, var(--app-accent) 70%, transparent); outline-offset: 0; }
+.browser-view-url-input:focus { outline: 1px solid color-mix(in srgb, var(--ui-focus) 70%, transparent); outline-offset: 0; }
 .browser-view-icon-wrap {
   @apply inline-flex items-center justify-center overflow-hidden absolute pointer-events-none;
   left: 10px;

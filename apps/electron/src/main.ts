@@ -4,7 +4,10 @@ import 'katex/dist/katex.min.css'
 import App from './App.vue'
 import { i18n, setLocale } from './renderer/i18n'
 import { loadLocalePreference } from './renderer/utils/locale'
+import { initializeAppearance } from './renderer/utils/theme'
 
+initializeAppearance()
+if (!window.electronAPI?.hasNativeWindowMaterial) document.documentElement.dataset.material = 'solid'
 const app = createApp(App)
 app.use(i18n)
 app.mount('#app')

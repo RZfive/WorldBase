@@ -13,6 +13,7 @@ import { useI18n } from 'vue-i18n'
 import './tab-registry-entries'
 import LocalFileOverview from './tabs/LocalFileOverview.vue'
 import { canOpenLocally, isWorkbenchFile } from '../../../shared/local-file-link.js'
+import { isCompanionThread } from '../../../shared/companion.js'
 import { copyTextToClipboard } from '../chat/export-utils'
 import { DEFAULT_WORKSPACE_WIDTH, workspaceWidths } from './workspace-width'
 import {
@@ -161,6 +162,7 @@ const addableDefinitions = computed(() => {
   return listUserAddableWorkspaceTabDefinitions()
     .filter(definition => {
       if (props.isolated && (definition.kind === 'side-chat' || definition.kind === 'lightapp')) return false
+      if (definition.kind === 'side-chat' && isCompanionThread(props.conversationId)) return false
       if (props.addableKinds && !props.addableKinds.includes(definition.kind)) return false
       if (!definition.singleton) return true
       return !props.tabs.some(tab => tab.kind === definition.kind)
@@ -992,7 +994,7 @@ watch(
 .workspace-resize-handle:focus-visible::before,
 .workspace-resize-handle:active::before {
   width: 2px;
-  background: color-mix(in srgb, var(--app-accent-strong, #3b82f6) 62%, transparent);
+  background: color-mix(in srgb, var(--app-accent-strong) 62%, transparent);
 }
 
 /* An embedded page must not swallow the release when dragging to the right. */
@@ -1215,7 +1217,7 @@ watch(
 }
 
 .workspace-switch-option[aria-current="true"] .workspace-tab-icon:last-child {
-  color: var(--app-accent);
+  color: var(--app-accent-strong);
 }
 
 .workspace-switch-copy {

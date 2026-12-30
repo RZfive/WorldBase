@@ -27,6 +27,14 @@ enum Fix {
     Adaptive(bool),
 }
 
+/// Classic thinking shares the output limit with tool arguments and text.
+/// Keep both budgets viable without ever raising the requested effort.
+pub(crate) fn bounded_thinking_budget(thinking: u64, limit: u32) -> Option<u32> {
+    let reserve = (limit / 4).clamp(1024, 4096);
+    let budget = thinking.min(u64::from(limit.saturating_sub(reserve))) as u32;
+    (budget >= 1024).then_some(budget)
+}
+
 impl Fix {
     fn apply(self, body: &mut Value, budget: u32, options: &ChatOptions) -> bool {
         match self {
@@ -50,13 +58,14 @@ impl Fix {
                     return false;
                 }
                 if let Some(thinking) = body["thinking"]["budget_tokens"].as_u64() {
-                    if thinking >= u64::from(limit) {
-                        // Keep room for the answer and respect the minimum
-                        // classic thinking budget. Never enable thinking here.
-                        let Some(smaller) = limit.checked_sub(1024).filter(|n| *n >= 1024) else {
-                            return false;
-                        };
-                        body["thinking"]["budget_tokens"] = json!(smaller);
+                    if let Some(bounded) = bounded_thinking_budget(thinking, limit) {
+                        body["thinking"]["budget_tokens"] = json!(bounded);
+                    } else if options.exact_output_budget && body["thinking"]["type"] == "enabled" {
+                        // Match the initial agent request when a newly learned
+                        // ceiling leaves no room for classic thinking.
+                        body.as_object_mut().unwrap().remove("thinking");
+                    } else {
+                        return false;
                     }
                 }
                 for key in CHAT_LIMITS {
@@ -232,33 +241,132 @@ fn mentions(text: &str, key: &str) -> bool {
         .any(|word| word.trim_end_matches('.') == key)
 }
 
-fn ceiling(message: &str) -> Option<u32> {
-    // Only read a number immediately following a known upper-bound phrase.
-    // Request IDs, actual counts and minimums are not limits.
+fn upper_number(value: &str) -> Option<u32> {
+    let value =
+        value.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '：' | '='));
+    let end = value
+        .find(|c: char| !c.is_ascii_digit() && c != ',')
+        .unwrap_or(value.len());
+    let raw = value[..end].trim_end_matches(',');
+    // Accept grouped integers, never the leading digits of a decimal,
+    // abbreviated limit (32k), or malformed thousands separator.
+    let suffix = &value[raw.len()..];
+    if (suffix.starts_with('.') && suffix.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+        || suffix.starts_with(['千', '万', '亿', '^', '%'])
+        || (suffix.starts_with(|c: char| c.is_ascii_alphabetic()) && !suffix.starts_with("token"))
+    {
+        return None;
+    }
+    if let Some((first, rest)) = raw.split_once(',') {
+        if first.is_empty() || first.len() > 3 || rest.split(',').any(|group| group.len() != 3) {
+            return None;
+        }
+    }
+    raw.replace(',', "").parse::<u32>().ok().filter(|n| *n > 0)
+}
+
+fn ceiling(message: &str, field: &str) -> Option<u32> {
+    // The field may be in a structured error's param/loc instead of its
+    // message. Never learn a request-specific input or remaining-token limit.
+    if contains(
+        message,
+        &[
+            "context",
+            "input length",
+            "input tokens",
+            "input_tokens",
+            "prompt",
+            "remaining",
+            "tokens left",
+            "输入",
+            "剩余",
+            "总长度",
+            "配额",
+            "套餐",
+            "temperature",
+            "top_p",
+            "budget_tokens",
+        ],
+    ) {
+        return None;
+    }
+    let message = message.split_once(field).map_or(message, |(_, tail)| tail);
+    // A closed interval has an unambiguous inclusive upper endpoint.
+    if let Some((label, tail)) = message.split_once('[') {
+        let label = label.trim_end_matches([' ', ':', '：', '=', '\'', '"']);
+        if !label.is_empty()
+            && ![
+                " in",
+                " in the range",
+                "range",
+                "between",
+                "范围",
+                "范围为",
+                "范围是",
+                "应在",
+                "必须在",
+                "取值为",
+            ]
+            .iter()
+            .any(|suffix| label.ends_with(suffix))
+        {
+            return None;
+        }
+        let (bounds, _) = tail.split_once(']')?;
+        let (low, high) = bounds.split_once([',', '，'])?;
+        let low = low.trim().parse::<u32>().ok()?;
+        let high = high.trim();
+        if !high.chars().all(|c| c.is_ascii_digit() || c == ',') || high.ends_with(',') {
+            return None;
+        }
+        return upper_number(high).filter(|n| *n > low);
+    }
+    for marker in ["between ", "range ", "range:", "范围", "必须在", "应在"] {
+        let Some((_, tail)) = message.split_once(marker) else {
+            continue;
+        };
+        let bounds = tail.trim_start_matches([' ', ':', '：', '为', '是']);
+        for separator in [" and ", " to ", "至", "到", "-", "~", "～"] {
+            if let Some((low, high)) = bounds.split_once(separator) {
+                let low = low.trim().parse::<u32>().ok()?;
+                return upper_number(high).filter(|n| *n > low);
+            }
+        }
+    }
+    // Require an explicit upper bound. Request IDs and actual counts
+    // elsewhere in the error are not model capabilities.
     [
         "less than or equal to ",
         "at most ",
         "cannot exceed ",
+        "can't exceed ",
+        "cannot be greater than ",
         "must not exceed ",
+        "must not be greater than ",
         "maximum is ",
+        "maximum of ",
         "maximum allowed is ",
         "maximum output tokens is ",
-        "<= ",
+        "maximum value is ",
+        "<=",
+        "≤",
+        "不能超过",
+        "不得超过",
+        "不超过",
+        "不能大于",
+        "不大于",
+        "小于等于",
+        "最大值为",
+        "最大值是",
+        "最大值",
+        "最大为",
+        "最大支持",
+        "上限为",
+        "上限是",
+        "上限",
     ]
     .iter()
-    .find_map(|prefix| {
-        let tail = message.split_once(prefix)?.1;
-        let end = tail
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(tail.len());
-        let suffix = &tail[end..];
-        if suffix.starts_with([',', '.'])
-            && suffix.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
-        {
-            return None;
-        }
-        tail[..end].parse::<u32>().ok().filter(|n| *n > 0)
-    })
+    .find_map(|prefix| upper_number(message.split_once(prefix)?.1))
 }
 
 pub(super) fn may_have_output(response: &Value) -> bool {
@@ -424,7 +532,7 @@ fn correction(protocol: ApiProtocol, text: &str, body: &Value) -> Option<(Fix, b
                 }
             }
         }
-        if let Some(cap) = ceiling(&message) {
+        if let Some(cap) = ceiling(&message, field) {
             return Some((Fix::Output(field, cap), true));
         }
         if contains(
@@ -636,6 +744,105 @@ mod tests {
             loaded.corrections(ApiProtocol::Anthropic),
             vec![Fix::Omit("temperature")]
         );
+    }
+
+    #[test]
+    fn output_repairs_recognize_explicit_localized_and_grouped_ceilings() {
+        for (text, expected) in [
+            (
+                "max_tokens cannot exceed 128,000 tokens, got 200000",
+                128_000,
+            ),
+            ("max_tokens must be between 1 and 65,536", 65_536),
+            ("max_tokens must be in [1,32768]", 32_768),
+            ("max_tokens out of range: [0, 32,768], got 40000", 32_768),
+            ("max_tokens 的取值范围为 [1，128000]", 128_000),
+            ("max_tokens取值范围为1-128000", 128_000),
+            ("max_tokens 必须在 1 到 128,000 之间", 128_000),
+            ("max_tokens不能超过32,768，当前值 131072", 32_768),
+            ("max_tokens <=65536", 65_536),
+            (
+                r#"{"error":{"param":"max_tokens","message":"最大值为：65536"}}"#,
+                65_536,
+            ),
+            (
+                r#"{"detail":[{"loc":["body","max_tokens"],"msg":"Input should be less than or equal to 32,768"}]}"#,
+                32_768,
+            ),
+        ] {
+            assert_eq!(
+                correction(ApiProtocol::Anthropic, text, &json!({"max_tokens":200_000})),
+                Some((Fix::Output("max_tokens", expected), true)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn output_repairs_reject_ambiguous_or_request_specific_limits() {
+        for text in [
+            "max_tokens must be at least 1024, got 512",
+            "max_tokens must be between 128 and 32",
+            "max_tokens must be one of [1000, 2000]",
+            "max_tokens must be in [1, 2, 4096]",
+            "max_tokens cannot exceed 1,25",
+            "max_tokens cannot exceed 9.5k",
+            "max_tokens cannot exceed 32k",
+            "max_tokens 不能超过 2万",
+            "max_tokens invalid, temperature must not exceed 2",
+            "max_tokens and input tokens cannot exceed 128,000",
+            "max_tokens cannot exceed 1000 remaining tokens",
+            "输入和 max_tokens 总和不能超过 131072",
+            "上下文不足，max_tokens上限为 4000",
+            "余额不足，max_tokens上限为 1000",
+            "当前套餐配额限制 max_tokens 不能超过 100",
+            r#"{"error":{"message":"max_tokens cannot exceed 1024","job_id":"123"}}"#,
+            r#"{"error":{"message":"max_tokens cannot exceed 1024"},"usage":{"output_tokens":5}}"#,
+        ] {
+            assert_eq!(
+                correction(ApiProtocol::Anthropic, text, &json!({})),
+                None,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn learned_ceiling_keeps_classic_thinking_and_answer_space_on_later_turns() {
+        let mut profile = Profile::default();
+        let (fix, learn) = correction(
+            ApiProtocol::Anthropic,
+            "max_tokens 上限为 32,768",
+            &json!({"max_tokens":128_000}),
+        )
+        .unwrap();
+        assert!(learn);
+        profile.remember(fix);
+        for (requested, thinking, limit, bounded) in [
+            (128_000, 32_000, 32_768, 28_672),
+            (65_536, 2048, 32_768, 2048),
+        ] {
+            let mut body = json!({"max_tokens":requested,"thinking":{"type":"enabled","budget_tokens":thinking}});
+            for fix in profile.corrections(ApiProtocol::Anthropic) {
+                assert!(fix.apply(&mut body, requested, &ChatOptions::default()));
+            }
+            assert_eq!(body["max_tokens"], limit);
+            assert_eq!(body["thinking"]["budget_tokens"], bounded);
+        }
+        assert_eq!(bounded_thinking_budget(16_384, 8192), Some(6144));
+        assert_eq!(bounded_thinking_budget(4096, 3072), Some(2048));
+        assert_eq!(bounded_thinking_budget(4096, 2048), Some(1024));
+        assert_eq!(bounded_thinking_budget(1023, 16_384), None);
+        assert_eq!(bounded_thinking_budget(4096, 2047), None);
+        let mut small = json!({
+            "max_tokens": 8192, "thinking": {"type": "enabled", "budget_tokens": 4096}
+        });
+        let options = ChatOptions {
+            exact_output_budget: true,
+            ..ChatOptions::default()
+        };
+        assert!(Fix::Output("max_tokens", 1536).apply(&mut small, 8192, &options));
+        assert_eq!(small, json!({"max_tokens":1536}));
     }
 
     #[test]

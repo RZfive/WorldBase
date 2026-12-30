@@ -17,9 +17,12 @@ pub struct MemoryCompactionJob {
 // Scan the original fields before any truncation. A model must not get to
 // delete a record just because its sensitive part was omitted from the prompt.
 fn fields(entry: &WorkspaceMemoryEntry) -> impl Iterator<Item = &str> {
+    std::iter::once(entry.id.as_str()).chain(fields_except_id(entry))
+}
+
+fn fields_except_id(entry: &WorkspaceMemoryEntry) -> impl Iterator<Item = &str> {
     [
-        entry.id.as_str(),
-        &entry.scope_type,
+        entry.scope_type.as_str(),
         &entry.scope_id,
         &entry.memory_type,
         &entry.title,
@@ -44,6 +47,19 @@ fn unsafe_text(text: &str) -> bool {
 
 pub(super) fn sensitive_entry(entry: &WorkspaceMemoryEntry) -> bool {
     fields(entry).any(unsafe_text)
+}
+
+// Generated identifiers can randomly contain a phone-shaped digit run.
+// Project recall still screens every other field and all nonstandard IDs.
+// Compaction continues to check the complete original including the ID.
+pub(super) fn sensitive_project_recall(entry: &WorkspaceMemoryEntry) -> bool {
+    let generated = entry.id.strip_prefix("mem_").is_some_and(|s| {
+        s.len() == 32
+            && uuid::Uuid::parse_str(s).is_ok_and(|id| {
+                id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
+            })
+    });
+    (!generated && unsafe_text(&entry.id)) || fields_except_id(entry).any(unsafe_text)
 }
 
 impl Store {

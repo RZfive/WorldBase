@@ -59,7 +59,7 @@ function move (index: number) {
       </div>
       <div ref="grid" class="days" role="group" :aria-label="t('settings.usage.heatTitle')"
         @pointerleave="hovered = undefined" @keydown.esc="hovered = undefined">
-        <UiButton v-for="(p, i) in points" :key="p.key" variant="custom" class="day" :data-date="p.key"
+        <UiButton v-for="(p, i) in points" :key="p.key" type="button" variant="ghost" size="inline" class="day" :data-date="p.key"
           :data-level="levels[i]" :tabindex="i === tabStop ? 0 : -1" :aria-pressed="selected === p.key"
           :aria-label="p.key + ' · ' + amount(p).toLocaleString(locale) + ' Tokens · ' + t('settings.usage.cacheHitRate') + ' ' + rateLabel(p)"
           :style="{ gridColumn: Math.floor((start + i) / 7) + 1, gridRow: (start + i) % 7 + 1 }"
@@ -92,11 +92,11 @@ h3 { @apply m-0 font-medium text-ui-ink; }
 .months span { white-space: nowrap; }
 .weekdays { display: grid; align-items: center; grid-template-rows: repeat(7, 1fr); gap: 4px; }
 .days .day { width: 100%; aspect-ratio: 1; cursor: pointer; border-radius: 3px; padding: 0; border: 0; }
-[data-level="0"] { background: var(--ui-field); }
-[data-level="1"] { background: color-mix(in srgb, #38c994 30%, var(--ui-field)); }
-[data-level="2"] { background: #68d0a4; }
-[data-level="3"] { background: #26ae7e; }
-[data-level="4"] { background: #0c805f; }
+.heatmap [data-level="0"] { background: var(--ui-field); }
+.heatmap [data-level="1"] { background: color-mix(in srgb, #38c994 30%, var(--ui-field)); }
+.heatmap [data-level="2"] { background: #68d0a4; }
+.heatmap [data-level="3"] { background: #26ae7e; }
+.heatmap [data-level="4"] { background: #0c805f; }
 .day:is(:hover, :focus-visible, [aria-pressed=true]) { outline: 1.5px solid var(--ui-ink); outline-offset: 1px; }
 .heat-caption { @apply truncate text-center; }
 </style>

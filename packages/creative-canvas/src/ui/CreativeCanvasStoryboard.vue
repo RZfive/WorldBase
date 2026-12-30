@@ -531,7 +531,7 @@ defineExpose({ openScript })
 </template>
 
 <style scoped>
-.story:focus-visible { outline: 1px solid var(--studio-accent-border); outline-offset: -1px; }
+.story:focus-visible { outline: 1px solid var(--ui-focus); outline-offset: -1px; }
 .story { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; container: storyboard / inline-size; background: var(--ui-canvas); font-size: 13px; }
 .story-tools, .row, .rail-buttons, .check-row { display: flex; align-items: center; gap: 6px; }
 .story-tools { flex-wrap: wrap; background: var(--ui-surface); padding: 8px 14px; border-bottom: 1px solid var(--ui-stroke); gap: 4px; }

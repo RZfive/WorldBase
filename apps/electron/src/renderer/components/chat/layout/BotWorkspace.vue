@@ -190,9 +190,11 @@ const date = computed(() => new Intl.DateTimeFormat(locale.value, {
 </template>
 
 <style scoped>
-.bot-workspace { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.tools { display: flex; align-items: center; gap: 3px; }
-.tools > :first-child { margin-right: auto; }
+@reference '../../../../tailwind.css';
+
+.bot-workspace { @apply flex flex-col h-full min-h-0; }
+.tools { @apply flex items-center; gap: 3px; }
+.tools > :first-child { @apply mr-auto; }
 .bot-workspace > .tools { flex: none; padding: 10px 14px 8px 18px; }
 .top { display: grid; gap: 12px; padding: 0 16px 12px; border-bottom: 1px solid var(--app-border); }
 .top .ui-button-group[data-slot='button-group'] > button[data-bot-view] { flex: 1; }

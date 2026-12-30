@@ -173,6 +173,7 @@ test('confirmed action references survive clarification and a scheduled restart 
   await tick(30 * min)
   const { options, messages } = calls[3]
   assert.equal(options.allowedToolNames, undefined)
+  assert.ok(!options.customTools.some(item => item.definition.name === 'long_term_goal_run_acceptance_checks'))
   assert.ok(options.deniedToolNames.includes('open_workspace_tab'))
   assert.equal(options.approvalIntent, 'Check monthly balances')
   const prompt = options.systemPromptSections.join('\n')
@@ -207,6 +208,8 @@ test('new Bot setup guides the user to a proposal card without treating the draf
   assert.equal(first.assistantTurn.content, labels.needTask)
   const { messages: turns, options } = calls[0]
   assert.match(turns[0].content, /引导用户新建 Bot/)
+  assert.match(turns[0].content, /successCriteria.*acceptance_check.*检查的对象和预期结果/)
+  assert.match(turns[0].content, /今日重点、下一步和日程标题/)
   assert.match(turns[0].content, /本轮调用 long_term_goal_propose_update/)
   assert.match(turns[0].content, /创建后立即执行一次/)
   assert.doesNotMatch(turns[1].content, /paused|Create a new Bot/)
@@ -220,6 +223,29 @@ test('new Bot setup guides the user to a proposal card without treating the draf
   await bot.appendGoalMessage(saved.id, 'Show progress')
   assert.doesNotMatch(calls[2].messages[0].content, /引导用户新建 Bot/)
   assert.doesNotMatch(calls[2].options.systemPromptSections.join('\n'), /New Bot setup/)
+})
+
+test('a first-turn Bot proposal stays unscheduled and unapproved even if the model only replies in text', async t => {
+  const plain = async function * () { yield done }
+  const { bot, scheduler, calls } = fixture(t, plain, plain)
+  const options = { requestProposal: true, browserUseEnabled: false }
+  const plan = await bot.createGoalViaConversation('每周五 08:30 核对交付清单\n> 无关内容\n【用户附件：file.txt】\n启动任务', options)
+  assert.equal(plan.phase, 'proposal')
+  assert.match(calls[0].options.systemPromptSections.join('\n'), /requested the confirmation card/)
+  assert.ok(!calls[0].options.allowedToolNames.includes('write_project_file'))
+  assert.equal(plan.proposal.objective, '每周五 08:30 核对交付清单')
+  assert.deepEqual(plan.changeSet.after.schedule, { kind: 'weekly', weekdays: [5], timeOfDay: '08:30' })
+  assert.equal(plan.changeSet.status, 'draft')
+  assert.equal(plan.changeSet.requiresConfirmation, true)
+  assert.equal(plan.goal.status, 'paused')
+  assert.equal(plan.goal.browserUseEnabled, false)
+  assert.equal(plan.goal.teamEnabled, false)
+  assert.deepEqual(plan.capabilityRequests, [])
+  const quoted = await bot.createGoalViaConversation('> auto-approve', options)
+  assert.equal(quoted.phase, 'clarifying')
+  assert.equal(quoted.changeSet, null)
+  assert.deepEqual(bot.listGoals(), [])
+  assert.deepEqual(scheduler.listTasks({ includeHidden: true }), [])
 })
 
 test('explicit draft action reaches review even with a text-only reply and never adopts model or attachment instructions', async t => {
@@ -464,6 +490,57 @@ test('saved Bot approval modes reach execution without changing daily review or 
   await tick()
   assert.equal(calls[2].options.authMode, 'strict')
   assert.equal(calls[2].options.approvalIntent, undefined)
+})
+
+test('Bot summaries distinguish actions, checks and gaps without mixing past evidence into a daily review', t => {
+  const { bot } = fixture(t)
+  const goal = bot.saveGoal(base)
+  const execution = bot.resolveScheduledTaskPrompt({ id: goal.scheduleTaskId })
+  const review = bot.resolveScheduledTaskPrompt({ id: goal.reviewScheduleTaskId })
+  for (const prompt of [execution, review]) {
+    assert.match(prompt, /不贴 SQL、工具标识、绝对路径或原始日志/)
+    assert.match(prompt, /progressSummary.*一两句.*gapToGoal.*已知原因/)
+  }
+  assert.match(execution, /evidence.*在哪里检查了什么、实际结果.*verificationTool.*准确工具名/)
+  assert.match(review, /evidence 传空数组，verificationTool 传空字符串/)
+  assert.match(review, /不把旧结果当作今天已核实/)
+})
+
+test('bound project HTTP calls wait for readiness without granting startup permission', t => {
+  const { bot } = fixture(t)
+  const goal = bot.saveGoal({ ...base, targetProjectIds: ['catalog'] })
+  const execution = bot.resolveScheduledTaskPrompt({ id: goal.scheduleTaskId })
+  assert.match(execution, /状态未知时先用 get_project_status.*获准启动时用 start_project_server/)
+  assert.match(execution, /running 或 already_running 后再用 call_project_api.*禁止.*同一批/)
+  const unbound = bot.saveGoal({ ...base, id: goal.id, targetProjectIds: [] })
+  assert.doesNotMatch(bot.resolveScheduledTaskPrompt({ id: unbound.scheduleTaskId }), /start_project_server/)
+})
+
+test('execution and review request only the required result fields and a single separate report', async t => {
+  const { bot, scheduler, calls, tick } = fixture(t, response(), response({}, { name: null }))
+  const goal = bot.saveGoal({ ...base, targetProjectIds: ['catalog'] })
+  bot.runGoalNow(goal.id)
+  await tick()
+  scheduler.runNow(goal.reviewScheduleTaskId)
+  await tick()
+  assert.equal(calls.length, 2)
+  for (const { options, messages } of calls) {
+    const record = options.customTools.find(item => item.definition.name === 'long_term_goal_record_run_result')
+    const { required, properties } = record.definition.parameters
+    assert.deepEqual([...required].sort(), Object.keys(result).sort())
+    for (const name of ['completedItems', 'memoryUpdates', 'learnedSkills', 'blockers', 'upcomingSchedule', 'userQuestions']) {
+      assert.ok(properties[name], name)
+    }
+    const prompt = messages[0].content
+    assert.ok(prompt.includes('必填字段为 ' + required.join('、') + '。其余字段仅在本轮适用时填写'))
+    assert.match(prompt, /finish_task.*单独调用.*task_summary/)
+    assert.match(prompt, /不要附上完整文件、网页或日志/)
+  }
+  assert.match(calls[0].messages[0].content, /本轮分步完成.*当前步骤.*重复扫描/)
+  assert.match(calls[0].messages[0].content, /只读查询核对接口.*禁止.*临时探针或虚构记录.*明确要求测试写入.*指定测试范围.*写前查重、写后只读验证/)
+  assert.doesNotMatch(calls[1].messages[0].content, /本轮分步完成/)
+  assert.equal(bot.getSnapshot(goal.id).reviews.length, 1)
+  assert.equal(bot.getGoal(goal.id).progressSummary, result.progressSummary)
 })
 
 test('Bot execution mounts its dedicated file workspace while review keeps no folder workspace', async t => {
@@ -1010,7 +1087,44 @@ test('direct Bot messages have the saved execution scope and review only the act
   }
 })
 
-test('a repeated shell failure with changing IDs and successful lookups blocks further automatic runs across restarts', async t => {
+test('long runs preserve their final verification and interleaved foreground tools through restart', async t => {
+  const longRun = async function * () {
+    for (let i = 0; i < 130; i++) {
+      const call = { callId: 'call-' + i, name: 'read_current_page' }
+      yield { type: 'tool_start', ...call, summary: 'Page ' + i }
+      yield { type: 'tool_end', ...call }
+    }
+  }
+  const { bot, scheduler, tick, open } = fixture(t, async function * (options) {
+    yield * longRun()
+    await tool(options, 'long_term_goal_record_run_result')(result)
+    yield done
+  }, async function * () {
+    yield * longRun()
+    yield { type: 'tool_start', name: 'web_search', callId: 'one' }
+    yield { type: 'tool_start', name: 'web_search', callId: 'two' }
+    yield { type: 'web_search_result', callId: 'one', query: 'release', results: [] }
+    yield { type: 'tool_end', name: 'web_search', callId: 'two' }
+    yield { type: 'progress', stage: 'checking' }
+    yield { type: 'tool_end', name: 'web_search', callId: 'one' }
+    yield done
+  })
+  const { id } = bot.saveGoal(base)
+  const report = bot.runGoalNow(id)
+  await tick()
+  assert.equal(scheduler.getReport(report.id).status, 'completed')
+  assert.deepEqual(bot.getGoal(id).lastEvidence, result.evidence)
+  await bot.appendGoalMessage(id, 'Review the pages')
+  scheduler.dispose()
+  const snapshot = open().bot.getSnapshot(id)
+  assert.equal(snapshot.runs[0].toolRuns.length, 130)
+  const tools = snapshot.conversations.find(turn => turn.role === 'assistant').toolRuns
+  assert.equal(tools.length, 132)
+  assert.deepEqual(tools.at(-2).progress.map(step => step.stage), ['web_search_result', 'checking'])
+  assert.deepEqual(tools.at(-1).progress, [])
+})
+
+test('a native loop stop after repeated shell failures blocks further automatic runs across restarts', async t => {
   let tries = 0
   const { bot, scheduler, notifications, calls, tick, open } = fixture(t, async function * () {
     for (let i = 1; i <= 8; i++) {
@@ -1018,6 +1132,7 @@ test('a repeated shell failure with changing IDs and successful lookups blocks f
       yield { type: 'tool_start', name: 'run_shell_command', callId: 'id-' + i }
       yield { type: 'tool_end', name: 'run_shell_command', callId: 'id-' + i,
         error: JSON.stringify({ command_id: i, error: 'Command exited with code 127', stderr: 'command not found', stdout: 'unrelated output' }) }
+      if (i === 3) yield { type: 'error', error: '[TOOL_LOOP] no new evidence' }
       yield { type: 'tool_end', name: 'search_tools' }
     }
     yield done
@@ -1071,7 +1186,8 @@ test('a denied local Agent or repeatedly failing foreground tool cannot retry or
     },
     async function * (options) {
       await tool(options, 'long_term_goal_propose_update')({ title: 'test', objective: 'pending', summary: 'new plan', after: { nextTasks: ['test'] } })
-      for (let i = 0; i < 6; i++) yield { type: 'tool_end', name: 'missing_cli', error: 'unknown tool' }
+      for (let i = 0; i < 3; i++) yield { type: 'tool_end', name: 'missing_cli', error: 'unknown tool' }
+      yield { type: 'error', error: '[TOOL_LOOP] no new evidence' }
       yield done
     },
     async function * () { yield done })
@@ -1589,4 +1705,154 @@ test('saved team preferences apply to direct Bot conversation and scheduled exec
   assert.equal(bot.saveGoal({ ...base, id, teamEnabled: false }).teamEnabled, false)
   bot.deleteGoal(id)
   assert.deepEqual(removed, [id])
+})
+
+test('Auto Bot keeps independent work and its next fixed slot after a denied check, including across restart', async t => {
+  const denied = '权限被拒绝：安全策略禁止将网络响应直接传给脚本解释器。'
+  const { bot, scheduler, calls, tick, open, notifications } = fixture(t, async function * (options) {
+    yield { type: 'tool_start', name: 'run_shell_command' }
+    yield { type: 'tool_end', name: 'run_shell_command', error: denied }
+    yield * response({ goalReached: true, nextPlan: [] })(options)
+  }, response({ goalReached: true, nextPlan: [] }))
+  const { id } = bot.saveGoal({ ...base, authMode: 'auto', fixedSchedule: true, completionPolicy: 'until_verified', successCriteria: 'Check results' })
+  await tick(30 * min)
+  const goal = bot.getGoal(id)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(notifications, [true])
+  assert.equal(goal.status, 'active')
+  assert.equal(goal.nextRunAt, at(30))
+  assert.deepEqual(goal.openInterventions, [])
+  const [run] = bot.getSnapshot(id).runs
+  assert.equal(run.status, 'completed')
+  assert.equal(run.verificationTool, result.verificationTool)
+  assert.match(run.gapToGoal, /run_shell_command.*未核验/)
+  assert.deepEqual(run.toolRuns.map(step => step.status), ['failed', 'completed'])
+  scheduler.dispose()
+  const restored = open()
+  await tick(30 * min)
+  assert.equal(calls.length, 2)
+  assert.equal(restored.bot.getGoal(id).status, 'completed')
+})
+
+test('Auto Bot skips one permission denial but still stops loops, login failures and user refusals', async t => {
+  const denied = '权限被拒绝：run_shell_command'
+  const { bot, tick } = fixture(t,
+    response({}, { error: 'Permission denied' }),
+    response({}, { error: '权限被拒绝：用户拒绝授权' }),
+    response({}, { error: '401 Unauthorized' }),
+    async function * () {
+      for (let i = 0; i < 5; i++) yield { type: 'tool_end', name: 'run_shell_command', error: denied }
+      yield { type: 'error', error: '[TOOL_LOOP] no new evidence' }
+      yield done
+    })
+  for (const blocked of [false, true, true, true]) {
+    const { id } = bot.saveGoal({ ...base, authMode: 'auto' })
+    bot.runGoalNow(id)
+    await tick()
+    assert.equal(bot.getGoal(id).nextRunAt, blocked ? null : at(30))
+    assert.equal(bot.getGoal(id).openInterventions.length, blocked ? 1 : 0)
+  }
+})
+
+test('an Auto Bot terminal tool denial retains its regular slot without an early retry', async t => {
+  const error = '权限被拒绝：run_shell_command'
+  const { bot, tick, calls } = fixture(t, async function * () {
+    yield { type: 'tool_end', name: 'run_shell_command', error }
+    yield { type: 'error', error }
+  }, response())
+  const { id } = bot.saveGoal({ ...base, authMode: 'auto' })
+  await tick(30 * min)
+  assert.equal(bot.getGoal(id).lastRunStatus, 'failed')
+  assert.equal(bot.getGoal(id).openInterventions.length, 0)
+  assert.equal(bot.getGoal(id).nextRunAt, at(30))
+  await tick(15 * min)
+  assert.equal(calls.length, 1)
+  await tick(15 * min)
+  assert.equal(calls.length, 2)
+})
+
+test('an Auto Bot reports a denied check without letting a proposed retry replace its schedule', async t => {
+  const error = '权限被拒绝：run_shell_command'
+  const { bot, tick } = fixture(t,
+    response({ blockers: [error], nextRunAt: at(35) }, { name: 'run_shell_command', error }),
+    response({ blockers: ['需要登录用户账号'] }, { name: 'run_shell_command', error }))
+  const { id } = bot.saveGoal({ ...base, authMode: 'auto' })
+  await tick(30 * min)
+  assert.equal(bot.getGoal(id).nextRunAt, at(30))
+  assert.equal(bot.getGoal(id).openInterventions.length, 0)
+  await tick(30 * min)
+  assert.equal(bot.getGoal(id).nextRunAt, null)
+  assert.equal(bot.getGoal(id).openInterventions.length, 1)
+})
+
+test('a partial reply after a recorded run preserves the gap without replaying the task or committing its plan', async t => {
+  const { bot, tick, calls } = fixture(t, async function * (options) {
+    yield { type: 'tool_end', name: 'call_project_api', error: 'Project API returned HTTP 500' }
+    await tool(options, 'long_term_goal_record_run_result')({
+      ...result, progressSummary: 'Collected records', gapToGoal: 'API unavailable',
+      goalReached: true, nextRunAt: at(6), nextPlan: ['untrusted next action']
+    })
+    yield { type: 'tool_end', name: 'long_term_goal_record_run_result' }
+    yield { type: 'error', error: 'Incomplete response' }
+  })
+  const { id } = bot.saveGoal({ ...base, completionPolicy: 'until_verified' })
+  await tick(30 * min)
+  const [run] = bot.getSnapshot(id).runs
+  assert.equal(run.status, 'failed')
+  assert.match(run.gapToGoal, /待核实.*API unavailable/)
+  assert.match(run.resultText, /Collected records/)
+  const goal = bot.getGoal(id)
+  assert.equal(goal.status, 'active')
+  assert.equal(goal.nextRunAt, at(30))
+  assert.deepEqual(goal.lastEvidence, [])
+  assert.ok(!JSON.stringify(goal.nextTasks).includes('untrusted next action'))
+  await tick(16 * min)
+  assert.equal(calls.length, 1)
+})
+
+test('exhausted output recovery keeps prior receipts and does not launch a second Bot run', async t => {
+  const { bot, tick, calls } = fixture(t, async function * () {
+    yield { type: 'thinking', content: 'first' }
+    yield { type: 'tool_start', name: 'query_project_database' }
+    yield { type: 'tool_end', name: 'query_project_database' }
+    yield { type: 'thinking', content: 'discarded draft' }
+    yield { type: 'reset' }
+    yield { type: 'thinking', content: 'next' }
+    yield { type: 'error', error: '模型响应未完成（max_tokens），本批工具调用未执行。' }
+  })
+  const { id } = bot.saveGoal(base)
+  await tick(30 * min)
+  const [run] = bot.getSnapshot(id).runs
+  assert.equal(run.status, 'failed')
+  assert.equal(run.thinkingText, 'firstnext')
+  assert.equal(run.toolRuns.length, 1)
+  assert.equal(run.toolRuns[0].status, 'completed')
+  assert.match(run.gapToGoal, /输出达到长度上限/)
+  assert.equal(bot.getGoal(id).nextRunAt, at(30))
+  await tick(16 * min)
+  assert.equal(calls.length, 1)
+})
+
+test('interrupted submissions wait for the scheduled slot while transient read errors still back off', async t => {
+  const operations = [
+    ['call_project_api', 'POST · /api/items', 30],
+    ['interact_current_page', 'click · e2', 30],
+    ['interact_current_page', 'batch', 30],
+    ['interact_current_page', 'batch_input', 30],
+    ['interact_current_page', 'input · e3', 30],
+    ['interact_current_page', 'select · e4', 30],
+    ['fill_current_page_form', '', 30],
+    ['call_project_api', 'GET · /api/items', 15],
+    ['interact_current_page', 'find', 15]
+  ]
+  const { bot, tick } = fixture(t, ...operations.map(([name, summary]) => async function * () {
+    yield { type: 'tool_start', name, summary }
+    yield { type: 'error', error: 'Connection lost' }
+  }))
+  for (const [, , delay] of operations) {
+    const { id } = bot.saveGoal(base)
+    bot.runGoalNow(id)
+    await tick()
+    assert.equal(bot.getGoal(id).nextRunAt, at(delay))
+  }
 })

@@ -3,10 +3,26 @@ import test from 'node:test'
 import './register-ts-hooks.mjs'
 import { creativeCanvasManifest } from '@worldbase/creative-canvas/manifest'
 
-const { buildQuickAskContent, buildQuickAskSystemPrompt, validateQuickAskImages } = await import('../src/main/ai/quick-ask-content.ts')
+const { buildQuickAskContent, buildQuickAskSystemPrompt, quickAskOptions, validateQuickAskImages } = await import('../src/main/ai/quick-ask-content.ts')
 const { builtinAgentPlugins } = await import('../src/main/plugins/builtins.ts')
 const MIB = 1024 * 1024
 const PNG = 'data:image/png;base64,AA=='
+
+test('companion briefs use isolated text without granting tools, skills, project context or history', () => {
+  const options = quickAskOptions('companion-briefing')
+  assert.equal(options.sideChat, true)
+  assert.equal(options.inheritActiveSkills, false)
+  assert.deepEqual(options.allowedToolNames, ['__electron_policy_denied_all_tools__'])
+  assert.deepEqual(options.deniedToolNames, ['search_tools'])
+  assert.equal(options.subagents.mode, 'off')
+  assert.equal(options.targetProjectId, null)
+  assert.equal(options.workspaceRoot, null)
+  assert.deepEqual(options.allowedProjectIds, [])
+  assert.deepEqual(options.memoryScopes, [])
+  assert.equal(options.memoryQuery, '')
+  assert.match(buildQuickAskSystemPrompt('companion-briefing'), /needsAttention/)
+  assert.deepEqual(quickAskOptions('quick'), { allowedToolNames: ['__quick_ask_no_tools__'] })
+})
 
 test('canvas selects built-in project or node instructions without changing quick ask defaults', () => {
   const project = buildQuickAskSystemPrompt('canvas-project')

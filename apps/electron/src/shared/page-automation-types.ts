@@ -154,9 +154,7 @@ export interface BrowserAutomationScreenshot {
   capturedAt: number
 }
 
-export interface BrowserAutomationInputField {
-  selector?: string
-  ref?: string
+export interface BrowserAutomationInputField extends BrowserAutomationTarget {
   text: string
   append?: boolean
 }
@@ -165,6 +163,9 @@ export interface BrowserAutomationTarget {
   selector?: string
   /** Stable element ref from read_current_page (e1, e2, ...). */
   ref?: string
+  /** Exact accessible name of a unique visible control, optionally scoped by its role. */
+  name?: string
+  role?: string
 }
 
 export type BrowserEmulationMedia = 'screen' | 'print'

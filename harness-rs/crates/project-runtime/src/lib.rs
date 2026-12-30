@@ -7,6 +7,7 @@ mod app_manifest;
 mod app_rpc;
 mod control;
 mod preview_bridge;
+mod preview_data;
 mod runtime_wrapper;
 
 pub use app_manifest::{
@@ -602,6 +603,10 @@ fn runtime_wrapper_dir_with_options(
     Ok(Some(dir))
 }
 
+fn project_data_base_url(project_id: &str) -> String {
+    format!("http://127.0.0.1:{LAN_SERVER_PORT}/api/projects/{project_id}/data")
+}
+
 fn with_runtime_environment(
     command: &mut tokio::process::Command,
     node: &Path,
@@ -640,7 +645,7 @@ fn with_runtime_environment(
         )
         .env(
             "THE_WORLD_PROJECT_DATA_BASE_URL",
-            format!("http://127.0.0.1:{LAN_SERVER_PORT}/api/projects/{project_id}/data"),
+            project_data_base_url(project_id),
         )
         .env(
             "THE_WORLD_SYSTEM_BASE_URL",
@@ -656,7 +661,7 @@ fn with_runtime_environment(
         )
         .env(
             "NEXT_PUBLIC_THE_WORLD_PROJECT_DATA_BASE_URL",
-            format!("http://127.0.0.1:{LAN_SERVER_PORT}/api/projects/{project_id}/data"),
+            project_data_base_url(project_id),
         )
         .env(
             "NEXT_PUBLIC_THE_WORLD_SYSTEM_BASE_URL",
@@ -1885,7 +1890,7 @@ impl ProjectRuntime {
                 .env("WORLDBASE_APP_TOKEN", token)
                 .env("WORLDBASE_APP_ID", app_id);
         }
-        let sandbox = sandbox::confine(&mut command, &project_path, Profile::Preview(launch.port))?;
+        let sandbox = preview_data::confine(&mut command, &project_path, launch.port)?;
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command
@@ -2114,6 +2119,16 @@ impl ProjectRuntime {
             "healthy": healthy,
             "log_count": snapshot.log_count,
         }))
+    }
+
+    /// A cold-start hint only. Never wait behind a launch, refresh a child,
+    /// probe HTTP or infer that a server is ready from its presence here.
+    pub fn server_known_stopped(&self, project_id: &str) -> bool {
+        self.servers.try_lock().is_ok_and(|servers| {
+            servers
+                .get(project_id)
+                .is_none_or(|handle| handle.info.status == "stopped")
+        })
     }
 
     /// Read only the managed process lifecycle for a task list. Avoid issuing

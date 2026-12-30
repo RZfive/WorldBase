@@ -113,6 +113,25 @@ pub async fn dispatch(
     if method_domain(method) == "desktop" && !ctx.desktop_allowed() {
         return Err(ErrorObject::method_not_found(method));
     }
+    // The companion's own host still needs to reconcile its history after
+    // a restart. A known ID must not let ordinary RPC clients resume, copy,
+    // or modify a private thread that is absent from conversation.list.
+    let target = match method {
+        CONVERSATION_ENSURE
+        | CONVERSATION_SYNC
+        | CONVERSATION_MESSAGES
+        | CONVERSATION_DELETE
+        | CONVERSATION_RENAME => params.get("id"),
+        CHAT_SEND | CONVERSATION_FORK => params.get("conversationId"),
+        _ => None,
+    };
+    if target
+        .and_then(Value::as_str)
+        .is_some_and(worldbase_memory::is_companion_conversation)
+        && ctx.effective_capabilities().platform != "electron"
+    {
+        return Err(params_err("conversation not found"));
+    }
     // The LAN services answer by prefix, before the match on names: the
     // online groups take one method for each call the window makes.
     if is_lan_service_method(method) {

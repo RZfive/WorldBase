@@ -305,6 +305,12 @@ pub(super) fn model_info(
             |n| n.div_ceil(1000),
         ),
         context_window_tokens: window,
+        max_output_tokens: calibration["maxOutputTokens"]
+            .as_u64()
+            .or_else(|| raw["maxOutputTokens"].as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .or_else(|| old.and_then(|m| m.max_output_tokens)),
         input_price: prices["inputPerMillion"]
             .as_f64()
             .unwrap_or_else(|| old.map_or(0., |m| m.input_price)),

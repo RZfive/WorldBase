@@ -102,6 +102,7 @@ fn valid_checkpoint_markdown(marker: &str) -> String {
 #[derive(Default)]
 struct CapturingCompactionProvider {
     requests: Mutex<Vec<CapturedProviderRequest>>,
+    incomplete: bool,
 }
 
 impl CapturingCompactionProvider {
@@ -138,13 +139,48 @@ impl Provider for CapturingCompactionProvider {
         } else {
             "capture complete".to_string()
         };
-        Ok(Box::pin(futures::stream::iter([Ok(
-            StreamChunk::Completed {
-                stop_reason: "stop".into(),
+        Ok(Box::pin(futures::stream::iter([
+            Ok(StreamChunk::TextDelta(text.clone())),
+            Ok(StreamChunk::Completed {
+                stop_reason: if self.incomplete {
+                    "max_tokens"
+                } else {
+                    "stop"
+                }
+                .into(),
                 assistant: LlmMessage::text(LlmRole::Assistant, text),
                 usage: TokenUsage::default(),
-            },
-        )])))
+            }),
+        ])))
+    }
+}
+
+#[tokio::test]
+async fn checkpoint_accepts_streamed_text_once_and_rejects_incomplete_completion() {
+    for incomplete in [false, true] {
+        let provider = CapturingCompactionProvider {
+            incomplete,
+            ..Default::default()
+        };
+        let checkpoint = worldbase_core::context::generate_checkpoint(
+            &provider,
+            None,
+            None,
+            &[LlmMessage::text(LlmRole::User, "continue the audit")],
+            &RunStateLedger::new("continue the audit"),
+            4096,
+            2048,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(checkpoint.fallback_used, incomplete);
+        assert_eq!(
+            checkpoint
+                .markdown
+                .matches("CHECKPOINT_SENTINEL_SYSTEM_PROMPT_BOUNDARY")
+                .count(),
+            usize::from(!incomplete)
+        );
     }
 }
 

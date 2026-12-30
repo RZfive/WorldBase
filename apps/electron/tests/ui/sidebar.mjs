@@ -151,8 +151,13 @@ export async function verifySidebar ({ port, call, evaluate, waitFor, clickEleme
   await capturePolish('sidebar-project-upgrade')
   const scroll = await evaluate(list + '.scrollTop = 510')
   const button = await evaluate(q('.conv-new-btn') + '.getBoundingClientRect().x')
+  const checkTabWeights = async () => {
+    const weights = await evaluate(`[...document.querySelectorAll('.conv-view-tabs [role=tab]')].map(el => getComputedStyle(el).fontWeight)`)
+    assert.deepEqual(weights, ['500', '500', '500', '500'], 'Selected and inactive sidebar tabs share the same medium weight')
+  }
   for (const name of ['agents', 'groups', 'longTermGoals', 'all']) {
     await tab(name)
+    await checkTabWeights()
     assert.equal(await evaluate(q('.conv-new-btn') + '.getBoundingClientRect().x'), button)
     if (name === 'longTermGoals') assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-bot-bucket]')].map(el=>el.dataset.botBucket)"), ['waiting', 'running', 'paused', 'done'])
     if (name === 'agents') await exists('[data-shortcut="agent:code"]')
@@ -429,6 +434,7 @@ export async function verifySidebar ({ port, call, evaluate, waitFor, clickEleme
   await locale('en-US')
   await waitFor(q('.conv-new-btn') + '.textContent.trim().startsWith("New")')
   await pause(280)
+  await checkTabWeights()
   await capturePolish('sidebar-dark-en')
   const overflow = await evaluate(`[...document.querySelectorAll('.conv-toolbar-row, .conv-view-tabs, .conv-view-tabs button, .conv-new-btn')]
     .filter(el => !el.clientWidth || el.scrollWidth > el.clientWidth + 1)
@@ -438,5 +444,5 @@ export async function verifySidebar ({ port, call, evaluate, waitFor, clickEleme
   await evaluate("document.documentElement.dataset.theme='light'")
   await call('Emulation.setDeviceMetricsOverride', { width: 1260, height: 806, deviceScaleFactor: 1.25, mobile: false })
   console.log('Sidebar D: compact English, dark theme, list filter, Bot builder and Settings shortcut isolation passed')
-  await verifySidebarDestinations({ call, evaluate, waitFor, clickElement, capturePolish, pause, seed, load })
+  await verifySidebarDestinations({ call, evaluate, waitFor, clickElement, hover, capturePolish, pause, seed, load })
 }

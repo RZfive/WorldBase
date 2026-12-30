@@ -8,7 +8,7 @@ import { usePageInteraction } from '../../ui/page-interaction'
 import { onlineGroupCatalog } from '../panel/online-group-catalog'
 import type { AgentSidebarItem, ConversationSidebarItem, GroupSidebarItem, LongTermGoalSidebarItem } from './ConversationSidebar.types'
 import type { ActivityFilter } from './conversation-activity'
-import { useSidebarAccountGroups, type SidebarGroupAction } from './sidebar-groups'
+import { useSidebarAccountGroups } from './sidebar-groups'
 import { requestNotificationFocus } from './sidebar-notification-focus'
 import { notificationMessages } from './sidebar-notification-messages'
 import { buildSidebarNotifications, type SidebarNotification } from './sidebar-notifications'
@@ -22,11 +22,7 @@ const props = defineProps<{
   collapsed?: boolean
 }>()
 const emit = defineEmits<{
-  selectConversation: [id: string]
-  openAgent: [id: string]
-  openGroup: [id: string, revealMembers?: boolean]
-  openLongTermGoal: [id: string]
-  groupAction: [action: SidebarGroupAction, groupId?: string, itemId?: string]
+  openNotification: [target: SidebarNotification['target']]
   openSettings: []
   filter: [value: ActivityFilter | null]
 }>()
@@ -225,14 +221,7 @@ function visit (item: SidebarNotification) {
   // Even two visits to the same item have distinct lifetimes. A delayed
   // cancellation from the first visit cannot consume the second locator.
   requestNotificationFocus(item.focus && { ...item.focus })
-  const target = item.target
-  switch (target.type) {
-    case 'conversation': emit('selectConversation', target.id); break
-    case 'agent': emit('openAgent', target.id); break
-    case 'group': emit('openGroup', target.id, target.revealMembers); break
-    case 'goal': emit('openLongTermGoal', target.id); break
-    case 'groupAction': emit('groupAction', target.action, target.groupId, target.itemId); break
-  }
+  emit('openNotification', item.target)
 }
 function filter () {
   close(true)

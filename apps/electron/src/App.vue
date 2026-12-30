@@ -18,6 +18,7 @@ import LightAppWorkspace from './renderer/components/lightapps/LightAppWorkspace
 import AISettings from './renderer/components/settings/AISettings.vue'
 import PluginWorkbench from './renderer/plugins/PluginWorkbench.vue'
 import { chatMediaKey, createChatMedia } from './renderer/plugins/chat-media'
+import { installCanvasBridge } from './renderer/plugins/canvas-bridge'
 import { creativeCanvasManifest } from '@worldbase/creative-canvas/manifest'
 import { canvasWorkspaceId, isCanvasWorkspaceId } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import { createScopedWorkspaces } from './renderer/components/workspace/scoped-workspaces'
@@ -30,6 +31,9 @@ import AutomationTasks from './renderer/components/settings/ScheduledTasksPanel.
 import SourceViewer from './renderer/components/viewer/SourceViewer.vue'
 import TitleBar from './renderer/components/app/TitleBar.vue'
 import DockBar from './renderer/components/app/DockBar.vue'
+import { companionActivities } from './renderer/components/companion/companion-state'
+import { collectWork, companionState } from './renderer/components/companion/activity'
+import { isCompanionThread } from './shared/companion'
 import BrowserWebView, { type BrowserContextAddPayload } from './renderer/components/app/BrowserWebView.vue'
 import FloatingTaskBubble from './renderer/components/app/FloatingTaskBubble.vue'
 import ProjectWindowShell from './renderer/components/app/ProjectWindowShell.vue'
@@ -37,7 +41,7 @@ import type { BackgroundWorkspaceTabClosedPayload, BackgroundWorkspaceTabOpenedP
 import { sharedChatPanelState } from './renderer/components/chat/panel/shared-state'
 import { requiresAuthDecision } from './renderer/components/chat/panel/authorization-state'
 import { desktopChatOpenRequest, syncDesktopResults } from './renderer/components/chat/panel/desktop-activity'
-import type { DesktopActivity, DesktopSnapshot, DesktopTarget } from './shared/desktop-notifications'
+import type { DesktopActivity, DesktopOpenRequest, DesktopSnapshot } from './shared/desktop-notifications'
 import { addWebQuote } from './renderer/components/chat/panel/web-quote-state'
 import WorkspacePanel from './renderer/components/workspace/WorkspacePanel.vue'
 import { stageWorkspaceDocumentDraft, workspaceBrowserSurfaces } from './renderer/components/workspace/workspace-store'
@@ -59,7 +63,7 @@ import type {
   PageAutomationResponseEnvelope
 } from './shared/page-automation-types'
 import { validateAiBrowserTarget } from './shared/web-target-validation'
-import { applyThemePreference, getAppliedThemePreference, watchSystemThemeChange } from './renderer/utils/theme'
+import { applyThemePreference, getAppliedThemePreference, watchSystemThemeChange, watchThemePalette } from './renderer/utils/theme'
 import { applyChatFontPreferences, loadChatFontPreferences } from './renderer/utils/chat-font-preferences'
 import { loadAIExecutionPreferences } from './renderer/utils/ai-execution-preferences'
 import { loadLocalePreference } from './renderer/utils/locale'
@@ -106,7 +110,7 @@ interface ProjectListItem {
 
 const standaloneProjectId = new URLSearchParams(window.location.search).get('projectWindow')
 const isStandaloneProjectWindow = Boolean(standaloneProjectId)
-const { t } = useI18n()
+const { t, locale: uiLocale } = useI18n()
 
 // The main window owns a single scheduler. Chat can generate images before
 // the workbench is first opened, and project windows never replay its queue.
@@ -119,9 +123,10 @@ if (!isStandaloneProjectWindow) {
   provide(chatMediaKey, media)
   onMounted(() => { void media.imageQueue.start() })
   onUnmounted(() => media.imageQueue.stop())
+  onUnmounted(installCanvasBridge(window.electronAPI, openStudio, media.imageQueue))
 }
 
-type MainView = 'chat' | 'app' | 'source' | 'settings' | 'studio' | 'automation' | 'lightapp'
+type MainView = 'chat' | 'app' | 'source' | 'settings' | 'studio' | 'automation' | 'lightapp' | 'companion'
 type AppChatPresentation = 'full' | 'bubble' | 'overlay'
 type ChatShellMode = 'full' | 'overlay' | 'hidden'
 
@@ -404,10 +409,15 @@ const activePageSurface = computed<ActivePageSurfaceSummary | null>(() => {
   }
 })
 
+const companionThreadActive = computed(() => isCompanionThread(sharedChatPanelState.currentConversationId.value))
+const dockView = computed(() => {
+  if (currentView.value === 'chat' && companionThreadActive.value) return 'companion'
+  return currentView.value === 'lightapp' ? 'app' : currentView.value
+})
 const chatShellMode = computed<ChatShellMode>(() => {
   if (showLaunchpad.value) return 'hidden'
   if (currentView.value === 'chat') return 'full'
-  if (currentView.value === 'app' && appChatPresentation.value === 'overlay') return 'overlay'
+  if (currentView.value === 'app' && !companionThreadActive.value && appChatPresentation.value === 'overlay') return 'overlay'
   return 'hidden'
 })
 
@@ -496,6 +506,76 @@ let onlineGroupOpenRequestedCleanup: (() => void) | null = null
 let desktopOpenCleanup: (() => void) | undefined
 let desktopChangeCleanup: (() => void) | undefined
 const dockActivity = shallowRef<DesktopActivity[]>([])
+const chatPanel = ref<InstanceType<typeof ChatPanel>>()
+const companionBadges = ref(true)
+const companionSignal = computed(() => !companionBadges.value ? 'idle'
+  : companionThreadActive.value && chatPanel.value ? chatPanel.value.companionState
+    : companionState(collectWork(dockActivity.value, [], [])))
+const openingThread = ref(false)
+const threadError = ref('')
+
+function openCompanion () {
+  if (currentView.value === 'chat' && companionThreadActive.value) {
+    openChat()
+    void nextTick(() => chatPanel.value?.focusComposer())
+    return
+  }
+  threadError.value = ''
+  currentView.value = 'companion'
+  showLaunchpad.value = false
+  hideDockCtx()
+}
+
+// The shell is shared, but the chat icon and embedded page composer always
+// belong to the ordinary workspace. Park the companion through normal navigation.
+function openOrdinaryChat () {
+  if (!companionThreadActive.value) return openChat()
+  const navigation = companionNavigation
+  void chatPanel.value?.restoreOrdinaryChat()?.then(restored => {
+    if (restored && navigation === companionNavigation) openChat()
+  })
+}
+
+watch(currentView, (view, previous) => {
+  if (previous === 'chat' && view !== 'chat' && companionThreadActive.value) {
+    void chatPanel.value?.restoreOrdinaryChat()
+  }
+}, { flush: 'sync' })
+
+let companionNavigation = 0
+watch([currentView, showLaunchpad], () => {
+  companionNavigation++
+  threadError.value = ''
+}, { flush: 'sync' })
+
+// An early Dock click must wait for the private thread to appear in the
+// catalog. Only one open may create a conversation at a time.
+const companionRequested = computed(() => currentView.value === 'companion' && !showLaunchpad.value)
+watch([companionRequested, chatPanel, sharedChatPanelState.conversationsLoaded, openingThread, threadError], async () => {
+  const panel = chatPanel.value
+  if (!companionRequested.value || !panel ||
+      !sharedChatPanelState.conversationsLoaded.value || openingThread.value || threadError.value) return
+  openingThread.value = true
+  const navigation = companionNavigation
+  const stillOpen = () => navigation === companionNavigation && companionRequested.value
+  try {
+    const ready = await panel.openCompanionThread({ text: '', stillOpen })
+    if (!stillOpen()) {
+      if (currentView.value !== 'chat' && companionThreadActive.value && !desktopChatOpenRequest.value) await panel.restoreOrdinaryChat()
+      return
+    }
+    if (!ready) {
+      threadError.value = sharedChatPanelState.isUploadingFiles.value ? t('chatUi.sidebar.uploading') : t('chatUi.conversationLoadFailed')
+      return
+    }
+    openChat()
+    await nextTick()
+    if (currentView.value === 'chat' && companionThreadActive.value && !showLaunchpad.value) panel.focusComposer()
+  } finally {
+    openingThread.value = false
+  }
+}, { flush: 'post' })
+
 const onlineGroupOpenRequest = ref<{ groupId: string } | null>(null)
 const agentOpenRequest = ref<string | null>(null)
 const pluginAuthoringRequest = ref<PluginAuthoringRequest | null>(null)
@@ -515,6 +595,7 @@ let workspaceDraftRequestSeq = 0
 const workspaceDraftRequest = ref<{ payload: DocumentDraftPayloadDTO & { conversationId?: string }; seq: number } | null>(null)
 let runningAppsRefreshToken = 0
 let stopThemeWatcher: (() => void) | null = null
+let stopPaletteWatcher: (() => void) | undefined
 let stopAppPreferencesWatcher: (() => void) | undefined
 let runningAppsInterval: ReturnType<typeof setInterval> | null = null
 
@@ -793,11 +874,11 @@ function extractUserTimeoutMs (request: PageAutomationRendererRequest): number |
   }
   if (request.type === 'action') {
     const action = request.action
-    if ('timeoutMs' in action && typeof action.timeoutMs === 'number') {
-      return action.timeoutMs
-    }
-    if ('timeout_ms' in action && typeof action.timeout_ms === 'number') {
-      return action.timeout_ms
+    // A wait is a duration, not a deadline. Let the guest enforce action
+    // timeouts after the tab is ready, with time to send back its result.
+    if (action.type === 'wait' || action.type === 'wait_for') return undefined
+    if ('timeoutMs' in action && typeof action.timeoutMs === 'number' && action.timeoutMs > 0) {
+      return Math.min(PAGE_AUTOMATION_QUEUE_TIMEOUT_MS, action.timeoutMs + 1000)
     }
   }
   return undefined
@@ -1992,7 +2073,7 @@ function openScheduledReport (report: ScheduledTaskRunReport) {
   openAutomation()
 }
 
-async function openDesktopTarget (target: DesktopTarget) {
+async function openDesktopTarget (target: DesktopOpenRequest) {
   desktopChatOpenRequest.value = null
   if (target.kind === 'settings') {
     // A repeated click should return to Notifications even after the user has
@@ -2009,7 +2090,7 @@ async function openDesktopTarget (target: DesktopTarget) {
     openAutomation()
     const report = await window.electronAPI?.getScheduledTaskReport(target.reportId || target.id).catch(() => null)
     if (report && currentView.value === 'automation') openScheduledReport(report)
-  } else if (target.id) {
+  } else if (target.kind === 'bot-create' || target.id) {
     desktopChatOpenRequest.value = target
     botPageViewer.close()
     openChat()
@@ -2025,6 +2106,10 @@ function optimizeProjectInChat (project: Record<string, unknown>) {
 
 function openPageChatOverlay () {
   if (currentView.value !== 'app' || !activeEmbeddedProjectId.value || !activeEmbeddedPageSurface.value) return
+  if (companionThreadActive.value) {
+    void chatPanel.value?.restoreOrdinaryChat()?.then(restored => { if (restored) openPageChatOverlay() })
+    return
+  }
   // Explicit user intent: AI requests should target this launchpad page.
   launchpadPageChatActive.value = true
   appChatPresentation.value = 'overlay'
@@ -2051,7 +2136,8 @@ function stripLeadingSymbols (value: string): string {
 
 const titleViewLabel = computed(() => {
   switch (currentView.value) {
-    case 'chat': return t('appShell.chat')
+    case 'companion': return uiLocale.value === 'zh-CN' ? '我的管家' : 'My companion'
+    case 'chat': return companionThreadActive.value ? (uiLocale.value === 'zh-CN' ? '我的管家' : 'My companion') : t('appShell.chat')
     case 'studio': return t('appShell.studio')
     case 'automation': return t('appShell.automationTitle')
     case 'settings': return t('appShell.settings')
@@ -2722,6 +2808,8 @@ onMounted(async () => {
       const syncDock = (snapshot: DesktopSnapshot) => {
         receivedSnapshot = true
         syncDesktopResults(snapshot.rows)
+        companionActivities.value = snapshot.rows
+        companionBadges.value = snapshot.preferences.badge
         dockActivity.value = snapshot.preferences.badge ? snapshot.rows : []
       }
       desktopOpenCleanup = desktop.onOpen(target => void openDesktopTarget(target))
@@ -2750,6 +2838,7 @@ onMounted(async () => {
     void loadChatFontPreferences().then(applyChatFontPreferences)
     void loadAIExecutionPreferences()
   })
+  stopPaletteWatcher = watchThemePalette()
   const savedThemePreference = await window.electronAPI?.getThemePreference?.().catch(() => 'system' as const)
   applyThemePreference(savedThemePreference || 'system')
   stopThemeWatcher = watchSystemThemeChange(() => {
@@ -2917,6 +3006,7 @@ onUnmounted(() => {
   window.removeEventListener('worldbase:create-lightapp', createLightApp)
   window.removeEventListener('resize', refreshWindowMaximized)
   stopThemeWatcher?.()
+  stopPaletteWatcher?.()
   stopAppPreferencesWatcher?.()
   if (runningAppsInterval) {
     clearInterval(runningAppsInterval)
@@ -2975,13 +3065,15 @@ onUnmounted(() => {
 
       <div class="app-layout">
         <DockBar
-          :current-view="currentView === 'lightapp' ? 'app' : currentView"
+          :current-view="dockView"
+          :companion-state="companionSignal"
+          @open-companion="openCompanion"
           :activity="dockActivity"
           :show-launchpad="showLaunchpad"
           :running-apps="dockApps"
           :pinned-apps="pinnedDockItems"
           :embedded-project-id="currentView === 'lightapp' ? null : activeEmbeddedProjectId"
-          @open-chat="openChat"
+          @open-chat="openOrdinaryChat"
           @open-studio="openStudio"
           @open-automation="openAutomation"
           @toggle-launchpad="toggleLaunchpad"
@@ -2992,6 +3084,11 @@ onUnmounted(() => {
         />
 
         <main class="main-content">
+          <div v-if="currentView === 'companion' && !showLaunchpad"
+            class="flex h-full items-center justify-center gap-3 text-ui-muted" role="status">
+            {{ threadError || t('chatUi.loadingConversation') }}
+            <UiButton v-if="threadError" variant="secondary" size="sm" @click="openCompanion">{{ t('common.retry') }}</UiButton>
+          </div>
           <LightAppWorkspace
             v-if="currentView === 'lightapp' && lightApp && !showLaunchpad"
             :key="lightApp.id" :app-id="lightApp.id" :context="lightApp.context"
@@ -3044,6 +3141,8 @@ onUnmounted(() => {
 
               <div class="chat-shell-panel">
                 <ChatPanel
+                  ref="chatPanel"
+                  @open-desktop-target="openDesktopTarget"
                   :projectContext="chatProjectContext"
                   :active-page-context="activePageAutomationContext"
                   :active-terminal-context="activeTerminalContext"
@@ -3255,6 +3354,14 @@ onUnmounted(() => {
   border-radius: 0;
 }
 
+:root[data-material='solid'] .app-root {
+  background: var(--app-chat-list-surface);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .app-root { background: var(--app-chat-list-surface); }
+}
+
 .background-page-host {
   position: absolute;
   inset: 0;
@@ -3360,12 +3467,14 @@ onUnmounted(() => {
 
 /* Round the message surface and each blur layer separately so the header's
    backdrop can still sample and taper without a clipped ancestor. */
+.chat-shell-full :deep(.companion-layout > .chat-panel:first-child .chat-main),
 .chat-shell-full :deep(.conversation-sidebar-shell:is(.collapsed, :has(> .conv-sidebar.conv-morph-enter-active)) + .chat-panel .chat-main) {
   border-radius: var(--app-frame-corner-radius) 0 0 var(--app-frame-corner-radius);
   corner-shape: round;
   overflow: hidden;
 }
 
+.chat-shell-full :deep(.companion-layout > .chat-panel:first-child .header-backdrop > span),
 .chat-shell-full :deep(.conversation-sidebar-shell:is(.collapsed, :has(> .conv-sidebar.conv-morph-enter-active)) + .chat-panel .header-backdrop > span) {
   border-radius: var(--app-frame-corner-radius) 0 0 0;
   corner-shape: var(--ui-corner-shape);
@@ -3650,7 +3759,7 @@ onUnmounted(() => {
 }
 
 .lan-url-text:hover {
-  background: rgba(56, 189, 248, 0.08);
+  background: var(--app-accent-soft);
 }
 
 .lan-copy-btn {

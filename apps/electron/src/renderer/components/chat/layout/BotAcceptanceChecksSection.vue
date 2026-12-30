@@ -115,12 +115,13 @@ function updateValueText (check: BotJsonEqualsCheck, text: string): void {
 </script>
 
 <template>
-  <section class="acceptance-section" :aria-label="t(preferences + 'acceptanceChecks')">
+  <details class="acceptance-section" :open="checks.length > 0">
+    <summary>
+      {{ t(preferences + 'acceptanceChecks') }}
+      <span v-if="checks.length"> · {{ checks.length }}</span>
+    </summary>
     <div class="checks-head">
-      <div class="copy">
-        <strong>{{ t(preferences + 'acceptanceChecks') }}</strong>
-        <small>{{ t(preferences + 'acceptanceChecksHint') }}</small>
-      </div>
+      <small>{{ t(preferences + 'acceptanceChecksHint') }}</small>
       <div class="add-row">
         <UiNativeSelect as-child>
           <select v-model="addKind" :disabled="disabled" class="kind-select" :aria-label="t(preferences + 'acceptanceKind_file_exists')">
@@ -133,12 +134,10 @@ function updateValueText (check: BotJsonEqualsCheck, text: string): void {
       </div>
     </div>
 
-    <small v-if="!checks.length" class="empty">{{ t(preferences + 'acceptanceEmpty') }}</small>
-
-    <article v-for="check in checks" :key="check.id" class="check-card" :data-kind="check.kind">
+    <article v-for="(check, index) in checks" :key="check.id" class="check-card" :data-kind="check.kind">
       <header>
         <strong>{{ kindLabel(check.kind) }}</strong>
-        <small class="check-id">{{ check.id }}</small>
+        <small>{{ t('chatUi.botRun.checkName', { n: index + 1 }) }}</small>
         <UiButton type="button" size="icon-xs" variant="ghost" :disabled="disabled"
           :title="t(preferences + 'acceptanceRemove')" :aria-label="t(preferences + 'acceptanceRemove')" @click="removeCheck(check.id)">
           <UiIcon name="trash" />
@@ -192,7 +191,7 @@ function updateValueText (check: BotJsonEqualsCheck, text: string): void {
             <small>{{ t(preferences + 'acceptanceFieldValue') }}</small>
             <UiTextarea rows="2" :model-value="valueTextFor(check)" :disabled="disabled" :class="{ 'invalid-input': !isJsonValid(check) }"
               @update:model-value="updateValueText(check, String($event))" />
-            <small v-if="!isJsonValid(check)" class="invalid" role="alert">{{ t(preferences + 'acceptanceInvalidJson', { name: check.description || check.id }) }}</small>
+            <small v-if="!isJsonValid(check)" class="invalid" role="alert">{{ t(preferences + 'acceptanceInvalidJson', { name: check.description || t('chatUi.botRun.checkName', { n: index + 1 }) }) }}</small>
           </label>
         </template>
 
@@ -258,19 +257,19 @@ function updateValueText (check: BotJsonEqualsCheck, text: string): void {
         </template>
       </div>
     </article>
-  </section>
+  </details>
 </template>
 
 <style scoped>
 @reference '../../../../tailwind.css';
-.acceptance-section { display: grid; gap: 10px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--app-border); }
+.acceptance-section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--app-border); }
 .checks-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.copy { display: grid; gap: 3px; min-width: 0; flex: 1 1 220px; }
-.copy strong { font-weight: 600; }
+.acceptance-section summary { cursor: pointer; font-weight: 600; }
+.acceptance-section > :not(summary) { margin-top: 10px; }
+.checks-head small { min-width: 0; flex: 1 1 220px; }
 small { @apply text-ui-caption text-muted-foreground; line-height: 1.5; overflow-wrap: anywhere; }
 .add-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .kind-select { height: 28px; padding-block: 0; @apply text-ui-caption; }
-.empty { padding: 4px 0; }
 .check-card {
   display: grid;
   gap: 8px;
@@ -281,7 +280,6 @@ small { @apply text-ui-caption text-muted-foreground; line-height: 1.5; overflow
 }
 .check-card header { display: flex; align-items: center; gap: 8px; }
 .check-card header strong { flex: 1; min-width: 0; font-weight: 600; }
-.check-id { flex: none; max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .check-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
 .field { display: grid; gap: 4px; min-width: 0; }
 .field.wide { grid-column: 1 / -1; }

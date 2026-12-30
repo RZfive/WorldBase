@@ -138,12 +138,14 @@ async function save () {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .automation { padding: 4px 0 32px; font-size: 13px; }
 section { padding: 20px 0; }
 section + section { border-top: 1px solid var(--app-border); }
-fieldset { min-width: 0; padding: 0; border: none; }
+fieldset { @apply min-w-0 p-0 border-none; }
 .objective { margin-top: 12px; }
-summary { display: flex; gap: 8px; align-items: center; padding: 8px 10px; cursor: pointer; border-radius: var(--ui-radius-control); background: var(--app-panel-subtle); }
+summary { @apply flex items-center cursor-pointer; gap: 8px; padding: 8px 10px; border-radius: var(--ui-radius-control); background: var(--app-panel-subtle); }
 summary span { flex: 1; min-width: 0; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; color: var(--app-text); }
 summary svg { color: var(--app-accent-strong); }
 .objective label { display: grid; gap: 4px; margin-top: 10px; }

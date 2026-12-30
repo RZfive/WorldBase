@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatMessageContent, Conversation, ConversationListEntry, ToolRun } from './chat-history.js'
+import { isCompanionThread } from '../../shared/companion.js'
 
 /** Minimal message shape accepted by Rust's conversation.sync normalization. */
 export interface CatalogSyncMessage {
@@ -177,6 +178,7 @@ export async function syncConversationCatalogEntry (
   client: ConversationCatalogSyncClient,
   fallbackTitle?: string
 ): Promise<void> {
+  if (isCompanionThread(conversation.id)) return
   const payload = buildConversationCatalogSyncPayload(conversation, fallbackTitle)
   if (!payload.id || !payload.id.trim()) throw new Error('conversation id is required')
   await client.syncCatalogConversation(payload)
@@ -204,7 +206,7 @@ export async function syncConversationCatalogToRust (
       return { total: entries.length, synced, skipped, failed, pruned: false }
     }
     const id = typeof entry?.id === 'string' ? entry.id.trim() : ''
-    if (!id) {
+    if (!id || isCompanionThread(id)) {
       skipped++
       continue
     }
@@ -217,7 +219,7 @@ export async function syncConversationCatalogToRust (
       options?.onError?.(id, error)
       continue
     }
-    if (!conversation) {
+    if (!conversation || conversation.id !== id) {
       skipped++
       continue
     }

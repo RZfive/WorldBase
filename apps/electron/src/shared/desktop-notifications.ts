@@ -1,3 +1,5 @@
+import type { ThemePalette } from './theme-palette.js'
+
 /** Only navigation and presentation data cross the boundary to the status panel. */
 export interface DesktopTarget {
   kind: 'conversation' | 'group' | 'bot' | 'report' | 'settings' | 'studio'
@@ -6,6 +8,10 @@ export interface DesktopTarget {
   receiptId?: string
   refresh?: boolean
 }
+
+/** Only the main process can initiate a Bot proposal. Never publish the
+ * objective to the status panel, activity snapshots, or notification history. */
+export type DesktopOpenRequest = DesktopTarget | { kind: 'bot-create'; objective: string }
 
 export interface DesktopActivity {
   target: DesktopTarget
@@ -45,6 +51,7 @@ export interface DesktopSnapshot {
   platform: 'darwin' | 'win32' | 'linux'
   locale: 'zh-CN' | 'en-US'
   theme: 'system' | 'light' | 'dark'
+  themePalette: ThemePalette
   rows: DesktopActivity[]
   badgeCount: number
   attentionCount: number
@@ -62,7 +69,7 @@ interface DesktopControls {
 
 export interface DesktopNotificationsAPI extends DesktopControls {
   publish(rows: DesktopActivity[], visibleId: string | null): void
-  onOpen(callback: (target: DesktopTarget) => void): () => void
+  onOpen(callback: (target: DesktopOpenRequest) => void): () => void
   onHistoryChanged(callback: (id: string) => void): () => void
   show(mode: 'tasks' | 'chat'): void
   test(): void

@@ -171,7 +171,7 @@ function onAvatarClick (event: MouseEvent): void {
   box-shadow: none;
 }
 .identity-card.toggleable:focus-visible {
-  outline: 2px solid var(--app-accent);
+  outline: 2px solid var(--ui-focus);
   outline-offset: 2px;
 }
 .identity-fold {
@@ -311,7 +311,7 @@ button.identity-name {
   background: color-mix(in srgb, #f0b43c 24%, rgba(255, 255, 255, 0.16));
 }
 .identity-badge.admin {
-  background: color-mix(in srgb, #58a6ff 24%, rgba(255, 255, 255, 0.16));
+  background: color-mix(in srgb, var(--ui-accent-ink) 24%, rgba(255, 255, 255, 0.16));
 }
 .identity-presence {
   display: inline-flex;
@@ -383,6 +383,6 @@ button.identity-name {
 .identity-card.list .identity-fold-count { gap:3px; background:transparent; padding:0; min-width:10px; font-size:10px; font-weight:500; }
 .identity-card.list .identity-fold-count :deep(svg) { width:13px; height:13px; flex-shrink:0; }
 .identity-card .identity-edit-hint, .identity-card .identity-edit-hint:hover { width:24px; min-width:24px; height:24px; min-height:24px; padding:0; border:0; background:transparent; box-shadow:none; color:var(--ui-muted); }
-.identity-card .identity-edit-hint:hover { color:var(--ui-primary); }
+.identity-card .identity-edit-hint:hover { color:var(--ui-accent-ink); }
 
 </style>

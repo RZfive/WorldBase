@@ -64,7 +64,7 @@ export function markNotificationTarget (element?: HTMLElement | null): boolean {
     }
     element.focus({ preventScroll: true })
   }
-  const outline = 'inset 0 0 0 2px var(--ui-primary, #5466ef)'
+  const outline = 'inset 0 0 0 2px var(--ui-accent-ink)'
   element.animate?.([{ boxShadow: outline }, { boxShadow: outline, offset: .68 }, { boxShadow: 'none' }], {
     duration: 1500, easing: 'ease-out'
   })
