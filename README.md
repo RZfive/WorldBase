@@ -27,7 +27,7 @@
 
 ![WorldBase 桌面端。左侧提出周末徒步需求，右侧运行生成的旅行清单，已打包 4 件，共 9 件。](docs/assets/readme/zh-workspace.webp)
 
-<sub>桌面端 v2.1.4 · 示例数据 · 在对话旁直接勾选物品，查看打包进度。</sub>
+<sub>桌面端源码版 · 示例数据 · 在对话旁直接勾选物品，查看打包进度。</sub>
 
 </div>
 
@@ -68,7 +68,7 @@
 | :---: | :---: | :---: |
 | [![手机对话核对拍摄预算](docs/assets/readme/zh-mobile-chat.webp)](docs/assets/readme/zh-mobile-chat.webp) | [![导演与制片助手在群里讨论补拍](docs/assets/readme/zh-mobile-room.webp)](docs/assets/readme/zh-mobile-room.webp) | [![查看已授权电脑的任务状态](docs/assets/readme/zh-mobile-tasks.webp)](docs/assets/readme/zh-mobile-tasks.webp) |
 
-<sub>移动端 v2.1.4 源码版 · 示例数据 · 点击截图可放大。GitHub 安装包的界面和协作功能可能随版本有所不同。</sub>
+<sub>移动端源码版 · 示例数据 · 点击截图可放大。GitHub 安装包的界面和协作功能可能随版本有所不同。</sub>
 
 拍摄现场临时要加一笔停车费，预算还够吗？在手机上打开 WorldBase，在「模型供应商」接入自己的模型。新建对话，附上[拍摄预算样表](docs/assets/readme/film-budget.xlsx?raw=true)，试试这个问题。
 
