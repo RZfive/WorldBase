@@ -14,6 +14,8 @@ export interface BrowserAutomationElementBounds {
 }
 
 export interface BrowserAutomationSnapshotElement {
+  /** CSS selector of the containing same-origin iframe in the top document. */
+  frame?: string
   /** Stable snapshot ref (e1, e2, ...) usable as `ref` in page actions. */
   ref?: string
   selector: string
@@ -38,6 +40,7 @@ export interface BrowserAutomationSnapshotFormFieldOption {
 }
 
 export interface BrowserAutomationSnapshotFormField {
+  frame?: string
   ref?: string
   selector: string
   tag: string
@@ -160,6 +163,8 @@ export interface BrowserAutomationInputField extends BrowserAutomationTarget {
 }
 
 export interface BrowserAutomationTarget {
+  /** CSS selector of a same-origin iframe. Coordinates always use the top viewport. */
+  frame?: string
   selector?: string
   /** Stable element ref from read_current_page (e1, e2, ...). */
   ref?: string
@@ -208,9 +213,22 @@ export interface BrowserAutomationEmulateAction {
 
 
 export type BrowserAutomationAction =
-  | ({ type: 'click' } & BrowserAutomationTarget)
+  | ({ type: 'click'; x?: number; y?: number } & BrowserAutomationTarget)
+  | ({
+      type: 'drag'
+      x?: number
+      y?: number
+      toX?: number
+      toY?: number
+      toSelector?: string
+      toRef?: string
+      toRole?: string
+      toName?: string
+      durationMs?: number
+    } & BrowserAutomationTarget)
+  | { type: 'upload'; selector: string; files: string[] }
   | ({ type: 'input'; text: string; append?: boolean } & BrowserAutomationTarget)
-  | { type: 'scroll'; top: number; left?: number }
+  | ({ type: 'scroll'; top: number; left?: number } & BrowserAutomationTarget)
   | { type: 'wait'; timeoutMs: number }
   | ({ type: 'select'; value?: string; label?: string; index?: number } & BrowserAutomationTarget)
   | { type: 'batch_input'; fields: BrowserAutomationInputField[] }
@@ -221,6 +239,7 @@ export type BrowserAutomationAction =
   | ({ type: 'press_key'; key: string; modifiers?: string[] } & BrowserAutomationTarget)
   | {
       type: 'wait_for'
+      frame?: string
       selector?: string
       ref?: string
       text?: string | string[]
@@ -228,7 +247,7 @@ export type BrowserAutomationAction =
       state?: 'load' | 'domcontentloaded'
       timeoutMs?: number
     }
-  | { type: 'find'; selector?: string; role?: string; name?: string; text?: string; limit?: number }
+  | { type: 'find'; frame?: string; selector?: string; role?: string; name?: string; text?: string; limit?: number }
   | { type: 'navigate'; url: string; timeoutMs?: number }
   | { type: 'reload'; ignoreCache?: boolean; timeoutMs?: number }
   | { type: 'back'; timeoutMs?: number }
@@ -275,24 +294,49 @@ export interface BrowserAutomationActionResult {
 
 export type PageAutomationSnapshotMode = 'interactive' | 'article' | 'search_results'
 
-export type PageAutomationRendererRequest =
-  | { type: 'snapshot'; mode?: PageAutomationSnapshotMode; expectedWebContentsId?: number; expectedOrigin?: string }
-  | { type: 'action'; action: BrowserAutomationAction; expectedWebContentsId?: number; expectedOrigin?: string }
-  | { type: 'screenshot'; fullPage?: boolean; maxWidth?: number; format?: 'png' | 'jpeg'; quality?: number; timeoutMs?: number }
-  | { type: 'diagnostics'; clear?: boolean }
-
-export interface PageAutomationActionReply extends BrowserAutomationActionResult {
-  /** Internal binding for subsequent requests within this tool invocation. */
-  pageTarget?: { tabId?: string; webContentsId: number | null; origin?: string }
+export interface BrowserAutomationDownload {
+  id: string
+  filename: string
+  path?: string
+  state: string
+  receivedBytes: number
+  totalBytes: number
+  url?: string
+  updatedAt: number
 }
 
-export type PageAutomationRendererResult =
+export interface BrowserAutomationDownloads {
+  downloads: BrowserAutomationDownload[]
+}
+
+export type PageAutomationRendererRequest =
+  | { type: 'snapshot'; mode?: PageAutomationSnapshotMode; expectedWebContentsId?: number; expectedOrigin?: string }
+  | { type: 'action'; action: BrowserAutomationAction; expectedWebContentsId?: number; expectedOrigin?: string; expectedDocumentVersion?: number }
+  | { type: 'screenshot'; fullPage?: boolean; maxWidth?: number; format?: 'png' | 'jpeg'; quality?: number; timeoutMs?: number }
+  | { type: 'diagnostics'; clear?: boolean }
+  | { type: 'downloads' }
+
+/** A host-issued receipt. The model can select a tab but cannot supply a guest id. */
+export interface PageAutomationTarget {
+  tabId?: string
+  webContentsId: number | null
+  documentVersion?: number
+  origin?: string
+}
+
+export interface PageAutomationActionReply extends BrowserAutomationActionResult {
+  pageTarget?: PageAutomationTarget
+}
+
+export type PageAutomationRendererResult = (
   | BrowserAutomationSnapshot
   | BrowserAutomationArticle
   | BrowserAutomationSearchResults
   | BrowserAutomationScreenshot
   | BrowserAutomationDiagnostics
+  | BrowserAutomationDownloads
   | PageAutomationActionReply
+) & { pageTarget?: PageAutomationTarget }
 
 export interface BrowserPageContextMenuParams {
   x: number
@@ -313,7 +357,7 @@ export interface PageAutomationRequestEnvelope {
   requestId: string
   /** Workspace tab id when the tool targets a specific tab. */
   tabId?: string
-  /** Conversation that owns the run; background targets are rejected in the renderer. */
+  /** Conversation that owns the run and its foreground or background surfaces. */
   conversationId?: string
   request: PageAutomationRendererRequest
 }

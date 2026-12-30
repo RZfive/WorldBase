@@ -217,6 +217,21 @@ Future<void> checkConnectHosts({
         .where((p) => p['kind'] == 'desktop'),
     hasLength(2),
   );
+  final renamed = await phone.call(
+    'renameAccount',
+    personal.input({'previousName': personal.name, 'name': '云端画地图的狐狸'}),
+  );
+  expect(renamed['id'], personal.id);
+  expect(renamed['name'], '云端画地图的狐狸');
+  final desktop = groupMap(await host.command('a', 'directory'));
+  expect(desktop['account'], renamed);
+  expect(desktop['device']['name'], a['device']['name']);
+  await host.command('b', 'renameAccount', {
+    'previousName': renamed['name'],
+    'name': personal.name,
+  });
+  expect((await phone.directory(personal))['account'], a['account']);
+  expect((await phone.directory(work))['account'], c['account']);
   final first = await phone.call('preferences', personal.input());
   expect(first['revision'], 0);
   final draft = {'revision': 0, 'theme': 'dark', 'chatFontSize': 18};

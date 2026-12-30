@@ -1,5 +1,6 @@
 import type { BrowserWindow } from 'electron'
 import type { ToolDefinition } from '../../../ai-harness/contracts.js'
+import { resetImplicitPageTarget } from './tool-active-page.js'
 import { isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 
 interface ToolServices {
@@ -58,6 +59,7 @@ export function toolOpenProjectApp (services: ToolServices): Tool {
         ...(services.conversationId ? { conversationId: services.conversationId } : {})
       })
 
+      resetImplicitPageTarget(services)
       return {
         success: true,
         project_id,

@@ -197,6 +197,22 @@ impl Provider for Assignments {
                     json!({"items": [{"id": 3, "title": "叶子完成", "status": "completed"}]}),
                 )],
             ),
+            "page" if first => (
+                "",
+                vec![(
+                    "page-task".into(),
+                    "spawn_subagents".into(),
+                    json!({"tasks":[{"description":"read title", "prompt":"child page"}]}),
+                )],
+            ),
+            "child page" if first => (
+                "",
+                vec![(
+                    "page-call".into(),
+                    "interact_current_page".into(),
+                    json!({"action":"batch","actions":[{"type":" evaluate ","script":"document.title"}]}),
+                )],
+            ),
             "ask" if first => (
                 "",
                 vec![(
@@ -686,9 +702,12 @@ async fn run_delegation(
             }
             EventKind::PermissionRequest { .. } => panic!("child opened a user permission request"),
             EventKind::HostRequest { request_kind, .. }
-                if matches!(request_kind.as_str(), "ask_user" | "sudo_password") =>
+                if matches!(
+                    request_kind.as_str(),
+                    "ask_user" | "sudo_password" | "page_automation"
+                ) =>
             {
-                panic!("child asked user directly: {request_kind}")
+                panic!("child issued a parent-only host request: {request_kind}")
             }
             EventKind::Error { message } => panic!("{message}"),
             EventKind::Done { .. } if frame.stream_id == root => break,
@@ -764,6 +783,13 @@ async fn unapproved_work_returns_to_parent_without_a_user_prompt_or_permissions_
         run_delegation("write", "auto", "write notes.md", None, false).await;
     assert!(written);
     assert_eq!(reviews, 0);
+}
+
+#[tokio::test]
+async fn child_page_evaluation_returns_to_parent_without_host_dispatch_in_auto() {
+    let (states, _, reviews) = run_delegation("page", "auto", "read title", None, false).await;
+    assert_eq!(reviews, 0);
+    assert_eq!(states.last(), Some(&SubagentStatus::Handoff));
 }
 
 #[tokio::test]

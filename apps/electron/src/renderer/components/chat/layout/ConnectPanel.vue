@@ -12,18 +12,26 @@ import ConnectGroups from './ConnectGroups.vue'
 import ConnectVault from './ConnectVault.vue'
 import ConnectPreferences from './ConnectPreferences.vue'
 import ConnectModels from './ConnectModels.vue'
-import { ChevronDown, Copy, KeyRound, Laptop, LogOut, MessageSquare, MonitorSmartphone, RefreshCw, Settings2, SlidersHorizontal, Smartphone, Users } from '@lucide/vue'
+import { ChevronDown, Copy, KeyRound, Laptop, LogOut, MessageSquare, MonitorSmartphone, Pencil, RefreshCw, Settings2, SlidersHorizontal, Smartphone, Users } from '@lucide/vue'
 import { useConnectAccount } from '../../../utils/connect-account'
-import { showAccountModels, type Directory, type Device, type Link, type LinkRequest, type Project, type Purpose, type WebControl } from '../../../../shared/connect'
+import { isAccountName, showAccountModels, type Directory, type Device, type Link, type LinkRequest, type Project, type Purpose, type WebControl } from '../../../../shared/connect'
 
 const api = window.electronAPI!
 const { t } = useI18n()
 const props = defineProps<{ standalone?: boolean, entry?: GroupEntry }>()
 const body = ref<HTMLElement>()
-const { binding, ready, failed, load: loadAccount } = useConnectAccount()
+const { binding, ready, failed, load: loadAccount, updateAccount } = useConnectAccount()
 const { directory, refresh: readDirectory, problem: loadError } = useSidebarAccountGroups()
 const projects = shallowRef<Project[]>([])
 const busy = ref(false)
+const nameInput = ref<HTMLInputElement>()
+const nameEdit = ref<{ name: string, previousName: string, failed?: boolean }>()
+const nameError = computed(() => {
+  const edit = nameEdit.value
+  if (!edit) return ''
+  if (edit.previousName !== binding.value?.account.name) return t('connect.accountNameChanged')
+  return isAccountName(edit.name.trim()) ? '' : t('connect.accountNameInvalid')
+})
 const showDetails = ref(false)
 const sharingOpen = ref(false)
 function onSharingToggle (event: Event) {
@@ -88,6 +96,7 @@ async function refresh (manual = false, reuse = false) {
 }
 watch(() => binding.value?.spaceId, (id, previous) => {
   revision++
+  nameEdit.value = undefined
   link.value = undefined
   showDetails.value = sharingOpen.value = false
   code.value = project.value = audience.value = ''
@@ -114,6 +123,36 @@ async function load () {
   const previous = binding.value?.spaceId
   await loadAccount()
   if (mounted && previous && previous === binding.value?.spaceId) await refresh(true)
+}
+async function editName () {
+  if (!binding.value || busy.value) return
+  const { name } = binding.value.account
+  nameEdit.value = { name, previousName: name }
+  await nextTick()
+  nameInput.value?.select()
+}
+function saveName () {
+  const current = binding.value
+  const edit = nameEdit.value
+  if (!current || !edit || nameError.value || edit.name.trim() === edit.previousName) return
+  void run(async () => {
+    const { spaceId } = current
+    const name = edit.name.trim()
+    edit.failed = false
+    try {
+      const account = await api.connect({ op: 'renameAccount', spaceId, name, previousName: edit.previousName })
+      if (account.id !== current.account.id || account.name !== name) throw new Error()
+      updateAccount(spaceId, account)
+      if (nameEdit.value === edit) {
+        nameEdit.value = undefined
+        notice.value = t('connect.accountNameSaved')
+      }
+    } catch {
+      edit.failed = true
+    }
+    // Refresh the group roster and check for a concurrent edit before retrying.
+    if (binding.value?.spaceId === spaceId) await readDirectory(true)
+  })
 }
 function newCode (purpose: Extract<Purpose, 'host'>) {
   void run(async () => {
@@ -228,7 +267,12 @@ onBeforeUnmount(() => { mounted = false; revision++; clearInterval(tick); remove
         <div class="line identity-header">
           <span class="profile-avatar" aria-hidden="true">{{ Array.from(binding.account.name.trim())[0]?.toLocaleUpperCase() }}</span>
           <div class="grow">
-            <h3>{{ binding.account.name }}</h3>
+            <div class="line">
+              <h3>{{ binding.account.name }}</h3>
+              <UiButton v-if="!nameEdit" size="icon-xs" variant="ghost" :disabled="busy" :aria-label="t('connect.editAccountName')" :title="t('connect.editAccountName')" @click="editName">
+                <Pencil aria-hidden="true" />
+              </UiButton>
+            </div>
             <div class="line device-state"><span class="status" :class="{ live: directory?.connected }" />
               {{ displayName(binding.device) }}
               · {{ t(directory ? directory.connected ? 'connect.online' : 'connect.offline' : 'connect.signedIn') }}
@@ -239,6 +283,19 @@ onBeforeUnmount(() => { mounted = false; revision++; clearInterval(tick); remove
             <UiButton size="sm" variant="ghost" class="details-toggle" :aria-expanded="showDetails" @click="showDetails = !showDetails">{{ t('connect.accountDetails') }}<ChevronDown aria-hidden="true" /></UiButton>
           </div>
         </div>
+        <form v-if="nameEdit" class="line row" @submit.prevent="saveName" @keydown.esc.stop="!busy && !$event.isComposing && (nameEdit = undefined)">
+          <label class="line grow">
+            {{ t('connect.accountName') }}
+            <UiInput as-child class="grow">
+              <input ref="nameInput" v-model="nameEdit.name" autocomplete="nickname" maxlength="60" required :disabled="busy" :aria-invalid="!!nameError" @input="nameEdit.failed = false" />
+            </UiInput>
+          </label>
+          <div class="line self-end pb-0.5">
+            <UiButton type="button" size="sm" variant="ghost" :disabled="busy" @click="nameEdit = undefined">{{ t('common.cancel') }}</UiButton>
+            <UiButton type="submit" size="sm" :disabled="busy || !!nameError || nameEdit.name.trim() === nameEdit.previousName">{{ t('common.save') }}</UiButton>
+          </div>
+          <p v-if="nameError || nameEdit.failed" class="warn w-full" role="alert">{{ nameError || t('connect.accountNameFailed') }}</p>
+        </form>
         <div v-if="showDetails" class="stack row account-details">
           <div class="line detail-pair">
             <p>{{ t('connect.accountId') }}</p>

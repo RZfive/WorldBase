@@ -1,5 +1,11 @@
 export default {
   userSettings: '用户设置',
+  accountName: '用户名',
+  editAccountName: '修改用户名',
+  accountNameInvalid: '请输入 1–60 个字符，不能包含控制字符或隐藏格式符。',
+  accountNameChanged: '用户名已在其他设备上更改，请取消后重新编辑。',
+  accountNameFailed: '未能保存用户名，请刷新后重试。',
+  accountNameSaved: '用户名已更新。',
   accountDetails: '账号详情',
   accountId: '账号 ID',
   otherAccounts: '跨账号共享',

@@ -33,12 +33,12 @@ function check (ok, description) {
 const bridge = createServer(async (req, res) => {
   try {
     const route = req.url
-    if (!worker || !/^\/(v1\/bindings\/(challenge|confirm)|oauth\/(authorize|callback)(\?|$))/.test(route)) {
+    if (!worker || !/^\/(v1\/(bindings\/(challenge|confirm)|me|account-name)|oauth\/(authorize|callback))(\?|$)/.test(route)) {
       res.writeHead(404).end()
       return
     }
     const headers = {}
-    for (const key of ['content-type', 'cookie', 'origin']) {
+    for (const key of ['content-type', 'cookie', 'origin', 'authorization']) {
       if (req.headers[key]) headers[key] = req.headers[key]
     }
     const chunks = []
@@ -190,6 +190,15 @@ async function verify (resume) {
   const binding = status.accounts[0]
   check(!status.pending && status.accounts.length === 1 && binding.device.name === name &&
     binding.device.id && binding.account.id, 'persisted signed-in identity')
+  if (!resume) {
+    check(binding.account.name !== name, 'new account gets its own name')
+    const rename = await run(home, 'connect', 'rename', '  云端烤面包的海獭  ', '--json').done
+    check(rename.code === 0 && JSON.parse(rename.stdout).name === '云端烤面包的海獭', 'rename account')
+    const updated = (await whoami(home)).accounts[0]
+    check(updated.account.id === binding.account.id && updated.account.name === '云端烤面包的海獭' &&
+      updated.device.id === binding.device.id && updated.device.name === name, 'renamed offline account')
+    return updated
+  }
   return binding
 }
 
@@ -206,9 +215,10 @@ try {
   await startFixture()
   const first = await verify(false)
   const second = await verify(true)
-  check(first.account.id === second.account.id && first.device.id !== second.device.id,
+  check(first.account.id === second.account.id && first.account.name === second.account.name &&
+    first.device.id !== second.device.id,
     'same account on two distinct CLI devices')
-  console.log('WorldBase headless login, automatic completion, --no-wait resume and whoami passed')
+  console.log('WorldBase headless login, automatic completion, --no-wait resume, rename and whoami passed')
 } catch {
   console.error('Headless CLI smoke failed at ' + stage)
   process.exitCode = 1

@@ -21,6 +21,17 @@ fn only_appearance_preferences_may_leave_the_device() {
     }
 }
 
+#[test]
+fn display_names_follow_the_web_and_mobile_limits() {
+    let parse = |s: &str| account_name(&json!({"name":s}), "name").map(str::to_owned);
+    assert_eq!(parse("  银河边的企鹅  ").unwrap(), "银河边的企鹅");
+    assert!(parse(&"🐈".repeat(30)).is_ok());
+    assert!(parse(&"🐈".repeat(31)).is_err());
+    for name in ["", "  ", "A\nB", "A\u{202e}B"] {
+        assert!(parse(name).is_err());
+    }
+}
+
 #[derive(Default)]
 struct Tasks(AtomicUsize);
 #[async_trait::async_trait]
@@ -147,6 +158,70 @@ async fn local_client_is_opt_in_and_has_no_arbitrary_endpoint_or_host_operations
             .await
             .is_err());
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires local worldbase-admin/scripts/connect-fixture.mjs 18791"]
+async fn rename_account_survives_restart_and_remote_edits() {
+    let tmp = Temp::root();
+    let open = || Connect::at(&tmp.0.join("mac"), Arc::new(crate::NoHost), true, &origin());
+    let mac = open();
+    let mobile = Connect::at(
+        &tmp.0.join("phone"),
+        Arc::new(crate::NoHost),
+        false,
+        &origin(),
+    );
+    let owner = setup(&mac, "Original", "apac").await;
+    let phone = pair(&mac, &owner, &mobile, "apac").await;
+    let first = call(
+        &mac,
+        &owner,
+        json!({"op":"renameAccount","previousName":"Original","name":"  云端水豚  "}),
+    )
+    .await;
+    assert_eq!(first["name"], "云端水豚");
+    assert_eq!(first["id"], owner["account"]["id"]);
+    assert_eq!(
+        mac.saved_accounts().unwrap()["accounts"][0]["account"]["name"],
+        first["name"]
+    );
+    let mut expected = owner.clone();
+    expected["account"] = first.clone();
+    assert_eq!(
+        mac.call(json!({"op":"accounts"})).await.unwrap()["accounts"][0],
+        expected
+    );
+    mac.shutdown().await;
+    let restored = open();
+    assert_eq!(
+        restored.call(json!({"op":"accounts"})).await.unwrap()["accounts"][0],
+        expected
+    );
+    assert_eq!(
+        call(&mobile, &phone, json!({"op":"directory"})).await["account"],
+        first
+    );
+    assert!(mobile
+        .call(json!({"op":"renameAccount","spaceId":phone["spaceId"],
+        "previousName":"Original","name":"Stale"}))
+        .await
+        .is_err());
+    let second = call(
+        &mobile,
+        &phone,
+        json!({"op":"renameAccount","previousName":first["name"],"name":"Mochi Cat"}),
+    )
+    .await;
+    assert_eq!(
+        call(&restored, &owner, json!({"op":"directory"})).await["account"],
+        second
+    );
+    let saved = &restored.saved_accounts().unwrap()["accounts"][0];
+    assert_eq!(saved["account"]["name"], "Mochi Cat");
+    assert_eq!(saved["device"]["name"], "Original");
+    restored.shutdown().await;
+    mobile.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -36,6 +36,13 @@ export const useConnectAccount = createSharedComposable(() => {
     void submit('finish').catch(() => { if (delay >= 12000) failed.value = true })
   }
 
+  function updateAccount (spaceId: string, account: Binding['account']) {
+    const current = binding.value
+    if (current?.spaceId === spaceId && current.account.id === account.id && current.account.name !== account.name) {
+      binding.value = { ...current, account }
+    }
+  }
+
   async function load () {
     if (busy.value) return
     if (!api?.connect) { failed.value = true; return }
@@ -87,5 +94,5 @@ export const useConnectAccount = createSharedComposable(() => {
   useEventListener(window, 'focus', check)
   onScopeDispose(() => { live = false; clearTimeout(retry) })
   void load()
-  return { binding, pending, browserLogin, ready, busy, failed, load, submit, openBrowser }
+  return { binding, pending, browserLogin, ready, busy, failed, load, submit, openBrowser, updateAccount }
 })

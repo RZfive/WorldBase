@@ -2,6 +2,8 @@
 import { providePageInteraction } from '../../ui/page-interaction'
 import UiButtonGroup from '../../ui/button-group/ButtonGroup.vue'
 import UiButton from '../../ui/button/Button.vue'
+import UiIcon from '../../ui/icon/UiIcon.vue'
+import { useBrowserPages } from '../../workspace/bot-pages'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConversationSidebar from '../layout/ConversationSidebar.vue'
@@ -407,14 +409,49 @@ const onlineGroupUserIds = computed<string[]>(() => {
 const goalMode = computed(() => longTermGoalWorkspaceActive.value || Boolean(currentLongTermGoal.value))
 const conversationReady = computed(() => conversationDetailState.value !== 'loading' && conversationDetailState.value !== 'error')
 const workspaceAvailable = computed(() => !goalMode.value && conversationReady.value && !isOnlineGroupConversation.value)
+const botOwner = computed(() => currentLongTermGoal.value ? botWorkspaceId(currentLongTermGoal.value.id) : '')
+const browserOwner = computed(() => goalMode.value ? botOwner.value : currentConversationId.value || '')
+const {
+  pages: browserPages, manual: browserManual, blocked: browserBlocked, openPages: showBrowserPages,
+  viewedPage, status: browserStatus, dialogBlocked, toggleControl, hidePages, selectPage, closePage
+} = useBrowserPages(() => browserOwner.value)
 const workspaceVisible = computed(() => workspaceAvailable.value && workspaceStore.visible.value)
+const panelVisible = computed(() => workspaceVisible.value || Boolean(viewedPage.value))
+// Add the live page tabs only after the user opens them. Keep them selectable
+// beside ordinary tabs until the workspace closes. Never persist guest tabs.
+const revealedOwner = ref('')
+watch([viewedPage, panelVisible, browserOwner], ([page, visible, owner]) => {
+  if (page) revealedOwner.value = owner
+  else if (!visible || revealedOwner.value !== owner) revealedOwner.value = ''
+})
+const panelTabs = computed<WorkspaceTabInstance[]>(() => {
+  const tabs = workspaceAvailable.value ? workspaceStore.tabs.value : []
+  if (!viewedPage.value && (!revealedOwner.value || revealedOwner.value !== browserOwner.value)) return tabs
+  return [...tabs, ...browserPages.value.map(page => ({
+    id: page.id, kind: page.kind, title: page.title || page.url, state: { url: page.url, browserBlocked: page.blocked }
+  }))]
+})
+function closePanel () {
+  hidePages()
+  if (workspaceVisible.value) void closeWorkspace()
+}
+function selectPanelTab (id: string) {
+  if (browserPages.value.some(page => page.id === id)) return selectPage(id)
+  hidePages()
+  if (workspaceAvailable.value) workspaceStore.visible.value = true
+  handleWorkspaceTabActivate(id)
+}
+function closePanelTab (id: string) {
+  if (browserPages.value.some(page => page.id === id)) return closePage(id)
+  closeWorkspaceTab(id)
+}
 const workspaceAppPicker = ref<{
   surface: 'workspace' | 'files' | 'coding'
   context?: LightAppFileContext
   initialFilter?: 'light'
 } | null>(null)
 const groupMembersPanelVisible = computed(() => (
-  !goalMode.value && isGroupConversation.value && Boolean(currentGroupDefinition.value) && !workspaceVisible.value
+  !goalMode.value && isGroupConversation.value && Boolean(currentGroupDefinition.value) && !panelVisible.value
 ))
 // Whether the member list is folded is a remembered preference, not a
 // per-conversation one: the title row's toggle flips it for every group.
@@ -446,8 +483,8 @@ const groupMemberCount = computed(() => {
 })
 
 function toggleGroupMembers (): void {
-  if (workspaceVisible.value) {
-    void closeWorkspace()
+  if (panelVisible.value) {
+    closePanel()
     groupMembersCollapsed.value = false
   } else {
     groupMembersCollapsed.value = !membersFolded.value
@@ -747,7 +784,6 @@ async function deleteCurrentOnlineGroup (): Promise<void> {
   if (currentConversationId.value === conversationId && activeOnlineGroupId.value === groupId) newConversation()
 }
 
-const botOwner = computed(() => currentLongTermGoal.value ? botWorkspaceId(currentLongTermGoal.value.id) : '')
 const botTeamRun = computed(() => botOwner.value && teamArchive.conversation.value === botOwner.value
   ? teamArchive.runs.value.find(r => r.mode === 'team' && r.status === 'live') ?? teamArchive.runs.value.find(r => r.mode === 'team')
   : undefined)
@@ -957,8 +993,9 @@ const CONVERSATION_SIDEBAR_COLLAPSE_STORAGE_KEY = 'chat-conversation-sidebar-col
 const chatPanelRef = ref<HTMLElement | null>(null)
 const chatPanelWidth = ref(0)
 const shellWidth = ref(0)
+const layoutWidth = ref(0)
 const workspaceDefinition = computed(() => {
-  const kind = getActiveWorkspaceTab()?.kind
+  const kind = viewedPage.value?.kind || getActiveWorkspaceTab()?.kind
   return kind ? getWorkspaceTabDefinition(kind) : null
 })
 const splitAdjusted = ref(false)
@@ -983,16 +1020,19 @@ watch(chatPanelRef, (element) => {
     chatPanelWidth.value = element.clientWidth
     // The dock sits outside the sidebar and chat grid. Its width can change
     // with the shell, so measure it separately from the animated sidebar.
-    if (layout?.clientWidth) shellWidth.value = Math.max(0, window.innerWidth - layout.clientWidth)
+    if (layout?.clientWidth) {
+      layoutWidth.value = layout.clientWidth
+      shellWidth.value = Math.max(0, window.innerWidth - layout.clientWidth)
+    }
   }
   measure()
   chatPanelObserver = new ResizeObserver(measure)
   chatPanelObserver.observe(element)
   if (layout) chatPanelObserver.observe(layout)
 }, { flush: 'post' })
-const messageWorkspaceWidth = ref(workspaceVisible.value ? workspaceLayout.value.width : 0)
+const messageWorkspaceWidth = ref(panelVisible.value ? workspaceLayout.value.width : 0)
 let messageWidthRestoreTimer: ReturnType<typeof setTimeout> | null = null
-watch([workspaceVisible, () => workspaceLayout.value.width, navigationVersion], ([visible, width]) => {
+watch([panelVisible, () => workspaceLayout.value.width, navigationVersion], ([visible, width]) => {
   if (messageWidthRestoreTimer) clearTimeout(messageWidthRestoreTimer)
   messageWidthRestoreTimer = null
   if (visible) messageWorkspaceWidth.value = width
@@ -1034,7 +1074,17 @@ function loadConversationSidebarCollapsed (): boolean {
   }
 }
 
-const conversationSidebarCollapsed = ref(loadConversationSidebarCollapsed())
+const sidebarPreference = ref(loadConversationSidebarCollapsed())
+// Opening a live page must not resize the window or persist a sidebar change.
+const foldForBrowser = computed(() => viewedPage.value && !workspaceVisible.value && layoutWidth.value > 0 &&
+  layoutWidth.value < CONVERSATION_SIDEBAR_WIDTH + MIN_CHAT_MAIN_WIDTH + MIN_WORKSPACE_WIDTH)
+const conversationSidebarCollapsed = computed({
+  get: () => sidebarPreference.value || Boolean(foldForBrowser.value),
+  set: (collapsed: boolean) => {
+    if (!collapsed && foldForBrowser.value) hidePages()
+    sidebarPreference.value = collapsed
+  }
+})
 const conversationSidebarWidth = computed(() => conversationSidebarCollapsed.value
   ? CONVERSATION_SIDEBAR_COLLAPSED_WIDTH
   : CONVERSATION_SIDEBAR_WIDTH
@@ -1930,6 +1980,10 @@ async function closeWorkspace (): Promise<void> {
 async function toggleWorkspace (): Promise<void> {
   if (isOpeningWorkspace.value || isClosingWorkspace.value) return
 
+  if (viewedPage.value) {
+    closePanel()
+    return
+  }
   if (workspaceVisible.value) {
     await closeWorkspace()
     return
@@ -1946,6 +2000,7 @@ function getFileNameFromPath (filePath: string): string {
 /** Only the first tab sets the default. Additional tabs share the user's split. */
 async function revealWorkspaceTab (result: ReturnType<typeof ensureWorkspaceTab>): Promise<void> {
   if (!result) return
+  hidePages()
   if (result.created && workspaceStore.tabs.value.length === 1 && !workspaceVisible.value) {
     const definition = getWorkspaceTabDefinition(result.tab.kind)
     const defaultWidth = definition?.defaultWidth
@@ -2466,7 +2521,7 @@ function handleWorkspaceTabActivate (tabId: string): void {
 // surface is forwarded to the app shell, which prefers embedded app pages
 // over it. Project tabs share the same webview automation surface.
 const workspaceBrowserSurface = computed(() => {
-  if (!workspaceVisible.value) return null
+  if (viewedPage.value || !workspaceVisible.value) return null
   const tab = getActiveWorkspaceTab()
   if (!tab || (tab.kind !== 'browser' && tab.kind !== 'project')) return null
   return workspaceBrowserSurfaces.get(tab.id) || null
@@ -2872,7 +2927,7 @@ watch(workspaceVisible, visible => {
 }, { immediate: true })
 
 watch(
-  conversationSidebarCollapsed,
+  sidebarPreference,
   (collapsed) => {
     if (typeof window === 'undefined') return
     try {
@@ -3025,7 +3080,7 @@ watch(
 
     <div
       ref="chatPanelRef"
-      :class="['chat-panel', { 'chat-panel-with-workspace': workspaceVisible || (isClosingWorkspace && !groupMembersPanelVisible) }]"
+      :class="['chat-panel', { 'chat-panel-with-workspace': panelVisible || (isClosingWorkspace && !groupMembersPanelVisible) }]"
       :style="{
         '--chat-main-protected-min-width': `${MIN_CHAT_MAIN_WIDTH}px`,
         '--chat-message-gutter': messageWorkspaceWidth ? `clamp(12px, ${finalMessageViewportWidth * 0.04}px, 64px)` : undefined,
@@ -3042,7 +3097,7 @@ watch(
         v-if="!goalMode"
         class="chat-panel-title"
         :inert="!conversationReady"
-        :workspace-visible="workspaceVisible"
+        :workspace-visible="panelVisible"
         @toggle-workspace="toggleWorkspace"
         :context-label="currentContextLabel"
         :show-context-label="!inCompanion && showCurrentContextLabel"
@@ -3068,6 +3123,13 @@ watch(
         @toggle-group-members="toggleGroupMembers"
       >
         <template #team>
+          <UiButton v-if="browserPages.length" type="button" size="sm" variant="ghost" class="chat-browser-pages"
+            data-testid="chat-pages-open" :aria-pressed="!!viewedPage" :class="{ 'has-control': browserManual || browserBlocked }"
+            :title="t('chatUi.botPages.open')" @click="showBrowserPages">
+            <UiIcon name="globe" />
+            <span>{{ t(browserManual ? 'chatUi.botPages.manual' : browserBlocked ? 'chatUi.botPages.needsUser' : 'chatUi.botPages.open') }}</span>
+            <span v-if="browserPages.length > 1" class="tab-count">{{ browserPages.length }}</span>
+          </UiButton>
           <CompanionActivity v-if="inCompanion" v-model:open="activityOpen" :key="currentConversationId || ''"
             :companion-id="currentConversationId || ''"
             :work="work" :pending="pendingWork" :opening="openingSource" :brief-model="briefModel"
@@ -3419,14 +3481,17 @@ watch(
         :project-labels="workspaceProjectLabels"
         :code-project-name="codeProjectName"
         :editable-folders="!isGroupConversation"
-        :visible="workspaceVisible"
-        :tabs="workspaceStore.tabs.value"
-        :active-tab-id="workspaceStore.activeTabId.value"
+        :visible="panelVisible"
+        :tabs="panelTabs"
+        :active-tab-id="viewedPage?.id || workspaceStore.activeTabId.value"
+        :hosted-page="viewedPage ? { manual: browserManual, blocked: dialogBlocked, status: browserStatus } : undefined"
+        :addable-kinds="workspaceAvailable ? undefined : []"
         :workspace-width="preferredWorkspaceWidth"
-        :conversation-id="currentConversationId"
-        @close="closeWorkspace"
-        @close-tab="closeWorkspaceTab"
-        @activate-tab="handleWorkspaceTabActivate"
+        :conversation-id="browserOwner"
+        @toggle-control="toggleControl"
+        @close="closePanel"
+        @close-tab="closePanelTab"
+        @activate-tab="selectPanelTab"
         @add-tab="handleWorkspaceAddTab"
         @update-width="handleWorkspaceWidthUpdate"
         @insert-selection-tag="tag => { insertDocumentTag(tag); nextTick(focusComposer) }"
@@ -3932,6 +3997,14 @@ watch(
   pointer-events: auto;
 }
 
+.chat-browser-pages {
+  -webkit-app-region: no-drag;
+  flex: none;
+  gap: 5px;
+  color: var(--ui-ink);
+}
+.chat-browser-pages.has-control { color: var(--app-accent-strong); background: var(--app-accent-soft); }
+.chat-browser-pages .tab-count { font-variant-numeric: tabular-nums; opacity: .7; }
 .computer-use-background {
   @apply flex items-center gap-1 text-ui-caption;
   align-self: center;

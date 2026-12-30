@@ -2,6 +2,7 @@
 import { assertPageAction, assertPageTarget, pageReadExpression, requirePageTarget } from '../../../shared/page-automation-security.js'
 import { ArrowRight, Check, ChevronDown, ChevronUp, CircleAlert, Copy, Globe, Minus, Plus, Search, X } from '@lucide/vue'
 import { browserAddress, browserLoadErrorCode, createBrowserFinder, nextZoomPercent, type BrowserFindGuest } from './browser-controls'
+import { dispatchGuestPointer, interruptibleDelay, type AutomationPointer, type GuestPoint } from './browser-pointer'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiIconText from '../ui/icon/UiIconText.vue'
 import UiFloatingSurface from '../ui/popover/FloatingSurface.vue'
@@ -108,11 +109,13 @@ const props = withDefaults(defineProps<{
   backgroundHost?: boolean;
   chatContextActions?: boolean;
   interactive?: boolean;
+  manualControl?: boolean;
 }>(), {
   allowPopups: true,
   backgroundHost: false,
   chatContextActions: true,
   interactive: true,
+  manualControl: undefined,
 });
 
 const emit = defineEmits<{
@@ -121,14 +124,44 @@ const emit = defineEmits<{
   (e: "contextMenu", payload: BrowserContextMenuPayload): void;
   (e: "contextAdd", payload: BrowserContextAddPayload): void;
   (e: "aiOperateRequest"): void;
+  (e: "automation-pointer", payload: AutomationPointer): void;
   (e: "close"): void;
 }>();
 
 const { t } = useI18n();
 const pageInteractive = usePageInteraction();
 const tabActive = ref(true);
-const canInteract = computed(() => props.interactive && pageInteractive.value && tabActive.value);
+// A shared guest is view-only until the user takes control. Regular browser
+// tabs omit manualControl and keep their normal input behaviour.
+const watchOnly = computed(() => props.backgroundHost ? props.manualControl !== true : props.manualControl === false);
+const canInteract = computed(() => !watchOnly.value && props.interactive && pageInteractive.value && tabActive.value);
 const webviewRef = ref<WebviewLikeElement | null>(null);
+const automationPointer = ref<(AutomationPointer & { serial: number; flipX: boolean; flipY: boolean }) | null>(null);
+let pointerSerial = 0;
+let pointerTimer: ReturnType<typeof setTimeout> | undefined;
+
+function showAutomationPointer(point: GuestPoint, phase: AutomationPointer["phase"]) {
+  const view = webviewRef.value;
+  if (!view || props.manualControl === true || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+  const pointer = { x: point.x, y: point.y, width: view.clientWidth, height: view.clientHeight, phase };
+  emit("automation-pointer", pointer);
+  if (!props.interactive || !tabActive.value) return;
+  const stage = view.parentElement;
+  const x = point.x + view.offsetLeft;
+  const y = point.y + view.offsetTop;
+  automationPointer.value = {
+    ...pointer, x, y, serial: ++pointerSerial,
+    flipX: point.x + 48 > pointer.width || Boolean(stage && x + 48 > stage.scrollLeft + stage.clientWidth),
+    flipY: point.y + 40 > pointer.height || Boolean(stage && y + 40 > stage.scrollTop + stage.clientHeight),
+  };
+  clearTimeout(pointerTimer);
+  pointerTimer = setTimeout(() => { automationPointer.value = null; }, 1400);
+}
+
+watch([() => props.manualControl, () => props.interactive, tabActive], () => {
+  automationPointer.value = null;
+  clearTimeout(pointerTimer);
+});
 const addressInputRef = ref<HTMLInputElement | null>(null);
 const currentUrl = ref(props.url);
 const currentTitle = ref(props.title);
@@ -153,6 +186,9 @@ const notice = ref("");
 const pendingAddress = ref("");
 let noticeTimeout: ReturnType<typeof setTimeout> | undefined;
 let navigationSerial = 0;
+// Unlike navigationSerial, this changes only on a committed top-level document.
+// Even a reload of the exact same URL invalidates the previous element refs.
+let documentVersion = 0;
 
 function flash(message: string) {
   clearTimeout(noticeTimeout);
@@ -194,6 +230,7 @@ function syncZoom() {
 }
 
 function changeZoom(direction: -1 | 0 | 1) {
+  if (!canInteract.value) return;
   const webview = webviewRef.value;
   try {
     if (!webview?.setZoomFactor) throw new Error("Zoom unavailable");
@@ -237,7 +274,7 @@ function findOnEnter(event: KeyboardEvent) {
 }
 
 function showLoadFailure(url: string, reason: unknown, crashed = false) {
-  if (props.hideBar) return;
+  if (props.hideBar && !props.backgroundHost) return;
   navigationSerial++;
   loadingPage.value = false;
   pendingAddress.value = "";
@@ -248,6 +285,7 @@ function showLoadFailure(url: string, reason: unknown, crashed = false) {
 }
 
 function stopLoading() {
+  if (!canInteract.value) return;
   const webview = webviewRef.value;
   if (!webview) return;
   try {
@@ -275,6 +313,7 @@ async function copyUrl() {
 }
 
 function navigateHistory(direction: "back" | "forward") {
+  if (!canInteract.value) return;
   const webview = webviewRef.value;
   if (!webview || !canWebviewGo(webview, direction)) return;
   try {
@@ -370,6 +409,7 @@ function loadUrlInWebview(nextUrl: string) {
 }
 
 function submitAddress() {
+  if (!canInteract.value) return;
   const nextUrl = browserAddress(addressInput.value);
   invalidAddress.value = !nextUrl;
   if (!nextUrl) {
@@ -557,7 +597,8 @@ function pageExecutionRawMessage(error: unknown): string {
   return String(error ?? "");
 }
 
-async function executeInPage<T>(runner: string, payload?: unknown): Promise<T> {
+async function executeInPage<T>(runner: string, payload?: unknown, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
   const webview = webviewRef.value;
   if (!webview || typeof webview.executeJavaScript !== "function") {
     throw new Error("Browser automation is unavailable for this page surface.");
@@ -568,20 +609,51 @@ async function executeInPage<T>(runner: string, payload?: unknown): Promise<T> {
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
 
+  // The guest is another JS realm. Explicitly interrupt its pending waits so
+  // that a deferred field cannot be filled after takeover or queue expiry.
+  const cancellationEvent = signal ? "worldbase-cancel-" + crypto.randomUUID() : "";
+  const cancel = () => {
+    try {
+      void webview.executeJavaScript?.(
+        `window.dispatchEvent(new Event(${JSON.stringify(cancellationEvent)}))`, false,
+      ).catch(() => {});
+    } catch { /* The page was closed or replaced. */ }
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
   try {
-    return await webview.executeJavaScript<T>(
+    const result = await webview.executeJavaScript<T>(
       `(async () => {
         if (location.origin !== ${JSON.stringify(guest.origin)}) throw new Error('Guest origin changed.');
         const payload = JSON.parse(${JSON.stringify(serializedPayload)});
-        ${runner}
+        const cancellationEvent = ${JSON.stringify(cancellationEvent)};
+        let cancelled = false;
+        let interrupt;
+        const stop = () => { cancelled = true; interrupt?.(); };
+        const checkActive = () => { if (cancelled) throw new Error('Page action cancelled.'); };
+        const pause = (ms) => new Promise(resolve => {
+          checkActive();
+          const timer = setTimeout(resolve, ms);
+          interrupt = () => { clearTimeout(timer); resolve(); };
+        }).then(() => { interrupt = undefined; checkActive(); });
+        if (cancellationEvent) window.addEventListener?.(cancellationEvent, stop, { once: true });
+        try {
+          return await (async () => { ${runner} })();
+        } finally {
+          if (cancellationEvent) window.removeEventListener?.(cancellationEvent, stop);
+        }
       })()`,
       false,
     );
+    signal?.throwIfAborted();
+    return result;
   } catch (error) {
+    signal?.throwIfAborted();
     const rawMessage = error instanceof Error ? error.message : String(error ?? "");
     const cleaned: PageExecutionError = new Error(cleanPageExecutionMessage(rawMessage));
     cleaned.pageExecutionRawMessage = rawMessage;
     throw cleaned;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
   }
 }
 
@@ -660,8 +732,60 @@ const PAGE_SCRIPT_HELPERS = `
       .replace(/\\n{3,}/g, '\\n\\n')
       .trim();
 
+    // Same-origin child documents have their own DOM constructors and CSS
+    // coordinate space. Keep all native input relative to the top viewport.
+    const isKind = (element, name) => {
+      const kind = element?.ownerDocument?.defaultView?.[name] || (name === 'Element' ? Element : globalThis[name]);
+      return !!kind && element instanceof kind;
+    };
+    const rootOf = element => element.getRootNode?.() || document;
+    const containingFrame = element => element.ownerDocument?.defaultView?.frameElement;
+    const ownerBoundary = element => rootOf(element).host || containingFrame(element);
+    const frameDocument = frame => {
+      try {
+        const doc = frame.contentDocument;
+        return doc && doc.defaultView?.origin === location.origin ? doc : null;
+      } catch { return null; }
+    };
+    const frameMetrics = frame => {
+      const rect = frame.getBoundingClientRect();
+      const sx = rect.width / (frame.offsetWidth || rect.width);
+      const sy = rect.height / (frame.offsetHeight || rect.height);
+      const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
+      const left = frame.clientLeft + (parseFloat(style.paddingLeft) || 0);
+      const top = frame.clientTop + (parseFloat(style.paddingTop) || 0);
+      return { x: rect.left + left * sx, y: rect.top + top * sy, sx, sy };
+    };
+    const viewportRect = (element, clipFrames = false) => {
+      let { x, y, width, height } = element.getBoundingClientRect();
+      for (let frame = containingFrame(element); frame; frame = containingFrame(frame)) {
+        if (clipFrames) {
+          const view = frameDocument(frame)?.defaultView;
+          if (!view) throw new Error('The frame changed while measuring the target.');
+          width = Math.min(x + width, view.innerWidth) - Math.max(0, x);
+          height = Math.min(y + height, view.innerHeight) - Math.max(0, y);
+          x = Math.max(0, x);
+          y = Math.max(0, y);
+        }
+        const metrics = frameMetrics(frame);
+        x = x * metrics.sx + metrics.x;
+        y = y * metrics.sy + metrics.y;
+        width *= metrics.sx;
+        height *= metrics.sy;
+      }
+      return { x, y, width, height, left: x, top: y, right: x + width, bottom: y + height };
+    };
+    const deepActiveElement = () => {
+      let active = document.activeElement;
+      for (let depth = 0; active && depth < 24; depth++) {
+        const next = active.shadowRoot?.activeElement || (active.localName === 'iframe' && frameDocument(active)?.activeElement);
+        if (!next || active === next) break;
+        active = next;
+      }
+      return active;
+    };
     const buildSelector = (element) => {
-      if (!(element instanceof Element)) return null;
+      if (!isKind(element, 'Element')) return null;
       if (element.id) return '#' + CSS.escape(element.id);
 
       const tokens = [
@@ -682,7 +806,7 @@ const PAGE_SCRIPT_HELPERS = `
 
       const path = [];
       let node = element;
-      while (node instanceof Element && path.length < 6) {
+      while (isKind(node, 'Element') && path.length < 6) {
         let segment = node.tagName.toLowerCase();
         if (segment === 'html' || segment === 'body') {
           path.unshift(segment);
@@ -701,19 +825,27 @@ const PAGE_SCRIPT_HELPERS = `
       return path.join(' > ');
     };
 
+    // Cloning a row also copies its data attributes. Bind each snapshot ref
+    // to the original node so a replacement cannot inherit a pending click.
+    const nodeRefs = window.__worldbaseNodeRefs ??= new WeakMap();
     const refFor = (element) => {
-      if (!(element instanceof Element)) return null;
-      let ref = element.getAttribute('data-worldbase-ref');
-      if (ref) return ref;
+      if (!isKind(element, 'Element')) return null;
+      let ref = nodeRefs.get(element);
+      if (ref && element.getAttribute('data-worldbase-ref') === ref) return ref;
       const next = Number(window.__worldbaseRefSeq || 0) + 1;
       window.__worldbaseRefSeq = Number.isFinite(next) && next > 0 ? next : 1;
       ref = 'e' + window.__worldbaseRefSeq;
+      nodeRefs.set(element, ref);
       element.setAttribute('data-worldbase-ref', ref);
       return ref;
     };
 
-    const protectedField = (element) => {
-      if (!element || !(element instanceof Element)) return true;
+    const frameInfo = element => {
+      const frame = containingFrame(element);
+      return frame ? { frame: buildSelector(frame) } : {};
+    };
+    const protectedInRoot = (element) => {
+      if (!element || !isKind(element, 'Element')) return true;
       const field = element.closest('input, textarea, select, [contenteditable], [role="textbox"]');
       if (element.closest('[hidden],[aria-hidden="true"],[inert],script,style,noscript,template,iframe,object,embed')) return true;
       if (!field) return false;
@@ -721,9 +853,18 @@ const PAGE_SCRIPT_HELPERS = `
       return field.matches('input[type="password"],input[type="hidden"],input[type="file"]') ||
         /password|passcode|secret|token|one.time.code|otp|cc.number|cc.csc|credit.card|api.key|验证码|密码|口令|密钥/i.test(label);
     };
+    const protectedField = element => {
+      if (protectedInRoot(element)) return true;
+      for (let host = ownerBoundary(element); host; host = ownerBoundary(host)) {
+        if (host.localName === 'iframe') {
+          if (!frameDocument(host) || host.closest('[hidden],[inert],[aria-hidden="true"]')) return true;
+        } else if (protectedInRoot(host)) return true;
+      }
+      return false;
+    };
     const publicTarget = element => {
       if (protectedField(element) || !isElementVisible(element) ||
-          (element instanceof HTMLLabelElement && element.control && protectedField(element.control)) ||
+          (element.closest('label')?.control && protectedField(element.closest('label').control)) ||
           (element.closest('a[href],area[href]') && !['https:', 'http:'].includes(element.closest('a[href],area[href]').protocol))) {
         throw new Error('Protected or hidden page target.');
       }
@@ -738,14 +879,49 @@ const PAGE_SCRIPT_HELPERS = `
       return text;
     };
 
+    const searchRoots = (frameSelector) => {
+      const roots = [];
+      let visited = 0;
+      const collect = (root, depth) => {
+        if (depth > 24 || roots.length >= 128) throw new Error('Page has too many nested browsing contexts.');
+        roots.push(root);
+        for (const node of root.querySelectorAll('*')) {
+          if (++visited > 150000) throw new Error('Page is too large for nested target resolution.');
+          if (node.shadowRoot && !protectedField(node) && isElementVisible(node)) {
+            collect(node.shadowRoot, depth + 1);
+          }
+          if (node.localName === 'iframe' && !node.closest('[hidden],[inert],[aria-hidden="true"]') && isElementVisible(node)) {
+            const child = frameDocument(node);
+            if (child) collect(child, depth + 1);
+          }
+        }
+      };
+      collect(document, 0);
+      if (!frameSelector) return roots;
+      const frames = roots.flatMap(root => Array.from(root.querySelectorAll(frameSelector)))
+        .filter(node => node.localName === 'iframe' && isElementVisible(node));
+      if (!frames.length) return [];
+      if (frames.length !== 1) throw new Error('Specify one visible same-origin iframe.');
+      const child = frameDocument(frames[0]);
+      if (!child || !roots.includes(child)) throw new Error('The iframe is inaccessible or cross-origin.');
+      return roots.filter(root => root === child || root.ownerDocument === child);
+    };
+    const queryDeep = (selector, frame, roots = searchRoots(frame)) =>
+      roots.flatMap(root => Array.from(root.querySelectorAll(selector)));
+    const pageTextAcrossFrames = (frame, roots = searchRoots(frame)) => roots
+      .flatMap(root => root.body ? [root.body] : Array.from(root.children || []))
+      .map(readableText).filter(Boolean).join('\\n');
     const resolveTarget = (target) => {
       if (target && target.ref) {
-        const byRef = document.querySelector('[data-worldbase-ref="' + CSS.escape(String(target.ref)) + '"]');
+        const byRef = queryDeep('[data-worldbase-ref="' + CSS.escape(String(target.ref)) + '"]', target.frame)
+          .find(node => nodeRefs.get(node) === target.ref);
         if (byRef) return publicTarget(byRef);
         throw new Error('Element not found for ref: ' + target.ref + '. The page may have re-rendered; take a new snapshot.');
       }
       if (target && target.selector) {
-        const bySelector = document.querySelector(target.selector);
+        const matches = searchRoots(target.frame).map(root => root.querySelector(target.selector)).filter(Boolean);
+        if (matches.length > 1) throw new Error('Multiple matching documents. Use a ref.');
+        const bySelector = matches[0];
         if (bySelector) return publicTarget(bySelector);
         throw new Error('Element not found for selector: ' + target.selector);
       }
@@ -758,12 +934,12 @@ const PAGE_SCRIPT_HELPERS = `
       const labelledBy = element.getAttribute('aria-labelledby');
       if (labelledBy) {
         const text = labelledBy.split(/\\s+/)
-          .map((id) => readableText(document.getElementById(id)))
+          .map((id) => readableText(rootOf(element).getElementById(id)))
           .join(' ');
         if (normalizeText(text)) return normalizeText(text);
       }
       if (element.id) {
-        const label = document.querySelector('label[for="' + CSS.escape(element.id) + '"]');
+        const label = rootOf(element).querySelector('label[for="' + CSS.escape(element.id) + '"]');
         if (label) return normalizeText(readableText(label));
       }
       if (element.labels && element.labels.length) {
@@ -772,13 +948,13 @@ const PAGE_SCRIPT_HELPERS = `
       }
       if (element.getAttribute('placeholder')) return normalizeText(element.getAttribute('placeholder'));
       if (element.getAttribute('title')) return normalizeText(element.getAttribute('title'));
-      if (element instanceof HTMLSelectElement && element.selectedOptions && element.selectedOptions[0]) {
+      if (isKind(element, 'HTMLSelectElement') && element.selectedOptions && element.selectedOptions[0]) {
         return normalizeText(element.selectedOptions[0].textContent || element.selectedOptions[0].value || '');
       }
-      if (element instanceof HTMLInputElement && ['button', 'submit', 'reset'].includes((element.type || '').toLowerCase())) {
+      if (isKind(element, 'HTMLInputElement') && ['button', 'submit', 'reset'].includes((element.type || '').toLowerCase())) {
         if (element.value) return normalizeText(element.value);
       }
-      if (element instanceof HTMLImageElement && element.alt) return normalizeText(element.alt);
+      if (isKind(element, 'HTMLImageElement') && element.alt) return normalizeText(element.alt);
       return normalizeText(readableText(element) || element.getAttribute('value') || '');
     };
 
@@ -807,7 +983,7 @@ const PAGE_SCRIPT_HELPERS = `
     };
 
     const isDisabled = (element) => element.matches(':disabled') || Boolean(element.closest('[aria-disabled="true"]'))
-      || (element instanceof HTMLLabelElement && Boolean(element.control?.matches(':disabled')));
+      || (isKind(element, 'HTMLLabelElement') && Boolean(element.control?.matches(':disabled')));
 
     const isElementVisible = (element) => {
       if (typeof element.checkVisibility === 'function') {
@@ -819,12 +995,12 @@ const PAGE_SCRIPT_HELPERS = `
       }
       const rect = element.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return false;
-      const style = getComputedStyle(element);
+      const style = (element.ownerDocument?.defaultView || globalThis).getComputedStyle(element);
       return style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity || 1) > 0;
     };
 
     const elementBounds = (element) => {
-      const rect = element.getBoundingClientRect();
+      const rect = viewportRect(element);
       return {
         x: Math.round(rect.x * 100) / 100,
         y: Math.round(rect.y * 100) / 100,
@@ -834,7 +1010,7 @@ const PAGE_SCRIPT_HELPERS = `
     };
 
     const elementHref = (element) => {
-      if (element instanceof HTMLAnchorElement || element instanceof HTMLAreaElement) {
+      if (isKind(element, 'HTMLAnchorElement') || isKind(element, 'HTMLAreaElement')) {
         return element.href || null;
       }
       const href = element.getAttribute('href');
@@ -848,6 +1024,10 @@ const PAGE_SCRIPT_HELPERS = `
 const PAGE_ACTION_HELPERS = `
     ${PAGE_SCRIPT_HELPERS}
     const readyDeadline = Date.now() + 2500;
+    const controlPoint = element => {
+      const rect = viewportRect(element);
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    };
     const actionTarget = (target) => {
       const role = normalizeText(target.role).toLowerCase();
       const name = normalizeText(target.name).toLowerCase();
@@ -855,7 +1035,8 @@ const PAGE_ACTION_HELPERS = `
         ? '[data-worldbase-ref="' + CSS.escape(String(target.ref)) + '"]'
         : target.selector || (name && interactiveSelector);
       if (!selector) throw new Error('A selector, ref or exact accessible name is required.');
-      const candidates = document.querySelectorAll(selector);
+      const candidates = queryDeep(selector, target.frame)
+        .filter(node => !target.ref || nodeRefs.get(node) === target.ref);
       if (target.ref && !candidates.length) {
         throw new Error('Element not found for ref: ' + target.ref + '. Read the updated page before acting.');
       }
@@ -891,43 +1072,83 @@ const PAGE_ACTION_HELPERS = `
       return matches[0];
     };
 
+    const hitAt = (x, y) => {
+      if (!(x >= 0 && y >= 0 && x < innerWidth && y < innerHeight)) {
+        throw new Error('Pointer coordinates must be inside the page viewport.');
+      }
+      let root = document;
+      for (let depth = 0; depth <= 24; depth++) {
+        const element = root.elementFromPoint(x, y);
+        if (!element) return null;
+        if (element.localName === 'iframe') {
+          const child = frameDocument(element);
+          if (!child) throw new Error('Cannot target an inaccessible or cross-origin frame.');
+          const metrics = frameMetrics(element);
+          x = (x - metrics.x) / metrics.sx;
+          y = (y - metrics.y) / metrics.sy;
+          root = child;
+        } else if (element.shadowRoot && element.shadowRoot.elementFromPoint(x, y) !== element) {
+          root = element.shadowRoot;
+        } else return publicTarget(element);
+      }
+      throw new Error('Too many nested browsing contexts.');
+    };
+    const hitMatches = (element, hit) => {
+      for (let node = hit; node; node = rootOf(node).host) {
+        if (element.contains(node)) return true;
+      }
+      return false;
+    };
     const readyTarget = async (target) => {
       let scrolled = null;
+      let reason = 'The target did not become ready in time.';
       while (true) {
+        checkActive();
         const element = actionTarget(target);
-        let reason;
         if (!element) reason = 'No visible, unprotected target matched.';
         else if (isDisabled(element) && target.type !== 'hover') reason = 'The target is disabled.';
         else if (['input', 'batch_input', 'select'].includes(target.type) &&
             (element.readOnly || element.getAttribute('aria-readonly') === 'true')) reason = 'The field is read-only.';
-        else if (target.type === 'select' || (target.type === 'batch_input' && element instanceof HTMLSelectElement)) {
-          if (!(element instanceof HTMLSelectElement)) throw new Error('Selected element is not a <select>.');
+        else if (target.type === 'select' || (target.type === 'batch_input' && isKind(element, 'HTMLSelectElement'))) {
+          if (!isKind(element, 'HTMLSelectElement')) throw new Error('Selected element is not a <select>.');
           const option = selectOption(element, target);
           if (option && !option.matches(':disabled')) return { element, option };
           reason = 'The requested option is absent or disabled.';
-        } else if (target.type === 'click' || target.type === 'hover') {
-          if (scrolled !== element) {
+        } else if (['click', 'hover', 'drag'].includes(target.type)) {
+          if (target.type !== 'drag' && scrolled !== element) {
             scrolled = element;
             element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
             await Promise.race([
               new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-              new Promise(resolve => setTimeout(resolve, 250)),
+              pause(250),
             ]);
+            checkActive();
             // Scrolling may mount a different row in a virtualized list.
             if (Date.now() < readyDeadline) continue;
             throw new Error('The target did not stabilize after scrolling.');
           }
-          const rect = element.getBoundingClientRect();
-          const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
-          const y = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
-          const hit = document.elementFromPoint(x, y);
-          if (hit && !protectedField(hit) && element.contains(hit)) {
-            return { element, point: { x, y, width: rect.width, height: rect.height } };
+          const rect = viewportRect(element, true);
+          const left = Math.max(0, rect.left);
+          const top = Math.max(0, rect.top);
+          const width = Math.min(innerWidth, rect.right) - left;
+          const height = Math.min(innerHeight, rect.bottom) - top;
+          // A sticky bar can cover the middle of an otherwise usable control.
+          // Only accept exposed points that still hit this exact target.
+          if (width > 0 && height > 0) {
+            for (const [dx, dy] of [[.5, .5], [.5, .2], [.5, .8], [.2, .5], [.8, .5]]) {
+              const x = left + width * dx;
+              const y = top + height * dy;
+              const hit = hitAt(x, y);
+              if (hit && hitMatches(element, hit)) return { element, point: { x, y } };
+            }
           }
           reason = 'The target is covered or outside the viewport.';
         } else return { element };
-        if (Date.now() >= readyDeadline) throw new Error(reason + ' Read the current page to inspect the target.');
-        await new Promise(resolve => setTimeout(resolve, 75));
+        // One missing field may use the entire shared wait budget. Still
+        // inspect each later field once and fill it if it is ready now.
+        const remaining = readyDeadline - Date.now();
+        if (remaining <= 0) throw new Error(reason + ' Read the current page to inspect the target.');
+        await pause(Math.min(75, remaining));
       }
     };
 `;
@@ -939,7 +1160,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
     const findLabel = (element) => {
       const id = element.id;
       if (id) {
-        const label = document.querySelector('label[for="' + CSS.escape(id) + '"]');
+        const label = rootOf(element).querySelector('label[for="' + CSS.escape(id) + '"]');
         if (label) return normalizeText(readableText(label));
       }
       let parent = element.parentElement;
@@ -949,20 +1170,21 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
       }
       const ariaLabelledBy = element.getAttribute('aria-labelledby');
       if (ariaLabelledBy) {
-        const labelEl = document.getElementById(ariaLabelledBy);
+        const labelEl = rootOf(element).getElementById(ariaLabelledBy);
         if (labelEl) return normalizeText(readableText(labelEl));
       }
       return null;
     };
 
-    const interactiveElements = Array.from(document.querySelectorAll(interactiveSelector))
+    const roots = searchRoots();
+    const interactiveElements = queryDeep(interactiveSelector, undefined, roots)
       .filter(element => !protectedField(element) && isElementVisible(element))
       .slice(0, ${SNAPSHOT_INTERACTIVE_ELEMENT_LIMIT})
       .map((element) => {
         const tag = element.tagName.toLowerCase();
-        const type = element instanceof HTMLInputElement
+        const type = isKind(element, 'HTMLInputElement')
           ? (element.getAttribute('type') || 'text')
-          : element instanceof HTMLButtonElement
+          : isKind(element, 'HTMLButtonElement')
             ? (element.getAttribute('type') || 'button')
             : element.isContentEditable
               ? 'contenteditable'
@@ -970,6 +1192,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
         const ariaChecked = element.getAttribute('aria-checked');
         return {
           ref: refFor(element),
+          ...frameInfo(element),
           selector: buildSelector(element),
           tag,
           text: normalizeText(
@@ -978,7 +1201,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
           role: inferredRole(element),
           name: accessibleName(element).slice(0, ${SNAPSHOT_ELEMENT_TEXT_LIMIT}),
           type,
-          value: element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement
+          value: isKind(element, 'HTMLInputElement') || isKind(element, 'HTMLTextAreaElement') || isKind(element, 'HTMLSelectElement')
             ? String(element.value || '').slice(0, 2000)
             : element.isContentEditable
               ? normalizeText(readableText(element)).slice(0, 2000)
@@ -986,7 +1209,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
           href: elementHref(element),
           placeholder: element.getAttribute('placeholder') || null,
           title: element.getAttribute('title') || null,
-          checked: element instanceof HTMLInputElement && (type === 'checkbox' || type === 'radio')
+          checked: isKind(element, 'HTMLInputElement') && (type === 'checkbox' || type === 'radio')
             ? Boolean(element.checked)
             : ariaChecked === 'true'
               ? true
@@ -1001,7 +1224,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
       .filter((entry) => Boolean(entry.selector));
 
     const formFieldSelectors = 'input:not([type="hidden"]), textarea, select, [contenteditable]:not([contenteditable="false"])';
-    const formFields = Array.from(document.querySelectorAll(formFieldSelectors))
+    const formFields = queryDeep(formFieldSelectors, undefined, roots)
       .filter(element => !protectedField(element) && isElementVisible(element))
       .slice(0, ${SNAPSHOT_FORM_FIELD_LIMIT})
       .map((element) => {
@@ -1009,6 +1232,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
         const type = element.getAttribute('type') || (tag === 'select' ? 'select' : element.isContentEditable ? 'contenteditable' : null);
         const field = {
           ref: refFor(element),
+          ...frameInfo(element),
           selector: buildSelector(element),
           tag,
           type,
@@ -1017,9 +1241,9 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
           placeholder: element.getAttribute('placeholder') || null,
           value: '',
         };
-        if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+        if (isKind(element, 'HTMLInputElement') || isKind(element, 'HTMLTextAreaElement')) {
           field.value = String(element.value || '').slice(0, 2000);
-        } else if (element instanceof HTMLSelectElement) {
+        } else if (isKind(element, 'HTMLSelectElement')) {
           field.value = String(element.value || '').slice(0, 2000);
           field.options = Array.from(element.options).slice(0, 200).map((opt) => ({
             value: opt.value,
@@ -1032,7 +1256,7 @@ async function captureAutomationSnapshot(): Promise<BrowserAutomationSnapshot> {
       })
       .filter((entry) => Boolean(entry.selector));
 
-    const rawText = normalizeText(readableText(document.body));
+    const rawText = normalizeText(pageTextAcrossFrames(undefined, roots));
     const textPreview = rawText.slice(0, ${SNAPSHOT_TEXT_PREVIEW_LIMIT});
 
     return {
@@ -1915,7 +2139,7 @@ async function captureScreenshot(options: {
   // Skip image capture where visible secret controls could be sent as pixels.
   const sensitive = await withTimeout(executeInPage<boolean>(`
     ${PAGE_SCRIPT_HELPERS}
-    return Array.from(document.querySelectorAll('input,textarea,[contenteditable],[role="textbox"]'))
+    return queryDeep('input,textarea,[contenteditable],[role="textbox"]')
       .some(el => protectedField(el) && isElementVisible(el) && Boolean(el.value || el.innerText));
   `), PAGE_CAPTURE_TIMEOUT_MS, 'check screenshot');
   if (sensitive) throw new Error('Screenshot unavailable while protected fields are populated.');
@@ -1937,7 +2161,7 @@ interface WebviewLoadWaiter {
   fail: (error: Error) => void;
 }
 
-function waitForWebviewLoad(webview: WebviewLikeElement, timeoutMs = 15000): WebviewLoadWaiter {
+function waitForWebviewLoad(webview: WebviewLikeElement, timeoutMs = 15000, signal?: AbortSignal): WebviewLoadWaiter {
   let settled = false;
   let timer: number | null = null;
   let pollTimer: number | null = null;
@@ -1947,7 +2171,9 @@ function waitForWebviewLoad(webview: WebviewLikeElement, timeoutMs = 15000): Web
   let sawLoading = false;
   try { sawLoading = Boolean(webview.isLoading?.()); } catch { sawLoading = false; }
 
+  const abort = () => settle(signal?.reason);
   const cleanup = () => {
+    signal?.removeEventListener("abort", abort);
     webview.removeEventListener("did-start-loading", onStart as EventListener);
     webview.removeEventListener("did-stop-loading", onStop as EventListener);
     webview.removeEventListener("did-navigate-in-page", onNavigateInPage as EventListener);
@@ -2001,6 +2227,7 @@ function waitForWebviewLoad(webview: WebviewLikeElement, timeoutMs = 15000): Web
     rejectPromise = reject;
   });
 
+  signal?.addEventListener("abort", abort, { once: true });
   webview.addEventListener("did-start-loading", onStart as EventListener);
   webview.addEventListener("did-stop-loading", onStop as EventListener);
   webview.addEventListener("did-navigate-in-page", onNavigateInPage as EventListener);
@@ -2053,7 +2280,7 @@ type NavigationAwareActionResult = BrowserAutomationActionResult & {
   navigationTimedOut?: boolean;
 };
 
-function watchForNavigation(webview: WebviewLikeElement, timeoutMs = 15000): NavigationWatcher {
+function watchForNavigation(webview: WebviewLikeElement, timeoutMs = 15000, signal?: AbortSignal): NavigationWatcher {
   const initialUrl = readWebviewUrl(webview) || "";
   let started = false;
   let finished = false;
@@ -2070,6 +2297,7 @@ function watchForNavigation(webview: WebviewLikeElement, timeoutMs = 15000): Nav
   };
 
   const cleanup = () => {
+    signal?.removeEventListener("abort", cancel);
     webview.removeEventListener("did-start-navigation", onStartNavigation as EventListener);
     webview.removeEventListener("did-navigate", onNavigate as EventListener);
     webview.removeEventListener("did-navigate-in-page", onInPageNavigate as EventListener);
@@ -2158,6 +2386,7 @@ function watchForNavigation(webview: WebviewLikeElement, timeoutMs = 15000): Nav
     finish({ navigated: false, url: currentUrl() });
   };
 
+  signal?.addEventListener("abort", cancel, { once: true });
   webview.addEventListener("did-start-navigation", onStartNavigation as EventListener);
   webview.addEventListener("did-navigate", onNavigate as EventListener);
   webview.addEventListener("did-navigate-in-page", onInPageNavigate as EventListener);
@@ -2219,10 +2448,6 @@ function describeWaitCondition(condition: NavigationWaitTarget): string {
   return parts.length > 0 ? parts.join(" + ") : "the page";
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
 async function readWaitPageSummary(webview: WebviewLikeElement): Promise<{ url: string; title: string; text: string }> {
   const fallbackUrl = readWebviewUrl(webview) || currentUrl.value;
   try {
@@ -2261,12 +2486,12 @@ async function buildWaitTimeoutError(
   );
 }
 
-async function waitForWebviewIdle(webview: WebviewLikeElement, deadline: number): Promise<void> {
+async function waitForWebviewIdle(webview: WebviewLikeElement, deadline: number, signal?: AbortSignal): Promise<void> {
   while (Date.now() < deadline) {
     let loading = false;
     try { loading = Boolean(webview.isLoading?.()); } catch { loading = false; }
     if (!loading) return;
-    await sleep(Math.min(PAGE_WAIT_RETRY_DELAY_MS, Math.max(1, deadline - Date.now())));
+    await interruptibleDelay(Math.min(PAGE_WAIT_RETRY_DELAY_MS, Math.max(1, deadline - Date.now())), signal);
   }
 }
 
@@ -2274,7 +2499,9 @@ async function waitForNavigationCondition(
   webview: WebviewLikeElement,
   target: NavigationWaitTarget,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<void> {
+  signal?.throwIfAborted();
   const effectiveTimeout = Math.max(100, Math.min(Number(timeoutMs) || 10000, PAGE_WAIT_TIMEOUT_MAX_MS));
   const check = () => {
     if (target.url) {
@@ -2295,7 +2522,9 @@ async function waitForNavigationCondition(
     let settled = false;
     let pollTimer: number | null = null;
     let timeoutTimer: number | null = null;
+    const abort = () => finish(signal?.reason);
     const cleanup = () => {
+      signal?.removeEventListener("abort", abort);
       webview.removeEventListener("did-start-loading", evaluate as EventListener);
       webview.removeEventListener("did-stop-loading", evaluate as EventListener);
       webview.removeEventListener("did-navigate", evaluate as EventListener);
@@ -2335,6 +2564,7 @@ async function waitForNavigationCondition(
       evaluate();
     };
 
+    signal?.addEventListener("abort", abort, { once: true });
     webview.addEventListener("did-start-loading", evaluate as EventListener);
     webview.addEventListener("did-stop-loading", evaluate as EventListener);
     webview.addEventListener("did-navigate", evaluate as EventListener);
@@ -2353,24 +2583,23 @@ async function waitForNavigationCondition(
 }
 
 async function waitForPageCondition(
-  webview: WebviewLikeElement,
   action: Extract<BrowserAutomationAction, { type: "wait_for" }>,
   timeoutMs: number,
   reportTimeoutMs = timeoutMs,
+  signal?: AbortSignal,
 ): Promise<BrowserAutomationActionResult> {
   return await executeInPage<BrowserAutomationActionResult>(`
     ${PAGE_SCRIPT_HELPERS}
     const startedAt = Date.now();
     const timeoutMs = Math.max(100, Math.min(Number(payload.timeoutMs) || 10000, ${PAGE_WAIT_TIMEOUT_MAX_MS}));
     const matches = () => {
-      if (payload.ref) {
-        if (!document.querySelector('[data-worldbase-ref="' + CSS.escape(String(payload.ref)) + '"]')) return false;
-      } else if (payload.selector) {
-        if (!document.querySelector(payload.selector) || protectedField(document.querySelector(payload.selector))) return false;
-      }
+      const selector = payload.ref ? '[data-worldbase-ref="' + CSS.escape(String(payload.ref)) + '"]' : payload.selector;
+      const roots = searchRoots(payload.frame);
+      if (selector && !queryDeep(selector, payload.frame, roots)
+        .some(node => (!payload.ref || nodeRefs.get(node) === payload.ref) && !protectedField(node))) return false;
       const texts = waitTextValues(payload.text);
       if (texts.length > 0) {
-        const haystack = String(readableText(document.body));
+        const haystack = pageTextAcrossFrames(payload.frame, roots);
         if (!texts.some((text) => haystack.includes(text))) return false;
       }
       return true;
@@ -2379,20 +2608,22 @@ async function waitForPageCondition(
       if (Date.now() - startedAt > timeoutMs) {
         throw new Error(waitTimeoutMessage(payload, timeoutMs));
       }
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      await pause(120);
     }
     return { ok: true, type: payload.type, timeoutMs: Date.now() - startedAt, url: location.href };
-  `, { ...action, timeoutMs, reportTimeoutMs });
+  `, { ...action, timeoutMs, reportTimeoutMs }, signal);
 }
 
 async function runWaitForAction(
   webview: WebviewLikeElement,
   action: Extract<BrowserAutomationAction, { type: "wait_for" }>,
+  signal?: AbortSignal,
 ): Promise<BrowserAutomationActionResult> {
   const startedAt = Date.now();
   const timeoutMs = Math.max(100, Math.min(Number(action.timeoutMs) || 10000, PAGE_WAIT_TIMEOUT_MAX_MS));
   if (action.state || action.url) {
-    await waitForNavigationCondition(webview, action, timeoutMs);
+    await waitForNavigationCondition(webview, action, timeoutMs, signal);
+    signal?.throwIfAborted();
   }
   const elapsed = Date.now() - startedAt;
   if (!action.selector && !action.ref && waitTextValues(action.text).length === 0) {
@@ -2402,13 +2633,14 @@ async function runWaitForAction(
   while (Date.now() < deadline) {
     const remaining = Math.max(100, deadline - Date.now());
     try {
-      const result = await waitForPageCondition(webview, action, remaining, timeoutMs);
+      const result = await waitForPageCondition(action, remaining, timeoutMs, signal);
       return { ...result, timeoutMs: Date.now() - startedAt };
     } catch (error) {
+      signal?.throwIfAborted();
       if (!isWaitContextError(error)) throw error;
       if (Date.now() >= deadline) break;
-      await sleep(Math.min(PAGE_WAIT_RETRY_DELAY_MS, Math.max(0, deadline - Date.now())));
-      await waitForWebviewIdle(webview, deadline);
+      await interruptibleDelay(Math.min(PAGE_WAIT_RETRY_DELAY_MS, Math.max(0, deadline - Date.now())), signal);
+      await waitForWebviewIdle(webview, deadline, signal);
     }
   }
   throw await buildWaitTimeoutError(webview, action, timeoutMs);
@@ -2447,8 +2679,9 @@ async function measurePageViewport(): Promise<{ width: number; height: number } 
   }
 }
 
-async function applyAgentViewport(width?: number, height?: number, reset = false): Promise<{ width?: number; height?: number }> {
+async function applyAgentViewport(width?: number, height?: number, reset = false, signal?: AbortSignal): Promise<{ width?: number; height?: number }> {
   const measuredBefore = await measurePageViewport();
+  signal?.throwIfAborted();
 
   if (reset) {
     agentViewport.value = null;
@@ -2570,6 +2803,7 @@ async function sendRealKey(
   webview: WebviewLikeElement,
   key: string,
   modifiers?: string[],
+  signal?: AbortSignal,
 ): Promise<void> {
   if (!webview.sendInputEvent) throw new Error("Real keyboard input is unavailable on this page surface.");
   const keyCode = normalizeElectronKey(key);
@@ -2579,10 +2813,12 @@ async function sendRealKey(
     || electronModifiers.includes("alt");
   const char = hasCommandModifier ? null : electronCharForKey(key, electronModifiers.includes("shift"));
   await webview.sendInputEvent({ type: "keyDown", keyCode, modifiers: electronModifiers });
-  if (char) {
-    await webview.sendInputEvent({ type: "char", keyCode: char, modifiers: electronModifiers });
+  try {
+    signal?.throwIfAborted();
+    if (char) await webview.sendInputEvent({ type: "char", keyCode: char, modifiers: electronModifiers });
+  } finally {
+    await webview.sendInputEvent({ type: "keyUp", keyCode, modifiers: electronModifiers });
   }
-  await webview.sendInputEvent({ type: "keyUp", keyCode, modifiers: electronModifiers });
 }
 
 type SelectNavigationKey = "ArrowUp" | "ArrowDown" | "Home" | "End";
@@ -2602,33 +2838,70 @@ function selectNavigationKeyFor(key: string): SelectNavigationKey | null {
   return null;
 }
 
+type PointerAction = Extract<BrowserAutomationAction, { type: "click" | "hover" | "drag" }>;
+function reportTypingPosition(webview: WebviewLikeElement, point: GuestPoint) {
+  const zoom = webviewZoomFactor(webview);
+  showAutomationPointer({ x: point.x * zoom, y: point.y * zoom }, "type");
+}
+interface PreparedPoint extends GuestPoint { hitRef: string }
+interface PointerPlan { start: PreparedPoint; end?: PreparedPoint }
+
 async function prepareRealTarget(
-  target: Extract<BrowserAutomationAction, { type: "click" | "hover" }>,
-): Promise<{ x: number; y: number; width: number; height: number }> {
-  return await executeInPage<{ x: number; y: number; width: number; height: number }>(`
+  target: PointerAction,
+  zoom: number,
+  signal?: AbortSignal,
+  previous?: PointerPlan,
+): Promise<PointerPlan> {
+  return await executeInPage<PointerPlan>(`
     ${PAGE_ACTION_HELPERS}
-    return (await readyTarget(payload)).point;
-  `, target);
+    const { target, previous, zoom } = payload;
+    const pointFor = async (control, expected) => {
+      const point = expected || (control.x !== undefined
+        ? control : (await readyTarget(control)).point);
+      checkActive();
+      // Check precisely the pixel that will be sent to Electron.
+      const x = Math.round(point.x * zoom) / zoom;
+      const y = Math.round(point.y * zoom) / zoom;
+      const hit = hitAt(x, y);
+      if (!hit || (control.type !== 'hover' && isDisabled(hit))) throw new Error('The pointer target is disabled or outside the page.');
+      if (control.x === undefined) {
+        const element = actionTarget(control);
+        if (!element || !hitMatches(element, hit) || (isDisabled(element) && control.type !== 'hover')) {
+          throw new Error('The pointer target moved. Read the page before trying again.');
+        }
+      }
+      const hitRef = refFor(hit);
+      if (expected && expected.hitRef !== hitRef) throw new Error('The pointer target changed after hover.');
+      return { x, y, hitRef };
+    };
+    const start = await pointFor(target, previous?.start);
+    if (target.type !== 'drag') return { start };
+    const end = await pointFor({
+      type: 'drag', x: target.toX, y: target.toY, frame: target.frame,
+      ref: target.toRef, selector: target.toSelector, role: target.toRole, name: target.toName,
+    }, previous?.end);
+    return { start, end };
+  `, { target, zoom, previous }, signal);
 }
 
 async function dispatchRealPointerAction(
   webview: WebviewLikeElement,
-  action: { type: "click" | "hover"; selector?: string; ref?: string },
-  rect: { x: number; y: number; width: number; height: number },
+  action: PointerAction,
+  plan: PointerPlan,
+  zoom: number,
+  assertCurrent: () => void,
+  signal?: AbortSignal,
 ): Promise<BrowserAutomationActionResult> {
-  if (!webview.sendInputEvent) {
-    throw new Error("Real pointer input is unavailable on this page surface.");
-  }
   focusWebviewForInput(webview);
-  const zoom = webviewZoomFactor(webview);
-  const x = Math.round(rect.x * zoom);
-  const y = Math.round(rect.y * zoom);
-  await webview.sendInputEvent({ type: "mouseMove", x, y });
-  if (action.type === "hover") {
-    return { ok: true, type: action.type, selector: action.selector, ref: action.ref };
-  }
-  await webview.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
-  await webview.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
+  await dispatchGuestPointer(webview, {
+    ...plan, zoom, type: action.type, signal, assertCurrent,
+    durationMs: action.type === "drag" ? action.durationMs : undefined,
+    report: showAutomationPointer,
+    confirmTarget: async () => {
+      await withTimeout(prepareRealTarget(action, zoom, signal, plan), PAGE_ACTION_TIMEOUT_MS, "Confirm pointer target");
+      if (webviewZoomFactor(webview) !== zoom) throw new Error("The page zoom changed during the action.");
+    },
+  });
   return { ok: true, type: action.type, selector: action.selector, ref: action.ref };
 }
 
@@ -2700,7 +2973,7 @@ function normalizeEmulationMobile(value: boolean | undefined, fallback: boolean)
   return value;
 }
 
-async function runEmulationAction(action: BrowserAutomationEmulateAction): Promise<BrowserAutomationActionResult> {
+async function runEmulationAction(action: BrowserAutomationEmulateAction & { signal?: AbortSignal }): Promise<BrowserAutomationActionResult> {
   // Honor the action-level timeout end to end: the main-process CDP commands
   // are bounded per command, but renderer-side viewport settling and page
   // measurement must share the same deadline instead of outliving the budget
@@ -2709,7 +2982,7 @@ async function runEmulationAction(action: BrowserAutomationEmulateAction): Promi
   return await withTimeout(runEmulationActionWithinBudget(action), timeoutMs, "Emulate action");
 }
 
-async function runEmulationActionWithinBudget(action: BrowserAutomationEmulateAction): Promise<BrowserAutomationActionResult> {
+async function runEmulationActionWithinBudget(action: BrowserAutomationEmulateAction & { signal?: AbortSignal }): Promise<BrowserAutomationActionResult> {
   const emulate = window.electronAPI?.emulateBrowserPage;
   if (!emulate) {
     throw new Error("Page emulation is unavailable: the emulateBrowserPage IPC bridge is missing.");
@@ -2721,7 +2994,8 @@ async function runEmulationActionWithinBudget(action: BrowserAutomationEmulateAc
 
   if (action.reset === true) {
     const result = await emulate({ webContentsId, reset: true, timeoutMs: action.timeoutMs });
-    const size = await applyAgentViewport(undefined, undefined, true);
+    action.signal?.throwIfAborted();
+    const size = await applyAgentViewport(undefined, undefined, true, action.signal);
     return {
       ok: true,
       type: "emulate",
@@ -2799,6 +3073,7 @@ async function runEmulationActionWithinBudget(action: BrowserAutomationEmulateAc
     };
   }
 
+  action.signal?.throwIfAborted();
   const result = await emulate({
     webContentsId,
     ...(action.media !== undefined ? { media: action.media } : {}),
@@ -2811,7 +3086,7 @@ async function runEmulationActionWithinBudget(action: BrowserAutomationEmulateAc
 
 
   const size = viewport
-    ? await applyAgentViewport(viewport.width, viewport.height)
+    ? await applyAgentViewport(viewport.width, viewport.height, false, action.signal)
     : currentViewport ?? agentViewport.value ?? await measurePageViewport();
   const emulatedViewport = result.emulated?.viewport;
 
@@ -2824,17 +3099,36 @@ async function runEmulationActionWithinBudget(action: BrowserAutomationEmulateAc
   };
 }
 
-async function runAutomationAction(action: BrowserAutomationAction): Promise<BrowserAutomationActionResult> {
+async function runAutomationAction(
+  action: BrowserAutomationAction,
+  signal?: AbortSignal,
+  onBatchStep?: (completed: number) => void,
+): Promise<BrowserAutomationActionResult> {
+  signal?.throwIfAborted();
   assertPageAction(action);
   const target = requirePageTarget(getWebContentsId(), getURL(), window.location.origin);
-  const current = () => assertPageTarget(target, requirePageTarget(getWebContentsId(), getURL(), window.location.origin));
-  return await runAutomationActionInternal(action, 0, current);
+  const lifetime = new AbortController();
+  const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+  const current = () => {
+    active.throwIfAborted();
+    assertPageTarget(target, requirePageTarget(getWebContentsId(), getURL(), window.location.origin));
+  };
+  try {
+    const result = await runAutomationActionInternal(action, 0, current, active, onBatchStep);
+    active.throwIfAborted();
+    return result;
+  } finally {
+    // Also stop guest-side work if a shorter action timeout won the race.
+    lifetime.abort();
+  }
 }
 
 async function runAutomationActionInternal(
   action: BrowserAutomationAction,
   depth: number,
   assertCurrent: () => void,
+  signal?: AbortSignal,
+  onBatchStep?: (completed: number) => void,
 ): Promise<BrowserAutomationActionResult> {
   assertCurrent();
   const webview = webviewRef.value;
@@ -2849,7 +3143,8 @@ async function runAutomationActionInternal(
     const results: BrowserAutomationActionResult[] = [];
     for (const [index, step] of action.actions.entries()) {
       try {
-        const result = await runAutomationActionInternal(step, depth + 1, assertCurrent);
+        const result = await runAutomationActionInternal(step, depth + 1, assertCurrent, signal);
+        signal?.throwIfAborted();
         results.push(result);
         const navigationTimedOut = (result as NavigationAwareActionResult).navigationTimedOut === true;
         if (result.ok === false || navigationTimedOut) {
@@ -2864,6 +3159,9 @@ async function runAutomationActionInternal(
                 : `Batch step ${index + 1} failed.`),
           };
         }
+        // Report only completed top-level steps. A later cancellation may
+        // settle the outer request before this batch can return a result.
+        onBatchStep?.(index + 1);
       } catch (error) {
         return {
           ok: false,
@@ -2877,8 +3175,14 @@ async function runAutomationActionInternal(
     return { ok: true, type: "batch", completed: results.length, results };
   }
 
+  if (action.type === "wait") {
+    const timeoutMs = Math.max(0, Math.min(Number(action.timeoutMs) || 0, PAGE_WAIT_TIMEOUT_MAX_MS));
+    await interruptibleDelay(timeoutMs, signal);
+    return { ok: true, type: "wait", timeoutMs };
+  }
+
   if (action.type === "wait_for") {
-    return await runWaitForAction(webview, action);
+    return await runWaitForAction(webview, action, signal);
   }
 
   if (action.type === "evaluate") {
@@ -2894,7 +3198,7 @@ async function runAutomationActionInternal(
   if (action.type === "navigate") {
     const target = normalizeWebUrlInput(action.url);
     if (!target) throw new Error(`Invalid page URL: ${action.url}`);
-    const waiter = waitForWebviewLoad(webview, action.timeoutMs ?? 15000);
+    const waiter = waitForWebviewLoad(webview, action.timeoutMs ?? 15000, signal);
     currentUrl.value = target;
     addressInput.value = target;
     emitStateChange();
@@ -2912,6 +3216,7 @@ async function runAutomationActionInternal(
         webview.src = target;
       }
       await waiter.promise;
+      signal?.throwIfAborted();
     } catch (error) {
       waiter.cancel();
       syncFromWebview();
@@ -2922,7 +3227,7 @@ async function runAutomationActionInternal(
   }
 
   if (action.type === "reload") {
-    const waiter = waitForWebviewLoad(webview, action.timeoutMs ?? 15000);
+    const waiter = waitForWebviewLoad(webview, action.timeoutMs ?? 15000, signal);
     try {
       if (action.ignoreCache && typeof webview.reloadIgnoringCache === "function") {
         webview.reloadIgnoringCache();
@@ -2932,6 +3237,7 @@ async function runAutomationActionInternal(
         loadUrlInWebview(currentUrl.value);
       }
       await waiter.promise;
+      signal?.throwIfAborted();
     } catch (error) {
       waiter.cancel();
       syncFromWebview();
@@ -2945,11 +3251,12 @@ async function runAutomationActionInternal(
     if (!canWebviewGo(webview, action.type)) {
       throw new Error(`Cannot go ${action.type}: no ${action.type} history entry is available.`);
     }
-    const waiter = waitForWebviewLoad(webview, action.timeoutMs ?? 15000);
+    const waiter = waitForWebviewLoad(webview, action.timeoutMs ?? 15000, signal);
     try {
       if (action.type === "back") webview.goBack?.();
       else webview.goForward?.();
       await waiter.promise;
+      signal?.throwIfAborted();
     } catch (error) {
       waiter.cancel();
       syncFromWebview();
@@ -2960,32 +3267,36 @@ async function runAutomationActionInternal(
   }
 
   if (action.type === "resize") {
-    const size = await applyAgentViewport(action.width, action.height, action.reset);
+    const size = await applyAgentViewport(action.width, action.height, action.reset, signal);
     return { ok: true, type: action.type, width: size.width, height: size.height };
   }
 
   if (action.type === "emulate") {
-    return await runEmulationAction(action);
+    return await runEmulationAction({ ...action, signal });
   }
 
   let fallbackNote: string | undefined;
 
-  if (action.type === "click" || action.type === "hover") {
+  if (action.type === "click" || action.type === "hover" || action.type === "drag") {
     if (webview.sendInputEvent) {
-      const rect = await withTimeout(prepareRealTarget(action), PAGE_ACTION_TIMEOUT_MS, `${action.type} action`);
+      const zoom = webviewZoomFactor(webview);
+      const plan = await withTimeout(prepareRealTarget(action, zoom, signal), PAGE_ACTION_TIMEOUT_MS, `${action.type} action`);
       assertCurrent();
       if (action.type === "hover") {
-        return await dispatchRealPointerAction(webview, action, rect);
+        return await dispatchRealPointerAction(webview, action, plan, zoom, assertCurrent, signal);
       }
-      const navigation = watchForNavigation(webview, 15000);
+      const navigation = watchForNavigation(webview, 15000, signal);
       try {
-        const result = await dispatchRealPointerAction(webview, action, rect);
+        const result = await dispatchRealPointerAction(webview, action, plan, zoom, assertCurrent, signal);
         const outcome = await navigation.start();
         return withNavigationOutcome(result, outcome);
       } catch (error) {
         navigation.cancel();
         throw error;
       }
+    }
+    if (action.type === "drag" || (action.type === "click" && action.x !== undefined)) {
+      throw new Error("Real pointer input is unavailable on this page surface.");
     }
     fallbackNote = "Used synthetic DOM events because native pointer input is unavailable on this page surface.";
   }
@@ -2997,15 +3308,18 @@ async function runAutomationActionInternal(
     const dispatchKey = window.electronAPI?.dispatchBrowserPageKey;
     if ((webContentsId && dispatchKey) || webview.sendInputEvent) {
       focusWebviewForInput(webview);
-      await withTimeout(executeInPage(`
+      const position = await withTimeout(executeInPage<GuestPoint>(`
         ${PAGE_ACTION_HELPERS}
         const targeted = payload.selector || payload.ref || payload.name;
-        const element = targeted ? (await readyTarget(payload)).element : document.activeElement;
+        const element = targeted ? (await readyTarget(payload)).element : deepActiveElement();
+        checkActive();
+        if (!targeted && payload.frame && !searchRoots(payload.frame).includes(rootOf(element))) throw new Error('Focus is outside the requested frame.');
         if (protectedField(element)) throw new Error('Protected page field.');
         if (targeted) element.focus({ preventScroll: true });
-        if (document.activeElement !== element || protectedField(element)) throw new Error('Page focus changed.');
-        return true;
-      `, action), PAGE_ACTION_TIMEOUT_MS, "press_key target");
+        if (deepActiveElement() !== element || protectedField(element)) throw new Error('Page focus changed.');
+        return controlPoint(element);
+      `, action, signal), PAGE_ACTION_TIMEOUT_MS, "press_key target");
+      reportTypingPosition(webview, position);
       assertCurrent();
     }
     if (webContentsId && dispatchKey) {
@@ -3014,8 +3328,9 @@ async function runAutomationActionInternal(
       if (selectKey) {
         try {
           selectState = await withTimeout(executeInPage<FocusedSelectState | null>(`
-            const select = document.activeElement;
-            if (!(select instanceof HTMLSelectElement)) {
+            ${PAGE_SCRIPT_HELPERS}
+            const select = deepActiveElement();
+            if (!isKind(select, 'HTMLSelectElement')) {
               try { delete window.__worldbaseSelectNavigationTarget; } catch {}
               return null;
             }
@@ -3025,10 +3340,10 @@ async function runAutomationActionInternal(
               selectedIndex: select.selectedIndex,
               optionCount: select.options.length,
             };
-          `), PAGE_ACTION_TIMEOUT_MS, "press_key select state");
+          `, undefined, signal), PAGE_ACTION_TIMEOUT_MS, "press_key select state");
         } catch {}
       }
-      const navigation = watchForNavigation(webview, 15000);
+      const navigation = watchForNavigation(webview, 15000, signal);
       try {
         let dispatchError: unknown = null;
         assertCurrent();
@@ -3042,13 +3357,14 @@ async function runAutomationActionInternal(
           assertCurrent();
           try {
             const fallback = await withTimeout(executeInPage<{ handled: boolean; applied: boolean }>(`
+              ${PAGE_SCRIPT_HELPERS}
               const select = window.__worldbaseSelectNavigationTarget;
               const before = payload.before;
-              const active = document.activeElement;
+              const active = deepActiveElement();
               const clearTarget = () => {
                 try { delete window.__worldbaseSelectNavigationTarget; } catch {}
               };
-              if (!select || active !== select || !select.isConnected) {
+              if (!select || active !== select || !select.isConnected || protectedField(select) || isDisabled(select)) {
                 clearTarget();
                 return { handled: false, applied: false };
               }
@@ -3061,21 +3377,20 @@ async function runAutomationActionInternal(
                 clearTarget();
                 return { handled: true, applied: false };
               }
-              let nextIndex = before.selectedIndex;
-              if (payload.key === 'Home') nextIndex = 0;
-              else if (payload.key === 'End') nextIndex = optionCount - 1;
-              else if (payload.key === 'ArrowUp') nextIndex = Math.max(0, before.selectedIndex - 1);
-              else if (payload.key === 'ArrowDown') nextIndex = Math.min(optionCount - 1, before.selectedIndex + 1);
-              if (nextIndex === select.selectedIndex) {
+              const direction = payload.key === 'Home' || payload.key === 'ArrowDown' ? 1 : -1;
+              let nextIndex = payload.key === 'Home' ? 0 : payload.key === 'End' ? optionCount - 1 : before.selectedIndex + direction;
+              while (select.options[nextIndex]?.matches(':disabled')) nextIndex += direction;
+              if (!select.options[nextIndex] || nextIndex === select.selectedIndex) {
                 clearTarget();
                 return { handled: true, applied: false };
               }
               select.selectedIndex = nextIndex;
-              select.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-              select.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+              const view = select.ownerDocument.defaultView;
+              select.dispatchEvent(new view.Event('input', { bubbles: true, composed: true }));
+              select.dispatchEvent(new view.Event('change', { bubbles: true }));
               clearTarget();
               return { handled: true, applied: true };
-            `, { key: selectKey, before: selectState }), PAGE_ACTION_TIMEOUT_MS, "press_key select fallback");
+            `, { key: selectKey, before: selectState }, signal), PAGE_ACTION_TIMEOUT_MS, "press_key select fallback");
             selectFallbackHandled = Boolean(fallback?.handled);
           } catch {}
         }
@@ -3100,10 +3415,10 @@ async function runAutomationActionInternal(
       }
     }
     if (webview.sendInputEvent) {
-      const navigation = watchForNavigation(webview, 15000);
+      const navigation = watchForNavigation(webview, 15000, signal);
       try {
         assertCurrent();
-        await sendRealKey(webview, action.key, action.modifiers);
+        await sendRealKey(webview, action.key, action.modifiers, signal);
         const outcome = await navigation.start();
         return withNavigationOutcome(
           { ok: true, type: action.type, selector: action.selector, ref: action.ref, key: action.key },
@@ -3118,11 +3433,11 @@ async function runAutomationActionInternal(
   }
 
   const navigation = action.type === "click" || action.type === "press_key"
-    ? watchForNavigation(webview, 15000)
+    ? watchForNavigation(webview, 15000, signal)
     : null;
   let result: BrowserAutomationActionResult;
   try {
-    const pageAction = executeInPage<BrowserAutomationActionResult>(`
+    const pageAction = executeInPage<BrowserAutomationActionResult & { position?: GuestPoint }>(`
     ${PAGE_ACTION_HELPERS}
 
     const setNativeValue = (element, value) => {
@@ -3134,47 +3449,71 @@ async function runAutomationActionInternal(
       else element.value = value;
     };
 
-    const dispatchInput = (element, data, inputType) => {
-      element.dispatchEvent(new InputEvent('input', {
-        bubbles: true,
-        composed: true,
-        data: data,
-        inputType: inputType || 'insertText',
+    // A page can redirect focus or lock a field synchronously from focus
+    // and beforeinput. Both operations must finish before we write anything.
+    const checkEditable = element => {
+      checkActive();
+      if (!element.isConnected || deepActiveElement() !== element || protectedField(element) ||
+          !isElementVisible(element) || isDisabled(element) || element.readOnly ||
+          element.getAttribute('aria-readonly') === 'true') {
+        throw new Error('The field changed while editing. Read the current page.');
+      }
+    };
+    const editEvent = (element, eventName, data, inputType) => {
+      const view = element.ownerDocument.defaultView;
+      return element.dispatchEvent(new view.InputEvent(eventName, {
+        bubbles: true, composed: true, cancelable: eventName === 'beforeinput', data, inputType,
       }));
+    };
+    const beforeEdit = (element, data, inputType) => {
+      checkEditable(element);
+      if (!editEvent(element, 'beforeinput', data, inputType)) {
+        throw new Error('The page prevented this edit.');
+      }
+      checkEditable(element);
     };
 
     const setContentEditableValue = (element, text, append) => {
       element.focus();
-      const selection = window.getSelection();
+      checkEditable(element);
+      const selection = rootOf(element).getSelection?.() || element.ownerDocument.defaultView.getSelection();
       if (!selection) throw new Error('The page did not expose a text selection.');
-      const range = document.createRange();
+      const range = element.ownerDocument.createRange();
       range.selectNodeContents(element);
       if (append) range.collapse(false);
       selection.removeAllRanges();
       selection.addRange(range);
+      beforeEdit(element, text, 'insertText');
+      if (!element.isContentEditable || !element.contains(selection.anchorNode) || !element.contains(selection.focusNode)) {
+        throw new Error('The selection changed while editing.');
+      }
       let inserted = false;
       try {
-        inserted = document.execCommand('insertText', false, text);
+        inserted = element.ownerDocument.execCommand('insertText', false, text);
       } catch {
         inserted = false;
       }
       if (!inserted) {
-        element.textContent = (append ? String(element.textContent || '') : '') + text;
-        dispatchInput(element, text, 'insertText');
+        checkEditable(element);
+        if (append) element.append(text);
+        else element.textContent = text;
+        editEvent(element, 'input', text, 'insertText');
       }
       return String(element.textContent || '').length;
     };
 
     const setInputValue = (element, text, append) => {
+      checkActive();
       if (element.isContentEditable) {
         return setContentEditableValue(element, text, append);
       }
-      if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) {
+      if (!(isKind(element, 'HTMLInputElement') || isKind(element, 'HTMLTextAreaElement'))) {
         throw new Error('Selected element does not accept text input.');
       }
       if (['checkbox', 'radio', 'submit', 'reset', 'button', 'image'].includes(element.type)) {
         throw new Error('Use click for this control instead of text input.');
       }
+      const originalType = element.type;
       const nextValue = append ? ((element.value || '') + text) : text;
       // Validate native formats (date, number, etc.) without clearing the
       // live field when Chromium would silently coerce an invalid value.
@@ -3182,46 +3521,51 @@ async function runAutomationActionInternal(
       probe.value = nextValue;
       if (nextValue && !probe.value) throw new Error('Invalid value for this field type.');
       element.focus();
-      if (!element.isConnected || protectedField(element) || isDisabled(element) || element.readOnly) {
-        throw new Error('The field changed while focusing. Read the current page.');
-      }
+      const inputType = nextValue ? 'insertText' : 'deleteContentBackward';
+      const data = nextValue ? text : null;
+      beforeEdit(element, data, inputType);
+      if (element.type !== originalType) throw new Error('The field type changed while editing.');
       setNativeValue(element, nextValue);
-      dispatchInput(element, text, 'insertText');
-      element.dispatchEvent(new Event('change', { bubbles: true }));
+      editEvent(element, 'input', data, inputType);
+      const view = element.ownerDocument.defaultView;
+      element.dispatchEvent(new view.Event('change', { bubbles: true }));
       return element.value.length;
     };
 
     const setSelectValue = (element, option) => {
+      checkActive();
+      const view = element.ownerDocument.defaultView;
       element.selectedIndex = option.index;
-      element.dispatchEvent(new Event('input', { bubbles: true }));
-      element.dispatchEvent(new Event('change', { bubbles: true }));
+      element.dispatchEvent(new view.Event('input', { bubbles: true, composed: true }));
+      element.dispatchEvent(new view.Event('change', { bubbles: true }));
     };
 
     const dispatchMouseEvent = (element, type) => {
       const rect = element.getBoundingClientRect();
       const clientX = rect.x + rect.width / 2;
       const clientY = rect.y + rect.height / 2;
+      const view = element.ownerDocument.defaultView;
       const base = {
         bubbles: true,
         cancelable: true,
         composed: true,
-        view: window,
+        view,
         clientX: clientX,
         clientY: clientY,
-        screenX: window.screenX + clientX,
-        screenY: window.screenY + clientY,
+        screenX: view.screenX + clientX,
+        screenY: view.screenY + clientY,
         button: 0,
         buttons: type === 'mousedown' || type === 'pointerdown' ? 1 : 0,
       };
       if (type.startsWith('pointer')) {
-        element.dispatchEvent(new PointerEvent(type, {
+        element.dispatchEvent(new view.PointerEvent(type, {
           ...base,
           pointerId: 1,
           pointerType: 'mouse',
           isPrimary: true,
         }));
       } else {
-        element.dispatchEvent(new MouseEvent(type, {
+        element.dispatchEvent(new view.MouseEvent(type, {
           ...base,
           detail: type === 'click' ? 1 : 0,
         }));
@@ -3267,38 +3611,42 @@ async function runAutomationActionInternal(
     };
 
     const dispatchSyntheticKey = (target, key, modifiers) => {
+      checkActive();
       if (!target) throw new Error('press_key requires a focused element.');
       const normalizedKey = key === 'Space' || key === 'space' ? ' ' : key === 'Esc' ? 'Escape' : key === 'Return' ? 'Enter' : key;
       const modifierState = keyModifierState(modifiers);
       const singleChar = Array.from(normalizedKey).length === 1;
-      const code = singleChar
+      const code = normalizedKey === ' ' ? 'Space' : singleChar
         ? (/[a-zA-Z]/.test(normalizedKey) ? 'Key' + normalizedKey.toUpperCase() : /[0-9]/.test(normalizedKey) ? 'Digit' + normalizedKey : normalizedKey)
-        : normalizedKey === ' ' ? 'Space' : normalizedKey;
+        : normalizedKey;
+      const view = target.ownerDocument.defaultView;
       const init = {
         key: normalizedKey,
         code: code,
         bubbles: true,
         cancelable: true,
         composed: true,
-        view: window,
+        view,
         ...modifierState,
       };
-      const proceed = target.dispatchEvent(new KeyboardEvent('keydown', init));
-      const keypressProceed = target.dispatchEvent(new KeyboardEvent('keypress', init));
+      const proceed = target.dispatchEvent(new view.KeyboardEvent('keydown', init));
+      const keypressProceed = proceed && (!(singleChar || normalizedKey === 'Enter') ||
+        target.dispatchEvent(new view.KeyboardEvent('keypress', init)));
       const printable = !modifierState.ctrlKey && !modifierState.metaKey && !modifierState.altKey;
       const char = printable ? keyCharacter(normalizedKey, modifierState.shiftKey) : null;
 
       if (proceed && keypressProceed && printable) {
         if (target.isContentEditable) {
+          checkEditable(target);
           try {
-            if (normalizedKey === 'Backspace') document.execCommand('delete');
-            else if (normalizedKey === 'Delete') document.execCommand('forwardDelete');
-            else if (normalizedKey === 'Enter') document.execCommand('insertLineBreak');
-            else if (char) document.execCommand('insertText', false, char);
+            if (normalizedKey === 'Backspace') target.ownerDocument.execCommand('delete');
+            else if (normalizedKey === 'Delete') target.ownerDocument.execCommand('forwardDelete');
+            else if (normalizedKey === 'Enter') target.ownerDocument.execCommand('insertLineBreak');
+            else if (char) target.ownerDocument.execCommand('insertText', false, char);
           } catch {
             // Best-effort: the synthetic key events still reached listeners.
           }
-        } else if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+        } else if (isKind(target, 'HTMLInputElement') || isKind(target, 'HTMLTextAreaElement')) {
           const start = target.selectionStart ?? target.value.length;
           const end = target.selectionEnd ?? start;
           let nextValue = null;
@@ -3314,7 +3662,7 @@ async function runAutomationActionInternal(
             nextValue = target.value.slice(0, start) + target.value.slice(to);
             nextCaret = start;
             inputType = 'deleteContentForward';
-          } else if (normalizedKey === 'Enter' && target instanceof HTMLTextAreaElement) {
+          } else if (normalizedKey === 'Enter' && isKind(target, 'HTMLTextAreaElement')) {
             nextValue = target.value.slice(0, start) + '\\n' + target.value.slice(end);
             nextCaret = start + 1;
             inputType = 'insertLineBreak';
@@ -3323,22 +3671,18 @@ async function runAutomationActionInternal(
             nextCaret = start + char.length;
           }
           if (nextValue !== null) {
-            const beforeInput = new InputEvent('beforeinput', {
-              bubbles: true,
-              cancelable: true,
-              inputType: inputType,
-              data: char,
-            });
-            if (target.dispatchEvent(beforeInput)) {
+            checkEditable(target);
+            if (editEvent(target, 'beforeinput', char, inputType)) {
+              checkEditable(target);
               setNativeValue(target, nextValue);
-              target.setSelectionRange?.(nextCaret, nextCaret);
-              dispatchInput(target, char, inputType);
+              if (target.selectionStart !== null) target.setSelectionRange?.(nextCaret, nextCaret);
+              editEvent(target, 'input', char, inputType);
             }
           }
         }
       }
 
-      target.dispatchEvent(new KeyboardEvent('keyup', init));
+      target.dispatchEvent(new view.KeyboardEvent('keyup', init));
       return { key: normalizedKey };
     };
 
@@ -3352,13 +3696,13 @@ async function runAutomationActionInternal(
       case 'input': {
         const { element } = await readyTarget(payload);
         const textLength = setInputValue(element, payload.text, Boolean(payload.append));
-        return { ok: true, type: payload.type, selector: payload.selector, ref: payload.ref, textLength };
+        return { ok: true, type: payload.type, selector: payload.selector, ref: payload.ref, textLength, position: controlPoint(element) };
       }
 
       case 'select': {
         const { element, option } = await readyTarget(payload);
         setSelectValue(element, option);
-        return { ok: true, type: payload.type, selector: payload.selector, ref: payload.ref };
+        return { ok: true, type: payload.type, selector: payload.selector, ref: payload.ref, position: controlPoint(element) };
       }
 
       case 'batch_input': {
@@ -3366,7 +3710,7 @@ async function runAutomationActionInternal(
           throw new Error('batch_input requires a non-empty fields array');
         }
         const skipped = [];
-        let firstError;
+        let firstError, position;
         for (const [index, field] of payload.fields.entries()) {
           try {
             const { element, option } = await readyTarget({ ...field, type: 'batch_input' });
@@ -3375,7 +3719,9 @@ async function runAutomationActionInternal(
             } else {
               setInputValue(element, field.text, Boolean(field.append));
             }
+            position = controlPoint(element);
           } catch (error) {
+            checkActive();
             if (!skipped.length) firstError = error.message;
             skipped.push(index + 1);
           }
@@ -3388,7 +3734,7 @@ async function runAutomationActionInternal(
               '. ' + firstError + ' Check only the skipped fields before submitting. Do not refill completed fields.',
           };
         }
-        return { ok: true, type: payload.type, filled, skipped: 0 };
+        return { ok: true, type: payload.type, filled, skipped: 0, position };
       }
 
       case 'extract': {
@@ -3397,7 +3743,7 @@ async function runAutomationActionInternal(
           const element = resolveTarget(payload);
           text = normalizeReadableText(readableText(element));
         } else {
-          text = normalizeReadableText(readableText(document.body));
+          text = normalizeReadableText(pageTextAcrossFrames(payload.frame));
         }
         const offset = Math.max(0, Number(payload.offset) || 0);
         const rawMaxChars = typeof payload.maxChars === 'number' ? payload.maxChars : null;
@@ -3425,66 +3771,42 @@ async function runAutomationActionInternal(
       case 'focus': {
         const { element } = await readyTarget(payload);
         element.focus({ preventScroll: true });
-        if (document.activeElement !== element) throw new Error('Page focus changed.');
+        if (deepActiveElement() !== element) throw new Error('Page focus changed.');
         return { ok: true, type: payload.type, selector: payload.selector, ref: payload.ref };
       }
 
       case 'press_key': {
         if (!payload.key) throw new Error('press_key requires a non-empty key.');
-        const target = (payload.selector || payload.ref || payload.name) ? (await readyTarget(payload)).element : (document.activeElement || document.body);
+        const target = (payload.selector || payload.ref || payload.name) ? (await readyTarget(payload)).element : (deepActiveElement() || document.body);
         if (protectedField(target)) throw new Error('Protected page field.');
+        if (payload.frame && !searchRoots(payload.frame).includes(rootOf(target))) throw new Error('Focus is outside the requested frame.');
         target.focus?.();
+        if (deepActiveElement() !== target || protectedField(target)) throw new Error('Page focus changed.');
         const keyResult = dispatchSyntheticKey(target, payload.key, payload.modifiers);
         return { ok: true, type: payload.type, selector: payload.selector, ref: payload.ref, key: keyResult.key };
       }
 
       case 'scroll': {
-        window.scrollTo({ top: Number(payload.top) || 0, left: Number(payload.left) || 0, behavior: 'auto' });
-        return { ok: true, type: payload.type, top: window.scrollY, left: window.scrollX };
-      }
-
-      case 'wait': {
-        const waitMs = Math.max(0, Math.min(Number(payload.timeoutMs) || 0, ${PAGE_WAIT_TIMEOUT_MAX_MS}));
-        return new Promise((resolve) => {
-          setTimeout(() => {
-            resolve({ ok: true, type: payload.type, timeoutMs: waitMs });
-          }, waitMs);
-        });
-      }
-
-      case 'wait_for': {
-        const startedAt = Date.now();
-        const timeoutMs = Math.max(100, Math.min(Number(payload.timeoutMs) || 10000, ${PAGE_WAIT_TIMEOUT_MAX_MS}));
-        const matches = () => {
-          if (payload.ref) {
-            if (!document.querySelector('[data-worldbase-ref="' + CSS.escape(String(payload.ref)) + '"]')) return false;
-          } else if (payload.selector) {
-            if (!document.querySelector(payload.selector) || protectedField(document.querySelector(payload.selector))) return false;
-          }
-          const texts = waitTextValues(payload.text);
-          if (texts.length > 0) {
-            const haystack = String(readableText(document.body));
-            if (!texts.some((text) => haystack.includes(text))) return false;
-          }
-          if (payload.url && !location.href.includes(payload.url)) return false;
-          if (payload.state === 'load' && document.readyState !== 'complete') return false;
-          if (payload.state === 'domcontentloaded' && document.readyState === 'loading') return false;
-          return true;
+        const targeted = payload.selector || payload.ref || payload.name;
+        const scroller = targeted ? (await readyTarget(payload)).element
+          : payload.frame ? searchRoots(payload.frame)[0]?.defaultView : window;
+        checkActive();
+        if (!scroller?.scrollTo) throw new Error('The requested scroll target was not found.');
+        const top = Number(payload.top) || 0;
+        const left = payload.left ?? (targeted ? scroller.scrollLeft : scroller.scrollX);
+        // Even on pages using smooth CSS scrolling, report the final clamped
+        // position before a following batch step measures or clicks a target.
+        scroller.scrollTo({ top, left, behavior: 'instant' });
+        return {
+          ok: true, type: payload.type, ref: payload.ref, selector: payload.selector,
+          top: targeted ? scroller.scrollTop : scroller.scrollY,
+          left: targeted ? scroller.scrollLeft : scroller.scrollX,
         };
-        while (!matches()) {
-          if (Date.now() - startedAt > timeoutMs) {
-            throw new Error(waitTimeoutMessage(payload, timeoutMs));
-          }
-          await new Promise((resolve) => setTimeout(resolve, 120));
-        }
-        return { ok: true, type: payload.type, timeoutMs: Date.now() - startedAt, url: location.href };
       }
 
       case 'find': {
         const limit = Math.max(1, Math.min(Number(payload.limit) || 20, 50));
-        const nodes = payload.selector
-          ? Array.from(document.querySelectorAll(payload.selector))
-          : Array.from(document.querySelectorAll(interactiveSelector));
+        const nodes = queryDeep(payload.selector || interactiveSelector, payload.frame);
         const role = payload.role ? String(payload.role).toLowerCase() : '';
         const name = payload.name ? String(payload.name).toLowerCase() : '';
         const text = payload.text ? String(payload.text).toLowerCase() : '';
@@ -3499,17 +3821,18 @@ async function runAutomationActionInternal(
           const ariaChecked = element.getAttribute('aria-checked');
           matches.push({
             ref: refFor(element),
+            ...frameInfo(element),
             selector: buildSelector(element),
             tag,
             text: normalizeText(readableText(element) || element.getAttribute('value') || '').slice(0, 240),
             role: inferredRole(element),
             name: accessibleName(element).slice(0, 240),
-            type: element instanceof HTMLInputElement
+            type: isKind(element, 'HTMLInputElement')
               ? (element.getAttribute('type') || 'text')
-              : element instanceof HTMLButtonElement
+              : isKind(element, 'HTMLButtonElement')
                 ? (element.getAttribute('type') || 'button')
                 : element.isContentEditable ? 'contenteditable' : null,
-            value: element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement
+            value: isKind(element, 'HTMLInputElement') || isKind(element, 'HTMLTextAreaElement') || isKind(element, 'HTMLSelectElement')
               ? String(element.value || '').slice(0, 2000)
               : element.isContentEditable
                 ? normalizeText(readableText(element)).slice(0, 2000)
@@ -3517,7 +3840,7 @@ async function runAutomationActionInternal(
             href: elementHref(element),
             placeholder: element.getAttribute('placeholder') || null,
             title: element.getAttribute('title') || null,
-            checked: element instanceof HTMLInputElement && (element.type === 'checkbox' || element.type === 'radio')
+            checked: isKind(element, 'HTMLInputElement') && (element.type === 'checkbox' || element.type === 'radio')
               ? Boolean(element.checked)
               : ariaChecked === 'true' ? true : ariaChecked === 'false' ? false : null,
             disabled: isDisabled(element),
@@ -3532,10 +3855,11 @@ async function runAutomationActionInternal(
       default:
         throw new Error('Unsupported browser automation action.');
     }
-  `, action);
-    result = action.type === "wait"
-      ? await pageAction
-      : await withTimeout(pageAction, PAGE_ACTION_TIMEOUT_MS, `${action.type} action`);
+  `, action, signal);
+    const { position, ...outcome } = await withTimeout(pageAction, PAGE_ACTION_TIMEOUT_MS, `${action.type} action`);
+    signal?.throwIfAborted();
+    if (position) reportTypingPosition(webview, position);
+    result = outcome;
   } catch (error) {
     navigation?.cancel();
     throw error;
@@ -3561,6 +3885,7 @@ function readWebviewUrl (webview: WebviewLikeElement): string | undefined {
 }
 
 function reloadPage() {
+  if (watchOnly.value) return;
   if (failedPage.value) {
     loadUrlInWebview(failedPage.value.url);
     return;
@@ -3771,6 +4096,8 @@ defineExpose({
   captureDiagnostics,
   runAutomationAction,
   getWebContentsId,
+  getDocumentVersion: () => documentVersion,
+  getLoadFailure: () => failedPage.value && (failedPage.value.crashed ? "renderer_crashed" : failedPage.value.code || "load_failed"),
   getURL,
   isLoading,
   waitForReady,
@@ -3893,6 +4220,7 @@ function attachWebviewListeners() {
   const handleNavigation = (event: Event) => {
     const payload = event as Event & { isMainFrame?: boolean; url?: string };
     if (payload.isMainFrame === false) return;
+    if (event.type === "did-navigate") documentVersion++;
     if (event.type === "did-stop-loading") {
       loadingPage.value = false;
       pendingAddress.value = "";
@@ -3929,7 +4257,7 @@ function attachWebviewListeners() {
     const payload = event as Event & { isMainFrame?: boolean; isInPlace?: boolean; url?: string };
     if (payload.isMainFrame === false) return;
     if (!payload.isInPlace) hideAllContextMenus();
-    if (!props.hideBar && !payload.isInPlace && !payload.url?.startsWith("chrome-error:")) {
+    if ((!props.hideBar || props.backgroundHost) && !payload.isInPlace && !payload.url?.startsWith("chrome-error:")) {
       failedPage.value = null;
       pendingAddress.value = (payload.url && normalizeWebUrlInput(payload.url)) || pendingAddress.value;
       closeTool();
@@ -4135,6 +4463,13 @@ onActivated(() => { tabActive.value = true; });
 onDeactivated(() => { tabActive.value = false; });
 watch(canInteract, (active) => {
   if (active) return;
+  if (props.backgroundHost) {
+    // Relinquish keyboard focus as well as mouse input when leaving manual
+    // control. A focused Electron guest can outlive the toolbar transition.
+    if (document.activeElement === webviewRef.value) webviewRef.value?.blur();
+    addressInputRef.value?.blur();
+    findInput.value?.blur();
+  }
   hideAllContextMenus();
   closeTool();
   handleAddressBlur();
@@ -4164,6 +4499,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   clearTimeout(noticeTimeout);
+  clearTimeout(pointerTimer);
   finder.clear();
   navigationSerial++;
   document.removeEventListener("click", hideAllContextMenus);
@@ -4183,6 +4519,7 @@ onUnmounted(() => {
 <template>
   <div
     class="browser-view-shell"
+    :class="{ 'browser-view-observing': watchOnly }"
     :inert="!canInteract"
     @keydown="toolbarShortcut"
     @contextmenu.prevent="emitShellContextMenu($event)"
@@ -4195,10 +4532,10 @@ onUnmounted(() => {
     >
       <div class="browser-view-navigation">
         <UiButton v-if="props.closable" variant="ghost" size="icon-sm" class="browser-view-close" :title="t('appShell.browserClose')" :aria-label="t('appShell.browserClose')" @click="emit('close')"><UiIcon name="x" /></UiButton>
-        <UiButton variant="ghost" size="icon-sm" class="browser-view-back" :disabled="!navigationBackAvailable" :title="t('appShell.browserBack')" :aria-label="t('appShell.browserBack')" @click="navigateHistory('back')"><UiIcon name="arrow-left" /></UiButton>
-        <UiButton variant="ghost" size="icon-sm" class="browser-view-forward" :disabled="!navigationForwardAvailable" :title="t('appShell.browserForward')" :aria-label="t('appShell.browserForward')" @click="navigateHistory('forward')"><UiIcon name="arrow-right" /></UiButton>
-        <UiButton v-if="loadingPage" variant="ghost" size="icon-sm" class="browser-view-stop" :title="t('chatUi.browserUiStop')" :aria-label="t('chatUi.browserUiStop')" @click="stopLoading"><X /></UiButton>
-        <UiButton v-else variant="ghost" size="icon-sm" class="browser-view-reload" :title="t('appShell.browserReload')" :aria-label="t('appShell.browserReload')" @click="reloadPage"><UiIcon name="refresh" /></UiButton>
+        <UiButton variant="ghost" size="icon-sm" class="browser-view-back" :disabled="watchOnly || !navigationBackAvailable" :title="t('appShell.browserBack')" :aria-label="t('appShell.browserBack')" @click="navigateHistory('back')"><UiIcon name="arrow-left" /></UiButton>
+        <UiButton variant="ghost" size="icon-sm" class="browser-view-forward" :disabled="watchOnly || !navigationForwardAvailable" :title="t('appShell.browserForward')" :aria-label="t('appShell.browserForward')" @click="navigateHistory('forward')"><UiIcon name="arrow-right" /></UiButton>
+        <UiButton v-if="loadingPage" variant="ghost" size="icon-sm" class="browser-view-stop" :disabled="watchOnly" :title="t('chatUi.browserUiStop')" :aria-label="t('chatUi.browserUiStop')" @click="stopLoading"><X /></UiButton>
+        <UiButton v-else variant="ghost" size="icon-sm" class="browser-view-reload" :disabled="watchOnly" :title="t('appShell.browserReload')" :aria-label="t('appShell.browserReload')" @click="reloadPage"><UiIcon name="refresh" /></UiButton>
       </div>
       <span v-if="currentTitle" class="browser-view-title" :title="currentTitle">{{ currentTitle }}</span>
       <form class="browser-view-address-form" @submit.prevent="submitAddress">
@@ -4211,6 +4548,7 @@ onUnmounted(() => {
         <UiInput as-child><input
           ref="addressInputRef" v-model="addressInput"
           class="browser-view-url-input"
+          :readonly="watchOnly"
           type="text" spellcheck="false" autocomplete="off" autocapitalize="off"
           :title="addressInput" :placeholder="t('chatUi.browserUiAddress')"
           :aria-label="t('chatUi.browserUiAddress')" :aria-invalid="invalidAddress"
@@ -4223,19 +4561,19 @@ onUnmounted(() => {
         ><ArrowRight /></UiButton>
         <UiButton
           v-else type="button" variant="ghost" size="icon-xs" class="address-action"
-          :disabled="!addressInput" :title="t('chatUi.copyLink')" :aria-label="t('chatUi.copyLink')" @click="copyUrl"
+          :disabled="watchOnly || !addressInput" :title="t('chatUi.copyLink')" :aria-label="t('chatUi.copyLink')" @click="copyUrl"
         ><Check v-if="notice === t('chatUi.copied')" /><Copy v-else /></UiButton>
       </form>
       <div class="browser-view-tools">
         <UiButton
           ref="findButton" variant="ghost" size="icon-xs" class="browser-find-toggle"
           :aria-expanded="activeTool === 'find'" :title="t('chatUi.browserUiFind')" :aria-label="t('chatUi.browserUiFind')"
-          :disabled="!!failedPage" @click="toggleTool('find')"
+          :disabled="watchOnly || !!failedPage" @click="toggleTool('find')"
         ><Search /></UiButton>
         <UiButton
           variant="ghost" size="xs" class="browser-zoom-toggle"
           :aria-expanded="activeTool === 'zoom'" :title="t('chatUi.browserUiZoom')" :aria-label="t('chatUi.browserUiZoom') + ' ' + zoomPercent + '%'"
-          :disabled="!!failedPage" @click="toggleTool('zoom')"
+          :disabled="watchOnly || !!failedPage" @click="toggleTool('zoom')"
         >{{ zoomPercent }}% <ChevronDown /></UiButton>
         <UiButton
           v-if="chatContextActions" variant="ghost" size="icon-xs" class="browser-ai"
@@ -4272,27 +4610,42 @@ onUnmounted(() => {
     </div>
     <div v-if="!hideBar && notice" class="browser-notice" role="status">{{ notice }}</div>
     <div class="browser-view-stage" :aria-busy="loadingPage">
-      <div v-if="!hideBar && failedPage" class="browser-failure" role="alert">
+      <div v-if="failedPage && (!hideBar || (backgroundHost && interactive))" class="browser-failure" role="alert">
         <CircleAlert aria-hidden="true" />
         <strong>{{ t(failedPage.crashed ? 'chatUi.browserUiCrashed' : 'chatUi.browserUiLoadFailed') }}</strong>
         <span v-if="!failedPage.crashed">{{ t('chatUi.browserUiRetryHint') }}</span>
         <code v-if="failedPage.code">{{ failedPage.code }}</code>
-        <div class="browser-recovery">
-          <UiButton variant="secondary" size="sm" @click="focusAddress">{{ t('chatUi.browserUiAddress') }}</UiButton>
+        <div v-if="!watchOnly" class="browser-recovery">
+          <UiButton v-if="!hideBar" variant="secondary" size="sm" @click="focusAddress">{{ t('chatUi.browserUiAddress') }}</UiButton>
           <UiButton variant="default" size="sm" class="browser-retry" @click="reloadPage"><UiIcon name="refresh" />{{ t('common.retry') }}</UiButton>
         </div>
+        <span v-else>{{ t('chatUi.botPages.recoverHint') }}</span>
       </div>
       <webview
         ref="webviewRef"
         class="browser-view-webview"
-        :inert="!!failedPage"
+        :inert="watchOnly || !!failedPage"
         :style="agentViewport ? { width: `${agentViewport.width}px`, height: `${agentViewport.height}px`, flex: '0 0 auto' } : undefined"
         :src="initialSrc"
         partition="persist:the-world-browser"
         :allowpopups="props.allowPopups === false ? undefined : ''"
-        webpreferences="backgroundThrottling=no"
+        :webpreferences="props.backgroundHost ? 'backgroundThrottling=no,disableDialogs=yes' : 'backgroundThrottling=no'"
         @contextmenu.stop
       ></webview>
+      <div
+        v-if="automationPointer && !failedPage"
+        class="browser-automation-pointer"
+        :class="{ 'flip-x': automationPointer.flipX, 'flip-y': automationPointer.flipY }"
+        aria-hidden="true"
+        :data-phase="automationPointer.phase"
+        :style="{ transform: `translate3d(${automationPointer.x}px, ${automationPointer.y}px, 0)` }"
+      >
+        <i v-if="['click', 'up', 'type'].includes(automationPointer.phase)" :key="automationPointer.serial" />
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" stroke="white" stroke-width="1.8" stroke-linejoin="round">
+          <path d="M2 2 21 10.7 12.6 12.6 10.7 21Z" />
+        </svg>
+        <span>AI</span>
+      </div>
     </div>
     <Teleport to="body">
       <UiFloatingSurface v-if="canInteract && addressContextMenu.visible"><div
@@ -4368,6 +4721,10 @@ onUnmounted(() => {
   @apply relative flex flex-col min-h-0 min-w-0 h-full w-full;
   container: browser-host / inline-size;
   background: var(--app-main-surface);
+}
+.browser-view-observing,
+.browser-view-observing .browser-view-webview {
+  pointer-events: none;
 }
 
 .browser-view-bar, .browser-tool-row {
@@ -4528,5 +4885,64 @@ onUnmounted(() => {
   height: 100%;
   border: none;
   @apply [background:var(--app-main-surface)];
+}
+.browser-automation-pointer {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  color: #1463eb;
+  transition: transform 130ms cubic-bezier(.2, .7, .3, 1);
+}
+.browser-automation-pointer.flip-x { --pointer-x: -1; }
+.browser-automation-pointer.flip-y { --pointer-y: -1; }
+.browser-automation-pointer svg {
+  position: absolute;
+  inset: -2px auto auto -2px;
+  max-width: none;
+  transform-origin: 2px 2px;
+  transform: scale(var(--pointer-x, 1), var(--pointer-y, 1));
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 32%));
+}
+.browser-automation-pointer span {
+  position: absolute;
+  top: 15px;
+  left: 15px;
+  padding: 0 6px;
+  color: white;
+  background: #1463eb;
+  border: 1px solid rgb(255 255 255 / 90%);
+  border-radius: 10px;
+  box-shadow: 0 1px 4px rgb(10 42 103 / 28%);
+  font: 700 10px / 16px system-ui, sans-serif;
+  letter-spacing: .3px;
+}
+.browser-automation-pointer.flip-x span { right: 15px; left: auto; }
+.browser-automation-pointer.flip-y span { bottom: 15px; top: auto; }
+.browser-automation-pointer:is([data-phase="click"], [data-phase="up"]) svg {
+  animation: browser-pointer-press 240ms ease-out;
+}
+.browser-automation-pointer[data-phase="drag"] { transition: transform 16ms linear; }
+.browser-automation-pointer i {
+  position: absolute;
+  inset: -15px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  animation: browser-pointer-pulse .45s ease-out 65ms both;
+}
+@keyframes browser-pointer-press {
+  0%, 100% { scale: 1; }
+  42% { scale: .76; }
+}
+@keyframes browser-pointer-pulse {
+  from { opacity: .95; transform: scale(.35); }
+  to { opacity: 0; transform: scale(1.25); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .browser-automation-pointer { transition: none !important; }
+  .browser-automation-pointer :is(svg, i) { animation: none !important; }
 }
 </style>

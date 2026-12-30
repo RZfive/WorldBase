@@ -239,7 +239,8 @@ export function createBotCapabilities ({ registry, userDataPath, webPolicy, reso
         ...(browser ? [
           webPolicy,
           'For an interactive task on a known URL, open it directly unless you already have its tab. Use one interact_current_page batch for known steps (input, click, wait_for result). The returned page.textPreview is live evidence, including after a batch. If it answers the request, record the result immediately. Use a separate read only for missing data or an independent check the user requires.',
-          'This Bot uses background tabs in its own workspace. Reuse relevant tabs and close finished research tabs. If a page needs login or confirmation, leave that tab open. Ask the user through the run result to open View pages in this Bot and complete the step themselves.'
+          'This Bot uses background tabs in its own workspace. Reuse relevant tabs and close finished research tabs. If a page needs login or confirmation, leave that tab open. Ask the user through the run result to open View pages in this Bot and complete the step themselves.',
+          'On page_dialog_blocked or page_under_user_control, pause browser actions. Do not retry the submission or switch browsers. After the user returns control, read the affected tab again and check which steps already took effect.'
         ] : ['Interactive browsing is disabled for this Bot. For web research use only web_search and web_fetch / fetch_webpage.']),
         ...(computerUseEnabled ? [
           'Desktop control is enabled. Use computer_observe first, then one computer_action with the current observation_id, then observe again. Do not repeat a completed action. Stop for user input before an unapproved consequential action.'

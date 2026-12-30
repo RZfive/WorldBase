@@ -17,7 +17,7 @@ await Promise.all([
 ])
 
 await build({
-  entryPoints: ['preload', 'desktop-preload'].map(name => path.join(workspaceRoot, 'electron', name + '.ts')),
+  entryPoints: ['preload', 'desktop-preload', 'browser-dialog-preload'].map(name => path.join(workspaceRoot, 'electron', name + '.ts')),
   bundle: true,
   platform: 'node',
   format: 'cjs',

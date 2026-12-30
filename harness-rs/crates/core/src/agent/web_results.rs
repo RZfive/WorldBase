@@ -35,6 +35,11 @@ pub(super) fn compact(
         // completed count. Reduce page lists first, then long text fields.
         let mut budget = TOOL_RESULT_INLINE_THRESHOLD_CHARS / 2;
         while budget >= 64 {
+            // Download history is newest first and sits outside the page
+            // envelope. Never deliver a half-cut filename, URL or path.
+            if record.get("downloads").is_some() {
+                trim_page_part(&mut record, budget);
+            }
             for key in ["page", "action_result"] {
                 if let Some(part) = record.get_mut(key) {
                     trim_page_part(part, budget);
@@ -127,6 +132,7 @@ fn trim_page_part(part: &mut Value, budget: usize) {
         "network",
         "console",
         "errors",
+        "downloads",
     ] {
         let Some(Value::Array(items)) = fields.get_mut(key) else {
             continue;
@@ -242,6 +248,28 @@ mod tests {
             .contains("find"));
         let stored = std::fs::read_to_string(receipt["resultFile"].as_str().unwrap()).unwrap();
         assert_eq!(stored, input.to_string());
+    }
+
+    #[tokio::test]
+    async fn long_download_history_retains_the_tab_and_whole_recent_files() {
+        let history = (0..100)
+            .map(|i| {
+                json!({
+                    "id":i, "filename":"report.pdf", "state":"completed",
+                    "path":format!("/downloads/{}/report.pdf", "用户".repeat(200))
+                })
+            })
+            .collect::<Vec<_>>();
+        let input = json!({"ok":true,"tab_id":"b","mode":"downloads","downloads":history});
+        let encoded =
+            bound_tool_result(input.to_string(), "read_current_page", "downloads", None).await;
+        assert!(encoded.chars().count() <= TOOL_RESULT_INLINE_THRESHOLD_CHARS);
+        let result: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(result["tab_id"], "b");
+        let kept = result["downloads"].as_array().unwrap();
+        assert!(!kept.is_empty());
+        assert_eq!(kept, &history[..kept.len()]);
+        assert_eq!(result["downloadsOmitted"], history.len() - kept.len());
     }
 
     #[tokio::test]

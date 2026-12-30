@@ -12,13 +12,14 @@ import type {
   BrowserAutomationSnapshot,
   BrowserAutomationTarget,
   PageAutomationActionReply,
+  PageAutomationTarget,
   PageAutomationRendererRequest,
   PageAutomationRendererResult
 } from '../../../../shared/page-automation-types.js'
 import type { DocumentArtifact } from '../../../document-workbench/document-types.js'
 import type { ToolServices } from './index.js'
 
-type ReadPageMode = 'interactive' | 'article' | 'search_results' | 'screenshot' | 'diagnostics'
+type ReadPageMode = 'interactive' | 'article' | 'search_results' | 'screenshot' | 'diagnostics' | 'downloads'
 type SnapshotMode = 'interactive' | 'article' | 'search_results'
 type WaitForActionWithTextList = Omit<Extract<BrowserAutomationAction, { type: 'wait_for' }>, 'text'> & { text?: string | string[] }
 type ScreenshotRequestWithTimeout = Extract<PageAutomationRendererRequest, { type: 'screenshot' }> & { timeoutMs?: number }
@@ -33,43 +34,6 @@ interface ReadCurrentPageArgs {
   quality?: number
   clear_diagnostics?: boolean
   timeout_ms?: number
-}
-
-interface InteractCurrentPageArgs {
-  action: BrowserAutomationAction['type']
-  tab_id?: string
-  selector?: string
-  ref?: string
-  text?: string
-  append?: boolean
-  top?: number
-  left?: number
-  timeout_ms?: number
-  value?: string
-  label?: string
-  index?: number
-  fields?: BrowserAutomationInputField[]
-  offset?: number
-  max_chars?: number
-  script?: string
-  key?: string
-  modifiers?: string[]
-  actions?: Array<Record<string, unknown>>
-  role?: string
-  name?: string
-  url?: string
-  state?: 'load' | 'domcontentloaded'
-  limit?: number
-  ignore_cache?: boolean
-  width?: number
-  height?: number
-  reset?: boolean
-  media?: 'screen' | 'print'
-  color_scheme?: 'light' | 'dark' | 'no-preference'
-  reduced_motion?: 'reduce' | 'no-preference'
-  user_agent?: string
-  device_scale_factor?: number
-  mobile?: boolean
 }
 
 interface Tool {
@@ -127,11 +91,13 @@ function normalizeWaitForText (value: unknown): string | string[] | undefined {
 }
 
 function normalizeTabId (args: Record<string, unknown>): string | undefined {
-  return typeof args.tab_id === 'string' && args.tab_id.trim() ? args.tab_id.trim() : undefined
+  if (args.tab_id === undefined) return undefined
+  if (typeof args.tab_id !== 'string' || !args.tab_id.trim()) throw new Error('Invalid tab_id.')
+  return args.tab_id.trim()
 }
 
 function normalizeReadArgs (args: Record<string, unknown>): ReadCurrentPageArgs {
-  const mode = args.mode === 'article' || args.mode === 'interactive' || args.mode === 'search_results' || args.mode === 'screenshot' || args.mode === 'diagnostics'
+  const mode = args.mode === 'article' || args.mode === 'interactive' || args.mode === 'search_results' || args.mode === 'screenshot' || args.mode === 'diagnostics' || args.mode === 'downloads'
     ? args.mode
     : undefined
   return {
@@ -147,10 +113,17 @@ function normalizeReadArgs (args: Record<string, unknown>): ReadCurrentPageArgs 
   }
 }
 
-function targetFromArgs (args: Record<string, unknown>): { selector?: string; ref?: string } {
+function frameFromArgs (args: Record<string, unknown>): { frame?: string } {
+  if (args.frame === undefined) return {}
+  if (typeof args.frame !== 'string' || !args.frame.trim()) throw new Error('Invalid iframe selector.')
+  return { frame: args.frame.trim() }
+}
+
+function targetFromArgs (args: Record<string, unknown>): BrowserAutomationTarget {
   const selector = typeof args.selector === 'string' ? args.selector.trim() : ''
   const ref = typeof args.ref === 'string' ? args.ref.trim() : ''
   return {
+    ...frameFromArgs(args),
     ...(selector ? { selector } : {}),
     ...(ref ? { ref } : {})
   }
@@ -183,11 +156,42 @@ function formFields (fields: unknown): BrowserAutomationInputField[] {
   return fields.map(inputField)
 }
 
-function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomationAction {
-  const action = String(args.action || '').trim() as BrowserAutomationAction['type']
+function pointerNumber (value: unknown): number {
+  const number = finiteNumber(value)
+  if (number === undefined || number < 0) throw new Error('Expected a non-negative pointer coordinate or duration.')
+  return number
+}
 
-  if (action === 'click') {
-    return { type: 'click', ...controlTarget(args) }
+function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomationAction {
+  if (typeof args.action !== 'string') throw new Error('Invalid page action.')
+  const action = args.action.trim() as BrowserAutomationAction['type']
+
+  if (action === 'click' || action === 'drag') {
+    const source = {
+      ...controlTarget(args),
+      ...(args.x !== undefined || args.y !== undefined ? { x: pointerNumber(args.x), y: pointerNumber(args.y) } : {})
+    }
+    if (action === 'click') return { type: 'click', ...source }
+    const dest = controlTarget({ selector: args.to_selector, ref: args.to_ref, role: args.to_role, name: args.to_name })
+    return {
+      type: 'drag', ...source,
+      ...(dest.selector ? { toSelector: dest.selector } : {}),
+      ...(dest.ref ? { toRef: dest.ref } : {}),
+      ...(dest.role ? { toRole: dest.role } : {}),
+      ...(dest.name ? { toName: dest.name } : {}),
+      ...(args.to_x !== undefined || args.to_y !== undefined ? { toX: pointerNumber(args.to_x), toY: pointerNumber(args.to_y) } : {}),
+      ...(args.duration_ms !== undefined ? { durationMs: pointerNumber(args.duration_ms) } : {})
+    }
+  }
+
+  if (action === 'upload') {
+    if (typeof args.selector !== 'string' || !args.selector.trim() || args.frame !== undefined) {
+      throw new Error('Upload requires a unique CSS selector for a top-level file input.')
+    }
+    if (args.files !== undefined && (!Array.isArray(args.files) || !args.files.length)) {
+      throw new Error('Provide local file paths or omit files to let the user choose.')
+    }
+    return { type: 'upload', selector: args.selector.trim(), files: args.files ?? [] }
   }
 
   if (action === 'input') {
@@ -254,11 +258,12 @@ function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomatio
   }
 
   if (action === 'scroll') {
-    return {
-      type: 'scroll',
-      top: finiteNumber(args.top) ?? 0,
-      left: finiteNumber(args.left)
+    const top = finiteNumber(args.top)
+    const left = finiteNumber(args.left)
+    if (top === undefined || (args.left !== undefined && left === undefined)) {
+      throw new Error('Scroll requires a numeric top and an optional numeric left.')
     }
+    return { type: 'scroll', ...controlTarget(args), top, ...(left !== undefined ? { left } : {}) }
   }
 
   if (action === 'wait') {
@@ -272,6 +277,7 @@ function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomatio
     const waitForText = normalizeWaitForText(args.text)
     const waitForAction: WaitForActionWithTextList = {
       type: 'wait_for',
+      ...frameFromArgs(args),
       selector: typeof args.selector === 'string' && args.selector.trim() ? args.selector.trim() : undefined,
       ref: typeof args.ref === 'string' && args.ref.trim() ? args.ref.trim() : undefined,
       ...(waitForText !== undefined ? { text: waitForText } : {}),
@@ -285,6 +291,7 @@ function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomatio
   if (action === 'find') {
     return {
       type: 'find',
+      ...frameFromArgs(args),
       selector: typeof args.selector === 'string' && args.selector.trim() ? args.selector.trim() : undefined,
       role: typeof args.role === 'string' && args.role.trim() ? args.role.trim() : undefined,
       name: typeof args.name === 'string' && args.name ? args.name : undefined,
@@ -398,7 +405,9 @@ function normalizeInteractArgs (args: Record<string, unknown>): BrowserAutomatio
     const actions = rawActions.map((step, index) => {
       if (!step || typeof step !== 'object' || Array.isArray(step)) throw new Error('Invalid batch step ' + (index + 1))
       // Some models use the renderer spelling for a step, e.g. {type:"click"}.
-      const action = String(step.action ?? step.type ?? '').trim()
+      const name = step.action ?? step.type
+      if (typeof name !== 'string') throw new Error('Invalid batch action.')
+      const action = name.trim()
       if (action === 'batch') throw new Error('Nested batch actions are not supported.')
       if (step.tab_id !== undefined) throw new Error('Set tab_id once on the batch, not on individual steps.')
       return normalizeInteractArgs({ ...step, action })
@@ -434,15 +443,47 @@ function isDiagnostics (value: unknown): value is BrowserAutomationDiagnostics {
   return typeof value === 'object' && value !== null && 'console' in value && 'network' in value
 }
 
+// ToolServices is created once per agent run. Never accept binding information
+// from tool arguments, or reuse a separate run's observation of the same tab.
+const observedPages = new WeakMap<object, Map<string | undefined, PageAutomationTarget>>()
+
+/** An explicit open/activate changes the implicit target for this run. */
+export function resetImplicitPageTarget (services: object, selectedTabId?: string, closedTabId?: string): void {
+  const observed = observedPages.get(services) ?? new Map<string | undefined, PageAutomationTarget>()
+  if (closedTabId) {
+    observed.delete(closedTabId)
+    if (observed.get(undefined)?.tabId !== closedTabId) return
+  }
+  if (selectedTabId) {
+    // An open receipt identifies the tab before its first DOM observation.
+    observed.set(undefined, observed.get(selectedTabId) ?? { tabId: selectedTabId, webContentsId: null })
+  } else {
+    observed.delete(undefined)
+  }
+  observedPages.set(services, observed)
+}
+
+function rememberPageTarget (services: ToolServices, target?: PageAutomationTarget, tabId?: string): void {
+  if (!target?.webContentsId || !target.origin) return
+  const observed = observedPages.get(services) ?? new Map<string | undefined, PageAutomationTarget>()
+  const receipt = { ...target, tabId: target.tabId || tabId }
+  if (receipt.tabId) observed.set(receipt.tabId, receipt)
+  observed.set(undefined, receipt)
+  observedPages.set(services, observed)
+}
+
 async function runRawPageRequest (
   services: ToolServices,
   request: PageAutomationRendererRequest,
   tabId?: string
-): Promise<PageAutomationRendererResult> {
+): Promise<{ result: PageAutomationRendererResult; tabId?: string }> {
   if (!services.runPageAutomation) {
     throw new Error('Page automation is unavailable in this session.')
   }
-  return await services.runPageAutomation(request, tabId, services.conversationId)
+  const { pageTarget, ...result } = await services.runPageAutomation(request, tabId, services.conversationId)
+  if (tabId && pageTarget?.tabId && tabId !== pageTarget.tabId) throw new Error('The requested page changed. Read the intended tab again.')
+  rememberPageTarget(services, pageTarget, tabId)
+  return { result, tabId: pageTarget?.tabId || tabId }
 }
 
 async function ensurePageSnapshot (
@@ -451,26 +492,27 @@ async function ensurePageSnapshot (
   tabId?: string,
   expectedWebContentsId?: number,
   expectedOrigin?: string
-): Promise<BrowserAutomationSnapshot | BrowserAutomationArticle | BrowserAutomationSearchResults> {
+): Promise<{ result: BrowserAutomationSnapshot | BrowserAutomationArticle | BrowserAutomationSearchResults; tabId?: string }> {
   if (services.runPageAutomation) {
-    const result = await services.runPageAutomation({
+    const { result, tabId: observedTabId } = await runRawPageRequest(services, {
       type: 'snapshot', mode, ...(expectedWebContentsId !== undefined ? { expectedWebContentsId } : {}), ...(expectedOrigin ? { expectedOrigin } : {})
-    }, tabId, services.conversationId)
-    if (isArticle(result) || isSearchResults(result)) return result
-    return result as BrowserAutomationSnapshot
+    }, tabId)
+    if (!isArticle(result) && !isSearchResults(result) && !('textPreview' in result)) throw new Error('Unexpected page snapshot.')
+    return { result, tabId: observedTabId }
   }
   if (!services.readActivePage) {
     throw new Error('Current page automation is unavailable in this session.')
   }
-  return await services.readActivePage(mode, tabId, services.conversationId) as BrowserAutomationSnapshot | BrowserAutomationArticle | BrowserAutomationSearchResults
+  const result = await services.readActivePage(mode, tabId, services.conversationId) as BrowserAutomationSnapshot | BrowserAutomationArticle | BrowserAutomationSearchResults
+  return { result, tabId }
 }
 
-async function ensureInteractiveSnapshot (services: ToolServices, tabId?: string, expectedWebContentsId?: number, expectedOrigin?: string): Promise<BrowserAutomationSnapshot> {
-  const result = await ensurePageSnapshot(services, 'interactive', tabId, expectedWebContentsId, expectedOrigin)
+async function ensureInteractiveSnapshot (services: ToolServices, tabId?: string, expectedWebContentsId?: number, expectedOrigin?: string): Promise<{ result: BrowserAutomationSnapshot; tabId?: string }> {
+  const { result, tabId: observedTabId } = await ensurePageSnapshot(services, 'interactive', tabId, expectedWebContentsId, expectedOrigin)
   if (isArticle(result) || isSearchResults(result)) {
     throw new Error('Interactive page snapshot is unavailable for this page surface.')
   }
-  return result
+  return { result, tabId: observedTabId }
 }
 
 async function ensurePageActionResult (
@@ -478,13 +520,27 @@ async function ensurePageActionResult (
   action: BrowserAutomationAction,
   tabId?: string,
   expectedWebContentsId?: number,
-  expectedOrigin?: string
+  expectedOrigin?: string,
+  expectedDocumentVersion?: number
 ): Promise<PageAutomationActionReply> {
   assertPageAction(action)
   if (services.runPageAutomation) {
-    return await services.runPageAutomation({
-      type: 'action', action, ...(expectedWebContentsId !== undefined ? { expectedWebContentsId } : {}), ...(expectedOrigin ? { expectedOrigin } : {})
+    // A fresh explicit tab_id can target a different page. Otherwise insist
+    // on the guest and origin that supplied the model's last observation.
+    const target = observedPages.get(services)?.get(tabId)
+    if (expectedWebContentsId === undefined && target) {
+      expectedWebContentsId = target.webContentsId ?? undefined
+      expectedOrigin = target.origin
+      expectedDocumentVersion = target.documentVersion
+      tabId ??= target.tabId
+    }
+    const result = await services.runPageAutomation({
+      type: 'action', action, ...(expectedDocumentVersion !== undefined ? { expectedDocumentVersion } : {}),
+      ...(expectedWebContentsId !== undefined ? { expectedWebContentsId } : {}), ...(expectedOrigin ? { expectedOrigin } : {})
     }, tabId, services.conversationId) as PageAutomationActionReply
+    // find, navigation and include_snapshot=false can return without another read.
+    if (result.ok) rememberPageTarget(services, result.pageTarget, tabId)
+    return result
   }
   if (!services.interactWithActivePage) {
     throw new Error('Current page interaction is unavailable in this session.')
@@ -548,7 +604,7 @@ async function performPageAction (
   // submission because the page closed or changed could duplicate its effects.
   if (pageTarget?.webContentsId === null) return unverified('The original page could not be identified for a snapshot.')
   try {
-    const page = await ensureInteractiveSnapshot(services, tabId, pageTarget?.webContentsId, pageTarget?.origin)
+    const { result: page } = await ensureInteractiveSnapshot(services, tabId, pageTarget?.webContentsId, pageTarget?.origin)
     return {
       ...success, page: sanitizeSnapshot(page, DEFAULT_MAX_CHARS),
       guidance: 'page.textPreview is the live state after this action. If it contains the requested result, use it as evidence now. Do not reread, screenshot or resubmit to confirm the same observation.'
@@ -571,10 +627,16 @@ function buildReadPageGuidance (fullTextAvailable: boolean): string {
 
 const TAB_ID_PROPERTY = {
   type: 'string',
-  description: 'Optional workspace tab id from manage_workspace_tabs. Omit to use the active page tab.'
+  description: 'Use the tab_id returned by open_workspace_tab or manage_workspace_tabs. Omit to use the current page target.'
+} as const
+
+const FRAME_PROPERTY = {
+  type: 'string',
+  description: 'CSS selector of one same-origin iframe in the top document. Use the frame returned with an element ref. For batch_input specify frame on each field.'
 } as const
 
 const TARGET_PROPERTIES = {
+  frame: FRAME_PROPERTY,
   selector: {
     type: 'string',
     description: 'CSS selector of the target element. Selectors come from read_current_page or action "find".'
@@ -597,7 +659,7 @@ function actionSchema (): Record<string, unknown> {
   return {
     type: 'string',
     enum: [
-      'click', 'input', 'select', 'batch_input', 'extract', 'evaluate', 'hover', 'focus',
+      'click', 'drag', 'upload', 'input', 'select', 'batch_input', 'extract', 'evaluate', 'hover', 'focus',
       'press_key', 'scroll', 'wait', 'wait_for', 'find', 'navigate', 'reload', 'back',
       'forward', 'resize', 'emulate', 'batch'
     ],
@@ -609,14 +671,14 @@ export function toolReadCurrentPage (services: ToolServices): Tool {
   return {
     definition: {
       name: 'read_current_page',
-      description: 'Inspect the active in-app browser/project page. Modes: "interactive" (default) returns title, URL, readable text, interactive elements with stable refs/selectors, and form fields; "article" returns readability-style primary content as markdown; "search_results" extracts result titles/URLs/snippets from a search engine page; "screenshot" returns a current viewport (or full-page) image for visual verification and accepts timeout/timeout_ms for long captures; "diagnostics" returns console output, uncaught errors, recent fetch/XHR/resource activity, viewport and history state. These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport changes, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). When web_search/web_fetch reports access "blocked"/"degraded", open the page with open_workspace_tab(kind="browser") and read it here with mode "article".',
+      description: 'Inspect an in-app browser or project tab by tab_id without activating it. Modes: "interactive" (default) returns title, URL, readable text, interactive elements with stable refs/selectors, and form fields; "article" returns readability-style primary content as markdown; "search_results" extracts result titles/URLs/snippets from a search engine page; "screenshot" returns a current viewport (or full-page) image for visual verification and accepts timeout/timeout_ms for long captures; "downloads" returns download states, filenames, byte counts and available paths for this page. "diagnostics" returns console output, uncaught errors, recent fetch/XHR/resource activity, viewport and history state. These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport changes, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). When web_search/web_fetch reports access "blocked"/"degraded", open the page with open_workspace_tab(kind="browser") and read it here with mode "article".',
       parameters: {
         type: 'object',
         properties: {
           mode: {
             type: 'string',
-            enum: ['interactive', 'article', 'search_results', 'screenshot', 'diagnostics'],
-            description: 'interactive (default): DOM snapshot with refs and form selectors. article: readable primary-content text. search_results: title/URL/snippet list from the current search page. screenshot: image of the page for visual design verification. diagnostics: console/errors/network/viewport state.'
+            enum: ['interactive', 'article', 'search_results', 'screenshot', 'diagnostics', 'downloads'],
+            description: 'interactive (default): DOM snapshot with refs and form selectors. article: readable primary-content text. search_results: title/URL/snippet list from the current search page. screenshot: image of the page for visual design verification. diagnostics: console/errors/network/viewport state. downloads: download results and progress for this tab.'
           },
           max_chars: {
             type: 'integer',
@@ -657,6 +719,13 @@ export function toolReadCurrentPage (services: ToolServices): Tool {
     },
     handler: async (args, onProgress) => {
       const normalized = normalizeReadArgs(args)
+      if (normalized.mode === 'downloads') {
+        const { result, tabId } = await runRawPageRequest(services, { type: 'downloads' }, normalized.tab_id)
+        if (!('downloads' in result) || !Array.isArray(result.downloads)) {
+          throw new Error('Download information is unavailable for this tab.')
+        }
+        return { ok: true, ...(tabId ? { tab_id: tabId } : {}), mode: 'downloads', downloads: result.downloads }
+      }
       if (normalized.mode === 'screenshot') {
         onProgress?.('📸 Capturing current page', normalized.full_page ? 'full page' : 'visible viewport')
         const screenshotRequest: ScreenshotRequestWithTimeout = {
@@ -667,11 +736,12 @@ export function toolReadCurrentPage (services: ToolServices): Tool {
           quality: normalized.quality,
           ...(normalized.timeout_ms !== undefined ? { timeoutMs: normalized.timeout_ms } : {})
         }
-        const result = await runRawPageRequest(services, screenshotRequest, normalized.tab_id)
+        const { result, tabId } = await runRawPageRequest(services, screenshotRequest, normalized.tab_id)
         if (!isScreenshot(result)) throw new Error('The page surface did not return a screenshot.')
         onProgress?.('✅ Screenshot captured', `${result.width}x${result.height}`)
         return {
           ok: true,
+          ...(tabId ? { tab_id: tabId } : {}),
           mode: 'screenshot',
           image_url: result.dataUrl,
           width: result.width,
@@ -685,7 +755,7 @@ export function toolReadCurrentPage (services: ToolServices): Tool {
 
       if (normalized.mode === 'diagnostics') {
         onProgress?.('🩺 Inspecting current page', 'console, errors, network and viewport')
-        const result = await runRawPageRequest(services, {
+        const { result, tabId } = await runRawPageRequest(services, {
           type: 'diagnostics',
           clear: normalized.clear_diagnostics
         }, normalized.tab_id)
@@ -693,6 +763,7 @@ export function toolReadCurrentPage (services: ToolServices): Tool {
         onProgress?.('✅ Diagnostics captured', `${result.console.length} console, ${result.errors.length} error(s)`)
         return {
           ok: true,
+          ...(tabId ? { tab_id: tabId } : {}),
           mode: 'diagnostics',
           page: result,
           guidance: 'Use action "wait_for" or "reload" after fixing a runtime issue, then read diagnostics again. Use interact_current_page action "batch" to reproduce a user path and collect further console/network output.'
@@ -701,11 +772,12 @@ export function toolReadCurrentPage (services: ToolServices): Tool {
 
       if (normalized.mode === 'article') {
         onProgress?.('🌐 Reading current page', 'Extracting readable article content from the active embedded browser page')
-        const result = await ensurePageSnapshot(services, 'article', normalized.tab_id)
+        const { result, tabId } = await ensurePageSnapshot(services, 'article', normalized.tab_id)
         if (!isArticle(result)) throw new Error('Article extraction is unavailable for this page surface.')
         onProgress?.('✅ Current page captured', result.title || result.url)
         return {
           ok: true,
+          ...(tabId ? { tab_id: tabId } : {}),
           mode: 'article',
           page: result,
           guidance: [
@@ -720,11 +792,12 @@ export function toolReadCurrentPage (services: ToolServices): Tool {
 
       if (normalized.mode === 'search_results') {
         onProgress?.('🔎 Reading search results', 'Extracting result titles, URLs and snippets')
-        const result = await ensurePageSnapshot(services, 'search_results', normalized.tab_id)
+        const { result, tabId } = await ensurePageSnapshot(services, 'search_results', normalized.tab_id)
         if (!isSearchResults(result)) throw new Error('Search-result extraction is unavailable for this page surface.')
         onProgress?.('✅ Search results captured', `${result.results.length} result(s)`)
         return {
           ok: true,
+          ...(tabId ? { tab_id: tabId } : {}),
           mode: 'search_results',
           page: result,
           guidance: 'Use open_workspace_tab(kind="browser", url=...) or interact_current_page(action="navigate") to open a result, then read it with mode "article".'
@@ -732,11 +805,12 @@ export function toolReadCurrentPage (services: ToolServices): Tool {
       }
 
       onProgress?.('🌐 Reading current page', 'Collecting a live snapshot from the active embedded browser page')
-      const snapshot = await ensureInteractiveSnapshot(services, normalized.tab_id)
+      const { result: snapshot, tabId } = await ensureInteractiveSnapshot(services, normalized.tab_id)
       const sanitized = sanitizeSnapshot(snapshot, normalized.max_chars || DEFAULT_MAX_CHARS)
       onProgress?.('✅ Current page captured', sanitized.title || sanitized.url)
       return {
         ok: true,
+        ...(tabId ? { tab_id: tabId } : {}),
         page: sanitized,
         guidance: buildReadPageGuidance(sanitized.fullTextAvailable)
       }
@@ -748,7 +822,7 @@ export function toolInteractCurrentPage (services: ToolServices): Tool {
   return {
     definition: {
       name: 'interact_current_page',
-      description: 'Operate the active in-app browser/project page. Actions: click, input, select, batch_input, extract, evaluate, hover, focus, press_key (real keyboard), scroll, wait, wait_for, find (semantic element lookup), navigate, reload, back, forward, resize (viewport), emulate (print/screen media, prefers-color-scheme, prefers-reduced-motion, user agent, mobile viewport/device scale), batch (multiple actions in one round trip). For wait_for, selector/ref/text are evaluated in the current document, while state/url wait across navigations; text accepts a string or an array of strings and matches when ANY value is present. Set include_snapshot=false to skip the post-action interactive page snapshot and save tokens. Use timeout or timeout_ms to bound wait/wait_for/navigate/reload/back/forward/evaluate. Action "emulate" is the built-in replacement for chrome-devtools-mcp "emulate". These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport resizing/emulation, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). Use a stable ref, a unique CSS selector or an exact accessible name with optional role. Group dependent steps in a single batch and end with wait_for to verify the result. Never replay completed steps.',
+      description: 'Operate a browser/project tab by tab_id in the background. Actions: click, drag, upload, input, select, batch_input, extract, evaluate, hover, focus, press_key (real keyboard), scroll, wait, wait_for, find (semantic element lookup), navigate, reload, back, forward, resize (viewport), emulate (print/screen media, prefers-color-scheme, prefers-reduced-motion, user agent, mobile viewport/device scale), batch (multiple actions in one round trip). For wait_for, selector/ref/text are evaluated in the current document, while state/url wait across navigations; text accepts a string or an array of strings and matches when ANY value is present. Set include_snapshot=false to skip the post-action interactive page snapshot and save tokens. Use timeout or timeout_ms to bound wait/wait_for/navigate/reload/back/forward/evaluate. Action "emulate" is the built-in replacement for chrome-devtools-mcp "emulate". These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport resizing/emulation, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). Use a stable ref, a unique CSS selector or an exact accessible name with optional role. Use frame for controls in a same-origin iframe. For click or either drag endpoint use an element or top viewport CSS coordinates. Drag destinations use to_ref, to_selector, to_name or to_x with to_y. Upload is standalone and requires a file input selector. Omit files for user selection. List tabs after popups. Check downloads with read_current_page mode "downloads". Group dependent steps in a single batch and end with wait_for to verify the result. Never replay completed steps.',
       parameters: {
         type: 'object',
         properties: {
@@ -759,6 +833,19 @@ export function toolInteractCurrentPage (services: ToolServices): Tool {
             description: 'Default true. Set false to skip the post-action interactive page snapshot and save tokens; action_result is still returned.'
           },
           ...TARGET_PROPERTIES,
+          x: { type: 'number', minimum: 0, description: 'Click or drag start X in top viewport CSS pixels. Use with y, without an element locator.' },
+          y: { type: 'number', minimum: 0, description: 'Click or drag start Y in top viewport CSS pixels.' },
+          to_x: { type: 'number', minimum: 0, description: 'Drag destination X in top viewport CSS pixels. Pair with to_y.' },
+          to_y: { type: 'number', minimum: 0, description: 'Drag destination Y in top viewport CSS pixels.' },
+          to_selector: { type: 'string', description: 'Drag destination CSS selector.' },
+          to_ref: { type: 'string', description: 'Drag destination element ref.' },
+          to_name: { type: 'string', description: 'Drag destination exact accessible name.' },
+          to_role: { type: 'string', description: 'Optional role for to_name.' },
+          duration_ms: { type: 'integer', minimum: 0, maximum: 5000, description: 'Drag duration in milliseconds.' },
+          files: {
+            type: 'array', minItems: 1, maxItems: 10, items: { type: 'string' },
+            description: 'Upload only. Explicitly authorized absolute file paths (100 MiB total) for a top-level file input. Omit for the user to pick files.'
+          },
           text: {
             oneOf: [
               { type: 'string' },
@@ -772,7 +859,7 @@ export function toolInteractCurrentPage (services: ToolServices): Tool {
           },
           top: {
             type: 'number',
-            description: 'Required for scroll. Vertical scroll offset in pixels.'
+            description: 'Required for scroll. Absolute vertical offset in CSS pixels. Specify a target for a scrollable element, frame alone for its window, or omit both for the top window.'
           },
           left: {
             type: 'number',
@@ -951,8 +1038,6 @@ export function toolFillCurrentPageForm (services: ToolServices): Tool {
 }
 
 interface SaveCurrentPageAsDocumentArgs {
-  selector?: string
-  ref?: string
   file_name?: string
 }
 
@@ -1003,7 +1088,7 @@ const MAX_EXTRACT_CHUNKS = 100
 
 async function extractPageText (
   services: ToolServices,
-  target: { selector?: string; ref?: string },
+  target: BrowserAutomationTarget,
   tabId?: string
 ): Promise<ExtractedPageText> {
   const first = await ensurePageActionResult(services, { type: 'extract', ...target, maxChars: 0 }, tabId)
@@ -1025,7 +1110,7 @@ async function extractPageText (
       ...target,
       offset,
       maxChars: EXTRACT_MAX_CHARS
-    }, tabId || first.pageTarget?.tabId, first.pageTarget?.webContentsId, first.pageTarget?.origin)
+    }, tabId || first.pageTarget?.tabId, first.pageTarget?.webContentsId, first.pageTarget?.origin, first.pageTarget?.documentVersion)
     if (next.ok === false) {
       throw new Error(next.error || 'Page text extraction failed.')
     }
@@ -1054,6 +1139,7 @@ export function toolSaveCurrentPageAsDocument (services: ToolServices): Tool {
       parameters: {
         type: 'object',
         properties: {
+          frame: FRAME_PROPERTY,
           selector: {
             type: 'string',
             description: 'Optional CSS selector to extract only a portion of the page. Defaults to the full page body.'
@@ -1077,15 +1163,13 @@ export function toolSaveCurrentPageAsDocument (services: ToolServices): Tool {
 
       const tabId = normalizeTabId(args)
       const normalized: SaveCurrentPageAsDocumentArgs = {
-        selector: typeof args.selector === 'string' ? args.selector.trim() : undefined,
-        ref: typeof args.ref === 'string' ? args.ref.trim() : undefined,
         file_name: typeof args.file_name === 'string' ? args.file_name.trim() : undefined
       }
 
       onProgress?.('📄 Saving current page as document', normalized.file_name || 'current-page')
       const extraction = await extractPageText(
         services,
-        targetFromArgs({ selector: normalized.selector, ref: normalized.ref }),
+        targetFromArgs(args),
         tabId
       )
       if (extraction.text.length === 0) {

@@ -1,4 +1,5 @@
 import type { ToolRunDetails } from '../src/shared/tool-run-details.js'
+import type { BrowserControlAPI, BrowserDialogBlocked, BrowserSitePrompt } from '../src/shared/browser-control.js'
 import type { TeamAPI } from '../src/shared/team.js'
 import type { TeamTurn, SubagentAction, SubagentTask, SubagentProgress } from '../src/shared/subagents.js'
 import type { ProjectOpenTarget } from '../src/shared/project-open-targets.js'
@@ -705,7 +706,7 @@ interface PluginTestInput {
  * API shape exposed to the renderer via contextBridge.
  * Must stay in sync with the ElectronAPI declaration in src/env.d.ts.
  */
-export interface ElectronAPI {
+export interface ElectronAPI extends BrowserControlAPI {
   readonly hasNativeWindowMaterial: boolean
   desktopNotifications: import('../src/shared/desktop-notifications.js').DesktopNotificationsAPI
   // AI
@@ -923,7 +924,7 @@ export interface ElectronAPI {
   focusProjectWindow: (projectId: string) => Promise<{ success: boolean }>
   onProjectWindowClosed: (callback: (event: { projectId: string }) => void) => () => void
   onProjectOpenInShell: (callback: (event: { projectId: string; mode?: 'embed' | 'window' }) => void) => () => void
-  onBrowserOpenUrlInDock: (callback: (event: { url: string }) => void) => () => void
+  onBrowserOpenUrlInDock: (callback: (event: { url: string; webContentsId?: number }) => void) => () => void
   onWorkspaceOpenTab: (callback: (event: { kind: string; payload?: Record<string, unknown> }) => void) => () => void
   onWorkspaceDocumentDraft: (callback: (payload: Record<string, unknown>) => void) => () => void
   watchDocumentFile: (filePath: string) => Promise<{ watched: boolean }>
@@ -1235,6 +1236,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('pageAutomation:request', handler)
     return () => { ipcRenderer.removeListener('pageAutomation:request', handler) }
   },
+  onPageAutomationCancel: (callback) => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: { requestId: string }) => callback(payload)
+    ipcRenderer.on('pageAutomation:cancel', handler)
+    return () => { ipcRenderer.removeListener('pageAutomation:cancel', handler) }
+  },
+  uploadBrowserFiles: request => ipcRenderer.invoke('pageAutomation:uploadFiles', request),
+  cancelBrowserUpload: requestId => ipcRenderer.send('pageAutomation:cancelUpload', requestId),
+  getBrowserDownloads: id => ipcRenderer.invoke('pageAutomation:downloads', id),
+  setBrowserManualControl: (id, manual) => ipcRenderer.invoke('pageAutomation:manualControl', id, manual),
+  onBrowserDialogBlocked: (callback) => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: BrowserDialogBlocked) => callback(payload)
+    ipcRenderer.on('pageAutomation:dialogBlocked', handler)
+    return () => { ipcRenderer.removeListener('pageAutomation:dialogBlocked', handler) }
+  },
+  onBrowserSitePrompt: callback => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: BrowserSitePrompt) => callback(payload)
+    ipcRenderer.on('browserSite:prompt', handler)
+    return () => { ipcRenderer.removeListener('browserSite:prompt', handler) }
+  },
+  answerBrowserSitePrompt: (id, value) => ipcRenderer.send('browserSite:promptAnswer', id, value),
   onBrowserPageContextMenu: (callback: (payload: BrowserPageContextMenuPayload) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, payload: BrowserPageContextMenuPayload) => callback(payload)
     ipcRenderer.on('browserPage:contextMenu', handler)

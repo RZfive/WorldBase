@@ -1,6 +1,6 @@
 import type { BrowserWindow, IpcMainInvokeEvent, MessageBoxOptions, MessageBoxReturnValue } from 'electron'
 import { vaultAction, type VaultStore } from './connect-vault.js'
-import { isPreferenceUpdate, type ConnectOp, type ConnectRequest, type Directory, type Project } from '../../src/shared/connect.js'
+import { isAccountName, isPreferenceUpdate, type ConnectOp, type ConnectRequest, type Directory, type Project } from '../../src/shared/connect.js'
 
 type Call = (params: ConnectRequest) => Promise<unknown>
 type NativeDialog = (options: MessageBoxOptions) => Promise<MessageBoxReturnValue>
@@ -17,7 +17,7 @@ const allowed = new Set<ConnectOp>([
   'accounts', 'register', 'login', 'pair', 'finish', 'cancel', 'directory',
   'link', 'claim', 'decide', 'invite', 'groups', 'removeMember', 'revokeGroupLink', 'projects',
   'grant', 'trustPhone', 'unshare', 'revoke', 'models', 'vault', 'saveProfile', 'logout', 'signOutWeb', 'webControl',
-  'preferences', 'savePreferences'
+  'preferences', 'savePreferences', 'renameAccount'
 ])
 function printable (name: string): string {
   return name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ').slice(0, 100)
@@ -33,6 +33,11 @@ export function connectHandler (call: Call, t: Translate, vault?: VaultStore) {
     const req = input as ConnectRequest
     const { op, spaceId, peerId, safetyCode, linkId, project } = req
     if (!allowed.has(op)) return invalid()
+    if (op === 'renameAccount') {
+      const name = typeof req.name === 'string' ? req.name.trim() : ''
+      if (!spaceId || typeof spaceId !== 'string' || !isAccountName(name) || !isAccountName(req.previousName)) return invalid()
+      return call({ op, spaceId, name, previousName: req.previousName })
+    }
     if (op === 'preferences' || op === 'savePreferences') {
       if (!spaceId || typeof spaceId !== 'string') return invalid()
       if (op === 'preferences') return call({ op, spaceId })

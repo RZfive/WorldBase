@@ -161,6 +161,9 @@ class ConnectDashboardState extends ConsumerState<ConnectDashboard>
       final result = await _client.directory(account);
       if (!current()) return;
       setState(() {
+        final accounts = _index!.accounts;
+        final position = accounts.indexWhere((a) => a.spaceId == id);
+        if (position >= 0) accounts[position] = ConnectAccount(result);
         _directories[id] = result;
         _errors.remove(id);
         if (_guidance?.$1 == id &&
@@ -462,7 +465,7 @@ class ConnectDashboardState extends ConsumerState<ConnectDashboard>
                 : CupertinoIcons.person_crop_circle,
             iconColor: requests > 0 ? iosOrange : iosIndigo,
             title: '账号管理与群聊',
-            subtitle: requests > 0 ? '$requests 个请求待确认' : '设备管理、接受邀请与设置同步',
+            subtitle: requests > 0 ? '$requests 个请求待确认' : '修改用户名、管理设备与同步设置',
             trailing: const Icon(CupertinoIcons.chevron_forward, size: 15),
             onTap: () => _open(ConnectAccountPage(account, initial: data)),
           ),

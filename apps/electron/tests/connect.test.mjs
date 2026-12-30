@@ -44,6 +44,18 @@ test('routing hints use the local time zone without prompting or sending it', ()
   })) assert.equal(regionForTimeZone(zone), region)
 })
 
+test('account rename trims the display name and passes only its expected previous value and space', async () => {
+  const { invoke, calls } = fixture()
+  const request = { op: 'renameAccount', spaceId: 'A', name: '月亮 🌙', previousName: '工作室' }
+  await invoke({ ...request, name: '  月亮 🌙  ', accountId: 'other', device: 'ignore' }, ok, yes)
+  await assert.rejects(invoke(request, () => false, yes), /Invalid/)
+  for (const bad of [{ spaceId: '' }, { previousName: undefined }, { previousName: 'a\nb' },
+    { name: null }, { name: '   ' }, { name: '🌙'.repeat(30) + 'a' }, { name: 'a\tb' }, { name: 'a\u202eb' }]) {
+    await assert.rejects(invoke({ ...request, ...bad }, ok, yes), /Invalid/)
+  }
+  assert.deepEqual(calls, [request])
+})
+
 test('account preferences pass only the two supported values and their revision', async () => {
   const { invoke, calls } = fixture()
   const preferences = { theme: 'dark', chatFontSize: 24, revision: 1 }

@@ -15,7 +15,7 @@ const proof = randomBytes(32).toString('hex')
 const defines = JSON.stringify({ CONNECT_DEVICE_TEST: proof })
 const operations = new Set([
   'register', 'link', 'pair', 'finish', 'decide', 'directory', 'grant', 'executions',
-  'preferences', 'savePreferences', 'models', 'projects', 'groups', 'unshare', 'vault', 'vaultCheck',
+  'renameAccount', 'preferences', 'savePreferences', 'models', 'projects', 'groups', 'unshare', 'vault', 'vaultCheck',
   'trustPhone', 'claim', 'revokeGroupLink', 'removeMember', 'seedChats', 'inspectWebChats'
 ])
 let child

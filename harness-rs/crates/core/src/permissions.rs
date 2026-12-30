@@ -250,6 +250,14 @@ pub(crate) async fn check_for_execution(
     {
         return false;
     }
+    // Match the Electron host: only the owning conversation can request
+    // page evaluation, even under a parent with automatic approvals.
+    if child.is_some()
+        && canonical_tool_name(tool_name) == "interact_current_page"
+        && boundary::page_evaluation(args)
+    {
+        return false;
+    }
     let approval_owner = child
         .as_ref()
         .map_or(stream_id, |child| child.approval_root.as_str());

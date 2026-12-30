@@ -155,7 +155,7 @@ const activityViewport = ref<HTMLElement>()
 const chatViewport = ref<HTMLElement>()
 const contentViewport = computed(() => props.goal && view.value === 'activity' ? activityViewport.value : chatViewport.value)
 const { height: contentHeight } = useElementSize(contentViewport)
-const { pages, openPages } = useBotPages(() => props.goal?.id ?? '')
+const { pages, manual: browserManual, blocked: browserBlocked, openPages, viewedPage } = useBotPages(() => props.goal?.id ?? '')
 const filePreview = { active: false, filePath: '', lineCount: 0, added: 0, removed: 0 }
 const promptSamples = [
   { icon: 'message', id: 'account' },
@@ -904,9 +904,10 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
       <span v-else-if="!fresh" role="status" class="status">{{ t('chatUi.botPendingCreation') }}</span>
       <div class="desk-actions">
         <template v-if="goal">
-          <UiButton v-if="pages.length" type="button" size="sm" variant="secondary" data-testid="bot-pages-open"
+          <UiButton v-if="pages.length" type="button" size="sm" variant="secondary" data-testid="bot-pages-open" :aria-pressed="!!viewedPage"
             :title="t('chatUi.botPages.open')" :aria-label="t('chatUi.botPages.open')" @click="openPages">
-            <UiIcon name="globe" /><span>{{ t('chatUi.botPages.open') }}</span>
+            <UiIcon name="globe" />
+            <span>{{ t(browserManual ? 'chatUi.botPages.manual' : browserBlocked ? 'chatUi.botPages.needsUser' : 'chatUi.botPages.open') }}</span>
           </UiButton>
           <UiButton v-if="goal.status === 'active' && !openInterventions.length && !running" type="button" size="sm" class="run"
             data-bot-run :disabled="!runnable" :aria-label="t('chatUi.runNow')" :title="t('chatUi.runNow')" @click="emit('runNow', goal.id)">

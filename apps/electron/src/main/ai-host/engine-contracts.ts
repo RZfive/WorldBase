@@ -40,10 +40,11 @@ export interface CustomToolRegistration {
  * for older hosts/tests that cannot issue renderer requests directly.
  */
 export interface PageAutomationServices {
+  openBrowserTab?: (url: string, conversationId: string) => Promise<{ tabId: string; visible: boolean; ready: boolean }>
   readActivePage?: (mode?: 'interactive' | 'article' | 'search_results', tabId?: string, conversationId?: string) => Promise<BrowserAutomationSnapshot | BrowserAutomationArticle | BrowserAutomationSearchResults>
   interactWithActivePage?: (action: BrowserAutomationAction, tabId?: string, conversationId?: string) => Promise<BrowserAutomationActionResult>
   /** Raw renderer round-trip for snapshots, screenshots, diagnostics and actions. */
-  runPageAutomation?: (request: PageAutomationRendererRequest, tabId?: string, conversationId?: string) => Promise<PageAutomationRendererResult>
+  runPageAutomation?: (request: PageAutomationRendererRequest, tabId?: string, conversationId?: string, signal?: AbortSignal) => Promise<PageAutomationRendererResult>
 }
 
 export interface AIEngineServices extends PageAutomationServices {

@@ -155,6 +155,191 @@ async fn execute_err(tool: &dyn Tool, input: Value, services: &ToolServices) -> 
     }
 }
 
+mod browser {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::time::Duration;
+    use worldbase_tools::{
+        host_bridge::HostChannel, FillCurrentPageFormTool, InteractCurrentPageTool,
+        ReadCurrentPageTool, SaveCurrentPageAsDocumentTool,
+    };
+
+    struct Browser {
+        calls: Mutex<Vec<Value>>,
+        replies: Mutex<VecDeque<Value>>,
+    }
+
+    impl Browser {
+        fn attach(services: &ToolServices, replies: Vec<Value>) -> Arc<Self> {
+            let browser = Arc::new(Self {
+                calls: Mutex::default(),
+                replies: Mutex::new(replies.into()),
+            });
+            services.host.set(browser.clone());
+            browser
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl HostChannel for Browser {
+        async fn request(
+            &self,
+            _: &str,
+            kind: &str,
+            payload: Value,
+            _: Duration,
+        ) -> anyhow::Result<Value> {
+            assert_eq!(kind, "page_automation");
+            self.calls.lock().unwrap().push(payload);
+            Ok(self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected page request"))
+        }
+    }
+
+    fn target(version: u64) -> Value {
+        json!({"tabId":"b","origin":"https://example.org","webContentsId":8,"documentVersion":version})
+    }
+
+    #[test]
+    fn native_page_mutations_require_approval_on_both_hosts() {
+        for caps in [Capabilities::desktop(), Capabilities::mobile("mobile-ios")] {
+            let tools = filter_tools(&builtin_tools(), &caps);
+            for (name, permission) in [
+                ("read_current_page", "allow"),
+                ("interact_current_page", "ask"),
+                ("fill_current_page_form", "ask"),
+            ] {
+                let tool = tools.iter().find(|t| t.name() == name).unwrap();
+                assert_eq!(tool.permission(), permission, "{name}");
+                assert_eq!(
+                    tool.input_schema()["properties"]["tab_id"]["type"],
+                    "string"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_batch_preserves_tab_and_completed_steps_when_a_dialog_blocks_it() {
+        let fixture = Fixture::new();
+        let services = &fixture.services;
+        let host = Browser::attach(
+            services,
+            vec![
+                json!({"pageTarget":target(1),"textPreview":"x".repeat(600),"fullTextAvailable":true}),
+                json!({"pageTarget":target(1),"ok":false,"type":"batch","completed":1,"error":"page_dialog_blocked",
+                "results":[{"ok":true,"type":"scroll"},{"ok":false,"type":"click","error":"page_dialog_blocked"}]}),
+            ],
+        );
+        let read = execute_ok(
+            &ReadCurrentPageTool,
+            json!({"tab_id":"b","max_chars":400}),
+            services,
+        )
+        .await;
+        assert_eq!(read["tab_id"], "b");
+        assert_eq!(read["page"]["fullTextAvailable"], false);
+        let result = execute_ok(&InteractCurrentPageTool, json!({
+            "action":"batch","expectedPageTarget":target(99),"actions":[
+                {"action":"scroll","frame":"#content","role":"list","name":"Feed","top":120,"left":-20},
+                {"action":"click","ref":"e1"}
+            ]
+        }),services).await;
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["tab_id"], "b");
+        assert_eq!(result["error"], "page_dialog_blocked");
+        assert_eq!(result["action_result"]["completed"], 1);
+        assert_eq!(result["action_result"]["results"][0]["type"], "scroll");
+        assert!(!result.to_string().contains("webContentsId"));
+        let calls = host.calls.lock().unwrap();
+        assert_eq!(calls[1]["expectedPageTarget"], target(1));
+        assert_eq!(calls[1]["tabId"], "b");
+        assert_eq!(
+            calls[1]["actions"][0],
+            json!({
+                "type":"scroll","frame":"#content","role":"list","name":"Feed","top":120.0,"dy":120.0,"left":-20.0
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_form_warns_about_partial_input_and_fails_when_all_fields_were_skipped() {
+        let fixture = Fixture::new();
+        let services = &fixture.services;
+        let host = Browser::attach(
+            services,
+            vec![
+                json!({"pageTarget":target(1),"ok":true,"type":"batch_input","filled":1,"skipped":1}),
+                json!({"pageTarget":target(1),"textPreview":"partial"}),
+                json!({"pageTarget":target(1),"ok":true,"type":"batch_input","filled":0,"skipped":2}),
+            ],
+        );
+        let form = json!({"tab_id":"b","fields":[{"ref":"e1","text":"x"},{"ref":"e2","text":"y"}]});
+        let partial = execute_ok(&FillCurrentPageFormTool, form.clone(), services).await;
+        assert_eq!(partial["ok"], true);
+        assert_eq!(partial["page"]["textPreview"], "partial");
+        assert!(partial["warning"].as_str().unwrap().contains("skipped 1"));
+        let failed = execute_ok(&FillCurrentPageFormTool, form, services).await;
+        assert_eq!(failed["ok"], false);
+        assert!(failed["error"].as_str().unwrap().contains("skipped 2"));
+        assert_eq!(
+            host.calls.lock().unwrap()[1]["expectedPageTarget"],
+            target(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_document_continuations_use_the_first_receipt_and_utf16_offsets() {
+        let fixture = Fixture::new();
+        let services = &fixture.services;
+        let first = json!({"ok":true,"pageTarget":target(1),"text":"A🌍","totalLength":4});
+        let host = Browser::attach(
+            services,
+            vec![
+                first.clone(),
+                json!({"ok":true,"pageTarget":target(1),"text":"文","offset":3,"totalLength":4}),
+                first,
+                json!({"ok":true,"pageTarget":target(2),"text":"X","offset":3,"totalLength":4}),
+                json!({"ok":true,"text":"partial","totalLength":10,"truncated":true}),
+                json!({"ok":false,"error":"page_dialog_blocked"}),
+            ],
+        );
+        let input = json!({"frame":"#story","ref":"e2","expectedPageTarget":target(99)});
+        let saved = execute_ok(&SaveCurrentPageAsDocumentTool, input.clone(), services).await;
+        assert_eq!(saved["total_length"], 4);
+        assert_eq!(saved["source_length"], 4);
+        assert_eq!(saved["tab_id"], "b");
+        let artifact = worldbase_tools::document_artifacts::get_document(
+            &services.workspace,
+            saved["artifact_id"].as_str().unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(artifact.plain_text, "A🌍文");
+        let changed = execute_err(&SaveCurrentPageAsDocumentTool, input.clone(), services).await;
+        assert!(changed.contains("document changed"));
+        let partial = execute_ok(&SaveCurrentPageAsDocumentTool, input.clone(), services).await;
+        assert_eq!(partial["truncated"], true);
+        assert!(partial["guidance"].as_str().unwrap().contains("offset=7"));
+        let blocked = execute_err(&SaveCurrentPageAsDocumentTool, input, services).await;
+        assert!(blocked.contains("page_dialog_blocked"));
+        let calls = host.calls.lock().unwrap();
+        assert!(calls[0].get("expectedPageTarget").is_none());
+        assert_eq!(calls[1]["expectedPageTarget"], target(1));
+        assert_eq!(calls[1]["tabId"], "b");
+        assert_eq!(
+            calls[1]["actions"][0],
+            json!({
+                "type":"extract","offset":3,"maxChars":60000,"frame":"#story","ref":"e2"
+            })
+        );
+    }
+}
+
 fn message_ids(result: &Value) -> Vec<i64> {
     result["messages"]
         .as_array()

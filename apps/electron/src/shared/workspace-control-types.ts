@@ -11,6 +11,15 @@ export interface WorkspaceTabSummary {
   title: string
   /** Whether this tab is the panel's active tab. */
   active: boolean
+  /** Model-created pages stay in the background viewer. */
+  background?: boolean
+  openerTabId?: string
+  /** Automation selection is independent of which page the user is viewing. */
+  visible?: boolean
+  userControl?: boolean
+  blockedDialog?: 'alert' | 'confirm' | 'prompt'
+  /** A tab can exist while its live guest has been retired under memory pressure. */
+  pageState?: 'suspended' | 'loading' | 'ready' | 'failed'
   /** browser tab: current URL. */
   url?: string
   /** terminal tab: working directory. */
@@ -27,6 +36,10 @@ export type WorkspaceTabControlAction = 'list' | 'activate' | 'close'
 
 export interface WorkspaceTabControlRequest {
   action: WorkspaceTabControlAction
+  /** Internal open-and-select request on the acknowledged tab channel. */
+  openBrowserUrl?: string
+  /** Only reveal an automation tab at the user’s express request. */
+  reveal?: boolean
   /**
    * Chat conversation the AI run belongs to. The renderer routes the request
    * to that conversation's workspace: the live panel only when it is the
@@ -49,6 +62,9 @@ export interface WorkspaceTabControlRequest {
 export interface WorkspaceTabControlResult {
   ok: boolean
   action: WorkspaceTabControlAction
+  /** Current guest state at acknowledgement. Reads still wait for readiness. */
+  ready?: boolean
+  visible?: boolean
   /** Full tab strip snapshot after the action (also the `list` payload). */
   tabs?: WorkspaceTabSummary[]
   /** Tab the action landed on (activate/close). */

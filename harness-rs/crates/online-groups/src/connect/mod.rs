@@ -83,6 +83,15 @@ fn field<'a>(v: &'a Value, key: &str) -> GroupResult<&'a str> {
         .filter(|s| !s.is_empty() && s.len() <= 256)
         .ok_or_else(invalid)
 }
+fn account_name<'a>(v: &'a Value, key: &str) -> GroupResult<&'a str> {
+    static FORBIDDEN: OnceLock<regex::Regex> = OnceLock::new();
+    let forbidden = FORBIDDEN.get_or_init(|| regex::Regex::new(r"[\p{Cc}\p{Cf}]").unwrap());
+    let name = field(v, key)?;
+    if name.encode_utf16().count() > 60 || forbidden.is_match(name) {
+        return Err(invalid());
+    }
+    Ok(name)
+}
 fn id<'a>(v: &'a Value, key: &str) -> GroupResult<&'a str> {
     field(v, key)
         .ok()
@@ -117,7 +126,7 @@ struct Space {
     channel: Arc<Channel>,
     api: Arc<Api>,
     groups: OnlineGroups,
-    binding: OnceLock<Value>,
+    binding: OnceLock<std::sync::Mutex<Value>>,
     closed: AtomicBool,
     access_lock: Mutex<()>,
     group_lock: Mutex<()>,
@@ -195,12 +204,40 @@ impl Space {
             events: std::sync::Mutex::new(None),
         }))
     }
-    fn local(&self) -> GroupResult<Value> {
-        let binding = self.binding.get().ok_or_else(invalid)?;
+    fn binding(&self) -> GroupResult<std::sync::MutexGuard<'_, Value>> {
+        let binding = self
+            .binding
+            .get()
+            .ok_or_else(invalid)?
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if self.closed.load(Ordering::Acquire) {
             return Err(invalid());
         }
+        Ok(binding)
+    }
+    fn local(&self) -> GroupResult<Value> {
+        let binding = self.binding()?;
         Ok(json!({"spaceId":self.key,"account":binding["account"],"device":binding["device"]}))
+    }
+    // Both a rename and a directory refresh hold group_lock across the HTTP
+    // request and this update. Only the display name is mutable on a binding.
+    fn remember_account_name(&self, account: &Value) -> GroupResult<()> {
+        let mut binding = self.binding()?;
+        if binding["account"]["id"] != account["id"] {
+            return Err(invalid());
+        }
+        if binding["account"]["name"] != account["name"] {
+            binding["account"]["name"] = json!(account_name(account, "name")?);
+            // A read-only local cache must not make the caller retry a
+            // successful mutation.
+            if crate::store::write_json_atomic(&self.directory.join("binding.json"), &*binding)
+                .is_err()
+            {
+                tracing::warn!("Could not persist the updated Connect display name");
+            }
+        }
+        Ok(())
     }
     async fn activate(
         self: &Arc<Self>,
@@ -228,7 +265,9 @@ impl Space {
             let _ = std::fs::remove_file(self.directory.join("pending-pair.json"));
             let _ = std::fs::remove_file(self.directory.join(LOGIN_MARKER));
         }
-        self.binding.set(binding).map_err(|_| invalid())?;
+        self.binding
+            .set(std::sync::Mutex::new(binding))
+            .map_err(|_| invalid())?;
         let relay = hub.origin.replacen("http", "ws", 1);
         self.channel
             .connect_account(&relay)
@@ -465,11 +504,7 @@ impl Connect {
                 .read()
                 .await
                 .values()
-                .find(|s| {
-                    s.binding
-                        .get()
-                        .is_some_and(|b| &b["account"]["id"] == account)
-                })
+                .find(|s| s.binding().is_ok_and(|b| &b["account"]["id"] == account))
                 .cloned();
             if let Some(existing) = duplicate {
                 // A second successful sign-in must not rotate the original
@@ -480,8 +515,10 @@ impl Connect {
                 }
                 space.api.logout(space.groups.instance_id()).await?;
                 self.forget(space).await?;
+                let _guard = existing.group_lock.lock().await;
                 match existing.api.get("/v1/me").await {
                     Ok(data) if &data["account"]["id"] == account => {
+                        existing.remember_account_name(&data["account"])?;
                         let mut current = existing.local()?;
                         current["existing"] = json!(true);
                         return Ok(current);

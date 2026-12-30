@@ -1,5 +1,6 @@
 import type { WorkspaceTabControlRequest, WorkspaceTabControlResult } from '../../../../shared/workspace-control-types.js'
 import type { ToolDefinition } from '../../../ai-harness/contracts.js'
+import { resetImplicitPageTarget } from './tool-active-page.js'
 
 interface ToolServices {
   requestWorkspaceTabControl?: (request: WorkspaceTabControlRequest) => Promise<WorkspaceTabControlResult>
@@ -27,7 +28,7 @@ export function toolManageWorkspaceTabs (services: ToolServices): Tool {
   return {
     definition: {
       name: 'manage_workspace_tabs',
-      description: 'List, switch to, or close tabs in this conversation\'s right-side workspace panel (scoped to this conversation; other conversations\' tabs and terminals are never affected). Switching tabs retargets your UI tools within this conversation: after activating a terminal tab, read_active_terminal / write_active_terminal operate on that terminal; after activating a browser or project tab, read_current_page / interact_current_page operate on that page (pass its id as tab_id when several pages are open). Actions: "list" returns every open tab with id, kind, title and its url/cwd/file_path/project_id; "activate" focuses an existing tab (by tab_id from a previous list, or by kind plus url/cwd/file_path) and reveals the panel — use it to show a terminal or web page to the user, or to retarget your terminal/page tools; it never creates tabs (use open_workspace_tab for that); "close" closes one tab (closing the last tab hides the panel, and closing a terminal tab kills its session).',
+      description: 'List, activate or close workspace tabs in this conversation. List returns ids, kinds, titles and locations, including background browser tabs and captured popups with openerTabId. Check pageState, visible, userControl and blockedDialog. For blocked confirmation or prompt, stop and ask the user to take control. Do not replay the action. Use tab_id with the page tools to target a specific tab. Activating a browser tab changes the automation target in the background. Set reveal=true only when the user requests to see or take over that tab. Activating a terminal retargets read_active_terminal and write_active_terminal. Closing a terminal ends its session. Use open_workspace_tab to create a new tab.',
       parameters: {
         type: 'object',
         properties: {
@@ -36,9 +37,13 @@ export function toolManageWorkspaceTabs (services: ToolServices): Tool {
             enum: ['list', 'activate', 'close'],
             description: 'What to do with the workspace tabs.'
           },
+          reveal: {
+            type: 'boolean',
+            description: 'For activate only. Show this browser tab to the user on explicit request. Defaults to false.'
+          },
           tab_id: {
             type: 'string',
-            description: 'Exact tab id from a previous "list" result. Wins over kind/matchers.'
+            description: 'Exact tab id from open_workspace_tab or a previous "list" result. Wins over kind/matchers.'
           },
           kind: {
             type: 'string',
@@ -80,12 +85,16 @@ export function toolManageWorkspaceTabs (services: ToolServices): Tool {
         throw new Error(`manage_workspace_tabs: ${action} requires tab_id (from a previous list) or kind`)
       }
 
+      if (args.reveal !== undefined && (typeof args.reveal !== 'boolean' || action !== 'activate')) {
+        throw new Error('manage_workspace_tabs: reveal is a boolean for activate only')
+      }
       const roundTrip = services.requestWorkspaceTabControl
       if (!roundTrip) {
         throw new Error('Electron host service unavailable for manage_workspace_tabs')
       }
 
       const request: WorkspaceTabControlRequest = { action }
+      if (args.reveal === true) request.reveal = true
       if (services.conversationId) request.conversationId = services.conversationId
       if (typeof tabId === 'string' && tabId.trim()) request.tabId = tabId.trim()
       if (typeof kind === 'string' && kind.trim()) request.kind = kind.trim()
@@ -97,7 +106,15 @@ export function toolManageWorkspaceTabs (services: ToolServices): Tool {
         action === 'list' ? 'Listing workspace tabs...' : `${action === 'activate' ? 'Switching to' : 'Closing'} workspace tab...`,
         request.tabId || request.kind || ''
       )
-      return await roundTrip(request)
+      const result = await roundTrip(request)
+      if (result.ok && action === 'activate') {
+        const selected = result.tab?.id || request.tabId
+        resetImplicitPageTarget(services, !result.tab || ['browser', 'project'].includes(result.tab.kind) ? selected : undefined)
+      } else if (result.ok && action === 'close') {
+        const active = result.tabs?.find(tab => tab.active && ['browser', 'project'].includes(tab.kind))
+        resetImplicitPageTarget(services, active?.id, result.tab?.id || request.tabId)
+      }
+      return result
     }
   }
 }

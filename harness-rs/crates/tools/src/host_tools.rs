@@ -287,7 +287,7 @@ impl Tool for InteractCurrentPageTool {
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let actions = normalize_page_actions(&input)?;
-        interact_page_actions(actions, services).await
+        interact_page_actions(actions, &input, services).await
     }
 }
 
@@ -354,16 +354,14 @@ fn required_string_alias<'a>(input: &'a Value, keys: &[&str], label: &str) -> Re
 }
 
 fn normalize_field(value: &Value, index: usize) -> Result<Value> {
+    let mut field = page_locator(value)?;
     let value = value
         .as_object()
         .ok_or_else(|| anyhow::anyhow!("fields[{index}] must be an object"))?;
-    let selector = value
-        .get("selector")
-        .ok_or_else(|| anyhow::anyhow!("fields[{index}].selector is required"))?
-        .as_str()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("fields[{index}].selector is required"))?;
+    anyhow::ensure!(
+        has_page_locator(&field),
+        "fields[{index}].selector is required"
+    );
     let text = ["text", "value"]
         .iter()
         .find_map(|key| value.get(*key))
@@ -375,12 +373,43 @@ fn normalize_field(value: &Value, index: usize) -> Result<Value> {
         Some(Value::Bool(value)) => *value,
         Some(_) => anyhow::bail!("fields[{index}].append must be a boolean"),
     };
-    Ok(json!({
-        "selector": selector,
-        "text": text,
-        "value": text,
-        "append": append,
-    }))
+    field["text"] = json!(text);
+    field["value"] = json!(text);
+    field["append"] = json!(append);
+    Ok(field)
+}
+
+fn page_locator(input: &Value) -> Result<Value> {
+    let mut locator = json!({});
+    for key in ["selector", "ref", "name", "role", "frame"] {
+        if input.get(key).is_some() {
+            let value = optional_trimmed(input, key)?
+                .ok_or_else(|| anyhow::anyhow!("{key} must not be empty"))?;
+            locator[key] = json!(value);
+        }
+    }
+    Ok(locator)
+}
+
+fn has_page_locator(target: &Value) -> bool {
+    ["selector", "ref", "name"]
+        .iter()
+        .any(|key| target.get(key).is_some())
+}
+
+fn pointer_coordinates(
+    input: &Value,
+    x: &str,
+    y: &str,
+    locator: bool,
+) -> Result<Option<(f64, f64)>> {
+    match (optional_f64(input, x)?, optional_f64(input, y)?) {
+        (None, None) if locator => Ok(None),
+        (Some(x), Some(y)) if !locator && x >= 0. && y >= 0. => Ok(Some((x, y))),
+        _ => {
+            anyhow::bail!("Specify either an element or both non-negative coordinates {x} and {y}")
+        }
+    }
 }
 
 fn canonical_page_action(input: &Value) -> Result<Vec<Value>> {
@@ -388,42 +417,98 @@ fn canonical_page_action(input: &Value) -> Result<Vec<Value>> {
         .trim()
         .to_owned();
     anyhow::ensure!(!action.is_empty(), "action is required");
-    let selector = optional_trimmed(input, "selector")?;
+    let mut target = page_locator(input)?;
+    target["type"] = json!(action);
+    let has_locator = has_page_locator(&target);
+    let timeout = optional_u64(input, "timeout_ms")?
+        .or(optional_u64(input, "timeoutMs")?)
+        .or(optional_u64(input, "timeout")?);
+    if let Some(value) = timeout {
+        target["timeoutMs"] = json!(value);
+    }
     match action.as_str() {
-        "click" | "hover" | "focus" => {
-            let selector =
-                selector.ok_or_else(|| anyhow::anyhow!("selector is required for {action}"))?;
-            Ok(vec![json!({ "type": action, "selector": selector })])
+        "click" | "drag" => {
+            if let Some((x, y)) = pointer_coordinates(input, "x", "y", has_locator)? {
+                target["x"] = json!(x);
+                target["y"] = json!(y);
+            }
+            if action == "drag" {
+                for (key, wire) in [
+                    ("to_selector", "toSelector"),
+                    ("to_ref", "toRef"),
+                    ("to_name", "toName"),
+                    ("to_role", "toRole"),
+                ] {
+                    if let Some(value) = optional_trimmed(input, key)? {
+                        target[wire] = json!(value);
+                    }
+                }
+                let destination = ["toSelector", "toRef", "toName"]
+                    .iter()
+                    .any(|key| target.get(key).is_some());
+                if let Some((x, y)) = pointer_coordinates(input, "to_x", "to_y", destination)? {
+                    target["toX"] = json!(x);
+                    target["toY"] = json!(y);
+                }
+                if let Some(ms) = optional_u64(input, "duration_ms")? {
+                    anyhow::ensure!(ms <= 5000, "duration_ms exceeds 5000");
+                    target["durationMs"] = json!(ms);
+                }
+            }
+            Ok(vec![target])
+        }
+        "upload" => {
+            anyhow::ensure!(
+                target.get("selector").is_some() && target.get("frame").is_none(),
+                "upload requires a top-level file input selector"
+            );
+            // Unlike labels, file paths must reach the native selection and
+            // confirmation dialog verbatim. Trimming can name another file.
+            target["files"] = match input.get("files") {
+                None => json!([]),
+                Some(Value::Array(files))
+                    if (1..=10).contains(&files.len())
+                        && files
+                            .iter()
+                            .all(|s| s.as_str().is_some_and(|s| !s.trim().is_empty())) =>
+                {
+                    json!(files)
+                }
+                _ => anyhow::bail!("Provide 1–10 file paths or omit files for user selection"),
+            };
+            Ok(vec![target])
+        }
+        "hover" | "focus" => {
+            anyhow::ensure!(has_locator, "selector is required for {action}");
+            Ok(vec![target])
         }
         "input" | "fill" => {
-            let selector =
-                selector.ok_or_else(|| anyhow::anyhow!("selector is required for input"))?;
+            anyhow::ensure!(has_locator, "selector is required for input");
             let text = required_string_alias(input, &["text", "value"], "text")?;
-            Ok(vec![json!({
-                "type": "input",
-                "selector": selector,
-                "text": text,
-                "value": text,
-                "append": optional_bool(input, "append")?.unwrap_or(false),
-            })])
+            target["type"] = json!("input");
+            target["text"] = json!(text);
+            target["value"] = json!(text);
+            target["append"] = json!(optional_bool(input, "append")?.unwrap_or(false));
+            Ok(vec![target])
         }
         "select" => {
-            let selector =
-                selector.ok_or_else(|| anyhow::anyhow!("selector is required for select"))?;
-            let value = optional_trimmed(input, "value")?;
-            let label = optional_trimmed(input, "label")?;
+            anyhow::ensure!(has_locator, "selector is required for select");
+            // A select can legitimately contain an option with value="".
+            for key in ["value", "label"] {
+                if let Some(value) = input.get(key) {
+                    anyhow::ensure!(value.is_string(), "{key} must be a string");
+                    target[key] = value.clone();
+                }
+            }
             let index = optional_i64(input, "index")?;
             anyhow::ensure!(
-                value.is_some() || label.is_some() || index.is_some(),
+                target.get("value").is_some() || target.get("label").is_some() || index.is_some(),
                 "select requires value, label, or index"
             );
-            Ok(vec![json!({
-                "type": "select",
-                "selector": selector,
-                "value": value,
-                "label": label,
-                "index": index,
-            })])
+            if let Some(index) = index {
+                target["index"] = json!(index);
+            }
+            Ok(vec![target])
         }
         "batch_input" => {
             let fields = input
@@ -432,6 +517,7 @@ fn canonical_page_action(input: &Value) -> Result<Vec<Value>> {
                 .as_array()
                 .ok_or_else(|| anyhow::anyhow!("fields must be an array for batch_input"))?;
             anyhow::ensure!(!fields.is_empty(), "at least one field is required");
+            anyhow::ensure!(fields.len() <= 64, "at most 64 fields are allowed");
             let fields = fields
                 .iter()
                 .enumerate()
@@ -439,17 +525,16 @@ fn canonical_page_action(input: &Value) -> Result<Vec<Value>> {
                 .collect::<Result<Vec<_>>>()?;
             Ok(vec![json!({ "type": "batch_input", "fields": fields })])
         }
-        "extract" => Ok(vec![json!({
-            "type": "extract",
-            "selector": selector,
-            "offset": optional_u64(input, "offset")?.unwrap_or(0),
-            "maxChars": optional_u64(input, "max_chars")?.unwrap_or(60_000),
-        })]),
+        "extract" => {
+            target["offset"] = json!(optional_u64(input, "offset")?.unwrap_or(0));
+            target["maxChars"] = json!(optional_u64(input, "max_chars")?.unwrap_or(60_000));
+            Ok(vec![target])
+        }
         "evaluate" => {
             let script = required_string_alias(input, &["script", "js"], "script")?;
-            Ok(vec![
-                json!({ "type": "evaluate", "script": script, "js": script }),
-            ])
+            target["script"] = json!(script);
+            target["js"] = json!(script);
+            Ok(vec![target])
         }
         "press_key" => {
             let key = input
@@ -458,22 +543,51 @@ fn canonical_page_action(input: &Value) -> Result<Vec<Value>> {
                 .as_str()
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| anyhow::anyhow!("key must be a non-empty string"))?;
-            Ok(vec![
-                json!({ "type": "press_key", "selector": selector, "key": key }),
-            ])
+            target["key"] = json!(key);
+            if let Some(modifiers) = input.get("modifiers") {
+                target["modifiers"] = modifiers.clone();
+            }
+            Ok(vec![target])
         }
         "scroll" => {
-            let top = optional_f64(input, "top")?.unwrap_or(0.0);
-            let left = optional_f64(input, "left")?.unwrap_or(0.0);
-            Ok(vec![
-                json!({ "type": "scroll", "top": top, "left": left, "dy": top }),
-            ])
+            let left = optional_f64(input, "left")?;
+            let top = optional_f64(input, "top")?
+                .ok_or_else(|| anyhow::anyhow!("top is required for scroll"))?;
+            anyhow::ensure!(
+                target.get("role").is_none() || has_locator,
+                "A role alone cannot identify a scroll container"
+            );
+            target["top"] = json!(top);
+            target["dy"] = json!(top);
+            // An omitted left keeps the container's current horizontal offset.
+            if let Some(left) = left {
+                target["left"] = json!(left);
+            }
+            Ok(vec![target])
         }
-        "wait" => {
-            let timeout = optional_u64(input, "timeout_ms")?
-                .or(optional_u64(input, "timeoutMs")?)
-                .unwrap_or(0);
-            Ok(vec![json!({ "type": "wait", "timeoutMs": timeout })])
+        "wait" => Ok(vec![
+            json!({ "type": "wait", "timeoutMs": timeout.unwrap_or(0) }),
+        ]),
+        "find" | "wait_for" | "reload" | "navigate" | "back" | "forward" | "resize" | "emulate" => {
+            for key in [
+                "url", "text", "state", "limit", "reset", "width", "height", "media", "mobile",
+            ] {
+                if let Some(value) = input.get(key) {
+                    target[key] = value.clone();
+                }
+            }
+            for (key, wire) in [
+                ("color_scheme", "colorScheme"),
+                ("reduced_motion", "reducedMotion"),
+                ("device_scale_factor", "deviceScaleFactor"),
+                ("user_agent", "userAgent"),
+                ("ignore_cache", "ignoreCache"),
+            ] {
+                if let Some(value) = input.get(key) {
+                    target[wire] = value.clone();
+                }
+            }
+            Ok(vec![target])
         }
         _ => anyhow::bail!("Unsupported page action: {action}"),
     }
@@ -481,13 +595,34 @@ fn canonical_page_action(input: &Value) -> Result<Vec<Value>> {
 
 pub(crate) fn normalize_page_actions(input: &Value) -> Result<Vec<Value>> {
     if let Some(raw_actions) = input.get("actions") {
+        if input.get("action").is_some() || input.get("type").is_some() {
+            anyhow::ensure!(
+                required_string_alias(input, &["action", "type"], "action")?.trim() == "batch",
+                "Only batch accepts actions"
+            );
+        }
         let actions = raw_actions
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("actions must be an array"))?;
         anyhow::ensure!(!actions.is_empty(), "actions must be a non-empty array");
+        // Electron counts the batch envelope as one of its 64 steps.
+        anyhow::ensure!(actions.len() < 64, "at most 63 batch steps are allowed");
         let mut normalized = Vec::new();
         for action in actions {
-            normalized.extend(canonical_page_action(action)?);
+            anyhow::ensure!(
+                action.get("tab_id").is_none() && action.get("tabId").is_none(),
+                "Set tab_id on the entire batch"
+            );
+            anyhow::ensure!(
+                action.get("actions").is_none(),
+                "Nested batches are not supported"
+            );
+            let steps = canonical_page_action(action)?;
+            anyhow::ensure!(
+                steps.iter().all(|step| step["type"] != "upload"),
+                "Upload must be a standalone action"
+            );
+            normalized.extend(steps);
         }
         Ok(normalized)
     } else {
@@ -518,10 +653,69 @@ fn truncate_page_preview(result: &mut Value, max_chars: usize) {
             text.chars().take(max_chars).collect::<String>()
         )),
     );
+    page.insert("fullTextAvailable".into(), Value::Bool(false));
 }
 
 pub(crate) async fn read_page_snapshot(input: &Value, services: &ToolServices) -> Result<Value> {
     read_bound_snapshot(input, services, None).await
+}
+
+fn copy_page_tab(input: &Value, payload: &mut Value) -> Result<()> {
+    if input.get("tab_id").is_some() {
+        let tab =
+            optional_trimmed(input, "tab_id")?.ok_or_else(|| anyhow::anyhow!("Invalid tab_id"))?;
+        payload["tabId"] = json!(tab);
+    }
+    Ok(())
+}
+
+fn page_action_payload(input: &Value, actions: Vec<Value>) -> Result<Value> {
+    let mut payload = json!({ "action": "interact", "actions": actions });
+    copy_page_tab(input, &mut payload)?;
+    Ok(payload)
+}
+
+fn page_read_payload(input: &Value, max_chars: usize, target: Option<&Value>) -> Result<Value> {
+    let mut payload = json!({ "action": "read", "maxChars": max_chars });
+    copy_page_tab(input, &mut payload)?;
+    if let Some(target) = target {
+        payload["expectedPageTarget"] = target.clone();
+        return Ok(payload);
+    }
+    if let Some(mode) = optional_trimmed(input, "mode")? {
+        anyhow::ensure!(
+            matches!(
+                mode.as_str(),
+                "interactive"
+                    | "article"
+                    | "search_results"
+                    | "screenshot"
+                    | "diagnostics"
+                    | "downloads"
+            ),
+            "Unsupported read mode: {mode}"
+        );
+        payload["mode"] = json!(mode);
+        if mode == "screenshot" {
+            for (key, wire) in [
+                ("full_page", "fullPage"),
+                ("max_width", "maxWidth"),
+                ("quality", "quality"),
+                ("format", "format"),
+            ] {
+                if let Some(value) = input.get(key) {
+                    payload[wire] = value.clone();
+                }
+            }
+            if let Some(ms) = optional_u64(input, "timeout_ms")?.or(optional_u64(input, "timeout")?)
+            {
+                payload["timeoutMs"] = json!(ms);
+            }
+        } else if mode == "diagnostics" {
+            payload["clear"] = json!(optional_bool(input, "clear_diagnostics")?.unwrap_or(false));
+        }
+    }
+    Ok(payload)
 }
 
 // Only the host's own receipt can pin the follow-up read. Never accept a
@@ -537,14 +731,47 @@ async fn read_bound_snapshot(
         .unwrap_or(8_000)
         .clamp(400, 60_000) as usize;
     let stream = services.current_stream.lock().unwrap().clone();
-    let mut payload = json!({ "action": "read", "maxChars": max_chars });
-    if let Some(target) = target {
-        payload["expectedPageTarget"] = target.clone();
-    }
-    let mut result = tools_host_bridge(services)
+    let payload = page_read_payload(input, max_chars, target)?;
+    let mode = payload.get("mode").cloned();
+    let result = tools_host_bridge(services)
         .request(&stream, "page_automation", payload, PAGE_TIMEOUT)
         .await?;
+    let tab = result["pageTarget"]["tabId"]
+        .as_str()
+        .or_else(|| input["tab_id"].as_str())
+        .map(str::to_owned);
+    let mut output = page_read_output(result, mode.as_ref().and_then(Value::as_str), max_chars)?;
+    if let Some(id) = tab {
+        output["tab_id"] = json!(id.trim());
+    }
+    Ok(output)
+}
+
+fn page_read_output(mut result: Value, mode: Option<&str>, max_chars: usize) -> Result<Value> {
     ensure_page_action_succeeded(&result)?;
+    if let Some(map) = result.as_object_mut() {
+        map.remove("pageTarget");
+    }
+    match mode {
+        Some("screenshot") => {
+            let image = result["dataUrl"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("Page screenshot unavailable"))?;
+            return Ok(json!({
+                "ok": true, "mode": "screenshot", "image_url": image,
+                "width": result["width"], "height": result["height"], "full_page": result["fullPage"],
+                "page": { "title": result["title"], "url": result["url"] }
+            }));
+        }
+        Some("downloads") => {
+            anyhow::ensure!(result["downloads"].is_array(), "Page downloads unavailable");
+            return Ok(json!({"ok":true,"mode":"downloads","downloads":result["downloads"]}));
+        }
+        Some(mode @ ("article" | "search_results" | "diagnostics")) => {
+            return Ok(json!({"ok":true,"mode":mode,"page":result}));
+        }
+        _ => {}
+    }
     truncate_page_preview(&mut result, max_chars);
     if result.get("page").is_some() {
         if let Some(map) = result.as_object_mut() {
@@ -564,33 +791,106 @@ async fn read_bound_snapshot(
 
 pub(crate) async fn interact_page_actions(
     actions: Vec<Value>,
+    input: &Value,
     services: &ToolServices,
 ) -> Result<Value> {
     anyhow::ensure!(!actions.is_empty(), "at least one page action is required");
+    let include_snapshot = optional_bool(input, "include_snapshot")?.unwrap_or(true);
     let stream = services.current_stream.lock().unwrap().clone();
-    let action_result = tools_host_bridge(services)
+    let mut action_result = tools_host_bridge(services)
         .request(
             &stream,
             "page_automation",
-            json!({ "action": "interact", "actions": actions }),
+            page_action_payload(input, actions)?,
             PAGE_TIMEOUT,
         )
         .await?;
-    ensure_page_action_succeeded(&action_result)?;
-    // Mobile captures the final page in the same bound WebView batch.
-    let snapshot = if let Some(page) = action_result.get("page").filter(|p| p.is_object()) {
-        let mut snapshot = json!({"page":page});
-        truncate_page_preview(&mut snapshot, 8_000);
-        snapshot
-    } else {
-        read_bound_snapshot(
-            &json!({ "max_chars": 8_000 }),
-            services,
-            action_result.get("pageTarget"),
-        )
-        .await?
-    };
-    Ok(page_interaction_output(action_result, snapshot))
+    let receipt = action_result
+        .as_object_mut()
+        .and_then(|r| r.remove("pageTarget"));
+    let tab = receipt
+        .as_ref()
+        .and_then(|r| r.get("tabId").filter(|id| id.is_string()))
+        .or(input.get("tab_id"));
+    let mut output = json!({"ok":true});
+    if let Some(tab) = tab {
+        output["tab_id"] = tab.clone();
+    }
+    // A transport-level error loses the batch receipt. Keep failed steps
+    // and the completed count alongside an explicit model-facing error.
+    let mut warnings = Vec::new();
+    if let Err(err) = page_action_status(&action_result, &mut warnings) {
+        output["ok"] = json!(false);
+        output["error"] = json!(err.to_string());
+        output["guidance"] =
+            json!("Inspect the original tab before retrying. Never replay completed steps.");
+    } else if action_result["navigationTimedOut"] == true || action_result["navigated"] == true {
+        if action_result["navigationTimedOut"] == true {
+            warnings.push("Navigation did not finish within the timeout.".into());
+        }
+        output["guidance"] = json!("Navigation started. Read the intended tab before continuing.");
+    } else if include_snapshot {
+        if let Some(page) = action_result.get("page").filter(|p| p.is_object()) {
+            // Flutter includes its own snapshot in the same WebView batch.
+            output["page"] = page.clone();
+            truncate_page_preview(&mut output, 8_000);
+        } else {
+            let snapshot = match receipt.as_ref() {
+                Some(target) if target["webContentsId"].is_null() => None,
+                _ => read_bound_snapshot(&output, services, receipt.as_ref())
+                    .await
+                    .ok(),
+            };
+            if let Some(mut snapshot) = snapshot {
+                output["page"] = snapshot["page"].take();
+            } else {
+                warnings.push(
+                    "Action completed. Read the intended tab to verify the result before retrying."
+                        .into(),
+                );
+            }
+        }
+    }
+    if !warnings.is_empty() {
+        output["warning"] = json!(warnings.join(" "));
+    }
+    Ok(page_interaction_output(action_result, output))
+}
+
+fn page_interaction_output(mut action_result: Value, mut output: Value) -> Value {
+    // Flutter also promotes single-action fields onto the tool result.
+    // Avoid duplicating large Electron extracts outside action_result.
+    if let (Some(target), Some(result)) = (output.as_object_mut(), action_result.as_object_mut()) {
+        target.entry("ok").or_insert(json!(true));
+        let mobile = result.remove("page").is_some();
+        for (key, value) in result {
+            if (mobile && key != "results")
+                || matches!(key.as_str(), "filled" | "skipped" | "completed")
+            {
+                target.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    output["action_result"] = action_result;
+    output
+}
+
+fn page_action_status(result: &Value, warnings: &mut Vec<String>) -> Result<()> {
+    ensure_page_action_succeeded(result)?;
+    if result["type"] == "batch_input" {
+        let filled = result["filled"].as_u64().unwrap_or_default();
+        let skipped = result["skipped"].as_u64().unwrap_or_default();
+        if skipped > 0 {
+            let detail = format!("Filled {filled} field(s), skipped {skipped} field(s).");
+            anyhow::ensure!(filled > 0, "{detail}");
+            warnings.push(detail);
+        }
+    } else if let Some(steps) = result["results"].as_array() {
+        for step in steps {
+            page_action_status(step, warnings)?;
+        }
+    }
+    Ok(())
 }
 
 fn ensure_page_action_succeeded(action_result: &Value) -> Result<()> {
@@ -605,23 +905,88 @@ fn ensure_page_action_succeeded(action_result: &Value) -> Result<()> {
     anyhow::bail!("{message}")
 }
 
-fn page_interaction_output(action_result: Value, snapshot: Value) -> Value {
-    let mut output = json!({
-        "ok": true,
-        "action_result": action_result.clone(),
-        "page": snapshot.get("page").cloned().unwrap_or(snapshot),
-    });
-    // Flutter promotes a single action's result (including batch filled /
-    // skipped counts) onto its response. Preserve those fields at the Rust
-    // tool boundary while retaining Electron's action_result envelope.
-    if let (Some(target), Some(result)) = (output.as_object_mut(), action_result.as_object()) {
-        for (key, value) in result {
-            if key != "page" && key != "results" {
-                target.entry(key.clone()).or_insert_with(|| value.clone());
-            }
+pub(crate) struct PageText {
+    pub text: String,
+    pub length: usize,
+    pub source_length: usize,
+    pub truncated: bool,
+    pub tab_id: Option<String>,
+}
+
+pub(crate) async fn extract_page_text(input: &Value, services: &ToolServices) -> Result<PageText> {
+    let stream = services.current_stream.lock().unwrap().clone();
+    let mut action = json!({"type":"extract", "maxChars":0});
+    for key in ["selector", "ref", "frame"] {
+        if input.get(key).is_some() {
+            action[key] = json!(optional_trimmed(input, key)?
+                .ok_or_else(|| anyhow::anyhow!("{key} must not be empty"))?);
         }
     }
-    output
+    let mut payload = page_action_payload(input, vec![action])?;
+    let mut page = PageText {
+        text: String::new(),
+        length: 0,
+        source_length: 0,
+        truncated: false,
+        tab_id: payload["tabId"].as_str().map(str::to_owned),
+    };
+    // Match Electron's safety cap of 100 continuations, using the web
+    // engine's UTF-16 string offsets even for emoji and supplementary CJK.
+    for index in 0..=100 {
+        let reply = services
+            .host
+            .request(&stream, "page_automation", payload.clone(), PAGE_TIMEOUT)
+            .await?;
+        ensure_page_action_succeeded(&reply)?;
+        let target = &reply["pageTarget"];
+        if index == 0 {
+            if let Some(tab) = target["tabId"].as_str() {
+                page.tab_id = Some(tab.to_owned());
+                payload["tabId"] = json!(tab);
+            }
+            if target["webContentsId"].as_u64().is_some_and(|id| id > 0)
+                && target["origin"]
+                    .as_str()
+                    .is_some_and(|origin| !origin.is_empty())
+            {
+                payload["expectedPageTarget"] = target.clone();
+            }
+        } else {
+            anyhow::ensure!(
+                target == &payload["expectedPageTarget"],
+                "The document changed during extraction. Read the intended tab again."
+            );
+        }
+        if let Some(offset) = reply["offset"].as_u64() {
+            anyhow::ensure!(
+                offset == page.length as u64,
+                "Page extraction returned an unexpected offset"
+            );
+        }
+        let chunk = reply["text"].as_str().unwrap_or_default();
+        anyhow::ensure!(
+            index > 0 || !chunk.is_empty(),
+            "No text could be extracted from the current page."
+        );
+        if chunk.is_empty() {
+            break;
+        }
+        page.length += chunk.encode_utf16().count();
+        page.text.push_str(chunk);
+        page.source_length = page
+            .source_length
+            .max(page.length)
+            .max(reply["totalLength"].as_u64().unwrap_or(0) as usize);
+        page.truncated = page.length < page.source_length || reply["truncated"] == true;
+        // Mobile hosts without a page receipt cannot bind a second request.
+        // Save an explicitly partial artifact instead of mixing documents.
+        if !page.truncated || payload.get("expectedPageTarget").is_none() {
+            break;
+        }
+        payload["actions"][0]["offset"] = json!(page.length);
+        payload["actions"][0]["maxChars"] = json!(60_000);
+    }
+    Ok(page)
 }
 
 // -------------------------------------------------------------------------
@@ -874,6 +1239,67 @@ mod tests {
     }
 
     #[test]
+    fn native_page_routing_keeps_tab_and_mode_but_not_model_supplied_guest_ids() {
+        let input = json!({
+            "tab_id": " tab-x ", "mode": "screenshot", "full_page": true, "max_width": 900,
+            "timeout_ms": 7200, "expectedPageTarget": {"webContentsId":99}
+        });
+        assert_eq!(
+            page_read_payload(&input, 400, None).unwrap(),
+            json!({
+                "action": "read", "tabId": "tab-x", "mode": "screenshot", "maxChars": 400,
+                "fullPage": true, "maxWidth": 900, "timeoutMs": 7200
+            })
+        );
+        let target = json!({"tabId":"tab-x","webContentsId":7,"origin":"https://example.org"});
+        let pinned = page_read_payload(&input, 400, Some(&target)).unwrap();
+        assert_eq!(pinned["expectedPageTarget"], target);
+        assert!(pinned.get("mode").is_none());
+        let raw = json!({"dataUrl":"data:image/png;base64,AAA","pageTarget":target});
+        let image = page_read_output(raw, Some("screenshot"), 400).unwrap();
+        assert_eq!(image["image_url"], "data:image/png;base64,AAA");
+        assert!(!image.to_string().contains("webContentsId"));
+        let raw = json!({"textPreview":"hello","pageTarget":target});
+        let page = page_read_output(raw, None, 400).unwrap();
+        assert_eq!(page["page"]["textPreview"], "hello");
+        assert!(!page.to_string().contains("pageTarget"));
+        assert!(page_read_payload(&json!({"tab_id":""}), 400, None).is_err());
+    }
+
+    #[test]
+    fn native_pointer_actions_are_bound_to_one_tab_and_upload_is_standalone() {
+        let input = json!({"tab_id":"a","action":"batch","actions":[
+            {"action":"click","x":0,"y":12},
+            {"action":"drag","frame":"#frame","ref":"e1","to_name":"End","duration_ms":500},
+            {"action":"wait_for","text":["done","completed"],"timeout_ms":800}
+        ]});
+        let actions = normalize_page_actions(&input).unwrap();
+        let payload = page_action_payload(&input, actions).unwrap();
+        assert_eq!(payload["tabId"], "a");
+        assert_eq!(payload["actions"][0]["x"], 0.0);
+        assert_eq!(
+            payload["actions"][1],
+            json!({
+                "type":"drag","frame":"#frame","ref":"e1","toName":"End","durationMs":500
+            })
+        );
+        assert_eq!(payload["actions"][2]["timeoutMs"], 800);
+        let upload = json!({"action":"upload","selector":"#file"});
+        assert_eq!(
+            normalize_page_actions(&upload).unwrap()[0]["files"],
+            json!([])
+        );
+        for invalid in [
+            json!({"action":"click","x":2}),
+            json!({"action":"drag","x":2,"y":2,"ref":"e1","to_ref":"e2"}),
+            json!({"actions":[upload]}),
+            json!({"actions":[{"action":"click","ref":"e1","tab_id":"b"}]}),
+        ] {
+            assert!(normalize_page_actions(&invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn canonical_batch_input_remains_one_action_with_normalized_fields() {
         let actions = normalize_page_actions(&json!({
             "action": "batch_input",
@@ -892,12 +1318,39 @@ mod tests {
 
     #[test]
     fn canonical_scroll_and_evaluate_include_mobile_aliases() {
-        let scroll = normalize_page_actions(&json!({ "action": "scroll", "top": 240 })).unwrap();
-        assert_eq!(scroll[0]["dy"], 240.0);
-        let evaluate =
-            normalize_page_actions(&json!({ "action": "evaluate", "script": "document.title" }))
+        let scroll =
+            normalize_page_actions(&json!({ "action": "scroll", "frame":"#preview", "top": 240 }))
                 .unwrap();
+        assert_eq!(scroll[0]["dy"], 240.0);
+        assert_eq!(scroll[0]["frame"], "#preview");
+        assert!(scroll[0].get("left").is_none());
+        let evaluate = normalize_page_actions(
+            &json!({ "action": "evaluate", "script": "document.title", "timeout":1234 }),
+        )
+        .unwrap();
         assert_eq!(evaluate[0]["js"], "document.title");
+        assert_eq!(evaluate[0]["timeoutMs"], 1234);
+    }
+
+    #[test]
+    fn page_actions_keep_exact_values_and_reject_ambiguous_batches() {
+        let option =
+            normalize_page_actions(&json!({"action":"select","ref":"e1","value":""})).unwrap();
+        assert_eq!(option[0]["value"], "");
+        let upload = normalize_page_actions(
+            &json!({"action":"upload","selector":"#file","files":["/tmp/report "]}),
+        )
+        .unwrap();
+        assert_eq!(upload[0]["files"], json!(["/tmp/report "]));
+        for invalid in [
+            json!({"action":"scroll", "left": 1}),
+            json!({"action":"scroll","role":"list","top":20}),
+            json!({"action":"click","actions":[{"type":"input","ref":"e1","text":"x"}]}),
+            json!({"actions":[{"action":"click","ref":"e1","tabId":"b"}]}),
+            json!({"actions":[{"action":"click","ref":"e1","actions":[]}]}),
+        ] {
+            assert!(normalize_page_actions(&invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]
@@ -1030,7 +1483,7 @@ mod tests {
         assert_eq!(actions[0]["append"], false);
         assert_eq!(actions[1]["top"], -12.5);
         assert_eq!(actions[1]["dy"], -12.5);
-        assert_eq!(actions[1]["left"], 0.0);
+        assert!(actions[1].get("left").is_none());
         assert_eq!(actions[2]["timeoutMs"], 100);
         assert_eq!(actions[3]["index"], 0);
         assert_eq!(actions[4]["offset"], 0);

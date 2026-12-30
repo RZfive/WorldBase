@@ -38,18 +38,15 @@ import {
 import { createCanvasWorkspaces } from '../src/renderer/plugins/canvas-workspace-state.ts'
 import { canvasWorkspaceId } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 
-// Minimal stand-ins for the built-in multi-instance kinds: the production
-// matchers (tab-registry-entries) pull in .vue components, so the tests
-// register equivalent match rules inline — normalizeUrlKey-style for browser
-// and exact-cwd for terminal.
-const normalizeUrlKey = (url = '') => {
-  try {
-    const parsed = new URL(url)
-    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}${parsed.search}`.toLowerCase()
-  } catch {
-    return url.trim().toLowerCase()
-  }
-}
+import { browserTabUrlKey } from '../src/renderer/utils/web-app.ts'
+
+test('browser tab matching keeps different routes, path case and queries separate', () => {
+  const key = suffix => browserTabUrlKey('https://example.org' + suffix)
+  assert.equal(key('/work/'), key('/work'))
+  assert.notEqual(key('/#/tasks'), key('/#/people'))
+  assert.notEqual(key('/Tasks'), key('/tasks'))
+  assert.notEqual(key('/?id=A'), key('/?id=a'))
+})
 
 registerWorkspaceTab({
   kind: 'browser',
@@ -61,7 +58,7 @@ registerWorkspaceTab({
   defaultWidth: 0,
   component: null,
   matches: (tab, payload) =>
-    normalizeUrlKey(tab.state?.url) === normalizeUrlKey(payload.url)
+    browserTabUrlKey(tab.state?.url) === browserTabUrlKey(payload.url)
 })
 
 registerWorkspaceTab({

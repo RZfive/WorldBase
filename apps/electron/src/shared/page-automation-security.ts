@@ -32,8 +32,33 @@ export function assertPageTarget (expected: { webContentsId: number; origin: str
   }
 }
 
-const ACTIONS = new Set(['click', 'input', 'select', 'batch_input', 'extract', 'evaluate', 'hover', 'focus', 'press_key',
+const ACTIONS = new Set(['click', 'drag', 'upload', 'input', 'select', 'batch_input', 'extract', 'evaluate', 'hover', 'focus', 'press_key',
   'scroll', 'wait', 'wait_for', 'find', 'navigate', 'reload', 'back', 'forward', 'resize', 'emulate', 'batch'])
+
+function assertPageSelector (selector: unknown): void {
+  if (typeof selector !== 'string' || !selector.trim() || selector.length > 2048 ||
+      /\[\s*(?:value|nonce|srcdoc|content|data-token|href)\s*[*^$|~]?=/i.test(selector)) {
+    throw new Error('Use a stable element ref or a selector without private attributes.')
+  }
+}
+
+function assertControlTarget (target: BrowserAutomationTarget, allowFocused = false): void {
+  const parts = [target.ref, target.selector, target.name].filter(value => value !== undefined)
+  if ((!parts.length && !allowFocused) ||
+      parts.some(value => typeof value !== 'string' || !value.trim() || value.length > 2048) ||
+      (target.role !== undefined && (!parts.length || typeof target.role !== 'string' || !target.role.trim() || target.role.length > 128))) {
+    throw new Error('Specify a ref, selector or exact accessible name. A role alone cannot identify a control.')
+  }
+}
+
+function assertPointerTarget (target: BrowserAutomationTarget, x?: number, y?: number): void {
+  if (x === undefined && y === undefined) return assertControlTarget(target)
+  if (typeof x !== 'number' || !Number.isFinite(x) || x < 0 ||
+      typeof y !== 'number' || !Number.isFinite(y) || y < 0 ||
+      [target.selector, target.name, target.role, target.ref].some(value => value !== undefined)) {
+    throw new Error('Specify both non-negative viewport coordinates or an element target for each endpoint.')
+  }
+}
 
 export function assertPageKey (key: unknown, modifiers?: unknown): void {
   if (typeof key !== 'string' || !key || key.length > 32 ||
@@ -54,6 +79,32 @@ export function assertPageAction (action: BrowserAutomationAction): void {
     if (item.type === 'batch') {
       if (!Array.isArray(item.actions) || !item.actions.length) throw new Error('Missing page actions.')
       for (const step of item.actions) check(step, depth + 1)
+    } else if (item.type === 'click' || item.type === 'drag') {
+      assertPointerTarget(item, item.x, item.y)
+      if (item.type === 'drag') {
+        const dest = { selector: item.toSelector, ref: item.toRef, name: item.toName, role: item.toRole }
+        assertPointerTarget(dest, item.toX, item.toY)
+        if (item.toSelector !== undefined) assertPageSelector(item.toSelector)
+        if (item.durationMs !== undefined && (!Number.isInteger(item.durationMs) || item.durationMs < 0 || item.durationMs > 5000)) {
+          throw new Error('Drag duration must be an integer from 0 to 5000 ms.')
+        }
+      }
+      if (item.frame !== undefined && item.x !== undefined && (item.type === 'click' || item.toX !== undefined)) {
+        throw new Error('Frame requires an element target. Coordinates use the top viewport.')
+      }
+    } else if (item.type === 'scroll') {
+      assertControlTarget(item, true)
+      if (!Number.isFinite(item.top) || (item.left !== undefined && !Number.isFinite(item.left))) {
+        throw new Error('Scroll requires a numeric top and an optional numeric left.')
+      }
+    } else if (item.type === 'upload') {
+      if (depth !== 0) throw new Error('Upload must be a standalone action.')
+      assertPageSelector(item.selector)
+      if ('frame' in item || !Array.isArray(item.files) || item.files.length > 10 ||
+          item.files.some(file => typeof file !== 'string' || file.length > 4096 ||
+            !/^(?:\/(?!\/)|[a-z]:[\\/])/i.test(file) || /[\0\r\n]/.test(file) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(file))) {
+        throw new Error('Upload requires a top-level file input and up to 10 absolute local file paths.')
+      }
     } else if (item.type === 'evaluate') pageReadExpression(item.script)
     else if (item.type === 'press_key') assertPageKey(item.key, item.modifiers)
     else if (item.type === 'navigate' && !validateAiBrowserTarget(item.url).ok) throw new Error('Unsafe browser destination.')
@@ -61,22 +112,14 @@ export function assertPageAction (action: BrowserAutomationAction): void {
     const fields = item.type === 'batch_input' ? item.fields : [item]
     for (const field of fields) {
       if (!field || typeof field !== 'object') throw new Error('Invalid form field.')
-      if (['click', 'input', 'batch_input', 'select', 'focus', 'hover', 'press_key'].includes(item.type)) {
-        const { ref, selector, name, role } = field as BrowserAutomationTarget
-        const parts = [ref, selector, name].filter(value => value !== undefined)
-        if ((!parts.length && item.type !== 'press_key') ||
-            parts.some(value => typeof value !== 'string' || !value.trim() || value.length > 2048) ||
-            (role !== undefined && (!parts.length || typeof role !== 'string' || !role.trim() || role.length > 128))) {
-          throw new Error('Specify a ref, selector or exact accessible name. A role alone cannot identify a control.')
-        }
+      if (['input', 'batch_input', 'select', 'focus', 'hover', 'press_key'].includes(item.type)) {
+        assertControlTarget(field as BrowserAutomationTarget, item.type === 'press_key')
         if ((item.type === 'input' || item.type === 'batch_input') && (!('text' in field) || typeof field.text !== 'string')) {
           throw new Error('Input requires text. Supply an empty string to clear a field.')
         }
       }
-      if ('selector' in field && field.selector && (typeof field.selector !== 'string' ||
-          field.selector.length > 2048 || /\[\s*(?:value|nonce|srcdoc|content|data-token|href)\s*[*^$|~]?=/i.test(field.selector))) {
-        throw new Error('Use a stable element ref or a selector without private attributes.')
-      }
+      if ('selector' in field && field.selector != null) assertPageSelector(field.selector)
+      if ('frame' in field && field.frame !== undefined) assertPageSelector(field.frame)
     }
   }
   check(action, 0)

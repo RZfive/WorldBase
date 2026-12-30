@@ -1,3 +1,4 @@
+import { browserTabUrlKey } from '../../utils/web-app'
 import { registerWorkspaceTab } from './tab-registry'
 import { canOpenLocally, isWorkbenchFile } from '../../../shared/local-file-link.js'
 import { DEFAULT_WORKSPACE_WIDTH, MAX_WORKSPACE_WIDTH, MIN_WORKSPACE_WIDTH } from './workspace-width'
@@ -74,17 +75,6 @@ const CODING_DIFF_ICON = `
   <path d="M6.5 9h3M6.5 13h3M6.5 17h2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
   <path d="M15 9h3M15 13h3M15 17h2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
 `
-
-function normalizeUrlKey (value: unknown): string {
-  if (typeof value !== 'string') return ''
-  try {
-    const url = new URL(value)
-    // Strip trailing slash so `a.com/` and `a.com` land on the same tab.
-    return `${url.origin}${url.pathname.replace(/\/+$/, '')}${url.search}`
-  } catch {
-    return value.trim().replace(/\/+$/, '')
-  }
-}
 
 function normalizeCwdKey (value: unknown): string {
   if (typeof value !== 'string') return ''
@@ -220,7 +210,7 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     maxWidth: MAX_WORKSPACE_WIDTH,
     defaultWidth: DEFAULT_WORKSPACE_WIDTH,
     component: BrowserWorkspaceTab,
-    matches: (tab, payload) => normalizeUrlKey(tab.state?.url) === normalizeUrlKey(payload?.url),
+    matches: (tab, payload) => browserTabUrlKey(tab.state?.url) === browserTabUrlKey(payload?.url),
     getActions: () => [
       { id: 'reload', labelKey: 'chatUi.workspaceActionReload' },
       { id: 'copyUrl', labelKey: 'chatUi.workspaceActionCopyUrl' },

@@ -169,3 +169,71 @@ test('semantic actions wait for a unique visible enabled control and never focus
   await assert.rejects(runAutomationAction(action), /No visible/)
   assert.deepEqual(focused, ['Destination    city'])
 })
+
+test('one missing field consumes the wait budget without skipping remaining ready fields or bypassing cancelled edits', async () => {
+  const { guest, runAutomationAction } = guestFixture()
+  let clock = 0
+  guest.Date = { now: () => clock }
+  guest.setTimeout = (callback, ms) => { clock += ms; callback() }
+  guest.getComputedStyle = () => ({})
+  const events = []
+  class FieldEvent {
+    constructor (type, init) { this.type = type; Object.assign(this, init) }
+  }
+  guest.document.defaultView = { InputEvent: FieldEvent, Event: FieldEvent, getComputedStyle: guest.getComputedStyle }
+  guest.HTMLInputElement = class Field extends guest.Element {
+    constructor (name) {
+      super('text', name)
+      this.value = ''
+      this.isConnected = true
+      this.ownerDocument = guest.document
+    }
+    getBoundingClientRect () { return { width: 40, height: 20, x: 1, y: 1 } }
+    cloneNode () { return new Field(this.name) }
+    focus () { guest.document.activeElement = this }
+    dispatchEvent (event) {
+      assert.ok(event instanceof FieldEvent)
+      events.push([this.name, event.type])
+      return !(this.name === 'locked' && event.type === 'beforeinput' && event.cancelable)
+    }
+  }
+  const ready = new guest.HTMLInputElement('ready')
+  const locked = new guest.HTMLInputElement('locked')
+  guest.document.querySelectorAll = selector =>
+    selector === '#ready' ? [ready] : selector === '#locked' ? [locked] : []
+  const result = await runAutomationAction({ type: 'batch_input', fields: [
+    { selector: '#not-mounted', text: 'missing' },
+    { selector: '#locked', text: 'blocked' },
+    { selector: '#ready', text: 'saved' }
+  ] })
+  assert.equal(result.ok, false)
+  assert.equal(result.skipped, 2)
+  assert.equal(result.filled, 1)
+  assert.equal(clock, 2500)
+  assert.equal(locked.value, '')
+  assert.equal(ready.value, 'saved')
+  assert.deepEqual(events, [['locked', 'beforeinput'], ['ready', 'beforeinput'], ['ready', 'input'], ['ready', 'change']])
+})
+
+test('scroll targets a unique container and preserves its horizontal position without falling back to the top viewport', async () => {
+  const { guest, runAutomationAction } = guestFixture()
+  let topLevelCalls = 0
+  guest.window.scrollTo = () => { topLevelCalls++ }
+  guest.getComputedStyle = () => ({})
+  const pane = Object.assign(new guest.Element(), {
+    scrollLeft: 19, scrollTop: 12,
+    getBoundingClientRect: () => ({ width: 120, height: 80 }),
+    scrollTo ({ top, left, behavior }) {
+      assert.equal(behavior, 'instant')
+      this.scrollTop = Math.max(0, Math.min(500, top))
+      this.scrollLeft = left
+    }
+  })
+  guest.document.querySelectorAll = selector => selector === '#pane' ? [pane] : []
+  const result = await runAutomationAction({ type: 'scroll', selector: '#pane', top: 800 })
+  assert.deepEqual([result.top, result.left], [500, 19])
+  const next = await runAutomationAction({ type: 'scroll', selector: '#pane', top: 15, left: 0 })
+  assert.deepEqual([next.top, next.left], [15, 0])
+  await assert.rejects(runAutomationAction({ type: 'scroll', frame: '#missing', top: 8 }), /scroll target/)
+  assert.equal(topLevelCalls, 0)
+})

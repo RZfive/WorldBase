@@ -1,4 +1,7 @@
 import { assertPageKey, automationOrigin } from '../../src/shared/page-automation-security.js'
+import { cancelBrowserUpload, getBrowserDownloads, uploadBrowserFiles } from './browser-transfers.js'
+import type { BrowserUploadRequest } from '../../src/shared/browser-control.js'
+import { registerBrowserDialogs } from './browser-dialogs.js'
 import type { LightAppDefinition } from '../../src/shared/lightapps.js'
 import { registerLightAppAgentIpc } from './lightapp-agent.js'
 import { readLightAppText } from './lightapp-network.js'
@@ -1371,6 +1374,47 @@ export function setupIPC (): void {
       changed: () => broadcastToAppWindows('image:library:changed', { source: 'rust' }) }),
     ...automationTools({ scheduledTaskService, longTermGoalService, selectedRustProjectClient, refreshRustScheduledTasks, signal, openTarget })
   ]
+  function ownedGuest (event: IpcMainInvokeEvent, id: number): WebContents {
+    if (event.senderFrame !== event.sender.mainFrame || !Number.isSafeInteger(id) || id <= 0) {
+      throw new Error('Page request requires the owning window.')
+    }
+    const guest = webContents.fromId(id)
+    if (!guest || guest.isDestroyed()) throw new Error('The requested page surface is not available.')
+    assertPageSurfaceOwnedBySender(guest, event.sender)
+    return guest
+  }
+  registerBrowserDialogs(ownedGuest)
+  ipcMain.handle('pageAutomation:downloads', (event, id: number) => getBrowserDownloads(ownedGuest(event, id)))
+  ipcMain.on('pageAutomation:cancelUpload', (event, requestId: string) => {
+    if (event.senderFrame === event.sender.mainFrame) cancelBrowserUpload(requestId, event.sender.id)
+  })
+  ipcMain.handle('pageAutomation:uploadFiles', async (event, request: BrowserUploadRequest) => {
+    const guest = ownedGuest(event, request?.webContentsId)
+    const owner = BrowserWindow.fromWebContents(event.sender)
+    if (!owner || owner.isDestroyed()) throw new Error('The browser window was closed.')
+    return await uploadBrowserFiles(request, guest, event.sender, {
+      appData: app.getPath('userData'),
+      acquire: acquirePageDebuggerForScreenshot,
+      pick: async (origin, multiple) => {
+        const title = t('mainDialog.pickBrowserFiles', { origin })
+        const result = await dialog.showOpenDialog(owner, {
+          title, message: title, properties: multiple ? ['openFile', 'multiSelections'] : ['openFile']
+        })
+        return result.canceled ? [] : result.filePaths
+      },
+      confirm: async (origin, files, signal) => {
+        const answer = await dialog.showMessageBox(owner, {
+          type: 'warning',
+          message: t('mainDialog.confirmBrowserUpload', { origin }),
+          detail: t('mainDialog.browserUploadWarning') + '\n\n' + files.join('\n'),
+          buttons: [t('common.cancel'), t('mainDialog.allowBrowserUpload')],
+          defaultId: 0, cancelId: 0, signal
+        })
+        return answer.response === 1 && !signal.aborted
+      }
+    })
+  })
+
   ipcMain.handle('pageAutomation:captureScreenshot', async (event: IpcMainInvokeEvent, rawRequest: unknown): Promise<BrowserPageScreenshotResult> => {
     if (!rawRequest || typeof rawRequest !== 'object' || Array.isArray(rawRequest)) {
       throw new Error('Invalid page screenshot request.')

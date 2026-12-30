@@ -50,7 +50,7 @@
         "properties": {
           "tab_id": {
             "type": "string",
-            "description": "Optional workspace tab id from manage_workspace_tabs. Omit to use the active page tab."
+            "description": "Use the tab_id returned by open_workspace_tab or manage_workspace_tabs. Omit to use the current page target."
           },
           "fields": {
             "type": "array",
@@ -58,6 +58,10 @@
             "items": {
               "type": "object",
               "properties": {
+                "frame": {
+                  "type": "string",
+                  "description": "CSS selector of one same-origin iframe in the top document. Use the frame returned with an element ref. For batch_input specify frame on each field."
+                },
                 "selector": {
                   "type": "string",
                   "description": "CSS selector of the target element. Selectors come from read_current_page or action \"find\"."
@@ -96,7 +100,7 @@
     },
     {
       "name": "interact_current_page",
-      "description": "Operate the active in-app browser/project page. Actions: click, input, select, batch_input, extract, evaluate, hover, focus, press_key (real keyboard), scroll, wait, wait_for, find (semantic element lookup), navigate, reload, back, forward, resize (viewport), emulate (print/screen media, prefers-color-scheme, prefers-reduced-motion, user agent, mobile viewport/device scale), batch (multiple actions in one round trip). For wait_for, selector/ref/text are evaluated in the current document, while state/url wait across navigations; text accepts a string or an array of strings and matches when ANY value is present. Set include_snapshot=false to skip the post-action interactive page snapshot and save tokens. Use timeout or timeout_ms to bound wait/wait_for/navigate/reload/back/forward/evaluate. Action \"emulate\" is the built-in replacement for chrome-devtools-mcp \"emulate\". These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport resizing/emulation, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). Use a stable ref, a unique CSS selector or an exact accessible name with optional role. Group dependent steps in a single batch and end with wait_for to verify the result. Never replay completed steps.",
+      "description": "Operate a browser/project tab by tab_id in the background. Actions: click, drag, upload, input, select, batch_input, extract, evaluate, hover, focus, press_key (real keyboard), scroll, wait, wait_for, find (semantic element lookup), navigate, reload, back, forward, resize (viewport), emulate (print/screen media, prefers-color-scheme, prefers-reduced-motion, user agent, mobile viewport/device scale), batch (multiple actions in one round trip). For wait_for, selector/ref/text are evaluated in the current document, while state/url wait across navigations; text accepts a string or an array of strings and matches when ANY value is present. Set include_snapshot=false to skip the post-action interactive page snapshot and save tokens. Use timeout or timeout_ms to bound wait/wait_for/navigate/reload/back/forward/evaluate. Action \"emulate\" is the built-in replacement for chrome-devtools-mcp \"emulate\". These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport resizing/emulation, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). Use a stable ref, a unique CSS selector or an exact accessible name with optional role. Use frame for controls in a same-origin iframe. For click or either drag endpoint use an element or top viewport CSS coordinates. Drag destinations use to_ref, to_selector, to_name or to_x with to_y. Upload is standalone and requires a file input selector. Omit files for user selection. List tabs after popups. Check downloads with read_current_page mode \"downloads\". Group dependent steps in a single batch and end with wait_for to verify the result. Never replay completed steps.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -104,6 +108,8 @@
             "type": "string",
             "enum": [
               "click",
+              "drag",
+              "upload",
               "input",
               "select",
               "batch_input",
@@ -128,11 +134,15 @@
           },
           "tab_id": {
             "type": "string",
-            "description": "Optional workspace tab id from manage_workspace_tabs. Omit to use the active page tab."
+            "description": "Use the tab_id returned by open_workspace_tab or manage_workspace_tabs. Omit to use the current page target."
           },
           "include_snapshot": {
             "type": "boolean",
             "description": "Default true. Set false to skip the post-action interactive page snapshot and save tokens; action_result is still returned."
+          },
+          "frame": {
+            "type": "string",
+            "description": "CSS selector of one same-origin iframe in the top document. Use the frame returned with an element ref. For batch_input specify frame on each field."
           },
           "selector": {
             "type": "string",
@@ -149,6 +159,57 @@
           "name": {
             "type": "string",
             "description": "Exact accessible name of one visible control for click/input/select/hover/focus/press_key or a form field. For find only, a substring filter."
+          },
+          "x": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Click or drag start X in top viewport CSS pixels. Use with y, without an element locator."
+          },
+          "y": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Click or drag start Y in top viewport CSS pixels."
+          },
+          "to_x": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Drag destination X in top viewport CSS pixels. Pair with to_y."
+          },
+          "to_y": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Drag destination Y in top viewport CSS pixels."
+          },
+          "to_selector": {
+            "type": "string",
+            "description": "Drag destination CSS selector."
+          },
+          "to_ref": {
+            "type": "string",
+            "description": "Drag destination element ref."
+          },
+          "to_name": {
+            "type": "string",
+            "description": "Drag destination exact accessible name."
+          },
+          "to_role": {
+            "type": "string",
+            "description": "Optional role for to_name."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000,
+            "description": "Drag duration in milliseconds."
+          },
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "type": "string"
+            },
+            "description": "Upload only. Explicitly authorized absolute file paths (100 MiB total) for a top-level file input. Omit for the user to pick files."
           },
           "text": {
             "oneOf": [
@@ -170,7 +231,7 @@
           },
           "top": {
             "type": "number",
-            "description": "Required for scroll. Vertical scroll offset in pixels."
+            "description": "Required for scroll. Absolute vertical offset in CSS pixels. Specify a target for a scrollable element, frame alone for its window, or omit both for the top window."
           },
           "left": {
             "type": "number",
@@ -202,6 +263,10 @@
             "items": {
               "type": "object",
               "properties": {
+                "frame": {
+                  "type": "string",
+                  "description": "CSS selector of one same-origin iframe in the top document. Use the frame returned with an element ref. For batch_input specify frame on each field."
+                },
                 "selector": {
                   "type": "string",
                   "description": "CSS selector of the target element. Selectors come from read_current_page or action \"find\"."
@@ -340,7 +405,7 @@
     },
     {
       "name": "manage_workspace_tabs",
-      "description": "List, switch to, or close tabs in this conversation's right-side workspace panel (scoped to this conversation; other conversations' tabs and terminals are never affected). Switching tabs retargets your UI tools within this conversation: after activating a terminal tab, read_active_terminal / write_active_terminal operate on that terminal; after activating a browser or project tab, read_current_page / interact_current_page operate on that page (pass its id as tab_id when several pages are open). Actions: \"list\" returns every open tab with id, kind, title and its url/cwd/file_path/project_id; \"activate\" focuses an existing tab (by tab_id from a previous list, or by kind plus url/cwd/file_path) and reveals the panel — use it to show a terminal or web page to the user, or to retarget your terminal/page tools; it never creates tabs (use open_workspace_tab for that); \"close\" closes one tab (closing the last tab hides the panel, and closing a terminal tab kills its session).",
+      "description": "List, activate or close workspace tabs in this conversation. List returns ids, kinds, titles and locations, including background browser tabs and captured popups with openerTabId. Check pageState, visible, userControl and blockedDialog. For blocked confirmation or prompt, stop and ask the user to take control. Do not replay the action. Use tab_id with the page tools to target a specific tab. Activating a browser tab changes the automation target in the background. Set reveal=true only when the user requests to see or take over that tab. Activating a terminal retargets read_active_terminal and write_active_terminal. Closing a terminal ends its session. Use open_workspace_tab to create a new tab.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -353,9 +418,13 @@
             ],
             "description": "What to do with the workspace tabs."
           },
+          "reveal": {
+            "type": "boolean",
+            "description": "For activate only. Show this browser tab to the user on explicit request. Defaults to false."
+          },
           "tab_id": {
             "type": "string",
-            "description": "Exact tab id from a previous \"list\" result. Wins over kind/matchers."
+            "description": "Exact tab id from open_workspace_tab or a previous \"list\" result. Wins over kind/matchers."
           },
           "kind": {
             "type": "string",
@@ -412,7 +481,7 @@
     },
     {
       "name": "open_workspace_tab",
-      "description": "Open a tab in the user's right-side workspace panel next to the chat. Use kind \"folder\" with root_path to bind a code directory; kind \"document\" with file_path to open one document (PDF/Excel/Word/...), or with title and markdown to open an in-memory Markdown document (use this for long PRDs and plans; it is never written to disk); kind \"browser\" with url to open a web page the user can watch and you can operate with the page tools (read_current_page / interact_current_page, including screenshots, diagnostics, navigation and viewport resize); kind \"terminal\" to open a dedicated sandbox terminal (separate from manual shells) you can operate with read_active_terminal / write_active_terminal; kind \"project\" with project_id to open one of the user's developed apps (you can operate its UI with the page tools). The panel stays visible after the reply finishes.",
+      "description": "Open a workspace tab in this conversation. Use kind \"browser\" with a public URL for background browsing. Reuse the returned tab_id with read_current_page and interact_current_page. Check ready before interacting. Use manage_workspace_tabs(action=\"activate\", reveal=true) only when the user explicitly asks to see or take over the page. Use kind \"folder\" with root_path to bind a code directory, kind \"document\" with file_path for PDF/Excel/Word or with title and markdown to open an in-memory Markdown document for long PRDs and plans (never written to disk), kind \"terminal\" for a dedicated sandbox terminal you can operate with read_active_terminal / write_active_terminal, or kind \"project\" with project_id for a developed app you can operate with the page tools.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -463,7 +532,7 @@
     },
     {
       "name": "read_current_page",
-      "description": "Inspect the active in-app browser/project page. Modes: \"interactive\" (default) returns title, URL, readable text, interactive elements with stable refs/selectors, and form fields; \"article\" returns readability-style primary content as markdown; \"search_results\" extracts result titles/URLs/snippets from a search engine page; \"screenshot\" returns a current viewport (or full-page) image for visual verification and accepts timeout/timeout_ms for long captures; \"diagnostics\" returns console output, uncaught errors, recent fetch/XHR/resource activity, viewport and history state. These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport changes, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). When web_search/web_fetch reports access \"blocked\"/\"degraded\", open the page with open_workspace_tab(kind=\"browser\") and read it here with mode \"article\".",
+      "description": "Inspect an in-app browser or project tab by tab_id without activating it. Modes: \"interactive\" (default) returns title, URL, readable text, interactive elements with stable refs/selectors, and form fields; \"article\" returns readability-style primary content as markdown; \"search_results\" extracts result titles/URLs/snippets from a search engine page; \"screenshot\" returns a current viewport (or full-page) image for visual verification and accepts timeout/timeout_ms for long captures; \"downloads\" returns download states, filenames, byte counts and available paths for this page. \"diagnostics\" returns console output, uncaught errors, recent fetch/XHR/resource activity, viewport and history state. These built-in page tools replace chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport changes, DOM inspection, and read-only page properties; use external browser MCP only for capabilities the built-in surface lacks (CDP-level network interception, performance tracing, or CI browser matrices). When web_search/web_fetch reports access \"blocked\"/\"degraded\", open the page with open_workspace_tab(kind=\"browser\") and read it here with mode \"article\".",
       "parameters": {
         "type": "object",
         "properties": {
@@ -474,9 +543,10 @@
               "article",
               "search_results",
               "screenshot",
-              "diagnostics"
+              "diagnostics",
+              "downloads"
             ],
-            "description": "interactive (default): DOM snapshot with refs and form selectors. article: readable primary-content text. search_results: title/URL/snippet list from the current search page. screenshot: image of the page for visual design verification. diagnostics: console/errors/network/viewport state."
+            "description": "interactive (default): DOM snapshot with refs and form selectors. article: readable primary-content text. search_results: title/URL/snippet list from the current search page. screenshot: image of the page for visual design verification. diagnostics: console/errors/network/viewport state. downloads: download results and progress for this tab."
           },
           "max_chars": {
             "type": "integer",
@@ -484,7 +554,7 @@
           },
           "tab_id": {
             "type": "string",
-            "description": "Optional workspace tab id from manage_workspace_tabs. Omit to use the active page tab."
+            "description": "Use the tab_id returned by open_workspace_tab or manage_workspace_tabs. Omit to use the current page target."
           },
           "full_page": {
             "type": "boolean",
@@ -527,6 +597,10 @@
       "parameters": {
         "type": "object",
         "properties": {
+          "frame": {
+            "type": "string",
+            "description": "CSS selector of one same-origin iframe in the top document. Use the frame returned with an element ref. For batch_input specify frame on each field."
+          },
           "selector": {
             "type": "string",
             "description": "Optional CSS selector to extract only a portion of the page. Defaults to the full page body."
@@ -541,7 +615,7 @@
           },
           "tab_id": {
             "type": "string",
-            "description": "Optional workspace tab id from manage_workspace_tabs. Omit to use the active page tab."
+            "description": "Use the tab_id returned by open_workspace_tab or manage_workspace_tabs. Omit to use the current page target."
           }
         }
       }

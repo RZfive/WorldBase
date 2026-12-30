@@ -23,9 +23,16 @@ export function createScopedWorkspaces () {
   function open (id: string, kind: string, payload?: Record<string, unknown>) {
     const workspace = get(id)
     if (!workspace) return
+    const activeId = workspace.snapshot.activeTabId
     openWorkspaceTabInSnapshot(workspace.snapshot, kind, payload)
+    const opened = tabs(id).find(tab => tab.id === workspace.snapshot.activeTabId)
+    if (kind === 'browser' && payload?.openerTabId && activeId) {
+      // A site's window.open must never redirect the next implicit action.
+      workspace.snapshot.activeTabId = activeId
+      return opened
+    }
     workspace.visible = true
-    return tabs(id).find(tab => tab.id === workspace.snapshot.activeTabId)
+    return opened
   }
 
   function pageTab (id: string, tabId = get(id)?.snapshot.activeTabId) {

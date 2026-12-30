@@ -29,6 +29,7 @@ import {
 
 const props = withDefaults(defineProps<{
   visible: boolean
+  hostedPage?: { manual: boolean; blocked: boolean; status?: 'loading' | 'failed' | 'ready' }
   tabs: WorkspaceTabInstance[]
   projectLabels?: ReadonlyMap<string, string>
   codeProjectName?: string
@@ -47,6 +48,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'toggleControl'): void
   (e: 'closeTab', tabId: string): void
   (e: 'activateTab', tabId: string): void
   (e: 'addTab', kind: string, payload?: Record<string, unknown>): void
@@ -114,7 +116,7 @@ const activeTab = computed<WorkspaceTabInstance | null>(() => {
 // the id unmounts the cache too. Navigation resets the strip but retains dirty
 // editors, whereas an explicit close clears their dirty flag before removal.
 const tabBodyIds = computed<string[]>((previous = []) => {
-  const activeId = activeTab.value?.id
+  const activeId = props.hostedPage ? undefined : activeTab.value?.id
   if (props.isolated) return activeId ? [activeId] : []
   const open = new Set(props.tabs.map(tab => tab.id))
   const ids = previous.filter(id => open.has(id) || isWorkspaceTabDirty(id))
@@ -132,6 +134,8 @@ const bounds = computed(() => workspaceWidths(
 ))
 const workspaceWidth = computed(() => bounds.value.width)
 const activeTabComponent = computed(() => {
+  // Live AI pages already have a persistent guest owned by the app shell.
+  if (props.hostedPage) return null
   const file = activeTab.value?.kind === 'document' && getDocumentTabFilePath(activeTab.value)
   return file && !isWorkbenchFile(file) ? LocalFileOverview : activeDefinition.value?.component || null
 })
@@ -179,6 +183,7 @@ const startEntries = computed(() => addableDefinitions.value.map(definition => (
 })))
 
 const activeTabActions = computed(() => {
+  if (props.hostedPage) return []
   const tab = activeTab.value
   if (!tab) return []
   const actions = activeDefinition.value?.getActions?.(tab) ?? []
@@ -207,6 +212,10 @@ function getTabLabel (tab: WorkspaceTabInstance): string {
 const tabStatuses = computed(() => {
   const statuses = new Map<string, 'waiting' | 'running'>()
   for (const tab of props.tabs) {
+    if (tab.state?.browserBlocked) {
+      statuses.set(tab.id, 'waiting')
+      continue
+    }
     const status = tab.kind === 'subagents' && taskProgress.value?.active
       ? 'running' : getTabDefinition(tab)?.getStatus?.(tab.id)
     if (status) statuses.set(tab.id, status)
@@ -215,6 +224,7 @@ const tabStatuses = computed(() => {
 })
 
 function getTabDetail (tab: WorkspaceTabInstance): string {
+  if (tab.state?.browserBlocked) return t('chatUi.botPages.needsUser')
   const progress = tab.kind === 'subagents' && taskProgress.value
   if (progress && taskWorkspace?.displayed.value?.replay) return t('team.replay')
   if (progress && progress.team) {
@@ -275,7 +285,8 @@ watch(() => props.conversationId, () => {
   recentDocuments.value = []
 })
 
-const recoverableEditors = computed(() => props.isolated ? [] : parkedWorkspaceEditors(null))
+const recoverableEditors = computed(() =>
+  props.isolated || (props.addableKinds && !props.addableKinds.includes('document')) ? [] : parkedWorkspaceEditors(null))
 const switcherItems = computed(() => {
   const query = switcherQuery.value.trim().toLowerCase()
   const openPaths = new Set(props.tabs.filter(tab => tab.kind === 'document').map(tab => normalizeDocumentFileKey(getDocumentTabFilePath(tab))))
@@ -649,6 +660,7 @@ watch(
     :inert="!interactive"
     ref="panelRoot"
     class="workspace-panel"
+    :data-testid="visible && hostedPage ? 'browser-workspace' : undefined"
     :class="{ 'workspace-panel-compact': compact, 'workspace-panel-resizing': resizing }"
     :style="{ width: `${workspaceWidth}px`, flexBasis: `${workspaceWidth}px`, maxWidth: `${workspaceWidth}px`, '--workspace-content-width': `${workspaceWidth}px` }"
   >
@@ -710,6 +722,7 @@ watch(
             </UiButton>
             <UiButton variant="ghost" size="icon-xs"
               class="workspace-tab-close"
+              :data-testid="hostedPage && tab.id === activeTabId ? 'browser-close-tab' : undefined"
               type="button"
               :title="t('common.close')"
               :tabindex="tab.id === activeTabId ? 0 : -1"
@@ -720,6 +733,13 @@ watch(
         </div>
 
         <div class="workspace-tab-strip-actions">
+          <UiButton v-if="hostedPage" type="button" size="sm" :variant="hostedPage.manual ? 'default' : 'secondary'"
+            class="workspace-browser-takeover" data-testid="browser-takeover"
+            :aria-pressed="hostedPage.manual" :title="t(hostedPage.manual ? 'chatUi.botPages.resume' : 'chatUi.botPages.take')"
+            @click="emit('toggleControl')">
+            <UiIcon :name="hostedPage.manual ? 'play' : 'pause'" />
+            <span>{{ t(hostedPage.manual ? 'chatUi.botPages.resume' : 'chatUi.botPages.take') }}</span>
+          </UiButton>
           <UiButton v-if="tabs.length > 1 || recentDocuments.length || recoverableEditors.length" variant="ghost" size="icon-sm"
             class="workspace-switch-btn"
             type="button"
@@ -761,7 +781,7 @@ watch(
               </div>
             </div>
           </template>
-          <div class="workspace-add-wrap">
+          <div v-if="!hostedPage || addableDefinitions.length" class="workspace-add-wrap">
             <UiButton variant="ghost" size="icon-sm"
               class="workspace-add-btn"
               type="button"
@@ -820,13 +840,22 @@ watch(
             </div>
           </div>
 
-          <UiButton variant="ghost" size="icon-sm" class="workspace-panel-close" type="button" :title="t('chatUi.closeWorkspace')" :aria-label="t('chatUi.closeWorkspace')" @click="emit('close')">
+          <UiButton variant="ghost" size="icon-sm" class="workspace-panel-close" :data-testid="hostedPage ? 'browser-workspace-hide' : undefined" type="button" :title="t('chatUi.closeWorkspace')" :aria-label="t('chatUi.closeWorkspace')" @click="emit('close')">
             <X aria-hidden="true" />
           </UiButton>
         </div>
       </header>
 
       <div class="workspace-panel-content" role="tabpanel" :aria-label="activeTab && getTabLabel(activeTab) || undefined">
+        <template v-if="hostedPage">
+          <div v-if="hostedPage.manual || hostedPage.blocked" class="workspace-browser-notice" role="status">
+            {{ t(hostedPage.manual ? 'chatUi.botPages.manualHint' : 'chatUi.botPages.blockedHint') }}
+          </div>
+          <div class="workspace-browser-page">
+            <span v-if="hostedPage.status === 'failed'" role="status">{{ t('chatUi.botPages.failed') }}</span>
+            <span v-else-if="hostedPage.status === 'loading'" role="status">{{ t('chatUi.botPages.loading') }}</span>
+          </div>
+        </template>
         <KeepAlive v-for="id in tabBodyIds" :key="id" exclude="SideChatTab,SubagentsTab,LightAppTab">
           <component
             :is="activeTabComponent"
@@ -1362,6 +1391,25 @@ watch(
   flex-direction: column;
 }
 
+.workspace-browser-page {
+  anchor-name: --workspace-browser-page;
+  flex: 1;
+  min-height: 0;
+  margin-left: 4px;
+  @apply flex items-center justify-center text-ui-caption text-muted-foreground;
+}
+.workspace-browser-notice {
+  margin-left: 4px;
+  padding: 6px 12px;
+  background: var(--app-accent-soft);
+  color: var(--app-accent-strong);
+  @apply text-ui-caption;
+}
+.workspace-browser-takeover { flex: none; -webkit-app-region: no-drag; }
+@container compact-workspace (max-width: 370px) {
+  .workspace-browser-takeover { padding-inline: 8px; }
+  .workspace-browser-takeover :deep(svg) { display: none; }
+}
 .workspace-panel-empty {
   flex: 1;
   min-height: 0;

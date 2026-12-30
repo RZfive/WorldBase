@@ -15,15 +15,7 @@ import type {
   WorkspaceTabControlRequestEnvelope,
   WorkspaceTabControlResponseEnvelope
 } from '../../../../shared/workspace-control-types.js'
-import type {
-  BrowserAutomationAction,
-  BrowserAutomationArticle,
-  BrowserAutomationActionResult,
-  BrowserAutomationDiagnostics,
-  BrowserAutomationScreenshot,
-  BrowserAutomationSearchResults,
-  BrowserAutomationSnapshot
-} from '../../../../shared/page-automation-types.js'
+import type { WorkspaceBrowserHandle } from '../../workspace/workspace-store'
 import type {
   ChatMessage,
   ChatMessageBlock,
@@ -179,17 +171,7 @@ export interface WorkspacePageSurfaceSummary {
   kind: 'browser' | 'project'
   title: string
   url: string
-  handle: {
-    captureAutomationSnapshot: () => Promise<BrowserAutomationSnapshot>
-    captureArticleSnapshot?: () => Promise<BrowserAutomationArticle>
-    captureSearchResults?: () => Promise<BrowserAutomationSearchResults>
-    captureScreenshot?: (options?: { fullPage?: boolean; maxWidth?: number; format?: 'png' | 'jpeg'; quality?: number }) => Promise<BrowserAutomationScreenshot>
-    captureDiagnostics?: (options?: { clear?: boolean }) => Promise<BrowserAutomationDiagnostics>
-    runAutomationAction: (action: BrowserAutomationAction) => Promise<BrowserAutomationActionResult>
-    getURL?: () => string | null
-    isLoading?: () => boolean
-    waitForReady?: (timeoutMs?: number) => Promise<void>
-  } | null
+  handle: WorkspaceBrowserHandle | null
 }
 
 /** Live state of the active workspace terminal tab, forwarded to the app shell. */

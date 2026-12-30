@@ -28,9 +28,11 @@ export interface WorkspaceBrowserHandle {
   captureAutomationSnapshot: () => Promise<BrowserAutomationSnapshot>
   captureArticleSnapshot?: () => Promise<BrowserAutomationArticle>
   captureSearchResults?: () => Promise<BrowserAutomationSearchResults>
-  captureScreenshot?: (options?: { fullPage?: boolean; maxWidth?: number; format?: 'png' | 'jpeg'; quality?: number }) => Promise<BrowserAutomationScreenshot>
+  captureScreenshot?: (options?: { fullPage?: boolean; maxWidth?: number; format?: 'png' | 'jpeg'; quality?: number; timeoutMs?: number }) => Promise<BrowserAutomationScreenshot>
   captureDiagnostics?: (options?: { clear?: boolean }) => Promise<BrowserAutomationDiagnostics>
-  runAutomationAction: (action: BrowserAutomationAction) => Promise<BrowserAutomationActionResult>
+  runAutomationAction: (action: BrowserAutomationAction, signal?: AbortSignal, onBatchStep?: (completed: number) => void) => Promise<BrowserAutomationActionResult>
+  getDocumentVersion?: () => number
+  getLoadFailure?: () => string | null
   /** Guest webContents id of the tab's page, or null before it attaches. */
   getWebContentsId?: () => number | null
   /** Current guest URL, or null before the webview attaches. */
@@ -563,6 +565,7 @@ export function buildSnapshotTabSummary (
   if (typeof state.filePath === 'string' && state.filePath) summary.filePath = state.filePath
   if (typeof state.projectId === 'string' && state.projectId) summary.projectId = state.projectId
   if (typeof state.rootPath === 'string' && state.rootPath) summary.rootPath = state.rootPath
+  if (entry.kind === 'browser' && typeof state.openerTabId === 'string') summary.openerTabId = state.openerTabId
   // Folder binding rides the entry state in snapshots (the live store keeps
   // dedicated refs; the tab title mirrors syncFolderTabTitle).
   if (entry.kind === 'folder') {
@@ -667,6 +670,9 @@ export function openWorkspaceTabInSnapshot (
 
   const existing = tabs.find(tab => {
     if (tab.kind !== kind) return false
+    // A popup is a separate browsing context, even when its URL matches
+    // the opener or another tab with an unfinished form.
+    if (kind === 'browser' && payload?.openerTabId) return false
     if (definition.singleton) return true
     if (!payload || !definition.matches) return false
     return definition.matches(

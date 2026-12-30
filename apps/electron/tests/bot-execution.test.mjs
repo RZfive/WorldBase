@@ -1837,6 +1837,8 @@ test('interrupted submissions wait for the scheduled slot while transient read e
   const operations = [
     ['call_project_api', 'POST · /api/items', 30],
     ['interact_current_page', 'click · e2', 30],
+    ['interact_current_page', 'drag · e5', 30],
+    ['interact_current_page', 'upload · #receipt', 30],
     ['interact_current_page', 'batch', 30],
     ['interact_current_page', 'batch_input', 30],
     ['interact_current_page', 'input · e3', 30],

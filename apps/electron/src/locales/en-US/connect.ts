@@ -1,5 +1,11 @@
 export default {
   userSettings: 'User settings',
+  accountName: 'Display name',
+  editAccountName: 'Edit display name',
+  accountNameInvalid: 'Use 1–60 characters without control or invisible formatting characters.',
+  accountNameChanged: 'Your name changed on another device. Cancel and edit the new name.',
+  accountNameFailed: 'Could not save your display name. Refresh and try again.',
+  accountNameSaved: 'Display name updated.',
   accountDetails: 'Account details',
   accountId: 'Account ID',
   otherAccounts: 'Share with another account',

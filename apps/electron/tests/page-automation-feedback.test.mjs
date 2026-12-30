@@ -54,6 +54,8 @@ function fixture ({ background = false } = {}) {
     workspacePageSurface,
     workspaceBrowserSurfaces: surfaces,
     isScopedWorkspaceId: () => false,
+    managedPage: () => undefined,
+    needsFreshRead: new Set(),
     resolveWorkspaceAutomationHandle: id => surfaces.get(id)?.handle,
     resolvePageAutomationHandle: async id => surfaces.get(id)?.handle,
     backgroundHosts: { value: surfaces },
@@ -65,7 +67,7 @@ function fixture ({ background = false } = {}) {
     waitForBackgroundHostHandle: async id => surfaces.get(id)?.handle,
     lastWorkspaceTabRequestAt: 0,
     extractUserTimeoutMs: () => undefined,
-    enqueuePageAutomation: (key, start, timeout, run) => run({ remainingMs: () => 5000 }),
+    enqueuePageAutomation: (key, start, timeout, run) => run({ remainingMs: () => 5000, signal: new AbortController().signal }),
     waitForPageReady: async () => {},
     validateAiBrowserTarget
   }
@@ -90,6 +92,16 @@ function fixture ({ background = false } = {}) {
 }
 
 const click = { action: 'click', ref: 'e1' }
+
+test('background navigation failure never passes off a Chromium error screen as the requested page', async () => {
+  const f = fixture({ background: true })
+  f.a.getLoadFailure = () => 'ERR_NAME_NOT_RESOLVED'
+  await assert.rejects(f.read({}), /page_load_failed: ERR_NAME_NOT_RESOLVED/)
+  await assert.rejects(f.interact(click), /page_load_failed/)
+  assert.deepEqual(f.calls, [])
+  f.a.getLoadFailure = () => null
+  assert.equal((await f.read({})).tab_id, 'a')
+})
 
 test('implicit click returns the clicked tab state even if focus changes, without changing later reads', async () => {
   const f = fixture()
@@ -216,6 +228,17 @@ test('legacy callbacks retain explicit tab and conversation routing', async () =
   }).handler({ ...click, tab_id: ' a ' })
   assert.equal(result.page.textPreview, 'done')
   assert.deepEqual(calls, [['click', 'a', 'legacy'], ['interactive', 'a', 'legacy']])
+})
+
+test('a reload on the same origin and guest requires a fresh observation before clicking', async () => {
+  const f = fixture()
+  f.a.getDocumentVersion = () => 1
+  await f.read({ tab_id: 'a' })
+  f.a.getDocumentVersion = () => 2
+  await assert.rejects(f.interact({ ...click, tab_id: 'a' }), /document changed/)
+  assert.deepEqual(f.calls, [['a', 'snapshot']])
+  await f.read({ tab_id: 'a' })
+  assert.equal((await f.interact({ ...click, tab_id: 'a' })).ok, true)
 })
 
 test('a redirect across origins on the same guest cannot supply post-action feedback', async () => {

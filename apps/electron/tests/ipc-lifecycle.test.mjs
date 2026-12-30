@@ -65,6 +65,7 @@ function fixture (startSelectedRustHarness, surface = activeSurfaceContext, over
     registerTeamRuns: () => ({ journal: { session () {} }, async remove () {} }),
     aiChoosesWorkers, executorName, teamTurn, runOptions, TeamLocalHost,
     registerCreativeCanvasAgentIpc () {},
+    registerBrowserDialogs () {},
     registerLightAppAgentIpc () {},
     registerComputerUsePermissionIpc () {},
     registerCliInstallIpc (_ipc, host) {
@@ -104,6 +105,20 @@ function sender (id) {
   })
   return page
 }
+
+test('browser transfers reject other windows and subframes before opening a picker or listing downloads', async () => {
+  const { handlers, guests } = fixture(undefined, undefined, { getBrowserDownloads: () => ({ downloads: [] }) })
+  const owner = Object.assign(sender(1), { mainFrame: {} })
+  const stranger = Object.assign(sender(2), { mainFrame: {} })
+  guests.set(8, Object.assign(sender(8), { hostWebContents: owner, getType: () => 'webview' }))
+  const downloads = handlers.get('pageAutomation:downloads')
+  const upload = handlers.get('pageAutomation:uploadFiles')
+  for (const event of [{ sender: stranger, senderFrame: stranger.mainFrame }, { sender: owner, senderFrame: {} }]) {
+    assert.throws(() => downloads(event, 8), /own/)
+    await assert.rejects(upload(event, { webContentsId: 8 }), /own/)
+  }
+  assert.deepEqual(downloads({ sender: owner, senderFrame: owner.mainFrame }, 8), { downloads: [] })
+})
 
 test('palette changes survive restart and portable restore without overriding the appearance mode', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'worldbase-appearance-'))

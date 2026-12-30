@@ -336,6 +336,20 @@ impl Space {
     ) -> GroupResult<Value> {
         match op {
             "directory" => self.directory().await,
+            "renameAccount" => {
+                let name = account_name(input, "name")?;
+                let previous = account_name(input, "previousName")?;
+                let _guard = self.group_lock.lock().await;
+                let account = self
+                    .api
+                    .post(
+                        "/v1/account-name",
+                        &json!({"name":name, "previousName":previous}),
+                    )
+                    .await?;
+                self.remember_account_name(&account)?;
+                Ok(self.binding()?["account"].clone())
+            }
             "preferences" => self.api.get("/v1/preferences").await,
             "savePreferences" => {
                 let preferences = sync_preferences(&input["preferences"])?;

@@ -18,6 +18,17 @@ function hashString (value: string): string {
   return Math.abs(hash).toString(36)
 }
 
+export function browserTabUrlKey (value: unknown): string {
+  if (typeof value !== 'string') return ''
+  try {
+    const url = new URL(value)
+    // Keep fragments distinct for hash-routed applications.
+    return `${url.origin}${url.pathname.replace(/\/+$/, '')}${url.search}${url.hash}`
+  } catch {
+    return value.trim().replace(/\/+$/, '')
+  }
+}
+
 export function normalizeWebUrlInput (input: string): string | null {
   const trimmed = input.trim()
   if (!trimmed) return null

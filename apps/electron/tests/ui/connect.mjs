@@ -3,10 +3,19 @@ import assert from 'node:assert/strict'
 // Exercise the real desktop dialog in the Electron test renderer. The Rust
 // harness and local Worker are covered independently by connect_ffi_test.
 function install (restart) {
-  const account = { name: '工作室', id: '00000000-0000-0000-0000-000000518703' }
+  const account = { name: '工作室', id: '00000000-0000-0000-0000-000000518703', dataRegion: 'apac' }
   const device = { kind: 'desktop', id: 'host', accountId: account.id, safetyCode: '1B70 9285 7B96', name: '工作室 Mac', relayRegion: 'apac' }
   const phone = { kind: 'mobile', id: 'phone', accountId: account.id, safetyCode: 'F45B 84AC 9B34', name: '随身手机', relayRegion: 'weur', online: true }
   const binding = { spaceId: 'space', device, account }
+  const listeners = new Set()
+  window.electronAPI.onConnectChanged = listener => {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
+  window.__renameElsewhere = (name, notify = true) => {
+    account.name = name
+    if (notify) listeners.forEach(listener => listener({ spaceId: binding.spaceId, directory: true }))
+  }
   const members = [], groups = [], calls = [], groupInvites = []
   const fake = { name: 'Example', baseUrl: 'https://example.test/v1', apiProtocol: 'openai-chat', activeModel: 'demo' }
   let revision = 0
@@ -30,7 +39,7 @@ function install (restart) {
   window.electronAPI.connect = async req => {
     calls.push(structuredClone(req))
     switch (req.op) {
-      case 'accounts': return { accounts: joined ? [binding] : [], origin, pending }
+      case 'accounts': return { accounts: joined ? [structuredClone(binding)] : [], origin, pending }
       case 'login':
         device.name = req.name
         pending = { pending: true, spaceId: binding.spaceId, safetyCode: device.safetyCode, expiresAt: Math.floor(Date.now() / 1000) + 120 }
@@ -41,7 +50,11 @@ function install (restart) {
         if (!window.__approved) return pending
         pending = undefined
         joined = true
-        return binding
+        return structuredClone(binding)
+      case 'renameAccount':
+        if (req.previousName !== account.name) throw new Error('conflict')
+        account.name = req.name
+        return structuredClone(account)
       case 'logout': joined = false; return { ok: true, revoked: true }
       case 'directory': return structuredClone({
         ...binding, devices: [device, phone], connected: true, requests: window.__groupRequests ?? [], members, groupInvites,
@@ -410,6 +423,36 @@ export async function verifyConnect ({ call, evaluate, clickElement, waitFor, ca
   await waitFor("document.querySelector('.wb-connect .identity')?.innerText.includes('我的电脑') && document.querySelector('.wb-connect .content')?.innerText.includes('随身手机')")
   await checkCollapsed()
   await capturePolish('connect-signed-in')
+  const identity = '.wb-connect .identity'
+  const editName = async () => {
+    await clickElement("document.querySelector('.wb-connect .identity [aria-label=修改用户名]')")
+    await waitFor("document.activeElement?.autocomplete === 'nickname'")
+  }
+  await editName()
+  assert.equal(await evaluate('document.activeElement.value'), '工作室')
+  await input('input[autocomplete=nickname]', '   ')
+  await waitFor("document.querySelector('.identity [role=alert]') && document.querySelector('.identity button[type=submit]')?.disabled")
+  await press('取消', identity)
+  assert.equal(await evaluate("window.__connectCalls.some(c=>c.op==='renameAccount')"), false)
+  await editName()
+  await input('input[autocomplete=nickname]', '  追风水獭  ')
+  await capturePolish('connect-edit-name')
+  await press('保存', identity)
+  await waitFor(`document.querySelector('.identity h3')?.innerText === '追风水獭' && ${dock}.textContent.includes('追')`)
+  assert.deepEqual(await evaluate("window.__connectCalls.find(c=>c.op==='renameAccount')"),
+    { op: 'renameAccount', spaceId: 'space', name: '追风水獭', previousName: '工作室' })
+  assert.ok(await evaluate("document.querySelector('.identity .device-state').innerText.includes('我的电脑')"))
+  await editName()
+  await input('input[autocomplete=nickname]', '保留草稿')
+  await evaluate("window.__renameElsewhere('海星', false)")
+  await press('保存', identity)
+  await waitFor(`document.querySelector('.identity [role=alert]')?.innerText.includes('其他设备') && ${dock}.textContent.includes('海')`)
+  assert.equal(await evaluate("document.querySelector('.identity input').value"), '保留草稿')
+  await press('取消', identity)
+  await press('刷新', identity)
+  await waitFor("document.querySelector('.identity h3')?.innerText === '海星'")
+  await evaluate("window.__renameElsewhere('松鼠探险家')")
+  await waitFor(`document.querySelector('.identity h3')?.innerText === '松鼠探险家' && ${dock}.textContent.includes('松')`)
   await toggleDetails(true)
   await capturePolish('connect-account-details')
   await toggleDetails(false)
@@ -422,6 +465,11 @@ export async function verifyConnect ({ call, evaluate, clickElement, waitFor, ca
   await waitFor("document.querySelector('.wb-connect .details-toggle')?.innerText.includes('Account details')")
   await checkFit()
   await capturePolish('connect-devices-narrow-dark')
+  await clickElement(`document.querySelector('.identity [aria-label="Edit display name"]')`)
+  await waitFor("document.activeElement?.autocomplete === 'nickname'")
+  await checkFit()
+  await capturePolish('connect-edit-name-narrow-dark')
+  await press('Cancel', identity)
   await call('Emulation.clearDeviceMetricsOverride')
   await evaluate("window.__applyWorkspaceTheme('light'); import('/src/renderer/i18n.ts').then(({i18n}) => {i18n.global.locale.value = 'zh-CN'})")
   await menu()

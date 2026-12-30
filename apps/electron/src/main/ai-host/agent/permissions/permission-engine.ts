@@ -130,9 +130,10 @@ export class PermissionEngine {
     if (this.context.getAbortSignal?.()?.aborted || NATIVE_ONLY.has(toolName.toLowerCase())) {
       return { allowed: false, reason: 'Cancelled or requires the native sandbox.', askedUser: false }
     }
+    const evaluatesPage = (step: Record<string, unknown>) =>
+      step && [step.action, step.type].some(value => typeof value === 'string' && value.trim() === 'evaluate')
     const evaluate = toolName === 'interact_current_page' && (
-      args.action === 'evaluate' || args.type === 'evaluate' ||
-      (Array.isArray(args.actions) && args.actions.some(action => action?.type === 'evaluate' || action?.action === 'evaluate'))
+      evaluatesPage(args) || (Array.isArray(args.actions) && args.actions.some(evaluatesPage))
     )
     const manualOnly = evaluate || toolName === 'install_skill' || toolName === 'install_mcp_server'
     if (manualOnly && this.context.delegated) {

@@ -82,6 +82,7 @@ class _Fixture {
   final changes = StreamController<GroupJson>.broadcast();
   bool revoked = false, offline = false, loseResponse = false;
   List<String> accounts = ['A', 'B'];
+  final names = <String, String>{};
   String finishAccount = 'A';
   GroupJson? pending;
   bool waiting = false;
@@ -124,6 +125,7 @@ class _Fixture {
       case 'directory':
         if (space == 'space-B' && offline) throw StateError('账号暂时离线');
         final result = _directory(space == 'space-A' ? 'A' : 'B');
+        if (names.containsKey(space)) result['account']['name'] = names[space];
         final grant = result['devices'].first['grant'];
         if (otherPhone) grant['phone'] = 'other';
         if (rooms) grant['shareRooms'] = true;
@@ -133,6 +135,16 @@ class _Fixture {
         }
         if (revoked) result['devices'] = [];
         return result;
+      case 'renameAccount':
+        if (message['previousName'] != (names[space] ?? '同名账号')) {
+          throw StateError('用户名已变更，请刷新。');
+        }
+        names[space] = message['name'];
+        return {
+          'id': space == 'space-A' ? 'account-A' : 'account-B',
+          'name': names[space],
+          'dataRegion': 'apac',
+        };
       case 'openTrustedSession':
         return session = await (opening?.future ?? Future.value(_session()));
       case 'unshare':
@@ -378,6 +390,75 @@ void main() {
     expect(find.text('官网管理订阅'), findsNothing);
     expect(find.textContaining('Token 余额'), findsNothing);
     expect(f.calls.where((m) => m['op'] == 'models'), isEmpty);
+    await f.dispose(tester);
+  });
+
+  testWidgets('rename updates only the selected account and its dashboard', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    await f.open(tester, size: const Size(320, 568));
+    await f.press(tester, find.text('账号管理与群聊').first);
+    await f.press(tester, find.text('修改用户名'));
+    final field = find.byWidgetPredicate(
+      (w) => w is CupertinoTextField && w.placeholder == '用户名',
+    );
+    expect(tester.widget<CupertinoTextField>(field).controller!.text, '同名账号');
+    for (final invalid in ['同名账号 ', '   ', '名字\u200b', '🐼' * 31]) {
+      await tester.enterText(field, invalid);
+      await tester.pump();
+      final save = find.widgetWithText(CupertinoButton, '保存');
+      expect(tester.widget<CupertinoButton>(save).onPressed, isNull);
+    }
+    await tester.enterText(field, '取消编辑');
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(f.calls.where((m) => m['op'] == 'renameAccount'), isEmpty);
+    await tester.tap(find.text('修改用户名'));
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '  摘星水獭  ');
+    await tester.pump();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(f.calls.singleWhere((m) => m['op'] == 'renameAccount'), {
+      'op': 'renameAccount',
+      'spaceId': 'space-A',
+      'previousName': '同名账号',
+      'name': '摘星水獭',
+    });
+    expect(find.text('用户名已更新。'), findsOneWidget);
+    expect(find.text('摘星水獭 · ount-A'), findsOneWidget);
+    expect(find.text('手机'), findsOneWidget);
+    expect(find.text('account-A'), findsOneWidget);
+    await f.press(tester, find.byIcon(CupertinoIcons.chevron_left));
+    expect(find.text('摘星水獭 · ount-A'), findsNWidgets(2));
+    expect(find.text('同名账号 · ount-B'), findsNWidgets(2));
+    f.names['space-A'] = '远方的兔子';
+    f.changes.add({'directory': true, 'spaceId': 'space-A'});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.text('远方的兔子 · ount-A'), findsNWidgets(2));
+    await f.dispose(tester);
+  });
+
+  testWidgets('rename conflict refreshes the account and never retries', (
+    tester,
+  ) async {
+    final f = _Fixture()..accounts = ['A'];
+    await f.open(tester);
+    await f.press(tester, find.text('账号管理与群聊'));
+    await f.press(tester, find.text('修改用户名'));
+    await tester.enterText(find.byType(CupertinoTextField).first, '新名字');
+    await tester.pump();
+    f.names['space-A'] = '网页上的名字';
+    await f.press(tester, find.text('保存'));
+    expect(find.text('网页上的名字 · ount-A'), findsOneWidget);
+    expect(find.text('用户名已变更，请刷新。'), findsOneWidget);
+    expect(find.text('新名字'), findsOneWidget);
+    expect(f.calls.where((m) => m['op'] == 'renameAccount'), hasLength(1));
+    await f.press(tester, find.text('取消'));
+    expect(find.text('网页上的名字'), findsOneWidget);
     await f.dispose(tester);
   });
 

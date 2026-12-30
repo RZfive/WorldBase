@@ -1361,7 +1361,8 @@ interface DocumentFileChangedDTO {
   size: number
 }
 
-interface ElectronAPI {
+type BrowserControlAPI = import('./shared/browser-control.js').BrowserControlAPI
+interface ElectronAPI extends BrowserControlAPI {
   readonly hasNativeWindowMaterial: boolean
   desktopNotifications: import('./shared/desktop-notifications.js').DesktopNotificationsAPI
   discoverLocalAgents: () => Promise<LocalAgentProfile[]>

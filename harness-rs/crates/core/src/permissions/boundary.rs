@@ -293,6 +293,19 @@ fn risky_file(args: &Value, root: Option<&Path>) -> bool {
         })
 }
 
+pub(super) fn page_evaluation(args: &Value) -> bool {
+    // The page adapter accepts both spellings and trims action names.
+    let evaluates = |step: &Value| {
+        ["type", "action"]
+            .iter()
+            .any(|key| step[*key].as_str().map(str::trim) == Some("evaluate"))
+    };
+    evaluates(args)
+        || args["actions"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(evaluates))
+}
+
 /// Never delegate these decisions to the reviewer. Only an explicit Auto
 /// session can answer in place of the user. Keep unattended jobs separate.
 pub(super) fn human_required(
@@ -344,15 +357,7 @@ pub(super) fn human_required(
         "manage_providers" => args["action"] != "list",
         tool if super::desktop_management_write(tool, args) => true,
         "calibrate_models" => args["action"] == "update",
-        "interact_current_page" => {
-            args["type"] == "evaluate"
-                || args["action"] == "evaluate"
-                || args["actions"].as_array().is_some_and(|items| {
-                    items
-                        .iter()
-                        .any(|item| item["type"] == "evaluate" || item["action"] == "evaluate")
-                })
-        }
+        "interact_current_page" => page_evaluation(args),
         "call_project_api" => !args["method"]
             .as_str()
             .is_some_and(|m| m.eq_ignore_ascii_case("GET")),
@@ -409,6 +414,18 @@ pub(super) fn human_required(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn page_evaluation_uses_the_same_action_spelling_as_the_host_adapter() {
+        let manual = |args| human_required("interact_current_page", &args, None, true);
+        assert!(manual(
+            json!({"action":" evaluate ", "script":"document.title"})
+        ));
+        assert!(manual(
+            json!({"actions":[{"type":" evaluate\n", "js":"location.origin"}]})
+        ));
+        assert!(!manual(json!({"action":"find","name":"evaluate"})));
+    }
 
     #[test]
     fn recursive_removal_needs_literal_descendants_and_no_other_dangerous_action() {

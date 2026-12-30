@@ -106,6 +106,8 @@ worldbase connect groups
 
 **本机有浏览器时**，`worldbase login` 会尝试打开系统浏览器。若未弹出窗口，可以手动打开终端里的一次性链接。
 
+登录后用 `worldbase connect rename "云端烤面包的企鹅"` 修改账号用户名。网页和其他设备刷新后会显示新名字。`worldbase login --name` 设置的是设备名。
+
 **SSH 或无桌面服务器登录时**，终端会自动给出链接。跨设备登录时也可在任意环境使用 `worldbase login --headless --name linux-build` 强制只显示链接，旧参数 `--no-open` 仍然有效。在[全屏界面](../assets/cli/login.png)可输入 `/login --headless`。
 
 1. 保持终端打开，在自己的手机或另一台电脑上打开一次性链接。两端都需要能访问 WorldBase Connect，可以使用不同的网络。

@@ -1574,7 +1574,7 @@ fn classify_fetch_access(result: &mut Value) {
             "fallback".into(),
             json!({
                 "suggested_tools": ["open_workspace_tab", "read_current_page"],
-                "hint": "Static fetch cannot serve this page. Open it in the built-in workspace browser instead: call open_workspace_tab with kind \"browser\" and this URL, then read_current_page with mode \"article\" to extract the readable content. The page opens visibly so the user can follow along; use interact_current_page only when the content requires an action (search box, pagination, cookie banner).",
+                "hint": "Static fetch cannot serve this page. If available, reuse its workspace tab or call open_workspace_tab with kind \"browser\" and this URL to open it in the background. Pass the returned tab_id to read_current_page with mode \"article\". Use interact_current_page only when the content requires an action. Leave login or verification to the user.",
             }),
         );
     }
@@ -1601,7 +1601,7 @@ fn classify_search_access(output: &mut Value, sources_count: usize, source_error
     };
     output["fallback"] = json!({
         "suggested_tools": ["open_workspace_tab", "read_current_page"],
-        "hint": "No usable links and some providers were unavailable. Do not repeat the same request. If available, open a permitted search provider in the workspace browser with open_workspace_tab (kind browser), then use read_current_page in search_results mode with its tab_id. Preserve source and domain restrictions."
+        "hint": "No usable links and some providers were unavailable. Do not repeat the same request. If available, open a permitted search provider in a background tab with open_workspace_tab (kind browser), then use read_current_page in search_results mode with its tab_id. Preserve source and domain restrictions."
     });
 }
 
@@ -1792,10 +1792,9 @@ mod tests {
             result["fallback"]["suggested_tools"][0],
             "open_workspace_tab"
         );
-        assert!(result["fallback"]["hint"]
-            .as_str()
-            .unwrap()
-            .contains("read_current_page"));
+        let hint = result["fallback"]["hint"].as_str().unwrap();
+        assert!(hint.contains("read_current_page"));
+        assert!(hint.contains("background") && hint.contains("tab_id"));
     }
 
     #[test]

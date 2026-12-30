@@ -3699,8 +3699,8 @@ export class LongTermGoalService {
     const provisional = recorded && pending ? compactText([pending.progressSummary, pending.gapToGoal].filter(Boolean).join(' '), 800) : ''
     const mayHaveWritten = execution && ((report.outputFiles?.length ?? 0) > 0 || trace.toolRuns.some(step =>
       (step.name === 'call_project_api' && /^(?:POST|PUT|PATCH|DELETE)\b/i.test(step.summary || '')) ||
-      // Even a single field can trigger autosave on input/change.
-      (step.name === 'interact_current_page' && /^(?:click|press_key|batch|batch_input|input|select)\b/.test(step.summary || '')) ||
+      // File selection, drops and field changes can all trigger an immediate save.
+      (step.name === 'interact_current_page' && /^(?:click|drag|upload|press_key|batch|batch_input|input|select)\b/.test(step.summary || '')) ||
       step.name === 'fill_current_page_form' ||
       step.name === 'computer_action'))
     if (execution && !authorization) this.proposeMissingFolder(goal, trace.toolRuns, runId)

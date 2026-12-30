@@ -1,5 +1,6 @@
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useBrowserPageCleanup } from '../../workspace/bot-pages'
 import { bindTeamSessions, useTeamArchive } from '../../workspace/team-archive'
 import { computerUsePermissions } from '../../../utils/computer-use-permissions'
 import { createChatAttachmentState } from './attachment-state'
@@ -514,8 +515,10 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     await openGroupFromCatalog(groupId)
   }
 
+  const cleanupBrowserPages = useBrowserPageCleanup()
   async function removeConversation (conversationId: string, source?: 'storage'): Promise<boolean> {
     if (!await deleteConversationRecord(conversationId, source)) return false
+    cleanupBrowserPages?.(conversationId)
     clearCodingState(conversationId)
     codingStatusByConversation.delete(conversationId)
     codingDiffByConversation.delete(conversationId)

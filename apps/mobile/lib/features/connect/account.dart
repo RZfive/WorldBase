@@ -31,7 +31,7 @@ class ConnectAccountPage extends ConsumerStatefulWidget {
 
 class _AccountState extends ConsumerState<ConnectAccountPage>
     with WidgetsBindingObserver {
-  ConnectAccount get account => widget.account;
+  late ConnectAccount account = widget.account;
   late final _client = ref.read(connectClientProvider);
   late final StreamSubscription<GroupJson> _events;
   late GroupJson? _data = widget.initial;
@@ -39,6 +39,8 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
   final _drafts = <String, RoomDraft>{};
   Timer? _updates;
   String? _error, _notice;
+  String? _previousName;
+  final _name = TextEditingController();
   final _claim = TextEditingController();
   bool _busy = false, _foreground = true, _needDirectory = false;
   int _generation = 0;
@@ -109,6 +111,7 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
   void dispose() {
     _events.cancel();
     _updates?.cancel();
+    _name.dispose();
     _claim.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -137,6 +140,7 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
         final result = await _client.directory(account);
         if (!current()) return;
         setState(() {
+          account = ConnectAccount(result);
           _data = result;
           _error = null;
         });
@@ -179,6 +183,92 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  Widget _username() {
+    final previous = _previousName;
+    if (previous == null) {
+      return IosRow(
+        icon: CupertinoIcons.person_crop_circle,
+        iconColor: iosBlue,
+        title: account.name,
+        subtitle: '修改用户名',
+        trailing: const Icon(CupertinoIcons.pencil, size: 20),
+        onTap: _busy || _data == null
+            ? null
+            : () => setState(() {
+                _previousName = _name.text = account.name;
+                _error = _notice = null;
+              }),
+      );
+    }
+    final name = _name.text.trim();
+    final issue = previous != account.name
+        ? '用户名已在其他设备修改，请取消后重新编辑。'
+        : name.isEmpty || name.length > 60
+        ? '请输入 1 至 60 个字符。'
+        : RegExp(r'[\p{Cc}\p{Cf}]', unicode: true).hasMatch(name)
+        ? '用户名不能包含控制字符或格式字符。'
+        : null;
+    final data = _data;
+    final save = _busy || data == null || issue != null || name == previous
+        ? null
+        : () => _rename(data, name, previous);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+      child: Column(
+        children: [
+          CupertinoTextField(
+            controller: _name,
+            placeholder: '用户名',
+            autofocus: true,
+            autocorrect: false,
+            enabled: !_busy,
+            clearButtonMode: OverlayVisibilityMode.editing,
+            onChanged: (_) => setState(() => _error = null),
+            onSubmitted: (_) => save?.call(),
+          ),
+          if (issue != null) ConnectText(issue, error: true),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              CupertinoButton(
+                onPressed: _busy
+                    ? null
+                    : () => setState(() {
+                        _previousName = _error = null;
+                      }),
+                child: const Text('取消'),
+              ),
+              CupertinoButton(onPressed: save, child: const Text('保存')),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _rename(GroupJson data, String name, String previous) =>
+      _run(() async {
+        try {
+          final saved = await _call('renameAccount', {
+            'name': name,
+            'previousName': previous,
+          });
+          if (saved['id'] != account.id || saved['name'] != name) {
+            throw StateError('无法确认用户名，请刷新账号。');
+          }
+          if (!mounted) return;
+          setState(() {
+            account = ConnectAccount({...data, 'account': saved});
+            _previousName = null;
+            _notice = '用户名已更新。';
+          });
+        } catch (_) {
+          // A conflict or lost response should refresh the name without retrying the write.
+          if (mounted) await _load();
+          rethrow;
+        }
+      });
 
   Future<void> _signOutWeb() async {
     final choice = await chooseConnectOption(
@@ -550,11 +640,12 @@ class _AccountState extends ConsumerState<ConnectAccountPage>
               IosSection(
                 header: '账号与设备',
                 children: [
+                  _username(),
                   IosRow(
-                    icon: CupertinoIcons.person_crop_circle,
-                    iconColor: iosBlue,
-                    title: account.name,
-                    subtitle: '账号 ID · ${account.id}',
+                    icon: CupertinoIcons.number,
+                    iconColor: iosIndigo,
+                    title: '账号 ID',
+                    subtitle: account.id,
                     trailing: const Icon(CupertinoIcons.doc_on_doc, size: 18),
                     onTap: () async {
                       await Clipboard.setData(ClipboardData(text: account.id));

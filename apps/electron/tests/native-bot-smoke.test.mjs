@@ -104,7 +104,7 @@ const smokeOptions = {
   timeout: 60_000
 }
 
-async function nativeBotFixture (t, { withCli = false, approve }) {
+async function nativeBotFixture (t, { withCli = false, approve, services = {} }) {
   const originalEnv = process.env
   assert.ok(originalEnv.WORLDBASE_RUST_HARNESS, 'Set WORLDBASE_RUST_HARNESS to a built worldbase-app-server')
   fs.accessSync(originalEnv.WORLDBASE_RUST_HARNESS, fs.constants.X_OK)
@@ -187,7 +187,7 @@ async function nativeBotFixture (t, { withCli = false, approve }) {
       return approve(request)
     }
   })
-  const aiEngine = new RustHarnessEngine({ client, services: {} })
+  const aiEngine = new RustHarnessEngine({ client, services })
   await aiEngine.start()
   scheduler = new ScheduledTaskService({
     aiEngine, store: new ScheduledTaskStore(userDataPath),
@@ -318,12 +318,62 @@ test('native Bot uses ' + cliLabel + ' and shell in its workspace, honors approv
 
   service.saveGoal({ ...direct, authMode: 'auto' })
   const beforeFailures = chat.length
-  // Distinct failures of the same tool exercise the Bot's three-error stop.
-  // The native loop guard can suppress identical commands before that point.
-  for (let i = 0; i < 6; i++) calls.push(['run_shell_command', { command: 'node -e "process.exit(' + (37 + i) + ')"' }])
-  await assert.rejects(service.appendGoalMessage(direct.id, 'Check the failing CLI.'), /已停止.*run_shell_command/)
+  // This is the shared no-progress limit. Identical commands would hit
+  // the replay guard earlier, so vary the failing command on each turn.
+  for (let i = 0; i < 13; i++) calls.push(['run_shell_command', { command: 'node -e "process.exit(' + (37 + i) + ')"' }])
+  await assert.rejects(service.appendGoalMessage(direct.id, 'Check the failing CLI.'), /停止重复调用.*run_shell_command/)
   if (errors.length) throw errors[0]
-  assert.equal(chat.length - beforeFailures, 3)
+  assert.equal(chat.length - beforeFailures, 12)
+})
+
+test('native Bot keeps a background browser receipt across tool calls', smokeOptions, async t => {
+  const url = 'https://fixture.test/board'
+  const tabId = 'board-tab'
+  const observed = []
+  const pageTarget = { tabId, webContentsId: 212, origin: 'https://fixture.test', documentVersion: 4 }
+  const { service, calls, finish, errors, chat } = await nativeBotFixture(t, {
+    approve: () => true,
+    services: {
+      openBrowserTab: async (target, owner) => {
+        observed.push(['open', target, owner])
+        return { tabId, ready: true, visible: false }
+      },
+      runPageAutomation: async (request, tab, owner) => {
+        observed.push([request.type, tab, owner, request])
+        if (request.type === 'action') return { ok: true, type: request.action.type, pageTarget }
+        return { url, pageTarget, title: 'Board', textPreview: 'Board ready', fullTextAvailable: true,
+          interactiveElements: [], formFields: [], capturedAt: Date.now() }
+      }
+    }
+  })
+  const goal = service.saveGoal({
+    title: 'Board', objective: 'Move a sample card.', browserUseEnabled: true, authMode: 'auto',
+    schedule: { kind: 'interval', everyMinutes: 180 }
+  })
+  calls.push(
+    ['open_workspace_tab', { kind: 'browser', url }],
+    ['read_current_page', { tab_id: tabId }],
+    ['interact_current_page', { action: 'scroll', frame: '#board', selector: '.cards', top: 480, include_snapshot: false }],
+    ['interact_current_page', { action: 'drag', x: 20, y: 40, to_x: 70, to_y: 120, include_snapshot: false }],
+    finish
+  )
+  await service.appendGoalMessage(goal.id, goal.objective)
+  if (errors.length) throw errors[0]
+  const owner = 'bot:' + goal.id
+  assert.deepEqual(observed.map(args => args.slice(0, 3)), [
+    ['open', url, owner], ['snapshot', tabId, owner], ['action', tabId, owner], ['action', tabId, owner]
+  ])
+  const request = observed[2][3]
+  assert.equal(request.expectedWebContentsId, 212)
+  assert.equal(request.expectedOrigin, pageTarget.origin)
+  assert.equal(request.expectedDocumentVersion, 4)
+  assert.deepEqual(request.action, { type: 'scroll', frame: '#board', selector: '.cards', top: 480 })
+  assert.equal(observed[3][3].expectedDocumentVersion, 4)
+  assert.deepEqual(observed[3][3].action, { type: 'drag', x: 20, y: 40, toX: 70, toY: 120 })
+  const replies = chat.at(-1).messages.filter(message => message.role === 'tool')
+  assert.match(JSON.stringify(replies), /Board ready/)
+  assert.equal(JSON.parse(replies.find(reply => reply.content.includes('Board ready')).content).tab_id, tabId)
+  assert.doesNotMatch(JSON.stringify(replies), /webContentsId|documentVersion/)
 })
 
 test('native Bot requests the exact repository once and subsequently reads Git without a write grant', {

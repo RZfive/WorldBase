@@ -38,7 +38,9 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<actions::Action>,
         /// 输出完整 JSON，重定向到管道时默认启用
-        #[arg(long, global = true)]
+        // A global argument also propagates to parent matches. Keep its id
+        // separate from the top-level chat command's --json option.
+        #[arg(long = "json", global = true, id = "connect_json")]
         json: bool,
     },
 }
@@ -460,6 +462,8 @@ mod tests {
         assert!(parse(&["login", "status"]).is_ok());
         assert!(parse(&["logout"]).is_ok());
         assert!(parse(&["connect", "groups"]).is_ok());
+        assert!(parse(&["connect", "rename", "Cosmic Mochi Otter"]).is_ok());
+        assert!(parse(&["connect", "rename"]).is_err());
         assert!(parse(&["connect", "invite", "group", "--max-uses", "25"]).is_err());
     }
 

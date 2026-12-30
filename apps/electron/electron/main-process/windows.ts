@@ -1,7 +1,8 @@
 import { assertPageAction, pageResultForModel, pageTextForModel } from '../../src/shared/page-automation-security.js'
 import { app, BrowserWindow, nativeTheme, screen, session, type DownloadItem, type IpcMainInvokeEvent, type Session } from 'electron'
 import { randomUUID } from 'node:crypto'
-import fs from 'node:fs'
+import { browserDownloadPath, cancelBrowserUpload, registerBrowserUpload, trackBrowserDownload } from './browser-transfers.js'
+import { onRendererGone } from '../../src/main/renderer-lifetime.js'
 import { networkInterfaces } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -28,53 +29,17 @@ import { aiRequestWindowStorage, activeWindowWidthAnimations, mainState, pending
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const downloadHandlerSessions = new WeakSet<Session>()
-const INVALID_DOWNLOAD_FILENAME_PATTERN = /[<>:"/\\|?*\x00-\x1F]/g
-const MAX_DOWNLOAD_FILENAME_LENGTH = 180
 const WINDOWS_ACRYLIC_MIN_BUILD = 22621
-
-function sanitizeDownloadFilename (fileName: string): string {
-  const normalized = (fileName || 'download').replace(/\\/g, '/')
-  const baseName = path.basename(normalized).trim()
-  const safeName = baseName.replace(INVALID_DOWNLOAD_FILENAME_PATTERN, '_').trim()
-  if (!safeName || /^\.+$/.test(safeName)) return 'download'
-  return safeName
-}
-
-function limitDownloadFilenameLength (fileName: string): string {
-  if (fileName.length <= MAX_DOWNLOAD_FILENAME_LENGTH) return fileName
-
-  const extension = path.extname(fileName)
-  const name = path.basename(fileName, extension)
-  const maxNameLength = Math.max(1, MAX_DOWNLOAD_FILENAME_LENGTH - extension.length)
-  return `${name.slice(0, maxNameLength)}${extension}`
-}
-
-function resolveUniqueDownloadPath (suggestedFilename: string): string {
-  const downloadsDir = app.getPath('downloads')
-  fs.mkdirSync(downloadsDir, { recursive: true })
-
-  const safeFilename = limitDownloadFilenameLength(sanitizeDownloadFilename(suggestedFilename))
-  const extension = path.extname(safeFilename)
-  const name = path.basename(safeFilename, extension) || 'download'
-  let candidate = path.join(downloadsDir, safeFilename)
-  let counter = 1
-
-  while (fs.existsSync(candidate)) {
-    candidate = path.join(downloadsDir, `${name} (${counter})${extension}`)
-    counter += 1
-  }
-
-  return candidate
-}
 
 export function installWebviewDownloadHandler (targetSession: Session): void {
   if (downloadHandlerSessions.has(targetSession)) return
   downloadHandlerSessions.add(targetSession)
 
-  targetSession.on('will-download', (_event, item: DownloadItem) => {
+  targetSession.on('will-download', (event, item: DownloadItem, source) => {
     try {
-      const targetPath = resolveUniqueDownloadPath(item.getFilename())
+      const targetPath = browserDownloadPath(app.getPath('downloads'), item.getFilename())
       item.setSavePath(targetPath)
+      trackBrowserDownload(source, item, targetPath)
 
       item.once('done', (_doneEvent, state) => {
         if (state !== 'completed' && state !== 'cancelled') {
@@ -82,12 +47,15 @@ export function installWebviewDownloadHandler (targetSession: Session): void {
         }
       })
     } catch (error) {
+      // A failed automatic destination must not fall through to a native
+      // Save As dialog from a hidden guest.
+      event.preventDefault()
       console.warn('[main] Failed to prepare webview download path:', error)
     }
   })
 }
 
-export function openWebviewPopupInDock (url: string, sourceWebContentsId?: number): void {
+export function openWebviewPopupInDock (url: string, sourceWebContentsId?: number, owner = mainState.mainWindow): void {
   let parsedUrl: URL
 
   try {
@@ -96,27 +64,37 @@ export function openWebviewPopupInDock (url: string, sourceWebContentsId?: numbe
     return
   }
 
-  if (!ALLOWED_WEBVIEW_POPUP_PROTOCOLS.has(parsedUrl.protocol)) {
-    console.warn('[main] Blocked external popup URL from webview:', parsedUrl.toString())
-    return
-  }
+  if (!ALLOWED_WEBVIEW_POPUP_PROTOCOLS.has(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) return
 
-  if (mainState.mainWindow && !mainState.mainWindow.isDestroyed()) {
+  if (owner && !owner.isDestroyed() && !owner.webContents.isDestroyed()) {
     // The source id lets the renderer keep workspace-tab popups inside the
     // workspace panel instead of bouncing the whole UI to the docked app view.
-    mainState.mainWindow.webContents.send('browser:openUrlInDock', {
-      url: parsedUrl.toString(),
-      ...(typeof sourceWebContentsId === 'number' ? { webContentsId: sourceWebContentsId } : {})
-    })
+    try {
+      owner.webContents.send('browser:openUrlInDock', {
+        url: parsedUrl.toString(),
+        ...(typeof sourceWebContentsId === 'number' ? { webContentsId: sourceWebContentsId } : {})
+      })
+    } catch { /* The host can close between a popup request and its delivery. */ }
   }
 }
 
 export function attachMainWindowWebviewHandlers (win: BrowserWindow): void {
+  win.webContents.on('will-attach-webview', (_event, preferences) => {
+    if (!preferences.disableDialogs) return
+    // Background guests have a dedicated sandboxed preload with no app APIs.
+    preferences.preload = path.join(__dirname, 'browser-dialog-preload.js')
+    preferences.contextIsolation = true
+    preferences.nodeIntegration = false
+    preferences.sandbox = true
+  })
   win.webContents.on('did-attach-webview', (_event, guestContents) => {
     installWebviewDownloadHandler(guestContents.session)
 
-    guestContents.setWindowOpenHandler(({ url }) => {
-      openWebviewPopupInDock(url, guestContents.id)
+    guestContents.setWindowOpenHandler(({ url, postBody }) => {
+      // Do not replay form POSTs as GETs or create a native child window.
+      if (!postBody && !win.isDestroyed() && !guestContents.isDestroyed() && guestContents.hostWebContents === win.webContents) {
+        openWebviewPopupInDock(url, guestContents.id, win)
+      }
       return { action: 'deny' }
     })
 
@@ -414,7 +392,8 @@ export function runWithAiRequestWindow<T> (win: BrowserWindow | null, task: () =
   return aiRequestWindowStorage.run(win, task)
 }
 
-export async function requestPageAutomationFromRenderer<T extends PageAutomationRendererResult> (request: PageAutomationRendererRequest, tabId?: string, conversationId?: string): Promise<T> {
+export async function requestPageAutomationFromRenderer<T extends PageAutomationRendererResult> (request: PageAutomationRendererRequest, tabId?: string, conversationId?: string, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted()
   const targetWindow = getActiveAiRequestWindow()
   if (!targetWindow || targetWindow.isDestroyed() || targetWindow.webContents.isDestroyed()) {
     throw new Error(t('mainDialog.pageAutomationNoWindow'))
@@ -423,26 +402,55 @@ export async function requestPageAutomationFromRenderer<T extends PageAutomation
   if (request.type === 'action') assertPageAction(request.action)
   return await new Promise<T>((resolve, reject) => {
     const requestId = randomUUID()
-    const timeout = setTimeout(() => {
+    const sender = targetWindow.webContents
+    const senderId = sender.id
+    const cleanup = () => {
+      clearTimeout(timeout)
       pendingPageAutomationRequests.delete(requestId)
-      reject(new Error(t('mainDialog.pageAutomationTimeout')))
-    }, PAGE_AUTOMATION_REQUEST_TIMEOUT_MS)
+      signal?.removeEventListener('abort', abort)
+      stopWatching()
+      cancelBrowserUpload(requestId, senderId)
+    }
+    const cancel = (error: Error) => {
+      cleanup()
+      try {
+        if (!sender.isDestroyed()) sender.send('pageAutomation:cancel', { requestId })
+      } catch { /* The host can disappear while a request is in flight. */ }
+      reject(error)
+    }
+    const abort = () => cancel(new Error(t('mainDialog.userAbortedTask')))
+    const timeout = setTimeout(() => cancel(new Error(t('mainDialog.pageAutomationTimeout'))), PAGE_AUTOMATION_REQUEST_TIMEOUT_MS)
 
+    let stopWatching = () => {}
+    registerBrowserUpload(requestId, senderId, request)
     pendingPageAutomationRequests.set(requestId, {
-      senderId: targetWindow.webContents.id,
+      senderId,
       resolve: (result) => {
+        cleanup()
         try { resolve(pageResultForModel(result) as T) } catch (error) { reject(error) }
       },
-      reject: error => reject(new Error(pageTextForModel(error.message))),
+      reject: error => {
+        cleanup()
+        reject(new Error(pageTextForModel(error.message)))
+      },
       timeout
     })
-
-    targetWindow.webContents.send('pageAutomation:request', {
-      requestId,
-      ...(tabId ? { tabId } : {}),
-      ...(conversationId ? { conversationId } : {}),
-      request
+    signal?.addEventListener('abort', abort, { once: true })
+    stopWatching = onRendererGone(sender, () => {
+      cleanup()
+      reject(new Error(t('mainDialog.pageAutomationNoWindow')))
     })
+    if (!pendingPageAutomationRequests.has(requestId)) return
+    try {
+      sender.send('pageAutomation:request', {
+        requestId,
+        ...(tabId ? { tabId } : {}),
+        ...(conversationId ? { conversationId } : {}),
+        request
+      })
+    } catch {
+      cancel(new Error(t('mainDialog.pageAutomationNoWindow')))
+    }
   })
 }
 
@@ -460,24 +468,35 @@ export async function requestWorkspaceTabControlFromRenderer (request: Workspace
 
   return await new Promise<WorkspaceTabControlResult>((resolve, reject) => {
     const requestId = randomUUID()
-    const timeout = setTimeout(() => {
+    const sender = targetWindow.webContents
+    let stopWatching = () => {}
+    const cleanup = () => {
+      clearTimeout(timeout)
       pendingWorkspaceTabControlRequests.delete(requestId)
-      reject(new Error('Workspace tab control timed out in the renderer'))
-    }, WORKSPACE_TAB_CONTROL_TIMEOUT_MS)
+      stopWatching()
+    }
+    const fail = (error: Error) => {
+      cleanup()
+      reject(error)
+    }
+    const timeout = setTimeout(() => fail(new Error('Workspace tab control timed out in the renderer')), WORKSPACE_TAB_CONTROL_TIMEOUT_MS)
 
     pendingWorkspaceTabControlRequests.set(requestId, {
-      senderId: targetWindow.webContents.id,
+      senderId: sender.id,
       resolve: (result) => {
+        cleanup()
         try { resolve(pageResultForModel(result)) } catch (error) { reject(error) }
       },
-      reject,
+      reject: fail,
       timeout
     })
 
-    targetWindow.webContents.send('workspace:tabControl', {
-      requestId,
-      request
-    })
+    const unavailable = () => fail(new Error('The workspace window was closed or reloaded.'))
+    stopWatching = onRendererGone(sender, unavailable)
+    if (!pendingWorkspaceTabControlRequests.has(requestId)) return
+    try {
+      sender.send('workspace:tabControl', { requestId, request })
+    } catch { unavailable() }
   })
 }
 
@@ -493,17 +512,17 @@ export function buildWebCapabilityPolicySection (): string {
     '- Follow this capability ladder: L0 static web_search / web_fetch -> L1 built-in workspace browser -> L2 external browser MCP (chrome/playwright). Always use the lowest level that can complete the job.',
     '- For public web content, start with L0 web_search / web_fetch. They are fast and silent, but they do not run JavaScript and have no login session.',
     '- When a web_search / web_fetch result reports `access: "blocked"` or `"degraded"` (HTTP 401/403/429/503, an anti-bot challenge, a thin JS-only shell page, or all search sources failed), do NOT retry the same static request. Switch to L1, the built-in workspace browser:',
-    '  1. Reuse the relevant tab or open_workspace_tab with kind "browser" and the target URL in this workspace;',
-    '  2. read_current_page with mode "article" to extract the readable page content;',
+    '  1. Reuse a relevant tab or call open_workspace_tab with kind "browser" and the target URL. Browser tabs open in the background.',
+    '  2. Pass the returned tab_id to read_current_page with mode "article" for readable page content.',
     '  3. interact_current_page only when the information requires an action (site search box, pagination, cookie banner).',
     '- For known interactive or JS-rendered pages, use the built-in browser directly. Use one interact_current_page batch with exact visible control names (optional roles) or stable refs. End with wait_for on a specific result. Check completed steps and the returned snapshot before doing anything else. Never replay a submission.',
-    '- The built-in browser reuses the app\'s persistent session, so pages behind the user\'s existing logins usually work there. Prefer it over external browser automation.',
-    '- The built-in browser now covers navigation, reload/history, clicks/keyboard, allowlisted read-only page properties, forms, stable refs, batch/wait/find, viewport resizing/emulation, screenshots (viewport/full page), and console/network diagnostics. Use the built-in page tools directly; do NOT reach for chrome/playwright MCP for these jobs.',
+    '- The built-in browser reuses the app\'s persistent session. If login, verification or user confirmation is required, pause interaction on that tab. Leave it open. Ask the user to open View pages in this conversation or Bot, take control, complete the step and return control to AI. Read the same tab_id again before continuing. Never request credentials.',
+    '- Use the built-in page tools for navigation, history, keyboard, clicks and drags by element or viewport CSS coordinates, same-origin iframe controls, forms, stable refs, batch/wait/find, allowlisted read-only properties, viewport emulation, screenshots and diagnostics. Upload authorized files only with a standalone upload action. Use read_current_page mode "downloads" to verify downloads.',
     '- Use interact_current_page action="emulate" to verify prefers-color-scheme (light/dark), prefers-reduced-motion, print media, mobile viewport/device scale, or a custom user agent; combine it with read_current_page screenshot/diagnostics and reset with reset=true. Screenshots and emulation are built in and are not reasons to use external browser MCP.',
     '- Only use L2 browser-class mcp__ tools (chrome/playwright MCP) for capabilities the built-in surface genuinely lacks: CDP network interception, performance tracing, CI browser matrices, and similar CDP-level work. Require a configured browser MCP server; those calls need user approval.',
-    '- Background conversations can operate their own page through a hidden background host after open_workspace_tab (kind "browser" or "project") or open_project_app; the page does not need to be foregrounded. If a page request returns `page_tools_background_host_missing`, open the page or tab in that conversation first and retry. If a page request returns `page_tools_foreground_required`, bring that conversation to the foreground and retry. Either way this is a host/focus issue, not a missing browser capability: never use chrome/playwright MCP as a workaround.',
+    '- Each conversation can use its own hidden background host after open_workspace_tab (kind "browser" or "project") or open_project_app. For `page_tools_background_host_missing`, open the tab in that workspace first. For `page_tools_foreground_required`, report the unavailable workspace and pause that step. Never use chrome/playwright MCP as a workaround.',
     '- A loopback project preview must use open_workspace_tab(kind="project") with project_id or open_project_app. A localhost rejection from open_workspace_tab(kind="browser") is not a capability gap and is not a reason to use external browser MCP.',
-    '- Use open_workspace_tab(kind="browser") to open a new page; use manage_workspace_tabs(action="list") to discover page tab ids, then pass tab_id to read_current_page/interact_current_page when multiple pages are open.',
+    '- Use manage_workspace_tabs(action="list") after a popup to identify its tab_id. Pass tab_id to read_current_page and interact_current_page without revealing the page. Keep Bot tabs in the background.',
     '- Never call web_search/web_fetch for a page that is already open in the embedded browser; read_current_page is the source of truth for it.'
   ].join('\n')
 }

@@ -18,7 +18,7 @@ const PRELOAD_PATH = path.join(ELECTRON_ROOT, 'electron/preload.ts')
 const ENV_TYPES_PATH = path.join(ELECTRON_ROOT, 'src/env.d.ts')
 const MAIN_CONSTANTS_PATH = path.join(ELECTRON_ROOT, 'electron/main-process/constants.ts')
 const APP_PATH = path.join(ELECTRON_ROOT, 'src/App.vue')
-const PAGE_HOSTS_PATH = path.join(ELECTRON_ROOT, 'src/renderer/components/workspace/BotPagesDialog.vue')
+const WORKSPACE_VIEW_PATH = path.join(ELECTRON_ROOT, 'src/renderer/components/workspace/WorkspacePanel.vue')
 const BROWSER_WEBVIEW_PATH = path.join(ELECTRON_ROOT, 'src/renderer/components/app/BrowserWebView.vue')
 const BROWSER_WORKSPACE_TAB_PATH = path.join(ELECTRON_ROOT, 'src/renderer/components/workspace/tabs/BrowserWorkspaceTab.vue')
 const PROJECT_APP_WORKSPACE_TAB_PATH = path.join(ELECTRON_ROOT, 'src/renderer/components/workspace/tabs/ProjectAppWorkspaceTab.vue')
@@ -231,14 +231,16 @@ test('foreground focus guards and project-preview hints block external browser M
 test('App mounts hidden background page hosts and routes background page requests', async () => {
   const source = await readText(APP_PATH)
 
-  const hosts = await readText(PAGE_HOSTS_PATH)
-  assert.match(source, /<BotPagesDialog/, 'App.vue must render the background host container')
-  assert.match(hosts, /class="background-page-hosts"/)
-  assert.match(hosts, /:inert="!activePage" :aria-hidden="!activePage"/, 'closed hosts must stay hidden from the user and accessibility tree')
+  const workspace = await readText(WORKSPACE_VIEW_PATH)
+  assert.match(source, /<div class="background-page-hosts"/)
+  assert.doesNotMatch(source, /<BotPagesDialog|<dialog[^>]+background-page-hosts/)
+  assert.match(workspace, /anchor-name: --workspace-browser-page/)
+  assert.match(source, /position-anchor: --workspace-browser-page/)
+  assert.match(workspace, /if \(props.hostedPage\) return null/, 'never mount a second guest in a workspace tab')
   assert.match(source, /:inert="host.id !== botPageHostId"/, 'only the selected guest can receive input while viewing a Bot')
   assert.match(source, /:aria-hidden="host.id !== botPageHostId"/, 'other guests must stay out of the accessibility tree')
   assert.match(source, /\bbackgroundHostSpecs\b/, 'App.vue must track background host specs')
-  assert.match(source, /:allow-popups="false"/, 'background hosts must disable popups')
+  assert.match(source, /:allow-popups="true"/, 'main process must be able to route popup requests to the source tab owner')
   assert.match(source, /function handleBackgroundWorkspaceTabOpened\s*\(/, 'App.vue must define the background tab handler')
   assert.match(
     source,
@@ -763,7 +765,7 @@ test('BrowserWebView settles animation frames with a timer fallback in hidden ho
 
 test('background browser pages stay paintable without leaking into the app UI', async () => {
   const source = await readText(APP_PATH)
-  const hosts = sliceBetween(await readText(PAGE_HOSTS_PATH), '.background-page-hosts {', '.background-page-hosts[open] {')
+  const hosts = sliceBetween(source, '.background-page-host {', '.background-page-host.bot-page-visible {')
 
   assert.match(hosts, /inset:\s*0/, 'background guests must stay within the visible viewport so Chromium paints them')
   assert.match(hosts, /z-index:\s*-1/, 'background guests must stay behind the opaque application')

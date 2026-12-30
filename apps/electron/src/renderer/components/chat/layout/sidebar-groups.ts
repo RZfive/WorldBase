@@ -33,7 +33,7 @@ type Summary = {
 // consume the same snapshot. Only a directory event or explicit action can
 // request the network. Chat activity reads a compact local summary by ID.
 export const useSidebarAccountGroups = createSharedComposable(() => {
-  const { binding } = useConnectAccount()
+  const { binding, updateAccount } = useConnectAccount()
   const api = window.electronAPI
   const directory = shallowRef<Directory>()
   const problem = shallowRef<unknown>()
@@ -125,7 +125,8 @@ export const useSidebarAccountGroups = createSharedComposable(() => {
     const current = () => active && token === epoch && spaceId === binding.value?.spaceId
     clearTimeout(reload)
     reading = api.connect({ op: 'directory', spaceId }).then(next => {
-      if (!current() || next.spaceId !== spaceId) return
+      if (!current() || next.spaceId !== spaceId || next.account.id !== binding.value?.account.id) return
+      updateAccount(spaceId, next.account)
       directory.value = next
       problem.value = undefined
       if (next.officialGroups) legacyInbox.value = []

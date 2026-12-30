@@ -147,6 +147,9 @@ export class ElectronToolRegistry {
     // child runs, nesting limits, and parent cancellation. No host shim.
     const toolServices: ToolServices = {
       ...this.services,
+      runPageAutomation: this.services.runPageAutomation
+        ? (request, tabId, conversationId) => this.services.runPageAutomation!(request, tabId, conversationId, context.abortSignal)
+        : undefined,
       get workspaceRoot () {
         return sessionState.workspaceRoot ?? null
       },

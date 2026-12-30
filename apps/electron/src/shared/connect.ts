@@ -68,6 +68,10 @@ export type Binding = {
   account: { id: string, name: string, dataRegion: Region }
   device: Device
 }
+export function isAccountName (value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 60 &&
+    value === value.trim() && !/[\p{Cc}\p{Cf}]/u.test(value)
+}
 export type Pending = {
   spaceId: string
   pending: true
@@ -204,6 +208,7 @@ type OpResults = {
   signOutWeb: { ok: boolean }
   webControl: { ok: boolean, expiresAt: number }
   directory: Directory
+  renameAccount: Binding['account']
   projects: Project[]
   models: Catalog
   preferences: AccountPreferences

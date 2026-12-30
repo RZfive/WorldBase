@@ -353,6 +353,7 @@ impl Space {
         let safety = field(&local["device"], "safetyCode")?;
         let mut data = pages::fetch(&self.api, account, me, safety).await?;
         let backfill = install(&self.groups.shared, &mut data, account, me, safety)?;
+        self.remember_account_name(&data["account"])?;
         for (group, name) in backfill {
             // Legacy rooms did not store a name at the service. Conditional
             // repair cannot bring back a deleted room or consume quota.

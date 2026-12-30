@@ -326,7 +326,13 @@ node scripts/probe-web-search.mjs --check
 
 ### 14. `read_current_page` / `interact_current_page` — 工作区页面工具
 
-这组工具统一作用于工作区内嵌浏览器页（kind=browser）和运行中的项目页（kind=project）。新建页面用 `open_workspace_tab(kind="browser", url=...)`；多个页面并存时，先用 `manage_workspace_tabs(action="list")` 获取 `tab_id`，再传给页面工具定向操作；省略 `tab_id` 时作用于当前活跃页。
+桌面端普通聊天和 Bot 用 `open_workspace_tab(kind="browser", url=...)` 在后台打开网页。返回值包含 `tab_id`、`visible` 和 `ready`。加载未完成时请用原标签 ID 读页，避免重复开页。项目页仍使用 `kind="project"`。
+
+- 同一站点共享内置浏览器的登录状态。不同对话各自管理标签。读页和操作时建议始终传 `tab_id`。网站弹出的同网址页面也会取得独立 ID，保留原操作目标。可用 `manage_workspace_tabs(action="list")` 查看 `openerTabId`，按新 ID 读取弹出的页面。
+- 后台标签的 `active` 表示工作区选中的目标，`visible` 表示用户正在查看，`userControl` 表示用户已接管。`pageState` 可为 `loading`、`ready`、`suspended` 或 `failed`。暂停加载的页面可按原 ID 重新读取。遇到 `page_load_failed` 时先检查地址或请用户接管重试，不能把加载错误页当作任务结果。
+- `manage_workspace_tabs(action="activate", tab_id=...)` 切换操作目标。仅在用户明确要求查看时加 `reveal=true`，且只在用户当前打开的对话中展示。普通聊天和 Bot 的「查看页面」都在聊天右侧工作区展示原页面。用户切换查看标签不会改变自动化目标。
+- 用户接管期间暂停该对话的浏览器操作。交还后先重新读页，核对是否已提交。超时或中断时，完成数只统计已确认的步骤，已发出的动作仍可能生效，禁止重放整批操作。
+- 网站请求确认或输入时，后台浏览器会取消该请求，并通过 `blockedDialog` 标记对应标签。遇到 `page_dialog_blocked` 时停止后续操作，保留原标签，请用户点「需要处理」并接管核对。不要自动重试提交。弹窗回答不会写入工具结果。
 
 **读取模式（`read_current_page`）**
 
@@ -337,12 +343,19 @@ node scripts/probe-web-search.mjs --check
 | `search_results` | 从 Bing、DuckDuckGo、360 搜索、Yahoo! JAPAN、Brave、Google 等结果页提取 `title` / `url` / `snippet` |
 | `screenshot` | 视口或整页截图，用于视觉验收（`full_page` / `max_width` / `format` / `quality`） |
 | `diagnostics` | console、运行时错误、fetch/XHR/resource 网络请求、viewport/滚动/历史状态 |
+| `downloads` | 当前页面发起的下载、文件名、进度、状态和可用的保存路径 |
 
 **操作动作（`interact_current_page`）**
 
-`click`、`input`、`select`、`batch_input`、`extract`、`evaluate`（仅限允许的只读属性）、`hover`、`focus`、`press_key`、`scroll`、`wait`、`wait_for`、`find`、`navigate`、`reload`、`back`、`forward`、`resize`、`emulate`、`batch`。
+`click`、`drag`、`upload`、`input`、`select`、`batch_input`、`extract`、`evaluate`（仅限允许的只读属性）、`hover`、`focus`、`press_key`、`scroll`、`wait`、`wait_for`、`find`、`navigate`、`reload`、`back`、`forward`、`resize`、`emulate`、`batch`。
 
 优先用当前快照中的 `ref` 定位。也可用唯一的 CSS 选择器或完整的无障碍名称 `name`，必要时加上 `role`。同时提供多个条件时，控件必须全部满足。匹配多个可见控件时，先用 `find` 选定一个 `ref`。
+
+交互快照包含同源 iframe 和开放的 Shadow DOM 中可访问的控件。在 iframe 内操作时可带上快照内的 `frame`。跨域 iframe 和封闭的 Shadow DOM 需要用户接管。
+
+- `click` 和 `drag` 支持用元素或顶层视口的 CSS 像素坐标 `x`、`y` 定位。拖拽终点可用 `to_ref`、`to_selector`、`to_name` 或 `to_x`、`to_y`。拖拽前确保两端都在视口内。
+- `scroll` 按 CSS 像素滚到绝对位置。必填 `top`，省略 `left` 会保留当前横向位置。默认滚动顶层窗口，只传 `frame` 时滚动同源子窗口。要滚动某个列表，可以用 `{"action":"scroll","frame":"#preview","selector":".messages","top":480}`。返回值包含实际滚动位置。
+- `upload` 必须单独调用。提供顶层页面文件输入框的唯一 CSS 选择器 `selector`，可省略 `files` 让用户选择。每次都要用户确认目标站点与文件。禁止用普通输入动作填写密码、验证码或文件路径。
 
 同一页的已知步骤可以合成一次调用。例如，填写订单号、点击查询并等待结果时，给 `interact_current_page` 传入以下参数。
 

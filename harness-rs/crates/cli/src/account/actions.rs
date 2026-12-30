@@ -8,6 +8,8 @@ pub enum Action {
     Directory,
     /// 查看设备和在线状态
     Devices,
+    /// 修改当前账号的用户名，保留各台设备的名称
+    Rename { name: String },
     /// 查看账号模型目录及套餐信息，不更改本机模型
     Models,
     /// 查看账号用量
@@ -150,6 +152,11 @@ pub async fn execute(action: Action, client: &Connect, space: &Value, json: bool
     let value = match &action {
         Directory => directory().await?,
         Devices => directory().await?["devices"].take(),
+        Rename { name } => {
+            let dir = directory().await?;
+            request(json!({"op":"renameAccount","name":name,"previousName":dir["account"]["name"]}))
+                .await?
+        }
         Models => request(json!({"op":"models"})).await?,
         Usage => request(json!({"op":"usage"})).await?,
         Preferences => request(json!({"op":"preferences"})).await?,
@@ -267,6 +274,7 @@ fn print_list(action: &Action, value: &Value) -> bool {
     use Action::*;
     let rows = |list: &Value| list.as_array().map_or(0, Vec::len);
     match action {
+        Rename { .. } => println!("用户名已更新为「{}」。", field(value, "name")),
         Directory => {
             println!("WorldBase · {}", label(value));
             println!(

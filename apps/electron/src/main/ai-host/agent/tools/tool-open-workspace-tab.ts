@@ -1,13 +1,16 @@
 import type { BrowserWindow } from 'electron'
 import type { ToolDefinition } from '../../../ai-harness/contracts.js'
 import { isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
+import { pageTextForModel } from '../../../../shared/page-automation-security.js'
 import { validateAiBrowserTarget } from '../../../../shared/web-target-validation.js'
 import { assertFolderWorkspaceRoot } from '../../../folder-workspace/folder-workspace-fs.js'
+import { resetImplicitPageTarget } from './tool-active-page.js'
 
 interface ToolServices {
   getMainWindow?: () => BrowserWindow | null
   /** Chat conversation this run belongs to (see ToolServices in tools/index.ts). */
   conversationId?: string
+  openBrowserTab?: (url: string, conversationId: string) => Promise<{ tabId: string; visible: boolean; ready: boolean }>
   /** Current run's bound folder workspace root, if any. */
   workspaceRoot?: string | null
   /** Propagates a mid-run folder workspace binding to the running Rust run. */
@@ -36,7 +39,7 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
   return {
     definition: {
       name: 'open_workspace_tab',
-      description: 'Open a tab in the user\'s right-side workspace panel next to the chat. Use kind "folder" with root_path to bind a code directory; kind "document" with file_path to open one document (PDF/Excel/Word/...), or with title and markdown to open an in-memory Markdown document (use this for long PRDs and plans; it is never written to disk); kind "browser" with url to open a web page the user can watch and you can operate with the page tools (read_current_page / interact_current_page, including screenshots, diagnostics, navigation and viewport resize); kind "terminal" to open a dedicated sandbox terminal (separate from manual shells) you can operate with read_active_terminal / write_active_terminal; kind "project" with project_id to open one of the user\'s developed apps (you can operate its UI with the page tools). The panel stays visible after the reply finishes.',
+      description: 'Open a workspace tab in this conversation. Use kind "browser" with a public URL for background browsing. Reuse the returned tab_id with read_current_page and interact_current_page. Check ready before interacting. Use manage_workspace_tabs(action="activate", reveal=true) only when the user explicitly asks to see or take over the page. Use kind "folder" with root_path to bind a code directory, kind "document" with file_path for PDF/Excel/Word or with title and markdown to open an in-memory Markdown document for long PRDs and plans (never written to disk), kind "terminal" for a dedicated sandbox terminal you can operate with read_active_terminal / write_active_terminal, or kind "project" with project_id for a developed app you can operate with the page tools.',
       parameters: {
         type: 'object',
         properties: {
@@ -109,12 +112,26 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
         }
       }
 
+      if (browserTarget?.ok && services.openBrowserTab) {
+        if (!services.conversationId?.trim()) throw new Error('Browser tabs require a conversation.')
+        onProgress?.('Opening background browser tab...')
+        const { tabId: id, visible, ready } = await services.openBrowserTab(browserTarget.url, services.conversationId)
+        const tabId = typeof id === 'string' ? id.trim() : ''
+        if (!tabId) throw new Error('Browser open returned no tab id. List the workspace tabs before retrying.')
+        resetImplicitPageTarget(services, tabId)
+        return {
+          success: true, kind, tab_id: tabId, visible, ready,
+          requested: { url: pageTextForModel(browserTarget.url) },
+          ...(!ready ? { guidance: 'Read this tab_id to check loading before acting. Do not open another tab.' } : {})
+        }
+      }
+
       const mainWindow = services.getMainWindow?.()
       if (!mainWindow || mainWindow.isDestroyed()) {
         throw new Error('The main shell window is not available, so the workspace panel cannot be opened right now.')
       }
 
-      if (!isBotWorkspaceId(services.conversationId)) {
+      if (kind !== 'browser' && !isBotWorkspaceId(services.conversationId)) {
         if (mainWindow.isMinimized()) mainWindow.restore()
         mainWindow.focus()
       }
@@ -152,6 +169,7 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
         ...(Object.keys(payload).length > 0 ? { payload } : {}),
         ...(services.conversationId ? { conversationId: services.conversationId } : {})
       })
+      if (kind === 'browser' || kind === 'project') resetImplicitPageTarget(services)
 
       let workspaceRootActive = false
       if (resolvedFolderRoot && services.setRunWorkspaceRoot) {
@@ -159,6 +177,7 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
       }
 
       const requested = { ...payload }
+      if (browserTarget?.ok) requested.url = pageTextForModel(browserTarget.url)
       delete requested.markdown
       return {
         success: true,

@@ -1071,6 +1071,17 @@ export const webConversations = new WebConversations({
 
 const scheduledTaskPermissions = new ScheduledTaskPermissions()
 
+async function openBrowserTab (url: string, conversationId: string) {
+  if (!conversationId.trim()) throw new Error('Browser tabs require a conversation.')
+  const target = validateAiBrowserTarget(url)
+  if (!target.ok) throw new Error(target.reason)
+  const response = await requestWorkspaceTabControlFromRenderer({
+    action: 'activate', kind: 'browser', openBrowserUrl: target.url, conversationId
+  })
+  if (!response.ok || !response.tab?.id) throw new Error('The browser did not acknowledge the new tab.')
+  return { tabId: response.tab.id, visible: Boolean(response.visible), ready: Boolean(response.ready) }
+}
+
 export async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpcResult> {
   if (request.requestKind === 'taskLink.deviceChat') {
     if (request.conversationId || !/^lan\.request:taskLink\.deviceChat:[0-9a-f-]{36}$/.test(request.streamId)) return null
@@ -1107,17 +1118,40 @@ export async function handleRustHostRequest (request: RustHostRequest): Promise<
   if (request.requestKind === 'page_automation') {
     const conversationId = request.conversationId
     const action = request.payload.action
-    if (action === 'read') {
-      const expected = request.payload.expectedPageTarget
-      if (expected != null) {
-        const target = expected as Record<string, unknown>
-        const { origin, webContentsId } = requirePageTarget(target.webContentsId, String(target.origin || ''))
-        const tabId = typeof target.tabId === 'string' ? target.tabId : undefined
-        return await requestPageAutomationFromRenderer<BrowserAutomationSnapshot>({
-          type: 'snapshot', expectedWebContentsId: webContentsId, expectedOrigin: origin
-        }, tabId, conversationId) as unknown as JsonRpcResult
+    const requestedTab = optionalString(request.payload, 'tabId') || optionalString(request.payload, 'tab_id')
+    const expected = request.payload.expectedPageTarget
+    let binding: { expectedWebContentsId: number; expectedOrigin: string; expectedDocumentVersion?: number } | undefined
+    let targetTab = requestedTab
+    if (expected != null) {
+      const target = expected as Record<string, unknown>
+      const { origin, webContentsId } = requirePageTarget(target.webContentsId, String(target.origin || ''))
+      const tabId = typeof target.tabId === 'string' ? target.tabId.trim() : undefined
+      if (tabId && requestedTab && requestedTab !== tabId) throw new Error('The requested tab has changed. Read it again.')
+      targetTab = tabId || requestedTab
+      binding = { expectedWebContentsId: webContentsId, expectedOrigin: origin }
+      if (action === 'interact' && typeof target.documentVersion === 'number') {
+        binding.expectedDocumentVersion = target.documentVersion
       }
-      return await requestPageAutomationFromRenderer<BrowserAutomationSnapshot>({ type: 'snapshot' }, undefined, conversationId) as unknown as JsonRpcResult
+    }
+    if (action === 'read') {
+      if (binding) {
+        return await requestPageAutomationFromRenderer<BrowserAutomationSnapshot>({
+          type: 'snapshot', ...binding
+        }, targetTab, conversationId, request.signal) as unknown as JsonRpcResult
+      }
+      const { mode, fullPage, maxWidth, format, quality, timeoutMs, clear } = request.payload
+      const read: PageAutomationRendererRequest = mode === 'screenshot'
+        ? {
+            type: 'screenshot', fullPage: fullPage === true,
+            maxWidth: typeof maxWidth === 'number' ? maxWidth : undefined,
+            format: format === 'jpeg' ? 'jpeg' : 'png',
+            quality: typeof quality === 'number' ? quality : undefined,
+            timeoutMs: typeof timeoutMs === 'number' ? timeoutMs : undefined
+          }
+        : mode === 'diagnostics' ? { type: 'diagnostics', clear: clear === true }
+          : mode === 'downloads' ? { type: 'downloads' }
+            : { type: 'snapshot', mode: mode === 'article' || mode === 'search_results' ? mode : 'interactive' }
+      return await requestPageAutomationFromRenderer(read, requestedTab, conversationId, request.signal) as unknown as JsonRpcResult
     }
     if (action !== 'interact' || !Array.isArray(request.payload.actions) || !request.payload.actions.length) {
       throw new Error('Invalid page automation request.')
@@ -1125,8 +1159,8 @@ export async function handleRustHostRequest (request: RustHostRequest): Promise<
     // The entire batch is enqueued once for one guest, even on a tab switch.
     const actions = request.payload.actions as BrowserAutomationAction[]
     return await requestPageAutomationFromRenderer<BrowserAutomationActionResult>({
-      type: 'action', action: actions.length === 1 ? actions[0] : { type: 'batch', actions }
-    }, undefined, conversationId) as unknown as JsonRpcResult
+      type: 'action', ...binding, action: actions.length === 1 ? actions[0] : { type: 'batch', actions }
+    }, targetTab, conversationId, request.signal) as unknown as JsonRpcResult
   }
 
   if (request.requestKind === 'ask_user') {
@@ -1238,6 +1272,10 @@ export async function handleRustHostRequest (request: RustHostRequest): Promise<
       }
       payload.url = validation.url
     }
+    if (kind === 'browser') {
+      const { tabId, ready, visible } = await openBrowserTab(rawBrowserUrl, request.conversationId || '')
+      return { success: true, kind, tab_id: tabId, ready, visible }
+    }
     let resolvedFolderRoot: string | null = null
     if (kind === 'folder' && typeof request.payload.rootPath === 'string' && request.payload.rootPath.trim()) {
       try {
@@ -1327,10 +1365,7 @@ export async function handleRustHostRequest (request: RustHostRequest): Promise<
       if (!controlRequest.tabId && !controlRequest.kind) {
         throw new Error(`manage_workspace_tabs ${action} requires tabId or kind`)
       }
-      if (!isBotWorkspaceId(request.conversationId)) {
-        if (win.isMinimized()) win.restore()
-        win.focus()
-      }
+      if (action === 'activate' && request.payload.reveal === true) controlRequest.reveal = true
     }
     return await requestWorkspaceTabControlFromRenderer(controlRequest) as unknown as JsonRpcResult
   }
@@ -1765,8 +1800,9 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     interactWithActivePage: async (action: BrowserAutomationAction, tabId?: string, conversationId?: string) => {
       return await requestPageAutomationFromRenderer<BrowserAutomationActionResult>({ type: 'action', action }, tabId, conversationId)
     },
-    runPageAutomation: async (request, tabId?: string, conversationId?: string) => {
-      return await requestPageAutomationFromRenderer(request, tabId, conversationId)
+    openBrowserTab,
+    runPageAutomation: async (request, tabId?: string, conversationId?: string, signal?: AbortSignal) => {
+      return await requestPageAutomationFromRenderer(request, tabId, conversationId, signal)
     },
     requestWorkspaceTabControl: async (request) => {
       return await requestWorkspaceTabControlFromRenderer(request)

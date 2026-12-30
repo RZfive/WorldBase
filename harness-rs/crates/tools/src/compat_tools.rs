@@ -11,7 +11,7 @@ mod windows_admin;
 
 pub use change_review::workspace_change_review;
 
-use crate::host_tools::{interact_page_actions, normalize_page_actions};
+use crate::host_tools::{extract_page_text, interact_page_actions, normalize_page_actions};
 use crate::{require_str, Tool, ToolServices};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -6064,7 +6064,7 @@ impl Tool for ManageWorkspaceTabsTool {
         "manage_workspace_tabs"
     }
     fn description(&self) -> &str {
-        "List, switch to, or close tabs in this conversation's right-side workspace panel (scoped to this conversation; other conversations' tabs and terminals are never affected). Switching tabs retargets your UI tools within this conversation: after activating a terminal tab, read_active_terminal / write_active_terminal operate on that terminal; after activating a browser tab, read_current_page / interact_current_page operate on that page. Actions: \"list\" returns every open tab with id, kind, title and its url/cwd/file_path/project_id; \"activate\" focuses an existing tab (by tab_id from a previous list, or by kind plus url/cwd/file_path) and reveals the panel — it never creates tabs (use open_workspace_tab for that); \"close\" closes one tab (closing the last tab hides the panel, and closing a terminal tab kills its session)."
+        "List, activate, or close this conversation's tabs. Browser targets stay in the background unless the user explicitly asks to see the page and you pass reveal=true on activate."
     }
     fn input_schema(&self) -> Value {
         json!({
@@ -6075,6 +6075,7 @@ impl Tool for ManageWorkspaceTabsTool {
                     "enum": ["list", "activate", "close"],
                     "description": "What to do with the workspace tabs."
                 },
+                "reveal": { "type": "boolean", "description": "On activate, show the browser tab only on explicit user request." },
                 "tab_id": {
                     "type": "string",
                     "description": "Exact tab id from a previous \"list\" result. Wins over kind/matchers."
@@ -6128,6 +6129,15 @@ impl Tool for ManageWorkspaceTabsTool {
         }
         let stream = services.current_stream.lock().unwrap().clone();
         let mut payload = json!({"action": action});
+        if let Some(reveal) = input.get("reveal") {
+            anyhow::ensure!(
+                action == "activate" && reveal.is_boolean(),
+                "manage_workspace_tabs: reveal is a boolean for activate only"
+            );
+            if reveal == true {
+                payload["reveal"] = Value::Bool(true);
+            }
+        }
         if let Some(id) = tab_id {
             payload["tabId"] = Value::String(id.to_string());
         }
@@ -9382,6 +9392,9 @@ impl Tool for FillCurrentPageFormTool {
     fn domain(&self) -> &str {
         "host"
     }
+    fn permission(&self) -> &str {
+        "ask"
+    }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let fields = input
             .get("fields")
@@ -9392,7 +9405,7 @@ impl Tool for FillCurrentPageFormTool {
             "action": "batch_input",
             "fields": fields,
         }))?;
-        interact_page_actions(actions, services).await
+        interact_page_actions(actions, &input, services).await
     }
 }
 
@@ -9415,37 +9428,38 @@ impl Tool for SaveCurrentPageAsDocumentTool {
         "ask"
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        let stream = services.current_stream.lock().unwrap().clone();
-        let action = json!({"type":"extract", "selector": input.get("selector").cloned().unwrap_or(Value::Null), "maxChars": 0});
-        let extracted = services
-            .host
-            .request(
-                &stream,
-                "page_automation",
-                json!({"action":"interact", "actions":[action]}),
-                Duration::from_secs(30),
-            )
-            .await?;
-        let text = extracted
-            .get("text")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow::anyhow!("active page returned no text"))?;
+        let page = extract_page_text(&input, services).await?;
         let name = input
             .get("file_name")
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .unwrap_or("current-page")
             .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
         let file_name = format!("{name}.txt");
-        let artifact =
-            crate::document_artifacts::import_text_document(&services.workspace, &file_name, text)?;
-        Ok(json!({
+        let artifact = crate::document_artifacts::import_text_document(
+            &services.workspace,
+            &file_name,
+            &page.text,
+        )?;
+        let mut result = json!({
             "ok": true,
             "artifact_id": artifact.id,
             "file_name": artifact.file_name,
-            "total_length": artifact.plain_text.chars().count(),
-            "node_count": artifact.plain_text.split("\n\n").filter(|part| !part.trim().is_empty()).count(),
+            "total_length": page.length,
+            "source_length": page.source_length,
+            "node_count": artifact.nodes.len(),
             "guidance": format!("Use read_document with artifact_id=\"{}\" to read the page in chunks.", artifact.id),
-        }))
+        });
+        if let Some(tab) = page.tab_id {
+            result["tab_id"] = json!(tab);
+        }
+        if page.truncated {
+            result["truncated"] = json!(true);
+            result["warning"] = json!("Only part of the original page was saved.");
+            result["guidance"] = json!(format!("Read the saved portion with read_document, artifact_id=\"{}\". To continue on the original tab, use interact_current_page with action extract and offset={}, or save a narrower selector.", artifact.id, page.length));
+        }
+        Ok(result)
     }
 }
 

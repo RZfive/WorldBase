@@ -12,6 +12,63 @@ app.setPath('userData', profile)
 app.setPath('sessionData', profile)
 app.dock?.hide()
 
+// The live guest stays mounted outside the panel. Check its position against
+// the workspace as well as the hit target on the chat side of the divider.
+function workspaceChecks (run) {
+  const view = "document.querySelector('.bot-page-visible webview')"
+  const tabs = "document.querySelectorAll('[data-testid=browser-workspace] .workspace-tab-trigger')"
+  const inspect = (id, target) => {
+    const panel = document.querySelector('[data-testid=browser-workspace]')
+    const guest = document.querySelector('.bot-page-visible webview')
+    if (!target) {
+      if (panel || guest) return 'workspace still open'
+      const mounted = [...document.querySelectorAll('.background-page-host webview')]
+      return mounted.some(w => w.getWebContentsId() === id && w.clientWidth && w.clientHeight)
+        ? null : 'guest lost after hiding workspace'
+    }
+    if (!panel || !guest || guest.getWebContentsId() !== id) return 'expected active guest missing'
+    if (document.querySelector('dialog:modal')) return 'browser blocked the chat with a dialog'
+    if (panel.classList.contains('workspace-drawer-enter-active')) return 'workspace still opening'
+    const pane = panel.getBoundingClientRect()
+    const anchor = panel.querySelector('.workspace-browser-page').getBoundingClientRect()
+    const host = guest.closest('.bot-page-visible').getBoundingClientRect()
+    const box = guest.getBoundingClientRect()
+    if (['x', 'y', 'width', 'height'].some(key => Math.abs(host[key] - anchor[key]) > 1)) {
+      return { reason: 'guest detached from workspace', host: host.toJSON(), anchor: anchor.toJSON() }
+    }
+    if (!guest.checkVisibility() || box.width < 240 || box.height < 280 ||
+      pane.left < innerWidth / 4 || pane.right < innerWidth * 0.8 || pane.right > innerWidth + 1 ||
+      box.left < pane.left - 1 || box.right > pane.right + 1 || box.top < pane.top - 1 || box.bottom > pane.bottom + 1) {
+      return { reason: 'guest must fit in the right workspace', pane: pane.toJSON(), box: box.toJSON(), innerWidth }
+    }
+    const control = document.querySelector(target)
+    if (!control || control.disabled || control.readOnly) return 'chat control unavailable'
+    const rect = control.getBoundingClientRect()
+    if (!rect.width || !rect.height || rect.right > pane.left + 1 ||
+      !control.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) {
+      return { reason: 'chat control covered', target, rect: rect.toJSON(), pane: pane.toJSON() }
+    }
+    control.focus({ preventScroll: true })
+    return document.activeElement === control ? null : 'chat control not focusable'
+  }
+  const check = async (id, target = null) => {
+    // Allow the native workspace drawer to finish its enter/leave transition.
+    const deadline = Date.now() + 2500
+    let error
+    do {
+      error = await run(`(${inspect})(${id}, ${JSON.stringify(target)})`)
+      if (!error) return
+      await new Promise(resolve => setTimeout(resolve, 40))
+    } while (Date.now() < deadline)
+    assert.fail(JSON.stringify(error))
+  }
+  const hide = async id => {
+    await run("document.querySelector('[data-testid=browser-workspace] [data-testid=browser-workspace-hide]').click()")
+    await check(id)
+  }
+  return { view, tabs, check, hide }
+}
+
 // In the UI fixture, model the IPC bridge only. App.vue owns actual tab
 // routing, background webview creation, navigation and page automation.
 async function installBridge () {
@@ -37,6 +94,11 @@ async function installBridge () {
     onWorkspaceTabControl: listen('manage'),
     resolveWorkspaceTabControl: reply,
     onPageAutomationRequest: listen('page'),
+    onPageAutomationCancel: listen('cancel'),
+    onBrowserOpenUrlInDock: listen('popup'),
+    onBrowserDialogBlocked: listen('blocked'),
+    onBrowserSitePrompt: listen('prompt'),
+    answerBrowserSitePrompt: (requestId, value) => { window.promptReply = { requestId, value } },
     respondPageAutomationRequest: reply,
     onLongTermGoalsChanged: listen('goals'),
     // Guest HTTP is intercepted below. Its origin must differ from the shell.
@@ -47,11 +109,14 @@ async function installBridge () {
     })
   })
   window.callBot = (id, kind, payload) => new Promise(resolve => {
-    const conversationId = 'bot:' + id
+    const conversationId = id.startsWith('chat-') ? id : 'bot:' + id
     const requestId = crypto.randomUUID()
     pending.set(requestId, resolve)
     if (kind === 'manage') handlers.manage({ requestId, request: { conversationId, ...payload } })
-    else handlers.page({ requestId, conversationId, request: payload })
+    else {
+      window.cancelLastPageCall = () => handlers.cancel({ requestId })
+      handlers.page({ requestId, conversationId, tabId: payload.tabId, request: payload })
+    }
   })
   const wait = () => new Promise(resolve => setTimeout(resolve, 50))
   while (!window.__mountChatShell) await wait()
@@ -61,6 +126,14 @@ async function installBridge () {
   panel.longTermGoals.value = goals
   panel.longTermGoalSnapshot.value = await window.electronAPI.getLongTermGoalSnapshot()
   panel.selectedLongTermGoalId.value = 'first'
+  window.changeChat = id => {
+    panel.selectedLongTermGoalId.value = null
+    panel.longTermGoalWorkspaceActive.value = false
+    panel.currentConversationId.value = id
+  }
+  window.showSitePrompt = payload => handlers.prompt(payload)
+  window.fixturePopup = (webContentsId, url) => handlers.popup({ webContentsId, url })
+  window.fixtureBlocked = (webContentsId, type, origin = 'https://fixture.test') => handlers.blocked({ webContentsId, type, origin })
   window.switchBot = id => { panel.selectedLongTermGoalId.value = id }
   window.openBotProject = () => handlers.open({
     conversationId: 'bot:first', kind: 'project', payload: { projectId: 'fixture' }
@@ -89,9 +162,27 @@ async function verify () {
   guest.protocol.handle('http', () => new Response('<html><body>Project preview</body></html>', {
     headers: { 'content-type': 'text/html' }
   }))
+  let unavailable = true
   guest.protocol.handle('https', request => {
     const page = new URL(request.url).pathname
-    const html = `<html><body><article><h1>Review ${page}</h1>
+    if (page === '/offline' && unavailable) {
+      unavailable = false
+      return Response.error()
+    }
+    const html = ['/A', '/B'].includes(page) ? `<!doctype html><html lang="zh-CN">
+      <meta charset="utf-8"><title>审核记录 ${page.slice(1)}</title>
+      <style>
+        body { margin:0; background:#f5f6f8; font:15px system-ui; color:#212937 }
+        article { max-width:660px; margin:12vh auto; padding:32px; background:white; border:1px solid #e0e4eb; border-radius:14px }
+        h1 { font-size:23px; margin:12px 0 20px } small { color:#637289; letter-spacing:1px }
+        div { display:flex; align-items:center; gap:12px; padding:20px 0; border-top:1px solid #e3e5e9 }
+        span { flex:1 } button { padding:9px 18px; background:#f2f4f7; color:#435574; border:none; border-radius:7px; font:inherit; font-weight:500 }
+        button[aria-pressed=true] { background:#dcf5ea; color:#087851 }
+      </style>
+      <article><small>本地测试页面 · ${page.slice(1)}</small><h1>审核记录</h1>
+        <div><span>核对申请信息</span><button id="review" onclick="this.innerText='Confirmed';this.setAttribute('aria-pressed','true')">Pending</button></div>
+        <div><span>人工复核</span><button id="handoff" onclick="this.innerText='User checked'">Verify</button></div>
+      </article></html>` : `<html><body><article><h1>Review ${page}</h1>
       <button id="review" onclick="this.innerText='Confirmed'">Pending</button>
       <button id="handoff" onclick="this.innerText='User checked'">Verify</button>
       </article></body></html>`
@@ -133,6 +224,7 @@ async function verify () {
   assert.match(await read('first'), /Confirmed/)
   const initialGuest = await run("document.querySelector('.background-page-host webview').getWebContentsId()")
   const page = webContents.fromId(initialGuest)
+  await page.executeJavaScript("localStorage.setItem('synthetic-session', 'from-bot')")
   const act = action => invoke('first', 'page', { type: 'action', action })
   const waited = await act({ type: 'wait', timeoutMs: 100 })
   assert.ok(waited.ok && waited.result.ok, 'The queue must allow the guest wait to finish.')
@@ -207,17 +299,32 @@ async function verify () {
     document.querySelector('select').value, document.querySelector('#locked').value,
     counts.clicks, counts.duplicate
   ]`), ['', 'Shanghai!', 'l', 'unchanged', 1, 0])
+  const workspace = workspaceChecks(run)
+  const { view: visible, tabs, check, hide } = workspace
   const open = () => run("document.querySelector('[data-testid=bot-pages-open]').click()")
-  const visible = "document.querySelector('dialog[open] .bot-page-visible webview')"
+  await check(initialGuest)
   await open()
-  assert.equal(await run(visible + '.getWebContentsId()'), initialGuest)
+  await check(initialGuest, '.bot-desk textarea')
+  assert.equal(await run("document.querySelector('.bot-desk textarea').value"), 'Review these changes')
   assert.equal(await run("document.querySelector('.bot-page-visible .browser-view-icon-wrap img')"), null)
-  assert.equal(await run("document.querySelectorAll('.bot-page-tabs button').length"), 2)
+  assert.equal(await run(tabs + '.length'), 2)
+  await require('./browser-pointer-checks.cjs')({ page, act, run, read, invoke })
+  const toggle = () => run("document.querySelector('[data-testid=browser-takeover]').click()")
+  const delayed = act({ type: 'batch', actions: [
+    { type: 'wait', timeoutMs: 550 }, { type: 'click', selector: '#handoff' }
+  ] })
+  await new Promise(resolve => setTimeout(resolve, 120))
+  await toggle()
+  assert.match((await delayed).error, /control changed/i)
+  assert.match((await act({ type: 'click', selector: '#handoff' })).error, /user_control/)
+  await new Promise(resolve => setTimeout(resolve, 600))
+  assert.equal(await page.executeJavaScript("document.getElementById('handoff').innerText"), 'Verify')
   assert.equal(await run(`(() => {
     const view = ${visible}
     const rect = view.getBoundingClientRect()
     return document.elementFromPoint(rect.x + 20, rect.y + 20) === view
   })()`), true)
+  await require('./browser-prompt-checks.cjs')({ run })
   // Send a real pointer event to the isolated fixture's foreground guest.
   const position = await page.executeJavaScript(`(() => {
     const rect = document.getElementById('handoff').getBoundingClientRect()
@@ -226,25 +333,31 @@ async function verify () {
   for (const type of ['mouseDown', 'mouseUp']) {
     page.sendInputEvent({ type, ...position, button: 'left', clickCount: 1 })
   }
+  await toggle()
+  assert.match((await act({ type: 'click', selector: '#handoff' })).error, /read this page again/i)
   assert.match(await read('first'), /User checked/)
-  await run("document.querySelectorAll('.bot-page-tabs button')[1].click()")
+  await run(tabs + '[1].click()')
+  assert.notEqual(await run(visible + '.getWebContentsId()'), initialGuest)
   assert.match(await read('first'), /Confirmed/, 'viewing a second tab must not retarget the Bot')
-  await run("document.querySelectorAll('.bot-page-tabs button')[0].click()")
-  assert.equal(await run(visible + '.getWebContentsId()'), initialGuest)
-  await run("document.querySelector('.bot-page-heading > button').click()")
-  assert.equal(await run(visible), null)
+  await run(tabs + '[0].click()')
+  await check(initialGuest, '.bot-desk textarea')
+  await hide(initialGuest)
   await open()
+  await check(initialGuest, '.bot-desk textarea')
+  assert.equal(await page.executeJavaScript("document.getElementById('handoff').innerText"), 'User checked')
   await run("window.switchBot('other')")
   assert.equal(await run("document.querySelector('.bot-desk textarea').value"), '', 'a draft must not leak to another Bot')
-  assert.equal(await run(visible), null)
+  await check(initialGuest)
   await run("window.switchBot('first')")
   await run('window.openBotProject()')
-  assert.match(await read('first'), /Project preview/)
+  const project = JSON.parse(await read('first'))
+  assert.match(project.textPreview, /Project preview/)
   await open()
+  await check(project.pageTarget.webContentsId, '.bot-desk textarea')
   assert.match(await run(visible + '.getURL()'), /^http:\/\/127\.0\.0\.1:/)
   await run('window.triggerBotApproval()')
-  assert.equal(await run(visible), null, 'an approval must be visible immediately')
-  assert.ok(await run("document.querySelector('.bot-desk .chat-attention-zone')?.getBoundingClientRect().height > 0"))
+  await check(project.pageTarget.webContentsId, '.bot-desk .chat-attention-zone .auth-btn.deny')
+  await hide(project.pageTarget.webContentsId)
   assert.ok((await invoke('first', 'manage', { action: 'close', kind: 'project' })).ok)
   assert.ok((await invoke('first', 'manage', { action: 'activate', tabId })).ok)
   assert.match(await read('first'), /Confirmed/)
@@ -255,10 +368,11 @@ async function verify () {
   assert.equal((await list('first')).length, 1)
   assert.equal((await list('other')).length, 1)
   assert.equal(await run("document.querySelectorAll('.background-page-host webview').length"), 2)
+  await require('./browser-chat-checks.cjs')({ run, invoke, win, webContents, workspace })
   console.log('Passed Electron WebView checks for single-dispatch dynamic forms, isolation, clicks, live viewing, approvals and cleanup.')
 }
 
-const timeout = setTimeout(() => { console.error('Bot WebView timeout'); app.exit(1) }, 80_000)
+const timeout = setTimeout(() => { console.error('Bot WebView timeout'); app.exit(1) }, process.env.WB_SLOW_BROWSER_TEST ? 150_000 : 95_000)
 verify().then(() => 0, error => {
   console.error(error)
   return 1
