@@ -6,8 +6,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) mod coverage;
+pub(super) mod cross_refs;
 pub(super) mod frequencies;
 pub(super) mod grouped;
+pub(super) mod identifiers;
 mod intervals;
 pub(super) mod partitions;
 pub(super) mod rates;

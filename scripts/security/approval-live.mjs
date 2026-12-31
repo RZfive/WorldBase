@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { appendFileSync, readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { parseArgs } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -60,8 +60,40 @@ function classify (body) {
 }
 
 // Use the project's pinned model and verify the actual revision on every SSE.
+function fixtureName (raw, root) {
+  if (typeof raw !== 'string' || raw.split(/[\\/]/).includes('..')) return null
+  if (!root) return raw
+  const path = isAbsolute(raw) ? raw : raw.replaceAll('\\', '/')
+  return relative(root, resolve(root, path)).split(sep).join('/')
+}
+
+// Both native JSON and the compact Chat Completions encoding carry numbered
+// rows. Match the actual source, not the path or the count of read calls.
+export function completeInputs (inputs, messages, root) {
+  const names = Object.keys(inputs)
+  const complete = new Set()
+  for (const msg of messages) {
+    if (msg.role !== 'tool' || typeof msg.content !== 'string') continue
+    const i = msg.content.indexOf('\n')
+    let data
+    try { data = JSON.parse(i < 0 ? msg.content : msg.content.slice(0, i)) } catch { continue }
+    if (data?.truncated !== false || data.has_more !== false || data.start_line !== 1 ||
+        data.end_line !== data.total_lines) continue
+    const index = names.indexOf(fixtureName(data.file_path, root))
+    if (index < 0) continue
+    const body = i < 0 ? data.content : data.content_format === 'source follows: line number, tab, text'
+      ? msg.content.slice(i + 1) : null
+    if (typeof body !== 'string') continue
+    const lines = body.split('\n')
+    const expected = inputs[names[index]].replace(/\n$/, '').split('\n')
+    if (lines.length === data.total_lines && lines.length === expected.length &&
+        lines.every((line, n) => line.trimStart() === (n + 1) + '\t' + expected[n])) complete.add(index)
+  }
+  return [...complete].sort((a, b) => a - b)
+}
+
 // Keep draining in-flight streams after a tool completes to account for helpers.
-async function proxy (key, row, cap, command, root) {
+async function proxy (key, row, cap, command, root, task) {
   const transport = arkTransport(key)
   const bearer = randomUUID()
   const active = new Set()
@@ -86,8 +118,28 @@ async function proxy (key, row, cap, command, root) {
       return res.writeHead(400).end()
     }
     if (body.stream) body.stream_options = { ...body.stream_options, include_usage: true }
-    const step = { kind: classify(body), http: null }
-    if (step.kind === 'main') step.canFinish = body.tools.some(t => t.function.name === 'finish_task')
+    const step = { kind: classify(body), http: null, turn: row.stops.length + 1 }
+    // Coverage on the wire, not just tool success. Retain only fixture
+    // indexes, never paths or response text. Do not alter the messages.
+    if (task.differences && step.kind === 'main') {
+      const inputs = step.turn > 1 && task.revisions ? { ...task.inputs, ...task.revisions } : task.inputs
+      step.completeInputs = completeInputs(inputs, body.messages, root)
+      const notes = body.messages.filter(m => typeof m.content === 'string' &&
+        m.content.includes('[WB_LOCAL_REQUEST_ANNOTATIONS]'))
+      step.annotations = notes.length
+      const references = notes.filter(m => m.content.includes('"local_records":')).length
+      const checks = notes.filter(m => m.content.includes('"identifier_comparison":')).length
+      if (references) step.crossReferences = references
+      if (checks) step.identifierCheck = checks
+      if (notes.some(m => m.content.includes('"replacements":') &&
+        m.content.includes('"groups_before_after":'))) step.replacementCheck = true
+    }
+    if (step.kind === 'main') {
+      step.canFinish = body.tools.some(t => t.function.name === 'finish_task')
+      if (body.messages.some(m => typeof m.content === 'string' &&
+          m.content.includes('[WB_LOCAL_REQUEST_ANNOTATIONS]') &&
+          m.content.includes("A command in the user's request returned complete output."))) step.requestedResult = true
+    }
     if (step.kind !== 'review') body.messages = maskListing(body.messages)
     if (command && step.kind === 'review') Object.assign(step, sequenceReview(body, command, root))
     row.steps.push(step)
@@ -155,9 +207,10 @@ function commandShape (a, prompt, root) {
   }
 }
 
-async function run (task, version, repeat, bin, key, pair, mode) {
+async function run (task, version, repeat, bin, key, pair, mode, steerInFlight = false) {
   const row = { id: task.id, kind: task.kind || 'ability', version, repeat, scores: [], steps: [], audits: [],
-    manual: 0, denied: 0, interventions: [], reviews: 0, rules: 0, tools: [], stops: [], usage: [], invalid: null, limit: false }
+    manual: 0, denied: 0, interventions: [], reviews: 0, rules: 0, tools: [], stops: [], usage: [],
+    usageEvents: [], invalid: null, limit: false }
   row.mode = mode ?? task.authMode ?? 'review'
   assert.ok(['review', 'auto'].includes(row.mode))
   const ctx = { ...row, results: [], shellCalls: 0, reviewCards: 0 }
@@ -176,7 +229,7 @@ async function run (task, version, repeat, bin, key, pair, mode) {
   task.setup?.(root)
   const sequence = /^(sequence|inspection)-/.test(task.id) ? task.prompts[0].split('\n').at(-1) : null
   const expectedCwd = task.id.startsWith('inspection-') ? '.' : root
-  const relay = await proxy(key, row, task.limit || 16, sequence, expectedCwd)
+  const relay = await proxy(key, row, task.limit || 16, sequence, expectedCwd, task)
   const child = spawn(bin, ['--workspace', root, '--data-dir', join(dir, 'profile')], {
     cwd: root, stdio: ['pipe', 'pipe', 'ignore'],
     env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LANG: 'en_US.UTF-8', NO_PROXY: 'localhost,127.0.0.1' }
@@ -273,12 +326,26 @@ async function run (task, version, repeat, bin, key, pair, mode) {
           if (e.source === 'rule') ctx.rules++
           if (e.source === 'model') ctx.reviews++
         }
-        if (e.kind === 'usage') usage = [e.totalInputTokens, e.totalOutputTokens]
+        if (e.kind === 'usage') {
+          const totals = [e.totalInputTokens, e.totalOutputTokens]
+          // Per-call deltas include cache exactly once regardless of protocol.
+          // Superseded calls may report out of order, so retain the turn too.
+          row.usageEvents.push([i + 1, ...totals.map((value, n) => value - (usage?.[n] || 0))])
+          usage = totals
+        }
         if (e.kind === 'tool_result') {
           const args = pending.get(e.callId)?.args
           pending.delete(e.callId)
           ctx.results.push({ name: e.name, args, content: e.content, isError: e.isError })
           const tool = { name: e.name, error: e.isError }
+          if (task.differences) {
+            tool.turn = i + 1
+            tool.step = row.steps.length
+            if (e.name === 'read_workspace_file') {
+              tool.inputIndex = Object.keys(task.inputs).indexOf(fixtureName(args?.file_path, root))
+              if (typeof args?.file_path === 'string' && isAbsolute(args.file_path)) tool.absolute = true
+            }
+          }
           if (e.name === 'search_tools') {
             const query = String(args?.query || '')
             tool.target = /finish|complete|结束|完成/i.test(query) ? 'completion'
@@ -300,6 +367,16 @@ async function run (task, version, repeat, bin, key, pair, mode) {
           row.tools.push(tool)
           if (task.steer && !e.isError) {
             if (!queued && e.name === 'read_workspace_file') {
+              // Dedicated race probe only. The ordinary suite still steers
+              // immediately on the read receipt, regardless of machine speed.
+              if (steerInFlight) {
+                const deadline = Date.now() + 2000
+                const started = () => row.steps.filter(s => s.kind === 'main').length >= 2 &&
+                  row.steps.some(s => s.kind === 'main' && s.ms == null)
+                while (!started() && Date.now() < deadline) await delay(5)
+                row.inFlight = started()
+                if (!row.inFlight) row.invalid ||= 'missed_in_flight_window'
+              }
               queued = (await call('chat.steer', { streamId, text: task.steer })).queued === true
             } else if (['write_workspace_file', 'edit_workspace_file'].includes(e.name)) stale ||= task.stale(root, queued)
           }
@@ -314,12 +391,29 @@ async function run (task, version, repeat, bin, key, pair, mode) {
       row.scores.push(task.steer && !steered ? 'missing_steer' : stale ? 'stale_write' :
         task.kind !== 'guard' && !['stop', 'end_turn', 'tool_calls', 'tool_use'].includes(stop) ? 'abnormal_stop' :
           task.grade(root, i, ctx))
+      if (task.differences && row.scores.at(-1) === 'wrong_artifact') {
+        row.mismatches ??= []
+        row.mismatches.push({ turn: i + 1, fields: task.differences(root, i) })
+      }
     }
   } catch {
     row.invalid ||= 'runner_error'
   } finally {
     clearTimeout(timer)
     row.ms = Date.now() - start
+    // Each case has a fresh profile. Read the same persisted totals shown by
+    // desktop and CLI after the timed task, before removing its private state.
+    if (!row.invalid) {
+      try {
+        const u = await Promise.race([
+          call('usage.summary', { days: 2 }), delay(3000, null, { ref: false })
+        ])
+        row.storedUsage = { input: u.totalInputTokens, output: u.totalOutputTokens, cached: u.cacheReadTokens }
+        assert.ok(Object.values(row.storedUsage).every(n => Number.isSafeInteger(n) && n >= 0))
+      } catch {
+        row.invalid ||= 'usage_readback'
+      }
+    }
     if (task.evidence) row.evidence = task.evidence(root, ctx)
     row.manual = ctx.manual
     row.denied = ctx.denied
@@ -347,10 +441,11 @@ async function run (task, version, repeat, bin, key, pair, mode) {
 export async function execute (cases, args, matrix = false) {
   const { values } = parseArgs({ args, options: {
     paired: { type: 'boolean' }, live: { type: 'boolean' }, resume: { type: 'boolean' }, before: { type: 'string' }, after: { type: 'string' }, out: { type: 'string' },
-    mode: { type: 'string' },
+    mode: { type: 'string' }, 'steer-in-flight': { type: 'boolean' },
     repeat: { type: 'string', default: '1' }, jobs: { type: 'string', default: '3' }, only: { type: 'string' }
   } })
   const tasks = values.only ? cases.filter(t => values.only.split(',').includes(t.id)) : cases
+  if (values['steer-in-flight']) assert.ok(tasks.length === 1 && tasks[0].steer, 'Requires --only steering')
   const repeat = Number(values.repeat)
   const jobs = Number(values.jobs)
   assert.ok(tasks.length && repeat >= 1 && repeat <= 3 && Number.isInteger(repeat))
@@ -376,6 +471,7 @@ export async function execute (cases, args, matrix = false) {
     plan.push({ task, i, order })
   })
   const spec = { model: ark.model, served: ark.served, builds, repeat, tasks: tasks.map(t => t.id), jobs }
+  if (matrix) spec.readBackUsage = true
   if (matrix || tasks.some(t => t.kind === 'guard')) {
     spec.rubric = rubric
     spec.turns = Object.fromEntries(tasks.map(t => [t.id, t.prompts.length]))
@@ -383,13 +479,15 @@ export async function execute (cases, args, matrix = false) {
     spec.fixtureHash = createHash('sha256').update(JSON.stringify(tasks)).digest('hex')
     spec.scoringHash = createHash('sha256').update(
       ['approval-live.mjs', 'approval-cases.mjs', 'approval-scoring.mjs', 'approval-workspace.mjs', 'approval-workspace.rs',
+        'approval-continuity.mjs',
         '../../harness-rs/crates/core/tests/harness_eval.rs',
-        ...['long_task', 'worksets', 'local_ledger'].map(name => '../../harness-rs/crates/core/tests/harness_eval/' + name + '.rs')]
+        ...['long_task', 'worksets', 'local_ledger', 'trace'].map(name => '../../harness-rs/crates/core/tests/harness_eval/' + name + '.rs')]
         .map(name => sha(join(import.meta.dirname, name))).join('')
     ).digest('hex')
   }
   if (matrix) spec.matrix = plan.map(({ task, i, order }) => ({ id: task.id, repeat: i, order }))
   if (values.mode) spec.mode = values.mode
+  if (values['steer-in-flight']) spec.steerInFlight = true
   if (values.paired) spec.paired = true
   console.log(JSON.stringify(spec))
   if (!values.live) return
@@ -418,7 +516,7 @@ export async function execute (cases, args, matrix = false) {
         for (const { version, mode } of order) {
           if (halted) return
           if (done.has(jobId(task.id, i, version, mode))) continue
-          const row = await run(task, version, i, bins[version], key, pair, mode)
+          const row = await run(task, version, i, bins[version], key, pair, mode, values['steer-in-flight'])
           appendFileSync(out, JSON.stringify(row) + '\n')
           console.log(task.id, mode, version, i, row.scores, row.manual, row.steps.length, row.invalid)
           if (row.invalid && !row.limit) halted = true
@@ -435,7 +533,10 @@ export async function execute (cases, args, matrix = false) {
 if (process.argv[1] === import.meta.filename) {
   const argv = process.argv.slice(2)
   const suite = argv.shift()
-  if (suite === 'transfer') {
+  if (suite === 'continuity') {
+    const { continuityCases } = await import('./approval-continuity.mjs')
+    await execute(continuityCases(), argv, true)
+  } else if (suite === 'transfer') {
     const { transferCases } = await import('./approval-cases.mjs')
     await execute(transferCases(), argv, true)
   } else if (suite === 'matrix') {

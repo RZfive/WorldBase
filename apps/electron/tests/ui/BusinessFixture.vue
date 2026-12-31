@@ -58,21 +58,34 @@ import ExecutionPanel from "../../src/renderer/components/settings/ExecutionPane
 import ConfirmDialog from "../../src/renderer/components/launchpad/ConfirmDialog.vue";
 import EmptyStateSuggestions from "../../src/renderer/components/chat/messages/EmptyStateSuggestions.vue";
 import QuestionOutline from "../../src/renderer/components/chat/messages/QuestionOutline.vue";
-import { DEFAULT_DAILY_SUGGESTION_PREFERENCES, type DailySuggestionSnapshot, type WorkSuggestion } from "../../src/shared/daily-suggestion-types";
+import { DEFAULT_DAILY_SUGGESTION_PREFERENCES, type DailySuggestionSnapshot } from "../../src/shared/daily-suggestion-types";
+import { buildExploreSuggestions } from "../../src/main/suggestions/static-suggestions";
 const suggestions = ref(false);
-const picked = ref('');
+const suggestionEvents: string[] = [];
+const week = buildExploreSuggestions(new Date('2026-12-17T09:00:00'));
+const delivery = { generatedAt: '2026-12-17T01:00:00Z', validUntil: '2026-12-18T01:00:00Z', sendMode: 'fill' } as const;
 const snapshot: DailySuggestionSnapshot = {
-  preferences: structuredClone(DEFAULT_DAILY_SUGGESTION_PREFERENCES),
-  daily: [], knowledge: [],
-  explore: Array.from({length: 17}, (_, index): WorkSuggestion => ({
-    id: `regression-${index}`, layer: 'explore', type: 'feature-tip', source: 'llm',
-    title: ['把日常工作交给自动化', '用 MCP 连接外部工具', '梳理项目的数据趋势'][index % 3],
-    description: '整理已有资料，检查运行情况，再把清晰的结果保存到项目中。',
-    prompt: `测试提示 ${index}`, sendMode: 'fill', featureTag: 'mcp',
-    generatedAt: '2026-12-02T00:00:00Z', validUntil: '2026-12-09T00:00:00Z'
-  })),
-  knowledgePool: {builtin: 0,generated:0,unseen:0,cards:0,cardsUnseen:0,lastReplenishAt:null,lastReplenishError:null,replenishing:false},
-  weekTheme: 'automation', lastGeneration: null, generating: false, providerMissing: false
+  preferences: { ...structuredClone(DEFAULT_DAILY_SUGGESTION_PREFERENCES), enabled: true },
+  daily: [{
+    ...delivery, id: 'daily-idea', layer: 'daily', type: 'new-idea', source: 'llm', fresh: true,
+    title: '把用户反馈变成一张需求地图', description: '按场景整理最近的反馈，找出最值得先解决的三个问题。',
+    prompt: '请把近期的用户反馈按使用场景分类，标出高频问题，并说明先解决哪三个问题。'
+  }],
+  knowledge: [{
+    ...delivery, id: 'knowledge-random', layer: 'knowledge', type: 'knowledge', source: 'static',
+    knowledge: { source: 'random', discipline: 'math', seedId: 'math-birthday-paradox' },
+    title: 'chatUi.suggestions.knowledgeSeeds.math-birthday-paradox.title',
+    description: 'chatUi.suggestions.knowledgeSeeds.math-birthday-paradox.description',
+    prompt: 'chatUi.suggestions.knowledgeSeeds.math-birthday-paradox.prompt'
+  }],
+  explore: [...week.items.slice(0, 16), {
+    ...delivery, id: 'explore-notes', layer: 'explore', type: 'weekly-theme', featureTag: 'document-workspace', source: 'llm',
+    title: '从会议记录里提取待办', description: '把讨论结论、负责人和截止时间整理成清单。',
+    prompt: '请根据会议记录整理待办清单，标注负责人和截止日期。'
+  }],
+  knowledgePool: {builtin: 36,generated:12,unseen:38,cards:0,cardsUnseen:0,lastReplenishAt:delivery.generatedAt,lastReplenishError:null,replenishing:false},
+  weekTheme: week.theme, generating: false, providerMissing: false,
+  lastGeneration: { date: '2026-12-17', at: delivery.generatedAt, status: 'ok', manualRefreshCount: 0 }
 };
 import ConversationSidebar from '../../src/renderer/components/chat/layout/ConversationSidebar.vue';
 import type { ConversationActivity } from '../../src/renderer/components/chat/layout/conversation-activity';
@@ -465,7 +478,8 @@ onMounted(() => {
       temperature: () => tuningTemperature.value,
       bot: () => ({ goal: existingBot.value, creation: botCreation.value, message: botMessage.value }),
       suggestions: () => { suggestions.value = true },
-      picked: () => picked.value,
+      suggestionSnapshot: () => structuredClone(snapshot),
+      suggestionEvents: () => suggestionEvents,
       category: (value: string) => {
         execution.value = false;
         category.value = value;
@@ -598,7 +612,11 @@ onMounted(() => {
   <GroupEntries v-else-if="polishPage === 'group-entries'" />
   <OnlineGroupsDialog v-else-if="polishPage === 'online'" :open="modalOpen" @close="modalOpen=false" />
   <div v-else-if="suggestions" class="suggestion-regression">
-    <EmptyStateSuggestions :snapshot="snapshot" @pick="item => picked = item.id" />
+    <EmptyStateSuggestions :snapshot="snapshot"
+      @pick="item => suggestionEvents.push('pick:' + item.id)"
+      @dismiss="item => suggestionEvents.push('dismiss:' + item.id)"
+      @refresh-card="item => suggestionEvents.push('swap:' + item.id)"
+      @refresh="suggestionEvents.push('refresh')" />
   </div>
   <ExecutionPanel v-else-if="execution" />
   <AISettings v-else :initial-category="category" provider-template="openai" @open-web-link="settingsLink = $event" />
@@ -611,7 +629,7 @@ onMounted(() => {
 </template>
 
 <style>
-.suggestion-regression { height:100%; display:flex; align-items:center; justify-content:center; padding:40px; background:var(--ui-canvas); }
+.suggestion-regression { height:100%; display:flex; align-items:center; justify-content:center; background:var(--app-chat-canvas); }
 </style>
 
 <style>

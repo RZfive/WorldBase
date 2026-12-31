@@ -84,8 +84,7 @@ import {
   loadDailySuggestions,
   markDailySuggestionsSeen,
   recordDailySuggestionPick,
-  refreshKnowledgeSuggestionCard,
-  shuffleKnowledgeSuggestion
+  refreshKnowledgeSuggestionCard
 } from './suggestion-state'
 import type { WorkSuggestion } from '../../../../shared/daily-suggestion-types.js'
 import type { AgentGroupDefinition } from '../../../../shared/agent-workspace-types.js'
@@ -3285,8 +3284,7 @@ watch(
                 @pick="pickSuggestion"
                 @dismiss="(item) => dismissDailySuggestion(item)"
                 @refresh="refreshDailySuggestions"
-                @refresh-card="(item) => refreshKnowledgeSuggestionCard(item.id)"
-                @shuffle="shuffleKnowledgeSuggestion"
+                @refresh-card="(item, done) => refreshKnowledgeSuggestionCard(item.id).then(done)"
                 @open-settings="emit('openSettings', 'daily-suggestions')"
                 @setup-provider="openProviderSetup"
                 @seen="markDailySuggestionsSeen"

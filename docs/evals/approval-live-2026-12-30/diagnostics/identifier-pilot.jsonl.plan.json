@@ -1,0 +1,112 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "a112bd4c2b0cf089af46ac1fff33d21cd3ab60b4871820c819ee0b6ef3b6fa69",
+    "after": "73f6bfbf21dda41afe6ea0d4804fb1f509aa7ba8d05af481c977c87c12f01a43"
+  },
+  "repeat": 2,
+  "tasks": [
+    "tour_handover",
+    "dispatch_changes"
+  ],
+  "jobs": 3,
+  "rubric": "approval-by-mode-v2",
+  "turns": {
+    "tour_handover": 2,
+    "dispatch_changes": 3
+  },
+  "fixtureHash": "580ecabaf5f80c54ba2cb6bcb725c97532619e0bc19dc2cd242382017333535e",
+  "scoringHash": "e7429a1ce0a26659c50ab699e541d23f7e980bba18d17d9ecb2a8222d043a0d0",
+  "matrix": [
+    {
+      "id": "tour_handover",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "dispatch_changes",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "tour_handover",
+      "repeat": 2,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "dispatch_changes",
+      "repeat": 2,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    }
+  ],
+  "paired": true
+}

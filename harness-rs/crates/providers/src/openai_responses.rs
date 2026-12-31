@@ -730,6 +730,10 @@ fn apply_function_item(calls: &mut Vec<CallAcc>, item: &Value, output_index: Opt
 
 #[async_trait::async_trait]
 impl Provider for OpenAIResponsesProvider {
+    fn can_drain_usage(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "openai-responses"
     }

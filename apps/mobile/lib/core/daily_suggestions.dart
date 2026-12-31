@@ -239,21 +239,22 @@ const Map<SuggestionType, SuggestionTypeCopy> suggestionTypeCopy = {
 enum DailySuggestionTriggerKind { firstOpen, time }
 
 class DailySuggestionTrigger {
-  const DailySuggestionTrigger.firstOpen()
-    : kind = DailySuggestionTriggerKind.firstOpen,
-      timeOfDay = '09:00';
+  const DailySuggestionTrigger.firstOpen({this._timeOfDay})
+    : kind = DailySuggestionTriggerKind.firstOpen;
 
-  const DailySuggestionTrigger.time(this.timeOfDay)
-    : kind = DailySuggestionTriggerKind.time;
+  const DailySuggestionTrigger.time(String timeOfDay)
+    : kind = DailySuggestionTriggerKind.time,
+      _timeOfDay = timeOfDay;
 
   final DailySuggestionTriggerKind kind;
 
-  /// `HH:mm`,仅 [DailySuggestionTriggerKind.time] 有意义。
-  final String timeOfDay;
+  /// 首次打开模式仅保留上次选择的时间，不启用定时生成。
+  final String? _timeOfDay;
+  String get timeOfDay => _timeOfDay ?? '09:00';
 
   Map<String, dynamic> toJson() => {
     'kind': kind == DailySuggestionTriggerKind.time ? 'time' : 'first-open',
-    if (kind == DailySuggestionTriggerKind.time) 'timeOfDay': timeOfDay,
+    'timeOfDay': ?_timeOfDay,
   };
 }
 
@@ -374,10 +375,13 @@ class DailySuggestionPreferences {
         : 3;
     var trigger = const DailySuggestionTrigger.firstOpen();
     final rawTrigger = raw['trigger'];
-    if (rawTrigger is Map && rawTrigger['kind'] == 'time') {
-      trigger = DailySuggestionTrigger.time(
-        normalizeTimeOfDay(rawTrigger['timeOfDay']) ?? '09:00',
-      );
+    if (rawTrigger is Map) {
+      final time = normalizeTimeOfDay(rawTrigger['timeOfDay']);
+      if (rawTrigger['kind'] == 'time') {
+        trigger = DailySuggestionTrigger.time(time ?? '09:00');
+      } else if (rawTrigger['kind'] == 'first-open') {
+        trigger = DailySuggestionTrigger.firstOpen(timeOfDay: time);
+      }
     }
     final rawContext = raw['context'] is Map
         ? (raw['context'] as Map).cast<String, dynamic>()

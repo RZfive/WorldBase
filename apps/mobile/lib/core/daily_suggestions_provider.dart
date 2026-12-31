@@ -716,9 +716,12 @@ class DailySuggestionsNotifier extends Notifier<DailySuggestionState> {
     final preferences = _store.preferences.knowledge;
     if (!preferences.enabled) return const [];
     final items = <WorkSuggestion>[];
-    final llmItems = (batch?.items ?? const <WorkSuggestion>[])
-        .where((item) => item.isKnowledge && !dismissed.contains(item.id))
-        .toList();
+    final llmItems = (batch?.items ?? const <WorkSuggestion>[]).where((item) {
+      final source = item.knowledge?.source;
+      if (!item.isKnowledge || source == null || !source.needsModel || dismissed.contains(item.id)) return false;
+      if (source == KnowledgeSource.interest && preferences.interests.isEmpty) return false;
+      return preferences.sources.contains(source);
+    }).toList();
     if (preferences.sources.contains(KnowledgeSource.random)) {
       final seed = _todaySeed(today);
       if (seed != null) {
@@ -729,7 +732,7 @@ class DailySuggestionsNotifier extends Notifier<DailySuggestionState> {
         llmItems.sort((a, b) => (a.knowledge?.discipline == key ? 1 : 0) - (b.knowledge?.discipline == key ? 1 : 0));
       }
     }
-    return items..addAll(llmItems);
+    return items..addAll(assembleKnowledgeItems(llmItems, preferences));
   }
 
   DailySuggestionState _project({bool? loaded}) {
@@ -741,9 +744,14 @@ class DailySuggestionsNotifier extends Notifier<DailySuggestionState> {
     final preferences = _store.preferences;
     return DailySuggestionState(
       preferences: preferences,
-      daily: batch == null || !preferences.enabled
-          ? const []
-          : batch.items.where((item) => item.isDaily && !dismissed.contains(item.id)).toList(),
+      // Filter the display only. Re-selecting a type can reuse the original cards and their ids.
+      daily: [
+        if (batch != null && preferences.enabled)
+          for (final type in preferences.types)
+            ...batch.items
+                .where((item) => item.isDaily && item.type == type.key && !dismissed.contains(item.id))
+                .take(preferences.countPerType),
+      ],
       explore: explore.items.where((item) => !dismissed.contains(item.id)).toList(),
       knowledge: _knowledgeItems(batch, today, dismissed),
       knowledgeShuffleRemaining: _shuffleRemaining(today),
@@ -779,12 +787,14 @@ class DailySuggestionsNotifier extends Notifier<DailySuggestionState> {
     _publish();
     await _persist();
     _reschedule();
-    // Turning a model-backed group on should show something today, not tomorrow.
+    // Re-enabling a cached group must not retry an unrelated group that failed earlier.
+    final batch = _batchFor(formatLocalDate(_now()));
     final knowledgeScopeGrew = current.knowledge.needsModel &&
         (!previous.knowledge.needsModel ||
-            current.knowledge.sources.any((source) => !previous.knowledge.sources.contains(source)) ||
+            current.knowledge.sources.any((source) => source.needsModel && !previous.knowledge.sources.contains(source)) ||
             (current.knowledge.interests.isNotEmpty && previous.knowledge.interests.isEmpty));
-    if ((current.needsModel && !previous.needsModel) || (current.enabled && !previous.enabled) || knowledgeScopeGrew) {
+    if ((current.enabled && !previous.enabled && batch?.items.any((item) => item.isDaily) != true) ||
+        (knowledgeScopeGrew && batch?.items.any((item) => item.isKnowledge) != true)) {
       unawaited(runIfDue(force: true));
     }
     final previousRandom = previous.knowledge.enabled && previous.knowledge.sources.contains(KnowledgeSource.random);

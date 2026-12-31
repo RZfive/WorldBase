@@ -21,6 +21,7 @@ const ALLOWED_FIELDS: &[&str] = &[
     "local_versions",
     "local_timeline",
     "local_links",
+    "local_records",
     "related_source_rows",
     "reuse_note",
     "lines_sharing_first_cell",

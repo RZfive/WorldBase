@@ -2131,7 +2131,9 @@ const WORKSPACE_GLOB_IGNORED_DIRS: &[&str] = &[
 /// Keep absolute paths intact for secondary folders. A root selector
 /// such as `.` or `./` must resolve to the workspace root, not to a literal
 /// child directory named `.` (which would list nothing).
-fn normalize_workspace_path(rel: &str) -> String {
+/// Path spelling in native workspace receipts. This does not check access,
+/// resolve links or establish that a path is inside a workspace.
+pub fn normalize_workspace_path(rel: &str) -> String {
     let rel = rel.trim();
     if Path::new(rel).is_absolute() && rel != "/" {
         return rel.to_string();

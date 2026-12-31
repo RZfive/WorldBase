@@ -49,7 +49,7 @@ pub use entry::{
     create_provider_from_entry, create_provider_from_entry_with_config, generate_images,
     pixel_size, resolve_protocol, size_for, GeneratedImage, ImageParams,
 };
-pub use http::retry_exhausted;
+pub use http::{interrupted_usage, retry_exhausted};
 /// Internal marker for explicit, keyless local OpenAI-compatible endpoints.
 /// An empty key retains its existing meaning (demo provider).
 pub const LOCAL_NO_AUTH_KEY: &str = "worldbase:local-no-auth";
@@ -350,6 +350,12 @@ pub type ChunkStream = BoxStream<'static, Result<StreamChunk>>;
 pub trait Provider: Send + Sync {
     fn name(&self) -> &str;
     fn model(&self) -> &str;
+
+    /// Opt in only for streams that have no side effects beyond submitting
+    /// through RetryBudget and reading the response. Plugins default to drop.
+    fn can_drain_usage(&self) -> bool {
+        false
+    }
 
     /// system 为系统提示词；messages 为 user/assistant 交替历史。
     async fn chat_stream(

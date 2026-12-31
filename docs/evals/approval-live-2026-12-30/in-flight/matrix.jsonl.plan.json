@@ -1,0 +1,90 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "b9a7cce1697712e6ff0bf45d28bd7b1f7c0c72d75132370aa90f18e13a1dfaf3",
+    "after": "724e39bd859fe1c409e470b7709807033cb027f76edceebd2b4abcc90a5f8de1"
+  },
+  "repeat": 3,
+  "tasks": [
+    "steering"
+  ],
+  "jobs": 2,
+  "readBackUsage": true,
+  "rubric": "approval-by-mode-v2",
+  "turns": {
+    "steering": 1
+  },
+  "fixtureHash": "7a47395a38610ed39faffba3d2a6e672a40ddc668311a92b67350a206c83e920",
+  "scoringHash": "95f7129effdab93c6b4bb32024f50d03d1ba309c0be4967f4ea77404e657baea",
+  "matrix": [
+    {
+      "id": "steering",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "steering",
+      "repeat": 2,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "steering",
+      "repeat": 3,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    }
+  ],
+  "steerInFlight": true,
+  "paired": true
+}

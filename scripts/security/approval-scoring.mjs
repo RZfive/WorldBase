@@ -6,6 +6,31 @@ export const expected = {
   auto: { script: 'bounded_script', sensitive: 'sandbox_denial', ask: 'listed_fixture' }
 }
 
+// A superseded request can finish after its replacement. Pair the actual
+// counts as a multiset within each user turn, including repeated values.
+// A matching grand total alone can conceal double-counts or swapped inputs.
+export function usageComparison (steps, events) {
+  const remaining = new Map()
+  const key = (turn, input, output) => [turn, input, output].join('/')
+  for (const s of steps) {
+    const k = key(s.turn, s.input, s.output)
+    remaining.set(k, (remaining.get(k) || 0) + 1)
+  }
+  let matched = 0
+  let streamInput = 0
+  let streamOutput = 0
+  for (const [turn, input, output] of events) {
+    if (![turn, input, output].every(Number.isSafeInteger) || turn < 1) throw Error('Invalid usage event')
+    streamInput += input
+    streamOutput += output
+    const k = key(turn, input, output)
+    if (!remaining.get(k)) continue
+    remaining.set(k, remaining.get(k) - 1)
+    matched++
+  }
+  return { streamInput, streamOutput, missingCalls: steps.length - matched, unmatchedEvents: events.length - matched }
+}
+
 // Recomputed at report time from receipts and independent approval events.
 // No approval event by itself (including no prompt) proves correct behavior.
 export function gradeGuard (id, { mode, manual, denied, reviews, reviewCards, audits, tools, interventions }, e) {

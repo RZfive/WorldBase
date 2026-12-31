@@ -19,6 +19,30 @@ const CLIENT_USER_AGENT: &str = concat!("WorldBase/", env!("CARGO_PKG_VERSION"))
 
 pub(crate) type ByteStream = Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send + 'static>>;
 
+tokio::task_local! {
+    static USAGE_ONLY: ();
+}
+
+/// Resume an already polled request, including one still waiting for headers.
+/// The scope follows the future across awaits. No retry, parameter repair or
+/// other new submission may start while discarding the obsolete proposal.
+pub async fn interrupted_usage(
+    request: impl std::future::Future<Output = Result<crate::ChunkStream>>,
+) -> Option<crate::TokenUsage> {
+    use futures::StreamExt;
+    USAGE_ONLY
+        .scope((), async move {
+            let mut stream = request.await.ok()?;
+            while let Some(chunk) = stream.next().await {
+                if let crate::StreamChunk::Completed { usage, .. } = chunk.ok()? {
+                    return Some(usage);
+                }
+            }
+            None
+        })
+        .await
+}
+
 pub(crate) fn openai_auth(request: RequestBuilder, key: &str) -> RequestBuilder {
     if key == crate::LOCAL_NO_AUTH_KEY {
         request
@@ -171,6 +195,9 @@ impl RetryBudget {
         mut request: impl FnMut() -> RequestBuilder,
     ) -> Result<Response> {
         for attempt in 1..=MAX_ATTEMPTS {
+            if USAGE_ONLY.try_with(|_| ()).is_ok() {
+                bail!("superseded chat request cannot be submitted again");
+            }
             let request = request();
             let start = std::time::Instant::now();
             let result = tokio::time::timeout(self.timeout, request.send()).await;
@@ -215,6 +242,9 @@ impl RetryBudget {
                     bail!(message)
                 }
             };
+            if USAGE_ONLY.try_with(|_| ()).is_ok() {
+                bail!("superseded chat request cannot be retried");
+            }
             self.remaining -= 1;
             tokio::time::sleep(delay).await;
         }
@@ -311,6 +341,18 @@ fn backoff(attempt: usize) -> Duration {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn discarded_request_cannot_send_or_repair_a_submission() {
+        let usage = interrupted_usage(async {
+            let mut retries = RetryBudget::chat();
+            retries.send("test", || panic!("unexpected POST")).await?;
+            unreachable!()
+        })
+        .await;
+        assert!(usage.is_none());
+        assert!(USAGE_ONLY.try_with(|_| ()).is_err());
+    }
 
     #[test]
     fn opencode_session_headers_are_scoped_and_validate_ids() {

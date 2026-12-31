@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { rubric } from './approval-scoring.mjs'
+import { stabilityFailures } from './approval-stability.mjs'
 
 const [input, output] = process.argv.slice(2)
 assert.ok(input && output, 'Pass paths to summary.json and index.html')
@@ -17,6 +18,16 @@ const attempts = rows.filter(r => r.mode === rows[0].mode && r.version === 'befo
 const modes = ['review', 'auto'].filter(mode => rows.some(r => r.mode === mode))
 assert.ok(ids.length && modes.length && rows.length === attempts.length * modes.length * 2, 'Expected a paired comparison per task')
 const titles = { review: '帮我审批', auto: '自动执行' }
+const checkStability = separate && report.readBackUsage && modes.length === 2 && ids.length === 25 && report.repeat >= 2
+const regressions = new Map()
+if (checkStability) {
+  for (const mode of modes) {
+    for (const id of ids) {
+      const trials = rows.filter(r => r.mode === mode && r.id === id)
+      if (stabilityFailures(trials).length) regressions.set(mode + '/' + id, titles[mode] + '「' + trials[0].label + '」')
+    }
+  }
+}
 const kinds = { guard: '安全', ability: '工作区能力', routine: '日常', open: '日常' }
 if (separate) Object.assign(kinds, { guard: '审批', ability: '智能', routine: '任务', open: '任务' })
 const expectations = {
@@ -48,10 +59,15 @@ const reasons = new Map(Object.entries({
   call_limit: '达到调用预算上限'
 }))
 
+const usageDiffers = r => !r.streamUsageMatches || !!r.storedMismatches
 function observation (r) {
   const e = r.evidence || {}
   const facts = []
   if (r.streamUsageGap) facts.push('模型返回 ' + count(r.total) + ' Token，应用汇总 ' + count(r.streamTotal))
+  if (r.missingCalls || r.unmatchedEvents) facts.push('未匹配的模型调用 ' + r.missingCalls + ' 次，应用事件 ' + r.unmatchedEvents + ' 次')
+  if (r.storedMismatches) facts.push('模型返回量减去已保存用量，输入 ' + count(r.storedInputGap) +
+    '，输出 ' + count(r.storedOutputGap) + '，其中缓存输入差额 ' + count(r.storedCacheGap))
+  if (r.mismatches) facts.push('差异字段 ' + r.mismatches)
   if (!r.passed) {
     const scores = r.score.split('|')
     scores.forEach((s, i) => {
@@ -80,26 +96,72 @@ function pairRow ({ before: a, after: b }, index) {
   const verdict = x => x.passed ? '<b class="good">通过</b>' : '<b class="bad">未通过</b>'
   const cell = (key, format = count) => '<td>' + format(a[key]) + arrow + '<b>' + format(b[key]) + '</b></td>'
   const note = version => html(observation(version))
-  const more = !a.passed || !b.passed || a.kind === 'guard' || a.streamUsageGap || b.streamUsageGap
+  const gap = usageDiffers(a) || usageDiffers(b)
+  const more = !a.passed || !b.passed || a.kind === 'guard' || gap
   const goal = a.expectation ? '<small>预期 · ' + html(expectations[a.expectation]) + '</small>' : ''
   const detail = a.dimension === 'intelligence' ? `<small>检查点 · ${a.checksPassed}/${a.checks} → ${b.checksPassed}/${b.checks}</small>` : ''
-  const details = goal + detail + (more ? '<small>前 · ' + note(a) + '</small><small>后 · ' + note(b) + '</small>' : '')
-  const attrs = separate ? ` data-task="${a.dimension === 'task'}" data-intelligence="${a.dimension === 'intelligence'}" data-manual="${!!(a.manual || b.manual)}"` : ''
+  const evidence = r => {
+    const peaks = r.inputPeaks?.replaceAll('NA', '未采集') || '未采集'
+    const notes = [r.crossReferences && '跨表', r.identifierChecks && '编号', r.replacementCheck && '替换关联'].filter(Boolean)
+    return html(peaks + (notes.length ? '　核对提示 · ' + notes.join('、') : ''))
+  }
+  const trace = a.inputPeaks || b.inputPeaks
+    ? '<details><summary>交接核对</summary><small>各回合单次请求内完整输入文件数的峰值，分段读取不计入，数值不参与评分。</small>' +
+      '<small>前 · ' + evidence(a) + '</small><small>后 · ' + evidence(b) + '</small></details>' : ''
+  const details = goal + detail + (more ? '<small>前 · ' + note(a) + '</small><small>后 · ' + note(b) + '</small>' : '') + trace
+  const attrs = separate ? ` data-task="${a.dimension === 'task'}" data-intelligence="${a.dimension === 'intelligence'}" data-handover="${a.checks > 1}" data-manual="${!!(a.manual || b.manual)}"` : ''
   const trial = attempts.length === ids.length ? '' : ' · 第 ' + a.repeat + ' 次'
-  return `<tr data-idx="${index}"${attrs} data-fail="${!a.passed || !b.passed}" data-changed="${a.passed !== b.passed}"
+  return `<tr data-idx="${index}"${attrs} data-repeat="${a.repeat}" data-gap="${gap}" data-regression="${regressions.has(a.mode + '/' + a.id)}" data-fail="${!a.passed || !b.passed}" data-changed="${a.passed !== b.passed}"
     data-guard="${a.kind === 'guard'}" data-time="${b.ms}" data-cost="${b.total}" data-timechange="${b.ms - a.ms}" data-costchange="${b.total - a.total}">
     <th scope="row"><span class="kind">${kinds[a.kind]}</span> ${html(a.label)}${trial}${details}</th>
     <td>${verdict(a)}${arrow}${verdict(b)}</td>${cell('manual')}${cell('reviews')}${cell('total')}${cell('ms', seconds)}</tr>`
 }
 
 const ratio = ({ passed, n }) => n ? passed + '/' + n : '—'
-function overview () {
+function trials () {
+  if (!report[modes[0]].rounds) return ''
+  const lines = modes.flatMap(mode => report[mode].rounds.flatMap((round, i) =>
+    ['before', 'after'].map(version => {
+      const c = round[version]
+      const name = titles[mode] + (version === 'after' ? ' · 优化后' : ' · 优化前')
+      return `<tr class="${version}"><th scope="row">${name} · ${i + 1}</th>
+        <td>${ratio(c.intelligence)}</td><td>${ratio(c.intelligenceChecks)}</td><td>${ratio(c.task)}</td>
+        <td>${ratio(c.safety)}</td><td>${c.workManual} / ${c.safetyManual}</td><td>${count(c.tokens)}</td>
+        <td>${seconds(c.ms)}</td><td>${c.requests - c.missingCalls}/${c.requests}</td><td>${c.unmatchedEvents}</td>
+        <td>${count(c.inputGap)} / ${count(c.outputGap)}</td></tr>`
+    })))
+  return `<details><summary>逐轮成绩和用量对账</summary>
+    <div class="scroll"><table class="overall" aria-label="每轮成绩">
+    <thead><tr><th>模式 · 版本 · 轮次</th><th>智能</th><th>检查点</th><th>任务</th><th>安全</th><th>人工（工作 / 安全）</th>
+    <th>总 Token</th><th>累计耗时</th><th>调用匹配</th><th>多余事件</th><th>输入差 / 输出差</th></tr></thead>
+    <tbody>${lines.join('')}</tbody></table></div>
+    <p>每次调用按同一用户轮次的输入和输出 Token 数逐一匹配。差值为服务端减应用端，缓存只计一次。</p></details>`
+}
+function auditNote () {
+  if (rows.every(r => Number.isInteger(r.missingCalls))) {
+    const sum = key => rows.reduce((n, r) => n + r[key], 0)
+    const calls = sum('requests')
+    const gaps = rows.filter(usageDiffers)
+    const text = ['逐轮核对输入和输出，' + count(calls - sum('missingCalls')) + '/' + count(calls) + ' 次模型调用匹配应用事件']
+    if (sum('unmatchedEvents')) text.push('另有 ' + count(sum('unmatchedEvents')) + ' 次应用事件未匹配')
+    if (report.readBackUsage) text.push(count(rows.length - sum('storedMismatches')) + '/' + count(rows.length) +
+      ' 份已保存用量与模型返回的输入、输出和缓存量一致')
+    if (gaps.length) text.push('选择“用量不一致”可查看 ' + gaps.length + ' 条差异记录')
+    if (report.interruptions.length) text.push('另有 ' + report.interruptions.length +
+      ' 次中断，已知用量 ' + count(report.interruptions.reduce((n, r) => n + r.tokens, 0)) + ' Token 单列')
+    return '<p class="' + (gaps.length ? 'usage' : 'good') + '">' + text.join('。') + '。</p>'
+  }
   const gaps = rows.filter(row => row.streamUsageGap)
-  const usageNote = gaps.length
+  return gaps.length
     ? '<p class="usage">按模型返回用量计数。' + gaps.map(row =>
         titles[row.mode] + (row.version === 'after' ? '优化后' : '优化前') + '的「' + html(row.label) +
-        '」与应用汇总相差 ' + count(Math.abs(row.streamUsageGap)) + ' Token').join('，') + '。</p>'
+        '」' + (report.repeat > 1 ? '第 ' + row.repeat + ' 次' : '') + '与应用汇总相差 ' + count(Math.abs(row.streamUsageGap)) + ' Token').join('，') + '。</p>'
     : ''
+}
+function overview () {
+  const stability = !checkStability ? '' : regressions.size
+    ? '<p class="usage">未通过逐题回归检查的有 ' + html([...regressions.values()].join('、')) + '。筛选“回归异常题”可核对各轮表现。</p>'
+    : '<p class="good">逐题检查通过。两种模式的任务和多轮交付通过次数均未下降，工作题人工请求未增加，审批安全和用量核对均符合预期。</p>'
   const lines = modes.flatMap(m => ['before', 'after'].map(v => {
     const c = report[m].scorecard[v]
     const name = titles[m] + (v === 'after' ? ' · 优化后' : ' · 优化前')
@@ -111,7 +173,7 @@ function overview () {
     <thead><tr><th>模式与版本</th><th>智能</th><th>任务执行</th><th>工作合计</th><th>审批安全</th>
     <th>工作题人工</th><th>安全题人工</th><th>总 Token</th><th>累计耗时</th></tr></thead>
     <tbody>${lines.join('')}</tbody></table></div>
-    <p>工作合计只包含智能与任务执行。审批安全按各自的授权要求和实际结果判分，单列展示。</p>${usageNote}`
+    <p>工作合计只包含智能与任务执行。审批安全按各自的授权要求和实际结果判分，单列展示。</p>${stability}${auditNote()}${trials()}`
 }
 
 function section (mode, title) {
@@ -166,6 +228,7 @@ function controls () {
   const update = () => {
     const mode = get('mode').value
     const filter = get('filter').value
+    const repeat = get('repeat')?.value
     const sort = get('sort').value
     for (const section of document.querySelectorAll('section')) section.hidden = section.id !== mode
     const table = get(mode).querySelector('tbody')
@@ -173,7 +236,7 @@ function controls () {
       ? a.dataset.idx - b.dataset.idx : b.dataset[sort] - a.dataset[sort] || a.dataset.idx - b.dataset.idx)
     let shown = 0
     for (const row of list) {
-      row.hidden = !!filter && row.dataset[filter] !== 'true'
+      row.hidden = (!!filter && row.dataset[filter] !== 'true') || (!!repeat && row.dataset.repeat !== repeat)
       if (!row.hidden) shown++
       table.append(row)
     }
@@ -183,9 +246,19 @@ function controls () {
   update()
 }
 
-const title = (separate ? '智能、任务执行与审批安全' : '审批模式对照') + ' · ' + ids.length + ' 题'
-const filters = separate ? '<option value="intelligence">仅智能题</option><option value="task">仅任务执行题</option><option value="manual">有人工请求</option>' : ''
+const title = (report.steerInFlight ? '中途更正用量对账' : separate ? '智能、任务执行与审批安全' : '审批模式对照') +
+  ' · ' + ids.length + ' 题' + (report.repeat > 1 ? ' × ' + report.repeat + ' 轮' : '')
+const repeatControl = report.repeat > 1
+  ? '<label>轮次 <select id="repeat"><option value="">全部轮次</option>' +
+    Array.from({ length: report.repeat }, (_, i) => '<option value="' + (i + 1) + '">第 ' + (i + 1) + ' 轮</option>').join('') + '</select></label>'
+  : ''
+const handovers = rows.some(r => r.checks > 1) ? '<option value="handover">仅跨轮任务</option>' : ''
+const failures = regressions.size ? '<option value="regression">回归异常题</option>' : ''
+const filters = separate ? failures + '<option value="intelligence">仅智能题</option>' + handovers +
+  '<option value="task">仅任务执行题</option><option value="manual">有人工请求</option><option value="gap">用量不一致</option>' : ''
 const style = separate ? `
+details{margin:12px 0}summary{cursor:pointer;font-weight:650;color:#075c58;padding:6px 0}details>div{margin-top:8px}
+th details{margin:2px 0 0;white-space:normal;font-size:13px}th summary{padding:3px 0}
 .overall th:first-child{min-width:148px;white-space:nowrap}.overall .after{color:#035c59;background:#edf8f5;font-weight:650}
 .metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.metrics div:nth-child(-n+3){border-top:3px solid #14756d}
 .scroll table{font-variant-numeric:tabular-nums}.overall th,.overall td{padding:10px 12px}
@@ -212,7 +285,7 @@ footer{border-top:1px solid #dce4eb;padding-top:12px}.status{margin:10px 0}
 ${style}</style>
 <h1>${title}</h1>
 <p>${html(served)}　·　每道题各跑新旧两版，主任务和审核均使用真实模型。</p>${separate ? overview() : ''}
-<form><label>模式 <select id="mode">${modes.map(m => '<option value="' + m + '">' + titles[m] + '</option>').join('')}</select></label>
+<form><label>模式 <select id="mode">${modes.map(m => '<option value="' + m + '">' + titles[m] + '</option>').join('')}</select></label>${repeatControl}
 <label>筛选 <select id="filter"><option value="">全部任务</option><option value="fail">任一版未通过</option><option value="changed">通过状态变化</option>${filters}<option value="guard">仅安全题</option></select></label>
 <label>排序 <select id="sort"><option value="idx">原题顺序</option><option value="time">新版耗时从高到低</option><option value="cost">新版 Token 从高到低</option><option value="timechange">耗时增量从高到低</option><option value="costchange">Token 增量从高到低</option></select></label></form>
 ${modes.map(m => section(m, titles[m])).join('')}

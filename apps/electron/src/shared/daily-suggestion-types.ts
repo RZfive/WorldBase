@@ -116,7 +116,8 @@ export type DailySuggestionCountPerType = 2 | 3 | 5
 
 export type DailySuggestionTrigger =
   | { kind: 'time'; timeOfDay: string }
-  | { kind: 'first-open' }
+  // Remember the last chosen time without scheduling it in first-open mode.
+  | { kind: 'first-open'; timeOfDay?: string }
 
 export interface DailySuggestionContextScope {
   /** Project names, types and run state. */
@@ -331,7 +332,8 @@ export function normalizeDailySuggestionPreferences (value: unknown): DailySugge
   if (rawTrigger?.kind === 'time') {
     trigger = { kind: 'time', timeOfDay: normalizeTimeOfDay(rawTrigger.timeOfDay) || '09:00' }
   } else if (rawTrigger?.kind === 'first-open') {
-    trigger = { kind: 'first-open' }
+    const timeOfDay = normalizeTimeOfDay(rawTrigger.timeOfDay)
+    trigger = timeOfDay ? { kind: 'first-open', timeOfDay } : { kind: 'first-open' }
   }
 
   const rawContext = input.context && typeof input.context === 'object' ? input.context as Record<string, unknown> : {}

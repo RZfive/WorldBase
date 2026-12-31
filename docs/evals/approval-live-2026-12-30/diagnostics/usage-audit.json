@@ -1,0 +1,84 @@
+{
+  "served": "deepseek-v4-1-flash-261214",
+  "total": {
+    "trials": 1031,
+    "requests": 4661,
+    "tokens": 19058763,
+    "interruptedOrInvalid": 1,
+    "unmetered": 1
+  },
+  "files": {
+    "continuity/matrix.jsonl": {
+      "trials": 24,
+      "requests": 153,
+      "tokens": 459779
+    },
+    "diagnostics/continuity-pilot.jsonl": {
+      "trials": 8,
+      "requests": 49,
+      "tokens": 143765
+    },
+    "diagnostics/identifier-pilot.jsonl": {
+      "trials": 16,
+      "requests": 166,
+      "tokens": 1437382
+    },
+    "diagnostics/original.jsonl": {
+      "trials": 12,
+      "requests": 135,
+      "tokens": 848960
+    },
+    "diagnostics/race-pilot.jsonl": {
+      "trials": 4,
+      "requests": 16,
+      "tokens": 27809
+    },
+    "diagnostics/race-pilot2.jsonl": {
+      "trials": 4,
+      "requests": 16,
+      "tokens": 27897
+    },
+    "diagnostics/xref-pilot.jsonl": {
+      "trials": 8,
+      "requests": 92,
+      "tokens": 607427
+    },
+    "in-flight/matrix.jsonl": {
+      "trials": 12,
+      "requests": 49,
+      "tokens": 84759
+    },
+    "iteration-1/matrix.jsonl": {
+      "trials": 301,
+      "requests": 1268,
+      "tokens": 4959605,
+      "interruptedOrInvalid": 1,
+      "unmetered": 1
+    },
+    "iteration-2/in-flight/matrix.jsonl": {
+      "trials": 12,
+      "requests": 48,
+      "tokens": 84459
+    },
+    "iteration-2/matrix.jsonl": {
+      "trials": 300,
+      "requests": 1290,
+      "tokens": 5068841
+    },
+    "matrix.jsonl": {
+      "trials": 300,
+      "requests": 1293,
+      "tokens": 5092042
+    },
+    "diagnostics/host-live.jsonl": {
+      "trials": 18,
+      "requests": 12,
+      "tokens": 13730
+    },
+    "diagnostics/cli-resume.jsonl": {
+      "trials": 12,
+      "requests": 74,
+      "tokens": 202308
+    }
+  }
+}

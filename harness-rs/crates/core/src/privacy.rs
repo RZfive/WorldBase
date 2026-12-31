@@ -312,6 +312,10 @@ impl Hub {
 
 #[async_trait::async_trait]
 impl Provider for GuardedProvider {
+    fn can_drain_usage(&self) -> bool {
+        self.inner.can_drain_usage()
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }

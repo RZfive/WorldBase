@@ -235,105 +235,376 @@ class _ToolComposerState extends State<_ToolComposer> {
 }
 
 /// Inspiration stays in the tools list. Selecting an idea only fills a draft.
-class _IdeasPage extends ConsumerWidget {
+class _IdeasPage extends ConsumerStatefulWidget {
   const _IdeasPage();
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_IdeasPage> createState() => _IdeasPageState();
+}
+
+class _IdeasPageState extends ConsumerState<_IdeasPage> {
+  static const _all = '全部';
+  String _filter = _all;
+  bool _shuffling = false;
+  String? _shuffleError;
+  String? _generateError;
+
+  Future<void> _shuffle() async {
+    if (_shuffling) return;
+    setState(() {
+      _shuffling = true;
+      _shuffleError = null;
+    });
+    try {
+      await ref.read(dailySuggestionsProvider.notifier).shuffleKnowledge();
+    } catch (_) {
+      _shuffleError = '暂时没有可换的知识卡片，请稍后再试。';
+    } finally {
+      if (mounted) setState(() => _shuffling = false);
+    }
+  }
+
+  Future<void> _generate() async {
+    setState(() => _generateError = null);
+    try {
+      await ref.read(dailySuggestionsProvider.notifier).generateNow();
+    } catch (_) {
+      if (mounted) setState(() => _generateError = '生成失败，请稍后再试。');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final state = ref.watch(dailySuggestionsProvider);
     final source = ref.read(dailySuggestionsProvider.notifier);
-    final sections = {
-      '今日推荐': state.daily,
+    final groups = {
+      '个性化': state.daily,
       '知识探索': state.knowledge,
-      '试试这些': state.explore,
-    };
+      '能力探索': state.explore,
+    }..removeWhere((_, cards) => cards.isEmpty);
+    final selected = groups.length > 1 && groups.containsKey(_filter)
+        ? _filter
+        : _all;
+    final items =
+        groups[selected] ?? groups.values.expand((items) => items).toList();
     final p = DawnPalette.of(context);
+    // A manual generation updates all model-backed groups in a single operation.
+    final canGenerate = state.preferences.needsModel && selected == _all;
+    final previous = state.lastGeneration;
+    final now =
+        ref.read(dailySuggestionDepsProvider).now?.call() ?? DateTime.now();
+    final exhausted =
+        previous?.manualRefreshRemaining == 0 &&
+        previous?.date == formatLocalDate(now);
+    final status = switch (previous) {
+      _ when state.generating => '正在生成推荐…',
+      _ when exhausted => '今天的生成次数已用完，明天可继续。',
+      _ when state.providerMissing => '未找到可用模型，请在推荐设置中检查模型供应商。',
+      DailySuggestionGenerationState(status: 'failed') => '上次生成失败，可稍后再试。',
+      _ => _generateError,
+    };
     return WorkbenchPage(
       title: '每日推荐',
       action: WorkbenchIcon(
         label: '推荐设置',
         icon: CupertinoIcons.slider_horizontal_3,
-        onTap: () => Navigator.of(
-          context,
-        ).push(cupertinoRoute(const DailySuggestionsPage())),
+        onTap: () =>
+            Navigator.of(context)
+                .push(cupertinoRoute(const DailySuggestionsPage())),
       ),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 22),
-        children: [
-          if (state.generating || !state.loaded)
-            const Padding(
-              padding: EdgeInsets.all(12),
-              child: CupertinoActivityIndicator(),
-            ),
-          if (state.loaded && sections.values.every((rows) => rows.isEmpty))
-            const IosEmptyHint(
-              icon: CupertinoIcons.lightbulb,
-              title: '今天的推荐已看完',
-              subtitle: '可以在右上角调整推荐内容',
-            ),
-          for (final section in sections.entries)
-            if (section.value.isNotEmpty) ...[
-              WorkbenchCaption(section.key),
-              WorkbenchPanel(
-                child: Column(
-                  children: [
-                    for (final (i, item) in section.value.indexed) ...[
-                      if (i > 0) const WorkbenchDivider(),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: CupertinoButton(
-                              alignment: Alignment.centerLeft,
-                              padding: const EdgeInsets.fromLTRB(15, 13, 5, 13),
-                              onPressed: () {
-                                source.recordPick(item);
-                                Navigator.of(context).pop(item.prompt);
-                              },
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    item.title,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w500,
-                                      color: p.ink,
-                                    ),
-                                  ),
-                                  if (item.description.isNotEmpty) ...[
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      item.description,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        color: p.ink2,
-                                        height: 1.45,
-                                      ),
-                                    ),
-                                  ],
-                                ],
+      child: !state.loaded
+          ? const Center(child: CupertinoActivityIndicator())
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 22),
+              children: [
+                if (groups.length > 1)
+                  Wrap(
+                    spacing: 4,
+                    children: [
+                      for (final label in [_all, ...groups.keys])
+                        WorkbenchButton(
+                          label: label,
+                          selected: label == selected,
+                          onTap: () => setState(() => _filter = label),
+                          child: AnimatedContainer(
+                            duration: workbenchMotion(context, 180),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: label == selected
+                                  ? p.ink
+                                  : p.ink.withValues(alpha: .055),
+                              borderRadius: BorderRadius.circular(24),
+                            ),
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: label == selected ? p.cardBg : p.ink2,
                               ),
                             ),
                           ),
-                          WorkbenchButton(
-                            label: '不感兴趣',
-                            onTap: () => source.dismiss(item),
-                            child: Icon(
-                              CupertinoIcons.xmark,
-                              size: 13,
-                              color: p.ink2,
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
                     ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
-            ],
+                  ),
+                if (items.isNotEmpty || canGenerate)
+                  WorkbenchCaption(
+                    items.isEmpty ? '暂无推荐' : '${items.length} 张 · 轻点卡片填入草稿',
+                    action: canGenerate && !exhausted
+                        ? _IdeaRefresh(
+                            title: '换一批',
+                            label: '用模型生成一批新推荐',
+                            busy: state.generating,
+                            onTap: _generate,
+                          )
+                        : null,
+                  ),
+                if (canGenerate && status != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 0, 6, 10),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        status,
+                        style: TextStyle(fontSize: 13, color: p.ink2),
+                      ),
+                    ),
+                  ),
+                if (items.isEmpty && !state.generating)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 64),
+                    child: IosEmptyHint(
+                      icon: CupertinoIcons.lightbulb,
+                      title: '今天的推荐已看完',
+                      subtitle: '可以在右上角调整推荐内容',
+                    ),
+                  ),
+                for (final item in items)
+                  _IdeaCard(
+                    key: ValueKey(item.id),
+                    item: item,
+                    onPick: () {
+                      source.recordPick(item);
+                      Navigator.of(context).pop(item.prompt);
+                    },
+                    onDismiss: () {
+                      if (selected != _all && items.length == 1) {
+                        setState(() => _filter = _all);
+                      }
+                      source.dismiss(item);
+                    },
+                    footer: item.isRandomKnowledge
+                        ? _shuffleFooter(state.knowledgeShuffleRemaining)
+                        : null,
+                  ),
+              ],
+            ),
+    );
+  }
+
+  Widget _shuffleFooter(int remaining) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 10),
+    child: WorkbenchCaption(
+      _shuffleError ?? (remaining > 0 ? '今天还可换 $remaining 次' : '今日换卡次数已用完'),
+      action: remaining == 0
+          ? null
+          : _IdeaRefresh(
+              title: '换一张',
+              label: '换一张随机知识',
+              busy: _shuffling,
+              onTap: _shuffle,
+            ),
+    ),
+  );
+}
+
+class _IdeaRefresh extends StatelessWidget {
+  const _IdeaRefresh({
+    required this.title,
+    required this.label,
+    required this.busy,
+    required this.onTap,
+  });
+  final String title;
+  final String label;
+  final bool busy;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = DawnPalette.of(context);
+    return WorkbenchButton(
+      label: label,
+      onTap: busy ? null : onTap,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 5,
+        children: [
+          if (busy)
+            const CupertinoActivityIndicator(radius: 7)
+          else
+            Icon(CupertinoIcons.arrow_2_circlepath, color: p.ink, size: 16),
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 14,
+              color: p.ink,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
         ],
+      ),
+    );
+  }
+}
+
+class _IdeaCard extends StatelessWidget {
+  const _IdeaCard({
+    super.key,
+    required this.item,
+    required this.onPick,
+    required this.onDismiss,
+    this.footer,
+  });
+
+  final WorkSuggestion item;
+  final VoidCallback onPick;
+  final VoidCallback onDismiss;
+  final Widget? footer;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = DawnPalette.of(context);
+    final (icon, color, category) = switch (item.layer) {
+      'daily' => (
+        CupertinoIcons.sparkles,
+        Color.lerp(p.indigo, p.ink, .2)!,
+        suggestionTypeCopy[SuggestionType.fromKey(item.type)]?.label ?? '个性化推荐',
+      ),
+      'knowledge' => (
+        CupertinoIcons.book,
+        p.isDark ? const Color(0xff76dbca) : const Color(0xff087366),
+        [
+          item.knowledge?.source.label ?? '知识探索',
+          if (item.knowledge?.disciplineLabel.isNotEmpty ?? false)
+            item.knowledge!.disciplineLabel,
+        ].join(' · '),
+      ),
+      _ => (
+        CupertinoIcons.compass,
+        p.isDark ? const Color(0xffc4afff) : const Color(0xff7050af),
+        suggestionFeatureLabels[item.featureTag] ?? '能力探索',
+      ),
+    };
+    final label = [
+      category,
+      if (item.isDaily && item.source == 'static') '内置',
+      if (item.source == 'llm' && !item.isRandomKnowledge) 'AI',
+    ].join(' · ');
+    final content = WorkbenchButton(
+      label: [
+        label,
+        item.title,
+        if (item.description.isNotEmpty) item.description,
+        '填入草稿',
+      ].join('，'),
+      onTap: onPick,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 10,
+          children: [
+            Padding(
+              // Leave room for the separate dismiss button, including at large text sizes.
+              padding: const EdgeInsets.only(right: 34),
+              child: Row(
+                spacing: 8,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(5),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: .1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(icon, color: color, size: 16),
+                  ),
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        color: color,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Row(
+              spacing: 12,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 6,
+                    children: [
+                      Text(
+                        item.title,
+                        style: TextStyle(
+                          fontSize: 17,
+                          height: 1.35,
+                          fontWeight: FontWeight.w600,
+                          color: p.ink,
+                        ),
+                      ),
+                      if (item.description.isNotEmpty)
+                        Text(
+                          item.description,
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: p.ink2,
+                            height: 1.45,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Icon(CupertinoIcons.square_pencil, color: color, size: 18),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: WorkbenchPanel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Stack(
+              children: [
+                content,
+                Positioned(
+                  top: 5,
+                  right: 4,
+                  child: WorkbenchButton(
+                    label: '不感兴趣，${item.title}',
+                    onTap: onDismiss,
+                    child: Icon(CupertinoIcons.xmark, size: 14, color: p.ink2),
+                  ),
+                ),
+              ],
+            ),
+            if (footer != null) const WorkbenchDivider(),
+            ?footer,
+          ],
+        ),
       ),
     );
   }

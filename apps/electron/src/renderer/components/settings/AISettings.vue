@@ -176,7 +176,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
         @start-chat="emit('startChat', $event)"
       />
       <ApplicationsPanel v-else-if="activeCategoryId === 'applications'" class="settings-page" />
-      <DailySuggestionsPanel v-else-if="activeCategoryId === 'daily-suggestions'" class="settings-page" />
+      <DailySuggestionsPanel v-else-if="activeCategoryId === 'daily-suggestions'" class="settings-page" @providers="navigate({ id: 'providers' })" />
       <LogCenterPanel v-else-if="activeCategoryId === 'logs'" />
       <DatabaseViewer v-else-if="activeCategoryId === 'database'" :active="activeCategoryId === 'database'" />
       <ProcessManagerPanel v-else-if="activeCategoryId === 'processes'" class="settings-workspace" :active="activeCategoryId === 'processes'" />

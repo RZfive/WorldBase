@@ -144,7 +144,8 @@ pub(super) fn prepare(messages: &mut [LlmMessage], verified_save: bool) {
                 if value["next_step"].is_string() && value.get("output_review").is_none() {
                     value["next_step"] = json!(concat!(
                         "after_content is the complete disk readback. Use it directly, without another read. ",
-                        "Cross-check each row against sources in context (scope, cutoff, priority, coverage, preserved fields). ",
+                        "Cross-check each row against original sources, not just the previous answer. ",
+                        "Verify exact identifiers, scope, cutoff, priority, coverage and preserved fields. ",
                         "Fix errors and complete any remaining steps. If all checks pass, call finish_task now. ",
                         "Use a short task_summary with the result and checks. Skip separate messages and row recaps unless requested."
                     ));
@@ -159,7 +160,8 @@ pub(super) fn prepare(messages: &mut [LlmMessage], verified_save: bool) {
         {
             value["lines_sharing_first_cell"] = json!(groups);
             value["reading_note"] = json!(concat!(
-                "Line numbers are display labels. Check every matching row. File order does not establish priority or recency. ",
+                "Only the reader's leading number and tab are display labels. Preserve codes inside cells unless conversion is requested. ",
+                "Check every matching row. File order does not establish priority or recency. ",
                 "Use complete reads already in context unless stale. For corrections, recompute affected entries and preserve the rest."
             ));
             replace(&mut last.content[i], value);

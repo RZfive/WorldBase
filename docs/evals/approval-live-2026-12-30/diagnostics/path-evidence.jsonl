@@ -1,0 +1,6 @@
+{"build":"db4","style":"absolute","invalid":null,"manual":0,"errors":0,"inputs":13,"links":0,"check":0}
+{"build":"db4","style":"dot","invalid":null,"manual":0,"errors":0,"inputs":13,"links":0,"check":0}
+{"build":"db4","style":"relative","invalid":null,"manual":0,"errors":0,"inputs":13,"links":2,"check":1}
+{"build":"release","style":"absolute","invalid":null,"manual":0,"errors":0,"inputs":13,"links":2,"check":1}
+{"build":"release","style":"dot","invalid":null,"manual":0,"errors":0,"inputs":13,"links":2,"check":1}
+{"build":"release","style":"relative","invalid":null,"manual":0,"errors":0,"inputs":13,"links":2,"check":1}

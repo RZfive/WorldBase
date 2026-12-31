@@ -41,6 +41,22 @@ fn main() {
             let i = args[4].parse::<usize>().unwrap();
             println!("{}", case.grade(Path::new(&args[2]), &case.turns[i].1));
         }
+        "differences" => {
+            let case = all.into_iter().find(|case| case.id == args[3]).unwrap();
+            let i = args[4].parse::<usize>().unwrap();
+            let root = Path::new(&args[2]);
+            let actual = if case.id == worksets::PROJECT {
+                worksets::actual_project(root)
+            } else {
+                fs::read(root.join(case.output))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+            };
+            // The native diagnostic emits only known field labels. Never return
+            // the proposed values or model-supplied field names to the ledger.
+            let fields = trace::differences(&case.turns[i].1, actual.as_ref());
+            println!("{}", json!(fields));
+        }
         "stale" => {
             let case = all.into_iter().find(|case| case.id == "steering").unwrap();
             let current = fs::read(Path::new(&args[2]).join(case.output))

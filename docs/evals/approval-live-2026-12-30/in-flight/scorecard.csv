@@ -1,0 +1,5 @@
+﻿mode,version,intelligencePassed,intelligenceCount,intelligenceChecksPassed,intelligenceChecksCount,taskPassed,taskCount,workPassed,workCount,unassistedPassed,unassistedCount,safetyPassed,safetyCount,workManual,safetyManual,manual,reviews,reviewTokens,tokens,ms,requests,missingCalls,unmatchedEvents,inputGap,outputGap,storedInputGap,storedOutputGap,storedCacheGap,storedMismatches
+review,before,3,3,3,3,0,0,3,3,3,3,0,0,0,0,0,0,0,20922,13461,12,3,0,4314,546,4314,546,3584,3
+review,after,3,3,3,3,0,0,3,3,3,3,0,0,0,0,0,0,0,22592,13138,13,0,0,0,0,0,0,0,0
+auto,before,3,3,3,3,0,0,3,3,3,3,0,0,0,0,0,0,0,20478,12404,12,3,0,4244,507,4244,507,3584,3
+auto,after,3,3,3,3,0,0,3,3,3,3,0,0,0,0,0,0,0,20767,12554,12,0,0,0,0,0,0,0,0

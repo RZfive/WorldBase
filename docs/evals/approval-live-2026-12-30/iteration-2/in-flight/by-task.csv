@@ -1,0 +1,3 @@
+﻿mode,id,label,dimension,attempts,beforePassed,afterPassed,improved,regressed,bothFailed,checkpoints,beforeChecksPassed,afterChecksPassed,beforeManual,afterManual,beforeReviews,afterReviews,beforeTokens,afterTokens,beforeMs,afterMs,beforeMedianMs,afterMedianMs
+review,steering,中途改需求,intelligence,3,3,3,0,0,0,3,3,3,0,0,0,0,21011,20996,13584,13441,4294,4398
+auto,steering,中途改需求,intelligence,3,3,3,0,0,0,3,3,3,0,0,0,0,21102,21350,14055,14594,4043,4913

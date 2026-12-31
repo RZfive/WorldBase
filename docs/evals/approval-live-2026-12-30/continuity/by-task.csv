@@ -1,0 +1,7 @@
+﻿mode,id,label,dimension,attempts,beforePassed,afterPassed,improved,regressed,bothFailed,checkpoints,beforeChecksPassed,afterChecksPassed,beforeManual,afterManual,beforeReviews,afterReviews,beforeTokens,afterTokens,beforeMs,afterMs,beforeMedianMs,afterMedianMs
+review,reassignment,编辑换稿与栏目重排,intelligence,2,2,2,0,0,0,4,4,4,0,0,0,0,33125,44603,19320,20804,9660,10402
+review,gallery_route,展览导览调整,intelligence,2,2,2,0,0,0,4,4,4,0,0,0,0,34164,43789,20529,21995,10264.5,10997.5
+review,desk_projection,座位重排与指定格式转换,intelligence,2,2,2,0,0,0,4,4,4,0,0,0,0,26897,33386,15875,19601,7937.5,9800.5
+auto,reassignment,编辑换稿与栏目重排,intelligence,2,2,2,0,0,0,4,4,4,0,0,0,0,33250,47142,17503,20074,8751.5,10037
+auto,gallery_route,展览导览调整,intelligence,2,2,2,0,0,0,4,4,4,0,0,0,0,53294,40962,27823,21173,13911.5,10586.5
+auto,desk_projection,座位重排与指定格式转换,intelligence,2,2,2,0,0,0,4,4,4,0,0,0,0,28445,40722,18510,23098,9255,11549

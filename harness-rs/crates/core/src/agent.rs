@@ -1,5 +1,6 @@
 //! Agent 循环：流式事件发布、工具执行、权限询问、中止与断点续传。
 
+mod chat_usage;
 mod coding_checks;
 mod inspection_review;
 mod instruction_discovery;
@@ -13926,7 +13927,20 @@ async fn run_chat_inner(
     let mut last_compaction_turn: Option<usize> = None;
     let mut interrupted_text = String::new();
     let mut instructions = instruction_discovery::InstructionDiscovery::default();
+    let mut meter = chat_usage::ChatUsage {
+        hub: &hub,
+        channel: &channel,
+        stream_id: &stream_id,
+        conversation_id: &conversation_id,
+        abort: &abort,
+        totals: &run_usage,
+        entry: provider_entry.as_ref(),
+        provider: provider.as_ref(),
+        model: selected_model,
+        readers: Default::default(),
+    };
     'agent_loop: loop {
+        meter.ready().await;
         if abort.is_cancelled() {
             publish(
                 &hub,
@@ -13937,15 +13951,11 @@ async fn run_chat_inner(
                 },
             )
             .await;
-            publish(
-                &hub,
-                &channel,
-                &stream_id,
-                EventKind::Done {
+            meter
+                .finish(EventKind::Done {
                     stop_reason: "aborted".into(),
-                },
-            )
-            .await;
+                })
+                .await;
             result = unfinished(UnfinishedRun::Interrupted, "aborted".into());
             break;
         }
@@ -13975,15 +13985,11 @@ async fn run_chat_inner(
                 },
             )
             .await;
-            publish(
-                &hub,
-                &channel,
-                &stream_id,
-                EventKind::Done {
+            meter
+                .finish(EventKind::Done {
                     stop_reason: "max_duration".into(),
-                },
-            )
-            .await;
+                })
+                .await;
             result = unfinished(UnfinishedRun::Interrupted, message);
             break;
         }
@@ -14034,15 +14040,11 @@ async fn run_chat_inner(
                 };
                 if let Err(error) = transcript.append_message(&conversation_id, &record) {
                     let message = format!("persist chat correction: {error}");
-                    publish(
-                        &hub,
-                        &channel,
-                        &stream_id,
-                        EventKind::Error {
+                    meter
+                        .finish(EventKind::Error {
                             message: message.clone(),
-                        },
-                    )
-                    .await;
+                        })
+                        .await;
                     result = Err(anyhow::anyhow!(message));
                     break 'agent_loop;
                 }
@@ -14165,15 +14167,11 @@ async fn run_chat_inner(
         {
             let Ok(mut ledger) = context_ledger.lock() else {
                 let message = "context ledger lock poisoned".to_string();
-                publish(
-                    &hub,
-                    &channel,
-                    &stream_id,
-                    EventKind::Error {
+                meter
+                    .finish(EventKind::Error {
                         message: message.clone(),
-                    },
-                )
-                .await;
+                    })
+                    .await;
                 result = Err(anyhow::anyhow!(message));
                 break;
             };
@@ -14211,15 +14209,11 @@ async fn run_chat_inner(
                     },
                 )
                 .await;
-                publish(
-                    &hub,
-                    &channel,
-                    &stream_id,
-                    EventKind::Done {
+                meter
+                    .finish(EventKind::Done {
                         stop_reason: "budget_exceeded".into(),
-                    },
-                )
-                .await;
+                    })
+                    .await;
                 result = unfinished(UnfinishedRun::Interrupted, message);
                 break;
             }
@@ -14229,15 +14223,11 @@ async fn run_chat_inner(
             let message =
                 "[TOOL_LOOP] 连续多轮没有获得新的有效结果，已保留完成的步骤并停止重复调用。"
                     .to_owned();
-            publish(
-                &hub,
-                &channel,
-                &stream_id,
-                EventKind::Error {
+            meter
+                .finish(EventKind::Error {
                     message: message.clone(),
-                },
-            )
-            .await;
+                })
+                .await;
             result = Err(anyhow::Error::new(UnfinishedRun::Blocked).context(message));
             break;
         }
@@ -14893,36 +14883,46 @@ async fn run_chat_inner(
                 }
             }
 
+            let request = {
+                let provider = provider.clone();
+                let system = request_system.to_owned();
+                let messages = request_messages.clone();
+                let tools = tools_meta.clone();
+                let options = ChatOptions {
+                    exact_output_budget: true,
+                    require_unmodified_input: false,
+                    session_id: Some(conversation_id.clone()),
+                    temperature: context
+                        .temperature
+                        .or_else(|| provider_entry.as_ref().and_then(|entry| entry.temperature)),
+                    enable_thinking: enable_thinking || retry_effort.is_some(),
+                    reasoning_effort: retry_effort
+                        .map(str::to_owned)
+                        .or_else(|| context.reasoning_effort.clone()),
+                    persistent_reasoning,
+                    dynamic_system_suffix: prompt.dynamic_tail.clone(),
+                    cache_prefix_messages,
+                };
+                async move {
+                    provider
+                        .chat_stream(Some(&system), messages, tools, output_tokens, options)
+                        .await
+                }
+            };
+            let mut request = Box::pin(request);
+            let mut started = false;
             let stream_result = tokio::select! {
                 biased;
-                _ = abort.cancelled() => None,
-                _ = &mut correction => None,
-                result = provider.chat_stream(
-                    Some(request_system),
-                    request_messages.clone(),
-                    tools_meta.clone(),
-                    output_tokens,
-                    ChatOptions {
-                        exact_output_budget: true,
-                        require_unmodified_input: false,
-                        session_id: Some(conversation_id.clone()),
-                        temperature: context
-                            .temperature
-                            .or_else(|| provider_entry.as_ref().and_then(|entry| entry.temperature)),
-                        enable_thinking: enable_thinking || retry_effort.is_some(),
-                        reasoning_effort: retry_effort
-                            .map(str::to_owned)
-                            .or_else(|| context.reasoning_effort.clone()),
-                        persistent_reasoning,
-                        dynamic_system_suffix: prompt.dynamic_tail.clone(),
-                        cache_prefix_messages,
-                    },
-                ) => Some(result),
-            };
-            // Dropping the provider future also drops an in-flight request or
-            // retry backoff. The outer loop emits canonical aborted frames.
-            let Some(stream_result) = stream_result else {
-                break;
+                _ = abort.cancelled() => break,
+                _ = &mut correction => {
+                    // Never start an unpolled request, or resume a persistent
+                    // session that may initiate another request on its own.
+                    if started && !persistent_reasoning {
+                        meter.superseded(request);
+                    }
+                    break;
+                }
+                result = async { started = true; request.as_mut().await } => result,
             };
             let mut stream = match stream_result {
                 Ok(s) => s,
@@ -14972,7 +14972,12 @@ async fn run_chat_inner(
                 let chunk = tokio::select! {
                     biased;
                     _ = abort.cancelled() => break,
-                    _ = &mut correction => break 'attempts,
+                    _ = &mut correction => {
+                        if !persistent_reasoning {
+                            meter.superseded(std::future::ready(Ok(stream)));
+                        }
+                        break 'attempts;
+                    }
                     chunk = stream.next() => chunk,
                 };
                 let Some(chunk) = chunk else {
@@ -15001,20 +15006,11 @@ async fn run_chat_inner(
                         usage,
                     }) => {
                         stop_reason = reason;
-                        // 用量记账（成本按供应商模型单价换算）
-                        let model_name = model_override.as_deref().unwrap_or(provider.model());
-                        let event = run_usage.lock().unwrap().record(
-                            &hub,
-                            &conversation_id,
-                            provider_entry.as_ref(),
-                            provider.as_ref(),
-                            model_name,
-                            &usage,
-                        );
+                        meter.ready().await;
+                        meter.record(&usage).await;
                         // Cache hits reduce the bill but still occupy the context window.
                         token_estimator
                             .calibrate_from_actual(request_estimate, usage.total_input_tokens());
-                        publish(&hub, &channel, &stream_id, event).await;
                         assistant = Some(msg);
                         break;
                     }
@@ -15148,11 +15144,7 @@ async fn run_chat_inner(
                             }
                             Err(compaction_error) => {
                                 tracing::warn!(%compaction_error, "emergency context compaction failed");
-                                publish(
-                                    &hub,
-                                    &channel,
-                                    &stream_id,
-                                    EventKind::Error {
+                                meter.finish(EventKind::Error {
                                         message: format!(
                                             "context overflow; emergency compaction failed: {compaction_error}"
                                         ),
@@ -15170,15 +15162,11 @@ async fn run_chat_inner(
                         let message = format!(
                             "context overflow repeated after the one allowed emergency compaction for logical step {logical_step}: {err}"
                         );
-                        publish(
-                            &hub,
-                            &channel,
-                            &stream_id,
-                            EventKind::Error {
+                        meter
+                            .finish(EventKind::Error {
                                 message: message.clone(),
-                            },
-                        )
-                        .await;
+                            })
+                            .await;
                         cleanup(&hub, &stream_id);
                         return Err(anyhow::anyhow!(message));
                     }
@@ -15188,15 +15176,11 @@ async fn run_chat_inner(
                 Some(initial) => format!("{initial}\n普通推理也未成功：{err}"),
                 None => err,
             };
-            publish(
-                &hub,
-                &channel,
-                &stream_id,
-                EventKind::Error {
+            meter
+                .finish(EventKind::Error {
                     message: err.clone(),
-                },
-            )
-            .await;
+                })
+                .await;
             cleanup(&hub, &stream_id);
             return Err(anyhow::anyhow!("stream error: {err}"));
         }
@@ -15210,28 +15194,20 @@ async fn run_chat_inner(
                 },
             )
             .await;
-            publish(
-                &hub,
-                &channel,
-                &stream_id,
-                EventKind::Done {
+            meter
+                .finish(EventKind::Done {
                     stop_reason: "aborted".into(),
-                },
-            )
-            .await;
+                })
+                .await;
             result = unfinished(UnfinishedRun::Interrupted, "aborted".into());
             break;
         }
         let Some(mut assistant_msg) = assistant else {
-            publish(
-                &hub,
-                &channel,
-                &stream_id,
-                EventKind::Error {
+            meter
+                .finish(EventKind::Error {
                     message: "provider ended without completion".into(),
-                },
-            )
-            .await;
+                })
+                .await;
             cleanup(&hub, &stream_id);
             return Err(anyhow::anyhow!("provider ended without completion"));
         };
@@ -15246,15 +15222,11 @@ async fn run_chat_inner(
         // one without having received any tool schemas.
         if isolated_text && (commentary || has_calls || incomplete) {
             let message = "The light app task did not return a complete text response.";
-            publish(
-                &hub,
-                &channel,
-                &stream_id,
-                EventKind::Error {
+            meter
+                .finish(EventKind::Error {
                     message: message.into(),
-                },
-            )
-            .await;
+                })
+                .await;
             result = Err(anyhow::anyhow!(message));
             break;
         }
@@ -15311,15 +15283,11 @@ async fn run_chat_inner(
             } else {
                 format!("模型进度消息中断（{stop_reason}），未给出最终结果。")
             };
-            publish(
-                &hub,
-                &channel,
-                &stream_id,
-                EventKind::Error {
+            meter
+                .finish(EventKind::Error {
                     message: message.clone(),
-                },
-            )
-            .await;
+                })
+                .await;
             result = Err(anyhow::Error::new(UnfinishedRun::Interrupted).context(message));
             break;
         }
@@ -15373,15 +15341,11 @@ async fn run_chat_inner(
             }
             if commentary_continuations >= MAX_COMMENTARY_CONTINUATIONS {
                 let message = "模型连续只返回进度，未给出最终结果。";
-                publish(
-                    &hub,
-                    &channel,
-                    &stream_id,
-                    EventKind::Error {
+                meter
+                    .finish(EventKind::Error {
                         message: message.into(),
-                    },
-                )
-                .await;
+                    })
+                    .await;
                 result = Err(anyhow::anyhow!(message));
                 break;
             }
@@ -15482,7 +15446,8 @@ async fn run_chat_inner(
                 if !incomplete {
                     stop_reason = "blocked".into();
                     let message = if missing.is_empty() && pending.is_empty() {
-                        "本轮协作已记录未能验证的内容，请查看子智能体工作区中的验收依据和缺口。".to_string()
+                        "本轮协作已记录未能验证的内容，请查看子智能体工作区中的验收依据和缺口。"
+                            .to_string()
                     } else if missing.is_empty() {
                         "分级协作仍有未验收的交付。已保留执行记录，请查看子智能体工作区中的验收依据和缺口。".to_string()
                     } else {
@@ -15615,15 +15580,11 @@ async fn run_chat_inner(
                     let state = &coding_state;
                     if coding_finish_nudges >= MAX_CODING_FINISH_NUDGES {
                         let message = "coding run attempted to finish as completed without satisfying verification";
-                        publish(
-                            &hub,
-                            &channel,
-                            &stream_id,
-                            EventKind::Error {
+                        meter
+                            .finish(EventKind::Error {
                                 message: message.into(),
-                            },
-                        )
-                        .await;
+                            })
+                            .await;
                         result = Err(anyhow::anyhow!(message));
                         break;
                     }
@@ -15728,7 +15689,7 @@ async fn run_chat_inner(
             if matches!(requested_status, "partial" | "blocked") {
                 stop_reason = requested_status.into();
             }
-            publish(&hub, &channel, &stream_id, EventKind::Done { stop_reason }).await;
+            meter.finish(EventKind::Done { stop_reason }).await;
             // The scheduler uses the return value for retry accounting. A
             // readable closing message must not mark unfinished work successful.
             result = if stalled && scheduled {
@@ -15863,7 +15824,7 @@ async fn run_chat_inner(
                 continue;
             }
             result = unfinished(UnfinishedRun::Interrupted, assistant_content);
-            publish(&hub, &channel, &stream_id, EventKind::Done { stop_reason }).await;
+            meter.finish(EventKind::Done { stop_reason }).await;
             break;
         }
 
@@ -15873,15 +15834,11 @@ async fn run_chat_inner(
                 let state = &coding_state;
                 if coding_finish_nudges >= MAX_CODING_FINISH_NUDGES {
                     let message = "coding run ended without satisfying verification";
-                    publish(
-                        &hub,
-                        &channel,
-                        &stream_id,
-                        EventKind::Error {
+                    meter
+                        .finish(EventKind::Error {
                             message: message.into(),
-                        },
-                    )
-                    .await;
+                        })
+                        .await;
                     result = Err(anyhow::anyhow!(message));
                     break;
                 }
@@ -15937,7 +15894,7 @@ async fn run_chat_inner(
                 }
                 result = Ok(assistant_content);
             }
-            publish(&hub, &channel, &stream_id, EventKind::Done { stop_reason }).await;
+            meter.finish(EventKind::Done { stop_reason }).await;
             break;
         }
 
@@ -16431,15 +16388,11 @@ async fn run_chat_inner(
         // Models sometimes try to wait by calling read_room_messages; stop
         // that polling loop and let the room scheduler advance immediately.
         if end_room_turn_for_handoff {
-            publish(
-                &hub,
-                &channel,
-                &stream_id,
-                EventKind::Done {
+            meter
+                .finish(EventKind::Done {
                     stop_reason: "handoff_queued".into(),
-                },
-            )
-            .await;
+                })
+                .await;
             result = Ok(assistant_content);
             break;
         }

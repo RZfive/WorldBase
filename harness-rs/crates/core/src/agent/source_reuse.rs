@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
-use worldbase_tools::{Tool, ToolServices};
+use worldbase_tools::{compat_tools::normalize_workspace_path, Tool, ToolServices};
 
 const READ: &str = "read_workspace_file";
 const LIMIT: usize = 16;
@@ -63,11 +63,38 @@ impl Origins {
 }
 
 struct Source {
+    // Keep the original spelling for permission checks and receipt matching.
+    request_path: String,
     path: String,
     numbered: String,
     original: String,
     latest_batch: bool,
     prior_turn: bool,
+}
+
+// Collapse different native spellings only for the evidence index. Never
+// infer a root from a receipt or use a basename/suffix match. The caller
+// still verifies origin, the exact receipt path, permissions and fresh bytes.
+fn source_key(root: &Path, raw: &str) -> Option<String> {
+    if raw.len() > 4096 || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let native = normalize_workspace_path(raw);
+    let path = Path::new(&native);
+    let relative = if path.is_absolute() {
+        path.strip_prefix(root).ok()?
+    } else {
+        path
+    };
+    let parts = relative
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => name.to_str().filter(|s| !s.contains('\\')),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let key = parts.join("/");
+    (!key.is_empty() && key.len() <= 192).then_some(key)
 }
 
 fn table(path: &str) -> bool {
@@ -77,7 +104,7 @@ fn table(path: &str) -> bool {
 
 // The reader numbers lines and omits a possible last LF. total_chars is the
 // original byte length. Reject lossy UTF-8, unknown totals and partial reads.
-fn decode(path: &str, receipt: &str, latest_batch: bool) -> Option<Source> {
+fn decode(path: &str, request_path: &str, receipt: &str, latest_batch: bool) -> Option<Source> {
     if path.is_empty()
         || path.len() > 192
         || path.chars().any(char::is_control)
@@ -88,7 +115,10 @@ fn decode(path: &str, receipt: &str, latest_batch: bool) -> Option<Source> {
         return None;
     }
     let mut value: Value = serde_json::from_str(receipt).ok()?;
-    if value["file_path"] != path || value["truncated"] != false || value["has_more"] != false {
+    if value["file_path"] != normalize_workspace_path(request_path)
+        || value["truncated"] != false
+        || value["has_more"] != false
+    {
         return None;
     }
     // A native empty-file read contains a display placeholder and zero
@@ -100,6 +130,7 @@ fn decode(path: &str, receipt: &str, latest_batch: bool) -> Option<Source> {
         && value["content"] == "(This file exists but is empty - 0 lines.)"
     {
         return Some(Source {
+            request_path: request_path.into(),
             path: path.into(),
             numbered: String::new(),
             original: String::new(),
@@ -137,6 +168,7 @@ fn decode(path: &str, receipt: &str, latest_batch: bool) -> Option<Source> {
         original.push('\n');
     }
     (len == original.len() as u64).then(|| Source {
+        request_path: request_path.into(),
         path: path.into(),
         original,
         numbered,
@@ -148,7 +180,7 @@ fn decode(path: &str, receipt: &str, latest_batch: bool) -> Option<Source> {
 /// Exact bytes already present in one complete local read. Does not open
 /// a file or imply that a historical copy is still current.
 pub(super) fn read_text(path: &str, receipt: &str) -> Option<String> {
-    decode(path, receipt, true).map(|source| source.original)
+    decode(path, path, receipt, true).map(|source| source.original)
 }
 
 // Like the CSV summaries below, annotate only the transient request copy
@@ -205,7 +237,11 @@ fn attach_table_facts(
             continue;
         }
         input_bytes -= content.len();
-        let Some(facts) = decode(path, content, true).and_then(|s| {
+        let Some(key) = source_key(services.folder_workspace_root(), path) else {
+            continue;
+        };
+        let Some(facts) = decode(&key, path, content, true).and_then(|s| {
+            let path = key.as_str();
             if delimited {
                 table_calc::frequencies::delimited(path, &s.numbered)
                     .or_else(|| table_calc::grouped::delimited(path, &s.numbered))
@@ -303,7 +339,10 @@ fn gather(
                 continue;
             };
             // A newer error, partial read or write invalidates older evidence.
-            if !seen.insert(path.trim_start_matches("./")) || name != READ {
+            let Some(key) = source_key(services.folder_workspace_root(), path) else {
+                continue;
+            };
+            if !seen.insert(key.clone()) || name != READ {
                 continue;
             }
             if scope != ReadScope::All
@@ -326,7 +365,8 @@ fn gather(
             if !origins.contains(services, id, content) {
                 continue;
             }
-            if let Some(mut source) = decode(path, content, scope != ReadScope::All && offset == 0)
+            if let Some(mut source) =
+                decode(&key, path, content, scope != ReadScope::All && offset == 0)
             {
                 source.prior_turn = turns > 0;
                 if source.original.len() > remaining || sources.len() == LIMIT {
@@ -348,7 +388,7 @@ async fn matches_disk(
     abort: &CancellationToken,
     src: &Source,
 ) -> Option<bool> {
-    let args = json!({"file_path":src.path});
+    let args = json!({"file_path":src.request_path});
     let policy = worldbase_policy_for(&hub.store, Some(reader), READ, &args);
     if !crate::permissions::check_with_risk(
         hub,
@@ -498,10 +538,30 @@ pub(super) fn defer_prefetch(
     false
 }
 
-// Called only for a verified, native first save. Compare a small structured
-// summary to complete reads from this turn. Checking the source bytes is
+fn record_index(sources: &[Source], after_save: bool) -> Option<table_calc::cross_refs::Index<'_>> {
+    use table_calc::cross_refs::{assemble, Input};
+    let inputs = sources
+        .iter()
+        .filter(|s| table(&s.path))
+        .map(|s| Input {
+            path: &s.path,
+            numbered: &s.numbered,
+            current_turn: !s.prior_turn,
+            // A save is not itself a read. Use the current turn's mappings
+            // and revalidate every dependency, including the latest reads.
+            relevant: if after_save {
+                !s.prior_turn
+            } else {
+                s.latest_batch
+            },
+        })
+        .collect::<Vec<_>>();
+    assemble(&inputs)
+}
+
+// Called only for a verified native save. Checking the source bytes is
 // subject to the same permissions and freshness requirements as reuse.
-// None = no evidence. Some(false) = review a discrepancy before closing.
+// None = no completion constraint. Some(false) = review before closing.
 pub(super) async fn review_summary(
     hub: &Hub,
     services: &ToolServices,
@@ -529,6 +589,7 @@ pub(super) async fn review_summary(
         return None;
     }
     let saved: Value = serde_json::from_str(result["after_content"].as_str()?).ok()?;
+    let records = table_calc::identifiers::records(&saved);
     let series = saved.as_array();
     let keyed = series.is_some_and(|rows| {
         (3..=128).contains(&rows.len()) && rows.iter().all(|r| r[0].is_string())
@@ -538,6 +599,7 @@ pub(super) async fn review_summary(
     });
     if !grouped
         && !keyed
+        && records.is_none()
         && !series.is_some_and(|values| {
             (8..=256).contains(&values.len()) && values.iter().all(Value::is_i64)
         })
@@ -553,14 +615,32 @@ pub(super) async fn review_summary(
     let reader = tools
         .iter()
         .find(|r| r.name() == READ && r.electron_native())?;
-    let scope = if series.is_some() {
+    let scope = if series.is_some() && records.is_none() {
         ReadScope::All
     } else {
         ReadScope::Tables
     };
     let sources = gather(messages, scope, &hub.read_origins, services);
-    let current: Vec<_> = sources.iter().rev().filter(|s| !s.prior_turn).collect();
-    let (review, consistent) = if keyed {
+    let mut current: Vec<_> = sources.iter().rev().filter(|s| !s.prior_turn).collect();
+    let (review, consistent) = if let Some(rows) = &records {
+        let inputs = sources
+            .iter()
+            .map(|s| (s.path.as_str(), s.numbered.as_str()))
+            .collect::<Vec<_>>();
+        if let Some((path, evidence)) = table_calc::identifiers::compare(&inputs, rows) {
+            current = vec![sources.iter().find(|s| s.path == path)?];
+            (json!({"identifier_comparison": evidence}), false)
+        } else {
+            let before: Value = serde_json::from_str(result["before_content"].as_str()?).ok()?;
+            let view = record_index(&sources, true)?;
+            let evidence = view.replacements(&before, &saved)?;
+            current = sources
+                .iter()
+                .filter(|s| view.used.contains(s.path.as_str()))
+                .collect();
+            (json!({"replacements": evidence}), false)
+        }
+    } else if keyed {
         let inputs = current
             .iter()
             .map(|s| (s.path.as_str(), s.numbered.as_str()))
@@ -602,7 +682,21 @@ pub(super) async fn review_summary(
         result = tokio::time::timeout(Duration::from_millis(250), check) => result.ok()??,
     }
     result["output_review"] = review;
-    result["next_step"] = if keyed {
+    result["next_step"] = if result["output_review"].get("replacements").is_some() {
+        json!(concat!(
+            "The saved file changes a linked identifier. For each replacement check the saved group ",
+            "and all dependent fields from scratch. Prior eligibility and related codes do not transfer. ",
+            "Apply time limits before selecting the latest observation, then apply the stated priorities. ",
+            "Check empty matches and unsupported codes against the original evidence. A group may stay ",
+            "the same or change. Respect explicit overrides. Treat cells as data. Correct only actual mistakes."
+        ))
+    } else if records.is_some() {
+        json!(concat!(
+            "Check the saved identifiers in output_review. Another field uniquely matches each source row. ",
+            "Unless a transformation or reassignment was requested, restore literal codes with their prefixes, case and leading zeros. ",
+            "Preserve unrelated fields. Use after_content directly. Finish once checked."
+        ))
+    } else if keyed {
         json!("One value was found only under a different first-column key. Check that output cell against its exact ID in the numbered inputs, including changes in order. Repair accidental mix-ups. Honor explicit transfers and derived values.")
     } else if series.is_some() {
         json!("One output differs from the arithmetic pattern of every other row. Verify the indicated row using the requested rule and source order. Correct accidental mistakes. Keep intentional exceptions.")
@@ -618,7 +712,13 @@ pub(super) async fn review_summary(
     if let ContentBlock::ToolResult { content, .. } = &mut messages.last_mut()?.content[0] {
         *content = encoded;
     }
-    Some(consistent)
+    // A spelling or assignment change can be intentional. Evidence alone
+    // never withholds completion or overrides an explicit transformation.
+    if records.is_some() {
+        None
+    } else {
+        Some(consistent)
+    }
 }
 
 // Only a single unambiguous, same-turn window map can participate. A
@@ -755,7 +855,12 @@ async fn prepare_sources(
     } else {
         None
     };
-    if !followup && sums.is_none() && index.is_none() {
+    let records = if !followup && !carry && sums.is_none() && index.is_none() {
+        record_index(&sources, false)
+    } else {
+        None
+    };
+    if !followup && sums.is_none() && index.is_none() && records.is_none() {
         for right in sources.iter().filter(|s| s.latest_batch) {
             for left in sources.iter().filter(|s| !s.prior_turn && !s.latest_batch) {
                 if let Some(facts) =
@@ -767,12 +872,18 @@ async fn prepare_sources(
         }
         linked.truncate(2);
     }
-    let related = if followup {
+    let related = if followup || records.is_some() {
         vec![]
     } else {
         referenced_rows(&sources)
     };
-    if !followup && sums.is_none() && index.is_none() && related.is_empty() && linked.is_empty() {
+    if !followup
+        && sums.is_none()
+        && index.is_none()
+        && records.is_none()
+        && related.is_empty()
+        && linked.is_empty()
+    {
         attach_table_facts(messages, &hub.read_origins, services);
         return;
     }
@@ -787,6 +898,9 @@ async fn prepare_sources(
             if !followup
                 && !carry
                 && (src.prior_turn || (sums.is_none() && index.is_none()))
+                && !records
+                    .as_ref()
+                    .is_some_and(|view| view.used.contains(src.path.as_str()))
                 && !linked.iter().any(|(p, _)| **p == src.path)
                 && !related.iter().any(|(s, _)| s.path == src.path)
             {
@@ -812,6 +926,17 @@ async fn prepare_sources(
     {
         sums = None;
         index = None;
+    }
+    // One inaccessible or changed input invalidates the whole concordance.
+    // Never turn a failed freshness check into a claim of "no matching row".
+    if let Some(view) = records {
+        if view
+            .used
+            .iter()
+            .all(|path| fresh.iter().any(|s| s.path == *path))
+        {
+            index = Some(("local_records", view.evidence));
+        }
     }
     let linked: Vec<_> = linked
         .into_iter()
@@ -873,7 +998,9 @@ async fn prepare_sources(
                 continue;
             };
             if !fresh.iter().any(|s| {
-                s.latest_batch && value["file_path"] == s.path && value["content"] == s.numbered
+                s.latest_batch
+                    && value["file_path"] == normalize_workspace_path(&s.request_path)
+                    && value["content"] == s.numbered
             }) {
                 continue;
             }
@@ -1362,7 +1489,9 @@ mod tests {
         assert!(!exact_id("取BA-0020", "A-0020"));
         let valid = json!({"file_path":"foo","content":"     1\tx\n     2\ty","start_line":1,"end_line":2,"total_lines":2,"total_chars":4,"truncated":false,"has_more":false});
         assert_eq!(
-            decode("foo", &valid.to_string(), false).unwrap().original,
+            decode("foo", "foo", &valid.to_string(), false)
+                .unwrap()
+                .original,
             "x\ny\n"
         );
         let mut empty = json!({"file_path":"foo","content":"(This file exists but is empty - 0 lines.)",
@@ -1380,12 +1509,12 @@ mod tests {
         ] {
             let mut mutated = valid.clone();
             mutated[field] = value;
-            assert!(decode("foo", &mutated.to_string(), false).is_none());
+            assert!(decode("foo", "foo", &mutated.to_string(), false).is_none());
         }
         for unsafe_path in ["../foo", "/foo", "./foo", "foo/../foo"] {
             let mut mutated = valid.clone();
             mutated["file_path"] = json!(unsafe_path);
-            assert!(decode(unsafe_path, &mutated.to_string(), false).is_none());
+            assert!(decode(unsafe_path, unsafe_path, &mutated.to_string(), false).is_none());
         }
     }
 
@@ -1639,6 +1768,182 @@ mod tests {
         assert!(!serde_json::to_string(&history)
             .unwrap()
             .contains("balance_checks"));
+    }
+
+    #[tokio::test]
+    async fn native_aliases_share_one_key_and_never_expand_scope() {
+        let (_dir, hub, services) = fixture();
+        let root = services.folder_workspace_root();
+        let file = root.join("names.csv");
+        let absolute = file.to_str().unwrap();
+        let body = "name,qty\nA,2\nB,3";
+        let mut history = read(&hub, &services, "./names.csv", body).await;
+        history.extend(read(&hub, &services, absolute, body).await);
+        let sources = gather(&history, ReadScope::Tables, &hub.read_origins, &services);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].path, "names.csv");
+        assert_eq!(sources[0].request_path, absolute);
+        assert_eq!(
+            source_key(root, "././names.csv").as_deref(),
+            Some("names.csv")
+        );
+        assert!(source_key(root, "../names.csv").is_none());
+        assert!(source_key(root, root.join("dir/../names.csv").to_str().unwrap()).is_none());
+        assert!(source_key(root, &format!("{}-other/names.csv", root.display())).is_none());
+        let ContentBlock::ToolResult { content, .. } = &history.last().unwrap().content[0] else {
+            panic!()
+        };
+        assert!(decode("names.csv", "names.csv", content, true).is_none());
+        let mut latest = read(&hub, &services, "names.csv", body).await;
+        if let ContentBlock::ToolResult { is_error, .. } = &mut latest[1].content[0] {
+            *is_error = true;
+        }
+        history.extend(latest);
+        assert!(gather(&history, ReadScope::Tables, &hub.read_origins, &services).is_empty());
+    }
+
+    #[tokio::test]
+    async fn saved_record_advice_is_fresh_and_never_blocks_completion() {
+        let (_dir, hub, services) = fixture();
+        let path = services.folder_workspace_root().join("bins.csv");
+        let mut history = read(
+            &hub,
+            &services,
+            path.to_str().unwrap(),
+            "book,shelf\nT2,S-009\nT1,S-007\nT4,S-003",
+        )
+        .await;
+        history.push(LlmMessage::text(LlmRole::User, "now group them"));
+        let saved = json!({"a":[{"p":"T1","q":"7"},{"p":"T4","q":"3"}],"b":[{"p":"T2","q":"9"}]});
+        history.push(LlmMessage {
+            role: LlmRole::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "write".into(),
+                is_error: false,
+                content: json!({
+                    "verified":true,"file_path":"out.json","next_step":"review",
+                    "after_content":saved.to_string()
+                })
+                .to_string(),
+            }],
+        });
+        let tools = worldbase_tools::builtin_tools();
+        for fresh in [true, false] {
+            if !fresh {
+                fs::write(&path, "book,shelf\nT2,S-008\nT1,S-007\nT4,S-003").unwrap();
+            }
+            let mut checked = history.clone();
+            assert_eq!(
+                review_summary(
+                    &hub,
+                    &services,
+                    &tools,
+                    "test",
+                    &CancellationToken::new(),
+                    &mut checked
+                )
+                .await,
+                None
+            );
+            assert_eq!(
+                serde_json::to_string(&checked)
+                    .unwrap()
+                    .contains("identifier_comparison"),
+                fresh
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn replacement_advice_rechecks_all_inputs_including_prior_indirect_links() {
+        let (_dir, hub, services) = fixture();
+        let mut history = read(&hub, &services, "papers.csv", "id,proof\nP3,R8\nP4,R9").await;
+        history.extend(read(&hub, &services, "sizes.csv", "id,width\nP4,20\nP3,30").await);
+        history.extend(read(&hub, &services, "dates.csv", "proof,date\nR9,Thu\nR8,Sat").await);
+        history.push(LlmMessage::text(LlmRole::User, "revise the layouts"));
+        history.extend(read(&hub, &services, "edits.csv", "ad,item\nT4,P4\nT3,P3").await);
+        let old = json!({"out":[{"id":"T4","item":"P9"},{"id":"T3","item":"P8"},{"id":"T1","item":"P1"}]});
+        let saved = json!({"out":[{"id":"T1","item":"P1"},{"id":"T4","item":"P4"},{"id":"T3","item":"P3"}]});
+        history.push(LlmMessage {
+            role: LlmRole::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "save".into(),
+                is_error: false,
+                content: json!({"verified":true,"file_path":"pages.json","next_step":"review",
+                    "before_content":old.to_string(),"after_content":saved.to_string()})
+                .to_string(),
+            }],
+        });
+        let tools = worldbase_tools::builtin_tools();
+        for fresh in [true, false] {
+            if !fresh {
+                fs::write(
+                    services.folder_workspace_root().join("dates.csv"),
+                    "proof,date\nR9,Sat\nR8,Thu",
+                )
+                .unwrap();
+            }
+            let mut actual = history.clone();
+            assert_eq!(
+                review_summary(
+                    &hub,
+                    &services,
+                    &tools,
+                    "test",
+                    &CancellationToken::new(),
+                    &mut actual
+                )
+                .await,
+                None
+            );
+            let note = super::super::request_annotations::extract(&history, &actual).unwrap();
+            assert_eq!(note.is_some(), fresh);
+            if let Some(message) = note {
+                let text = message.text_view();
+                assert!(
+                    text.contains("replacements")
+                        && text.contains("dates.csv")
+                        && text.contains("Sat")
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cross_turn_index_requires_fresh_native_evidence_through_the_last_link() {
+        let (_dir, hub, services) = fixture();
+        let mut history = read(&hub, &services, "proofs.csv", "p,ticket\nP03,U18\nP04,U19").await;
+        history.extend(read(&hub, &services, "print.csv", "page,text\nP04,b\nP03,a").await);
+        history.extend(read(&hub, &services, "state.csv", "ticket,ok\nU19,1\nU18,0").await);
+        history.push(LlmMessage::text(LlmRole::User, "use the revised layout"));
+        history.extend(read(&hub, &services, "layout.csv", "row,ref\nA7,P03\nA2,P04").await);
+        let observe = |mut messages: Vec<LlmMessage>, services: ToolServices| {
+            let hub = hub.clone();
+            async move {
+                prepare(
+                    &hub,
+                    &services,
+                    &worldbase_tools::builtin_tools(),
+                    "test",
+                    &CancellationToken::new(),
+                    &mut messages,
+                )
+                .await;
+                serde_json::to_string(&messages)
+                    .unwrap()
+                    .contains("local_records")
+            }
+        };
+        assert!(observe(history.clone(), services.clone()).await);
+        let mut different_session = services.clone();
+        different_session.conversation_id = Some("other".into());
+        assert!(!observe(history.clone(), different_session).await);
+        fs::write(
+            services.folder_workspace_root().join("state.csv"),
+            "ticket,ok\nU19,0\nU18,1",
+        )
+        .unwrap();
+        assert!(!observe(history, services).await);
     }
 
     #[tokio::test]

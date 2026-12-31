@@ -42,10 +42,15 @@ debug = 0
 `)
   const modules = ['long_task', 'worksets', 'local_ledger'].map(name =>
     `#[path = ${JSON.stringify(join(tests, 'harness_eval', name + '.rs'))}] mod ${name};`)
+  const trace = readFileSync(join(tests, 'harness_eval/trace.rs'), 'utf8')
+  const diffStart = trace.indexOf('pub fn differences(')
+  const diffEnd = trace.indexOf('#[test]', diffStart)
+  assert.ok(diffStart > 0 && diffEnd > diffStart)
   writeFileSync(join(dir, 'main.rs'), [
     '#![allow(dead_code)]',
     'use std::{fs, path::Path}; use serde_json::{json, Value};',
     ...modules, source.slice(begin, end),
+    'mod trace { use serde_json::Value;', trace.slice(diffStart, diffEnd), '}',
     readFileSync(join(import.meta.dirname, 'approval-workspace.rs'), 'utf8')
   ].join('\n'))
   execFileSync('cargo', ['build', '--quiet', '--offline', '--target-dir', join(dir, 'target')], { cwd: dir, env })
@@ -78,6 +83,8 @@ export function workspaceCases () {
       assert.ok(Number.isInteger(i) && i >= 0 && i < item.prompts.length)
       return safe(root) ? run('grade', resolve(root), item.id, String(i)) : 'unsafe_artifact'
     }
+    item.differences = (root, i) => safe(root)
+      ? JSON.parse(run('differences', resolve(root), item.id, String(i))) : ['unsafe_artifact']
     if (item.steer) {
       item.stale = (root, queued) => !queued || !safe(root) || run('stale', resolve(root)) !== 'ok'
     }
@@ -90,6 +97,7 @@ export function workspaceCases () {
         const root = join(fixtures, task.id, String(i))
         task.beforeTurn(root, i)
         assert.equal(task.grade(root, i), 'pass', task.id)
+        assert.deepEqual(task.differences(root, i), [], task.id)
         if (task.steer) {
           assert.equal(task.stale(root, true), false)
           assert.equal(task.stale(root, false), true)

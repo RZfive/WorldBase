@@ -267,6 +267,7 @@ impl Pending {
                 return None;
             }
             outputs.push(Source {
+                request_path: path.into(),
                 path: relative.to_str()?.to_owned(),
                 numbered: String::new(),
                 original: saved.to_owned(),

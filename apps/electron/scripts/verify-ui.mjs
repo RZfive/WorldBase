@@ -6,6 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { verifyDailySuggestions } from "../tests/ui/daily-suggestions.mjs";
 import { verifyToolActivity } from "../tests/ui/tool-activity.mjs";
 import { planetBlue } from "../tests/ui/planet-blue.mjs";
 import { verifyChatMarkdown, verifyLongHistory, verifyChatMemory, verifyFileOutput } from "./verify-chat-markdown.mjs";
@@ -238,6 +239,13 @@ browserTests: try {
     const shot = await call('Page.captureScreenshot', { format: 'png' });
     await fs.writeFile('/tmp/worldbase-polish-' + name + '.png', Buffer.from(shot.data, 'base64'));
   };
+  const checkDailySuggestions = () => verifyDailySuggestions({ call, evaluate, waitFor, clickElement, capturePolish });
+  if (process.argv.includes('--daily-suggestions')) {
+    await call('Page.navigate', { url: `http://127.0.0.1:${port}/tests/ui/business.html` });
+    await waitFor('Boolean(window.__businessTest)');
+    await checkDailySuggestions();
+    break browserTests;
+  }
   if (process.argv.includes('--sidebar')) {
     const { verifySidebar } = await import('../tests/ui/sidebar.mjs');
     await verifySidebar({ port, call, evaluate, waitFor, clickElement, capturePolish, pause });
@@ -1774,48 +1782,7 @@ browserTests: try {
   }
   await evaluate("window.electronAPI = window.__agentTest.api; delete window.__agentTest");
   console.log('Settings: grouped navigation, search, agent drafts, standalone group and IM pages and save contrast in both themes passed');
-  await evaluate('window.__businessTest.suggestions()');
-  await waitFor("document.querySelectorAll('.ess-card').length === 9");
-  const assertOpaqueCards = async selector => {
-    const cards = await evaluate(`Array.from(document.querySelectorAll('${selector}'), element => {
-      const style=getComputedStyle(element);
-      const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
-      const ctx=canvas.getContext('2d');ctx.fillStyle=style.backgroundColor;ctx.fillRect(0,0,1,1);
-      return {alpha:ctx.getImageData(0,0,1,1).data[3],opacity:style.opacity,width:element.offsetWidth,height:element.offsetHeight,background:style.backgroundColor};
-    })`);
-    assert.ok(cards.length > 0);
-    for (const card of cards) {
-      assert.equal(card.alpha,255,`${selector}: stacked card backgrounds must be opaque`);
-      assert.equal(card.opacity,'1');
-      if(selector==='.ess-card') assert.deepEqual([card.width,card.height],[208,148]);
-    }
-    return cards;
-  };
-  for (const theme of ['light','dark']) {
-    await evaluate(`document.documentElement.dataset.theme = '${theme}'`);
-    await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:5,y:5});
-    await pause(300);
-    const restingCards = await assertOpaqueCards('.ess-card');
-    const cardPoint = await evaluate(`(() => {const r=document.querySelector('.ess-card').getBoundingClientRect();return {x:r.left+20,y:r.top+r.height/2};})()`);
-    await call('Input.dispatchMouseEvent',{type:'mouseMoved',...cardPoint});
-    await waitFor("document.querySelector('.ess-card').classList.contains('lifted')");
-    await evaluate("document.querySelector('.ess-card').focus()");
-    await pause(300);
-    const liftedCards = await assertOpaqueCards('.ess-card.lifted');
-    assert.equal(liftedCards[0].background, restingCards[0].background, `${theme}: hovering preserves the card surface color`);
-    const geometry=await evaluate(`(() => {const card=document.querySelector('.ess-card.lifted');const title=card.querySelector('.ess-card-title'),desc=card.querySelector('.ess-card-desc');return {contentClear:title.offsetTop+title.offsetHeight<=desc.offsetTop,fullCard:card.scrollHeight<=card.clientHeight};})()`);
-    assert.deepEqual(geometry,{contentClear:true,fullCard:true});
-    if(process.argv.includes('--screenshots')) {
-      const shot=await call('Page.captureScreenshot',{format:'png'});
-      await fs.writeFile(`/tmp/worldbase-suggestion-cards-${theme}.png`,Buffer.from(shot.data,'base64'));
-    }
-  }
-  await clickElement("document.querySelector('.ess-card')");
-  await waitFor("window.__businessTest.picked() === 'regression-0'");
-  await clickElement("document.querySelector('.ess-view-all')");
-  await waitFor("document.querySelectorAll('.ess-all-card').length === 9");
-  await assertOpaqueCards('.ess-all-card');
-  console.log('Suggestion cards: opaque surfaces in both themes, fixed card geometry, lifted content layout, pick and expanded cards passed');
+  await checkDailySuggestions();
 
   await evaluate("window.__businessTest.polish('components')");
   await waitFor("Boolean(document.querySelector('.polish-components textarea'))");

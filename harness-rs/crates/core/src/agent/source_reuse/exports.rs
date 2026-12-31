@@ -84,6 +84,7 @@ impl Exports {
                     return None;
                 }
                 outputs[i] = Some(Source {
+                    request_path: path.into(),
                     path: self.paths[i].strip_prefix(root).ok()?.to_str()?.to_owned(),
                     original: data["after_content"].as_str()?.to_owned(),
                     numbered: String::new(),

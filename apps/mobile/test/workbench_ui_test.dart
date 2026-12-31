@@ -239,20 +239,92 @@ class _Agents extends AgentsNotifier {
 }
 
 class _Ideas extends DailySuggestionsNotifier {
+  static const random = WorkSuggestion(
+    id: 'random',
+    layer: 'knowledge',
+    type: 'knowledge',
+    source: 'static',
+    title: '为什么冰会浮起来？',
+    description: '水结冰后体积发生了怎样的变化？',
+    knowledge: KnowledgeMeta(
+      source: KnowledgeSource.random,
+      discipline: 'physics',
+    ),
+    prompt: '请解释浮冰的原理',
+  );
+
   @override
   DailySuggestionState build() => const DailySuggestionState(
     loaded: true,
+    preferences: DailySuggestionPreferences(enabled: true),
     daily: [
       WorkSuggestion(
         id: 'item',
         layer: 'daily',
-        type: 'plan',
-        source: 'static',
+        type: 'learn-question',
+        source: 'llm',
         title: '整理本周',
+        description: '复盘这一周的工作，找到下周的重点。',
         prompt: '帮我整理本周',
       ),
     ],
+    knowledgeShuffleRemaining: 1,
+    knowledge: [random],
+    explore: [
+      WorkSuggestion(
+        id: 'app',
+        layer: 'explore',
+        type: 'weekly-theme',
+        source: 'static',
+        featureTag: 'light-app',
+        title: '做一个属于自己的轻应用',
+        description: '一句话生成可运行的小工具。',
+        prompt: '帮我创建轻应用',
+      ),
+    ],
   );
+
+  @override
+  Future<void> shuffleKnowledge() async {
+    state = state.copyWith(
+      knowledgeShuffleRemaining: 0,
+      knowledge: const [
+        WorkSuggestion(
+          id: 'other',
+          layer: 'knowledge',
+          type: 'knowledge',
+          source: 'static',
+          title: '为什么天空是蓝色的？',
+          knowledge: KnowledgeMeta(
+            source: KnowledgeSource.random,
+            discipline: 'physics',
+          ),
+          prompt: '请解释瑞利散射',
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<void> generateNow() async {
+    state = state.copyWith(
+      lastGeneration: DailySuggestionGenerationState(
+        date: formatLocalDate(DateTime.now()),
+        at: DateTime.now().toIso8601String(),
+        status: 'ok',
+        manualRefreshCount: dailySuggestionManualRefreshLimit,
+      ),
+    );
+  }
+
+  @override
+  Future<void> dismiss(WorkSuggestion suggestion) async {
+    state = state.copyWith(
+      knowledge: state.knowledge
+          .where((item) => item.id != suggestion.id)
+          .toList(),
+    );
+  }
 }
 
 class _Queue extends StudioQueueController {
@@ -1249,6 +1321,56 @@ void main() {
       await tester.pumpAndSettle();
       expect(inserted, '帮我整理本周');
       expect(find.text('工具库'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'recommendation filters and tools never pick a draft at 2x type',
+    (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(
+        _app(
+          WorkbenchTools(
+            onInsert: (_) => fail('card tools must not select a draft'),
+            onGenerate: (_) => fail('card tools must not start a chat'),
+            onStudio: () {},
+          ),
+          dark: true,
+          scale: 2,
+        ),
+      );
+      Future<void> tapVisible(Finder finder) async {
+        if (finder.hitTestable().evaluate().isEmpty) {
+          await tester.ensureVisible(finder);
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      await tapVisible(find.text('每日推荐'));
+      expect(find.text('3 张 · 轻点卡片填入草稿'), findsOneWidget);
+      expect(find.text('思考题 · AI'), findsOneWidget);
+      await tapVisible(find.text('换一批'));
+      expect(find.text('换一批'), findsNothing);
+      expect(find.textContaining('今天的生成次数已用完'), findsOneWidget);
+      await tapVisible(find.text('知识探索'));
+      expect(find.text(_Ideas.random.title), findsOneWidget);
+      expect(find.text('整理本周'), findsNothing);
+      expect(find.text('今天还可换 1 次'), findsOneWidget);
+
+      await tapVisible(find.text('换一张'));
+      expect(find.text(_Ideas.random.title), findsNothing);
+      expect(find.text('今日换卡次数已用完'), findsOneWidget);
+      expect(find.text('换一张'), findsNothing);
+      await tapVisible(find.bySemanticsLabel('不感兴趣，为什么天空是蓝色的？'));
+      expect(find.text('知识探索'), findsNothing);
+      expect(find.text('2 张 · 轻点卡片填入草稿'), findsOneWidget);
+
+      await tapVisible(find.text('能力探索'));
+      expect(find.text('做一个属于自己的轻应用'), findsOneWidget);
+      expect(find.text('整理本周'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

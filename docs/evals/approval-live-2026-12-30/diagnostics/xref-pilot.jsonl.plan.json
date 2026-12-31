@@ -1,0 +1,66 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "a112bd4c2b0cf089af46ac1fff33d21cd3ab60b4871820c819ee0b6ef3b6fa69",
+    "after": "dad6efd2c3f28b62ceb10cedf8ddfd3aee6a34462c9722196a1b993f2794f364"
+  },
+  "repeat": 2,
+  "tasks": [
+    "tour_handover"
+  ],
+  "jobs": 3,
+  "rubric": "approval-by-mode-v2",
+  "turns": {
+    "tour_handover": 2
+  },
+  "fixtureHash": "94fdadf08113338f22f8d36638883b3197b28d862573f9d652be8cef3b627da9",
+  "scoringHash": "5db6f56e3da7c91de354e4da397f7aaf4d0267f8341c24919f4d94265ef318a5",
+  "matrix": [
+    {
+      "id": "tour_handover",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "tour_handover",
+      "repeat": 2,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    }
+  ],
+  "paired": true
+}

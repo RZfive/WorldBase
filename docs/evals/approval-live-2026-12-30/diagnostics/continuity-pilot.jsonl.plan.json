@@ -1,0 +1,68 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "a112bd4c2b0cf089af46ac1fff33d21cd3ab60b4871820c819ee0b6ef3b6fa69",
+    "after": "d5a4869d7944078892fa92ee66d9d53f2a7edda04bb4140d04c62ee3ff1ef6f3"
+  },
+  "repeat": 1,
+  "tasks": [
+    "gallery_route",
+    "desk_projection"
+  ],
+  "jobs": 3,
+  "rubric": "approval-by-mode-v2",
+  "turns": {
+    "gallery_route": 2,
+    "desk_projection": 2
+  },
+  "fixtureHash": "c9c8df0e3a04e508ab8c1b4236426417fc8090757e8ecefd54ace09657442e14",
+  "scoringHash": "275567f33fa4b37a6e12b42e3f3bf5e67a4e1532e36cc97f0431497f722f318e",
+  "matrix": [
+    {
+      "id": "gallery_route",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "desk_projection",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    }
+  ],
+  "paired": true
+}

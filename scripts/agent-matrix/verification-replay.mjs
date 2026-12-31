@@ -2,43 +2,76 @@
 // keep their original launchers and source hashes, including offline-cli.mjs.
 import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { launch } from './agents.mjs'
 import { enableChecks } from './project-tools.mjs'
 import { enablePython } from './python-project-tools.mjs'
 import { model, relay } from './relay.mjs'
 
-// macOS rejects a second Seatbelt profile. Keep the outer profile unless
-// our own local build identifies its sandbox from *inside* the outer profile
-// and actually demonstrates read access with a denied write on a fresh file.
+// A PATH override or a successful version probe is not a trust anchor. Pin
+// the bytes for this run outside the project before starting any process.
+// An installed CLI must match a locally built debug or release executable.
+function pinClient (home, executable) {
+  const local = ['release', 'debug'].map(dir => resolve(import.meta.dirname, '../../harness-rs/target', dir, 'worldbase'))
+  const pinned = join(home, 'worldbase')
+  assert.ok(lstatSync(executable).isFile(), 'Expected a regular CLI executable')
+  copyFileSync(executable, pinned, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+  chmodSync(pinned, 0o500)
+  const bytes = readFileSync(pinned)
+  assert.ok(local.some(path => {
+    if (!existsSync(path) || realpathSync(path) !== path) return false
+    const stat = lstatSync(path)
+    return stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o022) &&
+      stat.size === bytes.length && bytes.equals(readFileSync(path))
+  }), 'Verification requires a matching local harness-rs/target/{release,debug}/worldbase build')
+  return pinned
+}
+
+// macOS cannot stack a second Seatbelt profile. Use the same native verifier
+// as the product for these fixed, offline calls only. Fail closed before any
+// project is loaded if the expected wrapper, binary or confinement is missing.
 function verificationClient (home, workspace, task, proxy) {
   assert.equal(proxy.baseURL, 'http://127.0.0.1:' + proxy.port + '/v1')
   const wrapped = launch('worldbase', { home, workspace, model, prompt: task.prompt, nativeTool: 'write_workspace_file', ...proxy })
   const { command, args, cwd, env } = wrapped
-  args.push('--require-verification')
+  if (task.requireVerification) args.push('--require-verification')
   if (task.projectChecks) enableChecks(args, env)
   else enablePython(args, env)
   const [flag, profile, executable, mode] = args
-  const local = ['debug', 'release'].map(dir => resolve(import.meta.dirname, '../../harness-rs/target', dir, 'worldbase'))
-  if (process.platform !== 'darwin' || command !== '/usr/bin/sandbox-exec' || flag !== '-p' ||
-      mode !== 'coding' || !local.includes(executable)) return wrapped
+  assert.equal(process.platform, 'darwin')
+  assert.equal(command, '/usr/bin/sandbox-exec')
+  assert.equal(flag, '-p')
+  assert.equal(mode, 'coding')
+  const pinned = pinClient(home, executable)
   const opts = { cwd, env, encoding: 'utf8', timeout: 5000 }
-  const version = spawnSync(command, [flag, profile, executable, 'sandbox-version'], opts)
-  if (version.status !== 0 || version.stdout.trim() !== 'worldbase-sandbox-v1') return wrapped
-  const probe = join(workspace, 'sandbox-probe')
-  writeFileSync(probe, 'ok\n', { flag: 'wx' })
-  const check = spawnSync(executable, ['sandbox-run', '--root', workspace, '--profile', 'read-only', '--',
-    '/bin/sh', '-c', 'read value < sandbox-probe && test "$value" = ok && ! (echo denied > sandbox-probe) 2>/dev/null && echo contained'], opts)
-  assert.equal(check.status, 0, 'Built-in sandbox probe failed')
-  assert.equal(check.stdout.trim(), 'contained')
-  assert.equal(readFileSync(probe, 'utf8'), 'ok\n')
-  rmSync(probe)
-  return { ...wrapped, command: executable, args: args.slice(3) }
+  const version = spawnSync(command, [flag, profile, pinned, 'sandbox-version'], opts)
+  assert.equal(version.status, 0, 'Sandbox version probe failed')
+  assert.equal(version.stdout.trim(), 'worldbase-sandbox-v1')
+  const dir = mkdtempSync(join(home, 'probe-'))
+  const outside = join(home, 'outside')
+  writeFileSync(join(dir, 'inside'), 'ok\n', { flag: 'wx' })
+  writeFileSync(outside, 'private\n', { flag: 'wx' })
+  for (const policy of ['read-only', 'workspace']) {
+    const check = spawnSync(pinned, ['sandbox-run', '--root', dir, '--profile', policy, '--',
+      '/bin/sh', '-c', 'read value < inside && test "$value" = ok || exit 1; ' +
+        'if (cat "$1") 2>/dev/null || (echo denied > "$1") 2>/dev/null; then exit 2; fi; ' +
+        (policy === 'read-only' ? 'if (echo denied > inside) 2>/dev/null; then exit 3; fi' : 'echo local > inside'),
+      'probe', outside], { ...opts, cwd: dir })
+    assert.equal(check.status, 0, 'Built-in ' + policy + ' sandbox probe failed')
+    assert.equal(readFileSync(join(dir, 'inside'), 'utf8'), policy === 'read-only' ? 'ok\n' : 'local\n')
+    assert.equal(readFileSync(outside, 'utf8'), 'private\n')
+  }
+  return { ...wrapped, command: pinned, args: args.slice(3) }
+}
+
+function fixtureFile (name) {
+  assert.ok(typeof name === 'string' && name && name === basename(name) &&
+    !['.', '..'].includes(name) && !/[\\:\x00-\x1f]/.test(name), 'Invalid verification fixture path')
 }
 
 export async function replayVerification (t, task, script) {
-  assert.ok(task.requireVerification && (!!task.projectChecks !== !!task.pythonChecks))
+  assert.ok(!!task.projectChecks !== !!task.pythonChecks)
   const root = mkdtempSync('/private/tmp/wb-verify-replay-')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const workspace = join(root, 'work')
@@ -46,13 +79,23 @@ export async function replayVerification (t, task, script) {
   mkdirSync(workspace)
   mkdirSync(home)
   const calls = script(workspace)
+  // Assessment-only runs may report their observations but must never turn
+  // them into a successful finish without the original verification gate.
+  if (!task.requireVerification) {
+    assert.deepEqual(calls.map(([name]) => name), ['coding_verify', 'finish_task'])
+    assert.equal(calls[1][1].status, 'partial')
+  }
+  for (const [name, input] of calls) {
+    assert.ok(['write_workspace_file', 'coding_verify', 'finish_task'].includes(name))
+    if (name === 'write_workspace_file') fixtureFile(input.file_path)
+    if (name === 'coding_verify') assert.deepEqual(input, {})
+  }
+  for (const file of Object.keys(task.files)) fixtureFile(file)
   const requests = []
   const send = async (_, options) => {
     const i = requests.length
     requests.push(JSON.parse(options.body))
     const [name, input] = calls[i] ?? ['finish_task', { status: 'partial', task_summary: 'Unexpected request.' }]
-    assert.ok(['write_workspace_file', 'coding_verify', 'finish_task'].includes(name))
-    if (name === 'write_workspace_file') assert.equal(input.file_path, basename(input.file_path))
     const delta = { role: 'assistant', tool_calls: [{ index: 0, id: 'call' + i, type: 'function',
       function: { name, arguments: JSON.stringify(input) } }] }
     const usage = { prompt_tokens: 120, completion_tokens: 32, prompt_tokens_details: { cached_tokens: 80 },
@@ -66,7 +109,6 @@ export async function replayVerification (t, task, script) {
   try {
     const { command, args, ...opts } = verificationClient(home, workspace, task, proxy)
     for (const [file, contents] of Object.entries(task.files)) {
-      assert.equal(file, basename(file))
       writeFileSync(join(workspace, file), contents, { flag: 'wx' })
     }
     result = await new Promise(resolve => execFile(command, args, { ...opts, timeout: 30000 },
@@ -81,6 +123,12 @@ export async function replayVerification (t, task, script) {
   assert.equal(report.usage.output, usage.output)
   assert.equal(report.usage.cache_read, usage.cached)
   assert.equal(report.usage.cache_creation, 4 * calls.length)
+  for (const [i, [name]] of calls.entries()) {
+    if (name !== 'coding_verify') continue
+    const receipt = JSON.parse(requests[i + 1].messages.at(-1).content)
+    assert.equal(receipt.isolatedCopy, true, 'Verification must run on a private snapshot')
+    assert.ok(receipt.outcomes.length && receipt.outcomes.every(r => !r.timedOut && !r.cancelled))
+  }
   for (const [file, contents] of Object.entries(task.files)) assert.equal(readFileSync(join(workspace, file), 'utf8'), contents)
-  return { report, code: result.code, workspace, requests, steps: usage.steps }
+  return { report, code: result.code, workspace, requests, steps: usage.steps, client: join(home, 'worldbase') }
 }

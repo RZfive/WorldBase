@@ -654,6 +654,10 @@ impl StreamState {
 
 #[async_trait::async_trait]
 impl Provider for AnthropicProvider {
+    fn can_drain_usage(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "anthropic"
     }

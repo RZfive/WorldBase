@@ -417,17 +417,13 @@ export class DailySuggestionService {
     const next = this.options.store.savePreferences(normalizeDailySuggestionPreferences(input))
     this.reschedule()
     this.emitChanged()
-    // Turning a model-backed group on should show something today, not tomorrow.
-    const wasActive = previous.enabled || knowledgeNeedsModel(previous)
-    const isActive = next.enabled || knowledgeNeedsModel(next)
-    const knowledgeScopeGrew = knowledgeNeedsModel(next) && (
-      !knowledgeNeedsModel(previous)
-      || next.knowledge.sources.some(source => !previous.knowledge.sources.includes(source))
-      || (next.knowledge.interests.length > 0 && previous.knowledge.interests.length === 0)
-    )
-    if ((isActive && !wasActive) || (next.enabled && !previous.enabled) || knowledgeScopeGrew) {
-      void this.runIfDue('enable')
-    }
+    // Only a newly enabled group can justify a run. Reusing cached knowledge
+    // must not retry failed daily picks, or vice versa.
+    const daily = next.enabled && !previous.enabled
+    const previousSources = previous.knowledge.enabled ? this.selectedKnowledgeLlmSources(previous) : []
+    const knowledge = next.knowledge.enabled &&
+      this.selectedKnowledgeLlmSources(next).some(source => !previousSources.includes(source))
+    if (daily || knowledge) void this.runIfDue({ daily, knowledge })
     if (knowledgeUsesRandomPool(next) && !knowledgeUsesRandomPool(previous)) {
       void this.maybeReplenishKnowledgePool()
     }
@@ -443,24 +439,30 @@ export class DailySuggestionService {
     // A fallback displays the source batch but reports today's failed attempt.
     const today = formatLocalDate(now)
     const generation = batch && batch.date !== today ? this.options.store.getBatch(today) ?? batch : batch
+    // A cached batch may predate a change in preferences. Limit only the
+    // displayed rows so restoring a selection can reuse the same cards.
+    const items = (batch?.items ?? []).filter(item => !dismissed.has(item.id))
+    const daily = preferences.enabled ? preferences.types.flatMap(type => items
+      .filter(item => item.layer === 'daily' && item.type === type)
+      .slice(0, preferences.countPerType)) : []
     const knowledge: WorkSuggestion[] = []
     if (preferences.knowledge.enabled) {
+      const selected = this.selectedKnowledgeLlmSources(preferences)
+      const llmItems = selected.flatMap(source => items
+        .filter(item => item.layer === 'knowledge' && item.knowledge?.source === source)
+        .slice(0, preferences.knowledge.countPerSource))
       if (preferences.knowledge.sources.includes('random')) {
         const seed = this.resolveRandomSeed(now)
         const card = buildKnowledgeSeedSuggestion(seed, now)
         if (!dismissed.has(card.id)) knowledge.push(card)
-        const randomDiscipline = seed.discipline
-        const llmItems = (batch?.items || []).filter(item => item.layer === 'knowledge' && !dismissed.has(item.id))
         // Items sharing the random card's discipline read as repeats; push them to the back.
-        llmItems.sort((a, b) => Number(a.knowledge?.discipline === randomDiscipline) - Number(b.knowledge?.discipline === randomDiscipline))
-        knowledge.push(...llmItems)
-      } else {
-        knowledge.push(...(batch?.items || []).filter(item => item.layer === 'knowledge' && !dismissed.has(item.id)))
+        llmItems.sort((a, b) => Number(a.knowledge?.discipline === seed.discipline) - Number(b.knowledge?.discipline === seed.discipline))
       }
+      knowledge.push(...llmItems)
     }
     return {
       preferences,
-      daily: preferences.enabled && batch ? batch.items.filter(item => item.layer === 'daily' && !dismissed.has(item.id)) : [],
+      daily,
       explore: explore.items.filter(item => !dismissed.has(item.id)),
       knowledge,
       knowledgePool: this.knowledgePoolState(today),
@@ -1054,15 +1056,15 @@ export class DailySuggestionService {
    *  - first-open: any startup/enable counts.
    *  - time: startup only catches up if the scheduled time already passed today.
    */
-  private async runIfDue (reason: 'startup' | 'enable' | 'schedule'): Promise<void> {
+  private async runIfDue (reason: 'startup' | 'schedule' | { daily: boolean; knowledge: boolean }): Promise<void> {
     const preferences = this.options.store.getPreferences()
     if (!preferences.enabled && !knowledgeNeedsModel(preferences)) return
     const today = formatLocalDate(this.now())
     const existing = this.options.store.getBatch(today)
     // A batch generated before a group was switched on lacks that group's items; run again once.
-    const missingGroup = existing && reason === 'enable' && (
-      (preferences.enabled && !existing.items.some(item => item.layer === 'daily'))
-      || (knowledgeNeedsModel(preferences) && !existing.items.some(item => item.layer === 'knowledge'))
+    const missingGroup = existing && typeof reason === 'object' && (
+      (reason.daily && !existing.items.some(item => item.layer === 'daily'))
+      || (reason.knowledge && !existing.items.some(item => item.layer === 'knowledge'))
     )
     if (existing && !missingGroup) return
     if (preferences.trigger.kind === 'time' && reason === 'startup') {

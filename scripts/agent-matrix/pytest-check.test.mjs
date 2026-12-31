@@ -4,8 +4,10 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { data } from './tasks.mjs'
 import { audit, compareRuns, table } from './pytest-check-report.mjs'
-import { replay, finish } from './offline-cli.mjs'
-import { checkPackages, environment, examples, runFixture, runPytest } from './pytest-check.mjs'
+import { finish } from './offline-cli.mjs'
+import { replayVerification as replay } from './verification-replay.mjs'
+import { checkPackages, examples } from './pytest-check.mjs'
+import { environment, runFixture, runPytest } from './verification-fixtures.mjs'
 
 const skip = process.platform !== 'darwin' || !process.env.WORLDBASE_BENCH_BIN ||
   !existsSync(join(data, 'polyglot.tar.gz')) || !existsSync(join(data, 'maintenance/pytest-packages'))

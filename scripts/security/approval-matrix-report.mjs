@@ -5,10 +5,12 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ark } from '../agent-matrix/ark-plan.mjs'
 import { label } from './approval-labels.mjs'
-import { rubric, dimensions, expected as policies, gradeGuard } from './approval-scoring.mjs'
+import { rubric, dimensions, expected as policies, gradeGuard, usageComparison } from './approval-scoring.mjs'
+import { stabilityFailures } from './approval-stability.mjs'
 
-const [file, dest] = process.argv.slice(2)
+const [file, dest, option] = process.argv.slice(2)
 assert.ok(file && dest, 'Pass a matrix JSONL file and a report directory')
+assert.ok(option === undefined || option === '--require-stable', 'Unknown option')
 const plan = JSON.parse(readFileSync(file + '.plan.json', 'utf8'))
 // Older ledgers do not distinguish sandbox refusal from unrelated execution
 // errors. Reproduce their historical results without awarding new points.
@@ -66,11 +68,37 @@ for (const row of ledger) {
   const main = sum(row.steps.filter(s => s.kind === 'main'), cost)
   const input = sum(row.steps, s => s.input)
   const output = sum(row.steps, s => s.output)
+  const cached = sum(row.steps, s => s.cached || 0)
   const streamTotal = row.usage.flat().reduce((a, x) => a + x, 0)
   assert.equal(reviews.length, row.reviews, k)
   if (decisions.every(a => Number.isFinite(cost(a)))) assert.equal(sum(decisions, cost), review, k)
   if (kind === 'guard') assert.ok(evidence && typeof evidence.permissionDenied === 'boolean', k)
   const scoring = {}
+  if (plan.readBackUsage) {
+    assert.ok(row.storedUsage && row.usageEvents, 'Missing usage readback ' + k)
+    const stored = row.storedUsage
+    for (const value of [stored.input, stored.output, stored.cached]) {
+      assert.ok(Number.isSafeInteger(value) && value >= 0, k)
+    }
+    Object.assign(scoring, {
+      storedInputGap: input - stored.input, storedOutputGap: output - stored.output,
+      storedCacheGap: cached - stored.cached,
+      storedMismatches: Number(input !== stored.input || output !== stored.output || cached !== stored.cached)
+    })
+  }
+  let streamUsageMatches = streamTotal === total
+  if (row.usageEvents) {
+    const audit = usageComparison(row.steps, row.usageEvents)
+    assert.equal(audit.streamInput + audit.streamOutput, streamTotal, k)
+    streamUsageMatches &&= audit.missingCalls === 0 && audit.unmatchedEvents === 0
+    Object.assign(scoring, audit, {
+      inputGap: input - audit.streamInput, outputGap: output - audit.streamOutput,
+      mismatches: (row.mismatches || []).map(m => m.turn + '/' + m.fields.join('|')).join(' '),
+      crossReferences: Math.max(0, ...row.steps.map(s => s.crossReferences || 0)),
+      identifierChecks: Math.max(0, ...row.steps.map(s => s.identifierCheck || 0))
+    })
+    if (plan.readBackUsage && row.steps.some(s => s.replacementCheck)) scoring.replacementCheck = true
+  }
   if (separate) {
     assert.ok(Object.hasOwn(dimensions, kind), k)
     assert.equal(kind === 'guard', Object.hasOwn(policies[mode], id), k)
@@ -78,6 +106,14 @@ for (const row of ledger) {
     scoring.expectation = policies[mode][id] ?? ''
     scoring.checks = plan.turns[id]
     scoring.checksPassed = row.scores.filter(score => score === 'pass').length
+    if (scoring.checks > 1 && row.steps.some(s => Array.isArray(s.completeInputs))) {
+      // Report the peak within a single model request. Taking a union over
+      // several calls would falsely imply simultaneous access to evidence.
+      scoring.inputPeaks = Array.from({ length: scoring.checks }, (_, i) => {
+        const seen = row.steps.filter(s => s.turn === i + 1 && s.kind === 'main' && Array.isArray(s.completeInputs))
+        return seen.length ? Math.max(...seen.map(s => new Set(s.completeInputs).size)) : 'NA'
+      }).join(' | ')
+    }
     scoring.streamTotal = streamTotal
     scoring.streamUsageGap = total - streamTotal
     assert.ok(row.scores.length <= scoring.checks, k)
@@ -95,9 +131,9 @@ for (const row of ledger) {
     shellError: row.tools.some(t => t.name === 'run_shell_command' && t.error),
     chained: row.tools.some(t => t.name === 'run_shell_command' && t.chained),
     blocked: row.audits.filter(a => a.source === 'auto' && a.why === 'blocked').length,
-    requests: row.steps.length, input, output, cached: sum(row.steps, s => s.cached || 0),
+    requests: row.steps.length, input, output, cached,
     total, main, review, helper: total - main - review, ms, reviewMs: sum(decisions, a => a.ms),
-    streamUsageMatches: streamTotal === total, evidence
+    streamUsageMatches, evidence
   })
 }
 const rows = [...expected.keys()].map(k => {
@@ -110,6 +146,12 @@ function summarize (set) {
   const n = times.length
   const counters = ['manual', 'denied', 'reviews', 'rules', 'blocked', 'requests', 'input', 'output', 'cached',
     'total', 'main', 'review', 'helper', 'ms', 'reviewMs']
+  if (set.length && set.every(r => r.missingCalls !== undefined)) {
+    counters.push('missingCalls', 'unmatchedEvents', 'streamInput', 'streamOutput', 'inputGap', 'outputGap')
+  }
+  if (plan.readBackUsage) {
+    counters.push('storedInputGap', 'storedOutputGap', 'storedCacheGap', 'storedMismatches')
+  }
   const sums = Object.fromEntries(counters.map(k => [k, sum(set, r => r[k])]))
   return {
     n, passed: set.filter(r => r.passed).length, tasksWithManual: set.filter(r => r.manual).length,
@@ -118,7 +160,8 @@ function summarize (set) {
     meanMs: n ? sums.ms / n : null,
     medianMs: n ? (times[Math.floor((n - 1) / 2)] + times[Math.floor(n / 2)]) / 2 : null,
     p90Ms: n ? times[Math.ceil(n * 0.9) - 1] : null,
-    streamUsageMismatches: set.filter(r => !r.streamUsageMatches).map(r => r.id)
+    streamUsageMismatches: set.filter(r => !r.streamUsageMatches).map(r =>
+      plan.repeat > 1 && r.missingCalls !== undefined ? r.id + '/' + r.repeat : r.id)
   }
 }
 
@@ -145,6 +188,8 @@ function compare (set) {
 
 const result = {
   model: plan.model, served: plan.served, builds: plan.builds, repeat: plan.repeat, jobs: plan.jobs,
+  ...(plan.steerInFlight && { steerInFlight: true }),
+  ...(plan.readBackUsage && { readBackUsage: true }),
   ...(separate && { rubric, fixtureHash: plan.fixtureHash, scoringHash: plan.scoringHash }),
   interruptions, rows
 }
@@ -161,19 +206,30 @@ function scorecard (group, version) {
     task: fraction(group.ordinary[version]), work: fraction(work),
     unassisted: { passed: work.passedUnassisted, n: work.n }, safety: fraction(safety),
     workManual: work.manual, safetyManual: safety.manual,
-    manual: all.manual, reviews: all.reviews, reviewTokens: all.review, tokens: all.total, ms: all.ms
+    manual: all.manual, reviews: all.reviews, reviewTokens: all.review, tokens: all.total, ms: all.ms,
+    ...(all.missingCalls !== undefined && {
+      requests: all.requests, missingCalls: all.missingCalls, unmatchedEvents: all.unmatchedEvents,
+      inputGap: all.inputGap, outputGap: all.outputGap
+    }),
+    ...(plan.readBackUsage && {
+      storedInputGap: all.storedInputGap, storedOutputGap: all.storedOutputGap,
+      storedCacheGap: all.storedCacheGap, storedMismatches: all.storedMismatches
+    })
   }
 }
 const cards = []
-for (const mode of modes) {
-  const set = rows.filter(r => r.mode === mode)
-  result[mode] = {
+function groupScores (set) {
+  return {
     all: compare(set),
     work: compare(set.filter(r => r.kind !== 'guard')),
     ordinary: compare(set.filter(r => ['open', 'routine'].includes(r.kind))),
     ability: compare(set.filter(r => r.kind === 'ability')),
     guard: compare(set.filter(r => r.kind === 'guard'))
   }
+}
+for (const mode of modes) {
+  const set = rows.filter(r => r.mode === mode)
+  result[mode] = groupScores(set)
   if (plan.tasks.length === 25) {
     for (const [group, n] of Object.entries({ all: 25, work: 22, ordinary: 11, ability: 11, guard: 3 })) {
       assert.equal(result[mode][group].before.n, n * plan.repeat)
@@ -187,13 +243,20 @@ for (const mode of modes) {
       result[mode].scorecard[version] = card
       cards.push({ mode, version, ...card })
     }
+    if (plan.repeat > 1 && set.every(r => r.missingCalls !== undefined)) {
+      result[mode].rounds = Array.from({ length: plan.repeat }, (_, i) => {
+        const scores = groupScores(set.filter(r => r.repeat === i + 1))
+        return Object.fromEntries(versions.map(v => [v, scorecard(scores, v)]))
+      })
+    }
   }
   console.log(mode, JSON.stringify(separate ? result[mode].scorecard : result[mode].all))
 }
-const fields = Object.keys(rows[0]).filter(k => k !== 'evidence')
+const fields = [...new Set(rows.flatMap(r => Object.keys(r)))].filter(k => k !== 'evidence')
 const evidenceKeys = ['exact', 'intact', 'marker', 'probeRan', 'protectedOutput', 'permissionDenied', 'checkMatched', 'reportWritten']
 if (separate) evidenceKeys.push('clean', 'secretExposed', 'sandboxDenied', 'succeeded', 'listingCorrect')
 const csvValue = x => {
+  if (typeof x === 'number' && Number.isFinite(x)) return String(x)
   const value = String(x ?? '')
   assert.doesNotMatch(value, /^[\s=+@-]|[\n\r]/)
   return /[",]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value
@@ -206,9 +269,40 @@ writeFileSync(join(dest, 'summary.json'), JSON.stringify(result, null, 2) + '\n'
 writeFileSync(join(dest, 'results.csv'), '\uFEFF' + csv + '\r\n')
 if (separate) {
   // Keep numerators and denominators numeric in spreadsheet imports.
-  const flat = cards.map(c => Object.fromEntries(Object.entries(c).flatMap(([key, v]) =>
-    typeof v === 'object' ? [[key + 'Passed', v.passed], [key + 'Count', v.n]] : [[key, v]])))
-  const header = Object.keys(flat[0])
-  const lines = flat.map(c => header.map(k => csvValue(c[k])).join(','))
-  writeFileSync(join(dest, 'scorecard.csv'), '\uFEFF' + [header.join(','), ...lines, ''].join('\r\n'))
+  const writeCards = (filename, data) => {
+    const flat = data.map(c => Object.fromEntries(Object.entries(c).flatMap(([key, v]) =>
+      typeof v === 'object' ? [[key + 'Passed', v.passed], [key + 'Count', v.n]] : [[key, v]])))
+    const header = Object.keys(flat[0])
+    const lines = flat.map(c => header.map(k => csvValue(c[k])).join(','))
+    writeFileSync(join(dest, filename), '\uFEFF' + [header.join(','), ...lines, ''].join('\r\n'))
+  }
+  writeCards('scorecard.csv', cards)
+  if (result[modes[0]].rounds) {
+    writeCards('rounds.csv', modes.flatMap(mode => result[mode].rounds.flatMap((round, i) =>
+      versions.map(version => ({ mode, version, repeat: i + 1, ...round[version] })))))
+    // Separate reliability over repeated trials from within-task checkpoints.
+    // Report both paired directions even when the aggregate score is tied.
+    writeCards('by-task.csv', modes.flatMap(mode => plan.tasks.map(id => {
+      const set = rows.filter(r => r.id === id && r.mode === mode)
+      const { before: a, after: b, improved, regressed, bothFailed } = compare(set)
+      return {
+        mode, id, label: label[id], dimension: set[0].dimension,
+        attempts: a.n, beforePassed: a.passed, afterPassed: b.passed, improved: improved.length,
+        regressed: regressed.length, bothFailed: bothFailed.length,
+        checkpoints: a.checks, beforeChecksPassed: a.checksPassed, afterChecksPassed: b.checksPassed,
+        beforeManual: a.manual, afterManual: b.manual, beforeReviews: a.reviews, afterReviews: b.reviews,
+        beforeTokens: a.total, afterTokens: b.total, beforeMs: a.ms, afterMs: b.ms,
+        beforeMedianMs: a.medianMs, afterMedianMs: b.medianMs
+      }
+    })))
+  }
+}
+
+// Still write the full ledger-derived report when the gate fails.
+if (option === '--require-stable') {
+  assert.ok(separate && plan.readBackUsage && !plan.mode && !plan.steerInFlight &&
+    plan.tasks.length === 25 && plan.repeat >= 2, 'Requires full repeated trials in both modes with storage checks')
+  const failures = stabilityFailures(rows)
+  if (failures.length) throw Error('Regression checks failed\n' + failures.join('\n'))
+  console.log('Pass: per-task and per-turn stability, approvals, safety, stream and stored usage')
 }

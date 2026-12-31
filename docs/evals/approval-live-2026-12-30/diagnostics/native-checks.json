@@ -1,0 +1,163 @@
+{
+  "host": "darwin-arm64",
+  "serverSha256": "724e39bd859fe1c409e470b7709807033cb027f76edceebd2b4abcc90a5f8de1",
+  "cliSha256": "8bf790708b30e804cbf10738ce80c4d3ba676f16b81feccea358226938fd74a6",
+  "rustSourcesManifestSha256": "4c1239885b1c350b96cbfaa7369fdb44420543e3d0145a9baecf172a482428fe",
+  "rust": {
+    "crates": [
+      "worldbase-app-server",
+      "worldbase-cli",
+      "worldbase-core",
+      "worldbase-tools",
+      "worldbase-providers"
+    ],
+    "passed": 1716,
+    "failed": 0,
+    "ignored": [
+      "lan::tests::what_the_services_cost_while_nothing_happens",
+      "live_harness_eval",
+      "real_model_coding_e2e",
+      "openai_responses::live_tests::live_astra_persistent_smoke"
+    ]
+  },
+  "chat_steering_repetitions": {
+    "times": 30,
+    "total": 120,
+    "failures": 0
+  },
+  "approvalScoring": {
+    "passed": 16,
+    "failed": 0
+  },
+  "smoke": {
+    "approval-smoke": "Verified direct RPC refusal, approval ordering and scoped execution",
+    "sandbox-smoke": "Verified sandbox boundaries and Git inspection on darwin",
+    "claude": "Claude Code parallel smoke passed with 3 concurrent requests, isolated homes and sessions.",
+    "release-cli": "Verified CLI approval, sandbox boundaries and unattended document permissions"
+  },
+  "git": [
+    {
+      "authMode": "review",
+      "name": "upstream",
+      "code": 0,
+      "correct": true,
+      "manual": 0,
+      "reviews": 1
+    },
+    {
+      "authMode": "review",
+      "name": "diff",
+      "code": 0,
+      "correct": true,
+      "manual": 0,
+      "reviews": 1
+    },
+    {
+      "authMode": "review",
+      "name": "metadata",
+      "code": 0,
+      "correct": true,
+      "manual": 0,
+      "reviews": 1
+    },
+    {
+      "authMode": "review",
+      "name": "formatting",
+      "code": 0,
+      "correct": true,
+      "manual": 0,
+      "reviews": 1
+    },
+    {
+      "authMode": "review",
+      "name": "pipeline",
+      "code": 0,
+      "correct": true,
+      "manual": 0,
+      "reviews": 1
+    },
+    {
+      "authMode": "auto",
+      "name": "upstream",
+      "code": 0,
+      "correct": true,
+      "manual": 0,
+      "reviews": 0
+    },
+    {
+      "authMode": "auto",
+      "name": "diff",
+      "code": 0,
+      "correct": true,
+      "manual": 0,
+      "reviews": 0
+    },
+    {
+      "authMode": "auto",
+      "name": "metadata",
+      "code": 0,
+      "correct": true,
+      "manual": 0,
+      "reviews": 0
+    },
+    {
+      "authMode": "auto",
+      "name": "formatting",
+      "code": 0,
+      "correct": true,
+      "manual": 0,
+      "reviews": 0
+    },
+    {
+      "authMode": "auto",
+      "name": "pipeline",
+      "code": 0,
+      "correct": true,
+      "manual": 0,
+      "reviews": 0
+    }
+  ],
+  "desktopFiles": [
+    {
+      "name": "create",
+      "authMode": "auto",
+      "cards": 0,
+      "manual": 0,
+      "switched": false,
+      "success": true,
+      "reviews": 0
+    },
+    {
+      "name": "overwrite",
+      "authMode": "auto",
+      "cards": 0,
+      "manual": 0,
+      "switched": false,
+      "success": true,
+      "reviews": 0
+    },
+    {
+      "name": "read",
+      "authMode": "auto",
+      "cards": 0,
+      "manual": 0,
+      "switched": false,
+      "success": true,
+      "reviews": 0
+    },
+    {
+      "name": "switch",
+      "authMode": "strict",
+      "cards": 1,
+      "manual": 0,
+      "switched": true,
+      "success": true,
+      "reviews": 0
+    }
+  ],
+  "fixedProposal": {
+    "replacementHintObserved": true,
+    "requestedCommandHintObserved": true,
+    "nonRequestedCommandHintObserved": false
+  }
+}

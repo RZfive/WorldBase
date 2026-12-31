@@ -1,0 +1,51 @@
+{
+  "baseline": "faf3261297591f3dd9f6ccba1f74b958b39909d8",
+  "before": {
+    "sha256": "3b403c1e33752e431866dd625a06d0cadbb33a8317764b5d672fe3b17059e5d9",
+    "legacy": {
+      "tests": 153,
+      "pass": 137,
+      "fail": 16,
+      "skipped": 0
+    },
+    "nativeCheck": {
+      "tests": 16,
+      "pass": 16,
+      "fail": 0,
+      "skipped": 0
+    }
+  },
+  "after": {
+    "sha256": "8bf790708b30e804cbf10738ce80c4d3ba676f16b81feccea358226938fd74a6",
+    "legacy": {
+      "tests": 153,
+      "pass": 137,
+      "fail": 16,
+      "skipped": 0
+    },
+    "nativeCheck": {
+      "tests": 16,
+      "pass": 16,
+      "fail": 0,
+      "skipped": 0
+    }
+  },
+  "sameFailuresInLegacyAndPassesInSeparateNativeCheck": [
+    "a native node:test load failure identifies the module or import before checking the repair",
+    "native Node verification retains a late assertion and recognizes a verified fix despite long logs",
+    "skips, TODOs and over-limit Node reports cannot finish a verification-required task",
+    "the actual CLI reproduces all six Node checks, including the locations in failing starters",
+    "pytest cannot turn a skipped suite into a pass when the log exceeds the private buffer",
+    "pytest preserves an early pass when later quiet output consists entirely of skips",
+    "pytest rejects filtered collection and an actual expected failure and locates short tracebacks",
+    "a skipped or explicitly failing pytest run with exit 0 cannot satisfy a required verification",
+    "after a failed pytest assertion a real edit and passing recheck can finish",
+    "all six pytest observations repeat on a pinned public project",
+    "require verification uses a real local test after the repair and reports the final file",
+    "standalone Python unittest runs again after a repair and refuses an all-skipped suite",
+    "unittest can report a late failure and a real fix after noisy stderr",
+    "unittest validates the final result after the 1 MiB private log cap",
+    "unittest with only expected failures or skipped cases cannot finish",
+    "Forth reproduces all 54 original locations and the passing reference with unittest"
+  ]
+}

@@ -64,19 +64,6 @@ export async function dismissDailySuggestion (suggestion: WorkSuggestion): Promi
 
 export const knowledgeShuffling = ref(false)
 
-/** Swap today's random knowledge seed. Unlimited; errors leave the snapshot as is. */
-export async function shuffleKnowledgeSuggestion (): Promise<void> {
-  if (!window.electronAPI?.shuffleKnowledgeSuggestion || knowledgeShuffling.value) return
-  knowledgeShuffling.value = true
-  try {
-    dailySuggestionSnapshot.value = await window.electronAPI.shuffleKnowledgeSuggestion()
-  } catch {
-    await loadDailySuggestions(true)
-  } finally {
-    knowledgeShuffling.value = false
-  }
-}
-
 /** Pool card ids include the date, so compare the seed across day boundaries. */
 function knowledgeCardKey (item: WorkSuggestion): string {
   return item.knowledge?.seedId ?? item.id

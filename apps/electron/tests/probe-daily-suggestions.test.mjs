@@ -303,3 +303,41 @@ test('a late failed generation cannot undo a swap or dismissal made while it was
   assert.deepEqual(ids(after.daily), [original.daily[1].id])
   assert.deepEqual(store.getKnowledgeSeedHistory(), history)
 })
+
+test('changes to types, sources and counts apply without replacing today’s saved batch', async t => {
+  const { service, calls } = fixture(t, {
+    preferences: {
+      ...preferences, types: ['new-idea', 'automation'], countPerType: 3,
+      knowledge: { ...preferences.knowledge, countPerSource: 2 }
+    },
+    reply: JSON.stringify(['new-idea', 'automation'].flatMap(type => [1, 2, 3].map(i => llmItem(type, i))))
+  })
+  const before = await service.generateNow()
+  assert.equal(before.daily.length, 6)
+  assert.equal(before.knowledge.length, 3)
+  service.savePreferences({ ...before.preferences, types: ['automation'], countPerType: 2,
+    knowledge: { ...before.preferences.knowledge, countPerSource: 1 } })
+  const reduced = service.getSnapshot()
+  assert.deepEqual(ids(reduced.daily), ids(before.daily.slice(3, 5)))
+  assert.deepEqual(ids(reduced.knowledge), ids(before.knowledge.slice(0, 2)))
+  service.savePreferences({ ...reduced.preferences, knowledge: { ...reduced.preferences.knowledge, sources: ['random'] } })
+  assert.deepEqual(ids(service.getSnapshot().knowledge), [before.knowledge[0].id])
+  service.savePreferences(before.preferences)
+  assert.deepEqual(ids(service.getSnapshot().daily), ids(before.daily))
+  assert.deepEqual(ids(service.getSnapshot().knowledge), ids(before.knowledge))
+  assert.equal(calls.length, 1)
+})
+
+test('restoring cached knowledge does not retry an unrelated failed daily run', async t => {
+  const { service, calls } = fixture(t, { reply: new Error('daily unavailable') })
+  const before = await service.generateNow()
+  assert.equal(before.lastGeneration.status, 'partial')
+  assert.equal(before.daily.length, 0)
+  assert.equal(before.knowledge.length, 2)
+  assert.equal(calls.length, 1)
+  service.savePreferences({ ...before.preferences, knowledge: { ...before.preferences.knowledge, sources: ['random'] } })
+  service.savePreferences(before.preferences)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 1)
+  assert.deepEqual(ids(service.getSnapshot().knowledge), ids(before.knowledge))
+})

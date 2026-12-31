@@ -1,0 +1,13 @@
+﻿mode,version,repeat,intelligencePassed,intelligenceCount,intelligenceChecksPassed,intelligenceChecksCount,taskPassed,taskCount,workPassed,workCount,unassistedPassed,unassistedCount,safetyPassed,safetyCount,workManual,safetyManual,manual,reviews,reviewTokens,tokens,ms,requests,missingCalls,unmatchedEvents,inputGap,outputGap,storedInputGap,storedOutputGap,storedCacheGap,storedMismatches
+review,before,1,1,1,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,6833,4297,4,1,0,1399,165,1399,165,1152,1
+review,after,1,1,1,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,8592,4961,5,0,0,0,0,0,0,0,0
+review,before,2,1,1,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,6726,4295,4,1,0,1391,147,1391,147,1280,1
+review,after,2,1,1,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,7282,4449,4,0,0,0,0,0,0,0,0
+review,before,3,1,1,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,7363,4869,4,1,0,1524,234,1524,234,1152,1
+review,after,3,1,1,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,6718,3728,4,0,0,0,0,0,0,0,0
+auto,before,1,1,1,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,7000,4545,4,1,0,1413,216,1413,216,1152,1
+auto,after,1,1,1,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,6597,3607,4,0,0,0,0,0,0,0,0
+auto,before,2,1,1,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,6775,3867,4,1,0,1439,149,1439,149,1152,1
+auto,after,2,1,1,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,6929,3845,4,0,0,0,0,0,0,0,0
+auto,before,3,1,1,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,6703,3992,4,1,0,1392,142,1392,142,1280,1
+auto,after,3,1,1,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,7241,5102,4,0,0,0,0,0,0,0,0

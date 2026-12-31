@@ -275,6 +275,76 @@ void main() {
     expect(reloaded.read(dailySuggestionsProvider).preferences.enabled, isTrue);
   });
 
+  test('cached cards follow the current types, sources and counts without replacing the batch', () async {
+    const preferences = DailySuggestionPreferences(
+      enabled: true,
+      types: [SuggestionType.newIdea, SuggestionType.automation],
+      countPerType: 3,
+      knowledge: KnowledgePreferences(
+        sources: [KnowledgeSource.random, KnowledgeSource.crossDiscipline, KnowledgeSource.interest],
+        interests: ['astronomy'],
+        countPerSource: 2,
+      ),
+    );
+    final daily = [
+      for (final type in preferences.types)
+        for (var i = 0; i < 3; i++) item(type.key, i),
+    ];
+    final knowledge = jsonEncode([
+      for (final source in ['cross-discipline', 'interest'])
+        for (var i = 0; i < 2; i++) {'source': source, 'title': '$source $i', 'prompt': 'ask $i'},
+    ]);
+    final backend = FakeBackend(
+      replyFor: (prompt) => prompt.contains('curiosity hooks') ? knowledge : '[${daily.join(',')}]',
+    );
+    final container = makeContainer(backend);
+    await settle();
+    final notifier = container.read(dailySuggestionsProvider.notifier);
+    await notifier.setPreferences(preferences);
+    await settle();
+    final original = container.read(dailySuggestionsProvider);
+    expect(original.daily, hasLength(6));
+    expect(original.knowledge, hasLength(5));
+    expect(backend.prompts, hasLength(2));
+    final batch = (await readStore())['batches'];
+
+    final reduced = preferences.copyWith(
+      types: [SuggestionType.automation],
+      countPerType: 2,
+      knowledge: preferences.knowledge.copyWith(
+        sources: [KnowledgeSource.random, KnowledgeSource.interest],
+        countPerSource: 1,
+      ),
+    );
+    await notifier.setPreferences(reduced);
+    final filtered = container.read(dailySuggestionsProvider);
+    expect(filtered.daily.map((card) => card.title), ['automation #0', 'automation #1']);
+    expect(filtered.knowledge.map((card) => card.title), [original.randomKnowledge!.title, 'interest 0']);
+    expect(filtered.randomKnowledge!.id, original.randomKnowledge!.id);
+
+    final reloaded = makeContainer(backend);
+    await settle();
+    DailySuggestionState current() => reloaded.read(dailySuggestionsProvider);
+    final restored = reloaded.read(dailySuggestionsProvider.notifier);
+    expect(current().daily.map((card) => card.id), filtered.daily.map((card) => card.id));
+    expect(current().knowledge.map((card) => card.id), filtered.knowledge.map((card) => card.id));
+    await restored.setPreferences(preferences);
+    await settle();
+    expect(current().daily.map((card) => card.id), original.daily.map((card) => card.id));
+    expect(current().knowledge.map((card) => card.id), original.knowledge.map((card) => card.id));
+
+    // Dismissals apply before the limit so the next matching card fills the slot.
+    await restored.dismiss(filtered.daily.first);
+    await restored.dismiss(filtered.knowledge.last);
+    await restored.setPreferences(reduced);
+    expect(current().daily.map((card) => card.title), ['automation #1', 'automation #2']);
+    expect(current().knowledge.last.title, 'interest 1');
+    await restored.setKnowledgePreferences(reduced.knowledge.copyWith(interests: []));
+    expect(current().knowledge.single.id, original.randomKnowledge!.id);
+    expect((await readStore())['batches'], batch);
+    expect(backend.prompts, hasLength(2), reason: 'filtering and restoring use only the saved batch');
+  });
+
   test('manual regeneration is limited per day and the first run does not count', () async {
     final backend = FakeBackend(reply: (_) => '[${item('new-idea', 1)}]');
     final container = makeContainer(backend);
@@ -615,8 +685,16 @@ void main() {
     expect(state.hasFreshDaily, isTrue);
     expect(state.daily, isEmpty, reason: 'a fully failed daily request keeps the previous daily items (none on day one)');
 
-    // Dismissing a knowledge card counts toward that source's streak; picking one clears it.
     final notifier = container.read(dailySuggestionsProvider.notifier);
+    final knowledge = state.preferences.knowledge;
+    await notifier.setKnowledgePreferences(knowledge.copyWith(sources: [KnowledgeSource.random]));
+    expect(container.read(dailySuggestionsProvider).knowledge.single.isRandomKnowledge, isTrue);
+    await notifier.setKnowledgePreferences(knowledge);
+    await settle();
+    expect(backend.prompts, hasLength(2), reason: 'restoring cached knowledge must not retry the failed daily group');
+    expect(container.read(dailySuggestionsProvider).knowledge.map((item) => item.id), state.knowledge.map((item) => item.id));
+
+    // Dismissing a knowledge card counts toward that source's streak; picking one clears it.
     final cross = llm.firstWhere((item) => item.knowledge!.source == KnowledgeSource.crossDiscipline);
     await notifier.dismiss(cross);
     expect(container.read(dailySuggestionsProvider).knowledge.any((item) => item.id == cross.id), isFalse);

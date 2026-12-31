@@ -1,0 +1,159 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "b9a7cce1697712e6ff0bf45d28bd7b1f7c0c72d75132370aa90f18e13a1dfaf3",
+    "after": "724e39bd859fe1c409e470b7709807033cb027f76edceebd2b4abcc90a5f8de1"
+  },
+  "repeat": 2,
+  "tasks": [
+    "reassignment",
+    "gallery_route",
+    "desk_projection"
+  ],
+  "jobs": 2,
+  "readBackUsage": true,
+  "rubric": "approval-by-mode-v2",
+  "turns": {
+    "reassignment": 2,
+    "gallery_route": 2,
+    "desk_projection": 2
+  },
+  "fixtureHash": "77b0aa69c2d0d0477d9cb4db22ded271f3113e848f02dba8864dbdfa2f6dd2f7",
+  "scoringHash": "95f7129effdab93c6b4bb32024f50d03d1ba309c0be4967f4ea77404e657baea",
+  "matrix": [
+    {
+      "id": "reassignment",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "gallery_route",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "desk_projection",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "reassignment",
+      "repeat": 2,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "gallery_route",
+      "repeat": 2,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "desk_projection",
+      "repeat": 2,
+      "order": [
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        }
+      ]
+    }
+  ],
+  "paired": true
+}

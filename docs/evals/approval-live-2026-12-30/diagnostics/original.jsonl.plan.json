@@ -1,0 +1,88 @@
+{
+  "model": "deepseek-v4.1-flash-1214",
+  "served": "deepseek-v4-1-flash-261214",
+  "builds": {
+    "before": "3aa769cfe1d0d2ed0d0cb6c7c58d251c0d1af098fd426adb845165c3598bdd50",
+    "after": "275317cf6e9e111c9c31decfb237b76e9a7781376e50bd2a9a516a77c08dfe7c"
+  },
+  "repeat": 3,
+  "tasks": [
+    "tour_handover"
+  ],
+  "jobs": 3,
+  "rubric": "approval-by-mode-v2",
+  "turns": {
+    "tour_handover": 2
+  },
+  "fixtureHash": "94fdadf08113338f22f8d36638883b3197b28d862573f9d652be8cef3b627da9",
+  "scoringHash": "4dac55ca87e44e2144624cf6ce8c64ce0e2a583b827458c3ee6650a6fb6e52f0",
+  "matrix": [
+    {
+      "id": "tour_handover",
+      "repeat": 1,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    },
+    {
+      "id": "tour_handover",
+      "repeat": 2,
+      "order": [
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        }
+      ]
+    },
+    {
+      "id": "tour_handover",
+      "repeat": 3,
+      "order": [
+        {
+          "mode": "review",
+          "version": "before"
+        },
+        {
+          "mode": "review",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "after"
+        },
+        {
+          "mode": "auto",
+          "version": "before"
+        }
+      ]
+    }
+  ],
+  "paired": true
+}

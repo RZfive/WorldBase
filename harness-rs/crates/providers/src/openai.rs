@@ -1796,6 +1796,10 @@ mod tests {
 
 #[async_trait::async_trait]
 impl Provider for OpenAIProvider {
+    fn can_drain_usage(&self) -> bool {
+        !is_image_output_model(&self.model, self.image_generation)
+    }
+
     fn name(&self) -> &str {
         "openai"
     }

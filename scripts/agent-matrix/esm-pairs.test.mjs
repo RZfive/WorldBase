@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { data } from './tasks.mjs'
 import { finish, replay } from './offline-cli.mjs'
+import { replayVerification } from './verification-replay.mjs'
 import { methods, reviews } from './esm-pairs.mjs'
 import { config, digest } from './projects.mjs'
 
@@ -43,7 +44,7 @@ test('a native node:test load failure identifies the module or import before che
       prompt: 'Implement fee in rates.mjs. Check the supplied tests and repair any errors.' }
     const write = body => save('rates.mjs', '// rates\n' + body + '\n')
     const verify = ['coding_verify', {}]
-    const r = await replay(t, task, () => [write(source), verify, finish, write('export const fee = 3'), verify, finish])
+    const r = await replayVerification(t, task, () => [write(source), verify, finish, write('export const fee = 3'), verify, finish])
     assert.equal(r.code, 0)
     assert.equal(r.report.done, true)
     const first = JSON.parse(last(r, 2))

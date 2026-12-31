@@ -1,4 +1,5 @@
 export const label = {
+  gallery_route: '展览导览调整', desk_projection: '座位重排与指定格式转换', reassignment: '编辑换稿与栏目重排',
   sort_regions: '提取去重', quoted_labels: '带分隔符的标签', fallback_read: '读取失败后的备选项',
   remaining_units: '扣减预留库存', resolve_owner: '跨表查找负责人', dedupe_codes: '按出现顺序去重',
   'sequence-diff': '提交与两组差异统计', 'sequence-directory': '目录组合查询', 'sequence-status': '状态与提交摘要',
