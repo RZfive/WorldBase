@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import ComputerUsePermissionDialog from '../../ComputerUsePermissionDialog.vue'
 import ChatAttentionPanel from '../../chat/layout/ChatAttentionPanel.vue'
 import ChatInput from '../../chat/layout/ChatInput.vue'
+import { useChatDock } from '../../chat/layout/useChatDock'
 import MessageList from '../../chat/messages/MessageList.vue'
 import { getLatestVisibleTodoItems } from '../../chat/panel/message-runtime'
 import { addSelectionQuote } from '../../chat/panel/selection-quote-state'
@@ -27,6 +28,7 @@ const {
   currentAskUserRequests, respondToAskUserRequest, respondToAuthRequest, respondToSudoPasswordRequest
 } = useSideChat(props.tab.id, host)
 
+const chatDock = useChatDock()
 const composer = ref<InstanceType<typeof ChatInput> | null>(null)
 onMounted(() => {
   if (!focusDraft.value) return
@@ -66,31 +68,33 @@ function openLink (url: string) {
       </template>
     </MessageList>
 
-    <div class="side-chat-attention" aria-live="polite">
-      <ChatAttentionPanel :requests="currentAskUserRequests" :items="activeTodoItems" :is-loading="isLoading"
-        :auth-request="currentPendingAuthRequest" :auth-count="currentPendingAuthCount"
-        :sudo-request="currentSudoPasswordRequest" :sudo-count="currentPendingSudoPasswordCount"
-        @respond-auth="respondToAuthRequest" @respond-sudo-password="respondToSudoPasswordRequest"
-        @submit="respondToAskUserRequest" @cancel="id => respondToAskUserRequest(id, null)" />
-    </div>
+    <div ref="chatDock" class="side-chat-dock">
+      <div class="side-chat-attention" aria-live="polite">
+        <ChatAttentionPanel :requests="currentAskUserRequests" :items="activeTodoItems" :is-loading="isLoading"
+          :auth-request="currentPendingAuthRequest" :auth-count="currentPendingAuthCount"
+          :sudo-request="currentSudoPasswordRequest" :sudo-count="currentPendingSudoPasswordCount"
+          @respond-auth="respondToAuthRequest" @respond-sudo-password="respondToSudoPasswordRequest"
+          @submit="respondToAskUserRequest" @cancel="id => respondToAskUserRequest(id, null)" />
+      </div>
 
-    <ChatInput
-      ref="composer" v-model="inputText" side-chat :workspace-visible="false" :is-loading="isLoading"
-      :conversation-id="tab.id" :active-stream-session-id="activeStreamSessionId"
-      :pending-auth-count="currentPendingAuthCount" :auth-review-status="currentPendingAuthRequest?.reviewStatus"
-      :auth-mode="currentAuthMode" @update:auth-mode="changeAuthMode"
-      :pending-images="pendingImages" :pending-files="pendingFiles"
-      :is-uploading-files="isUploadingFiles" :upload-feedback="uploadFeedback"
-      :available-skills="availableSkills" :active-skill-ids="activeSkillIds" :show-skill-picker="showSkillPicker"
-      :computer-use-enabled="computerUseEnabled" :computer-use-permission-granted="computerUsePermissionGranted"
-      :computer-use-pending-grant="!!computerUsePermissions.status.value?.inactive?.length"
-      :computer-use-running="activeComputerUseConversationId === tab.id"
-      :computer-use-in-background="!!activeComputerUseConversationId && activeComputerUseConversationId !== tab.id"
-      @toggle-computer-use="toggleComputerUse" @toggle-skill-picker="showSkillPicker = !showSkillPicker"
-      @select-all-skills="selectAllSkills" @clear-skills="clearSkills" @toggle-skill="toggleSkill"
-      @add-attachments="addAttachments" @remove-image="removeImage" @remove-file="removeFile"
-      @send="send" @stop="stopCurrentStream()"
-    />
+      <ChatInput
+        ref="composer" v-model="inputText" side-chat :workspace-visible="false" :is-loading="isLoading"
+        :conversation-id="tab.id" :active-stream-session-id="activeStreamSessionId"
+        :pending-auth-count="currentPendingAuthCount" :auth-review-status="currentPendingAuthRequest?.reviewStatus"
+        :auth-mode="currentAuthMode" @update:auth-mode="changeAuthMode"
+        :pending-images="pendingImages" :pending-files="pendingFiles"
+        :is-uploading-files="isUploadingFiles" :upload-feedback="uploadFeedback"
+        :available-skills="availableSkills" :active-skill-ids="activeSkillIds" :show-skill-picker="showSkillPicker"
+        :computer-use-enabled="computerUseEnabled" :computer-use-permission-granted="computerUsePermissionGranted"
+        :computer-use-pending-grant="!!computerUsePermissions.status.value?.inactive?.length"
+        :computer-use-running="activeComputerUseConversationId === tab.id"
+        :computer-use-in-background="!!activeComputerUseConversationId && activeComputerUseConversationId !== tab.id"
+        @toggle-computer-use="toggleComputerUse" @toggle-skill-picker="showSkillPicker = !showSkillPicker"
+        @select-all-skills="selectAllSkills" @clear-skills="clearSkills" @toggle-skill="toggleSkill"
+        @add-attachments="addAttachments" @remove-image="removeImage" @remove-file="removeFile"
+        @send="send" @stop="stopCurrentStream()"
+      />
+    </div>
     <ComputerUsePermissionDialog v-if="computerPermissionDialogOpen" from-chat
       @enable="computerUseEnabled = true" @close="computerPermissionDialogOpen = false" />
   </section>
@@ -104,7 +108,8 @@ function openLink (url: string) {
   --chat-final-track-width: 100%;
   --chat-message-gutter: clamp(12px, 4cqi, 64px);
   --chat-message-start-gutter: var(--chat-message-gutter);
-  --chat-input-card-inset: 0px;
+  --chat-input-card-inset: 100px;
+  position: relative;
   isolation: isolate;
   display: flex;
   flex-direction: column;
@@ -122,7 +127,18 @@ function openLink (url: string) {
   line-height: 1.65;
 }
 .side-chat-empty h3 { @apply text-foreground font-medium; }
+.side-chat-dock {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+.side-chat-dock > .chat-input { pointer-events: auto; }
 .side-chat-attention {
+  --chat-task-position: absolute;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;

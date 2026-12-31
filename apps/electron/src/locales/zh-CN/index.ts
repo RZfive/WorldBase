@@ -778,6 +778,17 @@ const zhCN = {
     authReviewHint: '模型正在审批，你可以随时手动决定。',
     botApprovalExpiry: '请求发出 {minutes} 分钟后失效。未获批准的操作不会执行。',
     authReviewManual: '需要你确认',
+    authReviewReason: {
+      manual: '审批模型建议由你确认。',
+      timeout: '自动审批超时。',
+      unavailable: '审批模型暂时不可用。',
+      invalid_response: '无法识别模型的审批结果。',
+      incomplete: '模型未能完成审批。',
+      sensitive: '请求可能包含敏感信息，未发送给审批模型。',
+      missing_intent: '未能获取本轮的原始请求。',
+      budget: '本轮预算已用完，未启动自动审批。',
+      required: '此操作必须由你本人确认。'
+    },
     allowed: '已允许',
     denied: '已拒绝',
     waitingAuth: '等待授权',

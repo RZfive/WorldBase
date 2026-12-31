@@ -14,8 +14,10 @@ use worldbase_protocol::types::{
 use worldbase_tools::compat_tools::dependencies;
 
 mod boundary;
+mod files;
 mod local;
 mod mcp_skill;
+mod removal;
 mod scheduled;
 pub(crate) use scheduled::ScheduledApproval;
 pub(crate) mod windows_elevation;
@@ -226,6 +228,9 @@ pub async fn check_with_risk(
 pub(crate) struct ExecutionScope {
     pub scheduled: Option<std::sync::Arc<ScheduledApproval>>,
     pub require_confirmation: bool,
+    /// An ask rule that was already present when a local review began.
+    /// A new rule arriving during approval must still invalidate the grant.
+    pub delegated_ask: bool,
     pub read_only_shell: Option<PathBuf>,
     pub dependencies: Option<dependencies::Grant>,
     pub blocked_in_auto: bool,
@@ -234,6 +239,71 @@ pub(crate) struct ExecutionScope {
     /// Resolved by the real shell adapter, never accepted from tool arguments.
     pub local_cwd: Option<PathBuf>,
     pub native: Option<AuthMode>,
+    /// Host evidence for one file change. Recheck it at dispatch, after the
+    /// permission event and before passing any arguments to the tool.
+    pub reviewed_change: Option<(AuthMode, Value)>,
+}
+
+impl ExecutionScope {
+    pub(crate) fn checked_change(
+        &self,
+        hub: &Hub,
+        stream: &str,
+        services: &worldbase_tools::ToolServices,
+        tool: &str,
+        args: &Value,
+    ) -> anyhow::Result<Value> {
+        let (mode, evidence) = self
+            .reviewed_change
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing file review"))?;
+        let root = approved_root_for_tool(services, tool, args);
+        anyhow::ensure!(
+            local_mode(hub, stream) == Some(*mode)
+                && configured_rule_decision(hub, tool, args).as_deref()
+                    == self.delegated_ask.then_some("ask")
+                && change_proposal(hub, stream, tool, args, root.as_deref(), self).as_ref()
+                    == Some(evidence),
+            "The reviewed file or permissions changed before execution"
+        );
+        let mut input = args.clone();
+        if tool == "run_shell_command" {
+            input["command"] = json!(removal::pinned_command(evidence)
+                .ok_or_else(|| anyhow::anyhow!("invalid removal target"))?);
+        }
+        Ok(input)
+    }
+}
+
+fn change_proposal(
+    hub: &Hub,
+    stream: &str,
+    tool: &str,
+    args: &Value,
+    root: Option<&Path>,
+    scope: &ExecutionScope,
+) -> Option<Value> {
+    if tool == "run_shell_command" {
+        let cwd = scope.local_cwd.as_deref()?;
+        let root = root?;
+        let evidence = removal::proposal(args, root, cwd)?;
+        return (boundary::shell_cwd(hub, stream, args, root)?.as_path() == cwd)
+            .then_some(evidence);
+    }
+    // A custom tool's name is not proof of the builtin's file semantics.
+    if hub
+        .runs
+        .lock()
+        .ok()?
+        .get(stream)?
+        .context
+        .custom_tools
+        .iter()
+        .any(|t| t.name == tool)
+    {
+        return None;
+    }
+    files::proposal(tool, args, root)
 }
 
 pub(crate) fn local_mode(hub: &Hub, stream_id: &str) -> Option<AuthMode> {
@@ -469,6 +539,44 @@ pub(crate) async fn check_for_execution(
                             .is_some_and(|ids| ids.iter().any(|v| v == id))
                 })
             });
+    // An ordinary ask selects a decision maker. In a negotiated local
+    // review session it must reach the reviewer even for a normally free
+    // read. It cannot bypass an explicit denial, a human-only capability,
+    // or a task requiring a one-time grant from its owner.
+    let local_review = mode == Some(AuthMode::Review)
+        && child.is_none()
+        && risk.is_none()
+        && !unbound_project
+        && scope.as_ref().is_some_and(|s| !s.require_confirmation);
+    let delegated_ask = local_review && configured.as_deref() == Some("ask");
+    if let Some(scope) = scope.as_deref_mut() {
+        scope.delegated_ask = delegated_ask;
+    }
+    let review_change = local_review && (configured.is_none() || delegated_ask);
+    // The general shell classifier treats removals as manual or denied.
+    // Only the verified single-target subset can go to a reviewer. It never
+    // gets a native shell, even if the caller asked for host access.
+    if review_change && tool_name == "run_shell_command" {
+        if let Some(evidence) = scope
+            .as_deref()
+            .and_then(|s| change_proposal(hub, stream_id, tool_name, args, workspace_root, s))
+            .filter(|_| {
+                mcp_skill::guard(hub, stream_id, None, tool_name, args, workspace_root, true)
+                    .is_none()
+            })
+        {
+            return ask_host(
+                hub,
+                stream_id,
+                tool_name,
+                args,
+                abort,
+                AskPolicy::LocalChange(evidence),
+                scope,
+            )
+            .await;
+        }
+    }
     if tool_name == "run_shell_command"
         && child.is_none()
         && risk.is_none()
@@ -476,9 +584,7 @@ pub(crate) async fn check_for_execution(
         && matches!(mode, Some(AuthMode::Strict | AuthMode::Review))
     {
         if let Some(grant) = scope.as_deref_mut().filter(|s| s.local_cwd.is_some()) {
-            let forced = unbound_project
-                || configured.as_deref() == Some("ask")
-                || grant.require_confirmation;
+            let forced = unbound_project || grant.require_confirmation;
             if let Some(result) =
                 local::authorize(hub, stream_id, args, workspace_root, abort, grant, forced).await
             {
@@ -511,9 +617,7 @@ pub(crate) async fn check_for_execution(
         )
         .await;
     }
-    // An explicit ask must go to the session decision, never the model,
-    // a stored allow, or the unattended job shortcut.
-    if configured.as_deref() == Some("ask")
+    if (configured.as_deref() == Some("ask") && !delegated_ask)
         || gate == RiskGate::Ask
         || (mode == Some(AuthMode::Strict)
             && configured.is_none()
@@ -550,6 +654,16 @@ pub(crate) async fn check_for_execution(
             return ask_host(hub, stream_id, tool_name, args, abort, ask, scope).await;
         }
     }
+    // Some builtin file tools default to "allow", others to "ask". For
+    // local review, apply the same test to the actual file for both kinds.
+    if review_change && files::supports(tool_name) {
+        let decision = scope
+            .as_deref()
+            .and_then(|s| change_proposal(hub, stream_id, tool_name, args, workspace_root, s))
+            .map(AskPolicy::LocalChange)
+            .unwrap_or(AskPolicy::ManualReview);
+        return ask_host(hub, stream_id, tool_name, args, abort, decision, scope).await;
+    }
     // TaskReads has already bound the native executor and checked the
     // complete literal query. As with a compiled inspection, a heuristic
     // about shell syntax or cwd aliases must not override that proof.
@@ -562,7 +676,7 @@ pub(crate) async fn check_for_execution(
     {
         return true;
     }
-    let ordinary = configured.is_none() && risk.is_none() && policy == "ask";
+    let ordinary = (configured.is_none() || delegated_ask) && risk.is_none() && policy == "ask";
     let outside = command_safety.is_some() && command_cwd_outside_root(args, workspace_root);
     // A compiled inspection can override a syntactic warning. An unparsed
     // proposal can still go to review, but cannot override a hard boundary.
@@ -572,18 +686,19 @@ pub(crate) async fn check_for_execution(
     } else {
         None
     };
-    if boundary::human_required(tool_name, args, workspace_root, live_chat)
+    if (boundary::human_required(tool_name, args, workspace_root, live_chat)
+        || (delegated_ask && tool_name == "local_read_file"))
         && !review.as_ref().is_some_and(|case| case.inspection)
     {
-        if mode == Some(AuthMode::Review) && ordinary && is_path_tool(tool_name) {
-            if let Some(evidence) = local::file_proposal(tool_name, args) {
+        if mode == Some(AuthMode::Review) && ordinary && tool_name == "local_read_file" {
+            if let Some(evidence) = local::read_proposal(args) {
                 return ask_host(
                     hub,
                     stream_id,
                     tool_name,
                     args,
                     abort,
-                    AskPolicy::LocalFile(evidence),
+                    AskPolicy::LocalRead(evidence),
                     scope,
                 )
                 .await;
@@ -625,7 +740,9 @@ pub(crate) async fn check_for_execution(
     match policy {
         "deny" => return false,
         "allow" => return true,
-        _ if auto_approve || is_path_tool(tool_name) || wait_only_write => return true,
+        _ if !delegated_ask && (auto_approve || is_path_tool(tool_name) || wait_only_write) => {
+            return true
+        }
         _ => {}
     }
     let pending = crate::approval_review::PendingReview::for_run(hub, approval_owner, false);
@@ -645,7 +762,7 @@ pub(crate) async fn check_for_execution(
     if !can_answer {
         return false;
     }
-    if let (Some(session), Some(case)) = (&pending, &review) {
+    if let (false, Some(session), Some(case)) = (delegated_ask, &pending, &review) {
         if let Some(rule) = case.rule.filter(|r| session.permits_rule(*r)) {
             crate::approval_review::audit(
                 hub,
@@ -830,6 +947,35 @@ pub(crate) fn approved_root_for_tool(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    if files::supports(name) {
+        if name.ends_with("_project_file") {
+            let id = explicit_project?;
+            if services.target_project_id.as_deref() != Some(id)
+                && !services
+                    .allowed_project_ids
+                    .as_ref()
+                    .is_some_and(|ids| ids.iter().any(|v| v == id))
+                && services.created_project_id.lock().ok()?.as_deref() != Some(id)
+            {
+                return None;
+            }
+            return services.projects.project_root(id).ok();
+        }
+        if name.ends_with("_workspace_file") {
+            let rel = worldbase_tools::compat_tools::normalize_workspace_path(
+                args["file_path"].as_str()?,
+            );
+            return services
+                .folder_workspace
+                .as_ref()?
+                .resolve(Path::new(&rel))
+                .ok()
+                .map(|(root, _)| root.to_owned());
+        }
+        if name != "local_write_file" {
+            return Some(services.workspace.clone());
+        }
+    }
     // Use resolve_coding_workspace's precedence. A project created in this
     // run must never borrow a folder's approval merely because both exist.
     if matches!(
@@ -1830,7 +1976,8 @@ enum AskPolicy {
         review: Option<Value>,
         native: bool,
     },
-    LocalFile(Value),
+    LocalRead(Value),
+    LocalChange(Value),
     Standard,
     Reviewable(ReviewCase),
 }
@@ -1841,7 +1988,14 @@ impl AskPolicy {
             Self::Reviewable(case) => Some(case.args),
             Self::McpLoad { review: args, .. } => Some(args),
             Self::LocalCommand { review, .. } => review,
-            Self::LocalFile(evidence) => Some(evidence),
+            Self::LocalRead(evidence) => Some(evidence),
+            Self::LocalChange(mut evidence) => {
+                // File identity is for local revalidation only.
+                for key in ["fingerprint", "device", "inode", "modified", "changed"] {
+                    evidence.as_object_mut()?.remove(key);
+                }
+                Some(evidence)
+            }
             _ => None,
         }
     }
@@ -1898,20 +2052,37 @@ async fn ask_host(
     };
     let scheduled = scope.as_ref().and_then(|scope| scope.scheduled.clone());
     let file = match &policy {
-        AskPolicy::LocalFile(evidence) => Some(evidence.clone()),
+        AskPolicy::LocalRead(evidence) => Some(evidence.clone()),
+        _ => None,
+    };
+    let change = match &policy {
+        AskPolicy::LocalChange(evidence) => Some(evidence.clone()),
         _ => None,
     };
     let command_access = match &policy {
         AskPolicy::LocalCommand { native, .. } => Some(*native),
         _ => None,
     };
+    let delegated_ask = scope.as_ref().is_some_and(|s| s.delegated_ask);
     let mut still_allowed = |source: &str| {
         if let Some(evidence) = &file {
-            if local::file_proposal(tool_name, args).as_ref() != Some(evidence)
+            if local::read_proposal(args).as_ref() != Some(evidence)
                 || (source == "model" && local_mode(hub, stream_id) != Some(AuthMode::Review))
             {
                 return false;
             }
+        }
+        if let Some(evidence) = &change {
+            let (Some(mode), Some(scope)) = (local_mode(hub, stream_id), scope.as_deref_mut())
+            else {
+                return false;
+            };
+            if (source == "model" && mode != AuthMode::Review)
+                || (source == "auto" && mode != AuthMode::Full)
+            {
+                return false;
+            }
+            scope.reviewed_change = Some((mode, evidence.clone()));
         }
         if let Some(native) = command_access {
             let mode = local_mode(hub, stream_id);
@@ -1933,7 +2104,7 @@ async fn ask_host(
         }
         match configured_rule_decision(hub, tool_name, args).as_deref() {
             Some("deny") => return false,
-            Some("ask") if source == "model" => return false,
+            Some("ask") if source == "model" && !delegated_ask => return false,
             _ => {}
         }
         if let Some((root, cwd)) = &removal {
@@ -2116,6 +2287,7 @@ async fn ask_host(
         args_summary: args_summary.clone(),
         managed: false,
         review_status: manual_review.then(|| "manual".to_owned()),
+        review_reason: None,
         windows_elevation,
     };
     hub.emit(stream_id, frame_kind).await;

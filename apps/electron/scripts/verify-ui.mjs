@@ -817,7 +817,14 @@ browserTests: try {
   await call('Input.insertText', { text: '保留这份草稿' });
   await waitFor(`${secondInput}.value === '保留这份草稿'`);
 
+  const readTranscript = () => evaluate(`(() => {
+    const chat = document.querySelector('.chat-messages');
+    return [chat.clientHeight, getComputedStyle(chat).paddingBottom, chat.scrollTop,
+      chat.querySelector('[data-message-id=m6]').getBoundingClientRect().top];
+  })()`);
   const toggleTaskDetail = async (strip, expanded) => {
+    const before = await readTranscript();
+    const height = await evaluate("document.querySelector('.chat-messages').scrollHeight");
     await clickElement(`document.querySelector('.task-panel .${strip}-strip')`, false);
     await waitFor(`document.querySelector('.task-panel .ask-strip[aria-expanded=${expanded === 'ask'}]') &&
       document.querySelector('.task-panel .todo-strip[aria-expanded=${expanded === 'todo'}]')`);
@@ -826,6 +833,9 @@ browserTests: try {
     // Inspect layout before the exiting detail has finished its transition.
     if (expanded) assert.deepEqual(await evaluate(visibleDetails), [expanded], 'switching never stacks two details');
     await waitFor("!document.querySelector('.task-panel :is(.task-expand-enter-active, .task-expand-leave-active, .todo-float-enter-active, .todo-float-leave-active)')");
+    await waitForLayout();
+    assert.deepEqual(await readTranscript(), before, `${strip} leaves the reader in place`);
+    assert.equal(await evaluate("document.querySelector('.chat-messages').scrollHeight"), height, 'details do not resize the scroll range');
     assert.deepEqual(await evaluate(visibleDetails), expanded ? [expanded] : []);
     if (!expanded) assert.ok(await evaluate("Math.abs(document.querySelector('.task-panel').offsetHeight - document.querySelector('.task-panel .ask-strip').offsetHeight) <= 1"), 'collapse leaves only the controls');
   };
@@ -844,7 +854,7 @@ browserTests: try {
     scroll.scrollTop = scroll.scrollHeight;
     return ['auto', 'scroll'].includes(getComputedStyle(scroll).overflowY) && scroll.scrollTop > 0;
   })()`), 'all questions are reachable by scrolling inside the narrow panel');
-  await call('Page.navigate', { url: 'http://127.0.0.1:' + port + '/preview-chat.html?busy=1&auth=1&sudo=1&ask=1' });
+  await call('Page.navigate', { url: 'http://127.0.0.1:' + port + '/preview-chat.html?busy=1&auth=1&sudo=1&ask=1&queue=1' });
   await waitFor("document.querySelector('.auth-strip[aria-expanded=true]') && document.querySelector('.auth-btn.allow')");
   await evaluate("Object.assign(document.querySelector('.preview-chat').style, { minWidth: '0', flex: '0 0 360px' })");
   await waitFor("document.querySelector('.preview-chat').clientWidth === 360 && !document.querySelector('.composer-stage').getAnimations().length");
@@ -859,8 +869,21 @@ browserTests: try {
   await toggleTaskDetail('ask', 'ask');
   await toggleTaskDetail('auth', 'auth');
   assert.ok(await evaluate("document.querySelector('.auth-strip-count').textContent === '2' && document.querySelector('.auth-btn.deny')"));
-  await waitFor("document.querySelector('.message-stream').getBoundingClientRect().bottom <= document.querySelector('.task-panel').getBoundingClientRect().top");
-  console.log('Task panel: shared control row, approval priority, exclusive details, retained drafts and narrow scrolling passed');
+  assert.ok(await evaluate("document.querySelector('.message-stream').getBoundingClientRect().bottom > document.querySelector('.auth-detail').getBoundingClientRect().top"),
+    'the expanded approval overlays the transcript');
+  const beforeQueue = await readTranscript();
+  for (const expanded of [true, false]) {
+    await clickElement("document.querySelector('.queue-toggle')", false);
+    await waitFor(`document.querySelector('.queue-toggle[aria-expanded=${expanded}]')`);
+    await waitForLayout();
+    assert.deepEqual(await readTranscript(), beforeQueue, 'opening and closing the steering queue never shifts messages');
+  }
+  for (const display of ['none', '']) {
+    await evaluate(`document.querySelector('.preview-attention').style.display = '${display}'`);
+    await waitForLayout();
+    assert.deepEqual(await readTranscript(), beforeQueue, 'adding or removing the entire strip preserves the transcript');
+  }
+  console.log('Task panel: floating questions, approvals, password, progress and steering queue preserve message positions');
   if (process.argv.includes('--through-attention-panel')) break browserTests;
   await evaluate("localStorage.setItem('the-world:locale-preference', JSON.stringify('zh-CN'))");
   await call('Page.navigate', { url: 'http://127.0.0.1:' + port + '/preview-chat.html?subagents=1' });
@@ -1885,6 +1908,8 @@ browserTests: try {
     if (next === 'full') {
       await waitFor("document.activeElement.matches('.auth-full-warning')");
       assert.equal(await evaluate("document.querySelector('.auth-mode-btn').textContent.trim()"), '严格模式');
+      // Focus arrives before the popover repositions the shorter confirmation.
+      await waitForLayout();
       await clickElement("document.querySelector('.enable-full')", false);
     }
     await checkApprovalMode(label);
@@ -4741,7 +4766,7 @@ browserTests: try {
 
   const shellAuthTrigger = "document.querySelector('.chat-shell-full .auth-mode-btn')";
   const shellAuthPicker = "document.querySelector('.composer-auth-dropdown')";
-  const autoApprovalOption = `${shellAuthPicker}?.querySelector('[data-mode=auto]')`;
+  const reviewOption = `${shellAuthPicker}?.querySelector('[data-mode=review]')`;
   const shellChatDock = "document.querySelector('.app-root .dock-top > .dock-item')";
   const launchpadDock = "document.querySelector('.app-root .dock-bottom > .dock-divider + .dock-item')";
   const settingsDock = "document.querySelector('.app-root .dock-account')";
@@ -4755,11 +4780,11 @@ browserTests: try {
     await waitFor(`${shellAuthTrigger}?.checkVisibility({ opacityProperty:true, visibilityProperty:true }) &&
       ${shellAuthTrigger}.closest('.composer-stage').getAnimations().length === 0`);
     await clickElement(shellAuthTrigger, false);
-    await waitFor(`${autoApprovalOption}?.getBoundingClientRect().top > 0 &&
+    await waitFor(`${reviewOption}?.getBoundingClientRect().top > 0 &&
       ${shellAuthPicker}.getAnimations().every(animation => animation.playState !== 'running')`);
   };
   await openShellAuth();
-  if (await evaluate(`${autoApprovalOption}.matches('[aria-pressed=true]')`)) {
+  if (await evaluate(`${reviewOption}.matches('[aria-pressed=true]')`)) {
     await clickElement(`${shellAuthPicker}.querySelector('[data-mode=strict]')`, false);
     await waitFor(`!${shellAuthPicker}`);
     await openShellAuth();
@@ -4767,7 +4792,7 @@ browserTests: try {
   const initialApprovalLabel = await evaluate(`${shellAuthTrigger}.textContent.trim()`);
   for (const [dock, page] of [[settingsDock, '.settings-root'], [launchpadDock, '.lp-overlay']]) {
     const point = await evaluate(`(() => {
-      const rect = (${autoApprovalOption}).getBoundingClientRect();
+      const rect = (${reviewOption}).getBoundingClientRect();
       return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     })()`);
     // Change views without relying on the popover's pointer-down outside dismissal.

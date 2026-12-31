@@ -619,6 +619,7 @@ async fn listen(
                 args_summary,
                 managed,
                 review_status,
+                review_reason,
                 windows_elevation,
             } => {
                 // A mode switch can race an already buffered prompt. The
@@ -637,6 +638,23 @@ async fn listen(
                 let answer = if view.tty && aborted.is_none() {
                     visible_permissions.insert(request_id.clone());
                     view.pause(|| {
+                        if let Some(reason) = review_reason.as_deref() {
+                            let note = match reason {
+                                "manual" => "审核模型建议由你确认",
+                                "timeout" => "模型审核超时",
+                                "invalid_response" | "incomplete" => "审核模型没有给出明确结论",
+                                "unavailable" => "审核模型暂时不可用",
+                                "sensitive" => "审核材料含敏感信息，未发送给模型",
+                                "missing_intent" => "缺少可供审核的完整任务说明",
+                                "budget" => "本轮审核预算已用完",
+                                _ => "此操作需要本人确认",
+                            };
+                            if tui::active() {
+                                tui::line(note);
+                            } else {
+                                eprintln!("{note}");
+                            }
+                        }
                         let elevation = if windows_elevation {
                             " · 需要管理员权限"
                         } else {

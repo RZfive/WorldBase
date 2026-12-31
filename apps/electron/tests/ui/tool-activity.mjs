@@ -163,7 +163,21 @@ async function verifyToolTrace ({ call, evaluate, waitFor, clickElement, capture
   console.log('Tool trace: single and mixed rows, details, failure filtering, web content and narrow layouts passed')
 }
 
-export async function verifyToolActivity ({ call, evaluate, waitFor, clickElement, capturePolish }) {
+export async function verifyToolActivity ({ call, evaluate, waitFor, clickElement: clickAtTarget, capturePolish }) {
+  // Resizing the viewport and expanding tool rows can both trigger a pending
+  // scroll adjustment. Verify a stable hit target before sending pointer events.
+  const clickElement = async selector => {
+    await waitFor(`(async () => {
+      const row = ${selector}
+      row.scrollIntoView({ block: 'center', behavior: 'instant' })
+      const before = row.getBoundingClientRect()
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const after = row.getBoundingClientRect()
+      return before.top === after.top && before.left === after.left &&
+        row.contains(document.elementFromPoint(after.x + after.width/2, after.y + after.height/2))
+    })()`)
+    await clickAtTarget(selector, false)
+  }
   await evaluate('window.__businessTest.toolActivity()')
   const activity = "document.querySelector('[data-message-id=activity-message] .tool-group')"
   const activityHeader = `${activity}?.querySelector(':scope > .execution-summary')`
@@ -214,18 +228,7 @@ export async function verifyToolActivity ({ call, evaluate, waitFor, clickElemen
   await waitFor(`${firstGroup}.querySelectorAll('.file-preview-row').length === 2 && !${firstGroup}.querySelector('.tool-run')`)
   assert.equal(await evaluate(`${firstGroup}.querySelector('.file-preview-row:last-child .fp-meta').textContent`), '+3 -1')
   await capturePolish('mixed-activity-files')
-  // Expansion and virtual list anchoring can move this row between the
-  // pointer down and up. Wait for the actual click target to settle.
-  const lastPreview = `${firstGroup}.querySelector('.file-preview-row:last-child')`
-  await evaluate(`${lastPreview}.scrollIntoView({ block: 'center', behavior: 'instant' })`)
-  await waitFor(`(async () => {
-    const row = ${lastPreview}
-    const before = row.getBoundingClientRect()
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-    const after = row.getBoundingClientRect()
-    return before.top === after.top && row.contains(document.elementFromPoint(after.x + after.width/2, after.y + after.height/2))
-  })()`)
-  await clickElement(lastPreview, false)
+  await clickElement(`${firstGroup}.querySelector('.file-preview-row:last-child')`)
   assert.equal(await evaluate('window.__businessTest.openedReportFile()'), '/src/app/print/page.tsx')
   await clickElement(errorFilter)
   await waitFor(`${firstGroup}.querySelectorAll('.tool-run.failed').length === 3 && !${firstGroup}.querySelector('.file-preview-row')`)

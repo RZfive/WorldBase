@@ -132,6 +132,7 @@ watch(() => props.messages.map(message => message.id), (ids, previous) => {
   enteringMessageIds.value = entering
 }, {flush: 'sync'})
 const messageStream = ref<HTMLElement | null>(null)
+const dockClearance = ref<HTMLElement | null>(null)
 const lightboxRef = ref<InstanceType<typeof ImageLightbox> | null>(null)
 const attachmentPreviewUrl = ref<string | null>(null)
 const gallerySnapshot = ref<GalleryImage[] | null>(null)
@@ -614,7 +615,7 @@ function syncViewportState (): void {
   viewportVisible.value = true
   const end = element.scrollHeight - element.clientHeight
   scrollTop.value = Math.max(0, Math.min(element.scrollTop, end))
-  atBottom.value = end - scrollTop.value <= RESTORE_AUTO_SCROLL_THRESHOLD
+  atBottom.value = end - scrollTop.value <= (dockClearance.value?.offsetHeight ?? 0) + RESTORE_AUTO_SCROLL_THRESHOLD
   if (atBottom.value) newMessageCount.value = 0
 }
 
@@ -632,17 +633,21 @@ function setContainerScrollTop (element: HTMLElement, top: number): void {
   syncViewportState()
 }
 
-function flushScrollToBottom (): void {
+function flushScrollToBottom (manual = false): void {
   bottomScrollScheduled = false
   const element = messagesContainer.value
   if (!element || !hasVisibleViewport()) return
-  setContainerScrollTop(element, element.scrollHeight)
+  // Streaming follows the transcript, never the extra space under floating
+  // controls. Keep any extra distance the reader already scrolled by hand.
+  const end = element.scrollHeight - element.clientHeight
+  const clearance = dockClearance.value?.offsetHeight ?? 0
+  setContainerScrollTop(element, manual ? end : Math.max(element.scrollTop, end - clearance))
   atBottom.value = true
   newMessageCount.value = 0
   autoStickEnabled.value = true
 }
 
-function scrollToBottom (): void {
+function scrollToBottom (manual = false): void {
   if (!hasVisibleViewport() || bottomScrollScheduled) return
   bottomScrollScheduled = true
   historyWindow.tail()
@@ -650,7 +655,7 @@ function scrollToBottom (): void {
     if (!bottomScrollScheduled) return
     // Commit the bottom seek after Vue patches, before paint. Deferring a
     // ResizeObserver correction to rAF otherwise leaves one stale frame.
-    flushScrollToBottom()
+    flushScrollToBottom(manual)
   })
 }
 
@@ -711,7 +716,7 @@ function returnToBottom(): void {
     bottomScrollScheduled = false
     element.scrollTo({top: element.scrollHeight, behavior: 'smooth'})
   } else {
-    scrollToBottom()
+    scrollToBottom(true)
   }
 }
 
@@ -722,10 +727,12 @@ function reportVisibleOnlineMessages(): void {
   if (!element || document.visibilityState !== 'visible' || (typeof document.hasFocus==='function' && !document.hasFocus()) || !element.getClientRects().length) return
   const bounds = element.getBoundingClientRect()
   const headerInset = parseFloat(getComputedStyle(element).getPropertyValue('--chat-header-inset')) || 44
-  const composerTop = element.closest('.chat-main')?.querySelector('.input-container')?.getBoundingClientRect().top ?? bounds.bottom
+  const dock = element.closest('.chat-main')?.querySelector('.chat-bottom-dock')
+  const dockTop = dock?.getBoundingClientRect().top ?? bounds.bottom
+  const detailTop = dock?.querySelector('.task-detail:not([inert])')?.getBoundingClientRect().top ?? bounds.bottom
   const rows = element.querySelectorAll<HTMLElement>('[data-message-index]')
   const visibleTop = bounds.top + headerInset
-  const visibleBottom = Math.min(bounds.bottom, composerTop)
+  const visibleBottom = Math.min(bounds.bottom, dockTop, detailTop)
   let low = 0
   let high = rows.length
   while (low < high) {
@@ -958,7 +965,7 @@ watch(messageStream,(element,previous)=>{
   if(previous) containerObserver?.unobserve(previous)
   if(element) containerObserver?.observe(element)
 },{flush:'post'})
-defineExpose({ scrollToBottom, readingLatest: computed(() => viewportVisible.value && atBottom.value) })
+defineExpose({ scrollToBottom: () => scrollToBottom(true), readingLatest: computed(() => viewportVisible.value && atBottom.value) })
 
 onUnmounted(() => {
   document.removeEventListener('click', hideSelectionCopyMenu)
@@ -1066,6 +1073,7 @@ onUnmounted(() => {
         <div v-if="mountedHistory.after" class="message-spacer" :style="{ height: mountedHistory.after + 'px' }" aria-hidden="true"></div>
         <slot name="followup" />
       </div>
+      <div ref="dockClearance" class="dock-clearance" aria-hidden="true"></div>
 
       <UiPageTeleport>
         <ImageLightbox v-if="galleryActive" ref="lightboxRef" :images="galleryImages" @close="closeLightbox" />
@@ -1130,6 +1138,7 @@ onUnmounted(() => {
 .direct-chat {
   --chat-message-track-max: 1080px;
   --chat-assistant-content-max: 100%;
+  --chat-outline-gutter: max(20px, var(--chat-message-gutter, 27px));
 }
 
 .direct-chat.companion-chat {
@@ -1166,11 +1175,14 @@ onUnmounted(() => {
   scrollbar-gutter: stable both-edges;
 }
 
-/* Keep the covered lines reachable by scrolling. This spacer is outside the
-   observed stream, so growing the draft doesn't trigger a bottom seek. */
-.chat-messages::after {
-  content: '';
-  flex: 0 0 var(--chat-draft-overlap, 0px);
+/* Keep the outline inside the same end gutter when the workspace resizes. */
+.direct-chat:has(> .question-outline) .chat-messages {
+  padding-inline-end: var(--chat-outline-gutter);
+}
+
+/* Only manual scrolling needs the extra range. Keep it outside the observed stream. */
+.dock-clearance {
+  flex: 0 0 var(--chat-dock-overlap, 0px);
 }
 
 .message-date-divider {
@@ -1196,8 +1208,8 @@ onUnmounted(() => {
 }
 
 .message-stream {
-  /* Keep draft height changes out of the message subtree. */
-  --chat-draft-overlap: initial;
+  /* Keep dock height changes out of the message subtree. */
+  --chat-dock-overlap: initial;
   display: flex;
   flex-direction: column;
   flex: none;
@@ -1345,6 +1357,10 @@ onUnmounted(() => {
 }
 
 @media (max-width: 860px) {
+  .direct-chat {
+    --chat-outline-gutter: 20px;
+  }
+
   .chat-messages {
     padding: calc(var(--chat-header-inset, 0px) + 20px) 16px calc(var(--chat-input-card-inset, 12px) + 12px);
   }
@@ -1357,7 +1373,7 @@ onUnmounted(() => {
 .return-bottom-button {
   position: absolute;
   bottom: calc(var(--chat-input-card-inset, 100px) + 12px);
-  translate: 0 calc(0px - var(--chat-draft-overlap, 0px));
+  translate: 0 calc(0px - var(--chat-dock-overlap, 0px));
   right: 24px;
   z-index: 8;
   display: flex;

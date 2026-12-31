@@ -101,14 +101,27 @@ export interface RoomApprovalRequest {
   detail: string
 }
 
-export interface AuthRequestPayload {
+const reviewReasons = [
+  'manual', 'timeout', 'unavailable', 'invalid_response', 'incomplete',
+  'sensitive', 'missing_intent', 'budget', 'required'
+] as const
+
+export function parseReviewReason (value: unknown) {
+  return reviewReasons.find(reason => reason === value)
+}
+
+export interface AuthReviewStatus {
+  reviewStatus?: 'reviewing' | 'manual'
+  reviewReason?: typeof reviewReasons[number]
+}
+
+export interface AuthRequestPayload extends AuthReviewStatus {
   requestId: string
   conversationId?: string
   sessionId?: string
   title: string
   detail: string
   windowsElevation?: boolean
-  reviewStatus?: 'reviewing' | 'manual'
   purpose?: RoomApprovalRequest['purpose'] | 'room_execution' | 'team_package'
 }
 

@@ -858,6 +858,7 @@ mod permission_modes {
                 review_status,
                 managed,
                 windows_elevation,
+                ..
             } = event
             else {
                 panic!("expected a document request, got {event:?}")
@@ -880,6 +881,7 @@ mod permission_modes {
                 review_status,
                 managed,
                 windows_elevation,
+                ..
             } = event
             else {
                 panic!("expected a Windows elevation request, got {event:?}")

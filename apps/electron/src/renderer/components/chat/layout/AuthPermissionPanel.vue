@@ -2,6 +2,7 @@
 import { ChevronUp, ShieldEllipsis, ShieldQuestionMark } from '@lucide/vue'
 import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { parseReviewReason } from '../../../../shared/agent-workspace-types.js'
 import { BOT_DECISION_TIMEOUT_MS, isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 import UiButton from '../../ui/button/Button.vue'
 import type { AuthRequestPayload } from '../panel/types'
@@ -35,6 +36,12 @@ const translatedDetail = computed(() => props.request.windowsElevation || props.
   : translateAuthDetail(props.request.detail, t))
 const statusLabel = computed(() => t(reviewing.value ? 'chatUi.authReviewing'
   : props.request.reviewStatus === 'manual' ? 'chatUi.authReviewManual' : 'chatUi.waitingAuth'))
+const reviewHint = computed(() => {
+  if (reviewing.value) return t('chatUi.authReviewHint')
+  if (props.request.windowsElevation || props.request.reviewStatus !== 'manual') return ''
+  const reason = parseReviewReason(props.request.reviewReason)
+  return reason ? t(`chatUi.authReviewReason.${reason}`) : ''
+})
 const stripLabel = computed(() => [
   statusLabel.value,
   !reviewing.value && translatedTitle.value,
@@ -94,7 +101,7 @@ function toggleCollapsed (): void {
         <!-- A review can resolve between pointerdown and click. Replace the
              buttons so that gesture cannot approve the next request. -->
         <div :key="props.request.requestId" class="auth-actions">
-          <span v-if="reviewing" class="auth-review-hint">{{ t('chatUi.authReviewHint') }}</span>
+          <span v-if="reviewHint" class="auth-review-hint">{{ reviewHint }}</span>
           <UiButton variant="destructive" size="sm" class="auth-btn deny" type="button" @click="deny">
             {{ $t(props.request.purpose === 'team_package' ? 'team.denyPackage' : 'chatUi.deny') }}
           </UiButton>

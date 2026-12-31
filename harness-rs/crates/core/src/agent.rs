@@ -13121,7 +13121,10 @@ async fn execute_tool_for_run(
                             return Ok(receipt);
                         }
                     }
-                    if let Some(mode) = scope.native {
+                    if scope.reviewed_change.is_some() {
+                        let approved = scope.checked_change(hub, stream_id, services, effective_name, request)?;
+                        tool.execute_call(&call_id, approved, services).await
+                    } else if let Some(mode) = scope.native {
                         let cwd = worldbase_tools::compat_tools::native_shell_cwd(request, services)?;
                         anyhow::ensure!(
                             effective_name == "run_shell_command" && tool.electron_native()

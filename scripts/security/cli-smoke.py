@@ -132,6 +132,52 @@ def check_local_access(binary, workspace, api, env, finish):
             destination.unlink()
 
 
+def check_file_review(binary, workspace, api, env, finish):
+    target = workspace / "review-draft.txt"
+    path = {"file_path": target.name}
+    write, delete = "write_workspace_file", "delete_workspace_file"
+
+    def exercise(prompt, steps, verdict="APPROVE"):
+        api.bodies, api.script = [], []
+        for tool, _, args in steps:
+            api.script.extend([(tool, dict(path, **args)), ("say", verdict)])
+        api.script.append(finish)
+        result = subprocess.run(
+            [binary, "exec", "--approval", "review", "--json", "-"],
+            input=prompt, env=env, cwd=workspace, capture_output=True, text=True, timeout=30)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        outcomes = [(e["name"], e["isError"]) for e in events
+                    if e["kind"] == "tool_result" and e["name"] != "finish_task"]
+        assert outcomes == [(tool, verdict == "MANUAL") for tool, _, _ in steps], (events, result.stderr)
+        assert len(api.bodies) == 2 * len(steps) + 1 and not api.script and not api.unexpected
+        for (tool, operation, _), body in zip(steps, api.bodies[1::2]):
+            assert not body.get("tools")
+            evidence = json.loads(body["messages"][-1]["content"])
+            assert evidence["tool"] == tool and evidence["userIntents"] == [prompt]
+            args = evidence["arguments"]
+            assert args["fileOperation"] == operation and args["filePath"] == str(target), args
+            assert "fixture-body-" not in json.dumps(body["messages"])
+
+    # A successful write also satisfies the edit tool's same-run read requirement.
+    exercise("新建 review-draft.txt，再覆盖、编辑并修订第一行", [
+        (write, "create", {"content": "fixture-body-one", "create_only": True}),
+        (write, "overwrite", {"content": "fixture-body-two"}),
+        ("edit_workspace_file", "edit", {"old_string": "fixture-body-two", "new_string": "fixture-body-three"}),
+        ("patch_workspace_file", "patch", {"patches": [
+            {"start_line": 1, "end_line": 1, "expected_line": "fixture-body-three", "content": "fixture-body-four"}
+        ]}),
+    ])
+    assert target.read_text().strip() == "fixture-body-four"
+    # Without an operator, a manual handoff must leave the original bytes intact.
+    before = target.read_bytes()
+    exercise("重写 review-draft.txt", [(write, "overwrite", {"content": "fixture-body-five"})], "MANUAL")
+    assert target.read_bytes() == before
+    exercise("删除 review-draft.txt", [(delete, "delete", {})], "MANUAL")
+    assert target.read_bytes() == before
+    exercise("删除 review-draft.txt", [(delete, "delete", {})])
+    assert not target.exists()
+
+
 def check_git(binary, root, api, env, finish):
     # Both ends are disposable. Do not inherit a Git identity, URL rewrite,
     # hooks or credential configuration from the operator's machine.
@@ -343,6 +389,7 @@ require("node:test")("isolated test", () => {
 
     check_cleanup(binary, root, api, env, finish)
     check_local_access(binary, workspace, api, env, finish)
+    check_file_review(binary, workspace, api, env, finish)
     check_git(binary, root, api, env, finish)
 
     for name, flags, allowed in [

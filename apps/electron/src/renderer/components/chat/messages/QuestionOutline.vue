@@ -16,7 +16,7 @@ const emit = defineEmits<{
 // passed to CSS so gaps/padding and pointer hit testing cannot drift apart.
 const ROW_HEIGHT = 16
 const LIST_PADDING = 8
-const LIST_INSET = 6
+const LIST_INSET = 2
 // At most 29 slots fit the 460px dock. Move in batches so scrolling a single
 // row does not recycle buttons, with at least a few spare rows at either edge.
 const WINDOW_SIZE = 48
@@ -56,9 +56,10 @@ let pointerY: number | null = null
 let hoverFrameId: number | null = null
 let disposed = false
 
-function lineWidth (question: QuestionNavigationEntry): number {
-  // 34 * 1.9 = 64.6px: even the longest enlarged mark fits inside the 72px rail.
-  return Math.min(34, 12 + question.excerpt.trim().length * 0.22)
+function lineSize (question: QuestionNavigationEntry) {
+  const length = Math.min(1, question.excerpt.trim().length / 100)
+  // Retain the length cue in a narrow gutter, with room to grow on hover.
+  return { pixels: 12 + 22 * length, percent: 30 + 30 * length }
 }
 
 function dockScale (index: number): number {
@@ -71,9 +72,10 @@ function dockScale (index: number): number {
 
 function questionLineStyle (question: QuestionNavigationEntry, index: number): Record<string, string> {
   const scale = dockScale(index)
+  const { pixels, percent } = lineSize(question)
   return {
-    width: `${lineWidth(question)}px`,
-    transform: `scale(${scale})`,
+    width: `min(${pixels * scale}px, ${percent * scale}cqi)`,
+    transform: `scaleY(${scale})`,
     opacity: `${0.78 + 0.22 * (scale - 1) / (MAX_SCALE - 1)}`
   }
 }
@@ -89,11 +91,13 @@ function updateTooltipPosition (bounds?: DOMRect): void {
   const center = rect.top + LIST_PADDING + (index + 0.5) * ROW_HEIGHT - list.scrollTop
   const width = Math.min(TOOLTIP_WIDTH, Math.max(0, window.innerWidth - TOOLTIP_MARGIN * 2))
   const height = tooltipRef.value?.offsetHeight || 80
-  // Anchor to the enlarged mark, not the wide button. `left` is already the
-  // popup's left edge; CSS must NOT subtract another 100% of its width.
-  const lineLeft = rect.right - LIST_INSET - lineWidth(question) * dockScale(index)
-  const left = lineLeft - width - TOOLTIP_GAP
-  const preferredLeft = left >= TOOLTIP_MARGIN ? left : rect.right - LIST_INSET + TOOLTIP_GAP
+  // When the workspace is open, prefer the far side of the rail to keep
+  // the conversation visible. Otherwise follow the enlarged mark on the left.
+  const right = rect.right + TOOLTIP_GAP
+  const lineLeft = question.annotations?.length ? rect.left
+    : Math.max(rect.left, rect.right - LIST_INSET - lineSize(question).pixels * dockScale(index))
+  const preferredLeft = right + width <= window.innerWidth - TOOLTIP_MARGIN
+    ? right : lineLeft - width - TOOLTIP_GAP
   tooltipPosition.value = {
     left: Math.max(TOOLTIP_MARGIN, Math.min(preferredLeft, window.innerWidth - width - TOOLTIP_MARGIN)),
     top: Math.max(TOOLTIP_MARGIN, Math.min(center - height / 2, window.innerHeight - height - TOOLTIP_MARGIN)),
@@ -326,9 +330,10 @@ onBeforeUnmount(() => {
 .question-outline {
   position: absolute;
   top: 50%;
-  right: 8px;
+  /* Align the rail with the inside edge of the 6px chat scrollbar. */
+  right: 6px;
   z-index: 8;
-  width: 84px;
+  width: min(84px, var(--chat-outline-gutter, 84px));
   max-height: min(68%, 460px);
   transform: translateY(-50%);
   display: flex;
@@ -341,6 +346,7 @@ onBeforeUnmount(() => {
 }
 
 .question-outline-list {
+  container-type: inline-size;
   width: 100%;
   min-height: 0;
   padding: var(--question-list-padding) var(--question-list-inset);
@@ -381,7 +387,7 @@ onBeforeUnmount(() => {
   height: var(--question-row-height);
   width: max-content;
   min-width: 12px;
-  max-width: 100%;
+  max-width: 100cqi;
   min-height: var(--question-row-height);
   border: 0;
   border-radius: 0;
@@ -397,14 +403,13 @@ onBeforeUnmount(() => {
 
 .question-outline-line {
   display: block;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   height: 2px;
-  min-width: 12px;
-  max-width: 34px;
+  min-width: 0;
   @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-text-muted) 62%, transparent);
-  transform-origin: right center;
-  transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background 0.12s ease, opacity 0.12s ease;
+  transition: width 0.12s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background 0.12s ease, opacity 0.12s ease;
 }
 
 .question-outline-annotation {
@@ -441,6 +446,16 @@ onBeforeUnmount(() => {
   @apply rounded-[999px] [background:var(--app-accent)] text-primary-foreground text-[length:0.58rem] font-bold; corner-shape: round;
   line-height: 13px;
   @apply text-center;
+}
+
+@container (width < 48px) {
+  .question-outline-annotation {
+    min-width: 10px;
+    margin-left: 0;
+  }
+
+  /* The tooltip still lists the count and excerpts. */
+  .question-outline-annotation-count { display: none; }
 }
 
 .question-outline-annotation.status-generating .question-outline-annotation-dot {

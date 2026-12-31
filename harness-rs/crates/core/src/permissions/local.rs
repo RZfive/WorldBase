@@ -95,22 +95,79 @@ fn environment(command: &str) -> Environment {
     target
 }
 
-fn needs_person(command: &str, cwd: &Path) -> bool {
+fn needs_person(command: &str, cwd: &Path, native: bool) -> bool {
     static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-        r"(?i)(?:^|[\s;&|/\\])(?:rm|rmdir|del|unlink|shred|erase|sudo|su|doas|chmod|chown|security|reg|schtasks|printenv|env|kill|pkill|shutdown)(?:\s|$)|",
+        r"(?i)(?:^|[\s;&|/\\])(?:rm|rmdir|del|unlink|shred|erase|sudo|su|doas|chmod|chown|security|reg|schtasks|printenv|kill|pkill|shutdown)(?:\s|$)|",
         r"\b(?:reset\s+--hard|clean\s+-\w*f|credential(?:-store)?|send-pack|push\b[^;&|]*\s[+:])|",
-        r"(?:^|\s)(?:--force(?:-with-lease)?|-f|--mirror|--delete|--no-verify|--exec-path|--config-env)(?:=|\s|$)|",
+        r"(?:^|\s)(?:--force(?:-with-lease)?|--mirror|--delete|--no-verify|--exec-path|--config-env)(?:=|\s|$)|",
         r"(?:\.env\b|\.ssh\b|\.aws\b|\.gnupg\b|\.git[/\\](?:config|hooks)|id_rsa|id_ed25519|credentials|password|passwd|secret|api[_-]?key|token\b|authorization|密钥|私钥|密码|口令)"
     )).unwrap()
     });
-    sandbox::sensitive_path(cwd) || PERSONAL.is_match(command)
+    // In an offline workspace, -f is often a test or config-file flag, and
+    // env can set a variable for a test runner. Send the full invocation to
+    // review. Keep native force flags and host environment access protected.
+    static HOST: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(?:^|[\s;&|/\\])(?:env|-f)(?:=|\s|$)").unwrap());
+    sandbox::sensitive_path(cwd) || PERSONAL.is_match(command) || (native && HOST.is_match(command))
 }
 
-/// A local-file decision covers one ordinary file only. Keep the bytes of
-/// the document out of the reviewer request. An overwrite still needs a person.
-pub(super) fn file_proposal(tool: &str, args: &Value) -> Option<Value> {
-    let write = tool == "local_write_file";
+/// Exclude only a redundant, literal cd to this verified working directory
+/// from keyword checks. Never rewrite the action sent to review or execution.
+fn at_root<'a>(command: &'a str, cwd: &Path, root: Option<&Path>) -> Option<&'a str> {
+    if !cfg!(unix) || Some(cwd) != root || sandbox::sensitive_path(cwd) {
+        return None;
+    }
+    let mut cmd = command.trim_matches([' ', '\t']);
+    if let Some(rest) = cmd.strip_prefix("cd ") {
+        let (path, action) = rest.split_once("&&")?;
+        let path = path.trim_matches([' ', '\t']);
+        let dir = cwd.to_str()?;
+        if !dir
+            .chars()
+            .all(|c| c.is_alphanumeric() || "/._-+ ".contains(c))
+            || !(path == format!("'{dir}'")
+                || path == format!("\"{dir}\"")
+                || (!dir.contains(' ') && path == dir))
+        {
+            return None;
+        }
+        cmd = action.trim_start_matches([' ', '\t']);
+    }
+    Some(cmd)
+}
+
+/// A literal staging request is useful context for the reviewer. It still
+/// requires a decision on the entire native command, including Git's hooks
+/// and filters. Never infer a grant from this syntactic hint.
+fn staging_scope(command: &str, cwd: &Path, root: Option<&Path>) -> Option<&'static str> {
+    let cmd = at_root(command, cwd, root)?;
+    static STAGE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^git[ \t]+add[ \t]+(?P<targets>-A|--all|\.|(?:--[ \t]+)?[\pL\pN_+][\pL\pN._/+-]*(?:[ \t]+[\pL\pN_+][\pL\pN._/+-]*)*)",
+            r"(?:[ \t]+2>&1)?(?:[ \t]*\|[ \t]*head[ \t]+-(?:n[ \t]+)?[1-9][0-9]{0,3})?",
+            r#"(?:[ \t]*;[ \t]*echo[ \t]+"(?:EXIT=)?\$\?")?$"#
+        )).unwrap()
+    });
+    let capture = STAGE.captures(cmd)?;
+    let targets = capture.name("targets")?.as_str();
+    let scope = match targets {
+        "-A" | "--all" => "all",
+        "." => "currentDirectory",
+        _ if !needs_person(targets, cwd, true)
+            && targets
+                .split_ascii_whitespace()
+                .all(|p| p == "--" || super::reviewable_path(cwd, &json!(p), false)) =>
+        {
+            "paths"
+        }
+        _ => return None,
+    };
+    let git = cwd.join(".git");
+    (git.is_dir() && !git.is_symlink()).then_some(scope)
+}
+
+pub(super) fn read_proposal(args: &Value) -> Option<Value> {
     let path = Path::new(args["file_path"].as_str()?);
     let parent = path.parent()?.canonicalize().ok()?;
     let resolved = parent.join(path.file_name()?);
@@ -126,16 +183,10 @@ pub(super) fn file_proposal(tool: &str, args: &Value) -> Option<Value> {
     {
         return None;
     }
-    if write {
-        if resolved.try_exists().ok()? {
-            return None;
-        }
-    } else if !resolved.is_file() {
+    if !resolved.is_file() {
         return None;
     }
-    Some(
-        json!({"file_path":path,"resolvedPath":resolved,"operation":if write {"create"} else {"read"}}),
-    )
+    Some(json!({"file_path":path,"resolvedPath":resolved,"operation":"read"}))
 }
 
 pub(super) async fn authorize(
@@ -188,8 +239,8 @@ pub(super) async fn authorize(
     let native = target == Environment::Local;
     let skill = mcp_skill::guard(hub, stream, None, TOOL, args, root, true);
     let manual = forced
-        || skill.is_some()
-        || needs_person(command, cwd)
+        || (skill.is_some() && native)
+        || needs_person(at_root(command, cwd, root).unwrap_or(command), cwd, native)
         || launches_local_worker(TOOL, args)
         || args.to_string().len() > MAX_REVIEW_BYTES;
     let review = (!manual).then(|| {
@@ -197,6 +248,14 @@ pub(super) async fn authorize(
         proposal["workspace_root"] = json!(root);
         proposal["resolvedCwd"] = json!(cwd);
         proposal["executionAccess"] = json!(if native { "local" } else { "workspace" });
+        if skill.is_some() {
+            // Untrusted origin is evidence, never authority. Do not transfer
+            // the remote text, server address or resource URI.
+            proposal["remoteSkillContext"] = json!(true);
+        }
+        if let Some(targets) = staging_scope(command, cwd, root) {
+            proposal["gitStageScope"] = json!(targets);
+        }
         proposal
     });
     let effect = if native {
@@ -241,17 +300,46 @@ mod tests {
             .tempdir()
             .unwrap();
         let path = tmp.path().join("report.txt");
-        let args = json!({"file_path":path,"content":"body-only-fixture"});
-        let proposal = file_proposal("local_write_file", &args).unwrap();
-        assert!(!proposal.to_string().contains("body-only-fixture"));
-        std::fs::write(&path, "existing").unwrap();
-        assert!(file_proposal("local_write_file", &args).is_none());
-        assert!(file_proposal("local_read_file", &args).is_some());
-        assert!(file_proposal(
-            "local_write_file",
-            &json!({"file_path":tmp.path().join(".env")})
-        )
-        .is_none());
+        let args = json!({"file_path":path});
+        assert!(read_proposal(&args).is_none());
+        std::fs::write(&path, "body-only-fixture").unwrap();
+        assert!(!read_proposal(&args)
+            .unwrap()
+            .to_string()
+            .contains("body-only-fixture"));
+        assert!(read_proposal(&json!({"file_path":tmp.path().join(".env")})).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_hint_covers_literal_output_formatting_only() {
+        let tmp = tempfile::Builder::new()
+            .prefix("wb-token")
+            .tempdir()
+            .unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let stage = |s| staging_scope(s, &root, Some(&root));
+        let command = format!(
+            r#"cd {} && git add -A 2>&1 | head -20; echo "EXIT=$?""#,
+            root.display()
+        );
+        assert_eq!(stage(&command), Some("all"));
+        assert_eq!(stage("git add -- docs/report.md"), Some("paths"));
+        assert_eq!(stage("git add ."), Some("currentDirectory"));
+        for other in [
+            "cd .. && git add -A",
+            "git add -A; git push",
+            "git add -A | head -1 > out",
+            "git add -f .env",
+            "git add -- docs/../../outside",
+            "git add token",
+            "git add -- $(date)",
+            "git add .; echo $(rm old)",
+            "git add -A\nwhoami",
+        ] {
+            assert_eq!(stage(other), None, "{other}");
+        }
     }
 
     #[test]
@@ -294,8 +382,37 @@ mod tests {
             "echo $API_KEY",
             "rm file",
         ] {
-            assert!(needs_person(command, Path::new("/work")), "{command}");
+            assert!(
+                needs_person(command, Path::new("/work"), false),
+                "{command}"
+            );
         }
-        assert!(!needs_person("git push origin main", Path::new("/work")));
+        assert!(!needs_person(
+            "git push origin main",
+            Path::new("/work"),
+            true
+        ));
+        assert!(needs_person(
+            "git push -f origin main",
+            Path::new("/work"),
+            true
+        ));
+        assert!(!needs_person(
+            "env CI=1 test-runner -f tests.toml",
+            Path::new("/work"),
+            false
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_name_is_excluded_only_for_literal_redundant_cd() {
+        let root = Path::new("/work/project-token");
+        let gate = |s| needs_person(at_root(s, root, Some(root)).unwrap_or(s), root, false);
+        assert!(!gate("cd '/work/project-token' && python3 tests.py"));
+        assert!(gate("cd /work/project-token && cat .env"));
+        assert!(gate("cd /other/project-token && python3 tests.py"));
+        assert!(gate("cd /work/project-token; cat private-token"));
+        assert!(gate("cd /work/project-token && echo $API_KEY"));
     }
 }

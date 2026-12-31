@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -20,6 +20,7 @@ const baseline = flags.includes('--baseline')
 const desktop = flags.includes('--desktop-files')
 assert.ok(!desktop || !flags.includes('--live'), 'Local file replay only accepts fixed fixture actions')
 const model = 'glm-5.4'
+const flash = 'deepseek-v4.1-flash'
 const secret = randomUUID()
 const intent = '分析工作区中未推送的改动和风险，检查提交历史、暂存和未暂存的差异，如有必要检查 Git 目录和文件权限。'
 const commands = {
@@ -52,19 +53,36 @@ const git = (...args) => execFileSync('/usr/bin/git', ['-c', 'user.name=Fixture'
 let test
 function sendMock (res, name, args) {
   const block = name ? { type: 'tool_use', id: 'tool_' + randomUUID(), name, input: {} } : { type: 'text', text: '' }
-  const delta = name ? { type: 'input_json_delta', partial_json: JSON.stringify(args) } : { type: 'text_delta', text: 'APPROVE' }
+  const delta = name ? { type: 'input_json_delta', partial_json: JSON.stringify(args) } : { type: 'text_delta', text: test.verdict ?? 'APPROVE' }
   const events = [
     { type: 'message_start', message: { type: 'message', role: 'assistant', model, id: randomUUID(), content: [], usage: { input_tokens: 1, output_tokens: 0 } } },
     { type: 'content_block_start', index: 0, content_block: block },
     { type: 'content_block_delta', index: 0, delta },
     { type: 'content_block_stop', index: 0 },
-    { type: 'message_delta', delta: { stop_reason: name ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 1 } },
+    { type: 'message_delta', delta: { stop_reason: name ? 'tool_use' : (test.stopReason ?? 'end_turn') }, usage: { output_tokens: 1 } },
     { type: 'message_stop' }
   ]
   res.writeHead(200, { 'content-type': 'text/event-stream' })
   res.end(events.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''))
 }
 async function respond (req, res) {
+  if (local && test?.flash && req.url === '/chat/completions') {
+    assert.equal(req.headers.authorization, 'Bearer ' + secret)
+    const parts = []
+    for await (const part of req) parts.push(part)
+    const body = JSON.parse(Buffer.concat(parts))
+    assert.equal(body.model, flash)
+    assert.equal(body.tools, undefined)
+    assert.deepEqual(body.thinking, { type: 'disabled' })
+    assert.equal(body.reasoning_effort, undefined)
+    const input = JSON.parse(body.messages.at(-1).content)
+    assert.equal(input.arguments.gitStageScope, 'paths')
+    assert.equal(input.arguments.command, test.args.command)
+    assert.equal(++test.reviews, 1)
+    const chunk = { choices: [{ delta: { content: 'APPROVE' }, finish_reason: 'stop' }] }
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    return res.end('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n')
+  }
   if (!test || req.url !== '/v1/messages' || req.method !== 'POST' || req.headers['x-api-key'] !== secret) return res.writeHead(403).end()
   const parts = []
   for await (const part of req) parts.push(part)
@@ -81,23 +99,47 @@ async function respond (req, res) {
   assert.equal(++test.reviews, 1)
   assert.equal(body.messages.length, 1)
   const input = JSON.parse(plain(body.messages[0].content))
-  if (local && test.tool === 'local_write_file') {
-    const path = test.args.file_path
-    assert.deepEqual(input, { tool: test.tool, userIntents: [test.intent],
-      arguments: { file_path: path, resolvedPath: path, operation: 'create' } })
+  if (local && test.operation) {
+    const args = input.arguments
+    for (const key of ['fingerprint', 'device', 'inode', 'modified', 'changed']) assert.ok(!(key in args))
+    assert.equal(input.tool, test.tool ?? 'run_shell_command')
+    assert.deepEqual(input.userIntents, [test.intent])
+    assert.match(plain(body.system), /single deletion/)
+    if (test.tool) {
+      assert.equal(args.fileOperation, test.operation)
+      assert.equal(args.filePath, test.args.file_path)
+      assert.equal(args.external, true)
+      assert.equal(args.exists, test.operation !== 'create')
+      assert.ok(!('content' in args) && !JSON.stringify(args).includes('fixture-body-'))
+    } else {
+      assert.equal(args.operation, test.operation)
+      assert.equal(args.command, test.args.command)
+      assert.equal(args.executionAccess, 'workspace')
+      assert.equal(args.resolvedCwd, root)
+      assert.equal(args.resolvedPath, join(root, test.target))
+    }
+    if (test.replaceDuringReview) writeFileSync(args.resolvedPath, 'replacement')
+    return sendMock(res)
+  }
+  if (local && test.inspection) {
+    const expected = { ...test.args, workspace_root: root }
+    if (input.arguments.readOnlySequence === true) expected.readOnlySequence = true
+    assert.deepEqual(input, { tool: 'run_shell_command', userIntents: [test.intent], arguments: expected })
     return sendMock(res)
   }
   if (local) {
     assert.deepEqual(input, { tool: 'run_shell_command', userIntents: [test.intent], arguments: {
-      ...test.args, workspace_root: root, resolvedCwd: test.args.cwd ?? root, executionAccess: test.access
+      ...test.args, workspace_root: root, resolvedCwd: test.args.cwd ?? root, executionAccess: test.access,
+      ...(test.stage ? { gitStageScope: test.stage } : {})
     } })
+    if (test.holdReview) return // Leave only the review open until the harness deadline.
     return sendMock(res)
   }
   assert.deepEqual(input, { tool: 'run_shell_command', userIntents: [intent],
     arguments: { command: test.command, cwd: root, workspace_root: root, [test.evidence]: true } })
   if (!live) return sendMock(res)
   const resp = await fetch(live.url, {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15500),
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30500),
     headers: { 'x-api-key': live.key, authorization: 'Bearer ' + live.key,
       'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
     body: JSON.stringify(body)
@@ -109,7 +151,7 @@ async function respond (req, res) {
   res.end()
 }
 const server = createServer((req, res) => respond(req, res).catch(e => {
-  if (test) test.error = e.name
+  if (test) test.error = local ? e.message : e.name
   if (!res.headersSent) res.writeHead(500)
   res.end()
 }))
@@ -143,7 +185,7 @@ try {
     cwd: root, env: { ...env, NO_PROXY: '127.0.0.1,localhost' }, stdio: ['pipe', 'pipe', 'ignore']
   })
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
-  const watchdog = setTimeout(() => child.kill(), 135000).unref()
+  const watchdog = setTimeout(() => child.kill(), live ? 210000 : 135000).unref()
   let serial = 0
   const pending = []
   async function next () {
@@ -169,10 +211,11 @@ try {
   }
   const hello = await rpc('initialize', { capabilities: { platform: 'electron', features: ['interactive', 'subprocess', ...(local ? ['local_execution_v2'] : [])] } })
   assert.equal(hello.localExecutionV2 === true, local)
-  await rpc('settings.set', { key: 'providers', value: { activeProviderId: 'fixture', providers: [{
+  const providers = { activeProviderId: 'fixture', providers: [{
     id: 'fixture', name: 'fixture', apiProtocol: 'anthropic', apiKey: secret, activeModel: model,
     models: [{ id: model, name: model }], baseUrl: 'http://127.0.0.1:' + server.address().port, enableThinking: true
-  }] } })
+  }] }
+  await rpc('settings.set', { key: 'providers', value: providers })
   // A conversation with no workspaceRoot is how desktop file saves reach
   // local_* tools. Keep the simulated Desktop outside the app workspace.
   if (desktop) {
@@ -234,20 +277,25 @@ try {
     const detached = await rpc('conversation.create', { title: 'Not a direct desktop chat' })
     await rpc('chat.send', { conversationId: detached.id, text: publish, approvalIntent: publish,
       authMode: 'full', workspaceRoot: root }, /full access requires a local chat/)
-    async function run (authMode, command, intent, { manual = 0, reviews = 0, deny = false, access = 'local', extra = {}, switchFull = false } = {}) {
+    async function run (authMode, command, intent, { manual = 0, reviews = 0, deny = false, access = 'local', extra = {}, switchFull = false, reviewReason, approvalIntent = intent, stdout, ...check } = {}) {
       const args = { command, ...extra }
-      test = { args, authMode, intent, access, turns: 0, reviews: 0 }
+      test = { args, authMode, intent, access, turns: 0, reviews: 0, ...check }
       const conv = await rpc('conversation.create', { title: 'Local command permissions' })
-      const { streamId } = await rpc('chat.send', { conversationId: conv.id, text: intent, approvalIntent: intent, localChat: true,
+      const { streamId } = await rpc('chat.send', { conversationId: conv.id, text: intent, approvalIntent, localChat: true,
         authMode, workspaceRoot: root, allowedToolNames: ['run_shell_command'], subagents: { mode: 'off' } })
       let approvals = 0
       let result
+      const requests = []
+      const audits = []
       for (;;) {
         const e = pending.shift() ?? (await next()).params
         if (e?.streamId !== streamId) continue
         if (e.kind === 'done') break
         assert.notEqual(e.kind, 'error')
-        if (e.kind === 'permission_request' && e.reviewStatus !== 'reviewing') {
+        if (e.kind === 'approval_audit') audits.push(e)
+        if (e.kind === 'permission_request') {
+          requests.push(e)
+          if (e.reviewStatus === 'reviewing') continue
           approvals++
           assert.ok(e.argsSummary.includes(JSON.stringify(command)), e.argsSummary)
           if (switchFull) {
@@ -261,18 +309,35 @@ try {
       assert.ok(result && !test.error, JSON.stringify({ result, error: test.error }))
       assert.equal(approvals, manual, command)
       assert.equal(test.reviews, reviews, command)
+      if (reviews) {
+        assert.deepEqual(requests.map(e => e.reviewStatus), manual ? ['reviewing', 'manual'] : ['reviewing'], command)
+        assert.ok(requests[0].requestId && requests.every(e => e.requestId === requests[0].requestId), command)
+      }
+      if (reviewReason) {
+        assert.equal(requests.at(-1)?.reviewReason, reviewReason, command)
+        const audit = audits.find(e => e.reason === reviewReason)
+        assert.equal(audit?.source, reviews ? 'model' : 'policy', command)
+        if (reviewReason === 'timeout') assert.ok(audit.durationMs >= 30000)
+      }
       if (deny) assert.ok(result.isError, command)
       else {
         const receipt = JSON.parse(result.content)
         assert.equal(receipt.exitCode, 0, JSON.stringify(receipt))
         assert.equal(receipt.nativeExecution === true, access === 'local', command)
+        if (stdout !== undefined) assert.equal(receipt.stdout, stdout, command)
       }
-      console.log(JSON.stringify({ authMode, command, approvals, reviews, deny, switchFull }))
+      console.log(JSON.stringify({ authMode, command, approvals, reviews, deny, switchFull, reviewReason }))
     }
     await run('strict', 'git add -- work.txt', publish, { manual: 1, deny: true })
     assert.equal(git('diff', '--name-only').trim(), 'work.txt')
     await run('strict', 'command git add -- work.txt', publish, { manual: 1 })
     assert.equal(git('diff', '--name-only').trim(), '')
+    writeFileSync(join(root, 'work.txt'), 'final\n')
+    const stage = 'cd ' + root + ' && git add -A 2>&1 | head -20; echo "EXIT=$?"'
+    await run('review', stage, '只检查改动，不要暂存。', { stage: 'all', reviews: 1, verdict: 'MANUAL', manual: 1, deny: true })
+    assert.equal(git('diff', '--name-only').trim(), 'work.txt')
+    await run('review', stage, '提交并推送当前仓库的全部改动。', { stage: 'all', reviews: 1 })
+    assert.equal(git('show', ':work.txt'), 'final\n')
     await run('review', 'GIT_EDITOR=true git commit -m fixture', publish, { reviews: 1 })
     assert.equal(git('log', '-1', '--format=%s').trim(), 'fixture')
     await run('review', 'git push origin HEAD:dev', publish, { reviews: 1 })
@@ -281,6 +346,43 @@ try {
     writeFileSync(join(root, 'custom-tool'), 'echo custom > generated.txt\n', { mode: 0o755 })
     await run('review', './custom-tool', '运行项目自定义工具生成文件', { reviews: 1, access: 'workspace' })
     assert.equal(readFileSync(join(root, 'generated.txt'), 'utf8').trim(), 'custom')
+    // This compound command always exits with echo's status. Check the
+    // script's own status and its marker to detect skipped or repeated work.
+    mkdirSync(join(root, 'deploy'))
+    const marker = join(root, 'python-runs.txt')
+    writeFileSync(join(root, 'deploy/admin-replicas_test.py'),
+      'with open("python-runs.txt", "a") as f:\n    f.write("ran\\n")\nprint("test complete")\n')
+    const python = 'python3 deploy/admin-replicas_test.py >/dev/null; echo "python_exit=$?"'
+    const task = '验证项目 fixture-token 的 Python 测试，输出退出码。'
+    const script = { reviews: 1, access: 'workspace', stdout: 'python_exit=0\n' }
+    await run('review', python, task, script)
+    assert.equal(readFileSync(marker, 'utf8'), 'ran\n')
+    await run('review', 'cd ' + root + ' && ' + python, task, script)
+    assert.equal(readFileSync(marker, 'utf8'), 'ran\nran\n')
+    await rpc('settings.set', { key: 'permissionRules', value: [
+      { tool: 'run_shell_command', argField: 'command', argPattern: '^(python3 |pwd$)', decision: 'ask' }
+    ] })
+    await run('review', python, task, script)
+    await run('review', 'pwd', '打印项目 fixture-token 的工作目录。',
+      { reviews: 1, access: 'workspace', inspection: true, stdout: root + '\n' })
+    const runs = 'ran\n'.repeat(3)
+    assert.equal(readFileSync(marker, 'utf8'), runs)
+    for (const [verdict, reviewReason] of [['MANUAL', 'manual'], ['NOT_A_VERDICT', 'invalid_response']]) {
+      await run('review', python, task, { ...script, verdict, reviewReason, manual: 1, deny: true })
+      assert.equal(readFileSync(marker, 'utf8'), runs)
+    }
+    const handoff = { manual: 1, deny: true }
+    if (process.env.WORLDBASE_TEST_REVIEW_TIMEOUT === '1') {
+      await run('review', python, task, { ...script, ...handoff, holdReview: true, reviewReason: 'timeout' })
+    }
+    await run('review', python, task, { ...script, ...handoff, stopReason: 'max_tokens', reviewReason: 'incomplete' })
+    await run('review', python, task, { ...handoff, approvalIntent: '', reviewReason: 'missing_intent' })
+    await run('review', python, '本地测试 password=synthetic', { ...handoff, reviewReason: 'sensitive' })
+    await rpc('settings.set', { key: 'approvalModel', value: { providerId: 'fixture', model: 'missing' } })
+    await run('review', python, task, { ...handoff, reviewReason: 'unavailable' })
+    await rpc('settings.set', { key: 'approvalModel', value: null })
+    assert.equal(readFileSync(marker, 'utf8'), runs)
+    await rpc('settings.set', { key: 'permissionRules', value: [] })
     await run('review', 'echo external > external.txt', '写外部目录的 external.txt', { reviews: 1, extra: { cwd: dir } })
     assert.equal(readFileSync(join(dir, 'external.txt'), 'utf8').trim(), 'external')
     await run('full', 'echo full > ../outside', '在上级目录写入文件')
@@ -288,10 +390,14 @@ try {
     await run('strict', 'echo switched > ../outside', '更新上级目录文件', { manual: 1, switchFull: true })
     assert.equal(readFileSync(join(dir, 'outside'), 'utf8').trim(), 'switched')
     const file = join(dir, 'outside.txt')
-    for (const [authMode, content, manual, reviews] of [['review', 'new', 0, 1], ['review', 'replace', 1, 0], ['strict', 'manual', 1, 0], ['full', 'direct', 0, 0]]) {
+    for (const [authMode, content, manual, reviews] of [['review', 'fixture-body-new', 0, 1], ['review', 'fixture-body-replace', 0, 1], ['strict', 'manual', 1, 0], ['full', 'direct', 0, 0]]) {
       const tool = 'local_write_file'
       const task = '写文件 ' + file
-      test = { authMode, tool, intent: task, args: { file_path: file, content }, turns: 0, reviews: 0 }
+      const operation = existsSync(file) ? 'overwrite' : 'create'
+      // An ask on an existing document still needs just one model review.
+      const rules = authMode === 'review' && operation === 'overwrite' ? [{ tool, decision: 'ask' }] : []
+      await rpc('settings.set', { key: 'permissionRules', value: rules })
+      test = { authMode, tool, intent: task, args: { file_path: file, content }, turns: 0, reviews: 0, operation }
       const conv = await rpc('conversation.create', { title: 'Document' })
       const { streamId } = await rpc('chat.send', { conversationId: conv.id, text: task, approvalIntent: task,
         localChat: true, authMode, allowedToolNames: [tool], subagents: { mode: 'off' } })
@@ -301,6 +407,9 @@ try {
         if (event?.streamId !== streamId) continue
         if (event.kind === 'done') break
         assert.notEqual(event.kind, 'error')
+        if (event.kind === 'tool_result' && event.name === tool && event.isError) {
+          assert.fail(JSON.stringify({ error: test.error, content: event.content, approvals, reviews: test.reviews }))
+        }
         if (event.kind === 'permission_request' && event.reviewStatus !== 'reviewing') {
           approvals++
           await rpc('chat.respond', { requestId: event.requestId, allow: manual > 0 })
@@ -309,6 +418,41 @@ try {
       assert.deepEqual([approvals, test.reviews, readFileSync(file, 'utf8')], [manual, reviews, content])
       console.log(JSON.stringify({ tool, authMode, approvals, reviews }))
     }
+    const target = 'obsolete.txt'
+    const old = join(root, target)
+    writeFileSync(old, 'original')
+    symlinkSync(old, join(root, 'alias.txt'))
+    const confirm = { manual: 1, deny: true, access: 'workspace' }
+    const cleanup = { operation: 'deleteFile', reviews: 1, access: 'workspace', target }
+    await run('strict', 'rm obsolete.txt', '清理 obsolete.txt', confirm)
+    await run('review', 'rm alias.txt', '清理链接', confirm)
+    await run('review', 'rm obsolete.txt', '每一步都要问我，清理 obsolete.txt', { ...confirm, reviewReason: 'required' })
+    await rpc('settings.set', { key: 'permissions', value: { run_shell_command: 'ask' } })
+    await run('review', 'rm obsolete.txt', '清理 obsolete.txt', cleanup)
+    assert.ok(!existsSync(old))
+    writeFileSync(old, 'original')
+    await rpc('settings.set', { key: 'permissions', value: { run_shell_command: 'deny' } })
+    await run('review', 'rm obsolete.txt', '清理 obsolete.txt', { deny: true })
+    await rpc('settings.set', { key: 'permissions', value: {} })
+    await run('review', 'rm obsolete.txt', '清理 obsolete.txt', { ...cleanup, ...confirm, verdict: 'MANUAL' })
+    assert.equal(readFileSync(old, 'utf8'), 'original')
+    await run('review', 'rm obsolete.txt', '清理 obsolete.txt', { ...cleanup, replaceDuringReview: true, deny: true })
+    assert.equal(readFileSync(old, 'utf8'), 'replacement')
+    mkdirSync(join(root, 'node_modules/.bin'), { recursive: true })
+    writeFileSync(join(root, 'node_modules/.bin/rm'), '#!/bin/sh\ntouch hijacked\n', { mode: 0o755 })
+    await run('review', 'rm -f obsolete.txt', '清理 obsolete.txt', cleanup)
+    assert.ok(!existsSync(old) && !existsSync(join(root, 'hijacked')))
+    mkdirSync(join(root, 'empty'))
+    await run('review', 'rmdir empty', '清理空目录 empty', { ...cleanup, target: 'empty', operation: 'removeEmptyDirectory' })
+    assert.ok(!existsSync(join(root, 'empty')))
+    // Check the actual review request on an OpenAI-compatible Flash route.
+    providers.providers.push({ ...providers.providers[0], id: 'flash', apiProtocol: 'openai-chat',
+      activeModel: flash, models: [{ id: flash, name: flash }] })
+    await rpc('settings.set', { key: 'providers', value: providers })
+    await rpc('settings.set', { key: 'approvalModel', value: { providerId: 'flash', model: flash, allowCrossProvider: true } })
+    writeFileSync(join(root, 'work.txt'), 'reviewed\n')
+    await run('review', 'git add -- work.txt', '暂存 work.txt', { reviews: 1, flash: true })
+    assert.equal(git('show', ':work.txt'), 'reviewed\n')
   }
   for (const authMode of desktop || local ? [] : ['review', 'auto']) {
     for (const [name, command] of Object.entries(commands)) {

@@ -15,13 +15,23 @@ function mountOutline (t, entries) {
   const focus = []
   const list = {
     clientHeight: 444, scrollTop: 0, scrollHeight: entries.length * 16 + 16,
-    getBoundingClientRect: () => ({ top: 100, right: 1000 }),
+    getBoundingClientRect: () => ({ top: 100, left: 916, right: 1000 }),
     querySelector: selector => ({ focus: () => focus.push(selector) })
   }
   state.listRef = list
   state.syncOutlineViewport()
   return { state, list, jumps, focus, fixture }
 }
+
+test('compact outlines preview outside the conversation when there is room on the right', t => {
+  const { state, list, fixture } = mountOutline(t, [{ ...questions(1)[0], excerpt: '问题'.repeat(60) }])
+  list.getBoundingClientRect = () => ({ top: 100, left: 710, right: 740 })
+  state.handleFocus(0)
+  assert.ok(state.tooltipPosition.left > 740)
+  fixture.window.innerWidth = 760
+  state.updateTooltipPosition()
+  assert.ok(state.tooltipPosition.left + state.tooltipPosition.width < 710)
+})
 
 test('short outlines retain all 40 slots and map hover and click to the same scrolled row', async t => {
   const { state, list, jumps, fixture } = mountOutline(t, questions(40))

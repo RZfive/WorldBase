@@ -779,6 +779,17 @@ const enUS: MessageSchema = {
     authReviewHint: 'A model is reviewing this action. You can decide at any time.',
     botApprovalExpiry: 'This request expires {minutes} minutes after it was sent. The action requires approval to run.',
     authReviewManual: 'Your approval needed',
+    authReviewReason: {
+      manual: 'The reviewer recommends that you confirm this action.',
+      timeout: 'Automatic review timed out.',
+      unavailable: 'The review model is temporarily unavailable.',
+      invalid_response: 'The review model returned an unrecognized decision.',
+      incomplete: 'The model did not finish the review.',
+      sensitive: 'The request may contain sensitive data, so it was withheld from the review model.',
+      missing_intent: 'The original request for this turn was unavailable.',
+      budget: 'The budget for this turn ran out before review.',
+      required: 'This action requires your personal approval.'
+    },
     allowed: 'Allowed',
     denied: 'Denied',
     waitingAuth: 'Waiting for authorization',

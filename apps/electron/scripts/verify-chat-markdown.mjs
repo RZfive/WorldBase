@@ -126,6 +126,48 @@ export async function verifyChatMarkdown ({ evaluate, waitFor, capturePolish }) 
   assert.equal(await evaluate(`${card}.querySelector('details[open] .selection')?.innerText`), '第一行\n第二行')
   await evaluate("window.__businessTest.setChatHistory([]);delete window.__stableHeader;delete window.__stableDiagram")
   console.log('Chat Markdown: streamed nested diagrams, stable nodes, CJK formatting, code, math, footnotes and sent quotes passed')
+  await verifyOutlineGutter({ evaluate, waitFor })
+}
+
+async function verifyOutlineGutter ({ evaluate, waitFor }) {
+  // Opening the workspace narrows the conversation without resizing the window.
+  await evaluate(`window.__businessTest.setChatHistory([
+    { id:'long', role:'user', content:'较长的问题'.repeat(24) },
+    { id:'noted', role:'user', content:'有批注的问题'.repeat(20) },
+    { id:'answer', role:'assistant', content:'正文', annotations:['正','文'].map(text => ({id:text, text, turns:[], createdAt:1})) }
+  ])`)
+  await waitFor("document.querySelector('.streaming-fixture .question-outline-annotation')")
+  const measure = `(async () => {
+    const fixture = document.querySelector('.streaming-fixture')
+    const line = fixture.querySelector('.question-outline-line')
+    await Promise.all(line.getAnimations().map(animation => animation.finished))
+    const edge = fixture.querySelector('.message-item').getBoundingClientRect().right
+    const marks = fixture.querySelectorAll('.question-outline-item, .question-outline-line, .question-outline-annotation')
+    return {
+      gap: Math.min(...Array.from(marks, e => e.getBoundingClientRect().left - edge)),
+      width: line.getBoundingClientRect().width
+    }
+  })()`
+  for (const width of [740, 360]) {
+    await evaluate(`(() => {
+      const fixture = document.querySelector('.streaming-fixture')
+      fixture.style.width = '${width}px'
+      fixture.style.setProperty('--chat-message-gutter', '${width * 0.04}px')
+    })()`)
+    const resting = await evaluate(measure)
+    const button = "document.querySelector('.streaming-fixture .question-outline-item')"
+    await evaluate(`${button}.focus()`)
+    const active = await evaluate(measure)
+    assert.ok(active.width > resting.width, `outline grows on focus at ${width}px`)
+    assert.ok(resting.gap > 0 && active.gap > 0, `outline leaves text selectable at ${width}px`)
+    await evaluate(`${button}.blur()`)
+  }
+  await evaluate(`(() => {
+    const fixture = document.querySelector('.streaming-fixture')
+    fixture.style.removeProperty('width')
+    fixture.style.removeProperty('--chat-message-gutter')
+    window.__businessTest.setChatHistory([])
+  })()`)
 }
 
 // Hard timing cutoffs vary across devices. Assert bounded DOM work, stable

@@ -1876,6 +1876,33 @@ test('managed requests reuse a single card and never echo a Rust resolution, eve
   assert.deepEqual(replies, [{ method: 'chat.respond', params: { requestId: 'human', allow: false } }])
 })
 
+test('only known manual review reasons reach the host, including updates on the same request', async () => {
+  const states = []
+  const client = permissionClient(request => new Promise(resolve => {
+    states.push([request.reviewStatus, request.reviewReason])
+    request.onStatus(status => {
+      if (status.approved !== undefined) resolve(status.approved)
+      else states.push([status.reviewStatus, status.reviewReason])
+    })
+  }))
+  const send = flags => client.handlePermissionRequest({
+    kind: 'permission_request', requestId: 'same', toolName: 'run_shell_command',
+    managed: true, reviewStatus: 'manual', ...flags
+  }, 's')
+  const pending = send({ reviewReason: 'missing_intent' })
+  await send({ reviewStatus: 'reviewing', reviewReason: 'required' })
+  await send({ reviewReason: 'timeout' })
+  await send({ reviewReason: 'untrusted message' })
+  await send({})
+  client.updateManagedPermission('s', 'same', { approved: false })
+  await pending
+  assert.deepEqual(states, [
+    ['manual', 'missing_intent'], ['reviewing', undefined], ['manual', 'timeout'],
+    ['manual', undefined], ['manual', undefined]
+  ])
+  assert.equal(client.managedPermissions.size, 0)
+})
+
 test('automatic execution leaves managed decisions to Rust and approves legacy tool asks except OS elevation', async () => {
   const requests = []
   const replies = []

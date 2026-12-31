@@ -1704,7 +1704,8 @@ async function handleRustPermissionRequest (request: RustPermissionRequest): Pro
         ? t('mainDialog.permissionWindowsElevationTitle')
         : computerApproval?.title ?? t('mainDialog.permissionToolAuthTitle', { toolName: request.toolName }),
       detail: request.windowsElevation ? request.argsSummary : computerApproval?.detail ?? request.argsSummary,
-      reviewStatus: request.reviewStatus
+      reviewStatus: request.reviewStatus,
+      reviewReason: request.reviewReason
     },
     signal: request.signal,
     // A managed run resolves its own requests, including mid-turn mode changes.

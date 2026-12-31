@@ -2,9 +2,10 @@ import { ref, watch } from 'vue'
 
 const singleLineHeight = 44
 const toolbarHeight = 44
+const bottomPadding = 12
 
-/** Reserve a single line and the open toolbar. Extra lines float over the
- * transcript without changing its observed viewport during the animation. */
+/** The transcript reserves only the single-line editor and toolbar. Every
+ * other row floats over it and adds space for manual scrolling only. */
 export function useChatDock () {
   const dock = ref<HTMLElement | null>(null)
   watch(dock, (element, _, onCleanup) => {
@@ -14,25 +15,18 @@ export function useChatDock () {
     const editor = composer?.querySelector<HTMLElement>('.textarea-shell')
     if (!element || !chat || !composer || !toolbar || !editor || typeof ResizeObserver === 'undefined') return
 
-    let lastInset = 0
     let lastOverlap = 0
     let lastLimit = 0
     const observer = new ResizeObserver(() => {
       const animatedHeight = toolbar.getBoundingClientRect().height + editor.getBoundingClientRect().height
-      const reserve = toolbarHeight + singleLineHeight - animatedHeight
-      const inset = Math.round(element.getBoundingClientRect().height + reserve)
+      const rows = Math.round(element.getBoundingClientRect().height - animatedHeight) - bottomPadding
       // Use ChatInput's measured target once per wrap, never the intermediate frames.
       const target = parseFloat(composer.style.getPropertyValue('--composer-textarea-height')) || singleLineHeight
-      const overlap = Math.max(0, target - singleLineHeight)
-      // Keep room for the header, the controls and the gap above the editor.
-      const composerHeight = composer.getBoundingClientRect().height + reserve + overlap
-      const limit = Math.max(120, Math.floor(chat.clientHeight - composerHeight - 112))
-      if (inset !== lastInset) {
-        chat.style.setProperty('--chat-input-card-inset', inset + 'px')
-        lastInset = inset
-      }
+      const overlap = Math.max(0, rows + target - singleLineHeight)
+      // The control row is included in the dock. Leave the header clear.
+      const limit = Math.max(120, chat.clientHeight - toolbarHeight - singleLineHeight - bottomPadding - overlap - 64)
       if (overlap !== lastOverlap) {
-        chat.style.setProperty('--chat-draft-overlap', overlap + 'px')
+        chat.style.setProperty('--chat-dock-overlap', overlap + 'px')
         lastOverlap = overlap
       }
       if (limit !== lastLimit) {
@@ -45,8 +39,8 @@ export function useChatDock () {
     observer.observe(composer)
     onCleanup(() => {
       observer.disconnect()
-      chat.style.removeProperty('--chat-input-card-inset')
-      chat.style.removeProperty('--chat-draft-overlap')
+      chat.style.removeProperty('--chat-dock-overlap')
+      element.style.removeProperty('--chat-detail-limit')
     })
   }, { flush: 'post' })
   return dock

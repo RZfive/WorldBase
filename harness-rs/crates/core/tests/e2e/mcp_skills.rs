@@ -424,6 +424,61 @@ async fn mcp_skills_selected_at_start_follow_live_chat_approval() {
     assert_eq!(reads.load(Ordering::Relaxed), 3);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_skills_local_review_delegates_workspace_scripts_but_not_native_access() {
+    let hub = test_hub(vec![]).await;
+    let mut capabilities = Capabilities::desktop();
+    capabilities.platform = "electron".into();
+    capabilities.features.push("local_execution_v2".into());
+    let ctx = ConnectionContext::new(capabilities);
+    let (id, reads) = server(&hub, &ctx).await;
+    std::fs::write(hub.workspace.join("verify.sh"), "echo ran >> receipt.txt\n").unwrap();
+    for native in [false, true] {
+        mock_action(
+            &hub,
+            if native { "strict" } else { "review" },
+            call(
+                "run_shell_command",
+                json!({"command":"sh verify.sh","local_access":native}),
+            ),
+        );
+        let events = run_chat(
+            &hub,
+            &ctx,
+            json!({
+                "authMode":"review","localChat":true,"activeMcpSkillIds":[id],
+                "workspaceRoot":hub.workspace,"allowedToolNames":["run_shell_command"],
+                "approvalIntent":"Run the project verification script."
+            }),
+            false,
+        )
+        .await;
+        let prompts = events
+            .iter()
+            .filter_map(|event| match event {
+                EventKind::PermissionRequest {
+                    review_status,
+                    review_reason,
+                    ..
+                } => Some((review_status.as_deref(), review_reason.as_deref())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let expected = if native {
+            (Some("manual"), Some("required"))
+        } else {
+            (Some("reviewing"), None)
+        };
+        assert_eq!(prompts, [expected]);
+        assert_eq!(
+            std::fs::read_to_string(hub.workspace.join("receipt.txt")).unwrap(),
+            "ran\n"
+        );
+    }
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+}
+
 #[tokio::test]
 async fn mcp_skills_auto_answers_asks_but_keeps_explicit_denials_and_sandbox() {
     let commands = ["git push ./missing", "cat .env", "rm -rf missing"];

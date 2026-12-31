@@ -961,7 +961,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
 
     <div class="desk-body" :class="{ fresh }">
       <main :key="goal?.id || 'create'" :inert="drawerOpen"
-        :style="{ '--bot-attention-inset': attentionHeight + 'px', '--bot-content-height': contentHeight + 'px' }">
+        :style="{ '--chat-dock-overlap': attentionHeight + 'px', '--bot-content-height': contentHeight + 'px' }">
         <template v-if="goal">
           <div class="nav">
             <UiButton size="inline" variant="ghost" data-bot-chat :aria-pressed="view === 'chat'" @click="talk">
@@ -1343,13 +1343,14 @@ aside.team-rail.drawer { width:min(100%, 732px); }
 .ready > button { margin: 14px 4px; }
 .ready > svg { color: var(--app-accent-strong); }
 .activity-scroll, .chat { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; isolation: isolate; }
-.activity-scroll > .column { padding-bottom: var(--bot-attention-inset); }
+/* Allow manual scrolling past the controls without resizing the content. */
+.activity-scroll::after, .recap::after { content: ''; display: block; height: var(--chat-dock-overlap); }
 .mission { padding: 26px 0 21px; border-bottom: 1px solid var(--app-border); }
 .eyebrow { gap: 10px; color: var(--app-text-muted); font-size: 12px; }
 .eyebrow span:first-child { color: var(--app-accent-strong); font-weight: 500; flex: none; }
 .eyebrow span + span::before { content: '·'; margin-right: 10px; }
 .mission h2 { color: var(--app-text-strong); font-size: clamp(17px, 3cqw, 21px); font-weight: 550; line-height: 1.55; max-height: 9.3em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; text-wrap: pretty; }
-.chat { display: flex; --chat-message-gutter: var(--gutter); --chat-input-card-inset: var(--bot-attention-inset); overflow: hidden; }
+.chat { display: flex; --chat-message-gutter: var(--gutter); --chat-input-card-inset: 0px; overflow: hidden; }
 .chat :deep(.message-date-divider), .chat :deep(.question-outline), .chat :deep(.message-model-chip) { display: none; }
 .recap { align-self: stretch; padding-block: 18px; overflow: auto; overflow-wrap: anywhere; }
 .recap-heading, .step-heading { display: flex; gap: 8px; align-items: center; }
@@ -1414,6 +1415,7 @@ aside.team-rail.drawer { width:min(100%, 732px); }
 .run-failure > button:first-of-type { margin-left: auto; }
 .compose-area { position: relative; padding: 10px 0 20px; flex: none; }
 .attention-float {
+  --chat-task-position: absolute;
   position: absolute;
   inset-inline: 0;
   bottom: 100%;

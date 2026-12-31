@@ -57,52 +57,65 @@ watchPostEffect(cleanup => {
 <template>
   <!-- The controls stay mounted when switching details so a new approval
        or a manual review handoff never discards an unfinished answer. -->
-  <div v-if="authRequest || sudoRequest || requests.length || items.length" ref="attention" tabindex="-1" class="task-panel">
-    <AuthPermissionPanel
-      v-if="authRequest"
-      :request="authRequest"
-      :pending-count="authCount ?? 1"
-      :expanded="expandedPanel === 'auth'"
-      @toggle="togglePanel('auth')"
-      @respond="(id, approved) => emit('respondAuth', id, approved)"
-    />
-    <SudoPasswordPanel
-      v-if="sudoRequest"
-      :request="sudoRequest"
-      :pending-count="sudoCount ?? 1"
-      :expanded="expandedPanel === 'sudo'"
-      @toggle="togglePanel('sudo')"
-      @respond="(id, password) => emit('respondSudoPassword', id, password)"
-    />
-    <AskUserPanel
-      v-if="requests.length"
-      :requests="requests"
-      :expanded="expandedPanel === 'ask'"
-      @toggle="togglePanel('ask')"
-      @submit="(id, answers) => emit('submit', id, answers)"
-      @cancel="id => emit('cancel', id)"
-    />
-    <PinnedTodoPanel
-      v-if="items.length"
-      :items="items"
-      :is-loading="isLoading"
-      :expanded="expandedPanel === 'todo'"
-      @toggle="togglePanel('todo')"
-    />
+  <div v-if="authRequest || sudoRequest || requests.length || items.length" class="task-anchor">
+    <div ref="attention" tabindex="-1" class="task-panel">
+      <AuthPermissionPanel
+        v-if="authRequest"
+        :request="authRequest"
+        :pending-count="authCount ?? 1"
+        :expanded="expandedPanel === 'auth'"
+        @toggle="togglePanel('auth')"
+        @respond="(id, approved) => emit('respondAuth', id, approved)"
+      />
+      <SudoPasswordPanel
+        v-if="sudoRequest"
+        :request="sudoRequest"
+        :pending-count="sudoCount ?? 1"
+        :expanded="expandedPanel === 'sudo'"
+        @toggle="togglePanel('sudo')"
+        @respond="(id, password) => emit('respondSudoPassword', id, password)"
+      />
+      <AskUserPanel
+        v-if="requests.length"
+        :requests="requests"
+        :expanded="expandedPanel === 'ask'"
+        @toggle="togglePanel('ask')"
+        @submit="(id, answers) => emit('submit', id, answers)"
+        @cancel="id => emit('cancel', id)"
+      />
+      <PinnedTodoPanel
+        v-if="items.length"
+        :items="items"
+        :is-loading="isLoading"
+        :expanded="expandedPanel === 'todo'"
+        @toggle="togglePanel('todo')"
+      />
+    </div>
   </div>
 </template>
 
 <style scoped>
 @reference '../../../../tailwind.css';
 
-.task-panel {
+/* Chat docks measure only the control row. Embedded forms keep the full
+   card in flow so their own scroll containers don't clip the details. */
+.task-anchor {
   --strip-height: 40px;
-  --separator: color-mix(in srgb, var(--ui-check-border) 16%, transparent);
-  container: task / inline-size;
+  position: relative;
   width: min(100%, 560px, var(--chat-message-track-max, 980px));
   min-width: 0;
+  min-height: var(--strip-height);
   margin-inline: auto;
-  position: relative;
+}
+
+.task-anchor:has(.team-request) { --strip-height: 32px; }
+
+.task-panel {
+  --separator: color-mix(in srgb, var(--ui-check-border) 16%, transparent);
+  container: task / inline-size;
+  position: var(--chat-task-position, relative);
+  bottom: 0;
+  width: 100%;
   display: grid;
   /* Unused auto tracks collapse to zero. The highest priority request
      keeps its label while all secondary controls share the same row. */
@@ -116,7 +129,6 @@ watchPostEffect(cleanup => {
 }
 
 .task-panel:has(.team-request) {
-  --strip-height: 32px;
   background: color-mix(in srgb,var(--app-warning) 12%,var(--ui-surface));
   border-radius: 13px;
   box-shadow: 0 0 0 1px color-mix(in srgb,var(--app-warning) 25%,var(--ui-surface)), 0 2px 6px rgb(30 41 59 / 4%);

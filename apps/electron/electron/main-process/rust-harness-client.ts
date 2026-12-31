@@ -19,7 +19,7 @@ import type { MCPServerSnapshot, MCPStateSnapshot } from '../../src/main/mcp/mcp
 import type { AIProvidersConfig, ConcreteApiProtocol, MCPServerConfig, ProviderApiProtocol } from '../../src/main/settings/settings-store.js'
 import type { UsageRecordInput } from '../../src/main/settings/usage-store.js'
 import type { HarnessMessageRow } from '../../src/main/settings/chat-history-reconcile.js'
-import type { AgentDefinition, AgentGroupDefinition, MemoryEmbeddingRuntimeConfig, MemoryIndexStatus, MemoryEntry, MemorySearchScope, MemoryType } from '../../src/shared/agent-workspace-types.js'
+import { parseReviewReason, type AgentDefinition, type AgentGroupDefinition, type AuthReviewStatus, type MemoryEmbeddingRuntimeConfig, type MemoryIndexStatus, type MemoryEntry, type MemorySearchScope, type MemoryType } from '../../src/shared/agent-workspace-types.js'
 import type { LocalAgentKind, RoomLocalWorker, RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
 import type { ImageStudioGenerateRequest, ImageStudioTask } from '../../src/shared/image-studio-types.js'
 import type { PrivacyRedaction, RecentRedaction } from '../../src/shared/privacy-redaction.js'
@@ -126,8 +126,7 @@ export interface RustHostRequest {
   signal?: AbortSignal
 }
 
-export interface RustPermissionStatus {
-  reviewStatus?: 'reviewing' | 'manual'
+export interface RustPermissionStatus extends AuthReviewStatus {
   approved?: boolean
 }
 
@@ -137,14 +136,13 @@ interface ManagedPermission {
   latest?: RustPermissionStatus
 }
 
-export interface RustPermissionRequest {
+export interface RustPermissionRequest extends AuthReviewStatus {
   requestId: string
   toolName: string
   argsSummary: string
   windowsElevation?: boolean
   /** Rust owns the decision. The host presents one card for the request's lifetime. */
   managed?: boolean
-  reviewStatus?: RustPermissionStatus['reviewStatus']
   onStatus?: (listener: (status: RustPermissionStatus) => void) => void
   sessionId: string
   conversationId?: string
@@ -2338,8 +2336,11 @@ export class RustHarnessClient {
     const reviewStatus: RustPermissionStatus['reviewStatus'] =
       windowsElevation || frame.reviewStatus === 'manual' ? 'manual'
         : frame.reviewStatus === 'reviewing' ? 'reviewing' : undefined
+    const reviewReason = frame.managed === true && !windowsElevation && reviewStatus === 'manual'
+      ? parseReviewReason(frame.reviewReason) : undefined
+    const review = { ...(reviewStatus ? { reviewStatus } : {}), ...(reviewReason ? { reviewReason } : {}) }
     if (this.managedPermissions.has(requestId)) {
-      this.updateManagedPermission(sessionId, requestId, { reviewStatus })
+      this.updateManagedPermission(sessionId, requestId, review)
       return
     }
     const context = this.sessionHostContexts.get(sessionId)
@@ -2356,7 +2357,7 @@ export class RustHarnessClient {
         toolName: String(frame.toolName || ''),
         argsSummary: String(frame.argsSummary || ''),
         ...(windowsElevation ? { windowsElevation: true } : {}),
-        ...(reviewStatus ? { reviewStatus } : {}),
+        ...review,
         ...(pending ? {
           managed: true,
           onStatus: (listener: (status: RustPermissionStatus) => void) => {

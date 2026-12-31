@@ -1006,7 +1006,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-    <CanvasAgentAttention v-if="CanvasAgentAttention && project" :project-id="project.id"
+    <CanvasAgentAttention v-if="CanvasAgentAttention && project" :project-id="project.id" :history="task ? null : conversation"
       :todos="workflow?.todos ?? []" :running="workflow?.state === 'planning'" @attention="collapsed = false" />
 
     <section

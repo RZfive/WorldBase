@@ -1710,8 +1710,7 @@ function focusComposer (): void {
 const showFollowups = computed(() => {
   const id = currentConversationId.value
   if (!id || !conversationReady.value || !messages.value.length || isLoading.value || editingMessageId.value ||
-      isGroupConversation.value || selectedChannelBindingId.value || isSideChatId(id) || isBotWorkspaceId(id) ||
-      currentPendingAuthCount.value || currentPendingSudoPasswordCount.value || currentAskUserRequests.value.length) return false
+      isGroupConversation.value || selectedChannelBindingId.value || isSideChatId(id) || isBotWorkspaceId(id)) return false
   const outcome = sharedChatPanelState.conversationResults.get(id)?.outcome
   return !outcome || outcome === 'completed'
 })
@@ -3291,7 +3290,9 @@ watch(
               />
             </template>
             <template v-if="showFollowups && currentConversationId" #followup>
+              <!-- Removing the suggestions during a request would move the bottom of the transcript. -->
               <FollowupSuggestions :conversation-id="currentConversationId" :messages="messages"
+                :class="{ invisible: currentPendingAuthCount || currentPendingSudoPasswordCount || currentAskUserRequests.length }"
                 @draft="addFollowupDraft" />
             </template>
           </MessageList>
@@ -3980,6 +3981,7 @@ watch(
 
 
 .chat-bottom-dock {
+  --chat-task-position: absolute;
   position: absolute;
   left: 0;
   right: 0;

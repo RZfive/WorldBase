@@ -101,6 +101,31 @@ test('long histories keep bounded message components when seeking, selecting, ed
   assert.equal(state.autoStickEnabled, true)
 })
 
+test('streaming follows message growth without scrolling through the floating dock clearance', async t => {
+  const { state, props, fixture } = mount(t, 20)
+  await flush()
+  const viewport = state.messagesContainer
+  const bottom = viewport.scrollHeight - viewport.clientHeight
+  viewport.scrollTop = bottom
+  state.dockClearance = { offsetHeight: 140 }
+  viewport.scrollHeight += 140
+  props.messages = history(20)
+  await flush()
+  assert.equal(viewport.scrollTop, bottom, 'a tool update with no new text leaves the transcript in place')
+  assert.equal(state.atBottom, true)
+  viewport.scrollHeight += 36
+  props.messages = history(21)
+  await flush()
+  assert.equal(viewport.scrollTop, bottom + 36)
+  fixture.window.matchMedia = () => ({ matches: true })
+  state.returnToBottom()
+  await flush()
+  assert.equal(viewport.scrollTop, bottom + 36 + 140, 'an explicit jump reveals the covered lines')
+  props.messages = history(21)
+  await flush()
+  assert.equal(viewport.scrollTop, bottom + 36 + 140, 'streaming does not undo a manual scroll')
+})
+
 test('resize corrections preserve an off-bottom reader and ignore changes below the viewport', async t => {
   const { state } = mount(t, 500)
   let measure

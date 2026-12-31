@@ -103,6 +103,21 @@ test('the same card follows Rust status updates and checks both window and reque
   assert.equal(notifications[0](), false)
 })
 
+test('changing a handoff reason updates one card without repeating the alert or keeping stale text', async t => {
+  const { calls, result, update, notifications } = harness(t, undefined, { reviewStatus: 'manual', reviewReason: 'required' })
+  update({ reviewStatus: 'manual', reviewReason: 'timeout' })
+  update({ reviewStatus: 'manual', reviewReason: 'timeout' })
+  update({ reviewStatus: 'reviewing' })
+  update({ reviewStatus: 'manual' })
+  assert.deepEqual(calls.map(x => [x.requestId, x.reviewStatus, x.reviewReason]), [
+    ['ask', 'manual', 'required'], ['ask', 'manual', 'timeout'],
+    ['ask', 'reviewing', undefined], ['ask', 'manual', undefined]
+  ])
+  assert.equal(notifications.length, 1)
+  update({ approved: false })
+  assert.equal(await result, false)
+})
+
 test('switching back to strict clears the review indicator', async t => {
   const { calls, result, update } = harness(t)
   update({})

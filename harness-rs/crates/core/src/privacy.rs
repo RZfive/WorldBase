@@ -300,6 +300,17 @@ fn literal_mask_location(
     "none"
 }
 
+#[derive(Debug)]
+pub(crate) struct RedactedEvidence;
+
+impl std::fmt::Display for RedactedEvidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Redacted evidence requires manual approval")
+    }
+}
+
+impl std::error::Error for RedactedEvidence {}
+
 impl Hub {
     pub(crate) fn guard_provider(&self, inner: Arc<dyn Provider>) -> Arc<dyn Provider> {
         Arc::new(GuardedProvider {
@@ -351,7 +362,7 @@ impl Provider for GuardedProvider {
                     }
                     ensure!(
                         !options.require_unmodified_input || !mask.changed(),
-                        "Redacted evidence requires manual approval"
+                        RedactedEvidence
                     );
                     Ok(())
                 })?;

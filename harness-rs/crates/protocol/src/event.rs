@@ -247,6 +247,10 @@ pub enum EventKind {
         managed: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review_status: Option<String>,
+        /// A non-sensitive reason code for a review-mode handoff. Omitted
+        /// while the model is working and for legacy/manual-only sessions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_reason: Option<String>,
         /// Windows administrator requests must be answered by a person, even
         /// when the host handles an unmanaged request in automatic mode.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -680,6 +684,7 @@ mod tests {
 
         wire["windowsElevation"] = Value::Bool(true);
         wire["reviewStatus"] = Value::String("manual".into());
+        wire["reviewReason"] = Value::String("required".into());
         let event: EventKind = serde_json::from_value(wire.clone()).unwrap();
         assert!(matches!(
             event,

@@ -2,7 +2,7 @@ import { automaticallyApproves } from '../../../../shared/conversation-metadata.
 import { randomUUID } from 'node:crypto'
 import { type BrowserWindow, ipcMain } from 'electron'
 import { onRendererGone } from '../../../renderer-lifetime.js'
-import type { AuthRequestPayload } from '../../../../shared/agent-workspace-types.js'
+import type { AuthRequestPayload, AuthReviewStatus } from '../../../../shared/agent-workspace-types.js'
 import { BOT_DECISION_TIMEOUT_MS, isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 import type { SessionState } from '../agent-core.js'
 
@@ -97,7 +97,7 @@ interface ToolAuthorization {
   request: AuthRequestPayload
   signal?: AbortSignal
   mode?: () => SessionState['authMode']
-  onStatus?: (listener: (status: { reviewStatus?: AuthRequestPayload['reviewStatus']; approved?: boolean }) => void) => void
+  onStatus?: (listener: (status: AuthReviewStatus & { approved?: boolean }) => void) => void
   onWaiting?: (pending: () => boolean) => void
 }
 
@@ -113,7 +113,7 @@ export function waitForToolAuthorization ({
     let settled = false
     let poll: ReturnType<typeof setInterval> | undefined
     let deadline: ReturnType<typeof setTimeout> | undefined
-    let displayed: AuthRequestPayload['reviewStatus'] | null = null
+    let displayed: AuthReviewStatus | undefined
     let waitingNotified = false
     let detach: (() => void) | undefined
 
@@ -141,11 +141,11 @@ export function waitForToolAuthorization ({
       // A response for the previous mode can arrive before the next poll.
       finish(payload.approved === true && !(request.windowsElevation && automaticallyApproves(mode?.())))
     }
-    const display = (reviewStatus?: AuthRequestPayload['reviewStatus']) => {
-      if (displayed === reviewStatus || settled) return
-      displayed = reviewStatus
+    const display = (reviewStatus?: AuthReviewStatus['reviewStatus'], reviewReason?: AuthReviewStatus['reviewReason']) => {
+      if (settled || (displayed && displayed.reviewStatus === reviewStatus && displayed.reviewReason === reviewReason)) return
+      displayed = { reviewStatus, reviewReason }
       try {
-        sender.send('auth:request', { ...request, reviewStatus })
+        sender.send('auth:request', { ...request, ...displayed })
       } catch {
         cancel()
       }
@@ -183,10 +183,10 @@ export function waitForToolAuthorization ({
         if (typeof status.approved === 'boolean') cancel()
       })
     } else {
-      display(request.reviewStatus)
+      display(request.reviewStatus, request.reviewReason)
       onStatus?.(status => {
         if (typeof status.approved === 'boolean') finish(status.approved)
-        else display(status.reviewStatus)
+        else display(status.reviewStatus, status.reviewReason)
       })
     }
   })

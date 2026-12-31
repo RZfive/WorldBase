@@ -52,7 +52,7 @@ test('attention cards expand while their scroll belongs to the card body', async
   assert.match(cssRule(sudoPanel, '.sudo-detail-body'), /overflow-y:\s*auto/)
 })
 
-test('Bot attention floats above the composer and reserves space inside both scroll views', async () => {
+test('Bot and side chat controls float without resizing the message viewport', async () => {
   const botPanel = await readFile(new URL('../src/renderer/components/chat/layout/LongTermGoalPanel.vue', import.meta.url), 'utf8')
   assert.match(botPanel, /class="compose-area column"[^>]*>\s*<div[^>]+class="attention-float">\s*<slot name="attention"/)
   assert.match(cssRule(botPanel, '.compose-area'), /position:\s*relative/)
@@ -61,8 +61,17 @@ test('Bot attention floats above the composer and reserves space inside both scr
   assert.match(attention, /bottom:\s*100%/)
   assert.match(attention, /pointer-events:\s*none/)
   assert.match(attention, /--chat-detail-limit:[^;]+var\(--bot-content-height\)/)
-  assert.match(cssRule(botPanel, '.activity-scroll > .column'), /padding-bottom:\s*var\(--bot-attention-inset\)/)
-  assert.match(cssRule(botPanel, '\n.chat'), /--chat-input-card-inset:\s*var\(--bot-attention-inset\)/)
+  assert.match(attention, /--chat-task-position:\s*absolute/)
+  assert.match(botPanel, /'--chat-dock-overlap': attentionHeight/)
+  assert.match(cssRule(botPanel, '.activity-scroll::after, .recap::after'), /height:\s*var\(--chat-dock-overlap\)/)
+  assert.match(cssRule(botPanel, '\n.chat'), /--chat-input-card-inset:\s*0px/)
+
+  const sideChat = await readFile(new URL('../src/renderer/components/workspace/tabs/SideChatTab.vue', import.meta.url), 'utf8')
+  assert.match(sideChat, /const chatDock = useChatDock\(\)/)
+  assert.match(sideChat, /ref="chatDock" class="side-chat-dock">\s*<div class="side-chat-attention"/)
+  assert.match(cssRule(sideChat, '.side-chat-dock'), /position:\s*absolute/)
+  assert.match(cssRule(sideChat, '.side-chat-attention'), /--chat-task-position:\s*absolute/)
+  assert.match(cssRule(sideChat, '.side-chat'), /--chat-input-card-inset:\s*100px/)
 })
 
 test('only manual approvals and handoffs surface ahead of an unfinished answer or progress', async t => {
@@ -439,6 +448,27 @@ test('the approval panel shows model review, handoff and regular authorization w
   panel.props.request = { ...request, requestId: 'other' }
   assert.equal(panel.state.botExpiryHint, '')
   assert.equal(panel.state.statusLabel, '等待授权')
+})
+
+test('manual approval explains the handoff in the existing hint without exposing unrecognized reasons', t => {
+  const request = { requestId: 'one', title: 'Edit', detail: 'file', reviewStatus: 'manual' }
+  const panel = rendererFixture(t).mount(AuthPermissionPanel, { request, pendingCount: 1 })
+  assert.equal(panel.state.reviewHint, '')
+  for (const [reviewReason, expected] of [
+    ['manual', /模型建议/], ['timeout', /超时/], ['unavailable', /不可用/],
+    ['invalid_response', /无法识别/], ['incomplete', /未能完成/], ['sensitive', /未发送/],
+    ['missing_intent', /原始请求/], ['budget', /预算/], ['required', /本人确认/]
+  ]) {
+    panel.props.request = { ...request, reviewReason }
+    assert.match(panel.state.reviewHint, expected)
+    assert.equal(panel.state.translatedDetail, 'file')
+  }
+  panel.props.request = { ...request, reviewReason: 'untrusted message' }
+  assert.equal(panel.state.reviewHint, '')
+  panel.props.request = { ...request, reviewReason: 'timeout', reviewStatus: 'reviewing' }
+  assert.match(panel.state.reviewHint, /正在审批/)
+  panel.props.request = { ...request, reviewReason: 'manual', windowsElevation: true }
+  assert.equal(panel.state.reviewHint, '')
 })
 
 test('approval panels and history use host operation scope and retain the actual arguments', t => {
