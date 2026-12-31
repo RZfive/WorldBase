@@ -28,8 +28,8 @@ pub(super) fn removal_cwd(hub: &Hub, stream: &str, args: &Value, root: &Path) ->
 
 fn bounded_removal(command: &str, cwd: &Path, root: &Path) -> bool {
     // Do not infer operands from expansions or a guessed working directory.
-    // The user or Auto approves the entire command, including its tail.
-    // Screen the tail for additional hazards but never grant it to the model.
+    // A decision covers the entire command. Only accept a trailing check
+    // that independently qualifies for read-only review.
     let joined = command.replace("\\\n", "");
     let (first, rest) = joined.split_at(joined.find([';', '&', '|', '\n']).unwrap_or(joined.len()));
     if !first

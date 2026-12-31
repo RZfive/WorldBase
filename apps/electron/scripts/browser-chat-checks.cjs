@@ -299,4 +299,55 @@ module.exports = async function checkChatBrowser ({ run, invoke, win, webContent
   for (const tabId of [draft, clean, login, upload, ...pressure]) await manage('close', { tabId })
   console.log('Verified 10 chat tabs return to four guests, preserving a controlled draft and restoring a suspended route.')
   console.log('Verified ordinary chat, shared session, cancellation, takeover, popup ownership, blocked confirmations and recovery after a failed load.')
+
+  // Exercise both a bare URL and a nested Markdown label through the actual
+  // transcript. The same guest and the unsent draft must survive both clicks.
+  assert.equal(await run(`(async () => {
+    const { sharedChatPanelState: panel } = await import('/src/renderer/components/chat/panel/shared-state.ts')
+    const { workspaceStore, ensureWorkspaceTab } = await import('/src/renderer/components/workspace/workspace-store.ts')
+    const { sideChatSubagentSource } = await import('/src/renderer/components/chat/panel/side-chat-sessions.ts')
+    const url = 'https://fixture.test/from-chat?q=1#section'
+    const editor = document.querySelector('${editor}')
+    const owner = panel.currentConversationId.value
+    panel.inputText.value = 'Keep this draft'
+    panel.messages.value = [
+      { id: 'question', role: 'user', content: url },
+      { id: 'answer', role: 'assistant', content: '[**Source**](' + url + ')' }
+    ]
+    const waitFor = async test => {
+      for (let i = 0; i < 60; i++) {
+        if (test()) return
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      throw new Error('Timed out waiting for ' + test)
+    }
+    const question = () => document.querySelector('.chat-messages .user .markdown-body a')
+    await waitFor(question)
+    const tabs = () => workspaceStore.tabs.value.filter(tab => tab.kind === 'browser')
+    const before = tabs().length
+    question().click()
+    const page = () => document.querySelector('.chat-panel-workspace .browser-workspace-tab webview')
+    await waitFor(() => page()?.getAttribute('src') === url)
+    const guest = page()
+    await waitFor(() => {
+      try { return guest.getURL() === url && !guest.isLoading() } catch { return false }
+    })
+    if (await guest.executeJavaScript("document.querySelector('h1')?.textContent") !== 'Review /from-chat') return 'wrong page'
+    document.querySelector('.chat-messages .assistant .markdown-body a strong').click()
+    await Promise.resolve()
+    if (page() !== guest || tabs().length !== before + 1) return 'duplicate browser tab'
+    const side = ensureWorkspaceTab('side-chat').tab
+    await waitFor(() => sideChatSubagentSource(side.id))
+    sideChatSubagentSource(side.id).messages.push({ id: 'side', role: 'assistant', content: url })
+    const sideLink = () => document.querySelector('.side-chat .markdown-body a')
+    await waitFor(sideLink)
+    sideLink().click()
+    await waitFor(() => page() === guest)
+    if (!workspaceStore.tabs.value.some(tab => tab.id === side.id)) return 'lost side chat'
+    if (!editor.checkVisibility() || editor.value !== 'Keep this draft' || panel.currentConversationId.value !== owner) {
+      return 'lost conversation or draft'
+    }
+    return 'ok'
+  })()`), 'ok')
+  console.log('Verified main and side chat links reuse a workspace browser and keep the draft visible.')
 }

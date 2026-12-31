@@ -37,6 +37,7 @@ const props = withDefaults(defineProps<{
   workspaceWidth?: number
   conversationId?: string | null
   isolated?: boolean
+  previewOnly?: boolean
   editableFolders?: boolean
   compact?: boolean
   browserSurfaces?: Map<string, WorkspaceBrowserSurface>
@@ -157,7 +158,7 @@ const activeTabProps = computed<Record<string, unknown>>(() => {
   return {
     ...activeDefinition.value?.resolveProps?.(tab),
     ...(tab.kind === 'folder' ? { onOpenDocument: openDocument, allowMultiSelect: props.editableFolders } : {}),
-    ...(props.isolated && ['browser', 'project', 'terminal'].includes(tab.kind) ? { trackChatContext: false } : {}),
+    ...((props.isolated || props.previewOnly) && ['browser', 'project', 'terminal'].includes(tab.kind) ? { trackChatContext: false } : {}),
     onUpdateWorkspace
   }
 })
@@ -190,7 +191,9 @@ const activeTabActions = computed(() => {
   if (tab.kind === 'folder' && props.editableFolders && !props.isolated && activeTabProps.value.rootPath) {
     return [{ id: 'editWorkspace', labelKey: 'chatUi.editWorkspace' }, ...actions]
   }
-  return props.isolated ? actions.filter(action => action.id !== 'aiOperate' && !action.id.startsWith('insert')) : actions
+  return props.isolated || props.previewOnly
+    ? actions.filter(action => action.id !== 'aiOperate' && !action.id.startsWith('insert'))
+    : actions
 })
 
 function getTabDefinition (tab: WorkspaceTabInstance) {
@@ -781,7 +784,7 @@ watch(
               </div>
             </div>
           </template>
-          <div v-if="!hostedPage || addableDefinitions.length" class="workspace-add-wrap">
+          <div v-if="!previewOnly && (!hostedPage || addableDefinitions.length)" class="workspace-add-wrap">
             <UiButton variant="ghost" size="icon-sm"
               class="workspace-add-btn"
               type="button"

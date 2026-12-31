@@ -41,10 +41,6 @@ function addToContext (text: string) {
   inputText.value = [inputText.value.trimEnd(), addSelectionQuote(text)].filter(Boolean).join(' ')
   void nextTick(() => composer.value?.focus())
 }
-
-function openLink (url: string) {
-  if (/^https?:\/\//i.test(url)) void window.electronAPI?.openExternalUrl(url)
-}
 </script>
 
 <template>
@@ -57,7 +53,7 @@ function openLink (url: string) {
       @request-edit-message="startEditMessage" @cancel-edit="cancelEditMessage"
       @submit-edit="({ messageId, text }) => submitEdit(messageId, text, 'inplace')"
       @respond-auth="respondToAuthRequest" @respond-sudo-password="respondToSudoPasswordRequest"
-      @add-to-context="addToContext" @open-link="openLink" @open-file-path="addToContext"
+      @add-to-context="addToContext" @open-file-path="addToContext"
     >
       <template #empty>
         <div class="side-chat-empty">

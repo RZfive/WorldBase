@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CanvasConversationTurn } from '@worldbase/creative-canvas/host-ui'
 import MarkdownBody from '../components/chat/blocks/MarkdownBody.vue'
+import { useChatLinkHandler } from '../components/chat/message-links'
 import ToolGroupBlock from '../components/chat/blocks/ToolGroupBlock.vue'
 import ErrorBlock from '../components/chat/blocks/ErrorBlock.vue'
 import type { WorkBurstEntry } from '../components/chat/message-segments'
@@ -43,14 +44,7 @@ function focusNode (runId: string) {
   if (nodeId) emit('focus-node', nodeId)
 }
 
-function openMarkdownLink (event: MouseEvent) {
-  if (!(event.target instanceof Element)) return
-  const link = event.target.closest('.markdown-body a[href]')
-  if (!link) return
-  event.preventDefault()
-  const href = link.getAttribute('href')?.trim()
-  if (href && /^https?:\/\//i.test(href)) void window.electronAPI?.openExternalUrl?.(href).catch(() => {})
-}
+const openMarkdownLink = useChatLinkHandler()
 </script>
 
 <template>

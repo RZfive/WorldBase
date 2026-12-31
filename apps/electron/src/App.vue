@@ -11,6 +11,7 @@ import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import { computerUsePermissions } from './renderer/utils/computer-use-permissions'
 import ChatPanel from './renderer/components/chat/ChatPanel.vue'
+import { openChatLinkKey } from './renderer/components/chat/message-links'
 import type { OpenSettingsOptions, PluginAuthoringRequest } from './renderer/components/chat/panel/types'
 import Launchpad from './renderer/components/launchpad/Launchpad.vue'
 import LightAppPicker from './renderer/components/lightapps/LightAppPicker.vue'
@@ -688,6 +689,12 @@ function selectCanvasProject (projectId: string | null) {
   if (workspaceId) scopedWorkspaces.register(workspaceId)
   activeCanvasWorkspaceId.value = workspaceId
 }
+
+provide(openChatLinkKey, url => {
+  if (currentView.value === 'studio' && activeCanvasWorkspaceId.value) {
+    openScopedWorkspaceTab(activeCanvasWorkspaceId.value, 'browser', { url })
+  }
+})
 
 function releaseScopedWorkspaceTab (workspaceId: string, tab: WorkspaceTabInstance) {
   cancelPageOperations(workspaceId, tab.id)

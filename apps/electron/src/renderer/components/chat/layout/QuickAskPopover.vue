@@ -7,6 +7,7 @@ import { LoaderCircle } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { renderMarkdown } from '../markdown'
+import { useChatLinkHandler } from '../message-links'
 import type { QuickAskMode, QuickAskPopoverState, QuickAskSubmission } from '../types'
 
 const VIEWPORT_PADDING = 8
@@ -22,6 +23,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const followWebLink = useChatLinkHandler()
 
 const question = ref('')
 const lastMode = ref<QuickAskMode>('quick')
@@ -155,7 +157,8 @@ onUnmounted(() => {
             <span>{{ $t('chatUi.quickAskThinking') }}</span>
           </div>
           <p v-else-if="turn.status === 'error'" class="quick-ask-error">{{ turn.error || $t('chatUi.quickAskFailed') }}</p>
-          <div v-else class="quick-ask-turn-answer markdown-body" v-html="renderMarkdown(turn.answer)"></div>
+          <div v-else class="quick-ask-turn-answer markdown-body" @click="followWebLink" @auxclick="followWebLink"
+            v-html="renderMarkdown(turn.answer)"></div>
         </div>
       </div>
 

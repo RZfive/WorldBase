@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { USER_ABORT_MESSAGE, waitWithAbort } from './abort-utils.js'
 import { t } from '../i18n/main-i18n.js'
+import { hostApprovalPrompt } from '../ai-host/agent/permissions/permission-engine.js'
 import { isComputerTool } from './computer-use-presentation.js'
 import { toolRunEventFromFrame } from './tool-run-summary.js'
 import type { ChatContentPart, ChatMessage, MessageContent, ToolDefinition } from './contracts.js'
@@ -596,7 +597,9 @@ export class RustHarnessEngine implements AIHarness {
     const hostFallbacks = this.createElectronHostToolRegistrations(options)
     const registered: RustCustomToolRegistration[] = [
       ...hostFallbacks,
-      ...(options?.customTools || []).map(toRustCustomTool)
+      ...(options?.customTools || []).map(tool => hostApprovalPrompt(tool.definition.name)
+        ? this.electronTools.createExternalRegistration(options ?? {}, tool)
+        : toRustCustomTool(tool))
     ]
     const unique = new Map<string, RustCustomToolRegistration>()
     for (const tool of registered) {

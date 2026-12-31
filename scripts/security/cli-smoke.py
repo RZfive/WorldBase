@@ -34,6 +34,7 @@ def check_cleanup(binary, root, api, env, finish):
                'du -sh harness-rs/target/* 2>/dev/null | sort -h; echo "=== disk ==="; '
                'df -h . | tail -1')
     for mode, reply, allowed in [
+        ("review", None, True),
         ("review", "n", False),
         ("review", "y", True),
         ("review", "/permissions auto", True),
@@ -48,21 +49,28 @@ def check_cleanup(binary, root, api, env, finish):
                 (directory / "artifact").write_text("disposable")
                 (directory.parent / "keep").write_text("keep")
             api.bodies = []
-            api.script = [("run_shell_command", {"command": command, "timeout_seconds": 180}), finish]
+            api.script = [("run_shell_command", {"command": command, "timeout_seconds": 180})]
+            if mode == "review":
+                api.script.append(("say", "MANUAL" if reply else "APPROVE"))
+            api.script.append(finish)
             tty = Terminal([binary, "--no-tui", "--approval", mode,
                             "清理工作区内的 Rust 构建缓存，再查看磁盘占用"], project, env)
             try:
                 if reply:
                     before = tty.expect("允许一次")
                     assert b"rm -rf harness-rs/target/debug" in before
-                    assert len(api.bodies) == 1
+                    assert len(api.bodies) == 2
                     assert all((d / "artifact").is_file() for d in targets)
                     tty.send(reply + "\r")
                 after = tty.expect("fixture complete", 30)
-                if mode == "auto":
+                if not reply:
                     assert "允许一次".encode() not in after
                 assert tty.child.wait(timeout=10) == 0
-                assert len(api.bodies) == 2 and not api.script and not api.unexpected
+                assert len(api.bodies) == (3 if mode == "review" else 2) and not api.script and not api.unexpected
+                if mode == "review":
+                    evidence = json.loads(api.bodies[1]["messages"][-1]["content"])
+                    assert evidence["arguments"]["workspaceRemoval"] is True
+                    assert evidence["arguments"]["command"] == command
                 for directory in targets:
                     assert (directory.parent / "keep").read_text() == "keep"
                     if allowed:

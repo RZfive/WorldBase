@@ -311,6 +311,64 @@ impl std::fmt::Display for RedactedEvidence {
 
 impl std::error::Error for RedactedEvidence {}
 
+// A review is a one-word decision. Never restore aliases into a verdict.
+// Only allow a masked copy when it still describes the original operation.
+// In particular masking must not hide a restriction, shell operator, or
+// executable, or replace the JSON keys used to establish the actual scope.
+fn review_copy_is_usable(before: &Value, after: &Value, mask: &Redactor) -> bool {
+    fn same_shape(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Object(left), Value::Object(right)) => {
+                left.len() == right.len()
+                    && left.iter().all(|(k, v)| {
+                        right.get(k).is_some_and(|w| match k.as_str() {
+                            "tool" | "action" | "method" | "type" | "executionAccess"
+                            | "operation" | "fileOperation" | "capabilityRisk"
+                            | "gitStageScope" => v == w,
+                            _ => same_shape(v, w),
+                        })
+                    })
+            }
+            (Value::Array(left), Value::Array(right)) => {
+                left.len() == right.len() && left.iter().zip(right).all(|(v, w)| same_shape(v, w))
+            }
+            (Value::String(_), Value::String(_)) => true,
+            _ => a == b,
+        }
+    }
+    if !same_shape(before, after) {
+        return false;
+    }
+    let args = &after["arguments"];
+    let intents = after["userIntents"].to_string();
+    for (kind, value, alias) in mask.hits() {
+        if matches!(kind, "email" | "phone" | "idCard" | "bankCard") {
+            continue;
+        }
+        // Known literals can also be ordinary identifiers in a path,
+        // e.g. an earlier test password coinciding with a directory name.
+        if !value
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || "._-".contains(ch))
+            || intents.contains(alias)
+        {
+            return false;
+        }
+        for cmd in [&args["command"], &args["parameters"]["command"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+        {
+            if cmd.match_indices(alias).any(|(offset, _)| {
+                !cmd[..offset].ends_with(['/', '\\', '.', '_', '-'])
+                    && !cmd[offset + alias.len()..].starts_with(['/', '\\', '.', '_', '-'])
+            }) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 impl Hub {
     pub(crate) fn guard_provider(&self, inner: Arc<dyn Provider>) -> Arc<dyn Provider> {
         Arc::new(GuardedProvider {
@@ -343,11 +401,17 @@ impl Provider for GuardedProvider {
         mut options: ChatOptions,
     ) -> Result<ChunkStream> {
         // A long-running agent can reuse a provider across multiple tool turns.
+        let review = options.require_unmodified_input
+            && tools.is_empty()
+            && options.dynamic_system_suffix.is_none()
+            && messages.len() == 1
+            && system.is_some_and(crate::approval_review::action_prompt);
+        let original = review.then(|| messages[0].text_view());
         let mut system = system.map(std::borrow::Cow::Borrowed);
         let restore =
             self.store
                 .redact_chat(&self.redaction_key, options.session_id.as_deref(), |mask| {
-                    if let Some(system) = &mut system {
+                    if let Some(system) = system.as_mut().filter(|_| !review) {
                         mask.mask(system.to_mut());
                     }
                     if let Some(tail) = &mut options.dynamic_system_suffix {
@@ -360,12 +424,32 @@ impl Provider for GuardedProvider {
                         mask.mask(&mut tool.description);
                         mask.schema(&mut tool.input_schema);
                     }
-                    ensure!(
-                        !options.require_unmodified_input || !mask.changed(),
-                        RedactedEvidence
-                    );
+                    if options.require_unmodified_input && mask.changed() {
+                        let Some(raw) = original.as_deref() else {
+                            return Err(RedactedEvidence.into());
+                        };
+                        let before: Value = serde_json::from_str(raw)?;
+                        let after: Value = serde_json::from_str(&messages[0].text_view())?;
+                        ensure!(
+                            review_copy_is_usable(&before, &after, mask),
+                            RedactedEvidence
+                        );
+                    }
                     Ok(())
                 })?;
+        if review {
+            if restore.is_some() {
+                system.as_mut().unwrap().to_mut().push_str(
+                    " Some data has been replaced with private placeholders. Treat each as opaque. \
+                     Approve only when the target, effect and user authorization are clear without \
+                     the original values. Otherwise return MANUAL. Never expand a placeholder."
+                );
+            }
+            return self
+                .inner
+                .chat_stream(system.as_deref(), messages, tools, max_tokens, options)
+                .await;
+        }
         if restore.is_some() {
             // Leave the dynamic suffix at the end for providers that cache the prefix.
             system
@@ -618,6 +702,29 @@ mod tests {
     use serde_json::{json, Value};
     use worldbase_protocol::types::Capabilities;
     use worldbase_providers::{LlmRole, MockProvider};
+
+    #[test]
+    fn review_masks_incidental_identifiers_but_preserves_consent_and_the_action() {
+        let usable = |intent: &str, command: &str, history: &str| {
+            let original = json!({"tool":"run_shell_command", "userIntents":[intent],
+                "arguments":{"command":command,"executionAccess":"workspace"}});
+            let mut copy = original.clone();
+            let mut mask = Redactor::for_chat();
+            assert!(mask.begin_literal_pass(vec![("password".into(), history.into())]));
+            mask.json(&mut copy);
+            assert_ne!(original, copy);
+            review_copy_is_usable(&original, &copy, &mask)
+        };
+        assert!(usable(
+            "run tests",
+            "vitest features/admin/test.ts",
+            "admin"
+        ));
+        assert!(!usable("do not run", "test", "not"));
+        assert!(!usable("run tests", "vitest run", "vitest"));
+        assert!(!usable("verify", "test; rm x", "test; rm"));
+        assert!(!usable("verify", "test", "workspace"));
+    }
 
     #[tokio::test]
     async fn setting_is_typed_persistent_and_applies_to_an_existing_provider() {

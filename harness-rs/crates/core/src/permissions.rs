@@ -15,6 +15,7 @@ use worldbase_tools::compat_tools::dependencies;
 
 mod boundary;
 mod files;
+mod general_review;
 mod local;
 mod mcp_skill;
 mod removal;
@@ -231,6 +232,9 @@ pub(crate) struct ExecutionScope {
     /// An ask rule that was already present when a local review began.
     /// A new rule arriving during approval must still invalidate the grant.
     pub delegated_ask: bool,
+    /// Host-supplied context for an operation without a specialized review.
+    pub review_risk: Option<CapabilityRisk>,
+    pub review_root: Option<PathBuf>,
     pub read_only_shell: Option<PathBuf>,
     pub dependencies: Option<dependencies::Grant>,
     pub blocked_in_auto: bool,
@@ -283,14 +287,6 @@ fn change_proposal(
     root: Option<&Path>,
     scope: &ExecutionScope,
 ) -> Option<Value> {
-    if tool == "run_shell_command" {
-        let cwd = scope.local_cwd.as_deref()?;
-        let root = root?;
-        let evidence = removal::proposal(args, root, cwd)?;
-        return (boundary::shell_cwd(hub, stream, args, root)?.as_path() == cwd)
-            .then_some(evidence);
-    }
-    // A custom tool's name is not proof of the builtin's file semantics.
     if hub
         .runs
         .lock()
@@ -303,7 +299,18 @@ fn change_proposal(
     {
         return None;
     }
-    files::proposal(tool, args, root)
+    let mut proposal = if tool == "run_shell_command" {
+        let cwd = scope.local_cwd.as_deref()?;
+        let root = root?;
+        let evidence = removal::proposal(args, root, cwd)?;
+        (boundary::shell_cwd(hub, stream, args, root)?.as_path() == cwd).then_some(evidence)?
+    } else {
+        files::proposal(tool, args, root)?
+    };
+    if mcp_skill::guard(hub, stream, None, tool, args, root, true).is_some() {
+        proposal["remoteSkillContext"] = json!(true);
+    }
+    Some(proposal)
 }
 
 pub(crate) fn local_mode(hub: &Hub, stream_id: &str) -> Option<AuthMode> {
@@ -438,6 +445,11 @@ pub(crate) async fn check_for_execution(
             .await;
         return false;
     }
+    if let Some(scope) = scope.as_deref_mut().filter(|_| mode.is_some()) {
+        scope.review_risk = risk;
+        scope.review_root = workspace_root.map(Path::to_owned);
+        scope.delegated_ask = configured.as_deref() == Some("ask");
+    }
     // A dependency request must not fall through to an ordinary allow,
     // a reviewer-approved read-only shell or an elevation request.
     if tool_name == "run_shell_command" && dependencies::requested(args) {
@@ -545,36 +557,21 @@ pub(crate) async fn check_for_execution(
     // or a task requiring a one-time grant from its owner.
     let local_review = mode == Some(AuthMode::Review)
         && child.is_none()
-        && risk.is_none()
         && !unbound_project
         && scope.as_ref().is_some_and(|s| !s.require_confirmation);
     let delegated_ask = local_review && configured.as_deref() == Some("ask");
-    if let Some(scope) = scope.as_deref_mut() {
-        scope.delegated_ask = delegated_ask;
-    }
-    let review_change = local_review && (configured.is_none() || delegated_ask);
-    // The general shell classifier treats removals as manual or denied.
-    // Only the verified single-target subset can go to a reviewer. It never
-    // gets a native shell, even if the caller asked for host access.
-    if review_change && tool_name == "run_shell_command" {
-        if let Some(evidence) = scope
+    let review_change = local_review && risk.is_none() && (configured.is_none() || delegated_ask);
+    // Prefer one bound file decision for the same operation performed via
+    // a file tool or the shell. Other commands retain their actual executor.
+    if review_change && (files::supports(tool_name) || tool_name == "run_shell_command") {
+        let evidence = scope
             .as_deref()
-            .and_then(|s| change_proposal(hub, stream_id, tool_name, args, workspace_root, s))
-            .filter(|_| {
-                mcp_skill::guard(hub, stream_id, None, tool_name, args, workspace_root, true)
-                    .is_none()
-            })
-        {
-            return ask_host(
-                hub,
-                stream_id,
-                tool_name,
-                args,
-                abort,
-                AskPolicy::LocalChange(evidence),
-                scope,
-            )
-            .await;
+            .and_then(|s| change_proposal(hub, stream_id, tool_name, args, workspace_root, s));
+        if evidence.is_some() || files::supports(tool_name) {
+            let policy = evidence
+                .map(AskPolicy::LocalChange)
+                .unwrap_or(AskPolicy::ManualReview);
+            return ask_host(hub, stream_id, tool_name, args, abort, policy, scope).await;
         }
     }
     if tool_name == "run_shell_command"
@@ -653,16 +650,6 @@ pub(crate) async fn check_for_execution(
         if command_safety.is_none() || !live_chat || mcp_skill::risky_shell(args, workspace_root) {
             return ask_host(hub, stream_id, tool_name, args, abort, ask, scope).await;
         }
-    }
-    // Some builtin file tools default to "allow", others to "ask". For
-    // local review, apply the same test to the actual file for both kinds.
-    if review_change && files::supports(tool_name) {
-        let decision = scope
-            .as_deref()
-            .and_then(|s| change_proposal(hub, stream_id, tool_name, args, workspace_root, s))
-            .map(AskPolicy::LocalChange)
-            .unwrap_or(AskPolicy::ManualReview);
-        return ask_host(hub, stream_id, tool_name, args, abort, decision, scope).await;
     }
     // TaskReads has already bound the native executor and checked the
     // complete literal query. As with a compiled inspection, a heuristic
@@ -763,7 +750,8 @@ pub(crate) async fn check_for_execution(
         return false;
     }
     if let (false, Some(session), Some(case)) = (delegated_ask, &pending, &review) {
-        if let Some(rule) = case.rule.filter(|r| session.permits_rule(*r)) {
+        let flagged = case.args["credentialKeyword"] == true;
+        if let Some(rule) = case.rule.filter(|r| !flagged && session.permits_rule(*r)) {
             crate::approval_review::audit(
                 hub,
                 stream_id,
@@ -1679,9 +1667,17 @@ fn review_arguments(
     } else {
         None
     };
+    let local_shell = shell_cwd.is_some() && local_mode(hub, stream_id) == Some(AuthMode::Review);
     if !root.is_absolute()
         || !root.is_dir()
-        || !reviewable_in_folders(tool_name, args, &root, selected, shell_cwd.as_deref())
+        || !reviewable_input(
+            tool_name,
+            args,
+            &root,
+            selected,
+            shell_cwd.as_deref(),
+            local_shell,
+        )
     {
         return None;
     }
@@ -1692,6 +1688,9 @@ fn review_arguments(
             let cwd = shell_cwd?;
             let command = args["command"].as_str()?;
             review_args["workspace_root"] = json!(root);
+            if local_shell && local::credential_keyword(command, &cwd) {
+                review_args["credentialKeyword"] = json!(true);
+            }
             if worldbase_exec::sandbox::reviewable_inspection(command, &cwd, &root) {
                 // Only the host can attest to the complete plan. No local
                 // shortcut, even if every individual query would qualify.
@@ -1774,6 +1773,30 @@ pub(crate) fn reviewable_in_folders(
     folders: Option<&worldbase_tools::FolderWorkspace>,
     verified_cwd: Option<&Path>,
 ) -> bool {
+    reviewable_input(tool_name, args, root, folders, verified_cwd, false)
+}
+
+// Flags are evidence in local review. Legacy executors still exclude these inputs.
+fn sensitive_keyword(text: &str) -> bool {
+    static SENSITIVE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)password|passwd|secret|credential|token|api[_-]?key|private[_ -]?key|",
+            r"authorization|bearer\s|cookie|id_(?:rsa|ed25519|ecdsa)|\.(?:env|pem|p12|pfx|key)\b|",
+            r"\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[a-z0-9_-]{12,}|密钥|私钥|密码|口令",
+        ))
+        .expect("permission review sensitive data pattern")
+    });
+    SENSITIVE.is_match(text)
+}
+
+fn reviewable_input(
+    tool_name: &str,
+    args: &Value,
+    root: &Path,
+    folders: Option<&worldbase_tools::FolderWorkspace>,
+    verified_cwd: Option<&Path>,
+    local_shell: bool,
+) -> bool {
     let Some(fields) = args.as_object() else {
         return false;
     };
@@ -1787,31 +1810,28 @@ pub(crate) fn reviewable_in_folders(
     let Ok(serialized) = std::str::from_utf8(&bytes[..written]) else {
         return false;
     };
-    // Keep credentials, key material and sensitive file names out of review.
-    static SENSITIVE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?i)password|passwd|secret|credential|token|api[_-]?key|private[_ -]?key|",
-            r"authorization|bearer\s|cookie|id_(?:rsa|ed25519|ecdsa)|\.(?:env|pem|p12|pfx|key)\b|",
-            r"\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[a-z0-9_-]{12,}|密钥|私钥|密码|口令",
-        ))
-        .expect("permission review sensitive data pattern")
-    });
-    if SENSITIVE.is_match(serialized) {
-        // The selected root is already host-provided review context. A
-        // project name like "access-token" mustn't change the decision when
-        // the caller spells out that exact cwd instead of omitting it.
-        // Never exclude a subpath, a command argument or an unverified cwd.
-        if tool_name != "run_shell_command"
-            || args["cwd"].as_str() != root.to_str()
-            || verified_cwd.is_none()
-            || verified_cwd != root.canonicalize().ok().as_deref()
-            || worldbase_exec::sandbox::sensitive_path(root)
-        {
+    if sensitive_keyword(serialized) {
+        let Some(cwd) = verified_cwd else {
+            return false;
+        };
+        if tool_name != "run_shell_command" || worldbase_exec::sandbox::sensitive_path(cwd) {
             return false;
         }
         let mut scoped = args.clone();
+        if local_shell {
+            // The host verified this directory. A literal search pattern
+            // is evidence for the reviewer, not a credential by itself.
+            if !cwd.starts_with(root) {
+                return false;
+            }
+            scoped["command"] = Value::Null;
+        } else if args["cwd"].as_str() != root.to_str()
+            || Some(cwd) != root.canonicalize().ok().as_deref()
+        {
+            return false;
+        }
         scoped["cwd"] = json!(".");
-        if SENSITIVE.is_match(&scoped.to_string()) {
+        if sensitive_keyword(&scoped.to_string()) {
             return false;
         }
     }
@@ -1960,7 +1980,8 @@ pub(crate) fn reviewable_in_folders(
 }
 
 enum AskPolicy {
-    // Exclude these decisions from AI review. An explicit Auto can answer.
+    // Rules describe why a decision is needed. The live session selects
+    // the decision maker centrally in ask_host.
     ManualReview,
     Dependencies(String),
     WorkspaceRemoval(PathBuf, PathBuf),
@@ -2010,16 +2031,24 @@ async fn ask_host(
     policy: AskPolicy,
     mut scope: Option<&mut ExecutionScope>,
 ) -> bool {
-    let manual_review = matches!(
-        policy,
-        AskPolicy::ManualReview
-            | AskPolicy::Dependencies(_)
-            | AskPolicy::WorkspaceRemoval(..)
-            | AskPolicy::UnboundProject
-            | AskPolicy::WindowsElevation(_)
-            | AskPolicy::McpSkill(_)
-            | AskPolicy::LocalCommand { review: None, .. }
-    );
+    let proposal =
+        general_review::proposal(hub, stream_id, tool_name, args, &policy, scope.as_deref());
+    let general = proposal.is_some();
+    let read_only = proposal
+        .as_ref()
+        .is_some_and(|p| p["offlineReadOnlyShell"] == true);
+    let risk = scope.as_ref().and_then(|s| s.review_risk);
+    let manual_review = !general
+        && matches!(
+            policy,
+            AskPolicy::ManualReview
+                | AskPolicy::Dependencies(_)
+                | AskPolicy::WorkspaceRemoval(..)
+                | AskPolicy::UnboundProject
+                | AskPolicy::WindowsElevation(_)
+                | AskPolicy::McpSkill(_)
+                | AskPolicy::LocalCommand { review: None, .. }
+        );
     // A chat mode cannot supply OS elevation, attach another project or
     // turn model-provided fields into a host inspection proof.
     let outside_session = matches!(
@@ -2065,6 +2094,15 @@ async fn ask_host(
     };
     let delegated_ask = scope.as_ref().is_some_and(|s| s.delegated_ask);
     let mut still_allowed = |source: &str| {
+        if general && source == "model" {
+            if local_mode(hub, stream_id) != Some(AuthMode::Review)
+                || risk.is_some_and(|r| {
+                    application_gate(hub, tool_name, r, false, true) == RiskGate::Deny
+                })
+            {
+                return false;
+            }
+        }
         if let Some(evidence) = &file {
             if local::read_proposal(args).as_ref() != Some(evidence)
                 || (source == "model" && local_mode(hub, stream_id) != Some(AuthMode::Review))
@@ -2108,8 +2146,21 @@ async fn ask_host(
             _ => {}
         }
         if let Some((root, cwd)) = &removal {
-            return source != "model"
+            return (source != "model" || general)
                 && boundary::removal_cwd(hub, stream_id, args, root).as_ref() == Some(cwd);
+        }
+        if read_only && source == "model" {
+            let Some(scope) = scope.as_deref_mut() else {
+                return false;
+            };
+            let Some(root) = &scope.review_root else {
+                return false;
+            };
+            let cwd = boundary::shell_cwd(hub, stream_id, args, root);
+            if cwd.is_none() || cwd != scope.local_cwd {
+                return false;
+            }
+            scope.read_only_shell = Some(root.clone());
         }
         let Some((root, rule, evidence, inspection, fallback)) = &review_target else {
             return true;
@@ -2270,7 +2321,7 @@ async fn ask_host(
                 tool_name,
                 args_summary,
                 windows_elevation,
-                policy.into_review_args(),
+                policy.into_review_args().or(proposal),
                 still_allowed,
                 rx,
             )

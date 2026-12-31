@@ -4,6 +4,8 @@ import UiButtonGroup from '../../ui/button-group/ButtonGroup.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import { useBrowserPages } from '../../workspace/bot-pages'
+import { createScopedWorkspaces } from '../../workspace/scoped-workspaces'
+import { openChatLinkKey } from '../message-links'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConversationSidebar from '../layout/ConversationSidebar.vue'
@@ -403,8 +405,7 @@ const onlineGroupUserIds = computed<string[]>(() => {
     ...state.discovery.peers.filter(peer => peer.online).map(peer => peer.instanceId)
   ]
 })
-// The goal view owns both columns. Online rooms only have a member list;
-// local rooms can explicitly open their own workspace in its place.
+// Goals and online rooms do not own a persistent conversation workspace.
 const goalMode = computed(() => longTermGoalWorkspaceActive.value || Boolean(currentLongTermGoal.value))
 const conversationReady = computed(() => conversationDetailState.value !== 'loading' && conversationDetailState.value !== 'error')
 const workspaceAvailable = computed(() => !goalMode.value && conversationReady.value && !isOnlineGroupConversation.value)
@@ -415,7 +416,25 @@ const {
   viewedPage, status: browserStatus, dialogBlocked, toggleControl, hidePages, selectPage, closePage
 } = useBrowserPages(() => browserOwner.value)
 const workspaceVisible = computed(() => workspaceAvailable.value && workspaceStore.visible.value)
-const panelVisible = computed(() => workspaceVisible.value || Boolean(viewedPage.value))
+// Keep links in online rooms and Bot chats separate from both the saved
+// workspace and any live pages the agent is operating.
+const linkPreviews = createScopedWorkspaces()
+const previewTab = computed(() => linkPreviews.pageTab(browserOwner.value))
+watch([navigationVersion, browserOwner], (_, [, previousOwner]) => {
+  linkPreviews.remove(previousOwner)
+}, { flush: 'sync' })
+
+function openChatLink (url: string) {
+  if (!pageInteractive.value) return
+  if (workspaceAvailable.value) return openWorkspaceTab('browser', { url })
+  if (!goalMode.value && !isOnlineGroupConversation.value) return
+  hidePages()
+  linkPreviews.register(browserOwner.value)
+  linkPreviews.open(browserOwner.value, 'browser', { url })
+}
+provide(openChatLinkKey, openChatLink)
+
+const panelVisible = computed(() => workspaceVisible.value || Boolean(viewedPage.value || previewTab.value))
 // Add the live page tabs only after the user opens them. Keep them selectable
 // beside ordinary tabs until the workspace closes. Never persist guest tabs.
 const revealedOwner = ref('')
@@ -424,7 +443,7 @@ watch([viewedPage, panelVisible, browserOwner], ([page, visible, owner]) => {
   else if (!visible || revealedOwner.value !== owner) revealedOwner.value = ''
 })
 const panelTabs = computed<WorkspaceTabInstance[]>(() => {
-  const tabs = workspaceAvailable.value ? workspaceStore.tabs.value : []
+  const tabs = workspaceAvailable.value ? workspaceStore.tabs.value : linkPreviews.tabs(browserOwner.value)
   if (!viewedPage.value && (!revealedOwner.value || revealedOwner.value !== browserOwner.value)) return tabs
   return [...tabs, ...browserPages.value.map(page => ({
     id: page.id, kind: page.kind, title: page.title || page.url, state: { url: page.url, browserBlocked: page.blocked }
@@ -432,16 +451,21 @@ const panelTabs = computed<WorkspaceTabInstance[]>(() => {
 })
 function closePanel () {
   hidePages()
+  linkPreviews.remove(browserOwner.value)
   if (workspaceVisible.value) void closeWorkspace()
 }
 function selectPanelTab (id: string) {
   if (browserPages.value.some(page => page.id === id)) return selectPage(id)
   hidePages()
-  if (workspaceAvailable.value) workspaceStore.visible.value = true
+  if (linkPreviews.pageTab(browserOwner.value, id)) return linkPreviews.control(browserOwner.value, { action: 'activate', tabId: id })
+  if (!workspaceAvailable.value) return
+  workspaceStore.visible.value = true
   handleWorkspaceTabActivate(id)
 }
 function closePanelTab (id: string) {
   if (browserPages.value.some(page => page.id === id)) return closePage(id)
+  if (linkPreviews.pageTab(browserOwner.value, id)) return linkPreviews.control(browserOwner.value, { action: 'close', tabId: id })
+  if (!workspaceAvailable.value) return
   closeWorkspaceTab(id)
 }
 const workspaceAppPicker = ref<{
@@ -994,7 +1018,7 @@ const chatPanelWidth = ref(0)
 const shellWidth = ref(0)
 const layoutWidth = ref(0)
 const workspaceDefinition = computed(() => {
-  const kind = viewedPage.value?.kind || getActiveWorkspaceTab()?.kind
+  const kind = viewedPage.value?.kind || previewTab.value?.kind || getActiveWorkspaceTab()?.kind
   return kind ? getWorkspaceTabDefinition(kind) : null
 })
 const splitAdjusted = ref(false)
@@ -1075,12 +1099,12 @@ function loadConversationSidebarCollapsed (): boolean {
 
 const sidebarPreference = ref(loadConversationSidebarCollapsed())
 // Opening a live page must not resize the window or persist a sidebar change.
-const foldForBrowser = computed(() => viewedPage.value && !workspaceVisible.value && layoutWidth.value > 0 &&
+const foldForBrowser = computed(() => panelVisible.value && !workspaceVisible.value && layoutWidth.value > 0 &&
   layoutWidth.value < CONVERSATION_SIDEBAR_WIDTH + MIN_CHAT_MAIN_WIDTH + MIN_WORKSPACE_WIDTH)
 const conversationSidebarCollapsed = computed({
   get: () => sidebarPreference.value || Boolean(foldForBrowser.value),
   set: (collapsed: boolean) => {
-    if (!collapsed && foldForBrowser.value) hidePages()
+    if (!collapsed && foldForBrowser.value) closePanel()
     sidebarPreference.value = collapsed
   }
 })
@@ -1978,7 +2002,7 @@ async function closeWorkspace (): Promise<void> {
 async function toggleWorkspace (): Promise<void> {
   if (isOpeningWorkspace.value || isClosingWorkspace.value) return
 
-  if (viewedPage.value) {
+  if (viewedPage.value || previewTab.value) {
     closePanel()
     return
   }
@@ -3204,7 +3228,7 @@ watch(
           @complete="setLongTermGoalStatus($event, 'completed')"
           @revise-creation="reviseBotCreation"
           @clear-auto-open-run="clearGoalAutoOpenRunId"
-          @open-link="url => emit('openWebLink', url)"
+          @open-project-url="url => emit('openWebLink', url)"
           @open-file-path="openChatDocument"
         >
           <template #inbox><TeamShortcut v-if="botOwner" @show="showTeam" /></template>
@@ -3256,7 +3280,6 @@ watch(
             :mention-names="groupMentionNames"
             @respond-auth="respondToAuthRequest"
             @respond-sudo-password="respondToSudoPasswordRequest"
-            @open-link="(url) => emit('openWebLink', url)"
             @open-file-path="openChatDocument"
             @request-edit-message="startEditUserMessage"
             @fork-message="forkFromMessage"
@@ -3482,8 +3505,9 @@ watch(
         :code-project-name="codeProjectName"
         :editable-folders="!isGroupConversation"
         :visible="panelVisible"
+        :preview-only="!!previewTab"
         :tabs="panelTabs"
-        :active-tab-id="viewedPage?.id || workspaceStore.activeTabId.value"
+        :active-tab-id="viewedPage?.id || previewTab?.id || workspaceStore.activeTabId.value"
         :hosted-page="viewedPage ? { manual: browserManual, blocked: dialogBlocked, status: browserStatus } : undefined"
         :addable-kinds="workspaceAvailable ? undefined : []"
         :workspace-width="preferredWorkspaceWidth"

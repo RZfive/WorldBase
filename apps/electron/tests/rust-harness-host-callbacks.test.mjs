@@ -1456,6 +1456,180 @@ function permissionClient (onPermissionRequest) {
   return client
 }
 
+test('only negotiated local root calls move host prompts to the Rust approval chain', async () => {
+  const calls = []
+  const engine = createHarnessEngine(createServices({
+    getMainWindow: () => null,
+    runPageAutomation: async request => {
+      calls.push(request.action.type)
+      return { ok: true, type: request.action.type }
+    }
+  }))
+  const mcp = {
+    definition: { name: 'mcp__docs__lookup', description: 'Look up documents', parameters: { type: 'object' } },
+    handler: async () => { calls.push('lookup'); return { ok: true } }
+  }
+  for (const [managed, overrides] of [
+    [false, { legacy: true }], [false, { localChat: false }], [false, { sideChat: true }],
+    [false, { hostConversationId: 'other' }], [false, { approvalIntent: undefined }],
+    [true, { authMode: 'strict' }], [true, { authMode: 'review' }]
+  ]) {
+    const client = permissionClient()
+    const { legacy, ...context } = {
+      localChat: true, hostConversationId: 'chat', approvalIntent: 'Check the page', authMode: 'review', ...overrides
+    }
+    client.localExecutionV2 = !legacy
+    const customTools = await collectHostTools(engine, { ...context, customTools: [mcp] })
+    const args = { action: 'find', text: 'News', approved: true, authorizedByHarness: true, afterApproval: true }
+    const page = 'interact_current_page'
+    assert.match((await getTool(customTools, page).handler(args)).error, /Permission denied/)
+    const replies = []
+    client.respondHost = async (_, result) => replies.push(result)
+    client.request = async (method, payload) => {
+      assert.equal(method, 'chat.send')
+      const getToolDescriptor = name => payload.customTools.find(t => t.name === name)
+      for (const name of [page, 'fill_current_page_form', mcp.definition.name]) {
+        const descriptor = getToolDescriptor(name)
+        assert.equal(descriptor.permission, managed ? 'ask' : 'allow')
+        assert.ok(!('afterApproval' in descriptor))
+      }
+      assert.equal(getToolDescriptor('read_current_page').permission, 'allow')
+      assert.equal(getToolDescriptor('ask_user').permission, 'allow')
+      return { streamId: 'root' }
+    }
+    await client.chatStream('session', 'chat', 'test', { ...context, customTools })
+    const emit = async (requestId, name = page, streamId = 'root') => {
+      await client.handleHostRequest({
+        kind: 'host_request', requestKind: 'tool.execute', requestId, streamId,
+        payload: { name, args: { ...args }, approved: true }
+      }, 'session')
+      return replies.at(-1)
+    }
+    calls.length = 0
+    if (managed) {
+      assert.match((await emit('foreign', page, 'other')).error, /Invalid or expired/)
+      assert.equal((await emit('first')).ok, true)
+      assert.match((await emit('first')).error, /Invalid or expired/)
+      assert.equal((await emit('next', mcp.definition.name)).ok, true)
+      client.stopRequested.add('session')
+      assert.match((await emit('late')).error, /Invalid or expired/)
+      assert.deepEqual(calls, ['find', 'lookup'])
+    } else {
+      assert.match((await emit('first')).error, /Permission denied/)
+      assert.match((await emit('next', mcp.definition.name)).error, /Permission denied/)
+      assert.deepEqual(calls, [])
+    }
+    client.handleEvent({ streamId: 'root', kind: 'done' })
+    assert.match((await emit('expired')).error, /unavailable/)
+  }
+})
+
+test('native desktop reviews a host tool once across rules, live mode changes and cancellation', {
+  skip: !process.env.WORLDBASE_RUST_HARNESS, timeout: 25_000
+}, async t => {
+  const { createServer } = await import('node:http')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-host-review-'))
+  const name = 'interact_current_page'
+  const args = { action: 'find', text: 'News' }
+  const intent = 'Find News on this page.'
+  let active
+  const client = new RustHarnessClient({
+    workspace: dir, dataDir: dir, onEvent () {},
+    async onPermissionRequest (request) {
+      const run = active
+      run.cards.push([request.toolName, request.managed, request.reviewStatus])
+      run.presented.resolve()
+      if (!request.managed || request.toolName !== name) return false
+      const { promise, resolve } = Promise.withResolvers()
+      request.onStatus(status => {
+        if (status.approved !== undefined) resolve(status.approved)
+        else if (status.reviewStatus !== 'reviewing') resolve(false)
+      })
+      if (run.next === 'review') await client.setSessionAuthMode(run.id, 'review')
+      else if (request.reviewStatus !== 'reviewing') return run.accept ?? false
+      return promise
+    }
+  })
+  const engine = new RustHarnessEngine({ client, services: createServices({
+    getMainWindow: () => { active.duplicate++; return null },
+    runPageAutomation: async ({ action }) => {
+      active.executed.push(action.type)
+      return { ok: true }
+    }
+  }) })
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const { messages, tools } = JSON.parse(body)
+    const run = active
+    const user = messages.find(m => m.role === 'user')?.content
+    let delta
+    if (tools?.length) {
+      const first = run.turns++ === 0
+      delta = { tool_calls: [{ index: 0, type: 'function', id: 'step-' + run.turns, function: {
+        name: first ? name : 'finish_task', arguments: JSON.stringify(first ? args : { task_summary: 'Done.' })
+      } }] }
+    } else if (typeof user === 'string' && user.includes('userIntents')) {
+      run.reviews.push(JSON.parse(user))
+      if (run.next === 'strict' || run.cancel) await run.presented.promise
+      if (run.next === 'strict') await client.setSessionAuthMode(run.id, 'strict')
+      if (run.cancel) await client.stopSession(run.id)
+      delta = { content: run.verdict ?? 'APPROVE' }
+    } else {
+      delta = { content: '{"facts":[],"deadEnd":null}' }
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+  })
+  t.after(async () => {
+    client.dispose()
+    server.closeAllConnections()
+    server.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+  await new Promise((resolve, reject) => server.on('error', reject).listen(0, '127.0.0.1', resolve))
+  await client.call('settings.set', { key: 'provider', value: {
+    kind: 'openai', model: 'fixture', apiKey: 'local-test',
+    baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1/chat/completions'
+  } })
+  for (const step of [
+    { id: 'default', executed: true },
+    { id: 'ask', rule: 'ask', executed: true },
+    { id: 'allow', rule: 'allow', executed: true, immediate: true },
+    { id: 'deny', rule: 'deny', immediate: true },
+    { id: 'strict', mode: 'strict', accept: true, executed: true },
+    { id: 'enable', mode: 'strict', next: 'review', executed: true },
+    { id: 'disable', next: 'strict' },
+    { id: 'manual', verdict: 'MANUAL' },
+    { id: 'stop', cancel: true }
+  ]) {
+    const { id, mode = 'review', rule, executed, immediate } = step
+    active = { ...step, cards: [], reviews: [], turns: 0, duplicate: 0, executed: [], presented: Promise.withResolvers() }
+    await client.call('settings.set', { key: 'permissionRules', value: rule ? [{ tool: name, decision: rule }] : [] })
+    const send = async () => {
+      for await (const event of engine.chatStream([{ role: 'user', content: intent }], undefined, {
+        sessionId: id, conversationId: id, hostConversationId: id, localChat: true,
+        authMode: mode, approvalIntent: intent, workspaceRoot: dir
+      })) {
+        if (event.type === 'error') assert.fail(event.error)
+      }
+    }
+    if (step.cancel) await assert.rejects(send(), /AI generation stopped by user/)
+    else await send()
+    assert.deepEqual(active.cards, immediate ? [] : [[name, true, mode === 'review' ? 'reviewing' : undefined]], id)
+    assert.equal(active.reviews.length, immediate || (mode === 'strict' && !step.next) ? 0 : 1, id)
+    for (const review of active.reviews) {
+      assert.equal(review.tool, name)
+      assert.equal(review.arguments.hostTool, true)
+      assert.deepEqual(review.arguments.parameters, args)
+      assert.deepEqual(review.userIntents, [intent])
+    }
+    assert.equal(active.duplicate, 0, id)
+    assert.deepEqual(active.executed, executed ? ['find'] : [], id)
+    assert.equal(client.managedPermissions.size, 0, id)
+  }
+})
+
 test('scheduler runs never fill the chat backlog, including during chat.send, but still reach the host', async () => {
   const requests = []
   const replies = []

@@ -7,6 +7,7 @@ import ChatInput from '../../chat/layout/ChatInput.vue'
 import { subagentActive, type SubagentAction, type SubagentTask } from '../../../../shared/subagents.js'
 import { avatarState, executorName, quietWorker, teamStatus } from '../../../../shared/team.js'
 import { formatElapsedDuration } from '../../chat/message-utils'
+import { useChatLinkHandler } from '../../chat/message-links'
 import { copyTextToClipboard } from '../../chat/export-utils'
 import { describeTool } from '../../chat/tool-labels'
 import { materialIssue, workerActivity } from '../../subagents/activity'
@@ -30,6 +31,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ addToContext: [text: string]; draftSubagentRetry: [text: string] }>()
 const { t } = useI18n()
+const followWebLink = useChatLinkHandler()
 const root = ref<HTMLElement>()
 const input = ref<InstanceType<typeof ChatInput>>()
 const { draft, editing, pending, busy, stopping, error } = toRefs(props.state)
@@ -289,7 +291,8 @@ function retry () {
           </ExecutionDisclosure>
         </div>
       </section>
-      <div v-if="task.result && !blocked" class="task-result" role="region" :aria-label="t('chatUi.subagents.result')">
+      <div v-if="task.result && !blocked" class="task-result" role="region" :aria-label="t('chatUi.subagents.result')"
+        @click="followWebLink" @auxclick="followWebLink">
         <MarkdownBody :text="task.result" />
       </div>
       <div v-if="task.result || retryable" class="task-result-actions">

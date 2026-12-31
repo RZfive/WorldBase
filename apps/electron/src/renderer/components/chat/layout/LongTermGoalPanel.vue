@@ -23,6 +23,7 @@ import { useBotWorkspace } from '../panel/bot-workspace'
 import BotActivityFeed from './BotActivityFeed.vue'
 import BotComposer from './BotComposer.vue'
 import MessageList from '../messages/MessageList.vue'
+import { openChatLinkKey } from '../message-links'
 import UiPopover from '../../ui/popover/Popover.vue'
 import UiPopoverContent from '../../ui/popover/PopoverContent.vue'
 import UiPopoverTrigger from '../../ui/popover/PopoverTrigger.vue'
@@ -34,7 +35,7 @@ import { botModelTuning, botSettings, canRunBot, isBotRunning, type BotModelProv
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
 import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
-import { computed, defineAsyncComponent, nextTick, ref, watch, watchPostEffect } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, ref, watch, watchPostEffect } from 'vue'
 import { revealNotificationTarget, sidebarNotificationFocus } from './sidebar-notification-focus'
 import { useI18n } from 'vue-i18n'
 import GoalConversationDialog from './GoalConversationDialog.vue'
@@ -95,7 +96,7 @@ const emit = defineEmits<{
   (e: 'complete', goal: LongTermGoalDefinition): void
   (e: 'reviseCreation'): void
   (e: 'clear-auto-open-run'): void
-  (e: 'open-link', url: string): void
+  (e: 'open-project-url', url: string): void
   (e: 'open-file-path', path: string): void
 }>()
 
@@ -110,6 +111,7 @@ const { height: attentionHeight } = useElementSize(attention)
 const compact = computed(() => width.value < 820)
 const detailsOpen = ref(false)
 const workspaceOpen = ref(false)
+const openChatLink = inject(openChatLinkKey, null)
 const teamRequest = ref<{ root: string; page: TeamTab; batchAnchor: string }>()
 const detailsVisible = computed(() => !teamRequest.value && !workspaceOpen.value && (compact.value ? detailsOpen.value : !detailsOpen.value))
 const teamRunning = computed(() => (props.teamSummary?.running ?? 0) + (props.teamSummary?.quiet ?? 0))
@@ -1064,7 +1066,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
           <MessageList v-if="!goal || adjustMessages.length || pendingCount" ref="messageListRef" :messages="goal ? adjustMessages : createMessages"
             @open-subagent="(id, _, page) => showTeam(id, page)" @open-subagents="showTeam()"
             :file-preview="filePreview" :is-loading="busy" assistant-icon="svg:bot" :assistant-name="goal?.title || 'Bot'"
-            @open-link="emit('open-link', $event)" @open-file-path="follow">
+            @open-file-path="follow">
             <template #followup>
               <BotOutputFiles v-if="goal && !busy && focusedTurns[0]?.role === 'assistant' && focusedTurns[0].outputFiles?.length" :source="focusedTurns[0]" />
               <div v-if="canRequestPlan" class="followup draft-guide">
@@ -1198,14 +1200,14 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
       </aside>
       <aside v-if="goal && workspaceOpen" ref="rail" :key="'files-' + goal.id" class="files" :class="{ drawer: compact }" tabindex="-1" :aria-label="t('chatUi.bot.preferences.workspace')">
         <BotWorkspace :goal="goal" :projects="projects" :runs="runs" :turns="conversations"
-          @report="openRun" @open-link="emit('open-link', $event)" @history="openHistory('runs')" @close="toggleWorkspace" />
+          @report="openRun" @open-link="emit('open-project-url', $event)" @history="openHistory('runs')" @close="toggleWorkspace" />
       </aside>
       <aside v-else-if="goal && detailsVisible" ref="rail" :key="goal.id" :class="{ drawer: compact }" tabindex="-1" :aria-label="t('chatUi.botDesk.details')">
         <div v-if="compact" class="drawer-head">
           <strong>{{ t('chatUi.botDesk.details') }}</strong>
           <UiButton size="icon-sm" variant="ghost" :aria-label="t('common.close')" @click="toggleDetails"><UiIcon name="x" /></UiButton>
         </div>
-        <BotMissionRail :goal="goal" :projects="projects" @open-link="emit('open-link', $event)" :runs="executions" :review="latestReview" :providers="providers" :active-provider-id="currentProviderId"
+        <BotMissionRail :goal="goal" :projects="projects" @open-link="emit('open-project-url', $event)" :runs="executions" :review="latestReview" :providers="providers" :active-provider-id="currentProviderId"
           :selected-model="currentModelId" @report="openRun" @select-model="changeModel" @adjust="talk" @settings="settingsOpen = true" @memory="activeDialog = 'memory'" />
         <p class="runtime">{{ t(goal.keepAppOpen && goal.status === 'active' ? 'chatUi.bot.runningInTray' : 'chatUi.bot.runtimeHint') }}</p>
       </aside>
@@ -1224,7 +1226,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
         :bot-title="goal.title"
         :can-pause="running"
         @pause="emit('pause', goal)"
-        @open-link="emit('open-link', $event)"
+        @open-link="openChatLink?.($event)"
         @open-file-path="follow"
         @close="closeDialog"
       >

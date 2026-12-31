@@ -82,13 +82,23 @@ const ALWAYS_SAFE_TOOLS = new Set([
   'mcp_get_prompt'
 ])
 
-/**
- * Tools that require user confirmation by default.
- */
-const HIGH_RISK_TOOLS = new Set([
-  'interact_current_page',
-  'fill_current_page_form'
-])
+/** Keep the default Rust descriptor and the legacy host prompt in sync. */
+export function hostApprovalPrompt (name: string): { key: string; reason: string } | undefined {
+  if (name === 'mcp_call' || name.startsWith('mcp__')) {
+    return { key: 'mainDialog.permissionReasonExternalMcp', reason: 'External MCP tool invocation' }
+  }
+  switch (name) {
+    case 'install_skill':
+      return { key: 'mainDialog.permissionReasonInstallSkill', reason: 'Skill installation requires confirmation' }
+    case 'install_mcp_server':
+      return { key: 'mainDialog.permissionReasonInstallMcp', reason: 'MCP installation requires confirmation' }
+    case 'create_scheduled_task':
+      return { key: 'mainDialog.permissionReasonCreateScheduledTask', reason: 'Scheduled task creation requires confirmation' }
+    case 'interact_current_page':
+    case 'fill_current_page_form':
+      return { key: 'mainDialog.permissionReasonLocalResourceAccess', reason: 'High-risk tool requires confirmation' }
+  }
+}
 
 /**
  * PermissionEngine — 多层权限决策链
@@ -126,7 +136,8 @@ export class PermissionEngine {
    */
   async check (
     toolName: string,
-    args: Record<string, unknown>
+    args: Record<string, unknown>,
+    authorizedByHarness = false
   ): Promise<PermissionCheckResult> {
     if (this.context.getAbortSignal?.()?.aborted || NATIVE_ONLY.has(toolName.toLowerCase())) {
       return { allowed: false, reason: 'Cancelled or requires the native sandbox.', askedUser: false }
@@ -148,6 +159,12 @@ export class PermissionEngine {
     if (ruleResult?.decision === 'deny') {
       return { allowed: false, reason: ruleResult.reason || 'Denied by rule', askedUser: false, rule: ruleResult.rule }
     }
+    // Rust already resolved this invocation, including any matching ask rule.
+    // An ordinary handler never supplies this out-of-band callback flag.
+    const prompt = hostApprovalPrompt(toolName)
+    if (authorizedByHarness && prompt && !this.context.delegated) {
+      return { allowed: true, reason: 'Authorized by harness', askedUser: false, rule: ruleResult?.rule }
+    }
     if (automaticallyApproves(this.context.getSessionState?.().authMode)) {
       return { allowed: true, reason: 'Automatic execution', askedUser: false, rule: ruleResult?.rule }
     }
@@ -156,44 +173,17 @@ export class PermissionEngine {
       return { allowed: true, reason: 'Read-only tool', askedUser: false }
     }
 
-    if (ruleResult) {
-      if (ruleResult.decision === 'allow' && !manualOnly) {
-        return { allowed: true, reason: ruleResult.reason || 'Allowed by rule', askedUser: false, rule: ruleResult.rule }
-      }
-      // decision === 'ask' → fall through to user confirmation
-      const approved = await this._requestApproval(toolName, args, ruleResult.reason || t('mainDialog.permissionReasonRuleRequiresConfirmation'), true)
-      return { allowed: approved, reason: ruleResult.reason || 'User decision', askedUser: !this.context.delegated, rule: ruleResult.rule }
+    if (ruleResult?.decision === 'allow' && !manualOnly) {
+      return { allowed: true, reason: ruleResult.reason || 'Allowed by rule', askedUser: false, rule: ruleResult.rule }
     }
 
-    if (toolName === 'mcp_call' || toolName.startsWith('mcp__')) {
-      const approved = await this._requestApproval(toolName, args, t('mainDialog.permissionReasonExternalMcp'))
-      return { allowed: approved, reason: 'External MCP tool invocation', askedUser: !this.context.delegated }
-    }
-
-    if (toolName === 'install_skill') {
-      const approved = await this._requestApproval(toolName, args, t('mainDialog.permissionReasonInstallSkill'), true)
-      return { allowed: approved, reason: 'Skill installation requires confirmation', askedUser: !this.context.delegated }
-    }
-
-    if (toolName === 'install_mcp_server') {
-      const approved = await this._requestApproval(toolName, args, t('mainDialog.permissionReasonInstallMcp'), true)
-      return { allowed: approved, reason: 'MCP installation requires confirmation', askedUser: !this.context.delegated }
-    }
-
-    if (toolName === 'create_scheduled_task') {
-      const approved = await this._requestApproval(toolName, args, t('mainDialog.permissionReasonCreateScheduledTask'))
-      return { allowed: approved, reason: 'Scheduled task creation requires confirmation', askedUser: !this.context.delegated }
-    }
-
-    // High-risk host tools require confirmation in strict and review modes.
-    if (HIGH_RISK_TOOLS.has(toolName)) {
-      const approved = await this._requestApproval(
-        toolName,
-        args,
-        t('mainDialog.permissionReasonLocalResourceAccess'),
-        manualOnly
-      )
-      return { allowed: approved, reason: 'High-risk tool requires confirmation', askedUser: !this.context.delegated }
+    if (ruleResult || prompt) {
+      const detail = ruleResult
+        ? ruleResult.reason || t('mainDialog.permissionReasonRuleRequiresConfirmation')
+        : t(prompt!.key)
+      const approved = await this._requestApproval(toolName, args, detail, Boolean(ruleResult) || manualOnly)
+      const reason = ruleResult ? ruleResult.reason || 'User decision' : prompt!.reason
+      return { allowed: approved, reason, askedUser: !this.context.delegated, rule: ruleResult?.rule }
     }
 
     // Default allow (project-scoped tools)

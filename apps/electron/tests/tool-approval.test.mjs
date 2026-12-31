@@ -292,6 +292,32 @@ test('automatic execution grants tool asks without a window while still enforcin
   assert.equal((await save('report.md')).allowed, false)
 })
 
+test('a Rust approval satisfies a host ask once without bypassing other host guards', async () => {
+  const controller = new AbortController()
+  const context = {
+    getSessionState: () => ({ authMode: 'review' }),
+    getAbortSignal: () => controller.signal,
+    getMainWindow: () => null
+  }
+  const engine = new PermissionEngine(context)
+  const page = 'interact_current_page'
+  engine.loadRules([
+    { tool: '*', decision: 'ask' },
+    { tool: page, decision: 'deny', argField: 'action', argPattern: '^click$' }
+  ])
+  const args = { action: 'find' }
+  const reviewed = await engine.check(page, args, true)
+  assert.equal(reviewed.allowed, true)
+  assert.equal(reviewed.askedUser, false)
+  assert.equal((await engine.check(page, args)).allowed, false)
+  assert.equal((await engine.check(page, { action: 'click' }, true)).allowed, false)
+  assert.equal((await engine.check('local_write_file', {}, true)).allowed, false)
+  const child = new PermissionEngine({ ...context, delegated: true })
+  assert.equal((await child.check(page, args, true)).allowed, false)
+  controller.abort()
+  assert.equal((await engine.check(page, args, true)).allowed, false)
+})
+
 test('automatic execution grants host tool approvals including read-only page evaluation without a card', async t => {
   const { win, controller, calls } = approvalWindow(t)
   const executed = []

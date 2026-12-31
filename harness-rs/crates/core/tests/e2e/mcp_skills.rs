@@ -426,7 +426,7 @@ async fn mcp_skills_selected_at_start_follow_live_chat_approval() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn mcp_skills_local_review_delegates_workspace_scripts_but_not_native_access() {
+async fn mcp_skills_local_review_considers_workspace_and_native_access() {
     let hub = test_hub(vec![]).await;
     let mut capabilities = Capabilities::desktop();
     capabilities.platform = "electron".into();
@@ -435,14 +435,17 @@ async fn mcp_skills_local_review_delegates_workspace_scripts_but_not_native_acce
     let (id, reads) = server(&hub, &ctx).await;
     std::fs::write(hub.workspace.join("verify.sh"), "echo ran >> receipt.txt\n").unwrap();
     for native in [false, true] {
-        mock_action(
-            &hub,
-            if native { "strict" } else { "review" },
-            call(
-                "run_shell_command",
-                json!({"command":"sh verify.sh","local_access":native}),
-            ),
-        );
+        hub.set_custom_provider(Arc::new(MockProvider::new(
+            "mock-test",
+            vec![
+                call(
+                    "run_shell_command",
+                    json!({"command":"sh verify.sh","local_access":native}),
+                ),
+                reply(if native { "MANUAL" } else { "APPROVE" }),
+                reply("Finished."),
+            ],
+        )));
         let events = run_chat(
             &hub,
             &ctx,
@@ -465,12 +468,11 @@ async fn mcp_skills_local_review_delegates_workspace_scripts_but_not_native_acce
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let expected = if native {
-            (Some("manual"), Some("required"))
-        } else {
-            (Some("reviewing"), None)
-        };
-        assert_eq!(prompts, [expected]);
+        let mut expected = vec![(Some("reviewing"), None)];
+        if native {
+            expected.push((Some("manual"), Some("manual")));
+        }
+        assert_eq!(prompts, expected);
         assert_eq!(
             std::fs::read_to_string(hub.workspace.join("receipt.txt")).unwrap(),
             "ran\n"

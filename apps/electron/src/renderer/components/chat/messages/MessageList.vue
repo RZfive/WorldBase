@@ -8,6 +8,7 @@ import UiButton from '../../ui/button/Button.vue'
 import { ref, reactive, computed, watch, watchPostEffect, nextTick, onMounted, onUnmounted, provide, inject } from 'vue'
 import { consumeNotificationFocus, sidebarNotificationFocus, type NotificationFocus } from '../layout/sidebar-notification-focus'
 import { messageFilePath, openWorkspaceFileKey } from '../../workspace/workspace-file'
+import { useChatLinkHandler } from '../message-links'
 import { useI18n } from 'vue-i18n'
 import { buildMessageBlocks, getContentExcerpt, getContentParts, hasRenderableContent, isStreamingAssistant } from '../message-utils'
 import { copyTextToClipboard } from '../export-utils'
@@ -78,7 +79,6 @@ const emit = defineEmits<{
   (e: 'readOnlineMessages', messageIds: string[]): void
   (e: 'respondAuth', requestId: string, approved: boolean): void
   (e: 'respondSudoPassword', requestId: string, password: string | null): void
-  (e: 'openLink', url: string): void
   (e: 'openFilePath', filePath: string): void
   (e: 'requestEditMessage', messageId: string): void
   (e: 'forkMessage', messageId: string): void
@@ -367,6 +367,7 @@ function closeMermaidPreview (): void {
 }
 
 const fileHost = inject(openWorkspaceFileKey, null)
+const followWebLink = useChatLinkHandler()
 
 function followFile (filePath: string, target?: Element, menu = false): void {
   const messageId = target?.closest<HTMLElement>('[data-message-id]')?.dataset.messageId
@@ -385,14 +386,7 @@ function handleMessageLinkClick (event: MouseEvent): void {
     followFile(path, target)
     return
   }
-  const link = target.closest('.markdown-body a[href], a[data-chat-external]')
-  const href = link?.getAttribute('href')?.trim()
-  if (!href || href.startsWith('#')) return
-  // Never navigate the app window to an unhandled local path or scheme.
-  event.preventDefault()
-  if (!/^https?:\/\//i.test(href)) return
-  const url = URL.parse(href)
-  if (url) emit('openLink', url.toString())
+  followWebLink(event)
 }
 
 function hideSelectionCopyMenu (): void {
@@ -996,6 +990,7 @@ onUnmounted(() => {
       @scroll.passive="handleScroll"
       @wheel.capture.passive="handleWheel"
       @click.capture="handleMessageLinkClick"
+      @auxclick.capture="followWebLink"
       @contextmenu="handleSelectionContextMenu"
       @mouseup="showSelectionToolbar"
     >

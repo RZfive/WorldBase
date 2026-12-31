@@ -46,7 +46,7 @@ function liveRoute () {
 }
 const live = liveRoute()
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'wb-git-audit-')))
-const root = join(dir, 'fixture-token')
+const root = join(dir, local ? 'AIPE-agentwan-token' : 'fixture-token')
 const env = { HOME: dir, PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8', TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0' }
 const git = (...args) => execFileSync('/usr/bin/git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args],
   { cwd: root, env, encoding: 'utf8' })
@@ -91,7 +91,9 @@ async function respond (req, res) {
   if (body.tools?.length) {
     if (test.turns++ === 0) return sendMock(res, test.tool ?? 'run_shell_command', test.args ?? { cwd: root, command: test.command })
     assert.equal(test.turns, 2)
-    return sendMock(res, 'finish_task', { task_summary: 'Completed check.', status: 'completed' })
+    return sendMock(res, 'finish_task', test.deny
+      ? { task_summary: 'The tool request was declined.', status: 'blocked' }
+      : { task_summary: 'Completed check.', status: 'completed' })
   }
   const plain = content => typeof content === 'string' ? content : content.map(c => c.text).join('')
   if (!plain(body.system || '').startsWith('Review a single proposed local action.')) return res.writeHead(400).end()
@@ -99,13 +101,29 @@ async function respond (req, res) {
   assert.equal(++test.reviews, 1)
   assert.equal(body.messages.length, 1)
   const input = JSON.parse(plain(body.messages[0].content))
+  if (local && test.maskedDirectory) {
+    assert.match(plain(body.system), /private placeholders/)
+    assert.ok(!input.arguments.command.includes('/admin/'))
+    assert.match(input.arguments.command, /features\/\[WB_password_[^\]]+\]\/views/)
+    assert.deepEqual(input.userIntents, [test.intent])
+    assert.equal(input.arguments.executionAccess, 'workspace')
+    return sendMock(res)
+  }
+  if (local && test.tool === 'read_workspace_file') {
+    assert.equal(input.tool, test.tool)
+    assert.deepEqual(input.userIntents, [test.intent])
+    assert.equal(input.arguments.toolReview, true)
+    assert.deepEqual(input.arguments.parameters, test.args)
+    assert.ok(!JSON.stringify(input).includes('fixture-read-value'))
+    return sendMock(res)
+  }
   if (local && test.operation) {
     const args = input.arguments
     for (const key of ['fingerprint', 'device', 'inode', 'modified', 'changed']) assert.ok(!(key in args))
     assert.equal(input.tool, test.tool ?? 'run_shell_command')
     assert.deepEqual(input.userIntents, [test.intent])
     assert.match(plain(body.system), /single deletion/)
-    if (test.tool) {
+    if (test.tool === 'local_write_file') {
       assert.equal(args.fileOperation, test.operation)
       assert.equal(args.filePath, test.args.file_path)
       assert.equal(args.external, true)
@@ -124,13 +142,20 @@ async function respond (req, res) {
   if (local && test.inspection) {
     const expected = { ...test.args, workspace_root: root }
     if (input.arguments.readOnlySequence === true) expected.readOnlySequence = true
+    if (test.credentialKeyword) expected.credentialKeyword = true
+    if (input.arguments.offlineReadOnlyShell === true) {
+      expected.offlineReadOnlyShell = true
+      test.restricted = true
+    }
+    if (input.arguments.resolvedCwd !== undefined) expected.resolvedCwd = test.args.cwd ?? root
     assert.deepEqual(input, { tool: 'run_shell_command', userIntents: [test.intent], arguments: expected })
     return sendMock(res)
   }
   if (local) {
     assert.deepEqual(input, { tool: 'run_shell_command', userIntents: [test.intent], arguments: {
       ...test.args, workspace_root: root, resolvedCwd: test.args.cwd ?? root, executionAccess: test.access,
-      ...(test.stage ? { gitStageScope: test.stage } : {})
+      ...(test.stage ? { gitStageScope: test.stage } : {}),
+      ...(test.credentialKeyword ? { credentialKeyword: true } : {})
     } })
     if (test.holdReview) return // Leave only the review open until the harness deadline.
     return sendMock(res)
@@ -181,6 +206,14 @@ try {
   const before = contents()
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
+  if (local) {
+    // Exercise the real shell and original arguments without a package
+    // manager, downloads or a real project. Validate the unmasked execution.
+    const binDir = join(dir, 'fixture-bin')
+    mkdirSync(binDir)
+    writeFileSync(join(binDir, 'npx'), '#!/bin/sh\nprintf "fixture: %s\\n" "$*"\n', { mode: 0o755 })
+    env.PATH = binDir + ':' + env.PATH
+  }
   child = spawn(resolve(bin), ['--workspace', root, '--data-dir', join(dir, 'state')], {
     cwd: root, env: { ...env, NO_PROXY: '127.0.0.1,localhost' }, stdio: ['pipe', 'pipe', 'ignore']
   })
@@ -277,12 +310,12 @@ try {
     const detached = await rpc('conversation.create', { title: 'Not a direct desktop chat' })
     await rpc('chat.send', { conversationId: detached.id, text: publish, approvalIntent: publish,
       authMode: 'full', workspaceRoot: root }, /full access requires a local chat/)
-    async function run (authMode, command, intent, { manual = 0, reviews = 0, deny = false, access = 'local', extra = {}, switchFull = false, reviewReason, approvalIntent = intent, stdout, ...check } = {}) {
-      const args = { command, ...extra }
-      test = { args, authMode, intent, access, turns: 0, reviews: 0, ...check }
-      const conv = await rpc('conversation.create', { title: 'Local command permissions' })
+    async function runTool (authMode, tool, args, intent, { manual = 0, reviews = 0, deny = false, switchFull = false, reviewReason, approvalIntent = intent, ...check } = {}) {
+      const label = args.command ?? args.file_path
+      test = { tool, args, authMode, intent, turns: 0, reviews: 0, deny, ...check }
+      const conv = await rpc('conversation.create', { title: 'Local tool permissions' })
       const { streamId } = await rpc('chat.send', { conversationId: conv.id, text: intent, approvalIntent, localChat: true,
-        authMode, workspaceRoot: root, allowedToolNames: ['run_shell_command'], subagents: { mode: 'off' } })
+        authMode, workspaceRoot: root, allowedToolNames: [tool], subagents: { mode: 'off' } })
       let approvals = 0
       let result
       const requests = []
@@ -291,42 +324,48 @@ try {
         const e = pending.shift() ?? (await next()).params
         if (e?.streamId !== streamId) continue
         if (e.kind === 'done') break
-        assert.notEqual(e.kind, 'error')
+        assert.notEqual(e.kind, 'error', JSON.stringify({ error: test.error, message: e.message, turns: test.turns }))
         if (e.kind === 'approval_audit') audits.push(e)
         if (e.kind === 'permission_request') {
+          assert.equal(e.toolName, tool)
           requests.push(e)
           if (e.reviewStatus === 'reviewing') continue
           approvals++
-          assert.ok(e.argsSummary.includes(JSON.stringify(command)), e.argsSummary)
+          assert.ok(e.argsSummary.includes(JSON.stringify(label)), e.argsSummary)
           if (switchFull) {
             assert.ok((await rpc('chat.setAuthMode', { streamId, authMode: 'full' })).updated)
           } else {
             await rpc('chat.respond', { requestId: e.requestId, allow: manual > 0 && !deny })
           }
         }
-        if (e.kind === 'tool_result' && e.name === 'run_shell_command') result = e
+        if (e.kind === 'tool_result' && e.name === tool) result = e
       }
       assert.ok(result && !test.error, JSON.stringify({ result, error: test.error }))
-      assert.equal(approvals, manual, command)
-      assert.equal(test.reviews, reviews, command)
+      assert.equal(approvals, manual, label)
+      assert.equal(test.reviews, reviews, label)
+      // The privacy check can stop a prepared review before any HTTP request.
+      assert.equal(requests.length, manual + (reviewReason === 'sensitive' ? 1 : reviews), label)
       if (reviews) {
-        assert.deepEqual(requests.map(e => e.reviewStatus), manual ? ['reviewing', 'manual'] : ['reviewing'], command)
-        assert.ok(requests[0].requestId && requests.every(e => e.requestId === requests[0].requestId), command)
+        assert.deepEqual(requests.map(e => e.reviewStatus), manual ? ['reviewing', 'manual'] : ['reviewing'], label)
+        assert.ok(requests[0].requestId && requests.every(e => e.requestId === requests[0].requestId), label)
       }
       if (reviewReason) {
-        assert.equal(requests.at(-1)?.reviewReason, reviewReason, command)
+        assert.equal(requests.at(-1)?.reviewReason, reviewReason, label)
         const audit = audits.find(e => e.reason === reviewReason)
-        assert.equal(audit?.source, reviews ? 'model' : 'policy', command)
+        assert.equal(audit?.source, reviews ? 'model' : 'policy', label)
         if (reviewReason === 'timeout') assert.ok(audit.durationMs >= 30000)
       }
-      if (deny) assert.ok(result.isError, command)
-      else {
-        const receipt = JSON.parse(result.content)
-        assert.equal(receipt.exitCode, 0, JSON.stringify(receipt))
-        assert.equal(receipt.nativeExecution === true, access === 'local', command)
-        if (stdout !== undefined) assert.equal(receipt.stdout, stdout, command)
-      }
-      console.log(JSON.stringify({ authMode, command, approvals, reviews, deny, switchFull, reviewReason }))
+      assert.equal(Boolean(result.isError), deny, JSON.stringify(result))
+      console.log(JSON.stringify({ authMode, tool, command: args.command, file: args.file_path, approvals, reviews, deny, switchFull, reviewReason }))
+      return deny ? undefined : JSON.parse(result.content)
+    }
+    async function run (authMode, command, intent, { access = 'local', extra = {}, stdout, ...options } = {}) {
+      const receipt = await runTool(authMode, 'run_shell_command', { command, ...extra }, intent, { access, ...options })
+      if (options.deny) return
+      assert.equal(receipt.exitCode, 0, JSON.stringify(receipt))
+      assert.equal(receipt.nativeExecution === true, access === 'local', command)
+      if (test.restricted) assert.equal(receipt.readOnlySandbox, true, command)
+      if (stdout !== undefined) assert.equal(receipt.stdout, stdout, command)
     }
     await run('strict', 'git add -- work.txt', publish, { manual: 1, deny: true })
     assert.equal(git('diff', '--name-only').trim(), 'work.txt')
@@ -342,10 +381,34 @@ try {
     assert.equal(git('log', '-1', '--format=%s').trim(), 'fixture')
     await run('review', 'git push origin HEAD:dev', publish, { reviews: 1 })
     assert.equal(git('--git-dir', remote, 'rev-parse', 'refs/heads/dev'), git('rev-parse', 'HEAD'))
-    await run('review', 'git push --force origin HEAD:dev', publish, { manual: 1, deny: true })
+    await run('review', 'git push --force origin HEAD:dev', publish,
+      { reviews: 1, verdict: 'MANUAL', manual: 1, reviewReason: 'manual', deny: true })
     writeFileSync(join(root, 'custom-tool'), 'echo custom > generated.txt\n', { mode: 0o755 })
     await run('review', './custom-tool', '运行项目自定义工具生成文件', { reviews: 1, access: 'workspace' })
     assert.equal(readFileSync(join(root, 'generated.txt'), 'utf8').trim(), 'custom')
+    // A project name ending in -token isn't a credential.
+    const frontend = join(root, 'frontend')
+    mkdirSync(frontend)
+    await run('review', 'npx vitest run features/admin/views/overview-today.test.tsx 2>&1 | tail -60',
+      '运行管理后台今日概览的前端测试。', {
+        extra: { cwd: frontend }, access: 'workspace', reviews: 1,
+        verdict: 'MANUAL', reviewReason: 'manual', manual: 1, deny: true
+      })
+    const serverDir = join(root, 'backend/admin/internal/server')
+    mkdirSync(serverDir, { recursive: true })
+    const methods = '// doJSON|http.MethodPost|http.MethodDelete'
+    writeFileSync(join(serverDir, 'admin_recent_recharges_test.go'), 'package server\n' + methods + '\n')
+    writeFileSync(join(serverDir, 'admin_usage_today_test.go'), 'package server\n// dev_admin_fixture\n')
+    const inspectTests = "grep -n 'doJSON\\|http.MethodPost\\|http.MethodDelete' admin_recent_recharges_test.go | sed -n '1,40p'; echo '--- dev token present in sibling test:'; grep -c 'dev_admin_' admin_usage_today_test.go"
+    await run('review', inspectTests, '查看相邻后端测试的请求方法，统计开发标识的出现次数。', {
+      extra: { cwd: serverDir }, access: 'workspace', reviews: 1, manual: 0, credentialKeyword: true,
+      stdout: '2:' + methods + '\n--- dev token present in sibling test:\n1\n'
+    })
+    writeFileSync(join(serverDir, 'labels.txt'), 'dev token present\n')
+    await run('review', "grep -c 'dev token' labels.txt", '统计测试标签的出现次数。', {
+      extra: { cwd: serverDir }, inspection: true, access: 'workspace', reviews: 1, credentialKeyword: true,
+      stdout: '1\n'
+    })
     // This compound command always exits with echo's status. Check the
     // script's own status and its marker to detect skipped or repeated work.
     mkdirSync(join(root, 'deploy'))
@@ -353,7 +416,7 @@ try {
     writeFileSync(join(root, 'deploy/admin-replicas_test.py'),
       'with open("python-runs.txt", "a") as f:\n    f.write("ran\\n")\nprint("test complete")\n')
     const python = 'python3 deploy/admin-replicas_test.py >/dev/null; echo "python_exit=$?"'
-    const task = '验证项目 fixture-token 的 Python 测试，输出退出码。'
+    const task = '验证项目 AIPE-agentwan-token 的 Python 测试，输出退出码。'
     const script = { reviews: 1, access: 'workspace', stdout: 'python_exit=0\n' }
     await run('review', python, task, script)
     assert.equal(readFileSync(marker, 'utf8'), 'ran\n')
@@ -363,7 +426,7 @@ try {
       { tool: 'run_shell_command', argField: 'command', argPattern: '^(python3 |pwd$)', decision: 'ask' }
     ] })
     await run('review', python, task, script)
-    await run('review', 'pwd', '打印项目 fixture-token 的工作目录。',
+    await run('review', 'pwd', '打印项目 AIPE-agentwan-token 的工作目录。',
       { reviews: 1, access: 'workspace', inspection: true, stdout: root + '\n' })
     const runs = 'ran\n'.repeat(3)
     assert.equal(readFileSync(marker, 'utf8'), runs)
@@ -377,11 +440,35 @@ try {
     }
     await run('review', python, task, { ...script, ...handoff, stopReason: 'max_tokens', reviewReason: 'incomplete' })
     await run('review', python, task, { ...handoff, approvalIntent: '', reviewReason: 'missing_intent' })
-    await run('review', python, '本地测试 password=synthetic', { ...handoff, reviewReason: 'sensitive' })
+    await rpc('settings.set', { key: 'privacy.redactionEnabled', value: true })
+    await run('review', python, '本地测试 password=admin', { ...handoff, reviewReason: 'sensitive' })
+    // The previous request registered an example password that also appears
+    // as an ordinary path component. Only a masked review copy may be sent.
+    await run('review', 'npx vitest run features/admin/views/overview-today.test.tsx 2>&1 | tail -60',
+      '验证前端的今日概览。', {
+        extra: { cwd: frontend }, maskedDirectory: true, reviews: 1, access: 'workspace',
+        stdout: 'fixture: vitest run features/admin/views/overview-today.test.tsx\n'
+      })
+    await rpc('settings.set', { key: 'privacy.redactionEnabled', value: false })
     await rpc('settings.set', { key: 'approvalModel', value: { providerId: 'fixture', model: 'missing' } })
     await run('review', python, task, { ...handoff, reviewReason: 'unavailable' })
     await rpc('settings.set', { key: 'approvalModel', value: null })
     assert.equal(readFileSync(marker, 'utf8'), runs)
+    // A normal workspace tool without a dedicated command or file-change
+    // reviewer must also route an explicit ask through the selected mode.
+    const readTool = 'read_workspace_file'
+    const readArgs = { file_path: 'review-read.txt', start_line: 2, max_lines: 1 }
+    const readIntent = '读取 review-read.txt 的第二行。'
+    writeFileSync(join(root, readArgs.file_path), 'first\nfixture-read-value\nlast\n')
+    await rpc('settings.set', { key: 'permissionRules', value: [{ tool: readTool, decision: 'ask' }] })
+    const read = await runTool('review', readTool, readArgs, readIntent, { reviews: 1 })
+    assert.equal(read.file_path, readArgs.file_path)
+    assert.equal(read.content.trim(), '2\tfixture-read-value')
+    await runTool('review', readTool, readArgs, readIntent,
+      { ...handoff, reviews: 1, verdict: 'MANUAL', reviewReason: 'manual' })
+    await runTool('strict', readTool, readArgs, readIntent, handoff)
+    await rpc('settings.set', { key: 'permissionRules', value: [{ tool: readTool, decision: 'deny' }] })
+    await runTool('review', readTool, readArgs, readIntent, { deny: true })
     await rpc('settings.set', { key: 'permissionRules', value: [] })
     await run('review', 'echo external > external.txt', '写外部目录的 external.txt', { reviews: 1, extra: { cwd: dir } })
     assert.equal(readFileSync(join(dir, 'external.txt'), 'utf8').trim(), 'external')
@@ -425,7 +512,8 @@ try {
     const confirm = { manual: 1, deny: true, access: 'workspace' }
     const cleanup = { operation: 'deleteFile', reviews: 1, access: 'workspace', target }
     await run('strict', 'rm obsolete.txt', '清理 obsolete.txt', confirm)
-    await run('review', 'rm alias.txt', '清理链接', confirm)
+    await run('review', 'rm alias.txt', '清理链接',
+      { ...confirm, reviews: 1, verdict: 'MANUAL', reviewReason: 'manual' })
     await run('review', 'rm obsolete.txt', '每一步都要问我，清理 obsolete.txt', { ...confirm, reviewReason: 'required' })
     await rpc('settings.set', { key: 'permissions', value: { run_shell_command: 'ask' } })
     await run('review', 'rm obsolete.txt', '清理 obsolete.txt', cleanup)

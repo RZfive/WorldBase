@@ -11,6 +11,7 @@ import UiButton from '../../ui/button/Button.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { renderMarkdown } from '../markdown'
+import { useChatLinkHandler } from '../message-links'
 import { decorateFileMentions, fileMentions, writtenFileAliases } from './file-mentions'
 import { botFileMentions } from '../panel/bot-file-links'
 import { getContentParts, hasRenderableContent, collapseWhitespace } from '../message-utils'
@@ -28,6 +29,8 @@ import { groupImageParts, type ImageSelection } from '../media/image-gallery'
 
 type ExportKind = 'md' | 'image' | 'copy'
 type ExportState = 'idle' | 'pending' | 'done' | 'error'
+
+const followWebLink = useChatLinkHandler()
 
 const props = defineProps<{
   block: Extract<ChatMessageBlock, { kind: 'content' }>
@@ -746,7 +749,8 @@ onBeforeUnmount(() => {
         <span>{{ $t('chatUi.quickAskThinking') }}</span>
       </div>
       <p v-else-if="activeAnnotationTurn?.status === 'error'" class="chat-annotation-bubble-errorline">{{ activeAnnotationTurn.error || $t('chatUi.quickAskFailed') }}</p>
-      <div v-else class="chat-annotation-bubble-answer markdown-body" v-html="renderMarkdown(activeAnnotationTurn?.answer || '')"></div>
+      <div v-else class="chat-annotation-bubble-answer markdown-body" @click="followWebLink" @auxclick="followWebLink"
+        v-html="renderMarkdown(activeAnnotationTurn?.answer || '')"></div>
     </div>
   </UiPageTeleport>
 </template>

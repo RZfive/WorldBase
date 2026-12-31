@@ -267,12 +267,14 @@ export type RustProgressCallback = (stage: string, detail?: string) => void
 export interface RustCustomToolRegistration {
   definition: ToolDefinition
   handler: (args: Record<string, unknown>, onProgress?: RustProgressCallback) => Promise<unknown>
+  /** Local callback for a root tool.execute dispatched after a Rust 'ask'. */
+  afterApproval?: RustCustomToolRegistration['handler']
   /** Explicitly delegate a Rust builtin name back to Electron. */
   domain?: 'electron_host_override' | 'host'
   permission?: 'allow' | 'ask' | 'deny'
 }
 
-export type RustCustomToolDefinition = Omit<RustCustomToolRegistration, 'handler'>
+export type RustCustomToolDefinition = Omit<RustCustomToolRegistration, 'handler' | 'afterApproval'>
 type NativeGroupToolFactory = (streamId: string, signal: AbortSignal) => RustCustomToolRegistration[]
 
 export interface RustChatOptions {
@@ -483,6 +485,8 @@ export class RustHarnessClient {
     localTeam?: RustChatOptions['localTeam']
     /** Only direct chat has a Rust-side mode to synchronize. */
     authSync?: Promise<void>
+    /** One execution per host request, scoped to this live root stream. */
+    approvedToolRequests?: Set<string>
     runInContext: ReturnType<typeof AsyncLocalStorage.snapshot>
   }>()
   private readonly backlog = new RustStreamBacklog(frame => this.discardUnmatched(frame))
@@ -1139,11 +1143,6 @@ export class RustHarnessClient {
         runInContext: AsyncLocalStorage.snapshot()
       })
     }
-    this.sessionCustomTools.set(sessionId, new Map(
-      (options?.customTools || [])
-        .filter(tool => Boolean(tool.definition?.name?.trim()))
-        .map(tool => [tool.definition.name, tool])
-    ))
     try {
       await this.syncSettings()
       // Side chats carry their whole context on chat.send. Never create or
@@ -1170,9 +1169,24 @@ export class RustHarnessClient {
       const enableThinking = options?.enableThinking
       const reasoningEffort = enableThinking === false ? undefined : options?.reasoningEffort
       const authMode = this.sessionAuthModes.get(sessionId) ?? 'strict'
-      const localTeam = this.sessionHostContexts.get(sessionId)?.localTeam
+      const context = this.sessionHostContexts.get(sessionId)
+      const localTeam = context?.localTeam
       if (authMode === 'full' && !this.localExecutionV2) throw new Error('Full access requires an updated desktop service.')
       localTeam?.setAuthMode?.(authMode === 'full' ? 'strict' : authMode)
+      // Bind the exact same descriptors to Rust and to callback dispatch.
+      // Older servers and non-chat hosts keep Electron's own prompt.
+      if (context?.authSync && this.localExecutionV2 && this.localChats.has(sessionId) &&
+          !isBotWorkspaceId(conversationId) && !options?.readOnlyWorkspaceRoots) {
+        context.approvedToolRequests = new Set()
+      }
+      const tools = new Map<string, RustCustomToolRegistration>()
+      for (const tool of options?.customTools ?? []) {
+        const name = tool.definition?.name?.trim()
+        if (!name || tools.has(name)) continue
+        tools.set(name, context?.approvedToolRequests && tool.afterApproval && tool.permission === 'allow'
+          ? { ...tool, permission: 'ask' } : tool)
+      }
+      this.sessionCustomTools.set(sessionId, tools)
       const streamId = await this.openStream(sessionId, 'chat.send', {
         conversationId,
         text,
@@ -1198,7 +1212,7 @@ export class RustHarnessClient {
         activeMcpSkillIds: normalizeStringArray(options?.activeMcpSkillIds),
         allowedToolNames: normalizeStringArray(options?.allowedToolNames),
         deniedToolNames: normalizeStringArray(options?.deniedToolNames),
-        customTools: (options?.customTools || []).map(toRustToolDescriptor),
+        customTools: Array.from(tools.values(), toRustToolDescriptor),
         workspaceRoot: normalizeOptionalString(options?.workspaceRoot),
         additionalWorkspaceRoots: normalizeStringArray(options?.additionalWorkspaceRoots),
         ...(isBotWorkspaceId(options?.hostConversationId) && options?.readOnlyWorkspaceRoots
@@ -2506,7 +2520,18 @@ export class RustHarnessClient {
       : this.sessionCustomTools.get(sessionId)
     const tool = tools?.get(name)
     if (!tool) throw new Error(`Rust requested unavailable Electron custom tool: ${name || '(missing name)'}`)
-    const result = await tool.handler(args, (stage, detail) => {
+    let invoke = tool.handler
+    if (tool.afterApproval && tool.permission === 'ask') {
+      const seen = this.sessionHostContexts.get(sessionId)?.approvedToolRequests
+      if (!seen || !this.localExecutionV2 || !this.localChats.has(sessionId) || child || memberStream ||
+          this.sessionToStream.get(sessionId) !== request.streamId || this.stopRequested.has(sessionId) ||
+          !request.requestId || seen.has(request.requestId) || args !== rawArgs) {
+        throw new Error('Invalid or expired host tool request.')
+      }
+      seen.add(request.requestId)
+      invoke = tool.afterApproval
+    }
+    const result = await invoke.call(tool, args, (stage, detail) => {
       if (child) return
       const groupId = memberStream ? this.nativeGroups.get(sessionId) : null
       this.handlers.get(sessionId)?.({

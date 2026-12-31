@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron'
-import { PermissionEngine } from '../ai-host/agent/permissions/permission-engine.js'
+import { hostApprovalPrompt, PermissionEngine } from '../ai-host/agent/permissions/permission-engine.js'
 import { registerAllTools, type ToolServices } from '../ai-host/agent/tools/index.js'
 import type { AIExecutionAuthMode } from '../settings/settings-store.js'
 import type { RustCustomToolRegistration, RustProgressCallback } from '../../../electron/main-process/rust-harness-client.js'
@@ -28,7 +28,22 @@ export interface ElectronToolRegistryOptions {
 
 interface RegisteredTool {
   definition: ToolDefinition
-  handler: (args: Record<string, unknown>, onProgress?: ProgressCallback) => Promise<unknown>
+  handler: (args: Record<string, unknown>, onProgress?: ProgressCallback, authorizedByHarness?: boolean) => Promise<unknown>
+}
+
+function registration (tool: RegisteredTool, context: ElectronToolRunContext, domain: RustCustomToolRegistration['domain']): RustCustomToolRegistration {
+  const result: RustCustomToolRegistration = {
+    definition: tool.definition,
+    domain,
+    permission: 'allow',
+    handler: (args, progress) => tool.handler(args, toElectronProgress(progress))
+  }
+  // This callback never enters a descriptor or the tool arguments. A direct
+  // call to handler still goes through the original host permission checks.
+  if (!context.subagentNestingDepth && hostApprovalPrompt(tool.definition.name)) {
+    result.afterApproval = (args, progress) => tool.handler(args, toElectronProgress(progress), true)
+  }
+  return result
 }
 
 interface AgentShim {
@@ -73,16 +88,7 @@ export class ElectronToolRegistry {
   }
 
   createRegistrations (context: ElectronToolRunContext): RustCustomToolRegistration[] {
-    return this.collect(context, true).map(tool => ({
-      definition: tool.definition,
-      domain: 'electron_host_override',
-      // Host-only prompts are handled inside Electron's PermissionEngine.
-      // Native command aliases cannot be registered here as a fallback.
-      permission: 'allow',
-      handler: async (args, onProgress) => {
-        return await tool.handler(args, toElectronProgress(onProgress))
-      }
-    }))
+    return this.collect(context, true).map(tool => registration(tool, context, 'electron_host_override'))
   }
 
   /**
@@ -109,14 +115,7 @@ export class ElectronToolRegistry {
       context,
       sessionState
     )
-    return {
-      definition: tool.definition,
-      domain: tool.domain || 'host',
-      permission: 'allow',
-      handler: async (args, onProgress) => {
-        return await handler(args, toElectronProgress(onProgress))
-      }
-    }
+    return registration({ definition: tool.definition, handler }, context, tool.domain || 'host')
   }
 
   private collect (context: ElectronToolRunContext, includeHandlers: boolean): RegisteredTool[] {
@@ -227,8 +226,8 @@ export class ElectronToolRegistry {
       }),
       getAbortSignal: () => context.abortSignal
     })
-    return async (args, onProgress) => {
-      const permission = await permissionEngine.check(name, args)
+    return async (args, onProgress, authorizedByHarness) => {
+      const permission = await permissionEngine.check(name, args, authorizedByHarness)
       if (!permission.allowed) {
         if (delegated) return { error: 'Return this operation to the main agent. Do not retry or ask the user.', handoff: true }
         return { error: `Permission denied: ${permission.reason}` }

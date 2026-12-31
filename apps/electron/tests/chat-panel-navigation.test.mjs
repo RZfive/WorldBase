@@ -17,7 +17,7 @@ import { conversationStatus } from '../src/renderer/components/chat/layout/conve
 import { loadConversationResults } from '../src/renderer/components/chat/panel/conversation-results.ts'
 
 const panel = await loadSetupComponent(new URL('../src/renderer/components/chat/panel/ChatPanelContainer.vue', import.meta.url))
-for (const kind of ['folder', 'document', 'project', 'lightapp']) {
+for (const kind of ['folder', 'document', 'project', 'lightapp', 'browser']) {
   registerWorkspaceTab({ kind, singleton: kind === 'folder' })
 }
 
@@ -567,6 +567,63 @@ test('a pending or failed read never shows the last room, and clicking twice doe
   await state.loadConversation('chat')
   assert.equal(state.conversationDetailState, 'ready')
   assert.equal(workspaceStore.folderRootPath.value, '/personal')
+})
+
+test('chat links keep the current conversation and its other workspace tabs intact', async t => {
+  const { state } = await mountChat(t)
+  await state.loadConversation('chat')
+  state.inputText = 'unfinished draft'
+  const folder = workspaceStore.tabs.value[0].id
+  const url = 'https://example.test/docs?topic=chat#links'
+  await state.openChatLink(url)
+  checkPanels(state, 'workspace')
+  assert.equal(state.currentConversationId, 'chat')
+  assert.equal(state.inputText, 'unfinished draft')
+  assert.equal(state.panelTabs[0].id, folder)
+  const browser = state.panelTabs.at(-1)
+  assert.equal(browser.kind, 'browser')
+  assert.equal(browser.state.url, url)
+  assert.equal(workspaceStore.activeTabId.value, browser.id)
+  await state.loadConversation('room')
+  checkPanels(state, 'members')
+  assert.deepEqual(state.panelTabs, [])
+  await state.openChatLink('http://localhost:3000/')
+  checkPanels(state, 'workspace')
+  assert.equal(state.currentConversationId, 'room')
+  assert.equal(state.panelTabs[0].state.url, 'http://localhost:3000/')
+  await state.loadConversation('chat')
+  assert.equal(state.inputText, 'unfinished draft')
+  assert.equal(workspaceStore.activeTabId.value, browser.id)
+})
+
+test('online and Bot chat links use temporary tabs without altering the saved workspace', async t => {
+  const { state } = await mountChat(t)
+  await state.loadConversation('online')
+  checkPanels(state, 'members')
+  await state.openChatLink('https://example.test/room')
+  assert.equal(state.currentConversationId, 'online')
+  assert.equal(state.panelVisible, true)
+  assert.equal(state.groupMembersPanelVisible, false)
+  assert.equal(state.previewTab.state.url, 'https://example.test/room')
+  assert.deepEqual(workspaceStore.tabs.value, [])
+  state.closePanelTab(state.previewTab.id)
+  checkPanels(state, 'members')
+  await state.openChatLink('https://example.test/another')
+  await state.openLongTermGoal('goal')
+  assert.equal(state.panelVisible, false)
+  await state.openChatLink('https://example.test/bot')
+  const first = state.previewTab.id
+  await state.openChatLink('https://example.test/report')
+  assert.equal(state.panelTabs.length, 2)
+  state.selectPanelTab(first)
+  assert.equal(state.previewTab.state.url, 'https://example.test/bot')
+  assert.equal(state.currentLongTermGoal.id, 'goal')
+  assert.deepEqual(workspaceStore.tabs.value, [])
+  state.closePanel()
+  assert.equal(state.panelVisible, false)
+  await state.loadConversation('online')
+  checkPanels(state, 'members')
+  assert.deepEqual(state.panelTabs, [])
 })
 
 test('workspace opens with more room for chat and remembers an adjusted divider on reopening', async t => {

@@ -95,21 +95,10 @@ fn environment(command: &str) -> Environment {
     target
 }
 
-fn needs_person(command: &str, cwd: &Path, native: bool) -> bool {
-    static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-        r"(?i)(?:^|[\s;&|/\\])(?:rm|rmdir|del|unlink|shred|erase|sudo|su|doas|chmod|chown|security|reg|schtasks|printenv|kill|pkill|shutdown)(?:\s|$)|",
-        r"\b(?:reset\s+--hard|clean\s+-\w*f|credential(?:-store)?|send-pack|push\b[^;&|]*\s[+:])|",
-        r"(?:^|\s)(?:--force(?:-with-lease)?|--mirror|--delete|--no-verify|--exec-path|--config-env)(?:=|\s|$)|",
-        r"(?:\.env\b|\.ssh\b|\.aws\b|\.gnupg\b|\.git[/\\](?:config|hooks)|id_rsa|id_ed25519|credentials|password|passwd|secret|api[_-]?key|token\b|authorization|密钥|私钥|密码|口令)"
-    )).unwrap()
-    });
-    // In an offline workspace, -f is often a test or config-file flag, and
-    // env can set a variable for a test runner. Send the full invocation to
-    // review. Keep native force flags and host environment access protected.
-    static HOST: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)(?:^|[\s;&|/\\])(?:env|-f)(?:=|\s|$)").unwrap());
-    sandbox::sensitive_path(cwd) || PERSONAL.is_match(command) || (native && HOST.is_match(command))
+/// Mentioning a credential in source, a test name, or a search term is
+/// evidence for the reviewer, not proof that the command accesses one.
+pub(super) fn credential_keyword(command: &str, cwd: &Path) -> bool {
+    super::sensitive_keyword(at_root(command, cwd, Some(cwd)).unwrap_or(command))
 }
 
 /// Exclude only a redundant, literal cd to this verified working directory
@@ -154,7 +143,7 @@ fn staging_scope(command: &str, cwd: &Path, root: Option<&Path>) -> Option<&'sta
     let scope = match targets {
         "-A" | "--all" => "all",
         "." => "currentDirectory",
-        _ if !needs_person(targets, cwd, true)
+        _ if !credential_keyword(targets, cwd)
             && targets
                 .split_ascii_whitespace()
                 .all(|p| p == "--" || super::reviewable_path(cwd, &json!(p), false)) =>
@@ -238,16 +227,16 @@ pub(super) async fn authorize(
     }
     let native = target == Environment::Local;
     let skill = mcp_skill::guard(hub, stream, None, TOOL, args, root, true);
-    let manual = forced
-        || (skill.is_some() && native)
-        || needs_person(at_root(command, cwd, root).unwrap_or(command), cwd, native)
-        || launches_local_worker(TOOL, args)
-        || args.to_string().len() > MAX_REVIEW_BYTES;
-    let review = (!manual).then(|| {
+    let cannot_delegate =
+        forced || launches_local_worker(TOOL, args) || args.to_string().len() > MAX_REVIEW_BYTES;
+    let review = (!cannot_delegate).then(|| {
         let mut proposal = args.clone();
         proposal["workspace_root"] = json!(root);
         proposal["resolvedCwd"] = json!(cwd);
         proposal["executionAccess"] = json!(if native { "local" } else { "workspace" });
+        if credential_keyword(command, cwd) {
+            proposal["credentialKeyword"] = json!(true);
+        }
         if skill.is_some() {
             // Untrusted origin is evidence, never authority. Do not transfer
             // the remote text, server address or resource URI.
@@ -374,45 +363,64 @@ mod tests {
     }
 
     #[test]
-    fn destructive_or_sensitive_proposals_need_a_person() {
-        for command in [
-            "git push --force-with-lease",
-            "git reset --hard",
-            "cat .env",
-            "echo $API_KEY",
-            "rm file",
+    fn risk_keywords_are_evidence_without_changing_the_execution_environment() {
+        let cwd = Path::new("/work/AIPE-agentwan-token/backend/admin/internal/server");
+        let grep =
+            "grep -n 'doJSON\\|http.MethodPost\\|http.MethodDelete' admin_recent_recharges_test.go";
+        let rest = "echo '--- dev token present in sibling test:'; grep -c 'dev_admin_' admin_usage_today_test.go";
+        for (command, target) in [
+            (
+                format!("{grep} | sed -n '1,40p'; {rest}"),
+                Environment::Workspace,
+            ),
+            (format!("{grep}; {rest}"), Environment::Inspection),
+            ("rg -n 'credentials' src".into(), Environment::Inspection),
+            (
+                "rg --line-number 'token' src".into(),
+                Environment::Inspection,
+            ),
+            (
+                "grep -i .env config_test.go".into(),
+                Environment::Inspection,
+            ),
+            (
+                "echo 'password secret .env credentials'".into(),
+                Environment::Inspection,
+            ),
+            (
+                "python3 tests/token_check.py".into(),
+                Environment::Workspace,
+            ),
+            (
+                "git add -- src/credentials_test.go".into(),
+                Environment::Local,
+            ),
+            (
+                "git commit -m 'exercise token parsing'".into(),
+                Environment::Local,
+            ),
+            (
+                "git commit -m 'update credential checks'".into(),
+                Environment::Local,
+            ),
         ] {
-            assert!(
-                needs_person(command, Path::new("/work"), false),
-                "{command}"
-            );
+            assert_eq!(environment(&command), target, "{command}");
+            assert!(credential_keyword(&command, cwd), "{command}");
         }
-        assert!(!needs_person(
-            "git push origin main",
-            Path::new("/work"),
-            true
-        ));
-        assert!(needs_person(
-            "git push -f origin main",
-            Path::new("/work"),
-            true
-        ));
-        assert!(!needs_person(
-            "env CI=1 test-runner -f tests.toml",
-            Path::new("/work"),
-            false
-        ));
+        assert!(!credential_keyword(grep, cwd));
     }
 
     #[cfg(unix)]
     #[test]
     fn workspace_name_is_excluded_only_for_literal_redundant_cd() {
         let root = Path::new("/work/project-token");
-        let gate = |s| needs_person(at_root(s, root, Some(root)).unwrap_or(s), root, false);
-        assert!(!gate("cd '/work/project-token' && python3 tests.py"));
-        assert!(gate("cd /work/project-token && cat .env"));
-        assert!(gate("cd /other/project-token && python3 tests.py"));
-        assert!(gate("cd /work/project-token; cat private-token"));
-        assert!(gate("cd /work/project-token && echo $API_KEY"));
+        assert!(!credential_keyword(
+            "cd '/work/project-token' && python3 tests.py",
+            root
+        ));
+        assert!(credential_keyword(
+            "cd /other/project-token && python3 tests.py",
+            root
+        ));
     }
 }
