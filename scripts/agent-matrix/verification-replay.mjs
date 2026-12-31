@@ -15,16 +15,20 @@ import { model, relay } from './relay.mjs'
 function pinClient (home, executable) {
   const local = ['release', 'debug'].map(dir => resolve(import.meta.dirname, '../../harness-rs/target', dir, 'worldbase'))
   const pinned = join(home, 'worldbase')
-  assert.ok(lstatSync(executable).isFile(), 'Expected a regular CLI executable')
-  copyFileSync(executable, pinned, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
-  chmodSync(pinned, 0o500)
-  const bytes = readFileSync(pinned)
-  assert.ok(local.some(path => {
+  const source = lstatSync(executable)
+  assert.ok(source.isFile(), 'Expected a regular CLI executable')
+  const candidates = local.filter(path => {
     if (!existsSync(path) || realpathSync(path) !== path) return false
     const stat = lstatSync(path)
-    return stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o022) &&
-      stat.size === bytes.length && bytes.equals(readFileSync(path))
-  }), 'Verification requires a matching local harness-rs/target/{release,debug}/worldbase build')
+    return stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o022) && stat.size === source.size
+  })
+  const mismatch = 'Verification requires a matching local harness-rs/target/{release,debug}/worldbase build'
+  assert.ok(candidates.length, mismatch)
+  copyFileSync(executable, pinned, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+  chmodSync(pinned, 0o500)
+  // Compare the private copy, not a mutable path. Stream large debug builds.
+  assert.ok(candidates.some(path => spawnSync('/usr/bin/cmp', ['-s', path, pinned],
+    { env: {}, timeout: 15000 }).status === 0), mismatch)
   return pinned
 }
 
@@ -43,6 +47,9 @@ function verificationClient (home, workspace, task, proxy) {
   assert.equal(command, '/usr/bin/sandbox-exec')
   assert.equal(flag, '-p')
   assert.equal(mode, 'coding')
+  assert.deepEqual(args.slice(4), ['--json', '--workspace', workspace, '--model', model, '--base-url', proxy.baseURL,
+    '--data-dir', join(home, 'store'), '--allowed-tools', 'read_workspace_file,write_workspace_file,coding_verify,coding_diagnose',
+    '--prompt', task.prompt, ...(task.requireVerification ? ['--require-verification'] : [])])
   const pinned = pinClient(home, executable)
   const opts = { cwd, env, encoding: 'utf8', timeout: 5000 }
   const version = spawnSync(command, [flag, profile, pinned, 'sandbox-version'], opts)
@@ -55,10 +62,12 @@ function verificationClient (home, workspace, task, proxy) {
   for (const policy of ['read-only', 'workspace']) {
     const check = spawnSync(pinned, ['sandbox-run', '--root', dir, '--profile', policy, '--',
       '/bin/sh', '-c', 'read value < inside && test "$value" = ok || exit 1; ' +
-        'if (cat "$1") 2>/dev/null || (echo denied > "$1") 2>/dev/null; then exit 2; fi; ' +
-        (policy === 'read-only' ? 'if (echo denied > inside) 2>/dev/null; then exit 3; fi' : 'echo local > inside'),
+        'if (/bin/cat "$1") 2>/dev/null || (echo denied > "$1") 2>/dev/null; then exit 2; fi; ' +
+        (policy === 'read-only' ? 'if (echo denied > inside) 2>/dev/null; then exit 3; fi' : 'echo local > inside || exit 4') +
+        '; echo contained',
       'probe', outside], { ...opts, cwd: dir })
     assert.equal(check.status, 0, 'Built-in ' + policy + ' sandbox probe failed')
+    assert.equal(check.stdout.trim(), 'contained')
     assert.equal(readFileSync(join(dir, 'inside'), 'utf8'), policy === 'read-only' ? 'ok\n' : 'local\n')
     assert.equal(readFileSync(outside, 'utf8'), 'private\n')
   }
@@ -72,13 +81,16 @@ function fixtureFile (name) {
 
 export async function replayVerification (t, task, script) {
   assert.ok(!!task.projectChecks !== !!task.pythonChecks)
+  for (const file of Object.keys(task.files)) fixtureFile(file)
   const root = mkdtempSync('/private/tmp/wb-verify-replay-')
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const workspace = join(root, 'work')
   const home = join(root, 'home')
   mkdirSync(workspace)
   mkdirSync(home)
-  const calls = script(workspace)
+  const calls = structuredClone(script(workspace))
+  assert.ok(calls.some(([name]) => name === 'coding_verify'), 'Missing verification step')
+  assert.equal(calls.at(-1)[0], 'finish_task')
   // Assessment-only runs may report their observations but must never turn
   // them into a successful finish without the original verification gate.
   if (!task.requireVerification) {
@@ -90,7 +102,6 @@ export async function replayVerification (t, task, script) {
     if (name === 'write_workspace_file') fixtureFile(input.file_path)
     if (name === 'coding_verify') assert.deepEqual(input, {})
   }
-  for (const file of Object.keys(task.files)) fixtureFile(file)
   const requests = []
   const send = async (_, options) => {
     const i = requests.length

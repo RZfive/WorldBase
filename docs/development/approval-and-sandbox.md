@@ -185,11 +185,16 @@ cargo test --manifest-path harness-rs/Cargo.toml --workspace --locked --no-fail-
 
 ## 离线能力回归
 
-在 macOS 上用仓库构建的 CLI 运行固定工具调用、文档交付和验证修复回放。真实模型请求替换为本机模拟服务。对需要执行代码的测试，先校验内置沙箱的版本和实际写入限制，避免两个 macOS 沙箱相互嵌套。
+在 macOS 原生终端用本地构建运行 153 项离线回放。需提前备好 `.tmp/agent-matrix` 下的公开题库和锁定版本的 pytest 依赖。请用 zsh 或 bash 执行，核对汇总为 `tests 153`、`pass 153`，失败、取消、跳过和待办均为 0。第二组单独检查回放入口的隔离边界。
 
 ```sh
-WORLDBASE_BENCH_BIN="$PWD/harness-rs/target/debug/worldbase" node --test scripts/agent-matrix/replay.test.mjs
+cargo build --manifest-path harness-rs/Cargo.toml --release --locked -p worldbase-cli
+export WORLDBASE_BENCH_BIN="$PWD/harness-rs/target/release/worldbase"
+node --test --test-concurrency=2 scripts/agent-matrix/{acceptance-guard,esm-pairs,dispatch-review,node-project,office-fragments,pytest-check,replay,unittest-check,worksheet-layout}.test.mjs
+node --test scripts/agent-matrix/verification-replay.test.mjs
 node scripts/security/check-archived-matrix.mjs
 ```
 
-历史报告同时固定了审核器和当时的评测源码。第二条命令在独立临时目录使用从提交 `a3a50290` 取出的 C24 版 `harness_eval.rs`，先按原清单核对摘要，再启动原审核器。缺少本地数据的可选用例仍会跳过。当前工作树的评测由上面的 Rust 全量测试独立运行。回放能检查执行、诊断和上下文一致性。真实模型的任务成功率、延迟和用量需要另做同题同模型对照。
+macOS 不允许进程重复应用 Seatbelt。普通回放继续使用外层沙箱。固定的 `coding_verify` 用例由本地模拟服务按预设顺序返回工具调用。回放先比对 CLI 私有副本与仓库内构建的内容，在外层沙箱探测版本，再检查只读、工作区写入和越界读写。检查失败即停止。只有通过校验的 CLI 主进程单独启动，项目代码始终由产品原生沙箱在隔离副本中执行。pytest 的独立计数在第二个临时沙箱采集，不从验证副本回写项目目录。真实模型、通用命令和第三方客户端不走该入口。
+
+历史报告同时固定了审核器和当时的评测源码。最后一条命令在独立临时目录使用从提交 `a3a50290` 取出的 C24 版 `harness_eval.rs`，先按原清单核对摘要，再启动原审核器。历史校验会清除 `WORLDBASE_BENCH_BIN`，跳过依赖 CLI 或缺少本地数据的用例，单独统计。当前工作树的评测由上面的 Rust 全量测试独立运行。回放能检查执行、诊断和上下文一致性。真实模型的任务成功率、延迟和用量需要另做同题同模型对照。
