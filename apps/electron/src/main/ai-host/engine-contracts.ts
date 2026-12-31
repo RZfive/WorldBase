@@ -60,7 +60,7 @@ export interface AIEngineServices extends PageAutomationServices {
   /** Propagate a mid-run folder workspace binding to the running Rust stream. */
   updateRunWorkspaceRoot?: (target: { sessionId?: string; conversationId?: string }, rootPath: string) => Promise<boolean>
   /** Ensure a conversation-scoped PTY exists when opening a terminal tab (including background runs). */
-  ensureTerminalSession?: (conversationId: string, cwd?: string) => { id: string; cwd: string }
+  ensureTerminalSession?: (conversationId: string, cwd?: string, sessionId?: string) => { id: string; cwd: string }
   notifySkillsChanged?: (event: { action: string; count?: number; id?: string }) => void
   notifyAgentWorkspaceChanged?: (event: { entity: 'agent' | 'group' | 'binding'; action: string; id?: string }) => void
   notifyFolderWorkspaceChanged?: (event: FolderWorkspaceChangeEvent) => void

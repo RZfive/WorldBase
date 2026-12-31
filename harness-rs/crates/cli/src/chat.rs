@@ -19,7 +19,16 @@ use std::{
 use worldbase_core::Hub;
 use worldbase_protocol::types::ConversationMeta;
 
-pub const APPROVAL_MODES: [&str; 3] = ["strict", "review", "auto"];
+// "auto" is the old sandboxed policy. Parse it for existing scripts, but
+// never offer it as a fourth choice or alias it to full access.
+pub const APPROVAL_MODES: [&str; 4] = ["strict", "review", "full", "auto"];
+
+pub fn approval_parser() -> clap::builder::PossibleValuesParser {
+    use clap::builder::{PossibleValue, PossibleValuesParser};
+    PossibleValuesParser::new(
+        APPROVAL_MODES.map(|mode| PossibleValue::new(mode).hide(mode == "auto")),
+    )
+}
 
 #[derive(clap::Args, Default, PartialEq)]
 pub struct Args {
@@ -64,8 +73,8 @@ pub struct Options {
     /// 绑定受管项目
     #[arg(long)]
     project: Option<String>,
-    /// 默认严格确认。review 由模型协助，auto 自动批准全部工具询问，包括覆盖和删除
-    #[arg(long, value_parser = APPROVAL_MODES)]
+    /// strict 严格模式（默认），review 自动审批（推荐），full 完全访问，可直接执行本机命令、修改项目外文件并联网
+    #[arg(long, value_parser = approval_parser())]
     pub(super) approval: Option<String>,
     /// 指定子代理协作方式
     #[arg(long,value_parser=["auto","parallel","team","off"])]
@@ -104,9 +113,10 @@ impl Options {
     pub fn mode_label(&self) -> String {
         let mode = match (self.plan, self.auth_mode()) {
             (true, _) => "只读计划",
-            (_, "review") => "帮我审批",
-            (_, "auto") => "自动执行",
-            _ => "严格授权",
+            (_, "review") => "自动审批",
+            (_, "full") => "完全访问",
+            (_, "auto") => "沙箱内自动执行（兼容）",
+            _ => "严格模式",
         };
         if self.desktop {
             format!("桌面已接入  ·  {mode}")
@@ -234,7 +244,7 @@ pub fn status(hub: &Hub, root: &Path, opts: &Options) -> Result<()> {
             profiles::config_path(hub).display().to_string(),
         ),
         ("Agent", opts.agent.clone().unwrap_or_else(|| "默认".into())),
-        ("授权", opts.auth_mode().into()),
+        ("授权", opts.mode_label()),
         ("技能", opts.skills.join(" · ")),
     ] {
         if !value.is_empty() {
@@ -645,9 +655,9 @@ impl Chat {
             "permissions" => {
                 let choice = if args.is_empty() {
                     let labels = [
-                        "strict · 由你确认需要授权的工具".into(),
-                        "review · 本地规则优先，必要时由模型审核或询问你".into(),
-                        "auto · 自动批准所有工具询问，包括覆盖、删除和对外操作".into(),
+                        "strict · 严格模式，需授权的操作由你确认".into(),
+                        "review · 自动审批（推荐），规则和模型审核，必要时询问你".into(),
+                        "full · 完全访问，直接执行本机命令，可修改项目外文件并联网".into(),
                     ];
                     let Some(i) = terminal::choose("授权方式", &labels)? else {
                         return Ok(true);
@@ -657,11 +667,11 @@ impl Chat {
                     args
                 };
                 ensure!(
-                    APPROVAL_MODES.contains(&choice),
-                    "请选择 strict、review 或 auto"
+                    !line.contains(['\n', '\r']) && APPROVAL_MODES.contains(&choice),
+                    "请选择 strict、review 或 full"
                 );
                 self.opts.approval = Some(choice.into());
-                output!("授权方式  {choice}");
+                output!("授权方式  {}", self.opts.mode_label());
             }
             "image" => {
                 if args == "clear" {
@@ -871,11 +881,7 @@ impl Chat {
             hint = format!(
                 "  {}  ·  {}  ·  / 命令  ·  Ctrl+J 换行  ·  Ctrl+D 退出",
                 model,
-                if self.opts.plan {
-                    "计划模式"
-                } else {
-                    self.opts.auth_mode()
-                }
+                self.opts.mode_label()
             );
         }
         if tui::active() {

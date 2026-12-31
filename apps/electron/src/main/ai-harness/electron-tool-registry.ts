@@ -147,6 +147,9 @@ export class ElectronToolRegistry {
     // child runs, nesting limits, and parent cancellation. No host shim.
     const toolServices: ToolServices = {
       ...this.services,
+      ensureTerminalSession: this.services.ensureTerminalSession
+        ? (conversationId, cwd) => this.services.ensureTerminalSession!(conversationId, cwd, context.sessionId)
+        : undefined,
       runPageAutomation: this.services.runPageAutomation
         ? (request, tabId, conversationId) => this.services.runPageAutomation!(request, tabId, conversationId, context.abortSignal)
         : undefined,
@@ -258,7 +261,8 @@ export class ElectronToolRegistry {
   }
 
   private resolveAuthMode (context: ElectronToolRunContext): AIExecutionAuthMode {
-    return context.getAuthMode?.() ?? context.authMode ?? 'strict'
+    const mode = context.getAuthMode?.() ?? context.authMode ?? 'strict'
+    return mode === 'full' && (!context.localChat || context.sideChat || context.subagentNestingDepth) ? 'strict' : mode
   }
 
   private mergeDefinitions (...collections: ToolDefinition[][]): ToolDefinition[] {

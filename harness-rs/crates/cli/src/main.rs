@@ -127,7 +127,7 @@ fn turn_capabilities(interactive: bool, desktop: bool, mode: &str) -> Capabiliti
     } else {
         cli_capabilities(interactive)
     };
-    if interactive || mode == "auto" {
+    if interactive || matches!(mode, "auto" | "full") {
         caps.features
             .push(worldbase_core::agent::CLI_AUTO_APPROVAL.into());
     } else if mode == "review" {
@@ -440,25 +440,31 @@ mod tests {
     fn automatic_approval_is_opt_in_and_never_advertises_a_fake_terminal() {
         use worldbase_core::agent::CLI_AUTO_APPROVAL;
         assert!(!cli_capabilities(true).has(CLI_AUTO_APPROVAL));
+        assert!(!cli_capabilities(false).has(CLI_AUTO_APPROVAL));
         assert!(!turn_capabilities(false, false, "strict").has(CLI_AUTO_APPROVAL));
-        let headless = turn_capabilities(false, false, "auto");
-        assert!(headless.has(CLI_AUTO_APPROVAL));
-        assert!(!headless.has("interactive"));
         assert!(turn_capabilities(true, false, "strict").has(CLI_AUTO_APPROVAL));
         assert_eq!(chat::Options::default().auth_mode(), "strict");
-        for sub in ["chat", "exec", "tui", "resume", "run"] {
-            let mut argv = vec!["worldbase", sub, "--approval", "auto"];
-            if sub == "run" {
-                argv.extend(["--task", "test"]);
+        for (mode, label) in [("auto", "沙箱内自动执行（兼容）"), ("full", "完全访问")]
+        {
+            let headless = turn_capabilities(false, false, mode);
+            assert!(headless.has(CLI_AUTO_APPROVAL));
+            assert!(!headless.has("interactive"));
+            for sub in ["chat", "exec", "tui", "resume", "run"] {
+                let mut argv = vec!["worldbase", sub, "--approval", mode];
+                if sub == "run" {
+                    argv.extend(["--task", "test"]);
+                }
+                let cli = Cli::try_parse_from(argv).unwrap();
+                let opts = match cli.command.unwrap() {
+                    Commands::Chat(args) | Commands::Exec(args) | Commands::Tui(args) => {
+                        args.options
+                    }
+                    Commands::Resume { options, .. } | Commands::Run { options, .. } => options,
+                    _ => unreachable!(),
+                };
+                assert_eq!(opts.auth_mode(), mode);
+                assert_eq!(opts.mode_label(), label);
             }
-            let cli = Cli::try_parse_from(argv).unwrap();
-            let opts = match cli.command.unwrap() {
-                Commands::Chat(args) | Commands::Exec(args) | Commands::Tui(args) => args.options,
-                Commands::Resume { options, .. } | Commands::Run { options, .. } => options,
-                _ => unreachable!(),
-            };
-            assert_eq!(opts.auth_mode(), "auto");
-            assert_eq!(opts.mode_label(), "自动执行");
         }
         for flag in [
             "--no-auto-approve",
@@ -486,23 +492,49 @@ mod tests {
             assert!(caps.has(CLI_HEADLESS_REVIEW));
             assert!(!caps.has(CLI_AUTO_APPROVAL));
             assert!(!caps.has("interactive"));
-            for mode in ["auto", "review", "strict"] {
+            for mode in chat::APPROVAL_MODES {
                 assert!(!turn_capabilities(true, desktop, mode).has(CLI_HEADLESS_REVIEW));
             }
-            for mode in ["auto", "strict"] {
+            for mode in ["auto", "full", "strict"] {
                 assert!(!turn_capabilities(false, desktop, mode).has(CLI_HEADLESS_REVIEW));
             }
         }
         assert!(!cli_capabilities(false).has(CLI_HEADLESS_REVIEW));
-        assert!(Cli::try_parse_from([
-            "worldbase",
-            "coding",
-            "--model",
-            "m",
-            "--approval",
-            "review"
-        ])
-        .is_err());
+        for mode in chat::APPROVAL_MODES {
+            let cli =
+                Cli::try_parse_from(["worldbase", "coding", "--model", "m", "--approval", mode])
+                    .unwrap();
+            let Some(Commands::Coding(args)) = cli.command else {
+                unreachable!()
+            };
+            assert_eq!(args.approval.as_deref(), Some(mode));
+            assert!(!args.auto_approve_enabled());
+        }
+    }
+
+    #[test]
+    fn approval_help_lists_only_public_modes() {
+        use clap::CommandFactory;
+        let cli = Cli::command();
+        for command in [
+            &cli,
+            cli.find_subcommand("exec").unwrap(),
+            cli.find_subcommand("coding").unwrap(),
+        ] {
+            let values = command
+                .get_arguments()
+                .find(|arg| arg.get_id() == "approval")
+                .unwrap()
+                .get_possible_values();
+            assert_eq!(
+                values
+                    .iter()
+                    .filter(|v| !v.is_hide_set())
+                    .map(|v| v.get_name())
+                    .collect::<Vec<_>>(),
+                ["strict", "review", "full"]
+            );
+        }
     }
 
     #[test]

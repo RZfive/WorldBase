@@ -116,6 +116,15 @@ test('forkConversation copies the last reply, setup and workspace without sendin
   assert.deepEqual({ sourceMessages, sourceConversation }, original)
 })
 
+test('forking a conversation does not copy its full access grant', async () => {
+  const { branching, savedConversations } = createHarness({
+    sourceMessages: [{ id: 'one', role: 'user', content: 'hello' }],
+    sourceConversation: { authMode: 'full', groupId: undefined }
+  })
+  await branching.forkConversation()
+  assert.equal(savedConversations[0].authMode, 'review')
+})
+
 test('forkConversation reuses legacy display ids or backfills the copy alone', async () => {
   const sourceMessages = [{ role: 'user', content: 'old' }, { role: 'assistant', content: 'answer' }]
   const { messages, branching, savedConversations } = createHarness({ sourceMessages })

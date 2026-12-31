@@ -157,7 +157,7 @@ pub async fn dispatch(
         CHAT_RESUME => chat_resume(hub, params).await,
         CHAT_ABORT => chat_abort(hub, params),
         CHAT_RESPOND => chat_respond(hub, params),
-        CHAT_SET_AUTH_MODE => chat_set_auth_mode(hub, params),
+        CHAT_SET_AUTH_MODE => chat_set_auth_mode(hub, ctx, params),
         CHAT_SET_WORKSPACE_ROOT => chat_set_workspace_root(hub, params),
 
         TOOL_LIST => Ok(json!({
@@ -710,6 +710,9 @@ fn initialize(
     Ok(serde_json::to_value(InitializeResult {
         protocol_version: worldbase_protocol::PROTOCOL_VERSION.into(),
         server_version: worldbase_protocol::SERVER_VERSION.into(),
+        local_execution_v2: capabilities.platform == "electron"
+            && ctx.effective_interactive()
+            && crate::approval_review::ApprovalSession::supports_full(&capabilities),
         available_tools: worldbase_tools::descriptors(&hub.tools_for(&capabilities)),
         available_domains,
     })
@@ -1066,8 +1069,22 @@ async fn chat_send(
     ctx: &ConnectionContext,
     params: Value,
 ) -> Result<Value, ErrorObject> {
+    // The desktop process marks direct, local conversations. Its other
+    // transports share this connection but not the user's access grant.
+    let mut caps = ctx.effective_capabilities();
+    if params["localChat"] != true {
+        caps.features.retain(|f| f != crate::agent::LOCAL_EXECUTION);
+    }
     let p: ChatSendParams =
         serde_json::from_value(params).map_err(|e| params_err(e.to_string()))?;
+    if p.context.auth_mode == Some(AuthMode::Full) {
+        if !crate::approval_review::ApprovalSession::supports_full(&caps)
+            || (caps.platform == "electron" && !ctx.effective_interactive())
+            || p.context.read_only_workspace_roots.is_some()
+        {
+            return Err(params_err("full access requires a local chat"));
+        }
+    }
     if p.context.side_chat_history.is_none()
         && hub
             .store
@@ -1087,7 +1104,7 @@ async fn chat_send(
         p.conversation_id.clone(),
         p.text.clone(),
         p.content_parts.clone(),
-        ctx.effective_capabilities(),
+        caps,
         ctx.effective_interactive(),
         p.agent_id.clone(),
         p.provider_id.clone(),
@@ -1168,10 +1185,19 @@ fn chat_respond(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     Ok(json!({ "delivered": delivered }))
 }
 
-fn chat_set_auth_mode(hub: &Hub, params: Value) -> Result<Value, ErrorObject> {
+fn chat_set_auth_mode(
+    hub: &Hub,
+    ctx: &ConnectionContext,
+    params: Value,
+) -> Result<Value, ErrorObject> {
     let stream_id = required_string_param(&params, &["streamId"], "streamId")?;
     let mode: AuthMode = serde_json::from_value(params["authMode"].clone())
         .map_err(|_| params_err("invalid authMode"))?;
+    if mode == AuthMode::Full
+        && !crate::approval_review::ApprovalSession::supports_full(&ctx.effective_capabilities())
+    {
+        return Err(params_err("full access requires a local host"));
+    }
     let runs = hub.runs.lock().unwrap();
     let updated = runs
         .get(stream_id)

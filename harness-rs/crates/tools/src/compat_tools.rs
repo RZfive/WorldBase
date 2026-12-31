@@ -6,10 +6,12 @@
 mod change_review;
 mod definition_ranges;
 pub mod dependencies;
+mod native_shell;
 mod source_outline;
 mod windows_admin;
 
 pub use change_review::workspace_change_review;
+pub use native_shell::{native_shell_cwd, run_native_shell};
 
 use crate::host_tools::{extract_page_text, interact_page_actions, normalize_page_actions};
 use crate::{require_str, Tool, ToolServices};
@@ -1498,24 +1500,39 @@ fn spawn_shell_command(
     mut profile: worldbase_exec::sandbox::Profile,
     project_root: Option<&Path>,
     project_id: Option<&str>,
-    admin: bool,
-    dependencies: &[worldbase_exec::sandbox::LocalDependency],
-) -> Result<(Child, worldbase_exec::sandbox::Guard)> {
+    policy: CommandPolicy<'_>,
+) -> Result<(Child, Option<worldbase_exec::sandbox::Guard>)> {
     use worldbase_exec::sandbox;
     // A free-form elevated shell cannot be bound to this task's container.
     // Never forward a password or route an unconfined string through UAC.
     anyhow::ensure!(
-        !admin,
-        "unrestricted elevation is not available in a sandboxed task"
+        policy != CommandPolicy::WindowsAdmin,
+        "administrator execution is not available for this command"
     );
+    let native = policy == CommandPolicy::NativeShell;
     let root = project_root.unwrap_or(cwd);
-    let mut process = if let Some(query) = sandbox::query_command(command, cwd, root) {
+    // Only an explicit host decision selects native execution. Never fall
+    // back to it if inspection, confinement or process startup fails.
+    let query = if native {
+        None
+    } else {
+        sandbox::query_command(command, cwd, root)
+    };
+    let mut process = if let Some(query) = query {
         profile = sandbox::Profile::ReadOnly;
         query
     } else {
         let (program, args) = shell_program(command);
-        let mut shell = Command::new(program);
-        shell.args(args);
+        let mut shell = Command::new(if native {
+            native_shell::program()?
+        } else {
+            PathBuf::from(program)
+        });
+        if native {
+            native_shell::configure(&mut shell, command);
+        } else {
+            shell.args(args);
+        }
         shell
     };
     process.current_dir(cwd);
@@ -1526,7 +1543,7 @@ fn spawn_shell_command(
             "PATH",
             "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
         );
-    } else {
+    } else if !native {
         worldbase_project_runtime::apply_command_runtime_environment(
             &mut process,
             cwd,
@@ -1539,10 +1556,12 @@ fn spawn_shell_command(
     if let Some(project_root) = project_root {
         process.env("THE_WORLD_PROJECT_ROOT", project_root);
     }
-    let guard = if dependencies.is_empty() {
-        sandbox::confine(&mut process, root, profile)?
-    } else {
-        sandbox::confine_with_dependencies(&mut process, root, profile, dependencies)?
+    let guard = match policy {
+        CommandPolicy::NativeShell => None,
+        CommandPolicy::Dependencies(grant) if !grant.paths().is_empty() => Some(
+            sandbox::confine_with_dependencies(&mut process, root, profile, grant.paths())?,
+        ),
+        _ => Some(sandbox::confine(&mut process, root, profile)?),
     };
     process
         .stdin(Stdio::null())
@@ -1552,7 +1571,7 @@ fn spawn_shell_command(
     process.process_group(0);
     let child = process
         .spawn()
-        .with_context(|| format!("start isolated command in {}", cwd.display()))?;
+        .with_context(|| format!("start command in {}", cwd.display()))?;
     Ok((child, guard))
 }
 
@@ -1602,6 +1621,9 @@ pub(crate) enum CommandPolicy<'a> {
     Workspace,
     Verification,
     Shell,
+    /// Selected in Rust for one authorized local command. Never an RPC
+    /// profile, model argument, or automatic retry.
+    NativeShell,
     Dependencies(&'a dependencies::Grant),
     WindowsAdmin,
 }
@@ -1653,6 +1675,13 @@ pub(crate) async fn run_managed_command(
         CommandPolicy::Project => validate_project_command(command)?,
         CommandPolicy::Workspace => validate_project_like_command(command)?,
         CommandPolicy::Verification => validate_verification_command(command)?,
+        CommandPolicy::NativeShell => {
+            anyhow::ensure!(
+                profile == worldbase_exec::sandbox::Profile::Workspace,
+                "conflicting execution grants"
+            );
+            native_shell::parse(command)?
+        }
         CommandPolicy::Shell | CommandPolicy::WindowsAdmin | CommandPolicy::Dependencies(_) => {
             validate_shell_command(command)?
         }
@@ -1691,7 +1720,9 @@ pub(crate) async fn run_managed_command(
         "outputTruncated": false,
         "background": false
     });
-    if profile == worldbase_exec::sandbox::Profile::ReadOnly {
+    if policy == CommandPolicy::NativeShell {
+        record["nativeExecution"] = json!(true);
+    } else if profile == worldbase_exec::sandbox::Profile::ReadOnly {
         record["readOnlySandbox"] = json!(true);
     }
     if let worldbase_exec::sandbox::Profile::Dependencies(registry) = profile {
@@ -1711,7 +1742,11 @@ pub(crate) async fn run_managed_command(
     anyhow::ensure!(!abort.is_cancelled(), "command cancelled before start");
     // Match the approval grammar exactly. A repository can replace a test
     // or build script at any time, including while the prompt is on screen.
-    let snapshot = if policy != CommandPolicy::Verification && isolated_verification(command) {
+    let snapshot = if !matches!(
+        policy,
+        CommandPolicy::Verification | CommandPolicy::NativeShell
+    ) && isolated_verification(command)
+    {
         let root = project_root.unwrap_or(cwd).canonicalize()?;
         let relative = cwd.canonicalize()?.strip_prefix(&root)?.to_owned();
         let copy = worldbase_exec::sandbox::verification_copy(&root, Some(abort.clone())).await?;
@@ -1742,11 +1777,7 @@ pub(crate) async fn run_managed_command(
         profile,
         execution_root,
         project_id,
-        admin,
-        match policy {
-            CommandPolicy::Dependencies(grant) => grant.paths(),
-            _ => &[],
-        },
+        policy,
     ) {
         Ok(child) => child,
         Err(error) => {
@@ -3227,15 +3258,19 @@ impl Tool for WorkspaceShellCommandTool {
         "run_shell_command"
     }
     fn description(&self) -> &str {
-        "Run a short-lived shell command. Prefer native file and search tools for routine inspection. Set `cwd` instead of chaining `cd`, and run independent read-only checks and tests in separate calls. Normal shell semantics support chaining (&& || ;), pipes, redirections, newlines, $()/backtick substitution and any interpreter (node, python, go, sqlite3, …). Requires a selected folder workspace, an active managed project, or an explicit `project_id`. If none is bound yet, call `open_workspace_tab` with `kind: \"folder\"` and `root_path` first (it takes effect immediately in the current run) instead of falling back to `write_active_terminal`. When no folder workspace is selected and the conversation has an active managed project, the command runs in that project root with project-scoped ownership while keeping normal shell semantics. Destructive commands (rm -rf /, sudo, mkfs, fork bombs, curl | bash) are blocked. `cd` targets outside the workspace and a `cwd` outside it are not allowed. Do not start long-lived dev servers. Output is captured inline up to 20k chars of stdout / 10k of stderr plus their last few thousand chars (tail fields). When the cap is exceeded the command keeps running and the full output is saved to files listed in stdoutFile / stderrFile. If the foreground wait times out (default 120s, max 600) the command keeps running in the background and returns a command_id. Poll it with get_command_status instead of retrying."
+        "Run a short-lived shell command. Prefer native file and search tools for routine inspection. Set `cwd` instead of chaining `cd`. Run independent checks separately. Supports shell operators, redirects, newlines, substitutions and interpreters. By default commands run offline in the selected folder, active managed project or explicit `project_id`. Default access protects Git metadata and restricts paths to the workspace. When authorized for local execution the command uses the current OS user's real environment, including Git, tools and network. It may use an external cwd and defaults to the user's home if no workspace or project is selected. Request local_access only for actions that require it. Never use another terminal or tool to bypass a refusal. Do not start long-lived dev servers. Output is captured inline up to 20k stdout / 10k stderr characters plus tail fields. Full overflow goes to stdoutFile / stderrFile. After a foreground timeout (default 120s, max 600) the command continues in the background. Poll get_command_status with the command_id instead of retrying."
     }
     fn input_schema(&self) -> Value {
-        let mut schema = json!({"type":"object","properties":{"command":{"type":"string","description":"Shell command to run, e.g. \"git status --short\", \"ls -la\", \"pnpm test\" or \"python3 script.py\"."},"cwd":{"type":"string","description":"Working directory relative to the primary folder or project root, or absolute in a selected folder."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 120, max 600."},"project_id":{"type":"string","description":"Run inside this managed project instead of the selected folder workspace or the conversation's active managed project."}},"required":["command"]});
+        let mut schema = json!({"type":"object","properties":{"command":{"type":"string","description":"Shell command to run, e.g. \"git status --short\", \"ls -la\", \"pnpm test\" or \"python3 script.py\"."},"cwd":{"type":"string","description":"Relative to the primary folder or project root, or an absolute path. External directories require authorized local execution."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 120, max 600."},"project_id":{"type":"string","description":"Run inside this managed project instead of the selected folder workspace or the conversation's active managed project."}},"required":["command"]});
+        schema["properties"]["local_access"] = json!({
+            "type": "boolean",
+            "description": "Omit by default. Request one local execution when the task requires the machine's real environment, Git writes, an external directory or an external service. The session decides whether to authorize it. Never combine with dependency_paths, dependency_registry or run_as_admin. Check previous effects first. Do not retry a refused action."
+        });
         dependencies::add_properties(&mut schema);
         if cfg!(windows) {
             schema["properties"]["run_as_admin"] = json!({
                 "type": "boolean",
-                "description": "Reserved for compatibility. The mandatory sandbox forbids elevation. Omit this field."
+                "description": "Reserved for compatibility. Administrator execution is unavailable. Omit this field."
             });
         }
         schema
@@ -3279,6 +3314,10 @@ async fn execute_shell(
     grant: Option<&dependencies::Grant>,
 ) -> Result<Value> {
     use worldbase_exec::sandbox::Profile;
+    anyhow::ensure!(
+        matches!(input.get("local_access"), None | Some(Value::Bool(false))),
+        "local execution requires a live session grant"
+    );
     anyhow::ensure!(
         dependencies::requested(&input) == grant.is_some(),
         "dependency access requires a live session grant"
@@ -3499,6 +3538,137 @@ mod command_status_tests {
             subagent_runtime: None,
             plugins: None,
         }
+    }
+
+    #[tokio::test]
+    async fn native_shell_request_alone_never_grants_access() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut service = services(temp.path());
+        service.folder_workspace = Some(service.workspace.clone().into());
+        let request = json!({"command":"echo unexpected > marker", "local_access":true});
+        assert_eq!(
+            WorkspaceShellCommandTool.input_schema()["properties"]["local_access"]["type"],
+            "boolean"
+        );
+        for result in [
+            WorkspaceShellCommandTool
+                .execute(request.clone(), &service)
+                .await,
+            super::run_reviewed_shell(request.clone(), &service, &service.workspace).await,
+        ] {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("live session grant"));
+        }
+        for (field, value) in [
+            ("dependency_registry", json!("cargo")),
+            ("dependency_paths", json!([temp.path()])),
+            ("run_as_admin", json!(true)),
+            ("local_access", json!("yes")),
+            ("cwd", json!(false)),
+        ] {
+            let mut mixed = request.clone();
+            mixed[field] = value;
+            assert!(super::run_native_shell(mixed, &service).await.is_err());
+        }
+        let forged = json!({"command":"echo unexpected > marker", "cwd":temp.path(),
+            "nativeExecution":true,"sandbox":false});
+        assert!(WorkspaceShellCommandTool
+            .execute(forged, &service)
+            .await
+            .is_err());
+        assert!(!service.workspace.join("marker").exists());
+        assert!(!temp.path().join("marker").exists());
+    }
+
+    #[tokio::test]
+    async fn native_shell_runs_verification_in_the_approved_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut service = services(temp.path());
+        let root = service.workspace.canonicalize().unwrap();
+        service.folder_workspace = Some(root.clone().into());
+        std::fs::write(
+            root.join("output.test.cjs"),
+            "require('node:fs').writeFileSync('test-output', 'ok')",
+        )
+        .unwrap();
+        let record = super::run_native_shell(json!({"command":"node --test"}), &service)
+            .await
+            .unwrap();
+        assert_eq!(record["exitCode"], 0, "{record}");
+        assert!(record.get("isolatedCopy").is_none());
+        assert_eq!(
+            std::fs::read_to_string(root.join("test-output")).unwrap(),
+            "ok"
+        );
+    }
+
+    #[tokio::test]
+    async fn native_shell_uses_resolved_directory_and_obeys_cancellation() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut service = services(temp.path());
+        let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+        for args in [json!({}), json!({"cwd":"~"})] {
+            assert_eq!(super::native_shell_cwd(&args, &service).unwrap(), home);
+        }
+        let root = service.workspace.canonicalize().unwrap();
+        let extra = temp.path().join("outside workspace");
+        std::fs::create_dir(&extra).unwrap();
+        let extra = extra.canonicalize().unwrap();
+        let request = json!({"cwd":extra, "command":"echo ok > marker", "local_access":true});
+        let record = super::run_native_shell(request.clone(), &service)
+            .await
+            .unwrap();
+        assert_eq!(record["status"], "completed", "{record}");
+        assert_eq!(record["nativeExecution"], true);
+        assert_eq!(record["cwd"], json!(extra));
+        assert!(extra.join("marker").is_file());
+        service.folder_workspace = Some(root.clone().into());
+        assert_eq!(super::native_shell_cwd(&json!({}), &service).unwrap(), root);
+        assert_eq!(super::native_shell_cwd(&request, &service).unwrap(), extra);
+        assert_eq!(
+            super::native_shell_cwd(&json!({"cwd":"../outside workspace"}), &service).unwrap(),
+            extra
+        );
+        assert!(super::native_shell_cwd(&json!({"cwd":"missing"}), &service).is_err());
+        assert!(super::native_shell_cwd(&json!({"cwd":extra.join("marker")}), &service).is_err());
+        let abort = super::CancellationToken::new();
+        abort.cancel();
+        service.abort = Some(abort);
+        let error =
+            super::run_native_shell(json!({"command":"echo unexpected > marker"}), &service)
+                .await
+                .unwrap_err();
+        assert!(error.to_string().contains("cancelled before start"));
+        assert!(!root.join("marker").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_shell_uses_real_git_index_in_an_ephemeral_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut service = services(temp.path());
+        let root = service.workspace.canonicalize().unwrap();
+        service.folder_workspace = Some(root.clone().into());
+        std::fs::write(root.join("sample.txt"), "sample").unwrap();
+        // Clear any inherited GIT_DIR, index and object paths for this
+        // fixture. It must never touch the caller's repository or hooks.
+        let command = r#"printf '%s\n' "$HOME"
+env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init --template= -q . &&
+env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git add -- sample.txt"#;
+        let result = super::run_native_shell(json!({"command":command}), &service)
+            .await
+            .unwrap();
+        assert_eq!(result["exitCode"], 0, "{result}");
+        assert_eq!(
+            result["stdout"].as_str().unwrap().trim(),
+            std::env::var("HOME").unwrap()
+        );
+        assert!(root.join(".git/index").is_file());
+        assert!(!root.join(".git/index.lock").exists());
+        assert!(result.get("isolatedCopy").is_none());
+        assert!(result.get("readOnlySandbox").is_none());
     }
 
     #[tokio::test]

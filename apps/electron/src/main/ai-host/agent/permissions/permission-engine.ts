@@ -1,3 +1,4 @@
+import { automaticallyApproves } from '../../../../shared/conversation-metadata.js'
 import type { BrowserWindow } from 'electron'
 import type { SessionState } from '../agent-core.js'
 import { requestUserAuth } from '../tools/user-auth.js'
@@ -147,7 +148,7 @@ export class PermissionEngine {
     if (ruleResult?.decision === 'deny') {
       return { allowed: false, reason: ruleResult.reason || 'Denied by rule', askedUser: false, rule: ruleResult.rule }
     }
-    if (this.context.getSessionState?.().authMode === 'auto') {
+    if (automaticallyApproves(this.context.getSessionState?.().authMode)) {
       return { allowed: true, reason: 'Automatic execution', askedUser: false, rule: ruleResult?.rule }
     }
 

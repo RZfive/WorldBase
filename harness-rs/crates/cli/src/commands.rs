@@ -93,7 +93,7 @@ pub const ALL: &[Command] = &[
         "/permissions",
         "",
         "调整工具授权方式",
-        "选择严格确认、帮我审批或自动执行。按 Tab 查看三种方式。",
+        "选择严格模式、自动审批（推荐）或完全访问。按 Tab 查看三种方式。",
     ),
     cmd(
         "/agent",
@@ -274,20 +274,20 @@ const SUB: &[Command] = &[
     cmd(
         "/permissions strict",
         "",
-        "严格确认",
+        "严格模式",
         "需要授权的工具由你决定是否允许。",
     ),
     cmd(
         "/permissions review",
         "",
-        "帮我审批",
+        "自动审批（推荐）",
         "先按本地规则判断，必要时由模型审核或询问你。",
     ),
     cmd(
-        "/permissions auto",
+        "/permissions full",
         "",
-        "自动执行",
-        "自动批准全部工具询问，包括覆盖、删除和对外操作。禁止规则与沙箱仍生效。",
+        "完全访问",
+        "以当前系统用户身份直接执行本机命令，无需逐项审批。可修改项目外文件并访问网络。",
     ),
     cmd(
         "/login status",
@@ -450,6 +450,21 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permissions_menu_only_exposes_the_three_public_modes() {
+        let items = Menu::search(ALL, "/permissions ").items;
+        assert_eq!(
+            items.iter().map(|entry| entry.name).collect::<Vec<_>>(),
+            [
+                "/permissions strict",
+                "/permissions review",
+                "/permissions full"
+            ]
+        );
+        assert!(items[1].label.contains("推荐"));
+        assert!(items[2].hint.contains("项目外"));
+    }
 
     #[test]
     fn aliases_and_exact_names_win_even_when_context_reorders_the_menu() {

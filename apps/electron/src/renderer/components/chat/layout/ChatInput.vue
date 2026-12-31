@@ -122,6 +122,7 @@ const props = withDefaults(defineProps<{
   modelPicker?: ComposerModelPicker
   /** Embedded editors opt into the shared approval menu by supplying an execution mode. */
   authMode?: AIExecutionAuthMode
+  allowFullAccess?: boolean
   authDisabled?: boolean
   teamEnabled?: boolean
   teamTurn?: TeamTurn
@@ -396,8 +397,14 @@ const waitingForAuth = computed(() => (props.pendingAuthCount ?? 0) > 0 && props
 const authModes = {
   strict: { icon: ShieldCheck, label: 'chatUi.authModeStrict', hint: 'chatUi.strictAuthTooltip' },
   review: { icon: Bot, label: 'chatUi.authModeReview', hint: 'chatUi.reviewAuthTooltip' },
+  full: { icon: Zap, label: 'chatUi.authModeFull', hint: 'chatUi.fullAuthTooltip' },
   auto: { icon: Zap, label: 'chatUi.authModeAuto', hint: 'chatUi.autoAuthTooltip' }
 } as const
+const availableAuthModes = computed<AIExecutionAuthMode[]>(() =>
+  props.allowFullAccess ? ['strict', 'review', 'full'] : ['strict', 'review', 'auto'])
+const confirmingFull = ref(false)
+const fullWarning = ref<HTMLElement>()
+watch([authPickerOpen, () => props.allowFullAccess, () => props.authMode], () => { confirmingFull.value = false }, { flush: 'sync' })
 const authMode = computed(() => props.authMode ?? 'strict')
 const currentAuthMode = computed(() => authModes[authMode.value] ?? authModes.strict)
 const authButtonLabel = computed(() => [
@@ -413,8 +420,13 @@ function focusCurrentAuthMode(event: Event) {
   selected.focus()
 }
 
-function selectAuthMode(mode: AIExecutionAuthMode) {
-  if (!pageInteractive.value || props.authDisabled || !authPickerOpen.value) return
+function selectAuthMode(mode: AIExecutionAuthMode, confirmed = false) {
+  if (!pageInteractive.value || props.authDisabled || !authPickerOpen.value || !availableAuthModes.value.includes(mode)) return
+  if (mode === 'full' && mode !== props.authMode && !(confirmed && confirmingFull.value)) {
+    confirmingFull.value = true
+    nextTick(() => fullWarning.value?.focus())
+    return
+  }
   authPickerOpen.value = false
   if (mode !== props.authMode) emit('update:auth-mode', mode)
   nextTick(handleFocusComposerRequest)
@@ -1557,18 +1569,29 @@ onUnmounted(() => {
               update-position-strategy="always" :aria-label="t('chatUi.authModeTitle')"
               class="composer-auth-dropdown data-[state=closed]:pointer-events-none z-[6000] w-[320px] max-h-(--reka-popover-content-available-height) overflow-y-auto p-1.5"
               @open-auto-focus="focusCurrentAuthMode" @close-auto-focus.prevent @escape-key-down="nextTick(handleFocusComposerRequest)">
-              <strong class="auth-mode-title">{{ t('chatUi.authModeTitle') }}</strong>
-              <UiButton v-for="(option, mode) in authModes" :key="mode" variant="ghost" size="row" type="button"
-                class="auth-mode-option" :data-mode="mode" :aria-pressed="authMode === mode"
-                @click="selectAuthMode(mode)">
-                <component :is="option.icon" aria-hidden="true" />
-                <span>
-                  <strong>{{ t(option.label) }}</strong>
-                  <span class="auth-mode-hint">{{ authModeHints?.[mode] || t(option.hint) }}</span>
-                </span>
-                <Check v-if="authMode === mode" aria-hidden="true" />
-              </UiButton>
-              <slot name="approval-options" />
+              <div v-if="confirmingFull" ref="fullWarning" class="auth-full-warning" role="alert" tabindex="-1">
+                <strong>{{ t('chatUi.fullAccessTitle') }}</strong>
+                <p class="auth-mode-hint">{{ t('chatUi.fullAccessWarning') }}</p>
+                <div class="mt-3 flex justify-end gap-2">
+                  <UiButton variant="ghost" size="sm" type="button" @click="authPickerOpen = false; nextTick(handleFocusComposerRequest)">{{ t('common.cancel') }}</UiButton>
+                  <UiButton variant="destructive" size="sm" type="button" class="enable-full" @click="selectAuthMode('full', true)">{{ t('chatUi.enableFullAccess') }}</UiButton>
+                </div>
+              </div>
+              <template v-else>
+                <strong class="auth-mode-title">{{ t('chatUi.authModeTitle') }}</strong>
+                <UiButton v-for="mode in availableAuthModes" :key="mode" variant="ghost" size="row" type="button"
+                  class="auth-mode-option" :data-mode="mode" :aria-pressed="authMode === mode"
+                  @click="selectAuthMode(mode)">
+                  <component :is="authModes[mode].icon" aria-hidden="true" />
+                  <span>
+                    <strong>{{ t(authModes[mode].label) }}</strong>
+                    <span v-if="mode === 'review' && allowFullAccess" class="auth-recommended">{{ t('chatUi.authRecommended') }}</span>
+                    <span class="auth-mode-hint">{{ authModeHints?.[mode] || t(authModes[mode].hint) }}</span>
+                  </span>
+                  <Check v-if="authMode === mode" aria-hidden="true" />
+                </UiButton>
+                <slot name="approval-options" />
+              </template>
             </PopoverContent>
           </Popover>
           <div v-if="showModelPicker && modelPicker && pageInteractive" class="composer-model">
@@ -2208,6 +2231,8 @@ onUnmounted(() => {
 .auth-mode-btn[data-state=open] .auth-mode-chevron { transform: rotate(180deg); }
 .auth-pending { color: var(--app-warning); }
 
+.auth-full-warning { padding: 10px; outline: none; }
+.auth-recommended { margin-left: 8px; color: var(--ui-accent-ink); font-size: 12px; }
 .auth-mode-title {
   display: block;
   padding: 6px 10px;

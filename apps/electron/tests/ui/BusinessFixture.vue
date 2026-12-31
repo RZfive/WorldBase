@@ -198,7 +198,7 @@ const openedProject = ref('');
 const uploadBusy = ref(false);
 const composerLoading = ref(false);
 const composerGroup = ref<'local' | 'online'>();
-const composerAuth = ref<AIExecutionAuthMode>('auto');
+const composerAuth = ref<AIExecutionAuthMode>('review');
 const computerAccessRequested = ref(false);
 const composerSkillPicker = ref(false);
 const composerSkills = ref(new Set<string>());
@@ -581,7 +581,7 @@ onMounted(() => {
       :is-group-conversation="!!composerGroup" :online-group-mode="composerGroup === 'online'" :selected-group-id="composerGroup"
       :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="uploadBusy" upload-feedback="" :workspace-visible="false"
       :model-picker="{ providers: tuningProviders, activeProviderId: 'lite', selectedModel: 'deepseek-v4.1-flash', showTuning: true, reasoningStrength: 'max' }"
-      v-model:auth-mode="composerAuth" :computer-use-permission-granted="false" @toggle-computer-use="computerAccessRequested = true"
+      allow-full-access v-model:auth-mode="composerAuth" :computer-use-permission-granted="false" @toggle-computer-use="computerAccessRequested = true"
       :available-skills="[{ id: 'review', name: '代码审查' }]" :active-skill-ids="composerSkills"
       :show-skill-picker="composerSkillPicker" @toggle-skill-picker="composerSkillPicker = !composerSkillPicker"
       @toggle-skill="id => composerSkills.has(id) ? composerSkills.delete(id) : composerSkills.add(id)"

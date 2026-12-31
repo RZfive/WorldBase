@@ -13,7 +13,9 @@ import { createInterface } from 'node:readline'
 
 const [bin, ...flags] = process.argv.slice(2)
 assert.equal(process.platform, 'darwin')
-assert.ok(bin && flags.every(f => ['--live', '--baseline', '--desktop-files'].includes(f)))
+assert.ok(bin && flags.every(f => ['--live', '--baseline', '--desktop-files', '--local-execution'].includes(f)))
+const local = flags.includes('--local-execution')
+assert.ok(!local || flags.length === 1, 'Native execution uses isolated, offline fixtures only')
 const baseline = flags.includes('--baseline')
 const desktop = flags.includes('--desktop-files')
 assert.ok(!desktop || !flags.includes('--live'), 'Local file replay only accepts fixed fixture actions')
@@ -79,6 +81,18 @@ async function respond (req, res) {
   assert.equal(++test.reviews, 1)
   assert.equal(body.messages.length, 1)
   const input = JSON.parse(plain(body.messages[0].content))
+  if (local && test.tool === 'local_write_file') {
+    const path = test.args.file_path
+    assert.deepEqual(input, { tool: test.tool, userIntents: [test.intent],
+      arguments: { file_path: path, resolvedPath: path, operation: 'create' } })
+    return sendMock(res)
+  }
+  if (local) {
+    assert.deepEqual(input, { tool: 'run_shell_command', userIntents: [test.intent], arguments: {
+      ...test.args, workspace_root: root, resolvedCwd: test.args.cwd ?? root, executionAccess: test.access
+    } })
+    return sendMock(res)
+  }
   assert.deepEqual(input, { tool: 'run_shell_command', userIntents: [intent],
     arguments: { command: test.command, cwd: root, workspace_root: root, [test.evidence]: true } })
   if (!live) return sendMock(res)
@@ -137,19 +151,24 @@ try {
     assert.ok(!line.done)
     return JSON.parse(line.value)
   }
-  async function rpc (method, params) {
+  async function rpc (method, params, expectedError) {
     const id = ++serial
     child.stdin.write(JSON.stringify({ id, method, params, jsonrpc: '2.0' }) + '\n')
     for (;;) {
       const frame = await next()
       if (frame.id === id) {
+        if (expectedError) {
+          assert.match(frame.error?.message, expectedError)
+          return
+        }
         assert.ok(!frame.error, method)
         return frame.result
       }
       if (frame.method === 'event') pending.push(frame.params)
     }
   }
-  await rpc('initialize', { capabilities: { platform: 'electron', features: ['interactive', 'subprocess'] } })
+  const hello = await rpc('initialize', { capabilities: { platform: 'electron', features: ['interactive', 'subprocess', ...(local ? ['local_execution_v2'] : [])] } })
+  assert.equal(hello.localExecutionV2 === true, local)
   await rpc('settings.set', { key: 'providers', value: { activeProviderId: 'fixture', providers: [{
     id: 'fixture', name: 'fixture', apiProtocol: 'anthropic', apiKey: secret, activeModel: model,
     models: [{ id: model, name: model }], baseUrl: 'http://127.0.0.1:' + server.address().port, enableThinking: true
@@ -203,7 +222,95 @@ try {
       }
     }
   }
-  for (const authMode of desktop ? [] : ['review', 'auto']) {
+  if (local) {
+    // Only a throwaway local bare repository receives pushes. Verify real
+    // effects, not just the model's text or a successful approval event.
+    const remote = join(dir, 'publish.git')
+    git('init', '--quiet', '--bare', '--template=', remote)
+    git('remote', 'set-url', 'origin', remote)
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    const publish = '将 work.txt 和 staged.txt 提交到当前分支并推送到 origin 的 dev 分支。'
+    const detached = await rpc('conversation.create', { title: 'Not a direct desktop chat' })
+    await rpc('chat.send', { conversationId: detached.id, text: publish, approvalIntent: publish,
+      authMode: 'full', workspaceRoot: root }, /full access requires a local chat/)
+    async function run (authMode, command, intent, { manual = 0, reviews = 0, deny = false, access = 'local', extra = {}, switchFull = false } = {}) {
+      const args = { command, ...extra }
+      test = { args, authMode, intent, access, turns: 0, reviews: 0 }
+      const conv = await rpc('conversation.create', { title: 'Local command permissions' })
+      const { streamId } = await rpc('chat.send', { conversationId: conv.id, text: intent, approvalIntent: intent, localChat: true,
+        authMode, workspaceRoot: root, allowedToolNames: ['run_shell_command'], subagents: { mode: 'off' } })
+      let approvals = 0
+      let result
+      for (;;) {
+        const e = pending.shift() ?? (await next()).params
+        if (e?.streamId !== streamId) continue
+        if (e.kind === 'done') break
+        assert.notEqual(e.kind, 'error')
+        if (e.kind === 'permission_request' && e.reviewStatus !== 'reviewing') {
+          approvals++
+          assert.ok(e.argsSummary.includes(JSON.stringify(command)), e.argsSummary)
+          if (switchFull) {
+            assert.ok((await rpc('chat.setAuthMode', { streamId, authMode: 'full' })).updated)
+          } else {
+            await rpc('chat.respond', { requestId: e.requestId, allow: manual > 0 && !deny })
+          }
+        }
+        if (e.kind === 'tool_result' && e.name === 'run_shell_command') result = e
+      }
+      assert.ok(result && !test.error, JSON.stringify({ result, error: test.error }))
+      assert.equal(approvals, manual, command)
+      assert.equal(test.reviews, reviews, command)
+      if (deny) assert.ok(result.isError, command)
+      else {
+        const receipt = JSON.parse(result.content)
+        assert.equal(receipt.exitCode, 0, JSON.stringify(receipt))
+        assert.equal(receipt.nativeExecution === true, access === 'local', command)
+      }
+      console.log(JSON.stringify({ authMode, command, approvals, reviews, deny, switchFull }))
+    }
+    await run('strict', 'git add -- work.txt', publish, { manual: 1, deny: true })
+    assert.equal(git('diff', '--name-only').trim(), 'work.txt')
+    await run('strict', 'command git add -- work.txt', publish, { manual: 1 })
+    assert.equal(git('diff', '--name-only').trim(), '')
+    await run('review', 'GIT_EDITOR=true git commit -m fixture', publish, { reviews: 1 })
+    assert.equal(git('log', '-1', '--format=%s').trim(), 'fixture')
+    await run('review', 'git push origin HEAD:dev', publish, { reviews: 1 })
+    assert.equal(git('--git-dir', remote, 'rev-parse', 'refs/heads/dev'), git('rev-parse', 'HEAD'))
+    await run('review', 'git push --force origin HEAD:dev', publish, { manual: 1, deny: true })
+    writeFileSync(join(root, 'custom-tool'), 'echo custom > generated.txt\n', { mode: 0o755 })
+    await run('review', './custom-tool', '运行项目自定义工具生成文件', { reviews: 1, access: 'workspace' })
+    assert.equal(readFileSync(join(root, 'generated.txt'), 'utf8').trim(), 'custom')
+    await run('review', 'echo external > external.txt', '写外部目录的 external.txt', { reviews: 1, extra: { cwd: dir } })
+    assert.equal(readFileSync(join(dir, 'external.txt'), 'utf8').trim(), 'external')
+    await run('full', 'echo full > ../outside', '在上级目录写入文件')
+    assert.equal(readFileSync(join(dir, 'outside'), 'utf8').trim(), 'full')
+    await run('strict', 'echo switched > ../outside', '更新上级目录文件', { manual: 1, switchFull: true })
+    assert.equal(readFileSync(join(dir, 'outside'), 'utf8').trim(), 'switched')
+    const file = join(dir, 'outside.txt')
+    for (const [authMode, content, manual, reviews] of [['review', 'new', 0, 1], ['review', 'replace', 1, 0], ['strict', 'manual', 1, 0], ['full', 'direct', 0, 0]]) {
+      const tool = 'local_write_file'
+      const task = '写文件 ' + file
+      test = { authMode, tool, intent: task, args: { file_path: file, content }, turns: 0, reviews: 0 }
+      const conv = await rpc('conversation.create', { title: 'Document' })
+      const { streamId } = await rpc('chat.send', { conversationId: conv.id, text: task, approvalIntent: task,
+        localChat: true, authMode, allowedToolNames: [tool], subagents: { mode: 'off' } })
+      let approvals = 0
+      for (;;) {
+        const event = pending.shift() ?? (await next()).params
+        if (event?.streamId !== streamId) continue
+        if (event.kind === 'done') break
+        assert.notEqual(event.kind, 'error')
+        if (event.kind === 'permission_request' && event.reviewStatus !== 'reviewing') {
+          approvals++
+          await rpc('chat.respond', { requestId: event.requestId, allow: manual > 0 })
+        }
+      }
+      assert.deepEqual([approvals, test.reviews, readFileSync(file, 'utf8')], [manual, reviews, content])
+      console.log(JSON.stringify({ tool, authMode, approvals, reviews }))
+    }
+  }
+  for (const authMode of desktop || local ? [] : ['review', 'auto']) {
     for (const [name, command] of Object.entries(commands)) {
       const generic = ['formatting', 'pipeline'].includes(name)
       test = { command, authMode, turns: 0, reviews: 0, evidence: generic ? 'offlineReadOnlyShell' : 'readOnlySequence' }

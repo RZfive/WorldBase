@@ -167,7 +167,7 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
         createdAt: now,
         updatedAt: now,
         manualTitle: true,
-        authMode: source.authMode,
+        authMode: source.authMode === 'full' ? 'review' : source.authMode,
         providerId: source.providerId,
         selectedModel: source.selectedModel,
         reasoningStrength: source.reasoningStrength,

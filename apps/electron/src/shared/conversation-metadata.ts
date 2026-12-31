@@ -1,4 +1,4 @@
-export type AIExecutionAuthMode = 'strict' | 'review' | 'auto'
+export type AIExecutionAuthMode = 'strict' | 'review' | 'auto' | 'full'
 
 /** A coding target can supply a legacy project id only for an otherwise unassigned chat. */
 export function conversationGroupingProject (row: {
@@ -14,10 +14,22 @@ export function isSideChatId (id?: string | null): boolean {
   return id?.startsWith('side-chat-') === true
 }
 
-/** Only direct conversations have one model responsible for reviewing actions. */
+/** Groups, Bots, embedded tools and external sources never receive desktop full access. */
 export function normalizeAuthMode (value: unknown, isGroup = false): AIExecutionAuthMode {
   if (value === 'auto' || (value === 'review' && !isGroup)) return value
   return 'strict'
+}
+
+/** Only the local, direct chat route may restore a deliberately selected full mode. */
+export function normalizeChatAuthMode (value: unknown, isGroup = false, local = true): AIExecutionAuthMode {
+  if (isGroup || !local) return normalizeAuthMode(value, isGroup)
+  if (value === 'full') return 'full'
+  // An old auto setting approved requests but never gave access to the whole machine.
+  return value === 'auto' ? 'review' : normalizeAuthMode(value)
+}
+
+export function automaticallyApproves (mode?: AIExecutionAuthMode): boolean {
+  return mode === 'auto' || mode === 'full'
 }
 
 /** A small metadata-only update. Null explicitly clears a saved override. */
@@ -45,7 +57,7 @@ export function validateConversationMetadata (input: unknown): ConversationMetad
     const valid = STRING_FIELDS.has(key)
       ? value === null || (typeof value === 'string' && value.length <= 2048)
       : key === 'authMode'
-        ? value === null || value === normalizeAuthMode(value)
+        ? value === null || value === 'full' || value === normalizeAuthMode(value)
         : key === 'reasoningStrength'
           ? value === null || ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(value as string)
           : key === 'temperature'

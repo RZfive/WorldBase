@@ -1314,8 +1314,8 @@ export async function handleRustHostRequest (request: RustHostRequest): Promise<
         throw new Error('Agent terminals require an active conversation.')
       }
       const manager = mainState.terminalManager
-      const ensured = manager.ensureSessionForConversation(ownerConversationId, { cwd: request.workspaceRoot })
-      manager.bindAutomation(ownerConversationId, request.workspaceRoot, request.signal)
+      const ensured = manager.ensureSessionForConversation(ownerConversationId, { cwd: request.workspaceRoot }, request.fullTerminal)
+      manager.bindAutomation(ownerConversationId, request.workspaceRoot, request.signal, request.fullTerminal)
       payload.automated = true
       terminalSession = { id: ensured.session.id, cwd: ensured.session.cwd }
       payload.sessionId = terminalSession.id
@@ -1455,7 +1455,7 @@ export async function handleRustHostRequest (request: RustHostRequest): Promise<
     const manager = mainState.terminalManager
     if (!manager) throw new Error('terminal_automation requires the terminal manager')
     if (!request.conversationId) throw new Error('Agent terminals require an active conversation.')
-    manager.bindAutomation(request.conversationId, request.workspaceRoot, request.signal)
+    manager.bindAutomation(request.conversationId, request.workspaceRoot, request.signal, request.fullTerminal)
     return await handleTerminalAutomationRequest(manager, {
       conversationId: request.conversationId,
       payload: request.payload
@@ -1709,8 +1709,11 @@ async function handleRustPermissionRequest (request: RustPermissionRequest): Pro
     signal: request.signal,
     // A managed run resolves its own requests, including mid-turn mode changes.
     onStatus: request.onStatus,
-    mode: request.managed ? undefined : () =>
-      session?.authMode.current ?? (mainState.rustHarness?.isSessionAutoApproved(request.sessionId) ? 'auto' : 'strict')
+    mode: request.managed ? undefined : () => {
+      const mode = session?.authMode.current
+      if (mode && mode !== 'full') return mode
+      return mainState.rustHarness?.isSessionAutoApproved(request.sessionId) ? 'auto' : 'strict'
+    }
   })
 }
 
@@ -1812,10 +1815,11 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
       if (!mainState.rustHarness) return false
       return await mainState.rustHarness.setRunWorkspaceRoot(target, rootPath)
     },
-    ensureTerminalSession: (conversationId, cwd) => {
+    ensureTerminalSession: (conversationId, cwd, sessionId) => {
       const manager = mainState.terminalManager
       if (!manager) throw new Error('Terminal manager is not initialized')
-      const { session } = manager.ensureSessionForConversation(conversationId, cwd ? { cwd } : {})
+      const fullTerminal = sessionId ? mainState.rustHarness?.fullTerminalAccess(sessionId, conversationId) : undefined
+      const { session } = manager.ensureSessionForConversation(conversationId, cwd ? { cwd } : {}, fullTerminal)
       return { id: session.id, cwd: session.cwd }
     },
     notifySkillsChanged: (event) => {

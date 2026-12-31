@@ -449,7 +449,7 @@ test('approval panels and history use host operation scope and retain the actual
   const card = fixture.mount(AuthRequestBlock, { block: { ...request, kind: 'auth_request', status: 'approved' } })
   assert.equal(panel.state.scopeHint, card.state.scopeHint)
   assert.equal(panel.state.translatedDetail, detail)
-  assert.match(panel.state.scopeHint, /修改获准工作区.*沙箱/)
+  assert.match(panel.state.scopeHint, /修改本机文件.*本次操作/)
   assert.doesNotMatch(panel.state.scopeHint, /副本/)
   for (const [name, expected] of [
     ['coding_verify', /临时副本.*不会写回/],
@@ -494,7 +494,7 @@ test('the composer keeps the chosen mode visible during review and cannot reuse 
     authReviewStatus: 'reviewing', pendingAuthCount: 1,
     'onUpdate:authMode': mode => changes.push(mode)
   })
-  assert.match(composer.state.authButtonLabel, /帮我审批.*模型审批中/)
+  assert.match(composer.state.authButtonLabel, /自动审批.*模型审批中/)
   assert.equal(composer.state.waitingForAuth, false)
   composer.props.authReviewStatus = 'manual'
   assert.equal(composer.state.waitingForAuth, true)
@@ -508,6 +508,34 @@ test('the composer keeps the chosen mode visible during review and cannot reuse 
   composer.state.authPickerOpen = true
   composer.state.selectAuthMode('strict')
   assert.deepEqual(changes, ['strict'])
+})
+
+test('full access requires an explicit choice, closed and embedded pickers cannot grant it', async t => {
+  const changes = []
+  const composer = rendererFixture(t).mount(ChatInput, {
+    modelValue: '', conversationId: 'chat', isLoading: false, pendingImages: [], pendingFiles: [],
+    isUploadingFiles: false, uploadFeedback: '', workspaceVisible: false, authMode: 'review',
+    allowFullAccess: true, 'onUpdate:authMode': mode => changes.push(mode)
+  })
+  assert.deepEqual(composer.state.availableAuthModes, ['strict', 'review', 'full'])
+  composer.state.authPickerOpen = true
+  composer.state.selectAuthMode('full')
+  assert.equal(composer.state.confirmingFull, true)
+  assert.deepEqual(changes, [])
+  composer.props.conversationId = 'other'
+  await flush()
+  composer.state.selectAuthMode('full', true)
+  assert.deepEqual(changes, [])
+  composer.state.authPickerOpen = true
+  composer.state.selectAuthMode('full')
+  composer.state.selectAuthMode('full', true)
+  assert.deepEqual(changes, ['full'])
+  composer.props.allowFullAccess = false
+  await flush()
+  composer.state.authPickerOpen = true
+  composer.state.selectAuthMode('full', true)
+  assert.deepEqual(changes, ['full'])
+  assert.deepEqual(composer.state.availableAuthModes, ['strict', 'review', 'auto'])
 })
 
 test('the shared main button stops an active room while Enter sends a clarification', async t => {

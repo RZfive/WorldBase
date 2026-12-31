@@ -17,7 +17,7 @@ import { fixture as teamFixture, makeTask, reviewed, root } from './team-fixture
 import { subagentActive } from '../src/shared/subagents.ts'
 import { aiChoosesWorkers, executorName, runOptions, teamTurn } from '../src/shared/team.ts'
 import { TeamLocalHost } from '../src/main/teams/local.ts'
-import { isSideChatId, normalizeAuthMode } from '../src/shared/conversation-metadata.ts'
+import { isSideChatId, normalizeChatAuthMode } from '../src/shared/conversation-metadata.ts'
 import { isDocumentFile } from '../src/shared/work-file-kind.ts'
 import { canRecallOtherConversations, getLastUserMessageText } from '../electron/main-process/chat-message-utils.ts'
 import { isBotWorkspaceId } from '../src/shared/bot-workspace.ts'
@@ -82,7 +82,7 @@ function fixture (startSelectedRustHarness, surface = activeSurfaceContext, over
     createAppDatabase: () => ({}),
     getSenderWindow: () => null,
     resolveAgentRuntimeContext: () => ({}),
-    normalizeAuthMode: () => 'strict',
+    normalizeChatAuthMode,
     activeSurfaceContext: surface,
     isSideChatId,
     getConversationTitleFromMessages: () => 'Test',
@@ -221,11 +221,16 @@ test('chat IPC opts only the permitted local stream into catalog recall', async 
   for (const route of ['direct', 'channel', 'side', 'restricted', 'denied', 'anonymous']) {
     const id = route === 'side' ? 'side-chat-tab' : route === 'anonymous' ? undefined : 'local-chat'
     const args = [[], 'session', id]
+    args[6] = 'full'
     if (route === 'restricted' || route === 'denied') args[8] = route
     if (route === 'channel') args[10] = 'external'
     args[20] = route === 'side'
     await handlers.get('ai:chatStream')({ sender: page, senderFrame: page.mainFrame }, ...args)
-    assert.equal(calls.shift()?.crossConversationRecall, route === 'direct', route)
+    const options = calls.shift()
+    assert.equal(options.crossConversationRecall, route === 'direct', route)
+    const local = ['direct', 'restricted', 'denied'].includes(route)
+    assert.equal(options.localChat, local, route)
+    assert.equal(options.authMode, local ? 'full' : 'strict', route)
   }
 })
 
@@ -374,7 +379,7 @@ test('fresh main chat offers installed CLIs to the AI and honors manual limits',
   }
   const deniedToolNames = []
   const { handlers, activeChatSessions } = fixture(async () => daemon, activeSurfaceContext, {
-    mainState: state, registerTeamRuns: () => job, subagentActive, normalizeAuthMode,
+    mainState: state, registerTeamRuns: () => job, subagentActive,
     runWithAiRequestWindow: (_, cb) => cb(), canCalibrateModels: () => false, canManageProviderConfig: () => false,
     resolvePluginAuthoringAccess, canRecallOtherConversations,
     getMessageText: v => v, clearModelFailure () {}, recordModelFailure (_, error) { throw new Error(error) },
@@ -403,7 +408,7 @@ test('fresh main chat offers installed CLIs to the AI and honors manual limits',
     assert.equal(live.localTeam.aiSelection, true)
     assert.equal(live.localTeam.proposals, false)
     assert.equal(live.approvalIntent, text)
-    assert.equal(live.authMode, 'auto')
+    assert.equal(live.authMode, 'review')
   }
   const explicit = { ...turn, executors: [{ kind: 'claude' }] }
   const byAI = await run('接着查', { ...turn, aiSelection: true })

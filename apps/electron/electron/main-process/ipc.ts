@@ -17,7 +17,7 @@ import { trackStudioGeneration } from './task-link.js'
 import { updateWebTurn } from './web-conversations.js'
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { isSideChatId, normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../src/shared/conversation-metadata.js'
+import { isSideChatId, normalizeChatAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../src/shared/conversation-metadata.js'
 import { createComputerUsePermissionService } from './permissions/computer-use.js'
 import { registerComputerUsePermissionIpc } from './permissions/computer-use-ipc.js'
 import { registerProjectOpenIpc } from './project-open.js'
@@ -2103,7 +2103,10 @@ export function setupIPC (): void {
     if (handoff || !primary) runtimeContext.memoryScopes = []
     const channel = `ai:stream-event:${sessionId}`
     const abortController = new AbortController()
-    const authModeRef = { current: normalizeAuthMode(authMode, !!groupId) }
+    // This comes from the owning window and the host route, never from model arguments.
+    const ordinary = primary && !!conversationId && !isSideChatId(conversationId) && !sideChat && !channelBindingId && !groupId
+    const local = ordinary && !handoff && !isBotWorkspaceId(conversationId)
+    const authModeRef = { current: normalizeChatAuthMode(authMode, !!groupId, local) }
     // Register before any asynchronous context resolution so a stop request
     // arriving immediately after invocation can always find this stream.
     if (conversationId && !sideChat) mainState.desktop?.releaseChat(conversationId)
@@ -2116,6 +2119,7 @@ export function setupIPC (): void {
       senderId: sender.id,
       abortController,
       authMode: authModeRef,
+      localChat: local,
       pendingRoomGrants: groupId ? new Set<() => void>() : undefined,
       isGroup: !!groupId
     }
@@ -2392,12 +2396,10 @@ export function setupIPC (): void {
         const calibrationEnabled = !handoff && !sideChat && !channelBindingId && !groupId && canCalibrateModels(runtimeContext)
         const providerConfigEnabled = !handoff && !sideChat && !channelBindingId && !groupId && canManageProviderConfig(runtimeContext)
         const pluginAuthoring = resolvePluginAuthoringAccess(runtimeContext, { sideChat, channelBindingId, groupId })
-        const ordinary = primary && !!conversationId && !isSideChatId(conversationId) && !sideChat && !channelBindingId && !groupId
         const crossConversationRecall = primary && !handoff && canRecallOtherConversations({
           conversationId, sideChat, groupId, channelBindingId,
           allowedToolNames: runtimeContext.allowedToolNames, deniedToolNames: pluginAuthoring.deniedToolNames
         })
-        const local = ordinary && !handoff && !isBotWorkspaceId(conversationId)
         const management = local ? desktopTools(abortController.signal)
           .filter(tool => allowedDesktopTool(runtimeContext, tool.definition.name)) : []
         const canDispatch = local && crossConversationRecall && allowedDesktopTool(runtimeContext, 'manage_conversations')
@@ -2480,6 +2482,7 @@ export function setupIPC (): void {
           hostConversationId: conversationId,
           // A missing original draft must not be reconstructed from attachments or tool output.
           approvalIntent: draftText,
+          localChat: local,
           sessionId,
           targetProjectId: runtimeContext.effectiveTargetProjectId,
           workspaceRoot: effectiveWorkspaceRoot,
@@ -2610,7 +2613,7 @@ export function setupIPC (): void {
     if (!session || session.senderId !== event.sender.id || event.senderFrame !== event.sender.mainFrame || session.abortController.signal.aborted) {
       return { ok: true, updated: false }
     }
-    const next = normalizeAuthMode(authMode, session.isGroup)
+    const next = normalizeChatAuthMode(authMode, session.isGroup, session.localChat === true && primaryChatSender(event))
     session.authMode.current = next
     if (next === 'auto') session.pendingRoomGrants?.forEach(grant => grant())
     if (mainState.rustHarness?.hasSession(sessionId)) {
@@ -2741,7 +2744,7 @@ export function setupIPC (): void {
   })
 
   ipcMain.handle('conversations:save', async (event: IpcMainInvokeEvent, conversation: Conversation, version?: ConversationVersion) => {
-    if (!mayAccessChat(event, conversation.id) || (version && !primaryChatSender(event)) ||
+    if (!mayAccessChat(event, conversation.id) || ((version || conversation.authMode === 'full') && !primaryChatSender(event)) ||
         (isCompanionThread(conversation.id) && (version || conversation.groupId || conversation.channelBindingId))) return { success: false }
     mainState.desktop?.releaseChat(conversation.id)
     const summary = version ? await conversationTasks.append(conversation, version) : await chatHistory!.save(conversation)
@@ -2751,7 +2754,7 @@ export function setupIPC (): void {
   })
 
   ipcMain.handle('conversations:updateMetadata', async (event: IpcMainInvokeEvent, id: string, patch: ConversationMetadataPatch) => {
-    if (!mayAccessChat(event, id)) return { success: false }
+    if (!mayAccessChat(event, id) || (patch?.authMode === 'full' && !primaryChatSender(event))) return { success: false }
     const summary = await chatHistory!.updateMetadata(id, validateConversationMetadata(patch))
     if (summary) scheduleConversationCatalogSync()
     return { success: Boolean(summary), summary }

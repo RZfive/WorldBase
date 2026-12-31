@@ -29,7 +29,7 @@ const turn = computed<TeamTurn>(() => !locked.value && props.turn ? props.turn :
 const modeLabel = (mode: string) => t('settings.general.execution.modes.' + mode)
 const aiSelection = computed(() => aiChoosesWorkers(turn.value))
 const names = computed(() => turn.value.executors.map(w => executorName(w.kind)))
-const policy = computed(() => t(props.authMode === 'auto' ? 'team.policyAuto' : props.authMode === 'review' ? 'team.policyReview' : 'team.policy'))
+const policy = computed(() => t((props.authMode === 'auto' || props.authMode === 'full') ? 'team.policyAuto' : props.authMode === 'review' ? 'team.policyReview' : 'team.policy'))
 const missing = computed(() => turn.value.executors.filter(w => !installed.value.some(p => p.kind === w.kind)))
 const note = computed(() => {
   if (locked.value) return t('team.disabled')

@@ -1,6 +1,6 @@
 import { ref, type ComputedRef, type Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
-import { isSideChatId, normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
+import { isSideChatId, normalizeChatAuthMode } from '../../../../shared/conversation-metadata.js'
 import { generateId } from './message-blocks'
 import { ensureMessageIds } from './message-branching'
 import { rawOnlineGroupId } from './online-group-catalog'
@@ -255,7 +255,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       messages: messages.value,
       assistantIdx: messages.value.length - 1,
       targetProjectId: targetProjectId.value,
-      authMode: normalizeAuthMode(currentAuthMode.value, !!groupId),
+      authMode: normalizeChatAuthMode(currentAuthMode.value, !!groupId, !selectedChannelBindingId.value),
       providerId: shouldUseConversationProviderOverride.value ? (activeProviderId.value || null) : null,
       selectedModel: shouldUseConversationProviderOverride.value ? (selectedModel.value || null) : null,
       reasoningStrength: reasoningStrength.value,
@@ -512,7 +512,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       pendingImages.value = parked?.images ?? []
       pendingFiles.value = parked?.files ?? []
       targetProjectId.value = conversation.targetProjectId || null
-      currentAuthMode.value = normalizeAuthMode(conversation.authMode, !!conversation.groupId)
+      currentAuthMode.value = normalizeChatAuthMode(conversation.authMode, !!conversation.groupId, !conversation.channelBindingId)
       reasoningStrength.value = conversation.reasoningStrength || DEFAULT_REASONING_STRENGTH
       conversationPersistentReasoning.value = conversation.persistentReasoning ?? null
       conversationTemperature.value = typeof conversation.temperature === 'number' ? conversation.temperature : null

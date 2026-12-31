@@ -34,7 +34,7 @@ function createSession (tabId: string) {
     messages: ref<ChatMessage[]>([]),
     inputText: ref(''),
     focusDraft: ref(false),
-    currentAuthMode: ref(shared.currentAuthMode.value),
+    currentAuthMode: ref(normalizeAuthMode(shared.currentAuthMode.value)),
     taggedProjectId: ref<string | null>(null),
     pendingImages: ref<PendingImage[]>([]),
     pendingFiles: ref<PendingAttachment[]>([]),

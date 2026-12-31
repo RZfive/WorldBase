@@ -6,6 +6,7 @@ import { messages } from '../src/locales/index.ts'
 import { toolRunEventFromFrame } from '../src/main/ai-harness/tool-run-summary.ts'
 import { applyToolDetails } from '../src/shared/tool-run-details.ts'
 import { describeRun, openableFilePath, toolFacts, toolProgress } from '../src/renderer/components/chat/tool-presentation.ts'
+import { translateAuthDetail } from '../src/renderer/components/chat/auth-i18n.ts'
 import { toolRunStatus } from '../src/renderer/components/chat/tool-labels.ts'
 import { summarizeWork } from '../src/renderer/components/chat/work-summary.ts'
 import { describeWork, webHint } from '../src/renderer/components/chat/work-presentation.ts'
@@ -74,13 +75,21 @@ test('search previews list distinct origins without queries or credentials', () 
   assert.equal(webHint({ kind: 'web_search', results }, zh), 'a.example · b.example')
 })
 
+test('approval details localize access to the machine and preserve command arguments', () => {
+  const args = 'cwd="/workspace"\ncommand="git add -- file"'
+  const detail = '本次命令将以当前用户身份运行，可访问项目外文件、本机登录环境和网络\n' + args
+  assert.match(translateAuthDetail(detail, en), /outside the project, local credentials and the network/)
+  assert.ok(translateAuthDetail(detail, en).endsWith(args))
+  assert.match(translateAuthDetail('本次命令可修改工作区文件', en), /change files in the workspace/)
+})
+
 test('sandbox errors describe the blocked scope and never infer a rejection from process output', () => {
   const run = { name: 'run_shell_command', status: 'failed', command: { text: 'tool', error: 'working directory escapes sandbox' } }
-  assert.match(describeRun(run, zh).hint, /超出了沙箱范围/)
-  assert.match(describeRun(run, en).hint, /outside the sandbox/)
+  assert.match(describeRun(run, zh).hint, /工作目录未获授权/)
+  assert.match(describeRun(run, en).hint, /Access to the working directory was not granted/)
   const denied = { stage: 'error', detail: '权限被拒绝：run_shell_command' }
   assert.match(toolProgress(denied, en, run.name).detail, /not approved/)
-  assert.match(toolProgress({ stage: 'error', detail: 'subprocess isolation unavailable on this device' }, zh).detail, /无法启动安全沙箱/)
+  assert.match(toolProgress({ stage: 'error', detail: 'subprocess isolation unavailable on this device' }, zh).detail, /无法启动本机命令/)
   assert.equal(toolProgress({ stage: 'error', detail: 'Permission denied: output' }, en, run.name).detail, 'Permission denied: output')
   run.command.stderr = 'permission denied: run_shell_command'
   assert.equal(describeRun(run, en).hint, run.command.stderr)

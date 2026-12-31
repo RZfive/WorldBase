@@ -87,6 +87,8 @@ fn default_protocol_version() -> String {
 pub struct InitializeResult {
     pub protocol_version: String,
     pub server_version: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_execution_v2: bool,
     /// 能力协商后宿主可用的工具名。
     pub available_tools: Vec<ToolDescriptor>,
     /// 协商后宿主可用的方法域。
@@ -323,7 +325,9 @@ pub struct ActiveSurfaceContext {
 pub enum AuthMode {
     Strict,
     Review,
+    /// Legacy approval-only mode. Never interpret a stored Auto as Full.
     Auto,
+    Full,
 }
 
 /// The preference never grants tools that an agent or the host denied.

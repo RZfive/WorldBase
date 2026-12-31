@@ -567,7 +567,7 @@ test('the assistant defaults to Auto and keeps Review when switching between nod
   const generation = mode => composer.findAll('generation-mode').find(node => node.props['data-generation'] === mode)
   assert.equal(generation('auto').props['aria-pressed'], true)
   assert.equal(composer.find('generation-permission').props['aria-label'], '媒体生成')
-  assert.ok(composer.find('auth-mode-btn').props['aria-label'].includes('手动确认'))
+  assert.ok(composer.find('auth-mode-btn').props['aria-label'].includes('严格模式'))
   await submit(composer, 'Start in auto')
   await composer.select('hero')
   generation('review').props.onClick()

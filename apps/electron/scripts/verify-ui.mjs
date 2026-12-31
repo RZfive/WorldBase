@@ -1862,26 +1862,31 @@ browserTests: try {
   await clickElement("document.querySelector('.computer-use-btn')", false);
   await waitFor("!document.querySelector('.composer-skill-dropdown')");
   assert.ok(await evaluate("window.__businessTest.computerAccessRequested()"), 'missing permissions still allow opening setup');
-  const openApprovalPicker = async (selected) => {
+  const openApprovalPicker = async (selected, local = true) => {
     await clickElement("document.querySelector('.auth-mode-btn')", false);
     await waitFor(`document.activeElement.matches('.auth-mode-option[data-mode=${selected}][aria-pressed=true]') &&
       document.querySelector('.composer-auth-dropdown').getAnimations().every(a => a.playState !== 'running')`);
-    assert.deepEqual(await evaluate("[...document.querySelectorAll('.auth-mode-option')].map(option => option.dataset.mode)"), ['strict','review','auto']);
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.auth-mode-option')].map(option => option.dataset.mode)"), ['strict','review',local ? 'full' : 'auto']);
     assert.equal(await evaluate("document.querySelectorAll('.auth-mode-option[aria-pressed=true]').length"), 1);
   };
   const checkApprovalMode = async (label) => {
     await waitFor("!document.querySelector('.composer-auth-dropdown') && document.activeElement.matches('.chat-input textarea')");
     assert.equal(await evaluate("document.querySelector('.auth-mode-btn').textContent.trim()"), label);
   };
-  await openApprovalPicker('auto');
+  await openApprovalPicker('review');
   assert.equal(await evaluate("document.querySelector('.auth-mode-option[data-mode=review]').textContent.trim()"),
-    '帮我审批本地规则放行明确低风险的操作，其他可审查的请求由模型判断。敏感或不确定的操作需要你确认，执行仍受沙箱限制。');
+    '自动审批推荐AI 自动审批日常操作，例如修改文件和提交代码。遇到敏感或不确定的操作时会请你确认。');
   await pressKey('Escape', 27);
-  await checkApprovalMode('自动执行');
-  for (const [current, next, label] of [['auto', 'review', '帮我审批'], ['review', 'strict', '手动确认'], ['strict', 'auto', '自动执行']]) {
+  await checkApprovalMode('自动审批');
+  for (const [current, next, label] of [['review', 'strict', '严格模式'], ['strict', 'full', '完全访问'], ['full', 'review', '自动审批']]) {
     await openApprovalPicker(current);
     if (current === 'review') await capturePolish('composer-approval');
     await clickElement(`document.querySelector('.auth-mode-option[data-mode=${next}]')`, false);
+    if (next === 'full') {
+      await waitFor("document.activeElement.matches('.auth-full-warning')");
+      assert.equal(await evaluate("document.querySelector('.auth-mode-btn').textContent.trim()"), '严格模式');
+      await clickElement("document.querySelector('.enable-full')", false);
+    }
     await checkApprovalMode(label);
   }
 
@@ -2828,7 +2833,7 @@ browserTests: try {
   assert.equal(await evaluate(savedNodeCount), 2);
   assert.equal(await evaluate("document.querySelector('.canvas-redo').disabled"), true);
   await clickElement("document.querySelector('.lib-picker-close')");
-  assert.equal(await evaluate("document.querySelector('.agent-main .auth-mode-btn').textContent.trim()"), '手动确认');
+  assert.equal(await evaluate("document.querySelector('.agent-main .auth-mode-btn').textContent.trim()"), '严格模式');
   const canvasComposerState = "document.querySelector('.agent-main .chat-input').dataset.composerState";
   const canvasComposerHeight = "document.querySelector('.agent-main .chat-input').getBoundingClientRect().height";
   assert.equal(await evaluate(canvasComposerState), 'compact');
@@ -2867,7 +2872,7 @@ browserTests: try {
   await waitFor("document.querySelector('.composer-auth-dropdown').getAnimations().length === 0");
   await capturePolish('canvas-approvals');
   await clickElement("document.querySelector('.auth-mode-option[data-mode=review]')", false);
-  await waitFor(`!document.querySelector('.composer-auth-dropdown') && document.activeElement === ${canvasInput} && document.querySelector('.agent-main .auth-mode-btn').textContent.includes('帮我审批')`);
+  await waitFor(`!document.querySelector('.composer-auth-dropdown') && document.activeElement === ${canvasInput} && document.querySelector('.agent-main .auth-mode-btn').textContent.includes('自动审批')`);
   await settleAssistant();
   assert.ok(await evaluate(`window.__canvasField === ${canvasInput} && document.querySelectorAll('.creative-canvas-agent').length === 1 && ${agentBox}.dataset.scope === 'node'`));
   await clickElement("document.querySelector('.agent-main .clear-selection')");
@@ -3977,11 +3982,11 @@ browserTests: try {
         panel.left >= 0 && panel.right <= innerWidth && Math.abs(controls[3].top - panel.bottom - 6) < 1;
     })()`), page + ' keeps the toolbar and model panel aligned at 360px');
     await capturePolish(page + '-tuning');
-    await openApprovalPicker(creating ? 'strict' : 'auto');
+    await openApprovalPicker(creating ? 'strict' : 'auto', false);
     assert.match(await evaluate("document.querySelector('.auth-mode-option[data-mode=review]').textContent"), /Bot/);
     await capturePolish(page + '-approval');
     await clickElement(`document.querySelector('.auth-mode-option[data-mode=${authMode}]')`, false);
-    await checkApprovalMode(creating ? '帮我审批' : '手动确认');
+    await checkApprovalMode(creating ? '自动审批' : '严格模式');
     await call('Input.insertText', {text:'整理工作记录'});
     await clickElement("document.querySelector('.bot-composer .folder-picker')", false);
     await waitFor("document.querySelector('.bot-composer .folders button')?.title === '/tmp/ui-bot/工作记录'");

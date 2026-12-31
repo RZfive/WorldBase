@@ -16,7 +16,7 @@ import {
   extractProjectTagRefs
 } from './attachment-utils'
 import { DOCFILE_TAG_PATTERN, extractDocfileTagRefs } from '../../../../shared/document-context-tag.js'
-import { isSideChatId, normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
+import { isSideChatId, normalizeChatAuthMode } from '../../../../shared/conversation-metadata.js'
 import { isDocumentFile } from '../../../../shared/work-file-kind.js'
 import type { ActiveCodeViewContext } from '../../../../shared/folder-workspace-types.js'
 import { confirmSteering, finishSteering } from './steering-queue'
@@ -575,7 +575,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       const { row } = handoff
       backgroundStreamMessages.set(convId, {
         messages: targetMessages, assistantIdx: targetMessages.length - 1, targetProjectId: row.targetProjectId ?? null,
-        authMode: normalizeAuthMode(row.authMode), providerId: row.providerId ?? null, selectedModel: row.selectedModel ?? null,
+        authMode: normalizeChatAuthMode(row.authMode), providerId: row.providerId ?? null, selectedModel: row.selectedModel ?? null,
         reasoningStrength: handoff.reasoningStrength, temperature: row.temperature ?? null,
         persistentReasoning: row.persistentReasoning, agentId: handoff.agentId || null, groupId: null, channelBindingId: null,
         documentWorkspace: row.documentWorkspace, folderWorkspace: row.folderWorkspace, workspace: row.workspace
@@ -1065,7 +1065,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           run.providerId,
           run.model,
           run.projectId,
-          handoff ? 'strict' : normalizeAuthMode(authMode, !!groupId),
+          handoff ? 'strict' : normalizeChatAuthMode(authMode, !!groupId, !run.channelBindingId && !mainThread),
           run.reasoningStrength,
           run.agentId,
           groupId,

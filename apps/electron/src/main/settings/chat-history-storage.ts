@@ -196,7 +196,7 @@ export class ChatHistoryStorage {
       const record = JSON.parse(fs.readFileSync(file, 'utf-8'))
       if (typeof record.updatedAt !== 'string') return null
       // Unknown saved modes must not silently expose an older auto approval.
-      if (record.patch?.authMode != null) record.patch.authMode = normalizeAuthMode(record.patch.authMode)
+      if (record.patch?.authMode != null && record.patch.authMode !== 'full') record.patch.authMode = normalizeAuthMode(record.patch.authMode)
       return { patch: validateConversationMetadata(record.patch), updatedAt: record.updatedAt }
     } catch { return null }
   }
@@ -215,7 +215,9 @@ export class ChatHistoryStorage {
       const projectId = conversationGroupingProject(value)
       if (projectId) value.projectId = projectId
     }
-    if (value.authMode !== undefined) value.authMode = normalizeAuthMode(value.authMode, !!value.groupId)
+    if (value.authMode !== undefined && (value.authMode !== 'full' || value.groupId || value.channelBindingId)) {
+      value.authMode = normalizeAuthMode(value.authMode, !!value.groupId)
+    }
     return value
   }
 

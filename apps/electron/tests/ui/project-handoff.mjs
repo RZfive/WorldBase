@@ -334,7 +334,7 @@ export async function verifyProjectHandoff ({ evaluate, waitFor, clickElement, c
   await clickElement(idea)
   await waitFor(`${composer}.value === '列出发布前还要确认的事项。'`)
   assert.equal(await evaluate("!!document.querySelector('.chat-input .project-tag-bar')"), false)
-  assert.ok(await evaluate("document.querySelector('.chat-input .auth-mode-btn').textContent.includes('手动确认')"))
+  assert.ok(await evaluate("document.querySelector('.chat-input .auth-mode-btn').textContent.includes('严格模式')"))
   await clickElement("document.querySelector('.companion-starters button:nth-child(2)')")
   await waitFor(`${composer}.value.includes('先不要重试')`)
   const first = await evaluate(composer + '.value')

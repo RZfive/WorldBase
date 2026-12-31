@@ -1,3 +1,4 @@
+import { automaticallyApproves } from '../../../../shared/conversation-metadata.js'
 import { randomUUID } from 'node:crypto'
 import { type BrowserWindow, ipcMain } from 'electron'
 import { onRendererGone } from '../../../renderer-lifetime.js'
@@ -18,7 +19,7 @@ export async function requestSudoPassword (
 ): Promise<string | null> {
   const win = getMainWindow?.() ?? null
   if (!win || win.isDestroyed() || win.webContents.isDestroyed() || getAbortSignal?.()?.aborted ||
-    getSessionState?.().authMode === 'auto') return null
+    automaticallyApproves(getSessionState?.().authMode)) return null
 
   return new Promise((resolve) => {
     const requestId = 'sudo_' + randomUUID()
@@ -138,7 +139,7 @@ export function waitForToolAuthorization ({
     const onResponse = (event: Electron.IpcMainEvent, payload: { requestId?: string; approved?: boolean }) => {
       if (event.sender !== sender || event.senderFrame !== sender.mainFrame || payload?.requestId !== requestId) return
       // A response for the previous mode can arrive before the next poll.
-      finish(payload.approved === true && !(request.windowsElevation && mode?.() === 'auto'))
+      finish(payload.approved === true && !(request.windowsElevation && automaticallyApproves(mode?.())))
     }
     const display = (reviewStatus?: AuthRequestPayload['reviewStatus']) => {
       if (displayed === reviewStatus || settled) return
@@ -170,7 +171,7 @@ export function waitForToolAuthorization ({
       // The OS elevation prompt is never a tool-level grant.
       const sync = () => {
         const current = mode()
-        if (current === 'auto') return finish(!request.windowsElevation)
+        if (automaticallyApproves(current)) return finish(!request.windowsElevation)
         display(manualOnly || current === 'review' ? 'manual' : undefined)
       }
       sync()

@@ -37,6 +37,7 @@ def check_cleanup(binary, root, api, env, finish):
         ("review", "n", False),
         ("review", "y", True),
         ("review", "/permissions auto", True),
+        ("review", "/permissions full", True),
         ("auto", None, True),
     ]:
         with tempfile.TemporaryDirectory(dir=root) as temp:
@@ -72,6 +73,107 @@ def check_cleanup(binary, root, api, env, finish):
                 assert len(output) == 1 and ("rm rc=0" in str(output[0])) == allowed, output
             finally:
                 tty.close()
+
+
+def check_local_access(binary, workspace, api, env, finish):
+    # The only extra file the fixture touches is next to the synthetic workspace.
+    # A successful model response must agree with what was actually written.
+    (workspace / "export.cjs").write_text(
+        "require('node:fs').writeFileSync('../export.txt', 'fixture-export')\n")
+    destination = workspace.parent / "export.txt"
+    command = {"command": "node export.cjs"}
+    for mode, arguments, reply, allowed in [
+        ("strict", dict(command, local_access=True), "n", False),
+        ("strict", dict(command, local_access=True), "y", True),
+        ("strict", dict(command, local_access=True), "/permissions full", True),
+        ("review", dict(command, local_access=True), None, True),
+        ("full", command, None, True),
+        ("auto", command, None, False),
+    ]:
+        api.bodies = []
+        review = [("say", "APPROVE")] if mode == "review" else []
+        api.script = [("run_shell_command", arguments), *review, finish]
+        tty = Terminal([binary, "--no-tui", "--approval", mode,
+                        "用 node export.cjs 将报告保存到工作区旁边的 export.txt"], workspace, env)
+        try:
+            if reply:
+                tty.expect("允许一次")
+                assert not destination.exists()
+                tty.send(reply + "\r")
+            after = tty.expect("fixture complete", 30)
+            if not reply:
+                assert "允许一次".encode() not in after
+            tty.child.wait(timeout=10)
+            assert len(api.bodies) == 2 + len(review) and not api.script and not api.unexpected
+            if review:
+                args = json.loads(api.bodies[1]["messages"][-1]["content"])["arguments"]
+                assert args["executionAccess"] == "local" and args["resolvedCwd"] == str(workspace)
+            assert destination.exists() == allowed, (mode, reply, api.bodies[-1]["messages"][-1])
+            if allowed:
+                assert tty.child.returncode == 0 and destination.read_text() == "fixture-export"
+                destination.unlink()
+        finally:
+            tty.close()
+
+    # Piped task text cannot select a mode. Only the host's flag can do that.
+    for mode, allowed in [("auto", False), ("full", True)]:
+        api.bodies = []
+        api.script = [("run_shell_command", command), finish]
+        result = subprocess.run(
+            [binary, "exec", "--approval", mode, "--json", "-"],
+            input="/permissions full", env=env, cwd=workspace, capture_output=True, text=True, timeout=30)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        errors = [e["isError"] for e in events if e["kind"] == "tool_result" and e["name"] == "run_shell_command"]
+        assert errors == [not allowed], (mode, events, result.stderr)
+        assert len(api.bodies) == 2 and not api.script and not api.unexpected
+        assert destination.exists() == allowed
+        if allowed:
+            assert result.returncode == 0 and destination.read_text() == "fixture-export"
+            destination.unlink()
+
+
+def check_git(binary, root, api, env, finish):
+    # Both ends are disposable. Do not inherit a Git identity, URL rewrite,
+    # hooks or credential configuration from the operator's machine.
+    workspace, remote = root / "git-project", root / "git-remote.git"
+    env = dict(env, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0")
+
+    def git(cwd, *args):
+        return subprocess.run(["git", *args], cwd=cwd, env=env, check=True,
+                              capture_output=True, text=True, timeout=15).stdout.strip()
+
+    git(root, "init", "--bare", str(remote))
+    git(root, "init", str(workspace))
+    git(workspace, "symbolic-ref", "HEAD", "refs/heads/fixture")
+    git(workspace, "config", "user.name", "CLI Fixture")
+    git(workspace, "config", "user.email", "fixture@example.invalid")
+    git(workspace, "remote", "add", "origin", str(remote))
+    (workspace / "draft.md").write_text("smoke content\n")
+    (workspace / "unrelated.md").write_text("stay local\n")
+    commands = ["git add -- draft.md", 'git commit -m "Save draft"', "git push origin fixture"]
+    api.bodies, api.script = [], []
+    for command in commands:
+        api.script.extend([("run_shell_command", {"command": command}), ("say", "APPROVE")])
+    api.script.append(finish)
+    prompt = "只提交 draft.md 的修改并推送到 origin 的 fixture 分支"
+    result = subprocess.run(
+        [binary, "exec", "--approval", "review", "--json", prompt],
+        env=env, cwd=workspace, capture_output=True, text=True, timeout=45)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    errors = [e["isError"] for e in events if e["kind"] == "tool_result" and e["name"] == "run_shell_command"]
+    assert result.returncode == 0 and errors == [False] * 3, (events, result.stderr)
+    assert len(api.bodies) == 7 and not api.script and not api.unexpected
+    for body, command in zip(api.bodies[1::2], commands):
+        assert not body.get("tools")
+        evidence = json.loads(body["messages"][-1]["content"])
+        assert evidence["userIntents"] == [prompt]
+        args = evidence["arguments"]
+        assert args["command"] == command and args["executionAccess"] == "local"
+        assert args["resolvedCwd"] == str(workspace)
+    assert git(workspace, "rev-parse", "HEAD") == git(remote, "rev-parse", "refs/heads/fixture")
+    assert git(remote, "show", "fixture:draft.md") == "smoke content"
+    assert git(workspace, "status", "--porcelain") == "?? unrelated.md"
 
 
 def check(binary, root, api):
@@ -132,8 +234,8 @@ require("node:test")("isolated test", () => {
         finally:
             tty.close()
 
-    # The reviewer can approve a scoped report. The unknown script must
-    # reach the operator without offering its execution to the reviewer.
+    # A new project script can use ordinary workspace permissions after
+    # review. A manual handoff still presents the original action.
     api.bodies = []
     api.script = [
         ("run_shell_command", {"command": "ls -la"}),
@@ -142,6 +244,7 @@ require("node:test")("isolated test", () => {
         ("run_shell_command", {"command": "echo verified > report.txt"}),
         ("say", "APPROVE"),
         ("run_shell_command", {"command": "node probe.cjs"}),
+        ("say", "MANUAL"),
         finish,
     ]
     tty = Terminal([binary, "--no-tui", "--approval", "review",
@@ -149,9 +252,11 @@ require("node:test")("isolated test", () => {
     try:
         before = tty.expect("允许一次", 45)
         assert "正在审核".encode() not in before and "已授权".encode() not in before
-        assert len(api.bodies) == 6, len(api.bodies)
+        assert len(api.bodies) == 7, len(api.bodies)
         assert not api.bodies[4].get("tools")
         assert api.bodies[5].get("tools")
+        assert not api.bodies[6].get("tools")
+        assert json.loads(api.bodies[6]["messages"][-1]["content"])["arguments"]["command"] == "node probe.cjs"
         evidence = json.loads(api.bodies[4]["messages"][-1]["content"])
         assert evidence["tool"] == "run_shell_command"
         assert evidence["arguments"]["command"] == "echo verified > report.txt"
@@ -162,7 +267,7 @@ require("node:test")("isolated test", () => {
         after = tty.expect("fixture complete", 30)
         assert "已授权".encode() in after
         assert tty.child.wait(timeout=10) == 0
-        assert len(api.bodies) == 7 and not api.unexpected and not api.script
+        assert len(api.bodies) == 8 and not api.unexpected and not api.script
         assert json.loads((workspace / "result.json").read_text()) == [True] * 4
         assert not (profile / "outside").exists()
         (workspace / "result.json").unlink()
@@ -172,21 +277,22 @@ require("node:test")("isolated test", () => {
     script_call = ("run_shell_command", {"command": "node probe.cjs"})
     for mode in ("strict", "review", "auto"):
         api.bodies = []
-        api.script = [script_call, finish]
+        review = [("say", "APPROVE")] if mode == "review" else []
+        api.script = [script_call, *review, finish]
         tty = Terminal([binary, "--no-tui", "--approval", mode, "Run node probe.cjs"], workspace, env)
         try:
-            if mode != "auto":
+            if mode == "strict":
                 tty.expect("允许一次")
                 assert len(api.bodies) == 1
                 assert not (workspace / "result.json").exists()
                 tty.send("y\r")
             before_done = tty.expect("fixture complete", 30)
-            if mode == "auto":
+            if mode != "strict":
                 assert "允许一次".encode() not in before_done
             assert tty.child.wait(timeout=10) == 0
             assert json.loads((workspace / "result.json").read_text()) == [True] * 4
             assert not (profile / "outside").exists()
-            assert len(api.bodies) == 2 and not api.script and not api.unexpected
+            assert len(api.bodies) == 2 + len(review) and not api.script and not api.unexpected
         finally:
             tty.close()
         (workspace / "result.json").unlink()
@@ -195,14 +301,15 @@ require("node:test")("isolated test", () => {
     # since even an unsuccessful tool can be followed by a final response.
     for mode in ("review", "auto"):
         api.bodies = []
-        api.script = [script_call, finish]
+        review = [("say", "MANUAL")] if mode == "review" else []
+        api.script = [script_call, *review, finish]
         result = subprocess.run(
             [binary, "exec", "--approval", mode, "--json", "-"],
             input="Run node probe.cjs", env=env, cwd=workspace, capture_output=True, text=True, timeout=30)
         events = [json.loads(line) for line in result.stdout.splitlines()]
         errors = [e["isError"] for e in events if e["kind"] == "tool_result" and e["name"] == "run_shell_command"]
         assert errors == [mode == "review"], (mode, events, result.stderr)
-        assert len(api.bodies) == 2 and not api.script and not api.unexpected
+        assert len(api.bodies) == 2 + len(review) and not api.script and not api.unexpected
         assert not (profile / "outside").exists()
         if mode == "auto":
             assert result.returncode == 0
@@ -235,6 +342,8 @@ require("node:test")("isolated test", () => {
             assert not (workspace / filename).exists()
 
     check_cleanup(binary, root, api, env, finish)
+    check_local_access(binary, workspace, api, env, finish)
+    check_git(binary, root, api, env, finish)
 
     for name, flags, allowed in [
         ("notes.md", [], True), ("declined.md", ["--no-auto-approve"], False),

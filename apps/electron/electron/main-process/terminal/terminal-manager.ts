@@ -12,7 +12,7 @@ import { buildTerminalSnapshot } from './terminal-ansi.js'
  *
  * 工作区终端 tab 通过 IPC 在这里创建/读写会话；Rust 宿主请求
  * `terminal_automation` 按 `conversationId` 路由到发起会话自己的激活终端，
- * Agent 专用沙箱 PTY 对用户可见。手动创建的终端永远不能成为自动化目标。
+ * Agent 专用 PTY 对用户可见。手动创建的终端永远不能成为自动化目标。
  */
 
 const SCROLLBACK_CHAR_LIMIT = 200_000
@@ -72,6 +72,8 @@ export interface TerminalWriteResult {
 
 interface InternalSession {
   automated: boolean
+  /** Identity and lifetime of the owning full-access run, supplied by the host only. */
+  fullTerminal?: AbortSignal
   unbind?: () => void
   info: TerminalSessionInfo
   pty: pty.IPty | null
@@ -158,12 +160,14 @@ export class TerminalManager {
 
   ensureSessionForConversation (
     conversationId: string,
-    options: Omit<TerminalSessionCreateOptions, 'conversationId'> = {}
+    options: Omit<TerminalSessionCreateOptions, 'conversationId'> = {},
+    fullTerminal?: AbortSignal
   ): { session: TerminalSessionInfo; created: boolean } {
     const owner = normalizeConversationId(conversationId)
     if (!owner) {
       throw new Error('conversationId is required to ensure a conversation terminal session')
     }
+    fullTerminal?.throwIfAborted()
     if (options.cwd !== undefined && !path.isAbsolute(options.cwd)) throw new Error('Agent terminals require absolute paths.')
     let requestedCwd = options.cwd ? realpathSync(options.cwd) : this.temporaryRoots.get(owner)
     if (!requestedCwd) {
@@ -172,20 +176,20 @@ export class TerminalManager {
     }
     if (realpathSync(requestedCwd) !== requestedCwd) throw new Error('Terminal directory changed.')
     for (const candidate of this.sessions.values()) {
-      if (candidate.automated && candidate.info.conversationId === owner &&
+      if (candidate.automated && candidate.fullTerminal === fullTerminal && candidate.info.conversationId === owner &&
         !candidate.info.exited && candidate.info.cwd === requestedCwd) {
         this.conversationActiveSessions.set(owner, candidate.info.id)
         this.syncActiveFlags()
         return { session: { ...candidate.info }, created: false }
       }
     }
-    const session = this.openSession({ ...options, cwd: requestedCwd, conversationId: owner }, true)
+    const session = this.openSession({ ...options, cwd: requestedCwd, conversationId: owner }, true, fullTerminal)
     return { session, created: true }
   }
 
   /** A previously opened terminal may belong to an earlier workspace.
    * Bind cancellation only after matching the host-owned conversation root. */
-  bindAutomation (conversationId: string, cwd?: string, signal?: AbortSignal): void {
+  bindAutomation (conversationId: string, cwd?: string, signal?: AbortSignal, fullTerminal?: AbortSignal): void {
     signal?.throwIfAborted()
     const active = this.getActiveSessionForConversation(conversationId)
     const expected = cwd ? realpathSync(cwd) : this.temporaryRoots.get(conversationId)
@@ -193,6 +197,11 @@ export class TerminalManager {
       throw new Error('Open an agent terminal in the current workspace first.')
     }
     const session = this.sessions.get(active.id)!
+    if (session.fullTerminal !== fullTerminal) throw new Error('Open a new agent terminal for this access mode.')
+    if (fullTerminal) {
+      fullTerminal.throwIfAborted()
+      return // The owning run holds this terminal's only cancellation binding.
+    }
     if (signal) {
       session.unbind?.()
       const stop = () => this.kill(active.id)
@@ -205,7 +214,7 @@ export class TerminalManager {
     return this.openSession(options, false)
   }
 
-  private openSession (options: TerminalSessionCreateOptions, automated: boolean): TerminalSessionInfo {
+  private openSession (options: TerminalSessionCreateOptions, automated: boolean, fullTerminal?: AbortSignal): TerminalSessionInfo {
     if (this.sessions.size >= MAX_SESSIONS) {
       // Drop the oldest exited session first; otherwise refuse.
       const exited = [...this.sessions.values()].filter(session => session.info.exited)
@@ -222,7 +231,8 @@ export class TerminalManager {
     const id = randomUUID()
     const conversationId = normalizeConversationId(options.conversationId)
 
-    const shell = automated
+    const isolated = automated && !fullTerminal
+    const shell = isolated
       ? sandboxCommand(cwd, 'workspace', systemShell(), process.platform === 'win32' ? ['/d'] : ['-i'])
       : { binary: resolveShell(), args: [] }
     const ptyProcess = pty.spawn(shell.binary, shell.args, {
@@ -231,7 +241,7 @@ export class TerminalManager {
       cols,
       rows,
       env: {
-        ...(automated ? minimalEnvironment() : process.env),
+        ...(isolated ? minimalEnvironment() : process.env),
         TERM: 'xterm-256color',
         COLORTERM: 'truecolor',
         // 如实声明画布明暗（15;0=浅字深底，0;15=深字浅底），覆盖从宿主终端
@@ -244,6 +254,7 @@ export class TerminalManager {
 
     const session: InternalSession = {
       automated,
+      fullTerminal,
       info: {
         id,
         cwd,
@@ -259,6 +270,11 @@ export class TerminalManager {
       scrollback: ''
     }
     this.sessions.set(id, session)
+    if (fullTerminal) {
+      const stop = () => this.kill(id)
+      fullTerminal.addEventListener('abort', stop, { once: true })
+      session.unbind = () => fullTerminal.removeEventListener('abort', stop)
+    }
     if (automated && conversationId) {
       this.conversationActiveSessions.set(conversationId, id)
       this.syncActiveFlags()

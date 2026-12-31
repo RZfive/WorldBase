@@ -333,12 +333,18 @@ fn live_mode_switch_needs_an_exact_explicit_command() {
     assert_eq!(permission_command("/permissions auto"), Some("auto"));
     assert_eq!(permission_command("/permissions strict"), Some("strict"));
     assert_eq!(permission_command("/permissions review"), Some("review"));
+    assert_eq!(permission_command("/permissions full"), Some("full"));
     for msg in [
         "auto",
         "y",
         "//permissions auto",
         "/permissions auto now",
         "任务\n/permissions auto",
+        "full",
+        "任务\n/permissions full",
+        "/permissions full\n执行命令",
+        "/permissions full now",
+        "//permissions full",
     ] {
         assert_eq!(permission_command(msg), None);
     }
@@ -361,7 +367,7 @@ async fn switch_approval(
     ensure!(reply["updated"] == true, "本轮授权方式未更新");
     view.options.approval = Some(mode.into());
     tui::header_mode(view.options.mode_label());
-    view.note(&format!("授权方式  {mode}"));
+    view.note(&format!("授权方式  {}", view.options.mode_label()));
     Ok(())
 }
 
@@ -617,7 +623,10 @@ async fn listen(
             } => {
                 // A mode switch can race an already buffered prompt. The
                 // core resolves managed requests and rechecks current policy.
-                if managed && view.options.auth_mode() == "auto" {
+                if managed
+                    && matches!(view.options.auth_mode(), "auto" | "full")
+                    && !windows_elevation
+                {
                     continue;
                 }
                 if review_status.as_deref() == Some("reviewing") {
@@ -664,19 +673,22 @@ async fn listen(
                             "Enter 或 Esc 拒绝".into()
                         };
                         if managed && !windows_elevation {
-                            detail.push_str(" · /permissions auto 开启自动执行");
+                            detail.push_str(
+                                " · /permissions full 开启完全访问，可修改项目外文件并联网",
+                            );
                         }
                         Editor::default().read("允许一次 [y/N] › ", &detail, &[])
                     })?
                 } else {
                     Input::Cancel
                 };
-                if managed
-                    && !windows_elevation
-                    && matches!(&answer, Input::Submit(s) if permission_command(s) == Some("auto"))
-                {
-                    switch_approval(hub, ctx, id, view, "auto").await?;
-                    continue;
+                if managed && !windows_elevation {
+                    if let Input::Submit(s) = &answer {
+                        if let Some(mode @ ("auto" | "full")) = permission_command(s) {
+                            switch_approval(hub, ctx, id, view, mode).await?;
+                            continue;
+                        }
+                    }
                 }
                 let allowed = matches!(answer, Input::Submit(s) if matches!(s.trim().to_ascii_lowercase().as_str(),"y"|"yes"|"是"));
                 rpc(

@@ -8,10 +8,13 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 use worldbase_protocol::event::EventKind;
-use worldbase_protocol::types::{CapabilityAvailability, CapabilityRisk, PermissionRequest};
+use worldbase_protocol::types::{
+    AuthMode, CapabilityAvailability, CapabilityRisk, PermissionRequest,
+};
 use worldbase_tools::compat_tools::dependencies;
 
 mod boundary;
+mod local;
 mod mcp_skill;
 mod scheduled;
 pub(crate) use scheduled::ScheduledApproval;
@@ -227,6 +230,34 @@ pub(crate) struct ExecutionScope {
     pub dependencies: Option<dependencies::Grant>,
     pub blocked_in_auto: bool,
     pub blocked_download_pipe: bool,
+    pub invalid_dependency_request: bool,
+    /// Resolved by the real shell adapter, never accepted from tool arguments.
+    pub local_cwd: Option<PathBuf>,
+    pub native: Option<AuthMode>,
+}
+
+pub(crate) fn local_mode(hub: &Hub, stream_id: &str) -> Option<AuthMode> {
+    let child = crate::subagents::ChildControl::lookup(hub, stream_id);
+    let runs = hub.runs.lock().ok()?;
+    let run = runs.get(stream_id)?;
+    if run.steering.has_pending() || run.abort.is_cancelled() {
+        return None;
+    }
+    if let Some(child) = child {
+        // A nested run cannot request host access. It can inherit an active
+        // Full turn only while still attached to that very same workspace.
+        let parent = runs.get(&child.approval_root)?;
+        return (!child.abort.is_cancelled()
+            && !parent.steering.has_pending()
+            && !parent.abort.is_cancelled()
+            && run.context.workspace_root == parent.context.workspace_root
+            && run.context.additional_workspace_roots
+                == parent.context.additional_workspace_roots
+            && run.context.target_project_id == parent.context.target_project_id
+            && parent.approval.as_ref()?.local_mode() == Some(AuthMode::Full))
+        .then_some(AuthMode::Full);
+    }
+    run.approval.as_ref()?.local_mode()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -241,7 +272,7 @@ pub(crate) async fn check_for_execution(
     auto_approve: bool,
     abort: Option<&CancellationToken>,
     risk: Option<CapabilityRisk>,
-    scope: Option<&mut ExecutionScope>,
+    mut scope: Option<&mut ExecutionScope>,
 ) -> bool {
     let started = std::time::Instant::now();
     let child = crate::subagents::ChildControl::lookup(hub, stream_id);
@@ -278,6 +309,28 @@ pub(crate) async fn check_for_execution(
     // task-level policy or making this an interactive, privileged session.
     let auto_approve = auto_approve && !session_can_answer;
     let configured = configured_rule_decision(hub, tool_name, args);
+    let mode = if live_chat && !scheduled && scope.is_some() {
+        local_mode(hub, stream_id)
+    } else {
+        None
+    };
+    // Only a live local session can request native execution. Legacy Auto
+    // still goes through every existing classifier and executor.
+    if mode == Some(AuthMode::Full)
+        && policy != "deny"
+        && configured.as_deref() != Some("deny")
+        && !windows_elevation::requires_confirmation(tool_name, args, cfg!(windows))
+    {
+        if let Some(grant) = scope.as_deref_mut() {
+            if tool_name == "run_shell_command" && grant.local_cwd.is_some() {
+                grant.native = mode;
+                return true;
+            }
+        }
+        if tool_name != "run_shell_command" {
+            return true;
+        }
+    }
     let command_safety = is_command_tool(canonical_tool_name(tool_name))
         .then(|| classify_command_args(args, workspace_root));
     // Keep the default denial for unbound, unattended and direct tool
@@ -328,7 +381,10 @@ pub(crate) async fn check_for_execution(
             let cwd = boundary::shell_cwd(hub, stream_id, args, root)?;
             dependencies::Grant::resolve(args, root, &cwd)
         };
-        let Some(grant) = resolve() else { return false };
+        let Some(grant) = resolve() else {
+            scope.invalid_dependency_request = true;
+            return false;
+        };
         let allowed = ask_host(
             hub,
             stream_id,
@@ -413,6 +469,23 @@ pub(crate) async fn check_for_execution(
                             .is_some_and(|ids| ids.iter().any(|v| v == id))
                 })
             });
+    if tool_name == "run_shell_command"
+        && child.is_none()
+        && risk.is_none()
+        && removal.is_none()
+        && matches!(mode, Some(AuthMode::Strict | AuthMode::Review))
+    {
+        if let Some(grant) = scope.as_deref_mut().filter(|s| s.local_cwd.is_some()) {
+            let forced = unbound_project
+                || configured.as_deref() == Some("ask")
+                || grant.require_confirmation;
+            if let Some(result) =
+                local::authorize(hub, stream_id, args, workspace_root, abort, grant, forced).await
+            {
+                return result;
+            }
+        }
+    }
     if unbound_project {
         return can_answer
             && ask_host(
@@ -442,6 +515,9 @@ pub(crate) async fn check_for_execution(
     // a stored allow, or the unattended job shortcut.
     if configured.as_deref() == Some("ask")
         || gate == RiskGate::Ask
+        || (mode == Some(AuthMode::Strict)
+            && configured.is_none()
+            && (crate::agent::is_coding_mutation_tool(tool_name) || tool_name == "doc_write"))
         || scope.as_ref().is_some_and(|s| s.require_confirmation)
     {
         return can_answer
@@ -499,6 +575,20 @@ pub(crate) async fn check_for_execution(
     if boundary::human_required(tool_name, args, workspace_root, live_chat)
         && !review.as_ref().is_some_and(|case| case.inspection)
     {
+        if mode == Some(AuthMode::Review) && ordinary && is_path_tool(tool_name) {
+            if let Some(evidence) = local::file_proposal(tool_name, args) {
+                return ask_host(
+                    hub,
+                    stream_id,
+                    tool_name,
+                    args,
+                    abort,
+                    AskPolicy::LocalFile(evidence),
+                    scope,
+                )
+                .await;
+            }
+        }
         return can_answer
             && ask_host(
                 hub,
@@ -1731,7 +1821,16 @@ enum AskPolicy {
     UnboundProject,
     WindowsElevation(String),
     McpSkill(String),
-    McpLoad { summary: String, review: Value },
+    McpLoad {
+        summary: String,
+        review: Value,
+    },
+    LocalCommand {
+        summary: String,
+        review: Option<Value>,
+        native: bool,
+    },
+    LocalFile(Value),
     Standard,
     Reviewable(ReviewCase),
 }
@@ -1741,6 +1840,8 @@ impl AskPolicy {
         match self {
             Self::Reviewable(case) => Some(case.args),
             Self::McpLoad { review: args, .. } => Some(args),
+            Self::LocalCommand { review, .. } => review,
+            Self::LocalFile(evidence) => Some(evidence),
             _ => None,
         }
     }
@@ -1763,6 +1864,7 @@ async fn ask_host(
             | AskPolicy::UnboundProject
             | AskPolicy::WindowsElevation(_)
             | AskPolicy::McpSkill(_)
+            | AskPolicy::LocalCommand { review: None, .. }
     );
     // A chat mode cannot supply OS elevation, attach another project or
     // turn model-provided fields into a host inspection proof.
@@ -1795,7 +1897,37 @@ async fn ask_host(
         _ => None,
     };
     let scheduled = scope.as_ref().and_then(|scope| scope.scheduled.clone());
+    let file = match &policy {
+        AskPolicy::LocalFile(evidence) => Some(evidence.clone()),
+        _ => None,
+    };
+    let command_access = match &policy {
+        AskPolicy::LocalCommand { native, .. } => Some(*native),
+        _ => None,
+    };
     let mut still_allowed = |source: &str| {
+        if let Some(evidence) = &file {
+            if local::file_proposal(tool_name, args).as_ref() != Some(evidence)
+                || (source == "model" && local_mode(hub, stream_id) != Some(AuthMode::Review))
+            {
+                return false;
+            }
+        }
+        if let Some(native) = command_access {
+            let mode = local_mode(hub, stream_id);
+            if mode.is_none()
+                || (source == "model" && mode != Some(AuthMode::Review))
+                || (source == "auto" && mode != Some(AuthMode::Full))
+            {
+                return false;
+            }
+            if native || mode == Some(AuthMode::Full) {
+                let Some(scope) = scope.as_deref_mut() else {
+                    return false;
+                };
+                scope.native = mode;
+            }
+        }
         if source == "auto" && outside_session {
             return false;
         }
@@ -1869,9 +2001,13 @@ async fn ask_host(
     let request_id = uuid::Uuid::new_v4().to_string();
     let windows_elevation = matches!(policy, AskPolicy::WindowsElevation(_));
     let args_summary = match (&policy, tool_name) {
-        (AskPolicy::WindowsElevation(summary) | AskPolicy::Dependencies(summary) | AskPolicy::McpLoad { summary, .. }, _) => {
-            summary.clone()
-        }
+        (
+            AskPolicy::WindowsElevation(summary)
+            | AskPolicy::Dependencies(summary)
+            | AskPolicy::McpLoad { summary, .. }
+            | AskPolicy::LocalCommand { summary, .. },
+            _,
+        ) => summary.clone(),
         (_, "computer_action") => computer_action_summary(args).to_string(),
         (_, "computer_observe") => "Share a desktop screenshot with the current model.".to_string(),
         (_, "manage_providers") => provider_config_summary(args).to_string(),

@@ -18,19 +18,22 @@ pub fn requested(args: &Value) -> bool {
 
 impl Grant {
     pub fn resolve(args: &Value, root: &Path, cwd: &Path) -> Option<Self> {
-        if args.as_object()?.keys().any(|k| {
-            !matches!(
-                k.as_str(),
-                "command"
-                    | "cwd"
-                    | "project_id"
-                    | "project"
-                    | "timeout"
-                    | "timeout_seconds"
-                    | "dependency_registry"
-                    | "dependency_paths"
-            )
-        }) {
+        if !matches!(args.get("local_access"), None | Some(Value::Bool(false)))
+            || args.as_object()?.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "command"
+                        | "cwd"
+                        | "project_id"
+                        | "project"
+                        | "timeout"
+                        | "timeout_seconds"
+                        | "local_access"
+                        | "dependency_registry"
+                        | "dependency_paths"
+                )
+            })
+        {
             return None;
         }
         let root = worldbase_exec::sandbox::validate_root(root).ok()?;
@@ -186,10 +189,40 @@ pub(crate) fn annotate(record: &mut Value) {
         || record["cancelled"] == true
         || record["exitCode"].as_i64().is_none_or(|v| v <= 0)
         || record.get("dependencyRegistry").is_some()
+        || record["nativeExecution"] == true
     {
         return;
     }
-    let registry = ["stderr", "stderrTail", "stdout", "stdoutTail"]
+    let fields = ["stderr", "stderrTail", "stdout", "stdoutTail"];
+    let mut access_error = false;
+    for field in fields {
+        let Some(output) = record[field].as_str() else {
+            continue;
+        };
+        for line in output.lines() {
+            let lower = line.to_ascii_lowercase();
+            if ![
+                "operation not permitted",
+                "eperm",
+                "permission denied",
+                "eacces",
+                "access is denied",
+                "read-only file system",
+                "erofs",
+            ]
+            .iter()
+            .any(|message| lower.contains(message))
+            {
+                continue;
+            }
+            access_error = true;
+            if lower.contains(".git/") || lower.contains(".git\\") {
+                record["guidance"] = json!("Access to Git metadata failed. Dependency directory grants cannot enable Git writes. Check which steps completed. Only if the user requested this Git operation and it has not been refused, request local_access for the missing step. Never change terminals, remove locks or replay completed work to bypass an access restriction.");
+                return;
+            }
+        }
+    }
+    let registry = fields
         .iter()
         .find_map(|field| record[*field].as_str().and_then(failure_registry));
     if let Some(registry) = registry {
@@ -198,17 +231,8 @@ pub(crate) fn annotate(record: &mut Value) {
             "An offline dependency fetch failed. For a necessary public package, request dependency_registry=\"{}\" on the separate missing step in the same cwd. Inspect prior effects first. Do not repeat completed steps, probe mirrors or suppress tests. Respect offline constraints and refusals.",
             registry.id()
         ));
-    } else if ["stderr", "stderrTail", "stdout", "stdoutTail"]
-        .iter()
-        .any(|field| {
-            record[*field].as_str().is_some_and(|s| {
-                s.contains("operation not permitted")
-                    || s.contains("Operation not permitted")
-                    || s.contains("EPERM")
-            })
-        })
-    {
-        record["guidance"] = json!("Inspect the denied resource. If it is a required local dependency, run only the affected check with dependency_paths for the exact SDK or package directory. For a test database, first verify it is a disposable test instance. Never request a parent directory, credentials, or a production service. Do not retry after refusal.");
+    } else if access_error {
+        record["guidance"] = json!("Check the denied resource and previous effects. Use the command's private temporary directory for scratch files. A dependency directory grant only permits reading a specific SDK or package directory. Do not retry refused operations or switch terminals to bypass access controls.");
     }
 }
 
@@ -238,6 +262,7 @@ mod tests {
         for invalid in [
             json!({"command":"cargo fetch","dependency_registry":"https://index.crates.io"}),
             json!({"command":"cargo fetch","dependency_registry":"cargo","dependency_paths":[sub]}),
+            json!({"command":"cargo fetch","dependency_registry":"cargo","local_access":true}),
             json!({"command":"cargo fetch","dependency_registry":"cargo","env":{"HOME":sub}}),
             json!({"command":"cargo fetch","dependency_paths":[]}),
             json!({"command":"cargo fetch","dependency_paths":[root]}),
@@ -246,6 +271,38 @@ mod tests {
             assert!(Grant::resolve(&invalid, &root, &sub).is_none());
         }
         Ok(())
+    }
+
+    #[test]
+    fn access_errors_are_not_missing_dependencies() {
+        for error in [
+            "fatal: Unable to create '/repo/.git/index.lock': Operation not permitted",
+            "fatal: could not write .git/objects: Read-only file system",
+            r"fatal: cannot lock ref C:\repo\.git\refs\heads\main: Permission denied",
+        ] {
+            let mut result = json!({"status":"failed","exitCode":128,"stderr":error});
+            annotate(&mut result);
+            let hint = result["guidance"].as_str().unwrap();
+            assert!(hint.contains("Git metadata") && hint.contains("local_access"));
+            assert!(!hint.contains("dependency_paths"));
+            assert_eq!(result["stderr"], error);
+            assert_eq!(result["exitCode"], 128);
+        }
+        let mut result = json!({"status":"failed","exitCode":1,"stderr":"EPERM: /tmp/result"});
+        annotate(&mut result);
+        assert!(!result["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("dependency_paths"));
+        for mut result in [
+            json!({"status":"failed","exitCode":1,"stderr":"fatal: .git/index.lock: File exists"}),
+            json!({"status":"failed","exitCode":1,"nativeExecution":true,"stderr":"EPERM: .git/index"}),
+            json!({"status":"failed","exitCode":1,"nativeExecution":true,"stderr":"module lookup disabled by GOPROXY=off"}),
+        ] {
+            let before = result.clone();
+            annotate(&mut result);
+            assert_eq!(result, before);
+        }
     }
 
     #[test]

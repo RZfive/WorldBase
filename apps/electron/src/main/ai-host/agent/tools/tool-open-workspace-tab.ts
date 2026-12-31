@@ -39,7 +39,7 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
   return {
     definition: {
       name: 'open_workspace_tab',
-      description: 'Open a workspace tab in this conversation. Use kind "browser" with a public URL for background browsing. Reuse the returned tab_id with read_current_page and interact_current_page. Check ready before interacting. Use manage_workspace_tabs(action="activate", reveal=true) only when the user explicitly asks to see or take over the page. Use kind "folder" with root_path to bind a code directory, kind "document" with file_path for PDF/Excel/Word or with title and markdown to open an in-memory Markdown document for long PRDs and plans (never written to disk), kind "terminal" for a dedicated sandbox terminal you can operate with read_active_terminal / write_active_terminal, or kind "project" with project_id for a developed app you can operate with the page tools.',
+      description: 'Open a workspace tab in this conversation. Use kind "browser" with a public URL for background browsing. Reuse the returned tab_id with read_current_page and interact_current_page. Check ready before interacting. Use manage_workspace_tabs(action="activate", reveal=true) only when the user explicitly asks to see or take over the page. Use kind "folder" with root_path to bind a code directory, kind "document" with file_path for PDF/Excel/Word or with title and markdown to open an in-memory Markdown document for long PRDs and plans (never written to disk), kind "terminal" for a dedicated conversation terminal you can operate with read_active_terminal / write_active_terminal, or kind "project" with project_id for a developed app you can operate with the page tools.',
       parameters: {
         type: 'object',
         properties: {
@@ -152,7 +152,7 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
 
       let terminalSession: { id: string; cwd: string } | null = null
       if (kind === 'terminal') {
-        if (!services.conversationId || !services.ensureTerminalSession) throw new Error('No sandbox terminal is available for this conversation.')
+        if (!services.conversationId || !services.ensureTerminalSession) throw new Error('No dedicated terminal is available for this conversation.')
         payload.automated = true
         terminalSession = services.ensureTerminalSession(
           services.conversationId,

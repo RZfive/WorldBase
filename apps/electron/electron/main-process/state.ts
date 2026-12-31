@@ -73,6 +73,7 @@ export interface ActiveChatSession {
   authMode: { current: AIExecutionAuthMode }
   pendingRoomGrants?: Set<() => void>
   isGroup: boolean
+  localChat?: boolean
 }
 
 export const projectWindows = new Map<string, BrowserWindow>()

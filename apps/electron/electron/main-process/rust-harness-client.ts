@@ -9,7 +9,7 @@ import readline from 'node:readline'
 import { resolveResourcesPath } from '../../src/main/app-update/hot-payload-store.js'
 import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import { resolveModelPricing, type ModelPricing } from '../../src/main/ai-harness/cost-tracker.js'
-import { normalizeAuthMode, type AIExecutionAuthMode } from '../../src/shared/conversation-metadata.js'
+import { automaticallyApproves, normalizeAuthMode, type AIExecutionAuthMode } from '../../src/shared/conversation-metadata.js'
 import { isBotWorkspaceId } from '../../src/shared/bot-workspace.js'
 import { isSubagentProgress, subagentActive, subagentRoot, type SubagentAction, type SubagentOptions } from '../../src/shared/subagents.js'
 import { enabledGenerationProviders, languageModels, supportsGeneration } from '../../src/shared/generation-models.js'
@@ -112,6 +112,8 @@ export interface RustEventFrame {
 export interface RustHostRequest {
   requestId: string
   requestKind: string
+  /** Issued by the local chat controller. Never read this from the request payload. */
+  fullTerminal?: AbortSignal
   workspaceRoot?: string
   payload: Record<string, unknown>
   streamId: string
@@ -284,6 +286,7 @@ export interface RustChatOptions {
   agentId?: string
   hostConversationId?: string
   abortSignal?: AbortSignal
+  localChat?: boolean
   authMode?: AIExecutionAuthMode
   approvalIntent?: string
   history?: RustSyncMessage[]
@@ -465,6 +468,7 @@ export class RustHarnessClient {
   private readonly startingSessions = new Set<string>()
   private readonly stopRequested = new Set<string>()
   private readonly handlers = new Map<string, (frame: RustEventFrame) => void>()
+  private readonly localChats = new Set<string>()
   private readonly sessionAuthModes = new Map<string, AIExecutionAuthMode>()
   private readonly managedPermissions = new Map<string, ManagedPermission>()
   private scheduledPermissionLifetime = new AbortController()
@@ -474,6 +478,8 @@ export class RustHarnessClient {
     conversationId: string
     workspaceRoot?: string
     terminal: AbortController
+    /** True only after this server has accepted full access for this exact run. */
+    fullActive?: boolean
     signal?: AbortSignal
     sideChat?: boolean
     localTeam?: RustChatOptions['localTeam']
@@ -500,6 +506,7 @@ export class RustHarnessClient {
   private readonly nativeGroupMemberStreams = new Map<string, Set<string>>()
   private modelPricing: Record<string, ModelPricing> = {}
   private availableTools: RustToolDescriptor[] = []
+  private localExecutionV2 = false
   private providerSyncFingerprint: string | null = null
   private mcpSyncFingerprint: string | null = null
   private settingsSync: Promise<void> | null = null
@@ -704,6 +711,7 @@ export class RustHarnessClient {
     }
     this.streamToSession.set(streamId, sessionId)
     this.sessionToStream.set(sessionId, streamId)
+    if (method === 'chat.send' && !Array.isArray(params) && params.authMode === 'full') this.acceptFullAccess(sessionId)
     // Close the window before dispatch. Replay through normal routing for tools,
     // permissions and terminal cleanup; never requeue frames after an early done.
     for (const frame of this.backlog.finish(start, streamId)) {
@@ -1098,11 +1106,15 @@ export class RustHarnessClient {
     if (!sessionId.trim() || this.hasSession(sessionId)) throw new Error('Invalid or duplicate chat session ID')
     this.startingSessions.add(sessionId)
     this.stopRequested.delete(sessionId)
+    if (options?.localChat && !options.sideChat && options.hostConversationId === conversationId && options.approvalIntent !== undefined) {
+      this.localChats.add(sessionId)
+    }
     try {
       await this.start()
     } catch (error) {
       this.startingSessions.delete(sessionId)
       this.stopRequested.delete(sessionId)
+      this.localChats.delete(sessionId)
       this.sessionAuthModes.delete(sessionId)
       throw error
     }
@@ -1110,7 +1122,7 @@ export class RustHarnessClient {
     // progress. Preserve that update instead of overwriting it with the mode
     // captured when the renderer initially invoked chatStream.
     if (!this.sessionAuthModes.has(sessionId)) {
-      this.sessionAuthModes.set(sessionId, normalizeAuthMode(options?.authMode))
+      this.sessionAuthModes.set(sessionId, this.sessionMode(sessionId, options?.authMode))
     }
     const handler = (frame: RustEventFrame) => onEvent ? onEvent(frame) : this.options.onEvent(sessionId, frame)
     this.handlers.set(sessionId, handler)
@@ -1161,11 +1173,13 @@ export class RustHarnessClient {
       const reasoningEffort = enableThinking === false ? undefined : options?.reasoningEffort
       const authMode = this.sessionAuthModes.get(sessionId) ?? 'strict'
       const localTeam = this.sessionHostContexts.get(sessionId)?.localTeam
-      localTeam?.setAuthMode?.(authMode)
+      if (authMode === 'full' && !this.localExecutionV2) throw new Error('Full access requires an updated desktop service.')
+      localTeam?.setAuthMode?.(authMode === 'full' ? 'strict' : authMode)
       const streamId = await this.openStream(sessionId, 'chat.send', {
         conversationId,
         text,
         subagents: options?.subagents,
+        ...(this.localChats.has(sessionId) && this.localExecutionV2 ? { localChat: true } : {}),
         ...(localTeam ? {
           subagentExecutors: localTeam.executors,
           subagentRequestedExecutors: localTeam.requested,
@@ -1292,23 +1306,56 @@ export class RustHarnessClient {
     return true
   }
 
+  private sessionMode (sessionId: string, mode?: AIExecutionAuthMode): AIExecutionAuthMode {
+    if (mode === 'full' && this.localChats.has(sessionId)) return 'full'
+    return normalizeAuthMode(mode, this.nativeGroups.has(sessionId))
+  }
+
+  private acceptFullAccess (sessionId: string): void {
+    const context = this.sessionHostContexts.get(sessionId)
+    if (!this.localExecutionV2 || !this.localChats.has(sessionId) || !context || context.signal?.aborted ||
+        this.sessionAuthModes.get(sessionId) !== 'full' || this.stopRequested.has(sessionId)) return
+    context.fullActive = true
+    context.localTeam?.setAuthMode?.('full')
+  }
+
+  fullTerminalAccess (sessionId: string, conversationId: string): AbortSignal | undefined {
+    const context = this.sessionHostContexts.get(sessionId)
+    if (!context?.fullActive || context.conversationId !== conversationId || context.signal?.aborted ||
+        this.stopRequested.has(sessionId)) return
+    return context.terminal.signal
+  }
+
   async setSessionAuthMode (sessionId: string, authMode: AIExecutionAuthMode): Promise<void> {
-    const next = normalizeAuthMode(authMode, this.nativeGroups.has(sessionId))
+    const next = this.sessionMode(sessionId, authMode)
+    const previous = this.sessionAuthModes.get(sessionId)
     this.sessionAuthModes.set(sessionId, next)
     const context = this.sessionHostContexts.get(sessionId)
-    context?.localTeam?.setAuthMode?.(next)
+    if (context && previous !== next && (previous === 'full' || next === 'full')) {
+      context.fullActive = false
+      context.terminal.abort()
+      context.terminal = new AbortController()
+    }
+    if (next !== 'full') context?.localTeam?.setAuthMode?.(next)
     const streamId = this.sessionToStream.get(sessionId)
-    if (!streamId || !context?.authSync) return
+    if (!streamId) return
+    if (next === 'full' && (!context?.authSync || !this.localExecutionV2)) {
+      await this.stopSession(sessionId).catch(() => {})
+      throw new Error('Full access requires an updated desktop service.')
+    }
+    if (!context?.authSync) return
     // Serialize changes per run, skipping superseded modes before dispatch.
     // A late write must never target a new run or restart a stopped process.
     context.authSync = context.authSync.catch(() => {}).then(async () => {
       if (!context.authSync || this.sessionHostContexts.get(sessionId) !== context || context.signal?.aborted ||
           this.stopRequested.has(sessionId) || this.sessionAuthModes.get(sessionId) !== next) return
       try {
-        await this.callRunning('chat.setAuthMode', { streamId, authMode: next })
+        const result = await this.callRunning<{ updated: boolean }>('chat.setAuthMode', { streamId, authMode: next })
+        if (result?.updated !== true) throw new Error('The desktop service did not apply the permission change.')
+        if (next === 'full' && this.sessionHostContexts.get(sessionId) === context) this.acceptFullAccess(sessionId)
       } catch (error) {
         // Legacy harnesses still ask the host to decide every permission.
-        if ((error as RustHarnessRpcError)?.code === -32601) {
+        if ((error as RustHarnessRpcError)?.code === -32601 && !this.localExecutionV2 && previous !== 'full' && next !== 'full') {
           context.authSync = undefined
           return
         }
@@ -1354,7 +1401,9 @@ export class RustHarnessClient {
   }
 
   isSessionAutoApproved (sessionId: string): boolean {
-    return this.sessionAuthModes.get(sessionId) === 'auto'
+    const mode = this.sessionAuthModes.get(sessionId)
+    if (mode === 'full') return !!this.sessionHostContexts.get(sessionId)?.fullActive && !this.stopRequested.has(sessionId)
+    return automaticallyApproves(mode)
   }
 
   hasSession (sessionId: string): boolean {
@@ -1656,6 +1705,8 @@ export class RustHarnessClient {
       this.pending.delete(id)
     }
     this.handlers.clear()
+    this.localExecutionV2 = false
+    this.localChats.clear()
     this.sessionAuthModes.clear()
     this.sessionToConversation.clear()
     for (const context of this.sessionHostContexts.values()) context.terminal.abort()
@@ -1727,16 +1778,18 @@ export class RustHarnessClient {
 
     try {
       const initialize = await this.request<{
+        localExecutionV2?: boolean
         availableTools?: RustToolDescriptor[]
         available_tools?: RustToolDescriptor[]
       }>('initialize', {
         protocolVersion: '1.0',
         capabilities: {
           platform: 'electron',
-          features: ['subprocess', 'port_binding', 'webhook_receiver', 'webview_automation', 'interactive', 'computer_screen_capture', 'computer_input_injection'],
+          features: ['subprocess', 'port_binding', 'webhook_receiver', 'webview_automation', 'interactive', 'local_execution_v2', 'computer_screen_capture', 'computer_input_injection'],
           excludes: []
         }
       })
+      this.localExecutionV2 = initialize.localExecutionV2 === true
       this.availableTools = (initialize.availableTools || initialize.available_tools || [])
         .filter((tool): tool is RustToolDescriptor => Boolean(tool && typeof tool.name === 'string'))
       await this.syncSettings()
@@ -2317,7 +2370,7 @@ export class RustHarnessClient {
       // Managed decisions (including live mode changes) belong to Rust.
       // Older harnesses and native group members delegate to this client.
       // A manual presentation hint must not revoke the user's auto choice.
-      allow = !signal?.aborted && !this.stopRequested.has(sessionId) && (!pending && this.sessionAuthModes.get(sessionId) === 'auto'
+      allow = !signal?.aborted && !this.stopRequested.has(sessionId) && (!pending && this.isSessionAutoApproved(sessionId)
         ? !windowsElevation
         : Boolean(await (context ? context.runInContext(ask) : ask())))
     } catch (error) {
@@ -2375,6 +2428,7 @@ export class RustHarnessClient {
         if (!context || subagentRoot(frame.streamId) || memberStreamId || context.sideChat || this.stopRequested.has(sessionId)) {
           throw new Error('Terminal automation requires the active main conversation.')
         }
+        request.fullTerminal = this.fullTerminalAccess(sessionId, context.conversationId)
         request.signal = signal ? AbortSignal.any([signal, context.terminal.signal]) : context.terminal.signal
       }
       const execute = () => {
@@ -2530,6 +2584,8 @@ export class RustHarnessClient {
       this.completeSession(sessionId)
     }
     this.handlers.clear()
+    this.localExecutionV2 = false
+    this.localChats.clear()
     this.sessionAuthModes.clear()
     this.streamToSession.clear()
     this.sessionToStream.clear()
@@ -2562,6 +2618,8 @@ export class RustHarnessClient {
     this.handlers.delete(sessionId)
     this.sessionCustomTools.delete(sessionId)
     this.sessionToConversation.delete(sessionId)
+    if (this.sessionAuthModes.get(sessionId) === 'full') this.sessionHostContexts.get(sessionId)?.terminal.abort()
+    this.localChats.delete(sessionId)
     this.sessionHostContexts.delete(sessionId)
     this.releaseNativeGroupTools(sessionId)
     this.nativeGroups.delete(sessionId)

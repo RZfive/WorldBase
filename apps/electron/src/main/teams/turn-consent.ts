@@ -1,4 +1,4 @@
-import { normalizeAuthMode, type AIExecutionAuthMode } from '../../shared/conversation-metadata.js'
+import { automaticallyApproves, normalizeAuthMode, type AIExecutionAuthMode } from '../../shared/conversation-metadata.js'
 import type { TeamSession } from './journal.js'
 import type { TeamApproval } from './local.js'
 
@@ -20,13 +20,13 @@ export class TurnConsent {
   constructor (session: TeamSession, authorize: Authorize, mode?: AIExecutionAuthMode) {
     this.session = session
     this.authorize = authorize
-    this.mode = normalizeAuthMode(mode)
+    this.mode = automaticallyApproves(mode) ? 'auto' : normalizeAuthMode(mode)
   }
 
   get denied () { return this.state === 'denied' }
 
   setMode (mode: AIExecutionAuthMode) {
-    this.mode = normalizeAuthMode(mode)
+    this.mode = automaticallyApproves(mode) ? 'auto' : normalizeAuthMode(mode)
     if (this.mode === 'auto' && !this.session.closed && this.closeCard?.()) this.finish('autoGranted')
   }
 

@@ -1793,7 +1793,7 @@ async function applySuggestionScene (suggestion: WorkSuggestion): Promise<void> 
   const scene = suggestion.scene
   if (!scene) return
   if (scene.computerUse && !computerUseEnabled.value) await toggleComputerUse()
-  if (scene.authMode && currentAuthMode.value !== scene.authMode) await handleAuthModeChange(scene.authMode)
+  if ((scene.authMode === 'strict' || scene.authMode === 'auto') && currentAuthMode.value !== scene.authMode) await handleAuthModeChange(scene.authMode)
   if (scene.skillIds?.length) {
     const available = new Set(availableSkills.value.map(skill => skill.id))
     for (const skillId of scene.skillIds) {
@@ -3348,6 +3348,7 @@ watch(
             @update:reasoning-strength="handleReasoningStrengthChange"
             @update:temperature="handleTemperatureChange"
             :auth-mode="currentAuthMode"
+            :allow-full-access="!selectedChannelBindingId && !isGroupConversation"
             v-model:team-turn="nextTeamTurn"
             :team-enabled="!selectedChannelBindingId && !isGroupConversation && workspaceAvailable"
             :computer-use-enabled="computerUseEnabled"

@@ -1,5 +1,5 @@
 import type { ComputedRef, Ref } from 'vue'
-import { normalizeAuthMode, type ConversationMetadataPatch } from '../../../../shared/conversation-metadata.js'
+import { normalizeChatAuthMode, type ConversationMetadataPatch } from '../../../../shared/conversation-metadata.js'
 import type { ComposerTranslation } from 'vue-i18n'
 import { getConversationTitleText } from './message-runtime'
 import { chatSnapshot } from './chat-snapshot'
@@ -71,7 +71,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
 
   function currentMetadata (): ConversationMetadataPatch {
     return {
-      authMode: normalizeAuthMode(currentAuthMode.value, !!selectedGroupId.value),
+      authMode: normalizeChatAuthMode(currentAuthMode.value, !!selectedGroupId.value, !selectedChannelBindingId.value),
       providerId: shouldUseConversationProviderOverride.value ? (activeProviderId.value || null) : null,
       selectedModel: shouldUseConversationProviderOverride.value ? (selectedModel.value || null) : null,
       reasoningStrength: reasoningStrength.value,

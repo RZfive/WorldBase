@@ -235,6 +235,23 @@ test('manual shells remain private even when their UI conversation is active', a
   })
 })
 
+test('a full access terminal is bound to exactly one host run and closes on downgrade', async () => {
+  await withIsolatedShell(async ({ manager, dirA }) => {
+    const controller = new AbortController()
+    const { signal } = controller
+    const terminal = manager.ensureSessionForConversation('chat', { cwd: dirA }, signal)
+    assert.equal(manager.ensureSessionForConversation('chat', { cwd: dirA }, signal).created, false)
+    assert.throws(() => manager.bindAutomation('chat', dirA), /access mode/)
+    assert.throws(() => manager.bindAutomation('chat', dirA, undefined, new AbortController().signal), /access mode/)
+    manager.bindAutomation('chat', dirA, undefined, signal)
+    const result = await manager.writeTerminalForConversation('chat', { text: 'pwd', execute: true, waitMs: 300 })
+    assert.ok(result.output.text.includes(dirA))
+    controller.abort()
+    assert.equal(manager.getSession(terminal.session.id), null)
+    assert.throws(() => manager.ensureSessionForConversation('chat', { cwd: dirA }, signal), /aborted/)
+  })
+})
+
 test('workspace-free terminals use private scratch space and stop revokes only the bound shell', async () => {
   await withIsolatedShell(async ({ manager, dirA }) => {
     const one = manager.ensureSessionForConversation('one').session

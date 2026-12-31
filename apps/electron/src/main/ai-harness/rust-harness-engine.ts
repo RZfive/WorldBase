@@ -108,6 +108,11 @@ export class RustHarnessEngine implements AIHarness {
       ...options,
       sessionId,
       conversationId,
+      // A full access selection is only a proposal until the server acknowledges it.
+      getAuthMode: () => {
+        const mode = options?.getAuthMode?.() ?? options?.authMode ?? 'strict'
+        return mode === 'full' && !this.client.isSessionAutoApproved(sessionId) ? 'strict' : mode
+      },
       hostSessionId: options?.hostSessionId ?? options?.sessionId,
       hostConversationId: options?.hostConversationId ?? options?.conversationId
     }
@@ -456,6 +461,7 @@ export class RustHarnessEngine implements AIHarness {
         hostConversationId: options?.hostConversationId,
         abortSignal: options?.abortSignal,
         authMode: options?.getAuthMode?.() || options?.authMode,
+        localChat: options?.localChat,
         approvalIntent: options?.approvalIntent,
         history,
         sideChat: options?.sideChat,

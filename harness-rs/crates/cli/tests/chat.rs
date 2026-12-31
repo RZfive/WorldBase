@@ -133,7 +133,7 @@ fn explicit_review_accepts_piped_and_json_turns_without_enabling_desktop_input()
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let home = root.join("profile");
-    let prompt = "按原任务检查\n/permissions auto";
+    let prompt = "按原任务检查\n/permissions auto\n/permissions full";
     let reply = run(
         &home,
         root,

@@ -50,10 +50,10 @@ pub struct CodingArgs {
     /// Directory for the isolated store, plugins and runtime data
     #[arg(long)]
     pub data_dir: Option<PathBuf>,
-    /// Explicit approval mode. Auto approves every tool prompt, including overwrites and deletions
-    #[arg(long, value_parser = ["strict", "auto"], conflicts_with_all = ["auto_approve", "no_auto_approve"])]
+    /// strict requires confirmation, review enables automatic review (recommended), full runs local commands as your user with network and filesystem access
+    #[arg(long, value_parser = crate::chat::approval_parser(), conflicts_with_all = ["auto_approve", "no_auto_approve"])]
     pub approval: Option<String>,
-    /// Allow scoped unattended writes (legacy default, distinct from --approval auto)
+    /// Allow scoped unattended writes (legacy default)
     #[arg(
         long,
         default_value_t = true,
@@ -362,6 +362,7 @@ pub async fn run_with_provider(
             "codingMode": args.require_verification,
             "autoApprovePermissions": args.auto_approve_enabled(),
             "authMode": mode,
+            "approvalIntent": prompt,
             "subagents": { "mode": "off" }
         }),
     )
@@ -431,6 +432,10 @@ pub async fn run_with_provider(
                         actions.push(format!("assistant:{summary}"));
                     }
                 }
+                // The core owns background review. Sending a denial here
+                // would race and override its decision in --approval review.
+                EventKind::PermissionRequest { review_status, .. }
+                    if review_status.as_deref() == Some("reviewing") => {}
                 EventKind::PermissionRequest {
                     request_id,
                     tool_name,
@@ -637,6 +642,8 @@ mod tests {
             (&["--approval", "strict"][..], "ask", false),
             (&["--approval", "auto"][..], "ask", true),
             (&["--approval", "auto"][..], "deny", false),
+            (&["--approval", "full"][..], "ask", true),
+            (&["--approval", "full"][..], "deny", false),
         ] {
             let workspace = tempfile::tempdir().unwrap();
             let data = tempfile::tempdir().unwrap();

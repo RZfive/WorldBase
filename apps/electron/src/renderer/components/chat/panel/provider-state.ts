@@ -1,5 +1,5 @@
 import { computed, nextTick, type ComputedRef, type Ref } from 'vue'
-import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
+import { normalizeChatAuthMode } from '../../../../shared/conversation-metadata.js'
 import { resolveModelStrength } from '../../../../shared/reasoning-effort'
 import { composerReasoning, getEnabledProviders } from './provider-utils'
 import type {
@@ -230,7 +230,7 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
   }
 
   async function handleAuthModeChange (requested: AIExecutionAuthMode): Promise<void> {
-    const authMode = normalizeAuthMode(requested, !!selectedGroupId.value)
+    const authMode = normalizeChatAuthMode(requested, !!selectedGroupId.value, !selectedChannelBindingId.value)
     currentAuthMode.value = authMode
     const savingMetadata = saveActiveConversationMeta()
     const activeConversationId = currentConversationId.value
@@ -251,12 +251,13 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
 
   async function handleGroupSelectionChange (groupId: string): Promise<void> {
     selectedGroupId.value = groupId
-    if (groupId && currentAuthMode.value === 'review') return handleAuthModeChange('strict')
+    if (groupId && (currentAuthMode.value === 'review' || currentAuthMode.value === 'full')) return handleAuthModeChange('strict')
     await saveActiveConversationMeta()
   }
 
   async function handleChannelBindingSelectionChange (channelBindingId: string): Promise<void> {
     selectedChannelBindingId.value = channelBindingId
+    if (channelBindingId && currentAuthMode.value === 'full') return handleAuthModeChange('strict')
     await saveActiveConversationMeta()
   }
 

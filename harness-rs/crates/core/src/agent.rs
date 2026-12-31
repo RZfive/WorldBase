@@ -1556,7 +1556,7 @@ fn execution_safety_prompt(tools: &PromptToolContext<'_>) -> String {
         lines.push("- Otherwise prefer dedicated read, edit, search and build tools. Batch independent checks as separate tool calls. Keep writes separate from verification. Reuse complete reads and verified write results instead of running redundant shell commands.".into());
     }
     if tools.has("run_shell_command") {
-        lines.push("- Local builds, tests and their scripts use the machine's installed SDKs and read-only package stores with private writable caches. Try the project's normal commands first. When a required dependency is missing, check the actual error and effects. Request only the missing step through run_shell_command with dependency_paths for specific local SDK or package directories, or dependency_registry for a required public download. Use only known test instances for database tests. Respect offline instructions, refusals and cancellations. Never repeat completed actions, weaken tests or mark an unrun check as passed. Rerun the affected check after resolving its prerequisites.".into());
+        lines.push("- Use the project's normal commands first. For Git writes, use run_shell_command directly. For a step requiring a local service, installed identity, network or files beyond the project, request local_access=true when available. Only use dependency_paths for read-only SDK or package directories and dependency_registry for missing public packages. Never use dependency_paths for .git or temporary files. Inspect actual effects before retrying only the missing step. Use only known test instances for database tests. Respect offline instructions, refusals and cancellations. Do not switch to a terminal to bypass a refusal, repeat completed actions, weaken tests or mark an unrun check as passed.".into());
     }
     if cfg!(windows) && tools.has("run_shell_command") {
         lines.push("- Windows: when an operation needs administrator privileges (including an MSI 1730 error), immediately request user authorization with `run_shell_command` and `run_as_admin: true` for that operation alone. Use the full trusted executable path. Do not repeat an unelevated attempt, wrap it in RunAs, use another tool to elevate, change UAC, request passwords or interact with a consent dialog. Stop on denial or cancellation. If a command is already running, poll its status instead of starting another copy. MSI 1603 alone does not establish a permissions problem.".into());
@@ -12034,7 +12034,7 @@ fn write_call_requires_interactive_permission(
 /// Tools whose successful execution changes source or project files. The
 /// coding gate treats any successful mutation as requiring fresh verification
 /// evidence before the run may report `completed`.
-fn is_coding_mutation_tool(name: &str) -> bool {
+pub(crate) fn is_coding_mutation_tool(name: &str) -> bool {
     matches!(
         name,
         "create_project"
@@ -12543,6 +12543,8 @@ pub const CLI_TOOL_PROGRESS: &str = "cli_tool_progress";
 /// Local CLI turns opt in separately from desktop RPC, scheduled jobs and
 /// the UI capability. Only the CLI itself can set this on its connection.
 pub const CLI_AUTO_APPROVAL: &str = "cli_auto_approval";
+/// Explicit agreement between the desktop and server about the local modes.
+pub const LOCAL_EXECUTION: &str = "local_execution_v2";
 /// Non-interactive model review cannot grant automatic approval or prompt.
 pub const CLI_HEADLESS_REVIEW: &str = "cli_headless_review";
 
@@ -13039,6 +13041,20 @@ async fn execute_tool_for_run(
             if matches!(&scoped, Some((_, task_reads::Access::FixedQuery))) {
                 scope.read_only_shell = approved_root.clone();
             }
+            if effective_name == "run_shell_command"
+                && tool.electron_native()
+                && scoped.is_none()
+                && !reads.bot
+                && reads.approval.is_none()
+                && !worldbase_tools::compat_tools::dependencies::requested(request)
+                && request["run_as_admin"] != true
+                && crate::permissions::local_mode(hub, stream_id).is_some()
+            {
+                match worldbase_tools::compat_tools::native_shell_cwd(request, services) {
+                    Ok(cwd) => scope.local_cwd = Some(cwd),
+                    Err(error) => break Err(error),
+                }
+            }
             let allowed = crate::permissions::check_for_execution(
                 hub,
                 stream_id,
@@ -13077,6 +13093,9 @@ async fn execute_tool_for_run(
                 if scope.blocked_download_pipe {
                     break Err(anyhow::anyhow!("权限被拒绝：安全策略禁止将网络响应直接传给脚本解释器。已跳过该操作，请勿重试，可继续其他独立工作。"));
                 }
+                if scope.invalid_dependency_request {
+                    break Err(anyhow::anyhow!("依赖访问参数不适用，命令未执行，也未向用户请求确认。依赖目录只允许读取 SDK 或包目录。已获用户授权的 Git 写入请直接使用 run_shell_command，其他本机访问可单独申请 local_access。不要切换终端或重复已完成的操作。"));
+                }
                 if scope.blocked_in_auto {
                     break Err(anyhow::anyhow!("权限被拒绝。自动执行无法授予此操作所需的额外权限或覆盖显式限制。请使用当前授权内的操作，不要重复申请。工具 {name}"));
                 }
@@ -13102,7 +13121,19 @@ async fn execute_tool_for_run(
                             return Ok(receipt);
                         }
                     }
-                    if let Some(grant) = &scope.dependencies {
+                    if let Some(mode) = scope.native {
+                        let cwd = worldbase_tools::compat_tools::native_shell_cwd(request, services)?;
+                        anyhow::ensure!(
+                            effective_name == "run_shell_command" && tool.electron_native()
+                            && scope.local_cwd.as_ref() == Some(&cwd)
+                            && crate::permissions::local_mode(hub, stream_id) == Some(mode)
+                            && crate::permissions::configured_rule_decision(hub, effective_name, request).as_deref() != Some("deny"),
+                            "The command target or access mode changed before execution"
+                        );
+                        let mut approved = request.clone();
+                        approved["cwd"] = json!(cwd);
+                        worldbase_tools::compat_tools::run_native_shell(approved, services).await
+                    } else if let Some(grant) = &scope.dependencies {
                         anyhow::ensure!(name == "run_shell_command" && scope.read_only_shell.is_none(), "invalid dependency grant");
                         worldbase_tools::compat_tools::run_dependency_shell(request.clone(), services, grant).await
                     } else if let Some(root) = scope.read_only_shell.as_deref() {

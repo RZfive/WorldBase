@@ -228,6 +228,19 @@ for (const [name, request, allowed] of [
   })
 }
 
+test('full access approves ordinary and pending host actions without entering OS credentials', async t => {
+  const engine = new PermissionEngine({ getSessionState: () => ({ authMode: 'full' }) })
+  const decision = await engine.check('write_active_terminal', { text: 'pwd' })
+  // Native-only tools stay with the Rust bridge.
+  assert.equal(decision.allowed, false)
+  assert.equal((await engine.check('interact_current_page', { action: 'click' })).allowed, true)
+  const h = harness(t, () => 'full', { reviewStatus: 'manual' })
+  assert.equal(await h.result, true)
+  const { win, calls } = approvalWindow(t)
+  assert.equal(await requestSudoPassword(() => win, () => ({ authMode: 'full' }), undefined, 'example'), null)
+  assert.deepEqual(calls, [])
+})
+
 test('automatic execution never requests a sudo credential', async t => {
   const { win, calls } = approvalWindow(t)
   assert.equal(await requestSudoPassword(() => win, () => ({ authMode: 'auto' }), undefined, 'example'), null)

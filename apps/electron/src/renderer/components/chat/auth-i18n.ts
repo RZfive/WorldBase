@@ -4,6 +4,8 @@ import type { AuthRequestPayload } from '../../../shared/agent-workspace-types.j
 const REASON_KEY_BY_TEXT: Record<string, string> = {
   '包管理器写操作': 'mainDialog.permissionReasonPackageManagerWrite',
   'Package manager write operation': 'mainDialog.permissionReasonPackageManagerWrite',
+  '本次命令将以当前用户身份运行，可访问项目外文件、本机登录环境和网络': 'mainDialog.permissionReasonLocalCommand',
+  '本次命令可修改工作区文件': 'mainDialog.permissionReasonWorkspaceCommand',
   'Git 写操作': 'mainDialog.permissionReasonGitWrite',
   'Git write operation': 'mainDialog.permissionReasonGitWrite',
   '可能修改文件系统': 'mainDialog.permissionReasonMayModifyFileSystem',

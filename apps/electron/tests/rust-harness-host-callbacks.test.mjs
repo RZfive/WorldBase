@@ -1718,6 +1718,93 @@ test('only direct chats pass the original intent to Rust and synchronize live mo
   assert.equal(updates.length, 3)
 })
 
+test('native desktop service negotiates full access only for a marked local chat', {
+  skip: !process.env.WORLDBASE_RUST_HARNESS, timeout: 15_000
+}, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-local-auth-'))
+  const client = new RustHarnessClient({ workspace: root, dataDir: root, onEvent () {} })
+  t.after(async () => {
+    client.dispose()
+    await fs.rm(root, { recursive: true, force: true })
+  })
+  await client.call('settings.set', { key: 'provider', value: { kind: 'mock', model: 'echo' } })
+  assert.equal(client.localExecutionV2, true)
+  await client.ensureConversation('direct')
+  const payload = { conversationId: 'direct', text: 'hello', authMode: 'full', approvalIntent: 'hello' }
+  await assert.rejects(client.call('chat.send', payload), /full access requires a local chat/)
+  const done = Promise.withResolvers()
+  await client.chatStream('stream', 'direct', 'hello', {
+    hostConversationId: 'direct', localChat: true, authMode: 'full', approvalIntent: 'hello'
+  }, frame => {
+    if (frame.kind === 'error') done.reject(new Error(frame.message))
+    if (frame.kind === 'done') done.resolve()
+  })
+  await done.promise
+  assert.equal(client.isSessionAutoApproved('stream'), false)
+})
+
+test('full access requires a negotiated server and a successful mode acknowledgement', async () => {
+  const options = { localChat: true, hostConversationId: 'chat', approvalIntent: 'test', authMode: 'full' }
+  const legacy = permissionClient()
+  legacy.request = async () => assert.fail('must not send a full access request to a legacy server')
+  await assert.rejects(legacy.chatStream('s', 'chat', 'test', options), /updated desktop service/)
+  assert.equal(legacy.isSessionAutoApproved('s'), false)
+  for (const startFull of [true, false]) {
+    const client = permissionClient()
+    client.localExecutionV2 = true
+    const calls = []
+    client.request = async (_, params) => {
+      assert.equal(params.localChat, true)
+      assert.equal(client.isSessionAutoApproved('s'), false)
+      return { streamId: 'stream' }
+    }
+    await client.chatStream('s', 'chat', 'test', { ...options, authMode: startFull ? 'full' : 'review' })
+    const lease = client.fullTerminalAccess('s', 'chat')
+    assert.equal(!!lease, startFull)
+    client.callRunning = async method => {
+      calls.push(method)
+      assert.equal(client.isSessionAutoApproved('s'), false)
+      assert.equal(client.fullTerminalAccess('s', 'chat'), undefined)
+      if (lease) assert.equal(lease.aborted, true)
+      return { updated: false }
+    }
+    await assert.rejects(client.setSessionAuthMode('s', startFull ? 'strict' : 'full'), /did not apply/)
+    assert.deepEqual(calls, ['chat.setAuthMode', 'chat.abort'])
+    assert.equal(client.isSessionAutoApproved('s'), false)
+  }
+})
+
+test('desktop full access is scoped to the local run and revoked from its terminals', async () => {
+  const client = permissionClient()
+  client.localExecutionV2 = true
+  const sent = []
+  client.request = async (_, params) => { sent.push(params); return { streamId: params.conversationId } }
+  client.callRunning = async (_, params) => { sent.push(params); return { updated: true } }
+  for (const [id, options] of [['remote', {}], ['side', { sideChat: true, localChat: true }]]) {
+    await client.chatStream(id, id, 'test', { ...options, hostConversationId: id, approvalIntent: 'test', authMode: 'full' })
+    assert.equal(sent.at(-1).authMode, 'strict')
+    await client.setSessionAuthMode(id, 'full')
+    assert.equal(sent.at(-1).authMode, 'strict')
+    assert.equal(client.fullTerminalAccess(id, id), undefined)
+  }
+  await client.chatStream('local', 'chat', 'test', { localChat: true, hostConversationId: 'chat', approvalIntent: 'test', authMode: 'full' })
+  assert.equal(sent.at(-1).authMode, 'full')
+  assert.equal(client.isSessionAutoApproved('local'), true)
+  assert.equal(client.fullTerminalAccess('local', 'other'), undefined)
+  const lease = client.fullTerminalAccess('local', 'chat')
+  assert.equal(lease.aborted, false)
+  await client.setSessionAuthMode('local', 'review')
+  assert.equal(lease.aborted, true)
+  assert.equal(client.isSessionAutoApproved('local'), false)
+  await client.setSessionAuthMode('local', 'full')
+  assert.equal(sent.at(-1).authMode, 'full')
+  const next = client.fullTerminalAccess('local', 'chat')
+  assert.notEqual(next, lease)
+  client.handleEvent({ streamId: 'chat', kind: 'done' })
+  assert.equal(next.aborted, true)
+  assert.equal(client.fullTerminalAccess('local', 'chat'), undefined)
+})
+
 test('mode sync tolerates a legacy harness but stops a managed run on transport failure', async () => {
   for (const legacy of [true, false]) {
     const client = permissionClient()

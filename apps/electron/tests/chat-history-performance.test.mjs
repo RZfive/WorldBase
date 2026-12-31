@@ -105,6 +105,33 @@ test('review mode follows the direct conversation through a live update, a resta
   assert.deepEqual(updates.at(-1), ['stream', 'strict'])
 })
 
+test('full access persists for the original direct chat, legacy auto loads as review', async t => {
+  const dir = temporary(t)
+  let history = new ChatHistoryStorage(dir)
+  history.save({ ...record('alpha'), authMode: 'auto' })
+  history.save({ ...record('beta'), authMode: 'full', channelBindingId: 'remote' })
+  assert.equal(history.get('beta').authMode, 'strict')
+  const updates = []
+  const fixture = chatFixture(t, {
+    getConversation: async id => history.get(id),
+    updateConversationMetadata: async (id, patch) => ({ summary: history.updateMetadata(id, validateConversationMetadata(patch)) }),
+    updateChatSessionAuthMode: async (...args) => { updates.push(args) }
+  })
+  fixture.navigation.newConversation()
+  await fixture.navigation.loadConversation('alpha')
+  assert.equal(fixture.currentAuthMode.value, 'review')
+  fixture.activeStreamSessionIds.set('alpha', 'stream')
+  await fixture.providersState.handleAuthModeChange('full')
+  assert.deepEqual(updates, [['stream', 'full']])
+  history = new ChatHistoryStorage(dir)
+  fixture.navigation.newConversation()
+  assert.equal(fixture.currentAuthMode.value, 'strict')
+  await fixture.navigation.loadConversation('alpha')
+  assert.equal(fixture.currentAuthMode.value, 'full')
+  await fixture.providersState.handleGroupSelectionChange('room')
+  assert.equal(history.get('alpha').authMode, 'strict')
+})
+
 test('unknown stored modes fall back to strict and clearing a group cannot revive review mode', t => {
   const dir = temporary(t)
   const store = new ChatHistoryStorage(dir)
@@ -620,13 +647,13 @@ test('auth changes retain the original conversation when the user navigates duri
     updateChatSessionAuthMode: () => new Promise(resolve => { finishSessionUpdate = resolve })
   })
   fixture.activeStreamSessionIds.set('alpha', 'alpha-stream')
-  const changing = fixture.providersState.handleAuthModeChange('auto')
+  const changing = fixture.providersState.handleAuthModeChange('full')
   fixture.currentConversationId.value = 'beta'
   finishSessionUpdate({ ok: true })
   await changing
   assert.equal(saved.length, 1)
   assert.equal(saved[0].id, 'alpha')
-  assert.equal(saved[0].patch.authMode, 'auto')
+  assert.equal(saved[0].patch.authMode, 'full')
 })
 
 test('combined picker selection persists the final provider/model pair once, with no intermediate default model', async t => {

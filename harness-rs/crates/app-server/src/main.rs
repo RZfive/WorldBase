@@ -50,5 +50,10 @@ async fn main() -> Result<()> {
     let store = Arc::new(Store::open_default().context("open Rust harness store")?);
     let hub = Hub::new(workspace, store).context("initialize Rust harness")?;
     hub.start_background();
-    run_stdio(hub, Capabilities::desktop()).await
+    // The local Electron transport negotiates this explicitly. An older
+    // desktop, a portable RPC client and mobile do not inherit native access.
+    let mut caps = Capabilities::desktop();
+    caps.features
+        .push(worldbase_core::agent::LOCAL_EXECUTION.into());
+    run_stdio(hub, caps).await
 }

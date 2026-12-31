@@ -103,6 +103,8 @@ export interface AIRequestOptions {
    */
   hostConversationId?: string
   hostSessionId?: string
+  /** Host-verified local direct conversation. Never inferred from a message or tool input. */
+  localChat?: boolean
   authMode?: AIExecutionAuthMode
   /** Direct chat only. Empty means there is no independent text to review. */
   approvalIntent?: string
