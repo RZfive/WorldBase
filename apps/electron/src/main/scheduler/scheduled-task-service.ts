@@ -47,6 +47,8 @@ interface ScheduledTaskServiceOptions {
   shouldNotifyReport?: (report: ScheduledTaskRunReport) => boolean | undefined
   onTasksChanged?: (tasks: ScheduledTaskDefinition[]) => void
   onReportsChanged?: (reports: ScheduledTaskRunReport[]) => void
+  /** Hidden Bot progress never changes the visible scheduler catalog. */
+  onBotProgress?: (reportId: string) => void
   onDesktopResult?: (report: ScheduledTaskRunReport, botId?: string) => void
   onReportNotificationClick?: (report: ScheduledTaskRunReport) => void
 }
@@ -305,11 +307,16 @@ export class ScheduledTaskService {
   reloadReports (): void {
     const now = new Date().toISOString()
     this.reports = this.recentReports(this.options.store.getReports()).map(report => {
-      if (!isBotReport(report) || this.runningTasks.get(report.taskId)?.reportId === report.id ||
-          (report.status !== 'running' && report.status !== 'retrying')) return report
+      const bot = isBotReport(report)
+      if (this.rustRuns.has(report.id) || this.runningTasks.get(report.taskId)?.reportId === report.id ||
+          (report.status !== 'running' && !(bot && report.status === 'retrying'))) return report
+      const error = bot ? BOT_RUN_INTERRUPTED : t('mainDialog.scheduledTaskFailedSummary')
+      // A freshly restored native catalog may have a newer authoritative
+      // completion. Never let the time of this restart override that result.
+      const finishedAt = report.finishedAt || (bot ? now : report.updatedAt)
       return {
-        ...report, status: 'failed', error: BOT_RUN_INTERRUPTED, summary: BOT_RUN_INTERRUPTED,
-        retryScheduledAt: null, finishedAt: report.finishedAt || now, updatedAt: now
+        ...report, status: 'failed', error, summary: error,
+        retryScheduledAt: null, finishedAt, updatedAt: now
       }
     })
     this.persistReports()
@@ -342,6 +349,7 @@ export class ScheduledTaskService {
     this.rustRuns.clear()
     this.waitingForGroup.clear()
     this.deferredTaskSaves.clear()
+    this.options.store.close()
   }
 
   listTasks (options: ScheduledTaskListOptions = {}): ScheduledTaskDefinition[] {
@@ -799,9 +807,7 @@ export class ScheduledTaskService {
         current.resultText = resultText
         current.outputText = outputText || undefined
         current.error = errorText || undefined
-        // 进度桥创建的 running 报告在任务不在 overlay 里时 prompt 为空，
-        // 而 store 的 normalizeReport 会丢弃空 prompt 的报告，落盘前补齐。
-        if (!current.prompt) current.prompt = task?.prompt || payload.taskName
+        if (current.prompt === current.taskId) current.prompt = task?.prompt || payload.taskName
       })
     } else {
       report = {
@@ -860,7 +866,9 @@ export class ScheduledTaskService {
         startedAt: now,
         finishedAt: null,
         attempt: 1,
-        prompt: task?.prompt || '',
+        // Progress can arrive before the Rust catalog. Use a valid placeholder
+        // so this report can still be recovered if the host exits mid-run.
+        prompt: task?.prompt || payload.scheduleId,
         summary: t('mainDialog.scheduledTaskRunningSummary'),
         resultText: '',
         progress: [],
@@ -874,6 +882,7 @@ export class ScheduledTaskService {
       }
       this.rustRuns.set(report.id, payload.conversationId)
       this.reports = this.recentReports([report, ...this.reports])
+      this.persistReports()
       runningReport = report
       this.emitTasksChanged()
     }
@@ -884,8 +893,7 @@ export class ScheduledTaskService {
         ? t('chatUi.toolStageError')
         : t('mainDialog.scheduledTaskToolEndStage')
     const failureCode = payload.stage === 'tool_error' ? taskToolFailureCode(payload.failureCode) : undefined
-    const updated = runningReport
-    updated.progress = [...(updated.progress || []), {
+    this.updateLiveReport(runningReport.id, {
       at: new Date().toISOString(),
       stage: stageText,
       detail: failureCode ? t('mainDialog.scheduledTaskToolFailure.' + failureCode) : toolName,
@@ -894,10 +902,22 @@ export class ScheduledTaskService {
       toolName,
       tool: nativeToolDetails(payload, toolName),
       toolFailed: payload.stage === 'tool_error' || undefined
-    }]
-    updated.updatedAt = new Date().toISOString()
-    this.persistReports()
-    this.emitReportsChanged()
+    })
+  }
+
+  private updateLiveReport (id: string, change: ScheduledTaskProgressEntry | string): void {
+    const report = this.reports.find(row => row.id === id)
+    if (!report) return
+    const updatedAt = new Date().toISOString()
+    this.options.store.saveLiveUpdate(id, updatedAt, change)
+    if (typeof change === 'string') report.thinkingText = change || undefined
+    else report.progress.push(change)
+    report.updatedAt = updatedAt
+    if (this.options.onBotProgress && isBotReport(report) && this.findTask(report.taskId)?.hidden) {
+      this.options.onBotProgress(id)
+    } else {
+      this.emitReportsChanged()
+    }
   }
 
   private updateReport (reportId: string, updater: (report: ScheduledTaskRunReport) => void): ScheduledTaskRunReport {
@@ -961,9 +981,7 @@ export class ScheduledTaskService {
         toolFailed: toolFailed || undefined,
         tool
       }
-      this.updateReport(reportId, (report) => {
-        report.progress = [...report.progress, entry]
-      })
+      this.updateLiveReport(reportId, entry)
     }
 
     const onProgress = (stageOrEvent: string | ProgressEvent, detail?: string) => {
@@ -1120,21 +1138,18 @@ export class ScheduledTaskService {
           // A discarded model response never reached a tool boundary. Keep
           // earlier progress without carrying that draft into the report.
           thinkingText = thinkingText.slice(0, confirmedThinkingLength)
-          this.updateReport(reportId, report => { report.thinkingText = thinkingText || undefined })
+          this.updateLiveReport(reportId, thinkingText)
           continue
         }
         if (event.type === 'thinking' && event.content) {
           thinkingText += event.content
-          // A report update serializes the entire history and notifies the
-          // goal service. Bound partial updates while preserving final text.
+          // Bound draft writes and notifications while preserving final text.
           if (lastThinkingUpdate === undefined) {
             appendProgress(t('mainDialog.scheduledTaskThinkingStage'), undefined, 'thinking')
           }
           if (lastThinkingUpdate !== undefined && Date.now() - lastThinkingUpdate < 1000) continue
           lastThinkingUpdate = Date.now()
-          this.updateReport(reportId, (report) => {
-            report.thinkingText = thinkingText
-          })
+          this.updateLiveReport(reportId, thinkingText)
         }
         if (event.type === 'tool_start' && event.name) {
           activeToolNames.push(event.name)

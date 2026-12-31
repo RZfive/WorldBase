@@ -3351,7 +3351,8 @@ export class LongTermGoalService {
           progressSummary: reportProgressSummary(report),
           gapToGoal: existingRun?.gapToGoal || '',
           resultText: report.resultText || existingRun?.resultText,
-          thinkingText: report.thinkingText || existingRun?.thinkingText,
+          // An empty scheduler draft also carries a model reset.
+          thinkingText: report.thinkingText,
           ...botRunTrace(report),
           notificationLevel: 'silent',
           createdAt: existingRun?.createdAt || report.startedAt,
@@ -3376,7 +3377,11 @@ export class LongTermGoalService {
         if (progressedRun) {
           this.options.onRunProgress?.(goal.id, progressedRun)
         }
-        changed = true
+        // The scheduler already journals each step before notifying us.
+        // Stream progress immediately, but only checkpoint the full goal
+        // history at transitions. Startup rebuilds interrupted runs from
+        // the scheduler report, including any steps after this checkpoint.
+        if (!existingRun || goal.lastRunStatus !== (reviewing ? 'reviewing' : 'running')) changed = true
         continue
       }
 
@@ -3507,7 +3512,7 @@ export class LongTermGoalService {
       resultText: displayResultText || report.summary,
       outputFiles: report.outputFiles,
       outputFilesTruncated: report.outputFilesTruncated,
-      thinkingText: report.thinkingText || existingRun?.thinkingText,
+      thinkingText: report.thinkingText,
       ...trace,
       notificationLevel: parsed.notificationLevel,
       ...(acceptanceResult ? { acceptanceChecks: acceptanceResult } : {}),
@@ -3726,7 +3731,7 @@ export class LongTermGoalService {
       resultText: report.resultText || (provisional ? gap : undefined),
       outputFiles: report.outputFiles,
       outputFilesTruncated: report.outputFilesTruncated,
-      thinkingText: report.thinkingText || existingRun?.thinkingText,
+      thinkingText: report.thinkingText,
       ...trace,
       error: runLimit ? summary : report.error || report.summary,
       notificationLevel: blocked || skipped || (execution && this.hasPendingRunRequest(goal.id, runId)) ? 'notify' : 'silent',

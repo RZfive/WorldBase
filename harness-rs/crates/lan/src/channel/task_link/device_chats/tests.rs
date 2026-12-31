@@ -16,6 +16,8 @@ struct Desktop {
     revision: Mutex<u32>,
     stream: Mutex<Option<String>>,
     pause: Option<(Notify, Notify)>,
+    pause_send: Option<(Notify, Notify)>,
+    send_result: Option<Result<Value, String>>,
     wrong_scope: bool,
 }
 
@@ -71,7 +73,13 @@ impl HostBridge for Desktop {
                     "title":"Question","projectName":"Alpha","model":"model","provider":"Example","providerId":"secret-id"}),
                 )
             }
-            Some("send") => Ok(row),
+            Some("send") => {
+                if let Some((entered, release)) = &self.pause_send {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                self.send_result.clone().unwrap_or(Ok(row))
+            }
             _ => panic!("unexpected desktop call"),
         }
     }
@@ -255,7 +263,105 @@ async fn choices_and_command_tickets_never_cross_computers_or_turns() {
     assert_eq!(ask(&a, follow.clone()).await.status, 400);
     follow.as_object_mut().unwrap().remove("project");
     assert_eq!(ask(&a, follow.clone()).await.status, 200);
+    let receipt = json!({"op":"receipt","ticket":follow["ticket"]});
+    assert_eq!(ask(&a, receipt).await.body["chat"]["threadId"], *thread);
     assert_eq!(ask(&a, follow).await.status, 409);
+}
+
+#[tokio::test]
+async fn lost_ack_can_be_queried_before_and_after_completion_without_reissuing_the_prompt() {
+    let host = Arc::new(Desktop {
+        pause_send: Some(Default::default()),
+        ..Default::default()
+    });
+    let phone_a = phone(&host, true, true, None);
+    let phone_b = phone(&host, true, true, None);
+    let readonly = phone(&host, true, false, None);
+    let catalog = ask(&phone_a, json!({"op":"catalog"})).await.body;
+    let ticket = &catalog["createTicket"];
+    let receipt = json!({"op":"receipt","ticket":ticket});
+    assert_eq!(
+        ask(&phone_a, receipt.clone()).await.body["status"],
+        "unknown"
+    );
+    let prompt = json!({"op":"prompt","ticket":ticket,"text":"sensitive prompt"});
+    let in_flight = tokio::spawn({
+        let controller = phone_a.clone();
+        let write = prompt.clone();
+        async move { ask(&controller, write).await }
+    });
+    let (entered, release) = host.pause_send.as_ref().unwrap();
+    entered.notified().await;
+    assert_eq!(
+        ask(&phone_a, receipt.clone()).await.body,
+        json!({"status":"pending"})
+    );
+    assert_eq!(ask(&phone_a, prompt.clone()).await.status, 409);
+    release.notify_one();
+    let sent = in_flight.await.unwrap();
+    let next = ask(&phone_a, json!({"op":"catalog"})).await.body;
+    assert_ne!(next["createTicket"], *ticket);
+    for _ in 0..2 {
+        let got = ask(&phone_a, receipt.clone()).await;
+        assert_eq!(
+            got.body,
+            json!({"status":"accepted","chat":{
+                "threadId":sent.body["chat"]["threadId"], "status":"completed"
+            }})
+        );
+    }
+    assert_eq!(ask(&phone_a, prompt).await.status, 409);
+    assert_eq!(
+        ask(&phone_b, receipt.clone()).await.body["status"],
+        "unknown"
+    );
+    assert_eq!(ask(&readonly, receipt.clone()).await.status, 403);
+    assert_eq!(
+        ask(
+            &phone_a,
+            json!({"op":"receipt","ticket":ticket,"text":"no"})
+        )
+        .await
+        .status,
+        400
+    );
+    assert_eq!(
+        util::lock(&host.calls)
+            .iter()
+            .filter(|c| c["op"] == "send")
+            .count(),
+        1
+    );
+    let stale = request(&phone_a, receipt);
+    phone_a.revoke();
+    assert_eq!(phone_a.answer(stale).await.status, 403);
+}
+
+#[tokio::test]
+async fn incomplete_host_response_is_not_a_rejection_or_permission_to_retry() {
+    for (reply, status) in [
+        (Ok(json!({"reason":"busy"})), "rejected"),
+        (Err("response lost".to_string()), "unknown"),
+        (Ok(Value::Null), "unknown"),
+    ] {
+        let host = Arc::new(Desktop {
+            send_result: Some(reply),
+            ..Default::default()
+        });
+        let link = phone(&host, true, true, None);
+        let catalog = ask(&link, json!({"op":"catalog"})).await.body;
+        let ticket = &catalog["createTicket"];
+        let prompt = json!({"op":"prompt","ticket":ticket,"text":"start"});
+        let _ = ask(&link, prompt.clone()).await;
+        assert_eq!(
+            ask(&link, json!({"op":"receipt","ticket":ticket}))
+                .await
+                .body["status"],
+            status
+        );
+        assert_eq!(ask(&link, prompt).await.status, 409);
+        assert_eq!(util::lock(&host.calls).len(), 2);
+    }
 }
 
 #[tokio::test]
@@ -274,6 +380,12 @@ async fn stop_and_steer_only_the_stream_that_was_displayed() {
     let mut steer =
         json!({"op":"interrupt","text":"amend","threadId":thread,"ticket":changed["ticket"]});
     assert_eq!(ask(&a, steer.clone()).await.status, 200);
+    assert_eq!(
+        ask(&a, json!({"op":"receipt","ticket":steer["ticket"]}))
+            .await
+            .body,
+        json!({"status":"accepted"})
+    );
     assert_eq!(ask(&a, steer.clone()).await.status, 409);
     let current = ask(&a, query).await.body;
     assert_ne!(page["ticket"], current["ticket"]);
@@ -281,6 +393,12 @@ async fn stop_and_steer_only_the_stream_that_was_displayed() {
     steer.as_object_mut().unwrap().remove("text");
     *util::lock(&host.stream) = Some("new-stream".into());
     assert_eq!(ask(&a, steer).await.status, 409);
+    assert_eq!(
+        ask(&a, json!({"op":"receipt","ticket":current["ticket"]}))
+            .await
+            .body["status"],
+        "rejected"
+    );
     let calls = util::lock(&host.calls);
     let executed: Vec<_> = calls.iter().filter(|e| e["kind"] == "chat").collect();
     assert_eq!(executed.len(), 1);
@@ -344,4 +462,197 @@ async fn revoke_cancels_a_late_mobile_history_reply() {
     let late = work.await.unwrap();
     assert_eq!(late.status, 403);
     assert!(!late.body.to_string().contains("answer"));
+}
+
+// A real, private receipt directory survives each reconstructed TaskLink.
+// Only the test reinstalls the original grant, never its active tickets.
+struct Sandbox(std::path::PathBuf);
+impl Sandbox {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("phone-receipts-{}", Uuid::new_v4())))
+    }
+    fn reopen(&self, host: &Arc<Desktop>, generation: Uuid) -> Arc<TaskLink> {
+        let link = phone(host, true, true, None);
+        {
+            let mut slot = util::lock(&link.grant);
+            let grant = slot.as_mut().unwrap();
+            grant.generation = generation;
+            grant.chats = Some(Arc::new(
+                Session::phone(&self.0, generation.to_string()).unwrap(),
+            ));
+        }
+        link
+    }
+}
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn cold_receipts_restore_the_original_conversation_without_restoring_authority_or_tickets() {
+    let dir = Sandbox::new();
+    let generation = Uuid::new_v4();
+    let host = Arc::new(Desktop::default());
+    let initial = dir.reopen(&host, generation);
+    let catalog = ask(&initial, json!({"op":"catalog"})).await.body;
+    let ticket = &catalog["createTicket"];
+    let receipt = json!({"op":"receipt","ticket":ticket});
+    let write = json!({"op":"prompt","text":"not on disk","ticket":ticket});
+    let accepted = ask(&initial, write.clone()).await.body;
+    assert_eq!(accepted["ok"], true);
+    let thread = &accepted["chat"]["threadId"];
+    // Simulate cold start after the host committed but before the phone
+    // received the acknowledgement. No new directory of chats is needed.
+    drop(initial);
+    for file in std::fs::read_dir(&dir.0).unwrap().flatten() {
+        assert_eq!(file.file_name().len(), 64);
+        let data = std::fs::read(file.path()).unwrap();
+        let raw = String::from_utf8_lossy(&data);
+        for secret in [
+            "Question",
+            "not on disk",
+            ticket.as_str().unwrap(),
+            "secret-path",
+        ] {
+            assert!(!raw.contains(secret));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+    }
+    let after = dir.reopen(&host, generation);
+    assert_eq!(
+        ask(&after, receipt.clone()).await.body,
+        json!({"status":"accepted","chat":{"threadId":thread,"status":"completed"}})
+    );
+    assert_eq!(ask(&after, write.clone()).await.status, 409);
+    let read = json!({"op":"messages","threadId":thread});
+    let page = ask(&after, read.clone()).await.body;
+    assert_eq!(page["messages"][0]["text"], "answer");
+    let follow = json!({"op":"prompt","text":"continue","ticket":page["ticket"],"threadId":thread});
+    assert_eq!(ask(&after, follow.clone()).await.status, 200);
+    drop(after);
+    let final_link = dir.reopen(&host, generation);
+    assert_eq!(
+        ask(&final_link, json!({"op":"receipt","ticket":page["ticket"]}))
+            .await
+            .body["chat"]["threadId"],
+        *thread
+    );
+    assert_eq!(ask(&final_link, follow).await.status, 409);
+    assert_eq!(ask(&final_link, read.clone()).await.status, 200);
+    assert_eq!(
+        ask(&final_link, json!({"op":"catalog"})).await.body["chats"][0]["threadId"],
+        *thread
+    );
+    let other = dir.reopen(&host, Uuid::new_v4());
+    assert_eq!(ask(&other, receipt.clone()).await.body["status"], "unknown");
+    assert_eq!(ask(&other, read).await.status, 409);
+    final_link.revoke();
+    assert_eq!(
+        final_link.answer(request(&other, receipt)).await.status,
+        403
+    );
+    assert_eq!(
+        util::lock(&host.calls)
+            .iter()
+            .filter(|c| c["op"] == "send")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn pending_is_durable_before_the_host_runs_and_ambiguous_results_never_replay() {
+    let dir = Sandbox::new();
+    let generation = Uuid::new_v4();
+    let host = Arc::new(Desktop {
+        pause_send: Some(Default::default()),
+        ..Default::default()
+    });
+    let link = dir.reopen(&host, generation);
+    let ticket = ask(&link, json!({"op":"catalog"})).await.body["createTicket"].clone();
+    let receipt = json!({"op":"receipt","ticket":ticket});
+    let write = json!({"op":"prompt","ticket":ticket,"text":"one operation"});
+    let run = tokio::spawn({
+        let command = write.clone();
+        async move { ask(&link, command).await }
+    });
+    host.pause_send.as_ref().unwrap().0.notified().await;
+    let cold = dir.reopen(&host, generation);
+    assert_eq!(ask(&cold, receipt.clone()).await.body["status"], "pending");
+    assert_eq!(ask(&cold, write.clone()).await.status, 409);
+    run.abort();
+    assert!(run.await.unwrap_err().is_cancelled());
+    let next = dir.reopen(&host, generation);
+    assert_eq!(ask(&next, receipt).await.body["status"], "unknown");
+    assert_eq!(ask(&next, write).await.status, 409);
+    assert_eq!(util::lock(&host.calls).len(), 2);
+}
+
+#[tokio::test]
+async fn durable_interrupt_and_rejection_do_not_restore_a_write_capability() {
+    let dir = Sandbox::new();
+    let generation = Uuid::new_v4();
+    let host = Arc::new(Desktop {
+        send_result: Some(Ok(json!({"reason":"storage"}))),
+        ..Default::default()
+    });
+    let link = dir.reopen(&host, generation);
+    let catalog = ask(&link, json!({"op":"catalog"})).await.body;
+    let ticket = &catalog["createTicket"];
+    let rejected = json!({"op":"prompt","ticket":ticket,"text":"start"});
+    assert_eq!(ask(&link, rejected.clone()).await.body["ok"], false);
+    *util::lock(&host.stream) = Some("current-stream".into());
+    let thread = &catalog["chats"][0]["threadId"];
+    let read = json!({"op":"messages","threadId":thread});
+    let page = ask(&link, read.clone()).await.body;
+    let stop = json!({"op":"interrupt","ticket":page["ticket"],"threadId":thread});
+    assert_eq!(ask(&link, stop.clone()).await.body["ok"], true);
+    drop(link);
+    let cold = dir.reopen(&host, generation);
+    assert_eq!(
+        ask(&cold, json!({"op":"receipt","ticket":ticket}))
+            .await
+            .body["status"],
+        "rejected"
+    );
+    assert_eq!(
+        ask(&cold, json!({"op":"receipt","ticket":page["ticket"]}))
+            .await
+            .body,
+        json!({"status":"accepted"})
+    );
+    assert_eq!(ask(&cold, rejected).await.status, 409);
+    assert_eq!(ask(&cold, stop).await.status, 409);
+    assert_eq!(ask(&cold, read).await.status, 200);
+    assert_eq!(
+        util::lock(&host.calls)
+            .iter()
+            .filter(|c| c["kind"] == "chat")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn unavailable_receipt_storage_prevents_host_execution() {
+    let dir = Sandbox::new();
+    let host = Arc::new(Desktop::default());
+    let link = dir.reopen(&host, Uuid::new_v4());
+    let ticket = ask(&link, json!({"op":"catalog"})).await.body["createTicket"].clone();
+    std::fs::remove_dir_all(&dir.0).unwrap();
+    std::fs::write(&dir.0, b"unavailable").unwrap();
+    let result = ask(
+        &link,
+        json!({"op":"prompt","ticket":ticket,"text":"never sent"}),
+    )
+    .await;
+    std::fs::remove_file(&dir.0).unwrap();
+    assert_eq!(result.status, 503);
+    assert_eq!(util::lock(&host.calls).len(), 1);
 }

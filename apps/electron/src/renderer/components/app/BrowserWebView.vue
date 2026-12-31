@@ -120,6 +120,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (e: "stateChange", payload: BrowserAppStatePayload): void;
+  (e: "loadSettled"): void;
   (e: "showAppBar"): void;
   (e: "contextMenu", payload: BrowserContextMenuPayload): void;
   (e: "contextAdd", payload: BrowserContextAddPayload): void;
@@ -4100,6 +4101,7 @@ defineExpose({
   getLoadFailure: () => failedPage.value && (failedPage.value.crashed ? "renderer_crashed" : failedPage.value.code || "load_failed"),
   getURL,
   isLoading,
+  canSuspend,
   waitForReady,
   reload: reloadPage,
   copyUrl,
@@ -4136,6 +4138,46 @@ function isLoading(): boolean {
   } catch {
     return false;
   }
+}
+
+/** Asked only for hidden idle guests under memory pressure. Nothing from a
+ * form crosses the guest boundary, including which part blocked suspension. */
+async function canSuspend(): Promise<boolean> {
+  if (!props.backgroundHost || props.interactive || props.manualControl || loadingPage.value) return false;
+  return withTimeout(executeInPage<boolean>(`
+    const roots = [document];
+    const edited = window.__worldbaseEditedFields;
+    if (!edited) return false;
+    let visited = 0;
+    for (const root of roots) {
+      if (roots.length > 128) return false;
+      for (const el of root.querySelectorAll('*')) {
+        if (++visited > 100000) return false;
+        if (el.shadowRoot) roots.push(el.shadowRoot);
+        if (el.localName === 'iframe' || el.localName === 'frame') {
+          if (!el.contentDocument) return false;
+          roots.push(el.contentDocument);
+        }
+        if (edited.has(el)) return false;
+        if (el.localName === 'input') {
+          if (el.type === 'hidden' || el.type === 'button' || el.type === 'submit' || el.type === 'reset') continue;
+          if (el.type === 'password' || el.autocomplete === 'one-time-code' || el.autocomplete === 'username') return false;
+          if (el.type === 'file') {
+            if (el.files?.length) return false;
+          } else if (el.type === 'checkbox' || el.type === 'radio') {
+            if (el.checked !== el.defaultChecked) return false;
+          } else if (el.value !== el.defaultValue) return false;
+        } else if (el.localName === 'textarea' && el.value !== el.defaultValue) return false;
+        else if (el.localName === 'select') {
+          const options = Array.from(el.options);
+          if (!el.multiple && !options.some(o => o.defaultSelected)) {
+            if (el.selectedIndex > 0) return false;
+          } else if (options.some(o => o.selected !== o.defaultSelected)) return false;
+        } else if (el.isContentEditable || el.getAttribute('role') === 'textbox') return false;
+      }
+    }
+    return document.readyState === 'complete';
+  `), 500, "Check background page");
 }
 
 /** Resolves once the guest is no longer loading (or rejects on timeout). */
@@ -4224,6 +4266,7 @@ function attachWebviewListeners() {
     if (event.type === "did-stop-loading") {
       loadingPage.value = false;
       pendingAddress.value = "";
+      if (props.backgroundHost) emit("loadSettled");
     } else if (!payload.url?.startsWith("chrome-error:")) {
       navigationSerial++;
       pendingAddress.value = "";
@@ -4250,6 +4293,25 @@ function attachWebviewListeners() {
     syncZoom();
     applyBackgroundHostMediaPolicy(webview);
     void syncPageThemeToGuest(webview);
+    // Controlled fields can update their own defaultValue on each edit.
+    // Remember only element identities, never field contents.
+    if (props.backgroundHost) {
+      void webview.executeJavaScript?.(`(() => {
+        if (window.__worldbaseEditedFields) return;
+        const edited = window.__worldbaseEditedFields = new WeakSet();
+        const mark = event => edited.add(event.composedPath()[0]);
+        window.addEventListener('input', mark, true);
+        window.addEventListener('change', mark, true);
+        window.addEventListener('reset', event => {
+          const form = event.target;
+          queueMicrotask(() => {
+            if (!event.defaultPrevented && form?.elements) {
+              for (const field of form.elements) edited.delete(field);
+            }
+          });
+        }, true);
+      })()`, false).catch(() => {});
+    }
     void installDiagnosticsHooks();
   };
 

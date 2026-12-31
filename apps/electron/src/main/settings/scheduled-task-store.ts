@@ -1,7 +1,9 @@
 import { taskToolFailureCode, type ScheduledTaskProgressEntry } from '../../shared/scheduled-task-trace.js'
 import { taskToolDetails } from './task-tool-details.js'
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
+import { openSqliteDatabase, type SqliteDatabase, type SqliteStatement } from '../sqlite-database.js'
 import { workspaceFoldersOverlap } from '../../shared/workspace-folders.js'
 import { safeAgentRoot } from '../system-capabilities/agent-files.js'
 import type { BotRunOutputs } from '../../shared/long-term-goal-types.js'
@@ -115,6 +117,7 @@ export interface ScheduledTaskRunReport extends BotRunOutputs {
 interface ScheduledTaskStoreSnapshot {
   tasks: ScheduledTaskDefinition[]
   reports: ScheduledTaskRunReport[]
+  progressEpoch?: string
 }
 
 const DEFAULT_RETRY_POLICY: ScheduledTaskRetryPolicy = {
@@ -420,15 +423,121 @@ function normalizeSnapshot (value: unknown): ScheduledTaskStoreSnapshot {
       .filter((report): report is ScheduledTaskRunReport => Boolean(report))
     : []
 
-  return { tasks, reports }
+  return { tasks, reports, progressEpoch: normalizeString(record.progressEpoch) || undefined }
 }
+
+// One writer (the main-process scheduler). A checkpoint changes the epoch
+// before pruning old rows, so a crash between rename and DELETE is harmless.
+// Nonnegative positions are append-only entries. -1 holds the latest thinking
+// draft, including an explicit reset when a model response was discarded.
+const THINKING = -1
+const live = (report: ScheduledTaskRunReport) =>
+  report.status === 'running' || (report.status === 'retrying' && !report.finishedAt)
 
 export class ScheduledTaskStore {
   private readonly filePath: string
+  private readonly journalPath: string
   private cache: ScheduledTaskStoreSnapshot | null = null
+  private journal?: { db: SqliteDatabase, put: SqliteStatement }
+  private needsCleanup = false
+  private journalUnavailable = false
 
   constructor (userDataPath: string) {
     this.filePath = path.join(userDataPath, 'scheduled-tasks.json')
+    this.journalPath = path.join(userDataPath, 'scheduled-task-progress.sqlite')
+  }
+
+  private openJournal () {
+    if (this.journal) return this.journal
+    fs.closeSync(fs.openSync(this.journalPath, 'a', 0o600))
+    const db = openSqliteDatabase(this.journalPath)
+    try {
+      db.exec(`PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=NORMAL;
+        PRAGMA secure_delete=ON;
+        CREATE TABLE IF NOT EXISTS progress (
+          epoch TEXT NOT NULL, report TEXT NOT NULL, position INTEGER NOT NULL,
+          updated TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(report, position)
+        ) WITHOUT ROWID`)
+      const put = db.prepare('INSERT OR REPLACE INTO progress (epoch, report, position, updated, data) VALUES (?, ?, ?, ?, ?)')
+      this.journal = { db, put }
+      return this.journal
+    } catch (error) {
+      db.close()
+      throw error
+    }
+  }
+
+  close (): void {
+    this.journal?.db.close()
+    this.journal = undefined
+  }
+
+  private restoreProgress (snapshot: ScheduledTaskStoreSnapshot): void {
+    this.needsCleanup = fs.existsSync(this.journalPath)
+    if (!snapshot.progressEpoch || !this.needsCleanup) return
+    try {
+      const byId = new Map(snapshot.reports.filter(live).map(report => [report.id, report]))
+      const rows = this.openJournal().db.prepare(
+        'SELECT * FROM progress WHERE epoch = ? ORDER BY report, position'
+      ).all(snapshot.progressEpoch)
+      for (const row of rows) {
+        const report = byId.get(String(row.report))
+        if (!report) continue
+        if (row.position === THINKING) {
+          report.thinkingText = normalizeString(row.data) || undefined
+        } else {
+          if (row.position !== report.progress.length) continue
+          let data: unknown
+          try { data = JSON.parse(String(row.data)) } catch { continue }
+          const entry = normalizeProgressEntry(data)
+          if (!entry) continue
+          report.progress.push(entry)
+        }
+        const updated = normalizeIsoDate(row.updated)
+        if (updated && updated > report.updatedAt) report.updatedAt = updated
+      }
+    } catch (error) {
+      // A damaged sidecar must never hide schedules or completed reports.
+      this.journalUnavailable = true
+      console.warn('[scheduled-task-store] Failed to read progress:', (error as Error).message)
+    } finally {
+      this.close()
+    }
+  }
+
+  /** Synchronously commit only one live change. Full snapshots are reserved
+   * for task changes, run boundaries, imports and the legacy fallback. */
+  saveLiveUpdate (id: string, updatedAt: string, change: ScheduledTaskProgressEntry | string): void {
+    const snapshot = this.readSnapshot()
+    const report = snapshot.reports.find(row => row.id === id)
+    if (!report || !live(report)) throw new Error('Missing active scheduled report')
+    let position: number
+    let data: string
+    if (typeof change === 'string') {
+      position = THINKING
+      data = change.trim()
+      report.thinkingText = data || undefined
+    } else {
+      const entry = normalizeProgressEntry(change)
+      if (!entry) return
+      position = report.progress.length
+      data = JSON.stringify(entry)
+      report.progress.push(entry)
+    }
+    report.updatedAt = updatedAt
+    if (snapshot.progressEpoch && !this.journalUnavailable) {
+      try {
+        this.openJournal().put.run(snapshot.progressEpoch, id, position, updatedAt, data)
+        this.needsCleanup = true
+        return
+      } catch (error) {
+        // Avoid retrying a failed SQLite open on every subsequent token.
+        this.journalUnavailable = true
+        console.warn('[scheduled-task-store] Falling back to snapshot:', (error as Error).message)
+      }
+    }
+    this.writeSnapshot(snapshot)
   }
 
   private readSnapshot (): ScheduledTaskStoreSnapshot {
@@ -438,6 +547,7 @@ export class ScheduledTaskStore {
       if (fs.existsSync(this.filePath)) {
         const raw = fs.readFileSync(this.filePath, 'utf-8')
         this.cache = normalizeSnapshot(JSON.parse(raw))
+        this.restoreProgress(this.cache)
         return this.cache
       }
     } catch (error) {
@@ -450,15 +560,25 @@ export class ScheduledTaskStore {
 
   private writeSnapshot (snapshot: ScheduledTaskStoreSnapshot): void {
     try {
-      // Live Bot progress shares this file with future deadlines. A crash
-      // during a write must not truncate the last committed schedule.
+      const progressEpoch = !this.journalUnavailable && snapshot.reports.some(live) ? randomUUID() : undefined
+      const checkpoint = { ...snapshot, progressEpoch }
       const temporary = this.filePath + '.tmp'
-      fs.writeFileSync(temporary, JSON.stringify(snapshot), { encoding: 'utf-8', mode: 0o600 })
+      fs.writeFileSync(temporary, JSON.stringify(checkpoint), { encoding: 'utf-8', mode: 0o600 })
       fs.renameSync(temporary, this.filePath)
-      this.cache = snapshot
+      this.cache = checkpoint
     } catch (error) {
       console.error('[scheduled-task-store] Failed to write snapshot:', (error as Error).message)
       throw error
+    }
+    // Clean up only after the replacement is durable to a process restart.
+    // A cleanup failure must not convert a completed run into a failed run.
+    try {
+      if (this.needsCleanup && !this.journalUnavailable) this.openJournal().db.exec('DELETE FROM progress')
+      this.needsCleanup = false
+    } catch (error) {
+      console.warn('[scheduled-task-store] Failed to clear progress:', (error as Error).message)
+    } finally {
+      this.close()
     }
   }
 

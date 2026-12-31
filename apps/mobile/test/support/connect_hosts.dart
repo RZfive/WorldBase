@@ -5,9 +5,11 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:worldbase_mobile/core/computer_chats.dart';
 import 'package:worldbase_mobile/core/connect.dart';
 import 'package:worldbase_mobile/core/harness_client.dart';
 import 'package:worldbase_mobile/core/harness_ffi.dart';
+import 'package:worldbase_mobile/core/remote_receipts.dart';
 import 'package:worldbase_mobile/features/connect/controls.dart';
 
 class _Desktops {
@@ -477,9 +479,20 @@ Future<void> checkConnectHosts({
   };
   final created = await chat(mac, prompt);
   expect(created['ok'], true);
-  final id = created['chat']['threadId'];
+  // Simulate losing the original response. Fetching a new ticket must not
+  // prevent recovery of the original chat or allow reuse of the spent ticket.
+  final chatReceipt = {'op': 'receipt', 'ticket': prompt['ticket']};
+  final refreshed = await chat(mac, {'op': 'catalog'});
+  expect(refreshed['createTicket'], isNot(prompt['ticket']));
+  final accepted = await chat(mac, chatReceipt);
+  expect(accepted['status'], 'accepted');
+  expect((await chat(pc, chatReceipt))['status'], 'unknown');
+  final id = accepted['chat']['threadId'];
+  expect(id, created['chat']['threadId']);
+  expect(accepted.toString(), isNot(contains(ask)));
   final pageQuery = {'op': 'messages', 'threadId': id};
   await expectLater(chat(mac, prompt), throwsA(anything));
+  expect(await chat(mac, chatReceipt), accepted);
   Future<GroupJson> completed([GroupJson? query]) async {
     for (var i = 0; i < 45; i++) {
       final page = await chat(mac, query ?? pageQuery);
@@ -506,6 +519,12 @@ Future<void> checkConnectHosts({
     isTrue,
   );
   expect((await completed()).toString(), contains('保留在同一段对话里'));
+  final followUp = await chat(mac, {
+    'op': 'receipt',
+    'ticket': result['ticket'],
+  });
+  expect(followUp['status'], 'accepted');
+  expect(followUp['chat']['threadId'], id);
   final saved = await host.command('a', 'inspectWebChats');
   expect(saved['violations'], isEmpty);
   expect(saved['selectedModels'], ['fixture-fast', 'fixture-fast']);
@@ -818,6 +837,106 @@ Future<void> checkConnectHosts({
     }),
     throwsA(anything),
   );
+  // Lose the response after a real send, then rebuild the desktop process
+  // and the mobile controller with only the two independent stores left.
+  await host.command('a', 'trustPhone', {
+    'peerId': personal.deviceId,
+    'safetyCode': personal.safetyCode,
+    'shareChats': true,
+  }, 2);
+  final writable = await phone.openTrustedSession(personal, await computer());
+  expect((await phone.task(writable, {'op': 'list'}))['shareChats'], true);
+  final ledger = File('${sandbox.path}/test-receipts.json');
+  late ComputerChats sender;
+  late GroupJson sent, original;
+  final dropReply = ConnectClient((input) async {
+    final response = await phone.transport(input);
+    final query = groupMap(groupMap(input['request'])['query']);
+    if (query['op'] == 'prompt') {
+      original = query;
+      sent = groupMap(response);
+      sender.dispose();
+      throw StateError('Simulated lost acknowledgement');
+    }
+    return response;
+  }, phone.events);
+  sender = ComputerChats(
+    dropReply,
+    writable,
+    ComputerDrafts()..detail = true,
+    receipts: RemoteReceipts.file(ledger),
+    control: true,
+    visible: () => true,
+    onExpire: () => fail('expired'),
+  );
+  const once = '重启后只应出现一次的消息';
+  await sender.refresh();
+  sender.input.text = once;
+  await sender.submit();
+  expect(sent['ok'], true);
+  expect(await ledger.readAsString(), isNot(contains(once)));
+  final oldThread = sent['chat']['threadId'];
+  String? turnStatus;
+  for (var i = 0; i < 45; i++) {
+    final page = await chat(writable, {
+      'op': 'messages',
+      'threadId': oldThread,
+    });
+    turnStatus = page['status'] as String?;
+    if (turnStatus != 'running') break;
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+  }
+  expect(turnStatus, 'completed');
+  final bot = await task(writable);
+  expect(bot['status'], 'paused');
+  final resume = {'op': 'command', 'action': 'resume', 'ticket': bot['ticket']};
+  expect((await phone.task(writable, resume))['ok'], true);
+  expect(await host.command('a', 'restartDesktop'), true);
+  await host.online('a', personal.deviceId);
+  final restoredTarget = ConnectTarget(personal, await computer());
+  expect(restoredTarget.version, writable.version);
+  // A receipt alone cannot grant access. The controller has to reactivate
+  // the same verified consent with a directory read before querying again.
+  await expectLater(
+    chat(restoredTarget, {'op': 'receipt', 'ticket': original['ticket']}),
+    throwsA(anything),
+  );
+  final reopened = ComputerChats(
+    phone,
+    restoredTarget,
+    ComputerDrafts(),
+    receipts: RemoteReceipts.file(ledger),
+    control: true,
+    visible: () => true,
+    onExpire: () => fail('expired'),
+  );
+  try {
+    await reopened.refresh();
+    expect(reopened.error, isNull);
+    expect(reopened.id, oldThread);
+    expect(reopened.messages.where((m) => m['text'] == once), hasLength(1));
+    expect(
+      await RemoteReceipts.file(ledger).read(restoredTarget, 'chat'),
+      isEmpty,
+    );
+    await expectLater(chat(restoredTarget, original), throwsA(anything));
+    expect(
+      (await chat(restoredTarget, {'op': 'catalog', 'search': once}))['total'],
+      1,
+    );
+    expect((await host.command('a', 'inspectWebChats'))['calls'], isEmpty);
+    expect(
+      (await phone.task(restoredTarget, {
+        'op': 'receipt',
+        'ticket': resume['ticket'],
+      }))['status'],
+      'accepted',
+    );
+    expect((await phone.task(restoredTarget, resume))['ok'], true);
+    expect(await host.command('a', 'executions'), 0);
+  } finally {
+    reopened.dispose();
+  }
   await phone.call('unshare', personal.input({'peerId': mac.id}));
   expect((await computer())['trust'], isNull);
   await expectLater(phone.task(nextSession, {'op': 'list'}), throwsA(anything));

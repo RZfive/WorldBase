@@ -3,19 +3,44 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import 'connect.dart';
+import 'remote_receipts.dart';
+
+extension on RemoteReceipt {
+  bool get interrupt => action != 'prompt';
+  bool get stop => action == 'stop';
+}
 
 /// Drafts never enter the phone's local conversation store. Each instance
 /// belongs to one exact account, device, certificate and desktop grant.
 class ComputerDrafts {
   final text = <String, String>{};
   final models = <String, GroupJson>{};
+  // Keyed like text so opening a different conversation cannot consume the
+  // receipt or unlock a second prompt for an unconfirmed new conversation.
+  final _pending = <String, RemoteReceipt>{};
   GroupJson? project, filter;
   String? thread;
   bool detail = false;
   String get key => thread ?? '';
+
+  // When the entire workspace closes, retain only unresolved writes in
+  // memory. Ordinary drafts still disappear with the route.
+  bool retainPending() {
+    if (_pending.isEmpty) return false;
+    text.removeWhere((key, _) => !_pending.containsKey(key));
+    models.removeWhere((key, _) => !_pending.containsKey(key));
+    if (!_pending.containsKey('')) project = null;
+    filter = null;
+    final selected = _pending.containsKey(key) ? key : _pending.keys.first;
+    thread = selected.isEmpty ? null : selected;
+    detail = true;
+    return true;
+  }
+
   void clear() {
     text.clear();
     models.clear();
+    _pending.clear();
     project = filter = null;
     thread = null;
     detail = false;
@@ -79,6 +104,7 @@ class ComputerChats extends ChangeNotifier {
     this.client,
     this.target,
     this.drafts, {
+    required this.receipts,
     required this.control,
     required this.visible,
     required this.onExpire,
@@ -89,6 +115,7 @@ class ComputerChats extends ChangeNotifier {
 
   final ConnectClient client;
   final ConnectTarget target;
+  final RemoteReceipts receipts;
   final ComputerDrafts drafts;
   final bool control;
   final bool Function() visible;
@@ -96,8 +123,12 @@ class ComputerChats extends ChangeNotifier {
   final input = TextEditingController();
   final search = TextEditingController();
   Timer? _poll, _debounce;
-  int _view = 0, _idleChecks = 0;
-  bool _closed = false;
+  int _view = 0, _idleChecks = 0, _retries = 0;
+  static const _retrySeconds = [2, 5, 12, 30];
+  bool _closed = false, _expired = false, _retryRead = false;
+  bool _serverPending = false;
+  bool _loaded = false, _selectRestored = true;
+  bool get restoring => control && !_loaded;
   Future<void> _tail = Future.value();
   List<GroupJson> rows = const [], messages = const [];
   GroupJson? _page;
@@ -118,8 +149,24 @@ class ComputerChats extends ChangeNotifier {
   bool get running => status == 'running';
   bool get hasOlder => _page?['before'] != null;
   String? get _ticket => fresh ? _create : _page?['ticket'] as String?;
+  RemoteReceipt? get _pending =>
+      control && detail ? drafts._pending[drafts.key] : null;
+  bool hasPending(String thread) =>
+      control && drafts._pending.containsKey(thread);
+  String? get pendingTicket => _pending?.ticket;
+  bool get awaitingReceipt => _pending != null && !sending;
+  bool get canConfirmReceipt =>
+      awaitingReceipt &&
+      !reading &&
+      (!_serverPending || _retries >= _retrySeconds.length);
   bool get canSend =>
-      control && detail && _ticket != null && !sending && !choosing;
+      control &&
+      _loaded &&
+      detail &&
+      _pending == null &&
+      _ticket != null &&
+      !sending &&
+      !choosing;
   String? get projectName => fresh
       ? (drafts.project?['title'] as String?) ?? scopeName
       : (_page?['projectName'] as String?);
@@ -161,7 +208,7 @@ class ComputerChats extends ChangeNotifier {
     super.dispose();
   }
 
-  bool _current(int generation) => !_closed && generation == _view;
+  bool _current(int generation) => !_closed && !_expired && generation == _view;
   void _notify() {
     if (!_closed) notifyListeners();
   }
@@ -174,7 +221,32 @@ class ComputerChats extends ChangeNotifier {
       if (target.expiresAt * 1000 <= DateTime.now().millisecondsSinceEpoch) {
         throw StateError('授权已失效。');
       }
-      return client.task(target, {'op': 'phoneChat', 'query': query});
+      final envelope = {'op': 'phoneChat', 'query': query};
+      try {
+        return await client.task(target, envelope);
+      } catch (e) {
+        // A restarted computer needs the same trusted grant reactivated.
+        // Retry a read once; never resubmit a prompt or interrupt.
+        if (!_current(generation) ||
+            !_canReactivate ||
+            !const {
+              'receipt',
+              'catalog',
+              'messages',
+              'choices',
+            }.contains(query['op']) ||
+            !connectError(e).startsWith('授权已失效')) {
+          rethrow;
+        }
+        final grant = await client.task(target, {'op': 'list'});
+        if (!_current(generation)) throw StateError('连接已切换。');
+        if (!_canReactivate ||
+            (control && grant['control'] != true) ||
+            grant['shareChats'] != true) {
+          throw StateError('授权已失效。');
+        }
+        return client.task(target, envelope);
+      }
     });
     _tail = operation.then<void>((_) {}, onError: (Object _) {});
     return operation;
@@ -184,7 +256,11 @@ class ComputerChats extends ChangeNotifier {
     final message = connectError(failure);
     if (message.startsWith('授权已失效')) {
       _view++;
+      _expired = true;
       _poll?.cancel();
+      // A failed online grant check can also produce a denial during a
+      // restart. Retire the UI immediately, but keep the on-disk lock until
+      // the exact grant is revoked, expires or can be checked again.
       drafts.clear();
       input.clear();
       rows = messages = const [];
@@ -199,15 +275,18 @@ class ComputerChats extends ChangeNotifier {
 
   void _schedule() {
     _poll?.cancel();
-    if (_closed ||
-        sending ||
-        choosing ||
-        reading ||
-        fresh ||
-        error != null ||
-        !visible()) {
+    if (_closed || _expired || sending || choosing || reading || !visible()) {
       return;
     }
+    if (awaitingReceipt || _retryRead) {
+      if (_retries < _retrySeconds.length) {
+        _poll = Timer(Duration(seconds: _retrySeconds[_retries++]), () {
+          if (!_closed && visible()) unawaited(refresh(quiet: true));
+        });
+      }
+      return;
+    }
+    if (fresh || error != null) return;
     final active = detail
         ? running
         : rows.any((row) => row['status'] == 'running');
@@ -232,12 +311,15 @@ class ComputerChats extends ChangeNotifier {
   }
 
   void _change() {
+    _selectRestored = false;
     _saveDraft();
     _view++;
     _poll?.cancel();
     _debounce?.cancel();
     _page = null;
     messages = const [];
+    _retries = 0;
+    _retryRead = _serverPending = false;
     reading = false;
     error = notice = null;
   }
@@ -251,7 +333,9 @@ class ComputerChats extends ChangeNotifier {
     if (row == null && drafts.text[''] == null) drafts.project = drafts.filter;
     _restoreDraft();
     _notify();
-    if (row != null || _create == null) unawaited(refresh());
+    if (row != null || _create == null || awaitingReceipt || restoring) {
+      unawaited(refresh());
+    }
   }
 
   void back() {
@@ -275,16 +359,55 @@ class ComputerChats extends ChangeNotifier {
     _debounce = Timer(const Duration(milliseconds: 280), refresh);
   }
 
+  Future<void> _restorePending(int generation) async {
+    final List<RemoteReceipt> pending;
+    try {
+      pending = await receipts.read(target, 'chat');
+    } catch (_) {
+      throw StateError('暂时无法读取手机上的操作回执。为避免重复执行，已暂停发送。');
+    }
+    if (!_current(generation)) return;
+    for (final entry in pending) {
+      drafts._pending[entry.thread] = entry;
+    }
+    // Recover before requesting a catalog or allowing another create ticket.
+    // Never redirect an explicit navigation that raced the initial read.
+    if (_selectRestored &&
+        pending.isNotEmpty &&
+        _pending == null &&
+        (!detail || (fresh && input.text.isEmpty))) {
+      final key = pending.first.thread;
+      drafts.detail = true;
+      drafts.thread = key.isEmpty ? null : key;
+      _restoreDraft();
+    }
+    _selectRestored = false;
+    _loaded = true;
+  }
+
   Future<void> refresh({bool more = false, bool quiet = false}) async {
-    if (_closed || sending || choosing || (more && reading)) return;
+    if (_closed || _expired || sending || choosing || (more && reading)) return;
     _poll?.cancel();
     _debounce?.cancel();
     final generation = ++_view;
-    if (!quiet) _idleChecks = 0;
+    if (!quiet) _idleChecks = _retries = 0;
+    _retryRead = false;
     reading = true;
     error = null;
     if (!quiet) _notify();
     try {
+      if (restoring) {
+        await _restorePending(generation);
+        if (!_current(generation)) return;
+      }
+      final pending = _pending;
+      if (pending != null && !more) {
+        if (!await _checkReceipt(pending, generation)) return;
+        if (!_current(generation)) return;
+        // A new catalog could grant another create ticket, but cannot
+        // establish whether the original write succeeded.
+        if (fresh && awaitingReceipt) return;
+      }
       if (detail && id != null) {
         final page = await _request({
           'op': 'messages',
@@ -334,9 +457,13 @@ class ComputerChats extends ChangeNotifier {
         }
       }
     } catch (e) {
-      if (_current(generation)) _fail(e);
+      if (_current(generation)) {
+        _fail(e);
+        _retryRead = !more && error?.contains('暂时无法') == true;
+      }
     } finally {
       if (_current(generation)) {
+        if (!awaitingReceipt && !_retryRead) _retries = 0;
         reading = false;
         _notify();
         _schedule();
@@ -371,6 +498,8 @@ class ComputerChats extends ChangeNotifier {
     Future<GroupJson?> Function(Future<List<GroupJson>>) sheet,
   ) async {
     if (sending ||
+        restoring ||
+        awaitingReceipt ||
         choosing ||
         _closed ||
         (projects && target.project != null)) {
@@ -426,6 +555,133 @@ class ComputerChats extends ChangeNotifier {
     }
   }
 
+  void _forgetTicket() {
+    if (fresh) {
+      _create = null;
+    } else if (_page != null) {
+      // Force a full snapshot, even if the host kept the same revision.
+      _page = {...?_page}
+        ..remove('ticket')
+        ..remove('stamp');
+    }
+  }
+
+  Future<bool> _releaseWrite({required bool accepted}) async {
+    final generation = _view;
+    final pending = _pending!;
+    try {
+      await receipts.finish(target, pending.ticket);
+    } catch (_) {
+      if (_current(generation)) {
+        notice = '手机无法更新操作回执，已暂停发送。请刷新后再核对。';
+      }
+      return false;
+    }
+    if (!_current(generation) || _pending != pending) return false;
+    final key = drafts.key;
+    drafts._pending.remove(key);
+    _forgetTicket();
+    _serverPending = false;
+    if (accepted && !pending.stop) {
+      input.clear();
+      drafts.text.remove(key);
+      if (!pending.interrupt) {
+        drafts.models.remove(key);
+        if (fresh) drafts.project = null;
+      }
+    }
+    _retries = 0;
+    return true;
+  }
+
+  // A user can check an older desktop directly if it cannot supply a
+  // receipt. This action only unlocks the composer; it never replays a write.
+  Future<void> confirmOnComputer(
+    String ticket, {
+    required bool received,
+  }) async {
+    if (_closed || _expired || !canConfirmReceipt || pendingTicket != ticket) {
+      return;
+    }
+    _poll?.cancel();
+    reading = true;
+    _notify();
+    final generation = _view;
+    final released = await _releaseWrite(accepted: received);
+    if (!_current(generation)) return;
+    reading = false;
+    if (released) {
+      notice = received ? '已确认电脑收到操作。' : '已解除发送限制，未重新发送。';
+      await refresh();
+    } else {
+      _notify();
+      _schedule();
+    }
+  }
+
+  Future<void> _accept(
+    RemoteReceipt pending,
+    GroupJson result, {
+    required bool recovered,
+  }) async {
+    if (pending.interrupt) {
+      if (!await _releaseWrite(accepted: true)) return;
+      notice = pending.stop ? '已请求停止。' : '电脑已收到补充要求。';
+      return;
+    }
+    final row = groupMap(result['chat']);
+    final thread = row['threadId'];
+    if (thread is! String || thread.isEmpty || (!fresh && thread != id)) return;
+    final text = input.text.trim();
+    if (!await _releaseWrite(accepted: true)) return;
+    drafts.thread = thread;
+    if (row['title'] case final String name) title = name;
+    // Receipt polling may already have read the delivered message.
+    if (!recovered) {
+      messages = [
+        ...messages,
+        {'role': 'user', 'text': text},
+      ];
+    }
+    _page = {'status': row['status'], 'before': _page?['before']};
+    if (recovered) notice = '已核对回执，电脑已收到消息。';
+  }
+
+  bool get _canReactivate =>
+      target.isTrusted &&
+      target.expiresAt * 1000 > DateTime.now().millisecondsSinceEpoch;
+
+  Future<bool> _checkReceipt(RemoteReceipt pending, int generation) async {
+    final GroupJson result;
+    try {
+      result = await _request({
+        'op': 'receipt',
+        'ticket': pending.ticket,
+      }, generation);
+    } catch (e) {
+      if (!_current(generation)) return false;
+      if (connectError(e).startsWith('授权已失效')) rethrow;
+      // Host offline, unknown ticket or unsupported protocol. Keep the lock.
+      _serverPending = false;
+      notice = null;
+      return false;
+    }
+    if (!_current(generation) || _pending != pending) return false;
+    _serverPending = result['status'] == 'pending';
+    switch (result['status']) {
+      case 'accepted':
+        await _accept(pending, result, recovered: true);
+      case 'rejected':
+        if (!await _releaseWrite(accepted: false)) return false;
+        notice = '电脑未接受此次操作，请核对后再试。';
+      case 'pending':
+        notice = '电脑正在处理，请勿重复发送。';
+      default:
+        notice = null;
+    }
+    return true;
+  }
+
   Future<void> submit({bool stop = false}) async {
     final token = _ticket;
     final text = input.text.trim();
@@ -455,6 +711,38 @@ class ComputerChats extends ChangeNotifier {
         notice = '电脑上的对话已经更新，请核对后再发送。';
         return;
       }
+      // Record the ticket *before* crossing the transport. The route may
+      // disappear while the computer is already executing the operation.
+      final pending = RemoteReceipt(
+        kind: 'chat',
+        ticket: token,
+        thread: oldKey,
+        action: stop
+            ? 'stop'
+            : active
+            ? 'steer'
+            : 'prompt',
+      );
+      _saveDraft();
+      _forgetTicket();
+      try {
+        if (!await receipts.begin(target, pending)) {
+          if (_current(generation)) _loaded = false;
+          return;
+        }
+      } catch (_) {
+        if (_current(generation)) {
+          _loaded = false;
+          notice = '手机无法保存操作回执，本次操作未发送。';
+        }
+        return;
+      }
+      if (!_current(generation) || !visible()) {
+        // The transport has not run. Remove only our own reservation.
+        await receipts.finish(target, token).catchError((Object _) {});
+        return;
+      }
+      drafts._pending[oldKey] = pending;
       final result = await _request({
         'op': active ? 'interrupt' : 'prompt',
         'ticket': token,
@@ -464,41 +752,22 @@ class ComputerChats extends ChangeNotifier {
         if (fresh) 'project': ?drafts.project?['key'],
       }, generation);
       if (!_current(generation)) return;
-      if (result['ok'] != true) {
+      if (result['ok'] == true) {
+        await _accept(pending, result, recovered: false);
+      } else if (result['ok'] == false) {
+        if (!await _releaseWrite(accepted: false)) return;
         notice = switch (result['reason']) {
           'provider' => '模型已不可用，请重新选择供应商和模型。',
           'project' => '项目已变化，请重新选择项目。',
           'busy' => '这条对话正在运行，请稍后再试。',
           _ => '对话已更新，请核对后再发送。',
         };
-      } else {
-        if (!stop) {
-          input.clear();
-          drafts.text.remove(oldKey);
-        }
-        if (!active) {
-          final row = groupMap(result['chat']);
-          drafts.models.remove(oldKey);
-          if (fresh) drafts.project = null;
-          drafts.thread = row['threadId'] as String;
-          title = row['title'] as String?;
-          messages = [
-            ...messages,
-            {'role': 'user', 'text': text},
-          ];
-          _page = {'status': row['status'], 'before': _page?['before']};
-          _create = null;
-        } else {
-          notice = stop ? '已请求停止。' : '电脑已收到补充要求。';
-        }
       }
     } catch (e) {
-      if (_current(generation)) {
+      if (_current(generation) &&
+          !_canReactivate &&
+          connectError(e).startsWith('授权已失效')) {
         _fail(e);
-        if (_current(generation)) {
-          notice = error;
-          error = null;
-        }
       }
     } finally {
       if (_current(generation)) {

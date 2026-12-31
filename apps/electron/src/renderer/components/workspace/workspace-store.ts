@@ -39,6 +39,8 @@ export interface WorkspaceBrowserHandle {
   getURL?: () => string | null
   /** Whether the guest main frame is currently loading. */
   isLoading?: () => boolean
+  /** Returns true only if the current guest can be replaced by a fresh load. */
+  canSuspend?: () => Promise<boolean>
   /** Resolves once the guest is mounted and no longer loading. */
   waitForReady?: (timeoutMs?: number) => Promise<void>
 }

@@ -9,16 +9,36 @@ import '../../core/connect.dart';
 import '../../core/glass.dart';
 import '../../core/ios_ui.dart';
 import '../../core/markdown_renderer.dart';
+import '../../core/remote_receipts.dart';
 import 'computer_options.dart';
 import 'desktop_tasks.dart';
 import 'workbench_chrome.dart';
 
 typedef ComputerPicker = Future<ConnectTarget?> Function(BuildContext context);
-typedef _Identity = (String, String, String, String, String, String, String);
+typedef _Identity = ({
+  String space,
+  String account,
+  String phone,
+  String phoneCode,
+  String owner,
+  String host,
+  String code,
+  String grant,
+  String? trust,
+  String? scope,
+  int expiresAt,
+});
+
+// Leaving and reopening the workspace must not turn an uncertain write
+// into a new prompt. Keep pending drafts in this client only, never on disk.
+final _unconfirmed = Provider((ref) {
+  ref.watch(connectClientProvider);
+  return <_Identity, ComputerDrafts>{};
+});
 
 /// Replace one computer in place. Each grant gets its own monitor, timers,
 /// roster checks and in-memory drafts. No reply can retarget an existing pane.
-class ComputerWorkspace extends StatefulWidget {
+class ComputerWorkspace extends ConsumerStatefulWidget {
   const ComputerWorkspace({
     super.key,
     required this.target,
@@ -29,22 +49,39 @@ class ComputerWorkspace extends StatefulWidget {
   final ComputerPicker chooseComputer;
   final bool startNew;
   @override
-  State<ComputerWorkspace> createState() => _WorkspaceState();
+  ConsumerState<ComputerWorkspace> createState() => _WorkspaceState();
 }
 
-class _WorkspaceState extends State<ComputerWorkspace> {
+class _WorkspaceState extends ConsumerState<ComputerWorkspace> {
   late ConnectTarget target = widget.target;
   final _drafts = <_Identity, ComputerDrafts>{};
+  late final _held = ref.read(_unconfirmed);
   bool _picking = false;
   _Identity get _key => (
-    target.account.spaceId,
-    target.account.id,
-    target.account.deviceId,
-    target.owner,
-    target.id,
-    target.safetyCode,
-    target.version,
+    space: target.account.spaceId,
+    account: target.account.id,
+    phone: target.account.deviceId,
+    phoneCode: target.account.safetyCode,
+    owner: target.owner,
+    host: target.id,
+    code: target.safetyCode,
+    grant: target.version,
+    trust: target.trustVersion,
+    scope: target.project,
+    expiresAt: target.expiresAt,
   );
+
+  @override
+  void dispose() {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    for (final entry in _drafts.entries) {
+      if (entry.key.expiresAt > now && entry.value.retainPending()) {
+        _held[entry.key] = entry.value;
+      }
+    }
+    super.dispose();
+  }
+
   Future<void> _switch() async {
     if (_picking) return;
     FocusManager.instance.primaryFocus?.unfocus();
@@ -60,10 +97,12 @@ class _WorkspaceState extends State<ComputerWorkspace> {
   @override
   Widget build(BuildContext context) {
     final key = _key;
-    final memory = _drafts.putIfAbsent(
-      key,
-      () => ComputerDrafts()..detail = widget.startNew && _drafts.isEmpty,
-    );
+    final memory = _drafts.putIfAbsent(key, () {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      _held.removeWhere((key, _) => key.expiresAt <= now);
+      return _held.remove(key) ??
+          (ComputerDrafts()..detail = widget.startNew && _drafts.isEmpty);
+    });
     return DesktopTasksPage(
       key: ValueKey(key),
       target: target,
@@ -102,7 +141,7 @@ class _ChatPanelState extends ConsumerState<_ChatPanel> {
   late final ComputerChats chat;
   final _focus = FocusNode();
   final _scroll = ScrollController();
-  Route<GroupJson>? _options;
+  Route<dynamic>? _options;
   bool _opening = false;
   bool get _visible =>
       mounted && !_opening && ModalRoute.of(context)?.isCurrent == true;
@@ -114,6 +153,7 @@ class _ChatPanelState extends ConsumerState<_ChatPanel> {
       ref.read(connectClientProvider),
       widget.target,
       widget.memory,
+      receipts: ref.read(remoteReceiptsProvider),
       control: widget.control,
       visible: () => _visible,
       onExpire: widget.onExpire,
@@ -220,6 +260,46 @@ class _ChatPanelState extends ConsumerState<_ChatPanel> {
     await chat.submit();
   }
 
+  Future<void> _confirmReceipt() async {
+    final ticket = chat.pendingTicket;
+    if (_blocked || !chat.canConfirmReceipt || ticket == null) return;
+    _focus.unfocus();
+    chat.pause();
+    setState(() => _opening = true);
+    final route = CupertinoDialogRoute<bool>(
+      context: context,
+      builder: (dialog) => CupertinoAlertDialog(
+        title: const Text('已在电脑上核实了吗？'),
+        content: const Text('请先检查电脑上的对话或任务记录。选择已收到会清除已发消息的草稿。两种选择都不会重新发送。'),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(dialog),
+            isDefaultAction: true,
+            child: const Text('继续等回执'),
+          ),
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('已核实，电脑已收到'),
+          ),
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('已核实，电脑未收到'),
+          ),
+        ],
+      ),
+    );
+    _options = route;
+    final received = await Navigator.of(context).push(route);
+    if (!mounted) return;
+    _options = null;
+    setState(() => _opening = false);
+    if (received == null || ticket != chat.pendingTicket) {
+      await chat.refresh();
+    } else {
+      await chat.confirmOnComputer(ticket, received: received);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: chat,
@@ -243,8 +323,10 @@ class _ChatPanelState extends ConsumerState<_ChatPanel> {
                       return Column(
                         children: [
                           if (size.maxHeight >= 155) _bar(p),
-                          if (chat.error != null || chat.notice != null)
-                            if (size.maxHeight > 236) _notice(p),
+                          if (chat.awaitingReceipt && size.maxHeight > 185 ||
+                              (chat.error != null || chat.notice != null) &&
+                                  size.maxHeight > 236)
+                            _notice(p),
                           Expanded(
                             child: chat.detail
                                 ? _detail(p, short)
@@ -252,7 +334,11 @@ class _ChatPanelState extends ConsumerState<_ChatPanel> {
                           ),
                           if (chat.detail && size.maxHeight > 70)
                             if (chat.control)
-                              _composer(p, short, size.maxHeight >= 202)
+                              _composer(
+                                p,
+                                short,
+                                size.maxHeight >= 202 && !chat.awaitingReceipt,
+                              )
                             else
                               _readOnly(p),
                         ],
@@ -370,7 +456,9 @@ class _ChatPanelState extends ConsumerState<_ChatPanel> {
       children: [
         Expanded(
           child: Text(
-            chat.error ?? chat.notice!,
+            chat.awaitingReceipt
+                ? chat.notice ?? '尚未确认电脑是否收到，请先核实。'
+                : chat.error ?? chat.notice!,
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
@@ -379,9 +467,17 @@ class _ChatPanelState extends ConsumerState<_ChatPanel> {
             ),
           ),
         ),
+        if (chat.canConfirmReceipt)
+          WorkbenchButton(
+            key: const ValueKey('computer-confirm'),
+            label: '在电脑上核实结果',
+            onTap: _blocked ? null : _confirmReceipt,
+            child: Text('核实', style: TextStyle(color: p.indigo, fontSize: 14)),
+          ),
         WorkbenchButton(
-          label: '刷新对话',
-          onTap: _blocked ? null : () => chat.refresh(),
+          key: const ValueKey('computer-refresh'),
+          label: chat.awaitingReceipt ? '查询回执' : '刷新对话',
+          onTap: _blocked || chat.reading ? null : () => chat.refresh(),
           child: Icon(CupertinoIcons.arrow_clockwise, color: p.ink2, size: 17),
         ),
       ],
@@ -595,7 +691,10 @@ class _ChatPanelState extends ConsumerState<_ChatPanel> {
                         const SizedBox(height: 4),
                         Text(
                           [
-                            if (draft) '草稿',
+                            if (chat.hasPending(row['threadId']))
+                              '待核实'
+                            else if (draft)
+                              '草稿',
                             row['projectName'] ?? '普通对话',
                             if (active) '正在回复',
                             if (row['status'] == 'failed') '上次运行失败',
@@ -849,7 +948,10 @@ class _ChatPanelState extends ConsumerState<_ChatPanel> {
                       focusNode: _focus,
                       minLines: 1,
                       maxLines: short ? 1 : 4,
-                      readOnly: chat.sending,
+                      readOnly:
+                          chat.sending ||
+                          chat.awaitingReceipt ||
+                          chat.restoring,
                       placeholder: chat.running
                           ? '补充要求…'
                           : chat.fresh

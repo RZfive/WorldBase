@@ -7,6 +7,7 @@ import { setImmediate as flush } from 'node:timers/promises'
 import { LongTermGoalService } from '../src/main/long-term-goals/long-term-goal-service.ts'
 import { createBotCapabilities, BOT_CONTEXT_READ_TOOL_NAMES } from '../src/main/long-term-goals/bot-capabilities.ts'
 import { ScheduledTaskService } from '../src/main/scheduler/scheduled-task-service.ts'
+import { createReportReconciler } from '../src/main/scheduler/report-reconciliation.ts'
 import { ScheduledTaskStore } from '../src/main/settings/scheduled-task-store.ts'
 import { LongTermGoalStore } from '../src/main/settings/long-term-goal-store.ts'
 import { botMetricGap, normalizeBotMetricTarget, sameBotMetricTarget } from '../src/shared/bot-metric.ts'
@@ -57,7 +58,7 @@ function fixture (t, ...steps) {
   const teams = {}
   function open () {
     let bot
-    let queued = false
+    const reconcile = createReportReconciler(() => scheduler, reports => bot.reconcileScheduledReports(reports))
     const scheduler = new ScheduledTaskService({
       store: new ScheduledTaskStore(root), aiEngine,
       resolveTaskGroup: () => 'fixture',
@@ -67,14 +68,8 @@ function fixture (t, ...steps) {
         notifications.push(bot.shouldNotifyScheduledReport(report))
         return false
       },
-      onReportsChanged () {
-        if (queued) return
-        queued = true
-        queueMicrotask(() => {
-          queued = false
-          bot.reconcileScheduledReports(scheduler.listAllReports())
-        })
-      }
+      onBotProgress: reconcile,
+      onReportsChanged: () => reconcile()
     })
     scheduler.retireNodeLoop()
     scheduler.start()
@@ -1087,6 +1082,60 @@ test('direct Bot messages have the saved execution scope and review only the act
   }
 })
 
+test('a burst of live Bot steps skips both history snapshots and survives interruption', async t => {
+  const start = Promise.withResolvers()
+  const { bot, scheduler, root, tick, open, calls } = fixture(t, async function * (options) {
+    await start.promise
+    for (let i = 0; i < 50; i++) {
+      const call = { callId: 'live-' + i, name: 'read_current_page' }
+      yield { type: 'tool_start', ...call }
+      yield { type: 'tool_end', ...call }
+    }
+    await new Promise(resolve => options.abortSignal.addEventListener('abort', resolve, { once: true }))
+  })
+  const { id } = bot.saveGoal(base)
+  bot.runGoalNow(id)
+  await tick()
+  const allReports = t.mock.method(scheduler, 'listAllReports')
+  const snapshots = t.mock.method(fs, 'writeFileSync')
+  start.resolve()
+  await tick()
+  const live = bot.getSnapshot(id).runs[0]
+  assert.equal(live.status, 'running')
+  assert.equal(live.progress.length, 100)
+  assert.equal(allReports.mock.callCount(), 0)
+  const paths = snapshots.mock.calls.map(c => c.arguments[0])
+    .filter(name => [path.join(root, 'long-term-goals.json.tmp'), path.join(root, 'scheduled-tasks.json.tmp')].includes(name))
+  assert.deepEqual(paths, [])
+  snapshots.mock.restore()
+  scheduler.dispose()
+  await tick()
+  const recovered = open().bot.getSnapshot(id).runs[0]
+  assert.equal(recovered.id, live.id)
+  assert.equal(recovered.status, 'failed')
+  assert.equal(recovered.toolRuns.length, 50)
+  assert.equal(recovered.progress.length, 100)
+  assert.equal(calls.length, 1)
+})
+
+test('concurrent progress is coalesced per report and cannot overtake completion', async () => {
+  const updates = []
+  const reconcile = createReportReconciler(() => ({
+    listAllReports: () => ['terminal snapshot'],
+    getReport: id => id === 'removed' ? null : id
+  }), reports => updates.push(reports))
+  reconcile('a')
+  reconcile('b')
+  reconcile('a')
+  reconcile('removed')
+  await flush()
+  reconcile('b')
+  reconcile()
+  reconcile('a')
+  await flush()
+  assert.deepEqual(updates, [['a', 'b'], ['terminal snapshot']])
+})
+
 test('long runs preserve their final verification and interleaved foreground tools through restart', async t => {
   const longRun = async function * () {
     for (let i = 0; i < 130; i++) {
@@ -1808,6 +1857,30 @@ test('a partial reply after a recorded run preserves the gap without replaying t
   assert.ok(!JSON.stringify(goal.nextTasks).includes('untrusted next action'))
   await tick(16 * min)
   assert.equal(calls.length, 1)
+})
+
+test('a reset before the first tool clears the live Bot draft and its checkpoint', async t => {
+  const reset = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const { bot, scheduler, tick, open } = fixture(t, async function * () {
+    yield { type: 'thinking', content: 'discarded draft' }
+    await reset.promise
+    yield { type: 'reset' }
+    await finish.promise
+    yield done
+  })
+  const { id } = bot.saveGoal(base)
+  bot.runGoalNow(id)
+  await tick()
+  assert.equal(bot.getSnapshot(id).runs[0].thinkingText, 'discarded draft')
+  reset.resolve()
+  await tick()
+  assert.equal(bot.getSnapshot(id).runs[0].thinkingText, undefined)
+  finish.resolve()
+  await tick()
+  assert.equal(bot.getSnapshot(id).runs[0].status, 'completed')
+  scheduler.dispose()
+  assert.equal(open().bot.getSnapshot(id).runs[0].thinkingText, undefined)
 })
 
 test('exhausted output recovery keeps prior receipts and does not launch a second Bot run', async t => {

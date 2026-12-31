@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { setImmediate as drain } from 'node:timers/promises'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
@@ -232,6 +233,149 @@ test('live progress survives cancellation and reload without sharing mutable his
   assert.equal(saved.progress[0].tool.input[0].value, 'report.txt')
   assert.equal(service.getReport(report.id).error, BOT_RUN_CANCELLED)
   assert.equal(snapshots[1].status, 'running')
+})
+
+function journalRows (dir) {
+  const db = new DatabaseSync(path.join(dir, 'scheduled-task-progress.sqlite'), { readOnly: true })
+  try {
+    return db.prepare('SELECT * FROM progress ORDER BY report, position').all()
+  } finally {
+    db.close()
+  }
+}
+
+test('100 live updates leave the 200-report JSON checkpoint untouched and survive an interrupted Bot', async t => {
+  const release = Promise.withResolvers()
+  const { dir, service, tick } = fixture(t, {
+    aiEngine: { async *chatStream (_messages, progress) {
+      for (let i = 0; i < 100; i++) progress('step', String(i))
+      yield { type: 'thinking', content: 'draft' }
+      await release.promise
+      yield done
+    } }
+  })
+  const file = path.join(dir, 'scheduled-tasks.json')
+  // An old snapshot with no journal or epoch, including an existing deadline.
+  const reports = Array.from({ length: 199 }, (_, i) => ({
+    id: 'old-' + i, taskId, taskTitle: taskId, prompt: 'p', summary: 's', status: 'completed',
+    startedAt: at(-1000 - i), resultText: 'x'.repeat(4000),
+    progress: Array.from({ length: 20 }, () => ({ stage: 'old', at: at(-500), detail: 'y'.repeat(100) }))
+  }))
+  fs.writeFileSync(file, JSON.stringify({ tasks: [job()], reports }))
+  service.start()
+  const live = service.runNow(taskId)
+  const checkpoint = fs.readFileSync(file)
+  await tick(1)
+  assert.deepEqual(fs.readFileSync(file), checkpoint)
+  const rows = journalRows(dir)
+  assert.equal(rows.length, 102)
+  assert.ok(rows.every(row => row.report === live.id))
+  const fresh = new ScheduledTaskStore(dir)
+  assert.equal(fresh.getReports().length, 200)
+  const [report] = fresh.getReports()
+  assert.deepEqual(report.progress.slice(0, -1).map(entry => entry.detail), Array.from({ length: 100 }, (_, i) => String(i)))
+  assert.equal(report.thinkingText, 'draft')
+  assert.equal(fresh.getTasks()[0].nextRunAt, at(1000))
+  service.dispose()
+  release.resolve()
+  await drain()
+  const restarted = new ScheduledTaskService({ store: new ScheduledTaskStore(dir), aiEngine: {} })
+  t.after(() => restarted.dispose())
+  restarted.start()
+  assert.equal(restarted.getReport(live.id).error, BOT_RUN_INTERRUPTED)
+  assert.equal(restarted.getReport(live.id).thinkingText, 'draft')
+  assert.equal(restarted.getReport(live.id).progress.length, 101)
+  assert.deepEqual(journalRows(dir), [])
+  assert.equal(new ScheduledTaskStore(dir).getReports()[0].progress.length, 101)
+})
+
+test('overlapping Rust runs and a Bot reset keep independent progress through import, deletion and completion', async t => {
+  const release = Promise.withResolvers()
+  const { dir, store, service, tick } = fixture(t, {
+    aiEngine: { async *chatStream () {
+      yield { type: 'thinking', content: 'discarded draft' }
+      yield { type: 'reset' }
+      await release.promise
+      yield done
+    } }
+  })
+  const run = conversationId => ({ conversationId, scheduleId: 'native' })
+  const step = (key, stage) => service.ingestRustProgress({ ...run(key), stage, toolName: 'tool_' + key })
+  step('a', 'tool_start')
+  step('b', 'tool_start')
+  service.saveTask(job())
+  const bot = service.runNow(taskId)
+  await tick(1)
+  step('a', 'tool_end')
+  step('b', 'tool_error')
+  const reports = new ScheduledTaskStore(dir).getReports()
+  assert.equal(reports.length, 3)
+  assert.equal(reports.find(report => report.id === bot.id).thinkingText, undefined)
+  assert.equal(journalRows(dir).filter(row => row.position === -1).length, 1)
+  assert.equal(store.mergeReports([{ ...reports[0], id: 'archive', taskId: 'archive', status: 'completed' }]), 1)
+  service.reloadReports()
+  assert.equal(service.listAllReports().filter(report => report.status === 'running').length, 3)
+  assert.deepEqual(journalRows(dir), [])
+  step('b', 'tool_start')
+  service.deleteTask(taskId)
+  release.resolve()
+  await drain()
+  assert.equal(new ScheduledTaskStore(dir).getReports().some(report => report.id === bot.id), false)
+  service.ingestRustReport({ ...run('a'), taskName: 'task', resultText: 'first' })
+  step('b', 'tool_end')
+  service.ingestRustReport({ ...run('b'), taskName: 'task', resultText: 'second' })
+  const saved = new ScheduledTaskStore(dir).getReports()
+  assert.deepEqual(saved.find(row => row.resultText === 'first').progress.map(step => step.toolName), ['tool_a', 'tool_a'])
+  assert.deepEqual(saved.find(row => row.resultText === 'second').progress.map(step => step.toolName), Array(4).fill('tool_b'))
+  assert.deepEqual(journalRows(dir), [])
+})
+
+test('a stale journal cannot change a newer checkpoint, even for the same run and timestamp', t => {
+  const { service, store, dir } = fixture(t)
+  service.ingestRustProgress({ scheduleId: 'native', stage: 'tool_start', toolName: 'read_file' })
+  const [report] = store.getReports()
+  store.saveLiveUpdate(report.id, report.updatedAt, 'obsolete')
+  const rows = journalRows(dir)
+  store.saveReports([{ ...report, thinkingText: 'current' }])
+  // Simulate an exit after the atomic JSON rename but before log pruning.
+  const db = new DatabaseSync(path.join(dir, 'scheduled-task-progress.sqlite'))
+  try {
+    const put = db.prepare('INSERT INTO progress (epoch,report,position,updated,data) VALUES (?,?,?,?,?)')
+    for (const row of rows) put.run(row.epoch, row.report, row.position, row.updated, row.data)
+  } finally {
+    db.close()
+  }
+  const [saved] = new ScheduledTaskStore(dir).getReports()
+  assert.equal(saved.thinkingText, 'current')
+  assert.equal(saved.progress.length, 1)
+})
+
+test('reloading an interrupted Rust run preserves tool progress without replacing a newer catalog result', async t => {
+  const { dir, service, tick } = fixture(t)
+  service.ingestRustProgress({ scheduleId: 'native', stage: 'tool_start', toolName: 'run_shell_command', target: 'echo private' })
+  service.dispose()
+  await tick(5000)
+  const restarted = new ScheduledTaskService({ store: new ScheduledTaskStore(dir), aiEngine: {} })
+  t.after(() => restarted.dispose())
+  restarted.start()
+  const [report] = restarted.listAllReports()
+  assert.equal(report.status, 'failed')
+  assert.equal(report.progress[0].toolName, 'run_shell_command')
+  assert.doesNotMatch(JSON.stringify(report), /private/)
+  restarted.upsertRustTasks([{ ...job('native'), hidden: false, lastRunAt: at(1000), lastStatus: 'completed' }])
+  assert.equal(restarted.listTasks()[0].lastStatus, 'completed')
+})
+
+test('an unavailable SQLite journal falls back to atomic snapshots without retrying on every change', t => {
+  const { dir, service } = fixture(t)
+  const warnings = t.mock.method(console, 'warn', () => {})
+  fs.mkdirSync(path.join(dir, 'scheduled-task-progress.sqlite'))
+  for (const stage of ['tool_start', 'tool_end']) service.ingestRustProgress({ scheduleId: 'native', stage, toolName: 'read_file' })
+  const [report] = new ScheduledTaskStore(dir).getReports()
+  assert.deepEqual(report.progress.map(entry => entry.kind), ['tool_start', 'tool_end'])
+  assert.equal(warnings.mock.calls.filter(call => call.arguments[0].includes('Falling back')).length, 1)
+  service.ingestRustReport({ scheduleId: 'native', taskName: 'Native', resultText: 'verified' })
+  assert.equal(new ScheduledTaskStore(dir).getReports()[0].resultText, 'verified')
 })
 
 test('pause aborts the stream, discards deferred updates and ignores late events, including after restart', async t => {

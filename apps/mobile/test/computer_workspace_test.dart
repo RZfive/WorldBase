@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:worldbase_mobile/core/computer_chats.dart';
 import 'package:worldbase_mobile/core/connect.dart';
 import 'package:worldbase_mobile/core/ios_ui.dart';
+import 'package:worldbase_mobile/core/remote_receipts.dart';
 import 'package:worldbase_mobile/features/chat/desktop_collaboration.dart';
 import 'package:worldbase_mobile/features/connect/dashboard.dart';
 
@@ -36,6 +37,11 @@ GroupJson _desktop(String id, {bool readOnly = false}) => {
 class _Cloud {
   final events = StreamController<GroupJson>.broadcast();
   final writes = <GroupJson>[], calls = <GroupJson>[];
+  final receipts = <GroupJson>[];
+  bool loseAck = false;
+  String? receipt = 'accepted';
+  int readFailures = 0;
+  Completer<GroupJson>? delayedWrite;
   bool readOnly = false, revoked = false, denied = false, generating = false;
   Completer<GroupJson>? delayedRead;
   Completer<void>? restoring;
@@ -95,7 +101,11 @@ class _Cloud {
             final second = q['offset'] != null;
             final filtered = q['project'] != null || q['search'] != null;
             return {
-              'createTicket': readOnly ? null : 'create-$id',
+              'createTicket': readOnly
+                  ? null
+                  : writes.isEmpty
+                  ? 'create-$id'
+                  : 'next-$id',
               'total': filtered ? 1 : 2,
               'chats': [
                 if (!second && !filtered)
@@ -128,6 +138,10 @@ class _Cloud {
           case 'messages':
             readCount++;
             if (!readStarted.isCompleted) readStarted.complete();
+            if (readFailures > 0) {
+              readFailures--;
+              throw TimeoutException('temporary outage');
+            }
             if (delayedRead != null) return delayedRead!.future;
             final earlier = q.containsKey('before');
             if (earlier) expectSync(q['known'], 'stamp-$id');
@@ -155,7 +169,27 @@ class _Cloud {
           case 'prompt':
           case 'interrupt':
             writes.add({'target': id, ...q});
-            return {'ok': true, 'chat': row(id, 'same-thread', '周报草稿 $id')};
+            if (delayedWrite != null) return delayedWrite!.future;
+            if (loseAck) throw TimeoutException('lost acknowledgement');
+            return {
+              'ok': true,
+              if (q['op'] == 'prompt')
+                'chat': row(id, q['threadId'] ?? 'same-thread', '周报草稿 $id'),
+            };
+          case 'receipt':
+            receipts.add({'target': id, ...q});
+            if (receipt == null) throw Exception('当前电脑不支持手机对话，请更新电脑端。');
+            final sent = writes.lastWhere(
+              (w) => w['ticket'] == q['ticket'] && w['target'] == id,
+            );
+            return {
+              'status': receipt,
+              if (receipt == 'accepted' && sent['op'] == 'prompt')
+                'chat': {
+                  'threadId': sent['threadId'] ?? 'same-thread',
+                  'status': 'running',
+                },
+            };
         }
     }
     throw StateError('unexpected $message');
@@ -170,7 +204,10 @@ class _Cloud {
     addTearDown(events.close);
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [connectClientProvider.overrideWithValue(client)],
+        overrides: [
+          remoteReceiptsProvider.overrideWithValue(RemoteReceipts.memory()),
+          connectClientProvider.overrideWithValue(client),
+        ],
         child: MaterialApp(
           theme: buildIosTheme(),
           home: const ConnectDashboard(),
@@ -331,6 +368,234 @@ void main() {
   );
 
   testWidgets(
+    'a lost create acknowledgement can only be queried with its original ticket',
+    (tester) async {
+      final f = _Cloud()
+        ..loseAck = true
+        ..receipt = 'pending';
+      await f.open(tester, size: const Size(320, 568));
+      await _tap(tester, _key('new'));
+      await tester.enterText(_key('input'), '整理周报');
+      await tester.pump();
+      await _tap(tester, _key('send'));
+      expect(f.writes.single['text'], '整理周报');
+      expect(find.text('整理周报'), findsOneWidget);
+      expect(f.receipts.single, {
+        'target': 'A',
+        'op': 'receipt',
+        'ticket': 'create-A',
+      });
+      await tester.tap(_key('send'), warnIfMissed: false);
+      await tester.pump();
+      expect(f.writes, hasLength(1));
+      f.receipt = 'accepted';
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(f.receipts, hasLength(2));
+      expect(f.receipts.last, f.receipts.first);
+      expect(f.writes, hasLength(1));
+      expect(find.text('整理周报'), findsNothing);
+      expect(find.textContaining('电脑结果 A', findRichText: true), findsWidgets);
+      expect(_key('confirm'), findsNothing);
+      await _finish(tester);
+    },
+  );
+
+  testWidgets(
+    'sending across background, computer switch and route reopen never replays a write',
+    (tester) async {
+      final f = _Cloud()
+        ..delayedWrite = Completer<GroupJson>()
+        ..receipt = 'unknown';
+      await f.open(tester);
+      await _tap(tester, _key('new'));
+      await tester.enterText(_key('input'), '归属 A 的请求');
+      await tester.pump();
+      await tester.tap(_key('send'));
+      await tester.pump();
+      expect(f.writes, hasLength(1));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      f.delayedWrite!.completeError(TimeoutException('lost reply'));
+      await tester.pump(const Duration(seconds: 10));
+      expect(f.receipts, isEmpty);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(_key('confirm'), findsOneWidget);
+      await _tap(tester, _key('switch'));
+      await _tap(tester, find.text('电脑 B · ktop-B').last);
+      await _tap(tester, _key('new'));
+      expect(find.text('归属 A 的请求'), findsNothing);
+      expect(_key('confirm'), findsNothing);
+      await _tap(tester, _key('switch'));
+      await _tap(tester, find.text('电脑 A · ktop-A').last);
+      expect(find.text('归属 A 的请求'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('电脑对话'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      f.receipt = 'accepted';
+      await _tap(tester, find.text('电脑 A · ktop-A'));
+      expect(find.textContaining('电脑结果 A', findRichText: true), findsWidgets);
+      expect(find.text('归属 A 的请求'), findsNothing);
+      expect(f.receipts.length, greaterThanOrEqualTo(3));
+      for (final r in f.receipts) {
+        expect(r, {'target': 'A', 'op': 'receipt', 'ticket': 'create-A'});
+      }
+      expect(f.writes, hasLength(1));
+      await _finish(tester);
+    },
+  );
+
+  testWidgets(
+    'old hosts keep the draft locked until explicit verification, without automatic resend',
+    (tester) async {
+      final f = _Cloud()
+        ..loseAck = true
+        ..receipt = null;
+      await f.open(tester);
+      await _tap(tester, _key('new'));
+      await tester.enterText(_key('input'), '旧版主机');
+      await tester.pump();
+      await _tap(tester, _key('send'));
+      for (final seconds in [2, 5, 12, 30, 60, 90]) {
+        await tester.pump(Duration(seconds: seconds));
+      }
+      expect(f.receipts, hasLength(5));
+      await _tap(tester, _key('confirm'));
+      await _tap(tester, find.text('继续等回执'));
+      expect(_key('confirm'), findsOneWidget);
+      await _tap(tester, _key('confirm'));
+      await _tap(tester, find.text('已核实，电脑未收到'));
+      expect(_key('confirm'), findsNothing);
+      expect(f.writes, hasLength(1));
+      expect(find.text('旧版主机'), findsOneWidget);
+      f.loseAck = false;
+      await _tap(tester, _key('send'));
+      expect(f.writes.last['ticket'], 'next-A');
+      expect(f.writes, hasLength(2));
+      await _finish(tester);
+    },
+  );
+
+  for (final action in ['continue', 'steer', 'stop']) {
+    testWidgets(
+      'lost $action reply only checks receipt and preserves unrelated drafts',
+      (tester) async {
+        final f = _Cloud()
+          ..generating = action != 'continue'
+          ..loseAck = true
+          ..receipt = 'unknown';
+        final chat = ComputerChats(
+          f.client,
+          f.target('A'),
+          ComputerDrafts(),
+          receipts: RemoteReceipts.memory(),
+          control: true,
+          visible: () => true,
+          onExpire: () => fail('unexpected expiration'),
+        );
+        addTearDown(chat.dispose);
+        addTearDown(f.events.close);
+        chat.open(f.row('A', 'older', '往期'));
+        await tester.pump();
+        chat.input.text = '补充一点';
+        await chat.submit(stop: action == 'stop');
+        expect(chat.canSend, false);
+        expect(chat.input.text, '补充一点');
+        await chat.submit(stop: action == 'stop');
+        expect(
+          f.writes.single['op'],
+          action == 'continue' ? 'prompt' : 'interrupt',
+        );
+        expect(f.writes.single['threadId'], 'older');
+        f.receipt = 'accepted';
+        await chat.refresh();
+        expect(chat.id, 'older');
+        expect(chat.input.text, action == 'stop' ? '补充一点' : '');
+        expect(f.receipts, hasLength(2));
+        expect(chat.awaitingReceipt, false);
+        expect(f.writes, hasLength(1));
+      },
+    );
+  }
+
+  testWidgets(
+    'an explicit rejection unlocks a retained draft and revocation stops checks',
+    (tester) async {
+      final f = _Cloud()
+        ..loseAck = true
+        ..receipt = 'rejected';
+      var expired = false;
+      final chat = ComputerChats(
+        f.client,
+        f.target('A'),
+        ComputerDrafts()..detail = true,
+        receipts: RemoteReceipts.memory(),
+        control: true,
+        visible: () => true,
+        onExpire: () => expired = true,
+      );
+      addTearDown(chat.dispose);
+      addTearDown(f.events.close);
+      await chat.refresh();
+      chat.input.text = '仅一次';
+      await chat.submit();
+      expect(chat.canSend, true);
+      expect(chat.input.text, '仅一次');
+      expect(f.writes, hasLength(1));
+      f.receipt = 'pending';
+      await chat.submit();
+      expect(chat.canSend, false);
+      final ticket = chat.pendingTicket;
+      f.denied = true;
+      await tester.pump(const Duration(seconds: 3));
+      expect(expired, true);
+      expect(chat.input.text, '');
+      expect(chat.pendingTicket, isNull);
+      expect(
+        (await chat.receipts.read(chat.target, 'chat')).single.ticket,
+        ticket,
+      );
+      final count = f.calls.length;
+      await tester.pump(const Duration(minutes: 1));
+      await chat.refresh();
+      expect(f.calls.length, count);
+      expect(f.writes, hasLength(2));
+    },
+  );
+
+  testWidgets(
+    'transient read errors retry with bounded backoff, then resume ordinary polling',
+    (tester) async {
+      final f = _Cloud()..readFailures = 2;
+      final chat = ComputerChats(
+        f.client,
+        f.target('A'),
+        ComputerDrafts(),
+        receipts: RemoteReceipts.memory(),
+        control: true,
+        visible: () => true,
+        onExpire: () => fail('unexpected expiration'),
+      );
+      addTearDown(chat.dispose);
+      addTearDown(f.events.close);
+      chat.open(f.row('A', 'older', '往期'));
+      await tester.pump();
+      expect(chat.error, isNotNull);
+      await tester.pump(const Duration(seconds: 2));
+      expect(f.readCount, 2);
+      await tester.pump(const Duration(seconds: 5));
+      expect(chat.error, isNull);
+      expect(f.readCount, 3);
+      await tester.pump(const Duration(seconds: 5));
+      expect(f.readCount, 4);
+      expect(f.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
     'a visible conversation checks for handoff, backs off and stops while hidden',
     (tester) async {
       final f = _Cloud();
@@ -339,6 +604,7 @@ void main() {
         f.client,
         f.target('A'),
         ComputerDrafts(),
+        receipts: RemoteReceipts.memory(),
         control: true,
         visible: () => visible,
         onExpire: () => fail('Unexpected expiry'),
@@ -489,7 +755,10 @@ void main() {
         final collaboration = GlobalKey<DesktopCollaborationState>();
         await tester.pumpWidget(
           ProviderScope(
-            overrides: [connectClientProvider.overrideWithValue(f.client)],
+            overrides: [
+              remoteReceiptsProvider.overrideWithValue(RemoteReceipts.memory()),
+              connectClientProvider.overrideWithValue(f.client),
+            ],
             child: MaterialApp(
               theme: buildIosTheme(),
               home: DesktopCollaboration(
@@ -543,6 +812,7 @@ void main() {
       f.client,
       f.target('A'),
       ComputerDrafts(),
+      receipts: RemoteReceipts.memory(),
       control: true,
       visible: () => true,
       onExpire: () => fail('unexpected expiration'),

@@ -35,6 +35,7 @@ import { ImGatewayService } from '../../src/main/im/im-gateway-service.js'
 import { DocumentStore } from '../../src/main/document-workbench/document-store.js'
 import { MCPService, type MCPServerSnapshot, type MCPStateSnapshot } from '../../src/main/mcp/mcp-service.js'
 import { isBotTask, ScheduledTaskService } from '../../src/main/scheduler/scheduled-task-service.js'
+import { createReportReconciler } from '../../src/main/scheduler/report-reconciliation.js'
 import { createBotCapabilities } from '../../src/main/long-term-goals/bot-capabilities.js'
 import type { BotCatalogApplication } from '../../src/main/long-term-goals/bot-applications.js'
 import { botWorkspaceId, isBotWorkspaceId } from '../../src/shared/bot-workspace.js'
@@ -1983,7 +1984,10 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     }
   })
 
-  let reconcileQueued = false
+  const scheduleReconciliation = createReportReconciler(
+    () => mainState.scheduledTaskService,
+    reports => mainState.longTermGoalService?.reconcileScheduledReports(reports)
+  )
   const resolveBotProjectRoot = (id: string) =>
     mainState.customProjectStore?.get(id)?.rootPath || mainState.projectFS?._resolveProjectPath(id)
   mainState.scheduledTaskService = new ScheduledTaskService({
@@ -2011,17 +2015,13 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
       broadcastToAppWindows('scheduler:tasksChanged', JSON.parse(JSON.stringify(tasks)))
     },
     onDesktopResult: (report, botId) => mainState.desktop?.reportEnded(report, botId),
+    onBotProgress: scheduleReconciliation,
     onReportsChanged: (reports: ScheduledTaskRunReport[]) => {
       mainState.desktop?.reportsChanged(reports)
       broadcastToAppWindows('scheduler:reportsChanged', JSON.parse(JSON.stringify(reports)))
       // Reconcile after terminal state is persisted and before another due
       // timer can start a run against the previous goal plan.
-      if (reconcileQueued) return
-      reconcileQueued = true
-      queueMicrotask(() => {
-        reconcileQueued = false
-        mainState.longTermGoalService?.reconcileScheduledReports(mainState.scheduledTaskService?.listAllReports() || [])
-      })
+      scheduleReconciliation()
     },
     onReportNotificationClick: (report: ScheduledTaskRunReport) => {
       broadcastToAppWindows('scheduler:reportRequested', JSON.parse(JSON.stringify(report)))

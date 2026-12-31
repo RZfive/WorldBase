@@ -416,10 +416,35 @@ impl TaskLink {
                         None,
                     )
                 };
+                let chats = match &self.authority {
+                    Some(authority) if params["shareChats"] == true && control => {
+                        let host = channel.identity();
+                        let peer = channel.connect_peer_fingerprint(id).ok_or_else(invalid)?;
+                        let scope = project_scope(
+                            &json!([
+                                host.instance_id,
+                                host.fingerprint,
+                                id,
+                                peer,
+                                generation,
+                                project,
+                            ])
+                            .to_string(),
+                        );
+                        let session = device_chats::Session::phone(authority.receipt_dir(), scope)
+                            .map_err(|_| LanError::Internal {
+                                message: "Phone receipt storage unavailable".into(),
+                            })?;
+                        Some(Arc::new(session))
+                    }
+                    Some(_) if params["shareChats"] == true => {
+                        Some(Arc::new(device_chats::Session::new()))
+                    }
+                    _ => None,
+                };
                 let grant = Grant {
                     generation,
-                    chats: (self.authority.is_some() && params["shareChats"] == true)
-                        .then(|| Arc::new(device_chats::Session::new())),
+                    chats,
                     project,
                     id: id.into(),
                     name: clean(&peer.peer.display_name),
@@ -559,9 +584,16 @@ impl TaskLink {
             };
             return ok(json!({"status":status}));
         }
-        // Do not queue/retry writes. Revocation never waits for a callback.
-        let Ok(_busy) = self.busy.try_lock() else {
-            return failure(409);
+        // A chat receipt is a local lookup. Let it report "pending" while
+        // the original write holds the slot, with all grant checks below.
+        let _busy = match &op {
+            Query::PhoneChat {
+                query: device_chats::Query::Receipt { .. },
+            } => None,
+            _ => match self.busy.try_lock() {
+                Ok(guard) => Some(guard),
+                Err(_) => return failure(409),
+            },
         };
         let valid = |g: &Grant| g.generation == generation && g.remaining() > 0;
         match op {

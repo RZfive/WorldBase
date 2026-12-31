@@ -4,9 +4,13 @@ use super::{clean, util, web_chats::handle, TaskLink, HOST_COMMAND};
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Mutex,
+};
 use uuid::Uuid;
 
+mod receipts;
 #[cfg(test)]
 mod tests;
 
@@ -50,6 +54,9 @@ pub(super) enum Query {
         thread_id: String,
         before: Option<Cursor>,
         known: Option<Uuid>,
+    },
+    Receipt {
+        ticket: Uuid,
     },
     Prompt {
         thread_id: Option<String>,
@@ -98,7 +105,7 @@ impl Query {
                 project.as_deref().is_none_or(token)
                     && search.as_deref().is_none_or(|s| valid_text(s, 120))
             }
-            Self::Choices { .. } => true,
+            Self::Choices { .. } | Self::Receipt { .. } => true,
             Self::Messages { thread_id, .. } => token(thread_id),
             Self::Prompt {
                 thread_id,
@@ -122,7 +129,7 @@ impl Query {
         matches!(self, Self::Prompt { .. } | Self::Interrupt { .. })
     }
 }
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Status {
     Running,
@@ -206,10 +213,17 @@ struct State {
     models: HashMap<String, String>,
     create: Option<Uuid>,
     seen: HashMap<String, Seen>,
+    receipts: VecDeque<(Uuid, receipts::Record)>,
 }
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+}
+
 pub(super) struct Session {
     key: hmac::Key,
     state: Mutex<State>,
+    journal: Option<receipts::Journal>,
 }
 
 fn selected(map: &HashMap<String, String>, key: Option<String>) -> Result<Option<String>, u16> {
@@ -231,6 +245,7 @@ impl Session {
         Self {
             key: hmac::Key::new(hmac::HMAC_SHA256, Uuid::new_v4().as_bytes()),
             state: Mutex::default(),
+            journal: None,
         }
     }
     fn row(
@@ -243,7 +258,7 @@ impl Session {
         if scope.is_some() && scope != row.project.as_deref() {
             return Err(403);
         }
-        if row.id.is_empty() || row.id.len() > 256 || row.id.chars().any(char::is_control) {
+        if !valid_id(&row.id) {
             return Err(503);
         }
         let id = handle(&self.key, json!(["thread", row.id]));
@@ -266,6 +281,7 @@ impl Session {
         }
         if !control
             && (query.writes()
+                || matches!(query, Query::Receipt { .. })
                 || matches!(
                     query,
                     Query::Choices {
@@ -286,6 +302,7 @@ impl Session {
             link.host.request(HOST_DEVICE_CHAT, input)
         };
         match query {
+            Query::Receipt { ticket } => Ok(self.receipt(ticket)),
             Query::Catalog {
                 offset,
                 search,
@@ -449,16 +466,25 @@ impl Session {
                         s.create = None;
                     }
                 }
+                let mut flight = self.begin(ticket, input["id"].as_str().map(str::to_owned))?;
+                if !live() {
+                    flight.reject();
+                    return Err(403);
+                }
                 let reply = ask(input).await.map_err(|_| 503u16)?;
                 if let Some(reason) = reply["reason"].as_str().filter(|s| {
                     matches!(*s, "changed" | "provider" | "project" | "busy" | "storage")
                 }) {
+                    flight.reject();
                     return Ok(json!({"ok":false,"reason":reason}));
                 }
-                let chat = self.row(link, decode(reply)?, &mut util::lock(&self.state), scope)?;
+                let row: Row = decode(reply)?;
+                let (id, status) = (row.id.clone(), row.status);
+                let chat = self.row(link, row, &mut util::lock(&self.state), scope)?;
                 if thread_id.is_some_and(|id| chat["threadId"] != id) {
                     return Err(503);
                 }
+                flight.accept_chat(id, status);
                 Ok(json!({"ok":true,"chat":chat}))
             }
             Query::Interrupt {
@@ -478,6 +504,8 @@ impl Session {
                     seen.ticket = None;
                     (id, stream)
                 };
+                let mut flight = self.begin(ticket, Some(id.clone()))?;
+                flight.reject();
                 // A desktop run may have ended, moved to another project or
                 // been replaced by a new turn since the phone last saw it.
                 let page: Page = decode(
@@ -495,6 +523,7 @@ impl Session {
                     return Err(403);
                 }
                 let action = if text.is_some() { "steer" } else { "stop" };
+                flight.dispatch();
                 let result = link
                     .host
                     .request(
@@ -504,8 +533,12 @@ impl Session {
                     .await
                     .map_err(|_| 503u16)?;
                 if result != true {
+                    if result == false {
+                        flight.reject();
+                    }
                     return Err(409);
                 }
+                flight.accept_interrupt();
                 Ok(json!({"ok":true}))
             }
         }

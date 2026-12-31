@@ -7,6 +7,7 @@ import '../../core/glass.dart';
 import '../../core/connect.dart';
 import '../../core/ios_ui.dart';
 import '../../core/online_groups.dart';
+import '../../core/remote_receipts.dart';
 import 'room_chat.dart';
 import 'room_join.dart';
 import 'workbench_chrome.dart';
@@ -41,6 +42,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   Timer? _timer, _expiry;
   Timer? _rosterTimer;
   ConnectClient? _client;
+  RemoteReceipts? _receipts;
   StreamSubscription<GroupJson>? _roster;
   int _check = 0;
   final _pages = <int?>[null];
@@ -48,6 +50,9 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   bool _reading = false, _changing = false, _foreground = true;
   String? _message;
   String? _pendingTicket;
+  bool _serverPending = false;
+  int _receiptChecks = 0;
+  static const _receiptDelays = [2, 5, 15, 30];
   bool _retired = false;
   String _query = '';
   int _generation = 0;
@@ -98,6 +103,9 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
     if (target != null) {
       final client = ref.read(connectClientProvider);
       _client = client;
+      if (target.control && !widget.rooms) {
+        _receipts = ref.read(remoteReceiptsProvider);
+      }
       _roster = client.events
           .where(
             (e) =>
@@ -136,6 +144,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   Future<void> _verifyTarget(ConnectTarget target) async {
     final stamp = ++_check;
     if (!_foreground || !mounted || _retired) return;
+    var revoked = false;
     try {
       final data = await _client!.directory(target.account);
       final device = groupRows(data['devices'])
@@ -146,11 +155,20 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
           target.matches(device)) {
         return;
       }
+      // Disappearing from a roster or being offline does not prove that
+      // this exact phone's lease was revoked.
+      final version = groupMap(device?['grant'])['version'];
+      revoked =
+          data['connected'] == true &&
+          device?['online'] == true &&
+          (version is String && version != target.version ||
+              device?['safetyCode'] is String &&
+                  device?['safetyCode'] != target.safetyCode);
     } catch (_) {
       // Fail closed on a directory change that cannot be verified.
     }
     if (mounted && stamp == _check) {
-      _expire('设备离线或授权已变更。');
+      _expire('设备离线或授权已变更。', revoked);
     }
   }
 
@@ -181,6 +199,18 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   void _schedule() {
     _timer?.cancel();
     if (_showChats) return;
+    if (_pendingTicket != null) {
+      if (_current &&
+          !_changing &&
+          !_reading &&
+          _receiptChecks < _receiptDelays.length) {
+        _timer = Timer(
+          Duration(seconds: _receiptDelays[_receiptChecks++]),
+          _checkReceipt,
+        );
+      }
+      return;
+    }
     if (_current && !_changing && (_picker || _data != null)) {
       final active = groupRows(_data?['tasks']).any(
         (r) => const {
@@ -213,8 +243,23 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   bool _grantDenied(Object error) =>
       widget.target != null && connectError(error).startsWith('授权已失效');
 
-  void _expire([String reason = '电脑授权已到期。']) {
+  Future<void> _forgetGrant() async {
+    try {
+      await _receipts?.revoke(widget.target!);
+    } catch (_) {
+      // A failed cleanup must not keep the expired controls visible. The
+      // ledger is bound to the old grant and prunes it at expiry as well.
+    }
+  }
+
+  void _expire([String reason = '电脑授权已到期。', bool revoked = false]) {
     if (!mounted || _retired) return;
+    // An unavailable online authorization check also returns a denial.
+    // Close the panel either way. Only a confirmed change or expiry may
+    // discard unresolved receipts for a still-identifiable grant.
+    if (_receipts != null && (revoked || _remaining!.isNegative)) {
+      unawaited(_forgetGrant());
+    }
     _release();
     _closeReview();
     _generation++;
@@ -241,17 +286,56 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
     });
   }
 
+  bool _watchExpiry(GroupJson data) {
+    _expiry?.cancel();
+    if (_picker) return true;
+    var limit = _remaining;
+    if (data['remainingSeconds'] case final int seconds) {
+      final lease = Duration(seconds: seconds);
+      if (limit == null || limit > lease) limit = lease;
+    }
+    if (limit == null) return true;
+    if (limit <= Duration.zero) {
+      _expire();
+      return false;
+    }
+    _expiry = Timer(limit, _expire);
+    return true;
+  }
+
   Future<void> _refresh({String? notice}) async {
     if (!_current || _reading || _changing || _retired) return;
     if (_remaining?.isNegative == true) return _expire();
+    if (_pendingTicket != null) return _checkReceipt();
     final generation = ++_generation;
     _timer?.cancel();
     setState(() {
       _reading = true;
-      _pendingTicket = null;
       _message = notice;
     });
     try {
+      // Before exposing fresh action tickets, recover a previous command
+      // from this phone and this exact grant. A failed read is not an empty
+      // ledger. Only Connect grants support durable task receipts.
+      if (_data == null && _receipts != null) {
+        final List<RemoteReceipt> pending;
+        try {
+          pending = await _receipts!.read(widget.target!, 'task');
+        } catch (_) {
+          if (mounted && generation == _generation) {
+            setState(() => _message = '无法读取本机操作回执。请检查存储后重新读取。');
+          }
+          return;
+        }
+        if (!mounted || generation != _generation) return;
+        if (pending.isNotEmpty) {
+          _pendingTicket = pending.single.ticket;
+          _receiptChecks = 0;
+          _reading = false;
+          await _checkReceipt(activate: true);
+          return;
+        }
+      }
       // First negotiate with the ordinary task list. Older desktops never
       // advertise the optional review scope and only receive 'list'.
       final team = !_picker && _team;
@@ -282,18 +366,7 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
         data = await _request(teamQuery);
         if (!mounted || generation != _generation) return;
       }
-      _expiry?.cancel();
-      if (!_picker) {
-        var limit = _remaining;
-        if (data['remainingSeconds'] case final int seconds) {
-          final lease = Duration(seconds: seconds);
-          if (limit == null || limit > lease) limit = lease;
-        }
-        if (limit != null) {
-          if (limit <= Duration.zero) return _expire();
-          _expiry = Timer(limit, _expire);
-        }
-      }
+      if (!_watchExpiry(data)) return;
       setState(() => _data = data);
     } catch (error) {
       if (!mounted || generation != _generation) return;
@@ -377,28 +450,78 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
   }
 
   Future<void> _submit(GroupJson request) async {
-    if (_changing || !_foreground || _retired) return;
+    if (_changing ||
+        _reading ||
+        !_foreground ||
+        _retired ||
+        _pendingTicket != null) {
+      return;
+    }
     if (_remaining?.isNegative == true) return _expire();
     if (request['op'] == 'command' && !_control) return;
+    final store = _receipts;
+    final ticket = store != null && request['op'] == 'command'
+        ? request['ticket'] as String
+        : null;
     final generation = _generation;
     bool active() => mounted && _foreground && generation == _generation;
     _timer?.cancel();
     setState(() {
       _changing = true;
       _message = null;
-      if (widget.target != null && request['op'] == 'command') {
-        _pendingTicket = request['ticket'] as String;
-      }
     });
+    if (ticket != null) {
+      final target = widget.target!;
+      try {
+        final claimed = await store!.begin(
+          target,
+          RemoteReceipt(kind: 'task', ticket: ticket),
+        );
+        if (!active()) {
+          // The page went away during storage. No command was dispatched.
+          if (claimed) await store.finish(target, ticket);
+          return;
+        }
+        if (!claimed) {
+          // Another view claimed the slot while the dialog was open.
+          _data = null;
+          _changing = false;
+          await _refresh();
+          return;
+        }
+        _pendingTicket = ticket;
+        _receiptChecks = 0;
+        _serverPending = false;
+      } catch (error) {
+        if (!active()) return;
+        if (_grantDenied(error)) return _expire();
+        setState(() {
+          _changing = false;
+          _data = null;
+          _message = '无法保存本机操作回执，未发送操作。请检查存储后重新读取。';
+        });
+        return;
+      }
+    }
     try {
-      await _request(request);
-      if (!mounted || !_foreground || generation != _generation) return;
+      final result = await _request(request);
+      if (!active()) return;
+      if (ticket != null) {
+        if (result['ok'] != true) {
+          _changing = false;
+          await _checkReceipt();
+          return;
+        }
+        await store!.finish(widget.target!, ticket);
+        if (!active()) return;
+      }
       setState(() {
         _pendingTicket = null;
         _changing = false;
       });
       if (request['op'] == 'disconnect') {
-        Navigator.of(context).pop();
+        if (store != null) unawaited(_forgetGrant());
+        if (mounted) Navigator.of(context).pop();
         return;
       }
       await _refresh(
@@ -410,7 +533,10 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
       );
     } catch (error) {
       if (!active()) return;
-      if (_grantDenied(error)) return _expire('电脑授权已失效。');
+      if (_grantDenied(error) &&
+          !(widget.target?.isTrusted == true && _pendingTicket != null)) {
+        return _expire('电脑授权已失效。');
+      }
       if (_pendingTicket != null) {
         _changing = false;
         await _checkReceipt();
@@ -427,13 +553,15 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
 
   // Keep only the original ticket. A lost response is never a reason to
   // replay a command, including after a foreground transition.
-  Future<void> _checkReceipt() async {
+  Future<void> _checkReceipt({bool activate = false}) async {
     final ticket = _pendingTicket;
     if (!_current || ticket == null || _retired || _reading || _changing) {
       return;
     }
     if (_remaining?.isNegative == true) return _expire();
     final generation = ++_generation;
+    bool active() => mounted && _foreground && generation == _generation;
+    _timer?.cancel();
     setState(() {
       _reading = true;
       _message = '正在核对操作回执…';
@@ -441,19 +569,54 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
       _query = '';
     });
     String? status;
+    GroupJson? snapshot;
     try {
-      final receipt = await _request({'op': 'receipt', 'ticket': ticket});
-      status = receipt['status'] as String?;
+      // A restarted desktop may no longer have a live controller. Only a
+      // directory read can reactivate a trusted session. Never send a new
+      // command, or substitute a ticket from this read for the saved one.
+      final query = {'op': 'receipt', 'ticket': ticket};
+      if (!activate) {
+        try {
+          status = (await _request(query))['status'] as String?;
+        } catch (error) {
+          if (!_grantDenied(error) || widget.target?.isTrusted != true) rethrow;
+          activate = true;
+        }
+      }
+      if (!active()) return;
+      if (activate) {
+        snapshot = await _request({'op': 'list'});
+        if (!active()) return;
+        if (snapshot['control'] != true) return _expire('电脑授权已失效。');
+        if (!_watchExpiry(snapshot)) return;
+        status = (await _request(query))['status'] as String?;
+      }
+      if (!active()) return;
+      if (status == 'accepted' || status == 'rejected') {
+        await _receipts!.finish(widget.target!, ticket);
+      }
     } catch (error) {
-      if (generation == _generation && _grantDenied(error)) {
+      if (!active()) return;
+      if (_grantDenied(error)) {
         return _expire('电脑授权已失效。');
       }
       // The same ticket may still be checked when the connection recovers.
+      status = null;
     }
-    if (!mounted || generation != _generation) return;
+    if (!active()) return;
     setState(() {
       _reading = false;
+      _serverPending = status == 'pending';
       if (status == 'accepted' || status == 'rejected') _pendingTicket = null;
+      // An uncertain task should not block access to the separate chat page.
+      // Opening its task monitor re-checks the same stored ticket.
+      if (widget.conversationBuilder != null &&
+          snapshot?['shareChats'] == true) {
+        _data = snapshot;
+        // The nested monitor may resolve this ticket while the chat is
+        // visible. On resume the parent must read the current ledger again.
+        _pendingTicket = null;
+      }
       _message = switch (status) {
         'rejected' => '电脑已拒绝此次操作，请刷新任务状态。',
         'pending' => '电脑已收到请求，结果待确认。请勿重复执行。',
@@ -462,7 +625,60 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
     });
     if (status == 'accepted') {
       await _refresh(notice: '已核对回执，电脑已接收操作。');
+    } else {
+      _schedule();
     }
+  }
+
+  Future<void> _confirmReceipt() async {
+    final ticket = _pendingTicket;
+    if (!_current || ticket == null || _reading || _changing || _retired) {
+      return;
+    }
+    _timer?.cancel();
+    final generation = _generation;
+    final verified = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        _reviewContext = ctx;
+        return CupertinoAlertDialog(
+          title: const Text('已在电脑上核实了吗？'),
+          content: Text('$_contextLabel请先检查电脑上的任务记录。确认后只解除本次待核对状态，不会重新发送操作。'),
+          actions: [
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('继续等回执'),
+            ),
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('已核实，解除等待'),
+            ),
+          ],
+        );
+      },
+    );
+    _reviewContext = null;
+    if (!mounted || generation != _generation || _pendingTicket != ticket) {
+      return;
+    }
+    if (verified != true) return _schedule();
+    setState(() => _reading = true);
+    try {
+      await _receipts!.finish(widget.target!, ticket);
+    } catch (_) {
+      if (mounted && generation == _generation) {
+        setState(() {
+          _reading = false;
+          _message = '无法更新本机操作回执，请检查存储后重试。';
+        });
+      }
+      return;
+    }
+    if (!mounted || generation != _generation) return;
+    _pendingTicket = null;
+    _reading = false;
+    await _refresh(notice: '已解除等待，没有重新发送操作。');
   }
 
   static const _actionNames = {
@@ -871,12 +1087,17 @@ class _TasksState extends ConsumerState<DesktopTasksPage>
               if (widget.target case final target? when !_retired)
                 _note(target.modelSource),
               if (_message != null) _note(_message!, accent: true),
-              if (_pendingTicket != null && !_reading && !_changing)
+              if (_pendingTicket != null && !_reading && !_changing) ...[
                 CupertinoButton(
                   onPressed: _checkReceipt,
                   child: const Text('查询回执'),
                 ),
-              if (_data == null && !_reading && !_retired)
+                if (!_serverPending || _receiptChecks >= _receiptDelays.length)
+                  CupertinoButton(
+                    onPressed: _confirmReceipt,
+                    child: const Text('已在电脑上核实'),
+                  ),
+              ] else if (_data == null && !_reading && !_retired)
                 CupertinoButton(onPressed: _refresh, child: const Text('重新读取')),
               if (_data != null) ...[
                 const SizedBox(height: 12),

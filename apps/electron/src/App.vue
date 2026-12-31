@@ -35,6 +35,7 @@ import { companionActivities } from './renderer/components/companion/companion-s
 import { collectWork, companionState } from './renderer/components/companion/activity'
 import { isCompanionThread } from './shared/companion'
 import BrowserWebView, { type BrowserContextAddPayload } from './renderer/components/app/BrowserWebView.vue'
+import { createBackgroundPageCache } from './renderer/components/app/background-page-cache'
 import FloatingTaskBubble from './renderer/components/app/FloatingTaskBubble.vue'
 import ProjectWindowShell from './renderer/components/app/ProjectWindowShell.vue'
 import type { BackgroundWorkspaceTabClosedPayload, BackgroundWorkspaceTabOpenedPayload, ChatSurfaceStatusSummary, WorkspacePageSurfaceSummary, WorkspaceTerminalSurfaceSummary } from './renderer/components/chat/panel/types'
@@ -225,7 +226,6 @@ interface BackgroundHostSpec {
 
 interface BackgroundHost extends BackgroundHostSpec {
   lastUsed: number
-  preserveState?: boolean
   handle: WorkspaceBrowserHandle | null
   error: string | null
 }
@@ -272,6 +272,7 @@ watch([botPageViewer.workspaceId, () => botPageViewer.activePage.value?.id], ([w
   const spec = tab && getScopedPageSpec(workspaceId, tab)
   botPageHostId.value = spec ? spec.id : ''
   if (spec) materializeBackgroundHost(spec)
+  backgroundPageCache.schedule()
 })
 
 watch([
@@ -776,11 +777,17 @@ async function acknowledgeBrowserOpen (owner: string, url: string) {
   // A slow navigation is still a successful tab creation. Never duplicate it.
   if (spec && !visible) {
     const deadline = Date.now() + 2500
-    const handle = await waitForBackgroundHostHandle(spec.id, 2500)
+    openingPages.add(spec.id)
     try {
-      await waitForPageReady(handle, () => backgroundHosts.value.get(spec.id)?.url || null, deadline - Date.now())
-      ready = !handle.getLoadFailure?.() && Boolean(normalizeBackgroundBrowserUrl(handle.getURL?.()))
-    } catch { /* the page tools will wait for loading or report the navigation error */ }
+      const handle = await waitForBackgroundHostHandle(spec.id, 2500)
+      try {
+        await waitForPageReady(handle, () => backgroundHosts.value.get(spec.id)?.url || null, deadline - Date.now())
+        ready = !handle.getLoadFailure?.() && Boolean(normalizeBackgroundBrowserUrl(handle.getURL?.()))
+      } catch { /* the page tools will wait for loading or report the navigation error */ }
+    } finally {
+      openingPages.delete(spec.id)
+      backgroundPageCache.schedule()
+    }
   }
   if (!scopedWorkspaces.pageTab(owner, page.id)) throw new Error('The new browser tab was closed.')
   const summary = describeHostedPage(owner, {
@@ -964,7 +971,10 @@ function enqueuePageAutomation<T> (
   pageAutomationQueues.set(key, run)
   const cleanup = () => {
     pageOperations.delete(payload.requestId)
-    if (pageAutomationQueues.get(key) === run) pageAutomationQueues.delete(key)
+    if (pageAutomationQueues.get(key) === run) {
+      pageAutomationQueues.delete(key)
+      backgroundPageCache.schedule()
+    }
   }
   void run.then(cleanup, cleanup)
   if (action?.type !== 'batch') return next
@@ -1104,21 +1114,23 @@ function removeBackgroundHostsForConversation (conversationId: string) {
   }
 }
 
-function enforceBackgroundHostLimit (keepId: string) {
-  while (backgroundHosts.value.size > BACKGROUND_HOST_LIMIT) {
-    let oldest: BackgroundHost | null = null
-    for (const host of backgroundHosts.value.values()) {
-      if (host.id === keepId || host.id === botPageHostId.value || host.preserveState ||
-          (host.tabId && botPageViewer.blockedDialogs.value.has(host.tabId)) ||
-          botPageViewer.isManual(host.conversationId) || host.handle?.isLoading?.() ||
-          pageAutomationQueues.has(host.tabId || '') || pageAutomationQueues.has(`bg:${host.conversationId}:${host.id}`)) continue
-      if (!oldest || host.lastUsed < oldest.lastUsed) oldest = host
-    }
-    if (!oldest) return
-    if (oldest.tabId) needsFreshRead.add(oldest.tabId)
-    backgroundHosts.value.delete(oldest.id)
+const openingPages = new Set<string>()
+const backgroundPageCache = createBackgroundPageCache(backgroundHosts.value, BACKGROUND_HOST_LIMIT, host => {
+  if (host.id === botPageHostId.value || openingPages.has(host.id) || backgroundProjectStartups.has(host.id) ||
+      botPageViewer.isManual(host.conversationId) || (host.tabId && botPageViewer.blockedDialogs.value.has(host.tabId)) ||
+      pageAutomationQueues.has(host.tabId || '') || pageAutomationQueues.has(`bg:${host.conversationId}:${host.id}`)) return true
+  const url = host.handle?.getURL?.()
+  return host.kind === 'project' ? !isLoopbackProjectUrl(url) : !normalizeBackgroundBrowserUrl(url)
+}, (host, url) => {
+  // Preserve the last real route (including a SPA's fragment), not just the
+  // initial URL. Every remounted tab needs a fresh read before another action.
+  const spec = findBackgroundHostSpecFor(host)
+  if (spec) {
+    spec.url = url
+    if (host.tabId) needsFreshRead.add(host.tabId)
+    backgroundHosts.value.delete(host.id)
   }
-}
+})
 
 function normalizeBackgroundBrowserUrl (rawUrl: unknown): string | null {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null
@@ -1329,7 +1341,7 @@ function startBackgroundProjectHost (hostId: string): Promise<void> {
 function materializeBackgroundHost (spec: BackgroundHostSpec): BackgroundHost {
   const existing = backgroundHosts.value.get(spec.id)
   if (existing) {
-    existing.lastUsed = Date.now()
+    existing.lastUsed = performance.now()
     if (!existing.tabId && spec.tabId) existing.tabId = spec.tabId
     return existing
   }
@@ -1339,10 +1351,10 @@ function materializeBackgroundHost (spec: BackgroundHostSpec): BackgroundHost {
     handle: null,
     error: null,
     createdAt: Date.now(),
-    lastUsed: Date.now()
+    lastUsed: performance.now()
   }
   backgroundHosts.value.set(host.id, host)
-  enforceBackgroundHostLimit(host.id)
+  backgroundPageCache.schedule()
   // A project spec hydrated from a tab list may already carry its live URL;
   // use it directly instead of starting the project again.
   if (host.kind === 'project' && host.projectId && !host.url) void startBackgroundProjectHost(host.id)
@@ -1579,6 +1591,7 @@ function toggleBrowserControl () {
   if (!owner) return
   const take = !botPageViewer.isManual(owner)
   botPageViewer.setManual(owner, take)
+  if (!take) backgroundPageCache.schedule()
   if (take) {
     // Stop queued and in-flight operations synchronously, before the next render
     // enables user input. A manual session also covers newly opened popups.
@@ -1598,7 +1611,7 @@ function closeViewedTab (owner: string, tabId: string) {
 const viewingManually = computed(() => botPageViewer.isManual(botPageViewer.workspaceId.value))
 watch([botPageHost, viewingManually, () => botPageHost.value?.handle], ([host, manual], _, onCleanup) => {
   if (!manual || !host?.handle) return
-  host.preserveState = true
+  host.lastUsed = performance.now()
   if (host.tabId) {
     needsFreshRead.add(host.tabId)
     // Only the page actually taken over can be released. A second tab may
@@ -1800,16 +1813,9 @@ async function handleBackgroundPageAutomationRequest (
       }
 
       const id = requestedTabId || currentHost.tabId
-      currentHost.lastUsed = Date.now()
+      currentHost.lastUsed = performance.now()
       if (id && needsFreshRead.has(id) && payload.request.type === 'action') {
         throw new Error('Page state may have changed. Read this page again before acting. Do not replay the previous action.')
-      }
-      if (payload.request.type === 'action') {
-        const action = payload.request.action
-        const steps = action.type === 'batch' ? action.actions : [action]
-        if (steps.some(step => ['input', 'select', 'batch_input', 'upload', 'press_key', 'drag'].includes(step.type))) {
-          currentHost.preserveState = true
-        }
       }
       const result = await executePageAutomationOnHandle(handle, payload.request, id, budget.signal, payload.requestId, budget.onBatchStep)
       budget.signal.throwIfAborted()
@@ -3281,6 +3287,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  backgroundPageCache.dispose()
   window.removeEventListener('worldbase:open-launchpad', openLaunchpad)
   window.removeEventListener('worldbase:open-lightapp', openLightApp)
   window.removeEventListener('worldbase:create-lightapp', createLightApp)
@@ -3536,6 +3543,7 @@ onUnmounted(() => {
             :background-host="true"
             :interactive="host.id === botPageHostId"
             @state-change="handleBackgroundHostStateChange(host.id, $event)"
+            @load-settled="backgroundPageCache.schedule()"
           />
         </div>
         <BrowserPrompt :manual="viewingManually && !!botPageHost?.handle" />

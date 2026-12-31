@@ -87,7 +87,7 @@ async function startTestChat (client) {
   }
 }
 
-async function start (id) {
+async function start (id, reopen = false) {
   assert.match(id, /^[a-d]$/)
   const workspace = path.join(root, id)
   await fs.mkdir(workspace, { recursive: true })
@@ -134,8 +134,8 @@ async function start (id) {
   })
   const result = await connect({ op: 'accounts' }, () => true)
   assert.equal(result.origin, process.env.WORLDBASE_CONNECT_ORIGIN)
-  assert.equal(result.accounts.length, 0)
-  if (!result.pending) {
+  assert.equal(result.accounts.length, reopen ? 1 : 0)
+  if (!reopen && !result.pending) {
     await client.call('project.create', { name: 'Private project' })
     await client.call('project.create', { name: 'Shared project' })
   }
@@ -155,6 +155,17 @@ try {
         continue
       }
       const host = hosts.get(id) ?? await start(id)
+      if (!site && input.op === 'restartDesktop') {
+        await host.webChats.close()
+        await host.client.callRunning('onlineGroups.stop', {})
+        host.client.dispose()
+        hosts.delete(id)
+        const reopened = await start(id, true)
+        const { webChatFixture } = await import('./web-chat-fixture.mjs')
+        reopened.webChats = await webChatFixture(reopened.client, path.join(root, id, 'web-chats'), { empty: true })
+        write({ result: true })
+        continue
+      }
       if (site && input.op === 'prepareEmptyDesktop') {
         assert.ok(!host.webChats && !host.testChat)
         const { webChatFixture } = await import('./web-chat-fixture.mjs')

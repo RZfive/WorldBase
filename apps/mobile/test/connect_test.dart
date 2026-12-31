@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:worldbase_mobile/core/connect.dart';
 import 'package:worldbase_mobile/core/ios_ui.dart';
+import 'package:worldbase_mobile/core/remote_receipts.dart';
 import 'package:worldbase_mobile/features/chat/desktop_collaboration.dart';
+import 'package:worldbase_mobile/features/chat/desktop_tasks.dart';
 import 'package:worldbase_mobile/features/connect/controls.dart';
 import 'package:worldbase_mobile/features/connect/dashboard.dart';
 import 'package:worldbase_mobile/features/connect/models.dart';
@@ -66,7 +68,34 @@ GroupJson _session() => {
   'expiresAt': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 900,
 };
 
+ConnectTarget _targetA() =>
+    ConnectTarget(ConnectAccount(_entry('A')), _host('A'));
+
+class _UnavailableStorage extends RemoteReceipts {
+  _UnavailableStorage() : super.memory();
+  bool failBegin = false, failRead = false, failFinish = false;
+
+  @override
+  Future<bool> begin(ConnectTarget target, RemoteReceipt receipt) async {
+    if (failBegin) throw StateError('disk full');
+    return super.begin(target, receipt);
+  }
+
+  @override
+  Future<List<RemoteReceipt>> read(ConnectTarget target, String kind) async {
+    if (failRead) throw StateError('disk unavailable');
+    return super.read(target, kind);
+  }
+
+  @override
+  Future<void> finish(ConnectTarget target, String ticket) async {
+    if (failFinish) throw StateError('storage interrupted');
+    return super.finish(target, ticket);
+  }
+}
+
 class _Fixture {
+  RemoteReceipts receipts = RemoteReceipts.memory();
   final calls = <GroupJson>[];
   final code = 'WBPQ1-${'A' * 86}';
   final source = <String, dynamic>{
@@ -95,6 +124,10 @@ class _Fixture {
   GroupJson? session;
   Completer<GroupJson>? opening;
   String receipt = 'accepted';
+  String? taskTicket;
+  int staleReceipts = 0;
+  bool directoryUnavailable = false;
+  bool shareChats = false;
   GroupJson plan = {};
   Future<dynamic> send(GroupJson message) async {
     calls.add(message);
@@ -123,6 +156,7 @@ class _Fixture {
         if (!existing) accounts = [...accounts, finishAccount];
         return {..._entry(finishAccount), if (existing) 'existing': true};
       case 'directory':
+        if (directoryUnavailable) throw StateError('暂时离线');
         if (space == 'space-B' && offline) throw StateError('账号暂时离线');
         final result = _directory(space == 'space-A' ? 'A' : 'B');
         if (names.containsKey(space)) result['account']['name'] = names[space];
@@ -166,17 +200,25 @@ class _Fixture {
         if (request['op'] == 'command' && loseResponse) {
           throw StateError('连接中断');
         }
-        if (request['op'] == 'receipt') return {'status': receipt};
+        if (request['op'] == 'command') return {'ok': true};
+        if (request['op'] == 'receipt') {
+          if (staleReceipts > 0) {
+            staleReceipts--;
+            throw StateError('授权已失效。');
+          }
+          return {'status': receipt};
+        }
         return {
           'remainingSeconds': remainingSeconds,
           'control': space == 'space-A',
+          if (shareChats) 'shareChats': true,
           'tasks': [
             {
               'title': '待运行的任务',
               'kind': 'bot',
               'status': 'ready',
               'actions': actions,
-              'ticket': 't-$space',
+              'ticket': taskTicket ?? 't-$space',
             },
           ],
         };
@@ -252,6 +294,7 @@ class _Fixture {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          remoteReceiptsProvider.overrideWithValue(receipts),
           connectClientProvider.overrideWithValue(
             ConnectClient(send, changes.stream),
           ),
@@ -1028,6 +1071,190 @@ void main() {
     },
   );
   testWidgets(
+    'cold start after dispatch reactivates the grant and checks only the stored ticket',
+    (tester) async {
+      final first = _Fixture()..delayedCommand = Completer<GroupJson>();
+      await first.open(tester);
+      await first.confirm(tester);
+      await tester.tap(find.text('启动'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final queued = await first.receipts.read(_targetA(), 'task');
+      expect(queued.single.ticket, 't-space-A');
+      expect(
+        first.calls.where((c) => c['request']?['op'] == 'command'),
+        hasLength(1),
+      );
+      await first.dispose(tester);
+      first.delayedCommand!.complete({'ok': true});
+      await tester.pump();
+      // Only the receipt ledger survives. A new directory issues a different
+      // command ticket even though the saved host grant is still valid.
+      final next = _Fixture()
+        ..receipts = first.receipts
+        ..taskTicket = 'replacement';
+      await next.open(tester);
+      await next.press(tester, find.text('同名主机 · ktop-A'));
+      expect(
+        next.calls.where((c) => c['op'] == 'task').map((c) => c['request']),
+        [
+          {'op': 'list'},
+          {'op': 'receipt', 'ticket': 't-space-A'},
+          {'op': 'list'},
+        ],
+      );
+      expect(find.textContaining('已核对回执'), findsOneWidget);
+      expect(await next.receipts.read(_targetA(), 'task'), isEmpty);
+      await next.dispose(tester);
+    },
+  );
+  testWidgets(
+    'resuming shared chats does not resurrect a task that the nested monitor verified',
+    (tester) async {
+      final f = _Fixture()
+        ..shareChats = true
+        ..receipt = 'unknown';
+      final target = _targetA();
+      await f.receipts.begin(
+        target,
+        const RemoteReceipt(kind: 'task', ticket: 'old'),
+      );
+      await f.open(
+        tester,
+        page: DesktopTasksPage(
+          target: target,
+          conversationBuilder: (_, _) => const Text('共享对话'),
+        ),
+      );
+      expect(find.text('共享对话'), findsOneWidget);
+      await f.receipts.finish(target, 'old');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('共享对话'), findsOneWidget);
+      expect(
+        f.calls.where((c) => c['op'] == 'task').map((c) => c['request']['op']),
+        ['list', 'receipt', 'list'],
+      );
+      await f.dispose(tester);
+    },
+  );
+  testWidgets(
+    'manual refresh never unlocks an unknown command without explicit verification',
+    (tester) async {
+      final f = _Fixture()..receipt = 'unknown';
+      await f.receipts.begin(
+        _targetA(),
+        const RemoteReceipt(kind: 'task', ticket: 'original'),
+      );
+      await f.open(tester);
+      await f.press(tester, find.text('同名主机 · ktop-A'));
+      expect(find.text('待运行的任务'), findsNothing);
+      expect(find.text('重新读取'), findsNothing);
+      await f.press(tester, find.bySemanticsLabel('刷新任务'));
+      await f.press(tester, find.text('已在电脑上核实'));
+      await f.press(tester, find.text('继续等回执'));
+      expect(
+        (await f.receipts.read(_targetA(), 'task')).single.ticket,
+        'original',
+      );
+      expect(find.text('待运行的任务'), findsNothing);
+      await f.press(tester, find.text('已在电脑上核实'));
+      await f.press(tester, find.text('已核实，解除等待'));
+      expect(await f.receipts.read(_targetA(), 'task'), isEmpty);
+      expect(find.text('待运行的任务'), findsOneWidget);
+      expect(f.calls.where((c) => c['request']?['op'] == 'command'), isEmpty);
+      for (final call in f.calls.where(
+        (c) => c['request']?['op'] == 'receipt',
+      )) {
+        expect(call['request']['ticket'], 'original');
+      }
+      await f.dispose(tester);
+    },
+  );
+  testWidgets(
+    'a trusted controller can be reactivated once for a lost response without replaying',
+    (tester) async {
+      final f = _Fixture()
+        ..trusted = true
+        ..session = _session()
+        ..loseResponse = true
+        ..staleReceipts = 1;
+      await f.open(tester);
+      await f.confirm(tester);
+      await f.press(tester, find.text('启动'));
+      expect(
+        f.calls.where((c) => c['op'] == 'task').map((c) => c['request']['op']),
+        ['list', 'command', 'receipt', 'list', 'receipt', 'list'],
+      );
+      expect(find.textContaining('已核对回执'), findsOneWidget);
+      await f.dispose(tester);
+    },
+  );
+  testWidgets(
+    'a concurrent claim wins over fresh actions and a roster outage retains it',
+    (tester) async {
+      final f = _Fixture()..receipt = 'pending';
+      await f.open(tester);
+      await f.confirm(tester);
+      await f.receipts.begin(
+        _targetA(),
+        const RemoteReceipt(kind: 'task', ticket: 'other'),
+      );
+      await f.press(tester, find.text('启动'));
+      expect(f.calls.where((c) => c['request']?['op'] == 'command'), isEmpty);
+      expect(find.textContaining('请勿重复执行'), findsOneWidget);
+      expect(find.text('已在电脑上核实'), findsNothing);
+      f.directoryUnavailable = true;
+      f.changes.add({'spaceId': 'space-A', 'directory': true});
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('设备离线'), findsOneWidget);
+      expect(
+        (await f.receipts.read(_targetA(), 'task')).single.ticket,
+        'other',
+      );
+      await f.dispose(tester);
+    },
+  );
+  testWidgets(
+    'a failed local read or claim blocks sending and a failed cleanup keeps the ticket',
+    (tester) async {
+      final store = _UnavailableStorage()..failRead = true;
+      final f = _Fixture()..receipts = store;
+      await f.open(tester);
+      await f.press(tester, find.text('同名主机 · ktop-A'));
+      expect(find.textContaining('无法读取本机操作回执'), findsOneWidget);
+      expect(find.text('待运行的任务'), findsNothing);
+      store.failRead = false;
+      store.failBegin = true;
+      await f.press(tester, find.text('重新读取'));
+      await f.press(tester, find.text('启动任务'));
+      await f.press(tester, find.text('启动'));
+      expect(find.textContaining('未发送操作'), findsOneWidget);
+      expect(f.calls.where((c) => c['request']?['op'] == 'command'), isEmpty);
+      store.failBegin = false;
+      store.failFinish = true;
+      await f.press(tester, find.text('重新读取'));
+      await f.press(tester, find.text('启动任务'));
+      await f.press(tester, find.text('启动'));
+      expect((await store.read(_targetA(), 'task')).single.ticket, 't-space-A');
+      expect(find.text('启动任务'), findsNothing);
+      store.failFinish = false;
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(await store.read(_targetA(), 'task'), isEmpty);
+      expect(find.textContaining('已核对回执'), findsOneWidget);
+      expect(
+        f.calls.where((c) => c['request']?['op'] == 'command'),
+        hasLength(1),
+      );
+      await f.dispose(tester);
+    },
+  );
+  testWidgets(
     'resuming during a command checks its receipt and drops late replies',
     (tester) async {
       final f = _Fixture()..delayedCommand = Completer<GroupJson>();
@@ -1110,6 +1337,8 @@ void main() {
         await f.confirm(tester);
         await f.press(tester, find.text('启动'));
         expect(find.textContaining('请在电脑核实上次操作'), findsOneWidget);
+        // The same grant may become verifiable again after a restart.
+        expect(await f.receipts.read(_targetA(), 'task'), hasLength(1));
       }
       expect(find.textContaining('电脑授权已失效'), findsOneWidget);
       expect(find.textContaining('左下角用户头像 → 用户设置'), findsOneWidget);

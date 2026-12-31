@@ -237,5 +237,66 @@ module.exports = async function checkChatBrowser ({ run, invoke, win, webContent
   assert.equal((await manage('activate', { kind: 'browser', url: 'https://fixture.test/board#/users' })).tab.id, users)
   await manage('close', { tabId: users })
   await manage('close', { tabId: tasks })
+
+  // Real Chromium guests under pressure. Visiting a tab manually should not
+  // pin it forever, while even a controlled form (value === defaultValue)
+  // must survive until its owner can finish.
+  const draft = await open('unfinished')
+  const dirtyGuest = webContents.fromId((await read(draft)).pageTarget.webContentsId)
+  await show()
+  await check(dirtyGuest.id, editor)
+  await toggle()
+  await dirtyGuest.executeJavaScript(`(() => {
+    const input = document.createElement('input')
+    document.body.append(input)
+    input.value = 'draft'
+    input.dispatchEvent(new InputEvent('input', { bubbles: true }))
+    input.defaultValue = input.value
+    if (!window.__worldbaseEditedFields?.has(input)) throw new Error('Missing guest input listener')
+  })()`)
+  await toggle()
+  await hide(dirtyGuest.id)
+  const clean = await open('reclaim')
+  const cleanId = (await read(clean)).pageTarget.webContentsId
+  const cleanGuest = webContents.fromId(cleanId)
+  await show()
+  await check(cleanGuest.id, editor)
+  await toggle()
+  await cleanGuest.executeJavaScript("history.pushState({}, '', '/reclaim#latest')")
+  await toggle()
+  await hide(cleanGuest.id)
+  // Clear the takeover read fence so the later rejection specifically tests
+  // the new one installed on eviction.
+  assert.equal((await read(clean)).pageTarget.webContentsId, cleanId)
+  const login = await open('sign-in')
+  const loginGuest = webContents.fromId((await read(login)).pageTarget.webContentsId)
+  await loginGuest.executeJavaScript("document.body.insertAdjacentHTML('beforeend', '<input type=password>')")
+  const upload = await open('upload')
+  const uploadGuest = webContents.fromId((await read(upload)).pageTarget.webContentsId)
+  await uploadGuest.executeJavaScript(`(() => {
+    const field = document.createElement('input')
+    field.type = 'file'
+    document.body.append(field)
+    const transfer = new DataTransfer()
+    transfer.items.add(new File(['sample'], 'local.txt'))
+    field.files = transfer.files
+  })()`)
+  const pressure = []
+  for (let index = 0; index < 6; index++) pressure.push(await open('pressure-' + index))
+  const count = () => run("document.querySelectorAll('.background-page-host webview').length")
+  const deadline = Date.now() + 5000
+  while ((await count()) > 4 && Date.now() < deadline) await delay(50)
+  assert.equal(await count(), 4)
+  assert.equal((await manage('list')).tabs.find(t => t.id === clean).pageState, 'suspended')
+  assert.equal(await loginGuest.executeJavaScript("document.querySelector('input').type"), 'password')
+  assert.equal(await uploadGuest.executeJavaScript("document.querySelector('input').files.length"), 1)
+  assert.equal(await dirtyGuest.executeJavaScript("document.querySelector('input').value"), 'draft')
+  assert.equal((await read(draft)).pageTarget.webContentsId, dirtyGuest.id)
+  assert.match((await act(click, clean)).error, /read this page again/i)
+  const restored = await read(clean)
+  assert.equal(restored.url, 'https://fixture.test/reclaim#latest')
+  assert.notEqual(restored.pageTarget.webContentsId, cleanId)
+  for (const tabId of [draft, clean, login, upload, ...pressure]) await manage('close', { tabId })
+  console.log('Verified 10 chat tabs return to four guests, preserving a controlled draft and restoring a suspended route.')
   console.log('Verified ordinary chat, shared session, cancellation, takeover, popup ownership, blocked confirmations and recovery after a failed load.')
 }
