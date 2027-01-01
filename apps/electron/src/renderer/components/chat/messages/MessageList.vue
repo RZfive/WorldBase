@@ -5,6 +5,7 @@ import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
+import TooltipProvider from '../../ui/tooltip/TooltipProvider.vue'
 import { ref, reactive, computed, watch, watchPostEffect, nextTick, onMounted, onUnmounted, provide, inject } from 'vue'
 import { consumeNotificationFocus, sidebarNotificationFocus, type NotificationFocus } from '../layout/sidebar-notification-focus'
 import { messageFilePath, openWorkspaceFileKey } from '../../workspace/workspace-file'
@@ -97,6 +98,8 @@ const enteringMessageIds = ref(new Set<string>())
 const played = new Set<string>()
 provide(messageBubbleContext, {played, lastStartedAt: -Infinity})
 const collapsedThinking = reactive<Record<string, boolean>>({})
+// The virtual history may unmount a row while the reader scrolls through its work.
+const expandedTurns = reactive(new WeakSet<ChatMessage>())
 watch(() => props.messages.map(message => message.id), (ids, previous) => {
   // The common append path only needs to mark new arrivals.
   if (previous.length && ids.length >= previous.length && previous.every((id, i) => ids[i] === id)) {
@@ -316,6 +319,18 @@ function toggleThinking (id: string): void {
 
 function isThinkingCollapsed (id: string): boolean {
   return collapsedThinking[id] !== false
+}
+
+function toggleTurn (message: ChatMessage): void {
+  // Expanding a long log at the bottom must not scroll its heading out of view.
+  autoStickEnabled.value = false
+  bottomScrollScheduled = false
+  if (expandedTurns.has(message)) expandedTurns.delete(message)
+  else expandedTurns.add(message)
+  void nextTick(() => {
+    syncViewportState()
+    autoStickEnabled.value = atBottom.value
+  })
 }
 
 async function openLightbox (messageIndex: number, blockIndex: number, partIndex: number): Promise<void> {
@@ -837,6 +852,13 @@ function jumpToMessageIndex (payload: { messageIndex: number; annotationId?: str
   if (!target || (notice && !consumeNotificationFocus(notice))) return
   autoStickEnabled.value = false
   bottomScrollScheduled = false
+  const selector = payload.annotationId && `[data-annotation-id="${CSS.escape(payload.annotationId)}"]`
+  if (selector && message.turnDurationMs != null && !expandedTurns.has(message) && !target.querySelector(selector)) {
+    // Mount the hidden blocks before measuring. ContentBlock marks the text on its next tick.
+    expandedTurns.add(message)
+    void nextTick(() => jumpToMessageIndex(payload))
+    return
+  }
   historyWindow.measureForJump()
   const topInset = Number.parseFloat(getComputedStyle(element).scrollPaddingTop) || 24
   setContainerScrollTop(element, Math.max(0, target.offsetTop - topInset))
@@ -847,9 +869,9 @@ function jumpToMessageIndex (payload: { messageIndex: number; annotationId?: str
     jumpHighlightTimer = null
   }, 1500)
 
-  if (!payload.annotationId) return
+  if (!selector) return
   nextTick(() => {
-    const mark = element.querySelector<HTMLElement>(`[data-annotation-id="${CSS.escape(payload.annotationId!)}"]`)
+    const mark = target.querySelector<HTMLElement>(selector)
     if (!mark) return
     const containerRect = element.getBoundingClientRect()
     const markRect = mark.getBoundingClientRect()
@@ -1014,10 +1036,11 @@ onUnmounted(() => {
           <span>{{ dateAnchorLabel }}</span>
         </div>
         <div v-if="windowed" ref="historyOrigin" class="message-spacer" aria-hidden="true"></div>
-        <template
-          v-for="{ msg, index, continuation, space } in mountedHistory.rows"
-          :key="getMessageKey(msg, index)"
-        >
+        <TooltipProvider :delay-duration="300" :skip-delay-duration="400" disable-hoverable-content ignore-non-keyboard-focus>
+          <template
+            v-for="{ msg, index, continuation, space } in mountedHistory.rows"
+            :key="getMessageKey(msg, index)"
+          >
         <div v-if="space" class="message-spacer" :style="{ height: space + 'px' }" aria-hidden="true"></div>
         <div
           v-measure-row="windowed"
@@ -1037,6 +1060,7 @@ onUnmounted(() => {
             :pinned-export-index="latestExport?.messageIndex === index ? latestExport.blockIndex : -1"
             :file-preview="props.filePreview"
             :collapsed-thinking="collapsedThinking"
+            :turn-expanded="expandedTurns.has(msg)"
             :assistant-icon="props.assistantIcon"
             :assistant-name="props.assistantName"
             :editing-message-id="props.editingMessageId"
@@ -1046,6 +1070,7 @@ onUnmounted(() => {
             @respond-auth="(requestId, approved) => emit('respondAuth', requestId, approved)"
             @respond-sudo-password="(requestId, password) => emit('respondSudoPassword', requestId, password)"
             @toggle-thinking="toggleThinking"
+            @toggle-turn="toggleTurn(msg)"
             @open-lightbox="(mi, bi, pi) => openLightbox(mi, bi, pi)"
             @open-attachment-lightbox="openAttachmentLightbox"
             @open-mermaid-preview="openMermaidPreview"
@@ -1064,7 +1089,8 @@ onUnmounted(() => {
             @open-subagents="keyboard => emit('openSubagents', keyboard)"
           />
         </div>
-        </template>
+          </template>
+        </TooltipProvider>
         <div v-if="mountedHistory.after" class="message-spacer" :style="{ height: mountedHistory.after + 'px' }" aria-hidden="true"></div>
         <slot name="followup" />
       </div>

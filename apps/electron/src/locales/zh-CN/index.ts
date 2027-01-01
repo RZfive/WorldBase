@@ -1568,6 +1568,13 @@ const zhCN = {
     toolFailedElapsed: '失败 · {time}',
     durationSeconds: '{count} 秒',
     durationMinSec: '{minutes} 分 {seconds} 秒',
+    turnTime: {
+      label: '用时 {time}',
+      underSecond: '不足1秒',
+      hours: '{count}小时',
+      minutes: '{count}分钟',
+      seconds: '{count}秒'
+    },
     toolVerbThink: '思考',
     toolVerbRead: '读取',    toolVerbSearch: '检索',
     toolVerbWebSearch: '网页搜索',

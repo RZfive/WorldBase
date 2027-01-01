@@ -1569,6 +1569,13 @@ const enUS: MessageSchema = {
     toolFailedElapsed: 'Failed · {time}',
     durationSeconds: '{count}s',
     durationMinSec: '{minutes}m {seconds}s',
+    turnTime: {
+      label: 'Worked for {time}',
+      underSecond: 'less than 1s',
+      hours: '{count}h',
+      minutes: '{count}m',
+      seconds: '{count}s'
+    },
     toolVerbThink: 'Think',
     toolVerbRead: 'Read',
     toolVerbSearch: 'Search',

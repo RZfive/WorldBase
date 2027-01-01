@@ -23,6 +23,24 @@ export function formatElapsedDuration (
   return translate('chatUi.durationMinSec', { minutes, seconds: rest })
 }
 
+/** The turn label uses compact units and omits zero parts. Older replies have no clock. */
+export function formatTurnDuration (
+  durationMs: number | undefined,
+  t: (key: string, values?: Record<string, unknown>) => string
+): string {
+  if (durationMs == null || !Number.isSafeInteger(durationMs) || durationMs < 0) return ''
+  const total = Math.floor(durationMs / 1000)
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor(total / 60) % 60
+  const seconds = total % 60
+  const time = total < 1 ? t('chatUi.turnTime.underSecond') : [
+    hours && t('chatUi.turnTime.hours', { count: hours }),
+    minutes && t('chatUi.turnTime.minutes', { count: minutes }),
+    seconds && t('chatUi.turnTime.seconds', { count: seconds })
+  ].filter(Boolean).join(' ')
+  return t('chatUi.turnTime.label', { time })
+}
+
 export function getContentText (content: MessageContent): string {
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {

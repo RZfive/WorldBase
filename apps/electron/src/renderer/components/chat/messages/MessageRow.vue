@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import OnlineMessageStatus from './OnlineMessageStatus.vue'
 import MessageReactions from './MessageReactions.vue'
+import MessageActionTooltip from './MessageActionTooltip.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiButton from '../../ui/button/Button.vue'
@@ -8,8 +9,8 @@ import { computed } from 'vue'
 import SidebarIcon from '../layout/SidebarIcon.vue'
 import { companionPortrait } from '../../companion/render-avatar'
 import { useI18n } from 'vue-i18n'
-import { buildMessageBlocks, getContentText, hasRenderableContent, isStreamingAssistant } from '../message-utils'
-import { buildRenderSegments, isMediaBlock, isSubagentBlock } from '../message-segments'
+import { buildMessageBlocks, formatTurnDuration, getContentText, hasRenderableContent, isStreamingAssistant } from '../message-utils'
+import { buildRenderSegments, collapsedTurnSegments, isMediaBlock, isSubagentBlock } from '../message-segments'
 import type { ChatMessage, ChatMessageBlock, FilePreviewState } from '../types'
 import type { ImageSelection } from '../media/image-gallery'
 import ThinkingBlock from '../blocks/ThinkingBlock.vue'
@@ -40,6 +41,7 @@ const props = defineProps<{
   pinnedExportIndex: number
   filePreview: FilePreviewState
   collapsedThinking: Record<string, boolean>
+  turnExpanded?: boolean
   assistantIcon?: string
   assistantName?: string
   editingMessageId?: string | null
@@ -61,6 +63,7 @@ const emit = defineEmits<{
   (e: 'respondAuth', requestId: string, approved: boolean): void
   (e: 'respondSudoPassword', requestId: string, password: string | null): void
   (e: 'toggleThinking', blockId: string): void
+  (e: 'toggleTurn'): void
   (e: 'openLightbox', messageIndex: number, blockIndex: number, partIndex: number): void
   (e: 'openAttachmentLightbox', image: string | ImageSelection): void
   (e: 'openMermaidPreview', code: string): void
@@ -162,6 +165,14 @@ function isStreamingThinkingBlock (block: ChatMessageBlock, blockIndex: number):
 
 const isHumanMessage = computed(()=>props.msg.role==='user' || props.msg.speakerKind==='human')
 const isUserMessage = computed(() => props.msg.role === 'user')
+const turnLabel = computed(() => {
+  if (props.msg.role !== 'assistant' || isHumanMessage.value || props.msg.online || isWorkStreaming.value) return ''
+  return formatTurnDuration(props.msg.turnDurationMs, t)
+})
+const collapsedSegments = computed(() => turnLabel.value ? collapsedTurnSegments(renderSegments.value) : renderSegments.value)
+const hasTurnActivity = computed(() => Boolean(turnLabel.value) &&
+  renderSegments.value.some((segment, index) => segment !== collapsedSegments.value[index]))
+const visibleSegments = computed(() => props.turnExpanded ? renderSegments.value : collapsedSegments.value)
 const inlineReplyBlockIndex = computed(() => {
   if (!props.msg.online || !isHumanMessage.value) return -1
   for (let index = blocks.value.length - 1; index >= 0; index--) {
@@ -229,6 +240,11 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
       </template>
 
       <template v-else>
+        <UiButton v-if="hasTurnActivity" type="button" variant="ghost" size="inline"
+          class="turn-duration" :aria-expanded="turnExpanded" @click="emit('toggleTurn')">
+          {{ turnLabel }}<UiIcon name="chevron-right" class="turn-chevron size-4" />
+        </UiButton>
+        <span v-else-if="turnLabel" class="turn-duration">{{ turnLabel }}</span>
         <HandoffSource v-if="isUserMessage && msg.handoff?.sourceId" :source-id="msg.handoff.sourceId" />
         <div class="message-flow" :class="[props.msg.role, { 'with-reply': Boolean(msg.online?.reply), 'reply-continuation': props.continuation }]">
           <UiButton v-if="msg.online?.reply" variant="ghost" size="row" class="online-reply-preview" :class="{'with-image': Boolean(msg.online.reply.image)}" @click="emit('jumpReply',msg.online.reply.messageId)">
@@ -236,7 +252,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
             <strong>{{ msg.online.reply.author }}</strong><span>{{ msg.online.reply.text }}</span>
             <OnlineGroupAttachmentBlock v-if="msg.online.reply.image" class="online-reply-thumbnail" thumbnail :block="{id: `reply-image:${msg.online.reply.messageId}`, kind:'online_group_attachment', groupId:msg.online.groupId, attachment:msg.online.reply.image}" />
           </UiButton>
-          <template v-for="(segment, segmentIndex) in renderSegments" :key="segment.key">
+          <template v-for="(segment, segmentIndex) in visibleSegments" :key="segment.key">
             <!-- Consecutive activity shares one disclosure; real output stays in place. -->
             <ToolGroupBlock
               v-if="segment.type === 'group'"
@@ -305,7 +321,9 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                 <template #actions>
                 <div v-if="inlineReply && segment.blockIndex === inlineReplyBlockIndex" class="inline-message-controls">
                   <div class="online-message-actions">
-                    <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage',msg)"><UiIcon name="undo" /></UiButton>
+                    <MessageActionTooltip :label="$t('onlineGroups.reply')">
+                      <UiButton variant="ghost" size="icon-xs" type="button" @click="emit('replyMessage', msg)"><UiIcon name="undo" /></UiButton>
+                    </MessageActionTooltip>
                     <MessageReactions v-if="msg.online" :message="msg.online" trigger-only @react="payload => emit('reactMessage', {message: msg, ...payload})" />
                   </div>
                   <OnlineMessageStatus v-if="isUserMessage && msg.online" :message="msg.online" />
@@ -366,13 +384,17 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                   @open-annotation-thread="(payload) => emit('openAnnotationThread', payload)"
                 >
                   <template v-if="combinedActions && segment.blockIndex === lastContentBlockIndex" #actions>
-                    <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage', msg)"><UiIcon name="undo" /></UiButton>
+                    <MessageActionTooltip :label="$t('onlineGroups.reply')">
+                      <UiButton variant="ghost" size="icon-xs" type="button" @click="emit('replyMessage', msg)"><UiIcon name="undo" /></UiButton>
+                    </MessageActionTooltip>
                     <MessageReactions v-if="msg.online" :message="msg.online" trigger-only @react="payload => emit('reactMessage', {message: msg, ...payload})" />
                   </template>
                 </ContentBlock>
                 <div v-if="inlineReply && segment.blockIndex === inlineReplyBlockIndex" class="inline-message-controls">
                   <div class="online-message-actions">
-                    <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage',msg)"><UiIcon name="undo" /></UiButton>
+                    <MessageActionTooltip :label="$t('onlineGroups.reply')">
+                      <UiButton variant="ghost" size="icon-xs" type="button" @click="emit('replyMessage', msg)"><UiIcon name="undo" /></UiButton>
+                    </MessageActionTooltip>
                     <MessageReactions v-if="msg.online" :message="msg.online" trigger-only @react="payload => emit('reactMessage', {message: msg, ...payload})" />
                   </div>
                   <OnlineMessageStatus v-if="isUserMessage && msg.online" :message="msg.online" />
@@ -385,8 +407,10 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
           <div v-if="msg.online && !inlineReply && !combinedActions" class="online-message-footer">
             <OnlineMessageStatus v-if="isUserMessage" :message="msg.online" />
             <div class="online-message-actions">
-              <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage',msg)"><UiIcon name="undo" /></UiButton>
-                    <MessageReactions v-if="msg.online" :message="msg.online" trigger-only @react="payload => emit('reactMessage', {message: msg, ...payload})" />
+              <MessageActionTooltip :label="$t('onlineGroups.reply')">
+                <UiButton variant="ghost" size="icon-xs" type="button" @click="emit('replyMessage', msg)"><UiIcon name="undo" /></UiButton>
+              </MessageActionTooltip>
+              <MessageReactions :message="msg.online" trigger-only @react="payload => emit('reactMessage', {message: msg, ...payload})" />
             </div>
           </div>
           <div v-if="!props.readonly && !props.msg.online && isUserMessage && props.msg.id" class="message-user-actions">
@@ -465,6 +489,25 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 .message-column.user {
   width: min(78%, var(--chat-user-message-max, 820px));
   margin-left: auto;
+}
+
+.turn-duration {
+  @apply inline-flex items-center self-start gap-1 text-ui-section font-medium;
+  color: light-dark(#898a8c, #aaabad);
+  min-height: 24px;
+  font-variant-numeric: tabular-nums;
+}
+button.turn-duration:hover,
+button.turn-duration:focus-visible {
+  @apply bg-transparent text-(--app-text-strong);
+}
+.turn-chevron { transition: transform 140ms ease; }
+.turn-duration[aria-expanded="true"] .turn-chevron { transform: rotate(90deg); }
+@media (prefers-contrast: more) {
+  .turn-duration { color: var(--app-text-strong); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .turn-chevron { transition: none; }
 }
 
 .message-flow {

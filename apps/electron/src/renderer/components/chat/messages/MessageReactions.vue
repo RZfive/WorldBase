@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/popover'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiButton from '../../ui/button/Button.vue'
+import MessageActionTooltip from './MessageActionTooltip.vue'
 import type { OnlineMessageView } from '../types'
 
 const props = defineProps<{ message: OnlineMessageView; outgoing?: boolean; triggerOnly?: boolean }>()
@@ -24,9 +25,11 @@ function choose(emoji: string) {
 
 <template>
   <Popover v-if="triggerOnly" v-model:open="open">
-    <PopoverTrigger as-child>
-      <UiButton variant="ghost" size="icon-xs" :aria-label="t('onlineGroups.addReaction')" :title="t('onlineGroups.addReaction')" ><UiIcon name="smile" /></UiButton>
-    </PopoverTrigger>
+    <MessageActionTooltip :label="t('onlineGroups.addReaction')" :disabled="open">
+      <PopoverTrigger as-child>
+        <UiButton variant="ghost" size="icon-xs" type="button"><UiIcon name="smile" /></UiButton>
+      </PopoverTrigger>
+    </MessageActionTooltip>
     <PopoverContent class="reaction-palette" side="top" :aria-label="t('onlineGroups.reactions')">
       <UiButton v-for="emoji in choices" :key="emoji" type="button" variant="ghost" size="inline"
         :aria-label="emoji" :aria-pressed="reactions.some(r => r.emoji === emoji && r.mine)" @click="choose(emoji)">

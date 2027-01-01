@@ -4,6 +4,7 @@ import { createI18n } from 'vue-i18n'
 import './register-ts-hooks.mjs'
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES, messages } from '../src/locales/index.ts'
 import { getMainLocale, setMainLocaleResolved, t as mainT } from '../src/main/i18n/main-i18n.ts'
+import { formatTurnDuration } from '../src/renderer/components/chat/message-utils.ts'
 
 // The renderer translates with vue-i18n, whose message syntax gives `@` a
 // meaning: it starts a linked message. A bare `@` in a catalog entry fails to
@@ -25,6 +26,22 @@ function leaves (node, prefix = '') {
 function translator (locale) {
   return createI18n({ legacy: false, locale, fallbackLocale: DEFAULT_LOCALE, messages }).global.t
 }
+
+test('completed turns use compact localized time units and omit unavailable durations', () => {
+  const zh = translator('zh-CN')
+  const en = translator('en-US')
+  for (const missing of [undefined, null, -1, NaN, Infinity, '1000']) {
+    assert.equal(formatTurnDuration(missing, zh), '')
+  }
+  assert.equal(formatTurnDuration(0, zh), '用时 不足1秒')
+  assert.equal(formatTurnDuration(999, en), 'Worked for less than 1s')
+  assert.equal(formatTurnDuration(59999, zh), '用时 59秒')
+  assert.equal(formatTurnDuration(60000, zh), '用时 1分钟')
+  assert.equal(formatTurnDuration(134999, zh), '用时 2分钟 14秒')
+  assert.equal(formatTurnDuration(134999, en), 'Worked for 2m 14s')
+  assert.equal(formatTurnDuration(3600000, zh), '用时 1小时')
+  assert.equal(formatTurnDuration(3723000, en), 'Worked for 1h 2m 3s')
+})
 
 // Translate one key and return everything vue-i18n reports about it. Under
 // node vue-i18n runs its development build, which reports a message it cannot

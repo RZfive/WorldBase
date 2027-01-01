@@ -93,6 +93,7 @@ export interface ChatMessage {
   speakerIcon?: string
   roomReplyStatus?: RoomReplyStatus
   modelLabel?: string
+  turnDurationMs?: number
   toolRuns?: ToolRun[]
   blocks?: ChatMessageBlock[]
   /** Quick-ask annotation threads pinned to text ranges of this message. */
@@ -256,7 +257,9 @@ export class ChatHistoryStore {
   }
 
   list (): Promise<ConversationListEntry[]> { return this.call('list') }
-  get (id: string): Promise<Conversation | null> { return this.call('get', id) }
+  get (id: string, options?: { includeTurnDurations?: boolean }): Promise<Conversation | null> {
+    return this.call('get', id, options)
+  }
   readWebChat (id: string): Promise<WebHistory | null> { return this.call('readWebChat', id) }
   readCompanionBrief (request: BriefHistoryRequest, busyIds: string[]): Promise<BriefHistory> {
     return this.call('readCompanionBrief', request, busyIds)

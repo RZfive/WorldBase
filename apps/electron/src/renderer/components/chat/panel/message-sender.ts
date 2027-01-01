@@ -538,6 +538,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     }
 
     const targetMessages = handoff?.target ?? messages.value
+    // One clock per submitted stream, including waits, retries and in-flight corrections.
+    const turnStartedAt = performance.now()
     if (handoff) userBlocks.push(createContentBlock(handoff.task.message))
     targetMessages.push({
       role: 'user',
@@ -763,6 +765,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
 
     const finishStream = (event: StreamEvent = { type: 'done' }, errorStage = t('chatUi.toolStageError')) => {
       if (!ownsStream()) return
+      const turnDurationMs = Math.floor(performance.now() - turnStartedAt)
       let outcome: ConversationOutcome = event.type === 'stopped' ? 'stopped' : 'failed'
       try {
         flushPendingStreamText()
@@ -805,6 +808,9 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           if (!roomReplyCount) positionGroupMetaBlocks(assistantMessage)
         }
       } finally {
+        // A room can emit several replies. Only its final row owns the total.
+        const lastReply = roomReplyCount > 1 ? targetMessages.at(-1) : assistantMessage
+        if (lastReply?.role === 'assistant') lastReply.turnDurationMs = turnDurationMs
         clearPendingStreamSave()
         if (!mainThread) flushCodingStateSave(convId)
         releaseStreamSession(convId, sessionId)
