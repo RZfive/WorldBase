@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import './register-ts-hooks.mjs'
-import { buildRenderSegments } from '../src/renderer/components/chat/message-segments.ts'
+import { buildRenderSegments, collapsedTurnSegments } from '../src/renderer/components/chat/message-segments.ts'
 import { summarizeWork } from '../src/renderer/components/chat/work-summary.ts'
 
 function content (text, id) {
@@ -42,6 +42,33 @@ function shapeOf (segments) {
     ? { work: segment.groupEntries.map(({ block, blockIndex }) => [block.id, blockIndex]) }
     : { output: [segment.block.id, segment.blockIndex] })
 }
+
+test('a folded turn keeps the trailing answer, images, errors and pending decisions in their original slots', () => {
+  const image = content([{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } }], 'chart')
+  const blocks = [
+    thinking('分析', 'thought'), content('读取数据', 'intro'), tool('read'), image,
+    content('检查汇总', 'note'), tool('check'),
+    { id: 'auth', kind: 'auth_request', status: 'approved' },
+    { id: 'pending', kind: 'sudo_password_request', status: 'pending' },
+    content('最终答案', 'answer'), content(image.content, 'result'),
+    { id: 'error', kind: 'error', message: '少量数据不可用' }
+  ]
+  const segments = buildRenderSegments(blocks)
+  const folded = collapsedTurnSegments(segments)
+  assert.deepEqual(folded.map(s => s.blockIndex), [3, 7, 8, 9, 10])
+  assert.equal(folded[2], segments[8])
+  assert.deepEqual(segments.map(s => s.key), buildRenderSegments(blocks).map(s => s.key))
+})
+
+test('a turn with just a result does not hide the only answer or file behind the duration', () => {
+  for (const block of [content('直接回复', 'final'), preview('result'), delegation('team', 'completed')]) {
+    const segments = buildRenderSegments([block])
+    assert.deepEqual(collapsedTurnSegments(segments), segments)
+  }
+  const answer = content('最终答案', 'answer')
+  const segments = buildRenderSegments([tool('read'), answer, thinking('历史思考', 'tail')])
+  assert.deepEqual(collapsedTurnSegments(segments), [segments[1]])
+})
 
 test('light app receipts become reusable results without trusting historical code, URLs or capabilities', () => {
   const block = tool('build')
@@ -88,6 +115,10 @@ test('stored reports and final summaries both stay visible in their original ord
   ])
   assert.equal(segments[2].block, report)
   assert.equal(segments[4].block, summary)
+  assert.deepEqual(shapeOf(collapsedTurnSegments(segments)), [
+    { output: ['report', 3] }, { work: [['file', 6]] }, { output: ['final', 7] }
+  ])
+  assert.equal(segments[3].groupEntries.length, 3)
 })
 
 test('streamed text keeps the same visible segment before and after a later tool call', () => {

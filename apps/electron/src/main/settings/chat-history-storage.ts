@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { isCompanionThread } from '../../shared/companion.js'
 import type { ChatMessage, Conversation, ConversationListEntry } from './chat-history.js'
+import { restoreLoggedTurnDurations } from './chat-turn-durations.js'
 import { eligible, projectHistory, type WebHistory } from './web-chat-history.js'
 import { projectBriefHistory, type BriefHistory, type BriefHistoryRequest } from './companion-brief-history.js'
 import { conversationGroupingProject, normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../shared/conversation-metadata.js'
@@ -381,12 +382,15 @@ export class ChatHistoryStorage {
   }
 
   /** Read one full conversation after the user opens it. */
-  get (id: string): Conversation | null {
+  get (id: string, options?: { includeTurnDurations?: boolean }): Conversation | null {
     const fp = this.filePath(id)
     if (!fs.existsSync(fp)) return null
     try {
       const conversation = JSON.parse(fs.readFileSync(fp, 'utf-8')) as Conversation
       inheritGroupingRoot(conversation, this.summaries?.get(id))
+      if (options?.includeTurnDurations && conversation.id === id && !conversation.groupId) {
+        restoreLoggedTurnDurations(conversation, path.join(this.dir, '..', 'ai-logs', path.basename(fp)))
+      }
       return this.applyMetadata(conversation, this.readMetadata(id))
     } catch { return null }
   }

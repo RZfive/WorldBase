@@ -3,6 +3,7 @@ import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import MessageMarkdown from './MessageMarkdown.vue'
 import MessageBubble from '../messages/MessageBubble.vue'
+import MessageActionTooltip from '../messages/MessageActionTooltip.vue'
 import HandoffBody from '../messages/HandoffBody.vue'
 import MessageSelectionQuote from '../messages/MessageSelectionQuote.vue'
 import { splitSentSelectionQuotes, type SentSelectionQuote } from '../panel/selection-quote-state'
@@ -88,6 +89,12 @@ function setExportCaptureRef(element: unknown): void {
 const markdownExportState = ref<ExportState>('idle')
 const imageExportState = ref<ExportState>('idle')
 const copyExportState = ref<ExportState>('idle')
+
+const exportActions = [
+  { kind: 'copy', icon: 'copy', run: copyMessageContent },
+  { kind: 'md', icon: 'document', run: exportMarkdown },
+  { kind: 'image', icon: 'image', run: exportLongImage }
+] as const
 
 const exportStateRefs: Record<ExportKind, Ref<ExportState>> = {
   md: markdownExportState,
@@ -694,33 +701,13 @@ onBeforeUnmount(() => {
         :class="{ 'is-pinned': props.pinExportBar, 'with-actions': $slots.actions }"
         data-export-ignore="true"
       >
-        <UiButton variant="ghost" size="sm"
-          class="message-export-action"
-          type="button"
-          :disabled="copyExportState === 'pending'"
-          :aria-label="getExportLabel('copy')" :title="getExportLabel('copy')"
-          @click="copyMessageContent"
-        >
-          <UiIcon :name="copyExportState === 'done' ? 'check' : 'copy'" />
-        </UiButton>
-        <UiButton variant="ghost" size="sm"
-          class="message-export-action"
-          type="button"
-          :disabled="markdownExportState === 'pending'"
-          :aria-label="getExportLabel('md')" :title="getExportLabel('md')"
-          @click="exportMarkdown"
-        >
-          <UiIcon :name="markdownExportState === 'done' ? 'check' : 'document'" />
-        </UiButton>
-        <UiButton variant="ghost" size="sm"
-          class="message-export-action"
-          type="button"
-          :disabled="imageExportState === 'pending'"
-          :aria-label="getExportLabel('image')" :title="getExportLabel('image')"
-          @click="exportLongImage"
-        >
-          <UiIcon :name="imageExportState === 'done' ? 'check' : 'image'" />
-        </UiButton>
+        <MessageActionTooltip v-for="action in exportActions" :key="action.kind"
+          :label="getExportLabel(action.kind)" keep-on-click>
+          <UiButton variant="ghost" size="sm" class="message-export-action" type="button"
+            :aria-disabled="getExportState(action.kind) === 'pending'" @click="action.run">
+            <UiIcon :name="getExportState(action.kind) === 'done' ? 'check' : action.icon" />
+          </UiButton>
+        </MessageActionTooltip>
         <slot name="actions" />
       </div>
     </template>
@@ -846,12 +833,12 @@ onBeforeUnmount(() => {
   transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
 }
 
-.message-export-action:hover:not(:disabled),
+.message-export-action:hover:not([aria-disabled="true"]),
 .message-export-action:focus-visible {
   @apply text-foreground;
 }
 
-.message-export-action:disabled {
+.message-export-action[aria-disabled="true"] {
   cursor: wait;
   opacity: 0.82;
 }

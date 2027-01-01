@@ -2,6 +2,154 @@ import assert from 'node:assert/strict'
 
 import { verifyCommandDetails } from '../../scripts/verify-chat-markdown.mjs'
 
+async function verifyActionTooltips ({ call, evaluate, waitFor, capturePolish, root, group = false }) {
+  const buttons = root + ".querySelectorAll('.message-export-bar button')"
+  const tip = "document.querySelector('.message-action-tooltip:not([data-state=closed])')"
+  const labels = ['复制', '导出 MD', '导出长图']
+  if (group) labels.push('回复', '添加表情回应')
+  assert.deepEqual(await evaluate(`Array.from(${buttons}, b => b.getAttribute('aria-label'))`), labels)
+  assert.ok(await evaluate(`Array.from(${buttons}).every(b => !b.title)`), 'no delayed duplicate native tooltip')
+  const checkAbove = i => waitFor(`(() => {
+    const bubble = ${tip}
+    const r = bubble?.getBoundingClientRect()
+    const icon = ${buttons}[${i}].getBoundingClientRect()
+    return bubble?.dataset.side === 'top' && r.top >= 0 && r.bottom <= icon.top &&
+      r.left >= 0 && r.right <= innerWidth && r.left < icon.right && r.right > icon.left
+  })()`)
+  const show = async (i, label) => {
+    const point = await evaluate(`(() => {
+      const r = ${buttons}[${i}].getBoundingClientRect()
+      return {x:r.left+r.width/2, y:r.top+r.height/2}
+    })()`)
+    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+    await waitFor(`${tip}?.querySelector('[role=tooltip]')?.textContent.trim() === '${label}' && ${tip}.getBoundingClientRect().width > 10`)
+    await checkAbove(i)
+    return point
+  }
+  const click = async point => {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await call('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+    }
+  }
+  if (group) {
+    await show(3, labels[3])
+    const reaction = await show(4, labels[4])
+    await capturePolish('reply-reaction-tooltip-dark')
+    await click(reaction)
+    await waitFor(`document.querySelector('.reaction-palette') && !${tip}`)
+    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+    console.log('Group actions: reply, reaction hint and popover dismissal passed')
+    return
+  }
+  const copy = await show(0, labels[0])
+  await capturePolish('reply-copy-tooltip')
+  await evaluate('window.__oldWrite = navigator.clipboard.writeText; navigator.clipboard.writeText = async text => { window.__replyCopy = text }')
+  try {
+    await click(copy)
+    await waitFor(`${tip}?.querySelector('[role=tooltip]')?.textContent.trim() === '已复制' && window.__replyCopy?.includes('12 项测试')`)
+    await checkAbove(0)
+    await capturePolish('reply-copied-tooltip')
+  } finally {
+    await evaluate('navigator.clipboard.writeText = window.__oldWrite; delete window.__oldWrite; delete window.__replyCopy')
+  }
+  await show(1, labels[1])
+  await show(2, labels[2])
+  await capturePolish('reply-image-tooltip')
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+  await waitFor(`!${tip}`)
+  console.log('Reply icons: localized hover hints, copy feedback, switching actions and dismissal passed')
+}
+
+async function verifyTurnDuration ({ call, evaluate, waitFor, clickElement, capturePolish }) {
+  const blocks = [
+    { id: 'intro', kind: 'content', content: '我先检查导出逻辑，再运行测试。' },
+    { id: 'read', kind: 'tool', toolRun: { id: 'read', name: 'read_workspace_file', summary: 'src/export.ts', status: 'completed', progress: [] } },
+    { id: 'note', kind: 'content', content: '导出字段已补齐，正在检查空表格。' },
+    { id: 'test', kind: 'tool', toolRun: { id: 'test', name: 'run_shell_command', summary: 'pnpm test', status: 'completed', progress: [] } },
+    { id: 'answer', kind: 'content', content: '已修复空表格导出失败的问题，全部 12 项测试通过。' }
+  ]
+  const root = "document.querySelector('[data-message-id=trace-activity]')"
+  const toggle = root + "?.querySelector('button.turn-duration')"
+  const outputs = root + ".querySelectorAll('.message-output.assistant')"
+  const resize = (width, height) => call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false })
+  await resize(520, 280)
+  await evaluate(`window.__applyWorkspaceTheme('light'); window.__businessTest.toolTrace(${JSON.stringify(blocks)}, undefined, true)`)
+  await waitFor(`${outputs}.length === 3 && ${root}.querySelectorAll('.tool-group').length === 2`)
+  assert.equal(await evaluate(root + ".querySelector('.turn-duration')"), null)
+  await evaluate(`window.__businessTest.toolTrace(${JSON.stringify(blocks)}, 134000)`)
+  await waitFor(`${toggle}?.getAttribute('aria-expanded') === 'false' && ${outputs}.length === 1`)
+  assert.equal(await evaluate(toggle + '.textContent.trim()'), '用时 2分钟 14秒')
+  assert.ok(await evaluate(`${toggle}.getBoundingClientRect().bottom <= ${outputs}[0].getBoundingClientRect().top`))
+  assert.equal(await evaluate(root + ".querySelector('.tool-group')"), null)
+  assert.match(await evaluate(root + '.innerText'), /全部 12 项测试通过/)
+  await evaluate(`window.__turnAnswer = ${outputs}[0]; void 0`)
+  await capturePolish('turn-duration')
+  await verifyActionTooltips({ call, evaluate, waitFor, capturePolish, root })
+  const lightColor = await evaluate(`getComputedStyle(${toggle}).color`)
+  await resize(520, 470)
+  await clickElement(toggle)
+  await waitFor(`${toggle}.getAttribute('aria-expanded') === 'true' && ${outputs}.length === 3`)
+  assert.equal(await evaluate(root + ".querySelectorAll('.tool-group').length"), 2)
+  assert.ok(await evaluate(`window.__turnAnswer === ${outputs}[2]`))
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+  await capturePolish('turn-duration-expanded')
+  await evaluate(toggle + '.focus()')
+  assert.ok(await evaluate(`document.activeElement === ${toggle}`))
+  const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', ...enter, text: '\r', unmodifiedText: '\r' })
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', ...enter })
+  await waitFor(`${toggle}.getAttribute('aria-expanded') === 'false' && ${outputs}.length === 1`)
+  assert.ok(await evaluate(`window.__turnAnswer === ${outputs}[0]`))
+  await resize(325, 320)
+  await evaluate("window.__applyWorkspaceTheme('dark'); document.activeElement.blur()")
+  await waitFor(`${toggle}.scrollWidth <= ${toggle}.clientWidth + 1 && getComputedStyle(${toggle}).color !== '${lightColor}'`)
+  await capturePolish('turn-duration-dark')
+  await evaluate("window.__applyWorkspaceTheme('light')")
+  const longRun = [{ ...blocks[0], content: '正在检查导出逻辑。'.repeat(120) }, ...blocks.slice(1)]
+  await evaluate(`window.__businessTest.toolTrace(${JSON.stringify(longRun)}, 134000)`)
+  await waitFor(`${toggle}?.getAttribute('aria-expanded') === 'false'`)
+  await clickElement(toggle)
+  await waitFor(`${toggle}.getAttribute('aria-expanded') === 'true' && ${root}.offsetHeight > innerHeight * 2`)
+  assert.ok(await evaluate(`(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const rect = ${toggle}.getBoundingClientRect()
+    return rect.top >= 0 && rect.bottom <= innerHeight
+  })()`), 'expanding a long turn keeps its heading in view')
+  await call('Emulation.clearDeviceMetricsOverride')
+  await evaluate(`delete window.__turnAnswer; window.__businessTest.toolTrace(${JSON.stringify(blocks.slice(-1))}, 8000)`)
+  await waitFor(root + ".querySelector('span.turn-duration')?.textContent === '用时 8秒'")
+  assert.equal(await evaluate(toggle), null, 'a text-only reply has no empty disclosure')
+
+  const withFile = [
+    { ...blocks[1], toolRun: { ...blocks[1].toolRun, name: 'write_project_file' } },
+    { id: 'file', kind: 'file_preview', filePath: '/tmp/export.md', lineCount: 3, added: 3, removed: 0, active: false },
+    blocks.at(-1)
+  ]
+  await evaluate(`window.__businessTest.toolTrace(${JSON.stringify(withFile)}, 12000)`)
+  const file = root + ".querySelector('.file-preview-row')"
+  await waitFor(`${toggle}?.getAttribute('aria-expanded') === 'false' && ${file}`)
+  await clickElement(file)
+  assert.equal(await evaluate('window.__businessTest.openedReportFile()'), '/tmp/export.md')
+  await clickElement(toggle)
+  await waitFor(root + ".querySelector('.tool-group .file-preview-link')")
+
+  const history = [
+    { id: 'question', role: 'user', content: '检查导出逻辑' },
+    { id: 'trace-activity', role: 'assistant', content: blocks.at(-1).content, blocks, turnDurationMs: 134000,
+      annotations: [{ id: 'progress', text: '导出字段已补齐', turns: [], createdAt: 1 }] }
+  ]
+  await evaluate(`window.__businessTest.setChatHistory(${JSON.stringify(history)}); window.__businessTest.polish('streaming')`)
+  const annotation = "document.querySelector('.streaming-fixture .question-outline-annotation')"
+  const mark = root + ".querySelector('[data-annotation-id=progress]')"
+  await waitFor(`${annotation} && ${toggle}?.getAttribute('aria-expanded') === 'false'`)
+  assert.equal(await evaluate(mark), null)
+  await clickElement(annotation)
+  await waitFor(`${toggle}.getAttribute('aria-expanded') === 'true' && ${mark}`)
+  assert.ok(await evaluate(`${mark}.classList.contains('outline-navigation-focus')`), 'outline focuses an annotation in folded activity')
+  await evaluate("window.__businessTest.setChatHistory([]); window.__businessTest.polish('report-output')")
+  console.log('Turn duration: live progress, top disclosure, stable answer, keyboard, long runs, text-only response, file links and annotation jumps passed')
+}
+
 async function verifyToolTrace ({ call, evaluate, waitFor, clickElement, capturePolish }) {
   const start = Date.now() - 2000
   const tool = (id, name, props) => ({
@@ -85,6 +233,11 @@ async function verifyToolTrace ({ call, evaluate, waitFor, clickElement, capture
     await call('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 })
   }
   await waitFor(`${bars}[0].contains(document.activeElement) && ${barStates} === 'visible hidden visible'`)
+  await waitFor("document.querySelector('.message-action-tooltip:not([data-state=closed]) [role=tooltip]')?.textContent.trim() === '导出 MD'")
+  for (const type of ['keyDown', 'keyUp']) {
+    await call('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  }
+  await waitFor("!document.querySelector('.message-action-tooltip:not([data-state=closed])')")
   await evaluate("document.activeElement.blur(); document.documentElement.dataset.theme = 'dark'")
   await size(325, 640)
   await waitFor(`${alert}.scrollWidth <= ${alert}.clientWidth + 1`)
@@ -201,6 +354,13 @@ export async function verifyToolActivity ({ call, evaluate, waitFor, clickElemen
   await waitFor(`${activityHeader}.getAttribute('aria-expanded') === 'false'`)
   console.log('Tool activity: blank gaps, live failures, manual disclosure, failure filter and file links passed')
   await verifyCommandDetails({ call, evaluate, waitFor, clickElement, capturePolish })
+  await verifyTurnDuration({ call, evaluate, waitFor, clickElement, capturePolish })
+  const agent = `document.querySelector('[data-message-id="online:agent"]')`
+  await evaluate("window.__applyWorkspaceTheme('dark'); window.__businessTest.polish('group-messages')")
+  await waitFor(`${agent}?.querySelector('.message-export-bar') && document.querySelector('.online-image-preview img')?.naturalWidth > 0`)
+  await evaluate(`${agent}.scrollIntoView({ block: 'center', behavior: 'instant' })`)
+  await verifyActionTooltips({ call, evaluate, waitFor, capturePolish, root: agent, group: true })
+  await evaluate("window.__applyWorkspaceTheme('light'); window.__businessTest.polish('report-output')")
   await verifyToolTrace({ call, evaluate, waitFor, clickElement, capturePolish })
   await evaluate("document.documentElement.dataset.theme = 'light'; window.__businessTest.mixedToolActivity()")
   const mixed = "document.querySelector('[data-message-id=mixed-activity] .message-flow')"

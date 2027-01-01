@@ -2738,7 +2738,7 @@ export function setupIPC (): void {
 
   ipcMain.handle('conversations:get', async (event: IpcMainInvokeEvent, id: string) => {
     if (!mayAccessChat(event, id)) return null
-    const conversation = await chatHistory!.get(id)
+    const conversation = await chatHistory!.get(id, { includeTurnDurations: true })
     if (!conversation || conversation.id !== id) return null
     return await reconcileConversationWithHarness(conversation)
   })

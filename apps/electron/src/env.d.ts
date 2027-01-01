@@ -735,6 +735,7 @@ interface ConversationData extends ConversationSummary {
     speakerIcon?: string
     roomReplyStatus?: import('./shared/agent-workspace-types.js').RoomReplyStatus
     modelLabel?: string
+    turnDurationMs?: number
     toolRuns?: ToolRun[]
     blocks?: ChatMessageBlock[]
   }>

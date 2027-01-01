@@ -196,6 +196,8 @@ export interface ChatMessage {
   speakerIcon?: string
   roomReplyStatus?: RoomReplyStatus
   modelLabel?: string
+  /** Elapsed time for the whole stream, set only on its final assistant reply. */
+  turnDurationMs?: number
   toolRuns?: ToolRun[]
   blocks?: ChatMessageBlock[]
   /** Quick-ask annotations attached to text ranges of this message. */

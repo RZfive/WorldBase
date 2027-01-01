@@ -178,6 +178,24 @@ test('history saves update one summary instead of reloading the complete sidebar
   assert.equal(fixture.conversations.value.length, 3)
 })
 
+test('turn durations survive saving and reopening a chat without filling in older replies', async t => {
+  const dir = temporary(t)
+  const history = new ChatHistoryStorage(dir)
+  const fixture = chatFixture(t, {
+    saveConversation: async value => ({ success: true, summary: history.save(value) }),
+    getConversation: async id => new ChatHistoryStorage(dir).get(id)
+  })
+  await fixture.storage.saveConversation('alpha', [
+    ...fixture.messages.value,
+    { role: 'assistant', content: 'Old reply' },
+    { role: 'user', content: 'Continue' },
+    { role: 'assistant', content: 'Done', turnDurationMs: 134000 }
+  ])
+  fixture.navigation.newConversation()
+  await fixture.navigation.loadConversation('alpha')
+  assert.deepEqual(fixture.messages.value.map(m => m.turnDurationMs), [undefined, undefined, undefined, 134000])
+})
+
 test('a fork keeps its ancestry through optimistic, checkpoint and final history saves', async t => {
   const dir = temporary(t)
   const history = new ChatHistoryStorage(dir)
@@ -518,6 +536,46 @@ async function workerFixture (t) {
   // Tests explicitly drain/close before temporary data is removed.
   return { store, dir }
 }
+
+test('opening an older chat restores only unambiguous logged timings in the worker, without rewriting history', async t => {
+  const { store, dir } = await workerFixture(t)
+  const session = (prompt, answer) => ({
+    status: 'completed', startedAt: date, finishedAt: '2026-09-12T00:07:30.464Z',
+    uploadedMessages: [{ role: 'user', content: prompt }],
+    finalAssistantMessage: { role: 'assistant', content: answer }
+  })
+  const pair = (prompt, answer, turnDurationMs) => [
+    { role: 'user', content: prompt }, { role: 'assistant', content: answer, turnDurationMs }
+  ]
+  const messages = [
+    ...pair('first', 'done'), ...pair('next', 'done', 9000), ...pair('retry', 'again'),
+    ...pair('bad', 'time'), ...pair('still', 'running'), ...pair('repeat', 'same'), ...pair('repeat', 'same')
+  ]
+  const log = {
+    id: 'alpha',
+    sessions: [
+      session('next', 'done'), session('first', 'done'), session('retry', 'again'), session('retry', 'again'),
+      { ...session('bad', 'time'), finishedAt: 'not a timestamp' },
+      { ...session('still', 'running'), status: 'running' }, session('repeat', 'same')
+    ]
+  }
+  try {
+    await store.save({ ...record('alpha'), messages })
+    const logFile = path.join(dir, 'ai-logs', 'alpha.json')
+    fs.mkdirSync(path.dirname(logFile))
+    const read = async () => (await store.get('alpha', { includeTurnDurations: true })).messages
+      .filter(m => m.role === 'assistant').map(m => m.turnDurationMs)
+    const original = [undefined, 9000, undefined, undefined, undefined, undefined, undefined]
+    assert.deepEqual(await read(), original)
+    fs.writeFileSync(logFile, JSON.stringify(log))
+    assert.deepEqual(await read(), [450464, ...original.slice(1)])
+    assert.equal((await store.get('alpha')).messages[1].turnDurationMs, undefined)
+    fs.writeFileSync(logFile, JSON.stringify({ ...log, id: 'other' }))
+    assert.deepEqual(await read(), original)
+    fs.writeFileSync(logFile, '{')
+    assert.deepEqual(await read(), original)
+  } finally { await store.dispose() }
+})
 
 test('worker preserves messages, fork metadata and cleared overrides across save/patch/restart', async t => {
   const { store, dir } = await workerFixture(t)

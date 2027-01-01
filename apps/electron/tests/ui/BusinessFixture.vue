@@ -2,6 +2,7 @@
 import { onMounted, ref, nextTick } from "vue";
 import { getMessageReplyText } from "../../src/renderer/components/chat/message-utils";
 import ContentBlock from '../../src/renderer/components/chat/blocks/ContentBlock.vue';
+import TooltipProvider from '../../src/renderer/components/ui/tooltip/TooltipProvider.vue';
 import MermaidPreviewDialog from '../../src/renderer/components/chat/media/MermaidPreviewDialog.vue';
 import BrowserWebView from '../../src/renderer/components/app/BrowserWebView.vue';
 const markdownPreview = ref<{code:string}|null>(null);
@@ -432,9 +433,9 @@ onMounted(() => {
       },
       openedReportFile: () => openedReportFile.value,
       toolActivity, failToolActivity, commandActivity, mixedToolActivity,
-      toolTrace (blocks: ChatMessageBlock[]) {
-        reportMessages.value = [{ id: 'trace-activity', role: 'assistant', content: '', blocks }]
-        reportLoading.value = false
+      toolTrace (blocks: ChatMessageBlock[], turnDurationMs?: number, loading = false) {
+        reportMessages.value = [{ id: 'trace-activity', role: 'assistant', modelLabel: 'GPT-5.4', content: '', blocks, turnDurationMs }]
+        reportLoading.value = loading
       },
       longTextMessages:()=>{
         groupMessages.value.push(...(['assistant','user'] as const).map((role,index)=>({role,id:`long-text-${index}`,content:'https://github.com/RZfive/WorldBase/pull/115 小窗口中的多行消息测试。'.repeat(4),speakerKind:'human' as const,speakerName:'测试成员',
@@ -496,7 +497,15 @@ onMounted(() => {
 </script>
 <template>
   <div v-if="polishPage==='streaming'" class="streaming-fixture" style="height:100vh; display:flex; flex-direction:column"><MessageList :messages="streamMessages" :is-loading="streamLoading" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :readonly="true" @open-file-path="openedReportFile = $event" /></div>
-  <div v-if="polishPage==='markdown'" class="markdown-fixture"><ContentBlock :block="{id:'markdown-showcase',kind:'content',content:markdownSample}" role="assistant" :message-index="0" :block-index="0" :is-streaming-block="markdownStreaming" :message-text="markdownSample" @open-mermaid-preview="code=>markdownPreview={code}" /><MermaidPreviewDialog :diagram="markdownPreview" @close="markdownPreview=null" /></div>
+  <div v-if="polishPage==='markdown'" class="markdown-fixture">
+    <!-- This standalone block normally inherits its tooltip provider from MessageList. -->
+    <TooltipProvider>
+      <ContentBlock :block="{id:'markdown-showcase',kind:'content',content:markdownSample}" role="assistant"
+        :message-index="0" :block-index="0" :is-streaming-block="markdownStreaming" :message-text="markdownSample"
+        @open-mermaid-preview="code=>markdownPreview={code}" />
+    </TooltipProvider>
+    <MermaidPreviewDialog :diagram="markdownPreview" @close="markdownPreview=null" />
+  </div>
   <div v-else-if="polishPage==='outline'" class="polish-outline">
     <div class="polish-outline-copy">这段靠近大纲的正文仍可选择和复制。</div>
     <QuestionOutline :questions="outlineQuestions" @jump="payload=>outlineJump=payload.messageIndex" />

@@ -165,6 +165,84 @@ function memberStatus (status) {
 
 const roomDone = { type: 'done', message: { role: 'assistant', content: '' } }
 
+test('one turn clock includes first-token latency, overlapping tools and the final answer, even after steering', async t => {
+  let now = 750
+  t.mock.method(performance, 'now', () => now)
+  const chat = createStreamFixture(t, '')
+  const stream = await chat.send()
+  now += 5000
+  stream.emit({ type: 'thinking', content: '检查改动' })
+  stream.emit({ type: 'tool_start', name: 'read_file', callId: 'a' })
+  stream.emit({ type: 'tool_start', name: 'read_file', callId: 'b' })
+  now += 120000
+  for (const callId of ['a', 'b']) stream.emit({ type: 'tool_end', name: 'read_file', callId })
+  stream.emit({ type: 'steered', content: '给个简短结论' })
+  stream.emit({ type: 'token', content: '已完成' })
+  assert.ok(chat.saves.flat().every(m => m.turnDurationMs == null))
+  assert.ok(chat.messages.value.every(m => m.turnDurationMs == null))
+  now += 9000
+  stream.emit({ type: 'done' })
+  now += 30000
+  stream.resolve()
+  await stream.finished
+  const saved = chat.saves.at(-1)
+  assert.equal(saved.at(-1).turnDurationMs, 134000)
+  assert.equal(saved.filter(m => m.turnDurationMs != null).length, 1)
+  assert.equal(chat.messages.value.at(-1).turnDurationMs, 134000)
+  assert.doesNotMatch(JSON.stringify(buildOutgoingChatMessages(saved)), /turnDurationMs/)
+})
+
+test('overlapping conversations save separate durations when the background response finishes last', async t => {
+  let now = 1000
+  t.mock.method(performance, 'now', () => now)
+  const chat = createStreamFixture(t, '')
+  const first = await chat.send()
+  const original = chat.messages.value
+  chat.options.backgroundStreamMessages.set('conversation', { messages: original, groupId: null })
+  chat.currentConversationId.value = 'second'
+  chat.messages.value = []
+  now += 11000
+  const second = await chat.send()
+  now += 3000
+  second.emit({ type: 'done', message: { content: 'B' } })
+  second.resolve()
+  await second.finished
+  assert.equal(original.at(-1).turnDurationMs, undefined)
+  now += 8000
+  first.emit({ type: 'done', message: { content: 'A' } })
+  first.resolve()
+  await first.finished
+  assert.equal(chat.messages.value.at(-1).turnDurationMs, 3000)
+  assert.equal(original.at(-1).turnDurationMs, 22000)
+  assert.deepEqual(chat.saves.slice(-2).map(messages => messages.at(-1).turnDurationMs), [3000, 22000])
+})
+
+test('errors and stops freeze the clock once and a retry starts fresh', async t => {
+  let now = 100
+  t.mock.method(performance, 'now', () => now)
+  const chat = createStreamFixture(t, '')
+  const failed = await chat.send()
+  now += 2500
+  failed.reject(new Error('disconnected'))
+  await failed.finished
+  assert.equal(chat.saves.at(-1).at(-1).turnDurationMs, 2500)
+  now += 60000
+  const retry = await chat.retry()
+  now += 800
+  await chat.sender.stopCurrentStream()
+  now += 4000
+  retry.emit({ type: 'done' })
+  retry.resolve()
+  await retry.finished
+  assert.equal(chat.saves.at(-1).at(-1).turnDurationMs, 800)
+  const next = await chat.send()
+  now += 9000
+  next.emit({ type: 'token', content: '完成' })
+  next.resolve()
+  await next.finished
+  assert.deepEqual(chat.saves.at(-1).map(m => m.turnDurationMs), [undefined, 800, undefined, 9000])
+})
+
 function openDocument (id) {
   workspaceStore.tabs.value = [{ id, kind: 'document', state: { filePath: `/${id}.pdf` } }]
   workspaceStore.activeTabId.value = id
@@ -557,6 +635,7 @@ test('the IPC result recovers replies whose live events are still queued', async
   assert.deepEqual(fixture.saves.at(-1).slice(1).map(message => [message.speakerName, message.content]), [
     ['Member', 'First reply'], ['QA', 'Second reply']
   ])
+  assert.deepEqual(fixture.saves.at(-1).map(m => m.turnDurationMs != null), [false, false, true])
   assert.equal(fixture.messages.value.length, 3)
 })
 
